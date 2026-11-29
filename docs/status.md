@@ -9,6 +9,7 @@ GlifiStore is an architectural prototype. Certification: none. DAL: unassigned.
 
 | ID | Requirement | Status |
 | --- | --- | --- |
+| GFS-POINT-BATCH-001 | Coalesced fixed-width SQL point batches with exact v2 replay | implemented |
 | GFS-PAGE-IMAGES-001 | Generation-checked v2 pages and sparse same-extent commit | locally_verified |
 | GFS-RECORD-PAGES-001 | Canonical row-record pages with stable local slots | locally_verified |
 | GFS-COLUMN-BLOCK-001 | Canonical bounded nullable BIGINT block compression | locally_verified |

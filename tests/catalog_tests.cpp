@@ -638,6 +638,99 @@ void fixed_point_catalog_coordinates() {
             "ordinary encode and decode reject an unsorted layout only for point preparation");
 }
 
+void ordered_bigint_catalog_keys() {
+    using namespace glifistore;
+    using namespace glifistore::detail;
+
+    constexpr std::size_t base_rows = 3;
+    constexpr std::size_t key_bytes = 9;
+    constexpr std::size_t row_bytes = key_bytes + 2;
+    constexpr std::size_t delta_count_bytes = 8;
+    constexpr auto minimum = std::numeric_limits<std::int64_t>::min();
+    constexpr auto maximum = std::numeric_limits<std::int64_t>::max();
+    const std::array<std::int64_t, 6> increasing{minimum, -3, 0, 2, 5, maximum};
+    const std::array<std::int64_t, 6> base_disorder{minimum, 0, -3, 2, 5, maximum};
+    const std::array<std::int64_t, 6> delta_disorder{minimum, -3, 2, 0, 5, maximum};
+    const std::array<std::int64_t, 6> late_disorder{minimum, -3, 0, 5, 2, maximum};
+
+    const auto catalog = [](const auto& keys) {
+        CatalogState state;
+        Table table;
+        table.columns = {{"id", SqlType::bigint, true, false, 0},
+                         {"flag", SqlType::boolean, false, false, 0}};
+        table.storage = StorageMode::hybrid;
+        auto base = std::make_shared<ColumnSegment>();
+        base->row_count = base_rows;
+        base->columns.resize(table.columns.size());
+        for (const auto key : std::span(keys).first(base_rows)) {
+            base->columns[0].emplace_back(key);
+            base->columns[1].emplace_back(false);
+        }
+        table.base = std::move(base);
+        for (const auto key : std::span(keys).subspan(base_rows)) {
+            table.delta.push_back(Row{{key, true}});
+        }
+        state.tables.emplace("keyed", std::move(table));
+        return state;
+    };
+
+    for (const auto& keys : {increasing, base_disorder, delta_disorder, late_disorder}) {
+        auto state = catalog(keys);
+        const auto encoded = take(encode_indexed_catalog(state));
+        require(take(validate_catalog(state)) == encoded.size(), "BIGINT count-only and encode share extent");
+        const auto decoded = take(decode_catalog(encoded));
+        const auto rows = materialize(decoded.tables.at("keyed"));
+        require(rows.size() == keys.size() && take(encode_catalog(decoded)) == encoded,
+                "all key orders retain canonical bytes");
+        for (std::size_t index = 0; index < keys.size(); ++index) {
+            require(std::get<std::int64_t>(rows[index].values[0]) == keys[index],
+                    "catalog replay retains primary encounter order");
+        }
+    }
+
+    const auto duplicate = [&](const auto& keys, std::size_t position, std::int64_t value) {
+        auto state = catalog(keys);
+        auto encoded = take(encode_catalog(state));
+        auto& table = state.tables.at("keyed");
+        const auto delta_begin = encoded.size() - (keys.size() - base_rows) * row_bytes;
+        const auto key_begin = position < base_rows ? delta_begin - delta_count_bytes -
+                                                          base_rows * row_bytes + position * key_bytes
+                                                    : delta_begin + (position - base_rows) * row_bytes;
+        require(core::write_le<std::uint64_t>(encoded, key_begin + 1, std::bit_cast<std::uint64_t>(value))
+                    .has_value(),
+                "write one corrupt primary field at its canonical offset");
+        // A later malformed cell must not preempt the duplicate at its original key visit.
+        encoded.back() = std::byte{2};
+        table.delta.mutable_at(table.delta.size() - 1).values[1] = std::monostate{};
+        if (position < base_rows) {
+            auto changed = std::make_shared<ColumnSegment>(*table.base);
+            changed->columns[0][position] = value;
+            table.base = std::move(changed);
+        } else {
+            table.delta.mutable_at(position - base_rows).values[0] = value;
+        }
+        const auto rejected = [](const auto& result) {
+            return !result && result.error().code == ErrorCode::corruption &&
+                   result.error().message == "duplicate persisted PRIMARY KEY";
+        };
+        require(rejected(validate_catalog(state)) && rejected(encode_catalog(state)) &&
+                    rejected(decode_catalog(encoded)),
+                "a checked duplicate retains precedence over a later malformed cell");
+        encoded[key_begin] = std::byte{0xff};
+        const auto bad_tag = decode_catalog(encoded);
+        require(!bad_tag && bad_tag.error().code == ErrorCode::corruption &&
+                    bad_tag.error().message == "invalid persisted value tag",
+                "key lookup must not preempt the current cell's wire admission");
+    };
+    duplicate(increasing, 2, -3);
+    duplicate(increasing, 5, 5);
+    duplicate(increasing, 3, minimum);
+    duplicate(increasing, 5, 2);
+    duplicate(base_disorder, 5, minimum);
+    duplicate(delta_disorder, 5, 0);
+    duplicate(late_disorder, 5, 5);
+}
+
 void shared_delta_row_blocks() {
     using namespace glifistore;
     using namespace glifistore::detail;
@@ -713,6 +806,7 @@ int main() {
         narrow_updates();
         working_extent_publication();
         fixed_point_catalog_coordinates();
+        ordered_bigint_catalog_keys();
         shared_delta_row_blocks();
         std::cout << "catalog codec layout, truncation and constraint tests passed\n";
         return 0;

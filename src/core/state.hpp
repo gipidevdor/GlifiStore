@@ -119,7 +119,7 @@ struct TransactionState {
         std::shared_ptr<CatalogState> catalog;
         // Exact encoded extent of the validated working catalog.
         std::optional<std::size_t> validated_extent;
-        std::optional<FixedPointMutation> point_update{};
+        std::vector<FixedPointMutation> point_updates{};
         // An ascending primary-key witness belongs only to this private candidate.
         const Table* append_order_table{};
     };

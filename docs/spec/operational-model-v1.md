@@ -104,8 +104,10 @@ source line, allocation failure or memory-model interleaving has been verified.
 | Parallel engine experiment | [Parallel engine benchmark](models/parallel-engine-benchmark.md); `benchmarks/parallel_engine.cpp` |
 | Native SQL latency and process peak RSS | [RSS benchmark](models/select-rss-benchmark.md); `benchmarks/select_rss.cpp` |
 | Snapshot container, WAL and recovery | [Incremental page WAL](models/incremental-page-wal.md); `src/storage/snapshot_file.cpp` |
+| Fixed-width SQL point batches | [Point batches](models/fixed-width-point-batches.md); `src/core/database.cpp` |
 | Cached v2 page access, same-extent updates and point lookup | [Page commit model](models/same-extent-page-commit.md) |
 | Independent pager | [Storage/foundation](models/storage-foundation.md); `src/storage/pager/page_file.cpp` |
+| Buffer pool index and exact replacement | [Indexed buffer pool](models/buffer-pool-index.md); `src/storage/buffer/buffer_pool.cpp` |
 | Buffer pool, dirty state and page pins | [Storage/foundation](models/storage-foundation.md); `src/storage/buffer/buffer_pool.cpp` |
 | Slotted index leaves, branch pages and bounded tree lookup | [Leaf model](models/index-leaf-page.md), [branch and lookup model](models/index-branch-page.md); `src/storage/index/` |
 | Private recursive index insertion | [Insert planning](models/index-insert-planning.md); `src/storage/index/tree_insert.cpp` |
@@ -117,6 +119,7 @@ source line, allocation failure or memory-model interleaving has been verified.
 | Column/selection views | [Storage/foundation](models/storage-foundation.md); `include/glifistore/vector.hpp` |
 | Lexer, parser and AST ownership | [Frontend/tooling](models/frontend-tooling.md); `src/lexer/`, `src/parser/`, `include/glifistore/sql/` |
 | Binding, SQL coercion and relational execution | [Frontend/tooling](models/frontend-tooling.md); `src/execution/executor.cpp` |
+| Ordered BIGINT key validation | [Catalog keys](models/catalog-ordered-bigint-keys.md); `src/catalog/catalog_codec.cpp` |
 | Catalog binary codec | [Frontend/tooling](models/frontend-tooling.md); `src/catalog/catalog_codec.cpp` |
 | Prototype EBNF compiler and generated recognizer | [Frontend/tooling](models/frontend-tooling.md); `tools/grammar_compiler/` |
 | Official grammar provenance/structural auditor | [Frontend/tooling](models/frontend-tooling.md); `tools/sql_grammar_audit/`, `cmake/VerifySqlGrammar.cmake` |

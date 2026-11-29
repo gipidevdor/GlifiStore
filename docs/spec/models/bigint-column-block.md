@@ -75,11 +75,46 @@ payload integrity.
 | `Checked`, selection | Evaluate an inclusive signed lower and upper bound against valid lanes. Compare rank differences within the representable interval. Reversed bounds produce an empty set. | Four 64-bit words with original ordinals selected and all unused bits zero. |
 
 Encoded bit offsets fit a bounded `size_t` expression after admission.
-Bit-chunk reads and writes operate within individual bytes with no shift by
-64. Selection and access allocate nothing on success. All API calls are
+Packed reads and writes use shifts strictly below 64. Selection and access
+allocate nothing on success. All API calls are
 bounded and synchronous, with no internal retry, asynchronous work or I/O.
 Cancellation and file recovery belong to callers. Allocation of diagnostics
 follows the existing error interface.
+
+## Wide packed reads and exact full-range selection
+
+Status [I] implemented and locally exercised after prior review. The existing states, modes, errors,
+admission order and canonical bytes govern this refinement.
+
+- In admitted shape, a nonzero-width row begins inside the packed extent
+  and all its bits fit. A width-1 delta reads only its containing byte.
+  Wider rows read the low little-endian window with the existing bounded
+  codec when at least eight bytes remain. If fewer bytes remain,
+  assemble only that available suffix into the low word. Remove the initial
+  bit offset. Only when the admitted row crosses the low word, read the
+  ninth byte and shift it into the vacated high bits. Crossing entails a
+  nonzero bit offset and guarantees an in-bounds ninth byte. Mask to the
+  row width. Width 0 consumes no bytes; width 64 admits the whole word.
+- Range admission continues to reject reversed or disjoint bounds before
+  scanning. If the admitted interval covers the exact minimum and maximum
+  valid ranks, select every valid ordinal. For dense blocks construct the
+  row mask from the checked row count. For nullable blocks copy the
+  already-validated bitmap by its little-endian word order. Tail bits stay
+  zero. This is also the complete selection transition for constant blocks.
+  A partial range over width-1 deltas can match only zeroes or only ones.
+  Ordinals in the packed delta bitmap are the same as validity positions.
+  Intersect validity with the delta bitmap when matching ones and with its
+  complement when matching zeroes, keeping every unused bit zero.
+  Every other range continues to compare individual valid deltas and
+  accumulates the boolean comparison into its output bit.
+- No new allocations, ownership, mutable state or unchecked reads enter
+  validation, random access or filtering. A full-size word load cannot
+  extend past the input, even when the borrowed block terminates at its last
+  logical byte or starts at an unaligned address. Encoding retains the
+  existing bytewise writer.
+- Refinement compares scalar results and diagnostics at every bit width,
+  offset and bitmap boundary. Matched native measurements must show a
+  benefit on a declared bounded workload before default admission.
 
 ## Refinement witnesses
 

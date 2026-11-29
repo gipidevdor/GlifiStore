@@ -161,26 +161,66 @@ void fixed_width_point_commits(const Scratch& scratch) {
 
         auto stale = take(database.begin_transaction());
         take(stale.execute("UPDATE z_entries SET value = value + 1 WHERE id = 2"));
+        take(stale.execute("UPDATE z_entries SET value = value + 2 WHERE id = 1"));
         take(database.execute("INSERT INTO a_prefix VALUES (2, 19), (3, 29)"));
         success(stale.commit());
         require(scalar(database, "SELECT COUNT(*) FROM a_prefix") == 3 &&
-                    scalar(database, "SELECT value FROM z_entries WHERE id = 2") == 21,
-                "unrelated growth shifts the payload layout before merging the staged write");
+                    scalar(database, "SELECT value FROM z_entries WHERE id = 2") == 21 &&
+                    scalar(database, "SELECT value FROM z_entries WHERE id = 1") == 19,
+                "unrelated growth shifts the payload layout before merging the staged batch");
 
         auto multiple = take(database.begin_transaction());
-        take(multiple.execute("UPDATE z_entries SET value = 30 WHERE id = 1"));
+        take(multiple.execute("UPDATE z_entries SET value = 28 WHERE id = 1"));
+        take(multiple.execute("UPDATE a_prefix SET value = 10 WHERE id = 1"));
         take(multiple.execute("UPDATE z_entries SET value = 40 WHERE id = 2"));
+        take(multiple.execute("UPDATE z_entries SET value = value + 2 WHERE id = 1"));
+        take(multiple.execute("UPDATE a_prefix SET value = 9 WHERE id = 1"));
+        require(!multiple.execute("UPDATE z_entries SET value = 1 / 0 WHERE id = 2") &&
+                    scalar(multiple, "SELECT value FROM z_entries WHERE id = 1") == 30 &&
+                    scalar(multiple, "SELECT value FROM z_entries WHERE id = 2") == 40,
+                "repeated edits use the last private value and survive a failed subsequent statement");
         success(multiple.commit());
+        auto abandoned = take(database.begin_transaction());
+        take(abandoned.execute("UPDATE a_prefix SET value = 10 WHERE id = 1"));
+        take(abandoned.execute("UPDATE z_entries SET value = 100 WHERE id = 2"));
+        abandoned.rollback();
     }
     auto reopened = take(Database::open(path));
     require(scalar(reopened, "SELECT value FROM z_entries WHERE id = 1") == 30 &&
-                scalar(reopened, "SELECT value FROM z_entries WHERE id = 2") == 40,
-            "point, merged and multi-statement commits reopen with exact values");
+                scalar(reopened, "SELECT value FROM z_entries WHERE id = 2") == 40 &&
+                scalar(reopened, "SELECT value FROM a_prefix WHERE id = 1") == 9,
+            "both tables reopen with exact values after coalescing, stale merge and rollback");
     require(take(reopened.execute("UPDATE z_entries SET value = 41 WHERE id = 2")).affected_rows == 1 &&
                 take(reopened.execute("UPDATE z_entries SET value = 42 WHERE id = 3")).affected_rows == 0,
             "reopened point metadata supports hits and ordinary handling of misses");
     require(scalar(reopened, "SELECT value FROM z_entries WHERE id = 2") == 41,
             "reopened point update preserves its exact target");
+}
+
+void point_batch_limit_falls_back(const Scratch& scratch) {
+    using namespace glifistore;
+    const auto path = scratch.directory / "point-limit.gsdb";
+    constexpr auto row_count = std::int64_t{19};
+    {
+        auto database = take(Database::open(path));
+        take(database.execute("CREATE TABLE entries (id BIGINT PRIMARY KEY, value BIGINT NOT NULL)"));
+        std::string sql = "INSERT INTO entries VALUES (1, 0)";
+        for (std::int64_t id = 2; id <= row_count; ++id) {
+            sql += ", (" + std::to_string(id) + ", 0)";
+        }
+        take(database.execute(sql));
+        auto transaction = take(database.begin_transaction());
+        for (std::int64_t id = 1; id <= row_count; ++id) {
+            const std::array<Value, 1> parameter{id};
+            require(take(transaction.execute("UPDATE entries SET value = id WHERE id = ?", parameter))
+                            .affected_rows == 1,
+                    "every distinct write passes fixed-width admission or ordinary fallback");
+        }
+        success(transaction.commit());
+    }
+    auto reopened = take(Database::open(path));
+    require(scalar(reopened, "SELECT SUM(value) FROM entries") == row_count * (row_count + 1) / 2,
+            "ordinary fallback before commit preserves every preceding point");
 }
 
 void blocked_rows_survive_consolidation(const Scratch& scratch) {
@@ -547,6 +587,7 @@ int main() {
         disjoint_same_snapshot(":memory:");
         disjoint_same_snapshot(scratch.directory / "disjoint.gsdb");
         fixed_width_point_commits(scratch);
+        point_batch_limit_falls_back(scratch);
         blocked_rows_survive_consolidation(scratch);
         validated_appends_reopen_and_merge(scratch);
         validated_appends_with_base();

@@ -11,6 +11,7 @@
 #include <limits>
 #include <memory>
 #include <mutex>
+#include <new>
 #include <optional>
 #include <thread>
 #include <utility>
@@ -86,6 +87,75 @@ storage::SnapshotPatch fixed_patch(std::size_t offset, std::uint64_t before, std
     return patch;
 }
 
+constexpr std::size_t kMaximumPointEdits = 16;
+
+[[nodiscard]] Result<void> commit_points(storage::SnapshotFile& file, std::uint64_t generation,
+                                         std::uint64_t target_generation,
+                                         std::span<const detail::FixedPointMutation> edits) {
+    const auto generation_patch =
+        fixed_patch(detail::kCatalogGenerationOffset, generation, target_generation);
+    const auto as_patch = [](const detail::FixedPointMutation& point) {
+        return fixed_patch(point.offset, std::bit_cast<std::uint64_t>(point.before),
+                           std::bit_cast<std::uint64_t>(point.after));
+    };
+    if (edits.size() == 1) {
+        const std::array patches{generation_patch, as_patch(edits.front())};
+        return file.commit_fixed(patches, target_generation);
+    }
+
+    std::vector<std::array<std::byte, storage::kSnapshotPageBytes>> images;
+    std::vector<storage::SnapshotPageUpdate> updates;
+    try {
+        auto layout = file.layout();
+        if (!layout) {
+            return std::unexpected(std::move(layout.error()));
+        }
+        constexpr auto page_bytes = storage::kSnapshotPageBytes;
+        const auto pages = 1 + edits.size() * 2;
+        images.reserve(pages);
+        updates.reserve(pages);
+        const auto prepare = [&](const storage::SnapshotPatch& patch) -> Result<void> {
+            if (patch.offset > layout->payload_bytes ||
+                patch.before.size() > layout->payload_bytes - patch.offset) {
+                return std::unexpected(
+                    Error{ErrorCode::conflict, "point edit is outside the cached snapshot"});
+            }
+            for (std::size_t index = 0; index < patch.before.size();) {
+                const auto offset = patch.offset + index;
+                const auto page = offset / page_bytes;
+                const auto local = offset % page_bytes;
+                const auto count = std::min(patch.before.size() - index, page_bytes - local);
+                if (updates.empty() || updates.back().index != page) {
+                    auto& image = images.emplace_back();
+                    if (auto read = file.read_page(page, generation, image); !read) {
+                        return read;
+                    }
+                    updates.push_back({page, image});
+                }
+                auto bytes = std::span(images.back()).subspan(local, count);
+                if (!std::ranges::equal(bytes, std::span(patch.before).subspan(index, count))) {
+                    return std::unexpected(
+                        Error{ErrorCode::conflict, "snapshot patch expected bytes differ"});
+                }
+                std::ranges::copy(std::span(patch.after).subspan(index, count), bytes.begin());
+                index += count;
+            }
+            return {};
+        };
+        if (auto prepared = prepare(generation_patch); !prepared) {
+            return prepared;
+        }
+        for (const auto& edit : edits) {
+            if (auto prepared = prepare(as_patch(edit)); !prepared) {
+                return prepared;
+            }
+        }
+    } catch (const std::bad_alloc&) {
+        return std::unexpected(Error{ErrorCode::limit, "insufficient memory to stage point edit pages"});
+    }
+    return file.commit_page_images(updates, target_generation);
+}
+
 [[nodiscard]] Result<void> publish(detail::TransactionState& transaction) {
     const auto owner = transaction.database;
     auto& database = *owner;
@@ -114,7 +184,8 @@ storage::SnapshotPatch fixed_patch(std::size_t offset, std::uint64_t before, std
     auto& working = *transaction.working;
     auto merged = unchanged ? working.catalog : std::make_shared<detail::CatalogState>(*current);
     const auto validated_extent = unchanged ? working.validated_extent : std::nullopt;
-    const auto* point = unchanged && working.point_update ? &*working.point_update : nullptr;
+    const auto points = unchanged ? std::span<const detail::FixedPointMutation>{working.point_updates}
+                                  : std::span<const detail::FixedPointMutation>{};
     if (!unchanged) {
         for (const auto& name : transaction.written_tables) {
             const auto source = transaction.working->catalog->tables.find(name);
@@ -139,7 +210,7 @@ storage::SnapshotPatch fixed_patch(std::size_t offset, std::uint64_t before, std
         metadata.revisions[index].first->revision = merged->generation;
     }
     std::vector<std::byte> encoded;
-    if (database.file && !point) {
+    if (database.file && points.empty()) {
         auto payload = detail::encode_indexed_catalog(*merged, validated_extent);
         if (!payload) {
             return std::unexpected(std::move(payload.error()));
@@ -162,15 +233,10 @@ storage::SnapshotPatch fixed_patch(std::size_t offset, std::uint64_t before, std
     }
     if (database.file) {
         const auto committed = [&]() -> Result<void> {
-            if (!point) {
+            if (points.empty()) {
                 return database.file->commit_owned(storage::Snapshot{merged->generation, std::move(encoded)});
             }
-            const std::array edits{
-                fixed_patch(detail::kCatalogGenerationOffset, current->generation, merged->generation),
-                fixed_patch(point->offset, std::bit_cast<std::uint64_t>(point->before),
-                            std::bit_cast<std::uint64_t>(point->after)),
-            };
-            return database.file->commit_fixed(edits, merged->generation);
+            return commit_points(*database.file, current->generation, merged->generation, points);
         }();
         if (!committed) {
             if (committed.error().code == ErrorCode::indeterminate) {
@@ -233,10 +299,61 @@ storage::SnapshotPatch fixed_patch(std::size_t offset, std::uint64_t before, std
     }
     table.fixed_point_layout.reset();
     working.validated_extent = *extent;
-    working.point_update.reset();
+    working.point_updates.clear();
     working.append_order_table = &table;
     QueryResult result;
     result.affected_rows = rows.size();
+    return result;
+}
+
+[[nodiscard]] Result<std::optional<QueryResult>> stage_point(detail::TransactionState& transaction,
+                                                             const detail::CatalogState& visible,
+                                                             const sql::Update& update,
+                                                             std::span<const Value> parameters) {
+    if (!transaction.database->file || (transaction.working && transaction.working->point_updates.empty())) {
+        return std::nullopt;
+    }
+    const auto found = visible.tables.find(update.table);
+    if (found == visible.tables.end()) {
+        return std::nullopt;
+    }
+    auto edit = detail::prepare_fixed_point(found->second, update, parameters);
+    if (!edit) {
+        return std::unexpected(std::move(edit.error()));
+    }
+    if (!*edit) {
+        return std::nullopt;
+    }
+    const auto& point = **edit;
+    auto points =
+        transaction.working ? transaction.working->point_updates : std::vector<detail::FixedPointMutation>{};
+    const auto existing =
+        std::ranges::lower_bound(points, point.offset, {}, &detail::FixedPointMutation::offset);
+    if (existing != points.end() && existing->offset == point.offset) {
+        existing->after = point.after;
+    } else {
+        if (points.size() == kMaximumPointEdits) {
+            return std::nullopt;
+        }
+        points.insert(existing, point);
+    }
+
+    auto candidate =
+        transaction.working ? transaction.working->catalog : std::make_shared<detail::CatalogState>(visible);
+    auto& delta = candidate->tables.find(found->first)->second.delta;
+    const auto [entry, inserted] = transaction.written_tables.insert(found->first);
+    try {
+        std::get<std::int64_t>(delta.mutable_at(point.row).values[point.column]) = point.after;
+    } catch (...) {
+        if (inserted) {
+            transaction.written_tables.erase(entry);
+        }
+        throw;
+    }
+    transaction.working.emplace(
+        detail::TransactionState::WorkingCatalog{std::move(candidate), std::nullopt, std::move(points)});
+    QueryResult result;
+    result.affected_rows = 1;
     return result;
 }
 
@@ -276,42 +393,29 @@ storage::SnapshotPatch fixed_patch(std::size_t offset, std::uint64_t before, std
             return std::move(**appended);
         }
     }
-    std::optional<detail::FixedPointMutation> point;
-    if (const auto* update = std::get_if<sql::Update>(&*statement);
-        update && transaction->database->file && !transaction->working) {
-        if (const auto found = visible.tables.find(table); found != visible.tables.end()) {
-            auto prepared = detail::prepare_fixed_point(found->second, *update, parameters);
-            if (!prepared) {
-                return std::unexpected(std::move(prepared.error()));
-            }
-            point = std::move(*prepared);
+    if (const auto* update = std::get_if<sql::Update>(&*statement)) {
+        auto staged = stage_point(*transaction, visible, *update, parameters);
+        if (!staged) {
+            return std::unexpected(std::move(staged.error()));
+        }
+        if (*staged) {
+            return std::move(**staged);
         }
     }
+
     // A failed statement leaves both the snapshot and earlier successful statements untouched.
     auto candidate = std::make_shared<detail::CatalogState>(visible);
-    Result<QueryResult> result;
-    std::optional<std::size_t> extent;
-    if (point) {
-        auto& value =
-            candidate->tables.find(table)->second.delta.mutable_at(point->row).values[point->column];
-        value = point->after;
-        result->affected_rows = 1;
-    } else {
-        result = detail::run_statement(*candidate, *statement, parameters);
-        if (!result) {
-            return result;
-        }
-        auto valid = detail::validate_catalog(*candidate);
-        if (!valid) {
-            return std::unexpected(std::move(valid.error()));
-        }
-        extent = *valid;
+    auto result = detail::run_statement(*candidate, *statement, parameters);
+    if (!result) {
+        return result;
     }
-    // written_tables is a subset of the already admitted observed_tables. Allocate its
-    // node before installing the successful candidate, preserving statement atomicity.
+    auto valid = detail::validate_catalog(*candidate);
+    if (!valid) {
+        return std::unexpected(std::move(valid.error()));
+    }
+    // Allocate the write-set entry before installing the successful candidate.
     transaction->written_tables.insert(table);
-    transaction->working.emplace(
-        detail::TransactionState::WorkingCatalog{std::move(candidate), extent, std::move(point)});
+    transaction->working.emplace(detail::TransactionState::WorkingCatalog{std::move(candidate), *valid});
     return result;
 }
 

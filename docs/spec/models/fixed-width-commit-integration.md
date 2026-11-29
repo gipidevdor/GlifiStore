@@ -15,15 +15,15 @@ view is acquired while staging. The candidate shares [delta directories](delta-r
 then detaches the block containing the edited row.
 
 The two preparation modes are the complete v2 encode and a fixed-width edit on
-the existing v2 payload. Raw storage, memory databases, a transaction with
-earlier successful writes, and ineligible SQL use the existing complete path.
+the existing v2 payload. Raw storage, memory databases and ineligible SQL use the existing complete path.
+A file transaction with eligible prior point edits can use [bounded batches](fixed-width-point-batches.md).
 The fixed-width SQL mode is admitted only by the reviewed catalog and expression
 guards. Readers of either mode continue to retain immutable owning catalogs.
 
 | Transition | Guard, action and outcome |
 | --- | --- |
 | visible → candidate with edit | File transaction has no working catalog, a single statement matches the fixed-width path, and its key and expression evaluate to an admitted row/value. Copy the visible catalog's table entries, detach the affected delta block and replace the checked cell. Install the descriptor after write-set admission. |
-| visible → candidate without edit | Any ineligible shape uses the ordinary evaluator and complete catalog validation. A subsequent successful mutation replaces the descriptor with an ordinary candidate. Failed statements preserve the previous working owner and descriptor. |
+| visible → candidate without edit | Any ineligible shape uses the ordinary evaluator and complete catalog validation. A subsequent successful mutation outside the [point-batch contract](fixed-width-point-batches.md) replaces the descriptor with an ordinary candidate. Failed statements preserve the previous working owner and descriptor. |
 | candidate → rejected | Under the commit mutex, check database health, observed table revisions and generation exhaustion before effects. Existing failure outcomes and terminal conflict rules apply. |
 | candidate with edit → prepared edit | Current generation equals the transaction snapshot generation. Bind canonical little-endian replacements for catalog generation and the selected cell. Prepare the next immutable catalog publication before entering storage. |
 | candidate → prepared complete | Catalog generations differ and dependency checks allow a merge, or the candidate has no edit. Encode the merged catalog and refresh its layout offsets. No earlier offset survives a merge as authority. Prepare catalog publication as before. |

@@ -48,19 +48,30 @@ bool block_present(std::span<const std::byte> validity, std::size_t row) noexcep
     return validity.empty() || (std::to_integer<unsigned>(validity[row / 8]) & (1U << (row % 8))) != 0;
 }
 
-std::uint64_t read_delta(std::span<const std::byte> packed, std::size_t row, unsigned width) noexcept {
-    const auto start = row * width;
-    std::uint64_t value = 0;
-    for (unsigned consumed = 0; consumed < width;) {
-        const auto bit = start + consumed;
-        const auto shift = static_cast<unsigned>(bit % 8);
-        const auto chunk = std::min(width - consumed, 8U - shift);
-        const auto mask = (1U << chunk) - 1U;
-        const auto byte = std::to_integer<unsigned>(packed[bit / 8]);
-        value |= static_cast<std::uint64_t>((byte >> shift) & mask) << consumed;
-        consumed += chunk;
+std::uint64_t read_word_prefix(std::span<const std::byte> bytes) noexcept {
+    if (bytes.size() >= sizeof(std::uint64_t)) {
+        return core::read_le<std::uint64_t>(bytes.first<sizeof(std::uint64_t)>());
     }
-    return value;
+    std::uint64_t word = 0;
+    for (std::size_t i = 0; i < bytes.size(); ++i) {
+        word |= static_cast<std::uint64_t>(std::to_integer<unsigned>(bytes[i])) << (8 * i);
+    }
+    return word;
+}
+
+std::uint64_t read_delta(std::span<const std::byte> packed, std::size_t row, unsigned width) noexcept {
+    if (width <= 1) {
+        return width == 0 ? 0 : (std::to_integer<unsigned>(packed[row / 8]) >> (row % 8)) & 1U;
+    }
+    const auto start = row * width;
+    const auto shift = static_cast<unsigned>(start % 8);
+    const auto bytes = packed.subspan(start / 8);
+    auto value = read_word_prefix(bytes) >> shift;
+    if (width > 64U - shift) {
+        // The admitted row crosses the word, so its ninth byte exists and shift is nonzero.
+        value |= static_cast<std::uint64_t>(std::to_integer<unsigned>(bytes[8])) << (64U - shift);
+    }
+    return value & (std::numeric_limits<std::uint64_t>::max() >> (64U - width));
 }
 
 void write_delta(std::span<std::byte> packed, std::size_t row, unsigned width, std::uint64_t value) noexcept {
@@ -202,7 +213,7 @@ Result<std::optional<std::int64_t>> BigintColumnBlockView::value_at(std::size_t 
     if (!block_present(validity_, row)) {
         return std::nullopt;
     }
-    return from_rank(base_ + read_delta(deltas_, row, width_));
+    return from_rank(width_ == 0 ? base_ : base_ + read_delta(deltas_, row, width_));
 }
 
 BigintBlockSelection BigintColumnBlockView::select_inclusive(std::int64_t lower,
@@ -218,12 +229,35 @@ BigintBlockSelection BigintColumnBlockView::select_inclusive(std::int64_t lower,
     if (lower_delta > greatest_delta_) {
         return selection;
     }
+    const bool full_range = lower_delta == 0 && upper_delta >= greatest_delta_;
+    if (full_range || width_ == 1) {
+        if (validity_.empty()) {
+            const auto words = rows_ / 64;
+            std::fill_n(selection.begin(), words, std::numeric_limits<std::uint64_t>::max());
+            if (const auto tail = rows_ % 64; tail != 0) {
+                selection[words] = (std::uint64_t{1} << tail) - 1;
+            }
+        } else {
+            auto bytes = validity_;
+            for (std::size_t word = 0; !bytes.empty(); ++word) {
+                selection[word] = read_word_prefix(bytes);
+                bytes = bytes.subspan(std::min(bytes.size(), sizeof(std::uint64_t)));
+            }
+        }
+        if (!full_range) {
+            // One packed bit per row. The validity mask also clears the unused tail bits.
+            for (std::size_t byte = 0; byte < deltas_.size(); byte += sizeof(std::uint64_t)) {
+                const auto bits = read_word_prefix(deltas_.subspan(byte));
+                selection[byte / sizeof(std::uint64_t)] &= lower_delta == 0 ? ~bits : bits;
+            }
+        }
+        return selection;
+    }
     for (std::size_t row = 0; row < rows_; ++row) {
         if (block_present(validity_, row)) {
             const auto delta = read_delta(deltas_, row, width_);
-            if (lower_delta <= delta && delta <= upper_delta) {
-                selection[row / 64] |= std::uint64_t{1} << (row % 64);
-            }
+            const auto selected = static_cast<std::uint64_t>(lower_delta <= delta && delta <= upper_delta);
+            selection[row / 64] |= selected << (row % 64);
         }
     }
     return selection;

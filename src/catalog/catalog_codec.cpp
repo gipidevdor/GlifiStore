@@ -264,12 +264,58 @@ struct KeyEqual {
     }
 };
 
-template <typename Key, typename Hash, typename Equal>
-void check_key(std::unordered_set<Key, Hash, Equal>& keys, const Value& value) {
-    if (!keys.insert(value).second) {
-        fail("duplicate persisted PRIMARY KEY");
+template <bool Borrow> class PrimaryKeys {
+    using Set = std::conditional_t<Borrow, std::unordered_set<BorrowedKey, KeyHash, KeyEqual>,
+                                   std::unordered_set<Value>>;
+
+  public:
+    PrimaryKeys(const Table& table, std::optional<std::size_t> primary)
+        : ordered_column_(primary && table.columns[*primary].type == SqlType::bigint ? primary
+                                                                                     : std::nullopt) {}
+
+    // The current cell has passed schema admission. Its earlier keys are already in the catalog
+    // or, while decoding the base, in the column under construction.
+    void check(const Value& value, const Table& table, std::span<const Value> decoding_base = {}) {
+        if (ordered_column_) {
+            const auto key = std::get<std::int64_t>(value);
+            if (!last_ || key > *last_) {
+                last_ = key;
+                ++prefix_size_;
+                return;
+            }
+            if (key == *last_) {
+                fail("duplicate persisted PRIMARY KEY");
+            }
+            replay(table, decoding_base);
+            ordered_column_.reset();
+        }
+        if (!keys_.insert(value).second) {
+            fail("duplicate persisted PRIMARY KEY");
+        }
     }
-}
+
+    [[nodiscard]] bool ordered() const noexcept {
+        return ordered_column_.has_value();
+    }
+
+  private:
+    void replay(const Table& table, std::span<const Value> decoding_base) {
+        const auto column = *ordered_column_;
+        const auto base = table.base ? std::span<const Value>(table.base->columns[column]) : decoding_base;
+        const auto base_prefix = std::min(base.size(), prefix_size_);
+        for (const auto& value : base.first(base_prefix)) {
+            keys_.insert(value);
+        }
+        for (std::size_t row = 0; row < prefix_size_ - base_prefix; ++row) {
+            keys_.insert(table.delta[row].values[column]);
+        }
+    }
+
+    Set keys_;
+    std::optional<std::size_t> ordered_column_;
+    std::optional<std::int64_t> last_;
+    std::size_t prefix_size_ = 0;
+};
 
 std::optional<FixedPointLayout> point_layout(const Table& table, std::optional<std::size_t> primary,
                                              std::size_t row_begin) {
@@ -285,18 +331,6 @@ std::optional<FixedPointLayout> point_layout(const Table& table, std::optional<s
         return std::nullopt;
     }
     return FixedPointLayout{row_begin, *stride, *primary};
-}
-
-void observe_point_key(std::optional<FixedPointLayout>& layout, std::optional<std::int64_t>& previous,
-                       const Value& value) {
-    if (layout) {
-        const auto key = std::get<std::int64_t>(value);
-        if (previous && *previous >= key) {
-            layout.reset();
-        } else {
-            previous = key;
-        }
-    }
 }
 
 template <bool Emit>
@@ -332,8 +366,8 @@ template <bool Emit>
                 writer.integer((column.primary_key ? 1 : 0) | (column.nullable ? 2 : 0), 1);
                 writer.integer(column.max_length, 4);
             }
-            // These cells belong to the stable input catalog for the lifetime of the key set.
-            std::unordered_set<BorrowedKey, KeyHash, KeyEqual> keys;
+            // Any fallback membership borrows from the stable catalog for this traversal.
+            PrimaryKeys<true> keys(table, primary);
             writer.integer(base_rows, 8);
             if (table.base) {
                 for (std::size_t column_index = 0; column_index < table.columns.size(); ++column_index) {
@@ -344,15 +378,14 @@ template <bool Emit>
                     for (const auto& value : column) {
                         check_value(value, table.columns[column_index]);
                         if (primary && *primary == column_index) {
-                            check_key(keys, value);
+                            keys.check(value, table);
                         }
                         writer.value(value);
                     }
                 }
             }
             writer.integer(table.delta.size(), 8);
-            auto layout = layouts.empty() ? std::nullopt : point_layout(table, primary, writer.size());
-            std::optional<std::int64_t> previous_key;
+            const auto row_begin = writer.size();
             for (const auto& row : table.delta.view()) {
                 if (row.values.size() != table.columns.size()) {
                     fail("invalid delta record dimensions");
@@ -360,14 +393,14 @@ template <bool Emit>
                 for (std::size_t index = 0; index < row.values.size(); ++index) {
                     check_value(row.values[index], table.columns[index]);
                     if (primary && *primary == index) {
-                        check_key(keys, row.values[index]);
-                        observe_point_key(layout, previous_key, row.values[index]);
+                        keys.check(row.values[index], table);
                     }
                     writer.value(row.values[index]);
                 }
             }
             if (!layouts.empty()) {
-                layouts[table_index++] = layout;
+                layouts[table_index++] =
+                    keys.ordered() ? point_layout(table, primary, row_begin) : std::nullopt;
             }
         }
         return {};
@@ -477,7 +510,7 @@ encode_indexed_catalog(CatalogState& state, std::optional<std::size_t> capacity_
             if (row_bytes == 0) {
                 fail("invalid minimum catalog row width");
             }
-            std::unordered_set<Value> keys;
+            PrimaryKeys<false> keys(table, primary);
             const auto base_rows = reader.integer(8);
             if (base_rows > kMaxRows || (base_rows != 0 && table.storage == StorageMode::row)) {
                 fail("invalid base column segment size");
@@ -500,7 +533,7 @@ encode_indexed_catalog(CatalogState& state, std::optional<std::size_t> capacity_
                         auto value = reader.value();
                         check_value(value, table.columns[column]);
                         if (primary && *primary == column) {
-                            check_key(keys, value);
+                            keys.check(value, table, segment->columns[column]);
                         }
                         if (bounds) {
                             bounds->include(value);
@@ -518,8 +551,7 @@ encode_indexed_catalog(CatalogState& state, std::optional<std::size_t> capacity_
             if (delta_rows > reader.remaining() / row_bytes) {
                 fail("truncated delta records");
             }
-            table.fixed_point_layout = point_layout(table, primary, reader.position());
-            std::optional<std::int64_t> previous_key;
+            const auto row_begin = reader.position();
             table.delta.reserve(static_cast<std::size_t>(delta_rows));
             for (std::size_t row = 0; row < delta_rows; ++row) {
                 Row record;
@@ -528,12 +560,14 @@ encode_indexed_catalog(CatalogState& state, std::optional<std::size_t> capacity_
                     auto value = reader.value();
                     check_value(value, table.columns[column]);
                     if (primary && *primary == column) {
-                        check_key(keys, value);
-                        observe_point_key(table.fixed_point_layout, previous_key, value);
+                        keys.check(value, table);
                     }
                     record.values.push_back(std::move(value));
                 }
                 table.delta.push_back(std::move(record));
+            }
+            if (keys.ordered()) {
+                table.fixed_point_layout = point_layout(table, primary, row_begin);
             }
             if (!state.tables.emplace(std::move(name), std::move(table)).second) {
                 fail("duplicate persisted table name");

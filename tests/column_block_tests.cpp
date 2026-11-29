@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <iostream>
 #include <limits>
+#include <memory>
 #include <optional>
 #include <span>
 #include <stdexcept>
@@ -171,6 +172,58 @@ void maximum_block_and_admission() {
                  ErrorCode::invalid_argument, "set input bitmap padding rejected");
 }
 
+void unaligned_exact_extent_at_word_boundaries() {
+    constexpr auto sign_bit = std::uint64_t{1} << 63;
+    constexpr std::array counts{2U,  3U,   4U,   5U,   6U,   7U,   8U,   9U,   63U, 64U,
+                                65U, 127U, 128U, 129U, 191U, 192U, 193U, 255U, 256U};
+    for (unsigned width = 0; width <= 64; ++width) {
+        const auto mask = std::numeric_limits<std::uint64_t>::max() >> (width == 0 ? 0 : 64 - width);
+        for (const auto count : counts) {
+            std::array<std::int64_t, kBigintColumnBlockRows> values{};
+            BigintBlockSelection dense{};
+            BigintBlockSelection validity{};
+            for (std::size_t row = 0; row < count; ++row) {
+                auto delta = width == 0 ? 0 : (row * 0x9e37'79b9'7f4a'7c15ULL) & mask;
+                if (width != 0 && row == 1) {
+                    delta = mask;
+                }
+                values[row] = delta < sign_bit ? kMin + static_cast<std::int64_t>(delta)
+                                               : static_cast<std::int64_t>(delta - sign_bit);
+                const auto bit = std::uint64_t{1} << (row % 64);
+                dense[row / 64] |= bit;
+                if (row % 3 != 2) {
+                    validity[row / 64] |= bit;
+                }
+            }
+
+            const auto input = std::span{values}.first(count);
+            const auto words = std::span<const std::uint64_t>{validity}.first((count + 63) / 64);
+            for (const auto bits : {std::span<const std::uint64_t>{}, words}) {
+                const auto encoded = take(encode_bigint_column_block({input, bits}));
+                const auto storage = std::make_unique_for_overwrite<std::byte[]>(encoded.size() + 1);
+                const std::span shifted{storage.get() + 1, encoded.size()};
+                std::ranges::copy(encoded, shifted.begin());
+                const auto view = take(BigintColumnBlockView::open(shifted));
+                require(view.select_inclusive(kMin, kMax) == (bits.empty() ? dense : validity),
+                        "wide mask preserves valid ordinals at every checked word boundary");
+                BigintBlockSelection zeroes{};
+                for (std::size_t row = 0; row < count; ++row) {
+                    const auto expected = valid(bits, row) ? std::optional{values[row]} : std::nullopt;
+                    require(take(view.value_at(row)) == expected,
+                            "unaligned word and exact-length tail reads match scalar values");
+                    if (expected == kMin) {
+                        zeroes[row / 64] |= std::uint64_t{1} << (row % 64);
+                    }
+                }
+                if (width == 1) {
+                    require(view.select_inclusive(kMin, kMin) == zeroes,
+                            "single-bit complement preserves NULLs and padding at exact extent");
+                }
+            }
+        }
+    }
+}
+
 void malformed_block_rejection() {
     for (std::size_t length = 0; length < kGolden.size(); ++length) {
         expect_error(BigintColumnBlockView::open(std::span{kGolden}.first(length)), ErrorCode::corruption,
@@ -221,6 +274,7 @@ int main() {
         canonical_golden_and_null_lanes();
         all_widths_and_bitmap_word_boundaries();
         maximum_block_and_admission();
+        unaligned_exact_extent_at_word_boundaries();
         malformed_block_rejection();
         std::cout << "BIGINT column blocks passed canonical bytes, 65 widths, nullable range and corruption "
                      "checks\n";

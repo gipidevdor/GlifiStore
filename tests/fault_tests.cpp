@@ -518,6 +518,78 @@ void fixed_width_point_recovery(const Scratch& scratch) {
               << ", verified exact complete-encode payload after apply failure\n";
 }
 
+void point_batch_recovery(const Scratch& scratch) {
+    using glifistore::Database;
+    current_case = "fixed-width point batch recovery";
+    const auto seed = scratch.path("point-batch-seed");
+    const auto oracle = scratch.path("point-batch-complete-encode");
+    const auto path = scratch.path("point-batch-interrupted");
+    constexpr std::size_t kRows = 2000;
+    constexpr std::size_t kStride = 18;
+    {
+        auto database = take(Database::open(seed));
+        take(database.execute("CREATE TABLE entries (id BIGINT PRIMARY KEY, value BIGINT NOT NULL)"));
+        std::string sql = "INSERT INTO entries VALUES (1, 0)";
+        for (std::size_t id = 2; id <= kRows; ++id) {
+            sql += ", (" + std::to_string(id) + ", 0)";
+        }
+        take(database.execute(sql));
+    }
+    const auto old = raw_snapshot(seed);
+    require(old.payload.size() >= kRows * kStride, "row suffix fits payload");
+    const auto row_start = old.payload.size() - kRows * kStride;
+    std::size_t crossing = 0;
+    for (std::size_t index = 0; index + 1 < kRows; ++index) {
+        const auto offset = row_start + index * kStride + 10;
+        if (offset % kPageBytes > kPageBytes - 8) {
+            crossing = index + 1;
+            break;
+        }
+    }
+    require(crossing != 0, "a fixed-width value straddles two pages");
+    const auto first = std::to_string(crossing);
+    const auto last = std::to_string(kRows);
+    copy_pair(seed, oracle);
+    {
+        auto database = take(Database::open(oracle));
+        take(database.execute("UPDATE entries SET value = -99 WHERE id = " + first + " OR id = " + last));
+    }
+    const auto expected = raw_snapshot(oracle);
+
+    const auto commit_batch = [&](Trace& trace) -> glifistore::Result<void> {
+        auto database = take(Database::open(path));
+        auto transaction = take(database.begin_transaction());
+        take(transaction.execute("UPDATE entries SET value = -98 WHERE id = " + first));
+        take(transaction.execute("UPDATE entries SET value = -99 WHERE id = " + last));
+        take(transaction.execute("UPDATE entries SET value = value - 1 WHERE id = " + first));
+        fault::Observer observer{&trace, Trace::observe};
+        const fault::ObserverScope scope(observer);
+        return transaction.commit();
+    };
+    copy_pair(seed, path);
+    Trace recorded;
+    success(commit_batch(recorded));
+    require(!recorded.overflow && same(raw_snapshot(path), expected),
+            "coalesced batch with a straddled field equals the complete canonical encoder");
+
+    const auto events = std::span(recorded.events).first(recorded.count);
+    const auto first_apply = std::ranges::find_if(events, [](const Record& event) {
+        return !event.wal && event.operation == fault::Operation::write &&
+               event.boundary == fault::Boundary::before && event.offset >= kDataOffset;
+    });
+    require(first_apply != events.end(), "batch applies main images after WAL sync");
+    copy_pair(seed, path);
+    Trace interrupted;
+    interrupted.target = static_cast<std::size_t>(first_apply - events.begin());
+    interrupted.action = Action::prefix_io;
+    interrupted.prefix = 9;
+    const auto failure = commit_batch(interrupted);
+    require(interrupted.fired && !failure && failure.error().code == ErrorCode::indeterminate,
+            "partial point batch apply leaves an indeterminate commit");
+    static_cast<void>(verify_raw(path, old, expected, Expected::next));
+    std::cout << "Fixed-width point batch recovery matched the complete encoder after a partial write\n";
+}
+
 void run_recovery(const std::filesystem::path& path, Trace& trace) {
     fault::Observer observer{&trace, Trace::observe};
     glifistore::Result<std::unique_ptr<SnapshotFile>> result;
@@ -1064,6 +1136,7 @@ int main(int argc, char** argv) {
         commit_campaign(executable, scratch, raw_scenario(scratch, "empty", true), counts);
         commit_campaign(executable, scratch, database_scenario(scratch), counts);
         fixed_width_point_recovery(scratch);
+        point_batch_recovery(scratch);
         degraded_root_cuts(scratch);
         recovery_campaign(executable, scratch, large, counts);
         raw_write_budgets(scratch);

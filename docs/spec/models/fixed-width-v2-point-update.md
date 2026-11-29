@@ -40,7 +40,7 @@ mutable row, snapshot cache or page. No extra key directory is allocated.
 
 The point plan accompanies one successful statement based on the immutable
 published snapshot. The normal private candidate still owns rows and supports
-read-your-writes. Any later mutation must clear the plan. At commit, the current
+read-your-writes. A later mutation outside the [point-batch contract](fixed-width-point-batches.md) clears the plan. At commit, the current
 catalog and file must still correspond to the planned generation before using
 the byte offsets. An unrelated commit can move byte offsets even when the
 table revision stays stable, so a generation change selects the ordinary path.

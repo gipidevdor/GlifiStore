@@ -40,6 +40,7 @@ compression, a cost optimizer, query SIMD and AUTO policy remain open.
 | 03 SQL frontend | [Structural IR](spec/models/official-grammar-ir.md) import from the pinned SQL/Foundation grammar with provenance and byte-reproducible output | Semantic lowering, reviewed corrigendum mapping and generation equivalence |
 | 06 Columns | Immutable [BIGINT bounds and null presence](spec/models/column-statistics-pruning.md) with conservative whole-base pruning on the borrowed SELECT path | Multi-segment pruning, compression and scalar/vector equivalence |
 | 06 Columns | [Nullable BIGINT block codec](spec/models/bigint-column-block.md) with packed deltas and exact scalar range selection | Compressed SQL segment integration, vector kernels and matched measurements |
+| 09 Optimization | [Fixed-width point batches](spec/models/fixed-width-point-batches.md), [ordered key validation](spec/models/catalog-ordered-bigint-keys.md), [indexed buffer metadata](spec/models/buffer-pool-index.md) and faster checked BIGINT block reads | Wider SQL admission, page-backed catalog ownership and compressed segment execution |
 | 09 Optimization | [NEON quoted-token scanning and portable contiguous COUNT](development/macos-optimization.md), with an opt-in Metal batch filter experiment | Typed vector inputs and engine-shaped measurements for analytical kernels |
 
 Index and record pages compose with the independent Foundation pager. A

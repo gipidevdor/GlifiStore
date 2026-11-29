@@ -75,7 +75,11 @@ shrunk after deallocation.
 `BufferPool` admits a fixed positive number of frames, with at most 64 MiB of
 resident frame payloads plus at most one page of transient loading storage.
 Metadata and control structures add bounded per-frame overhead. LRU selection
-uses the most recent successful pin and can only evict unpinned frames. A cache
+uses the most recent successful pin and can only evict unpinned frames. Pools
+larger than eight frames use a bounded resident directory and exact LRU heap.
+[Indexed metadata model](models/buffer-pool-index.md)
+
+A cache
 miss reads and verifies its replacement into one reusable staging buffer before
 writing a dirty victim. A failed staged read leaves the existing frame and its
 dirty bytes alone. A successful miss writes a dirty victim before replacing it.
