@@ -9,7 +9,7 @@ GlifiStore is an architectural prototype. Certification: none. DAL: unassigned.
 
 | ID | Requirement | Status |
 | --- | --- | --- |
-| GFS-POINT-BATCH-001 | Coalesced fixed-width SQL point batches with exact v2 replay | implemented |
+| GFS-POINT-BATCH-001 | Coalesced fixed-width SQL point batches with exact v2 replay | locally_verified |
 | GFS-PAGE-IMAGES-001 | Generation-checked v2 pages and sparse same-extent commit | locally_verified |
 | GFS-RECORD-PAGES-001 | Canonical row-record pages with stable local slots | locally_verified |
 | GFS-COLUMN-BLOCK-001 | Canonical bounded nullable BIGINT block compression | locally_verified |
@@ -72,6 +72,7 @@ GlifiStore is an architectural prototype. Certification: none. DAL: unassigned.
 
 ## Evidence
 
+- **GFS-EVID-POINT-REOPEN-BUFFER-CODEC-20261130** passed on macOS 27.2.1 (26B131) arm64, Apple M4, APFS, Apple Clang 21.0.0, C++23; [record](../engineering/evidence/native-point-reopen-cache-codec-2026-11-30/README.md).
 - **GFS-EVID-PAGED-COMPONENTS-20261129** passed on macOS 27.2.1 (26B131) arm64, Apple M4, APFS, Apple Clang 21.0.0, C++23; [record](../engineering/evidence/paged-components-local-2026-11-29/README.md).
 - **GFS-EVID-NATIVE-FORMAT-20261129** passed on macOS 27.2.1 arm64; Apple Clang 21.0.0; C++23; CMake 4.5.0; Ninja; clang-format 21.1.8; [record](../engineering/evidence/native-formatting-local-2026-11-29/README.md).
 - **GFS-EVID-INDEX-GRAMMAR-COLUMNS-20261129** passed on macOS 27.2.1 (26B131) arm64, Apple M4, APFS, Apple Clang 21.0.0, C++23; [record](../engineering/evidence/roadmap-index-grammar-columns-2026-11-29/README.md).

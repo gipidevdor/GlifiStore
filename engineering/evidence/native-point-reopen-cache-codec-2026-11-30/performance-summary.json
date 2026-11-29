@@ -1,0 +1,1208 @@
+{
+  "source_baseline_revision": "2dd89563ec2561a6d6f56285de8ef4fac63dfa55",
+  "source_optimized_revision": "58858db0a04d61c5ad1d5fb9ca9e5a92276058d8",
+  "timing_units": "ns per named operation",
+  "timing": [
+    {
+      "fixture": "buffer",
+      "case": "busy_512",
+      "metric": "latency_ns",
+      "baseline": {
+        "samples": 7,
+        "min": 419.4176940917969,
+        "median": 423.7601013183594,
+        "max": 426.4087677001953
+      },
+      "optimized": {
+        "samples": 7,
+        "min": 47.635406494140625,
+        "median": 50.285980224609375,
+        "max": 52.67524719238281
+      }
+    },
+    {
+      "fixture": "buffer",
+      "case": "churn_256",
+      "metric": "latency_ns",
+      "baseline": {
+        "samples": 7,
+        "min": 16443.522216796875,
+        "median": 16461.140869140625,
+        "max": 16603.902099609375
+      },
+      "optimized": {
+        "samples": 7,
+        "min": 16142.893310546875,
+        "median": 16155.110595703125,
+        "max": 16172.28173828125
+      }
+    },
+    {
+      "fixture": "buffer",
+      "case": "hot_1",
+      "metric": "latency_ns",
+      "baseline": {
+        "samples": 7,
+        "min": 27.342876434326172,
+        "median": 28.79190444946289,
+        "max": 29.502788543701172
+      },
+      "optimized": {
+        "samples": 7,
+        "min": 29.72777557373047,
+        "median": 30.691543579101562,
+        "max": 31.17990493774414
+      }
+    },
+    {
+      "fixture": "buffer",
+      "case": "hot_512",
+      "metric": "latency_ns",
+      "baseline": {
+        "samples": 7,
+        "min": 360.3788204193115,
+        "median": 362.4928779602051,
+        "max": 366.0616874694824
+      },
+      "optimized": {
+        "samples": 7,
+        "min": 102.39275360107422,
+        "median": 102.56751251220703,
+        "max": 102.8674430847168
+      }
+    },
+    {
+      "fixture": "buffer",
+      "case": "hot_8",
+      "metric": "latency_ns",
+      "baseline": {
+        "samples": 7,
+        "min": 32.644906997680664,
+        "median": 34.20790100097656,
+        "max": 35.90337371826172
+      },
+      "optimized": {
+        "samples": 7,
+        "min": 34.62934494018555,
+        "median": 35.027503967285156,
+        "max": 36.82994842529297
+      }
+    },
+    {
+      "fixture": "column",
+      "case": "0-bit-dense",
+      "metric": "bounded-range",
+      "baseline": {
+        "samples": 5,
+        "min": 694.11181640625,
+        "median": 695.80078125,
+        "max": 698.91357421875
+      },
+      "optimized": {
+        "samples": 5,
+        "min": 7.771484375,
+        "median": 8.1787109375,
+        "max": 11.3115234375
+      }
+    },
+    {
+      "fixture": "column",
+      "case": "0-bit-dense",
+      "metric": "full-range",
+      "baseline": {
+        "samples": 5,
+        "min": 695.08837890625,
+        "median": 695.3330078125,
+        "max": 696.83837890625
+      },
+      "optimized": {
+        "samples": 5,
+        "min": 7.73095703125,
+        "median": 8.1787109375,
+        "max": 11.271484375
+      }
+    },
+    {
+      "fixture": "column",
+      "case": "0-bit-dense",
+      "metric": "open",
+      "baseline": {
+        "samples": 5,
+        "min": 8.1787109375,
+        "median": 8.19921875,
+        "max": 8.26025390625
+      },
+      "optimized": {
+        "samples": 5,
+        "min": 7.73095703125,
+        "median": 8.19921875,
+        "max": 11.33251953125
+      }
+    },
+    {
+      "fixture": "column",
+      "case": "0-bit-dense",
+      "metric": "permuted-values",
+      "baseline": {
+        "samples": 5,
+        "min": 620.32080078125,
+        "median": 621.68408203125,
+        "max": 624.5322265625
+      },
+      "optimized": {
+        "samples": 5,
+        "min": 620.5244140625,
+        "median": 624.20654296875,
+        "max": 856.89306640625
+      }
+    },
+    {
+      "fixture": "column",
+      "case": "0-bit-nullable",
+      "metric": "bounded-range",
+      "baseline": {
+        "samples": 5,
+        "min": 605.16357421875,
+        "median": 606.93359375,
+        "max": 609.55810546875
+      },
+      "optimized": {
+        "samples": 5,
+        "min": 7.2021484375,
+        "median": 7.365234375,
+        "max": 8.30078125
+      }
+    },
+    {
+      "fixture": "column",
+      "case": "0-bit-nullable",
+      "metric": "full-range",
+      "baseline": {
+        "samples": 5,
+        "min": 605.123046875,
+        "median": 608.96826171875,
+        "max": 611.36865234375
+      },
+      "optimized": {
+        "samples": 5,
+        "min": 6.3681640625,
+        "median": 7.181640625,
+        "max": 7.283203125
+      }
+    },
+    {
+      "fixture": "column",
+      "case": "0-bit-nullable",
+      "metric": "open",
+      "baseline": {
+        "samples": 5,
+        "min": 96.76123046875,
+        "median": 96.82177734375,
+        "max": 102.19287109375
+      },
+      "optimized": {
+        "samples": 5,
+        "min": 96.86279296875,
+        "median": 96.9443359375,
+        "max": 133.82958984375
+      }
+    },
+    {
+      "fixture": "column",
+      "case": "0-bit-nullable",
+      "metric": "permuted-values",
+      "baseline": {
+        "samples": 5,
+        "min": 668.59912109375,
+        "median": 677.693359375,
+        "max": 698.1611328125
+      },
+      "optimized": {
+        "samples": 5,
+        "min": 667.39892578125,
+        "median": 671.0205078125,
+        "max": 835.26611328125
+      }
+    },
+    {
+      "fixture": "column",
+      "case": "1-bit-dense",
+      "metric": "bounded-range",
+      "baseline": {
+        "samples": 5,
+        "min": 440.83642578125,
+        "median": 441.32470703125,
+        "max": 444.88525390625
+      },
+      "optimized": {
+        "samples": 5,
+        "min": 12.064453125,
+        "median": 12.4716796875,
+        "max": 14.60791015625
+      }
+    },
+    {
+      "fixture": "column",
+      "case": "1-bit-dense",
+      "metric": "full-range",
+      "baseline": {
+        "samples": 5,
+        "min": 800.29296875,
+        "median": 801.65576171875,
+        "max": 808.736328125
+      },
+      "optimized": {
+        "samples": 5,
+        "min": 7.669921875,
+        "median": 8.1787109375,
+        "max": 9.5419921875
+      }
+    },
+    {
+      "fixture": "column",
+      "case": "1-bit-dense",
+      "metric": "open",
+      "baseline": {
+        "samples": 5,
+        "min": 466.064453125,
+        "median": 469.0751953125,
+        "max": 470.9267578125
+      },
+      "optimized": {
+        "samples": 5,
+        "min": 255.5947265625,
+        "median": 256.9580078125,
+        "max": 297.79052734375
+      }
+    },
+    {
+      "fixture": "column",
+      "case": "1-bit-dense",
+      "metric": "permuted-values",
+      "baseline": {
+        "samples": 5,
+        "min": 806.45751953125,
+        "median": 806.783203125,
+        "max": 806.84375
+      },
+      "optimized": {
+        "samples": 5,
+        "min": 621.439453125,
+        "median": 622.74169921875,
+        "max": 720.8251953125
+      }
+    },
+    {
+      "fixture": "column",
+      "case": "1-bit-nullable",
+      "metric": "bounded-range",
+      "baseline": {
+        "samples": 5,
+        "min": 437.60205078125,
+        "median": 437.68310546875,
+        "max": 437.744140625
+      },
+      "optimized": {
+        "samples": 5,
+        "min": 10.55908203125,
+        "median": 10.57958984375,
+        "max": 10.84375
+      }
+    },
+    {
+      "fixture": "column",
+      "case": "1-bit-nullable",
+      "metric": "full-range",
+      "baseline": {
+        "samples": 5,
+        "min": 650.45166015625,
+        "median": 651.7333984375,
+        "max": 652.03857421875
+      },
+      "optimized": {
+        "samples": 5,
+        "min": 7.24267578125,
+        "median": 7.3037109375,
+        "max": 7.52783203125
+      }
+    },
+    {
+      "fixture": "column",
+      "case": "1-bit-nullable",
+      "metric": "open",
+      "baseline": {
+        "samples": 5,
+        "min": 531.291015625,
+        "median": 532.083984375,
+        "max": 540.99560546875
+      },
+      "optimized": {
+        "samples": 5,
+        "min": 288.92041015625,
+        "median": 290.10009765625,
+        "max": 337.40234375
+      }
+    },
+    {
+      "fixture": "column",
+      "case": "1-bit-nullable",
+      "metric": "permuted-values",
+      "baseline": {
+        "samples": 5,
+        "min": 807.31201171875,
+        "median": 808.67529296875,
+        "max": 809.26513671875
+      },
+      "optimized": {
+        "samples": 5,
+        "min": 676.6357421875,
+        "median": 677.001953125,
+        "max": 713.0126953125
+      }
+    },
+    {
+      "fixture": "column",
+      "case": "17-bit-dense",
+      "metric": "bounded-range",
+      "baseline": {
+        "samples": 5,
+        "min": 1166.78857421875,
+        "median": 1167.90771484375,
+        "max": 1170.02392578125
+      },
+      "optimized": {
+        "samples": 5,
+        "min": 833.67919921875,
+        "median": 835.14404296875,
+        "max": 841.85791015625
+      }
+    },
+    {
+      "fixture": "column",
+      "case": "17-bit-dense",
+      "metric": "full-range",
+      "baseline": {
+        "samples": 5,
+        "min": 1086.24267578125,
+        "median": 1087.5244140625,
+        "max": 1093.26171875
+      },
+      "optimized": {
+        "samples": 5,
+        "min": 7.6904296875,
+        "median": 8.1376953125,
+        "max": 8.2197265625
+      }
+    },
+    {
+      "fixture": "column",
+      "case": "17-bit-dense",
+      "metric": "open",
+      "baseline": {
+        "samples": 5,
+        "min": 1116.39404296875,
+        "median": 1117.59423828125,
+        "max": 1128.09228515625
+      },
+      "optimized": {
+        "samples": 5,
+        "min": 437.68310546875,
+        "median": 438.720703125,
+        "max": 444.0712890625
+      }
+    },
+    {
+      "fixture": "column",
+      "case": "17-bit-dense",
+      "metric": "permuted-values",
+      "baseline": {
+        "samples": 5,
+        "min": 1252.99072265625,
+        "median": 1360.453125,
+        "max": 1364.8681640625
+      },
+      "optimized": {
+        "samples": 5,
+        "min": 900.5126953125,
+        "median": 902.9130859375,
+        "max": 907.16552734375
+      }
+    },
+    {
+      "fixture": "column",
+      "case": "17-bit-nullable",
+      "metric": "bounded-range",
+      "baseline": {
+        "samples": 5,
+        "min": 1037.455078125,
+        "median": 1041.44287109375,
+        "max": 1090.71826171875
+      },
+      "optimized": {
+        "samples": 5,
+        "min": 669.25048828125,
+        "median": 669.61669921875,
+        "max": 670.75634765625
+      }
+    },
+    {
+      "fixture": "column",
+      "case": "17-bit-nullable",
+      "metric": "full-range",
+      "baseline": {
+        "samples": 5,
+        "min": 936.19775390625,
+        "median": 939.25,
+        "max": 958.27197265625
+      },
+      "optimized": {
+        "samples": 5,
+        "min": 7.03955078125,
+        "median": 7.2021484375,
+        "max": 7.2431640625
+      }
+    },
+    {
+      "fixture": "column",
+      "case": "17-bit-nullable",
+      "metric": "open",
+      "baseline": {
+        "samples": 5,
+        "min": 1142.822265625,
+        "median": 1143.85986328125,
+        "max": 1146.93212890625
+      },
+      "optimized": {
+        "samples": 5,
+        "min": 587.91064453125,
+        "median": 590.29150390625,
+        "max": 591.73583984375
+      }
+    },
+    {
+      "fixture": "column",
+      "case": "17-bit-nullable",
+      "metric": "permuted-values",
+      "baseline": {
+        "samples": 5,
+        "min": 1275.3095703125,
+        "median": 1336.46630859375,
+        "max": 1386.8408203125
+      },
+      "optimized": {
+        "samples": 5,
+        "min": 882.365234375,
+        "median": 927.5107421875,
+        "max": 930.419921875
+      }
+    },
+    {
+      "fixture": "column",
+      "case": "32-bit-dense",
+      "metric": "bounded-range",
+      "baseline": {
+        "samples": 5,
+        "min": 1457.763671875,
+        "median": 1459.716796875,
+        "max": 1461.6494140625
+      },
+      "optimized": {
+        "samples": 5,
+        "min": 826.904296875,
+        "median": 829.65087890625,
+        "max": 830.7294921875
+      }
+    },
+    {
+      "fixture": "column",
+      "case": "32-bit-dense",
+      "metric": "full-range",
+      "baseline": {
+        "samples": 5,
+        "min": 1457.98779296875,
+        "median": 1459.6357421875,
+        "max": 1459.716796875
+      },
+      "optimized": {
+        "samples": 5,
+        "min": 7.6904296875,
+        "median": 8.158203125,
+        "max": 8.2197265625
+      }
+    },
+    {
+      "fixture": "column",
+      "case": "32-bit-dense",
+      "metric": "open",
+      "baseline": {
+        "samples": 5,
+        "min": 1506.24609375,
+        "median": 1507.6904296875,
+        "max": 1520.06005859375
+      },
+      "optimized": {
+        "samples": 5,
+        "min": 399.5771484375,
+        "median": 402.26220703125,
+        "max": 416.60546875
+      }
+    },
+    {
+      "fixture": "column",
+      "case": "32-bit-dense",
+      "metric": "permuted-values",
+      "baseline": {
+        "samples": 5,
+        "min": 1583.740234375,
+        "median": 1587.05615234375,
+        "max": 1593.54638671875
+      },
+      "optimized": {
+        "samples": 5,
+        "min": 880.3505859375,
+        "median": 882.32421875,
+        "max": 883.6669921875
+      }
+    },
+    {
+      "fixture": "column",
+      "case": "32-bit-nullable",
+      "metric": "bounded-range",
+      "baseline": {
+        "samples": 5,
+        "min": 1228.3935546875,
+        "median": 1229.939453125,
+        "max": 1234.92431640625
+      },
+      "optimized": {
+        "samples": 5,
+        "min": 664.021484375,
+        "median": 665.771484375,
+        "max": 670.73583984375
+      }
+    },
+    {
+      "fixture": "column",
+      "case": "32-bit-nullable",
+      "metric": "full-range",
+      "baseline": {
+        "samples": 5,
+        "min": 1223.14453125,
+        "median": 1223.69384765625,
+        "max": 1230.65185546875
+      },
+      "optimized": {
+        "samples": 5,
+        "min": 7.2021484375,
+        "median": 7.2021484375,
+        "max": 7.36474609375
+      }
+    },
+    {
+      "fixture": "column",
+      "case": "32-bit-nullable",
+      "metric": "open",
+      "baseline": {
+        "samples": 5,
+        "min": 1525.8583984375,
+        "median": 1527.587890625,
+        "max": 1528.8291015625
+      },
+      "optimized": {
+        "samples": 5,
+        "min": 582.68212890625,
+        "median": 583.63818359375,
+        "max": 584.1064453125
+      }
+    },
+    {
+      "fixture": "column",
+      "case": "32-bit-nullable",
+      "metric": "permuted-values",
+      "baseline": {
+        "samples": 5,
+        "min": 1521.56591796875,
+        "median": 1528.666015625,
+        "max": 1556.599609375
+      },
+      "optimized": {
+        "samples": 5,
+        "min": 870.21923828125,
+        "median": 925.02880859375,
+        "max": 928.18212890625
+      }
+    },
+    {
+      "fixture": "column",
+      "case": "63-bit-dense",
+      "metric": "bounded-range",
+      "baseline": {
+        "samples": 5,
+        "min": 3874.89794921875,
+        "median": 3884.27734375,
+        "max": 3898.64111328125
+      },
+      "optimized": {
+        "samples": 5,
+        "min": 826.7412109375,
+        "median": 829.69140625,
+        "max": 830.4443359375
+      }
+    },
+    {
+      "fixture": "column",
+      "case": "63-bit-dense",
+      "metric": "full-range",
+      "baseline": {
+        "samples": 5,
+        "min": 3642.822265625,
+        "median": 3652.587890625,
+        "max": 3654.8662109375
+      },
+      "optimized": {
+        "samples": 5,
+        "min": 7.64990234375,
+        "median": 8.158203125,
+        "max": 8.19921875
+      }
+    },
+    {
+      "fixture": "column",
+      "case": "63-bit-dense",
+      "metric": "open",
+      "baseline": {
+        "samples": 5,
+        "min": 3710.89697265625,
+        "median": 3713.5009765625,
+        "max": 3727.62060546875
+      },
+      "optimized": {
+        "samples": 5,
+        "min": 458.9638671875,
+        "median": 460.55078125,
+        "max": 460.67333984375
+      }
+    },
+    {
+      "fixture": "column",
+      "case": "63-bit-dense",
+      "metric": "permuted-values",
+      "baseline": {
+        "samples": 5,
+        "min": 3808.65478515625,
+        "median": 3813.4765625,
+        "max": 3829.97607421875
+      },
+      "optimized": {
+        "samples": 5,
+        "min": 1079.48828125,
+        "median": 1080.74951171875,
+        "max": 1083.2314453125
+      }
+    },
+    {
+      "fixture": "column",
+      "case": "63-bit-nullable",
+      "metric": "bounded-range",
+      "baseline": {
+        "samples": 5,
+        "min": 3147.78662109375,
+        "median": 3152.974609375,
+        "max": 3236.04345703125
+      },
+      "optimized": {
+        "samples": 5,
+        "min": 666.3408203125,
+        "median": 667.6025390625,
+        "max": 668.599609375
+      }
+    },
+    {
+      "fixture": "column",
+      "case": "63-bit-nullable",
+      "metric": "full-range",
+      "baseline": {
+        "samples": 5,
+        "min": 2950.439453125,
+        "median": 2950.98876953125,
+        "max": 2956.99072265625
+      },
+      "optimized": {
+        "samples": 5,
+        "min": 7.2021484375,
+        "median": 7.3037109375,
+        "max": 7.5478515625
+      }
+    },
+    {
+      "fixture": "column",
+      "case": "63-bit-nullable",
+      "metric": "open",
+      "baseline": {
+        "samples": 5,
+        "min": 3730.06201171875,
+        "median": 3736.6533203125,
+        "max": 3752.9296875
+      },
+      "optimized": {
+        "samples": 5,
+        "min": 515.666015625,
+        "median": 518.4326171875,
+        "max": 522.25732421875
+      }
+    },
+    {
+      "fixture": "column",
+      "case": "63-bit-nullable",
+      "metric": "permuted-values",
+      "baseline": {
+        "samples": 5,
+        "min": 3230.02099609375,
+        "median": 3239.11572265625,
+        "max": 3253.7841796875
+      },
+      "optimized": {
+        "samples": 5,
+        "min": 1003.84521484375,
+        "median": 1023.45751953125,
+        "max": 1030.5986328125
+      }
+    },
+    {
+      "fixture": "column",
+      "case": "64-bit-dense",
+      "metric": "bounded-range",
+      "baseline": {
+        "samples": 5,
+        "min": 4283.3046875,
+        "median": 4346.76123046875,
+        "max": 4353.18994140625
+      },
+      "optimized": {
+        "samples": 5,
+        "min": 823.8115234375,
+        "median": 824.5849609375,
+        "max": 824.72705078125
+      }
+    },
+    {
+      "fixture": "column",
+      "case": "64-bit-dense",
+      "metric": "full-range",
+      "baseline": {
+        "samples": 5,
+        "min": 3246.27685546875,
+        "median": 3250.529296875,
+        "max": 3336.34423828125
+      },
+      "optimized": {
+        "samples": 5,
+        "min": 7.6904296875,
+        "median": 8.158203125,
+        "max": 8.1787109375
+      }
+    },
+    {
+      "fixture": "column",
+      "case": "64-bit-dense",
+      "metric": "open",
+      "baseline": {
+        "samples": 5,
+        "min": 3318.80712890625,
+        "median": 3320.98388671875,
+        "max": 3347.2900390625
+      },
+      "optimized": {
+        "samples": 5,
+        "min": 391.6015625,
+        "median": 392.90380859375,
+        "max": 395.77197265625
+      }
+    },
+    {
+      "fixture": "column",
+      "case": "64-bit-dense",
+      "metric": "permuted-values",
+      "baseline": {
+        "samples": 5,
+        "min": 3401.8349609375,
+        "median": 3404.68359375,
+        "max": 3417.5009765625
+      },
+      "optimized": {
+        "samples": 5,
+        "min": 866.98388671875,
+        "median": 868.3271484375,
+        "max": 874.0234375
+      }
+    },
+    {
+      "fixture": "column",
+      "case": "64-bit-nullable",
+      "metric": "bounded-range",
+      "baseline": {
+        "samples": 5,
+        "min": 2995.91064453125,
+        "median": 3008.21923828125,
+        "max": 3019.876953125
+      },
+      "optimized": {
+        "samples": 5,
+        "min": 662.57763671875,
+        "median": 663.65576171875,
+        "max": 669.88134765625
+      }
+    },
+    {
+      "fixture": "column",
+      "case": "64-bit-nullable",
+      "metric": "full-range",
+      "baseline": {
+        "samples": 5,
+        "min": 2630.025390625,
+        "median": 2632.9140625,
+        "max": 2634.41943359375
+      },
+      "optimized": {
+        "samples": 5,
+        "min": 6.490234375,
+        "median": 7.2021484375,
+        "max": 7.4462890625
+      }
+    },
+    {
+      "fixture": "column",
+      "case": "64-bit-nullable",
+      "metric": "open",
+      "baseline": {
+        "samples": 5,
+        "min": 3333.7607421875,
+        "median": 3338.56201171875,
+        "max": 3341.34912109375
+      },
+      "optimized": {
+        "samples": 5,
+        "min": 578.57275390625,
+        "median": 581.40087890625,
+        "max": 584.53369140625
+      }
+    },
+    {
+      "fixture": "column",
+      "case": "64-bit-nullable",
+      "metric": "permuted-values",
+      "baseline": {
+        "samples": 5,
+        "min": 2892.72021484375,
+        "median": 2901.2451171875,
+        "max": 2905.06982421875
+      },
+      "optimized": {
+        "samples": 5,
+        "min": 923.64501953125,
+        "median": 926.33056640625,
+        "max": 934.79443359375
+      }
+    },
+    {
+      "fixture": "column",
+      "case": "7-bit-dense",
+      "metric": "bounded-range",
+      "baseline": {
+        "samples": 5,
+        "min": 722.59521484375,
+        "median": 727.4375,
+        "max": 741.109375
+      },
+      "optimized": {
+        "samples": 5,
+        "min": 845.98779296875,
+        "median": 847.06640625,
+        "max": 849.01953125
+      }
+    },
+    {
+      "fixture": "column",
+      "case": "7-bit-dense",
+      "metric": "full-range",
+      "baseline": {
+        "samples": 5,
+        "min": 827.43310546875,
+        "median": 828.18603515625,
+        "max": 828.30810546875
+      },
+      "optimized": {
+        "samples": 5,
+        "min": 7.6904296875,
+        "median": 8.158203125,
+        "max": 8.21923828125
+      }
+    },
+    {
+      "fixture": "column",
+      "case": "7-bit-dense",
+      "metric": "open",
+      "baseline": {
+        "samples": 5,
+        "min": 700.5615234375,
+        "median": 703.57275390625,
+        "max": 705.037109375
+      },
+      "optimized": {
+        "samples": 5,
+        "min": 446.06494140625,
+        "median": 451.27392578125,
+        "max": 453.47119140625
+      }
+    },
+    {
+      "fixture": "column",
+      "case": "7-bit-dense",
+      "metric": "permuted-values",
+      "baseline": {
+        "samples": 5,
+        "min": 1019.32763671875,
+        "median": 1051.18798828125,
+        "max": 1081.5224609375
+      },
+      "optimized": {
+        "samples": 5,
+        "min": 932.23046875,
+        "median": 939.208984375,
+        "max": 944.03076171875
+      }
+    },
+    {
+      "fixture": "column",
+      "case": "7-bit-nullable",
+      "metric": "bounded-range",
+      "baseline": {
+        "samples": 5,
+        "min": 652.5673828125,
+        "median": 653.3408203125,
+        "max": 686.23828125
+      },
+      "optimized": {
+        "samples": 5,
+        "min": 679.30078125,
+        "median": 679.341796875,
+        "max": 688.8427734375
+      }
+    },
+    {
+      "fixture": "column",
+      "case": "7-bit-nullable",
+      "metric": "full-range",
+      "baseline": {
+        "samples": 5,
+        "min": 676.025390625,
+        "median": 678.97509765625,
+        "max": 697.93701171875
+      },
+      "optimized": {
+        "samples": 5,
+        "min": 7.26318359375,
+        "median": 7.28369140625,
+        "max": 7.40576171875
+      }
+    },
+    {
+      "fixture": "column",
+      "case": "7-bit-nullable",
+      "metric": "open",
+      "baseline": {
+        "samples": 5,
+        "min": 747.0908203125,
+        "median": 748.61669921875,
+        "max": 748.9013671875
+      },
+      "optimized": {
+        "samples": 5,
+        "min": 601.705078125,
+        "median": 608.1337890625,
+        "max": 627.99072265625
+      }
+    },
+    {
+      "fixture": "column",
+      "case": "7-bit-nullable",
+      "metric": "permuted-values",
+      "baseline": {
+        "samples": 5,
+        "min": 1007.568359375,
+        "median": 1025.5126953125,
+        "max": 1035.6240234375
+      },
+      "optimized": {
+        "samples": 5,
+        "min": 896.728515625,
+        "median": 925.61865234375,
+        "max": 935.1806640625
+      }
+    },
+    {
+      "fixture": "point",
+      "case": "batch",
+      "metric": "commit_ns",
+      "baseline": {
+        "samples": 7,
+        "min": 19163979.0,
+        "median": 19907916.5,
+        "max": 20158229.5
+      },
+      "optimized": {
+        "samples": 7,
+        "min": 13953791.5,
+        "median": 14950291.5,
+        "max": 14973708.5
+      }
+    },
+    {
+      "fixture": "point",
+      "case": "batch",
+      "metric": "prepare_ns",
+      "baseline": {
+        "samples": 7,
+        "min": 78410333.5,
+        "median": 80126458.5,
+        "max": 83179062.5
+      },
+      "optimized": {
+        "samples": 7,
+        "min": 45479.5,
+        "median": 49437.5,
+        "max": 53979.0
+      }
+    },
+    {
+      "fixture": "point",
+      "case": "single",
+      "metric": "commit_ns",
+      "baseline": {
+        "samples": 7,
+        "min": 13980229.5,
+        "median": 14961187.5,
+        "max": 14986270.5
+      },
+      "optimized": {
+        "samples": 7,
+        "min": 13985791.5,
+        "median": 14023770.5,
+        "max": 14994312.0
+      }
+    },
+    {
+      "fixture": "point",
+      "case": "single",
+      "metric": "prepare_ns",
+      "baseline": {
+        "samples": 7,
+        "min": 12396.0,
+        "median": 16166.5,
+        "max": 19333.5
+      },
+      "optimized": {
+        "samples": 7,
+        "min": 11500.0,
+        "median": 12103.5,
+        "max": 17166.5
+      }
+    },
+    {
+      "fixture": "reopen-late-disorder",
+      "case": "open",
+      "metric": "reopen_ns",
+      "baseline": {
+        "samples": 7,
+        "min": 6537916,
+        "median": 6632750,
+        "max": 6960833
+      },
+      "optimized": {
+        "samples": 7,
+        "min": 6657292,
+        "median": 6814667,
+        "max": 7524750
+      }
+    },
+    {
+      "fixture": "reopen-ordered",
+      "case": "open",
+      "metric": "reopen_ns",
+      "baseline": {
+        "samples": 7,
+        "min": 6572750,
+        "median": 6880708,
+        "max": 7104334
+      },
+      "optimized": {
+        "samples": 7,
+        "min": 1845917,
+        "median": 1858875,
+        "max": 1878667
+      }
+    }
+  ],
+  "process_rss_bytes": [
+    {
+      "fixture": "buffer",
+      "baseline": {
+        "samples": 7,
+        "min": 3948544,
+        "median": 3964928,
+        "max": 3964928
+      },
+      "optimized": {
+        "samples": 7,
+        "min": 3964928,
+        "median": 3964928,
+        "max": 3964928
+      }
+    },
+    {
+      "fixture": "point",
+      "baseline": {
+        "samples": 7,
+        "min": 18235392,
+        "median": 18268160,
+        "max": 18464768
+      },
+      "optimized": {
+        "samples": 7,
+        "min": 14008320,
+        "median": 14057472,
+        "max": 15073280
+      }
+    },
+    {
+      "fixture": "reopen-late-disorder",
+      "baseline": {
+        "samples": 7,
+        "min": 11878400,
+        "median": 11894784,
+        "max": 11911168
+      },
+      "optimized": {
+        "samples": 7,
+        "min": 11927552,
+        "median": 11943936,
+        "max": 13565952
+      }
+    },
+    {
+      "fixture": "reopen-ordered",
+      "baseline": {
+        "samples": 7,
+        "min": 11911168,
+        "median": 11927552,
+        "max": 11960320
+      },
+      "optimized": {
+        "samples": 7,
+        "min": 7290880,
+        "median": 7307264,
+        "max": 7307264
+      }
+    }
+  ]
+}

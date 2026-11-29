@@ -4,31 +4,27 @@
   "ordering": "Newest accepted campaign publication first; directory modification times are not authoritative",
   "campaigns": [
     {
+      "evidence_id": "GFS-EVID-POINT-REOPEN-BUFFER-CODEC-20261130",
+      "directory": "engineering/evidence/native-point-reopen-cache-codec-2026-11-30",
+      "accepted_source": "58858db0a04d61c5ad1d5fb9ca9e5a92276058d8",
+      "results": [
+        "buffer-observations.csv",
+        "column-observations.csv",
+        "column-process-rss.csv",
+        "point-observations.csv",
+        "process-rss.csv",
+        "reopen-late-disorder-observations.csv",
+        "reopen-ordered-observations.csv",
+        "performance-summary.json"
+      ]
+    },
+    {
       "evidence_id": "GFS-EVID-INDEX-GRAMMAR-COLUMNS-20261129",
       "directory": "engineering/evidence/roadmap-index-grammar-columns-2026-11-29",
       "accepted_source": "b6e1b544136147368a31b9029519d250132fcfff",
       "results": [
         "raw-observations.csv",
         "process-rss.csv",
-        "performance-summary.json"
-      ]
-    },
-    {
-      "evidence_id": "GFS-EVID-ROW-BLOCKS-20261129",
-      "directory": "engineering/evidence/row-blocks-local-2026-11-29",
-      "accepted_source": "47351d813a611a822a60eb35db0e782d386a28bc",
-      "results": [
-        "baseline-bulk-file-50000.jsonl",
-        "baseline-bulk-memory-50000.jsonl",
-        "baseline-point-file-1000.jsonl",
-        "baseline-point-file-10000.jsonl",
-        "baseline-point-file-50000.jsonl",
-        "optimized-bulk-file-50000.jsonl",
-        "optimized-bulk-memory-50000.jsonl",
-        "optimized-point-file-1000.jsonl",
-        "optimized-point-file-10000.jsonl",
-        "optimized-point-file-50000.jsonl",
-        "mixed-process-rss.csv",
         "performance-summary.json"
       ]
     }

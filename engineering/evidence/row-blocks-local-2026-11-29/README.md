@@ -6,7 +6,9 @@ the same comparator and v2 persistence protocol. Source hashes identify the
 measured runtime and verification fixtures. The comparator reports an unknown
 configure-time Git identity because builds used source exports. [Source hashes](SOURCE_SHA256SUMS)
 
-## Native comparison
+## Historical native comparison
+
+[Archived raw observations](https://github.com/gipidevdor/GlifiStore/tree/fa5d2501c4dce3e3122fa57cac192282c73ad6bd/engineering/evidence/row-blocks-local-2026-11-29)
 
 Apple M4 with 16 GiB RAM, macOS 27.2.1 (26B131), APFS, Apple Clang 21.0.0,
 C++23, CMake 4.5.0, Ninja and an external reference engine, version 3.54.1. Both builds used native Release
@@ -41,13 +43,13 @@ optimized file aggregate was 9.8 percent slower than the baseline on this
 fixture. The small commit and bulk median shifts are descriptive observations
 on this machine. The comparison covers one fixed-width point workload
 and a bounded bulk insertion and aggregate workload.
-[Validated summary](performance-summary.json) · [50,000-row point baseline](baseline-point-file-50000.jsonl) · [50,000-row point optimized](optimized-point-file-50000.jsonl)
+[Validated summary](https://github.com/gipidevdor/GlifiStore/blob/fa5d2501c4dce3e3122fa57cac192282c73ad6bd/engineering/evidence/row-blocks-local-2026-11-29/performance-summary.json) · [50,000-row point baseline](https://github.com/gipidevdor/GlifiStore/blob/fa5d2501c4dce3e3122fa57cac192282c73ad6bd/engineering/evidence/row-blocks-local-2026-11-29/baseline-point-file-50000.jsonl) · [50,000-row point optimized](https://github.com/gipidevdor/GlifiStore/blob/fa5d2501c4dce3e3122fa57cac192282c73ad6bd/engineering/evidence/row-blocks-local-2026-11-29/optimized-point-file-50000.jsonl)
 
 One peak RSS observation per process includes both engines and all setup,
 sampling and verification. At 50,000 rows, point file RSS fell from 26.66 to
 26.27 MiB, file bulk rose from 14.86 to 16.63 MiB, and memory bulk fell from
 13.73 to 12.52 MiB. Per-engine RSS remains unmeasured.
-[Mixed-process RSS](mixed-process-rss.csv)
+[Mixed-process RSS](https://github.com/gipidevdor/GlifiStore/blob/fa5d2501c4dce3e3122fa57cac192282c73ad6bd/engineering/evidence/row-blocks-local-2026-11-29/mixed-process-rss.csv)
 
 ## Native verification
 
