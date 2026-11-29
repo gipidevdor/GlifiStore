@@ -34,6 +34,9 @@ The former key-value server and its evidence do not describe this implementation
 - Do not describe performance targets, planned SQL, indexes, SIMD, AUTO placement,
   background consolidation or durability as implemented merely because documented.
 - Follow `.clang-format`, using the version in `.clang-format-version`.
+  The pinned native beautifier is mandatory for every owned C++ target and CI
+  profile, including explicit target builds and `BUILD_TESTING=OFF`. Build and
+  test gates check without rewriting sources; do not add a bypass option.
   Run `scripts/dev.sh format` and `scripts/dev.sh format-check` before handoff.
 - A changed persistence, commit, snapshot or recovery contract requires an ADR and
   updated traceability. Do not transfer old GlifiStore assurance claims to the new DB.

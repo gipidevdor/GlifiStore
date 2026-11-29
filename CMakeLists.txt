@@ -25,8 +25,10 @@ include(CMakePackageConfigHelpers)
 find_package(Threads REQUIRED)
 include(cmake/VerifyCpp23.cmake)
 include(cmake/VerifySqlGrammar.cmake)
+include(cmake/Formatting.cmake)
 
 function(glifistore_native target)
+    add_dependencies(${target} glifistore_format_check)
     target_compile_features(${target} PUBLIC cxx_std_23)
     if(MSVC)
         target_compile_options(${target} PRIVATE /W4 /WX /we4834 /permissive-)
@@ -214,3 +216,4 @@ install(FILES "${PROJECT_BINARY_DIR}/GlifiStoreConfig.cmake" "${PROJECT_BINARY_D
     DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/GlifiStore)
 
 include(cmake/SQLiteComparison.cmake)
+include(cmake/FormattingTests.cmake)

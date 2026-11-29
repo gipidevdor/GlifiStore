@@ -31,15 +31,23 @@ milestone targets macOS; a build on another platform is not platform qualificati
 From the repository root:
 
 ```sh
+scripts/dev.sh format
+scripts/dev.sh format-check
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug -DGLIFISTORE_SANITIZERS=ON
 cmake --build build --parallel 3
 ctest --test-dir build --output-on-failure
 build/glifistore_assurance .
 cmake -DBUILD_DIR=build -P scripts/verify-install.cmake
-scripts/dev.sh format
-scripts/dev.sh format-check
 git diff --check
 ```
+
+The pinned clang-format beautifier is mandatory for owned native code. Normal and
+explicit target builds check the current source inventory and fail if the formatter
+is missing, its version differs from the pin, or source formatting is incorrect.
+Build/test checks are read-only; run `scripts/dev.sh format` explicitly to repair
+layout and review the diff. The build never downloads a formatter. Every native CI
+profile supplies and runs the same gate. See the
+[code style guide](docs/development/code-style.md) for its exact scope.
 
 The sanitizer option enables AddressSanitizer and UndefinedBehaviorSanitizer on
 supported non-MSVC toolchains. For another toolchain, record the configuration and

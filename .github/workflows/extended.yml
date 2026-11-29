@@ -36,6 +36,7 @@ jobs:
       GLIFISTORE_VERIFY_PROFILE: ${{ matrix.profile }}
       ASAN_OPTIONS: halt_on_error=1
       UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
+      PYTHONDONTWRITEBYTECODE: '1'
     steps:
       - name: Check out source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -53,6 +54,14 @@ jobs:
             xcrun --show-sdk-version
             echo "Runner image: ${ImageOS:-unknown} ${ImageVersion:-unknown}"
           } | tee build/verification/environment.log
+      - name: Install pinned formatter
+        run: |
+          python3 -m venv "${RUNNER_TEMP}/glifistore-format"
+          "${RUNNER_TEMP}/glifistore-format/bin/pip" install --disable-pip-version-check --no-cache-dir --no-compile "clang-format==$(cat .clang-format-version)"
+          echo "CLANG_FORMAT=${RUNNER_TEMP}/glifistore-format/bin/clang-format" >> "$GITHUB_ENV"
+      - name: Check native layout
+        run: |
+          ./scripts/dev.sh format-check 2>&1 | tee build/verification/format.log
       - name: Locate or install complete LLVM verification tools
         if: matrix.profile == 'analyze' || matrix.profile == 'fuzz'
         run: |
@@ -94,3 +103,9 @@ jobs:
             build/Testing/Temporary/LastTestsFailed.log
           if-no-files-found: warn
           retention-days: 14
+      - name: Remove temporary formatter environment
+        if: always()
+        run: |
+          if [ -n "${RUNNER_TEMP:-}" ]; then
+            cmake -E rm -rf -- "${RUNNER_TEMP}/glifistore-format"
+          fi

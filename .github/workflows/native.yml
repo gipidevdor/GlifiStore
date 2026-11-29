@@ -30,6 +30,7 @@ jobs:
       ASAN_OPTIONS: halt_on_error=1
       UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
       TSAN_OPTIONS: halt_on_error=1
+      PYTHONDONTWRITEBYTECODE: '1'
     steps:
       - name: Check out source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -47,18 +48,17 @@ jobs:
             echo "Runner image: ${ImageOS:-unknown} ${ImageVersion:-unknown}"
           } | tee build/verification/environment.log
       - name: Install pinned formatter
-        if: matrix.preset == 'sanitizers'
         run: |
           python3 -m venv "${RUNNER_TEMP}/glifistore-format"
-          "${RUNNER_TEMP}/glifistore-format/bin/pip" install --disable-pip-version-check "clang-format==$(cat .clang-format-version)"
+          "${RUNNER_TEMP}/glifistore-format/bin/pip" install --disable-pip-version-check --no-cache-dir --no-compile "clang-format==$(cat .clang-format-version)"
+          echo "CLANG_FORMAT=${RUNNER_TEMP}/glifistore-format/bin/clang-format" >> "$GITHUB_ENV"
       - name: Check workflow definitions with pinned actionlint
         if: matrix.preset == 'sanitizers'
         run: |
           cmake -DDOWNLOAD=ON -P scripts/check-workflows.cmake 2>&1 | tee build/verification/workflows.log
       - name: Check native layout
-        if: matrix.preset == 'sanitizers'
         run: |
-          CLANG_FORMAT="${RUNNER_TEMP}/glifistore-format/bin/clang-format" ./scripts/dev.sh format-check 2>&1 | tee build/verification/format.log
+          ./scripts/dev.sh format-check 2>&1 | tee build/verification/format.log
       - name: Install SQLite verification reference
         run: |
           if ! brew list --versions sqlite >/dev/null 2>&1; then
@@ -93,3 +93,9 @@ jobs:
             build/Testing/Temporary/LastTestsFailed.log
           if-no-files-found: warn
           retention-days: 14
+      - name: Remove temporary formatter environment
+        if: always()
+        run: |
+          if [ -n "${RUNNER_TEMP:-}" ]; then
+            cmake -E rm -rf -- "${RUNNER_TEMP}/glifistore-format"
+          fi
