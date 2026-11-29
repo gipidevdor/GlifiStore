@@ -62,5 +62,10 @@ glifistore_native(glifistore_sqlite_comparison)
 if(BUILD_TESTING)
     add_test(NAME sqlite_comparison_smoke COMMAND glifistore_sqlite_comparison
         --rows 17 --samples 1 --mode memory)
-    set_tests_properties(sqlite_comparison_smoke PROPERTIES LABELS "tooling;comparison" TIMEOUT 60)
+    add_test(NAME sqlite_point_update_memory COMMAND glifistore_sqlite_comparison
+        --rows 129 --samples 1 --mode memory --workload point-update)
+    add_test(NAME sqlite_point_update_file COMMAND glifistore_sqlite_comparison
+        --rows 129 --samples 1 --mode file --directory "${PROJECT_BINARY_DIR}" --workload point-update)
+    set_tests_properties(sqlite_comparison_smoke sqlite_point_update_memory sqlite_point_update_file
+        PROPERTIES LABELS "tooling;comparison" TIMEOUT 60)
 endif()

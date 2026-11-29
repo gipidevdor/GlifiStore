@@ -47,6 +47,12 @@ constexpr bool kCompilerOptimizationEnabled = true;
 constexpr bool kCompilerOptimizationEnabled = false;
 #endif
 constexpr std::string_view kCreate = "CREATE TABLE samples (id BIGINT NOT NULL, value BIGINT NOT NULL)";
+constexpr std::string_view kCreatePoint =
+    "CREATE TABLE samples (id INTEGER PRIMARY KEY NOT NULL, value BIGINT NOT NULL)";
+constexpr std::string_view kPointUpdate = "UPDATE samples SET value = ? WHERE id = ?";
+constexpr std::string_view kPointVerify = "SELECT id, value FROM samples";
+constexpr std::int64_t kPointKey = 1;
+constexpr std::int64_t kPointValue = -496;
 constexpr std::string_view kAggregate =
     "SELECT COUNT(*) AS n, SUM(value) AS total, SUM(id) AS ids FROM samples";
 static_assert(kMaximumRows <= glifistore::detail::kMaxRows);
@@ -54,11 +60,13 @@ static_assert(2 * kMaximumRows <= glifistore::detail::kMaxCells);
 static_assert(18 * kMaximumRows + 1024 <= glifistore::detail::kMaxSnapshotBytes);
 
 enum class Mode { memory, file };
+enum class Workload { bulk_aggregate, point_update };
 
 struct Options {
     std::size_t rows = 1000;
     std::size_t samples = 3;
     Mode mode = Mode::memory;
+    Workload workload = Workload::bulk_aggregate;
     std::filesystem::path directory;
     bool help = false;
 };
@@ -81,12 +89,21 @@ struct Settings {
     bool operator==(const Settings&) const = default;
 };
 
+struct PointTimings {
+    std::int64_t prepare_ns = 0;
+    std::int64_t commit_ns = 0;
+    std::int64_t commit_and_checkpoint_ns = 0;
+    std::optional<std::int64_t> checkpoint_ns;
+    std::optional<std::uintmax_t> wal_bytes_after_commit;
+};
+
 struct Sample {
     std::int64_t insert_ns = 0;
     std::int64_t aggregate_ns = 0;
     std::uintmax_t main_bytes = 0;
     std::uintmax_t wal_bytes = 0;
     std::optional<Settings> sqlite_settings;
+    std::optional<PointTimings> point;
 };
 
 [[nodiscard]] Result<std::size_t> number(std::string_view text) {
@@ -104,18 +121,20 @@ struct Sample {
         options.help = true;
         return options;
     }
-    std::array<bool, 4> seen{};
+    constexpr std::array<std::string_view, 5> names{"--rows", "--samples", "--mode", "--directory",
+                                                    "--workload"};
+    std::array<bool, names.size()> seen{};
     for (std::size_t index = 0; index < arguments.size(); index += 2) {
         const auto name = arguments[index];
         if (index + 1 == arguments.size()) {
             return std::unexpected(Error{ErrorCode::invalid_argument, "missing benchmark option value"});
         }
         const auto value = arguments[index + 1];
-        const auto option = name == "--rows" ? 0 : name == "--samples" ? 1 : name == "--mode" ? 2 : 3;
-        if (option == 3 && name != "--directory") {
+        const auto option = std::ranges::find(names, name);
+        if (option == names.end()) {
             return std::unexpected(Error{ErrorCode::invalid_argument, "unknown benchmark option"});
         }
-        const auto slot = static_cast<std::size_t>(option);
+        const auto slot = static_cast<std::size_t>(option - names.begin());
         if (seen[slot]) {
             return std::unexpected(Error{ErrorCode::invalid_argument, "duplicate benchmark option"});
         }
@@ -143,8 +162,12 @@ struct Sample {
                 return std::unexpected(Error{ErrorCode::invalid_argument, "mode must be memory or file"});
             }
             options.mode = value == "memory" ? Mode::memory : Mode::file;
-        } else {
+        } else if (slot == 3) {
             options.directory = value;
+        } else if (value == "point-update") {
+            options.workload = Workload::point_update;
+        } else {
+            return std::unexpected(Error{ErrorCode::invalid_argument, "workload must be point-update"});
         }
     }
     if ((options.mode == Mode::file && options.directory.empty()) ||
@@ -192,6 +215,55 @@ std::vector<Batch> batches(std::size_t rows) {
             return std::unexpected(
                 Error{ErrorCode::corruption, "aggregate result type or value does not match oracle"});
         }
+    }
+    return {};
+}
+
+class PointVerification {
+  public:
+    explicit PointVerification(std::size_t rows) : seen_(rows), remaining_(rows) {}
+
+    [[nodiscard]] bool accept(std::int64_t id, std::int64_t value) {
+        if (id <= 0 || !std::in_range<std::size_t>(id) || static_cast<std::size_t>(id) > seen_.size()) {
+            return false;
+        }
+        const auto index = static_cast<std::size_t>(id - 1);
+        const auto oracle = id == kPointKey ? kPointValue : id % 997 - 498;
+        if (seen_[index] || value != oracle) {
+            return false;
+        }
+        seen_[index] = true;
+        --remaining_;
+        return true;
+    }
+
+    [[nodiscard]] bool complete() const noexcept {
+        return remaining_ == 0;
+    }
+
+  private:
+    std::vector<bool> seen_;
+    std::size_t remaining_;
+};
+
+[[nodiscard]] Result<void> verify_point_glifistore(const Database& database, std::size_t rows) {
+    auto result = database.query(kPointVerify);
+    if (!result) {
+        return std::unexpected(result.error());
+    }
+    PointVerification verification(rows);
+    for (const auto& row : result->rows) {
+        if (row.values.size() != 2) {
+            return std::unexpected(Error{ErrorCode::corruption, "GlifiStore point result row width"});
+        }
+        const auto* id = std::get_if<std::int64_t>(&row.values[0]);
+        const auto* value = std::get_if<std::int64_t>(&row.values[1]);
+        if (!id || !value || !verification.accept(*id, *value)) {
+            return std::unexpected(Error{ErrorCode::corruption, "GlifiStore point result row mismatch"});
+        }
+    }
+    if (!verification.complete()) {
+        return std::unexpected(Error{ErrorCode::corruption, "GlifiStore point result missing rows"});
     }
     return {};
 }
@@ -446,28 +518,61 @@ Error sqlite_error(sqlite3* database, std::string_view operation) {
     return result;
 }
 
+[[nodiscard]] Result<void> verify_point_sqlite(sqlite3* database, std::size_t rows) {
+    auto statement = prepare(database, kPointVerify);
+    if (!statement) {
+        return std::unexpected(statement.error());
+    }
+    PointVerification verification(rows);
+    auto* handle = statement->get();
+    int status = sqlite3_step(handle);
+    while (status == SQLITE_ROW) {
+        if (sqlite3_column_count(handle) != 2 || sqlite3_column_type(handle, 0) != SQLITE_INTEGER ||
+            sqlite3_column_type(handle, 1) != SQLITE_INTEGER ||
+            !verification.accept(static_cast<std::int64_t>(sqlite3_column_int64(handle, 0)),
+                                 static_cast<std::int64_t>(sqlite3_column_int64(handle, 1)))) {
+            return std::unexpected(Error{ErrorCode::corruption, "SQLite point result row mismatch"});
+        }
+        status = sqlite3_step(handle);
+    }
+    if (status != SQLITE_DONE) {
+        return std::unexpected(sqlite_error(database, "SQLite point result completion"));
+    }
+    if (!verification.complete()) {
+        return std::unexpected(Error{ErrorCode::corruption, "SQLite point result missing rows"});
+    }
+    return finish(database, *statement);
+}
+
+[[nodiscard]] Result<void> mutate_sqlite(sqlite3* database, std::string_view sql,
+                                         std::span<const Value> parameters, std::size_t affected_rows,
+                                         std::string_view operation) {
+    auto statement = prepare(database, sql);
+    if (!statement) {
+        return std::unexpected(statement.error());
+    }
+    for (std::size_t index = 0; index < parameters.size(); ++index) {
+        const auto value = std::get<std::int64_t>(parameters[index]);
+        // A mutation has at most 256 parameters, so the SQLite index conversion is exact.
+        if (sqlite3_bind_int64(statement->get(), static_cast<int>(index + 1), value) != SQLITE_OK) {
+            return std::unexpected(sqlite_error(database, "SQLite bind integer"));
+        }
+    }
+    if (sqlite3_step(statement->get()) != SQLITE_DONE ||
+        sqlite3_changes(database) != static_cast<int>(affected_rows)) {
+        return std::unexpected(sqlite_error(database, operation));
+    }
+    return finish(database, *statement);
+}
+
 [[nodiscard]] Result<void> insert_sqlite(sqlite3* database, std::span<const Batch> inputs, Mode mode) {
     if (auto begun = execute(database, "BEGIN"); !begun) {
         return begun;
     }
     for (const auto& batch : inputs) {
-        auto statement = prepare(database, batch.sql);
-        if (!statement) {
-            return std::unexpected(statement.error());
-        }
-        for (std::size_t index = 0; index < batch.parameters.size(); ++index) {
-            const auto value = std::get<std::int64_t>(batch.parameters[index]);
-            // A batch has at most 256 parameters, so the SQLite API index conversion is exact.
-            if (sqlite3_bind_int64(statement->get(), static_cast<int>(index + 1), value) != SQLITE_OK) {
-                return std::unexpected(sqlite_error(database, "SQLite bind integer"));
-            }
-        }
-        if (sqlite3_step(statement->get()) != SQLITE_DONE ||
-            sqlite3_changes(database) != static_cast<int>(batch.rows)) {
-            return std::unexpected(sqlite_error(database, "SQLite insert"));
-        }
-        if (auto finalized = finish(database, *statement); !finalized) {
-            return finalized;
+        if (auto inserted = mutate_sqlite(database, batch.sql, batch.parameters, batch.rows, "SQLite insert");
+            !inserted) {
+            return inserted;
         }
     }
     if (auto committed = execute(database, "COMMIT"); !committed) {
@@ -480,64 +585,183 @@ std::int64_t elapsed(Clock::time_point start) {
     return std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - start).count();
 }
 
-[[nodiscard]] Result<Sample> run_glifistore(const std::filesystem::path& path, Mode mode,
+[[nodiscard]] Result<std::uintmax_t> wal_size(const std::filesystem::path& path, bool sqlite) {
+    std::error_code error;
+    auto wal = path;
+    wal += sqlite ? "-wal" : ".wal";
+    const bool exists = std::filesystem::exists(wal, error);
+    if (error) {
+        return std::unexpected(Error{ErrorCode::io, "cannot inspect generated WAL: " + error.message()});
+    }
+    if (!exists) {
+        return 0;
+    }
+    const auto bytes = std::filesystem::file_size(wal, error);
+    if (error) {
+        return std::unexpected(Error{ErrorCode::io, "cannot size generated WAL: " + error.message()});
+    }
+    return bytes;
+}
+
+[[nodiscard]] Result<void> insert_glifistore(const Database& database, std::span<const Batch> inputs) {
+    auto transaction = database.begin_transaction();
+    if (!transaction) {
+        return std::unexpected(transaction.error());
+    }
+    for (const auto& batch : inputs) {
+        auto inserted = transaction->execute(batch.sql, std::span<const Value>(batch.parameters));
+        if (!inserted) {
+            return std::unexpected(inserted.error());
+        }
+        if (inserted->affected_rows != batch.rows) {
+            return std::unexpected(Error{ErrorCode::corruption, "GlifiStore insert count mismatch"});
+        }
+    }
+    return transaction->commit();
+}
+
+const std::array<Value, 2> kPointParameters{Value{kPointValue}, Value{kPointKey}};
+
+[[nodiscard]] Result<PointTimings> point_glifistore(const Database& database,
+                                                    const std::filesystem::path& path, Mode mode) {
+    PointTimings point;
+    const auto start = Clock::now();
+    auto transaction = database.begin_transaction();
+    if (!transaction) {
+        return std::unexpected(transaction.error());
+    }
+    const auto updated = transaction->execute(kPointUpdate, std::span<const Value>(kPointParameters));
+    point.prepare_ns = elapsed(start);
+    if (!updated) {
+        return std::unexpected(updated.error());
+    }
+    if (updated->affected_rows != 1) {
+        return std::unexpected(Error{ErrorCode::corruption, "GlifiStore point update count mismatch"});
+    }
+    const auto commit_start = Clock::now();
+    const auto committed = transaction->commit();
+    point.commit_ns = elapsed(commit_start);
+    if (!committed) {
+        return std::unexpected(committed.error());
+    }
+    point.commit_and_checkpoint_ns = point.commit_ns;
+    if (mode == Mode::file) {
+        const auto bytes = wal_size(path, false);
+        if (!bytes) {
+            return std::unexpected(bytes.error());
+        }
+        point.wal_bytes_after_commit = *bytes;
+    }
+    return point;
+}
+
+[[nodiscard]] Result<PointTimings> point_sqlite(sqlite3* database, const std::filesystem::path& path,
+                                                Mode mode) {
+    PointTimings point;
+    const auto start = Clock::now();
+    if (auto begun = execute(database, "BEGIN"); !begun) {
+        return std::unexpected(begun.error());
+    }
+    const auto updated = mutate_sqlite(database, kPointUpdate, kPointParameters, 1, "SQLite point update");
+    point.prepare_ns = elapsed(start);
+    if (!updated) {
+        return std::unexpected(updated.error());
+    }
+    const auto commit_start = Clock::now();
+    const auto committed = execute(database, "COMMIT");
+    point.commit_ns = elapsed(commit_start);
+    if (!committed) {
+        return std::unexpected(committed.error());
+    }
+    point.commit_and_checkpoint_ns = point.commit_ns;
+    if (mode == Mode::file) {
+        const auto bytes = wal_size(path, true);
+        if (!bytes) {
+            return std::unexpected(bytes.error());
+        }
+        point.wal_bytes_after_commit = *bytes;
+        const auto checkpoint_start = Clock::now();
+        const auto retired = checkpoint(database);
+        const auto checkpoint_ns = elapsed(checkpoint_start);
+        if (!retired) {
+            return std::unexpected(retired.error());
+        }
+        if (checkpoint_ns > std::numeric_limits<std::int64_t>::max() - point.commit_ns) {
+            return std::unexpected(Error{ErrorCode::limit, "point commit and checkpoint timing overflow"});
+        }
+        point.checkpoint_ns = checkpoint_ns;
+        point.commit_and_checkpoint_ns += checkpoint_ns;
+    }
+    return point;
+}
+
+[[nodiscard]] Result<Sample> run_glifistore(const std::filesystem::path& path, const Options& options,
                                             std::span<const Batch> inputs, const Expected& oracle) {
     Sample sample;
+    const bool point_update = options.workload == Workload::point_update;
     {
         auto database = Database::open(path, glifistore::DatabaseOptions{1});
         if (!database) {
             return std::unexpected(database.error());
         }
-        if (auto created = database->execute(kCreate); !created) {
+        if (auto created = database->execute(point_update ? kCreatePoint : kCreate); !created) {
             return std::unexpected(created.error());
         }
         const auto start = Clock::now();
-        auto transaction = database->begin_transaction();
-        if (!transaction) {
-            return std::unexpected(transaction.error());
-        }
-        for (const auto& batch : inputs) {
-            auto inserted = transaction->execute(batch.sql, std::span<const Value>(batch.parameters));
-            if (!inserted) {
-                return std::unexpected(inserted.error());
-            }
-            if (inserted->affected_rows != batch.rows) {
-                return std::unexpected(Error{ErrorCode::corruption, "GlifiStore insert count mismatch"});
-            }
-        }
-        if (auto committed = transaction->commit(); !committed) {
-            return std::unexpected(committed.error());
+        if (auto inserted = insert_glifistore(*database, inputs); !inserted) {
+            return std::unexpected(inserted.error());
         }
         sample.insert_ns = elapsed(start);
-        const auto query_start = Clock::now();
-        auto result = database->query(kAggregate);
-        sample.aggregate_ns = elapsed(query_start);
-        if (!result) {
-            return std::unexpected(result.error());
-        }
-        if (auto verified = verify(*result, oracle); !verified) {
-            return std::unexpected(verified.error());
+        if (point_update) {
+            auto point = point_glifistore(*database, path, options.mode);
+            if (!point) {
+                return std::unexpected(point.error());
+            }
+            sample.point = *point;
+            if (options.mode == Mode::memory) {
+                if (auto verified = verify_point_glifistore(*database, options.rows); !verified) {
+                    return std::unexpected(verified.error());
+                }
+            }
+        } else {
+            const auto query_start = Clock::now();
+            auto result = database->query(kAggregate);
+            sample.aggregate_ns = elapsed(query_start);
+            if (!result) {
+                return std::unexpected(result.error());
+            }
+            if (auto verified = verify(*result, oracle); !verified) {
+                return std::unexpected(verified.error());
+            }
         }
     }
-    if (mode == Mode::file) {
+    if (options.mode == Mode::file) {
         auto reopened = Database::open(path, glifistore::DatabaseOptions{1});
         if (!reopened) {
             return std::unexpected(reopened.error());
         }
-        const auto result = reopened->query(kAggregate);
-        if (!result) {
-            return std::unexpected(result.error());
-        }
-        if (auto verified = verify(*result, oracle); !verified) {
-            return std::unexpected(verified.error());
+        if (point_update) {
+            if (auto verified = verify_point_glifistore(*reopened, options.rows); !verified) {
+                return std::unexpected(verified.error());
+            }
+        } else {
+            const auto result = reopened->query(kAggregate);
+            if (!result) {
+                return std::unexpected(result.error());
+            }
+            if (auto verified = verify(*result, oracle); !verified) {
+                return std::unexpected(verified.error());
+            }
         }
     }
     return sample;
 }
 
-[[nodiscard]] Result<Sample> run_sqlite(const std::filesystem::path& path, Mode mode,
+[[nodiscard]] Result<Sample> run_sqlite(const std::filesystem::path& path, const Options& options,
                                         std::span<const Batch> inputs, const Expected& oracle) {
     Sample sample;
+    const bool point_update = options.workload == Workload::point_update;
+    const auto mode = options.mode;
     auto database = open_sqlite(path);
     if (!database) {
         return std::unexpected(database.error());
@@ -547,7 +771,7 @@ std::int64_t elapsed(Clock::time_point start) {
         return std::unexpected(settings.error());
     }
     sample.sqlite_settings = std::move(*settings);
-    if (auto created = execute(database->get(), kCreate); !created) {
+    if (auto created = execute(database->get(), point_update ? kCreatePoint : kCreate); !created) {
         return std::unexpected(created.error());
     }
     if (mode == Mode::file) {
@@ -560,14 +784,27 @@ std::int64_t elapsed(Clock::time_point start) {
         return std::unexpected(inserted.error());
     }
     sample.insert_ns = elapsed(start);
-    const auto query_start = Clock::now();
-    const auto result = aggregate_sqlite(database->get());
-    sample.aggregate_ns = elapsed(query_start);
-    if (!result) {
-        return std::unexpected(result.error());
-    }
-    if (auto verified = verify(*result, oracle); !verified) {
-        return std::unexpected(verified.error());
+    if (point_update) {
+        auto point = point_sqlite(database->get(), path, mode);
+        if (!point) {
+            return std::unexpected(point.error());
+        }
+        sample.point = *point;
+        if (mode == Mode::memory) {
+            if (auto verified = verify_point_sqlite(database->get(), options.rows); !verified) {
+                return std::unexpected(verified.error());
+            }
+        }
+    } else {
+        const auto query_start = Clock::now();
+        const auto result = aggregate_sqlite(database->get());
+        sample.aggregate_ns = elapsed(query_start);
+        if (!result) {
+            return std::unexpected(result.error());
+        }
+        if (auto verified = verify(*result, oracle); !verified) {
+            return std::unexpected(verified.error());
+        }
     }
     if (auto closed = close_sqlite(*database); !closed) {
         return std::unexpected(closed.error());
@@ -577,12 +814,18 @@ std::int64_t elapsed(Clock::time_point start) {
         if (!reopened) {
             return std::unexpected(reopened.error());
         }
-        const auto recovered = aggregate_sqlite(reopened->get());
-        if (!recovered) {
-            return std::unexpected(recovered.error());
-        }
-        if (auto verified = verify(*recovered, oracle); !verified) {
-            return std::unexpected(verified.error());
+        if (point_update) {
+            if (auto verified = verify_point_sqlite(reopened->get(), options.rows); !verified) {
+                return std::unexpected(verified.error());
+            }
+        } else {
+            const auto recovered = aggregate_sqlite(reopened->get());
+            if (!recovered) {
+                return std::unexpected(recovered.error());
+            }
+            if (auto verified = verify(*recovered, oracle); !verified) {
+                return std::unexpected(verified.error());
+            }
         }
         if (auto closed = close_sqlite(*reopened); !closed) {
             return std::unexpected(closed.error());
@@ -599,18 +842,11 @@ std::int64_t elapsed(Clock::time_point start) {
         return std::unexpected(
             Error{ErrorCode::io, "cannot inspect generated main file: " + error.message()});
     }
-    auto wal = path;
-    wal += sqlite ? "-wal" : ".wal";
-    const bool wal_exists = std::filesystem::exists(wal, error);
-    if (error) {
-        return std::unexpected(Error{ErrorCode::io, "cannot inspect generated WAL: " + error.message()});
+    const auto bytes = wal_size(path, sqlite);
+    if (!bytes) {
+        return std::unexpected(bytes.error());
     }
-    if (wal_exists) {
-        sample.wal_bytes = std::filesystem::file_size(wal, error);
-        if (error) {
-            return std::unexpected(Error{ErrorCode::io, "cannot size generated WAL: " + error.message()});
-        }
-    }
+    sample.wal_bytes = *bytes;
     constexpr std::array suffixes{"", ".wal", ".lock", "-wal", "-shm", "-journal"};
     for (const auto* suffix : suffixes) {
         auto generated = path;
@@ -743,46 +979,77 @@ std::string decoded_flags(std::string_view hex) {
               << ",\"configure_dirty_state\":" << json_string(GLIFISTORE_SQLCMP_DIRTY)
               << ",\"source_identity_scope\":\"configure_time;retain_source_hashes_and_compile_commands\""
                  ",\"file_insert_includes_sqlite_truncate_checkpoint\":"
-              << (options.mode == Mode::file ? "true" : "false")
+              << (options.mode == Mode::file && options.workload == Workload::bulk_aggregate ? "true"
+                                                                                             : "false")
               << ",\"glifistore_sync_policy\":\"normal_platform_protocol_from_identified_source\""
-                 ",\"physical_durability_equivalence_established\":false}\n";
+                 ",\"physical_durability_equivalence_established\":false";
+    if (options.workload == Workload::point_update) {
+        std::cout << ",\"workload\":\"point_update\",\"point_key\":" << kPointKey
+                  << ",\"point_value\":" << kPointValue
+                  << ",\"point_prepare_includes_begin\":true,\"point_setup_timed\":false"
+                     ",\"file_glifistore_point_commit_includes_retirement\":"
+                  << (options.mode == Mode::file ? "true" : "false")
+                  << ",\"file_sqlite_point_checkpoint_timed_separately\":"
+                  << (options.mode == Mode::file ? "true" : "false");
+    }
+    std::cout << "}\n";
     return close_sqlite(*connection);
 }
 
+template <typename T> void print_optional_number(const std::optional<T>& value) {
+    if (value) {
+        std::cout << *value;
+    } else {
+        std::cout << "null";
+    }
+}
+
 void print_sample(std::string_view backend, std::size_t index, const Sample& sample) {
-    std::cout << "{\"record\":\"sample\",\"backend\":" << json_string(backend) << ",\"sample\":" << index + 1
-              << ",\"bulk_insert_ns\":" << sample.insert_ns << ",\"aggregate_ns\":" << sample.aggregate_ns
-              << ",\"main_bytes_after_close\":" << sample.main_bytes
+    std::cout << "{\"record\":\"sample\",\"backend\":" << json_string(backend) << ",\"sample\":" << index + 1;
+    if (sample.point) {
+        const auto& point = *sample.point;
+        std::cout << ",\"point_prepare_ns\":" << point.prepare_ns
+                  << ",\"point_commit_ns\":" << point.commit_ns
+                  << ",\"point_commit_and_checkpoint_ns\":" << point.commit_and_checkpoint_ns
+                  << ",\"point_checkpoint_ns\":";
+        print_optional_number(point.checkpoint_ns);
+        std::cout << ",\"wal_bytes_after_commit\":";
+        print_optional_number(point.wal_bytes_after_commit);
+    } else {
+        std::cout << ",\"bulk_insert_ns\":" << sample.insert_ns
+                  << ",\"aggregate_ns\":" << sample.aggregate_ns;
+    }
+    std::cout << ",\"main_bytes_after_close\":" << sample.main_bytes
               << ",\"wal_bytes_after_close\":" << sample.wal_bytes << ",\"verified\":true}\n";
 }
 
-void print_summary(std::span<const Sample> glifistore, std::span<const Sample> sqlite) {
-    for (const bool insert : {true, false}) {
-        std::array<std::int64_t, kMaximumSamples> left{};
-        std::array<std::int64_t, kMaximumSamples> right{};
-        for (std::size_t index = 0; index < glifistore.size(); ++index) {
-            left[index] = insert ? glifistore[index].insert_ns : glifistore[index].aggregate_ns;
-            right[index] = insert ? sqlite[index].insert_ns : sqlite[index].aggregate_ns;
-        }
-        const auto count = static_cast<std::ptrdiff_t>(glifistore.size());
-        std::sort(left.begin(), left.begin() + count);
-        std::sort(right.begin(), right.begin() + count);
-        const auto middle = glifistore.size() / 2;
-        std::cout << "{\"record\":\"summary\",\"workload\":"
-                  << json_string(insert ? "bulk_insert" : "aggregate") << ",\"samples\":" << glifistore.size()
-                  << ",\"glifistore_min_ns\":" << left[0] << ",\"glifistore_median_ns\":" << left[middle]
-                  << ",\"glifistore_max_ns\":" << left[glifistore.size() - 1]
-                  << ",\"sqlite_min_ns\":" << right[0] << ",\"sqlite_median_ns\":" << right[middle]
-                  << ",\"sqlite_max_ns\":" << right[glifistore.size() - 1]
-                  << ",\"sqlite_over_glifistore_median_ratio\":";
-        if (left[middle] > 0 && right[middle] > 0) {
-            std::cout << static_cast<double>(right[middle]) / static_cast<double>(left[middle]);
-        } else {
-            std::cout << "null";
-        }
-        std::cout << ",\"interpretation\":\"descriptive_observation_not_universal_speedup\""
-                     ",\"performance_target_assessment\":\"not_evaluated\"}\n";
+template <typename Select>
+void print_summary(std::span<const Sample> glifistore, std::span<const Sample> sqlite,
+                   std::string_view workload, Select select, bool comparable = true) {
+    std::array<std::int64_t, kMaximumSamples> left{};
+    std::array<std::int64_t, kMaximumSamples> right{};
+    for (std::size_t index = 0; index < glifistore.size(); ++index) {
+        left[index] = select(glifistore[index]);
+        right[index] = select(sqlite[index]);
     }
+    const auto count = static_cast<std::ptrdiff_t>(glifistore.size());
+    std::sort(left.begin(), left.begin() + count);
+    std::sort(right.begin(), right.begin() + count);
+    const auto middle = glifistore.size() / 2;
+    std::cout << "{\"record\":\"summary\",\"workload\":" << json_string(workload)
+              << ",\"samples\":" << glifistore.size() << ",\"glifistore_min_ns\":" << left[0]
+              << ",\"glifistore_median_ns\":" << left[middle]
+              << ",\"glifistore_max_ns\":" << left[glifistore.size() - 1] << ",\"sqlite_min_ns\":" << right[0]
+              << ",\"sqlite_median_ns\":" << right[middle]
+              << ",\"sqlite_max_ns\":" << right[glifistore.size() - 1]
+              << ",\"sqlite_over_glifistore_median_ratio\":";
+    if (comparable && left[middle] > 0 && right[middle] > 0) {
+        std::cout << static_cast<double>(right[middle]) / static_cast<double>(left[middle]);
+    } else {
+        std::cout << "null";
+    }
+    std::cout << ",\"interpretation\":\"descriptive_observation_not_universal_speedup\""
+                 ",\"performance_target_assessment\":\"not_evaluated\"}\n";
 }
 
 [[nodiscard]] Result<void> run(const Options& options) {
@@ -810,8 +1077,8 @@ void print_summary(std::span<const Sample> glifistore, std::span<const Sample> s
                 options.mode == Mode::memory
                     ? std::filesystem::path(":memory:")
                     : scratch->directory() / (std::to_string(index) + (sqlite ? ".sqlite" : ".gsdb"));
-            auto sample = sqlite ? run_sqlite(path, options.mode, inputs, oracle)
-                                 : run_glifistore(path, options.mode, inputs, oracle);
+            auto sample = sqlite ? run_sqlite(path, options, inputs, oracle)
+                                 : run_glifistore(path, options, inputs, oracle);
             if (!sample) {
                 return std::unexpected(sample.error());
             }
@@ -838,7 +1105,22 @@ void print_summary(std::span<const Sample> glifistore, std::span<const Sample> s
         glifistore_samples.push_back(std::move(pair[0]));
         sqlite_samples.push_back(std::move(pair[1]));
     }
-    print_summary(glifistore_samples, sqlite_samples);
+    if (options.workload == Workload::point_update) {
+        print_summary(glifistore_samples, sqlite_samples, "point_prepare",
+                      [](const Sample& sample) { return sample.point->prepare_ns; });
+        print_summary(
+            glifistore_samples, sqlite_samples, "point_commit",
+            [](const Sample& sample) { return sample.point->commit_ns; }, options.mode == Mode::memory);
+        if (options.mode == Mode::file) {
+            print_summary(glifistore_samples, sqlite_samples, "point_commit_and_checkpoint",
+                          [](const Sample& sample) { return sample.point->commit_and_checkpoint_ns; });
+        }
+    } else {
+        print_summary(glifistore_samples, sqlite_samples, "bulk_insert",
+                      [](const Sample& sample) { return sample.insert_ns; });
+        print_summary(glifistore_samples, sqlite_samples, "aggregate",
+                      [](const Sample& sample) { return sample.aggregate_ns; });
+    }
     if (scratch) {
         if (auto cleaned = scratch->cleanup(); !cleaned) {
             return cleaned;
@@ -855,11 +1137,11 @@ void print_summary(std::span<const Sample> glifistore, std::span<const Sample> s
 
 int main(int argc, char** argv) {
     try {
-        if (argc > 9) {
+        if (argc > 11) {
             std::cerr << "too many benchmark arguments\n";
             return 2;
         }
-        std::array<std::string_view, 8> arguments{};
+        std::array<std::string_view, 10> arguments{};
         std::size_t count = 0;
         for (int index = 1; index < argc; ++index) {
             arguments[count++] = argv[index];
@@ -871,7 +1153,7 @@ int main(int argc, char** argv) {
         }
         if (options->help) {
             std::cout << "usage: glifistore_sqlite_comparison [--rows 1_TO_100000] [--samples ODD_1_TO_9] "
-                         "[--mode memory|file] [--directory EXISTING_PARENT]\n";
+                         "[--mode memory|file] [--directory EXISTING_PARENT] [--workload point-update]\n";
             return std::cout ? 0 : 1;
         }
         const auto result = run(*options);

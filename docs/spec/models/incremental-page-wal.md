@@ -4,7 +4,8 @@
 - Requirements: GFS-PAGE-WAL-001, GFS-STORAGE-001, GFS-MACOS-001, GFS-CPP-POLICY-001
 - Decisions: [ADR 0008](../../adr/0008-incremental-page-wal.md),
   [ADR 0012](../../adr/0012-current-snapshot-format-only.md),
-  [ADR 0014](../../adr/0014-owned-snapshot-input.md)
+  [ADR 0014](../../adr/0014-owned-snapshot-input.md),
+  [ADR 0016](../../adr/0016-fixed-width-v2-point-update.md)
 - Representation: [container v2](../storage-v2.md)
 - Composition: [operational models](../operational-model-v1.md),
   [native VFS](storage-foundation.md#native-file-and-vfs),
@@ -75,6 +76,39 @@ pages, owned input retention after rejected commit, raw and SQL recovery fault
 cuts, and reopened generation and payload. The native backend uses the page
 view synchronously, while the fault observer records operation metadata.
 
+### Fixed-width patches [I]
+
+Fixed patch input is a third preparation mode for the same serialized owner.
+The caller supplies a nonwrapping successor generation and a borrowed span of
+one or two eight-byte replacements. Each replacement has a logical payload
+offset, eight expected bytes and eight replacement bytes. The input span stays
+live and immutable throughout the synchronous call. The payload length stays
+constant. Storage treats its contents as opaque bytes.
+
+| Transition | Guard and outcome |
+| --- | --- |
+| poisoned -> poisoned | Return `indeterminate` before inspecting replacements or issuing I/O. |
+| healthy -> healthy | A nonsuccessor returns `conflict`. A zero or excessive count, unordered, overlapping or out-of-bounds ranges return `invalid_argument`. An expected-byte mismatch returns `conflict`. Each rejection preserves the cache, input and both files. |
+| healthy -> prepared | Validate every range against the cached payload. Derive sorted distinct affected page IDs and stage canonical page images by copying the touched logical page bytes and applying their replacement portions. Include a page only if at least one byte changes. Derive the same target checksum as whole-payload encoding. At most four staged pages are required. |
+| prepared -> wal_armed -> wal_committed -> applying -> publishing -> retiring | Use the common WAL and main transitions below with the staged page source. Retain the existing poison and `indeterminate` rules on post-arm failure. |
+| retiring -> healthy | After WAL retirement succeeds, overwrite only the admitted ranges in the cached payload and update the cached generation. These operations do not allocate. |
+
+Let `C` be the Castagnoli CRC with the v2 initial and final conventions,
+`A` the linear zero-byte transition and `s` the logical suffix length after a
+replacement. For equal-width expected and replacement bytes `u` and `v`, the
+CRC difference is `A^s(C(u) xor C(v))`. The affine terms cancel because the
+widths match. The suffix's own contents cancel because both payloads share
+them. XOR each replacement's shifted difference into the cached full checksum.
+Disjoint ranges permit independent contributions. Precomputed powers of `A`
+bound the work by the logarithm of the maximum payload length per replacement.
+
+Refinement requires the same main and WAL bytes, checksums, write and sync
+sequence, and reopen outcome as the complete-payload commit of the resulting
+bytes. Test against independent complete checksum calculation and reproduction
+of the target via an owning commit, including no-op bytes, a page straddle,
+last-page padding and rejected ranges. The existing complete WAL validation and
+replay path applies to images from all three preparation modes.
+
 ### Initial catalog decoding [I]
 
 After successful storage open and recovery, the fresh file owner is healthy and
@@ -136,11 +170,11 @@ declared length is required for a complete transaction; trailing bytes reject.
 | reconstructing -> replaying | Every required new page is framed; all unframed target bytes exist in main; target final padding is canonical and complete target CRC matches. The predicted extent after all framed writes is page aligned: an unaligned tail beyond all frames rejects. This is the first transition permitting recovery main writes. |
 | replaying -> publishing -> retiring -> healthy | Apply every framed image idempotently; sync main; write/sync first target root and its peer; resize WAL to zero and sync it. Cache the complete target. Repeating open/recovery has the same target outcome. |
 | classifying/reconstructing -> rejected | Malformed WAL with a complete invalid header or invalid complete transaction, generation/identity/descriptor disagreement, missing unmodified bytes, bad reconstructed checksum or bounds return an error and no handle. Such invalid WAL is retained; replay main writes require validation. |
-| healthy -> prepared | Validate successor generation and payload bounds. Prepare a stable payload owner as specified above and finish changed-page discovery before arming persistence. Frame encoding uses bounded stack buffers. Admission failure returns known rejection and preserves the cached state and file bytes. |
+| healthy -> prepared | Validate successor generation and payload bounds. Prepare the stable complete payload or stage the affected page images as specified above. Finish changed-page discovery before arming persistence. Frame encoding uses bounded stack buffers. Admission failure returns known rejection and preserves the cached state and file bytes. |
 | prepared -> wal_armed | Set poison before the first WAL resize/write. Clearing an old empty WAL is still an externally effective operation. |
 | wal_armed -> wal_committed | Write full header, ordered page frames and footer; synchronize WAL successfully. No main page mutation precedes this boundary. |
 | wal_committed -> applying -> publishing | Write each frame at its fixed logical address; sync main; write and sync root slot `target_generation % 2`, then write and sync its peer. Retained physical tail is never made logical without a new required frame. |
-| publishing -> retiring -> healthy | Empty/sync WAL, move prepared payload into the cached snapshot, clear poison and return success. Publication to SQL readers follows the existing prepared immutable-catalog protocol. |
+| publishing -> retiring -> healthy | Empty and sync WAL. Move the prepared complete payload into the cache or overwrite the admitted fixed-width ranges. Publish the cached generation, clear poison and return success. Publication to SQL readers follows the existing prepared immutable-catalog protocol. |
 | wal_armed/wal_committed/applying/publishing/retiring -> poisoned | Any returned operation failure or translated allocation failure returns `indeterminate`. Earlier effects may remain; a retry cannot assume rollback. Reads and commits reject until owners close and reopen reconciles. |
 | healthy -> healthy | Read returns the cached owned snapshot copy. A failed copy returns admission error without changing health. Generation/admission rejection does not arm the WAL. |
 | poisoned -> poisoned | Read/commit return `indeterminate` without attempting fresh persistence. |

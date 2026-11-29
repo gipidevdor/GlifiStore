@@ -1,5 +1,7 @@
 #include "core/state.hpp"
+#include "glifistore/core/codec.hpp"
 
+#include <algorithm>
 #include <array>
 #include <bit>
 #include <cmath>
@@ -24,6 +26,7 @@ namespace glifistore::detail {
 namespace {
 constexpr std::array<std::byte, 8> kMagic = {std::byte{'G'}, std::byte{'S'}, std::byte{'C'}, std::byte{'A'},
                                              std::byte{'T'}, std::byte{'0'}, std::byte{'0'}, std::byte{'1'}};
+static_assert(kCatalogGenerationOffset == kMagic.size());
 
 struct CodecFailure {
     Error error;
@@ -66,9 +69,9 @@ template <bool Emit> class Writer {
     }
 
     void value(const Value& value) {
-        integer(value.index(), 1);
+        integer(value.index(), kCatalogValueTagBytes);
         if (const auto* integer_value = std::get_if<std::int64_t>(&value)) {
-            integer(std::bit_cast<std::uint64_t>(*integer_value), 8);
+            integer(std::bit_cast<std::uint64_t>(*integer_value), kCatalogBigintBytes);
         } else if (const auto* real = std::get_if<double>(&value)) {
             integer(std::bit_cast<std::uint64_t>(*real), 8);
         } else if (const auto* string = std::get_if<std::string>(&value)) {
@@ -139,11 +142,11 @@ class Reader {
     }
 
     Value value() {
-        switch (integer(1)) {
+        switch (integer(kCatalogValueTagBytes)) {
         case 0:
             return std::monostate{};
         case 1:
-            return std::bit_cast<std::int64_t>(integer(8));
+            return std::bit_cast<std::int64_t>(integer(kCatalogBigintBytes));
         case 2:
             return std::bit_cast<double>(integer(8));
         case 3:
@@ -162,6 +165,10 @@ class Reader {
 
     std::size_t remaining() const {
         return input_.size() - cursor_;
+    }
+
+    std::size_t position() const {
+        return cursor_;
     }
 
   private:
@@ -258,8 +265,37 @@ void check_key(std::unordered_set<Key, Hash, Equal>& keys, const Value& value) {
     }
 }
 
+std::optional<FixedPointLayout> point_layout(const Table& table, std::optional<std::size_t> primary,
+                                             std::size_t row_begin) {
+    if (!primary || table.base ||
+        (table.storage != StorageMode::row && table.storage != StorageMode::hybrid) ||
+        !std::ranges::all_of(table.columns, [](const Column& column) {
+            return column.type == SqlType::bigint && !column.nullable;
+        })) {
+        return std::nullopt;
+    }
+    const auto stride = core::checked_multiply(table.columns.size(), kCatalogBigintCellBytes);
+    if (!stride) {
+        return std::nullopt;
+    }
+    return FixedPointLayout{row_begin, *stride, *primary};
+}
+
+void observe_point_key(std::optional<FixedPointLayout>& layout, std::optional<std::int64_t>& previous,
+                       const Value& value) {
+    if (layout) {
+        const auto key = std::get<std::int64_t>(value);
+        if (previous && *previous >= key) {
+            layout.reset();
+        } else {
+            previous = key;
+        }
+    }
+}
+
 template <bool Emit>
-[[nodiscard]] Result<void> traverse_catalog(const CatalogState& state, Writer<Emit>& writer) {
+[[nodiscard]] Result<void> traverse_catalog(const CatalogState& state, Writer<Emit>& writer,
+                                            std::span<std::optional<FixedPointLayout>> layouts = {}) {
     try {
         if (state.tables.size() > kMaxTables) {
             fail("catalog table limit exceeded", ErrorCode::limit);
@@ -268,6 +304,7 @@ template <bool Emit>
         writer.integer(state.generation, 8);
         writer.integer(state.tables.size(), 4);
         std::size_t total_cells = 0;
+        std::size_t table_index = 0;
         for (const auto& [name, table] : state.tables) {
             if (name.empty()) {
                 fail("empty table name");
@@ -308,6 +345,8 @@ template <bool Emit>
                 }
             }
             writer.integer(table.delta.size(), 8);
+            auto layout = layouts.empty() ? std::nullopt : point_layout(table, primary, writer.size());
+            std::optional<std::int64_t> previous_key;
             for (const auto& row : table.delta) {
                 if (row.values.size() != table.columns.size()) {
                     fail("invalid delta record dimensions");
@@ -316,9 +355,13 @@ template <bool Emit>
                     check_value(row.values[index], table.columns[index]);
                     if (primary && *primary == index) {
                         check_key(keys, row.values[index]);
+                        observe_point_key(layout, previous_key, row.values[index]);
                     }
                     writer.value(row.values[index]);
                 }
+            }
+            if (!layouts.empty()) {
+                layouts[table_index++] = layout;
             }
         }
         return {};
@@ -326,18 +369,37 @@ template <bool Emit>
         return std::unexpected(failure.error);
     }
 }
-} // namespace
 
-[[nodiscard]] Result<std::vector<std::byte>> encode_catalog(const CatalogState& state,
-                                                            std::optional<std::size_t> capacity_hint) {
+[[nodiscard]] Result<std::vector<std::byte>>
+encode_catalog_bytes(const CatalogState& state, std::optional<std::size_t> capacity_hint,
+                     std::span<std::optional<FixedPointLayout>> layouts = {}) {
     Writer<true> writer;
     if (capacity_hint && *capacity_hint <= kMaxSnapshotBytes) {
         writer.reserve(*capacity_hint);
     }
-    if (auto encoded = traverse_catalog(state, writer); !encoded) {
+    if (auto encoded = traverse_catalog(state, writer, layouts); !encoded) {
         return std::unexpected(std::move(encoded.error()));
     }
     return writer.take();
+}
+} // namespace
+
+[[nodiscard]] Result<std::vector<std::byte>> encode_catalog(const CatalogState& state,
+                                                            std::optional<std::size_t> capacity_hint) {
+    return encode_catalog_bytes(state, capacity_hint);
+}
+
+[[nodiscard]] Result<std::vector<std::byte>>
+encode_indexed_catalog(CatalogState& state, std::optional<std::size_t> capacity_hint) {
+    std::array<std::optional<FixedPointLayout>, kMaxTables> layouts{};
+    auto payload = encode_catalog_bytes(state, capacity_hint, layouts);
+    if (payload) {
+        std::size_t table_index = 0;
+        for (auto& [name, table] : state.tables) {
+            table.fixed_point_layout = layouts[table_index++];
+        }
+    }
+    return payload;
 }
 
 [[nodiscard]] Result<std::size_t> validate_catalog(const CatalogState& state) {
@@ -428,6 +490,8 @@ template <bool Emit>
             if (delta_rows > reader.remaining() / row_bytes) {
                 fail("truncated delta records");
             }
+            table.fixed_point_layout = point_layout(table, primary, reader.position());
+            std::optional<std::int64_t> previous_key;
             table.delta.reserve(static_cast<std::size_t>(delta_rows));
             for (std::size_t row = 0; row < delta_rows; ++row) {
                 Row record;
@@ -437,6 +501,7 @@ template <bool Emit>
                     check_value(value, table.columns[column]);
                     if (primary && *primary == column) {
                         check_key(keys, value);
+                        observe_point_key(table.fixed_point_layout, previous_key, value);
                     }
                     record.values.push_back(std::move(value));
                 }

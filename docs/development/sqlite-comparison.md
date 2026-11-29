@@ -42,6 +42,10 @@ check. Build the comparison target before running that test:
 ctest --test-dir build -R '^sqlite_comparison_smoke$' --output-on-failure --no-tests=error
 ```
 
+The `comparison` label also runs the point UPDATE in memory and on disk with
+exact row verification. The file check owns its scratch directory within the
+build tree.
+
 The native macOS sanitizer CI job enables the comparison and runs this correctness
 check with the installed system SQLite. Its instrumented timings are not
 performance evidence. Ordinary developer presets keep the optional dependency off.
@@ -102,6 +106,32 @@ to retire the SQLite WAL before insertion timing ends. The
 [SQLite PRAGMA contract](https://www.sqlite.org/pragma.html) describes these settings;
 setting readback does not qualify a filesystem/device or prove physical durability
 equivalent to GlifiStore's protocol. File and memory results are separate populations.
+
+## Point UPDATE
+
+Use `--workload point-update` to select the integer primary-key fixture.
+Each backend seeds the same rows outside timing, then updates key `1` from
+`-497` to `-496`. Verification checks every returned key and value, after
+closing and reopening in file mode.
+
+```sh
+build/glifistore_sqlite_comparison --workload point-update --rows 10000 --samples 5 --mode file \
+  --directory "$PWD/build/sqlite-comparison-scratch"
+```
+
+`point_prepare_ns` covers transaction begin and bound UPDATE execution.
+`point_commit_ns` covers the respective native COMMIT. GlifiStore completes
+publication and WAL retirement within COMMIT. SQLite then runs its separately
+timed `TRUNCATE` checkpoint, recorded in `point_checkpoint_ns`.
+`point_commit_and_checkpoint_ns` adds the two measured SQLite intervals or
+gives the inclusive GlifiStore COMMIT duration. The file-mode commit-only
+summary reports both medians and sets its comparison ratio to null. Compare
+the inclusive intervals for commit through WAL retirement.
+
+`wal_bytes_after_commit` records the live file extent after COMMIT and before
+the separate SQLite checkpoint. The checkpoint and WAL size are null where
+inapplicable. File extents measure storage state at observation boundaries.
+Individual sync latency and the amount written require separate instrumentation.
 
 ## JSONL and retained evidence
 

@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <functional>
 #include <limits>
 #include <memory>
@@ -78,6 +79,13 @@ struct CommitMetadataGuard {
     bool armed = true;
 };
 
+storage::SnapshotPatch fixed_patch(std::size_t offset, std::uint64_t before, std::uint64_t after) {
+    storage::SnapshotPatch patch{offset, {}, {}};
+    core::write_le<std::uint64_t>(patch.before, before);
+    core::write_le<std::uint64_t>(patch.after, after);
+    return patch;
+}
+
 [[nodiscard]] Result<void> publish(detail::TransactionState& transaction) {
     const auto owner = transaction.database;
     auto& database = *owner;
@@ -106,6 +114,7 @@ struct CommitMetadataGuard {
     auto& working = *transaction.working;
     auto merged = unchanged ? working.catalog : std::make_shared<detail::CatalogState>(*current);
     const auto validated_extent = unchanged ? working.validated_extent : std::nullopt;
+    const auto* point = unchanged && working.point_update ? &*working.point_update : nullptr;
     if (!unchanged) {
         for (const auto& name : transaction.written_tables) {
             const auto source = transaction.working->catalog->tables.find(name);
@@ -130,13 +139,13 @@ struct CommitMetadataGuard {
         metadata.revisions[index].first->revision = merged->generation;
     }
     std::vector<std::byte> encoded;
-    if (database.file) {
-        auto payload = detail::encode_catalog(*merged, validated_extent);
+    if (database.file && !point) {
+        auto payload = detail::encode_indexed_catalog(*merged, validated_extent);
         if (!payload) {
             return std::unexpected(std::move(payload.error()));
         }
         encoded = std::move(*payload);
-    } else if (!validated_extent) {
+    } else if (!database.file && !validated_extent) {
         auto valid = detail::validate_catalog(*merged);
         if (!valid) {
             return std::unexpected(std::move(valid.error()));
@@ -152,8 +161,17 @@ struct CommitMetadataGuard {
         return std::unexpected(prepared.error());
     }
     if (database.file) {
-        const auto committed =
-            database.file->commit_owned(storage::Snapshot{merged->generation, std::move(encoded)});
+        const auto committed = [&]() -> Result<void> {
+            if (!point) {
+                return database.file->commit_owned(storage::Snapshot{merged->generation, std::move(encoded)});
+            }
+            const std::array edits{
+                fixed_patch(detail::kCatalogGenerationOffset, current->generation, merged->generation),
+                fixed_patch(point->offset, std::bit_cast<std::uint64_t>(point->before),
+                            std::bit_cast<std::uint64_t>(point->after)),
+            };
+            return database.file->commit_fixed(edits, merged->generation);
+        }();
         if (!committed) {
             if (committed.error().code == ErrorCode::indeterminate) {
                 database.poisoned.store(true, std::memory_order_release);
@@ -195,20 +213,41 @@ struct CommitMetadataGuard {
             transaction->database->enable_parallel_queries ? transaction->database.get() : nullptr;
         return detail::run_select(visible, std::get<sql::Select>(*statement), parameters, workers);
     }
+    std::optional<detail::FixedPointMutation> point;
+    if (const auto* update = std::get_if<sql::Update>(&*statement);
+        update && transaction->database->file && !transaction->working) {
+        if (const auto found = visible.tables.find(table); found != visible.tables.end()) {
+            auto prepared = detail::prepare_fixed_point(found->second, *update, parameters);
+            if (!prepared) {
+                return std::unexpected(std::move(prepared.error()));
+            }
+            point = std::move(*prepared);
+        }
+    }
     // A failed statement leaves both the snapshot and earlier successful statements untouched.
     auto candidate = std::make_shared<detail::CatalogState>(visible);
-    auto result = detail::run_statement(*candidate, *statement, parameters);
-    if (!result) {
-        return result;
-    }
-    auto valid = detail::validate_catalog(*candidate);
-    if (!valid) {
-        return std::unexpected(std::move(valid.error()));
+    Result<QueryResult> result;
+    std::optional<std::size_t> extent;
+    if (point) {
+        auto& value = candidate->tables.find(table)->second.delta[point->row].values[point->column];
+        value = point->after;
+        result->affected_rows = 1;
+    } else {
+        result = detail::run_statement(*candidate, *statement, parameters);
+        if (!result) {
+            return result;
+        }
+        auto valid = detail::validate_catalog(*candidate);
+        if (!valid) {
+            return std::unexpected(std::move(valid.error()));
+        }
+        extent = *valid;
     }
     // written_tables is a subset of the already admitted observed_tables. Allocate its
     // node before installing the successful candidate, preserving statement atomicity.
     transaction->written_tables.insert(table);
-    transaction->working.emplace(detail::TransactionState::WorkingCatalog{std::move(candidate), *valid});
+    transaction->working.emplace(
+        detail::TransactionState::WorkingCatalog{std::move(candidate), extent, std::move(point)});
     return result;
 }
 

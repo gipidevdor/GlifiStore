@@ -136,3 +136,37 @@ The initial two-workload harness is a baseline instrument. It does not discharge
 the SQLite capacity targets, full SQL feature parity, all isolation/failure cases,
 5x speedup or durability qualification. Expand workloads and verification through
 reviewed models before making those claims.
+
+## Point UPDATE workload [P]
+
+`--workload point-update` selects a separate sample population. Omission keeps
+the original workload and output. Storage and backend order remain orthogonal.
+The point fixture uses `id INTEGER PRIMARY KEY NOT NULL` and
+`value BIGINT NOT NULL`, the existing bounded row count and integer generator,
+and one committed seed. The same parameters identify key `1` and assign
+`-496` to its value, whose seed is `-497`. This keeps the value fixed-width in
+GlifiStore and within the same SQLite integer storage class and byte width.
+Setup, including complete retirement of the seed WAL on either backend, is
+outside timing. SQLite retains the same checked WAL and synchronization settings.
+
+| From | Guard, action and observation | Outcome / successor |
+| --- | --- | --- |
+| setup | Fresh seed fully committed and checkpointed when applicable | `ok` -> prepare_update |
+| prepare_update | Begin a transaction and execute the same bound UPDATE. Record API time and require one affected row | `ok` -> commit_update |
+| commit_update | Commit through the native API. Record elapsed time and inspect file-mode WAL size outside timing with the handle live | `ok` -> checkpoint_update for SQLite file, otherwise verify |
+| checkpoint_update | Run checked SQLite `TRUNCATE` checkpoint and record elapsed time separately | `ok` -> verify |
+| verify | Check every integer key and value against the generator with the one expected replacement. For file mode close and reopen before checking | `ok` -> close; any mismatch -> failed |
+
+The point update is the sole measured mutation, one per fresh sample per backend.
+The GlifiStore commit interval includes checkpoint and WAL retirement. SQLite's
+file commit interval excludes its separate checkpoint. Per-backend commit
+medians and a comparison of commit plus retirement identify these boundaries
+explicitly. The SQLite checkpoint interval is absent for memory and for
+GlifiStore. WAL size is file extent, with no implication about bytes written,
+number of sync requests or duration of individual sync operations. Same-process
+RSS remains unattributed. Verification and deletion of files reuse the existing
+ownership and failure rules. Bounds stay fixed by the current schema and row cap.
+
+Verify default output compatibility, rejection of unknown or repeated workload
+options, point UPDATE and full value agreement in memory and after file reopen,
+the separate file-mode checkpoint observation, and cleanup of only owned paths.

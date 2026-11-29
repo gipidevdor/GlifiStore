@@ -446,6 +446,68 @@ Scenario database_scenario(const Scratch& scratch) {
     return scenario;
 }
 
+void fixed_width_point_recovery(const Scratch& scratch) {
+    using glifistore::Database;
+    current_case = "fixed-width point recovery";
+    const auto seed = scratch.path("fixed-point-seed");
+    const auto oracle = scratch.path("fixed-point-complete-encode");
+    const auto path = scratch.path("fixed-point-interrupted");
+    {
+        auto database = take(Database::open(seed));
+        take(database.execute("CREATE TABLE entries (id BIGINT PRIMARY KEY, amount BIGINT NOT NULL)"));
+        take(database.execute("INSERT INTO entries VALUES (1, 10), (2, 20)"));
+    }
+    const auto old = raw_snapshot(seed);
+    copy_pair(seed, oracle);
+    {
+        auto database = take(Database::open(oracle));
+        take(database.execute("UPDATE entries SET amount = 99 WHERE id <= 1"));
+    }
+    const auto expected = raw_snapshot(oracle);
+
+    const auto point_commit = [&path](Trace& trace) -> glifistore::Result<void> {
+        auto database = take(Database::open(path));
+        auto transaction = take(database.begin_transaction());
+        take(transaction.execute("UPDATE entries SET amount = 99 WHERE id = 1"));
+        fault::Observer observer{&trace, Trace::observe};
+        const fault::ObserverScope scope(observer);
+        return transaction.commit();
+    };
+    copy_pair(seed, path);
+    Trace recorded;
+    success(point_commit(recorded));
+    require(!recorded.overflow && same(raw_snapshot(path), expected),
+            "point commit equals the complete encoding byte-for-byte");
+
+    auto events = std::span(recorded.events).first(recorded.count);
+    const auto syncs = std::ranges::count_if(events, [](const Record& event) {
+        return event.operation == fault::Operation::sync && event.boundary == fault::Boundary::before;
+    });
+    require(syncs == 5, "point commit reaches all v2 synchronization boundaries");
+    const auto first_apply = std::ranges::find_if(events, [](const Record& event) {
+        return !event.wal && event.operation == fault::Operation::write &&
+               event.boundary == fault::Boundary::before;
+    });
+    require(first_apply != events.end(), "point commit reaches main write after WAL sync");
+    copy_pair(seed, path);
+    Trace faulted;
+    faulted.target = static_cast<std::size_t>(first_apply - events.begin());
+    faulted.action = Action::io;
+    const auto interrupted = point_commit(faulted);
+    require(faulted.fired && !interrupted && interrupted.error().code == ErrorCode::indeterminate,
+            "failure applying the point image reports an indeterminate commit");
+    static_cast<void>(verify_raw(path, old, expected, Expected::next));
+    auto reopened = take(Database::open(path));
+    auto rows = take(reopened.query("SELECT id, amount FROM entries ORDER BY id"));
+    require(rows.rows.size() == 2 && take(rows.rows[0].get<std::int64_t>(0)).get() == 1 &&
+                take(rows.rows[0].get<std::int64_t>(1)).get() == 99 &&
+                take(rows.rows[1].get<std::int64_t>(0)).get() == 2 &&
+                take(rows.rows[1].get<std::int64_t>(1)).get() == 20,
+            "point WAL replay reopens with exactly the expected SQL values");
+    std::cout << "fixed-width point recovery: sync_requests=" << syncs
+              << ", verified exact complete-encode payload after apply failure\n";
+}
+
 void run_recovery(const std::filesystem::path& path, Trace& trace) {
     fault::Observer observer{&trace, Trace::observe};
     glifistore::Result<std::unique_ptr<SnapshotFile>> result;
@@ -781,6 +843,7 @@ int main(int argc, char** argv) {
         commit_campaign(executable, scratch, large, counts);
         commit_campaign(executable, scratch, raw_scenario(scratch, "empty", true), counts);
         commit_campaign(executable, scratch, database_scenario(scratch), counts);
+        fixed_width_point_recovery(scratch);
         recovery_campaign(executable, scratch, large, counts);
         raw_write_budgets(scratch);
         sql_write_budget(scratch);

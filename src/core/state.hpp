@@ -28,10 +28,28 @@ inline constexpr std::size_t kMaxTextBytes = 1024 * 1024;
 inline constexpr std::size_t kMaxSnapshotBytes = 64 * 1024 * 1024;
 inline constexpr std::size_t kMaxCells = 1000000;
 inline constexpr std::size_t kMaxObservedTables = 256;
+inline constexpr std::size_t kCatalogGenerationOffset = 8;
+inline constexpr std::size_t kCatalogValueTagBytes = 1;
+inline constexpr std::size_t kCatalogBigintBytes = 8;
+inline constexpr std::size_t kCatalogBigintCellBytes = kCatalogValueTagBytes + kCatalogBigintBytes;
 
 struct ColumnSegment {
     std::vector<std::vector<Value>> columns;
     std::size_t row_count = 0;
+};
+
+struct FixedPointLayout {
+    std::size_t row_begin;
+    std::size_t stride;
+    std::size_t primary;
+};
+
+struct FixedPointMutation {
+    std::size_t row;
+    std::size_t column;
+    std::size_t offset;
+    std::int64_t before;
+    std::int64_t after;
 };
 
 struct Table {
@@ -41,6 +59,8 @@ struct Table {
     std::vector<Row> delta;
     // Live-authority conflict metadata. Catalog codecs deliberately do not persist it.
     std::uint64_t revision = 0;
+    // Valid only on the published catalog that owns the associated encoded bytes.
+    std::optional<FixedPointLayout> fixed_point_layout{};
 };
 
 struct CatalogState {
@@ -65,6 +85,7 @@ struct TransactionState {
         std::shared_ptr<CatalogState> catalog;
         // Present only after this complete catalog has passed count-only validation.
         std::optional<std::size_t> validated_extent;
+        std::optional<FixedPointMutation> point_update{};
     };
 
     std::shared_ptr<DatabaseState> database;
@@ -80,10 +101,14 @@ struct TransactionState {
 [[nodiscard]] Result<concurrency::ParallelExecutor*> acquire_executor(DatabaseState& database);
 [[nodiscard]] Result<std::vector<std::byte>>
 encode_catalog(const CatalogState& state, std::optional<std::size_t> capacity_hint = std::nullopt);
+[[nodiscard]] Result<std::vector<std::byte>>
+encode_indexed_catalog(CatalogState& state, std::optional<std::size_t> capacity_hint = std::nullopt);
 [[nodiscard]] Result<std::size_t> validate_catalog(const CatalogState& state);
 [[nodiscard]] Result<CatalogState> decode_catalog(std::span<const std::byte> payload);
 [[nodiscard]] Result<QueryResult> run_statement(CatalogState& state, const sql::Statement& statement,
                                                 std::span<const Value> parameters);
+[[nodiscard]] Result<std::optional<FixedPointMutation>>
+prepare_fixed_point(const Table& table, const sql::Update& statement, std::span<const Value> parameters);
 [[nodiscard]] Result<QueryResult> run_select(const CatalogState& state, const sql::Select& statement,
                                              std::span<const Value> parameters,
                                              DatabaseState* workers = nullptr);

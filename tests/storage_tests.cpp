@@ -22,6 +22,7 @@ namespace {
 using glifistore::ErrorCode;
 using glifistore::storage::Snapshot;
 using glifistore::storage::SnapshotFile;
+using glifistore::storage::SnapshotPatch;
 constexpr std::uint64_t kPageBytes = 16384;
 constexpr std::size_t kWalHeaderBytes = 128;
 constexpr std::size_t kFrameBytes = 16400;
@@ -510,6 +511,81 @@ void owned_commit_preserves_input_and_canonical_padding(const Scratch& scratch) 
             "owned shrink restores canonical padding and reopens");
 }
 
+void fixed_commit_matches_full_payload(const Scratch& scratch) {
+    const auto path = scratch.path("fixed-patch");
+    const auto reference_path = scratch.path("fixed-patch-reference");
+    auto database = take(SnapshotFile::open(path));
+    std::vector<std::byte> original(3 * kPageBytes + 11);
+    for (std::size_t index = 0; index < original.size(); ++index) {
+        original[index] = static_cast<std::byte>((index * 31 + index / 64) & 255U);
+    }
+    success(database->commit(original, 1));
+    const auto baseline = read_file(path);
+    write_file(reference_path, baseline);
+    auto reference = take(SnapshotFile::open(reference_path));
+
+    auto make_patch = [](std::span<const std::byte> payload, std::size_t offset) {
+        SnapshotPatch patch{offset, {}, {}};
+        std::ranges::copy(payload.subspan(offset, patch.before.size()), patch.before.begin());
+        std::ranges::transform(patch.before, patch.after.begin(),
+                               [](auto byte) { return byte ^ std::byte{0xa7}; });
+        return patch;
+    };
+    const std::array edits{make_patch(original, kPageBytes - 3), make_patch(original, original.size() - 8)};
+    const auto check_rejection = [&](std::span<const SnapshotPatch> patches, std::uint64_t generation,
+                                     ErrorCode error) {
+        const auto result = database->commit_fixed(patches, generation);
+        require(!result && result.error().code == error, "fixed patch rejected before persistence");
+        const auto current = take(database->read());
+        require(current.generation == 1 && current.payload == original && read_file(path) == baseline &&
+                    read_file(wal_path(path)).empty(),
+                "rejected fixed patch preserves cache and persisted files");
+    };
+    check_rejection(edits, 3, ErrorCode::conflict);
+    check_rejection({}, 2, ErrorCode::invalid_argument);
+    const std::array too_many{edits[0], edits[1], edits[1]};
+    check_rejection(too_many, 2, ErrorCode::invalid_argument);
+    const std::array unordered{edits[1], edits[0]};
+    check_rejection(unordered, 2, ErrorCode::invalid_argument);
+    const std::array overlapping{edits[0], make_patch(original, kPageBytes + 1)};
+    check_rejection(overlapping, 2, ErrorCode::invalid_argument);
+    auto invalid = edits[1];
+    ++invalid.offset;
+    check_rejection(std::span{&invalid, 1}, 2, ErrorCode::invalid_argument);
+    invalid.offset = std::numeric_limits<std::size_t>::max();
+    check_rejection(std::span{&invalid, 1}, 2, ErrorCode::invalid_argument);
+    invalid = edits[1];
+    invalid.before.front() ^= std::byte{1};
+    check_rejection(std::span{&invalid, 1}, 2, ErrorCode::conflict);
+
+    auto target = original;
+    const auto compare_target = [&](std::span<const SnapshotPatch> patches, std::uint64_t generation) {
+        for (const auto& patch : patches) {
+            std::ranges::copy(patch.after, std::span(target).subspan(patch.offset).begin());
+        }
+        success(database->commit_fixed(patches, generation));
+        success(reference->commit_owned(Snapshot{generation, target}));
+        const auto raw = read_file(path);
+        require(load(raw, 40, 4) == checksum(target) && raw == read_file(reference_path),
+                "fixed patch CRC and complete checkpoint match the reference and owning commit");
+        const auto actual = take(database->read());
+        require(actual.generation == generation && actual.payload == target &&
+                    read_file(wal_path(path)).empty(),
+                "acknowledged fixed patch publishes exact payload and empties WAL");
+    };
+    compare_target(edits, 2);
+    const std::array adjacent{make_patch(target, 8), make_patch(target, 16)};
+    compare_target(adjacent, 3);
+    auto no_op = make_patch(target, target.size() - 8);
+    no_op.after = no_op.before;
+    compare_target(std::span{&no_op, 1}, 4);
+
+    database.reset();
+    database = take(SnapshotFile::open(path));
+    const auto recovered = take(database->read());
+    require(recovered.generation == 4 && recovered.payload == target, "fixed patch checkpoint reopens");
+}
+
 void reconstruct_before_replay_and_old_crc(const Scratch& scratch) {
     const auto path = scratch.path("partial-main-replay");
     std::vector<std::byte> old_payload(2 * kPageBytes, std::byte{0x42});
@@ -688,6 +764,7 @@ int main() {
         checksum_valid_extent_boundaries(scratch);
         incremental_pages_and_retained_tail(scratch);
         owned_commit_preserves_input_and_canonical_padding(scratch);
+        fixed_commit_matches_full_payload(scratch);
         reconstruct_before_replay_and_old_crc(scratch);
         invalid_sparse_wal_never_mutates_main(scratch);
         current_root_admission_preserves_user_files(scratch);

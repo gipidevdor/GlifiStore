@@ -2,6 +2,7 @@
 
 #include "glifistore/error.hpp"
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
@@ -20,8 +21,14 @@ struct Snapshot {
     std::vector<std::byte> payload;
 };
 
+struct SnapshotPatch {
+    std::size_t offset;
+    std::array<std::byte, 8> before;
+    std::array<std::byte, 8> after;
+};
+
 /// Experimental single-owner file. Commit errors can be indeterminate; reopen to reconcile.
-/// Container v2 persists changed logical pages; the caller still supplies a complete payload.
+/// Container v2 persists changed logical pages from a complete payload or a bounded fixed patch.
 class SnapshotFile {
     struct Impl;
 
@@ -45,6 +52,10 @@ class SnapshotFile {
     /// Commit an exclusive snapshot. Move its payload into the cache on success.
     /// The snapshot is preserved if the operation returns an error.
     [[nodiscard]] Result<void> commit_owned(Snapshot&& next);
+    /// Commit one or two ordered, disjoint eight-byte edits against the cached payload.
+    /// The immutable input must remain live through the synchronous call.
+    [[nodiscard]] Result<void> commit_fixed(std::span<const SnapshotPatch> patches,
+                                            std::uint64_t next_generation);
 
   private:
     friend class ::glifistore::Database;

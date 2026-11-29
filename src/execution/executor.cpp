@@ -1087,6 +1087,85 @@ std::vector<Row> materialize(const Table& table) {
     }
 }
 
+[[nodiscard]] Result<std::optional<FixedPointMutation>>
+prepare_fixed_point(const Table& table, const sql::Update& statement, std::span<const Value> parameters) {
+    using Kind = sql::Expression::Kind;
+    const auto& layout = table.fixed_point_layout;
+    const auto& where = statement.where;
+    if (!layout || statement.assignments.size() != 1 || !where || where->kind != Kind::binary ||
+        where->name != "=" || where->children.size() != 2) {
+        return std::nullopt;
+    }
+    const auto& left = where->children[0];
+    const auto& right = where->children[1];
+    if (!left || !right || left->kind != Kind::column || left->name != table.columns[layout->primary].name) {
+        return std::nullopt;
+    }
+    const Value* key_value = nullptr;
+    if (right->kind == Kind::literal) {
+        key_value = &right->literal;
+    } else if (right->kind == Kind::parameter && right->parameter_index < parameters.size()) {
+        key_value = &parameters[right->parameter_index];
+    }
+    const auto* key = std::get_if<std::int64_t>(key_value);
+    const auto& assignment = statement.assignments.front();
+    const auto column = std::ranges::find(table.columns, assignment.column, &Column::name);
+    if (!key || column == table.columns.end() || column->primary_key) {
+        return std::nullopt;
+    }
+
+    const auto primary_value = [ordinal = layout->primary](const Row& row) {
+        return std::get<std::int64_t>(row.values[ordinal]);
+    };
+    const auto match = std::ranges::lower_bound(table.delta, *key, {}, primary_value);
+    if (match == table.delta.end() || primary_value(*match) != *key) {
+        return std::nullopt;
+    }
+    const auto ordinal = static_cast<std::size_t>(match - table.delta.begin());
+    const auto column_index = static_cast<std::size_t>(column - table.columns.begin());
+    const auto row_offset = core::checked_multiply(ordinal, layout->stride);
+    if (!row_offset) {
+        return std::nullopt;
+    }
+    const auto row_begin = core::checked_add(layout->row_begin, *row_offset);
+    if (!row_begin) {
+        return std::nullopt;
+    }
+    static_assert(kMaxColumns <= (std::numeric_limits<std::size_t>::max() - kCatalogValueTagBytes) /
+                                     kCatalogBigintCellBytes);
+    const auto offset =
+        core::checked_add(*row_begin, column_index * kCatalogBigintCellBytes + kCatalogValueTagBytes);
+    if (!offset || *offset > kMaxSnapshotBytes - kCatalogBigintBytes) {
+        return std::nullopt;
+    }
+
+    try {
+        for (const auto& parameter : parameters) {
+            validate_value(parameter);
+        }
+        std::size_t parameter_count = 0;
+        bind_predicate(where, table, parameters, parameter_count);
+        static_cast<void>(bind_expression(assignment.value, &table, parameters, parameter_count, false));
+
+        constexpr std::size_t predicate_steps = 3;
+        static_assert(kMaxRows <= std::numeric_limits<std::size_t>::max() / predicate_steps);
+        std::size_t work_budget = 10000000;
+        consume_work(work_budget, predicate_steps * (ordinal + 1));
+        const InputRows input{nullptr, table.delta};
+        const Evaluation context{&table, &input, parameters, nullptr, &work_budget, ordinal};
+        const auto updated = coerce(evaluate(assignment.value, context), *column);
+        consume_work(work_budget, predicate_steps * (table.delta.size() - ordinal - 1));
+        if (parameter_count != parameters.size()) {
+            fail("SQL parameter count mismatch");
+        }
+        return FixedPointMutation{ordinal, column_index, *offset,
+                                  std::get<std::int64_t>(match->values[column_index]),
+                                  std::get<std::int64_t>(updated)};
+    } catch (const ExecutionFailure& failure) {
+        return std::unexpected(failure.error);
+    }
+}
+
 [[nodiscard]] Result<QueryResult> run_statement(CatalogState& state, const sql::Statement& statement,
                                                 std::span<const Value> parameters) {
     try {

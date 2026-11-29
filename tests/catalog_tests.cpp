@@ -1,9 +1,11 @@
 #include "core/state.hpp"
+#include "glifistore/core/codec.hpp"
 #include "glifistore/database.hpp"
 #include "glifistore/sql/parser.hpp"
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <concepts>
 #include <cstddef>
 #include <cstdint>
@@ -555,6 +557,57 @@ void working_extent_publication() {
                 after_inserts.rows[2].values == std::vector<Value>{std::int64_t{3}, std::string{"delta"}},
             "failed mixed INSERTs retain the previous accepted base and delta rows");
 }
+
+void fixed_point_catalog_coordinates() {
+    using namespace glifistore;
+    detail::CatalogState state;
+    take(execute(state, "CREATE TABLE preceding (description TEXT)"));
+    take(execute(state, "INSERT INTO preceding VALUES ('changes the table offset')"));
+    take(execute(state,
+                 "CREATE TABLE point_values (id BIGINT PRIMARY KEY, value BIGINT NOT NULL) STORAGE ROW"));
+    take(execute(state, "INSERT INTO point_values VALUES (-9, 17), (3, -42), (100, 43)"));
+
+    const auto baseline = take(detail::encode_catalog(state));
+    const auto indexed = take(detail::encode_indexed_catalog(state));
+    require(baseline == indexed, "derived coordinates leave canonical bytes unchanged");
+    auto reopened = take(detail::decode_catalog(indexed));
+    const auto statement = take(sql::parse("UPDATE point_values SET value = ? WHERE id = ?"));
+    const auto& update = std::get<sql::Update>(statement);
+    const std::array<Value, 2> parameters{std::int64_t{867}, std::int64_t{3}};
+    const auto planned =
+        take(detail::prepare_fixed_point(state.tables.at("point_values"), update, parameters));
+    const auto restored =
+        take(detail::prepare_fixed_point(reopened.tables.at("point_values"), update, parameters));
+    require(planned && restored && planned->offset == restored->offset && planned->row == 1 &&
+                planned->column == 1 && planned->before == -42 && planned->after == 867,
+            "encode and decode locate a signed key and the same value range");
+    require(std::bit_cast<std::int64_t>(take(core::read_le<std::uint64_t>(indexed, planned->offset))) == -42,
+            "retained offset reads the original BIGINT bits");
+    auto patched = indexed;
+    require(
+        core::write_le<std::uint64_t>(patched, planned->offset, std::bit_cast<std::uint64_t>(planned->after))
+            .has_value(),
+        "patch the selected BIGINT bytes");
+    require(take(detail::run_statement(reopened, statement, parameters)).affected_rows == 1 &&
+                take(detail::encode_catalog(reopened)) == patched,
+            "one fixed-width patch equals full SQL execution and encoding");
+
+    const std::array<Value, 2> absent{std::int64_t{1}, std::int64_t{99}};
+    require(!take(detail::prepare_fixed_point(state.tables.at("point_values"), update, absent)),
+            "a missed key uses ordinary statement evaluation");
+    const std::array<Value, 3> extra{parameters[0], parameters[1], std::int64_t{0}};
+    const auto rejected = detail::prepare_fixed_point(state.tables.at("point_values"), update, extra);
+    const auto ordinary_rejected = detail::run_statement(reopened, statement, extra);
+    require(!rejected && !ordinary_rejected && rejected.error().code == ordinary_rejected.error().code &&
+                rejected.error().message == ordinary_rejected.error().message,
+            "localized evaluation retains existing unmatched-parameter diagnostics");
+
+    std::ranges::reverse(state.tables.at("point_values").delta);
+    const auto unsorted = take(detail::encode_indexed_catalog(state));
+    require(!state.tables.at("point_values").fixed_point_layout &&
+                !take(detail::decode_catalog(unsorted)).tables.at("point_values").fixed_point_layout,
+            "ordinary encode and decode reject an unsorted layout only for point preparation");
+}
 } // namespace
 
 int main() {
@@ -571,6 +624,7 @@ int main() {
         select_worker_admission();
         narrow_updates();
         working_extent_publication();
+        fixed_point_catalog_coordinates();
         std::cout << "catalog codec layout, truncation and constraint tests passed\n";
         return 0;
     } catch (const std::exception& failure) {

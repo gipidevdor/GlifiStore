@@ -132,6 +132,56 @@ void same_table_and_dependency_conflicts() {
     rejects(stale.commit(), ErrorCode::conflict, "change-and-revert retains a revision conflict");
 }
 
+void fixed_width_point_commits(const Scratch& scratch) {
+    using namespace glifistore;
+    const auto path = scratch.directory / "fixed-width-point.gsdb";
+    {
+        auto database = take(Database::open(path));
+        take(database.execute("CREATE TABLE a_prefix (id BIGINT PRIMARY KEY, value BIGINT NOT NULL)"));
+        take(database.execute("CREATE TABLE z_entries (id BIGINT PRIMARY KEY, value BIGINT NOT NULL)"));
+        take(database.execute("INSERT INTO a_prefix VALUES (1, 9)"));
+        take(database.execute("INSERT INTO z_entries VALUES (1, 10), (2, 20)"));
+
+        auto reader = take(database.begin_transaction());
+        auto point = take(database.begin_transaction());
+        const std::array<Value, 2> parameters{std::int64_t{7}, std::int64_t{1}};
+        require(take(point.execute("UPDATE z_entries SET value = value + ? WHERE id = ?", parameters))
+                        .affected_rows == 1,
+                "fixed-width UPDATE affects exactly one row");
+        require(!point.execute("UPDATE z_entries SET value = 1 / 0 WHERE id = 1"),
+                "failed later statement keeps the staged point edit");
+        require(scalar(point, "SELECT value FROM z_entries WHERE id = 1") == 17,
+                "point transaction reads its own staged value");
+        success(point.commit());
+        require(scalar(reader, "SELECT value FROM z_entries WHERE id = 1") == 10 &&
+                    scalar(database, "SELECT value FROM z_entries WHERE id = 1") == 17,
+                "point publication preserves the old reader");
+        success(reader.commit());
+
+        auto stale = take(database.begin_transaction());
+        take(stale.execute("UPDATE z_entries SET value = value + 1 WHERE id = 2"));
+        take(database.execute("INSERT INTO a_prefix VALUES (2, 19), (3, 29)"));
+        success(stale.commit());
+        require(scalar(database, "SELECT COUNT(*) FROM a_prefix") == 3 &&
+                    scalar(database, "SELECT value FROM z_entries WHERE id = 2") == 21,
+                "unrelated growth shifts the payload layout before merging the staged write");
+
+        auto multiple = take(database.begin_transaction());
+        take(multiple.execute("UPDATE z_entries SET value = 30 WHERE id = 1"));
+        take(multiple.execute("UPDATE z_entries SET value = 40 WHERE id = 2"));
+        success(multiple.commit());
+    }
+    auto reopened = take(Database::open(path));
+    require(scalar(reopened, "SELECT value FROM z_entries WHERE id = 1") == 30 &&
+                scalar(reopened, "SELECT value FROM z_entries WHERE id = 2") == 40,
+            "point, merged and multi-statement commits reopen with exact values");
+    require(take(reopened.execute("UPDATE z_entries SET value = 41 WHERE id = 2")).affected_rows == 1 &&
+                take(reopened.execute("UPDATE z_entries SET value = 42 WHERE id = 3")).affected_rows == 0,
+            "reopened point metadata supports hits and ordinary handling of misses");
+    require(scalar(reopened, "SELECT value FROM z_entries WHERE id = 2") == 41,
+            "reopened point update preserves its exact target");
+}
+
 void absent_observations_and_creation() {
     using namespace glifistore;
     auto database = take(Database::open(":memory:"));
@@ -350,6 +400,7 @@ int main() {
         const Scratch scratch;
         disjoint_same_snapshot(":memory:");
         disjoint_same_snapshot(scratch.directory / "disjoint.gsdb");
+        fixed_width_point_commits(scratch);
         same_table_and_dependency_conflicts();
         absent_observations_and_creation();
         failed_statements_and_observation_bound();
