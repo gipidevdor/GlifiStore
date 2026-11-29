@@ -412,7 +412,7 @@ class Parser {
 };
 } // namespace
 
-Result<Statement> parse(std::string_view input) {
+[[nodiscard]] Result<Statement> parse(std::string_view input) {
     auto tokens = tokenize(input);
     if (!tokens) {
         return std::unexpected(tokens.error());

@@ -1,0 +1,531 @@
+# Engine, ownership and concurrency models
+
+This document specifies an implementation-derived baseline **[I]** for the current
+engine. It separates observable control states, internal transition phases and
+orthogonal operating modes. Requirements marked **[P]** describe proposed future
+work and are not implemented features. Neither this description nor the cited
+tests constitute a machine-checked refinement proof, exhaustive interleaving
+analysis, serializability proof or durability qualification.
+
+The authoritative implementation is
+[database.cpp](../../../src/core/database.cpp),
+[state.hpp](../../../src/core/state.hpp),
+[executor.cpp](../../../src/execution/executor.cpp),
+[immutable_publication.hpp](../../../include/glifistore/concurrency/immutable_publication.hpp),
+[spsc_queue.hpp](../../../include/glifistore/concurrency/spsc_queue.hpp) and
+[parallel_executor.cpp](../../../src/concurrency/parallel_executor.cpp).
+Existing contracts remain in [client semantics](../client-semantics-v1.md) and
+[concurrency v1](../concurrency-v1.md). Persistent commit/recovery is delegated to
+the storage component; a memory-publication event is not a disk-durability event.
+
+## 1. Notation and semantic boundary
+
+For a component `c`, use the guarded labelled transition system
+
+`M_c = (Q_c, D_c, Sigma_c, ->_c, Q0_c, Inv_c, Out_c)`.
+
+`Q_c` is the finite control-state set; `D_c` contains data and ownership variables;
+`Sigma_c` contains operation, environment and internal events; `Q0_c` is the
+initial control-state set; `Inv_c` contains required safety predicates; and
+`Out_c` contains observable results. A transition is written
+
+`(q, d, m) -- event [guard] / action ; output --> (q', d', m')`.
+
+`m` is an orthogonal mode vector. Modes do not create additional named control
+states unless they change the transition relation. The system is a relation,
+not a total deterministic function: scheduler choices, admissible atomic
+observations, concurrent commits, allocation and I/O outcomes are inputs to it.
+Finite `Q_c` does not imply a small or finitely enumerated global model.
+
+`ok(v)` means a successful checked `Result<T>`; `err(code)` means
+`std::unexpected(Error{...})`. Messages and offsets accompany the error where the
+implementation supplies them. A failed guard is not automatically a recoverable
+error. C++ constraints reject some operations at compilation, and lifetime,
+thread-confinement or exclusive-publisher violations are outside the supported
+transition relation. They must not be modelled as an invented `ErrorCode`.
+
+Each table below describes the normal checked-result relation. Standard allocation,
+error-string construction and some standard-library operations can still throw.
+Those exceptional exits are a residual boundary, not implicit successful rollback
+or a claim that every public call is `noexcept`. A transition with no output is
+internal. Ghost variables such as a terminal reason or completed-index set aid
+reasoning; they are not additional implementation fields.
+
+## 2. Database handle and shared database authority [I]
+
+### State, data and modes
+
+The handle model has `Q_H = {Opening, Bound, Empty, NoHandle, Destroyed}` and
+`Q0_H = {Opening}` for an `open` invocation. `NoHandle` is the failed factory
+outcome, not a usable C++ object. `Empty` is a valid moved-from handle.
+`owner` is either a shared `DatabaseState` identity or none.
+
+The shared authority has
+`Q_D = {Initializing, Healthy, Poisoned, Destroyed}` and starts in `Initializing`.
+Its abstract data are current committed catalog `C_g`, generation `g`, strong
+owners, optional snapshot file, commit mutex, executor-creation mutex, optional
+executor and atomic health flag `p`. `Healthy` has `p = false`; `Poisoned` has
+`p = true`. Once set, `p` is never cleared in that authority instance.
+
+Orthogonal modes are:
+
+| Mode | Domain and binding time | Meaning |
+| --- | --- | --- |
+| Persistence | `Memory` or `File`, fixed by `open` | Exact path `:memory:` selects an independent memory database; other nonempty paths delegate to snapshot storage |
+| Requested participants | `0..16`, fixed by options | Zero is an initial selection policy, not a dynamic workload controller |
+| Resolved participants `w` | `1..16`, fixed after open | Zero resolves to `clamp(hardware_concurrency(), 1, 8)`; explicit `1..16` is retained |
+| Executor presence | Absent or owned executor | Created lazily for eligible consolidation; this is resource state, not a second transaction authority |
+
+The `.gsdb` suffix is a filename convention, not a state discriminator or a
+substitute for storage-format validation.
+
+### Handle and authority transitions
+
+| Source/event | Guard | Action and output | Destination |
+| --- | --- | --- | --- |
+| `Opening / open` | Empty path or requested participants greater than 16 | Return `err(invalid_argument)`; no handle | `NoHandle` |
+| `Opening / native capability check` | Publication or health metadata atomics fail the required native lock-free check | Return `err(unsupported)` | `NoHandle` |
+| `Opening / load` | File mode | Open/read storage, decode nonempty catalog and match catalog/storage generations; propagate storage/decode error, or `corruption` for a mismatch/missing nonzero-generation payload | Continue initialization, or `NoHandle` |
+| `Opening / initial publication` | Valid initial catalog and checked prepared node | Publish the initial catalog, retain authority and return `ok(Database)` | `Bound`, authority `Healthy` |
+| `Bound` or `Empty / move` | Neither source nor destination handle is concurrently used | Transfer its shared owner if present; move assignment releases the destination's former owner | Source `Empty`; destination `Bound` iff an owner was transferred, otherwise `Empty` |
+| `Empty / begin, query, execute, consolidate` | Core span-taking API path | `begin_transaction` returns `err(closed)`; wrappers propagate it | `Empty` |
+| `Bound` or `Empty / destroy` | No concurrent use of that handle | Release this handle's strong owner if present | Handle `Destroyed`; authority may remain alive |
+| Authority `/ indeterminate own commit` | Storage returns `indeterminate` | Release-store `p = true` before releasing the committing transaction's private owners | `Poisoned` |
+| Authority `/ last owner release` | All authority operations are quiescent | Destroy executor, publication and file ownership according to their contracts | `Destroyed` |
+
+Open failure does not imply that no filesystem effect occurred: the delegated
+storage open can create or recover a file before a later initialization error.
+Destroying a handle does not forcibly close transactions retaining the same
+authority. Reopen of a file can therefore require releasing those old owners as
+well as the handle, particularly after poison.
+
+### Observation and safety predicates
+
+- **DB-INV-1:** one authority serializes generation comparison, persistence and
+  publication with `commit_mutex`; executor creation has a separate mutex.
+- **DB-INV-2:** a published `C_g` is immutable; no public reader sees a private
+  candidate before successful publication.
+- **DB-INV-3:** observing `p = true` at a health check produces `indeterminate`.
+  Already running operations are not retroactively cancelled. Acquire/release
+  observations must be justified under the C++ memory model, not a wall-clock
+  assumption that every load observes the latest store.
+- **DB-INV-4:** a strong transaction owner can outlive the originating handle;
+  destruction of the authority cannot overlap its operations.
+
+`begin_transaction` checks health, attempts a bounded immutable pin, checks health
+again and only then installs transaction owners. Its successful snapshot
+observation is the validated publication read defined in section 4. An intervening
+writer may publish another generation before `begin_transaction` returns; the
+returned generation remains a valid earlier committed snapshot. This is not a
+guarantee of reading the latest generation at return time.
+
+## 3. Transaction and commit protocol [I]
+
+### State abstraction
+
+`Q_T = {ActiveRead, ActiveWrite, Terminal, Empty, Destroyed}`.
+After successful begin, `Q0_T = {ActiveRead}`. Data are authority owner `D`, pinned
+snapshot `S`, optional mutable candidate `W` and `active`. Stable states satisfy:
+
+| State | Representation predicate |
+| --- | --- |
+| `ActiveRead` | Nonempty context, `active = true`, `D` and `S` present, `W` absent |
+| `ActiveWrite` | Nonempty context, `active = true`, `D`, `S` and `W` present |
+| `Terminal` | Context retained, `active = false`, `D`, `S` and `W` released |
+| `Empty` | Context absent after move or explicit rollback |
+| `Destroyed` | C++ object lifetime ended; no operations are permitted |
+
+`ActiveRead` means no private working catalog exists. It is not a semantic claim
+that all previous SQL statements were read-only: a successful DML statement with
+zero affected rows still installs `W` and becomes `ActiveWrite`.
+`Terminal` reasons such as committed/conflicted/indeterminate are ghost history;
+the implementation does not keep a separate terminal-reason enum.
+
+For an active transaction, its visible catalog is `V = W` if present, otherwise
+`V = S`. The transaction is confined to one thread, including prepare/commit.
+
+### Statement and lifecycle transitions
+
+| Event | Guard | Action and output | Stable destination |
+| --- | --- | --- | --- |
+| `query` or `execute` | `Empty` or `Terminal` | Core evaluation returns `err(closed)` | Unchanged |
+| Evaluation health check | Active, observes poisoned authority | Return `err(indeterminate)`; retain transaction owners | Same active state |
+| Parse/bind/validate | Active; parse, unsupported feature, argument, constraint or budget error | Return the supplied error; do not install a candidate | Same active state and prior SQL-visible data |
+| `query(non-SELECT)` | Statement parses successfully | Return `err(invalid_argument)` | Unchanged |
+| `SELECT` through either method | Active, checks succeed | Evaluate `V` as const; return an owning result without creating `W` | Same active state |
+| Successful DML | Active | Clone `V` into a private statement candidate; run and validate the complete statement; check catalog encoding; install it as `W` | `ActiveWrite` |
+| `rollback` | Any live transaction state | Reset context and release its owners; no compensating storage write | `Empty` |
+| Move | No concurrent use of either transaction | Transfer context, releasing the target's former context on assignment | Source `Empty`; target retains transferred state |
+| Destruction | Thread-confined/quiescent use | Release context; unfinished private changes are discarded | `Destroyed` |
+
+The first two evaluation guards precede parsing on the core span-taking methods.
+Variadic `execute` adapters bind parameters before entering those methods; a
+binding error can consequently precede `closed` or poison checking. There is no
+universal error-priority rule across different overloads. Internal statement
+candidates can be partially modified and then discarded; the atomicity property
+concerns the installed transaction state, not every temporary object.
+
+### Commit transitions and ordering
+
+Commit has transient phases `Checking`, `Encoding`, `Preparing`, `Persisting`
+and `Publishing`. These are not additional externally selectable modes.
+
+| Source/phase | Guard/outcome | Action and output | Stable destination |
+| --- | --- | --- | --- |
+| `Empty` or `Terminal / commit` | Inactive context | `err(closed)` | Unchanged |
+| `ActiveRead / Checking` | Health check observes poison | `err(indeterminate)`; keep owners | `ActiveRead` |
+| `ActiveRead / Checking` | Health check succeeds | Release owners; return `ok()` without writer mutex, I/O or generation increment | `Terminal` |
+| `ActiveWrite / Checking` | Under commit mutex, health check observes poison | `err(indeterminate)`; keep private state | `ActiveWrite` |
+| `ActiveWrite / Checking` | `current.generation != S.generation` | Discard private state and owners; return `err(conflict)` | `Terminal` |
+| `ActiveWrite / Checking` | Current generation is `uint64_t` maximum | `err(limit)`; retain private state | `ActiveWrite` |
+| `ActiveWrite / Encoding` | Generation matches and can advance | Set `W.generation = current.generation + 1`; encode `W` | Continue, or return encoding error with private state retained |
+| `ActiveWrite / Preparing` | Encoding succeeded | Prepare a const shared view of the same `W` and its owning publication node before any storage commit | Continue, or return preparation error with private state retained |
+| `ActiveWrite / Persisting` | Memory mode | No storage call | `Publishing` |
+| `ActiveWrite / Persisting` | File mode, known storage rejection | Discard unpublished prepared owner; propagate error; retain `W`, `S` and authority | `ActiveWrite` |
+| `ActiveWrite / Persisting` | File mode, storage returns `indeterminate` | Poison authority, discard this transaction's owners; propagate error | `Terminal` |
+| `ActiveWrite / Publishing` | Memory mode or successful persistent commit; valid prepared token | Publish the prepared node without allocation, release mutable/private owners; return `ok()` | `Terminal` |
+
+A retained candidate following an encoding/preparation/known persistence rejection
+can carry the provisional next generation already assigned by commit. Its logical
+SQL data remain private; byte-for-byte equality of all candidate metadata before
+and after rejection is not an invariant. Retry rechecks the original pinned
+generation, so it can subsequently conflict with another committed writer.
+
+The const prepared owner temporarily aliases a mutable `W`. **TX-INV-1:** no
+mutation occurs while that prepared alias participates in commit; after successful
+publication, no mutable owner is used to modify the published catalog. A rejected
+unpublished token is destroyed before ordinary transaction mutation resumes.
+
+**TX-INV-2:** all statement and consolidation work precedes commit publication.
+**TX-INV-3:** a conflict is terminal, whereas observing poison from a different
+writer leaves the observing transaction active until rollback/destruction.
+**TX-INV-4:** own indeterminate persistent commit is terminal and is never reported
+as proof of rollback. The storage model determines recovery/reconciliation.
+
+The memory visibility event of a successful write is the publication pointer
+exchange. Persistent acknowledgement is ordered after storage success and that
+exchange. It is incorrect to collapse both into a single asserted physical
+durability instant. Read-only commit has no write-publication event.
+
+`Database::execute` composes begin, statement and commit, returning success only
+after commit succeeds. `Database::query` composes begin and SELECT; its temporary
+transaction is released after producing the owning result. Those compositions
+do not introduce a second commit authority.
+
+## 4. Immutable publication and prepared tokens [I]
+
+For `ImmutablePublication<T, R, A>`, `R > 0` and `A > 0`; the database uses
+`R = 128`, `A = 16`. `Q_P = {Unpublished, Published, Destroyed}` starts in
+`Unpublished`. Data are atomic published pointer `P`, unique current-node owner
+`O`, retired-node owners `Ret`, hazard slots `H[0..R)` and immutable shared values.
+`Prepared` has its own `Q_K = {Owning, Empty, Destroyed}`; successful `prepare`
+creates `Owning` without changing `P`.
+
+| Event | Guard/action | Output/state effect |
+| --- | --- | --- |
+| `prepare(null)` | No value supplied | `err(invalid_argument)`; no publication change |
+| `prepare(value)` | Non-null value; node allocation succeeds | `ok(Owning token)`; value must obey immutable-alias discipline |
+| `prepare(value)` | Node allocation throws `bad_alloc` | `err(limit)`, subject to error-construction exception boundary |
+| Move prepared token | Valid live tokens | Transfer node owner; source becomes `Empty` |
+| Destroy prepared token | Any token state | Release an unpublished node if owned |
+| `publish(token)` | Nonempty token and exclusive publisher ownership | Collect, exchange `P`, transfer node ownership to `O`, retire previous owner, collect; consume token; become/remain `Published` |
+| `current_for_writer` / retirement inspection | Publisher serialization held | Borrow current shared owner / inspect count; no ownership transfer |
+| Destroy publication | All its operations quiescent | Release nodes; independently retained shared values can remain alive |
+
+Publishing an empty token or overlapping publishers is a precondition violation,
+not an `err` transition. Debug assertions are not a runtime error-handling API.
+At public publisher-operation boundaries, `O` owns `P`, and at most `R` retired
+nodes remain; the internal retirement array has `R + 1` positions to accommodate
+the new retirement before collection. The `P` exchange temporarily precedes the
+owning-pointer transfer, while the prepared token still keeps the new node alive.
+
+An acquisition has transient control states
+`Claiming -> Protecting -> Validating -> Copying -> Releasing`, with bounded retry
+edges from failed validation to `Protecting`:
+
+1. Scan at most `R` claim flags with strong compare/exchange; no claim gives `busy`.
+2. Load candidate `P`, store it into the claimed hazard pointer, then reload `P`.
+3. A mismatch retries at most `A` validations; exhaustion gives `busy`.
+4. A validated null candidate gives `closed`.
+5. A validated non-null candidate permits copying its shared value owner.
+6. On every claimed-slot exit, clear its hazard then release its claim.
+
+All publication, hazard and claim operations are sequentially consistent.
+The validated read in step 2 is the intended snapshot observation event; the
+exchange in `publish` is the new-generation visibility event. **PUB-INV-1:** a
+node is not dereferenced until protection is validated. **PUB-INV-2:** copying the
+shared owner completes before the hazard is cleared. **PUB-INV-3:** reclaim a
+retired node only when the collection scan finds no protecting slot. **PUB-INV-4:**
+snapshot-value ownership can outlive both its node and publication object.
+
+The generic value/deleter lifetime contract must also permit nonthrowing shared
+ownership cleanup. Reclamation can execute that cleanup inside `publish noexcept`;
+the template does not turn an arbitrary throwing destructor/deleter into a checked
+error. The native catalog's standard-container/value destruction follows that
+nonthrowing ownership discipline. Publication adds no node/bookkeeping allocation;
+arbitrary user-supplied payload cleanup has its own allocation/progress contract.
+
+Slot bounds constrain simultaneous acquisition handshakes, not the total number
+or memory footprint of retained snapshots. Native metadata capability reporting
+does not classify shared ownership, deallocation, payload destruction or the
+whole acquisition/publication operation as lock-free. A complete weak-memory
+refinement/linearizability proof remains an obligation, not an inference from
+these event names or from passing tests.
+
+## 5. Single-producer/single-consumer queue [I]
+
+Let logical capacity be `C >= 2`, backing length `N = C + 1`, and wrapped successor
+`next(i) = 0` for `i = C`, otherwise `i + 1`. `Q_Q = {Empty, Partial, Full, Destroyed}`
+starts in `Empty`. Data are producer cursor `t`, consumer cursor `h`, optional
+payload slots and endpoint ownership. At quiescent boundaries, abstract occupancy
+is `(t - h) mod N` over mathematical integers, within `0..C`; `Partial` covers
+`1..C-1`. This equation is a specification, not overflowing unsigned subtraction
+in the implementation.
+
+The endpoints can independently occupy transient `Constructing` and `MovingOut`
+phases. A just-constructed unpublished slot is not yet an abstract enqueued item;
+a consumed slot is not reusable until the consumer releases its cursor.
+
+| Event | Guard using the operation's observed cursors | Action/output |
+| --- | --- | --- |
+| `try_push(x)` | `next(t) == observed h` | Return false without moving `x` |
+| `try_push(x)` | `next(t) != observed h` | Move-construct slot `t`; release-store `next(t)`; return true |
+| `try_pop()` | `h == observed t` | Return empty optional |
+| `try_pop()` | `h != observed t` | Move-construct returned item, destroy slot `h`, release-store `next(h)` |
+| Destroy | Producer and consumer quiescent | Destroy remaining slot payloads; no future operations |
+
+Each endpoint loads its own cursor relaxed and the other cursor acquire. The
+successful producer release is the item-publication event; the successful
+consumer release is the storage-reuse event. Full/empty results describe the
+operation's atomic observations, not a separately synchronized global size query.
+Do not assume an acquire load must observe the latest remote cursor merely
+because it is called acquire.
+
+**Q-INV-1:** exactly one producer and one consumer own their endpoints.
+**Q-INV-2:** an unread published item is not overwritten, and an unpublished item
+is not read. **Q-INV-3:** successful transfer preserves FIFO and exactly-once
+transfer of each accepted queue item. This does not make arbitrary resources
+referenced by `T` globally unique. **Q-INV-4:** payload move construction and
+destruction satisfy the compile-time nonthrowing constraints.
+
+Copy/move of the queue, unsupported payload types and unsupported capacities are
+compile-time rejections. Concurrent destruction or a second producer/consumer is
+outside the contract. Full/empty is ordinary bounded admission, so this API uses
+bool/optional rather than manufacturing I/O or transaction errors. Each attempt
+has bounded cursor work without a retry loop, but arbitrary payload work can
+block; only index-atomic capability is reported as native lock-free.
+
+## 6. Parallel executor, workers and batches [I]
+
+### Executor and operating modes
+
+`Q_E = {Creating, Idle, Admitted, PoisonedIdle, NoExecutor, Destroyed}`, starting in `Creating`.
+Data are an admission atomic flag, protocol-poison flag, `w - 1` owned workers
+and at most one borrowed stack batch. Resolved participant bound `w` is fixed in
+`1..16` and includes the caller; the executor is neither copyable nor movable.
+
+Create rejects out-of-range `w` with `invalid_argument`, maps allocation failure
+to `limit`, and worker startup `system_error` to `busy`, subject to residual error
+construction exceptions. Every worker object is owned before any worker starts;
+partial startup unwinds those owners and stops/joins started workers.
+Successful creation enters `Idle`; a checked creation failure ends in
+`NoExecutor`, the factory outcome with no usable executor object.
+
+Admission checks have the following order; the first applicable outcome wins:
+
+| Check | Outcome and state effect |
+| --- | --- |
+| `count > 1,000,000` | `err(limit)` before admission or callbacks |
+| Atomic admission test/set observes an admitted call | `err(busy)` without callbacks or caller-state transfer |
+| Admitted caller observes protocol poison | `err(closed)`; gate released on exit |
+| `count == 0` | `ok()` without callable invocation; gate released |
+| Nonzero count and null invocation target | `err(invalid_argument)`; gate released |
+| Otherwise | `Idle -> Admitted`; create and dispatch the borrowed batch |
+
+The admission test/set is acquire; its successful false-to-true observation
+selects the sole batch owner. RAII release-clears the flag on exit. It protects
+the non-atomic protocol-poison field from other admitted callers; it does not
+make callback-captured mutable state thread-safe. A zero-item call can therefore
+return `busy` or `closed` before reaching its otherwise successful zero-item case.
+
+The C++23 callable constraints admit a nonvolatile callable object with const
+invocation and exact void result. Direct function-reference arguments are rejected;
+a function pointer or `std::ref` can represent a function. Null function pointers
+are checked. Callable state is borrowed synchronously, never copied, moved into
+the pool or retained after return. All objects referenced by a callback must
+outlive completion of the batch; const invocation alone supplies no race proof.
+
+### Worker and batch transitions
+
+Worker control is `OwnedUnstarted -> Waiting -> Executing -> Acknowledging -> Waiting`,
+with `StopRequested -> Joined` only during quiescent teardown. Worker data include
+a `SpscQueue<BatchJob, 2>`, `ready`, `done`, `protocol_failed` and its `jthread`.
+`ready` and `done` initially are false and true respectively.
+
+A batch has phases `Posting`, `Running`, `Cancelling`, `Joining`, `Returning`.
+Its data are `count`, borrowed callback context/trampoline, atomic next index,
+cancellation flag, single-winner exception capture and posted-worker set.
+
+1. Select `b = min(count - 1, w - 1)` background workers; reset their done flags
+   before posting one borrowed batch job each. No worker is woken until posting
+   finishes. A channel failure cancels the batch and poisons the executor.
+2. Wake every successfully posted worker using release-store/notify on its ready
+   flag; the caller also executes the index-claim loop.
+3. An executor claims an index using relaxed atomic fetch/add. It invokes the
+   callback only for `index < count` after the cancellation checks. Claims are
+   unique; no callback starts twice for an index in a successful batch.
+4. A thrown callback requests cancellation. One atomic-flag winner stores the
+   exception pointer. Other already started callbacks continue; a callback can
+   still begin if its cancellation check did not observe the request.
+5. Each posted worker finishes its last batch access, destroys its local borrowed
+   job and only then release-stores its pool-owned `done = true`. Its subsequent
+   notify touches worker lifetime, never the releasable stack batch.
+6. The caller acquire-observes all posted done acknowledgements. It then classifies
+   a captured `bad_alloc` as `limit`, another exception as `execution`, or a
+   protocol failure as `closed`; otherwise it returns success.
+
+A detected channel-post failure occurs before any worker wake or caller execution;
+cancellation therefore prevents callbacks for that failure path. A worker's
+unexpected empty channel is instead detected during execution and can coexist
+with callbacks already performed. Neither case is silently converted to success.
+If an exception and protocol poison coexist, callback-error classification precedes
+the final poison check; subsequent batches still encounter `closed`.
+
+**E-INV-1:** at most one admitted batch owns the worker channels.
+**E-INV-2:** on success, every index in `[0, count)` has exactly one callback
+invocation; on cancellation, claims need not equal invocations or cover that set.
+**E-INV-3:** no callback accesses borrowed context after the method returns.
+**E-INV-4:** batch destruction follows every posted worker acknowledgement.
+**E-INV-5:** destruction stops/wakes/joins workers before freeing their queues and
+control atomics; no call overlaps executor destruction.
+
+Worker wait/notify, thread scheduling, callbacks and joining can block. Return
+requires callbacks to finish and workers to receive scheduling opportunities;
+there is no bounded wall-clock, fairness or whole-executor lock-free guarantee.
+Competing exception classes can yield `limit` or `execution` according to the
+first captured failure. No deterministic task-to-thread assignment, callback order
+or failed-index selection is specified.
+
+## 7. Catalog, table layout and consolidation [I]
+
+A catalog is `(g, tables)` and a table is `(schema, intent, base?, delta)`.
+The modes `ROW`, `COLUMN`, `HYBRID` are persisted intent, not three independent
+databases. `AUTO` exists as an enum/reserved SQL spelling but is rejected; it is
+not an operating mode of accepted catalogs. No current SQL operation changes a
+table's intent after creation.
+
+Use `Q_L = {Empty, DeltaOnly, BaseOnly, Mixed}` for stable logical layout classes.
+`Empty` has no records; `DeltaOnly` has delta records and no base records;
+`BaseOnly` has positive base rows and empty delta; `Mixed` has both. Record absence
+is classified by row count, not merely by whether a shared pointer is non-null.
+Creation starts in `Empty`. Transient private layout states are `Materializing`,
+`BuildingColumns` and `InstallingBase`; they are not externally visible snapshots.
+
+| Operation on a private candidate | Data/layout effect |
+| --- | --- |
+| CREATE | Install checked schema/intent with empty base and delta |
+| INSERT | Append checked rows to delta; preserve existing immutable base; validate combined rows and keys before installing the statement candidate |
+| UPDATE | Materialize rows; evaluate each row's assignments against that original row, stage/coerce them, then move assignments into it; after whole-statement validation, replace base/delta by row delta |
+| DELETE | Materialize, retain unselected rows, then replace base/delta by the retained row delta |
+| SELECT | No source-layout transition; delta-only reads can borrow rows; current base/mixed paths can materialize temporary rows; returned values own their storage |
+| Consolidate with ROW intent or empty delta | Skip that table |
+| Consolidate eligible non-ROW table | Build a new private column segment from existing base rows followed by delta rows, then install it and clear delta |
+
+Catalog acceptance requires the checked schema/codec/execution invariants, including
+at most 128 tables, 256 columns per table, 100,000 rows per table, 1,000,000 cells
+across the catalog, 1 MiB text bounds and 64 MiB encoded snapshot bounds. Every
+base column has its segment row count; delta rows match schema width; primary keys
+are non-null and unique over base plus delta. Persisted/validated real values must
+be finite. These are acceptance conditions, not assumptions about arbitrary
+user-constructed `Value`, `Row` or internal structs before validation.
+
+Consolidation starts from a private copy of a pinned catalog. It uses serial column
+construction unless `w > 1`, columns exceed one and combined rows are at least
+256. Eligible work lazily creates the executor; factory errors propagate. Executor
+`busy` falls back to serial only because that outcome precedes every callback.
+An already poisoned executor returns `closed`, not an automatic serial fallback.
+
+For each column, immutable base values are copied and the corresponding private
+delta values are moved into that column's output. Container shapes remain stable
+while distinct jobs access distinct elements. **L-INV-1:** no published row is moved
+from. **L-INV-2:** every worker finishes before installing the new base or clearing
+delta. **L-INV-3:** within a column, base-then-delta row order is preserved; no SQL
+output-order promise follows from that implementation order. **L-INV-4:** publication
+still passes through the transaction generation check and persistent commit.
+
+If no table changes, consolidation returns success without commit or generation
+increment and discards its temporary transaction. Otherwise, it commits once for
+the complete candidate. An error discards the private consolidation candidate;
+it does not undo another writer or prove rollback after indeterminate storage
+commit. Parallel callback-allocation errors use the executor's Result mapping;
+serial and other standard allocations can still escape through the documented
+exceptional-resource boundary.
+
+## 8. Value, row and query-result ownership [I]
+
+`ErrorCode` is the finite outcome tag set declared in
+[error.hpp](../../../include/glifistore/error.hpp): `syntax`, `unsupported`,
+`invalid_argument`, `constraint`, `conflict`, `io`, `corruption`, `busy`, `limit`,
+`closed`, `indeterminate` and `execution`. `Error` owns its message and carries
+an optional-in-meaning offset whose stored default is zero. Those diagnostic
+fields are not a transaction state or an additional recovery protocol.
+`Result<T>` is exactly `std::expected<T, Error>`: its value/error alternative
+must be checked before access. This representation alone enforces neither error
+handling nor lifetime of a borrowed value held inside its success alternative.
+
+`Value` is a discriminated value of NULL (`monostate`), `int64_t`, double, owned
+string or bool. It has a finite alternative tag and a data domain, not a protocol
+state machine requiring an error result for every observation. SQL type validation
+occurs at the accepting component boundary; constructing a public variant by
+itself does not enforce catalog validity.
+
+`Row` owns its vector of Values. A `QueryResult` owns column names, rows and its
+affected-row count, independently of transaction/database/source-text lifetime.
+Ordinary copying duplicates value ownership; moving transfers it according to the
+standard containers' contracts. Iterators and references are borrowed views.
+
+`Row::get<T>(i)` has the transition relation:
+
+- Unsupported `T`: C++ constraint rejection, not a runtime error.
+- `i >= values.size()`: `err(invalid_argument)`, row unchanged.
+- Valid index but different alternative: `err(invalid_argument)`, row unchanged.
+- Matching alternative: `ok(reference_wrapper<const T>)`, row unchanged; no
+  conversion or value copy, including for NULL and strings.
+
+The successful wrapper does not own or extend row lifetime. Row/value mutation,
+relocation or destruction can invalidate it. A client must retain the owning
+result/row and respect those operations; the database's snapshot owner does not
+rescue a dangling reference into a destroyed result.
+
+## 9. Composition obligations and explicitly proposed work
+
+The product model is an interleaving composition of these components plus storage
+and SQL frontend relations, synchronized on checked outcomes, ownership handoffs
+and publication events. Disjoint mode dimensions do not justify ignoring shared
+ownership or memory-order obligations. In particular:
+
+1. Prepare allocation precedes the persistence boundary; publication after storage
+   success consumes a valid owner without allocating.
+2. A snapshot acquisition releases its hazard only after obtaining shared lifetime.
+3. Statement-candidate installation and committed-generation publication are
+   distinct events with different visibility scopes.
+4. Worker completion precedes release of callback/batch/private consolidation state.
+5. Poison and conflict outcomes preserve their different lifetime/retry semantics.
+
+The transition tables are reviewable baseline obligations. They do not establish
+coverage of every possible C++ exception, all atomic executions, storage faults or
+client misuse. Tests in [engine](../../../tests/engine_tests.cpp),
+[catalog](../../../tests/catalog_tests.cpp),
+[publication](../../../tests/publication_tests.cpp),
+[queue](../../../tests/concurrency_tests.cpp),
+[parallel](../../../tests/parallel_tests.cpp) and
+[properties](../../../tests/property_tests.cpp) exercise subsets of them; passing
+tests do not discharge the full invariant set by implication.
+
+**[P]** Explicitly future work includes bounded weak-memory/state exploration,
+machine-checked refinement to implementation, complete allocation/I/O fault
+matrices, aggregate retained-snapshot admission, deterministic schedule replay,
+per-record MVCC and serializability, general parallel SQL, background consolidation
+and AUTO migration. Each requires its own pre-implementation states, modes,
+guards, ownership, failure and verification obligations. None is enabled by
+assigning it a state name in this baseline.

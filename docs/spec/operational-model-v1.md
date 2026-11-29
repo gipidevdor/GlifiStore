@@ -1,0 +1,194 @@
+# Operational models and proof obligations v1
+
+This specification defines the modelling discipline for GlifiStore components.
+The current baseline is reconstructed from existing C++23 sources. It is not
+retroactive evidence that those sources were developed from a verified model.
+For subsequent changes, the component model and its review must precede the
+implementation. [ADR 0004](../adr/0004-operational-models.md) records this decision.
+
+## Semantic domain
+
+For a component `c`, use the labelled transition system
+
+`M_c = (Q_c, D_c, Σ_c, →_c, Q0_c, Inv_c, Out_c)`.
+
+| Symbol | Meaning |
+| --- | --- |
+| `Q_c` | Named control states, including relevant transient states |
+| `D_c` | Data state: owners, values, generations, offsets, counters and external resources |
+| `Σ_c` | Calls, completion events, failures and environmental events in scope |
+| `→_c` | Guarded transition relation, including side effects and observable outcome |
+| `Q0_c` | Initial control states admitted by construction/open/recovery assumptions |
+| `Inv_c` | Predicates required at the declared stable or transient boundaries |
+| `Out_c` | Success values, expected errors, exceptional outcomes and process statuses |
+
+Modes `m ∈ Modes_c` are orthogonal configuration, such as memory/file operation,
+storage intent, serial/parallel execution, native platform or verification
+instrumentation. A mode is not a lifecycle state. A mode change is legal only
+through a declared transition; changing an option in documentation does not
+reconfigure a live object or alter an existing file.
+
+An explicit initial predicate `Init_c(q,d,m)` restricts the admissible data and
+mode configurations with `q ∈ Q0_c`. A listed initial control state alone does
+not admit arbitrary heap contents, file bytes, owners or mode values.
+
+Write a transition as `(q,d,m) -- event / outcome --> (q',d',m')`, with an explicit
+guard and action. The relation need not be a total deterministic function. I/O,
+resource availability, scheduling and concurrent winners can admit several
+outcomes. A finite control-state list does not make the complete data state or
+the composition of concurrent components finite.
+
+**[I]** denotes an implementation-derived description, subject to its stated
+preconditions and source references. It is not a proof. **[P]** denotes a proposed
+contract or unimplemented obligation. Test evidence must not promote [P] into [I]
+without an implementation and reviewed refinement argument.
+
+## Required contract for each component
+
+Every new component or behavioural change must define, before coding:
+
+1. Owners, borrowed resources, initial states and permitted modes.
+2. Stable/transient states and the data predicate that distinguishes each state.
+3. Events, guards, successful and failed postconditions, and externally visible effects.
+4. Illegal operations: runtime-checked rejection versus caller precondition violation.
+5. Safety invariants, publication/visibility points and any synchronization authority.
+6. Resource bounds, retry policy, cancellation, destruction and recovery obligations.
+7. Liveness assumptions separately from safety; no fairness or time bound is implicit.
+8. Requirement IDs, implementation references, tests, evidence and unresolved obligations.
+
+An error postcondition must state the successor state. `err(...)` does not imply
+that data, file bytes, cache contents, ownership or health are unchanged. In
+particular, distinguish:
+
+- checked recoverable rejection through `Result<T>` / `std::expected`;
+- ordinary predicate/absence/admission outcomes explicitly permitted by the API;
+- exceptional standard allocation/resource paths not yet fully translated;
+- indeterminate persistence outcomes requiring reconciliation;
+- caller precondition violations, which are outside the supported relation and
+  must not be presented as safely detected errors.
+
+Destructors and move operations are events with lifetime postconditions. A moved
+handle, a terminated transaction and a destroyed shared state are distinct facts.
+Factory failure means no handle was returned; it does not by itself mean that
+no external file was created or modified.
+
+## Implemented component inventory
+
+The detailed models below cover the current source subsystems. Internal helpers
+belong to the enclosing component contract; a table row is not a claim that every
+source line, allocation failure or memory-model interleaving has been verified.
+
+| Component | Detailed model and implementation authority |
+| --- | --- |
+| Database state, handles and open modes | [Engine/concurrency](models/engine-concurrency.md); `src/core/database.cpp`, `src/core/state.hpp` |
+| Transactions, private writes and commit visibility | [Engine/concurrency](models/engine-concurrency.md); `include/glifistore/database.hpp` |
+| Catalog, tables, delta/base and explicit consolidation | [Engine/concurrency](models/engine-concurrency.md); `src/core/state.hpp` |
+| Result rows and borrowed typed access | [Engine/concurrency](models/engine-concurrency.md); `include/glifistore/types.hpp` |
+| Immutable publication and prepared ownership | [Engine/concurrency](models/engine-concurrency.md); `include/glifistore/concurrency/immutable_publication.hpp` |
+| SPSC ownership channel | [Engine/concurrency](models/engine-concurrency.md); `include/glifistore/concurrency/spsc_queue.hpp` |
+| Bounded parallel executor | [Engine/concurrency](models/engine-concurrency.md); `src/concurrency/parallel_executor.cpp` |
+| Native file/VFS and platform modes | [Storage/foundation](models/storage-foundation.md); `src/vfs/native_file.hpp` |
+| Snapshot container, WAL and recovery | [Storage/foundation](models/storage-foundation.md); `src/storage/snapshot_file.cpp` |
+| Independent pager | [Storage/foundation](models/storage-foundation.md); `src/storage/pager/page_file.cpp` |
+| Buffer pool, dirty state and page pins | [Storage/foundation](models/storage-foundation.md); `src/storage/buffer/buffer_pool.cpp` |
+| Arena and PMR allocation | [Storage/foundation](models/storage-foundation.md); `src/memory/arena.cpp` |
+| Checked arithmetic, LE codec and CRC32C | [Storage/foundation](models/storage-foundation.md); `include/glifistore/core/codec.hpp` |
+| Decimal, Date and Timestamp values | [Storage/foundation](models/storage-foundation.md); `src/types/scalars.cpp` |
+| Column/selection views | [Storage/foundation](models/storage-foundation.md); `include/glifistore/vector.hpp` |
+| Lexer, parser and AST ownership | [Frontend/tooling](models/frontend-tooling.md); `src/lexer/`, `src/parser/`, `include/glifistore/sql/` |
+| Binding, SQL coercion and relational execution | [Frontend/tooling](models/frontend-tooling.md); `src/execution/executor.cpp` |
+| Catalog binary codec | [Frontend/tooling](models/frontend-tooling.md); `src/catalog/catalog_codec.cpp` |
+| Prototype EBNF compiler and generated recognizer | [Frontend/tooling](models/frontend-tooling.md); `tools/grammar_compiler/` |
+| Official grammar provenance/structural auditor | [Frontend/tooling](models/frontend-tooling.md); `tools/sql_grammar_audit/`, `cmake/VerifySqlGrammar.cmake` |
+| Assurance metadata and generated status | [Frontend/tooling](models/frontend-tooling.md); `tools/assurance/` |
+| C++23 policy checker and compiler probes | [Frontend/tooling](models/frontend-tooling.md); `tools/cpp23_policy/`, `cmake/VerifyCpp23.cmake` |
+| CLI process | [Frontend/tooling](models/frontend-tooling.md); `cli/main.cpp` |
+| Build/check profiles, coverage, fuzz and workflow validation | [Frontend/tooling](models/frontend-tooling.md); [verification profiles](../development/verification.md) |
+
+The `ErrorCode` tag and `Result<T>` representation are the common outcome algebra,
+not a separate transaction authority. Changing diagnostic text is different from
+changing an error class or its successor-state contract.
+
+## Composition and refinement obligations
+
+For a safety invariant, keep three obligations distinct:
+
+1. Initialization: `Init_c(x) ⇒ Inv_c(x)`.
+2. Preservation: `Inv_c(x) ∧ Next_c(x,x') ⇒ Inv_c(x')`, for every admitted transition.
+3. Representation: `R_c(s,x) ∧ Inv_c(x) ⇒ ConcreteSafety_c(s)` under the stated environment assumptions.
+
+These formulas are obligations to discharge; listing them proves none of them.
+Properties of the abstract model alone do not establish a property of the C++ program.
+
+For a proposed implementation/model relation `R_c`, first require initial-state
+correspondence: every admitted implementation initial state relates to an admitted
+model initial state, with compatible data and modes. Then review weak simulation:
+
+`R_c(s,x) ∧ ImplStep_c(s,α,o,s') ⇒ ∃x': x ==π_c(α,o)==> x' ∧ R_c(s',x')`.
+
+Here `π_c` is an explicit abstraction of implementation events/outcomes. `==a==>`
+allows declared internal `τ` transitions before/after visible event `a`; an
+internal implementation event may map to stuttering without a visible model
+step. Hiding must not erase commit acknowledgement, poison, returned errors or
+other observations in the contract. Alternatively, define `ImplStep_c` directly
+at the same abstract API-event granularity and justify that grouping. A safety
+simulation alone establishes no progress, fairness or divergence property.
+
+This is a proof obligation, not an assertion that the implication has been proved
+for this C++ implementation. Representation, exceptions, OS calls, C++ object
+lifetimes and atomic ordering belong in `R_c` and its assumptions. A matching
+function name, state enum or successful test is insufficient.
+
+Composition must preserve the following obligations:
+
+| ID | Required property | Boundary and current limitation |
+| --- | --- | --- |
+| OM-01 | A published catalog is immutable and has a retained owner while read | Publication/transaction lifetime; shared ownership is not a whole-operation lock-free proof |
+| OM-02 | In file mode, a returned successful write commit follows the persistence API's successful boundary | Database → snapshot file; memory mode has no file-durability claim, and physical power-loss durability remains unqualified |
+| OM-03 | A failed SQL statement preserves the previous transaction-visible candidate | Database evaluation owns a separate candidate; direct private executor helpers do not independently promise transactional rollback |
+| OM-04 | Every concurrent access follows the declared owner/order/lifetime protocol | SPSC endpoints, hazards and executor acknowledgements; misuse is not dynamically detected in general |
+| OM-05 | A synchronous parallel call returns after its borrowed batch/callback is quiescent | Executor → consolidation; cancellation is cooperative, not retroactive |
+| OM-06 | Indeterminate persistence is distinct from retryable rejection | File poison → database health; surviving handles and earlier snapshots have separate lifetime states |
+| OM-07 | Limits and rejected modes are observable failures rather than silent fallback that changes SQL semantics | Fallback explicitly allowed for busy column consolidation only; no full SQL conformance is inferred |
+| OM-08 | Verification profile success requires its requested controls actually execute | Nonempty test selections, supported generator/toolchain, fresh coverage data and bounded fuzz runs |
+
+Environmental assumptions include a compatible compiler/library, supported OS
+calls, stated thread confinement, no concurrent handle destruction/move, valid
+borrow lifetimes and unmodified externally owned views. The detailed models record
+additional assumptions and gaps. Do not claim process-wide determinism while
+locale, scheduling, clocks, allocation or external I/O remain uncontrolled.
+
+## Proposed subsystems and modes [P]
+
+These are design obligations, not implemented features. Before implementation,
+each row needs an accepted detailed model and ADR where persistence, snapshots,
+commit or recovery changes. The abstract lifecycles constrain observable
+behaviour; they do not prescribe an unreviewed physical algorithm.
+
+| Planned component | Proposed abstract states / modes | Obligation before implementation |
+| --- | --- | --- |
+| Separate binder/planner/cost optimizer | unbound → bound → logical → optimized → physical → validated; rejected terminal outcome | Preserve types, NULL/error semantics and cardinality; define statistics freshness and deterministic tie policy |
+| B+Tree, hash and ART indexes | absent → building → validated → available → retiring → reclaimed; failed build discarded | Define structural invariants, update visibility, split/resize failure, snapshot-safe lookup and recovery with the one transaction authority |
+| Per-record MVCC / GC | private → committed → superseded-retained → reclaimable → reclaimed; aborted private version | Define visibility predicate, conflict protocol, minimum-live-snapshot rule and proof that no required version is reclaimed |
+| Integrated paged WAL/checkpoint/recovery | prepared → logged → commit-record durable → installed → checkpointed; recovery/reconciliation branches | Specify every crash cut, flush ordering, replay idempotence and acknowledgement boundary; independent pager tests do not establish this integration |
+| Background consolidation | captured → transforming → validated → commit-attempt → published/discarded/reconciliation | Preserve snapshot visibility, row identity, resource bounds and exactly one visible version across both stores |
+| Segment compression | raw → encoded → validated → immutable-published → retired | Define reversible codecs, corruption detection, decoding bounds and transactional ownership |
+| SIMD and parallel SQL operators | capability-checked → selected → running → joined → result/error; scalar fallback mode | Never execute unsupported instructions; state scalar-equivalence and floating-point reduction/error-order contracts |
+| Adaptive `AUTO` placement | disabled; proposed measuring → deciding → private reorganization → activated/cancelled | Define observation budgets, hysteresis, migration atomicity and unchanged relational semantics; current AUTO is rejected |
+| Serializable isolation | configured → executing → validating → committed/aborted | Specify the serialization criterion and anomaly detection; MVCC alone is not the proof |
+| Additional platforms/bindings | unsupported → capability-checked → verified-supported | Define ABI/ownership/error mapping, filesystem/thread semantics and native qualification evidence |
+
+## Evidence and methodological status
+
+The transition tables are reviewable specifications. They are not executable
+TLA+ models, a model-checker result, an inductive invariant proof or a verified
+refinement of the C++ memory model. Requirements and native tests are traced in
+[the project record](../../engineering/project.json). The [assurance plan](../assurance.md)
+keeps independent verification, tool qualification, structural coverage, DAL and
+durability qualification open.
+
+The distinction between state predicates, transition relations and refinement
+obligations follows established formal-specification practice; see Leslie Lamport,
+[The Temporal Logic of Actions](https://lamport.azurewebsites.net/pubs/lamport-actions.pdf).
+The notation here is a project-specific guarded transition specification, not a
+claim that a TLA specification has been supplied or checked.

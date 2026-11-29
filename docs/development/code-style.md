@@ -8,7 +8,8 @@ There are no Python, Rust or C bindings in this project baseline.
 tool. Use four spaces, braces around control flow, descriptive snake_case functions
 and variables, PascalCase types and explicit units. Include headers directly.
 
-Prefer RAII, standard containers and explicit value/view ownership. Avoid raw owning
+Follow the [mandatory C++23 policy](cpp23-policy.md), including its automated
+checks and explicit review obligations. Use RAII, standard containers and explicit value/view ownership. Avoid raw owning
 `new`/`delete`, unchecked size arithmetic and persisted struct casts. Public fallible
 operations return `Result<T>`; document ambiguous commit outcomes and snapshot
 lifetimes. A returned I/O error must not be advertised as proof of rollback.

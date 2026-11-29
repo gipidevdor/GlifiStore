@@ -1,0 +1,4 @@
+CMake Error at scripts/verify.cmake:8 (message):
+  PROFILE must be one of: check;verify;races;analyze;coverage;fuzz
+
+

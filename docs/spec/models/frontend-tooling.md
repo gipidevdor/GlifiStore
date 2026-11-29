@@ -1,0 +1,595 @@
+# SQL frontend and verification-tool models
+
+This document uses the modelling convention of the component-model index:
+
+`M_c = (Q_c, D_c, Sigma_c, ->_c, Q0_c, Inv_c, Out_c)`.
+
+An orthogonal mode `m in Modes_c` selects an operation/configuration. A transition
+is a guarded relation `(q,d,m) --call/outcome--> (q',d',m')`, not an assumed total
+deterministic function. `Q_c` below is a finite set of abstract control locations;
+`D_c` contains strings, syntax graphs, collections, files and environment state.
+Finite control does not make the whole implementation a finite-state system.
+States describe existing branches/call boundaries; most are not stored C++ enums.
+
+**[I]** marks a source-derived descriptive baseline, including its assumptions and
+residual risks. It is not a proof that every C++ execution refines the abstraction.
+**[P]** marks a proposed future contract, not an implemented feature. An invariant
+identifier names a review/test obligation, not a model-checker result.
+
+`ok(v)` and `err(e)` denote the alternatives of `Result<T>`. Recoverable rejections
+are distinguished from an escaping C++ exception, process failure and violation of
+a caller precondition. In particular, no implicit transition maps every allocation
+failure to `err(limit)`: allocation/error construction paths not caught by the
+actual implementation remain exceptional. These distinctions follow the
+[C++23 policy](../../development/cpp23-policy.md).
+
+## FE-LEX: SQL tokenization [I]
+
+Authority: [`tokenize`](../../../src/lexer/lexer.cpp) and the
+[borrowed-token API](../../../include/glifistore/sql/lexer.hpp).
+
+- `Q = {start, scan, identifier, number, quoted, line_comment, block_comment,
+  emit, accepted, rejected}`; `Q0 = {start}`.
+- `D = (input, cursor, tokens, quote_delimiter, numeric_phase, error)`.
+- `Modes = {SQL_bytes}`; `Sigma` comprises invocation, byte classification,
+  delimiter/EOF observation, token emission and return. `Out` is
+  `ok(vector<Token>) | err(Error)` on normal return.
+
+| Transition | Guard and effect |
+| --- | --- |
+| `start -> rejected` | Input exceeds 1 MiB; return `limit`. |
+| `start -> scan` | Input admitted; initialize cursor and token collection. |
+| `scan -> scan` | Whitespace: advance cursor. Its classification uses `std::isspace(unsigned char)`. |
+| `scan -> identifier/number/quoted` | Recognized start byte; retain token-start offset. Numeric phase distinguishes integer/fraction/exponent; quoted mode distinguishes single/double quote. |
+| `scan -> line_comment/block_comment -> scan` | Skip `--` through newline/EOF, or the first matching `*/`; unterminated block comment rejects. Nested-comment semantics are not implemented. |
+| `identifier/number/quoted -> emit -> scan` | Complete token; append a view into input. Doubled matching quotes are consumed together. A missing exponent digit or closing quote rejects. |
+| `scan -> emit -> scan` | Emit one supported symbol or supported two-byte comparison symbol; another byte rejects. |
+| `scan -> rejected` | The loop-entry token cap is reached, or a lexical error occurs; retain its offset. |
+| `scan -> accepted` | Cursor reaches input end; append exactly one empty end token at `input.size()`. |
+
+**FE-LEX-1.** On successful return, non-end token slices are ordered,
+non-overlapping borrowed subviews of the same input; the final end token has an
+empty view and the input-end offset. The caller must keep input alive and stable.
+**FE-LEX-2.** There are at most 65,536 non-end tokens. The separate end token may
+make the returned vector size 65,537. The cap is checked before whitespace/comment
+processing on each loop iteration, not only before token emission.
+**FE-LEX-3.** Identifier starts and case handling are the implemented ASCII rules;
+there is no general Unicode SQL lexical-conformance claim. Repeated classification
+assumes the relevant C locale and input do not change concurrently.
+
+Evidence cases: [SQL tests](../../../tests/sql_tests.cpp),
+[fixed-corpus/property tests](../../../tests/property_tests.cpp) and the
+[frontend fuzz harness](../../../fuzzing/sql_frontend.cpp). These exercise selected
+inputs; they do not prove the invariant for all byte strings or environments.
+
+## FE-PARSE and FE-AST: statement construction [I]
+
+Authority: [`Parser`/`parse`](../../../src/parser/parser.cpp),
+[AST definitions](../../../include/glifistore/sql/ast.hpp), and
+[frontend contract](../client-semantics-v1.md).
+
+- `Q = {tokenize, dispatch, statement_body, prefix, infix, finish,
+  accepted, rejected}`; `Q0 = {tokenize}`.
+- `D = (tokens, cursor, statement, expression_stack, node_count,
+  expression_depth, parameter_count)`.
+- `Modes = {create, insert, select, update, delete}` after dispatch.
+  `Sigma` includes consume/expect token, descend/return expression, allocate node
+  and complete statement. `Out = ok(Statement) | err(Error)` on normal return.
+
+| Transition | Guard and effect |
+| --- | --- |
+| `tokenize -> rejected/dispatch` | Propagate lexical `err`, otherwise consume the successful token vector. |
+| `dispatch -> statement_body` | Match one supported leading command; otherwise reject syntax. |
+| `statement_body <-> prefix/infix` | Parse command fields and Pratt expressions. Parentheses recurse; `?` allocates the next zero-based parameter index. |
+| `prefix -> infix` | Construct a literal, column, parameter, unary expression or supported aggregate-call node. |
+| `infix -> prefix/infix` | Current operator binding power meets the minimum; recursively parse its right operand at `power + 1`. `IS [NOT] NULL` constructs its dedicated binary form. |
+| `statement_body -> finish -> accepted` | Optionally consume one semicolon, then require the end token; return the owning statement variant. |
+| `dispatch/statement_body/prefix/infix/finish -> rejected` | A `ParseFailure` is raised and caught by `parse`; return its code/message/current-token offset. |
+
+**FE-PARSE-1.** Normal success consumes one statement only. The implemented
+precedence is `OR < AND < comparisons/IS < +/- < */`; unary arithmetic uses a
+higher threshold and `NOT` uses the comparison threshold. This specifies this
+parser, not all SQL:2023 precedence/semantic requirements.
+**FE-PARSE-2.** Parser node construction rejects the 8,193rd expression node;
+expression recursion rejects depth 129. CREATE parsing rejects more than 1,024
+columns, while execution later imposes the smaller 256-column table limit.
+An exceptional exit need not restore private parser counters: the parser is
+discarded rather than resumed.
+**FE-AST-1.** Parser-produced names and literal values own their storage; they do
+not borrow the input after `parse` returns. For parser-produced expression trees,
+unary/call nodes have one child, binary nodes two, and leaves none. Parameter
+indices are assigned in encounter order.
+**FE-AST-2.** The public representation uses mutable `shared_ptr<Expression>` and
+does not enforce an immutable, acyclic, well-formed graph by its type alone.
+Internal binding/evaluation assumes a parser-produced graph or an equivalent
+well-formed graph, stable throughout the operation. Arbitrary cycles, null child
+edges, malformed arities or concurrent external mutation are not all converted
+into checked syntax errors. No parser/AST equivalence proof follows from the
+presence of the grammar artifact.
+
+`ParseFailure` is an internal control mechanism. `parse` catches that type;
+`bad_alloc` and unrelated exceptions are not caught by this boundary. Evidence:
+[SQL](../../../tests/sql_tests.cpp), [catalog](../../../tests/catalog_tests.cpp),
+[property](../../../tests/property_tests.cpp) and
+[frontend fuzz](../../../fuzzing/sql_frontend.cpp) cases.
+
+## FE-BIND and FE-TYPE: resolution and SQL value modes [I]
+
+Authority: `bind_expression`, `bind_predicate`, `find_table`, `find_column`,
+`validate_value`, `validate_column_value` and `coerce` in the
+[executor](../../../src/execution/executor.cpp); the runtime
+[`Value` variant](../../../include/glifistore/types.hpp).
+
+`Q = {start, resolve, descend, combine, value, coerced, admitted, rejected}`,
+`Q0 = {start,value}` for binding and assignment respectively.
+`D = (expression, table_or_null, parameters, required_parameter_extent,
+depth, inferred_type)`; `Modes = (binding_or_assignment, aggregate_permission, inside_aggregate,
+value_type)` with `value_type in {NULL, BIGINT, DOUBLE, TEXT, BOOLEAN}`.
+Binding is a recursive helper, not a separate persistent bound-plan object.
+`Out` at these helper boundaries is a returned `Type`/`Value` or an internal
+`ExecutionFailure`; the enclosing execution entry point converts the latter.
+
+| Transition | Guard and effect |
+| --- | --- |
+| `start -> rejected` | Null root or binding depth at least 128. |
+| `start -> resolve -> admitted` | Literal validates; column exists in the supplied table; or parameter index is in range. Record maximum referenced parameter index plus one. |
+| `resolve -> rejected` | Unknown table/column, missing parameter, column reference in VALUES, or invalid star use. |
+| `start -> descend -> combine` | Recursively determine child types, checking supported arities/operators. |
+| `combine -> rejected/admitted` | Check numeric/nullable-BOOLEAN operand rules, comparison compatibility and aggregate context; return the inferred type on success. |
+| `value -> coerced/rejected` | For storage assignment only, convert BIGINT to DOUBLE when the column is REAL; then check NULL constraints, exact remaining type and VARCHAR byte bound. |
+
+**FE-BIND-1.** SUM/COUNT are the implemented aggregate functions. Nesting an
+aggregate, using it in a forbidden context, `SUM(*)`, or a nonnumeric SUM operand
+rejects. All projections and WHERE expressions are bound before SELECT row
+iteration, including an empty relation or a predicate that selects no rows.
+**FE-BIND-2.** Exact parameter extent must equal supplied parameter count at
+normal execution return; extra and missing arguments are errors. Binding counts
+references even when runtime filtering later yields no output.
+**FE-TYPE-1.** Non-finite DOUBLE and text exceeding 1 MiB reject. Assignment
+does not implement arbitrary string/numeric coercion. BIGINT-to-DOUBLE storage
+conversion may round; numeric comparison separately avoids first rounding a
+large BIGINT to DOUBLE. NULL selection/aggregation rules are defined below.
+**FE-TYPE-2.** Standalone Decimal/Date/Timestamp values are not alternatives of
+the SQL runtime Value variant and are not implemented SQL column modes. Their
+factory/value models belong to the foundation model; they must not be inferred
+from this binder's existence.
+
+Evidence: [catalog](../../../tests/catalog_tests.cpp),
+[engine](../../../tests/engine_tests.cpp) and
+[property](../../../tests/property_tests.cpp) boundary/type cases.
+
+## FE-EXEC: scalar relational execution [I]
+
+Authority: `run_select`, `run_statement`, `select`, `insert`, `update`, `erase`,
+`evaluate` and `consume_work` in the [executor](../../../src/execution/executor.cpp),
+with bounds from [`state.hpp`](../../../src/core/state.hpp).
+
+- `Q = {validate_parameters, bind, choose_input, scan, evaluate, group,
+  stage_assignment, validate_rows, emit, accepted, rejected}`;
+  `Q0 = {validate_parameters}`.
+- `D = (catalog/table, AST, parameters, row_position, groups, private_rows,
+  staged_values, output, accounted_bytes, work_budget)`.
+- `Modes = (statement_kind, delta_only_or_base_present,
+  plain_or_grouped_select, numeric_or_BOOLEAN_or_NULL_operation)`.
+- `Sigma` includes bind, visit row/expression, test predicate, stage/move value,
+  append result and return. Normal `Out = ok(QueryResult) | err(Error)`.
+
+| Transition | Guard and effect |
+| --- | --- |
+| `validate_parameters -> bind` | Validate supplied values, table/column references and context-specific expressions; an internal failure enters rejected. |
+| `bind -> choose_input` | Projection count/context and GROUP BY rules are valid. Delta-only SELECT borrows existing rows; base-present SELECT materializes rows in local owning storage. |
+| `choose_input -> scan <-> evaluate` | Visit rows; absent WHERE selects all, otherwise only BOOLEAN true selects. NULL/false do not select. |
+| `scan -> group -> emit` | Group selected row references by key, then evaluate projections per group. An ungrouped aggregate creates one group even when input is empty. |
+| `scan -> stage_assignment -> scan` | UPDATE computes all assigned values from the original row, then nonthrowingly moves the prepared values into that private row. |
+| `scan -> validate_rows -> accepted` | INSERT/UPDATE check row width, constraints, primary-key uniqueness and row/cell bounds before returning. |
+| `scan -> accepted` | DELETE installs its retained unselected private rows and returns the affected count. |
+| `evaluate/group -> emit` | Produce an owning row after result row/cell/accounted-byte guards succeed. |
+| `emit -> scan/group/accepted` | Continue with another row/group, or return the completed SELECT result after the selected traversal finishes. |
+| `* -> rejected` | `ExecutionFailure` reaches `run_select`/`run_statement`; return its Error. Allocation and unrelated exceptions are separate exceptional exits. |
+
+Here `*` denotes only states reached inside that entry point's try block, not all
+possible C++/OS failures. The data domain assumes valid catalog row/column shapes,
+ordinary Value alternatives and the stable, well-formed AST described above;
+these private helpers do not defensively validate every representable malformed
+container/graph or exceptional variant state.
+
+**FE-EXEC-1.** Successful SELECT does not mutate its const catalog input; returned
+values own storage. Group-row references remain valid because borrowed input or
+local materialization stays alive until all projections are evaluated.
+**FE-EXEC-2.** The work counter starts at 10,000,000 for SELECT/INSERT/UPDATE/DELETE;
+`evaluate` entries and aggregate row iterations consume it, rejecting at zero
+before the next charged step. Binding, copying/materialization and all row-scan
+overhead are not individually charged. This is not a CPU-instruction, complete
+operation-count or wall-clock upper bound.
+**FE-EXEC-3.** Result limits are 100,000 rows, 1,000,000 cells, 256 projections and
+64 MiB of the executor's byte-accounting measure, not total heap consumption.
+SUM skips NULL; an empty SUM is NULL and COUNT is zero. BOOLEAN AND/OR implement
+the source's three-valued result rules but evaluate both operands; a caller may
+not assume short-circuit suppression of the other operand's error. Integer
+arithmetic checks overflow/division guards; invalid/non-finite real results reject.
+**FE-EXEC-4.** `run_statement(CatalogState&)` is not itself a transactional strong
+exception-guarantee boundary: it can modify its supplied state before a later
+error. The public Database statement path obtains atomicity by operating on a
+separate candidate and adopting it only after successful execution/encoding in
+[`database.cpp`](../../../src/core/database.cpp). These are separate refinements.
+**FE-EXEC-5.** GROUP BY uses ordered containers internally, but this supplies no
+SQL output-order contract without a supported ordering feature. There are no
+implemented join, cost-plan, parallel SQL or vector/SIMD physical-operator modes.
+
+Evidence: [engine](../../../tests/engine_tests.cpp),
+[catalog](../../../tests/catalog_tests.cpp),
+[property](../../../tests/property_tests.cpp). Result-reference lifetime and
+transaction/publication models are specified by the engine model, not replaced
+by this executor abstraction.
+
+## FE-CODEC: catalog payload encoding and decoding [I]
+
+Authority: [`encode_catalog` and `decode_catalog`](../../../src/catalog/catalog_codec.cpp),
+with bounds and representation in [`state.hpp`](../../../src/core/state.hpp).
+This is the application payload codec, separate from snapshot-file checksums,
+WAL, commit acknowledgement and recovery. Neither operation publishes a catalog
+or performs file I/O.
+
+`Q={admit,header,schema,base,delta,finish,accepted,rejected}`; `Q0={admit}`.
+`D` includes the borrowed source catalog or byte span, private output/candidate,
+reader cursor, table/column/row counts, cumulative cell count and per-table key set.
+`Modes={encode,decode}`; events are invocation, field/value processing and return.
+`Out` is an owning checked result or an escaping uncovered allocation exception.
+Source inputs must remain alive and unmodified during the call.
+
+| Mode and transition | Guard, action and outcome |
+| --- | --- |
+| Encode `admit -> header` | Reject more than 128 tables with `limit`; emit `GSCAT001`, generation and table count into private bytes. |
+| Encode `schema -> base -> delta` | Validate nonempty/unique column names, supported type/storage tags, column widths, nullability/primary-key schema, row/segment dimensions and values. Enforce at most 256 columns/table, 100,000 base-plus-delta rows/table and 1,000,000 cells/catalog; validate primary-key uniqueness across both stores. Process every table before finish. |
+| Encode rejection | Schema/dimension/value/key failures return `corruption`; writer text above 1 MiB or output above 64 MiB returns `limit`. Discard private output; the input catalog is unchanged. |
+| Decode `admit -> header` | Reject payload above 64 MiB, truncation or wrong magic with `corruption`; read generation and bounded table count using explicit little-endian fields. |
+| Decode `schema -> base -> delta` | Check field availability before consumption, nonempty names, schema/flags/tags and the same row/cell/value/key predicates. Decode strings and rows into owned storage; create an immutable base owner only for a nonzero base-row count. |
+| Decode `finish -> accepted` | Require unique table names and no trailing bytes; return the privately constructed owning catalog. Rejected payloads return `corruption` and expose no partial candidate; borrowed input bytes are unchanged. |
+| Exceptional exit | Only `CodecFailure` is translated by these entry points. Standard allocation/container failures are not universally converted to an expected error; no partial result is returned on such an exception. |
+
+**FE-CODEC-1.** Cursor advancement follows a remaining-byte check. Output growth
+uses the 64 MiB admission bound; cell accounting checks division bounds before
+multiplication. These are representation bounds, not a total allocator/RSS budget.
+**FE-CODEC-2.** Non-NULL values match the exact stored schema type; DOUBLE values
+must be finite, BOOLEAN bytes must be 0/1, text respects its declared byte limit,
+and the primary key is non-null and unique. The codec performs no SQL coercion.
+**FE-CODEC-3.** No C++ struct/container layout or pointer identity is serialized.
+Zero-row base presence is not independently encoded: decoding normalizes it to
+an absent base. Round-trip obligations concern represented values and canonical
+encoding, not identity of shared owners or arbitrary original byte ordering.
+**FE-CODEC-4.** Generation is a 64-bit payload field; monotonic commit ordering and
+agreement with the outer snapshot generation are obligations of other components.
+The payload reader itself verifies neither a checksum nor authenticity.
+
+Evidence: [catalog regressions](../../../tests/catalog_tests.cpp) and
+[catalog fuzz invariants](../../../fuzzing/catalog_decoder.cpp). Bounded witnesses
+do not prove every malformed input, allocation failure or target representation.
+
+## TL-GRAM: prototype grammar compiler and generated recognizer [I]
+
+Authority: [`tools/grammar_compiler`](../../../tools/grammar_compiler/main.cpp),
+[`grammar/sql.ebnf`](../../../grammar/sql.ebnf),
+[generation comparison](../../../cmake/CheckGrammarGeneration.cmake).
+
+`Q = {arguments, read, tokenize, lower, resolve, nullable_first, follow,
+left_corner_check, predict_check, generate, write, accepted, rejected, usage}`;
+`Q0 = {arguments}`. `D` contains source/tokens, expanded productions, name-index
+map, nullable bits, FIRST/FOLLOW sets, DFS colours and output bytes.
+`Modes = {self_test, check, generate}`. `Out = exit(0) | exit(1) | exit(2)` with
+stdout/stderr or a generated header; internal validation uses caught exceptions.
+
+The successful generate path follows the named states in order. Check mode stops
+after predict/productivity checks; self-test mode runs fixtures. Invalid argument
+shape returns usage/2; parse, grammar, allocation or checked output failure caught
+by main returns rejected/1. Generation serializes bytes to memory, then truncates
+and writes the output file. A write failure can leave a partial output: generation
+does not implement an atomic file replacement protocol.
+
+**TL-GRAM-1.** Source/lexical checks enforce 1 MiB and 65,536 non-end tokens;
+lowering permits at most 2,048 expanded productions and nesting 128. EBNF groups,
+optionals and repetitions introduce reserved `_ebnf_...` productions. Undefined
+references and duplicate/reserved user production names reject.
+**TL-GRAM-2.** For a fixed finite terminal set `T` and production set `N`, the
+abstract analysis domain is
+`{false,true}^N x P(T)^N x P(T union {$end})^N`, ordered pointwise. The implemented
+set/bit updates are monotone insertions: a changed nullable/FIRST or FOLLOW pass
+adds an element to this finite domain. This gives a conditional finite ascending-
+chain termination argument for those abstract fixed-point loops; it is not a
+machine-checked proof of the allocator, implementation or all resource behavior.
+**TL-GRAM-3.** Left-corner DFS rejects a cycle through nullable prefixes. Alternative
+PREDICT sets must be disjoint; a production whose FIRST is empty and nullable is
+false rejects. These predicates concern the lowered prototype grammar.
+**TL-GRAM-4.** Generation emits keyword/FIRST/FOLLOW metadata **and** a boolean
+recursive-descent recognizer with depth/token limits. That recognizer builds no
+AST; its rejection does not distinguish grammar mismatch from its budget limit.
+The runtime handwritten SQL Parser uses generated reserved-keyword metadata, not
+the generated recognizer as its AST parser. No language-equivalence claim connects
+either implementation to the official ISO XML.
+
+The generated recognizer has `Q = {enter_rule, select_alternative, match_symbol,
+return_true, return_false}`, data `(tokens,cursor,depth)`, mode `rule_index`, and
+boolean output. A terminal match advances cursor; a selected alternative recursively
+matches its sequence, with depth at most 128. Top-level recognition succeeds only
+after the start rule succeeds and consumes every token, and rejects more than
+65,536 input tokens. Failed alternatives are not a general backtracking parser.
+
+Evidence: compiler `--self-test`, [SQL generated-recognizer cases](../../../tests/sql_tests.cpp)
+and same-input [generation comparison](../../../cmake/CheckGrammarGeneration.cmake).
+Identical bytes in that controlled comparison do not prove reproducible binaries
+or deterministic arbitrary SQL/concurrent execution.
+
+## TL-ISO: official grammar structural audit [I]
+
+Authority: [`Reader`/`report`](../../../tools/sql_grammar_audit/main.cpp),
+[source manifest check](../../../cmake/VerifySqlGrammar.cmake),
+[repeated audit](../../../cmake/AuditSqlGrammar.cmake).
+
+`Q = {arguments, read, utf8, prolog, inert_doctype, element, attribute, text,
+inventory, report, accepted, rejected, usage}`, `Q0 = {arguments}`.
+`D` contains input/offset, element stack, node count, attributes and sorted
+definition/reference/semantic-marker inventories. `Modes = {self_test, audit}`;
+`Out` is exit 0/report, exit 1/error, or exit 2/usage. Reader failures use exceptions
+contained by the process entry point.
+
+`read -> utf8 -> prolog -> [inert_doctype] -> element <-> attribute/text/inventory
+-> report -> accepted` is the normal audit relation. Guards reject invalid UTF-8/
+XML characters, trailing input, unknown/misplaced vocabulary, duplicate definitions
+or attributes and malformed structure; an inventory with no definitions rejects.
+The bounded reader admits at most 1 MiB,
+100,000 element nodes, depth below 128, vocabulary names up to 128 bytes, eight
+attributes per element and attribute values up to 4,096 bytes.
+
+**TL-ISO-1.** Optional internal ELEMENT/ATTLIST declarations are inert; no resolver
+or entity table is installed. External DTD references/entity declarations reject;
+only the five predefined entities and valid numeric character references expand.
+**TL-ISO-2.** Structural success retains unresolved/external references and textual
+semantic-rule markers; it does not erase or claim to implement their meaning.
+`parser_generation_ready` is always false in the report.
+**TL-ISO-3.** Standalone audit success authenticates no source. The CMake wrapper
+first compares the reviewed artifact name, length and SHA-256 with the pinned
+manifest, then requires two identical audit reports and selected expected counts.
+Neither source authentication nor inventory reproducibility establishes SQL
+semantics, corrigendum application or runtime parser equivalence.
+
+Evidence: auditor `--self-test`, CTest provenance/reproducibility cases and
+[SQL conformance limits](../sql-conformance.md).
+
+## TL-ASSURE and TL-POLICY: evidence/source validation [I]
+
+These are separate process models with no authority to execute or certify the
+tests described by metadata.
+
+| Component | Control states, data and modes | Guarded completion and output |
+| --- | --- | --- |
+| [Assurance tool](../../../tools/assurance/main.cpp) | `Q={arguments,read,parse,validate,render,compare,write,accepted,rejected,usage}`; data is JSON text/tree, ID maps and generated Markdown; modes self-test/check/write-generated. | Parse the supported JSON subset, validate references/fields, render status, then compare existing bytes or write generated bytes. Main catches std exceptions into exit 1; usage is 2 and checked success 0. |
+| [Source policy checker](../../../tools/cpp23_policy/main.cpp) | `Q={arguments,inventory,read,tokenize,inspect,sort,report,accepted,violations,tool_failure,usage}`; data is sorted paths, lexical tokens, expected-return function counts and diagnostics; modes self-test/repository-check. | A completed scan with no diagnostics returns 0; source violations return 1. Usage, inaccessible/unsupported lexical input and caught tool/resource failures return 2, not a completed passing scan. |
+
+For both models, `Q0={arguments}`; `Sigma` contains argument dispatch, staged
+read/parse/inspect/emit operations and their outcomes. Terminal outputs and modes
+are those in the table; an instance does not resume after returning from main.
+
+**TL-ASSURE-1.** The metadata reader checks a 1 MiB file-size bound and JSON depth
+at most 32; duplicate object keys and unsupported number/escape forms reject.
+Filesystem input is assumed stable during the read; this is not an atomic file
+snapshot protocol. Referenced paths must be nonempty, relative, without `..`, and
+regular files. This lexical path check is not canonical symlink-containment or
+artifact-checksum validation.
+**TL-ASSURE-2.** IDs are globally unique; references resolve; locally_verified
+records require implementation/tests and passed evidence references. Certification
+must be false, DAL unassigned, and hazards/gates open. Successful validation checks
+these declarations and generated-status consistency; it does not rerun evidence,
+prove claims, accept hazards or close gates. Write-generated can fail after
+truncation; no transactional publication of Markdown is implemented.
+**TL-POLICY-1.** The checker inventories owned production/header/tool/example
+extensions, with 8 MiB per source and at most 10,000 files; it sorts paths and
+diagnostics. Comments, supported literals and includes are opaque to its lexical
+scan; malformed/unsupported lexical forms fail rather than pass silently.
+**TL-POLICY-2.** Raw allocation tokens, reserved allocation/termination symbols,
+recognized expected declarations lacking nodiscard, the exact Result alias and
+the explicit path/name/overload-count contract inventory are checked. This is
+not C++ semantic analysis or macro expansion: arbitrary aliases, classes/signatures,
+newly fallible APIs, result handling and ownership are not proven by acceptance.
+The precise reserved symbols/lexical restrictions remain in the
+[mandatory policy](../../development/cpp23-policy.md).
+
+Evidence: each tool's `--self-test`, CTest metadata/source checks and the retained
+[verification campaigns](../../../engineering/evidence/). Tests and source scans
+exercise the models; they do not qualify these tools.
+
+## TL-CLI: interactive process [I]
+
+Authority: [`cli/main.cpp`](../../../cli/main.cpp).
+`Q={arguments,open,read,execute,consolidate,print,done,usage,open_failed}`;
+`Q0={arguments}`. `D=(database,line,sticky_failed,result)`, mode is the selected
+path or `:memory:`. `Sigma` is argument validation, line/EOF observation, command
+dispatch and result printing; `Out` is normal process exit plus stdout/stderr.
+
+`arguments -> usage/2` for more than one optional path, otherwise `open`.
+An expected open failure yields `open_failed/1`; success enters `read`.
+Empty lines loop; `.quit`/EOF enters done; `.consolidate` invokes consolidation;
+another line invokes `Database::execute`. Expected operation errors set
+`sticky_failed=true`, print a diagnostic and return to read. Success prints rows
+and returns to read. Done returns 1 iff the sticky flag was set, else 0.
+
+**TL-CLI-1.** This is one SQL statement per line, not an implemented multiline
+SQL or interactive transaction-command language. A later successful command does
+not erase an earlier failure from the exit status.
+**TL-CLI-2.** `getline` is not bounded by the parser's 1 MiB admission guard, and
+the CLI has no enclosing exception handler. Input/output stream failures and
+allocation exceptions are not all mapped to its expected-operation error branch.
+Normal exit 0 must not be interpreted as checked delivery of every stdout byte.
+
+## TL-VERIFY: configuration and campaign orchestration [I]
+
+Authority: [profile runner](../../../scripts/verify.cmake),
+[presets](../../../CMakePresets.json),
+[quality targets/labels](../../../cmake/QualityChecks.cmake),
+[API probe cache](../../../cmake/VerifyCpp23.cmake), and
+[workflow definitions](../../../.github/workflows/).
+
+`Q={validate,prerequisites,configure,build,execute,collect,accepted,failed}`,
+`Q0={validate}`. `D` includes build ownership/cache, input fingerprints, selected
+targets/test inventory, subprocess status, logs and artifacts.
+`Modes={check,verify,races,analyze,coverage,fuzz}`; trigger origin
+`{local,PR,push,scheduled,manual}` is orthogonal. Each subprocess invocation/status
+is an observable event. A nonzero status or timeout enters failed with a CMake
+error; accepted means only the selected profile completed successfully.
+
+| Mode | Implemented successful path after validation |
+| --- | --- |
+| check | Format/workflow prerequisites; Debug configuration; quick target; quick-labelled tests. |
+| verify | Format/workflow prerequisites; ASan/UBSan configuration/full build; full native suite; installed-package consumer. |
+| races | Separate TSan configuration; race target; concurrency-labelled tests. |
+| analyze | Scoped clang-tidy configuration/build; record actual analyzer version. |
+| coverage | Coverage build; invoke the coverage collector once. |
+| fuzz | Instrumented harness build; establish owned corpus/artifact directories; run each bounded harness. |
+
+**TL-VERIFY-1.** One `build/` tree is reused, with an existing checkout-ownership
+check and selected output symlink/ownership guards. Different profiles must not
+operate concurrently in that tree. Presets reset the instrumentation switches;
+unsupported/conflicting configurations reject. Compile jobs, test jobs and
+subprocess timeouts are finite campaign controls, not engine WCET guarantees.
+**TL-VERIFY-2.** API compile probes may be reused only on the implemented matching
+compiler/header/probe fingerprint. Source policy uses its executable, source
+dependencies and generated inventory to invalidate the success stamp, including
+file removal/rename. These are build-system reuse contracts, not adversarial
+source/filesystem-snapshot proofs. Changed dependencies must invalidate reuse.
+**TL-VERIFY-3.** Labelled selection is maintained explicitly, not inferred to
+cover every concurrent path. Empty selections fail. Formatting, metadata checks,
+static analysis and runtime tests discharge different obligations; one successful
+stage cannot stand in for another missing stage.
+**TL-VERIFY-4.** The native workflow selects ASan/full and TSan/race campaigns;
+format/tool bootstrap/package checks are performed once in the ASan leg. Extended
+analysis/coverage/fuzz profiles are scheduled or manually selected, with bounded
+parallel jobs and report retention. A workflow definition is a configuration,
+not evidence that a hosted job has actually run successfully.
+**TL-VERIFY-5.** Fuzz configuration requires an actual libFuzzer/ASan/UBSan link
+probe, not only a Clang compiler ID. An unavailable runtime is a failed prerequisite.
+The runner can select `GLIFISTORE_FUZZ_CXX` for fuzz, or `CXX` for other explicit
+compiler selection; a changed compiler causes fresh CMake cache/object generation
+in the same tree. Verification logs/tooling are retained. Raw preset invocation
+does not perform that compiler-selection transition. Runtime archives are not
+manually combined across compiler versions by this protocol.
+
+### TL-COV: fresh coverage collection [I]
+
+Authority: [`scripts/coverage.cmake`](../../../scripts/coverage.cmake).
+`Q={validate_build,resolve_tools,inventory_objects,own_output,inventory_tests,
+run_tests,inventory_profiles,merge,export,report,accepted,failed}`; start is
+validate_build, mode native coverage. Data includes build/compiler identities,
+executable/test inventories, raw profiles and summaries. Every guarded failure
+terminates the script rather than publishing a passing result.
+
+**TL-COV-1.** Build ownership and coverage configuration, matching Clang/LLVM tool
+major versions, 1..512 existing in-build executables, output ownership, nonempty
+CTest inventory and absence of disabled tests are checked before execution.
+The raw directory is reset for a fresh campaign. Test failure rejects before merge.
+**TL-COV-2 [I].** Associate
+each native test/tool invocation with one generated executable identity using
+CTest's coverage-only environment mapping. A fallback `unassigned` profile
+directory must remain empty. Merge only profiles belonging to the same executable;
+do not merge the counters of different `main` functions or binary-specific inline
+mappings merely because their symbol names match. Bound the entire campaign to
+1..4,096 profiles and at most 128 MiB, with strict merge failure handling.
+
+**TL-COV-3 [I].** Produce
+separate JSON/text reports for each executed binary, restricted to mapped owned
+production include/src/tools/cli sources. Reject profile/mapping diagnostics
+instead of treating a zero tool exit status alone as sufficient. A report must
+have nonempty mapped functions/lines and executed lines, and fit the 8 MiB summary
+limit. Binaries without observed execution are listed as `not_executed`, without
+inventing zero coverage. The campaign index must not sum or average overlapping
+binary reports into a global percentage. These reports establish no MC/DC,
+independent verification, correctness coverage or acceptance threshold.
+
+The earlier global-profile implementation emitted mismatched-function diagnostics
+when counters from distinct binaries were merged. Its percentages are not an
+accepted baseline. The corrective contract was specified before implementation;
+the retained local campaign exercises the isolated reports without those diagnostics.
+
+### TL-FUZZ: input-driven harnesses [I]
+
+Authority: [SQL harness](../../../fuzzing/sql_frontend.cpp),
+[catalog harness](../../../fuzzing/catalog_decoder.cpp) and profile runner.
+`Q={admit,invoke,compare,canonicalize,accepted_input,violation}` per input;
+`Q0={admit}`. Data is bytes, repeated results and optional seed-patched catalog;
+mode is SQL or catalog. Oversized input above 4,096 bytes returns without testing.
+Admitted input invokes the corresponding API; an expected parse/decode error is
+an ordinary tested outcome, not a fuzzer crash. A violated require throws a logic
+error, and sanitizer/process failure fails the campaign.
+
+**TL-FUZZ-1.** SQL compares repeated success/statement alternatives or error
+code/message/offset, then checks token view/offset/end invariants. It does not
+compare complete successful AST semantics or provide an independent SQL oracle.
+**TL-FUZZ-2.** Catalog mode tests raw bytes and mutations/truncation of a valid
+mixed seed. Successful decode must permit stable canonical re-encoding and preserve
+the tested schema/storage/materialized values across its round trip. Canonical
+bytes need not equal arbitrary accepted input order.
+**TL-FUZZ-3.** The runner configures fixed seed 475344, 10,000 runs, 4,096-byte
+input cap, 20-second fuzzer limit, 2-second input timeout and 512 MiB RSS limit,
+plus a subprocess timeout. Fixed seed does not fix scheduling, runtime/platform
+behavior or time-limited coverage. A completed campaign is not exhaustive input
+enumeration; allocation/system exceptions do not become parser-error evidence.
+
+### TL-WF: workflow validator bootstrap [I]
+
+Authority: [`scripts/check-workflows.cmake`](../../../scripts/check-workflows.cmake),
+[version](../../../.actionlint-version) and [hashes](../../../.actionlint-checksums).
+`Q={version_spec,select_tool,check_version,select_asset,verify_archive,download,
+extract,check_workflows,accepted,failed}`; `Q0={version_spec}`.
+`D` includes version, local executable, host architecture, expected/actual hash,
+archive and exit status. `Modes={offline,explicit_download}`; `ACTIONLINT` is an
+explicit executable override, not permission to ignore its version.
+
+An exact-version installed tool proceeds to check_workflows. Otherwise an admitted
+macOS architecture may use a verified archive cache; a missing archive downloads
+only with explicit `DOWNLOAD=ON`. Downloaded/cached archive SHA-256 must match the
+pinned manifest before extraction and subsequent executable-version validation.
+An explicit override version mismatch, bad archive hash, absent admissible tool,
+unsupported bootstrap host, network failure, validator failure or timeout enters
+failed. A mismatching PATH tool can instead trigger the admitted cache/download
+fallback. Optional host ShellCheck/Pyflakes integrations
+are disabled for this invocation.
+
+**TL-WF-1.** Offline mode never initiates a download. Integrity checking of a
+pinned archive is distinct from qualification of actionlint, compiler/SDK pinning
+or a guarantee about all workflow shell commands. Local override version checking
+is not a cryptographic authentication of that installed executable.
+
+Supporting process contracts: the [formatter](../../../scripts/format.cmake)
+selects/version-checks its tool, inventories current native files, then writes or
+checks each file and rejects a failed invocation. The
+[installed consumer helper](../../../scripts/verify-install.cmake) validates build
+ownership, installs into a fresh smoke subtree, configures/builds/tests the
+consumer and removes that subtree only on success; failed workspaces remain for
+diagnosis. These are staged process checks, not database commit protocols.
+
+## Proposed frontend/planner refinements [P]
+
+The current architecture has no independent bound IR, logical/physical plan graph,
+cost optimizer, join planner or general vector/parallel SQL execution pipeline.
+Future implementation must first specify its own modes, failure boundary, data
+invariants and source-to-model refinement obligations. The proposed pipeline is:
+
+`parsed --resolve/typecheck--> bound --relational_lowering--> logical
+--validated_rewrite/cost_selection--> physical --open/next/close--> completed`.
+
+**FE-P-1.** A bound IR would own stable catalog identities and explicit types;
+binding success would establish name/parameter/type totality under a defined
+catalog/schema epoch. Invalid schemas/unsupported semantics would reject before
+operator execution. This does not describe the current name-lookup helper.
+**FE-P-2.** Each rewrite would require a semantic-preservation obligation over
+bags, NULL/error behavior, precision and snapshot visibility; a cost estimate
+would not itself prove equivalence or optimality. Join enumeration, indexes and
+segment pruning require separate proposed operator contracts.
+**FE-P-3.** Each future physical operator would specify states such as
+`constructed,opened,producing,exhausted,failed,closed`, permitted repeated calls,
+batch ownership/validity, cancellation and cleanup. SIMD/vector/parallel modes
+would need scalar-reference equivalence and numeric-reduction contracts before
+being claimed implemented. These proposed states create no current runtime API.
+
+No prose model here closes SQL conformance, exhaustive exception/failure coverage,
+formal refinement, determinism or assurance gates. The source links and associated
+tests make these assumptions and obligations reviewable; formal verification would
+require explicit executable models, abstraction mappings and separately recorded
+proof/model-checking evidence.

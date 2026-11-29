@@ -87,14 +87,14 @@ std::strong_ordering compare_magnitudes(const Decimal& left, const Decimal& righ
 
 Decimal::Decimal(std::int64_t coefficient, std::uint8_t scale) : coefficient_(coefficient), scale_(scale) {}
 
-Result<Decimal> Decimal::from_parts(std::int64_t coefficient, std::uint8_t scale) {
+[[nodiscard]] Result<Decimal> Decimal::from_parts(std::int64_t coefficient, std::uint8_t scale) {
     if (scale > 18 || magnitude(coefficient) > kMaximumCoefficient) {
         return std::unexpected(Error{ErrorCode::limit, "DECIMAL coefficient/scale exceeds 18 digits"});
     }
     return Decimal(coefficient, scale);
 }
 
-Result<Decimal> Decimal::parse(std::string_view input) {
+[[nodiscard]] Result<Decimal> Decimal::parse(std::string_view input) {
     if (input.empty() || input.size() > 64) {
         return std::unexpected(Error{ErrorCode::invalid_argument, "invalid DECIMAL length"});
     }
@@ -176,7 +176,7 @@ bool Decimal::operator==(const Decimal& other) const noexcept {
 
 Date::Date(std::int32_t days_since_epoch) : days_since_epoch_(days_since_epoch) {}
 
-Result<Date> Date::from_days(std::int32_t days_since_epoch) {
+[[nodiscard]] Result<Date> Date::from_days(std::int32_t days_since_epoch) {
     const auto day = std::chrono::sys_days(std::chrono::days(days_since_epoch));
     if (day < kFirstDay || day > kLastDay) {
         return std::unexpected(Error{ErrorCode::limit, "DATE year must be in 0001..9999"});
@@ -184,7 +184,7 @@ Result<Date> Date::from_days(std::int32_t days_since_epoch) {
     return Date(days_since_epoch);
 }
 
-Result<Date> Date::parse(std::string_view input) {
+[[nodiscard]] Result<Date> Date::parse(std::string_view input) {
     if (input.size() != 10 || input[4] != '-' || input[7] != '-' || !all_digits(input.substr(0, 4)) ||
         !all_digits(input.substr(5, 2)) || !all_digits(input.substr(8, 2))) {
         return std::unexpected(Error{ErrorCode::invalid_argument, "DATE requires YYYY-MM-DD"});
@@ -219,7 +219,7 @@ std::int32_t Date::days_since_epoch() const noexcept {
 Timestamp::Timestamp(std::int64_t microseconds_since_epoch)
     : microseconds_since_epoch_(microseconds_since_epoch) {}
 
-Result<Timestamp> Timestamp::from_microseconds(std::int64_t microseconds_since_epoch) {
+[[nodiscard]] Result<Timestamp> Timestamp::from_microseconds(std::int64_t microseconds_since_epoch) {
     const auto first =
         std::chrono::duration_cast<std::chrono::microseconds>(kFirstDay.time_since_epoch()).count();
     const auto last =
@@ -231,7 +231,7 @@ Result<Timestamp> Timestamp::from_microseconds(std::int64_t microseconds_since_e
     return Timestamp(microseconds_since_epoch);
 }
 
-Result<Timestamp> Timestamp::parse(std::string_view input) {
+[[nodiscard]] Result<Timestamp> Timestamp::parse(std::string_view input) {
     if (input.size() < 19 || input.size() > 27 || (input[10] != 'T' && input[10] != ' ') ||
         input[13] != ':' || input[16] != ':' || !all_digits(input.substr(11, 2)) ||
         !all_digits(input.substr(14, 2)) || !all_digits(input.substr(17, 2))) {

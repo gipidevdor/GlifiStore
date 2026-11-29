@@ -15,6 +15,28 @@
   },
   "requirements": [
     {
+      "id": "GFS-MODEL-001",
+      "title": "Source-derived component models and prior specification obligations",
+      "status": "implemented",
+      "authority": ["docs/adr/0004-operational-models.md", "docs/spec/operational-model-v1.md", "AGENTS.md"],
+      "implementation": ["docs/spec/models/engine-concurrency.md", "docs/spec/models/storage-foundation.md", "docs/spec/models/frontend-tooling.md", "docs/spec/models/template.md"],
+      "tests": ["tests/engine_tests.cpp", "tests/storage_tests.cpp", "tests/page_tests.cpp", "tests/publication_tests.cpp", "tests/concurrency_tests.cpp", "tests/parallel_tests.cpp", "tests/property_tests.cpp"],
+      "evidence": ["GFS-EVID-VERIFY-MODELS-20261129"],
+      "verification_scope": "Reviewed descriptive component states, modes, guarded transitions and composition obligations reconstructed from current sources. Future behavioural implementation must follow model review; existing native transition tests are supporting examples, not an exhaustive model-to-code correspondence proof.",
+      "residual_risk": "Models are reviewable specifications rather than executable model checking or inductive proofs. Initial-state correspondence, weak simulation, C++ weak-memory refinement, liveness, formal model completeness and independent qualified verification remain open."
+    },
+    {
+      "id": "GFS-VERIFY-001",
+      "title": "Efficient layered native verification with bounded extended campaigns",
+      "status": "locally_verified",
+      "authority": ["docs/development/verification.md", "docs/development/cpp23-policy.md", "docs/assurance.md"],
+      "implementation": ["cmake/QualityOptions.cmake", "cmake/QualityChecks.cmake", "cmake/VerifyCpp23.cmake", "CMakePresets.json", "scripts/verify.cmake", "scripts/coverage.cmake", "scripts/check-workflows.cmake", ".clang-tidy", ".actionlint-version", ".actionlint-checksums", ".github/workflows/native.yml", ".github/workflows/extended.yml"],
+      "tests": ["tests/property_tests.cpp", "fuzzing/sql_frontend.cpp", "fuzzing/catalog_decoder.cpp"],
+      "evidence": ["GFS-EVID-VERIFY-MODELS-20261129"],
+      "verification_scope": "Local 20-test quick, 21-test ASan/UBSan and 4-test targeted TSan profiles; 16 independent public headers; source addition/removal rejection and warm no-op build; 12 production clang-tidy translation units; two 10000-run fuzz harnesses; 15 isolated coverage reports without diagnostics; compiler-switch and negative configuration/workflow guards. No global coverage percentage or model correctness proof is inferred.",
+      "residual_risk": "Profiles select explicit maintained coverage rather than inferred impact. Static analysis, fixed-seed cases, fuzz budgets and mapped source coverage do not prove all failures, interleavings, SQL semantics, durability or certification. Hosted workflow execution and complete I/O/allocation fault matrices remain open."
+    },
+    {
       "id": "GFS-FOUNDATION-001",
       "title": "Checked codecs, bounded arena and vector-view primitives",
       "status": "locally_verified",
@@ -114,6 +136,61 @@
       "residual_risk": "Manual prototype only; background compaction, per-record MVCC, vectorized scans, compression and GC remain open."
     },
     {
+      "id": "GFS-CPP-POLICY-001",
+      "title": "Mandatory C++23 source rules and scoped deterministic policy checks",
+      "status": "locally_verified",
+      "authority": ["docs/development/cpp23-policy.md", "AGENTS.md", "docs/spec/concurrency-v1.md"],
+      "implementation": ["tools/cpp23_policy/main.cpp", "cmake/VerifyCpp23.cmake", "CMakeLists.txt", "include/glifistore/error.hpp"],
+      "tests": ["tools/cpp23_policy/main.cpp", "cmake/VerifyCpp23.cmake"],
+      "evidence": ["GFS-EVID-CPP23-CONCURRENCY-20261129"],
+      "verification_scope": "Local fatal-warning builds, positive public API and negative ignored-result compiler probes, native policy self-tests and deterministic 35-source checks under ASan/UBSan and TSan. Public expected declarations and known API inventory are scoped lexical checks, not inferred semantic coverage.",
+      "residual_risk": "Scoped source checks cannot prove semantic correctness, complete expected/error coverage, ownership safety or race freedom. Compiler diagnostics, design review, sanitizer/fault campaigns and qualified-tool evidence remain separate obligations."
+    },
+    {
+      "id": "GFS-CONC-PUB-001",
+      "title": "Bounded immutable publication with native atomic metadata and shared snapshot lifetime",
+      "status": "locally_verified",
+      "authority": ["docs/adr/0003-cpp23-concurrency.md", "docs/spec/concurrency-v1.md", "docs/spec/client-semantics-v1.md"],
+      "implementation": ["include/glifistore/concurrency/immutable_publication.hpp", "src/core/state.hpp", "src/core/database.cpp"],
+      "tests": ["tests/publication_tests.cpp", "tests/engine_tests.cpp"],
+      "evidence": ["GFS-EVID-CPP23-CONCURRENCY-20261129"],
+      "verification_scope": "Local ASan/UBSan and TSan tests of expected preparation, bounded hazard pinning, deterministic paused two-slot saturation/reclamation, native metadata capability, owning snapshot lifetimes and concurrent publication stress; integrated engine regressions also passed.",
+      "residual_risk": "Shared ownership, allocation and reclamation are not formally lock-free; exhaustive hazard-slot/retry schedules, allocation faults, aggregate snapshot-retention bounds and platform race/durability qualification remain open."
+    },
+    {
+      "id": "GFS-CONC-QUEUE-001",
+      "title": "Bounded single-producer/single-consumer move-only ownership transfer",
+      "status": "locally_verified",
+      "authority": ["docs/adr/0003-cpp23-concurrency.md", "docs/spec/concurrency-v1.md"],
+      "implementation": ["include/glifistore/concurrency/spsc_queue.hpp"],
+      "tests": ["tests/concurrency_tests.cpp"],
+      "evidence": ["GFS-EVID-CPP23-CONCURRENCY-20261129"],
+      "verification_scope": "Local ASan/UBSan and TSan fixed-capacity FIFO, non-power-of-two wrap, full rejection without moving input, move-only destruction/ownership and 100,000-item concurrent transfer. Native index atomics were checked on this macOS arm64 target.",
+      "residual_risk": "Exactly one producer and one consumer are required; payload operations retain their own progress contract. Stress success will not establish every schedule or whole-database lock freedom; no persistence integration is claimed."
+    },
+    {
+      "id": "GFS-PARALLEL-001",
+      "title": "Bounded C++23 executor and joined independent-column consolidation",
+      "status": "locally_verified",
+      "authority": ["docs/adr/0003-cpp23-concurrency.md", "docs/spec/concurrency-v1.md", "docs/spec/client-semantics-v1.md"],
+      "implementation": ["include/glifistore/concurrency/parallel_executor.hpp", "src/concurrency/parallel_executor.cpp", "include/glifistore/database.hpp", "src/core/database.cpp"],
+      "tests": ["tests/parallel_tests.cpp", "tests/engine_tests.cpp"],
+      "evidence": ["GFS-EVID-CPP23-CONCURRENCY-20261129"],
+      "verification_scope": "Local ASan/UBSan and TSan tests of real overlap, exactly-once indices, 2,000 successive batches, move-only borrowed callable lifetime, null pointers, worker/item limits, recursive/busy admission and callback-to-Result quiescence/reuse. Serial/parallel engine consolidation agrees across base/delta generations and pinned older snapshots.",
+      "residual_risk": "Worker parking/control can block and busy admission is explicit; callback thread safety is a caller obligation. General parallel SQL, exhaustive cancellation/OOM schedules and measured CPU performance remain open; no SQLite speedup is forecast."
+    },
+    {
+      "id": "GFS-MOVE-001",
+      "title": "Const snapshot reads and explicit private-data ownership transfer",
+      "status": "locally_verified",
+      "authority": ["docs/adr/0003-cpp23-concurrency.md", "docs/spec/concurrency-v1.md", "docs/spec/client-semantics-v1.md"],
+      "implementation": ["include/glifistore/types.hpp", "src/execution/executor.cpp", "src/core/state.hpp", "src/core/database.cpp"],
+      "tests": ["tests/catalog_tests.cpp", "tests/engine_tests.cpp"],
+      "evidence": ["GFS-EVID-CPP23-CONCURRENCY-20261129"],
+      "verification_scope": "Local ASan/UBSan and TSan const SELECT parity, owning result lifetime, unchanged parameter/NULL/error budgets, staged UPDATE failure preservation, expected typed row access and reference identity, prepared commit ownership and direct private delta-to-column consolidation regressions.",
+      "residual_risk": "Mixed column/delta SELECT still materializes rows and statements still clone candidate catalogs. Allocation failures, all lifetime schedules and performance effects are not comprehensively qualified."
+    },
+    {
       "id": "GFS-OPT-001",
       "title": "Measured optimizer, indexes and portable SIMD execution",
       "status": "planned",
@@ -193,7 +270,7 @@
       "id": "GFS-HAZ-001",
       "title": "Acknowledged commit lost or recovered inconsistently",
       "status": "open",
-      "requirements": ["GFS-STORAGE-001", "GFS-TX-001", "GFS-PAGER-001"],
+      "requirements": ["GFS-STORAGE-001", "GFS-TX-001", "GFS-PAGER-001", "GFS-CONC-PUB-001"],
       "prevention": "Explicit commit authority, checked codecs, WAL ordering and checksums.",
       "containment": "Fail closed on corruption; indeterminate commit errors require reopen and reconciliation.",
       "residual_risk": "Physical power-loss, disk-full, partial I/O and all crash boundaries are not qualified; the standalone mutable pager is not integrated with SQL transaction WAL."
@@ -202,7 +279,7 @@
       "id": "GFS-HAZ-002",
       "title": "Consolidation duplicates rows or invalidates active snapshots",
       "status": "open",
-      "requirements": ["GFS-ARCH-001", "GFS-HTAP-001", "GFS-TX-001"],
+      "requirements": ["GFS-ARCH-001", "GFS-HTAP-001", "GFS-TX-001", "GFS-CONC-PUB-001", "GFS-PARALLEL-001", "GFS-MOVE-001"],
       "prevention": "One visibility authority and immutable generation ownership.",
       "containment": "Explicit manual consolidation until background publication and reclamation are proven.",
       "residual_risk": "Large concurrent consolidation and per-record MVCC lifetime campaigns remain open."
@@ -220,10 +297,19 @@
       "id": "GFS-HAZ-004",
       "title": "Prototype evidence mistaken for certification or complete functionality",
       "status": "open",
-      "requirements": ["GFS-ASSURE-001", "GFS-MACOS-001", "GFS-DETERMINISM-001", "GFS-SQLSTANDARD-001"],
+      "requirements": ["GFS-ASSURE-001", "GFS-MACOS-001", "GFS-DETERMINISM-001", "GFS-SQLSTANDARD-001", "GFS-CPP-POLICY-001", "GFS-VERIFY-001", "GFS-MODEL-001"],
       "prevention": "Trace requirements and record platform, commands, outcomes and limitations.",
       "containment": "All milestone/release gates stay open; DAL is unassigned and certification claims are rejected.",
       "residual_risk": "Independent verification, tool qualification, structural coverage and full product acceptance remain open."
+    },
+    {
+      "id": "GFS-HAZ-005",
+      "title": "Concurrent publication or worker lifetime error corrupts ownership or exposes partial state",
+      "status": "open",
+      "requirements": ["GFS-CONC-PUB-001", "GFS-CONC-QUEUE-001", "GFS-PARALLEL-001", "GFS-MOVE-001", "GFS-TX-001"],
+      "prevention": "Bounded hazard protection before dereference, immutable published owners, single writer authority, constrained SPSC endpoints and independent column outputs with stable container shapes.",
+      "containment": "Explicit busy on publication budgets, executor busy before callbacks with serial fallback, pool-owned acknowledgements after final borrowed-batch access, and completion before callback-error return or private-state release.",
+      "residual_risk": "Exhaustive weak-memory/reclamation schedules, thread-safety misuse, aggregate retention, allocation faults and a complete platform race-detector campaign remain open. Native metadata progress does not establish whole-operation lock freedom."
     }
   ],
   "gates": [
@@ -231,7 +317,7 @@
       "id": "GFS-GATE-FOUNDATION",
       "title": "Verified integrated foundation, including transactional pager integration",
       "status": "open",
-      "requirements": ["GFS-ARCH-001", "GFS-FOUNDATION-001", "GFS-SCALAR-001", "GFS-PAGER-001", "GFS-SQL-001", "GFS-GRAMMAR-001", "GFS-TX-001", "GFS-STORAGE-001", "GFS-HTAP-001", "GFS-ASSURE-001"],
+      "requirements": ["GFS-ARCH-001", "GFS-FOUNDATION-001", "GFS-SCALAR-001", "GFS-PAGER-001", "GFS-SQL-001", "GFS-GRAMMAR-001", "GFS-TX-001", "GFS-STORAGE-001", "GFS-HTAP-001", "GFS-CONC-PUB-001", "GFS-CONC-QUEUE-001", "GFS-PARALLEL-001", "GFS-MOVE-001", "GFS-CPP-POLICY-001", "GFS-ASSURE-001", "GFS-VERIFY-001", "GFS-MODEL-001"],
       "evidence": []
     },
     {
@@ -245,18 +331,36 @@
       "id": "GFS-GATE-MACOS-COMPLETE",
       "title": "Complete functional relational HTAP product on macOS",
       "status": "open",
-      "requirements": ["GFS-MACOS-001", "GFS-OPT-001", "GFS-HTAP-001", "GFS-STORAGE-001", "GFS-TX-001", "GFS-SQLSTANDARD-001", "GFS-DETERMINISM-001"],
+      "requirements": ["GFS-MACOS-001", "GFS-OPT-001", "GFS-HTAP-001", "GFS-STORAGE-001", "GFS-TX-001", "GFS-SQLSTANDARD-001", "GFS-DETERMINISM-001", "GFS-CONC-PUB-001", "GFS-CONC-QUEUE-001", "GFS-PARALLEL-001", "GFS-MOVE-001"],
       "evidence": []
     },
     {
       "id": "GFS-GATE-RELEASE",
       "title": "Release acceptance and qualified claims",
       "status": "open",
-      "requirements": ["GFS-MACOS-001", "GFS-ASSURE-001"],
+      "requirements": ["GFS-MACOS-001", "GFS-ASSURE-001", "GFS-CPP-POLICY-001", "GFS-VERIFY-001", "GFS-MODEL-001"],
       "evidence": []
     }
   ],
   "evidence": [
+    {
+      "id": "GFS-EVID-VERIFY-MODELS-20261129",
+      "path": "engineering/evidence/verification-models-local-2026-11-29/README.md",
+      "platform": "macOS 27.2.1 arm64; native Apple clang 21.0.0; LLVM23 clang-tidy and complete fuzz compiler/runtime; C++23; CMake4.5.0; Ninja",
+      "command": "scripts/dev.sh check/verify/races/analyze/coverage; GLIFISTORE_FUZZ_CXX=/opt/homebrew/opt/llvm/bin/clang++ scripts/dev.sh fuzz",
+      "scope": "local",
+      "result": "passed",
+      "note": "20/20 quick, 21/21 ASan/UBSan, 4/4 TSan, 1/1 installed consumer, 12 scoped analyzer translation units, two 10000-run fuzz harnesses and 15 isolated executable coverage reports passed. Source-derived models reviewed; no formal proof or global coverage percentage. Initial missing fuzzer runtime and rejected cross-binary coverage diagnostics retained; hosted workflows not executed."
+    },
+    {
+      "id": "GFS-EVID-CPP23-CONCURRENCY-20261129",
+      "path": "engineering/evidence/cpp23-concurrency-local-2026-11-29/README.md",
+      "platform": "macOS 27.2.1 arm64; Apple clang 21.0.0; C++23; CMake 4.5.0; Ninja Debug; separate ASan/UBSan and TSan",
+      "command": "cmake --preset sanitizers/tsan; cmake --build --preset sanitizers/tsan; ctest --preset sanitizers/tsan; cmake -DBUILD_DIR=build -P scripts/verify-install.cmake",
+      "scope": "local",
+      "result": "passed",
+      "note": "20/20 native tests and 1/1 installed consumer passed in each instrumentation; fatal-warning and nodiscard compiler probes, scoped 35-source policy checks, formatter and actionlint passed. Evidence does not prove exhaustive race/error coverage, whole-operation lock freedom or SQLite performance; all release gates remain open."
+    },
     {
       "id": "GFS-EVID-REPO-20261129",
       "path": "engineering/evidence/repository-foundation-2026-11-29/README.md",

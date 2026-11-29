@@ -1,0 +1,256 @@
+#include "glifistore/concurrency/parallel_executor.hpp"
+
+#include "glifistore/concurrency/spsc_queue.hpp"
+
+#include <algorithm>
+#include <atomic>
+#include <cstddef>
+#include <exception>
+#include <memory>
+#include <new>
+#include <stop_token>
+#include <system_error>
+#include <thread>
+#include <utility>
+#include <vector>
+
+namespace glifistore::concurrency {
+namespace {
+
+constexpr std::size_t kMaximumWorkers = 16;
+constexpr std::size_t kMaximumItems = 1000000;
+
+struct Batch {
+    std::size_t count;
+    const void* context;
+    void (*invoke)(const void*, std::size_t);
+    std::atomic<std::size_t> next{0};
+    std::atomic<bool> cancelled{false};
+    std::atomic_flag exception_claimed = ATOMIC_FLAG_INIT;
+    std::exception_ptr exception;
+
+    Batch(std::size_t item_count, const void* borrowed_context, void (*callable)(const void*, std::size_t))
+        : count(item_count), context(borrowed_context), invoke(callable) {}
+
+    void capture_exception() noexcept {
+        cancelled.store(true, std::memory_order_release);
+        if (!exception_claimed.test_and_set(std::memory_order_relaxed)) {
+            exception = std::current_exception();
+        }
+    }
+};
+
+void execute(Batch& batch) noexcept {
+    while (!batch.cancelled.load(std::memory_order_acquire)) {
+        // The admitted count plus at most 16 terminal claims cannot overflow size_t.
+        const auto index = batch.next.fetch_add(1, std::memory_order_relaxed);
+        if (index >= batch.count || batch.cancelled.load(std::memory_order_acquire)) {
+            break;
+        }
+        try {
+            batch.invoke(batch.context, index);
+        } catch (...) {
+            batch.capture_exception();
+            break;
+        }
+    }
+}
+
+struct BatchJob {
+    Batch* batch;
+
+    explicit BatchJob(Batch* borrowed) noexcept : batch(borrowed) {}
+
+    BatchJob(BatchJob&& other) noexcept : batch(std::exchange(other.batch, nullptr)) {}
+
+    BatchJob(const BatchJob&) = delete;
+    BatchJob& operator=(const BatchJob&) = delete;
+    BatchJob& operator=(BatchJob&&) = delete;
+};
+
+struct Worker {
+    SpscQueue<BatchJob, 2> channel;
+    std::atomic<bool> ready{false};
+    std::atomic<bool> done{true};
+    std::atomic<bool> protocol_failed{false};
+    std::jthread thread;
+
+    ~Worker() {
+        stop();
+    }
+
+    void wake() noexcept {
+        ready.store(true, std::memory_order_release);
+        ready.notify_one();
+    }
+
+    void stop() noexcept {
+        if (thread.joinable()) {
+            thread.request_stop();
+            wake();
+            thread.join();
+        }
+    }
+
+    void start() {
+        thread = std::jthread([this](std::stop_token stop_token) {
+            while (true) {
+                ready.wait(false, std::memory_order_acquire);
+                ready.store(false, std::memory_order_relaxed);
+                if (stop_token.stop_requested()) {
+                    return;
+                }
+                {
+                    auto job = channel.try_pop();
+                    if (job) {
+                        execute(*job->batch);
+                    } else {
+                        protocol_failed.store(true, std::memory_order_relaxed);
+                    }
+                }
+                // All Batch accesses, including local job destruction, precede this acknowledgement.
+                // Its notification uses pool-lifetime state, never the caller's borrowed stack Batch.
+                done.store(true, std::memory_order_release);
+                done.notify_one();
+            }
+        });
+    }
+
+    void wait_done() const noexcept {
+        while (!done.load(std::memory_order_acquire)) {
+            done.wait(false, std::memory_order_acquire);
+        }
+    }
+};
+
+class Admission {
+  public:
+    explicit Admission(std::atomic_flag& gate) noexcept : gate_(gate) {}
+
+    ~Admission() {
+        gate_.clear(std::memory_order_release);
+    }
+
+    Admission(const Admission&) = delete;
+    Admission& operator=(const Admission&) = delete;
+
+  private:
+    std::atomic_flag& gate_;
+};
+
+} // namespace
+
+struct ParallelExecutor::Impl {
+    std::size_t worker_count;
+    std::atomic_flag admitted = ATOMIC_FLAG_INIT;
+    bool poisoned = false;
+    std::vector<std::unique_ptr<Worker>> workers;
+
+    explicit Impl(std::size_t maximum_workers) : worker_count(maximum_workers) {
+        workers.reserve(maximum_workers - 1);
+        for (std::size_t index = 1; index < maximum_workers; ++index) {
+            workers.push_back(std::make_unique<Worker>());
+        }
+        // Every Worker owns its wake state before threads start. Its destructor also covers partial startup.
+        for (const auto& worker : workers) {
+            worker->start();
+        }
+    }
+};
+
+ParallelExecutor::ParallelExecutor(ConstructionToken, std::unique_ptr<Impl> impl) : impl_(std::move(impl)) {}
+
+ParallelExecutor::~ParallelExecutor() = default;
+
+[[nodiscard]] Result<std::unique_ptr<ParallelExecutor>> ParallelExecutor::create(std::size_t max_workers) {
+    if (max_workers == 0 || max_workers > kMaximumWorkers) {
+        return std::unexpected(
+            Error{ErrorCode::invalid_argument, "executor requires 1..16 workers including the caller"});
+    }
+    try {
+        auto impl = std::make_unique<Impl>(max_workers);
+        return std::make_unique<ParallelExecutor>(ConstructionToken{}, std::move(impl));
+    } catch (const std::bad_alloc&) {
+        return std::unexpected(Error{ErrorCode::limit, "insufficient memory to create parallel executor"});
+    } catch (const std::system_error&) {
+        return std::unexpected(Error{ErrorCode::busy, "cannot start parallel executor workers"});
+    }
+}
+
+[[nodiscard]] Result<void> ParallelExecutor::parallel_for(std::size_t count) {
+    return parallel_for_impl(count, nullptr, nullptr);
+}
+
+[[nodiscard]] Result<void> ParallelExecutor::parallel_for_impl(std::size_t count, const void* context,
+                                                               void (*invoke)(const void*, std::size_t)) {
+    if (count > kMaximumItems) {
+        return std::unexpected(Error{ErrorCode::limit, "parallel batch exceeds 1,000,000 items"});
+    }
+    if (impl_->admitted.test_and_set(std::memory_order_acquire)) {
+        return std::unexpected(Error{ErrorCode::busy, "parallel executor already has an admitted batch"});
+    }
+    const Admission admission(impl_->admitted);
+    if (impl_->poisoned) {
+        return std::unexpected(
+            Error{ErrorCode::closed, "parallel executor requires recreation after a channel failure"});
+    }
+    if (count == 0) {
+        return {};
+    }
+    if (invoke == nullptr) {
+        return std::unexpected(Error{ErrorCode::invalid_argument, "parallel batch requires a callable"});
+    }
+    Batch batch(count, context, invoke);
+    const auto background_count = std::min(count - 1, impl_->workers.size());
+    std::size_t posted = 0;
+    for (; posted < background_count; ++posted) {
+        auto& worker = *impl_->workers[posted];
+        worker.done.store(false, std::memory_order_relaxed);
+        BatchJob job(&batch);
+        if (!worker.channel.try_push(std::move(job))) {
+            // No worker is notified until every admission succeeds, so cancellation runs no callbacks.
+            batch.cancelled.store(true, std::memory_order_release);
+            impl_->poisoned = true;
+            break;
+        }
+    }
+    for (std::size_t index = 0; index < posted; ++index) {
+        impl_->workers[index]->wake();
+    }
+    execute(batch);
+    for (std::size_t index = 0; index < posted; ++index) {
+        impl_->workers[index]->wait_done();
+        if (impl_->workers[index]->protocol_failed.load(std::memory_order_relaxed)) {
+            impl_->poisoned = true;
+        }
+    }
+    // Acquiring all acknowledgements makes every callback and the sole exception writer quiescent.
+    if (batch.exception) {
+        try {
+            std::rethrow_exception(batch.exception);
+        } catch (const std::bad_alloc&) {
+            return std::unexpected(Error{ErrorCode::limit, "parallel callback exhausted memory"});
+        } catch (...) {
+            return std::unexpected(Error{ErrorCode::execution, "parallel callback failed"});
+        }
+    }
+    if (impl_->poisoned) {
+        return std::unexpected(
+            Error{ErrorCode::closed, "parallel executor channel failed; recreate the executor"});
+    }
+    return {};
+}
+
+std::size_t ParallelExecutor::worker_count() const noexcept {
+    return impl_->worker_count;
+}
+
+bool ParallelExecutor::index_atomics_are_lock_free() const noexcept {
+    if constexpr (!std::atomic<std::size_t>::is_always_lock_free) {
+        return false;
+    }
+    return std::ranges::all_of(impl_->workers,
+                               [](const auto& worker) { return worker->channel.is_lock_free(); });
+}
+
+} // namespace glifistore::concurrency

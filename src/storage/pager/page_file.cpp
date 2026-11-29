@@ -147,7 +147,7 @@ struct PageFile::Impl {
     Metadata metadata;
     bool poisoned = false;
 
-    Result<void> available() const {
+    [[nodiscard]] Result<void> available() const {
         if (poisoned) {
             return std::unexpected(
                 failure(ErrorCode::indeterminate, "page file requires reopen after I/O failure"));
@@ -155,7 +155,7 @@ struct PageFile::Impl {
         return {};
     }
 
-    Result<void> validate(PageId id) const {
+    [[nodiscard]] Result<void> validate(PageId id) const {
         if (auto healthy = available(); !healthy) {
             return healthy;
         }
@@ -165,13 +165,13 @@ struct PageFile::Impl {
         return {};
     }
 
-    Result<void> poison(const Error& reason) {
+    [[nodiscard]] Result<void> poison(const Error& reason) {
         poisoned = true;
         return std::unexpected(
             failure(ErrorCode::indeterminate, "page I/O outcome requires reopen: " + reason.message));
     }
 
-    Result<void> publish(Metadata next) {
+    [[nodiscard]] Result<void> publish(Metadata next) {
         const auto bytes = encode(next);
         const auto first = next.generation % 2;
         for (const auto slot : {first, std::uint64_t{1} - first}) {
@@ -186,7 +186,7 @@ struct PageFile::Impl {
         return {};
     }
 
-    Result<void> write_record(PageId id, std::span<const std::byte> payload) {
+    [[nodiscard]] Result<void> write_record(PageId id, std::span<const std::byte> payload) {
         std::array<std::byte, kRecordHeaderBytes> header{};
         magic(header, "GLIFD001");
         store(header, 8, id);
@@ -208,8 +208,8 @@ PageFile::PageFile(ConstructionToken, std::unique_ptr<Impl> impl) : impl_(std::m
 
 PageFile::~PageFile() = default;
 
-Result<std::shared_ptr<PageFile>> PageFile::open(const std::filesystem::path& path, std::uint32_t page_bytes,
-                                                 std::uint64_t max_pages) {
+[[nodiscard]] Result<std::shared_ptr<PageFile>>
+PageFile::open(const std::filesystem::path& path, std::uint32_t page_bytes, std::uint64_t max_pages) {
     if (path.empty() || !valid_page_bytes(page_bytes) || max_pages == 0 || max_pages > kMaxPages) {
         return std::unexpected(
             failure(ErrorCode::invalid_argument, "invalid page file path, page size or page limit"));
@@ -290,7 +290,7 @@ Result<std::shared_ptr<PageFile>> PageFile::open(const std::filesystem::path& pa
     }
 }
 
-Result<PageId> PageFile::allocate() {
+[[nodiscard]] Result<PageId> PageFile::allocate() {
     if (auto healthy = impl_->available(); !healthy) {
         return std::unexpected(healthy.error());
     }
@@ -325,7 +325,7 @@ Result<PageId> PageFile::allocate() {
     }
 }
 
-Result<void> PageFile::deallocate(PageId id) {
+[[nodiscard]] Result<void> PageFile::deallocate(PageId id) {
     if (auto valid = impl_->validate(id); !valid) {
         return valid;
     }
@@ -344,7 +344,7 @@ Result<void> PageFile::deallocate(PageId id) {
     }
 }
 
-Result<std::vector<std::byte>> PageFile::read(PageId id) {
+[[nodiscard]] Result<std::vector<std::byte>> PageFile::read(PageId id) {
     if (auto valid = impl_->validate(id); !valid) {
         return std::unexpected(valid.error());
     }
@@ -376,7 +376,7 @@ Result<std::vector<std::byte>> PageFile::read(PageId id) {
     }
 }
 
-Result<void> PageFile::write(PageId id, std::span<const std::byte> payload) {
+[[nodiscard]] Result<void> PageFile::write(PageId id, std::span<const std::byte> payload) {
     if (auto valid = impl_->validate(id); !valid) {
         return valid;
     }
@@ -387,7 +387,7 @@ Result<void> PageFile::write(PageId id, std::span<const std::byte> payload) {
     return impl_->write_record(id, payload);
 }
 
-Result<void> PageFile::sync() {
+[[nodiscard]] Result<void> PageFile::sync() {
     if (auto healthy = impl_->available(); !healthy) {
         return healthy;
     }

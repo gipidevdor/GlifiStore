@@ -1,0 +1,8 @@
+2424-        [1/2] /usr/bin/c++ -DGLIFISTORE_IGNORED_RESULT_COMPILES -I/Users/gpicchiarelli/Documents/GlifiStore/include -Werror=unused-result -std=c++23 -arch arm64 -MD -MT CMakeFiles/cmTC_e1b3d.dir/src.cxx.o -MF CMakeFiles/cmTC_e1b3d.dir/src.cxx.o.d -o CMakeFiles/cmTC_e1b3d.dir/src.cxx.o -c /Users/gpicchiarelli/Documents/GlifiStore/build/CMakeFiles/CMakeScratch/TryCompile-LAWyRH/src.cxx
+2425-        FAILED: [code=1] CMakeFiles/cmTC_e1b3d.dir/src.cxx.o 
+2426-        /usr/bin/c++ -DGLIFISTORE_IGNORED_RESULT_COMPILES -I/Users/gpicchiarelli/Documents/GlifiStore/include -Werror=unused-result -std=c++23 -arch arm64 -MD -MT CMakeFiles/cmTC_e1b3d.dir/src.cxx.o -MF CMakeFiles/cmTC_e1b3d.dir/src.cxx.o.d -o CMakeFiles/cmTC_e1b3d.dir/src.cxx.o -c /Users/gpicchiarelli/Documents/GlifiStore/build/CMakeFiles/CMakeScratch/TryCompile-LAWyRH/src.cxx
+2427:        /Users/gpicchiarelli/Documents/GlifiStore/build/CMakeFiles/CMakeScratch/TryCompile-LAWyRH/src.cxx:2:23: error: ignoring return value of function declared with 'nodiscard' attribute [-Werror,-Wunused-result]
+2428-            2 | void ignore_error() { glifistore::Database::open(":memory:"); }
+2429-              |                       ^~~~~~~~~~~~~~~~~~~~~~~~~~ ~~~~~~~~~~
+2430-        1 error generated.
+2431-        ninja: build stopped: subcommand failed.

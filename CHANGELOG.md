@@ -9,6 +9,15 @@ Versioning and release review are described in the
 
 ### Added
 
+- Prior operational-model requirements and source-derived component state/mode
+  specifications, with explicit invariants, refinement and remaining proof obligations.
+- Efficient quick/full/race verification profiles, independent public-header checks,
+  fixed-seed properties, scoped static analysis, bounded fuzzers and isolated
+  per-executable coverage reports; extended scheduled/manual CI campaigns.
+- Bounded immutable snapshot publication, SPSC ownership channels and a persistent
+  column-consolidation executor with explicit worker limits and completion lifetime.
+- Mandatory C++23 source policy, fatal compiler warnings, expected-result compile
+  probes and separate ASan/UBSan and ThreadSanitizer verification configurations.
 - Contribution, conduct, governance, support and security policies.
 - GitHub issue forms, a pull request template and code ownership.
 - Pinned GitHub Actions, bounded CI verification, retained verification logs and
@@ -21,6 +30,10 @@ Versioning and release review are described in the
 
 ### Changed
 
+- SELECT borrows immutable catalogs and delta-only rows; UPDATE stages assigned
+  values and consolidation moves private delta cells into independent columns.
+- `Row::get<T>` returns an expected borrowed const reference, reporting invalid
+  indexes and type mismatches through the normal error channel.
 - The README and GitHub project description now describe the relational HTAP
   prototype in English.
 - Native formatting includes the example sources.

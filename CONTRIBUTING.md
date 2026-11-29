@@ -60,12 +60,22 @@ commands. Explain which checks apply to the change in the pull request.
 
 ## Implementation and evidence
 
+Before changing behaviour, write or update the component's
+[operational model](docs/spec/operational-model-v1.md). Review states, mode changes,
+guards, error postconditions, ownership and proof/test obligations before coding;
+use the [component template](docs/spec/models/template.md). Separate source-derived
+descriptions, proposed behaviour and properties actually supported by evidence.
+
 Follow the [C++23 code style](docs/development/code-style.md) and
+[mandatory engineering policy](docs/development/cpp23-policy.md), together with the
 [assurance approach](docs/assurance.md):
 
 - Keep a single catalog, transaction authority and persistence format.
 - Use explicit ownership, RAII, checked arithmetic and little-endian codecs.
   Never serialize the memory layout of a C++ object.
+- Return `[[nodiscard]] Result<T>` (`std::expected<T, Error>`) for recoverable
+  operation failures. Inspect failures before accessing values; review explicit
+  result discards. Infallible operations retain their value or void return types.
 - Link meaningful behavior changes to requirements, specifications, tests,
   evidence and residual risks in `engineering/` and `docs/`.
 - Add a regression test for a behavioral fix, with relevant normal, boundary and

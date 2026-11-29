@@ -1,0 +1,18 @@
+-- The CXX compiler identification is Clang 23.1.5
+-- Detecting CXX compiler ABI info
+-- Detecting CXX compiler ABI info - done
+-- Check for working CXX compiler: /opt/homebrew/opt/llvm/bin/clang++ - skipped
+-- Detecting CXX compile features
+-- Detecting CXX compile features - done
+-- Performing Test GLIFISTORE_HAS_LIBFUZZER_RUNTIME
+-- Performing Test GLIFISTORE_HAS_LIBFUZZER_RUNTIME - Success
+-- Performing Test CMAKE_HAVE_LIBC_PTHREAD
+-- Performing Test CMAKE_HAVE_LIBC_PTHREAD - Success
+-- Found Threads: TRUE
+-- Performing Test GLIFISTORE_CPP23_CONTRACT_COMPILES
+-- Performing Test GLIFISTORE_CPP23_CONTRACT_COMPILES - Success
+-- Performing Test GLIFISTORE_IGNORED_RESULT_COMPILES
+-- Performing Test GLIFISTORE_IGNORED_RESULT_COMPILES - Failed
+-- Configuring done (3.3s)
+-- Generating done (0.1s)
+-- Build files have been written to: /Users/gpicchiarelli/Documents/GlifiStore/build

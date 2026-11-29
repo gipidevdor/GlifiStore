@@ -19,12 +19,17 @@ defaults:
 
 jobs:
   macos:
-    name: macOS / C++23 / ASan + UBSan
+    name: macOS / C++23 / ${{ matrix.preset }}
     runs-on: macos-latest
     timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        preset: [sanitizers, tsan]
     env:
       ASAN_OPTIONS: halt_on_error=1
       UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
+      TSAN_OPTIONS: halt_on_error=1
     steps:
       - name: Check out source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -35,35 +40,42 @@ jobs:
           mkdir -p build/verification
           {
             git rev-parse HEAD
-            uname -a
+            uname -srm
             sw_vers
             clang++ --version
             cmake --version
             echo "Runner image: ${ImageOS:-unknown} ${ImageVersion:-unknown}"
           } | tee build/verification/environment.log
       - name: Install pinned formatter
+        if: matrix.preset == 'sanitizers'
         run: |
           python3 -m venv "${RUNNER_TEMP}/glifistore-format"
           "${RUNNER_TEMP}/glifistore-format/bin/pip" install --disable-pip-version-check "clang-format==$(cat .clang-format-version)"
+      - name: Check workflow definitions with pinned actionlint
+        if: matrix.preset == 'sanitizers'
+        run: |
+          cmake -DDOWNLOAD=ON -P scripts/check-workflows.cmake 2>&1 | tee build/verification/workflows.log
       - name: Check native layout
+        if: matrix.preset == 'sanitizers'
         run: |
           CLANG_FORMAT="${RUNNER_TEMP}/glifistore-format/bin/clang-format" ./scripts/dev.sh format-check 2>&1 | tee build/verification/format.log
       - name: Configure C++23
         run: |
-          cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug -DBUILD_TESTING=ON -DGLIFISTORE_SANITIZERS=ON 2>&1 | tee build/verification/configure.log
+          cmake --preset "${{ matrix.preset }}" 2>&1 | tee build/verification/configure.log
       - name: Build
-        run: cmake --build build --parallel 3 2>&1 | tee build/verification/build.log
+        run: cmake --build --preset "${{ matrix.preset }}" 2>&1 | tee build/verification/build.log
       - name: Verify native tests and assurance metadata
         run: |
-          ctest --test-dir build --output-on-failure --parallel 2 --timeout 120 --no-tests=error 2>&1 | tee build/verification/tests.log
+          ctest --preset "${{ matrix.preset }}" --no-tests=error 2>&1 | tee build/verification/tests.log
       - name: Verify installed package and C++ consumer
+        if: matrix.preset == 'sanitizers'
         run: |
           cmake -DBUILD_DIR=build -P scripts/verify-install.cmake 2>&1 | tee build/verification/install-consumer.log
       - name: Retain verification logs
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: macos-verification-${{ github.run_id }}-${{ github.run_attempt }}
+          name: macos-${{ matrix.preset }}-verification-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
             build/verification/*.log
             build/generated/sql-standard-audit.json

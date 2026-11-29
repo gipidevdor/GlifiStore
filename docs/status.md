@@ -9,6 +9,8 @@ GlifiStore is an architectural prototype. Certification: none. DAL: unassigned.
 
 | ID | Requirement | Status |
 | --- | --- | --- |
+| GFS-MODEL-001 | Source-derived component models and prior specification obligations | implemented |
+| GFS-VERIFY-001 | Efficient layered native verification with bounded extended campaigns | locally_verified |
 | GFS-FOUNDATION-001 | Checked codecs, bounded arena and vector-view primitives | locally_verified |
 | GFS-SCALAR-001 | Standalone exact decimal and bounded Gregorian UTC values | locally_verified |
 | GFS-PAGER-001 | Independent bounded pager and pinned LRU buffer pool | locally_verified |
@@ -18,6 +20,11 @@ GlifiStore is an architectural prototype. Certification: none. DAL: unassigned.
 | GFS-TX-001 | Prototype snapshots, atomic statements and bounded commit outcomes | locally_verified |
 | GFS-STORAGE-001 | Experimental LE snapshot/WAL codec and deterministic recovery cases | locally_verified |
 | GFS-HTAP-001 | Manual row-delta/immutable-column snapshot visibility | locally_verified |
+| GFS-CPP-POLICY-001 | Mandatory C++23 source rules and scoped deterministic policy checks | locally_verified |
+| GFS-CONC-PUB-001 | Bounded immutable publication with native atomic metadata and shared snapshot lifetime | locally_verified |
+| GFS-CONC-QUEUE-001 | Bounded single-producer/single-consumer move-only ownership transfer | locally_verified |
+| GFS-PARALLEL-001 | Bounded C++23 executor and joined independent-column consolidation | locally_verified |
+| GFS-MOVE-001 | Const snapshot reads and explicit private-data ownership transfer | locally_verified |
 | GFS-OPT-001 | Measured optimizer, indexes and portable SIMD execution | planned |
 | GFS-MACOS-001 | Complete functional relational HTAP product on macOS | planned |
 | GFS-REPO-001 | Contributor guidance and reproducible installed-package verification | locally_verified |
@@ -41,9 +48,12 @@ GlifiStore is an architectural prototype. Certification: none. DAL: unassigned.
 - **GFS-HAZ-002** Consolidation duplicates rows or invalidates active snapshots: Large concurrent consolidation and per-record MVCC lifetime campaigns remain open.
 - **GFS-HAZ-003** Unbounded work or incorrect SQL result on adversarial input: Differential SQL, fuzz, malformed persistence and allocation fault campaigns remain incomplete.
 - **GFS-HAZ-004** Prototype evidence mistaken for certification or complete functionality: Independent verification, tool qualification, structural coverage and full product acceptance remain open.
+- **GFS-HAZ-005** Concurrent publication or worker lifetime error corrupts ownership or exposes partial state: Exhaustive weak-memory/reclamation schedules, thread-safety misuse, aggregate retention, allocation faults and a complete platform race-detector campaign remain open. Native metadata progress does not establish whole-operation lock freedom.
 
 ## Evidence
 
+- **GFS-EVID-VERIFY-MODELS-20261129** passed on macOS 27.2.1 arm64; native Apple clang 21.0.0; LLVM23 clang-tidy and complete fuzz compiler/runtime; C++23; CMake4.5.0; Ninja; [record](../engineering/evidence/verification-models-local-2026-11-29/README.md).
+- **GFS-EVID-CPP23-CONCURRENCY-20261129** passed on macOS 27.2.1 arm64; Apple clang 21.0.0; C++23; CMake 4.5.0; Ninja Debug; separate ASan/UBSan and TSan; [record](../engineering/evidence/cpp23-concurrency-local-2026-11-29/README.md).
 - **GFS-EVID-REPO-20261129** passed on macOS 27.2.1 (26B131) arm64; Apple clang 21.0.0; C++23; CMake 4.5.0; Unix Makefiles; sanitizer Debug and Release; [record](../engineering/evidence/repository-foundation-2026-11-29/README.md).
 - **GFS-EVID-MACOS-FIRST-20261129** failed on macOS 27.2.1 (26B131) arm64; Apple clang 21.0.0; C++23; CMake 4.5.0; Ninja Debug; ASan+UBSan; [record](../engineering/evidence/macos-local-2026-11-29/tests-first.log).
 - **GFS-EVID-MACOS-20261129** passed on macOS 27.2.1 (26B131) arm64; Apple clang 21.0.0; C++23; CMake 4.5.0; Ninja Debug; ASan+UBSan; [record](../engineering/evidence/macos-local-2026-11-29/README.md).

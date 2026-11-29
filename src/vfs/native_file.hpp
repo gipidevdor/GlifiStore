@@ -50,7 +50,7 @@ class NativeFile {
     NativeFile(const NativeFile&) = delete;
     NativeFile& operator=(const NativeFile&) = delete;
 
-    Result<bool> open(const std::filesystem::path& path) {
+    [[nodiscard]] Result<bool> open(const std::filesystem::path& path) {
 #ifdef _WIN32
         handle_ = CreateFileW(path.c_str(), GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
                               nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
@@ -74,7 +74,7 @@ class NativeFile {
 #endif
     }
 
-    Result<void> lock() {
+    [[nodiscard]] Result<void> lock() {
 #ifdef _WIN32
         OVERLAPPED overlapped{};
         if (!LockFileEx(handle_, LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY, 0, MAXDWORD, MAXDWORD,
@@ -95,7 +95,7 @@ class NativeFile {
         return {};
     }
 
-    Result<std::uint64_t> size() const {
+    [[nodiscard]] Result<std::uint64_t> size() const {
 #ifdef _WIN32
         LARGE_INTEGER value{};
         if (!GetFileSizeEx(handle_, &value)) {
@@ -114,7 +114,7 @@ class NativeFile {
 #endif
     }
 
-    Result<void> read(std::uint64_t offset, std::span<std::byte> bytes) const {
+    [[nodiscard]] Result<void> read(std::uint64_t offset, std::span<std::byte> bytes) const {
         std::size_t completed = 0;
         while (completed != bytes.size()) {
 #ifdef _WIN32
@@ -147,7 +147,7 @@ class NativeFile {
         return {};
     }
 
-    Result<void> write(std::uint64_t offset, std::span<const std::byte> bytes) {
+    [[nodiscard]] Result<void> write(std::uint64_t offset, std::span<const std::byte> bytes) {
         std::size_t completed = 0;
         while (completed != bytes.size()) {
 #ifdef _WIN32
@@ -180,7 +180,7 @@ class NativeFile {
         return {};
     }
 
-    Result<void> resize(std::uint64_t bytes) {
+    [[nodiscard]] Result<void> resize(std::uint64_t bytes) {
 #ifdef _WIN32
         LARGE_INTEGER position{};
         position.QuadPart = static_cast<LONGLONG>(bytes);
@@ -195,7 +195,7 @@ class NativeFile {
         return {};
     }
 
-    Result<void> sync() {
+    [[nodiscard]] Result<void> sync() {
 #ifdef _WIN32
         if (!FlushFileBuffers(handle_)) {
             return std::unexpected(io_error("synchronize database file"));
@@ -231,7 +231,7 @@ class NativeFile {
 #endif
 };
 
-inline Result<void> sync_parent(const std::filesystem::path& path) {
+[[nodiscard]] inline Result<void> sync_parent(const std::filesystem::path& path) {
 #ifdef _WIN32
     // Windows directory-entry persistence needs a separately qualified platform contract.
     static_cast<void>(path);

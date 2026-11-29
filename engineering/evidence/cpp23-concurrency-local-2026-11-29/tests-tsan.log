@@ -1,0 +1,45 @@
+Test project /Users/gpicchiarelli/Documents/GlifiStore/build
+      Start  1: foundation
+ 1/20 Test  #1: foundation ...........................   Passed    0.20 sec
+      Start  2: scalar
+ 2/20 Test  #2: scalar ...............................   Passed    1.26 sec
+      Start  3: sql
+ 3/20 Test  #3: sql ..................................   Passed    0.22 sec
+      Start  4: storage
+ 4/20 Test  #4: storage ..............................   Passed    5.34 sec
+      Start  5: page
+ 5/20 Test  #5: page .................................   Passed    0.51 sec
+      Start  6: engine
+ 6/20 Test  #6: engine ...............................   Passed    0.69 sec
+      Start  7: catalog
+ 7/20 Test  #7: catalog ..............................   Passed    2.96 sec
+      Start  8: concurrency
+ 8/20 Test  #8: concurrency ..........................   Passed    0.40 sec
+      Start  9: publication
+ 9/20 Test  #9: publication ..........................   Passed    0.55 sec
+      Start 10: parallel
+10/20 Test #10: parallel .............................   Passed    0.25 sec
+      Start 11: grammar_analysis
+11/20 Test #11: grammar_analysis .....................   Passed    0.05 sec
+      Start 12: grammar_check
+12/20 Test #12: grammar_check ........................   Passed    0.07 sec
+      Start 13: grammar_generation_reproducibility
+13/20 Test #13: grammar_generation_reproducibility ...   Passed    0.18 sec
+      Start 14: iso_grammar_auditor
+14/20 Test #14: iso_grammar_auditor ..................   Passed    1.73 sec
+      Start 15: iso_grammar_provenance
+15/20 Test #15: iso_grammar_provenance ...............   Passed    0.01 sec
+      Start 16: iso_grammar_reproducibility
+16/20 Test #16: iso_grammar_reproducibility ..........   Passed    1.95 sec
+      Start 17: assurance_parser
+17/20 Test #17: assurance_parser .....................   Passed    0.20 sec
+      Start 18: assurance_metadata
+18/20 Test #18: assurance_metadata ...................   Passed    0.08 sec
+      Start 19: cpp23_policy_self_test
+19/20 Test #19: cpp23_policy_self_test ...............   Passed    0.07 sec
+      Start 20: cpp23_policy_repository
+20/20 Test #20: cpp23_policy_repository ..............   Passed    1.21 sec
+
+100% tests passed out of 20
+
+Total Test time (real) =  17.98 sec

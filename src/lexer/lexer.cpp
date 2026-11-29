@@ -17,7 +17,7 @@ bool digit(char value) {
 }
 } // namespace
 
-Result<std::vector<Token>> tokenize(std::string_view input) {
+[[nodiscard]] Result<std::vector<Token>> tokenize(std::string_view input) {
     if (input.size() > kMaxSqlBytes) {
         return std::unexpected(Error{ErrorCode::limit, "SQL exceeds 1 MiB limit"});
     }

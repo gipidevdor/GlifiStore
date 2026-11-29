@@ -1,9 +1,12 @@
 #pragma once
 
+#include "glifistore/concurrency/immutable_publication.hpp"
+#include "glifistore/concurrency/parallel_executor.hpp"
 #include "glifistore/sql/ast.hpp"
 #include "glifistore/storage/snapshot_file.hpp"
 #include "glifistore/types.hpp"
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <map>
@@ -40,16 +43,19 @@ struct CatalogState {
 };
 
 struct DatabaseState {
-    std::mutex mutex;
-    std::shared_ptr<const CatalogState> current;
+    std::mutex commit_mutex;
+    concurrency::ImmutablePublication<CatalogState> current;
     std::unique_ptr<storage::SnapshotFile> file;
-    bool poisoned = false;
+    std::atomic<bool> poisoned{false};
+    std::size_t max_workers = 1;
+    std::mutex executor_mutex;
+    std::unique_ptr<concurrency::ParallelExecutor> executor;
 };
 
 struct TransactionState {
     std::shared_ptr<DatabaseState> database;
     std::shared_ptr<const CatalogState> snapshot;
-    std::unique_ptr<CatalogState> working;
+    std::shared_ptr<CatalogState> working;
     bool active = true;
 };
 
@@ -58,5 +64,7 @@ struct TransactionState {
 [[nodiscard]] Result<CatalogState> decode_catalog(std::span<const std::byte> payload);
 [[nodiscard]] Result<QueryResult> run_statement(CatalogState& state, const sql::Statement& statement,
                                                 std::span<const Value> parameters);
+[[nodiscard]] Result<QueryResult> run_select(const CatalogState& state, const sql::Select& statement,
+                                             std::span<const Value> parameters);
 
 } // namespace glifistore::detail

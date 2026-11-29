@@ -24,6 +24,11 @@ current SQL runtime conformant. See the [SQL contract](../spec/sql-conformance.m
 
 ## Configure, build and test
 
+The [verification profiles](verification.md) provide coordinated commands for
+quick checks, sanitizer tests, race detection, static analysis, coverage and
+bounded fuzzing. They reconfigure the shared tree before using it; the raw CMake
+presets below remain available for individual steps.
+
 Run from the repository root:
 
 ```sh
@@ -49,6 +54,28 @@ ctest --preset sanitizers
 The sanitizer preset is unavailable on other host systems. Its presence is not a
 claim that every compiler/runtime combination supports both sanitizers.
 
+Use the separate ThreadSanitizer configuration for a race-detection campaign on a
+compatible macOS/Linux compiler and runtime:
+
+```sh
+cmake --preset tsan
+cmake --build --preset tsan
+ctest --preset tsan
+```
+
+Reconfigure the shared build tree when switching between `sanitizers` and `tsan`.
+The `tsan` build/test presets select the four concurrency suites and their required
+targets; the full suite runs in the sanitizer profile. Public-header compile
+checks and source-policy checks remain mandatory in a normal full build.
+ASan/UBSan and ThreadSanitizer cannot be enabled together in this project. A runtime
+that cannot execute the tests is a campaign limitation, not a passing race check.
+Retain the toolchain, commands, diagnostics and exercised schedules as evidence;
+a successful run does not prove freedom from races under every interleaving.
+
+Contributions must also satisfy the [mandatory C++23 policy](cpp23-policy.md).
+Its scoped source checker supplements compiler/sanitizer and ownership review;
+it does not establish semantic correctness merely by accepting source text.
+
 For local optimized experiments, use the `release` configure, build and test
 presets. The name selects CMake's `Release` configuration; it does not identify
 an accepted GlifiStore release or validate performance claims.
@@ -57,7 +84,7 @@ The equivalent explicit debug configuration remains supported:
 
 ```sh
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug -DBUILD_TESTING=ON \
-  -DGLIFISTORE_SANITIZERS=OFF
+  -DGLIFISTORE_SANITIZERS=OFF -DGLIFISTORE_THREAD_SANITIZER=OFF
 cmake --build build --parallel 3
 ctest --test-dir build --output-on-failure --no-tests=error --timeout 60
 ```

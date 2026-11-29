@@ -1,0 +1,30 @@
+[ 13%] Building CXX object CMakeFiles/glifistore_foundation.dir/src/memory/arena.cpp.o
+[ 13%] Building CXX object CMakeFiles/glifistore_grammar_compiler.dir/tools/grammar_compiler/main.cpp.o
+[ 13%] Building CXX object CMakeFiles/glifistore_foundation.dir/src/types/scalars.cpp.o
+[ 18%] Building CXX object CMakeFiles/glifistore_foundation.dir/src/concurrency/parallel_executor.cpp.o
+[ 22%] Linking CXX static library libglifistore_foundation.a
+[ 22%] Built target glifistore_foundation
+[ 27%] Linking CXX executable glifistore_grammar_compiler
+[ 36%] Building CXX object CMakeFiles/glifistore_storage.dir/src/storage/pager/page_file.cpp.o
+[ 36%] Building CXX object CMakeFiles/glifistore_storage.dir/src/storage/snapshot_file.cpp.o
+[ 36%] Built target glifistore_grammar_compiler
+[ 40%] Building CXX object CMakeFiles/glifistore_storage.dir/src/storage/buffer/buffer_pool.cpp.o
+[ 45%] Generating generated/glifistore/sql/generated_grammar.hpp
+[ 50%] Linking CXX static library libglifistore_storage.a
+[ 50%] Built target glifistore_storage
+[ 59%] Building CXX object CMakeFiles/glifistore_grammar.dir/src/parser/parser.cpp.o
+[ 59%] Building CXX object CMakeFiles/glifistore_grammar.dir/src/lexer/lexer.cpp.o
+[ 63%] Linking CXX static library libglifistore_grammar.a
+[ 63%] Built target glifistore_grammar
+[ 77%] Building CXX object CMakeFiles/glifistore_engine.dir/src/core/database.cpp.o
+[ 77%] Building CXX object CMakeFiles/glifistore_engine.dir/src/catalog/catalog_codec.cpp.o
+[ 77%] Building CXX object CMakeFiles/glifistore_engine.dir/src/execution/executor.cpp.o
+[ 81%] Linking CXX static library libglifistore_engine.a
+[ 81%] Built target glifistore_engine
+[ 90%] Building CXX object CMakeFiles/glifistore_fuzz_catalog_decoder.dir/fuzzing/catalog_decoder.cpp.o
+[ 90%] Building CXX object CMakeFiles/glifistore_fuzz_sql_frontend.dir/fuzzing/sql_frontend.cpp.o
+[ 95%] Linking CXX executable glifistore_fuzz_sql_frontend
+[ 95%] Built target glifistore_fuzz_sql_frontend
+[100%] Linking CXX executable glifistore_fuzz_catalog_decoder
+[100%] Built target glifistore_fuzz_catalog_decoder
+[100%] Built target glifistore_fuzz_checks

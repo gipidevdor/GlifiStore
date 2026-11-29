@@ -17,3 +17,8 @@ grammar/** linguist-documentation
 # Preserve upstream and retained evidence bytes covered by recorded checksums.
 grammar/iso/sql-foundation-2023.bnf.xml -whitespace
 engineering/evidence/sql-grammar-local-2026-11-29/provenance-negative.log -whitespace
+engineering/evidence/cpp23-concurrency-local-2026-11-29/build-policy-inventory-negative.log -whitespace
+engineering/evidence/cpp23-concurrency-local-2026-11-29/compiler-negative.log -whitespace
+engineering/evidence/verification-models-local-2026-11-29/*.log -whitespace
+engineering/evidence/verification-models-local-2026-11-29/coverage/environment.log -whitespace
+engineering/evidence/verification-models-local-2026-11-29/coverage/tests.json -whitespace

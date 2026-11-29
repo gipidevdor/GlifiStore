@@ -87,6 +87,21 @@ writers conservatively; transactions roll back on destruction unless committed.
 Persistence succeeds before a new committed generation is published to readers.
 An ambiguous I/O outcome is reconciled by reopen rather than automatic retry.
 
+Committed generations use bounded hazard-protected atomic publication, as specified
+in [concurrency v1](spec/concurrency-v1.md) and [ADR 0003](adr/0003-cpp23-concurrency.md).
+Readers pin immutable shared snapshots without the commit mutex; the single writer
+authority still serializes persistence. Explicit consolidation can build independent
+columns using a bounded per-database executor. Native atomic metadata, shared-owner
+lifetime, blocking worker coordination and storage I/O have separate progress
+contracts. Neither complete database operations nor the executor are claimed
+lock-free. Per-worker SPSC channels transfer borrowed batch jobs; persistence
+retains its serialized authority.
+
+SELECT reads a const pinned catalog instead of copying the full catalog. Private
+working catalogs share const publication ownership prepared before commit I/O;
+published values remain immutable. These changes preserve the experimental format
+and whole-catalog conflict unit. Performance benefits remain benchmark hypotheses.
+
 ## SQL frontend and grammar tooling
 
 The normative target is [SQL:2023 with applicable published corrigenda](spec/sql-conformance.md),

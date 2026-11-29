@@ -206,7 +206,7 @@ void check_key(std::unordered_set<Value>& keys, const Value& value) {
 }
 } // namespace
 
-Result<std::vector<std::byte>> encode_catalog(const CatalogState& state) {
+[[nodiscard]] Result<std::vector<std::byte>> encode_catalog(const CatalogState& state) {
     try {
         if (state.tables.size() > kMaxTables) {
             fail("catalog table limit exceeded", ErrorCode::limit);
@@ -274,7 +274,7 @@ Result<std::vector<std::byte>> encode_catalog(const CatalogState& state) {
     }
 }
 
-Result<CatalogState> decode_catalog(std::span<const std::byte> payload) {
+[[nodiscard]] Result<CatalogState> decode_catalog(std::span<const std::byte> payload) {
     try {
         if (payload.size() > kMaxSnapshotBytes) {
             fail("catalog payload exceeds 64 MiB limit");

@@ -1,53 +1,66 @@
 #include "glifistore/database.hpp"
 
 #include "core/state.hpp"
+#include "glifistore/core/codec.hpp"
 #include "glifistore/sql/parser.hpp"
 
+#include <algorithm>
+#include <functional>
 #include <limits>
 #include <memory>
 #include <mutex>
+#include <thread>
 #include <utility>
 #include <variant>
 
 namespace glifistore {
 namespace {
 
-Result<void> publish(detail::TransactionState& transaction) {
+[[nodiscard]] Result<void> publish(detail::TransactionState& transaction) {
     const auto owner = transaction.database;
     auto& database = *owner;
-    const std::lock_guard lock(database.mutex);
-    if (database.poisoned) {
-        return std::unexpected(
-            Error{ErrorCode::indeterminate, "database requires close and reopen after I/O failure"});
-    }
     if (!transaction.working) {
+        if (database.poisoned.load(std::memory_order_acquire)) {
+            return std::unexpected(
+                Error{ErrorCode::indeterminate, "database requires close and reopen after I/O failure"});
+        }
         transaction.active = false;
         transaction.snapshot.reset();
         transaction.database.reset();
         return {};
     }
-    if (database.current->generation != transaction.snapshot->generation) {
+    const std::lock_guard lock(database.commit_mutex);
+    if (database.poisoned.load(std::memory_order_acquire)) {
+        return std::unexpected(
+            Error{ErrorCode::indeterminate, "database requires close and reopen after I/O failure"});
+    }
+    const auto& current = database.current.current_for_writer();
+    if (current->generation != transaction.snapshot->generation) {
         transaction.active = false;
         transaction.working.reset();
         transaction.snapshot.reset();
         transaction.database.reset();
         return std::unexpected(Error{ErrorCode::conflict, "snapshot changed; transaction rolled back"});
     }
-    if (database.current->generation == std::numeric_limits<std::uint64_t>::max()) {
+    if (current->generation == std::numeric_limits<std::uint64_t>::max()) {
         return std::unexpected(Error{ErrorCode::limit, "generation exhausted"});
     }
-    transaction.working->generation = database.current->generation + 1;
+    transaction.working->generation = current->generation + 1;
     auto encoded = detail::encode_catalog(*transaction.working);
     if (!encoded) {
         return std::unexpected(encoded.error());
     }
-    // Allocate the read generation before crossing the persistence boundary.
-    auto next = std::make_shared<const detail::CatalogState>(*transaction.working);
+    // Prepare all publication storage before crossing the persistence boundary. The working
+    // catalog has one mutable transaction owner; after publication it is only accessed as const.
+    auto prepared = concurrency::ImmutablePublication<detail::CatalogState>::prepare(transaction.working);
+    if (!prepared) {
+        return std::unexpected(prepared.error());
+    }
     if (database.file) {
-        const auto committed = database.file->commit(*encoded, next->generation);
+        const auto committed = database.file->commit(*encoded, transaction.working->generation);
         if (!committed) {
             if (committed.error().code == ErrorCode::indeterminate) {
-                database.poisoned = true;
+                database.poisoned.store(true, std::memory_order_release);
                 transaction.active = false;
                 transaction.working.reset();
                 transaction.snapshot.reset();
@@ -56,7 +69,7 @@ Result<void> publish(detail::TransactionState& transaction) {
             return std::unexpected(committed.error());
         }
     }
-    database.current = std::move(next);
+    database.current.publish(std::move(*prepared));
     transaction.active = false;
     transaction.working.reset();
     transaction.snapshot.reset();
@@ -64,16 +77,13 @@ Result<void> publish(detail::TransactionState& transaction) {
     return {};
 }
 
-Result<QueryResult> evaluate(detail::TransactionState* transaction, std::string_view input,
-                             std::span<const Value> parameters, bool read_only) {
+[[nodiscard]] Result<QueryResult> evaluate(detail::TransactionState* transaction, std::string_view input,
+                                           std::span<const Value> parameters, bool read_only) {
     if (!transaction || !transaction->active) {
         return std::unexpected(Error{ErrorCode::closed, "transaction is inactive"});
     }
-    {
-        const std::lock_guard lock(transaction->database->mutex);
-        if (transaction->database->poisoned) {
-            return std::unexpected(Error{ErrorCode::indeterminate, "database requires close and reopen"});
-        }
+    if (transaction->database->poisoned.load(std::memory_order_acquire)) {
+        return std::unexpected(Error{ErrorCode::indeterminate, "database requires close and reopen"});
     }
     auto statement = sql::parse(input);
     if (!statement) {
@@ -85,12 +95,10 @@ Result<QueryResult> evaluate(detail::TransactionState* transaction, std::string_
     }
     const auto& visible = transaction->working ? *transaction->working : *transaction->snapshot;
     if (selection) {
-        // The execution interface is mutable for DDL/DML; SELECT never mutates its catalog argument.
-        auto view = visible;
-        return detail::run_statement(view, *statement, parameters);
+        return detail::run_select(visible, std::get<sql::Select>(*statement), parameters);
     }
     // A failed statement leaves both the snapshot and earlier successful statements untouched.
-    auto candidate = std::make_unique<detail::CatalogState>(visible);
+    auto candidate = std::make_shared<detail::CatalogState>(visible);
     auto result = detail::run_statement(*candidate, *statement, parameters);
     if (!result) {
         return result;
@@ -105,11 +113,25 @@ Result<QueryResult> evaluate(detail::TransactionState* transaction, std::string_
 
 } // namespace
 
-Result<Database> Database::open(const std::filesystem::path& path) {
+[[nodiscard]] Result<Database> Database::open(const std::filesystem::path& path) {
+    return open(path, DatabaseOptions{});
+}
+
+[[nodiscard]] Result<Database> Database::open(const std::filesystem::path& path, DatabaseOptions options) {
     if (path.empty()) {
         return std::unexpected(Error{ErrorCode::invalid_argument, "database path is empty"});
     }
+    if (options.max_workers > 16) {
+        return std::unexpected(Error{ErrorCode::invalid_argument, "max_workers must be between 0 and 16"});
+    }
     auto state = std::make_shared<detail::DatabaseState>();
+    if (!state->current.metadata_is_lock_free() || !state->poisoned.is_lock_free()) {
+        return std::unexpected(
+            Error{ErrorCode::unsupported, "native lock-free snapshot metadata is required"});
+    }
+    state->max_workers = options.max_workers == 0
+                             ? std::clamp<std::size_t>(std::thread::hardware_concurrency(), 1, 8)
+                             : options.max_workers;
     auto catalog = std::make_shared<detail::CatalogState>();
     if (path != ":memory:") {
         auto file = storage::SnapshotFile::open(path);
@@ -134,25 +156,36 @@ Result<Database> Database::open(const std::filesystem::path& path) {
         }
         state->file = std::move(*file);
     }
-    state->current = std::move(catalog);
+    auto prepared = concurrency::ImmutablePublication<detail::CatalogState>::prepare(std::move(catalog));
+    if (!prepared) {
+        return std::unexpected(prepared.error());
+    }
+    state->current.publish(std::move(*prepared));
     return Database(std::move(state));
 }
 
-Result<Transaction> Database::begin_transaction() const {
+[[nodiscard]] Result<Transaction> Database::begin_transaction() const {
     if (!state_) {
         return std::unexpected(Error{ErrorCode::closed, "database was moved"});
     }
     auto transaction = std::make_unique<detail::TransactionState>();
-    const std::lock_guard lock(state_->mutex);
-    if (state_->poisoned) {
+    if (state_->poisoned.load(std::memory_order_acquire)) {
+        return std::unexpected(Error{ErrorCode::indeterminate, "database requires close and reopen"});
+    }
+    auto snapshot = state_->current.snapshot();
+    if (!snapshot) {
+        return std::unexpected(snapshot.error());
+    }
+    if (state_->poisoned.load(std::memory_order_acquire)) {
         return std::unexpected(Error{ErrorCode::indeterminate, "database requires close and reopen"});
     }
     transaction->database = state_;
-    transaction->snapshot = state_->current;
+    transaction->snapshot = std::move(*snapshot);
     return Transaction(std::move(transaction));
 }
 
-Result<QueryResult> Database::execute(std::string_view input, std::span<const Value> parameters) const {
+[[nodiscard]] Result<QueryResult> Database::execute(std::string_view input,
+                                                    std::span<const Value> parameters) const {
     auto transaction = begin_transaction();
     if (!transaction) {
         return std::unexpected(transaction.error());
@@ -168,7 +201,8 @@ Result<QueryResult> Database::execute(std::string_view input, std::span<const Va
     return result;
 }
 
-Result<QueryResult> Database::query(std::string_view input, std::span<const Value> parameters) const {
+[[nodiscard]] Result<QueryResult> Database::query(std::string_view input,
+                                                  std::span<const Value> parameters) const {
     auto transaction = begin_transaction();
     if (!transaction) {
         return std::unexpected(transaction.error());
@@ -176,26 +210,67 @@ Result<QueryResult> Database::query(std::string_view input, std::span<const Valu
     return transaction->query(input, parameters);
 }
 
-Result<void> Database::consolidate() const {
+[[nodiscard]] Result<void> Database::consolidate() const {
     auto transaction = begin_transaction();
     if (!transaction) {
         return std::unexpected(transaction.error());
     }
     auto& context = *transaction->state_;
-    context.working = std::make_unique<detail::CatalogState>(*context.snapshot);
+    context.working = std::make_shared<detail::CatalogState>(*context.snapshot);
     bool changed = false;
     for (auto& [name, table] : context.working->tables) {
         if (table.storage == StorageMode::row || table.delta.empty()) {
             continue;
         }
-        const auto rows = detail::materialize(table);
+        const auto base_rows = table.base ? table.base->row_count : 0;
+        const auto combined = core::checked_add(base_rows, table.delta.size());
+        if (!combined) {
+            return std::unexpected(combined.error());
+        }
+        const auto row_count = *combined;
         auto segment = std::make_shared<detail::ColumnSegment>();
-        segment->row_count = rows.size();
+        segment->row_count = row_count;
         segment->columns.resize(table.columns.size());
-        for (std::size_t column = 0; column < table.columns.size(); ++column) {
-            segment->columns[column].reserve(rows.size());
-            for (const auto& row : rows) {
-                segment->columns[column].push_back(row.values[column]);
+        auto build_column = [&](std::size_t column) {
+            auto& output = segment->columns[column];
+            output.reserve(row_count);
+            if (table.base) {
+                for (const auto& value : table.base->columns[column]) {
+                    output.push_back(value);
+                }
+            }
+            // Each job owns a distinct column of private transaction data. The container
+            // shapes stay fixed until all jobs finish; no mutable state is shared with readers.
+            for (auto& row : table.delta) {
+                output.push_back(std::move(row.values[column]));
+            }
+        };
+        concurrency::ParallelExecutor* executor = nullptr;
+        if (context.database->max_workers > 1 && table.columns.size() > 1 && row_count >= 256) {
+            const std::lock_guard lock(context.database->executor_mutex);
+            if (!context.database->executor) {
+                auto created = concurrency::ParallelExecutor::create(context.database->max_workers);
+                if (!created) {
+                    return std::unexpected(created.error());
+                }
+                context.database->executor = std::move(*created);
+            }
+            executor = context.database->executor.get();
+        }
+        if (executor) {
+            auto completed = executor->parallel_for(table.columns.size(), build_column);
+            if (!completed) {
+                if (completed.error().code != ErrorCode::busy) {
+                    return std::unexpected(completed.error());
+                }
+                // Busy is reported before any callback runs, so a serial attempt is safe.
+                for (std::size_t column = 0; column < table.columns.size(); ++column) {
+                    build_column(column);
+                }
+            }
+        } else {
+            for (std::size_t column = 0; column < table.columns.size(); ++column) {
+                build_column(column);
             }
         }
         table.base = std::move(segment);
@@ -214,15 +289,17 @@ Transaction::Transaction(Transaction&&) noexcept = default;
 Transaction& Transaction::operator=(Transaction&&) noexcept = default;
 Transaction::~Transaction() = default;
 
-Result<QueryResult> Transaction::execute(std::string_view input, std::span<const Value> parameters) {
+[[nodiscard]] Result<QueryResult> Transaction::execute(std::string_view input,
+                                                       std::span<const Value> parameters) {
     return evaluate(state_.get(), input, parameters, false);
 }
 
-Result<QueryResult> Transaction::query(std::string_view input, std::span<const Value> parameters) {
+[[nodiscard]] Result<QueryResult> Transaction::query(std::string_view input,
+                                                     std::span<const Value> parameters) {
     return evaluate(state_.get(), input, parameters, true);
 }
 
-Result<void> Transaction::commit() {
+[[nodiscard]] Result<void> Transaction::commit() {
     if (!state_ || !state_->active) {
         return std::unexpected(Error{ErrorCode::closed, "transaction is inactive"});
     }

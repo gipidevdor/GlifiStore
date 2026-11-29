@@ -1,0 +1,96 @@
+name: Extended native verification
+
+on:
+  schedule:
+    - cron: '17 4 * * 0'
+  workflow_dispatch:
+    inputs:
+      profile:
+        description: Verification campaign
+        type: choice
+        default: all
+        options: [all, analyze, coverage, fuzz]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: extended-${{ github.ref }}-${{ github.event_name }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  campaign:
+    name: macOS / ${{ matrix.profile }}
+    runs-on: macos-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        profile: ${{ fromJSON(inputs.profile == 'analyze' && '["analyze"]' || inputs.profile == 'coverage' && '["coverage"]' || inputs.profile == 'fuzz' && '["fuzz"]' || '["analyze","coverage","fuzz"]') }}
+    env:
+      GLIFISTORE_VERIFY_PROFILE: ${{ matrix.profile }}
+      ASAN_OPTIONS: halt_on_error=1
+      UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Record verification environment
+        run: |
+          mkdir -p build/verification
+          {
+            git rev-parse HEAD
+            uname -srm
+            sw_vers
+            clang++ --version
+            cmake --version
+            xcrun --show-sdk-version
+            echo "Runner image: ${ImageOS:-unknown} ${ImageVersion:-unknown}"
+          } | tee build/verification/environment.log
+      - name: Locate or install complete LLVM verification tools
+        if: matrix.profile == 'analyze' || matrix.profile == 'fuzz'
+        run: |
+          if [ "$GLIFISTORE_VERIFY_PROFILE" = fuzz ] || ! command -v clang-tidy >/dev/null 2>&1; then
+            if ! brew list --versions llvm >/dev/null 2>&1; then
+              HOMEBREW_NO_AUTO_UPDATE=1 brew install llvm
+            fi
+            llvm_directory="$(brew --prefix llvm)/bin"
+            if [ "$GLIFISTORE_VERIFY_PROFILE" = fuzz ]; then
+              echo "GLIFISTORE_FUZZ_CXX=${llvm_directory}/clang++" >> "$GITHUB_ENV"
+            else
+              echo "$llvm_directory" >> "$GITHUB_PATH"
+            fi
+          fi
+      - name: Record campaign tools
+        run: |
+          if [ "$GLIFISTORE_VERIFY_PROFILE" = analyze ]; then
+            clang-tidy --version | tee build/verification/analyzer-version.log
+          elif [ "$GLIFISTORE_VERIFY_PROFILE" = coverage ]; then
+            xcrun llvm-cov --version | tee build/verification/coverage-version.log
+            xcrun llvm-profdata --version | tee build/verification/profile-version.log
+          elif [ "$GLIFISTORE_VERIFY_PROFILE" = fuzz ]; then
+            "$GLIFISTORE_FUZZ_CXX" --version | tee build/verification/fuzzer-compiler-version.log
+          fi
+      - name: Run bounded native campaign
+        run: scripts/dev.sh "$GLIFISTORE_VERIFY_PROFILE" 2>&1 | tee build/verification/campaign.log
+      - name: Retain reports and failure evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: extended-${{ matrix.profile }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            build/verification/**
+            !build/verification/coverage/raw/**
+            !build/verification/coverage/**/coverage.profdata
+            build/compile_commands.json
+            build/generated/sql-standard-audit.json
+            build/Testing/Temporary/LastTest.log
+            build/Testing/Temporary/LastTestsFailed.log
+          if-no-files-found: warn
+          retention-days: 14

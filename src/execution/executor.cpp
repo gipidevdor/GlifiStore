@@ -77,6 +77,14 @@ Table& find_table(CatalogState& state, const std::string& name) {
     return found->second;
 }
 
+const Table& find_table(const CatalogState& state, const std::string& name) {
+    const auto found = state.tables.find(name);
+    if (found == state.tables.end()) {
+        fail("unknown table: " + name);
+    }
+    return found->second;
+}
+
 void validate_value(const Value& value) {
     if (const auto* text = std::get_if<std::string>(&value); text && text->size() > kMaxTextBytes) {
         fail("text exceeds 1 MiB limit", ErrorCode::limit);
@@ -86,23 +94,28 @@ void validate_value(const Value& value) {
     }
 }
 
-Value coerce(Value value, const Column& column) {
+void validate_column_value(const Value& value, const Column& column) {
     validate_value(value);
     if (std::holds_alternative<std::monostate>(value)) {
         if (!column.nullable || column.primary_key) {
             fail("NULL violates constraint on " + column.name, ErrorCode::constraint);
         }
-        return value;
+        return;
     }
-    if (column.type == SqlType::real && std::holds_alternative<std::int64_t>(value)) {
-        value = static_cast<double>(std::get<std::int64_t>(value));
-    }
-    if (value_type(value) != column_type(column.type)) {
+    if (value_type(value) != column_type(column.type) &&
+        !(column.type == SqlType::real && std::holds_alternative<std::int64_t>(value))) {
         fail("value type does not match column " + column.name, ErrorCode::constraint);
     }
     if (column.max_length != 0 && std::get<std::string>(value).size() > column.max_length) {
         fail("VARCHAR byte length exceeded on " + column.name, ErrorCode::constraint);
     }
+}
+
+Value coerce(Value value, const Column& column) {
+    if (column.type == SqlType::real && std::holds_alternative<std::int64_t>(value)) {
+        value = static_cast<double>(std::get<std::int64_t>(value));
+    }
+    validate_column_value(value, column);
     return value;
 }
 
@@ -454,7 +467,7 @@ void validate_rows(const Table& table, const std::vector<Row>& rows) {
             fail("record width mismatch", ErrorCode::corruption);
         }
         for (std::size_t index = 0; index < table.columns.size(); ++index) {
-            static_cast<void>(coerce(row.values[index], table.columns[index]));
+            validate_column_value(row.values[index], table.columns[index]);
         }
         if (primary_key && !keys.insert(row.values[*primary_key]).second) {
             fail("duplicate PRIMARY KEY", ErrorCode::constraint);
@@ -540,7 +553,13 @@ QueryResult select(const sql::Select& statement, const Table& table, std::span<c
             grouped_columns(projection, group_columns);
         }
     }
-    const auto rows = materialize(table);
+    // A row-only snapshot already owns stable rows; projection and grouping can borrow them.
+    std::vector<Row> materialized;
+    std::span<const Row> rows = table.delta;
+    if (table.base) {
+        materialized = materialize(table);
+        rows = materialized;
+    }
     std::size_t result_bytes = 0;
     auto append = [&](const Evaluation& evaluation) {
         if (result.rows.size() >= kMaxRows || result.rows.size() >= kMaxCells / projections.size()) {
@@ -680,17 +699,23 @@ QueryResult update(const sql::Update& statement, Table& table, std::span<const V
     }
     auto rows = materialize(table);
     QueryResult result;
+    std::vector<Value> prepared;
+    prepared.reserve(indices.size());
+    static_assert(std::is_nothrow_move_assignable_v<Value>);
     for (auto& row : rows) {
         const Evaluation context{&table, &row, parameters, nullptr, &work_budget};
         if (!selected(statement.where, context)) {
             continue;
         }
-        auto updated = row;
+        // Evaluate every RHS against the original row before publishing any assignment.
+        prepared.clear();
         for (std::size_t index = 0; index < indices.size(); ++index) {
-            updated.values[indices[index]] =
-                coerce(evaluate(statement.assignments[index].value, context), table.columns[indices[index]]);
+            prepared.push_back(
+                coerce(evaluate(statement.assignments[index].value, context), table.columns[indices[index]]));
         }
-        row = std::move(updated);
+        for (std::size_t index = 0; index < indices.size(); ++index) {
+            row.values[indices[index]] = std::move(prepared[index]);
+        }
         ++result.affected_rows;
     }
     validate_rows(table, rows);
@@ -737,8 +762,25 @@ std::vector<Row> materialize(const Table& table) {
     return rows;
 }
 
-Result<QueryResult> run_statement(CatalogState& state, const sql::Statement& statement,
-                                  std::span<const Value> parameters) {
+[[nodiscard]] Result<QueryResult> run_select(const CatalogState& state, const sql::Select& statement,
+                                             std::span<const Value> parameters) {
+    try {
+        for (const auto& parameter : parameters) {
+            validate_value(parameter);
+        }
+        std::size_t parameter_count = 0;
+        auto result = select(statement, find_table(state, statement.table), parameters, parameter_count);
+        if (parameter_count != parameters.size()) {
+            fail("SQL parameter count mismatch");
+        }
+        return result;
+    } catch (const ExecutionFailure& failure) {
+        return std::unexpected(failure.error);
+    }
+}
+
+[[nodiscard]] Result<QueryResult> run_statement(CatalogState& state, const sql::Statement& statement,
+                                                std::span<const Value> parameters) {
     try {
         for (const auto& parameter : parameters) {
             validate_value(parameter);

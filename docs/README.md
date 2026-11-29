@@ -10,6 +10,8 @@ verification limits before depending on a behavior or database format.
 - [Published C++ API](https://gipidevdor.github.io/GlifiStore/) and
   [GitHub publication configuration](development/github-publication.md)
 - [Contributing](../CONTRIBUTING.md) and [C++23 code style](development/code-style.md)
+- [Mandatory C++23 rules and enforcement scope](development/cpp23-policy.md)
+- [Efficient verification profiles and extended campaigns](development/verification.md)
 - [Support and reporting](../SUPPORT.md)
 
 ## Design and contracts
@@ -19,7 +21,13 @@ verification limits before depending on a behavior or database format.
 - [Experimental snapshot/WAL format](spec/storage-v1.md)
 - [Independent Foundation pager and buffer pool](spec/pager-foundation.md)
 - [Exact decimal and Gregorian UTC scalar values](spec/scalars-v1.md)
+- [SQL standard baseline and conformance limits](spec/sql-conformance.md)
+- [Bounded concurrency and ownership](spec/concurrency-v1.md)
+- [Operational states, modes and refinement obligations](spec/operational-model-v1.md)
 - [ADR 0001: relational HTAP reset](adr/0001-relational-htap-reset.md)
+- [ADR 0002: SQL standard and determinism](adr/0002-sql-standard-determinism.md)
+- [ADR 0003: C++23 concurrency and publication](adr/0003-cpp23-concurrency.md)
+- [ADR 0004: models before behavioural implementation](adr/0004-operational-models.md)
 - [Template for new architectural decisions](adr/template.md)
 
 ## Planning and evidence

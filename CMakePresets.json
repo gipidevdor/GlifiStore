@@ -10,7 +10,11 @@
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Debug",
         "BUILD_TESTING": true,
-        "GLIFISTORE_SANITIZERS": false
+        "GLIFISTORE_SANITIZERS": false,
+        "GLIFISTORE_THREAD_SANITIZER": false,
+        "GLIFISTORE_STATIC_ANALYSIS": false,
+        "GLIFISTORE_COVERAGE": false,
+        "GLIFISTORE_FUZZING": false
       }
     },
     {
@@ -26,6 +30,36 @@
       "cacheVariables": { "GLIFISTORE_SANITIZERS": true }
     },
     {
+      "name": "tsan",
+      "displayName": "Debug with ThreadSanitizer",
+      "description": "Separate race-detection configuration; reuse the build directory after reconfiguration.",
+      "inherits": "debug",
+      "condition": {
+        "type": "inList",
+        "string": "${hostSystemName}",
+        "list": ["Darwin", "Linux"]
+      },
+      "cacheVariables": { "GLIFISTORE_THREAD_SANITIZER": true }
+    },
+    {
+      "name": "analyze",
+      "displayName": "Scoped static analysis",
+      "inherits": "debug",
+      "cacheVariables": { "GLIFISTORE_STATIC_ANALYSIS": true }
+    },
+    {
+      "name": "coverage",
+      "displayName": "Clang source coverage baseline",
+      "inherits": "debug",
+      "cacheVariables": { "GLIFISTORE_COVERAGE": true }
+    },
+    {
+      "name": "fuzz",
+      "displayName": "Bounded ASan/UBSan libFuzzer harnesses",
+      "inherits": "sanitizers",
+      "cacheVariables": { "GLIFISTORE_FUZZING": true }
+    },
+    {
       "name": "release",
       "displayName": "Release build for local experiments",
       "description": "Optimized build; this preset does not establish release acceptance.",
@@ -35,7 +69,12 @@
   ],
   "buildPresets": [
     { "name": "debug", "configurePreset": "debug", "configuration": "Debug", "jobs": 3 },
+    { "name": "quick", "configurePreset": "debug", "configuration": "Debug", "jobs": 3, "targets": ["glifistore_quick_checks"] },
     { "name": "sanitizers", "configurePreset": "sanitizers", "configuration": "Debug", "jobs": 3 },
+    { "name": "tsan", "configurePreset": "tsan", "configuration": "Debug", "jobs": 3, "targets": ["glifistore_race_checks"] },
+    { "name": "analyze", "configurePreset": "analyze", "configuration": "Debug", "jobs": 3, "targets": ["glifistore_static_checks"] },
+    { "name": "coverage", "configurePreset": "coverage", "configuration": "Debug", "jobs": 3 },
+    { "name": "fuzz", "configurePreset": "fuzz", "configuration": "Debug", "jobs": 3, "targets": ["glifistore_fuzz_checks"] },
     { "name": "release", "configurePreset": "release", "configuration": "Release", "jobs": 3 }
   ],
   "testPresets": [
@@ -44,12 +83,25 @@
       "configurePreset": "debug",
       "configuration": "Debug",
       "output": { "outputOnFailure": true },
-      "execution": { "timeout": 60, "noTestsAction": "error" }
+      "execution": { "jobs": 2, "timeout": 60, "noTestsAction": "error" }
+    },
+    {
+      "name": "quick",
+      "inherits": "debug",
+      "configurePreset": "debug",
+      "filter": { "include": { "label": "quick" } }
     },
     {
       "name": "sanitizers",
       "inherits": "debug",
       "configurePreset": "sanitizers"
+    },
+    {
+      "name": "tsan",
+      "inherits": "debug",
+      "configurePreset": "tsan",
+      "filter": { "include": { "label": "concurrency" } },
+      "execution": { "jobs": 1, "timeout": 60, "noTestsAction": "error" }
     },
     {
       "name": "release",

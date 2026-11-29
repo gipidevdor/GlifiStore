@@ -144,14 +144,14 @@ struct SnapshotFile::Impl {
     Snapshot snapshot;
     bool poisoned = false;
 
-    Result<void> clear_wal() {
+    [[nodiscard]] Result<void> clear_wal() {
         if (auto resized = wal.resize(0); !resized) {
             return resized;
         }
         return wal.sync();
     }
 
-    Result<void> publish(std::span<const std::byte> payload, std::uint64_t generation) {
+    [[nodiscard]] Result<void> publish(std::span<const std::byte> payload, std::uint64_t generation) {
         auto file_bytes = main.size();
         if (!file_bytes) {
             return std::unexpected(file_bytes.error());
@@ -194,7 +194,7 @@ struct SnapshotFile::Impl {
         return {};
     }
 
-    Result<void> recover() {
+    [[nodiscard]] Result<void> recover() {
         auto wal_bytes = wal.size();
         if (!wal_bytes) {
             return std::unexpected(wal_bytes.error());
@@ -278,7 +278,7 @@ SnapshotFile::SnapshotFile(ConstructionToken, std::unique_ptr<Impl> impl) : impl
 
 SnapshotFile::~SnapshotFile() = default;
 
-Result<std::unique_ptr<SnapshotFile>> SnapshotFile::open(const std::filesystem::path& path) {
+[[nodiscard]] Result<std::unique_ptr<SnapshotFile>> SnapshotFile::open(const std::filesystem::path& path) {
     try {
         if (path.empty()) {
             return std::unexpected(error(ErrorCode::invalid_argument, "database path is empty"));
@@ -379,7 +379,7 @@ Result<std::unique_ptr<SnapshotFile>> SnapshotFile::open(const std::filesystem::
     }
 }
 
-Result<Snapshot> SnapshotFile::read() {
+[[nodiscard]] Result<Snapshot> SnapshotFile::read() {
     if (impl_->poisoned) {
         return std::unexpected(
             error(ErrorCode::indeterminate, "snapshot file must be reopened after commit failure"));
@@ -391,7 +391,8 @@ Result<Snapshot> SnapshotFile::read() {
     }
 }
 
-Result<void> SnapshotFile::commit(std::span<const std::byte> payload, std::uint64_t next_generation) {
+[[nodiscard]] Result<void> SnapshotFile::commit(std::span<const std::byte> payload,
+                                                std::uint64_t next_generation) {
     if (impl_->poisoned) {
         return std::unexpected(
             error(ErrorCode::indeterminate, "snapshot file must be reopened after commit failure"));

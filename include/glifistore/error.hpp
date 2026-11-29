@@ -17,7 +17,8 @@ enum class ErrorCode {
     busy,
     limit,
     closed,
-    indeterminate
+    indeterminate,
+    execution
 };
 
 struct Error {

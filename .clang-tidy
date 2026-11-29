@@ -1,0 +1,19 @@
+---
+# High-signal correctness checks for the explicit analysis profile. Naming,
+# modernization and performance suggestions are reviewed separately.
+InheritParentConfig: false
+Checks: >-
+  -*,
+  clang-analyzer-core.*,
+  clang-analyzer-cplusplus.*,
+  clang-analyzer-unix.*,
+  clang-analyzer-deadcode.DeadStores,
+  bugprone-use-after-move,
+  bugprone-dangling-handle,
+  bugprone-undefined-memory-manipulation,
+  bugprone-sizeof-expression
+WarningsAsErrors: '*'
+HeaderFilterRegex: '(^|/)(include/glifistore|src)/'
+SystemHeaders: false
+FormatStyle: none
+...

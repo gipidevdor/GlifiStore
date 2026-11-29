@@ -69,6 +69,11 @@ supported behavior and limits.
 Requirements link to implementation and tests. Verification evidence is retained,
 and known failures and limitations are documented.
 
+The [mandatory C++23 policy](docs/development/cpp23-policy.md) requires checked
+`std::expected` results for recoverable errors, explicit ownership and documented
+concurrency contracts. Compiler diagnostics and scoped source checks block builds
+that violate their enforced rules; sanitizer campaigns exercise runtime behavior.
+
 The engineering process is inspired by **DO-178C** and described in the
 [assurance plan](docs/assurance.md). GlifiStore is not certified, and no software
 level/DAL has been assigned.
@@ -90,7 +95,7 @@ Use CMake 3.25 or later and a compiler with a C++23 standard library, including
 
 ```sh
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug
-cmake --build build --parallel
+cmake --build build --parallel 3
 ctest --test-dir build --output-on-failure
 ```
 

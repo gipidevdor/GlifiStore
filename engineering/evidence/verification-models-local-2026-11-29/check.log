@@ -1,0 +1,6 @@
+-- check: format (log: /Users/gpicchiarelli/Documents/GlifiStore/build/verification/check-format.log)
+-- check: workflows (log: /Users/gpicchiarelli/Documents/GlifiStore/build/verification/check-workflows.log)
+-- check: configure (log: /Users/gpicchiarelli/Documents/GlifiStore/build/verification/check-configure.log)
+-- check: build (log: /Users/gpicchiarelli/Documents/GlifiStore/build/verification/check-build.log)
+-- check: tests (log: /Users/gpicchiarelli/Documents/GlifiStore/build/verification/check-tests.log)
+-- check: all selected checks passed; logs: /Users/gpicchiarelli/Documents/GlifiStore/build/verification

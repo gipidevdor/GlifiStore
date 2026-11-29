@@ -22,18 +22,18 @@ namespace detail {
 struct DatabaseState;
 struct TransactionState;
 
-inline Result<Value> parameter(Value value) {
+[[nodiscard]] inline Result<Value> parameter(Value value) {
     return value;
 }
 
-inline Result<Value> parameter(std::string_view value) {
+[[nodiscard]] inline Result<Value> parameter(std::string_view value) {
     if (value.size() > 1024 * 1024) {
         return std::unexpected(Error{ErrorCode::limit, "text parameter exceeds 1 MiB"});
     }
     return Value(std::string(value));
 }
 
-inline Result<Value> parameter(const char* value) {
+[[nodiscard]] inline Result<Value> parameter(const char* value) {
     if (!value) {
         return Value{};
     }
@@ -44,35 +44,35 @@ inline Result<Value> parameter(const char* value) {
     return parameter(std::string_view(value, bytes));
 }
 
-inline Result<Value> parameter(std::string value) {
+[[nodiscard]] inline Result<Value> parameter(std::string value) {
     if (value.size() > 1024 * 1024) {
         return std::unexpected(Error{ErrorCode::limit, "text parameter exceeds 1 MiB"});
     }
     return Value(std::move(value));
 }
 
-inline Result<Value> parameter(std::nullptr_t) {
+[[nodiscard]] inline Result<Value> parameter(std::nullptr_t) {
     return Value{};
 }
 
-inline Result<Value> parameter(bool value) {
+[[nodiscard]] inline Result<Value> parameter(bool value) {
     return Value(value);
 }
 
-template <std::signed_integral T> Result<Value> parameter(T value) {
+template <std::signed_integral T> [[nodiscard]] Result<Value> parameter(T value) {
     return Value(static_cast<std::int64_t>(value));
 }
 
 template <std::unsigned_integral T>
     requires(!std::same_as<T, bool>)
-Result<Value> parameter(T value) {
+[[nodiscard]] Result<Value> parameter(T value) {
     if (std::cmp_greater(value, std::numeric_limits<std::int64_t>::max())) {
         return std::unexpected(Error{ErrorCode::invalid_argument, "unsigned parameter exceeds BIGINT range"});
     }
     return Value(static_cast<std::int64_t>(value));
 }
 
-template <std::floating_point T> Result<Value> parameter(T value) {
+template <std::floating_point T> [[nodiscard]] Result<Value> parameter(T value) {
     return Value(static_cast<double>(value));
 }
 
@@ -82,7 +82,7 @@ concept Parameter =
     std::integral<std::remove_cvref_t<T>> || std::floating_point<std::remove_cvref_t<T>> ||
     std::convertible_to<T, std::string_view>;
 
-template <Parameter... Args> Result<std::vector<Value>> parameters(Args&&... args) {
+template <Parameter... Args> [[nodiscard]] Result<std::vector<Value>> parameters(Args&&... args) {
     std::vector<Value> result;
     result.reserve(sizeof...(Args));
     std::optional<Error> error;
@@ -104,6 +104,11 @@ template <Parameter... Args> Result<std::vector<Value>> parameters(Args&&... arg
     return result;
 }
 } // namespace detail
+
+struct DatabaseOptions {
+    /// Total consolidation workers including the caller: 0 chooses at most 8; 1 is serial; maximum 16.
+    std::size_t max_workers = 0;
+};
 
 /// A thread-confined transaction pins its read snapshot. Destruction rolls back private writes.
 class Transaction {
@@ -140,6 +145,7 @@ class Transaction {
 class Database {
   public:
     [[nodiscard]] static Result<Database> open(const std::filesystem::path& path);
+    [[nodiscard]] static Result<Database> open(const std::filesystem::path& path, DatabaseOptions options);
     Database(Database&&) noexcept = default;
     Database& operator=(Database&&) noexcept = default;
     Database(const Database&) = delete;

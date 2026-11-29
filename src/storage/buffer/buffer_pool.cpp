@@ -35,7 +35,7 @@ Error failure(ErrorCode code, std::string message) {
     return Error{code, std::move(message)};
 }
 
-Result<void> available(const detail::BufferPoolState& state) {
+[[nodiscard]] Result<void> available(const detail::BufferPoolState& state) {
     if (state.poisoned) {
         return std::unexpected(
             failure(ErrorCode::indeterminate, "buffer pool requires recreation after I/O failure"));
@@ -93,7 +93,8 @@ std::span<std::byte> PagePin::mutable_bytes() {
 BufferPool::BufferPool(ConstructionToken, std::shared_ptr<detail::BufferPoolState> state)
     : state_(std::move(state)) {}
 
-Result<std::unique_ptr<BufferPool>> BufferPool::create(std::shared_ptr<PageFile> file, std::size_t capacity) {
+[[nodiscard]] Result<std::unique_ptr<BufferPool>> BufferPool::create(std::shared_ptr<PageFile> file,
+                                                                     std::size_t capacity) {
     if (!file || capacity == 0 || capacity > (64U * 1024U * 1024U) / file->page_bytes()) {
         return std::unexpected(
             failure(ErrorCode::invalid_argument, "buffer pool needs a file and 1..64 MiB of frames"));
@@ -108,7 +109,7 @@ Result<std::unique_ptr<BufferPool>> BufferPool::create(std::shared_ptr<PageFile>
     }
 }
 
-Result<PagePin> BufferPool::pin(PageId id) {
+[[nodiscard]] Result<PagePin> BufferPool::pin(PageId id) {
     const std::lock_guard lock(state_->mutex);
     if (auto healthy = available(*state_); !healthy) {
         return std::unexpected(healthy.error());
@@ -158,7 +159,7 @@ Result<PagePin> BufferPool::pin(PageId id) {
     return PagePin{state_, selected};
 }
 
-Result<void> BufferPool::flush() {
+[[nodiscard]] Result<void> BufferPool::flush() {
     const std::lock_guard lock(state_->mutex);
     if (auto healthy = available(*state_); !healthy) {
         return healthy;
@@ -183,7 +184,7 @@ Result<void> BufferPool::flush() {
     return {};
 }
 
-Result<void> BufferPool::invalidate(PageId id) {
+[[nodiscard]] Result<void> BufferPool::invalidate(PageId id) {
     const std::lock_guard lock(state_->mutex);
     if (auto healthy = available(*state_); !healthy) {
         return healthy;

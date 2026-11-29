@@ -1,0 +1,9 @@
+-- fuzz: configure (log: /Users/gpicchiarelli/Documents/GlifiStore/build/verification/fuzz-configure.log)
+-- fuzz: build (log: /Users/gpicchiarelli/Documents/GlifiStore/build/verification/fuzz-build.log)
+CMake Error at scripts/verify.cmake:34 (message):
+  fuzz/build failed (1); see
+  /Users/gpicchiarelli/Documents/GlifiStore/build/verification/fuzz-build.log
+Call Stack (most recent call first):
+  scripts/verify.cmake:62 (run_step)
+
+

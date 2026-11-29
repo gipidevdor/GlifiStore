@@ -2,8 +2,10 @@
 #include "glifistore/sql/parser.hpp"
 
 #include <array>
+#include <concepts>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <iostream>
 #include <limits>
 #include <memory>
@@ -11,6 +13,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <type_traits>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -109,11 +112,54 @@ glifistore::Result<glifistore::QueryResult> execute(glifistore::detail::CatalogS
     return glifistore::detail::run_statement(state, *statement, parameters);
 }
 
-glifistore::QueryResult take(glifistore::Result<glifistore::QueryResult> result) {
+template <typename T> T take(glifistore::Result<T> result) {
     if (!result) {
         throw std::runtime_error(result.error().message);
     }
     return std::move(*result);
+}
+
+template <typename T>
+concept ReadableRowValue = requires(const glifistore::Row& row) { row.get<T>(0); };
+
+static_assert(ReadableRowValue<std::monostate>);
+static_assert(ReadableRowValue<std::int64_t>);
+static_assert(ReadableRowValue<double>);
+static_assert(ReadableRowValue<std::string>);
+static_assert(ReadableRowValue<bool>);
+static_assert(!ReadableRowValue<std::uint64_t>);
+static_assert(!ReadableRowValue<std::string_view>);
+static_assert(!ReadableRowValue<const std::string>);
+static_assert(std::same_as<decltype(std::declval<const glifistore::Row&>().get<std::string>(0)),
+                           glifistore::Result<std::reference_wrapper<const std::string>>>);
+
+void typed_row_access() {
+    using namespace glifistore;
+    const Row row{{std::monostate{}, std::int64_t{42}, 1.25, std::string(65536, 'x'), true}};
+    const auto before = row.values;
+    take(row.get<std::monostate>(0));
+    require(take(row.get<std::int64_t>(1)).get() == 42 && take(row.get<double>(2)).get() == 1.25 &&
+                take(row.get<bool>(4)).get(),
+            "typed row values are borrowed successfully");
+    const auto text = take(row.get<std::string>(3));
+    require(std::addressof(text.get()) == std::get_if<std::string>(&row.values[3]) &&
+                text.get().size() == 65536,
+            "typed text access borrows the stored string without copying");
+    const auto missing = row.get<std::int64_t>(row.values.size());
+    const auto excessive = row.get<bool>(std::numeric_limits<std::size_t>::max());
+    const auto empty = Row{}.get<bool>(0);
+    require(!missing && missing.error().code == ErrorCode::invalid_argument && !excessive &&
+                excessive.error().code == ErrorCode::invalid_argument && !empty &&
+                empty.error().code == ErrorCode::invalid_argument,
+            "invalid row indices return expected errors");
+    const auto wrong = row.get<double>(1);
+    const auto null_as_text = row.get<std::string>(0);
+    const auto text_as_null = row.get<std::monostate>(3);
+    require(!wrong && wrong.error().code == ErrorCode::invalid_argument && !null_as_text &&
+                null_as_text.error().code == ErrorCode::invalid_argument && !text_as_null &&
+                text_as_null.error().code == ErrorCode::invalid_argument,
+            "type mismatch and SQL NULL require exact typed access");
+    require(row.values == before, "typed access and expected errors leave the row unchanged");
 }
 
 void execution_semantics() {
@@ -123,14 +169,14 @@ void execution_semantics() {
     take(execute(state, "INSERT INTO a VALUES (1, 9007199254740993, NULL, 'x'), (2, NULL, TRUE, 'y')"));
     const auto nulls =
         take(execute(state, "SELECT flag AND FALSE, flag OR TRUE, NOT flag, n = NULL FROM a WHERE id = 1"));
-    require(!nulls.rows[0].get<bool>(0) && nulls.rows[0].get<bool>(1),
+    require(!take(nulls.rows[0].get<bool>(0)).get() && take(nulls.rows[0].get<bool>(1)).get(),
             "SQL three-valued logic annihilators failed");
     require(std::holds_alternative<std::monostate>(nulls.rows[0].values[2]) &&
                 std::holds_alternative<std::monostate>(nulls.rows[0].values[3]),
             "SQL NULL propagation failed");
     const auto exact =
         take(execute(state, "SELECT n > 9007199254740992.0, n = 9007199254740992.0 FROM a WHERE id=1"));
-    require(exact.rows[0].get<bool>(0) && !exact.rows[0].get<bool>(1),
+    require(take(exact.rows[0].get<bool>(0)).get() && !take(exact.rows[0].get<bool>(1)).get(),
             "mixed numeric comparison rounded BIGINT");
     const auto grouped = take(execute(state, "SELECT flag, COUNT(n), COUNT(*), SUM(n) FROM a GROUP BY flag"));
     require(grouped.rows.size() == 2, "NULL grouping failed");
@@ -148,8 +194,8 @@ void execution_semantics() {
     require(!execute(state, "SELECT 1 / 0 FROM a"), "division by zero accepted");
     take(execute(state, "UPDATE a SET n = id, id = n WHERE id=1"));
     const auto simultaneous = take(execute(state, "SELECT id, n FROM a WHERE n=1"));
-    require(simultaneous.rows[0].get<std::int64_t>(0) == 9007199254740993 &&
-                simultaneous.rows[0].get<std::int64_t>(1) == 1,
+    require(take(simultaneous.rows[0].get<std::int64_t>(0)).get() == 9007199254740993 &&
+                take(simultaneous.rows[0].get<std::int64_t>(1)).get() == 1,
             "UPDATE assignments were sequential");
 }
 
@@ -176,10 +222,73 @@ void parameter_binding() {
     take(execute(state, "INSERT INTO a VALUES (?, ?)", values));
     const auto selected =
         take(execute(state, "SELECT name FROM a WHERE id = ?", std::span<const Value>(values).first(1)));
-    require(selected.rows.size() == 1 && selected.rows[0].get<std::string>(0) == "Mario",
+    require(selected.rows.size() == 1 && take(selected.rows[0].get<std::string>(0)).get() == "Mario",
             "parameterized INSERT and SELECT binding failed");
     require(!execute(state, "SELECT name FROM a WHERE id = ?"), "missing parameter accepted");
     require(!execute(state, "SELECT name FROM a", values), "extra parameters accepted");
+}
+
+void const_snapshot_execution() {
+    using namespace glifistore;
+    auto mutable_state = sample();
+    const auto before = detail::encode_catalog(mutable_state);
+    require(before.has_value(), "encode const snapshot fixture");
+    const auto statement = sql::parse("SELECT id, name, value FROM sample WHERE id = ?");
+    require(statement.has_value(), "parse const snapshot SELECT");
+    const auto& command = std::get<sql::Select>(*statement);
+    const std::array<Value, 1> parameters{std::int64_t{1}};
+    const auto& snapshot = mutable_state;
+    const auto borrowed = detail::run_select(snapshot, command, parameters);
+    const auto existing = detail::run_statement(mutable_state, *statement, parameters);
+    require(borrowed && existing && borrowed->columns == existing->columns && borrowed->rows.size() == 1 &&
+                borrowed->rows.size() == existing->rows.size(),
+            "const snapshot SELECT result dimensions differ");
+    require(borrowed->rows[0].values == existing->rows[0].values &&
+                take(borrowed->rows[0].get<std::string>(1)).get() == "one",
+            "const snapshot SELECT values differ");
+    const auto after_selection = detail::encode_catalog(mutable_state);
+    require(after_selection && *after_selection == *before, "SELECT mutated the source catalog");
+    require(!detail::run_select(snapshot, command, {}), "const snapshot accepted missing parameters");
+    const std::array<Value, 2> extra{std::int64_t{1}, true};
+    require(!detail::run_select(snapshot, command, extra), "const snapshot accepted extra parameters");
+    const auto missing = sql::parse("SELECT * FROM missing");
+    require(missing && !detail::run_select(snapshot, std::get<sql::Select>(*missing), {}),
+            "const snapshot accepted missing table");
+
+    detail::CatalogState rows;
+    take(execute(rows, "CREATE TABLE a (id BIGINT PRIMARY KEY, name TEXT)"));
+    const std::string long_text(65536, 'x');
+    const std::array<Value, 2> values{std::int64_t{1}, long_text};
+    take(execute(rows, "INSERT INTO a VALUES (?, ?)", values));
+    const auto row_select = sql::parse("SELECT name FROM a WHERE id = 1");
+    require(row_select.has_value(), "parse row snapshot SELECT");
+    const auto result = detail::run_select(rows, std::get<sql::Select>(*row_select), {});
+    require(result && result->rows.size() == 1 &&
+                take(result->rows[0].get<std::string>(0)).get() == long_text,
+            "borrowed delta SELECT lost string contents");
+    take(execute(rows, "UPDATE a SET name = 'changed' WHERE id = 1"));
+    require(take(result->rows[0].get<std::string>(0)).get() == long_text,
+            "result string borrowed mutable source storage");
+}
+
+void narrow_updates() {
+    using namespace glifistore;
+    detail::CatalogState state;
+    take(execute(state, "CREATE TABLE a (id BIGINT PRIMARY KEY, name TEXT, n BIGINT)"));
+    const std::string long_text(65536, 'x');
+    const std::array<Value, 3> values{std::int64_t{1}, long_text, std::int64_t{7}};
+    take(execute(state, "INSERT INTO a VALUES (?, ?, ?)", values));
+    take(execute(state, "UPDATE a SET n = n + 1 WHERE id = 1"));
+    const auto selected = take(execute(state, "SELECT name, n FROM a"));
+    require(take(selected.rows[0].get<std::string>(0)).get() == long_text &&
+                take(selected.rows[0].get<std::int64_t>(1)).get() == 8,
+            "narrow UPDATE altered an untouched string column");
+    const auto before = detail::encode_catalog(state);
+    require(before.has_value(), "encode before failing UPDATE");
+    require(!execute(state, "UPDATE a SET name = 'changed', n = 1 / 0"),
+            "failing prepared UPDATE was accepted");
+    const auto after_failure = detail::encode_catalog(state);
+    require(after_failure && *after_failure == *before, "failed prepared UPDATE published assignments");
 }
 } // namespace
 
@@ -187,9 +296,12 @@ int main() {
     try {
         round_trip();
         malformed_state();
+        typed_row_access();
         execution_semantics();
         bounded_aggregation();
         parameter_binding();
+        const_snapshot_execution();
+        narrow_updates();
         std::cout << "catalog codec layout, truncation and constraint tests passed\n";
         return 0;
     } catch (const std::exception& failure) {

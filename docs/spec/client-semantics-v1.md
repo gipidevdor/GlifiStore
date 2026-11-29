@@ -10,6 +10,18 @@ Fallible operations return `Result<T>` (`std::expected<T, Error>`). Results own 
 values; they do not borrow storage pages or the caller's SQL text. Standard memory
 allocation failures can still throw; a Result API is not a blanket no-throw promise.
 
+`Row::get<T>(index)` returns `Result<std::reference_wrapper<const T>>`, without
+copying the stored value. An invalid index or mismatched type returns
+`invalid_argument`; the accessor performs no conversion. Supported types are the
+exact Value alternatives: `std::monostate` for SQL NULL, `std::int64_t`, `double`,
+`std::string` and `bool`. Other types are rejected by the C++ constraints.
+
+After checking the Result, `cell->get()` accesses the borrowed const value. This
+reference stays valid only while the owning row/value remains alive and unchanged
+at the same location. Row/value mutation, relocation or destruction can invalidate
+it. A reference wrapper does not extend a row or result lifetime; retain the owning
+QueryResult before retaining a reference obtained from it.
+
 Errors distinguish syntax, unsupported operations, invalid arguments, constraints,
 write conflicts, I/O, corruption, busy files, bounds, closed transactions and
 indeterminate outcomes. A conflict means the optimistic write snapshot cannot be
@@ -19,6 +31,10 @@ must not assume the first commit rolled back.
 A database file has a single live owning handle/process through the storage lock.
 Applications needing concurrent work share one open database and use distinct
 transactions. Transactions themselves are thread-confined unless documented otherwise.
+The same handle must not be moved or destroyed concurrently with its use. Shared
+database state and immutable snapshots retain their own lifetimes across distinct
+transaction operations. See [concurrency v1](concurrency-v1.md) for exact ownership,
+resource and progress bounds.
 
 Database filenames conventionally use `.gsdb`; the separate WAL appends `.wal`.
 `:memory:` opens an independent nonpersistent database. File extension alone is not
@@ -56,6 +72,32 @@ Successful commit, conflict rollback and explicit rollback release snapshot and
 database ownership. Keeping an inactive transaction handle alive therefore does
 not by itself retain an old generation or the file lock. Result rows remain owning
 values independent of transaction lifetime.
+
+Snapshot acquisition does not take the commit mutex. A transaction beginning while
+another writer performs persistence I/O may pin the earlier committed generation.
+The new generation becomes visible only after persistence succeeds and publication
+occurs. At most 128 acquisitions can hold hazard slots simultaneously, with at most
+16 pointer-validation attempts per acquisition; exhaustion returns `busy`. These
+limits do not cap the number of already pinned transactions.
+
+Indeterminate commit outcomes poison atomic database health. New snapshot acquisition
+checks that state before and after pinning, and an operation observing poison fails
+with the indeterminate outcome contract. Already running operations are not forcibly
+cancelled. Open rejects targets without lock-free native publication/health metadata;
+shared ownership, allocation and complete query operations have no lock-free promise.
+
+## Consolidation parallelism
+
+`Database::open(path, DatabaseOptions)` accepts `max_workers`, counting the caller.
+The default zero selects at most eight participants from the reported hardware
+concurrency, with a minimum of one; one is serial, and explicit bounds two through
+sixteen are accepted. A greater value returns `invalid_argument`.
+
+Explicit consolidation may build independent columns in a lazy per-database worker
+pool. On executor contention it falls back to serial work. All work finishes before
+commit, and an exception cannot publish a partial result. Commit and storage I/O
+remain serialized by the same writer authority. This does not add parallel SQL
+operators, change result-order semantics or guarantee a performance gain.
 
 ## SQL subset
 
