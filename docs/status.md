@@ -9,8 +9,8 @@ GlifiStore is an architectural prototype. Certification: none. DAL: unassigned.
 
 | ID | Requirement | Status |
 | --- | --- | --- |
-| GFS-INDEX-PAGES-001 | Canonical slotted index pages and bounded tree lookup | implemented |
-| GFS-COLUMN-STATS-001 | Immutable BIGINT statistics and whole-base predicate pruning | implemented |
+| GFS-INDEX-PAGES-001 | Canonical slotted index pages and bounded tree lookup | locally_verified |
+| GFS-COLUMN-STATS-001 | Immutable BIGINT statistics and whole-base predicate pruning | locally_verified |
 | GFS-TX-TABLE-001 | Concurrent disjoint-table writers with validated read/write dependencies | locally_verified |
 | GFS-SQL-VERIFY-001 | Bounded owned SLT runner, selected SQLite test cases and optional independent reference | locally_verified |
 | GFS-SQLITE-001 | SQLite capacity and measured performance baseline with fivefold stretch targets | planned |
@@ -68,6 +68,7 @@ GlifiStore is an architectural prototype. Certification: none. DAL: unassigned.
 
 ## Evidence
 
+- **GFS-EVID-INDEX-GRAMMAR-COLUMNS-20261129** passed on macOS 27.2.1 (26B131) arm64, Apple M4, APFS, Apple Clang 21.0.0, C++23; [record](../engineering/evidence/roadmap-index-grammar-columns-2026-11-29/README.md).
 - **GFS-EVID-ROW-BLOCKS-20261129** passed on macOS 27.2.1 (26B131) arm64, Apple M4, APFS, Apple Clang 21.0.0, C++23, SQLite 3.54.1; [record](../engineering/evidence/row-blocks-local-2026-11-29/README.md).
 - **GFS-EVID-NATIVE-INTERLEAVINGS-20261129** passed on macOS 27.2.1 (26B131) arm64; Apple M4; Apple Clang 21.0.0; C++23; [record](../engineering/evidence/native-publication-integration-2026-11-29/README.md).
 - **GFS-EVID-APPEND-SYNC-20261129** passed on macOS 27.2.1 (26B131) arm64; Apple M4; APFS; Apple Clang 21.0.0; C++23; SQLite 3.54.1; [record](../engineering/evidence/append-sync-local-2026-11-29/README.md).

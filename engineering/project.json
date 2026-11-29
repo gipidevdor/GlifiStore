@@ -17,22 +17,22 @@
     {
       "id": "GFS-INDEX-PAGES-001",
       "title": "Canonical slotted index pages and bounded tree lookup",
-      "status": "implemented",
+      "status": "locally_verified",
       "authority": ["docs/roadmap.md", "docs/spec/models/index-leaf-page.md", "docs/spec/models/index-branch-page.md"],
       "implementation": ["src/storage/index/leaf_page.cpp", "src/storage/index/branch_page.cpp", "src/storage/index/tree_lookup.cpp"],
       "tests": ["tests/page_tests.cpp", "tests/index_branch_tests.cpp"],
-      "evidence": [],
+      "evidence": ["GFS-EVID-INDEX-GRAMMAR-COLUMNS-20261129"],
       "verification_scope": "Canonical byte goldens, ordered reference checks, split and rebalance, rejected page preservation and one-frame lookup on an independently reopened Foundation pager.",
       "residual_risk": "The leaf and branch composition lacks transactional root publication, recursive mutations, page reclamation and integration with SQL records."
     },
     {
       "id": "GFS-COLUMN-STATS-001",
       "title": "Immutable BIGINT statistics and whole-base predicate pruning",
-      "status": "implemented",
+      "status": "locally_verified",
       "authority": ["docs/roadmap.md", "docs/spec/models/column-statistics-pruning.md"],
       "implementation": ["src/core/state.hpp", "src/core/database.cpp", "src/catalog/catalog_codec.cpp", "src/execution/executor.cpp"],
       "tests": ["tests/catalog_tests.cpp", "tests/engine_tests.cpp"],
-      "evidence": [],
+      "evidence": ["GFS-EVID-INDEX-GRAMMAR-COLUMNS-20261129"],
       "verification_scope": "Optimized and reference results, NULL and range edges, mixed delta, original work limits, pinned readers, exact v2 bytes and close/reopen.",
       "residual_risk": "A single segment can be excluded by a bounded set of simple predicates. Metadata construction affects consolidation and reopen. Vector kernels and multi-segment pruning remain open."
     },
@@ -163,7 +163,7 @@
       "authority": ["docs/adr/0004-operational-models.md", "docs/spec/operational-model-v1.md", "AGENTS.md"],
       "implementation": ["docs/spec/models/engine-concurrency.md", "docs/spec/models/storage-foundation.md", "docs/spec/models/frontend-tooling.md", "docs/spec/models/template.md", "docs/spec/models/catalog-codec-bounds.md", "docs/spec/models/cli-session.md", "docs/spec/models/page-read-staging.md", "docs/spec/models/select-ordering.md", "docs/spec/models/platform-boundary.md", "docs/spec/snapshot-fault-model-v1.md", "docs/development/commit-benchmark.md", "docs/spec/models/native-io-admission.md", "docs/spec/models/publication-interleavings.md", "docs/spec/models/delta-row-ownership.md", "docs/spec/models/index-leaf-page.md", "docs/spec/models/index-branch-page.md", "docs/spec/models/official-grammar-ir.md", "docs/spec/models/column-statistics-pruning.md"],
       "tests": ["tests/engine_tests.cpp", "tests/storage_tests.cpp", "tests/page_tests.cpp", "tests/publication_tests.cpp", "tests/concurrency_tests.cpp", "tests/parallel_tests.cpp", "tests/property_tests.cpp"],
-      "evidence": ["GFS-EVID-VERIFY-MODELS-20261129", "GFS-EVID-MACOS-PLATFORM-20261129", "GFS-EVID-NATIVE-INTERLEAVINGS-20261129", "GFS-EVID-ROW-BLOCKS-20261129"],
+      "evidence": ["GFS-EVID-VERIFY-MODELS-20261129", "GFS-EVID-MACOS-PLATFORM-20261129", "GFS-EVID-NATIVE-INTERLEAVINGS-20261129", "GFS-EVID-ROW-BLOCKS-20261129", "GFS-EVID-INDEX-GRAMMAR-COLUMNS-20261129"],
       "verification_scope": "Reviewed source-derived component states, modes, guarded transitions and composition obligations, followed by prior refinement contracts for platform admission, native ownership and source boundaries. Native transition tests are supporting examples rather than an exhaustive model-to-code correspondence proof; future behavioural changes still require prior model review. The integrated campaign links bounded native admission and controlled lifetime witnesses to their reviewed models.",
       "residual_risk": "Models are reviewable specifications rather than executable model checking or inductive proofs. Initial-state correspondence, weak simulation, C++ weak-memory refinement, liveness, formal model completeness and independent qualified verification remain open."
     },
@@ -207,8 +207,8 @@
       "authority": ["docs/spec/pager-foundation.md", "docs/spec/models/page-read-staging.md", "docs/adr/0006-buffer-pool-replacement-order.md"],
       "implementation": ["include/glifistore/storage/page_file.hpp", "include/glifistore/storage/buffer_pool.hpp", "src/storage/pager/page_file.cpp", "src/storage/buffer/buffer_pool.cpp", "src/vfs/native_file.hpp"],
       "tests": ["tests/page_tests.cpp"],
-      "evidence": ["GFS-EVID-MACOS-20261129", "GFS-EVID-ROADMAP-20261129"],
-      "verification_scope": "Deterministic local tests of 4/8/16/32 KiB pages, allocation/reuse, reopen, locks, pin lifetime/exhaustion, dirty LRU eviction, flush, invalidation and corruption rejection. Exact-size borrowed reads and staged replacement preserve dirty frames when a replacement read is rejected.",
+      "evidence": ["GFS-EVID-MACOS-20261129", "GFS-EVID-ROADMAP-20261129", "GFS-EVID-INDEX-GRAMMAR-COLUMNS-20261129"],
+      "verification_scope": "Deterministic local tests of 4/8/16/32 KiB pages, allocation/reuse, reopen, locks, pin lifetime/exhaustion, dirty LRU eviction, flush, invalidation and corruption rejection. Exact-size borrowed reads and staged replacement preserve dirty frames when a replacement read is rejected. Canonical branch and leaf pages compose with one-frame lookup after Foundation pager reopen.",
       "residual_risk": "Independent Foundation format only; SQL/WAL integration, process-kill recovery, torn writes, disk-full and physical power-loss qualification remain open."
     },
     {
@@ -273,7 +273,7 @@
       "authority": ["docs/spec/storage-v2.md", "docs/adr/0008-incremental-page-wal.md", "docs/adr/0009-macos-full-sync.md", "docs/adr/0012-current-snapshot-format-only.md", "docs/spec/models/incremental-page-wal.md", "docs/spec/models/snapshot-checksum-selection.md", "docs/adr/0014-owned-snapshot-input.md", "docs/adr/0016-fixed-width-v2-point-update.md", "docs/spec/models/fixed-width-v2-point-update.md", "docs/adr/0017-v2-main-sync-coalescing.md", "docs/spec/models/transaction-append.md", "docs/adr/0015-native-io-admission.md", "docs/spec/models/native-io-admission.md"],
       "implementation": ["include/glifistore/storage/snapshot_file.hpp", "src/storage/snapshot_file.cpp", "src/vfs/native_file.hpp", "src/platform/target.hpp", "src/platform/native_file.hpp", "src/platform/posix_file.hpp", "src/platform/windows_file.hpp", "src/platform/snapshot_checksum.cpp", "src/storage/snapshot_checksum.hpp", "src/core/database.cpp", "src/platform/io_admission.hpp"],
       "tests": ["tests/storage_tests.cpp", "tests/engine_tests.cpp", "tests/fault_tests.cpp", "tests/foundation_tests.cpp", "tests/catalog_tests.cpp", "tests/concurrent_writer_tests.cpp", "tests/vfs_tests.cpp"],
-      "evidence": ["GFS-EVID-MACOS-20261129", "GFS-EVID-SNAPSHOT-FAULT-20261129", "GFS-EVID-MACOS-PLATFORM-20261129", "GFS-EVID-PAGE-WAL-V2-20261129", "GFS-EVID-CURRENT-WAL-20261129", "GFS-EVID-SNAPSHOT-PREP-20261129", "GFS-EVID-FIXED-POINT-20261129", "GFS-EVID-APPEND-SYNC-20261129", "GFS-EVID-NATIVE-INTERLEAVINGS-20261129", "GFS-EVID-ROW-BLOCKS-20261129"],
+      "evidence": ["GFS-EVID-MACOS-20261129", "GFS-EVID-SNAPSHOT-FAULT-20261129", "GFS-EVID-MACOS-PLATFORM-20261129", "GFS-EVID-PAGE-WAL-V2-20261129", "GFS-EVID-CURRENT-WAL-20261129", "GFS-EVID-SNAPSHOT-PREP-20261129", "GFS-EVID-FIXED-POINT-20261129", "GFS-EVID-APPEND-SYNC-20261129", "GFS-EVID-NATIVE-INTERLEAVINGS-20261129", "GFS-EVID-ROW-BLOCKS-20261129", "GFS-EVID-INDEX-GRAMMAR-COLUMNS-20261129"],
       "verification_scope": "Earlier evidence is historical v1. V2 wire/recovery and macOS full-sync were verified in immutable source 54b5bbdc through independent fixtures, 702 logical fault cases, exact request-byte budgets and 2437 complete-file fuzz inputs. The ADR 0012 check covers the current v2-only open guard separately. The earlier records retain their own source identities. The new campaign verified CRC32C reference equivalence, owned input on rejection and interrupted recovery under native sanitizers. The fixed-width campaign verified bounded patch admission, page straddles, exact replay and idempotent reopen. The append and coalescing revision verified canonical extent updates and the same v2 codec under the new main synchronization order. The native admission campaign also passed the full v2 storage and recovery suites under the checked VFS.",
       "residual_risk": "Snapshot container only; integrated paged storage, complete fault matrices and physical power-loss durability remain unqualified."
     },
@@ -284,8 +284,8 @@
       "authority": ["docs/architecture.md", "docs/spec/client-semantics-v1.md", "docs/spec/models/delta-row-ownership.md"],
       "implementation": ["src/core/state.hpp", "src/core/delta_rows.hpp", "src/core/database.cpp", "src/execution/executor.cpp"],
       "tests": ["tests/engine_tests.cpp", "tests/concurrent_writer_tests.cpp"],
-      "evidence": ["GFS-EVID-MACOS-20261129", "GFS-EVID-ROW-BLOCKS-20261129"],
-      "verification_scope": "Deterministic manual consolidation without duplicate visible rows, pinned older snapshot and persistent reopen under local sanitizers. The hybrid multi-block regression exercises parallel consolidation, a pinned reader and persisted base/delta placement.",
+      "evidence": ["GFS-EVID-MACOS-20261129", "GFS-EVID-ROW-BLOCKS-20261129", "GFS-EVID-INDEX-GRAMMAR-COLUMNS-20261129"],
+      "verification_scope": "Deterministic manual consolidation without duplicate visible rows, pinned older snapshot and persistent reopen under local sanitizers. The hybrid multi-block regression exercises parallel consolidation, a pinned reader and persisted base/delta placement. Immutable BIGINT summaries preserve conservative range and NULL pruning across mixed deltas and v2 reopen.",
       "residual_risk": "Manual prototype only; background compaction, per-record MVCC, vectorized scans, compression and GC remain open."
     },
     {
@@ -295,7 +295,7 @@
       "authority": ["docs/development/cpp23-policy.md", "AGENTS.md", "docs/spec/concurrency-v1.md", "docs/adr/0015-native-io-admission.md", "docs/spec/models/native-io-admission.md", "docs/spec/models/delta-row-ownership.md"],
       "implementation": ["tools/cpp23_policy/main.cpp", "cmake/VerifyCpp23.cmake", "CMakeLists.txt", "include/glifistore/error.hpp"],
       "tests": ["tools/cpp23_policy/main.cpp", "cmake/VerifyCpp23.cmake", "tests/vfs_tests.cpp", "tests/macos_sync_tests.cpp"],
-      "evidence": ["GFS-EVID-CPP23-CONCURRENCY-20261129", "GFS-EVID-SNAPSHOT-FAULT-20261129", "GFS-EVID-MACOS-PLATFORM-20261129", "GFS-EVID-NATIVE-INTERLEAVINGS-20261129", "GFS-EVID-ROW-BLOCKS-20261129"],
+      "evidence": ["GFS-EVID-CPP23-CONCURRENCY-20261129", "GFS-EVID-SNAPSHOT-FAULT-20261129", "GFS-EVID-MACOS-PLATFORM-20261129", "GFS-EVID-NATIVE-INTERLEAVINGS-20261129", "GFS-EVID-ROW-BLOCKS-20261129", "GFS-EVID-INDEX-GRAMMAR-COLUMNS-20261129"],
       "verification_scope": "Local fatal-warning builds, positive public API and negative ignored-result compiler probes, native policy self-tests and deterministic source checks under ASan/UBSan and TSan. The integrated inventory covers 49 owned source files including benchmark and platform code. Known native dependencies are guarded within include/src with normalized include operands and scoped negative fixtures. Public expected declarations, known API inventory and platform checks are lexical, not inferred semantic coverage. The current native admission and interleaving campaign passed the scoped policy checks.",
       "residual_risk": "Scoped source checks cannot prove semantic correctness, complete expected/error coverage, ownership safety or race freedom. Compiler diagnostics, design review, sanitizer/fault campaigns and qualified-tool evidence remain separate obligations."
     },
@@ -350,8 +350,8 @@
       "authority": ["docs/adr/0007-macos-first-platform-boundary.md", "docs/spec/models/borrowed-select-input.md", "docs/spec/models/borrowed-expression-operands.md", "docs/spec/models/catalog-count-validation.md", "docs/spec/models/catalog-size-reuse.md", "docs/spec/models/select-rss-benchmark.md", "docs/spec/models/transaction-append.md", "docs/spec/models/delta-row-ownership.md"],
       "implementation": ["src/execution/executor.cpp", "src/catalog/catalog_codec.cpp", "src/core/database.cpp", "src/core/delta_rows.hpp", "benchmarks/select_rss.cpp", "src/storage/snapshot_file.cpp", "benchmarks/commit_cost.cpp", "benchmarks/sqlite_comparison.cpp"],
       "tests": ["tests/catalog_tests.cpp", "tests/engine_tests.cpp", "benchmarks/select_rss.cpp", "tests/storage_tests.cpp", "benchmarks/commit_cost.cpp", "tests/concurrent_writer_tests.cpp", "benchmarks/sqlite_comparison.cpp"],
-      "evidence": ["GFS-EVID-LOW-RSS-20261129", "GFS-EVID-EXPRESSION-CATALOG-20261129", "GFS-EVID-SNAPSHOT-PREP-20261129", "GFS-EVID-APPEND-SYNC-20261129", "GFS-EVID-ROW-BLOCKS-20261129"],
-      "verification_scope": "Mixed base/delta equivalence, borrowed group keys and scalar operands, owning results, exact COUNT work limits, byte-limit and diagnostic parity, validated extent reuse, and matched native observations of latency and process peak RSS. The snapshot preparation campaign removed intermediate copies in the selected write and reopen paths. Its 4 MiB commit latencies fell while the full fixture's process peak RSS rose. The paired append workload reduces repeated catalog preparation and reports mixed-engine process RSS for bounded insertion fixtures.",
+      "evidence": ["GFS-EVID-LOW-RSS-20261129", "GFS-EVID-EXPRESSION-CATALOG-20261129", "GFS-EVID-SNAPSHOT-PREP-20261129", "GFS-EVID-APPEND-SYNC-20261129", "GFS-EVID-ROW-BLOCKS-20261129", "GFS-EVID-INDEX-GRAMMAR-COLUMNS-20261129"],
+      "verification_scope": "Mixed base/delta equivalence, borrowed group keys and scalar operands, owning results, exact COUNT work limits, byte-limit and diagnostic parity, validated extent reuse, and matched native observations of latency and process peak RSS. The snapshot preparation campaign removed intermediate copies in the selected write and reopen paths. Its 4 MiB commit latencies fell while the full fixture's process peak RSS rose. The paired append workload reduces repeated catalog preparation and reports mixed-engine process RSS for bounded insertion fixtures. The column pruning case records lower excluded-predicate latency, maintenance overhead and whole-process RSS.",
       "residual_risk": "Owned results, sorting, some grouping, opt-in parallel materialization and private write candidates retain bounded memory costs. The first edit of a frozen delta copies its block references and the requested row block. Native peaks depend on the measured workload, allocator, and platform."
     },
     {
@@ -402,9 +402,9 @@
       "authority": ["docs/adr/0002-sql-standard-determinism.md", "docs/spec/sql-conformance.md", "docs/assurance.md"],
       "implementation": ["cmake/CheckGrammarGeneration.cmake", "cmake/AuditSqlGrammar.cmake"],
       "tests": ["cmake/CheckGrammarGeneration.cmake", "cmake/AuditSqlGrammar.cmake"],
-      "evidence": [],
+      "evidence": ["GFS-EVID-INDEX-GRAMMAR-COLUMNS-20261129"],
       "residual_risk": "Pinned full toolchain/SDK, independent semantic reference, controlled clock/entropy/I/O/scheduler, bounded state enumeration and approximate-numeric reduction contracts remain work; universal correctness or byte identity is not claimed.",
-      "verification_scope": "A local fixed-toolchain generation check reproduces identical prototype headers across input/output directories; the broader build and runtime replay contract remains planned."
+      "verification_scope": "A local fixed-toolchain generation check reproduces identical prototype headers across input/output directories; the official audit and structural IR reproduce across independent paths. Complete builds and runtime replay remain planned."
     },
     {
       "id": "GFS-ISO-GRAMMAR-001",
@@ -413,8 +413,8 @@
       "authority": ["docs/adr/0002-sql-standard-determinism.md", "docs/spec/sql-conformance.md", "docs/spec/models/official-grammar-ir.md"],
       "implementation": ["grammar/iso/manifest.json", "grammar/iso/sql-foundation-2023.bnf.xml", "tools/sql_grammar_audit/main.cpp", "cmake/VerifySqlGrammar.cmake", "cmake/AuditSqlGrammar.cmake"],
       "tests": ["tools/sql_grammar_audit/main.cpp", "cmake/VerifySqlGrammar.cmake", "cmake/AuditSqlGrammar.cmake"],
-      "evidence": ["GFS-EVID-ISO-GRAMMAR-20261129"],
-      "verification_scope": "Local ASan/UBSan reader regressions, pinned SHA-256/size validation including a same-length single-byte negative case, exact ISO source inventory and identical reports from repeated audit processes. This proves no SQL semantic or full-parser conformance.",
+      "evidence": ["GFS-EVID-ISO-GRAMMAR-20261129", "GFS-EVID-INDEX-GRAMMAR-COLUMNS-20261129"],
+      "verification_scope": "Local ASan/UBSan reader regressions, pinned SHA-256/size validation including a same-length single-byte negative case, exact ISO source inventory and identical reports from repeated audit processes. Structural import reproduced 15265 IR nodes across independent paths and preserved the existing audit bytes. This proves no SQL semantic or full-parser conformance.",
       "residual_risk": "Application of 2026 corrections to these source bytes is unverified; textual-rule markers, semantic lowering, XML-to-parser equivalence, generated AST and full SQL semantics remain unresolved. A successful source audit is not SQL conformance."
     },
     {
@@ -515,6 +515,15 @@
   ],
   "evidence": [
     {
+      "id": "GFS-EVID-INDEX-GRAMMAR-COLUMNS-20261129",
+      "path": "engineering/evidence/roadmap-index-grammar-columns-2026-11-29/README.md",
+      "platform": "macOS 27.2.1 (26B131) arm64, Apple M4, APFS, Apple Clang 21.0.0, C++23",
+      "command": "Native Debug ASan/UBSan and separate TSan campaigns, installed CMake consumer, two-way Release v2 reopen and matched Release column pruning probe",
+      "scope": "local",
+      "result": "passed",
+      "note": "Source b6e1b544136147368a31b9029519d250132fcfff passed 46 ASan/UBSan tests, six TSan tests, installed consumer and symmetric v2 compatibility. Branch and leaf lookup passed with one buffer frame on reopen. Reproduced 15265 official IR nodes. Seven Release pairs at 50000 rows measured 4.152 ms to 0.00249 ms for the excluded borrowed query, and 1.800 ms to 1.973 ms in-memory consolidation."
+    },
+    {
       "id": "GFS-EVID-ROW-BLOCKS-20261129",
       "path": "engineering/evidence/row-blocks-local-2026-11-29/README.md",
       "platform": "macOS 27.2.1 (26B131) arm64, Apple M4, APFS, Apple Clang 21.0.0, C++23, SQLite 3.54.1",
@@ -539,7 +548,7 @@
       "command": "Paired Release glifistore_sqlite_comparison for bulk inserts and point updates, native Debug ASan/UBSan and TSan, and installed CMake consumer",
       "scope": "local",
       "result": "passed",
-      "note": "Source 3e53d45320e32839f27509df48c1b9f1b4a729cc passed 45 ASan/UBSan tests, six TSan checks and the installed consumer. At 50000 rows, file bulk insert fell 615.573 to 49.942 ms, with paired SQLite at 29.013 ms. Point commit fell 19.708 to 15.750 ms with four logical sync requests. The fault campaign verified exact replay and sole-root preservation."
+      "note": "Source 3e53d45320e32839f27509df48c1b9f1b4a729cc passed 45 ASan/UBSan tests, six TSan checks and the installed consumer. At 50000 rows, file bulk insert fell 615.573 to 49.942 ms, with paired SQLite at 29.013 ms. Point commit fell 19.708 to 15.750 ms with four logical sync requests. The fault campaign verified exact replay and sole-root preservation. Raw observations are archived at published fc6fe3610fe4b1248f47fc7506186d3fe24a884e."
     },
     {
       "id": "GFS-EVID-FIXED-POINT-20261129",

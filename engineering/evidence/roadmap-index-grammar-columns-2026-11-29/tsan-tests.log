@@ -1,0 +1,23 @@
+Test project /tmp/glifistore-roadmap.WAa1Gayd/build
+    Start  7: engine
+1/6 Test  #7: engine ...........................   Passed    3.75 sec
+    Start  8: catalog
+2/6 Test  #8: catalog ..........................   Passed    0.57 sec
+    Start  9: concurrency
+3/6 Test  #9: concurrency ......................   Passed    0.40 sec
+    Start 10: publication
+4/6 Test #10: publication ......................   Passed    0.56 sec
+    Start 11: parallel
+5/6 Test #11: parallel .........................   Passed    0.65 sec
+    Start 28: concurrent_writer
+6/6 Test #28: concurrent_writer ................   Passed    2.07 sec
+
+100% tests passed out of 6
+
+Label Time Summary:
+concurrency    =   8.00 sec*proc (6 tests)
+integration    =   2.07 sec*proc (1 test)
+quick          =   8.00 sec*proc (6 tests)
+unit           =   0.57 sec*proc (1 test)
+
+Total Test time (real) =   8.00 sec

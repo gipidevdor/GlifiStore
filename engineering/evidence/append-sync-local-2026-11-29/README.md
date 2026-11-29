@@ -5,7 +5,9 @@ Baseline `4b10974a105732bb0248c6c1b53dd476e1778107`. Optimized source
 candidate with detached INSERT rows and combine main data with first-root
 synchronization under the existing v2 WAL. [Source hashes](SOURCE_SHA256SUMS)
 
-## Native comparison
+## Historical paired native measurements
+
+The benchmark results are preserved at their publication revision. [Archived files](https://github.com/gipidevdor/GlifiStore/tree/fc6fe3610fe4b1248f47fc7506186d3fe24a884e/engineering/evidence/append-sync-local-2026-11-29)
 
 Apple M4, macOS 27.2.1 (26B131), APFS, Apple Clang 21.0.0, C++23, CMake 4.5.0,
 Ninja and SQLite 3.54.1. Both native builds used Release `-O3 -DNDEBUG`.
@@ -30,7 +32,7 @@ TRUNCATE checkpoint in file mode. The staged point workload reports execution,
 commit and SQLite checkpoint separately. Effective SQLite settings include WAL,
 `synchronous=FULL`, `fullfsync=ON`, `checkpoint_fullfsync=ON` and disabled automatic
 checkpointing. Every file sample verified its reopened data.
-[Summary](performance-summary.json) · [50,000-row baseline](baseline-bulk-file-50000.jsonl) · [50,000-row optimized](optimized-bulk-file-50000.jsonl)
+[Summary](https://github.com/gipidevdor/GlifiStore/blob/fc6fe3610fe4b1248f47fc7506186d3fe24a884e/engineering/evidence/append-sync-local-2026-11-29/performance-summary.json) · [50,000-row baseline](https://github.com/gipidevdor/GlifiStore/blob/fc6fe3610fe4b1248f47fc7506186d3fe24a884e/engineering/evidence/append-sync-local-2026-11-29/baseline-bulk-file-50000.jsonl) · [50,000-row optimized](https://github.com/gipidevdor/GlifiStore/blob/fc6fe3610fe4b1248f47fc7506186d3fe24a884e/engineering/evidence/append-sync-local-2026-11-29/optimized-bulk-file-50000.jsonl)
 
 | Workload | GlifiStore baseline (ms) | GlifiStore optimized (ms) | SQLite paired (ms) |
 | --- | ---: | ---: | ---: |
@@ -46,7 +48,7 @@ staging. Its commit phase reflects the reduced synchronization sequence.
 Sync counts describe logical requests, and the campaign does not qualify
 device behavior under power loss. At 50,000 bulk-insert rows the mixed
 process peak RSS was 65.56 MiB before and 17.84 MiB after. Each process
-ran both engines, including setup and verification. [Mixed-process RSS](mixed-process-rss.csv)
+ran both engines, including setup and verification. [Mixed-process RSS](https://github.com/gipidevdor/GlifiStore/blob/fc6fe3610fe4b1248f47fc7506186d3fe24a884e/engineering/evidence/append-sync-local-2026-11-29/mixed-process-rss.csv)
 
 ## Native verification
 
