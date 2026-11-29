@@ -7,6 +7,8 @@ verification limits before depending on a behavior or database format.
 
 - [Project overview](../README.md)
 - [Build, presets and installed-package example](development/building.md)
+- [Published C++ API](https://gipidevdor.github.io/GlifiStore/) and
+  [GitHub publication configuration](development/github-publication.md)
 - [Contributing](../CONTRIBUTING.md) and [C++23 code style](development/code-style.md)
 - [Support and reporting](../SUPPORT.md)
 

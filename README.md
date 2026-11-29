@@ -12,7 +12,7 @@ Written in C++23. Designed to run inside your application.
 [![Native verification](https://github.com/gipidevdor/GlifiStore/actions/workflows/native.yml/badge.svg?branch=main)](https://github.com/gipidevdor/GlifiStore/actions/workflows/native.yml)
 [![License: BSD 3-Clause](https://img.shields.io/badge/License-BSD_3--Clause-blue.svg)](LICENSE)
 
-[Architecture](docs/architecture.md) · [Roadmap](docs/roadmap.md) · [Verification status](docs/status.md)
+[C++ documentation](https://gipidevdor.github.io/GlifiStore/) · [Architecture](docs/architecture.md) · [Roadmap](docs/roadmap.md) · [Verification status](docs/status.md)
 
 </div>
 

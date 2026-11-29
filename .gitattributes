@@ -3,3 +3,13 @@
 *.hpp text diff=cpp
 *.gsdb binary
 *.wal binary
+
+# The language bar describes the native implementation; keep build and
+# documentation support files available with their normal syntax highlighting.
+CMakeLists.txt linguist-detectable=false
+*.cmake linguist-detectable=false
+*.cmake.in linguist-detectable=false
+*.sh linguist-detectable=false
+docs/** linguist-documentation
+engineering/** linguist-documentation
+grammar/** linguist-documentation

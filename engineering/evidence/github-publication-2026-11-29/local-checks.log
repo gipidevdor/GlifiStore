@@ -1,0 +1,11 @@
+cmake version 4.5.0
+
+CMake suite maintained and supported by Kitware (kitware.com/cmake).
+1.18.0
+1.7.12
+installed from Homebrew
+built with go1.27.1 compiler for darwin/arm64
+-- Checked 36 native source files with clang-format 21.1.8 (write)
+-- Checked 36 native source files with clang-format 21.1.8 (check)
+1.18.0
+-- Current README and public C++ API generated in /private/tmp/glifistore-publication.Ix1Hy0/build/pages

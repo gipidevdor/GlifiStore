@@ -1,0 +1,23 @@
+# Configured by scripts/build-pages.cmake. Publish only current public headers.
+PROJECT_NAME           = GlifiStore
+PROJECT_BRIEF          = "C++23 embedded relational HTAP database · Architectural prototype"
+OUTPUT_DIRECTORY       = "@PAGES_OUTPUT@"
+INPUT                  = "@PAGES_MAINPAGE@" "@ROOT@/include"
+USE_MDFILE_AS_MAINPAGE  = "@PAGES_MAINPAGE@"
+FILE_PATTERNS          = *.hpp *.md
+RECURSIVE              = YES
+STRIP_FROM_PATH        = "@ROOT@/include" "@PAGES_WORK@"
+EXTRACT_ALL            = YES
+EXTRACT_PRIVATE        = NO
+EXTRACT_STATIC         = NO
+FULL_PATH_NAMES        = NO
+SOURCE_BROWSER         = YES
+GENERATE_HTML          = YES
+HTML_OUTPUT            = .
+GENERATE_TREEVIEW      = YES
+GENERATE_LATEX         = NO
+HAVE_DOT               = NO
+QUIET                  = YES
+WARNINGS               = YES
+WARN_IF_UNDOCUMENTED   = NO
+WARN_AS_ERROR          = YES
