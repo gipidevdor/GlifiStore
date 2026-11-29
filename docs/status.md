@@ -20,6 +20,7 @@ GlifiStore is an architectural prototype. Certification: none. DAL: unassigned.
 | GFS-HTAP-001 | Manual row-delta/immutable-column snapshot visibility | locally_verified |
 | GFS-OPT-001 | Measured optimizer, indexes and portable SIMD execution | planned |
 | GFS-MACOS-001 | Complete functional relational HTAP product on macOS | planned |
+| GFS-REPO-001 | Contributor guidance and reproducible installed-package verification | locally_verified |
 | GFS-ASSURE-001 | C++23 traceability metadata validation and scoped evidence | locally_verified |
 
 ## Gates
@@ -39,5 +40,6 @@ GlifiStore is an architectural prototype. Certification: none. DAL: unassigned.
 
 ## Evidence
 
+- **GFS-EVID-REPO-20261129** passed on macOS 27.2.1 (26B131) arm64; Apple clang 21.0.0; C++23; CMake 4.5.0; Unix Makefiles; sanitizer Debug and Release; [record](../engineering/evidence/repository-foundation-2026-11-29/README.md).
 - **GFS-EVID-MACOS-FIRST-20261129** failed on macOS 27.2.1 (26B131) arm64; Apple clang 21.0.0; C++23; CMake 4.5.0; Ninja Debug; ASan+UBSan; [record](../engineering/evidence/macos-local-2026-11-29/tests-first.log).
 - **GFS-EVID-MACOS-20261129** passed on macOS 27.2.1 (26B131) arm64; Apple clang 21.0.0; C++23; CMake 4.5.0; Ninja Debug; ASan+UBSan; [record](../engineering/evidence/macos-local-2026-11-29/README.md).

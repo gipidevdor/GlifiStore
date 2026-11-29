@@ -1,5 +1,6 @@
 /build/
 /.tools/
+/CMakeUserPresets.json
 /.DS_Store
 *.gsdb
 *.gsdb.wal

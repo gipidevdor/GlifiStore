@@ -9,6 +9,9 @@ Written in C++23. Designed to run inside your application.
 
 **C++23 · Embedded · Relational · HTAP**
 
+[![Native verification](https://github.com/gipidevdor/GlifiStore/actions/workflows/native.yml/badge.svg?branch=main)](https://github.com/gipidevdor/GlifiStore/actions/workflows/native.yml)
+[![License: BSD 3-Clause](https://img.shields.io/badge/License-BSD_3--Clause-blue.svg)](LICENSE)
+
 [Architecture](docs/architecture.md) · [Roadmap](docs/roadmap.md) · [Verification status](docs/status.md)
 
 </div>
@@ -94,9 +97,25 @@ ctest --test-dir build --output-on-failure
 No external runtime libraries are required beyond the C++ runtime and operating
 system APIs.
 
+The [build guide](docs/development/building.md) covers CMake presets, sanitizers,
+installation and a [standalone C++23 example](examples/quickstart/).
+
+## Participate
+
+Read the [contribution guide](CONTRIBUTING.md) to build, test and propose changes.
+Use the [issue forms](https://github.com/gipidevdor/GlifiStore/issues/new/choose) for
+reproducible bugs and feature proposals, and the [support guide](SUPPORT.md) for
+questions. Report suspected vulnerabilities through the private channel in
+[SECURITY.md](SECURITY.md).
+
+Project decisions and maintainer responsibilities are described in
+[governance](GOVERNANCE.md). Participation follows the [code of conduct](CODE_OF_CONDUCT.md).
+See the [changelog](CHANGELOG.md), [release process](docs/development/releases.md)
+and [documentation index](docs/README.md) for the wider project context.
+
 ---
 
 [Architecture](docs/architecture.md) · [API and transactions](docs/spec/client-semantics-v1.md) ·
-[`.gsdb` format](docs/spec/storage-v1.md) · [Contributing](docs/development/code-style.md)
+[`.gsdb` format](docs/spec/storage-v1.md) · [Contributing](CONTRIBUTING.md)
 
 Licensed under [BSD 3-Clause](LICENSE).

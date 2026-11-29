@@ -1,0 +1,37 @@
+# Documentation
+
+GlifiStore is an architectural prototype. Read the current specifications and
+verification limits before depending on a behavior or database format.
+
+## Start here
+
+- [Project overview](../README.md)
+- [Build, presets and installed-package example](development/building.md)
+- [Contributing](../CONTRIBUTING.md) and [C++23 code style](development/code-style.md)
+- [Support and reporting](../SUPPORT.md)
+
+## Design and contracts
+
+- [Architecture](architecture.md): target design and executable baseline.
+- [C++ API, SQL subset and transaction semantics](spec/client-semantics-v1.md)
+- [Experimental snapshot/WAL format](spec/storage-v1.md)
+- [Independent Foundation pager and buffer pool](spec/pager-foundation.md)
+- [Exact decimal and Gregorian UTC scalar values](spec/scalars-v1.md)
+- [ADR 0001: relational HTAP reset](adr/0001-relational-htap-reset.md)
+- [Template for new architectural decisions](adr/template.md)
+
+## Planning and evidence
+
+- [Roadmap](roadmap.md): planned milestones and acceptance criteria.
+- [Assurance approach](assurance.md): requirements, evidence and claim limits.
+- [Generated verification status](status.md): requirements, gates and residual risks.
+- [Machine-readable project record](../engineering/project.json)
+- [Retained verification campaigns](../engineering/evidence/)
+- [Changelog](../CHANGELOG.md) and [release process](development/releases.md)
+
+## Project policies
+
+- [Governance and maintainership](../GOVERNANCE.md)
+- [Code of conduct](../CODE_OF_CONDUCT.md)
+- [Security reporting and review boundaries](../SECURITY.md)
+- [BSD 3-Clause license](../LICENSE)

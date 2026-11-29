@@ -1,0 +1,29 @@
+name: Question
+description: Ask about the prototype, supported behavior, or development workflow.
+title: "[Question]: "
+labels: [question]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Read [SUPPORT.md](https://github.com/gipidevdor/GlifiStore/blob/main/SUPPORT.md) and the [current verification status](https://github.com/gipidevdor/GlifiStore/blob/main/docs/status.md) first. Responses depend on maintainer availability.
+        Use the bug form for reproducible incorrect behavior and the feature form for new capabilities. Follow [SECURITY.md](https://github.com/gipidevdor/GlifiStore/blob/main/SECURITY.md) for suspected vulnerabilities.
+  - type: textarea
+    id: question
+    attributes:
+      label: Question and context
+      description: Describe what you are trying to understand or accomplish. Remove secrets and private data from examples.
+    validations:
+      required: true
+  - type: textarea
+    id: attempted
+    attributes:
+      label: What have you checked or tried?
+      description: Link relevant documentation or issues and include a small example or command where useful.
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: Revision and environment
+      description: For build or API questions, include the commit SHA, OS, architecture, compiler, CMake version, and relevant flags.

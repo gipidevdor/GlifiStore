@@ -1,0 +1,51 @@
+name: Bug report
+description: Report incorrect behavior with a reproducible case.
+title: "[Bug]: "
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        GlifiStore is an architectural prototype. Check the [supported SQL and API](https://github.com/gipidevdor/GlifiStore/blob/main/docs/spec/client-semantics-v1.md) and [known limitations](https://github.com/gipidevdor/GlifiStore/blob/main/docs/status.md) first.
+        For suspected vulnerabilities, follow [SECURITY.md](https://github.com/gipidevdor/GlifiStore/blob/main/SECURITY.md) instead of posting details here. Remove secrets and private database contents from all examples and logs.
+  - type: input
+    id: revision
+    attributes:
+      label: Revision
+      description: Commit SHA or release tag, including any local modifications.
+      placeholder: Output of git rev-parse HEAD
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: Build and runtime environment
+      description: OS and version, CPU architecture, compiler and standard library, CMake version, build type, sanitizer settings, and relevant configure flags.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Minimal reproduction
+      description: Provide a small SQL or C++ example and exact commands. For persistence problems, include the open, commit, close, and reopen sequence using synthetic data.
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: Expected and observed behavior
+      description: Include the expected result, actual result or error, and whether the issue reproduces consistently.
+    validations:
+      required: true
+  - type: textarea
+    id: evidence
+    attributes:
+      label: Logs and diagnostics
+      description: Include relevant CTest output, sanitizer diagnostics, or a backtrace. Keep inputs and log sizes bounded.
+      render: text
+  - type: textarea
+    id: traceability
+    attributes:
+      label: Related specification or requirement
+      description: If known, link a contract, requirement ID, existing issue, or regression commit. This field is optional.

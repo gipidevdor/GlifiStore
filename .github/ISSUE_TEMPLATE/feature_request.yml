@@ -1,0 +1,36 @@
+name: Feature request
+description: Propose a capability, tooling improvement, or documentation change.
+title: "[Feature]: "
+labels: [enhancement]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Read the [architecture](https://github.com/gipidevdor/GlifiStore/blob/main/docs/architecture.md) and [roadmap](https://github.com/gipidevdor/GlifiStore/blob/main/docs/roadmap.md) before proposing a feature. Planned work is not a commitment to a delivery date.
+        For usage questions, see [SUPPORT.md](https://github.com/gipidevdor/GlifiStore/blob/main/SUPPORT.md).
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or use case
+      description: Describe the concrete workload or contributor problem and why current behavior is insufficient.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed behavior
+      description: Give a small SQL, API, tooling, or documentation example where useful. Identify affected interfaces and compatibility expectations.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+      description: Include existing workarounds and the tradeoffs of other approaches.
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: Acceptance and verification
+      description: Describe observable success, tests, resource bounds, and any persistence, commit, snapshot, or recovery risks. Link roadmap phases or requirement IDs if known.
+    validations:
+      required: true

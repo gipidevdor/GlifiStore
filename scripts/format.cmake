@@ -13,7 +13,7 @@ if(NOT STATUS EQUAL 0 OR NOT VERSION_RESULT MATCHES "version ${REQUIRED_VERSION}
     message(FATAL_ERROR "clang-format ${REQUIRED_VERSION} is required; found: ${VERSION_RESULT}")
 endif()
 set(SOURCES)
-foreach(DIRECTORY IN ITEMS include src tests tools cli benchmarks fuzzing)
+foreach(DIRECTORY IN ITEMS include src tests tools cli examples benchmarks fuzzing)
     file(GLOB_RECURSE DIRECTORY_SOURCES LIST_DIRECTORIES false
         "${ROOT}/${DIRECTORY}/*.hpp" "${ROOT}/${DIRECTORY}/*.h"
         "${ROOT}/${DIRECTORY}/*.cpp" "${ROOT}/${DIRECTORY}/*.cc"

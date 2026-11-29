@@ -1,27 +1,72 @@
 name: Native macOS prototype
-on: [push, pull_request]
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
 permissions:
   contents: read
+
+concurrency:
+  group: native-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
 jobs:
   macos:
+    name: macOS / C++23 / ASan + UBSan
     runs-on: macos-latest
+    timeout-minutes: 20
+    env:
+      ASAN_OPTIONS: halt_on_error=1
+      UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
     steps:
-      - uses: actions/checkout@v4
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Record verification environment
+        run: |
+          mkdir -p build/verification
+          {
+            git rev-parse HEAD
+            uname -a
+            sw_vers
+            clang++ --version
+            cmake --version
+            echo "Runner image: ${ImageOS:-unknown} ${ImageVersion:-unknown}"
+          } | tee build/verification/environment.log
       - name: Install pinned formatter
         run: |
           python3 -m venv "${RUNNER_TEMP}/glifistore-format"
-          "${RUNNER_TEMP}/glifistore-format/bin/pip" install "clang-format==$(cat .clang-format-version)"
+          "${RUNNER_TEMP}/glifistore-format/bin/pip" install --disable-pip-version-check "clang-format==$(cat .clang-format-version)"
       - name: Check native layout
-        run: CLANG_FORMAT="${RUNNER_TEMP}/glifistore-format/bin/clang-format" ./scripts/dev.sh format-check
+        run: |
+          CLANG_FORMAT="${RUNNER_TEMP}/glifistore-format/bin/clang-format" ./scripts/dev.sh format-check 2>&1 | tee build/verification/format.log
       - name: Configure C++23
-        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug -DGLIFISTORE_SANITIZERS=ON
+        run: |
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug -DBUILD_TESTING=ON -DGLIFISTORE_SANITIZERS=ON 2>&1 | tee build/verification/configure.log
       - name: Build
-        run: cmake --build build --parallel 3
-      - name: Verify
-        run: ctest --test-dir build --output-on-failure
+        run: cmake --build build --parallel 3 2>&1 | tee build/verification/build.log
+      - name: Verify native tests and assurance metadata
+        run: |
+          ctest --test-dir build --output-on-failure --parallel 2 --timeout 120 --no-tests=error 2>&1 | tee build/verification/tests.log
+      - name: Verify installed package and C++ consumer
+        run: |
+          cmake -DBUILD_DIR=build -P scripts/verify-install.cmake 2>&1 | tee build/verification/install-consumer.log
       - name: Retain verification logs
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: macos-verification-log
-          path: build/Testing/Temporary/
+          name: macos-verification-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            build/verification/*.log
+            build/Testing/Temporary/LastTest.log
+            build/Testing/Temporary/LastTestsFailed.log
+          if-no-files-found: warn
+          retention-days: 14
