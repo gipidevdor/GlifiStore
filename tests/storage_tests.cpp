@@ -1,6 +1,7 @@
 #include "glifistore/storage/snapshot_file.hpp"
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -13,6 +14,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -162,6 +164,20 @@ void round_trip_and_exclusive_lock(const Scratch& scratch) {
     database.reset();
     auto raw = read_file(path);
     require(load(raw, 40, 4) == 0xe3069283U, "CRC32C standard check vector");
+    // Construct the v1 root independently of the production width/offset codecs.
+    std::vector<std::byte> expected_header(static_cast<std::size_t>(kPageBytes));
+    const auto main_magic = bytes("GLIFR001");
+    std::copy(main_magic.begin(), main_magic.end(), expected_header.begin());
+    store(expected_header, 8, 1, 4);
+    store(expected_header, 12, kPageBytes, 4);
+    store(expected_header, 16, 1);
+    store(expected_header, 24, 2 * kPageBytes);
+    store(expected_header, 32, first.size());
+    store(expected_header, 40, checksum(first), 4);
+    std::copy(raw.begin() + 48, raw.begin() + 64, expected_header.begin() + 48);
+    store(expected_header, 44, checksum(expected_header), 4);
+    require(std::equal(expected_header.begin(), expected_header.end(), raw.begin()),
+            "root encoding stays byte-compatible with the independent v1 layout");
     require(std::equal(raw.begin(), raw.begin() + kPageBytes, raw.begin() + kPageBytes),
             "acknowledged superblocks mirror the same root");
     require(std::filesystem::file_size(wal_path(path)) == 0, "successful checkpoint clears WAL");
@@ -319,6 +335,43 @@ void generation_overflow_is_rejected(const Scratch& scratch) {
     require(!result && result.error().code == ErrorCode::conflict, "generation wrap is rejected");
 }
 
+void checksum_valid_extent_boundaries(const Scratch& scratch) {
+    const auto path = scratch.path("extent-boundaries");
+    {
+        auto file = take(SnapshotFile::open(path));
+        success(file->commit(bytes("bounded payload"), 1));
+    }
+    const auto baseline = read_file(path);
+    constexpr std::uint64_t maximum_file = 1024 * 1024 * 1024;
+    constexpr std::uint64_t maximum_payload = 64 * 1024 * 1024;
+    const std::array<std::pair<std::uint64_t, std::uint64_t>, 9> invalid_extents{
+        {{0, 15},
+         {2 * kPageBytes - 1, 15},
+         {2 * kPageBytes + 1, 15},
+         {maximum_file + kPageBytes, 15},
+         {std::numeric_limits<std::uint64_t>::max() - (kPageBytes - 1), 15},
+         {2 * kPageBytes, maximum_payload + 1},
+         {maximum_file, 1},
+         {2 * kPageBytes, std::numeric_limits<std::uint64_t>::max()},
+         {3 * kPageBytes, 15}}};
+    for (const auto& [offset, length] : invalid_extents) {
+        auto malformed = baseline;
+        for (std::size_t slot = 0; slot < 2; ++slot) {
+            auto header = std::span(malformed).subspan(slot * kPageBytes, kPageBytes);
+            store(header, 24, offset);
+            store(header, 32, length);
+            store(header, 44, 0, 4);
+            store(header, 44, checksum(header), 4);
+        }
+        write_file(path, malformed);
+        const auto opened = SnapshotFile::open(path);
+        require(!opened && opened.error().code == ErrorCode::corruption,
+                "valid-CRC invalid extent must reject before unsafe indexing or allocation");
+        require(read_file(path) == malformed && std::filesystem::file_size(wal_path(path)) == 0,
+                "rejected extent preserves main evidence and the empty WAL");
+    }
+}
+
 } // namespace
 
 int main() {
@@ -332,6 +385,7 @@ int main() {
         foreign_or_divergent_wal_fails_closed(scratch);
         malformed_main_files_and_limits(scratch);
         generation_overflow_is_rejected(scratch);
+        checksum_valid_extent_boundaries(scratch);
         std::cout << "storage tests passed\n";
         return 0;
     } catch (const std::exception& exception) {

@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <limits>
 #include <memory>
 #include <optional>
@@ -49,10 +50,7 @@ class Writer {
             fail("catalog text exceeds 1 MiB limit", ErrorCode::limit);
         }
         integer(value.size(), 4);
-        reserve(value.size());
-        for (const auto character : value) {
-            output_.push_back(static_cast<std::byte>(static_cast<unsigned char>(character)));
-        }
+        bytes(std::as_bytes(std::span(value)));
     }
 
     void value(const Value& value) {
@@ -97,16 +95,21 @@ class Reader {
     }
 
     std::string text(bool name = false) {
-        const auto bytes = integer(4);
-        if (bytes > kMaxTextBytes || (name && bytes == 0)) {
+        const auto length = integer(4);
+        if (length > kMaxTextBytes || (name && length == 0)) {
             fail("invalid catalog text length");
         }
-        require(static_cast<std::size_t>(bytes));
+        const auto count = static_cast<std::size_t>(length);
+        require(count);
+        const auto encoded = input_.subspan(cursor_, count);
+        cursor_ += count;
         std::string value;
-        value.reserve(static_cast<std::size_t>(bytes));
-        for (std::size_t index = 0; index < bytes; ++index) {
-            value += static_cast<char>(std::to_integer<unsigned char>(input_[cursor_++]));
-        }
+        value.resize_and_overwrite(count, [encoded](char* destination, std::size_t size) noexcept {
+            if (size != 0) {
+                std::memcpy(destination, encoded.data(), size);
+            }
+            return size;
+        });
         return value;
     }
 
@@ -173,7 +176,7 @@ std::optional<std::size_t> check_schema(const Table& table) {
         static_cast<std::uint8_t>(table.storage) > static_cast<std::uint8_t>(StorageMode::hybrid)) {
         fail("invalid catalog schema or storage mode");
     }
-    std::set<std::string> names;
+    std::set<std::string_view> names;
     std::optional<std::size_t> primary;
     for (std::size_t index = 0; index < table.columns.size(); ++index) {
         const auto& column = table.columns[index];
@@ -190,6 +193,16 @@ std::optional<std::size_t> check_schema(const Table& table) {
         }
     }
     return primary;
+}
+
+std::size_t minimum_row_bytes(std::span<const Column> columns) {
+    // Called only after check_schema validates every type index and the column count.
+    constexpr std::array<std::size_t, 4> minimum_non_null_bytes{9, 9, 5, 2};
+    std::size_t bytes = 0;
+    for (const auto& column : columns) {
+        bytes += column.nullable ? 1 : minimum_non_null_bytes[static_cast<std::size_t>(column.type)];
+    }
+    return bytes;
 }
 
 void account_cells(std::size_t rows, std::size_t columns, std::size_t& total_cells) {
@@ -314,16 +327,22 @@ void check_key(std::unordered_set<Value>& keys, const Value& value) {
                 table.columns.push_back(std::move(column));
             }
             const auto primary = check_schema(table);
+            const auto row_bytes = minimum_row_bytes(table.columns);
+            if (row_bytes == 0) {
+                fail("invalid minimum catalog row width");
+            }
             std::unordered_set<Value> keys;
             const auto base_rows = reader.integer(8);
             if (base_rows > kMaxRows || (base_rows != 0 && table.storage == StorageMode::row)) {
                 fail("invalid base column segment size");
             }
             account_cells(static_cast<std::size_t>(base_rows), table.columns.size(), total_cells);
-            if (base_rows > reader.remaining() / table.columns.size()) {
-                fail("truncated base column segment");
-            }
+            constexpr std::size_t delta_count_bytes = 8;
             if (base_rows != 0) {
+                if (reader.remaining() < delta_count_bytes ||
+                    base_rows > (reader.remaining() - delta_count_bytes) / row_bytes) {
+                    fail("truncated base column segment");
+                }
                 auto segment = std::make_shared<ColumnSegment>();
                 segment->row_count = static_cast<std::size_t>(base_rows);
                 segment->columns.resize(table.columns.size());
@@ -340,12 +359,12 @@ void check_key(std::unordered_set<Value>& keys, const Value& value) {
                 }
                 table.base = std::move(segment);
             }
-            const auto delta_rows = reader.integer(8);
+            const auto delta_rows = reader.integer(delta_count_bytes);
             if (delta_rows > kMaxRows - base_rows) {
                 fail("invalid delta record count");
             }
             account_cells(static_cast<std::size_t>(delta_rows), table.columns.size(), total_cells);
-            if (delta_rows > reader.remaining() / table.columns.size()) {
+            if (delta_rows > reader.remaining() / row_bytes) {
                 fail("truncated delta records");
             }
             table.delta.reserve(static_cast<std::size_t>(delta_rows));

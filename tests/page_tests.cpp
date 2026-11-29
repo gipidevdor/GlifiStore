@@ -10,6 +10,7 @@
 #include <fstream>
 #include <iostream>
 #include <optional>
+#include <span>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -93,8 +94,25 @@ void pager_sizes_allocation_and_reopen(const Scratch& scratch) {
         data.back() = std::byte{0x79};
         success(file->write(second, data));
         success(file->sync());
+        constexpr auto sentinel = std::byte{0xE1};
+        std::vector<std::byte> borrowed(page_bytes + 1, sentinel);
+        auto destination = std::span{borrowed}.first(page_bytes);
+        const auto short_read = file->read_into(second, destination.first(page_bytes - 1));
+        const auto long_read = file->read_into(second, borrowed);
+        require(!short_read && short_read.error().code == ErrorCode::invalid_argument && !long_read &&
+                    long_read.error().code == ErrorCode::invalid_argument,
+                "borrowed read enforces exact page extent");
+        require(std::ranges::all_of(borrowed, [](std::byte byte) { return byte == sentinel; }),
+                "rejected extent does not touch destination");
+        success(file->read_into(second, destination));
+        require(std::ranges::equal(destination, data) && borrowed.back() == sentinel,
+                "borrowed read returns exact page bytes within its span");
         success(file->deallocate(first));
         require(!file->read(first), "freed page is inaccessible");
+        const auto freed = file->read_into(first, destination);
+        require(!freed && freed.error().code == ErrorCode::invalid_argument &&
+                    std::ranges::equal(destination, data),
+                "rejected borrowed read of freed page preserves destination");
         require(take(file->allocate()) == first, "free page is reused");
         file.reset();
         file = take(PageFile::open(path, page_bytes, 3));
@@ -167,6 +185,102 @@ void pool_pins_eviction_flush_and_lifetime(const Scratch& scratch) {
     require(take(file->read(three))[0] == std::byte{0x33}, "flushed buffered data survives reopen");
 }
 
+void rejected_miss_preserves_dirty_victim(const Scratch& scratch) {
+    const auto path = scratch.path("staged-replacement");
+    auto file = take(PageFile::open(path, 4096, 2));
+    const auto one = take(file->allocate());
+    auto pool = take(BufferPool::create(file, 1));
+    const std::vector<std::byte> zero(file->page_bytes());
+    auto expected_first = zero;
+    auto expected_second = zero;
+    expected_first.front() = std::byte{0x31};
+    expected_first.back() = std::byte{0x32};
+    {
+        auto pin = take(pool->pin(one));
+        std::ranges::copy(expected_first, pin.mutable_bytes().begin());
+    }
+    auto missing = pool->pin(2);
+    require(!missing && missing.error().code == ErrorCode::invalid_argument,
+            "rejected an unallocated replacement");
+    require(take(file->read(one)) == zero, "rejected replacement did not write the dirty victim");
+    {
+        const auto pin = take(pool->pin(one));
+        require(std::ranges::equal(pin.bytes(), expected_first),
+                "dirty cached bytes survived the failed miss");
+    }
+    const auto two = take(file->allocate());
+    require(two == 2, "allocate the previously rejected page");
+    for (unsigned ordinal = 1; ordinal <= 12; ++ordinal) {
+        const bool first = ordinal % 2 == 0;
+        auto& expected = first ? expected_first : expected_second;
+        auto pin = take(pool->pin(first ? one : two));
+        require(std::ranges::equal(pin.bytes(), expected),
+                "staged replacement loads the exact selected page");
+        std::ranges::fill(expected, static_cast<std::byte>(ordinal));
+        expected.back() = static_cast<std::byte>(ordinal + 12);
+        std::ranges::copy(expected, pin.mutable_bytes().begin());
+    }
+    success(pool->flush());
+    pool.reset();
+    file.reset();
+    file = take(PageFile::open(path, 4096, 2));
+    require(take(file->read(one)) == expected_first && take(file->read(two)) == expected_second,
+            "both repeatedly staged pages survive flush and reopen");
+}
+
+void corrupt_staged_read_preserves_disk_victim(const Scratch& scratch) {
+    const auto path = scratch.path("corrupt-staged-read");
+    auto file = take(PageFile::open(path, 4096, 2));
+    const auto one = take(file->allocate());
+    const auto two = take(file->allocate());
+    const std::vector<std::byte> zero(file->page_bytes());
+    file.reset();
+    {
+        std::fstream stream{path, std::ios::binary | std::ios::in | std::ios::out};
+        stream.seekp(32768 + (32 + 4096) + 32);
+        stream.put('x');
+        require(stream.good(), "damage the second page payload");
+    }
+    file = take(PageFile::open(path, 4096, 2));
+    auto pool = take(BufferPool::create(file, 1));
+    {
+        auto pin = take(pool->pin(one));
+        pin.mutable_bytes().front() = std::byte{0x79};
+    }
+    auto damaged = pool->pin(two);
+    require(!damaged && damaged.error().code == ErrorCode::corruption, "staging detects corrupted payload");
+    auto poisoned = pool->pin(one);
+    require(!poisoned && poisoned.error().code == ErrorCode::indeterminate,
+            "a failed staged checksum poisons the pool even on cached hits");
+    pool.reset();
+    file.reset();
+    file = take(PageFile::open(path, 4096, 2));
+    require(take(file->read(one)) == zero, "staging failure did not write the unrelated dirty page");
+}
+
+void corrupt_header_preserves_borrowed_buffer(const Scratch& scratch) {
+    const auto path = scratch.path("corrupt-header");
+    auto file = take(PageFile::open(path, 4096, 1));
+    const auto id = take(file->allocate());
+    file.reset();
+    {
+        std::fstream stream{path, std::ios::binary | std::ios::in | std::ios::out};
+        stream.seekp(32768);
+        stream.put('x');
+        require(stream.good(), "damage the test page header");
+    }
+    file = take(PageFile::open(path, 4096, 1));
+    constexpr auto sentinel = std::byte{0x42};
+    std::vector<std::byte> destination(file->page_bytes(), sentinel);
+    const auto damaged = file->read_into(id, destination);
+    require(!damaged && damaged.error().code == ErrorCode::corruption, "borrowed read validates the header");
+    const auto poisoned = file->read_into(id, destination);
+    require(!poisoned && poisoned.error().code == ErrorCode::indeterminate,
+            "borrowed read observes pager poison");
+    require(std::ranges::all_of(destination, [](std::byte byte) { return byte == sentinel; }),
+            "invalid header and poisoned rejection leave caller bytes untouched");
+}
+
 void corrupt_page_and_metadata_fail_closed(const Scratch& scratch) {
     const auto path = scratch.path("corrupt-page");
     auto file = take(PageFile::open(path, 4096, 2));
@@ -214,6 +328,9 @@ int main() {
         const Scratch scratch;
         pager_sizes_allocation_and_reopen(scratch);
         pool_pins_eviction_flush_and_lifetime(scratch);
+        rejected_miss_preserves_dirty_victim(scratch);
+        corrupt_staged_read_preserves_disk_victim(scratch);
+        corrupt_header_preserves_borrowed_buffer(scratch);
         corrupt_page_and_metadata_fail_closed(scratch);
         std::cout << "page and buffer tests passed\n";
         return 0;

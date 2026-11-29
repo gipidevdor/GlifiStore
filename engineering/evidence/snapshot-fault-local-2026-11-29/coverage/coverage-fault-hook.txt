@@ -1,0 +1,98 @@
+    1|       |#pragma once
+    2|       |
+    3|       |#ifndef GLIFISTORE_VFS_FAULT_TESTING
+    4|       |#error The private fault observer is available only in dedicated test variants
+    5|       |#endif
+    6|       |
+    7|       |#include "glifistore/error.hpp"
+    8|       |
+    9|       |#include <cassert>
+   10|       |#include <cstddef>
+   11|       |#include <cstdint>
+   12|       |#include <filesystem>
+   13|       |#include <utility>
+   14|       |
+   15|       |namespace glifistore::vfs::detail::testing {
+   16|       |
+   17|       |enum class Operation { write, resize, sync };
+   18|       |enum class Boundary { before, after, partial };
+   19|       |enum class Effect { proceed, fail_io, fail_no_space, write_prefix };
+   20|       |
+   21|       |struct Event {
+   22|       |    Operation operation;
+   23|       |    Boundary boundary;
+   24|       |    const std::filesystem::path& path;
+   25|       |    std::uint64_t offset;
+   26|       |    std::uint64_t requested;
+   27|       |    std::uint64_t completed;
+   28|       |};
+   29|       |
+   30|       |struct Decision {
+   31|       |    Effect effect = Effect::proceed;
+   32|       |    std::size_t prefix_bytes = 0;
+   33|       |};
+   34|       |
+   35|       |struct Observer {
+   36|       |    void* context;
+   37|       |    Decision (*callback)(void*, const Event&) noexcept;
+   38|       |};
+   39|       |
+   40|       |inline thread_local Observer* current_observer = nullptr;
+   41|       |inline thread_local bool dispatching = false;
+   42|       |
+   43|       |/// The thread-confined observer/context and all event path views must outlive dispatch.
+   44|       |/// Callbacks must not throw, reenter the VFS or change observer ownership.
+   45|       |class ObserverScope {
+   46|       |  public:
+   47|       |    explicit ObserverScope(Observer& observer) noexcept
+   48|    304|        : previous_(std::exchange(current_observer, &observer)) {
+   49|    304|        assert(!dispatching && observer.callback);
+  ------------------
+  |  Branch (49:9): [True: 304, False: 0]
+  |  Branch (49:9): [True: 304, False: 0]
+  |  Branch (49:9): [True: 0, False: 304]
+  ------------------
+   50|    304|    }
+   51|       |
+   52|    304|    ~ObserverScope() {
+   53|    304|        assert(!dispatching);
+  ------------------
+  |  Branch (53:9): [True: 0, False: 304]
+  ------------------
+   54|    304|        current_observer = previous_;
+   55|    304|    }
+   56|       |
+   57|       |    ObserverScope(const ObserverScope&) = delete;
+   58|       |    ObserverScope& operator=(const ObserverScope&) = delete;
+   59|       |
+   60|       |  private:
+   61|       |    Observer* previous_;
+   62|       |};
+   63|       |
+   64|  8.42k|[[nodiscard]] inline Decision observe(const Event& event) noexcept {
+   65|  8.42k|    if (!current_observer) {
+  ------------------
+  |  Branch (65:9): [True: 4.75k, False: 3.66k]
+  ------------------
+   66|  4.75k|        return {};
+   67|  4.75k|    }
+   68|  8.42k|    assert(!dispatching);
+  ------------------
+  |  Branch (68:5): [True: 0, False: 3.66k]
+  ------------------
+   69|  3.66k|    dispatching = true;
+   70|  3.66k|    const auto decision = current_observer->callback(current_observer->context, event);
+   71|  3.66k|    dispatching = false;
+   72|  3.66k|    return decision;
+   73|  3.66k|}
+   74|       |
+   75|    297|[[nodiscard]] inline Error injected_error(Effect effect) {
+   76|    297|    return Error{ErrorCode::io, effect == Effect::fail_no_space ? "injected VFS no-space failure"
+  ------------------
+  |  Branch (76:33): [True: 80, False: 217]
+  ------------------
+   77|    297|                                                                : "injected VFS I/O failure"};
+   78|    297|}
+   79|       |
+   80|       |} // namespace glifistore::vfs::detail::testing
+

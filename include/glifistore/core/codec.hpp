@@ -2,6 +2,7 @@
 
 #include "glifistore/error.hpp"
 
+#include <array>
 #include <concepts>
 #include <cstddef>
 #include <cstdint>
@@ -28,17 +29,30 @@ template <UnsignedInteger T> [[nodiscard]] Result<T> checked_multiply(T left, T 
 }
 
 template <UnsignedInteger T>
+[[nodiscard]] constexpr T read_le(std::span<const std::byte, sizeof(T)> bytes) noexcept {
+    T value = 0;
+    for (std::size_t index = 0; index < sizeof(T); ++index) {
+        value =
+            static_cast<T>(value | static_cast<T>(static_cast<T>(std::to_integer<std::uint8_t>(bytes[index]))
+                                                  << (index * 8)));
+    }
+    return value;
+}
+
+template <UnsignedInteger T>
+constexpr void write_le(std::span<std::byte, sizeof(T)> bytes, T value) noexcept {
+    for (std::size_t index = 0; index < sizeof(T); ++index) {
+        bytes[index] = static_cast<std::byte>(value & T{255});
+        value = static_cast<T>(value >> 8);
+    }
+}
+
+template <UnsignedInteger T>
 [[nodiscard]] Result<T> read_le(std::span<const std::byte> bytes, std::size_t offset) {
     if (offset > bytes.size() || bytes.size() - offset < sizeof(T)) {
         return std::unexpected(Error{ErrorCode::corruption, "truncated little-endian integer", offset});
     }
-    T value = 0;
-    for (std::size_t index = 0; index < sizeof(T); ++index) {
-        value = static_cast<T>(
-            value | static_cast<T>(static_cast<T>(std::to_integer<std::uint8_t>(bytes[offset + index]))
-                                   << (index * 8)));
-    }
-    return value;
+    return read_le<T>(std::span<const std::byte, sizeof(T)>{bytes.data() + offset, sizeof(T)});
 }
 
 template <UnsignedInteger T>
@@ -46,23 +60,75 @@ template <UnsignedInteger T>
     if (offset > bytes.size() || bytes.size() - offset < sizeof(T)) {
         return std::unexpected(Error{ErrorCode::limit, "little-endian output is too small", offset});
     }
-    for (std::size_t index = 0; index < sizeof(T); ++index) {
-        bytes[offset + index] = static_cast<std::byte>(value & T{255});
-        value = static_cast<T>(value >> 8);
-    }
+    write_le<T>(std::span<std::byte, sizeof(T)>{bytes.data() + offset, sizeof(T)}, value);
     return {};
 }
 
-/// Portable Castagnoli CRC. The checksum detects accidental corruption, not malicious modification.
-[[nodiscard]] inline std::uint32_t crc32c(std::span<const std::byte> bytes) {
-    std::uint32_t checksum = ~std::uint32_t{0};
-    for (const auto byte : bytes) {
-        checksum ^= std::to_integer<std::uint8_t>(byte);
+namespace detail {
+
+consteval std::array<std::uint32_t, 256> make_crc32c_table() {
+    std::array<std::uint32_t, 256> table{};
+    for (std::size_t index = 0; index < table.size(); ++index) {
+        auto remainder = static_cast<std::uint32_t>(index);
         for (unsigned bit = 0; bit < 8; ++bit) {
-            checksum = (checksum >> 1) ^ ((checksum & 1U) ? 0x82f63b78U : 0U);
+            remainder = (remainder >> 1) ^ ((remainder & 1U) ? 0x82f63b78U : 0U);
+        }
+        table[index] = remainder;
+    }
+    return table;
+}
+
+inline constexpr auto kCrc32cTable = make_crc32c_table();
+
+} // namespace detail
+
+/// Incremental portable Castagnoli checksum; checksum() does not finalize or reset the state.
+/// Caller controls the byte/zero-count budget. Concurrent mutation requires external synchronization.
+class Crc32c {
+  public:
+    constexpr void update(std::span<const std::byte> bytes) noexcept {
+        for (const auto byte : bytes) {
+            update_byte(std::to_integer<std::uint8_t>(byte));
         }
     }
-    return ~checksum;
+
+    constexpr void update_zeroes(std::size_t count) noexcept {
+        for (std::size_t index = 0; index < count; ++index) {
+            update_byte(0);
+        }
+    }
+
+    [[nodiscard]] constexpr std::uint32_t checksum() const noexcept {
+        return ~state_;
+    }
+
+  private:
+    constexpr void update_byte(std::uint8_t byte) noexcept {
+        const auto index = static_cast<std::uint8_t>((state_ ^ byte) & 0xffU);
+        state_ = detail::kCrc32cTable[index] ^ (state_ >> 8);
+    }
+
+    std::uint32_t state_ = ~std::uint32_t{0};
+};
+
+/// CRC detects accidental corruption, not malicious modification or checksum collisions.
+[[nodiscard]] inline std::uint32_t crc32c(std::span<const std::byte> bytes) noexcept {
+    Crc32c checksum;
+    checksum.update(bytes);
+    return checksum.checksum();
+}
+
+/// Compute as if one checked range contained zero bytes; input is neither copied nor mutated.
+[[nodiscard]] inline Result<std::uint32_t> crc32c_zeroed(std::span<const std::byte> bytes, std::size_t offset,
+                                                         std::size_t count) {
+    if (offset > bytes.size() || count > bytes.size() - offset) {
+        return std::unexpected(Error{ErrorCode::invalid_argument, "CRC zero range is outside input", offset});
+    }
+    Crc32c checksum;
+    checksum.update(bytes.first(offset));
+    checksum.update_zeroes(count);
+    checksum.update(bytes.subspan(offset + count));
+    return checksum.checksum();
 }
 
 } // namespace glifistore::core

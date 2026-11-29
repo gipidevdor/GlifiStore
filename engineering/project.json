@@ -15,14 +15,47 @@
   },
   "requirements": [
     {
+      "id": "GFS-PLATFORM-001",
+      "title": "macOS-first optimization with statically selected native adapters",
+      "status": "locally_verified",
+      "authority": ["docs/adr/0007-macos-first-platform-boundary.md", "docs/spec/models/platform-boundary.md", "docs/architecture.md", "AGENTS.md"],
+      "implementation": ["cmake/Platform.cmake", "src/platform/target.hpp", "src/platform/native_file.hpp", "src/platform/posix_file.hpp", "src/platform/windows_file.hpp", "src/vfs/native_file.hpp", "tools/cpp23_policy/main.cpp"],
+      "tests": ["tests/vfs_tests.cpp", "tests/storage_tests.cpp", "tests/page_tests.cpp", "tests/fault_tests.cpp", "cmake/CheckPlatformAdmission.cmake", "tools/cpp23_policy/main.cpp"],
+      "evidence": ["GFS-EVID-MACOS-PLATFORM-20261129"],
+      "verification_scope": "Local macOS arm64 compiler/target agreement, native owner/transfer/EOF/resize contracts, exact format/payload oracles, unchanged 508-case fault matrix and scoped positive/negative platform-dependency fixtures passed. Unsupported/cross-build configurations reject at intended guards. The 25-test sanitizer suite, consumer, four TSan checks, 16 analyzer units and 18 separate coverage reports passed. A native optimized size witness retains direct static backend selection, without a speedup claim.",
+      "residual_risk": "Only recorded local macOS arm64 evidence is available. Linux, Windows, macOS x86_64, cross-build host tools, ISA dispatch and filesystem/device durability require separate native contracts and campaigns. Source selection and lexical guards do not prove semantic portability or performance."
+    },
+    {
+      "id": "GFS-FAULT-001",
+      "title": "Bounded native VFS commit and recovery interruption campaign",
+      "status": "locally_verified",
+      "authority": ["docs/adr/0005-snapshot-fault-injection.md", "docs/spec/snapshot-fault-model-v1.md"],
+      "implementation": ["src/vfs/fault_hook.hpp", "src/vfs/native_file.hpp", "CMakeLists.txt"],
+      "tests": ["tests/fault_tests.cpp", "tests/storage_tests.cpp"],
+      "evidence": ["GFS-EVID-SNAPSHOT-FAULT-20261129"],
+      "verification_scope": "508 bounded native injected cases passed: 294 returned errors and 214 process cuts, including 208 sampled-prefix cases. Isolated fault variants exercise before/after logical write/resize/sync boundaries, root metadata/checksum prefixes, poison, exact old/new payload and SQL outcomes, interrupted recovery and clean reopen idempotence. Nine checksum-valid malformed extents also reject under sanitizers.",
+      "residual_risk": "Native process death preserves the kernel cache. Synthetic no-space does not fill a filesystem. Every native syscall retry, sector tear, allocation failure, directory sync, durable/volatile model and physical power-loss qualification remain open; arbitrary corrupted files may correctly fail closed."
+    },
+    {
+      "id": "GFS-BENCH-COMMIT-001",
+      "title": "Bounded measured complete-snapshot commit cost",
+      "status": "locally_verified",
+      "authority": ["docs/development/commit-benchmark.md", "docs/adr/0005-snapshot-fault-injection.md"],
+      "implementation": ["benchmarks/commit_cost.cpp", "CMakeLists.txt"],
+      "tests": ["benchmarks/commit_cost.cpp"],
+      "evidence": ["GFS-EVID-SNAPSHOT-FAULT-20261129"],
+      "verification_scope": "Argument/statistic self-tests and 45 optimized raw/staged-commit/execute samples across five bounded sizes passed, plus a six-sample smoke run. Reopen oracles, CSV delivery and owned scratch cleanup passed; raw samples retain observed latency, encoded payload size and aligned main-file growth.",
+      "residual_risk": "Three samples provide descriptive values, not quantiles, confidence intervals, device traffic, cold-cache or steady-state performance. No SQLite speedup, delta design, automatic crossover threshold or hardware durability is established."
+    },
+    {
       "id": "GFS-MODEL-001",
       "title": "Source-derived component models and prior specification obligations",
       "status": "implemented",
       "authority": ["docs/adr/0004-operational-models.md", "docs/spec/operational-model-v1.md", "AGENTS.md"],
-      "implementation": ["docs/spec/models/engine-concurrency.md", "docs/spec/models/storage-foundation.md", "docs/spec/models/frontend-tooling.md", "docs/spec/models/template.md"],
+      "implementation": ["docs/spec/models/engine-concurrency.md", "docs/spec/models/storage-foundation.md", "docs/spec/models/frontend-tooling.md", "docs/spec/models/template.md", "docs/spec/models/catalog-codec-bounds.md", "docs/spec/models/cli-session.md", "docs/spec/models/page-read-staging.md", "docs/spec/models/select-ordering.md", "docs/spec/models/platform-boundary.md", "docs/spec/snapshot-fault-model-v1.md", "docs/development/commit-benchmark.md"],
       "tests": ["tests/engine_tests.cpp", "tests/storage_tests.cpp", "tests/page_tests.cpp", "tests/publication_tests.cpp", "tests/concurrency_tests.cpp", "tests/parallel_tests.cpp", "tests/property_tests.cpp"],
-      "evidence": ["GFS-EVID-VERIFY-MODELS-20261129"],
-      "verification_scope": "Reviewed descriptive component states, modes, guarded transitions and composition obligations reconstructed from current sources. Future behavioural implementation must follow model review; existing native transition tests are supporting examples, not an exhaustive model-to-code correspondence proof.",
+      "evidence": ["GFS-EVID-VERIFY-MODELS-20261129", "GFS-EVID-MACOS-PLATFORM-20261129"],
+      "verification_scope": "Reviewed source-derived component states, modes, guarded transitions and composition obligations, followed by prior refinement contracts for platform admission, native ownership and source boundaries. Native transition tests are supporting examples rather than an exhaustive model-to-code correspondence proof; future behavioural changes still require prior model review.",
       "residual_risk": "Models are reviewable specifications rather than executable model checking or inductive proofs. Initial-state correspondence, weak simulation, C++ weak-memory refinement, liveness, formal model completeness and independent qualified verification remain open."
     },
     {
@@ -32,8 +65,8 @@
       "authority": ["docs/development/verification.md", "docs/development/cpp23-policy.md", "docs/assurance.md"],
       "implementation": ["cmake/QualityOptions.cmake", "cmake/QualityChecks.cmake", "cmake/VerifyCpp23.cmake", "CMakePresets.json", "scripts/verify.cmake", "scripts/coverage.cmake", "scripts/check-workflows.cmake", ".clang-tidy", ".actionlint-version", ".actionlint-checksums", ".github/workflows/native.yml", ".github/workflows/extended.yml"],
       "tests": ["tests/property_tests.cpp", "fuzzing/sql_frontend.cpp", "fuzzing/catalog_decoder.cpp"],
-      "evidence": ["GFS-EVID-VERIFY-MODELS-20261129"],
-      "verification_scope": "Local 20-test quick, 21-test ASan/UBSan and 4-test targeted TSan profiles; 16 independent public headers; source addition/removal rejection and warm no-op build; 12 production clang-tidy translation units; two 10000-run fuzz harnesses; 15 isolated coverage reports without diagnostics; compiler-switch and negative configuration/workflow guards. No global coverage percentage or model correctness proof is inferred.",
+      "evidence": ["GFS-EVID-VERIFY-MODELS-20261129", "GFS-EVID-SNAPSHOT-FAULT-20261129", "GFS-EVID-MACOS-PLATFORM-20261129"],
+      "verification_scope": "Prior quick/incremental/negative-control and bounded fuzz campaigns remain recorded. The latest platform campaign passed 25 ASan/UBSan checks, four TSan checks, an installed consumer, 16 independent public headers, 12 ordinary plus four instrumented analyzer units and 18 isolated coverage reports without diagnostics. SQL/catalog fuzzing was not repeated for the native adapter extraction; those inputs were unchanged. The fault matrix has its own bounded requirement. No global coverage percentage or model correctness proof is inferred.",
       "residual_risk": "Profiles select explicit maintained coverage rather than inferred impact. Static analysis, fixed-seed cases, fuzz budgets and mapped source coverage do not prove all failures, interleavings, SQL semantics, durability or certification. Hosted workflow execution and complete I/O/allocation fault matrices remain open."
     },
     {
@@ -43,8 +76,8 @@
       "authority": ["docs/architecture.md", "docs/roadmap.md"],
       "implementation": ["include/glifistore/core/codec.hpp", "include/glifistore/memory/arena.hpp", "src/memory/arena.cpp", "include/glifistore/vector.hpp"],
       "tests": ["tests/foundation_tests.cpp"],
-      "evidence": ["GFS-EVID-MACOS-20261129"],
-      "verification_scope": "Local sanitizer tests of LE golden bytes, arithmetic overflow, CRC32C, arena alignment/exhaustion and validity/selection bounds.",
+      "evidence": ["GFS-EVID-MACOS-20261129", "GFS-EVID-SNAPSHOT-FAULT-20261129"],
+      "verification_scope": "Local sanitizer tests of LE golden bytes, arithmetic overflow, CRC32C, arena alignment/exhaustion and validity/selection bounds. The shared incremental CRC and fixed-width LE refinements match independent bitwise/byte oracles, including checked zeroed-field ranges and an independently encoded complete snapshot header.",
       "residual_risk": "Primitive tests only; comprehensive OOM fault injection, all resource interactions and SIMD execution remain unqualified."
     },
     {
@@ -62,34 +95,34 @@
       "id": "GFS-PAGER-001",
       "title": "Independent bounded pager and pinned LRU buffer pool",
       "status": "locally_verified",
-      "authority": ["docs/spec/pager-foundation.md"],
+      "authority": ["docs/spec/pager-foundation.md", "docs/spec/models/page-read-staging.md", "docs/adr/0006-buffer-pool-replacement-order.md"],
       "implementation": ["include/glifistore/storage/page_file.hpp", "include/glifistore/storage/buffer_pool.hpp", "src/storage/pager/page_file.cpp", "src/storage/buffer/buffer_pool.cpp", "src/vfs/native_file.hpp"],
       "tests": ["tests/page_tests.cpp"],
-      "evidence": ["GFS-EVID-MACOS-20261129"],
-      "verification_scope": "Deterministic local tests of 4/8/16/32 KiB pages, allocation/reuse, reopen, locks, pin lifetime/exhaustion, dirty LRU eviction, flush, invalidation and corruption rejection.",
+      "evidence": ["GFS-EVID-MACOS-20261129", "GFS-EVID-ROADMAP-20261129"],
+      "verification_scope": "Deterministic local tests of 4/8/16/32 KiB pages, allocation/reuse, reopen, locks, pin lifetime/exhaustion, dirty LRU eviction, flush, invalidation and corruption rejection. Exact-size borrowed reads and staged replacement preserve dirty frames when a replacement read is rejected.",
       "residual_risk": "Independent Foundation format only; SQL/WAL integration, process-kill recovery, torn writes, disk-full and physical power-loss qualification remain open."
     },
     {
       "id": "GFS-ARCH-001",
       "title": "Shared prototype catalog and commit authority",
       "status": "locally_verified",
-      "authority": ["docs/architecture.md", "docs/adr/0001-relational-htap-reset.md"],
+      "authority": ["docs/architecture.md", "docs/adr/0001-relational-htap-reset.md", "docs/spec/models/catalog-codec-bounds.md"],
       "implementation": ["src/core/database.cpp", "src/core/state.hpp", "src/catalog/catalog_codec.cpp"],
-      "tests": ["tests/engine_tests.cpp"],
-      "evidence": ["GFS-EVID-MACOS-20261129"],
-      "verification_scope": "One integrated SQL catalog, snapshot commits and persistent reopen in deterministic local engine tests.",
+      "tests": ["tests/engine_tests.cpp", "tests/catalog_tests.cpp"],
+      "evidence": ["GFS-EVID-MACOS-20261129", "GFS-EVID-ROADMAP-20261129"],
+      "verification_scope": "One integrated SQL catalog, snapshot commits and persistent reopen in deterministic local engine tests. The catalog golden payload checks byte compatibility for bulk text transfers; incomplete base and delta segments exercise rejection before segment allocation.",
       "residual_risk": "Whole-catalog snapshots are a bounded integration prototype, not the complete HTAP architecture or integrated pager."
     },
     {
       "id": "GFS-SQL-001",
       "title": "Bounded SQL subset and explicit unsupported syntax",
       "status": "locally_verified",
-      "authority": ["docs/spec/client-semantics-v1.md"],
-      "implementation": ["src/lexer/lexer.cpp", "src/parser/parser.cpp", "src/execution/executor.cpp"],
-      "tests": ["tests/sql_tests.cpp", "tests/engine_tests.cpp"],
-      "evidence": ["GFS-EVID-MACOS-20261129"],
-      "verification_scope": "Local frontend and engine regressions for the documented statement/expression subset, invalid binding, empty inputs, parameters, aggregates and explicit feature rejection.",
-      "residual_risk": "SQL subset only; generated AST, joins, full optimizer and broader SQL conformance remain open."
+      "authority": ["docs/spec/client-semantics-v1.md", "docs/spec/models/select-ordering.md"],
+      "implementation": ["grammar/sql.ebnf", "include/glifistore/sql/ast.hpp", "src/lexer/lexer.cpp", "src/parser/parser.cpp", "src/execution/executor.cpp"],
+      "tests": ["tests/sql_tests.cpp", "tests/engine_tests.cpp", "tests/property_tests.cpp"],
+      "evidence": ["GFS-EVID-MACOS-20261129", "GFS-EVID-ROADMAP-20261129"],
+      "verification_scope": "Local frontend and engine regressions for the documented statement/expression subset, invalid binding, empty inputs, parameters and aggregates, including projected ORDER BY keys, explicit NULL placement and bounded OFFSET/FETCH.",
+      "residual_risk": "The order/paging path supports projected names and aliases and materializes bounded candidates before sorting. Generated AST, joins, full optimizer and broader SQL conformance remain open."
     },
     {
       "id": "GFS-GRAMMAR-001",
@@ -103,25 +136,36 @@
       "residual_risk": "Generated metadata does not establish correctness of every hand-written SQL production; AST/visitor/parser generation remains deferred."
     },
     {
+      "id": "GFS-CLI-001",
+      "title": "Bounded CLI input and explicit transaction sessions",
+      "status": "locally_verified",
+      "authority": ["docs/spec/models/cli-session.md", "docs/development/building.md"],
+      "implementation": ["cli/main.cpp", "CMakeLists.txt"],
+      "tests": ["cmake/CheckCliSession.cmake"],
+      "evidence": ["GFS-EVID-ROADMAP-20261129"],
+      "verification_scope": "Native CLI process checks cover bounded input, recovery from overlong lines, explicit transaction visibility, commit and rollback, invalid command states, sticky errors and persistent reopen.",
+      "residual_risk": "The shell accepts one statement per line and the underlying transaction engine governs all commit outcomes. Console behavior on other platforms and detailed I/O fault and allocation campaigns remain open."
+    },
+    {
       "id": "GFS-TX-001",
       "title": "Prototype snapshots, atomic statements and bounded commit outcomes",
       "status": "locally_verified",
       "authority": ["docs/spec/client-semantics-v1.md"],
       "implementation": ["include/glifistore/database.hpp", "src/core/database.cpp"],
-      "tests": ["tests/engine_tests.cpp", "tests/storage_tests.cpp"],
-      "evidence": ["GFS-EVID-MACOS-20261129"],
-      "verification_scope": "Pinned snapshots, conservative writer conflict, destructor rollback, multirow statement atomicity, typed parameter ranges and terminal-handle lifetime regressions.",
+      "tests": ["tests/engine_tests.cpp", "tests/storage_tests.cpp", "tests/fault_tests.cpp"],
+      "evidence": ["GFS-EVID-MACOS-20261129", "GFS-EVID-SNAPSHOT-FAULT-20261129"],
+      "verification_scope": "Pinned snapshots, conservative writer conflict, destructor rollback, multirow statement atomicity, typed parameter ranges and terminal-handle lifetime regressions. Bounded SQL UPDATE/INSERT fault cases compare complete old/new payloads and query results, post-arm poison and terminal committing transactions.",
       "residual_risk": "Whole-catalog conflict detection; complete I/O fault matrices, allocation failure and adversarial concurrency schedules remain unqualified."
     },
     {
       "id": "GFS-STORAGE-001",
       "title": "Experimental LE snapshot/WAL codec and deterministic recovery cases",
       "status": "locally_verified",
-      "authority": ["docs/spec/storage-v1.md", "docs/adr/0001-relational-htap-reset.md"],
-      "implementation": ["include/glifistore/storage/snapshot_file.hpp", "src/storage/snapshot_file.cpp", "src/vfs/native_file.hpp"],
-      "tests": ["tests/storage_tests.cpp", "tests/engine_tests.cpp"],
-      "evidence": ["GFS-EVID-MACOS-20261129"],
-      "verification_scope": "Bounded local snapshot/WAL reopen, checksum corruption, redundancy, incomplete/committed WAL states, ownership and generation-limit regressions.",
+      "authority": ["docs/spec/storage-v1.md", "docs/adr/0001-relational-htap-reset.md", "docs/adr/0005-snapshot-fault-injection.md", "docs/adr/0007-macos-first-platform-boundary.md", "docs/spec/snapshot-fault-model-v1.md"],
+      "implementation": ["include/glifistore/storage/snapshot_file.hpp", "src/storage/snapshot_file.cpp", "src/vfs/native_file.hpp", "src/platform/target.hpp", "src/platform/native_file.hpp", "src/platform/posix_file.hpp", "src/platform/windows_file.hpp"],
+      "tests": ["tests/storage_tests.cpp", "tests/engine_tests.cpp", "tests/fault_tests.cpp"],
+      "evidence": ["GFS-EVID-MACOS-20261129", "GFS-EVID-SNAPSHOT-FAULT-20261129", "GFS-EVID-MACOS-PLATFORM-20261129"],
+      "verification_scope": "Bounded local snapshot/WAL reopen, checksum corruption, redundancy, incomplete/committed WAL states, ownership and generation-limit regressions. The scoped 508-case VFS fault matrix, interrupted recovery, exact payload oracles and checksum-valid invalid extents passed; this is native process/prefix evidence rather than physical power-loss qualification.",
       "residual_risk": "Snapshot container only; integrated paged storage, complete fault matrices and physical power-loss durability remain unqualified."
     },
     {
@@ -142,8 +186,8 @@
       "authority": ["docs/development/cpp23-policy.md", "AGENTS.md", "docs/spec/concurrency-v1.md"],
       "implementation": ["tools/cpp23_policy/main.cpp", "cmake/VerifyCpp23.cmake", "CMakeLists.txt", "include/glifistore/error.hpp"],
       "tests": ["tools/cpp23_policy/main.cpp", "cmake/VerifyCpp23.cmake"],
-      "evidence": ["GFS-EVID-CPP23-CONCURRENCY-20261129"],
-      "verification_scope": "Local fatal-warning builds, positive public API and negative ignored-result compiler probes, native policy self-tests and deterministic 35-source checks under ASan/UBSan and TSan. Public expected declarations and known API inventory are scoped lexical checks, not inferred semantic coverage.",
+      "evidence": ["GFS-EVID-CPP23-CONCURRENCY-20261129", "GFS-EVID-SNAPSHOT-FAULT-20261129", "GFS-EVID-MACOS-PLATFORM-20261129"],
+      "verification_scope": "Local fatal-warning builds, positive public API and negative ignored-result compiler probes, native policy self-tests and deterministic source checks under ASan/UBSan and TSan. The latest inventory covers 41 owned source files including benchmark and platform code. Known native dependencies are guarded within include/src with normalized include operands and scoped negative fixtures. Public expected declarations, known API inventory and platform checks are lexical, not inferred semantic coverage.",
       "residual_risk": "Scoped source checks cannot prove semantic correctness, complete expected/error coverage, ownership safety or race freedom. Compiler diagnostics, design review, sanitizer/fault campaigns and qualified-tool evidence remain separate obligations."
     },
     {
@@ -288,7 +332,7 @@
       "id": "GFS-HAZ-003",
       "title": "Unbounded work or incorrect SQL result on adversarial input",
       "status": "open",
-      "requirements": ["GFS-SQL-001", "GFS-GRAMMAR-001", "GFS-FOUNDATION-001", "GFS-OPT-001", "GFS-SQLSTANDARD-001", "GFS-ISO-GRAMMAR-001"],
+      "requirements": ["GFS-SQL-001", "GFS-GRAMMAR-001", "GFS-FOUNDATION-001", "GFS-CLI-001", "GFS-OPT-001", "GFS-SQLSTANDARD-001", "GFS-ISO-GRAMMAR-001"],
       "prevention": "Bounded parser depth/input and expression work, explicit unsupported features, checked arithmetic and measured algorithm selection.",
       "containment": "Return errors on limits instead of accepting partial or silently reinterpreted input.",
       "residual_risk": "Differential SQL, fuzz, malformed persistence and allocation fault campaigns remain incomplete."
@@ -331,18 +375,45 @@
       "id": "GFS-GATE-MACOS-COMPLETE",
       "title": "Complete functional relational HTAP product on macOS",
       "status": "open",
-      "requirements": ["GFS-MACOS-001", "GFS-OPT-001", "GFS-HTAP-001", "GFS-STORAGE-001", "GFS-TX-001", "GFS-SQLSTANDARD-001", "GFS-DETERMINISM-001", "GFS-CONC-PUB-001", "GFS-CONC-QUEUE-001", "GFS-PARALLEL-001", "GFS-MOVE-001"],
+      "requirements": ["GFS-MACOS-001", "GFS-PLATFORM-001", "GFS-OPT-001", "GFS-HTAP-001", "GFS-STORAGE-001", "GFS-TX-001", "GFS-SQLSTANDARD-001", "GFS-DETERMINISM-001", "GFS-CONC-PUB-001", "GFS-CONC-QUEUE-001", "GFS-PARALLEL-001", "GFS-MOVE-001"],
       "evidence": []
     },
     {
       "id": "GFS-GATE-RELEASE",
       "title": "Release acceptance and qualified claims",
       "status": "open",
-      "requirements": ["GFS-MACOS-001", "GFS-ASSURE-001", "GFS-CPP-POLICY-001", "GFS-VERIFY-001", "GFS-MODEL-001"],
+      "requirements": ["GFS-MACOS-001", "GFS-PLATFORM-001", "GFS-ASSURE-001", "GFS-CPP-POLICY-001", "GFS-VERIFY-001", "GFS-MODEL-001", "GFS-CLI-001"],
       "evidence": []
     }
   ],
   "evidence": [
+    {
+      "id": "GFS-EVID-MACOS-PLATFORM-20261129",
+      "path": "engineering/evidence/macos-platform-local-2026-11-29/README.md",
+      "platform": "macOS 27.2.1 (26B131) arm64; Apple M4; Apple Clang 21.0.0; SDK27.2; C++23; CMake 4.5.0; Ninja 1.13.2; LLVM23 analyzer",
+      "command": "scripts/dev.sh format/format-check/verify/analyze/races/coverage; cmake -DROOT=<checkout> -P cmake/CheckPlatformAdmission.cmake; native C++23 -O3 static VFS size witness",
+      "scope": "local",
+      "result": "passed",
+      "note": "25 ASan/UBSan checks, 508 unchanged native fault cases, installed consumer, four TSan checks, 16 scoped analyzer units, 18 isolated coverage summaries and 41-source policy fixtures passed. Compiler/target admission and negative configuration guards passed; source inventories matched. macOS is prioritized while other OS/ISA targets, host-tool cross bootstrap, accelerated kernels and physical durability remain unqualified. No new performance improvement is claimed."
+    },
+    {
+      "id": "GFS-EVID-SNAPSHOT-FAULT-20261129",
+      "path": "engineering/evidence/snapshot-fault-local-2026-11-29/README.md",
+      "platform": "macOS 27.2.1 (26B131) arm64; Apple M4; 16 GiB; APFS SSD; Apple Clang 21.0.0; LLVM23 for fuzz/analyzer; C++23; CMake 4.5.0; Ninja 1.13.2",
+      "command": "cmake --preset analyze; cmake --build --preset analyze; scripts/dev.sh verify/races/coverage; GLIFISTORE_FUZZ_CXX=/opt/homebrew/opt/llvm/bin/clang++ scripts/dev.sh fuzz; optimized glifistore_commit_benchmark with three samples per five sizes and three API paths",
+      "scope": "local",
+      "result": "passed",
+      "note": "23 ASan/UBSan checks, installed consumer, four TSan checks, 508 injected native fault cases, nine checksum-valid malformed extents, 16 scoped analyzer units, two 10000-run fuzz harnesses, 17 isolated coverage summaries and 45 Release benchmark samples passed. Source inventories matched across campaigns. An initial analyzer width-inference diagnostic and the explicit guard refinement are retained. No full fault matrix, corrupted-file fuzz, hardware durability, SQLite speedup or release qualification is claimed."
+    },
+    {
+      "id": "GFS-EVID-ROADMAP-20261129",
+      "path": "engineering/evidence/roadmap-increment-2026-11-29/README.md",
+      "platform": "macOS 27.2.1 (26B131) arm64; Apple Clang 21.0.0; C++23; CMake 4.5.0; Ninja 1.13.2; Debug with ASan/UBSan and separate TSan",
+      "command": "cmake -S . -B <scratch> -G Ninja -DCMAKE_BUILD_TYPE=Debug -DBUILD_TESTING=ON -DGLIFISTORE_SANITIZERS=ON; cmake --build <scratch> --parallel 3; ctest --test-dir <scratch> --output-on-failure --no-tests=error --timeout 60 -j 2",
+      "scope": "local",
+      "result": "passed",
+      "note": "23 ASan/UBSan tests, four TSan checks and the installed-package consumer passed. The ordering property campaign verifies 30 windows against a reference model. All release gates remain open."
+    },
     {
       "id": "GFS-EVID-VERIFY-MODELS-20261129",
       "path": "engineering/evidence/verification-models-local-2026-11-29/README.md",

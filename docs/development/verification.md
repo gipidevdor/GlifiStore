@@ -60,6 +60,18 @@ provides additional campaigns, not a substitute for the relevant local checks.
 
 ## Extended campaigns
 
+On POSIX platforms the full native suite includes `fault`, built against a
+private instrumented VFS/engine variant. The quick and race selections exclude
+this process-cut matrix. Its [prior fault model](../spec/snapshot-fault-model-v1.md)
+defines logical write/resize/sync boundaries, sampled write prefixes, exact
+reopen oracles and qualification limits. Native process termination leaves the
+kernel cache running; synthetic no-space errors do not fill a filesystem.
+Production libraries contain no fault observer or observer TLS state.
+
+The separate [commit-cost experiment](commit-benchmark.md) is opt-in and uses
+optimized uninstrumented builds. Its samples are descriptive measurements of
+complete-snapshot costs, not release acceptance or a comparison with SQLite.
+
 Static analysis, coverage and bounded fuzzing run separately from the pull-request
 feedback path, weekly on Sunday at 04:17 UTC and through the extended workflow's
 manual profile selector. They also remain available locally:
@@ -139,6 +151,14 @@ different profiles concurrently in that tree. Compilation is limited to three
 jobs, CTest concurrency is bounded and tests have timeouts. Worker budgets inside
 the database remain separately bounded by its API contract. Test timeouts bound
 the campaign's wait, not database-operation worst-case execution time.
+
+macOS is the current optimization and verification priority. Platform extraction
+and future native specializations follow the [platform model](../spec/models/platform-boundary.md):
+run the common VFS owner/transfer tests, native admission checks, exact snapshot
+oracles and relevant fault campaign on the selected target. Compare specialized
+kernels with the portable reference before retaining a performance result.
+Linux/Windows source selection, a cross-architecture configuration or a passing
+lexical dependency guard do not establish execution or durability qualification.
 
 Record the source revision/working-tree hashes, OS, compiler, SDK and tool versions,
 selected profile, commands and diagnostics. Retain concise logs, reports and useful

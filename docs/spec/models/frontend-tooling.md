@@ -113,6 +113,60 @@ presence of the grammar artifact.
 [property](../../../tests/property_tests.cpp) and
 [frontend fuzz](../../../fuzzing/sql_frontend.cpp) cases.
 
+### SELECT result window contract [I]
+
+The streaming mode here applies to SELECT without ORDER BY. The
+[SELECT ordering model](select-ordering.md) defines candidate projection,
+ordering and slicing for its mode.
+
+Source syntax is scoped to the pinned [SQL/Foundation BNF](../../../grammar/iso/sql-foundation-2023.bnf.xml)
+productions `result offset clause`, `offset row count`, `fetch first clause`,
+`fetch first quantity`, `fetch first row count` and `simple value specification`.
+The supported subset takes `OFFSET count ROW|ROWS` and then optionally
+`FETCH FIRST|NEXT [count] ROW|ROWS ONLY`; FETCH can also occur on its own.
+Counts are unsigned decimal tokens in BIGINT range or positional `?` parameters.
+The six newly recognized words are contextual so names already accepted as
+unquoted identifiers remain valid in identifier positions. `ROW` was already
+reserved. An explicitly recognized FETCH `PERCENT` or `WITH TIES` form returns
+`unsupported`; the rest of the grammar still requires `ONLY` and statement end.
+
+`Q = {parse, bind, skip, emit, complete, rejected}` with `Q0 = {parse}` for
+SQL input and `Q0 = {bind}` for a parser-produced AST. `D` adds optional count
+expressions, a skip counter, an optional remaining-result counter and the
+existing projection, filter and grouping state. Modes are plain and grouped
+SELECT, each with absent/present offset and absent/present fetch; configuration
+is fixed after binding. `Sigma` includes clause parsing, bind, selected-row or
+group visit, projection, input exhaustion and fetch exhaustion. `Out` is a
+statement/result, syntax/unsupported/invalid-argument error, or an existing
+execution error. The lifecycle borrows parameters and the same immutable SELECT
+input for the call and returns owned rows.
+
+| Transition | Guard, effect and outcome |
+| --- | --- |
+| `parse -> bind` | Consume each admitted clause once in the specified order. A written count is an owning literal or parameter node, with the next encounter-order index for `?`; absent FETCH quantity lowers to BIGINT `1`. Missing OFFSET counts, malformed clauses and signed/fractional/out-of-range count literals reject with `syntax`. |
+| `bind -> skip/emit/complete` | Bind projections, WHERE and grouping, then bind count parameters even on an empty input or zero fetch. Valid counts are nonnegative BIGINT. Offset defaults to zero, absent FETCH is unbounded, and explicit zero FETCH finishes with column metadata and no rows. Wrong count type, NULL, a negative parameter or parameter-count mismatch returns `invalid_argument`. |
+| `skip -> skip/emit/complete` | Skip only a WHERE-selected row or an already formed group, decrementing the counter without evaluating its projection. Input exhaustion completes with no further rows. |
+| `emit -> emit/complete` | Project and append a selected row/group using existing result guards. Decrement a present fetch counter; exhaustion ends projection and, for plain SELECT, ends further input traversal. Existing filtering/grouping consumes the original input before any grouped result is emitted. |
+| `* -> rejected` | Existing checked binder/evaluator failures propagate. Discard the partial private result and leave the borrowed catalog unchanged. Standard allocation failures retain the existing exceptional boundary. |
+
+**FE-WINDOW-1.** The window is over the current traversal of result rows, after
+WHERE and grouping. It neither limits aggregate input nor establishes an SQL
+ordering guarantee. Skipped projections and the unvisited plain-SELECT suffix
+do not run, so row-dependent errors are observed only where execution visits
+the relevant predicate/projection. Query validation and result column metadata
+remain required even with zero fetch.
+**FE-WINDOW-2.** Counters are decremented only after a positive check. Neither
+their sum nor a narrowing conversion is needed, and they do not determine
+allocation size. Existing input, work and output bounds apply to their original
+operations. A large count cannot produce additional selected visits or an
+unbounded wait; allocation, scheduling and input traversal retain existing limits.
+**FE-WINDOW-3.** With both clauses absent, the executor follows the existing
+traversal and projection path. Two contextual-keyword and clause-syntax witnesses,
+an ordinal-binding witness, and bounded row/group/snapshot result cases must
+check parser and executor refinement. The generated recognizer can only validate
+the category sequence and does not prove the handwritten parser or numeric
+range rules equivalent to the official grammar.
+
 ## FE-BIND and FE-TYPE: resolution and SQL value modes [I]
 
 Authority: `bind_expression`, `bind_predicate`, `find_table`, `find_column`,
@@ -212,9 +266,9 @@ exception-guarantee boundary: it can modify its supplied state before a later
 error. The public Database statement path obtains atomicity by operating on a
 separate candidate and adopting it only after successful execution/encoding in
 [`database.cpp`](../../../src/core/database.cpp). These are separate refinements.
-**FE-EXEC-5.** GROUP BY uses ordered containers internally, but this supplies no
-SQL output-order contract without a supported ordering feature. There are no
-implemented join, cost-plan, parallel SQL or vector/SIMD physical-operator modes.
+**FE-EXEC-5.** GROUP BY uses ordered containers internally. The SQL output-order
+contract requires [an explicit ORDER BY](select-ordering.md). Join, cost-plan,
+parallel SQL and vector/SIMD physical-operator modes are deferred.
 
 Evidence: [engine](../../../tests/engine_tests.cpp),
 [catalog](../../../tests/catalog_tests.cpp),
@@ -264,6 +318,8 @@ The payload reader itself verifies neither a checksum nor authenticity.
 Evidence: [catalog regressions](../../../tests/catalog_tests.cpp) and
 [catalog fuzz invariants](../../../fuzzing/catalog_decoder.cpp). Bounded witnesses
 do not prove every malformed input, allocation failure or target representation.
+The [codec bounds refinement](catalog-codec-bounds.md) specifies bulk text
+transfer and minimum-size checks before decoder allocations.
 
 ## TL-GRAM: prototype grammar compiler and generated recognizer [I]
 
@@ -382,8 +438,10 @@ prove claims, accept hazards or close gates. Write-generated can fail after
 truncation; no transactional publication of Markdown is implemented.
 **TL-POLICY-1.** The checker inventories owned production/header/tool/example
 extensions, with 8 MiB per source and at most 10,000 files; it sorts paths and
-diagnostics. Comments, supported literals and includes are opaque to its lexical
-scan; malformed/unsupported lexical forms fail rather than pass silently.
+diagnostics. Comments and supported literals are opaque to its lexical scan.
+Include operands remain opaque to allocation/expected checks but are inspected
+by the [platform-boundary refinement](platform-boundary.md) as dependency tokens;
+malformed/unsupported lexical forms fail rather than pass silently.
 **TL-POLICY-2.** Raw allocation tokens, reserved allocation/termination symbols,
 recognized expected declarations lacking nodiscard, the exact Result alias and
 the explicit path/name/overload-count contract inventory are checked. This is
@@ -391,6 +449,12 @@ not C++ semantic analysis or macro expansion: arbitrary aliases, classes/signatu
 newly fallible APIs, result handling and ownership are not proven by acceptance.
 The precise reserved symbols/lexical restrictions remain in the
 [mandatory policy](../../development/cpp23-policy.md).
+**TL-POLICY-3.** The platform refinement restricts its maintained list of native
+headers, target macros and API identifiers within `include/` and `src/`, permitting
+native implementation details under `src/platform/`. The common VFS has one
+explicit selector include; direct backend leakage and nonliteral core include
+operands reject. This is a bounded lexical dependency guard, not transitive
+include analysis, macro expansion or a cross-platform equivalence proof.
 
 Evidence: each tool's `--self-test`, CTest metadata/source checks and the retained
 [verification campaigns](../../../engineering/evidence/). Tests and source scans
@@ -399,25 +463,10 @@ exercise the models; they do not qualify these tools.
 ## TL-CLI: interactive process [I]
 
 Authority: [`cli/main.cpp`](../../../cli/main.cpp).
-`Q={arguments,open,read,execute,consolidate,print,done,usage,open_failed}`;
-`Q0={arguments}`. `D=(database,line,sticky_failed,result)`, mode is the selected
-path or `:memory:`. `Sigma` is argument validation, line/EOF observation, command
-dispatch and result printing; `Out` is normal process exit plus stdout/stderr.
-
-`arguments -> usage/2` for more than one optional path, otherwise `open`.
-An expected open failure yields `open_failed/1`; success enters `read`.
-Empty lines loop; `.quit`/EOF enters done; `.consolidate` invokes consolidation;
-another line invokes `Database::execute`. Expected operation errors set
-`sticky_failed=true`, print a diagnostic and return to read. Success prints rows
-and returns to read. Done returns 1 iff the sticky flag was set, else 0.
-
-**TL-CLI-1.** This is one SQL statement per line, not an implemented multiline
-SQL or interactive transaction-command language. A later successful command does
-not erase an earlier failure from the exit status.
-**TL-CLI-2.** `getline` is not bounded by the parser's 1 MiB admission guard, and
-the CLI has no enclosing exception handler. Input/output stream failures and
-allocation exceptions are not all mapped to its expected-operation error branch.
-Normal exit 0 must not be interpreted as checked delivery of every stdout byte.
+The [CLI session model](cli-session.md) covers bounded input, ownership of an
+explicit transaction, autocommit, session cleanup, and exit statuses. The
+[process test](../../../cmake/CheckCliSession.cmake) exercises the CLI and
+verifies committed rows after reopening the same file in another process.
 
 ## TL-VERIFY: configuration and campaign orchestration [I]
 

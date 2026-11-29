@@ -22,3 +22,9 @@ engineering/evidence/cpp23-concurrency-local-2026-11-29/compiler-negative.log -w
 engineering/evidence/verification-models-local-2026-11-29/*.log -whitespace
 engineering/evidence/verification-models-local-2026-11-29/coverage/environment.log -whitespace
 engineering/evidence/verification-models-local-2026-11-29/coverage/tests.json -whitespace
+engineering/evidence/snapshot-fault-local-2026-11-29/*.log -whitespace
+engineering/evidence/snapshot-fault-local-2026-11-29/coverage/environment.log -whitespace
+engineering/evidence/snapshot-fault-local-2026-11-29/coverage/coverage-*.txt -whitespace
+engineering/evidence/macos-platform-local-2026-11-29/*.log -whitespace
+engineering/evidence/macos-platform-local-2026-11-29/coverage/environment.log -whitespace
+engineering/evidence/macos-platform-local-2026-11-29/coverage/coverage-*.txt -whitespace

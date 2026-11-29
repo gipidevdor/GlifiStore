@@ -1,0 +1,425 @@
+Start testing: Nov 29 18:38 CET
+----------------------------------------------------------
+1/25 Testing: foundation
+1/25 Test: foundation
+Command: "/Users/gpicchiarelli/Documents/GlifiStore/build/glifistore_foundation_tests"
+Directory: /Users/gpicchiarelli/Documents/GlifiStore/build
+"foundation" start time: Nov 29 18:38 CET
+Output:
+----------------------------------------------------------
+foundation tests passed
+<end of output>
+Test time =   0.22 sec
+----------------------------------------------------------
+Test Passed.
+"foundation" end time: Nov 29 18:38 CET
+"foundation" time elapsed: 00:00:00
+----------------------------------------------------------
+
+3/25 Testing: sql
+3/25 Test: sql
+Command: "/Users/gpicchiarelli/Documents/GlifiStore/build/glifistore_sql_tests"
+Directory: /Users/gpicchiarelli/Documents/GlifiStore/build
+"sql" start time: Nov 29 18:38 CET
+Output:
+----------------------------------------------------------
+SQL lexer, Pratt AST and generated grammar tests passed
+<end of output>
+Test time =   0.19 sec
+----------------------------------------------------------
+Test Passed.
+"sql" end time: Nov 29 18:38 CET
+"sql" time elapsed: 00:00:00
+----------------------------------------------------------
+
+2/25 Testing: scalar
+2/25 Test: scalar
+Command: "/Users/gpicchiarelli/Documents/GlifiStore/build/glifistore_scalar_tests"
+Directory: /Users/gpicchiarelli/Documents/GlifiStore/build
+"scalar" start time: Nov 29 18:38 CET
+Output:
+----------------------------------------------------------
+Scalar type regressions passed
+<end of output>
+Test time =   0.57 sec
+----------------------------------------------------------
+Test Passed.
+"scalar" end time: Nov 29 18:38 CET
+"scalar" time elapsed: 00:00:00
+----------------------------------------------------------
+
+5/25 Testing: page
+5/25 Test: page
+Command: "/Users/gpicchiarelli/Documents/GlifiStore/build/glifistore_page_tests"
+Directory: /Users/gpicchiarelli/Documents/GlifiStore/build
+"page" start time: Nov 29 18:38 CET
+Output:
+----------------------------------------------------------
+page and buffer tests passed
+<end of output>
+Test time =   0.30 sec
+----------------------------------------------------------
+Test Passed.
+"page" end time: Nov 29 18:38 CET
+"page" time elapsed: 00:00:00
+----------------------------------------------------------
+
+6/25 Testing: engine
+6/25 Test: engine
+Command: "/Users/gpicchiarelli/Documents/GlifiStore/build/glifistore_engine_tests"
+Directory: /Users/gpicchiarelli/Documents/GlifiStore/build
+"engine" start time: Nov 29 18:38 CET
+Output:
+----------------------------------------------------------
+engine tests passed
+<end of output>
+Test time =   0.63 sec
+----------------------------------------------------------
+Test Passed.
+"engine" end time: Nov 29 18:38 CET
+"engine" time elapsed: 00:00:00
+----------------------------------------------------------
+
+4/25 Testing: storage
+4/25 Test: storage
+Command: "/Users/gpicchiarelli/Documents/GlifiStore/build/glifistore_storage_tests"
+Directory: /Users/gpicchiarelli/Documents/GlifiStore/build
+"storage" start time: Nov 29 18:38 CET
+Output:
+----------------------------------------------------------
+storage tests passed
+<end of output>
+Test time =   1.20 sec
+----------------------------------------------------------
+Test Passed.
+"storage" end time: Nov 29 18:38 CET
+"storage" time elapsed: 00:00:01
+----------------------------------------------------------
+
+8/25 Testing: concurrency
+8/25 Test: concurrency
+Command: "/Users/gpicchiarelli/Documents/GlifiStore/build/glifistore_concurrency_tests"
+Directory: /Users/gpicchiarelli/Documents/GlifiStore/build
+"concurrency" start time: Nov 29 18:38 CET
+Output:
+----------------------------------------------------------
+SPSC index atomics: runtime lock-free=true, always lock-free=true
+concurrency tests passed
+<end of output>
+Test time =   0.23 sec
+----------------------------------------------------------
+Test Passed.
+"concurrency" end time: Nov 29 18:38 CET
+"concurrency" time elapsed: 00:00:00
+----------------------------------------------------------
+
+9/25 Testing: publication
+9/25 Test: publication
+Command: "/Users/gpicchiarelli/Documents/GlifiStore/build/glifistore_publication_tests"
+Directory: /Users/gpicchiarelli/Documents/GlifiStore/build
+"publication" start time: Nov 29 18:38 CET
+Output:
+----------------------------------------------------------
+immutable publication tests passed
+<end of output>
+Test time =   0.32 sec
+----------------------------------------------------------
+Test Passed.
+"publication" end time: Nov 29 18:38 CET
+"publication" time elapsed: 00:00:00
+----------------------------------------------------------
+
+10/25 Testing: parallel
+10/25 Test: parallel
+Command: "/Users/gpicchiarelli/Documents/GlifiStore/build/glifistore_parallel_tests"
+Directory: /Users/gpicchiarelli/Documents/GlifiStore/build
+"parallel" start time: Nov 29 18:38 CET
+Output:
+----------------------------------------------------------
+parallel executor tests passed
+<end of output>
+Test time =   0.19 sec
+----------------------------------------------------------
+Test Passed.
+"parallel" end time: Nov 29 18:38 CET
+"parallel" time elapsed: 00:00:00
+----------------------------------------------------------
+
+7/25 Testing: catalog
+7/25 Test: catalog
+Command: "/Users/gpicchiarelli/Documents/GlifiStore/build/glifistore_catalog_tests"
+Directory: /Users/gpicchiarelli/Documents/GlifiStore/build
+"catalog" start time: Nov 29 18:38 CET
+Output:
+----------------------------------------------------------
+catalog codec layout, truncation and constraint tests passed
+<end of output>
+Test time =   1.08 sec
+----------------------------------------------------------
+Test Passed.
+"catalog" end time: Nov 29 18:38 CET
+"catalog" time elapsed: 00:00:01
+----------------------------------------------------------
+
+12/25 Testing: vfs
+12/25 Test: vfs
+Command: "/Users/gpicchiarelli/Documents/GlifiStore/build/glifistore_vfs_tests"
+Directory: /Users/gpicchiarelli/Documents/GlifiStore/build
+"vfs" start time: Nov 29 18:38 CET
+Output:
+----------------------------------------------------------
+Native VFS contract passed: target=macos, backend=posix; syscall results only, no physical durability qualification
+<end of output>
+Test time =   0.17 sec
+----------------------------------------------------------
+Test Passed.
+"vfs" end time: Nov 29 18:38 CET
+"vfs" time elapsed: 00:00:00
+----------------------------------------------------------
+
+13/25 Testing: grammar_analysis
+13/25 Test: grammar_analysis
+Command: "/Users/gpicchiarelli/Documents/GlifiStore/build/glifistore_grammar_compiler" "--self-test"
+Directory: /Users/gpicchiarelli/Documents/GlifiStore/build
+"grammar_analysis" start time: Nov 29 18:38 CET
+Output:
+----------------------------------------------------------
+grammar compiler self-tests passed
+<end of output>
+Test time =   0.03 sec
+----------------------------------------------------------
+Test Passed.
+"grammar_analysis" end time: Nov 29 18:38 CET
+"grammar_analysis" time elapsed: 00:00:00
+----------------------------------------------------------
+
+14/25 Testing: grammar_check
+14/25 Test: grammar_check
+Command: "/Users/gpicchiarelli/Documents/GlifiStore/build/glifistore_grammar_compiler" "--check" "/Users/gpicchiarelli/Documents/GlifiStore/grammar/sql.ebnf"
+Directory: /Users/gpicchiarelli/Documents/GlifiStore/build
+"grammar_check" start time: Nov 29 18:38 CET
+Output:
+----------------------------------------------------------
+69 LL(1) productions validated
+<end of output>
+Test time =   0.03 sec
+----------------------------------------------------------
+Test Passed.
+"grammar_check" end time: Nov 29 18:38 CET
+"grammar_check" time elapsed: 00:00:00
+----------------------------------------------------------
+
+15/25 Testing: grammar_generation_reproducibility
+15/25 Test: grammar_generation_reproducibility
+Command: "/opt/homebrew/bin/cmake" "-DCOMPILER=/Users/gpicchiarelli/Documents/GlifiStore/build/glifistore_grammar_compiler" "-DINPUT=/Users/gpicchiarelli/Documents/GlifiStore/grammar/sql.ebnf" "-DBUILD_DIRECTORY=/Users/gpicchiarelli/Documents/GlifiStore/build" "-P" "/Users/gpicchiarelli/Documents/GlifiStore/cmake/CheckGrammarGeneration.cmake"
+Directory: /Users/gpicchiarelli/Documents/GlifiStore/build
+"grammar_generation_reproducibility" start time: Nov 29 18:38 CET
+Output:
+----------------------------------------------------------
+-- Grammar generation reproduced 55298 identical bytes across output paths
+<end of output>
+Test time =   0.10 sec
+----------------------------------------------------------
+Test Passed.
+"grammar_generation_reproducibility" end time: Nov 29 18:38 CET
+"grammar_generation_reproducibility" time elapsed: 00:00:00
+----------------------------------------------------------
+
+11/25 Testing: property
+11/25 Test: property
+Command: "/Users/gpicchiarelli/Documents/GlifiStore/build/glifistore_property_tests"
+Directory: /Users/gpicchiarelli/Documents/GlifiStore/build
+"property" start time: Nov 29 18:38 CET
+Output:
+----------------------------------------------------------
+Deterministic properties passed; seed=5139526651365969744, codec_cases=2048, arithmetic_pairs=4096, decimal_pairs=4096, arbitrary_sql=512, relational_models=6, ordered_windows=30
+<end of output>
+Test time =   1.09 sec
+----------------------------------------------------------
+Test Passed.
+"property" end time: Nov 29 18:38 CET
+"property" time elapsed: 00:00:01
+----------------------------------------------------------
+
+17/25 Testing: iso_grammar_provenance
+17/25 Test: iso_grammar_provenance
+Command: "/opt/homebrew/bin/cmake" "-DROOT=/Users/gpicchiarelli/Documents/GlifiStore" "-P" "/Users/gpicchiarelli/Documents/GlifiStore/cmake/VerifySqlGrammar.cmake"
+Directory: /Users/gpicchiarelli/Documents/GlifiStore/build
+"iso_grammar_provenance" start time: Nov 29 18:38 CET
+Output:
+----------------------------------------------------------
+<end of output>
+Test time =   0.01 sec
+----------------------------------------------------------
+Test Passed.
+"iso_grammar_provenance" end time: Nov 29 18:38 CET
+"iso_grammar_provenance" time elapsed: 00:00:00
+----------------------------------------------------------
+
+16/25 Testing: iso_grammar_auditor
+16/25 Test: iso_grammar_auditor
+Command: "/Users/gpicchiarelli/Documents/GlifiStore/build/glifistore_sql_grammar_audit" "--self-test"
+Directory: /Users/gpicchiarelli/Documents/GlifiStore/build
+"iso_grammar_auditor" start time: Nov 29 18:38 CET
+Output:
+----------------------------------------------------------
+SQL grammar artifact audit regressions passed
+<end of output>
+Test time =   0.65 sec
+----------------------------------------------------------
+Test Passed.
+"iso_grammar_auditor" end time: Nov 29 18:38 CET
+"iso_grammar_auditor" time elapsed: 00:00:00
+----------------------------------------------------------
+
+19/25 Testing: assurance_parser
+19/25 Test: assurance_parser
+Command: "/Users/gpicchiarelli/Documents/GlifiStore/build/glifistore_assurance" "--self-test"
+Directory: /Users/gpicchiarelli/Documents/GlifiStore/build
+"assurance_parser" start time: Nov 29 18:38 CET
+Output:
+----------------------------------------------------------
+Assurance parser regressions passed
+<end of output>
+Test time =   0.03 sec
+----------------------------------------------------------
+Test Passed.
+"assurance_parser" end time: Nov 29 18:38 CET
+"assurance_parser" time elapsed: 00:00:00
+----------------------------------------------------------
+
+20/25 Testing: assurance_metadata
+20/25 Test: assurance_metadata
+Command: "/Users/gpicchiarelli/Documents/GlifiStore/build/glifistore_assurance" "/Users/gpicchiarelli/Documents/GlifiStore"
+Directory: /Users/gpicchiarelli/Documents/GlifiStore/build
+"assurance_metadata" start time: Nov 29 18:38 CET
+Output:
+----------------------------------------------------------
+Assurance metadata valid; all release gates remain open
+<end of output>
+Test time =   0.03 sec
+----------------------------------------------------------
+Test Passed.
+"assurance_metadata" end time: Nov 29 18:38 CET
+"assurance_metadata" time elapsed: 00:00:00
+----------------------------------------------------------
+
+21/25 Testing: cpp23_policy_self_test
+21/25 Test: cpp23_policy_self_test
+Command: "/Users/gpicchiarelli/Documents/GlifiStore/build/glifistore_cpp23_policy" "--self-test"
+Directory: /Users/gpicchiarelli/Documents/GlifiStore/build
+"cpp23_policy_self_test" start time: Nov 29 18:38 CET
+Output:
+----------------------------------------------------------
+C++23 policy self-tests passed
+<end of output>
+Test time =   0.04 sec
+----------------------------------------------------------
+Test Passed.
+"cpp23_policy_self_test" end time: Nov 29 18:38 CET
+"cpp23_policy_self_test" time elapsed: 00:00:00
+----------------------------------------------------------
+
+18/25 Testing: iso_grammar_reproducibility
+18/25 Test: iso_grammar_reproducibility
+Command: "/opt/homebrew/bin/cmake" "-DROOT=/Users/gpicchiarelli/Documents/GlifiStore" "-DAUDITOR=/Users/gpicchiarelli/Documents/GlifiStore/build/glifistore_sql_grammar_audit" "-DREPORT=/Users/gpicchiarelli/Documents/GlifiStore/build/generated/sql-standard-audit.json" "-P" "/Users/gpicchiarelli/Documents/GlifiStore/cmake/AuditSqlGrammar.cmake"
+Directory: /Users/gpicchiarelli/Documents/GlifiStore/build
+"iso_grammar_reproducibility" start time: Nov 29 18:38 CET
+Output:
+----------------------------------------------------------
+<end of output>
+Test time =   0.74 sec
+----------------------------------------------------------
+Test Passed.
+"iso_grammar_reproducibility" end time: Nov 29 18:38 CET
+"iso_grammar_reproducibility" time elapsed: 00:00:00
+----------------------------------------------------------
+
+23/25 Testing: platform_configuration
+23/25 Test: platform_configuration
+Command: "/opt/homebrew/bin/cmake" "-DROOT=/Users/gpicchiarelli/Documents/GlifiStore" "-P" "/Users/gpicchiarelli/Documents/GlifiStore/cmake/CheckPlatformAdmission.cmake"
+Directory: /Users/gpicchiarelli/Documents/GlifiStore/build
+"platform_configuration" start time: Nov 29 18:38 CET
+Output:
+----------------------------------------------------------
+-- Unsupported target and cross-build admission guards passed
+<end of output>
+Test time =   0.03 sec
+----------------------------------------------------------
+Test Passed.
+"platform_configuration" end time: Nov 29 18:38 CET
+"platform_configuration" time elapsed: 00:00:00
+----------------------------------------------------------
+
+22/25 Testing: cpp23_policy_repository
+22/25 Test: cpp23_policy_repository
+Command: "/Users/gpicchiarelli/Documents/GlifiStore/build/glifistore_cpp23_policy" "/Users/gpicchiarelli/Documents/GlifiStore"
+Directory: /Users/gpicchiarelli/Documents/GlifiStore/build
+"cpp23_policy_repository" start time: Nov 29 18:38 CET
+Output:
+----------------------------------------------------------
+C++23 scoped policy passed: 41 owned source files
+<end of output>
+Test time =   0.72 sec
+----------------------------------------------------------
+Test Passed.
+"cpp23_policy_repository" end time: Nov 29 18:38 CET
+"cpp23_policy_repository" time elapsed: 00:00:00
+----------------------------------------------------------
+
+25/25 Testing: cli_session
+25/25 Test: cli_session
+Command: "/opt/homebrew/bin/cmake" "-DCLI=/Users/gpicchiarelli/Documents/GlifiStore/build/glifistore" "-DWORK_DIRECTORY=/Users/gpicchiarelli/Documents/GlifiStore/build" "-P" "/Users/gpicchiarelli/Documents/GlifiStore/cmake/CheckCliSession.cmake"
+Directory: /Users/gpicchiarelli/Documents/GlifiStore/build
+"cli_session" start time: Nov 29 18:38 CET
+Output:
+----------------------------------------------------------
+-- CLI transaction session checks passed
+<end of output>
+Test time =   0.95 sec
+----------------------------------------------------------
+Test Passed.
+"cli_session" end time: Nov 29 18:38 CET
+"cli_session" time elapsed: 00:00:00
+----------------------------------------------------------
+
+24/25 Testing: fault
+24/25 Test: fault
+Command: "/Users/gpicchiarelli/Documents/GlifiStore/build/glifistore_fault_tests"
+Directory: /Users/gpicchiarelli/Documents/GlifiStore/build
+"fault" start time: Nov 29 18:38 CET
+Output:
+----------------------------------------------------------
+large successful commit boundary events=26
+empty successful commit boundary events=28
+database successful commit boundary events=26
+recovery image=0 boundary events=16
+recovery image=1 boundary events=10
+recovery image=2 boundary events=4
+Fault campaign passed: returned_errors=294, process_cuts=214, sampled_prefix_cases=208; native process interruption only, not physical power loss
+<end of output>
+Test time =  11.40 sec
+----------------------------------------------------------
+Test Passed.
+"fault" end time: Nov 29 18:38 CET
+"fault" time elapsed: 00:00:11
+----------------------------------------------------------
+
+End testing: Nov 29 18:38 CET
+
+concurrency =   1.37 sec*proc
+
+fault =  11.40 sec*proc
+
+integration =   0.95 sec*proc
+
+property =   1.09 sec*proc
+
+quick =   7.51 sec*proc
+
+storage =  13.07 sec*proc
+
+tooling =   2.41 sec*proc
+
+unit =   2.06 sec*proc
+

@@ -186,6 +186,34 @@ struct PageFile::Impl {
         return {};
     }
 
+    [[nodiscard]] Result<std::uint32_t> read_record_header(PageId id) {
+        std::array<std::byte, kRecordHeaderBytes> header{};
+        if (auto read = file.read(record_offset(metadata, id), header); !read) {
+            poisoned = true;
+            return std::unexpected(std::move(read.error()));
+        }
+        if (!has_magic(header, "GLIFD001") || load(header, 8) != id ||
+            load(header, 16, 4) != metadata.page_bytes || load(header, 28, 4) != 0 ||
+            !valid_checksum(header, 24)) {
+            poisoned = true;
+            return std::unexpected(failure(ErrorCode::corruption, "invalid allocated page header"));
+        }
+        return static_cast<std::uint32_t>(load(header, 20, 4));
+    }
+
+    [[nodiscard]] Result<void> read_record_payload(PageId id, std::span<std::byte> destination,
+                                                   std::uint32_t expected_crc) {
+        if (auto read = file.read(record_offset(metadata, id) + kRecordHeaderBytes, destination); !read) {
+            poisoned = true;
+            return read;
+        }
+        if (checksum(destination) != expected_crc) {
+            poisoned = true;
+            return std::unexpected(failure(ErrorCode::corruption, "page payload checksum mismatch"));
+        }
+        return {};
+    }
+
     [[nodiscard]] Result<void> write_record(PageId id, std::span<const std::byte> payload) {
         std::array<std::byte, kRecordHeaderBytes> header{};
         magic(header, "GLIFD001");
@@ -349,30 +377,37 @@ PageFile::open(const std::filesystem::path& path, std::uint32_t page_bytes, std:
         return std::unexpected(valid.error());
     }
     try {
-        std::array<std::byte, kRecordHeaderBytes> header{};
-        const auto offset = record_offset(impl_->metadata, id);
-        if (auto read = impl_->file.read(offset, header); !read) {
-            impl_->poisoned = true;
-            return std::unexpected(read.error());
-        }
-        if (!has_magic(header, "GLIFD001") || load(header, 8) != id ||
-            load(header, 16, 4) != impl_->metadata.page_bytes || load(header, 28, 4) != 0 ||
-            !valid_checksum(header, 24)) {
-            impl_->poisoned = true;
-            return std::unexpected(failure(ErrorCode::corruption, "invalid allocated page header"));
+        auto expected_crc = impl_->read_record_header(id);
+        if (!expected_crc) {
+            return std::unexpected(std::move(expected_crc.error()));
         }
         std::vector<std::byte> payload(impl_->metadata.page_bytes);
-        if (auto read = impl_->file.read(offset + kRecordHeaderBytes, payload); !read) {
-            impl_->poisoned = true;
-            return std::unexpected(read.error());
-        }
-        if (checksum(payload) != load(header, 20, 4)) {
-            impl_->poisoned = true;
-            return std::unexpected(failure(ErrorCode::corruption, "page payload checksum mismatch"));
+        if (auto read = impl_->read_record_payload(id, payload, *expected_crc); !read) {
+            return std::unexpected(std::move(read.error()));
         }
         return payload;
     } catch (const std::bad_alloc&) {
         return std::unexpected(failure(ErrorCode::limit, "insufficient memory to read page"));
+    }
+}
+
+[[nodiscard]] Result<void> PageFile::read_into(PageId id, std::span<std::byte> destination) {
+    try {
+        if (auto valid = impl_->validate(id); !valid) {
+            return valid;
+        }
+        if (destination.size() != impl_->metadata.page_bytes) {
+            return std::unexpected(
+                failure(ErrorCode::invalid_argument, "page read must have exactly page_bytes bytes"));
+        }
+        auto expected_crc = impl_->read_record_header(id);
+        if (!expected_crc) {
+            return std::unexpected(std::move(expected_crc.error()));
+        }
+        return impl_->read_record_payload(id, destination, *expected_crc);
+    } catch (const std::bad_alloc&) {
+        return std::unexpected(failure(impl_->poisoned ? ErrorCode::indeterminate : ErrorCode::limit,
+                                       "insufficient memory to report page read outcome"));
     }
 }
 

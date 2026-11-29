@@ -33,12 +33,21 @@ struct Insert {
     std::vector<std::vector<Expr>> rows;
 };
 
+struct SortKey {
+    std::string name;
+    bool descending = false;
+    bool nulls_first = false;
+};
+
 struct Select {
     std::string table;
     std::vector<Expr> projections;
     std::vector<std::string> aliases;
     Expr where;
     std::vector<std::string> group_by;
+    std::vector<SortKey> order_by{};
+    Expr offset{};
+    Expr fetch{};
 };
 
 struct Assignment {

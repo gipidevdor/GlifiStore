@@ -1,0 +1,57 @@
+# Catalog codec byte transfer and allocation bounds
+
+- Status: implemented refinement of [FE-CODEC](frontend-tooling.md#fe-codec-catalog-payload-encoding-and-decoding-i)
+- Requirements: GFS-FOUNDATION-001, GFS-STORAGE-001, GFS-MODEL-001
+- Authority: [`encode_catalog` and `decode_catalog`](../../../src/catalog/catalog_codec.cpp)
+
+The refinement uses `M=(Q,D,Sigma,->,Q0,Inv,Out)` from the
+[operational-model contract](../operational-model-v1.md). It preserves the
+`GSCAT001` format, accepted canonical payloads, and result error classes.
+
+`Q={admit,schema,base_guard,base,delta_guard,delta,finish,accepted,rejected}`.
+`Q0={admit}` with a live, stable catalog or byte span and a private, empty result.
+`Modes={encode,decode}`. `D` extends FE-CODEC with the minimum encoded row width
+for the validated schema and the bytes required after the base segment. `Sigma`
+includes schema validation, checked byte transfers, segment admission and result
+return. `Out` is an owning result, an existing checked error class, or an
+uncovered allocation exception as described by FE-CODEC.
+
+| Transition | Guard, effect and outcome |
+| --- | --- |
+| Encode text field | Require a text length up to 1 MiB and sufficient space in the 64 MiB output budget. Write the existing four-byte count followed by exactly that many character bytes. Zero length emits the count and no character bytes. |
+| Decode text field | Check the four-byte count against the text limit, optional nonempty name guard and remaining span. Consume exactly that count and construct owning text from those bytes. Zero length produces empty text. |
+| Validate schema | Check column names for uniqueness using views borrowed from the stable column vector while this check runs. Validate type indices before calculating row widths. Destroy the temporary views before the schema is moved or mutated. |
+| Decode `schema -> base_guard -> base` | Check the row/cell limits. Before allocating a nonempty base, verify that the remaining bytes can contain its cells and the mandatory eight-byte delta-row count. Reject an insufficient span as `corruption`. For an empty base, the subsequent count read checks its own extent. |
+| Decode `base -> delta_guard -> delta` | Check the row/cell limits and verify that the remaining bytes can contain the delta cells. Reject an insufficient span as `corruption` before reserving row storage. |
+| Decode `base` or `delta` | Continue field availability, tag, type, schema and key checks for every value. Sufficient lower-bound bytes permit allocation and parsing without authenticating any field. |
+| Either mode on failure | Discard the private output or candidate. Preserve the source and the existing distinction between checked failures and escaping standard allocation failures. |
+
+**FE-BOUND-1.** A validated schema has between one and 256 columns. Each nullable
+column requires at least one byte per cell for its tag. For non-nullable BIGINT,
+DOUBLE, text and BOOLEAN, the respective minima are nine, nine, five and two
+bytes. Their sum `w` is in `[1,2304]`. Column-major base storage and row-major
+delta storage each require at least `w` bytes per row.
+**FE-BOUND-2.** The base guard first checks the mandatory suffix fits and then
+compares `base_rows <= (remaining-8)/w`. The delta guard compares
+`delta_rows <= remaining/w`. Division avoids multiplying untrusted counts.
+Before either division, an explicit `w != 0` guard rejects a zero minimum width
+as `corruption`. Schema validation already implies a positive width; retaining
+this local guard makes that prerequisite independently checkable and fail-closed
+if future type changes violate the invariant.
+Actual encoded fields continue to have individual cursor checks. The lower bound
+can include bytes from a later table, so this check does not prove that the current
+table is complete or establish a total allocator budget.
+**FE-BOUND-3.** Text transfers copy the same character bytes in order, including
+embedded NUL and high-bit bytes. The decoder returns independent owning strings.
+The name-uniqueness views never outlive their referents. Integer field encoding
+and the byte order for all values follow FE-CODEC.
+
+The comparison witness is a hand-authored small `GSCAT001` payload covering
+arbitrary text bytes and empty text. A mixed base/delta witness covers nullable
+tag-only cells and minimum-width non-nullable fields at exact boundaries. Bounded
+truncations must reject without consuming out-of-range bytes or returning a partial
+catalog. `Reader::text` checks its remaining span before copying, and
+`decode_catalog` applies the row-width guards before reserving segment storage.
+The accepted byte-set argument follows from FE-BOUND-1 and every canonical
+base segment being followed by a delta count. Standard allocator failure,
+quantitative speed gains and exhaustive format equivalence remain open.

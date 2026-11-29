@@ -30,6 +30,39 @@ on SQL. Engine combines the parser, catalog, transactions and storage contracts.
 The baseline is deliberately smaller than the diagram: it does not yet contain a
 cost-based optimizer, generalized relational algebra, all SQL types or all indexes.
 
+## Platform boundary and macOS priority
+
+macOS is the current functional, profiling and optimization priority. Local
+execution evidence is from macOS arm64; it does not qualify macOS x86_64, Linux,
+Windows or every filesystem/device on a Mac. Operating system and instruction set
+are separate axes. The engine, SQL semantics, transaction authority and `.gsdb`/WAL
+codecs remain shared portable C++23.
+
+[ADR 0007](adr/0007-macos-first-platform-boundary.md) and the
+[platform model](spec/models/platform-boundary.md) define the native boundary.
+Production native headers, OS detection, owning file backends and future
+ISA-specific kernels belong under `src/platform/`. A common private VFS facade owns
+the selected backend by value. Selection is static: macOS/Linux use the POSIX path and Windows has its
+existing experimental native path. No virtual OS dispatch or per-operation
+allocation is introduced for selection. Extraction preserves current system calls,
+error classes and synchronization order; it does not qualify durability or add a
+macOS performance improvement merely by moving code.
+
+CMake admits target macOS, Linux and Windows explicitly and checks compiler/target
+agreement. Other Apple OS families are not treated as macOS. Native builds are
+required until host grammar/audit tools and any target runner have a reviewed
+bootstrap contract. Cross-compilation is rejected; architecture/SDK configuration
+alone does not qualify cross-architecture or universal execution.
+
+Default flags do not use `-march=native`, pin a particular Apple processor or enable
+fast-math. Architecture, SDK and deployment settings are explicit CMake/toolchain
+inputs. Future hardware-accelerated CRC, SIMD and CPU feature dispatch require portable
+reference equivalence, defined error/floating-point behavior and retained native
+measurements before becoming defaults. Optimization must preserve the common wire
+format and public semantics; a port must not create an OS-specific format or
+serialize a native ABI layout. Binary C++ ABI compatibility across operating
+systems, compilers or standard libraries is not implied.
+
 ## Hybrid storage target
 
 Committed data is represented by immutable column segments plus a transactionally
@@ -138,10 +171,11 @@ choice, not a substitute for a cost model or profiling.
 
 ## Scope and references to study
 
-Windows, Linux, macOS and ARM64 are target platforms. A configured CMake branch is
-not platform qualification. Avoid external runtime libraries; compiler/runtime and
-OS facilities remain necessary. API stability, CLI packaging and SQL compatibility
-are later milestones.
+macOS, Linux and Windows are target operating systems. ARM64 and x86_64 are
+instruction sets; each OS/ISA combination requires its own native evidence.
+An admitted CMake configuration is not platform qualification. Avoid external
+runtime libraries; compiler/runtime and OS facilities remain necessary. API stability, CLI packaging
+and SQL compatibility are later milestones.
 
 Study SQLite for pager/VFS/recovery, DuckDB for vector execution, HyPer and Umbra for
 HTAP, LeanStore for buffer management, LMDB for B+Tree/COW, ClickHouse for compression,
@@ -157,6 +191,8 @@ indexes, compression, vector widths, CPU dispatch and cost models with correctne
 and equivalence tests before performance comparisons. There is no blanket promise
 that the newest published algorithm is appropriate or faster for this engine.
 
-The first complete functional milestone targets **macOS**. Windows, Linux and ARM64
-remain architectural targets, with native verification deferred until their campaigns
-exist. A first macOS foundation test run does not establish complete HTAP functionality.
+The first complete functional milestone targets **macOS**, with optimization work
+concentrated on the measured macOS baseline. Native qualification of Linux, Windows
+and additional macOS architectures remains deferred until their campaigns exist.
+A macOS foundation test run does not establish complete HTAP functionality or
+future port equivalence.

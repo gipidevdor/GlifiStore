@@ -59,8 +59,9 @@ completed physical optimizations. `AUTO` is reserved and currently rejected.
 **Storage.** Checked binary codecs, experimental snapshot/WAL persistence and an
 independent pager and buffer pool. Pager integration with the SQL engine is pending.
 
-**Engine.** A shared catalog, transactions and a bounded SQL subset: `CREATE TABLE`,
-`INSERT`, `SELECT`, `UPDATE` and `DELETE`, with initial `SUM` and `COUNT` aggregates.
+**Engine.** A shared catalog and transactions support `CREATE TABLE`, `INSERT`,
+`SELECT`, `UPDATE` and `DELETE`. SELECT supports `SUM`, `COUNT`,
+ordering by projected names and aliases, and `OFFSET` / `FETCH` pagination.
 See the [API and transaction specification](docs/spec/client-semantics-v1.md) for
 supported behavior and limits.
 
@@ -81,8 +82,14 @@ level/DAL has been assigned.
 ## macOS first
 
 The first complete functional milestone targets macOS, covering foundations, SQL,
-transactions, hybrid storage and optimization. Windows, Linux and ARM64 remain
-architectural targets with further native verification required.
+transactions, hybrid storage and optimization. Current profiling and optimization
+prioritize macOS; retained local execution evidence is from macOS arm64.
+
+The portable engine and one `.gsdb` format share an explicit native platform
+boundary. Linux and Windows remain future qualification targets, alongside macOS
+x86_64. ARM64 and x86_64 describe processor architectures, not operating systems.
+Builds currently require native execution of the build tools; cross-compilation
+and cross-architecture qualification remain open.
 
 The [verification status](docs/status.md) separates implemented work from verified
 results and open gates. The [roadmap](docs/roadmap.md) describes the remaining
@@ -103,7 +110,8 @@ No external runtime libraries are required beyond the C++ runtime and operating
 system APIs.
 
 The [build guide](docs/development/building.md) covers CMake presets, sanitizers,
-installation and a [standalone C++23 example](examples/quickstart/).
+installation and [CLI transaction sessions](docs/development/building.md#use-the-cli).
+The [standalone C++23 example](examples/quickstart/) uses the installed package.
 
 ## Participate
 

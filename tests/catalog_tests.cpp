@@ -1,6 +1,7 @@
 #include "core/state.hpp"
 #include "glifistore/sql/parser.hpp"
 
+#include <algorithm>
 #include <array>
 #include <concepts>
 #include <cstddef>
@@ -81,6 +82,64 @@ void round_trip() {
     require(!decode_catalog(bad_magic), "unknown catalog format accepted");
 }
 
+void golden_catalog_bytes_and_segment_bounds() {
+    using namespace glifistore;
+    using namespace glifistore::detail;
+
+    const std::uint8_t fixture[] = {
+        'G', 'S', 'C', 'A', 'T', '0', '0', '1',              // Catalog format.
+        8,   7,   6,   5,   4,   3,   2,   1,                // Generation.
+        1,   0,   0,   0,                                    // One table.
+        1,   0,   0,   0,   't',                             // Table name.
+        2,   5,   0,   0,   0,                               // HYBRID with five columns.
+        1,   0,   0,   0,   'n', 0,   2,   0,    0,    0, 0, // Nullable BIGINT.
+        1,   0,   0,   0,   'v', 2,   0,   0,    0,    0, 0, // Non-nullable TEXT.
+        1,   0,   0,   0,   'b', 3,   0,   0,    0,    0, 0, // Non-nullable BOOLEAN.
+        1,   0,   0,   0,   'i', 0,   0,   0,    0,    0, 0, // Non-nullable BIGINT.
+        1,   0,   0,   0,   'r', 1,   0,   0,    0,    0, 0, // Non-nullable DOUBLE.
+        1,   0,   0,   0,   0,   0,   0,   0,                // One base row.
+        0,                                                   // NULL.
+        3,   3,   0,   0,   0,   'A', 0,   0xff,             // Three text bytes, including NUL.
+        4,   1,                                              // TRUE.
+        1,   7,   0,   0,   0,   0,   0,   0,    0,          // BIGINT 7.
+        2,   0,   0,   0,   0,   0,   0,   0xf4, 0x3f,       // DOUBLE 1.25.
+        1,   0,   0,   0,   0,   0,   0,   0,                // One delta row.
+        0,                                                   // NULL.
+        3,   0,   0,   0,   0,                               // Empty text.
+        4,   0,                                              // FALSE.
+        1,   0,   0,   0,   0,   0,   0,   0,    0,          // BIGINT 0.
+        2,   0,   0,   0,   0,   0,   0,   0,    0,          // DOUBLE 0.
+    };
+    const auto bytes = std::as_bytes(std::span(fixture));
+    const auto decoded = decode_catalog(bytes);
+    require(decoded && decoded->generation == 0x0102030405060708ULL && decoded->tables.size() == 1,
+            "decode golden catalog header");
+    const auto& table = decoded->tables.at("t");
+    require(table.base && table.base->row_count == 1 && table.delta.size() == 1,
+            "golden catalog base/delta layout");
+    const auto rows = materialize(table);
+    require(rows.size() == 2 &&
+                rows[0].values == std::vector<Value>{std::monostate{}, std::string("A\0\xff", 3), true,
+                                                     std::int64_t{7}, 1.25} &&
+                rows[1].values ==
+                    std::vector<Value>{std::monostate{}, std::string{}, false, std::int64_t{0}, 0.0},
+            "golden catalog preserves counted text and exact scalar values");
+    const auto encoded = encode_catalog(*decoded);
+    require(encoded && std::ranges::equal(*encoded, bytes), "catalog encoding matches golden bytes");
+
+    constexpr std::size_t delta_count_bytes = 8;
+    constexpr std::size_t delta_cell_bytes = 1 + 5 + 2 + 9 + 9;
+    const auto no_delta_count =
+        decode_catalog(bytes.first(bytes.size() - delta_count_bytes - delta_cell_bytes));
+    require(!no_delta_count && no_delta_count.error().code == ErrorCode::corruption &&
+                no_delta_count.error().message == "truncated base column segment",
+            "base admission requires space for the delta count");
+    const auto short_delta = decode_catalog(bytes.first(bytes.size() - 1));
+    require(!short_delta && short_delta.error().code == ErrorCode::corruption &&
+                short_delta.error().message == "truncated delta records",
+            "delta admission requires the full schema minimum width");
+}
+
 void malformed_state() {
     using namespace glifistore;
     auto state = sample();
@@ -95,6 +154,9 @@ void malformed_state() {
     state = sample();
     state.tables.at("sample").delta[0].values[1] = std::string(101, 'a');
     require(!detail::encode_catalog(state), "VARCHAR constraint ignored by codec");
+    state = sample();
+    state.tables.at("sample").columns[1].name = state.tables.at("sample").columns[0].name;
+    require(!detail::encode_catalog(state), "duplicate column name encoded");
     state = sample();
     auto ragged = std::make_shared<detail::ColumnSegment>(*state.tables.at("sample").base);
     ragged->columns[0].pop_back();
@@ -295,6 +357,7 @@ void narrow_updates() {
 int main() {
     try {
         round_trip();
+        golden_catalog_bytes_and_segment_bounds();
         malformed_state();
         typed_row_access();
         execution_semantics();

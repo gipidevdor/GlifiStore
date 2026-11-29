@@ -1,0 +1,556 @@
+#include "glifistore/database.hpp"
+#include "glifistore/storage/snapshot_file.hpp"
+#include "vfs/fault_hook.hpp"
+
+#include <algorithm>
+#include <array>
+#include <cerrno>
+#include <chrono>
+#include <cstddef>
+#include <cstdint>
+#include <cstdlib>
+#include <filesystem>
+#include <iostream>
+#include <limits>
+#include <memory>
+#include <span>
+#include <spawn.h>
+#include <stdexcept>
+#include <string>
+#include <string_view>
+#include <sys/types.h>
+#include <sys/wait.h>
+#include <utility>
+#include <variant>
+#include <vector>
+
+extern char** environ;
+
+namespace {
+
+using glifistore::ErrorCode;
+using glifistore::storage::Snapshot;
+using glifistore::storage::SnapshotFile;
+namespace fault = glifistore::vfs::detail::testing;
+
+constexpr int kCutExit = 73;
+constexpr std::size_t kNoTarget = std::numeric_limits<std::size_t>::max();
+std::string current_case;
+
+void require(bool condition, std::string_view message) {
+    if (!condition) {
+        throw std::runtime_error(current_case + ": " + std::string(message));
+    }
+}
+
+template <typename T> T take(glifistore::Result<T> result) {
+    if (!result) {
+        throw std::runtime_error(current_case + ": " + result.error().message);
+    }
+    return std::move(*result);
+}
+
+void success(glifistore::Result<void> result) {
+    if (!result) {
+        throw std::runtime_error(current_case + ": " + result.error().message);
+    }
+}
+
+struct Record {
+    fault::Operation operation;
+    fault::Boundary boundary;
+    bool wal;
+    std::uint64_t offset;
+    std::uint64_t requested;
+};
+
+enum class Action { record, io, no_space, stop, prefix_io, prefix_stop };
+
+struct Trace {
+    std::array<Record, 128> events{};
+    std::size_t count = 0;
+    std::size_t target = kNoTarget;
+    Action action = Action::record;
+    std::size_t prefix = 0;
+    bool fired = false;
+    bool overflow = false;
+
+    static fault::Decision observe(void* context, const fault::Event& event) noexcept {
+        auto& self = *static_cast<Trace*>(context);
+        if (self.fired && self.action == Action::prefix_stop && event.boundary == fault::Boundary::partial) {
+            std::_Exit(kCutExit);
+        }
+        const auto ordinal = self.count;
+        if (ordinal == self.events.size()) {
+            self.overflow = true;
+            return {};
+        }
+        self.events[self.count++] = {event.operation, event.boundary, event.path.native().ends_with(".wal"),
+                                     event.offset, event.requested};
+        if (self.fired || ordinal != self.target) {
+            return {};
+        }
+        self.fired = true;
+        switch (self.action) {
+        case Action::record:
+            return {};
+        case Action::io:
+            return {fault::Effect::fail_io, 0};
+        case Action::no_space:
+            return {fault::Effect::fail_no_space, 0};
+        case Action::stop:
+            std::_Exit(kCutExit);
+        case Action::prefix_io:
+        case Action::prefix_stop:
+            return {fault::Effect::write_prefix, self.prefix};
+        }
+        return {};
+    }
+};
+
+struct Scratch {
+    std::filesystem::path directory;
+
+    Scratch() {
+        const char* configured = std::getenv("GLIFISTORE_TEST_DIRECTORY");
+        const char* home = std::getenv("HOME");
+        require(configured || home, "configure test scratch location");
+        const auto root = configured ? std::filesystem::path(configured)
+                                     : std::filesystem::path(home) / ".cache/glifistore-tests";
+        directory =
+            root / ("faults-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+        require(std::filesystem::create_directories(directory), "create unique scratch directory");
+    }
+
+    ~Scratch() {
+        std::error_code ignored;
+        std::filesystem::remove_all(directory, ignored);
+    }
+
+    std::filesystem::path path(std::string_view name) const {
+        return directory / (std::string(name) + ".gsdb");
+    }
+};
+
+std::filesystem::path wal_path(std::filesystem::path path) {
+    path += ".wal";
+    return path;
+}
+
+void copy_pair(const std::filesystem::path& from, const std::filesystem::path& to) {
+    const auto overwrite = std::filesystem::copy_options::overwrite_existing;
+    require(std::filesystem::copy_file(from, to, overwrite), "copy main fixture");
+    require(std::filesystem::copy_file(wal_path(from), wal_path(to), overwrite), "copy WAL fixture");
+}
+
+std::vector<std::byte> payload(std::size_t bytes, unsigned salt) {
+    std::vector<std::byte> result(bytes);
+    for (std::size_t index = 0; index < bytes; ++index) {
+        result[index] = static_cast<std::byte>((index * 17 + salt) % 251);
+    }
+    return result;
+}
+
+bool same(const Snapshot& left, const Snapshot& right) {
+    return left.generation == right.generation && left.payload == right.payload;
+}
+
+Snapshot raw_snapshot(const std::filesystem::path& path) {
+    auto file = take(SnapshotFile::open(path));
+    return take(file->read());
+}
+
+enum class Expected { either, old, next };
+
+Snapshot verify_raw(const std::filesystem::path& path, const Snapshot& old, const Snapshot& next,
+                    Expected expected = Expected::either) {
+    const auto recovered = raw_snapshot(path);
+    require((expected != Expected::next && same(recovered, old)) ||
+                (expected != Expected::old && same(recovered, next)),
+            "reopen must expose exact old or new generation and every payload byte");
+    require(same(raw_snapshot(path), recovered), "second clean reopen is idempotent");
+    require(std::filesystem::file_size(wal_path(path)) == 0, "clean recovery retires WAL");
+    require(std::filesystem::file_size(path) < 2 * 1024 * 1024, "fixture stays below 2 MiB");
+    return recovered;
+}
+
+using Values = std::vector<std::vector<glifistore::Value>>;
+
+Values query_rows(const glifistore::Database& database) {
+    auto query = take(database.query("SELECT id, amount, label FROM entries"));
+    Values rows;
+    for (auto& row : query.rows) {
+        rows.push_back(std::move(row.values));
+    }
+    std::ranges::sort(rows, [](const auto& left, const auto& right) {
+        return std::get<std::int64_t>(left[0]) < std::get<std::int64_t>(right[0]);
+    });
+    return rows;
+}
+
+glifistore::Transaction prepare_database_commit(glifistore::Database& database) {
+    auto transaction = take(database.begin_transaction());
+    take(transaction.execute("UPDATE entries SET amount = 99, label = 'new' WHERE id = 1"));
+    take(transaction.execute("INSERT INTO entries VALUES (3, 30, 'added')"));
+    return transaction;
+}
+
+struct Scenario {
+    std::string name;
+    std::filesystem::path seed;
+    bool database = false;
+    Snapshot old;
+    Snapshot next;
+    Values old_rows;
+    Values next_rows;
+    Trace trace;
+};
+
+void run_commit(const std::filesystem::path& path, const Scenario& scenario, Trace& trace) {
+    fault::Observer observer{&trace, Trace::observe};
+    if (!scenario.database) {
+        auto file = take(SnapshotFile::open(path));
+        glifistore::Result<void> result;
+        {
+            const fault::ObserverScope scope(observer);
+            result = file->commit(scenario.next.payload, scenario.next.generation);
+        }
+        require(!trace.overflow, "bounded commit trace did not overflow");
+        if (trace.action == Action::record) {
+            success(std::move(result));
+        } else {
+            require(trace.fired && !result && result.error().code == ErrorCode::indeterminate,
+                    "injected commit I/O must fire and return indeterminate");
+            const auto read = file->read();
+            const auto retry = file->commit(scenario.next.payload, scenario.next.generation);
+            require(!read && read.error().code == ErrorCode::indeterminate && !retry &&
+                        retry.error().code == ErrorCode::indeterminate,
+                    "poisoned storage rejects reads and retries");
+        }
+    } else {
+        auto database = take(glifistore::Database::open(path));
+        auto transaction = prepare_database_commit(database);
+        glifistore::Result<void> result;
+        {
+            const fault::ObserverScope scope(observer);
+            result = transaction.commit();
+        }
+        require(!trace.overflow, "bounded database trace did not overflow");
+        if (trace.action == Action::record) {
+            success(std::move(result));
+        } else {
+            require(trace.fired && !result && result.error().code == ErrorCode::indeterminate,
+                    "storage uncertainty poisons the database commit");
+            const auto selected = database.query("SELECT id FROM entries");
+            const auto begin = database.begin_transaction();
+            const auto terminal = transaction.query("SELECT id FROM entries");
+            require(!selected && selected.error().code == ErrorCode::indeterminate && !begin &&
+                        begin.error().code == ErrorCode::indeterminate && !terminal &&
+                        terminal.error().code == ErrorCode::closed,
+                    "database rejects new access and the uncertain committing transaction is terminal");
+        }
+    }
+}
+
+void verify_scenario(const std::filesystem::path& path, const Scenario& scenario,
+                     Expected expected = Expected::either) {
+    const auto recovered = verify_raw(path, scenario.old, scenario.next, expected);
+    if (scenario.database) {
+        auto database = take(glifistore::Database::open(path));
+        require(query_rows(database) ==
+                    (same(recovered, scenario.old) ? scenario.old_rows : scenario.next_rows),
+                "SQL rows agree with the recovered complete catalog and outer generation");
+    }
+}
+
+struct Counters {
+    std::size_t returned = 0;
+    std::size_t stopped = 0;
+    std::size_t prefixes = 0;
+};
+
+std::vector<std::size_t> prefixes(const Record& event) {
+    if (event.operation != fault::Operation::write || event.boundary != fault::Boundary::before ||
+        event.requested == 0) {
+        return {};
+    }
+    const auto count = static_cast<std::size_t>(event.requested);
+    std::vector<std::size_t> result{0, 1, count / 2, count - 1};
+    if (!event.wal && event.requested == 16384 && event.offset < 2 * 16384) {
+        // Cut inside changed root metadata and the checksum field, not only zero padding.
+        result.push_back(17);
+        result.push_back(45);
+    }
+    std::erase_if(result, [&](auto size) { return size >= count; });
+    std::ranges::sort(result);
+    result.erase(std::unique(result.begin(), result.end()), result.end());
+    return result;
+}
+
+void stop_child(const std::filesystem::path& executable, std::string_view mode,
+                const std::filesystem::path& path, std::string_view scenario, std::size_t target,
+                Action action, std::size_t prefix) {
+    std::array<std::string, 8> arguments{executable.string(),
+                                         "--child",
+                                         std::string(mode),
+                                         path.string(),
+                                         std::string(scenario),
+                                         std::to_string(target),
+                                         std::to_string(static_cast<unsigned>(action)),
+                                         std::to_string(prefix)};
+    std::array<char*, 9> pointers{};
+    for (std::size_t index = 0; index < arguments.size(); ++index) {
+        pointers[index] = arguments[index].data();
+    }
+    pid_t child = 0;
+    require(::posix_spawn(&child, executable.c_str(), nullptr, nullptr, pointers.data(), environ) == 0,
+            "spawn a fresh process rather than running C++ after fork");
+    int status = 0;
+    pid_t waited = 0;
+    do {
+        waited = ::waitpid(child, &status, 0);
+    } while (waited < 0 && errno == EINTR);
+    require(waited == child && WIFEXITED(status) && WEXITSTATUS(status) == kCutExit,
+            "child must terminate at the selected cut, not merely exit successfully");
+}
+
+void commit_campaign(const std::filesystem::path& executable, const Scratch& scratch,
+                     const Scenario& scenario, Counters& counts) {
+    const auto path = scratch.path("case");
+    for (std::size_t ordinal = 0; ordinal < scenario.trace.count; ++ordinal) {
+        for (const auto action : {Action::io, Action::no_space, Action::stop}) {
+            current_case = scenario.name + " commit ordinal=" + std::to_string(ordinal) +
+                           " action=" + std::to_string(static_cast<unsigned>(action));
+            copy_pair(scenario.seed, path);
+            if (action == Action::stop) {
+                stop_child(executable, "commit", path, scenario.name, ordinal, action, 0);
+                ++counts.stopped;
+            } else {
+                Trace trace;
+                trace.target = ordinal;
+                trace.action = action;
+                run_commit(path, scenario, trace);
+                ++counts.returned;
+            }
+            verify_scenario(path, scenario);
+        }
+        for (const auto prefix : prefixes(scenario.trace.events[ordinal])) {
+            for (const auto action : {Action::prefix_io, Action::prefix_stop}) {
+                current_case = scenario.name + " prefix ordinal=" + std::to_string(ordinal) +
+                               " bytes=" + std::to_string(prefix);
+                copy_pair(scenario.seed, path);
+                if (action == Action::prefix_stop) {
+                    stop_child(executable, "commit", path, scenario.name, ordinal, action, prefix);
+                    ++counts.stopped;
+                } else {
+                    Trace trace;
+                    trace.target = ordinal;
+                    trace.action = action;
+                    trace.prefix = prefix;
+                    run_commit(path, scenario, trace);
+                    ++counts.returned;
+                }
+                ++counts.prefixes;
+                verify_scenario(path, scenario);
+            }
+        }
+    }
+}
+
+Scenario raw_scenario(const Scratch& scratch, std::string name, bool empty) {
+    Scenario scenario;
+    scenario.name = std::move(name);
+    scenario.seed = scratch.path(scenario.name);
+    scenario.old = {1, payload(8 * 1024, 19)};
+    scenario.next = {2, empty ? std::vector<std::byte>{} : payload(40 * 1024, 107)};
+    {
+        auto file = take(SnapshotFile::open(scenario.seed));
+        success(file->commit(scenario.old.payload, scenario.old.generation));
+    }
+    const auto path = scratch.path("baseline");
+    copy_pair(scenario.seed, path);
+    run_commit(path, scenario, scenario.trace);
+    verify_scenario(path, scenario, Expected::next);
+    std::cout << scenario.name << " successful commit boundary events=" << scenario.trace.count << '\n';
+    return scenario;
+}
+
+Scenario database_scenario(const Scratch& scratch) {
+    Scenario scenario;
+    scenario.name = "database";
+    scenario.seed = scratch.path(scenario.name);
+    scenario.database = true;
+    {
+        auto database = take(glifistore::Database::open(scenario.seed));
+        take(database.execute(
+            "CREATE TABLE entries (id BIGINT PRIMARY KEY, amount BIGINT, label TEXT) STORAGE HYBRID"));
+        take(database.execute("INSERT INTO entries VALUES (1, 10, 'old'), (2, 20, 'steady')"));
+        scenario.old_rows = query_rows(database);
+    }
+    scenario.old = raw_snapshot(scenario.seed);
+    const auto path = scratch.path("baseline");
+    copy_pair(scenario.seed, path);
+    run_commit(path, scenario, scenario.trace);
+    scenario.next = raw_snapshot(path);
+    {
+        auto database = take(glifistore::Database::open(path));
+        scenario.next_rows = query_rows(database);
+    }
+    require(scenario.next.generation == scenario.old.generation + 1,
+            "two SQL statements form one persisted commit");
+    verify_scenario(path, scenario, Expected::next);
+    std::cout << "database successful commit boundary events=" << scenario.trace.count << '\n';
+    return scenario;
+}
+
+void run_recovery(const std::filesystem::path& path, Trace& trace) {
+    fault::Observer observer{&trace, Trace::observe};
+    glifistore::Result<std::unique_ptr<SnapshotFile>> result;
+    {
+        const fault::ObserverScope scope(observer);
+        result = SnapshotFile::open(path);
+    }
+    require(!trace.overflow, "bounded recovery trace did not overflow");
+    if (trace.action == Action::record) {
+        take(std::move(result));
+    } else {
+        require(trace.fired && !result && result.error().code == ErrorCode::io,
+                "injected recovery failure returns no usable handle and its I/O error");
+    }
+}
+
+void recovery_campaign(const std::filesystem::path& executable, const Scratch& scratch,
+                       const Scenario& scenario, Counters& counts) {
+    std::array<std::size_t, 3> targets{kNoTarget, kNoTarget, kNoTarget};
+    for (std::size_t ordinal = 0; ordinal < scenario.trace.count; ++ordinal) {
+        const auto& event = scenario.trace.events[ordinal];
+        if (event.boundary != fault::Boundary::before) {
+            continue;
+        }
+        if (!event.wal && event.operation == fault::Operation::write && targets[0] == kNoTarget) {
+            targets[0] = ordinal; // A complete successor WAL, before any main publication.
+        }
+        if (event.wal && event.operation == fault::Operation::resize) {
+            targets[1] = ordinal; // Last resize: mirrored new roots, complete same-generation WAL.
+        }
+        if (event.wal && event.operation == fault::Operation::write &&
+            event.offset == 64 + scenario.next.payload.size()) {
+            targets[2] = ordinal; // Incomplete WAL without its footer.
+        }
+    }
+    for (std::size_t kind = 0; kind < targets.size(); ++kind) {
+        require(targets[kind] != kNoTarget, "recovery fixture preparation cut exists");
+        const auto seed = scratch.path("recovery-" + std::to_string(kind));
+        copy_pair(scenario.seed, seed);
+        Trace prepare;
+        prepare.target = targets[kind];
+        prepare.action = Action::io;
+        run_commit(seed, scenario, prepare);
+        const auto path = scratch.path("recovery-case");
+        copy_pair(seed, path);
+        Trace baseline;
+        run_recovery(path, baseline);
+        const auto expected = kind == 2 ? Expected::old : Expected::next;
+        verify_raw(path, scenario.old, scenario.next, expected);
+        require(baseline.count != 0, "prepared recovery actually mutates or synchronizes files");
+        std::cout << "recovery image=" << kind << " boundary events=" << baseline.count << '\n';
+        for (std::size_t ordinal = 0; ordinal < baseline.count; ++ordinal) {
+            for (const auto action : {Action::io, Action::stop}) {
+                current_case =
+                    "recovery image=" + std::to_string(kind) + " ordinal=" + std::to_string(ordinal);
+                copy_pair(seed, path);
+                if (action == Action::stop) {
+                    stop_child(executable, "recovery", path, scenario.name, ordinal, action, 0);
+                    ++counts.stopped;
+                } else {
+                    Trace trace;
+                    trace.target = ordinal;
+                    trace.action = action;
+                    run_recovery(path, trace);
+                    ++counts.returned;
+                }
+                verify_raw(path, scenario.old, scenario.next, expected);
+            }
+            for (const auto prefix : prefixes(baseline.events[ordinal])) {
+                for (const auto action : {Action::prefix_io, Action::prefix_stop}) {
+                    current_case = "recovery image=" + std::to_string(kind) +
+                                   " prefix ordinal=" + std::to_string(ordinal) +
+                                   " bytes=" + std::to_string(prefix);
+                    copy_pair(seed, path);
+                    if (action == Action::prefix_stop) {
+                        stop_child(executable, "recovery", path, scenario.name, ordinal, action, prefix);
+                        ++counts.stopped;
+                    } else {
+                        Trace trace;
+                        trace.target = ordinal;
+                        trace.action = action;
+                        trace.prefix = prefix;
+                        run_recovery(path, trace);
+                        ++counts.returned;
+                    }
+                    ++counts.prefixes;
+                    verify_raw(path, scenario.old, scenario.next, expected);
+                }
+            }
+        }
+    }
+}
+
+int child_main(int argc, char** argv) {
+    require(argc == 8, "child argument count");
+    Trace trace;
+    trace.target = static_cast<std::size_t>(std::stoull(argv[5]));
+    trace.action = static_cast<Action>(std::stoul(argv[6]));
+    trace.prefix = static_cast<std::size_t>(std::stoull(argv[7]));
+    const std::filesystem::path path(argv[3]);
+    if (std::string_view(argv[2]) == "recovery") {
+        run_recovery(path, trace);
+    } else {
+        Scenario scenario;
+        scenario.database = std::string_view(argv[4]) == "database";
+        scenario.next = {2, std::string_view(argv[4]) == "empty" ? std::vector<std::byte>{}
+                                                                 : payload(40 * 1024, 107)};
+        run_commit(path, scenario, trace);
+    }
+    require(false, "selected process cut did not terminate the child");
+    return 1;
+}
+
+} // namespace
+
+int main(int argc, char** argv) {
+    try {
+        if (argc > 1 && std::string_view(argv[1]) == "--child") {
+            return child_main(argc, argv);
+        }
+        require(argc == 1, "unexpected arguments");
+        const auto executable = std::filesystem::canonical(argv[0]);
+        const Scratch scratch;
+        Counters counts;
+        auto large = raw_scenario(scratch, "large", false);
+        {
+            auto file = take(SnapshotFile::open(large.seed));
+            Trace trace;
+            fault::Observer observer{&trace, Trace::observe};
+            {
+                const fault::ObserverScope scope(observer);
+                const auto rejected = file->commit(large.next.payload, 4);
+                require(!rejected && rejected.error().code == ErrorCode::conflict,
+                        "known preflight rejection has its own error class");
+            }
+            require(trace.count == 0 && same(take(file->read()), large.old),
+                    "preflight generation rejection leaves snapshot healthy without VFS mutation");
+        }
+        commit_campaign(executable, scratch, large, counts);
+        commit_campaign(executable, scratch, raw_scenario(scratch, "empty", true), counts);
+        commit_campaign(executable, scratch, database_scenario(scratch), counts);
+        recovery_campaign(executable, scratch, large, counts);
+        std::cout << "Fault campaign passed: returned_errors=" << counts.returned
+                  << ", process_cuts=" << counts.stopped << ", sampled_prefix_cases=" << counts.prefixes
+                  << "; native process interruption only, not physical power loss\n";
+        return 0;
+    } catch (const std::exception& error) {
+        std::cerr << error.what() << '\n';
+        return 1;
+    }
+}

@@ -15,7 +15,7 @@ glifistore_native(glifistore_header_checks)
 # Keep the source check mandatory while avoiding repeated scans of unchanged inputs.
 # The generated inventory also invalidates the stamp when a source is removed/renamed.
 set(policy_patterns)
-foreach(directory IN ITEMS include src tools cli examples)
+foreach(directory IN ITEMS include src tools cli examples benchmarks)
     foreach(extension IN ITEMS h hpp hxx cpp cc cxx)
         list(APPEND policy_patterns "${PROJECT_SOURCE_DIR}/${directory}/*.${extension}")
     endforeach()
@@ -34,21 +34,27 @@ add_custom_target(glifistore_quality_checks ALL
     DEPENDS glifistore_header_checks glifistore_cpp23_policy_check)
 add_custom_target(glifistore_static_checks
     DEPENDS glifistore glifistore_cpp23_policy_check)
+if(TARGET glifistore_fault_engine)
+    add_dependencies(glifistore_static_checks glifistore_fault_engine)
+endif()
 
 if(BUILD_TESTING)
     set_tests_properties(foundation scalar sql catalog PROPERTIES LABELS "quick;unit")
-    set_tests_properties(storage page PROPERTIES LABELS "quick;storage")
+    set_tests_properties(storage page vfs PROPERTIES LABELS "quick;storage")
     set_tests_properties(engine concurrency publication parallel PROPERTIES LABELS "quick;concurrency")
     set_tests_properties(property PROPERTIES LABELS "property")
     set_tests_properties(grammar_analysis grammar_check grammar_generation_reproducibility
         iso_grammar_auditor iso_grammar_provenance iso_grammar_reproducibility
-        assurance_parser assurance_metadata cpp23_policy_self_test cpp23_policy_repository
+        assurance_parser assurance_metadata cpp23_policy_self_test cpp23_policy_repository platform_configuration
         PROPERTIES LABELS "quick;tooling")
     get_property(native_tests DIRECTORY PROPERTY TESTS)
     set_tests_properties(${native_tests} PROPERTIES TIMEOUT 60)
+    if(TEST fault)
+        set_tests_properties(fault PROPERTIES TIMEOUT 180)
+    endif()
     add_custom_target(glifistore_quick_checks DEPENDS glifistore_quality_checks
         glifistore_sql_standard_baseline glifistore_assurance)
-    foreach(suite IN ITEMS foundation scalar sql storage page engine catalog concurrency publication parallel)
+    foreach(suite IN ITEMS foundation scalar sql storage page engine catalog concurrency publication parallel vfs)
         add_dependencies(glifistore_quick_checks glifistore_${suite}_tests)
     endforeach()
     add_custom_target(glifistore_race_checks DEPENDS glifistore_engine_tests
@@ -73,10 +79,14 @@ endif()
 
 if(GLIFISTORE_COVERAGE)
     set(profile_root "${PROJECT_BINARY_DIR}/verification/coverage/raw")
-    foreach(suite IN ITEMS foundation scalar sql storage page engine catalog concurrency publication parallel property)
+    foreach(suite IN ITEMS foundation scalar sql storage page engine catalog concurrency publication parallel property vfs)
         set_property(TEST ${suite} APPEND PROPERTY ENVIRONMENT
             "LLVM_PROFILE_FILE=${profile_root}/glifistore_${suite}_tests/%p-%m.profraw")
     endforeach()
+    if(TEST fault)
+        set_property(TEST fault APPEND PROPERTY ENVIRONMENT
+            "LLVM_PROFILE_FILE=${profile_root}/glifistore_fault_tests/%p-%m.profraw")
+    endif()
     set_property(TEST grammar_analysis grammar_check grammar_generation_reproducibility
         APPEND PROPERTY ENVIRONMENT "LLVM_PROFILE_FILE=${profile_root}/glifistore_grammar_compiler/%p-%m.profraw")
     set_property(TEST iso_grammar_auditor iso_grammar_reproducibility
@@ -89,7 +99,8 @@ if(GLIFISTORE_COVERAGE)
     set(coverage_objects)
     foreach(target IN LISTS coverage_targets)
         get_target_property(kind ${target} TYPE)
-        if(kind STREQUAL "EXECUTABLE")
+        get_target_property(excluded ${target} EXCLUDE_FROM_ALL)
+        if(kind STREQUAL "EXECUTABLE" AND NOT excluded)
             string(APPEND coverage_objects "$<TARGET_FILE:${target}>\n")
         endif()
     endforeach()

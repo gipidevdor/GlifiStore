@@ -40,6 +40,9 @@ class PageFile {
     /// Caller must first invalidate this id in every buffer pool using this file.
     [[nodiscard]] Result<void> deallocate(PageId id);
     [[nodiscard]] Result<std::vector<std::byte>> read(PageId id);
+    /// Borrows a writable page_bytes()-sized span for the call. Argument and header failures
+    /// leave it untouched; transfer/checksum failures can leave unverified bytes in it.
+    [[nodiscard]] Result<void> read_into(PageId id, std::span<std::byte> destination);
     /// Writes exactly page_bytes(); sync() defines the successful synchronization boundary.
     [[nodiscard]] Result<void> write(PageId id, std::span<const std::byte> payload);
     [[nodiscard]] Result<void> sync();

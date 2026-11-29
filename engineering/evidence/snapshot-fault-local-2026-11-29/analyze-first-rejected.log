@@ -1,0 +1,220 @@
+[0/2] Re-checking globbed directories...
+[1/29] Building CXX object CMakeFiles/glifistore_foundation.dir/src/memory/arena.cpp.o
+[2/29] Building CXX object CMakeFiles/glifistore_grammar_compiler.dir/tools/grammar_compiler/main.cpp.o
+[3/29] Linking CXX executable glifistore_grammar_compiler
+[4/29] Building CXX object CMakeFiles/glifistore_foundation.dir/src/concurrency/parallel_executor.cpp.o
+[5/29] Building CXX object CMakeFiles/glifistore_foundation.dir/src/types/scalars.cpp.o
+[6/29] Linking CXX static library libglifistore_foundation.a
+[7/29] Generating generated/glifistore/sql/generated_grammar.hpp
+[8/29] Building CXX object CMakeFiles/glifistore_storage.dir/src/storage/pager/page_file.cpp.o
+[9/29] Building CXX object CMakeFiles/glifistore_storage.dir/src/storage/snapshot_file.cpp.o
+[10/29] Building CXX object CMakeFiles/glifistore_grammar.dir/src/lexer/lexer.cpp.o
+[11/29] Building CXX object CMakeFiles/glifistore_storage.dir/src/storage/buffer/buffer_pool.cpp.o
+[12/29] Linking CXX static library libglifistore_storage.a
+[13/29] Building CXX object CMakeFiles/glifistore_grammar.dir/src/parser/parser.cpp.o
+[14/29] Linking CXX static library libglifistore_grammar.a
+[15/29] Building CXX object CMakeFiles/glifistore_engine.dir/src/core/database.cpp.o
+[16/29] Building CXX object CMakeFiles/glifistore_engine.dir/src/catalog/catalog_codec.cpp.o
+FAILED: [code=1] CMakeFiles/glifistore_engine.dir/src/catalog/catalog_codec.cpp.o 
+/opt/homebrew/bin/cmake -E __run_co_compile --tidy="/opt/homebrew/opt/llvm/bin/clang-tidy;--quiet;--warnings-as-errors=*;--extra-arg-before=--driver-mode=g++" --source=/Users/gpicchiarelli/Documents/GlifiStore/src/catalog/catalog_codec.cpp -- /usr/bin/c++  -I/Users/gpicchiarelli/Documents/GlifiStore/src -I/Users/gpicchiarelli/Documents/GlifiStore/include -g -std=c++23 -arch arm64 -Wall -Wextra -Wpedantic -Werror -Wconversion -Wshadow -Wold-style-cast -Werror=unused-result -MD -MT CMakeFiles/glifistore_engine.dir/src/catalog/catalog_codec.cpp.o -MF CMakeFiles/glifistore_engine.dir/src/catalog/catalog_codec.cpp.o.d -o CMakeFiles/glifistore_engine.dir/src/catalog/catalog_codec.cpp.o -c /Users/gpicchiarelli/Documents/GlifiStore/src/catalog/catalog_codec.cpp
+/Users/gpicchiarelli/Documents/GlifiStore/src/catalog/catalog_codec.cpp:340:74: error: Division by zero [clang-analyzer-core.DivideZero,-warnings-as-errors]
+  340 |                     base_rows > (reader.remaining() - delta_count_bytes) / row_bytes) {
+      |                                 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~^~~~~~~~~~~
+/Users/gpicchiarelli/Documents/GlifiStore/src/catalog/catalog_codec.cpp:292:13: note: Assuming the condition is false
+  292 |         if (payload.size() > kMaxSnapshotBytes) {
+      |             ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+/Users/gpicchiarelli/Documents/GlifiStore/src/catalog/catalog_codec.cpp:292:9: note: Taking false branch
+  292 |         if (payload.size() > kMaxSnapshotBytes) {
+      |         ^
+/Users/gpicchiarelli/Documents/GlifiStore/src/catalog/catalog_codec.cpp:296:30: note: Assuming '__begin2' is equal to '__end2'
+  296 |         for (const auto byte : kMagic) {
+      |                              ^
+/Users/gpicchiarelli/Documents/GlifiStore/src/catalog/catalog_codec.cpp:304:13: note: Assuming 'tables' is <= 'kMaxTables'
+  304 |         if (tables > kMaxTables) {
+      |             ^~~~~~~~~~~~~~~~~~~
+/Users/gpicchiarelli/Documents/GlifiStore/src/catalog/catalog_codec.cpp:304:9: note: Taking false branch
+  304 |         if (tables > kMaxTables) {
+      |         ^
+/Users/gpicchiarelli/Documents/GlifiStore/src/catalog/catalog_codec.cpp:308:43: note: Assuming 'table_index' is < 'tables'
+  308 |         for (std::size_t table_index = 0; table_index < tables; ++table_index) {
+      |                                           ^~~~~~~~~~~~~~~~~~~~
+/Users/gpicchiarelli/Documents/GlifiStore/src/catalog/catalog_codec.cpp:308:9: note: Loop condition is true.  Entering loop body
+  308 |         for (std::size_t table_index = 0; table_index < tables; ++table_index) {
+      |         ^
+/Users/gpicchiarelli/Documents/GlifiStore/src/catalog/catalog_codec.cpp:313:17: note: Assuming 'column_count' is not equal to 0
+  313 |             if (column_count == 0 || column_count > kMaxColumns) {
+      |                 ^~~~~~~~~~~~~~~~~
+/Users/gpicchiarelli/Documents/GlifiStore/src/catalog/catalog_codec.cpp:313:17: note: Left side of '||' is false
+/Users/gpicchiarelli/Documents/GlifiStore/src/catalog/catalog_codec.cpp:313:38: note: Assuming 'column_count' is <= 'kMaxColumns'
+  313 |             if (column_count == 0 || column_count > kMaxColumns) {
+      |                                      ^~~~~~~~~~~~~~~~~~~~~~~~~~
+/Users/gpicchiarelli/Documents/GlifiStore/src/catalog/catalog_codec.cpp:313:13: note: Taking false branch
+  313 |             if (column_count == 0 || column_count > kMaxColumns) {
+      |             ^
+/Users/gpicchiarelli/Documents/GlifiStore/src/catalog/catalog_codec.cpp:316:41: note: 'index' is < 'column_count'
+  316 |             for (std::size_t index = 0; index < column_count; ++index) {
+      |                                         ^~~~~
+/Users/gpicchiarelli/Documents/GlifiStore/src/catalog/catalog_codec.cpp:316:13: note: Loop condition is true.  Entering loop body
+  316 |             for (std::size_t index = 0; index < column_count; ++index) {
+      |             ^
+/Users/gpicchiarelli/Documents/GlifiStore/src/catalog/catalog_codec.cpp:321:21: note: Assuming 'flags' is <= 3
+  321 |                 if (flags > 3) {
+      |                     ^~~~~~~~~
+/Users/gpicchiarelli/Documents/GlifiStore/src/catalog/catalog_codec.cpp:321:17: note: Taking false branch
+  321 |                 if (flags > 3) {
+      |                 ^
+/Users/gpicchiarelli/Documents/GlifiStore/src/catalog/catalog_codec.cpp:324:38: note: Assuming the condition is false
+  324 |                 column.primary_key = (flags & 1) != 0;
+      |                                      ^~~~~~~~~~~~~~~~
+/Users/gpicchiarelli/Documents/GlifiStore/src/catalog/catalog_codec.cpp:325:35: note: Assuming the condition is false
+  325 |                 column.nullable = (flags & 2) != 0;
+      |                                   ^~~~~~~~~~~~~~~~
+/Users/gpicchiarelli/Documents/GlifiStore/src/catalog/catalog_codec.cpp:316:41: note: Assuming 'index' is >= 'column_count'
+  316 |             for (std::size_t index = 0; index < column_count; ++index) {
+      |                                         ^~~~~~~~~~~~~~~~~~~~
+/Users/gpicchiarelli/Documents/GlifiStore/src/catalog/catalog_codec.cpp:316:13: note: Loop condition is false. Execution continues on line 329
+  316 |             for (std::size_t index = 0; index < column_count; ++index) {
+      |             ^
+/Users/gpicchiarelli/Documents/GlifiStore/src/catalog/catalog_codec.cpp:330:36: note: Calling 'minimum_row_bytes'
+  330 |             const auto row_bytes = minimum_row_bytes(table.columns);
+      |                                    ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+/Users/gpicchiarelli/Documents/GlifiStore/src/catalog/catalog_codec.cpp:201:5: note: 'bytes' initialized to 0
+  201 |     std::size_t bytes = 0;
+      |     ^~~~~~~~~~~~~~~~~
+/Users/gpicchiarelli/Documents/GlifiStore/src/catalog/catalog_codec.cpp:205:5: note: Returning zero (loaded from 'bytes')
+  205 |     return bytes;
+      |     ^~~~~~~~~~~~
+/Users/gpicchiarelli/Documents/GlifiStore/src/catalog/catalog_codec.cpp:330:36: note: Returning from 'minimum_row_bytes'
+  330 |             const auto row_bytes = minimum_row_bytes(table.columns);
+      |                                    ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+/Users/gpicchiarelli/Documents/GlifiStore/src/catalog/catalog_codec.cpp:330:13: note: 'row_bytes' initialized to 0
+  330 |             const auto row_bytes = minimum_row_bytes(table.columns);
+      |             ^~~~~~~~~~~~~~~~~~~~
+/Users/gpicchiarelli/Documents/GlifiStore/src/catalog/catalog_codec.cpp:333:17: note: Assuming 'base_rows' is <= 'kMaxRows'
+  333 |             if (base_rows > kMaxRows || (base_rows != 0 && table.storage == StorageMode::row)) {
+      |                 ^~~~~~~~~~~~~~~~~~~~
+/Users/gpicchiarelli/Documents/GlifiStore/src/catalog/catalog_codec.cpp:333:17: note: Left side of '||' is false
+/Users/gpicchiarelli/Documents/GlifiStore/src/catalog/catalog_codec.cpp:333:42: note: Assuming 'base_rows' is not equal to 0
+  333 |             if (base_rows > kMaxRows || (base_rows != 0 && table.storage == StorageMode::row)) {
+      |                                          ^~~~~~~~~~~~~~
+/Users/gpicchiarelli/Documents/GlifiStore/src/catalog/catalog_codec.cpp:333:42: note: Left side of '&&' is true
+/Users/gpicchiarelli/Documents/GlifiStore/src/catalog/catalog_codec.cpp:333:60: note: Assuming field 'storage' is not equal to row
+  333 |             if (base_rows > kMaxRows || (base_rows != 0 && table.storage == StorageMode::row)) {
+      |                                                            ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+/Users/gpicchiarelli/Documents/GlifiStore/src/catalog/catalog_codec.cpp:333:13: note: Taking false branch
+  333 |             if (base_rows > kMaxRows || (base_rows != 0 && table.storage == StorageMode::row)) {
+      |             ^
+/Users/gpicchiarelli/Documents/GlifiStore/src/catalog/catalog_codec.cpp:338:17: note: 'base_rows' is not equal to 0
+  338 |             if (base_rows != 0) {
+      |                 ^~~~~~~~~
+/Users/gpicchiarelli/Documents/GlifiStore/src/catalog/catalog_codec.cpp:338:13: note: Taking true branch
+  338 |             if (base_rows != 0) {
+      |             ^
+/Users/gpicchiarelli/Documents/GlifiStore/src/catalog/catalog_codec.cpp:339:21: note: Assuming the condition is false
+  339 |                 if (reader.remaining() < delta_count_bytes ||
+      |                     ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+/Users/gpicchiarelli/Documents/GlifiStore/src/catalog/catalog_codec.cpp:339:21: note: Left side of '||' is false
+/Users/gpicchiarelli/Documents/GlifiStore/src/catalog/catalog_codec.cpp:340:74: note: Division by zero
+  340 |                     base_rows > (reader.remaining() - delta_count_bytes) / row_bytes) {
+      |                                 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~^~~~~~~~~~~
+/Users/gpicchiarelli/Documents/GlifiStore/src/catalog/catalog_codec.cpp:364:49: error: Division by zero [clang-analyzer-core.DivideZero,-warnings-as-errors]
+  364 |             if (delta_rows > reader.remaining() / row_bytes) {
+      |                              ~~~~~~~~~~~~~~~~~~~^~~~~~~~~~~
+/Users/gpicchiarelli/Documents/GlifiStore/src/catalog/catalog_codec.cpp:292:13: note: Assuming the condition is false
+  292 |         if (payload.size() > kMaxSnapshotBytes) {
+      |             ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+/Users/gpicchiarelli/Documents/GlifiStore/src/catalog/catalog_codec.cpp:292:9: note: Taking false branch
+  292 |         if (payload.size() > kMaxSnapshotBytes) {
+      |         ^
+/Users/gpicchiarelli/Documents/GlifiStore/src/catalog/catalog_codec.cpp:296:30: note: Assuming '__begin2' is equal to '__end2'
+  296 |         for (const auto byte : kMagic) {
+      |                              ^
+/Users/gpicchiarelli/Documents/GlifiStore/src/catalog/catalog_codec.cpp:304:13: note: Assuming 'tables' is <= 'kMaxTables'
+  304 |         if (tables > kMaxTables) {
+      |             ^~~~~~~~~~~~~~~~~~~
+/Users/gpicchiarelli/Documents/GlifiStore/src/catalog/catalog_codec.cpp:304:9: note: Taking false branch
+  304 |         if (tables > kMaxTables) {
+      |         ^
+/Users/gpicchiarelli/Documents/GlifiStore/src/catalog/catalog_codec.cpp:308:43: note: Assuming 'table_index' is < 'tables'
+  308 |         for (std::size_t table_index = 0; table_index < tables; ++table_index) {
+      |                                           ^~~~~~~~~~~~~~~~~~~~
+/Users/gpicchiarelli/Documents/GlifiStore/src/catalog/catalog_codec.cpp:308:9: note: Loop condition is true.  Entering loop body
+  308 |         for (std::size_t table_index = 0; table_index < tables; ++table_index) {
+      |         ^
+/Users/gpicchiarelli/Documents/GlifiStore/src/catalog/catalog_codec.cpp:313:17: note: Assuming 'column_count' is not equal to 0
+  313 |             if (column_count == 0 || column_count > kMaxColumns) {
+      |                 ^~~~~~~~~~~~~~~~~
+/Users/gpicchiarelli/Documents/GlifiStore/src/catalog/catalog_codec.cpp:313:17: note: Left side of '||' is false
+/Users/gpicchiarelli/Documents/GlifiStore/src/catalog/catalog_codec.cpp:313:38: note: Assuming 'column_count' is <= 'kMaxColumns'
+  313 |             if (column_count == 0 || column_count > kMaxColumns) {
+      |                                      ^~~~~~~~~~~~~~~~~~~~~~~~~~
+/Users/gpicchiarelli/Documents/GlifiStore/src/catalog/catalog_codec.cpp:313:13: note: Taking false branch
+  313 |             if (column_count == 0 || column_count > kMaxColumns) {
+      |             ^
+/Users/gpicchiarelli/Documents/GlifiStore/src/catalog/catalog_codec.cpp:316:41: note: 'index' is < 'column_count'
+  316 |             for (std::size_t index = 0; index < column_count; ++index) {
+      |                                         ^~~~~
+/Users/gpicchiarelli/Documents/GlifiStore/src/catalog/catalog_codec.cpp:316:13: note: Loop condition is true.  Entering loop body
+  316 |             for (std::size_t index = 0; index < column_count; ++index) {
+      |             ^
+/Users/gpicchiarelli/Documents/GlifiStore/src/catalog/catalog_codec.cpp:321:21: note: Assuming 'flags' is <= 3
+  321 |                 if (flags > 3) {
+      |                     ^~~~~~~~~
+/Users/gpicchiarelli/Documents/GlifiStore/src/catalog/catalog_codec.cpp:321:17: note: Taking false branch
+  321 |                 if (flags > 3) {
+      |                 ^
+/Users/gpicchiarelli/Documents/GlifiStore/src/catalog/catalog_codec.cpp:324:38: note: Assuming the condition is false
+  324 |                 column.primary_key = (flags & 1) != 0;
+      |                                      ^~~~~~~~~~~~~~~~
+/Users/gpicchiarelli/Documents/GlifiStore/src/catalog/catalog_codec.cpp:325:35: note: Assuming the condition is false
+  325 |                 column.nullable = (flags & 2) != 0;
+      |                                   ^~~~~~~~~~~~~~~~
+/Users/gpicchiarelli/Documents/GlifiStore/src/catalog/catalog_codec.cpp:316:41: note: Assuming 'index' is >= 'column_count'
+  316 |             for (std::size_t index = 0; index < column_count; ++index) {
+      |                                         ^~~~~~~~~~~~~~~~~~~~
+/Users/gpicchiarelli/Documents/GlifiStore/src/catalog/catalog_codec.cpp:316:13: note: Loop condition is false. Execution continues on line 329
+  316 |             for (std::size_t index = 0; index < column_count; ++index) {
+      |             ^
+/Users/gpicchiarelli/Documents/GlifiStore/src/catalog/catalog_codec.cpp:330:36: note: Calling 'minimum_row_bytes'
+  330 |             const auto row_bytes = minimum_row_bytes(table.columns);
+      |                                    ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+/Users/gpicchiarelli/Documents/GlifiStore/src/catalog/catalog_codec.cpp:201:5: note: 'bytes' initialized to 0
+  201 |     std::size_t bytes = 0;
+      |     ^~~~~~~~~~~~~~~~~
+/Users/gpicchiarelli/Documents/GlifiStore/src/catalog/catalog_codec.cpp:205:5: note: Returning zero (loaded from 'bytes')
+  205 |     return bytes;
+      |     ^~~~~~~~~~~~
+/Users/gpicchiarelli/Documents/GlifiStore/src/catalog/catalog_codec.cpp:330:36: note: Returning from 'minimum_row_bytes'
+  330 |             const auto row_bytes = minimum_row_bytes(table.columns);
+      |                                    ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+/Users/gpicchiarelli/Documents/GlifiStore/src/catalog/catalog_codec.cpp:330:13: note: 'row_bytes' initialized to 0
+  330 |             const auto row_bytes = minimum_row_bytes(table.columns);
+      |             ^~~~~~~~~~~~~~~~~~~~
+/Users/gpicchiarelli/Documents/GlifiStore/src/catalog/catalog_codec.cpp:333:17: note: Assuming 'base_rows' is <= 'kMaxRows'
+  333 |             if (base_rows > kMaxRows || (base_rows != 0 && table.storage == StorageMode::row)) {
+      |                 ^~~~~~~~~~~~~~~~~~~~
+/Users/gpicchiarelli/Documents/GlifiStore/src/catalog/catalog_codec.cpp:333:17: note: Left side of '||' is false
+/Users/gpicchiarelli/Documents/GlifiStore/src/catalog/catalog_codec.cpp:333:42: note: Assuming 'base_rows' is equal to 0
+  333 |             if (base_rows > kMaxRows || (base_rows != 0 && table.storage == StorageMode::row)) {
+      |                                          ^~~~~~~~~~~~~~
+/Users/gpicchiarelli/Documents/GlifiStore/src/catalog/catalog_codec.cpp:333:57: note: Left side of '&&' is false
+  333 |             if (base_rows > kMaxRows || (base_rows != 0 && table.storage == StorageMode::row)) {
+      |                                                         ^
+/Users/gpicchiarelli/Documents/GlifiStore/src/catalog/catalog_codec.cpp:338:17: note: 'base_rows' is equal to 0
+  338 |             if (base_rows != 0) {
+      |                 ^~~~~~~~~
+/Users/gpicchiarelli/Documents/GlifiStore/src/catalog/catalog_codec.cpp:338:13: note: Taking false branch
+  338 |             if (base_rows != 0) {
+      |             ^
+/Users/gpicchiarelli/Documents/GlifiStore/src/catalog/catalog_codec.cpp:360:17: note: Assuming the condition is false
+  360 |             if (delta_rows > kMaxRows - base_rows) {
+      |                 ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+/Users/gpicchiarelli/Documents/GlifiStore/src/catalog/catalog_codec.cpp:360:13: note: Taking false branch
+  360 |             if (delta_rows > kMaxRows - base_rows) {
+      |             ^
+/Users/gpicchiarelli/Documents/GlifiStore/src/catalog/catalog_codec.cpp:364:49: note: Division by zero
+  364 |             if (delta_rows > reader.remaining() / row_bytes) {
+      |                              ~~~~~~~~~~~~~~~~~~~^~~~~~~~~~~
+[17/29] Building CXX object CMakeFiles/glifistore_cpp23_policy.dir/tools/cpp23_policy/main.cpp.o
+[18/29] Building CXX object CMakeFiles/glifistore_engine.dir/src/execution/executor.cpp.o
+ninja: build stopped: subcommand failed.

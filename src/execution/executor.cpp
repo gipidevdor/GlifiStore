@@ -284,12 +284,16 @@ struct Evaluation {
     std::size_t* work_budget = nullptr;
 };
 
+void consume_work(std::size_t& budget, std::size_t units) {
+    if (units > budget) {
+        fail("statement exceeds 10 million execution steps", ErrorCode::limit);
+    }
+    budget -= units;
+}
+
 void consume_work(const Evaluation& context) {
     if (context.work_budget) {
-        if (*context.work_budget == 0) {
-            fail("statement exceeds 10 million execution steps", ErrorCode::limit);
-        }
-        --*context.work_budget;
+        consume_work(*context.work_budget, 1);
     }
 }
 
@@ -508,11 +512,97 @@ std::string projection_name(const sql::Expr& expression) {
     return "expression";
 }
 
+std::uint64_t bind_row_count(const sql::Expr& expression, std::span<const Value> parameters,
+                             std::size_t& parameter_count) {
+    if (bind_expression(expression, nullptr, parameters, parameter_count, false) != Type::integer) {
+        fail("row count must be a nonnegative BIGINT");
+    }
+    const auto value = evaluate(expression, Evaluation{nullptr, nullptr, parameters});
+    const auto* integer = std::get_if<std::int64_t>(&value);
+    if (!integer || *integer < 0) {
+        fail("row count must be a nonnegative BIGINT");
+    }
+    return static_cast<std::uint64_t>(*integer);
+}
+
+struct BoundSortKey {
+    std::size_t index;
+    bool descending;
+    bool nulls_first;
+};
+
+std::vector<BoundSortKey> bind_sort_keys(std::span<const sql::SortKey> keys,
+                                         std::span<const std::string_view> projected_names) {
+    if (keys.size() > kMaxColumns) {
+        fail("ORDER BY key count exceeds limit", ErrorCode::limit);
+    }
+    std::vector<BoundSortKey> bound;
+    bound.reserve(keys.size());
+    for (const auto& key : keys) {
+        const auto first = std::ranges::find(projected_names, key.name);
+        if (first == projected_names.end()) {
+            fail("ORDER BY key is not a projected column name or alias: " + key.name);
+        }
+        if (std::find(first + 1, projected_names.end(), key.name) != projected_names.end()) {
+            fail("ambiguous ORDER BY key: " + key.name);
+        }
+        bound.push_back(
+            {static_cast<std::size_t>(first - projected_names.begin()), key.descending, key.nulls_first});
+    }
+    return bound;
+}
+
+bool ordered_before(const Row& left_row, const Row& right_row, std::span<const BoundSortKey> keys,
+                    std::size_t& work_budget) {
+    constexpr std::size_t kTextBytesPerWorkUnit = 64;
+    for (const auto& key : keys) {
+        const auto& left = left_row.values[key.index];
+        const auto& right = right_row.values[key.index];
+        const auto* left_text = std::get_if<std::string>(&left);
+        const auto* right_text = std::get_if<std::string>(&right);
+        const auto text_units = left_text && right_text
+                                    ? std::min(left_text->size(), right_text->size()) / kTextBytesPerWorkUnit
+                                    : 0;
+        consume_work(work_budget, 1 + text_units);
+        const bool left_null = std::holds_alternative<std::monostate>(left);
+        const bool right_null = std::holds_alternative<std::monostate>(right);
+        if (left_null != right_null) {
+            return left_null == key.nulls_first;
+        }
+        if (left_null) {
+            continue;
+        }
+        const auto order = left_text && right_text ? left_text->compare(*right_text) : compare(left, right);
+        if (order != 0) {
+            return key.descending ? order > 0 : order < 0;
+        }
+    }
+    return false;
+}
+
+void order_and_slice(std::vector<Row>& rows, std::span<const BoundSortKey> keys, std::uint64_t offset,
+                     const std::optional<std::uint64_t>& fetch, std::size_t& work_budget) {
+    if (offset >= rows.size()) {
+        rows.clear();
+        return;
+    }
+    std::ranges::sort(rows, [&](const Row& left, const Row& right) {
+        return ordered_before(left, right, keys, work_budget);
+    });
+    const auto skip = static_cast<std::size_t>(offset);
+    if (fetch && *fetch < rows.size() - skip) {
+        rows.resize(skip + static_cast<std::size_t>(*fetch));
+    }
+    rows.erase(rows.begin(), rows.begin() + static_cast<std::ptrdiff_t>(skip));
+}
+
 QueryResult select(const sql::Select& statement, const Table& table, std::span<const Value> parameters,
                    std::size_t& parameter_count) {
     std::size_t work_budget = 10000000;
     QueryResult result;
     std::vector<sql::Expr> projections;
+    std::vector<std::string_view> projected_names;
+    const bool streaming = statement.order_by.empty();
     for (std::size_t index = 0; index < statement.projections.size(); ++index) {
         if (statement.projections[index]->kind == sql::Expression::Kind::star) {
             if (!statement.aliases[index].empty()) {
@@ -524,12 +614,20 @@ QueryResult select(const sql::Select& statement, const Table& table, std::span<c
                 expression->name = column.name;
                 projections.push_back(std::move(expression));
                 result.columns.push_back(column.name);
+                if (!streaming) {
+                    projected_names.push_back(column.name);
+                }
             }
         } else {
-            projections.push_back(statement.projections[index]);
-            result.columns.push_back(statement.aliases[index].empty()
-                                         ? projection_name(statement.projections[index])
-                                         : statement.aliases[index]);
+            const auto& expression = statement.projections[index];
+            const auto& alias = statement.aliases[index];
+            projections.push_back(expression);
+            result.columns.push_back(alias.empty() ? projection_name(expression) : alias);
+            if (!streaming) {
+                projected_names.push_back(alias.empty() && expression->kind == sql::Expression::Kind::column
+                                              ? expression->name
+                                              : alias);
+            }
         }
     }
     if (projections.empty() || projections.size() > kMaxColumns) {
@@ -553,6 +651,15 @@ QueryResult select(const sql::Select& statement, const Table& table, std::span<c
             grouped_columns(projection, group_columns);
         }
     }
+    const auto sort_keys = bind_sort_keys(statement.order_by, projected_names);
+    auto offset = statement.offset ? bind_row_count(statement.offset, parameters, parameter_count) : 0;
+    std::optional<std::uint64_t> remaining;
+    if (statement.fetch) {
+        remaining = bind_row_count(statement.fetch, parameters, parameter_count);
+    }
+    if (remaining == std::uint64_t{0}) {
+        return result;
+    }
     // A row-only snapshot already owns stable rows; projection and grouping can borrow them.
     std::vector<Row> materialized;
     std::span<const Row> rows = table.delta;
@@ -562,6 +669,10 @@ QueryResult select(const sql::Select& statement, const Table& table, std::span<c
     }
     std::size_t result_bytes = 0;
     auto append = [&](const Evaluation& evaluation) {
+        if (streaming && offset != 0) {
+            --offset;
+            return;
+        }
         if (result.rows.size() >= kMaxRows || result.rows.size() >= kMaxCells / projections.size()) {
             fail("query result exceeds row or cell limit", ErrorCode::limit);
         }
@@ -578,32 +689,44 @@ QueryResult select(const sql::Select& statement, const Table& table, std::span<c
             row.values.push_back(std::move(value));
         }
         result.rows.push_back(std::move(row));
+        if (streaming && remaining) {
+            --*remaining;
+        }
     };
     if (!aggregates && group_indices.empty()) {
         for (const auto& row : rows) {
             const Evaluation evaluation{&table, &row, parameters, nullptr, &work_budget};
             if (selected(statement.where, evaluation)) {
                 append(evaluation);
+                if (remaining == std::uint64_t{0}) {
+                    break;
+                }
             }
         }
-        return result;
-    }
-    std::map<std::vector<Value>, std::vector<const Row*>> groups;
-    if (group_indices.empty()) {
-        groups.emplace(std::vector<Value>{}, std::vector<const Row*>{});
-    }
-    for (const auto& row : rows) {
-        if (!selected(statement.where, Evaluation{&table, &row, parameters, nullptr, &work_budget})) {
-            continue;
+    } else {
+        std::map<std::vector<Value>, std::vector<const Row*>> groups;
+        if (group_indices.empty()) {
+            groups.emplace(std::vector<Value>{}, std::vector<const Row*>{});
         }
-        std::vector<Value> key;
-        for (const auto index : group_indices) {
-            key.push_back(row.values[index]);
+        for (const auto& row : rows) {
+            if (!selected(statement.where, Evaluation{&table, &row, parameters, nullptr, &work_budget})) {
+                continue;
+            }
+            std::vector<Value> key;
+            for (const auto index : group_indices) {
+                key.push_back(row.values[index]);
+            }
+            groups[std::move(key)].push_back(&row);
         }
-        groups[std::move(key)].push_back(&row);
+        for (const auto& [key, group] : groups) {
+            append(Evaluation{&table, group.empty() ? nullptr : group[0], parameters, &group, &work_budget});
+            if (remaining == std::uint64_t{0}) {
+                break;
+            }
+        }
     }
-    for (const auto& [key, group] : groups) {
-        append(Evaluation{&table, group.empty() ? nullptr : group[0], parameters, &group, &work_budget});
+    if (!streaming) {
+        order_and_slice(result.rows, sort_keys, offset, remaining, work_budget);
     }
     return result;
 }

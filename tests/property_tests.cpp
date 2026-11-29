@@ -4,6 +4,7 @@
 #include "glifistore/sql/lexer.hpp"
 #include "glifistore/sql/parser.hpp"
 
+#include <algorithm>
 #include <array>
 #include <bit>
 #include <cstddef>
@@ -16,6 +17,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -234,6 +236,38 @@ void verify_aggregates(Reader& reader, std::span<const ModelRow> model, std::int
     }
 }
 
+template <typename Reader>
+void verify_ordered_page(Reader& reader, std::span<const ModelRow> model, std::int64_t threshold,
+                         std::size_t offset, std::size_t count) {
+    std::vector<ModelRow> matching;
+    for (const auto& row : model) {
+        if (row.id >= threshold) {
+            matching.push_back(row);
+        }
+    }
+    // The model generates small amounts. Negation gives an independent descending integer key.
+    std::ranges::sort(matching, {}, [](const ModelRow& row) {
+        return std::tuple{row.amount.has_value(), -row.amount.value_or(0), row.id};
+    });
+    const auto first = std::min(offset, matching.size());
+    const auto size = std::min(count, matching.size() - first);
+    const std::array<glifistore::Value, 3> parameters{threshold, static_cast<std::int64_t>(offset),
+                                                      static_cast<std::int64_t>(count)};
+    const auto result =
+        take(reader.query("SELECT id, amount AS total FROM samples WHERE id >= ? "
+                          "ORDER BY total DESC NULLS FIRST, id OFFSET ? ROWS FETCH NEXT ? ROWS ONLY",
+                          parameters));
+    require(result.columns == std::vector<std::string>{"id", "total"} && result.rows.size() == size,
+            "ordered page shape disagrees with filtered reference window");
+    for (std::size_t index = 0; index < size; ++index) {
+        const auto& row = matching[first + index];
+        const auto amount = row.amount ? glifistore::Value(*row.amount) : glifistore::Value{};
+        require(take(result.rows[index].template get<std::int64_t>(0)).get() == row.id &&
+                    result.rows[index].values[1] == amount,
+                "ordered page differs from reference key ordering");
+    }
+}
+
 void relational_properties(std::mt19937_64& random) {
     constexpr std::array<std::string_view, 3> storage_modes{"ROW", "COLUMN", "HYBRID"};
     constexpr std::array<std::size_t, 2> worker_counts{1, 4};
@@ -262,6 +296,7 @@ void relational_properties(std::mt19937_64& random) {
             for (const auto threshold : thresholds) {
                 verify_aggregates(database, model, threshold);
             }
+            verify_ordered_page(database, model, 42, 9, 37);
             success(database.consolidate());
             for (const auto threshold : thresholds) {
                 verify_aggregates(database, model, threshold);
@@ -269,6 +304,7 @@ void relational_properties(std::mt19937_64& random) {
             take(database.execute("INSERT INTO samples VALUES (320, NULL), (321, 42)"));
             model.push_back({320, std::nullopt});
             model.push_back({321, 42});
+            verify_ordered_page(database, model, 42, 0, 80);
             take(database.execute("UPDATE samples SET amount = amount + 5 WHERE id < 80"));
             for (auto& row : model) {
                 if (row.id < 80 && row.amount) {
@@ -285,6 +321,9 @@ void relational_properties(std::mt19937_64& random) {
                 verify_aggregates(database, model, threshold);
                 verify_aggregates(pinned, original, threshold);
             }
+            verify_ordered_page(database, model, 60, 20, 400);
+            verify_ordered_page(database, model, 60, 400, 20);
+            verify_ordered_page(pinned, original, 60, 20, 400);
         }
     }
 }
@@ -304,7 +343,7 @@ int main() {
         relational_properties(random);
         std::cout << "Deterministic properties passed; seed=" << kSeed
                   << ", codec_cases=2048, arithmetic_pairs=4096, decimal_pairs=4096, arbitrary_sql=512, "
-                     "relational_models=6\n";
+                     "relational_models=6, ordered_windows=30\n";
         return 0;
     } catch (const std::exception& error) {
         std::cerr << "property tests (seed=" << kSeed << "): " << error.what() << '\n';

@@ -88,6 +88,9 @@ source line, allocation failure or memory-model interleaving has been verified.
 | SPSC ownership channel | [Engine/concurrency](models/engine-concurrency.md); `include/glifistore/concurrency/spsc_queue.hpp` |
 | Bounded parallel executor | [Engine/concurrency](models/engine-concurrency.md); `src/concurrency/parallel_executor.cpp` |
 | Native file/VFS and platform modes | [Storage/foundation](models/storage-foundation.md); `src/vfs/native_file.hpp` |
+| Native target admission and static platform adapters | [Platform boundary](models/platform-boundary.md); `cmake/Platform.cmake`, `src/platform/` |
+| Isolated snapshot interruption observation and oracles | [Fault model](snapshot-fault-model-v1.md); `src/vfs/fault_hook.hpp`, `tests/fault_tests.cpp` |
+| Bounded complete-snapshot cost experiment | [Experiment model](../development/commit-benchmark.md); `benchmarks/commit_cost.cpp` |
 | Snapshot container, WAL and recovery | [Storage/foundation](models/storage-foundation.md); `src/storage/snapshot_file.cpp` |
 | Independent pager | [Storage/foundation](models/storage-foundation.md); `src/storage/pager/page_file.cpp` |
 | Buffer pool, dirty state and page pins | [Storage/foundation](models/storage-foundation.md); `src/storage/buffer/buffer_pool.cpp` |
@@ -102,7 +105,7 @@ source line, allocation failure or memory-model interleaving has been verified.
 | Official grammar provenance/structural auditor | [Frontend/tooling](models/frontend-tooling.md); `tools/sql_grammar_audit/`, `cmake/VerifySqlGrammar.cmake` |
 | Assurance metadata and generated status | [Frontend/tooling](models/frontend-tooling.md); `tools/assurance/` |
 | C++23 policy checker and compiler probes | [Frontend/tooling](models/frontend-tooling.md); `tools/cpp23_policy/`, `cmake/VerifyCpp23.cmake` |
-| CLI process | [Frontend/tooling](models/frontend-tooling.md); `cli/main.cpp` |
+| CLI process | [CLI transaction session](models/cli-session.md); `cli/main.cpp` |
 | Build/check profiles, coverage, fuzz and workflow validation | [Frontend/tooling](models/frontend-tooling.md); [verification profiles](../development/verification.md) |
 
 The `ErrorCode` tag and `Result<T>` representation are the common outcome algebra,

@@ -107,6 +107,34 @@ SUM and COUNT are initial aggregates. Positional `?` parameters carry typed valu
 bind count and type mismatches are errors. Identifiers are case-folded in the
 unquoted subset; string literals preserve their contents.
 
+SELECT can sort by one or more projected column names or explicit aliases using
+`ORDER BY name [ASC|DESC] [NULLS FIRST|LAST]`. Commas separate keys. Earlier keys
+take priority, and a key must identify exactly one selected column or alias.
+Ascending direction and NULLS LAST are the defaults. TEXT uses bytewise ordering
+and BOOLEAN sorts false before true in ascending order. Rows equivalent on every
+key have unspecified relative positions. Include a distinguishing key for a
+deterministic order within a snapshot.
+
+SELECT accepts `OFFSET count ROW|ROWS` and `FETCH FIRST|NEXT [count] ROW|ROWS ONLY`
+after WHERE, GROUP BY and ORDER BY. Either clause may stand alone. When both
+appear, OFFSET comes first. A count is an unsigned decimal token in BIGINT range or a
+positional `?` bound to a nonnegative BIGINT. Omitted FETCH count means one.
+Explicit zero FETCH returns empty rows with the selected columns. Wrong parameter
+types, negative counts supplied as parameters and incorrect parameter arity
+return `invalid_argument`.
+
+Paging counts filtered result rows or completed groups. For example,
+`SELECT client, COUNT(*) AS n FROM invoices GROUP BY client ORDER BY n DESC, client FETCH FIRST ROW ONLY`
+returns one aggregate result while counting every row in its group. An ordered
+query with positive FETCH evaluates and bounds all candidate projections before
+applying OFFSET and FETCH. The candidate caps are 100,000 rows, 1,000,000 cells and
+64 MiB of accounted result bytes. ORDER BY admits up to 256 keys. Each examined
+key draws from the existing 10-million-unit statement work budget. TEXT keys
+also charge for potential shared-prefix comparisons. Without ORDER BY, skipped
+projections and the unvisited plain-SELECT suffix are not evaluated. See the
+[ordering model](models/select-ordering.md) and
+[paging model](models/frontend-tooling.md#select-result-window-contract-i).
+
 Types initially include BIGINT/INTEGER, DOUBLE/REAL, TEXT/VARCHAR and BOOLEAN.
 NULL is a distinct value with SQL-style three-valued expression semantics where
 implemented. Primary keys are non-null and unique. Unsupported SQL must fail
@@ -125,5 +153,5 @@ The engine uses bounded input, catalog/snapshot sizes and parser recursion. Thes
 bounds are prototype resource controls, not a multi-tenant admission system.
 The independent [Foundation pager](pager-foundation.md) and its buffer pool are
 verified separately; the SQL engine does not yet use them as its persistence path.
-Result ordering is unspecified without an implemented ORDER BY contract. Do not
-infer a stable row order or index use from a particular execution.
+Result ordering is unspecified without ORDER BY. An ordered query currently
+sorts its bounded projected rows in memory.

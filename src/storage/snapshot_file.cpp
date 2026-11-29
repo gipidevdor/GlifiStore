@@ -33,27 +33,29 @@ Error error(ErrorCode code, std::string message) {
 
 using core::crc32c;
 
-void put_u64(std::span<std::byte> bytes, std::size_t offset, std::uint64_t value, std::size_t width = 8) {
-    for (std::size_t index = 0; index != width; ++index) {
-        bytes[offset + index] = static_cast<std::byte>((value >> (index * 8)) & 0xffU);
-    }
+template <core::UnsignedInteger T, std::size_t Offset, std::size_t Size>
+void put_le(std::array<std::byte, Size>& bytes, T value) noexcept {
+    static_assert(Offset <= Size && sizeof(T) <= Size - Offset);
+    core::write_le<T>(std::span(bytes).template subspan<Offset, sizeof(T)>(), value);
 }
 
-std::uint64_t get_u64(std::span<const std::byte> bytes, std::size_t offset, std::size_t width = 8) {
-    std::uint64_t value = 0;
-    for (std::size_t index = 0; index != width; ++index) {
-        value |= std::uint64_t{std::to_integer<std::uint8_t>(bytes[offset + index])} << (index * 8);
-    }
-    return value;
+template <core::UnsignedInteger T, std::size_t Offset, std::size_t Size>
+[[nodiscard]] T get_le(const std::array<std::byte, Size>& bytes) noexcept {
+    static_assert(Offset <= Size && sizeof(T) <= Size - Offset);
+    return core::read_le<T>(std::span(bytes).template subspan<Offset, sizeof(T)>());
 }
 
-void put_magic(std::span<std::byte> bytes, const std::array<char, 8>& magic) {
+template <std::size_t Size>
+void put_magic(std::array<std::byte, Size>& bytes, const std::array<char, 8>& magic) {
+    static_assert(Size >= 8);
     for (std::size_t index = 0; index != magic.size(); ++index) {
         bytes[index] = static_cast<std::byte>(magic[index]);
     }
 }
 
-bool has_magic(std::span<const std::byte> bytes, const std::array<char, 8>& magic) {
+template <std::size_t Size>
+bool has_magic(const std::array<std::byte, Size>& bytes, const std::array<char, 8>& magic) {
+    static_assert(Size >= 8);
     for (std::size_t index = 0; index != magic.size(); ++index) {
         if (bytes[index] != static_cast<std::byte>(magic[index])) {
             return false;
@@ -63,17 +65,9 @@ bool has_magic(std::span<const std::byte> bytes, const std::array<char, 8>& magi
 }
 
 bool checksum_valid(std::span<const std::byte> bytes, std::size_t checksum_offset) {
-    std::uint32_t crc = 0xffffffffU;
-    for (std::size_t index = 0; index != bytes.size(); ++index) {
-        const auto byte = index >= checksum_offset && index < checksum_offset + 4
-                              ? std::uint8_t{0}
-                              : std::to_integer<std::uint8_t>(bytes[index]);
-        crc ^= byte;
-        for (unsigned bit = 0; bit != 8; ++bit) {
-            crc = (crc >> 1U) ^ (0x82f63b78U & (0U - (crc & 1U)));
-        }
-    }
-    return get_u64(bytes, checksum_offset, 4) == static_cast<std::uint32_t>(~crc);
+    const auto stored = core::read_le<std::uint32_t>(bytes, checksum_offset);
+    const auto calculated = core::crc32c_zeroed(bytes, checksum_offset, sizeof(std::uint32_t));
+    return stored && calculated && *stored == *calculated;
 }
 
 using vfs::detail::NativeFile;
@@ -91,27 +85,27 @@ struct Header {
 std::array<std::byte, kPageBytes> encode_header(const Header& header) {
     std::array<std::byte, kPageBytes> bytes{};
     put_magic(bytes, kMainMagic);
-    put_u64(bytes, 8, 1, 4);
-    put_u64(bytes, 12, kPageBytes, 4);
-    put_u64(bytes, 16, header.generation);
-    put_u64(bytes, 24, header.offset);
-    put_u64(bytes, 32, header.length);
-    put_u64(bytes, 40, header.payload_crc, 4);
-    put_u64(bytes, 48, header.identity_low);
-    put_u64(bytes, 56, header.identity_high);
-    put_u64(bytes, 44, crc32c(bytes), 4);
+    put_le<std::uint32_t, 8>(bytes, std::uint32_t{1});
+    put_le<std::uint32_t, 12>(bytes, std::uint32_t{kPageBytes});
+    put_le<std::uint64_t, 16>(bytes, header.generation);
+    put_le<std::uint64_t, 24>(bytes, header.offset);
+    put_le<std::uint64_t, 32>(bytes, header.length);
+    put_le<std::uint32_t, 40>(bytes, header.payload_crc);
+    put_le<std::uint64_t, 48>(bytes, header.identity_low);
+    put_le<std::uint64_t, 56>(bytes, header.identity_high);
+    put_le<std::uint32_t, 44>(bytes, crc32c(bytes));
     return bytes;
 }
 
-std::optional<Header> decode_header(std::span<const std::byte> bytes) {
-    if (!has_magic(bytes, kMainMagic) || get_u64(bytes, 8, 4) != 1 || get_u64(bytes, 12, 4) != kPageBytes ||
-        !checksum_valid(bytes, 44) ||
+std::optional<Header> decode_header(const std::array<std::byte, kPageBytes>& bytes) {
+    if (!has_magic(bytes, kMainMagic) || get_le<std::uint32_t, 8>(bytes) != 1 ||
+        get_le<std::uint32_t, 12>(bytes) != kPageBytes || !checksum_valid(bytes, 44) ||
         !std::all_of(bytes.begin() + 64, bytes.end(), [](std::byte byte) { return byte == std::byte{}; })) {
         return std::nullopt;
     }
-    Header header{get_u64(bytes, 16), get_u64(bytes, 24),
-                  get_u64(bytes, 32), static_cast<std::uint32_t>(get_u64(bytes, 40, 4)),
-                  get_u64(bytes, 48), get_u64(bytes, 56)};
+    Header header{get_le<std::uint64_t, 16>(bytes), get_le<std::uint64_t, 24>(bytes),
+                  get_le<std::uint64_t, 32>(bytes), get_le<std::uint32_t, 40>(bytes),
+                  get_le<std::uint64_t, 48>(bytes), get_le<std::uint64_t, 56>(bytes)};
     if (header.length > kMaxPayloadBytes || (header.identity_low == 0 && header.identity_high == 0)) {
         return std::nullopt;
     }
@@ -212,15 +206,15 @@ struct SnapshotFile::Impl {
         if (auto read = wal.read(0, wal_header); !read) {
             return read;
         }
-        if (!has_magic(wal_header, kWalMagic) || get_u64(wal_header, 8, 4) != 1 ||
-            get_u64(wal_header, 12, 4) != 0 || get_u64(wal_header, 56) != 0 ||
+        if (!has_magic(wal_header, kWalMagic) || get_le<std::uint32_t, 8>(wal_header) != 1 ||
+            get_le<std::uint32_t, 12>(wal_header) != 0 || get_le<std::uint64_t, 56>(wal_header) != 0 ||
             !checksum_valid(wal_header, 36)) {
             return std::unexpected(error(ErrorCode::corruption, "invalid WAL header"));
         }
-        const auto generation = get_u64(wal_header, 16);
-        const auto length = get_u64(wal_header, 24);
-        if (length > kMaxPayloadBytes || get_u64(wal_header, 40) != header.identity_low ||
-            get_u64(wal_header, 48) != header.identity_high) {
+        const auto generation = get_le<std::uint64_t, 16>(wal_header);
+        const auto length = get_le<std::uint64_t, 24>(wal_header);
+        if (length > kMaxPayloadBytes || get_le<std::uint64_t, 40>(wal_header) != header.identity_low ||
+            get_le<std::uint64_t, 48>(wal_header) != header.identity_high) {
             return std::unexpected(error(ErrorCode::corruption, "WAL length or database identity mismatch"));
         }
         const auto expected_bytes = kWalHeaderBytes + length + kWalFooterBytes;
@@ -234,15 +228,16 @@ struct SnapshotFile::Impl {
         if (auto read = wal.read(kWalHeaderBytes + length, footer); !read) {
             return read;
         }
-        if (!has_magic(footer, kCommitMagic) || get_u64(footer, 8) != generation ||
-            get_u64(footer, 16) != length || get_u64(footer, 28, 4) != 0 || !checksum_valid(footer, 24)) {
+        if (!has_magic(footer, kCommitMagic) || get_le<std::uint64_t, 8>(footer) != generation ||
+            get_le<std::uint64_t, 16>(footer) != length || get_le<std::uint32_t, 28>(footer) != 0 ||
+            !checksum_valid(footer, 24)) {
             return std::unexpected(error(ErrorCode::corruption, "invalid complete WAL commit marker"));
         }
         std::vector<std::byte> payload(static_cast<std::size_t>(length));
         if (auto read = wal.read(kWalHeaderBytes, payload); !read) {
             return read;
         }
-        const auto payload_crc = static_cast<std::uint32_t>(get_u64(wal_header, 32, 4));
+        const auto payload_crc = get_le<std::uint32_t, 32>(wal_header);
         if (crc32c(payload) != payload_crc) {
             return std::unexpected(error(ErrorCode::corruption, "committed WAL checksum mismatch"));
         }
@@ -416,18 +411,18 @@ SnapshotFile::~SnapshotFile() = default;
         Snapshot next{next_generation, std::vector<std::byte>{payload.begin(), payload.end()}};
         std::array<std::byte, kWalHeaderBytes> header{};
         put_magic(header, kWalMagic);
-        put_u64(header, 8, 1, 4);
-        put_u64(header, 16, next_generation);
-        put_u64(header, 24, payload.size());
-        put_u64(header, 32, crc32c(payload), 4);
-        put_u64(header, 40, impl_->header.identity_low);
-        put_u64(header, 48, impl_->header.identity_high);
-        put_u64(header, 36, crc32c(header), 4);
+        put_le<std::uint32_t, 8>(header, std::uint32_t{1});
+        put_le<std::uint64_t, 16>(header, next_generation);
+        put_le<std::uint64_t, 24>(header, payload.size());
+        put_le<std::uint32_t, 32>(header, crc32c(payload));
+        put_le<std::uint64_t, 40>(header, impl_->header.identity_low);
+        put_le<std::uint64_t, 48>(header, impl_->header.identity_high);
+        put_le<std::uint32_t, 36>(header, crc32c(header));
         std::array<std::byte, kWalFooterBytes> footer{};
         put_magic(footer, kCommitMagic);
-        put_u64(footer, 8, next_generation);
-        put_u64(footer, 16, payload.size());
-        put_u64(footer, 24, crc32c(footer), 4);
+        put_le<std::uint64_t, 8>(footer, next_generation);
+        put_le<std::uint64_t, 16>(footer, payload.size());
+        put_le<std::uint32_t, 24>(footer, crc32c(footer));
 
         // Once the WAL is touched, an I/O failure cannot be advertised as a rollback.
         impl_->poisoned = true;

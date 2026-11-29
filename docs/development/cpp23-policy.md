@@ -141,7 +141,7 @@ scripts/dev.sh format-check
 ```
 
 The source checker inventories `.hpp`, `.cpp`, `.h`, `.cc`, `.cxx` and `.hxx`
-under `include/`, `src/`, `tools/`, `cli/` and `examples/`. It excludes generated
+under `include/`, `src/`, `tools/`, `cli/`, `examples/` and `benchmarks/`. It excludes generated
 build trees, dependencies and tests. Each source is bounded to 8 MiB and the
 inventory to 10,000 files. Paths and diagnostics are sorted; there is no network
 access, download, timestamp or external analyzer dependency.
@@ -161,18 +161,35 @@ Its comment/string-aware token scan enforces this precise subset:
   checker. A known API
   changed from expected to another return channel, removed, or given a different
   expected overload count fails until its contract change is reviewed.
+- Within `include/` and `src/`, reserve known native OS/ISA headers, target macros
+  and native API identifiers for `src/platform/`, as required by
+  [PLAT-4](../spec/models/platform-boundary.md). Only `src/vfs/native_file.hpp`
+  may include the private `platform/native_file.hpp` selector; all other private
+  platform includes outside `src/platform/` fail. Include paths normalize slash
+  spelling, `.` and `..` components and ASCII case for this comparison. Explicit
+  native header names and SDK directory prefixes, target/ISA macro names and
+  native API names/prefixes are maintained in the checker. Generic `open`, `read`,
+  `write` and `sync` member names are not classified as native API calls.
+  Nonliteral include operands in the portable core fail as uninspectable
+  dependencies. Native tests, host tools, CLI, examples and benchmarks are outside
+  this portable-core rule; the other applicable source rules remain in force.
 - Reject unterminated comments/literals and unsupported source escapes or line
   splicing outside literals. Continued include directives and line comments are
   forbidden, including CRLF and trailing-horizontal-whitespace variants. Source
   line endings must be LF or CRLF; a lone CR is rejected. Ordinary and prefixed/raw
-  string and character literals, comments
-  and include directives are otherwise opaque to the scan.
+  string and character literals and comments are otherwise opaque to the scan.
+  Include operands are retained as opaque tokens for the dependency rule, while
+  allocation and expected-return checks ignore them; `<new>` is not an allocation
+  expression. Same-line directive comments are supported; multiline comments
+  within include directives reject as unsupported lexical input.
 
 `--self-test` uses positive and deliberately violating in-memory fixtures. It
 checks comments and literal exclusion, deleted members, raw allocation, forbidden
 symbols, missing `[[nodiscard]]`, a bool replacement of a known expected API,
 the alias contract, trailing returns, spelled macro bodies, malformed input and
-diagnostic line numbers. It creates no files. Exit 0 means the scoped checks
+diagnostic line numbers. Platform fixtures exercise retained operands, normalized
+paths, the VFS selector, private backend leakage, native headers/macros/API names,
+comments/literals and host-tool/CLI/example scope. It creates no files. Exit 0 means the scoped checks
 passed; 1 reports source policy violations; 2 reports usage, unsupported lexical
 input, I/O or tool failure and cannot be treated as a completed passing scan.
 
@@ -184,6 +201,9 @@ prove result handling, match definitions semantically, or prove ownership,
 overflow freedom, lifetime, exception safety or progress. Macro-generated APIs,
 hidden banned operations and alternate error aliases are prohibited by this
 policy and require review; a scan alone does not detect every such violation.
+The bounded platform rule does not resolve transitive SDK dependencies, macro
+aliases, unknown native APIs or semantic portability; a passing scan is not a
+portability proof.
 Add new fallible entry points to the contract inventory and review declarations,
 definitions and callers together. Compiler diagnostics and focused tests supply
 additional independent checks without closing these semantic gaps.

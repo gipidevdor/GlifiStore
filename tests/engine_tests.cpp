@@ -212,6 +212,184 @@ void parameter_contract() {
     require(take(values.rows[0].get<std::int64_t>(0)).get() == 5, "scalar and range parameter overloads");
 }
 
+void select_result_windows() {
+    using namespace glifistore;
+    auto database = take(Database::open(":memory:"));
+    take(database.execute("CREATE TABLE sample (id BIGINT PRIMARY KEY, grp BIGINT) STORAGE HYBRID"));
+    take(database.execute("INSERT INTO sample VALUES (2, 1), (0, 0), (1, 1), (3, 2), (4, 2)"));
+
+    const auto filtered = take(database.query("SELECT id FROM sample WHERE id > 0"));
+    const std::array<Value, 3> parameters{std::int64_t{0}, std::int64_t{1}, std::int64_t{2}};
+    const auto window = take(
+        database.query("SELECT id FROM sample WHERE id > ? OFFSET ? ROW FETCH NEXT ? ROWS ONLY", parameters));
+    require(window.columns == filtered.columns && window.rows.size() == 2 &&
+                window.rows[0].values == filtered.rows[1].values &&
+                window.rows[1].values == filtered.rows[2].values,
+            "window counts only filtered rows and preserves projection metadata");
+    const auto default_fetch =
+        take(database.query("SELECT id FROM sample WHERE id > 0 FETCH FIRST ROW ONLY"));
+    require(default_fetch.rows.size() == 1 && default_fetch.rows[0].values == filtered.rows[0].values,
+            "omitted fetch count returns one row");
+    const auto offset_only = take(database.execute("SELECT id FROM sample WHERE id > 0 OFFSET 3 ROWS"));
+    require(offset_only.rows.size() == 1 && offset_only.rows[0].values == filtered.rows.back().values,
+            "offset works through Database::execute as well as query");
+    const auto zero_fetch =
+        take(database.query("SELECT 1 / id AS quotient FROM sample FETCH FIRST 0 ROWS ONLY"));
+    require(zero_fetch.rows.empty() && zero_fetch.columns == std::vector<std::string>{"quotient"},
+            "zero FETCH retains metadata without evaluating projections");
+    require(take(database.query("SELECT 1 / (id - 2) FROM sample WHERE id = 2 OFFSET 1 ROW")).rows.empty(),
+            "skipped rows do not evaluate projections");
+    require(take(database.query("SELECT id FROM sample OFFSET 9223372036854775807 ROWS "
+                                "FETCH NEXT 9223372036854775807 ROWS ONLY"))
+                .rows.empty(),
+            "largest counts exhaust input without adding counters or allocating rows");
+
+    const auto groups = take(database.query("SELECT grp, SUM(id), COUNT(*) FROM sample GROUP BY grp"));
+    auto pinned = take(database.begin_transaction());
+    success(database.consolidate());
+    const auto grouped_window = take(pinned.query(
+        "SELECT grp, SUM(id), COUNT(*) FROM sample GROUP BY grp OFFSET 1 ROW FETCH NEXT 1 ROW ONLY"));
+    require(grouped_window.rows.size() == 1 && grouped_window.rows[0].values == groups.rows[1].values,
+            "pinned snapshot window applies to complete groups");
+    const auto consolidated =
+        take(database.query("SELECT COUNT(*) FROM sample OFFSET 0 ROWS FETCH FIRST ROW ONLY"));
+    require(consolidated.rows.size() == 1 && take(consolidated.rows[0].get<std::int64_t>(0)).get() == 5,
+            "window counts aggregate results independently of base input rows");
+    require(take(database.query("SELECT COUNT(*) FROM sample WHERE FALSE OFFSET 1 ROW")).rows.empty(),
+            "offset skips the single aggregate result even when the input is empty");
+
+    for (const Value& value :
+         {Value{std::int64_t{-1}}, Value{1.0}, Value{false}, Value{}, Value{std::string{"1"}}}) {
+        const std::array<Value, 1> invalid{value};
+        const auto result = database.query("SELECT id FROM sample WHERE FALSE OFFSET ? ROWS", invalid);
+        require(!result && result.error().code == ErrorCode::invalid_argument,
+                "invalid count parameters fail even with empty input");
+    }
+    const auto missing_count = database.query("SELECT id FROM sample FETCH FIRST ? ROW ONLY");
+    const auto extra_count = database.query("SELECT id FROM sample FETCH FIRST 0 ROWS ONLY", parameters);
+    const auto invalid_column = database.query("SELECT missing FROM sample FETCH FIRST 0 ROWS ONLY");
+    require(!missing_count && missing_count.error().code == ErrorCode::invalid_argument && !extra_count &&
+                extra_count.error().code == ErrorCode::invalid_argument && !invalid_column &&
+                invalid_column.error().code == ErrorCode::invalid_argument,
+            "window binding still checks required arguments, exact arity and projection names");
+}
+
+void select_ordering(const Scratch& scratch) {
+    using namespace glifistore;
+    const auto path = scratch.directory / "ordering.gsdb";
+    const auto ids = [](const QueryResult& result) {
+        std::vector<std::int64_t> values;
+        for (const auto& row : result.rows) {
+            values.push_back(take(row.get<std::int64_t>(0)).get());
+        }
+        return values;
+    };
+    const std::array<Value, 3> counts{std::int64_t{1}, std::int64_t{1}, std::int64_t{3}};
+    const auto ordered_page = [&](auto& session) {
+        return ids(
+            take(session.query("SELECT id, score AS points FROM scored WHERE id > ? "
+                               "ORDER BY points DESC NULLS FIRST, id OFFSET ? ROW FETCH NEXT ? ROWS ONLY",
+                               counts)));
+    };
+    {
+        auto database = take(Database::open(path));
+        take(database.execute("CREATE TABLE scored (id BIGINT PRIMARY KEY, score BIGINT, label TEXT, "
+                              "flag BOOLEAN) STORAGE HYBRID"));
+        take(database.execute("INSERT INTO scored VALUES (4, 7, 'same', TRUE), (1, NULL, 'z', FALSE), "
+                              "(3, 2, 'Beta', TRUE), (2, 7, 'alpha', FALSE), (5, NULL, 'z', TRUE), "
+                              "(6, 1, 'alpha', TRUE)"));
+        require(ordered_page(database) == std::vector<std::int64_t>{2, 4, 3},
+                "WHERE, projected alias ordering, second key and paging compose");
+        require(ids(take(database.query("SELECT * FROM scored ORDER BY score DESC, id"))) ==
+                    std::vector<std::int64_t>{2, 4, 3, 6, 1, 5},
+                "star names bind and DESC defaults to NULLS LAST");
+        require(
+            ids(take(database.query("SELECT id, score FROM scored ORDER BY score NULLS LAST, id DESC"))) ==
+                std::vector<std::int64_t>{6, 3, 4, 2, 5, 1},
+            "ascending order and explicit null placement apply before tie breaking");
+        require(
+            ids(take(database.query("SELECT id, label, flag FROM scored ORDER BY label, flag DESC, id"))) ==
+                std::vector<std::int64_t>{3, 6, 2, 4, 5, 1},
+            "TEXT byte ordering and BOOLEAN order compose");
+        auto tied = ids(take(database.query(
+            "SELECT id, score FROM scored ORDER BY score OFFSET 2 ROWS FETCH FIRST 2 ROWS ONLY")));
+        std::ranges::sort(tied);
+        require(tied == std::vector<std::int64_t>{2, 4}, "equivalent keys keep both rows");
+
+        const auto groups =
+            take(database.query("SELECT score, COUNT(*) AS n FROM scored WHERE id > 1 GROUP BY score "
+                                "ORDER BY n DESC, score DESC NULLS FIRST FETCH FIRST 2 ROWS ONLY"));
+        require(groups.rows.size() == 2 && take(groups.rows[0].get<std::int64_t>(0)).get() == 7 &&
+                    take(groups.rows[0].get<std::int64_t>(1)).get() == 2 &&
+                    std::holds_alternative<std::monostate>(groups.rows[1].values[0]) &&
+                    take(groups.rows[1].get<std::int64_t>(1)).get() == 1,
+                "group results sort by aggregate alias before paging");
+        for (const auto sql :
+             {"SELECT id FROM scored ORDER BY score", "SELECT id AS renamed FROM scored ORDER BY id",
+              "SELECT id AS id, id FROM scored ORDER BY id", "SELECT id, score AS id FROM scored ORDER BY id",
+              "SELECT id + 1 FROM scored ORDER BY expression",
+              "SELECT id FROM scored WHERE FALSE ORDER BY missing FETCH FIRST 0 ROWS ONLY"}) {
+            const auto rejected = database.query(sql);
+            require(!rejected && rejected.error().code == ErrorCode::invalid_argument,
+                    "hidden, synthetic, unknown and ambiguous keys fail binding");
+        }
+        const auto case_sensitive = take(database.query("SELECT id AS \"Id\" FROM scored ORDER BY \"Id\""));
+        require(ids(case_sensitive) == std::vector<std::int64_t>{1, 2, 3, 4, 5, 6},
+                "quoted alias binds without case folding");
+        const auto beyond = take(database.query("SELECT id FROM scored ORDER BY id "
+                                                "OFFSET 9223372036854775807 ROWS FETCH FIRST 1 ROW ONLY"));
+        require(beyond.rows.empty(), "ordered OFFSET beyond the candidate extent is empty");
+        const auto projection_error =
+            database.query("SELECT id, 1 / (id - 6) FROM scored ORDER BY id FETCH FIRST ROW ONLY");
+        require(!projection_error && projection_error.error().code == ErrorCode::invalid_argument,
+                "positive ordered FETCH evaluates even candidates outside the page");
+        const auto zero =
+            take(database.query("SELECT id, 1 / (id - 6) FROM scored ORDER BY id FETCH FIRST 0 ROWS ONLY"));
+        require(zero.rows.empty() && zero.columns.size() == 2,
+                "zero ordered FETCH validates key and returns metadata without row evaluation");
+
+        auto pinned = take(database.begin_transaction());
+        success(database.consolidate());
+        require(ordered_page(database) == std::vector<std::int64_t>{2, 4, 3},
+                "consolidation preserves ordered page under unique keys");
+        take(database.execute("INSERT INTO scored VALUES (7, NULL, 'later', FALSE)"));
+        require(ordered_page(pinned) == std::vector<std::int64_t>{2, 4, 3} &&
+                    ordered_page(database) == std::vector<std::int64_t>{7, 2, 4},
+                "ordered page reads its transaction snapshot across base and delta");
+    }
+    auto reopened = take(Database::open(path));
+    require(ordered_page(reopened) == std::vector<std::int64_t>{7, 2, 4},
+            "total key gives the same ordered page after reopen");
+}
+
+void select_ordering_budget() {
+    using namespace glifistore;
+    auto database = take(Database::open(":memory:"));
+    take(database.execute("CREATE TABLE work_items (label TEXT)"));
+    const std::string shared_text(512 * 1024, 'a');
+    std::array<Value, 8> parameters;
+    for (auto& parameter : parameters) {
+        parameter = shared_text;
+    }
+    take(
+        database.execute("INSERT INTO work_items VALUES (?), (?), (?), (?), (?), (?), (?), (?)", parameters));
+    std::string sql = "SELECT label FROM work_items ORDER BY label";
+    for (std::size_t key = 1; key < 256; ++key) {
+        sql += ", label";
+    }
+    require(take(database.query(sql + " FETCH FIRST 0 ROWS ONLY")).rows.empty(),
+            "configured key limit still allows validation with zero FETCH");
+    const auto exhausted = database.query(sql + " FETCH FIRST ROW ONLY");
+    require(!exhausted && exhausted.error().code == ErrorCode::limit,
+            "equivalent long TEXT keys consume the shared work budget before sorting completes");
+    const auto excess_keys = database.query(sql + ", label FETCH FIRST 0 ROWS ONLY");
+    require(!excess_keys && excess_keys.error().code == ErrorCode::limit,
+            "key-count cap is enforced before evaluating rows");
+    const auto count = take(database.query("SELECT COUNT(*) FROM work_items"));
+    require(take(count.rows[0].get<std::int64_t>(0)).get() == 8,
+            "failed ordered query discards only its own scratch results");
+}
+
 void result_value_ownership() {
     using namespace glifistore;
     QueryResult result;
@@ -286,6 +464,9 @@ int main() {
         persistence(scratch);
         concurrent_snapshots();
         parameter_contract();
+        select_result_windows();
+        select_ordering(scratch);
+        select_ordering_budget();
         result_value_ownership();
         parallel_consolidation();
         std::cout << "engine tests passed\n";

@@ -9,6 +9,17 @@ Versioning and release review are described in the
 
 ### Added
 
+- A macOS-first platform policy, static owning VFS adapters, compiler/target
+  admission checks and a bounded source rule for native dependencies.
+- Isolated native VFS fault tests for snapshot commits and interrupted recovery,
+  with exact old/new generation and payload oracles and SQL integration checks.
+- An opt-in C++23 commit-cost experiment for raw snapshots, staged transaction
+  commits and complete SQL execution at bounded catalog sizes.
+- `SELECT` ordering by projected columns and aliases, with `NULLS FIRST` / `LAST`
+  and `OFFSET` / `FETCH` pagination.
+- Explicit transactions and bounded input in the CLI, with commit, rollback and
+  persistent process tests.
+- Exact-size caller-owned page reads through `PageFile::read_into()`.
 - Prior operational-model requirements and source-derived component state/mode
   specifications, with explicit invariants, refinement and remaining proof obligations.
 - Efficient quick/full/race verification profiles, independent public-header checks,
@@ -30,6 +41,11 @@ Versioning and release review are described in the
 
 ### Changed
 
+- Snapshot checksums share the incremental table-based CRC32C implementation and
+  typed little-endian codecs, preserving the existing on-disk representation.
+- The buffer pool stages and verifies the replacement page before writing a dirty
+  victim. The catalog codec copies counted text in bulk and checks minimum
+  segment sizes before allocating decoded rows and columns.
 - SELECT borrows immutable catalogs and delta-only rows; UPDATE stages assigned
   values and consolidation moves private delta cells into independent columns.
 - `Row::get<T>` returns an expected borrowed const reference, reporting invalid

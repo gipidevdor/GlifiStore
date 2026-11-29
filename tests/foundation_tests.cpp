@@ -2,6 +2,7 @@
 #include "glifistore/memory/arena.hpp"
 #include "glifistore/vector.hpp"
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -20,11 +21,115 @@ void require(bool condition, std::string_view message) {
         throw std::runtime_error(std::string(message));
     }
 }
+
+std::uint32_t reference_crc32c(std::span<const std::byte> input) {
+    std::uint32_t remainder = 0xffffffffU;
+    for (const auto byte : input) {
+        remainder ^= std::to_integer<std::uint8_t>(byte);
+        for (unsigned bit = 0; bit < 8; ++bit) {
+            if ((remainder & 1U) != 0) {
+                remainder = (remainder >> 1) ^ 0x82f63b78U;
+            } else {
+                remainder >>= 1;
+            }
+        }
+    }
+    return ~remainder;
+}
+
+template <glifistore::core::UnsignedInteger T> void fixed_le_contract() {
+    using namespace glifistore;
+    std::array<std::byte, sizeof(T) + 2> output;
+    output.fill(std::byte{0xa5});
+    const auto field = std::span(output).template subspan<1, sizeof(T)>();
+    core::write_le<T>(field, std::numeric_limits<T>::max());
+    require(output.front() == std::byte{0xa5} && output.back() == std::byte{0xa5},
+            "fixed LE write preserves adjacent canaries");
+    require(std::all_of(field.begin(), field.end(), [](std::byte byte) { return byte == std::byte{255}; }),
+            "fixed LE maximum has exact all-one bytes");
+    require(core::read_le<T>(std::span<const std::byte, sizeof(T)>(field)) == std::numeric_limits<T>::max(),
+            "fixed LE exact-width roundtrip");
+    require(core::read_le<T>(output, 1) == std::numeric_limits<T>::max(),
+            "dynamic LE delegates to the same fixed-width contract");
+    const auto before = output;
+    require(!core::write_le<T>(output, output.size(), T{0}) && output == before,
+            "rejected dynamic LE write preserves every byte");
+}
+
+constexpr bool constexpr_fixed_le() {
+    std::array<std::byte, sizeof(std::uint64_t)> output{};
+    glifistore::core::write_le<std::uint64_t>(std::span(output), 0x0102030405060708ULL);
+    return output[0] == std::byte{8} && output[7] == std::byte{1} &&
+           glifistore::core::read_le<std::uint64_t>(
+               std::span<const std::byte, sizeof(std::uint64_t)>(output)) == 0x0102030405060708ULL;
+}
+
+static_assert(constexpr_fixed_le());
+
+void crc_contracts() {
+    using namespace glifistore;
+    require(core::crc32c({}) == 0, "empty CRC32C vector");
+    require(core::crc32c_zeroed({}, 0, 0) == 0, "empty checked zero range");
+    constexpr std::string_view standard = "123456789";
+    require(core::crc32c(std::as_bytes(std::span(standard))) == 0xe3069283U, "CRC32C standard check vector");
+
+    std::array<std::byte, 256> input{};
+    std::uint64_t state = 0x4753444243524331ULL;
+    for (std::size_t length = 0; length <= input.size(); ++length) {
+        for (auto& byte : input) {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            byte = static_cast<std::byte>(state & 0xffU);
+        }
+        const auto original = input;
+        const auto view = std::span<const std::byte>(input).first(length);
+        const auto expected = reference_crc32c(view);
+        require(core::crc32c(view) == expected, "table CRC agrees with independent bitwise reference");
+        for (const auto split : {std::size_t{0}, length / 2, length}) {
+            core::Crc32c partial;
+            partial.update(view.first(split));
+            require(partial.checksum() == reference_crc32c(view.first(split)),
+                    "reading incremental checksum preserves prefix value");
+            auto copied = partial;
+            partial.update(view.subspan(split));
+            require(partial.checksum() == expected, "split updates match one-shot CRC");
+            copied.update_zeroes(length - split);
+            auto masked = input;
+            std::fill(masked.begin() + static_cast<std::ptrdiff_t>(split),
+                      masked.begin() + static_cast<std::ptrdiff_t>(length), std::byte{0});
+            require(copied.checksum() == reference_crc32c(std::span<const std::byte>(masked).first(length)),
+                    "copied incremental state and zero updates are independent");
+            for (const auto count :
+                 {std::size_t{0}, std::min(std::size_t{4}, length - split), length - split}) {
+                masked = input;
+                std::fill_n(masked.begin() + static_cast<std::ptrdiff_t>(split), count, std::byte{0});
+                require(core::crc32c_zeroed(view, split, count) ==
+                            reference_crc32c(std::span<const std::byte>(masked).first(length)),
+                        "checked zero range matches independently masked CRC");
+            }
+        }
+        require(input == original, "CRC operations never mutate input");
+        const auto past_end = core::crc32c_zeroed(view, length, 1);
+        require(!past_end && past_end.error().code == ErrorCode::invalid_argument &&
+                    past_end.error().offset == length,
+                "zero range rejects past-end byte with exact offset");
+        require(!core::crc32c_zeroed(view, std::numeric_limits<std::size_t>::max(), 0),
+                "zero range rejects overflowing offset before arithmetic");
+        require(!core::crc32c_zeroed(view, 0, std::numeric_limits<std::size_t>::max()),
+                "zero range rejects overflowing length before arithmetic");
+    }
+}
 } // namespace
 
 int main() {
     try {
         using namespace glifistore;
+        fixed_le_contract<std::uint8_t>();
+        fixed_le_contract<std::uint16_t>();
+        fixed_le_contract<std::uint32_t>();
+        fixed_le_contract<std::uint64_t>();
+        crc_contracts();
         std::array<std::byte, 8> bytes{};
         require(core::write_le<std::uint64_t>(bytes, 0, 0x0102030405060708ULL).has_value(), "write LE");
         require(bytes[0] == std::byte{8} && bytes[7] == std::byte{1}, "LE exact bytes");

@@ -33,12 +33,16 @@ representation invariants are admitted only after their corresponding guards.
 
 ## Native file and VFS
 
-**[I] Source:** [NativeFile and sync_parent](../../../src/vfs/native_file.hpp).
+**[I] Sources:** [NativeFile facade and sync_parent](../../../src/vfs/native_file.hpp),
+[POSIX owner](../../../src/platform/posix_file.hpp),
+[Windows owner](../../../src/platform/windows_file.hpp). The
+[platform refinement](platform-boundary.md) specifies static target admission
+and ownership composition; macOS and Linux select the same POSIX backend.
 
 `Q = {Unopened, Opening, Owned, Locking, Operating, Releasing, Dead}`.
 `Q0 = {Unopened}`. `D` contains the native descriptor/handle, path, operation
 offset/span and partial-transfer count, together with the environment's bytes,
-locks and OS outcomes. Modes are `platform in {POSIX, Windows}` and
+locks and OS outcomes. Modes are `backend in {POSIX, Windows}` and
 `ownership in {unlocked, exclusively_locked}`. The code does not store the latter
 mode as a separate field; it records the successful lock acquisition abstractly.
 
@@ -164,6 +168,7 @@ serialization.
 | `allocate()` | Require healthy state, free capacity and nonexhausted generation. Select the lowest free identifier, prepare the next bitmap, write a zeroed record, synchronize data, then write/synchronize both next-generation metadata copies. Adopt metadata only after both copies succeed. | `ok(id) -> Ready`; preflight exhaustion: `limit`; prepared allocation failure: `limit` unless already poisoned. A reported record/map I/O failure gives `indeterminate -> Poisoned`. |
 | `deallocate(id)` | Require allocated id and nonexhausted generation. Caller must first invalidate every cached copy. Clear its bitmap bit, update count/generation, publish/synchronize both metadata copies. | `ok -> Ready`; invalid id: `invalid_argument`; generation exhaustion: `limit`; I/O publication failure: `indeterminate -> Poisoned`. Record bytes are not erased and file length is not reduced. |
 | `read(id)` | Require allocated id. Read and validate record header/id/length/checksum/reserved fields, then payload and its CRC. | `ok(owned_bytes) -> Ready`; allocation failure: `limit`; invalid id: `invalid_argument`. Native read failure or corruption sets poison but returns that first `io`/`corruption` error. |
+| `read_into(id, destination)` | Require allocated id and a writable span of exactly `page_bytes`. Check the same header before transferring and validating the payload. | `ok -> Ready`; rejected arguments: `invalid_argument`; header failures leave the destination untouched. Payload failure can leave unverified bytes and poisons the file. See the [page-read model](page-read-staging.md). |
 | `write(id, bytes)` | Require allocated id and exactly `page_bytes` bytes. Write record header, then payload. | `ok -> Ready`, without an implicit sync; invalid input: `invalid_argument`. Native write failure is mapped to `indeterminate -> Poisoned`, including a partially written record. |
 | `sync()` | Require healthy state; call native synchronization. | `ok -> Ready`; failure: `indeterminate -> Poisoned`. |
 | Data operations from `Poisoned` | Availability guard fails before ordinary validation. | `err(indeterminate) -> Poisoned`. Geometry/count accessors still report local metadata; they do not clear poison or certify disk state. |
@@ -192,7 +197,7 @@ serialization.
 
 For shared pool state, `Q = {Constructing, Ready, Loading, WritingBack, Flushing,
 Poisoned, NoHandle, Destroyed}` and `Q0 = {Constructing}`. `D` contains a fixed
-frame array, recency clock and shared `PageFile`.
+frame array, one private staging vector, recency clock and shared `PageFile`.
 Each frame has `(id, payload, last_use, pins, dirty)`; `id = 0` means no cached
 page. Orthogonal modes are frame occupancy, `pins = 0` versus `pins > 0`, dirty
 mark, and owner mode `{pool_and_optional_pins, pins_only, no_owners}`. Destruction
@@ -210,8 +215,8 @@ health when a relevant file operation actually runs.
 | --- | --- | --- |
 | `create(file, capacity)` | Require a file, positive capacity and at most 64 MiB of frame payload budget; allocate fixed frame descriptors. | `ok(pool) -> Ready`; invalid bounds: `invalid_argument`; caught allocation failure: `limit`. One page of load staging can exist in addition to cached payloads. |
 | `pin(id)`, cached hit | Require healthy state, in-range id and nonexhausted clock/pin counter. Increment that frame's pin count and recency clock; return a move-only pin. | `ok(pin) -> Ready`. A hit does not re-read the file or revalidate its allocation bitmap. |
-| `pin(id)`, cache miss | Require an unpinned frame; select the least-recently-used candidate, choosing the first on equal recency. If dirty, write it through `PageFile::write` and clear its dirty mark. Read the requested page, then replace frame id/payload, set one pin and advance recency. | `ok(pin) -> Ready`; all frames pinned: `busy`; bounds/counter errors: `invalid_argument`/`limit`. A file `io`, `corruption` or `indeterminate` error poisons the pool. |
-| Failed miss after writeback | A previous dirty frame may already have been written and marked clean before reading the replacement fails. | Error does not imply an unchanged file or cache; old frame remains cached until successful replacement. A non-I/O-class error does not poison the pool. |
+| `pin(id)`, cache miss | Require an unpinned frame; select the least-recently-used candidate, choosing the first on equal recency. Load and verify the replacement in private staging. Write a dirty victim through `PageFile::write`, then exchange buffers and install its replacement. | `ok(pin) -> Ready`; all frames pinned: `busy`; bounds/counter errors: `invalid_argument`/`limit`. The old frame and dirty mark stay in place if staging or writeback fails. A file `io`, `corruption` or `indeterminate` error poisons the pool. |
+| Failed miss after starting writeback | The requested page is already verified. A dirty victim write can fail after modifying some on-disk bytes. | Preserve the old cached frame and its dirty mark. A failed pending-page read never reaches this writeback phase. See the [page-read model](page-read-staging.md). |
 | `flush()` | Require healthy state and **all** pin counts zero. Write dirty frames in frame order, clearing each mark after its successful write; then call `PageFile::sync`, even if no frame was dirty. | `ok -> Ready`; a pin gives `busy` before writeback. I/O-class failure poisons the pool; prior frame writes/mark changes are not rolled back. |
 | `invalidate(id)` | Require healthy state. If cached and pinned, reject; if cached and unpinned, set `id=0`, `dirty=false`, `last_use=0`. Otherwise do nothing. | `ok` or `busy`; dirty bytes can be deliberately discarded without writeback. Payload capacity/old bytes need not be erased. Uncached identifiers are accepted as a no-op. |
 | Service operation from `Poisoned` | Availability guard fails. | `err(indeterminate)`; recreate the pool after resolving the file state. |
@@ -275,7 +280,7 @@ client lifetime obligations, not a runtime ownership registry.
 
 **[I] Source:** [codec helpers](../../../include/glifistore/core/codec.hpp).
 
-These are stateless transducers with `Q = Q0 = {Ready}`; `D` is
+Checked arithmetic and one-shot codecs are stateless transducers with `Q = Q0 = {Ready}`; `D` is
 the admitted input/output span and typed operands. The `UnsignedInteger` concept
 admits unsigned integral types except `bool`. Spans must remain live and caller
 access must avoid data races; a span length is not proof of owner lifetime.
@@ -297,6 +302,39 @@ access must avoid data races; a span length is not proof of owner lifetime.
 - **MOD-CODEC-03 [P]:** independently verify all widths/offsets and upper-layer
   admission invariants. A helper's checked extent does not validate every private
   storage helper or native offset conversion elsewhere in the implementation.
+
+### Codec refactoring contract, specified before implementation [I]
+
+The wire format, CRC parameters and persistence call order remain unchanged.
+The checksum helpers use one portable, compile-time
+256-entry Castagnoli transition table. An incremental `Crc32c` value has control
+state `Accumulating` and data state `s`, initially `0xffffffff`. Feeding a byte
+applies the reflected eight-bit transition to `s`; feeding `n` zero bytes applies
+that same transition `n` times. Reading the checksum returns `~s` without changing
+`s`; subsequent updates remain admitted. Copying copies only the checksum state.
+
+`crc32c(bytes)` must equal the existing initial/final-XOR checksum byte for byte.
+The new checked `crc32c_zeroed(bytes, offset, count)` first requires
+`offset <= size && count <= size-offset`; an invalid range returns
+`invalid_argument` without scanning or mutating input. Success processes the
+prefix, a same-length logical zero range and the suffix through the one
+incremental transition function. No copy of the input is required. Zero length is
+admitted, including `offset == size`; no checksum collision/authenticity claim changes.
+
+Fixed-extent little-endian overloads admit exactly `sizeof(T)` bytes for unsigned
+`T` and are infallible under the ordinary live-span precondition. Existing dynamic
+`read_le`/`write_le` retain their `Expected` guards and error classes before
+delegating to those fixed-extent operations. Private snapshot helpers encode the
+field type and offset in template parameters and require the field to fit its
+array at compilation. They must not silently narrow a runtime value or accept a
+runtime width. Constant 32-bit fields are explicitly typed; variable 64-bit fields
+remain 64-bit. Snapshot/WAL checksum validation uses the shared zero-field helper.
+
+Required witnesses are the Castagnoli check vector, an independently written
+bit-at-a-time reference over bounded deterministic data, split/zero-field
+equivalence, empty/end/overflow range cases and every supported integer width.
+Existing storage format/recovery cases must continue to read and emit compatible
+bytes. These witnesses do not establish hardware acceleration or physical durability.
 
 ## Immutable scalar values
 

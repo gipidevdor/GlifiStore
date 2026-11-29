@@ -1,0 +1,68 @@
+-- Performing Test GLIFISTORE_IGNORED_RESULT_COMPILES - Failed
+-- Configuring done (1.7s)
+-- Generating done (0.0s)
+-- Build files have been written to: /tmp/glifistore-roadmap.CzGV5qac
+[0/4] Re-checking globbed directories...
+[1/40] Generating generated/glifistore/sql/generated_grammar.hpp
+[2/40] Building CXX object CMakeFiles/glifistore_header_checks.dir/header-checks/1773baf0bd1c750f3e04d17562ef5ba2856681cb83cf772d809d6bf20fccbb66.cpp.o
+[3/40] Building CXX object CMakeFiles/glifistore_grammar.dir/src/parser/parser.cpp.o
+[4/40] Linking CXX static library libglifistore_grammar.a
+[5/40] Building CXX object CMakeFiles/glifistore_cpp23_policy.dir/tools/cpp23_policy/main.cpp.o
+[6/40] Building CXX object CMakeFiles/glifistore_engine.dir/src/core/database.cpp.o
+[7/40] Building CXX object CMakeFiles/glifistore_engine.dir/src/catalog/catalog_codec.cpp.o
+[8/40] Building CXX object CMakeFiles/glifistore_fault_engine.dir/src/storage/snapshot_file.cpp.o
+[9/40] Building CXX object CMakeFiles/glifistore_engine.dir/src/execution/executor.cpp.o
+[10/40] Building CXX object CMakeFiles/glifistore_fault_engine.dir/src/core/database.cpp.o
+[11/40] Linking CXX static library libglifistore_engine.a
+[12/40] Linking CXX executable glifistore_cpp23_policy
+[13/40] Building CXX object CMakeFiles/glifistore_fault_engine.dir/src/catalog/catalog_codec.cpp.o
+[14/40] Building CXX object CMakeFiles/glifistore_sql_tests.dir/tests/sql_tests.cpp.o
+[15/40] Building CXX object CMakeFiles/glifistore_storage_tests.dir/tests/storage_tests.cpp.o
+[16/40] Building CXX object CMakeFiles/glifistore_fault_engine.dir/src/execution/executor.cpp.o
+[17/40] Building CXX object CMakeFiles/glifistore_page_tests.dir/tests/page_tests.cpp.o
+[18/40] Building CXX object CMakeFiles/glifistore_engine_tests.dir/tests/engine_tests.cpp.o
+[19/40] Linking CXX static library libglifistore_fault_engine.a
+[20/40] Building CXX object CMakeFiles/glifistore_catalog_tests.dir/tests/catalog_tests.cpp.o
+[21/40] Linking CXX executable glifistore
+[22/40] Linking CXX executable glifistore_foundation_tests
+[23/40] Linking CXX executable glifistore_scalar_tests
+[24/40] Linking CXX executable glifistore_sql_tests
+[25/40] Linking CXX executable glifistore_storage_tests
+[26/40] Linking CXX executable glifistore_page_tests
+[27/40] Linking CXX executable glifistore_engine_tests
+[28/40] Linking CXX executable glifistore_catalog_tests
+[29/40] Building CXX object CMakeFiles/glifistore_property_tests.dir/tests/property_tests.cpp.o
+[30/40] Linking CXX executable glifistore_concurrency_tests
+[31/40] Linking CXX executable glifistore_parallel_tests
+[32/40] Linking CXX executable glifistore_publication_tests
+[33/40] Linking CXX executable glifistore_property_tests
+[34/40] Building CXX object CMakeFiles/glifistore_header_checks.dir/header-checks/015c35da4364c7d85f02124cf2b0e151e39dad4ead21a21fd8c3b00594000d85.cpp.o
+[35/40] Building CXX object CMakeFiles/glifistore_fault_tests.dir/tests/fault_tests.cpp.o
+[36/40] Linking CXX executable glifistore_fault_tests
+[37/40] Generating verification/cpp23-policy.stamp
+C++23 scoped policy passed: 37 owned source files
+Test project /tmp/glifistore-roadmap.CzGV5qac
+    Start 11: property
+    Start 23: cli_session
+1/6 Test #23: cli_session ..........................   Passed    0.94 sec
+    Start  6: engine
+2/6 Test #11: property .............................   Passed    1.09 sec
+    Start  3: sql
+3/6 Test  #3: sql ..................................   Passed    0.20 sec
+    Start 14: grammar_generation_reproducibility
+4/6 Test #14: grammar_generation_reproducibility ...   Passed    0.10 sec
+    Start 13: grammar_check
+5/6 Test #13: grammar_check ........................   Passed    0.04 sec
+6/6 Test  #6: engine ...............................   Passed    0.63 sec
+
+100% tests passed out of 6
+
+Label Time Summary:
+concurrency    =   0.63 sec*proc (1 test)
+integration    =   0.94 sec*proc (1 test)
+property       =   1.09 sec*proc (1 test)
+quick          =   0.96 sec*proc (4 tests)
+tooling        =   0.13 sec*proc (2 tests)
+unit           =   0.20 sec*proc (1 test)
+
+Total Test time (real) =   1.58 sec

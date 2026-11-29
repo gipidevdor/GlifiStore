@@ -55,7 +55,7 @@ function(glifistore_quality_options target)
         endif()
         target_link_options(${target} PUBLIC -fsanitize=fuzzer-no-link)
     endif()
-    if(GLIFISTORE_STATIC_ANALYSIS AND target MATCHES "^glifistore_(foundation|storage|grammar|engine)$|^glifistore$")
+    if(GLIFISTORE_STATIC_ANALYSIS AND target MATCHES "^glifistore_(foundation|storage|grammar|engine|fault_engine)$|^glifistore$")
         set_target_properties(${target} PROPERTIES CXX_CLANG_TIDY
             "${GLIFISTORE_CLANG_TIDY};--quiet;--warnings-as-errors=*")
         get_target_property(analysis_sources ${target} SOURCES)

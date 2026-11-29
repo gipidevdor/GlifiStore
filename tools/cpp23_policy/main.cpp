@@ -23,9 +23,12 @@ template <typename T> using Result = std::expected<T, std::string>;
 constexpr std::size_t kMaximumFileBytes = 8 * 1024 * 1024;
 constexpr std::size_t kMaximumFiles = 10000;
 
+enum class TokenKind { source, include_operand };
+
 struct Token {
     std::string_view text;
     std::size_t line;
+    TokenKind kind = TokenKind::source;
 };
 
 struct Diagnostic {
@@ -60,12 +63,14 @@ constexpr std::array kContracts{
     Contract{"include/glifistore/core/codec.hpp", "checked_multiply", 1},
     Contract{"include/glifistore/core/codec.hpp", "read_le", 1},
     Contract{"include/glifistore/core/codec.hpp", "write_le", 1},
+    Contract{"include/glifistore/core/codec.hpp", "crc32c_zeroed", 1},
     Contract{"include/glifistore/sql/lexer.hpp", "tokenize", 1},
     Contract{"include/glifistore/sql/parser.hpp", "parse", 1},
     Contract{"include/glifistore/storage/page_file.hpp", "open", 1},
     Contract{"include/glifistore/storage/page_file.hpp", "allocate", 1},
     Contract{"include/glifistore/storage/page_file.hpp", "deallocate", 1},
     Contract{"include/glifistore/storage/page_file.hpp", "read", 1},
+    Contract{"include/glifistore/storage/page_file.hpp", "read_into", 1},
     Contract{"include/glifistore/storage/page_file.hpp", "write", 1},
     Contract{"include/glifistore/storage/page_file.hpp", "sync", 1},
     Contract{"include/glifistore/storage/snapshot_file.hpp", "open", 1},
@@ -112,7 +117,7 @@ bool continued_line(std::string_view source, std::size_t begin, std::size_t end)
 }
 
 /// Tokenizes only the source forms used by this policy. It is not a C++ parser or preprocessor.
-/// Comments and complete ordinary/raw literals are opaque. Include directives are opaque too.
+/// Comments and complete ordinary/raw literals are opaque. Include operands are retained as opaque tokens.
 [[nodiscard]] Result<std::vector<Token>> tokenize(std::string_view source) {
     for (std::size_t index = 0; index < source.size(); ++index) {
         if (source[index] == '\r' && (index + 1 == source.size() || source[index + 1] != '\n')) {
@@ -140,20 +145,58 @@ bool continued_line(std::string_view source, std::size_t begin, std::size_t end)
             continue;
         }
         if (line_start && source[offset] == '#') {
+            const auto newline = source.find('\n', offset + 1);
+            const auto finish = newline == std::string_view::npos ? source.size() : newline;
+            auto skip_directive_space = [&](std::size_t& position) {
+                while (position < finish) {
+                    if (space(source[position])) {
+                        ++position;
+                    } else if (starts(source, position, "/*")) {
+                        const auto closing = source.find("*/", position + 2);
+                        if (closing == std::string_view::npos || closing + 2 > finish) {
+                            return false;
+                        }
+                        position = closing + 2;
+                    } else if (starts(source, position, "//")) {
+                        position = finish;
+                    } else {
+                        break;
+                    }
+                }
+                return true;
+            };
             std::size_t directive = offset + 1;
-            while (directive < source.size() && (source[directive] == ' ' || source[directive] == '\t')) {
-                ++directive;
+            if (!skip_directive_space(directive)) {
+                return failure("multiline comments inside preprocessing directives are unsupported");
             }
             std::size_t end = directive;
-            while (end < source.size() && identifier_part(source[end])) {
+            while (end < finish && identifier_part(source[end])) {
                 ++end;
             }
             const auto name = source.substr(directive, end - directive);
             if (name == "include" || name == "include_next") {
-                const auto newline = source.find('\n', end);
-                const auto finish = newline == std::string_view::npos ? source.size() : newline;
                 if (continued_line(source, offset, finish)) {
                     return failure("continued include directives are forbidden by source policy");
+                }
+                if (!skip_directive_space(end) || end == finish) {
+                    return failure("missing or unsupported include operand");
+                }
+                const auto operand_start = end;
+                if (source[end] == '<' || source[end] == '"') {
+                    const char closing_character = source[end] == '<' ? '>' : '"';
+                    const auto closing = source.find(closing_character, end + 1);
+                    if (closing == std::string_view::npos || closing >= finish || closing == end + 1) {
+                        return failure("unterminated or empty literal include operand");
+                    }
+                    end = closing + 1;
+                    tokens.push_back({source.substr(operand_start, end - operand_start), line,
+                                      TokenKind::include_operand});
+                    if (!skip_directive_space(end) || end != finish) {
+                        return failure("unsupported tokens after literal include operand");
+                    }
+                } else {
+                    tokens.push_back({source.substr(operand_start, finish - operand_start), line,
+                                      TokenKind::include_operand});
                 }
                 skip_to(finish);
                 continue;
@@ -298,6 +341,9 @@ std::map<std::string_view, std::size_t> expected_functions(std::string_view path
     std::map<std::string_view, std::size_t> functions;
     std::size_t declaration = 0;
     for (std::size_t index = 0; index < tokens.size(); ++index) {
+        if (tokens[index].kind != TokenKind::source) {
+            continue;
+        }
         const auto text = tokens[index].text;
         if (text == ";" || text == "{" || text == "}") {
             declaration = index + 1;
@@ -350,6 +396,9 @@ void inspect_banned(std::string_view path, std::span<const Token> tokens,
         std::string_view{"free"},   std::string_view{"aligned_alloc"}, std::string_view{"exit"},
         std::string_view{"abort"},  std::string_view{"quick_exit"},    std::string_view{"_Exit"}};
     for (std::size_t index = 0; index < tokens.size(); ++index) {
+        if (tokens[index].kind != TokenKind::source) {
+            continue;
+        }
         const auto text = tokens[index].text;
         const bool deleted_member = text == "delete" && index > 0 && index + 1 < tokens.size() &&
                                     tokens[index - 1].text == "=" && tokens[index + 1].text == ";";
@@ -362,6 +411,244 @@ void inspect_banned(std::string_view path, std::span<const Token> tokens,
             diagnostics.push_back(
                 {std::string(path), tokens[index].line, "forbidden-symbol",
                  std::string(text) + " is reserved and forbidden in owned production sources"});
+        }
+    }
+}
+
+std::string normalized_path(std::string_view path, bool fold_case = false) {
+    std::string spelling(path);
+    for (auto& character : spelling) {
+        if (character == '\\') {
+            character = '/';
+        } else if (fold_case && character >= 'A' && character <= 'Z') {
+            character = static_cast<char>(character - 'A' + 'a');
+        }
+    }
+    std::vector<std::string_view> components;
+    std::size_t cursor = 0;
+    while (cursor < spelling.size()) {
+        const auto separator = spelling.find('/', cursor);
+        const auto end = separator == std::string::npos ? spelling.size() : separator;
+        const auto component = std::string_view(spelling).substr(cursor, end - cursor);
+        if (!component.empty() && component != ".") {
+            if (component == ".." && !components.empty() && components.back() != "..") {
+                components.pop_back();
+            } else {
+                components.push_back(component);
+            }
+        }
+        if (separator == std::string::npos) {
+            break;
+        }
+        cursor = separator + 1;
+    }
+    std::string normalized;
+    normalized.reserve(spelling.size());
+    if (spelling.starts_with('/')) {
+        normalized += '/';
+    }
+    for (const auto component : components) {
+        if (!normalized.empty() && normalized.back() != '/') {
+            normalized += '/';
+        }
+        normalized += component;
+    }
+    return normalized;
+}
+
+bool native_header(std::string_view header) {
+    constexpr std::array names{std::string_view{"windows.h"},
+                               std::string_view{"winsock.h"},
+                               std::string_view{"winsock2.h"},
+                               std::string_view{"ws2tcpip.h"},
+                               std::string_view{"winnt.h"},
+                               std::string_view{"winbase.h"},
+                               std::string_view{"fileapi.h"},
+                               std::string_view{"handleapi.h"},
+                               std::string_view{"memoryapi.h"},
+                               std::string_view{"synchapi.h"},
+                               std::string_view{"processthreadsapi.h"},
+                               std::string_view{"unistd.h"},
+                               std::string_view{"fcntl.h"},
+                               std::string_view{"pthread.h"},
+                               std::string_view{"dlfcn.h"},
+                               std::string_view{"dirent.h"},
+                               std::string_view{"syscall.h"},
+                               std::string_view{"io.h"},
+                               std::string_view{"process.h"},
+                               std::string_view{"targetconditionals.h"},
+                               std::string_view{"availability.h"},
+                               std::string_view{"availabilitymacros.h"},
+                               std::string_view{"osbyteorder.h"},
+                               std::string_view{"arm_neon.h"},
+                               std::string_view{"arm_acle.h"},
+                               std::string_view{"arm_sve.h"},
+                               std::string_view{"riscv_vector.h"},
+                               std::string_view{"cpuid.h"},
+                               std::string_view{"intrin.h"}};
+    const auto slash = header.find_last_of('/');
+    const auto name = slash == std::string_view::npos ? header : header.substr(slash + 1);
+    if (std::ranges::find(names, name) != names.end() || name.ends_with("intrin.h")) {
+        return true;
+    }
+    constexpr std::array prefixes{std::string_view{"sys/"},        std::string_view{"mach/"},
+                                  std::string_view{"mach-o/"},     std::string_view{"linux/"},
+                                  std::string_view{"asm/"},        std::string_view{"asm-generic/"},
+                                  std::string_view{"dispatch/"},   std::string_view{"libkern/"},
+                                  std::string_view{"os/"},         std::string_view{"corefoundation/"},
+                                  std::string_view{"foundation/"}, std::string_view{"security/"}};
+    for (const auto prefix : prefixes) {
+        if (header.starts_with(prefix) || header.find('/' + std::string(prefix)) != std::string_view::npos) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool native_macro(std::string_view token) {
+    constexpr std::array names{std::string_view{"_WIN32"},
+                               std::string_view{"_WIN64"},
+                               std::string_view{"_WIN32_WINNT"},
+                               std::string_view{"WINVER"},
+                               std::string_view{"NOMINMAX"},
+                               std::string_view{"NTDDI_VERSION"},
+                               std::string_view{"__APPLE__"},
+                               std::string_view{"__MACH__"},
+                               std::string_view{"__linux__"},
+                               std::string_view{"__linux"},
+                               std::string_view{"__unix__"},
+                               std::string_view{"__unix"},
+                               std::string_view{"_M_ARM"},
+                               std::string_view{"_M_ARM64"},
+                               std::string_view{"_M_ARM64EC"},
+                               std::string_view{"_M_X64"},
+                               std::string_view{"_M_AMD64"},
+                               std::string_view{"_M_IX86"},
+                               std::string_view{"__arm__"},
+                               std::string_view{"__aarch64__"},
+                               std::string_view{"__arm64__"},
+                               std::string_view{"__x86_64__"},
+                               std::string_view{"__amd64__"},
+                               std::string_view{"__i386__"},
+                               std::string_view{"__riscv"},
+                               std::string_view{"__riscv_xlen"},
+                               std::string_view{"__ENVIRONMENT_MAC_OS_X_VERSION_MIN_REQUIRED__"}};
+    constexpr std::array prefixes{std::string_view{"TARGET_OS_"}, std::string_view{"TARGET_CPU_"},
+                                  std::string_view{"TARGET_RT_"}, std::string_view{"__ARM_"},
+                                  std::string_view{"__AVX"},      std::string_view{"__SSE"},
+                                  std::string_view{"__MMX"}};
+    if (std::ranges::find(names, token) != names.end()) {
+        return true;
+    }
+    return std::ranges::any_of(prefixes, [token](auto prefix) { return token.starts_with(prefix); });
+}
+
+bool native_api(std::string_view token) {
+    constexpr std::array names{std::string_view{"pread"},
+                               std::string_view{"pwrite"},
+                               std::string_view{"fsync"},
+                               std::string_view{"fdatasync"},
+                               std::string_view{"flock"},
+                               std::string_view{"fstat"},
+                               std::string_view{"ftruncate"},
+                               std::string_view{"fcntl"},
+                               std::string_view{"mmap"},
+                               std::string_view{"munmap"},
+                               std::string_view{"msync"},
+                               std::string_view{"madvise"},
+                               std::string_view{"posix_fadvise"},
+                               std::string_view{"posix_memalign"},
+                               std::string_view{"sysconf"},
+                               std::string_view{"clock_gettime"},
+                               std::string_view{"gettimeofday"},
+                               std::string_view{"dlopen"},
+                               std::string_view{"dlsym"},
+                               std::string_view{"dlclose"},
+                               std::string_view{"CreateFileA"},
+                               std::string_view{"CreateFileW"},
+                               std::string_view{"CreateFile2"},
+                               std::string_view{"ReadFile"},
+                               std::string_view{"WriteFile"},
+                               std::string_view{"GetFileSizeEx"},
+                               std::string_view{"GetLastError"},
+                               std::string_view{"CloseHandle"},
+                               std::string_view{"SetFilePointerEx"},
+                               std::string_view{"SetEndOfFile"},
+                               std::string_view{"FlushFileBuffers"},
+                               std::string_view{"LockFileEx"},
+                               std::string_view{"UnlockFileEx"},
+                               std::string_view{"CreateFileMappingA"},
+                               std::string_view{"CreateFileMappingW"},
+                               std::string_view{"MapViewOfFile"},
+                               std::string_view{"UnmapViewOfFile"},
+                               std::string_view{"VirtualAlloc"},
+                               std::string_view{"VirtualFree"},
+                               std::string_view{"GetSystemInfo"},
+                               std::string_view{"GetNativeSystemInfo"},
+                               std::string_view{"GetCurrentThreadId"},
+                               std::string_view{"QueryPerformanceCounter"},
+                               std::string_view{"QueryPerformanceFrequency"},
+                               std::string_view{"GetTickCount64"},
+                               std::string_view{"GetProcAddress"},
+                               std::string_view{"LoadLibraryA"},
+                               std::string_view{"LoadLibraryW"},
+                               std::string_view{"FreeLibrary"},
+                               std::string_view{"IsProcessorFeaturePresent"},
+                               std::string_view{"__builtin_cpu_supports"},
+                               std::string_view{"__builtin_cpu_init"},
+                               std::string_view{"__crc32cb"},
+                               std::string_view{"__crc32ch"},
+                               std::string_view{"__crc32cw"},
+                               std::string_view{"__crc32cd"},
+                               std::string_view{"vld1q_u8"},
+                               std::string_view{"vst1q_u8"},
+                               std::string_view{"vaddq_u32"},
+                               std::string_view{"vceqq_u8"}};
+    constexpr std::array prefixes{std::string_view{"pthread_"}, std::string_view{"_mm_"},
+                                  std::string_view{"_mm256_"}, std::string_view{"_mm512_"}};
+    if (std::ranges::find(names, token) != names.end()) {
+        return true;
+    }
+    return std::ranges::any_of(prefixes, [token](auto prefix) { return token.starts_with(prefix); });
+}
+
+void inspect_platform(std::string_view path, std::span<const Token> tokens,
+                      std::vector<Diagnostic>& diagnostics) {
+    const auto source_path = normalized_path(path);
+    const bool portable_core = source_path.starts_with("include/") || source_path.starts_with("src/");
+    if (!portable_core || source_path.starts_with("src/platform/")) {
+        return;
+    }
+    for (const auto& token : tokens) {
+        if (token.kind == TokenKind::include_operand) {
+            const auto text = token.text;
+            const bool literal = text.size() >= 3 && ((text.front() == '<' && text.back() == '>') ||
+                                                      (text.front() == '"' && text.back() == '"'));
+            if (!literal) {
+                diagnostics.push_back({std::string(path), token.line, "platform-include-shape",
+                                       "portable core requires a literal inspectable include operand"});
+                continue;
+            }
+            const auto header = normalized_path(text.substr(1, text.size() - 2), true);
+            const bool private_platform =
+                header.starts_with("platform/") || header.find("/platform/") != std::string::npos;
+            if (private_platform &&
+                !(source_path == "src/vfs/native_file.hpp" && header == "platform/native_file.hpp")) {
+                diagnostics.push_back({std::string(path), token.line, "platform-backend-include",
+                                       "private platform headers may be included only inside src/platform; "
+                                       "the VFS may include its selector"});
+            } else if (native_header(header)) {
+                diagnostics.push_back({std::string(path), token.line, "platform-native-header",
+                                       "native OS/ISA header must remain inside src/platform: " + header});
+            }
+        } else if (native_macro(token.text)) {
+            diagnostics.push_back(
+                {std::string(path), token.line, "platform-target-macro",
+                 "recognized OS/ISA macro must remain inside src/platform: " + std::string(token.text)});
+        } else if (native_api(token.text)) {
+            diagnostics.push_back(
+                {std::string(path), token.line, "platform-native-api",
+                 "recognized native API name must remain inside src/platform: " + std::string(token.text)});
         }
     }
 }
@@ -415,6 +702,7 @@ void inspect_contracts(std::string_view path, const std::map<std::string_view, s
     }
     std::vector<Diagnostic> diagnostics;
     inspect_banned(path, *tokens, diagnostics);
+    inspect_platform(path, *tokens, diagnostics);
     if (public_header) {
         const auto functions = expected_functions(path, *tokens, diagnostics);
         inspect_contracts(path, functions, contracts, diagnostics);
@@ -453,9 +741,9 @@ bool cpp_file(const std::filesystem::path& path) {
 
 [[nodiscard]] Result<std::vector<std::string>> source_paths(const std::filesystem::path& root) {
     std::vector<std::string> paths;
-    constexpr std::array directories{std::string_view{"include"}, std::string_view{"src"},
-                                     std::string_view{"tools"}, std::string_view{"cli"},
-                                     std::string_view{"examples"}};
+    constexpr std::array directories{std::string_view{"include"},  std::string_view{"src"},
+                                     std::string_view{"tools"},    std::string_view{"cli"},
+                                     std::string_view{"examples"}, std::string_view{"benchmarks"}};
     for (const auto directory : directories) {
         std::error_code error;
         const auto base = root / directory;
@@ -557,6 +845,82 @@ void self_test() {
     const auto positions = inspect("fixture.hpp", "// hidden new\n\nnew int;", false, {});
     require(positions && positions->size() == 1 && positions->front().line == 3,
             "diagnostic line positions remain stable");
+    const auto include_tokens = tokenize("# /**/ include /* operand */ <new> // ignored\n");
+    require(include_tokens && include_tokens->size() == 1 &&
+                include_tokens->front().kind == TokenKind::include_operand &&
+                include_tokens->front().text == "<new>",
+            "include operand is retained opaquely without becoming a raw-new token");
+    const auto portable = inspect("src/core/fixture.cpp", R"fixture(
+        #include <new>
+        #include <span>
+        #include "core/portable.hpp"
+        // #include <windows.h>; _WIN32; pread(fd, bytes, count, offset);
+        /* __APPLE__ mmap(ptr); */
+        constexpr auto text = "#include <sys/mman.h> __AVX2__ WriteFile(handle)";
+        constexpr auto raw = R"tag(_M_ARM64 #include <arm_neon.h> fsync(fd))tag";
+        file.open(); file.read(); file.write(); file.sync(); vfs::sync_parent(path);
+        auto feature = __cpp_lib_expected;
+    )fixture",
+                                  false, {});
+    require(portable && portable->empty(),
+            "portable adapters, literals and standard headers remain admitted");
+    const auto selector = inspect("src/vfs/native_file.hpp",
+                                  "#include \"platform/./native_file.hpp\"\nfile.read();", false, {});
+    require(selector && selector->empty(), "common VFS may include its normalized platform selector");
+    const auto adapter = inspect("src/platform/posix_file.hpp",
+                                 "#include <unistd.h>\n#ifdef __APPLE__\nfsync(fd);\n#endif\n", false, {});
+    require(adapter && adapter->empty(),
+            "native operations and detection remain admitted inside platform adapters");
+    constexpr std::array platform_rejected{
+        std::string_view{"#include <windows.h>"},
+        std::string_view{"#include <Windows.h>"},
+        std::string_view{"#include <unistd.h>"},
+        std::string_view{"#include <fcntl.h>"},
+        std::string_view{"#include <sys/stat.h>"},
+        std::string_view{"#include <mach/mach.h>"},
+        std::string_view{"#include <TargetConditionals.h>"},
+        std::string_view{"#include <arm_neon.h>"},
+        std::string_view{"#include <arm_acle.h>"},
+        std::string_view{"#include <immintrin.h>"},
+        std::string_view{"#include <pmmintrin.h>"},
+        std::string_view{"#include <xmmintrin.h>"},
+        std::string_view{"#include <../include/sys/mman.h>"},
+        std::string_view{"# /**/ include /**/ <unistd.h> /* trailing comment */"},
+        std::string_view{"#include \"platform/native_file.hpp\""},
+        std::string_view{"#include \"platform/detail/../posix_file.hpp\""},
+        std::string_view{"#include \"../platform/windows_file.hpp\""},
+        std::string_view{R"(#include "..\platform\target.hpp")"},
+        std::string_view{"#include HEADER_NAME"},
+        std::string_view{"#if defined(_WIN32)\n#endif"},
+        std::string_view{"#ifdef __APPLE__\n#endif"},
+        std::string_view{"#if __MACH__ || __linux__\n#endif"},
+        std::string_view{"#if __aarch64__ || _M_X64 || __AVX2__\n#endif"},
+        std::string_view{"::pread(fd, bytes, count, offset);"},
+        std::string_view{"auto operation = &::pwrite;"},
+        std::string_view{"::fsync(fd); ::flock(fd, lock); ::mmap(ptr);"},
+        std::string_view{"ReadFile(handle); FlushFileBuffers(handle);"},
+        std::string_view{"__builtin_cpu_supports(\"avx2\");"},
+        std::string_view{"_mm256_loadu_si256(ptr);"}};
+    for (const auto fixture : platform_rejected) {
+        const auto result = inspect("src/core/fixture.cpp", fixture, false, {});
+        require(result && !result->empty(),
+                "spelled native dependency must be rejected outside the platform directory");
+    }
+    const auto leaked_backend =
+        inspect("src/vfs/native_file.hpp", "#include \"platform/windows_file.hpp\"", false, {});
+    require(leaked_backend && !leaked_backend->empty(),
+            "VFS selector permission does not admit backend leakage");
+    const auto leaked_descriptor =
+        inspect("include/glifistore/fixture.hpp", "#include \"platform/target.hpp\"", true, {});
+    require(leaked_descriptor && !leaked_descriptor->empty(),
+            "private descriptors do not enter the public API");
+    const auto near_platform = inspect("src/platform_extra/fixture.cpp", "#include <unistd.h>", false, {});
+    require(near_platform && !near_platform->empty(),
+            "similar directory prefixes do not bypass the adapter boundary");
+    for (const auto host_path : {"tools/fixture.cpp", "cli/fixture.cpp", "examples/fixture.cpp"}) {
+        const auto host = inspect(host_path, "#include <unistd.h>\nfsync(fd);", false, {});
+        require(host && host->empty(), "host-tool platform usage is outside the explicit portable-core rule");
+    }
     std::cout << "C++23 policy self-tests passed\n";
 }
 

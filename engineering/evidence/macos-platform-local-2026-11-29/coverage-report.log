@@ -1,0 +1,3 @@
+-- Collecting fresh profiles from 25 native tests (two jobs, 60 seconds per test)
+-- Coverage retained 18 separate executable reports in /Users/gpicchiarelli/Documents/GlifiStore/build/verification/coverage
+-- No global percentage, summed metrics, acceptance threshold or MC/DC claim is established

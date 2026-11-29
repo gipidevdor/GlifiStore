@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <iostream>
 #include <limits>
+#include <span>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -81,7 +82,7 @@ void test_expressions() {
     rejects("INSERT INTO a VALUES (1e309)");
     rejects("INSERT INTO a VALUES (1e+)");
     rejects("SELECT id FROM a WHERE id =");
-    rejects("SELECT id FROM a ORDER BY id");
+    rejects("SELECT id FROM a ORDER id");
 }
 
 void test_statement_boundaries() {
@@ -107,6 +108,64 @@ void test_statement_boundaries() {
             "zero-copy lexer offsets failed");
 }
 
+void test_result_windows() {
+    const auto statement =
+        parse("SELECT ? FROM t WHERE id > ? GROUP BY id OFFSET ? ROWS FETCH NEXT ? ROW ONLY;");
+    const auto& select = std::get<glifistore::sql::Select>(statement);
+    require(select.offset->kind == glifistore::sql::Expression::Kind::parameter &&
+                select.offset->parameter_index == 2 && select.fetch->parameter_index == 3,
+            "result-window parameters follow projection and WHERE parameters");
+    const auto default_fetch = parse("SELECT next FROM offset FETCH FIRST ROWS ONLY");
+    const auto& default_select = std::get<glifistore::sql::Select>(default_fetch);
+    require(!default_select.offset && std::get<std::int64_t>(default_select.fetch->literal) == 1 &&
+                default_select.table == "offset" && default_select.projections[0]->name == "next",
+            "default FETCH and contextual identifiers");
+    const auto large = parse("SELECT id FROM t OFFSET 9223372036854775807 ROW");
+    require(std::get<std::int64_t>(std::get<glifistore::sql::Select>(large).offset->literal) ==
+                std::numeric_limits<std::int64_t>::max(),
+            "largest BIGINT offset is retained");
+    const auto schema = parse("CREATE TABLE fetch (first BIGINT, only BIGINT, rows BIGINT)");
+    require(std::get<glifistore::sql::CreateTable>(schema).columns.size() == 3,
+            "contextual words retain previous identifier use");
+    for (const auto sql :
+         {"SELECT * FROM t OFFSET ROWS", "SELECT * FROM t OFFSET 1", "SELECT * FROM t OFFSET -1 ROWS",
+          "SELECT * FROM t OFFSET 1.5 ROWS", "SELECT * FROM t OFFSET 9223372036854775808 ROWS",
+          "SELECT * FROM t OFFSET x ROWS", "SELECT * FROM t FETCH NEXT 1 ROW",
+          "SELECT * FROM t FETCH FIRST 1e0 ROWS ONLY", "SELECT * FROM t FETCH FIRST ROW ONLY OFFSET 1 ROW",
+          "SELECT * FROM t OFFSET 0 ROWS OFFSET 1 ROWS",
+          "SELECT * FROM t FETCH FIRST ROW ONLY FETCH NEXT ROW ONLY", "SELECT * FROM t LIMIT 1"}) {
+        rejects(sql);
+    }
+    rejects("SELECT * FROM t FETCH FIRST 10 PERCENT ROWS ONLY", glifistore::ErrorCode::unsupported);
+    rejects("SELECT * FROM t FETCH FIRST ROW WITH TIES", glifistore::ErrorCode::unsupported);
+}
+
+void test_order_by() {
+    const auto statement = parse("SELECT id FROM items GROUP BY id ORDER BY \"Id\" DESC NULLS FIRST, "
+                                 "id ASC NULLS LAST OFFSET 2 ROWS FETCH FIRST ROW ONLY");
+    const auto& select = std::get<glifistore::sql::Select>(statement);
+    require(select.order_by.size() == 2 && select.order_by[0].name == "Id" && select.order_by[0].descending &&
+                select.order_by[0].nulls_first && select.order_by[1].name == "id" &&
+                !select.order_by[1].descending && !select.order_by[1].nulls_first && select.offset &&
+                select.fetch,
+            "ORDER BY preserves key order, quoted names and modifiers before paging");
+    const auto schema = parse("CREATE TABLE order (asc BIGINT, desc BIGINT, nulls BIGINT, last BIGINT)");
+    require(std::get<glifistore::sql::CreateTable>(schema).columns.size() == 4,
+            "new ordering words retain identifier use");
+    const auto contextual = parse("SELECT asc FROM order ORDER BY asc DESC");
+    const auto& key = std::get<glifistore::sql::Select>(contextual).order_by[0];
+    require(key.name == "asc" && key.descending && !key.nulls_first,
+            "context distinguishes an ordering key name from its modifiers");
+    for (const auto sql :
+         {"SELECT * FROM t ORDER BY", "SELECT * FROM t ORDER BY a,", "SELECT * FROM t ORDER BY 1",
+          "SELECT * FROM t ORDER BY a + 1", "SELECT * FROM t ORDER BY t.a",
+          "SELECT * FROM t ORDER BY a ASC DESC", "SELECT * FROM t ORDER BY a NULLS",
+          "SELECT * FROM t ORDER BY a NULLS NEXT", "SELECT * FROM t ORDER BY a NULLS FIRST DESC",
+          "SELECT * FROM t OFFSET 1 ROW ORDER BY a"}) {
+        rejects(sql);
+    }
+}
+
 void test_generated_parser() {
     constexpr std::array<std::string_view, 4> valid = {"select", "*", "from", "identifier"};
     constexpr std::array<std::string_view, 5> invalid = {"select", "*", "from", "identifier", "identifier"};
@@ -114,6 +173,16 @@ void test_generated_parser() {
             "generated recursive descent rejected valid SQL categories");
     require(!glifistore::sql::generated::recognize(invalid),
             "generated recursive descent accepted trailing input");
+    constexpr std::array<std::string_view, 11> window = {
+        "select", "*", "from", "identifier", "offset", "?", "rows", "fetch", "next", "row", "only"};
+    require(glifistore::sql::generated::recognize(window) &&
+                !glifistore::sql::generated::recognize(std::span(window).first<10>()),
+            "generated grammar distinguishes complete result-window syntax");
+    constexpr std::array<std::string_view, 15> ordered = {
+        "select", "*",    "from", "identifier", "order",  "by", "identifier", "desc",
+        "nulls",  "last", ",",    "identifier", "offset", "?",  "rows"};
+    require(glifistore::sql::generated::recognize(ordered),
+            "generated grammar recognizes ordered result-window categories");
     require(glifistore::sql::generated::is_reserved_keyword("select"), "generated keyword table failed");
     require(!glifistore::sql::generated::is_reserved_keyword("identifier"), "lexer category became reserved");
     require(!glifistore::sql::generated::rules.empty(), "generated FIRST/FOLLOW metadata missing");
@@ -125,6 +194,8 @@ int main() {
         test_schema();
         test_expressions();
         test_statement_boundaries();
+        test_result_windows();
+        test_order_by();
         test_generated_parser();
         std::cout << "SQL lexer, Pratt AST and generated grammar tests passed\n";
         return 0;

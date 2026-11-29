@@ -22,6 +22,7 @@ struct BufferFrame {
 struct BufferPoolState {
     std::shared_ptr<PageFile> file;
     std::vector<BufferFrame> frames;
+    std::vector<std::byte> staging;
     std::mutex mutex;
     std::uint64_t clock = 0;
     bool poisoned = false;
@@ -139,23 +140,27 @@ BufferPool::BufferPool(ConstructionToken, std::shared_ptr<detail::BufferPoolStat
     if (selected == state_->frames.size()) {
         return std::unexpected(failure(ErrorCode::busy, "all buffer pool frames are pinned"));
     }
+    try {
+        state_->staging.resize(state_->file->page_bytes());
+    } catch (const std::bad_alloc&) {
+        return std::unexpected(failure(ErrorCode::limit, "insufficient memory to stage a page"));
+    }
+    if (auto loaded = state_->file->read_into(id, state_->staging); !loaded) {
+        state_->poisoned = io_failure(loaded.error().code);
+        return std::unexpected(std::move(loaded.error()));
+    }
     auto& frame = state_->frames[selected];
     if (frame.dirty) {
         if (auto written = state_->file->write(frame.id, frame.payload); !written) {
             state_->poisoned = io_failure(written.error().code);
-            return std::unexpected(written.error());
+            return std::unexpected(std::move(written.error()));
         }
-        frame.dirty = false;
     }
-    auto payload = state_->file->read(id);
-    if (!payload) {
-        state_->poisoned = io_failure(payload.error().code);
-        return std::unexpected(payload.error());
-    }
+    frame.payload.swap(state_->staging);
     frame.id = id;
-    frame.payload = std::move(*payload);
     frame.pins = 1;
     frame.last_use = ++state_->clock;
+    frame.dirty = false;
     return PagePin{state_, selected};
 }
 

@@ -1,0 +1,97 @@
+cmake_minimum_required(VERSION 3.25)
+
+if(NOT EXISTS "${CLI}" OR NOT IS_DIRECTORY "${WORK_DIRECTORY}")
+    message(FATAL_ERROR "Set CLI to the GlifiStore executable and WORK_DIRECTORY to the build directory")
+endif()
+string(RANDOM LENGTH 12 ALPHABET 0123456789abcdef RUN_ID)
+set(scratch "${WORK_DIRECTORY}/cli-session-${RUN_ID}")
+if(EXISTS "${scratch}")
+    message(FATAL_ERROR "CLI test directory already exists")
+endif()
+file(MAKE_DIRECTORY "${scratch}")
+set(database "${scratch}/session.gsdb")
+
+function(check_session name input expected_status expected_output expected_error)
+    set(input_file "${scratch}/${name}.sql")
+    file(WRITE "${input_file}" "${input}")
+    execute_process(COMMAND "${CLI}" "${database}" INPUT_FILE "${input_file}"
+        OUTPUT_VARIABLE actual_output ERROR_VARIABLE actual_error RESULT_VARIABLE actual_status TIMEOUT 15)
+    if(NOT actual_status STREQUAL expected_status OR NOT actual_output STREQUAL expected_output OR
+            NOT actual_error MATCHES "${expected_error}")
+        message(FATAL_ERROR "${name} failed (${actual_status}). Retained fixtures at ${scratch}\n"
+            "stdout=[${actual_output}]\nstderr=[${actual_error}]")
+    endif()
+endfunction()
+
+check_session(commit_and_rollback [=[CREATE TABLE ledger (id BIGINT PRIMARY KEY, amount BIGINT) STORAGE HYBRID;
+INSERT INTO ledger VALUES (1, 10);
+.begin
+INSERT INTO ledger VALUES (2, 20);
+SELECT COUNT(*), SUM(amount) FROM ledger;
+.commit
+.begin
+DELETE FROM ledger WHERE id = 1;
+SELECT COUNT(*), SUM(amount) FROM ledger;
+.rollback
+.consolidate
+SELECT COUNT(*), SUM(amount) FROM ledger;
+.quit
+INSERT INTO ledger VALUES (9, 90);
+]=] 0 "2\t30\n1\t20\n2\t30\n" "^$")
+
+check_session(sticky_errors [=[.commit
+.rollback
+.begin
+.begin
+.consolidate
+INSERT INTO ledger VALUES (3, 30);
+INSERT INTO ledger VALUES (1, 100);
+.commit
+SELECT COUNT(*), SUM(amount) FROM ledger;
+]=] 1 "3\t60\n"
+    "^no active transaction to commit\nno active transaction to roll back\na transaction is already active\ncannot consolidate during a transaction\n[^\n]+ at [0-9]+\n$")
+
+check_session(eof_rollback ".begin\r\nINSERT INTO ledger VALUES (4, 40);" 1 ""
+    "^active transaction rolled back when the session ended\n$")
+check_session(quit_rollback ".begin\nINSERT INTO ledger VALUES (5, 50);\n.quit\r\n.commit\n" 1 ""
+    "^active transaction rolled back when the session ended\n$")
+
+set(query "SELECT COUNT(*), SUM(amount) FROM ledger;")
+string(LENGTH "${query}" query_size)
+math(EXPR padding_size "1048576 - ${query_size}")
+string(REPEAT " " ${padding_size} exact_padding)
+check_session(exact_line "${query}${exact_padding}\r\n${query}${exact_padding}" 0 "3\t60\n3\t60\n" "^$")
+
+set(insert "INSERT INTO ledger VALUES (6, 60);")
+string(LENGTH "${insert}" insert_size)
+math(EXPR padding_size "1048577 - ${insert_size}")
+string(REPEAT " " ${padding_size} over_padding)
+check_session(oversized_line "${insert}${over_padding}\n${insert}${over_padding} \n${query}\n${insert}${over_padding} "
+    1 "3\t60\n" "^input line exceeds 1 MiB limit\ninput line exceeds 1 MiB limit\ninput line exceeds 1 MiB limit\n$")
+check_session(reopen "\r\n${query}" 0 "3\t60\n" "^$")
+
+execute_process(COMMAND "${CLI}" --help RESULT_VARIABLE status OUTPUT_VARIABLE output
+    ERROR_VARIABLE diagnostics TIMEOUT 15)
+if(NOT status STREQUAL "0" OR NOT output MATCHES "\\.begin, \\.commit, \\.rollback" OR NOT diagnostics STREQUAL "")
+    message(FATAL_ERROR "CLI help failed (${status})")
+endif()
+check_session(session_help ".begin\n.help\n.commit\n" 0 "${output}" "^$")
+
+execute_process(COMMAND "${CLI}" "${database}" extra RESULT_VARIABLE status OUTPUT_VARIABLE output
+    ERROR_VARIABLE diagnostics TIMEOUT 15)
+if(NOT status STREQUAL "2" OR NOT output STREQUAL "" OR NOT diagnostics MATCHES "^usage:")
+    message(FATAL_ERROR "CLI argument rejection failed (${status})")
+endif()
+
+if(UNIX)
+    # A directory can be opened read-only but fails when the CLI reads from it.
+    execute_process(COMMAND "${CLI}" INPUT_FILE "${scratch}" RESULT_VARIABLE status
+        OUTPUT_VARIABLE output ERROR_VARIABLE diagnostics TIMEOUT 15)
+    if(NOT status STREQUAL "1" OR NOT output STREQUAL "" OR
+            NOT diagnostics STREQUAL "could not read standard input\n")
+        message(FATAL_ERROR "CLI input error detection failed (${status}) with diagnostics [${diagnostics}]")
+    endif()
+endif()
+
+file(REMOVE_RECURSE "${scratch}")
+message(STATUS "CLI transaction session checks passed")

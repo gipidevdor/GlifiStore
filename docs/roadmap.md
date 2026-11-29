@@ -20,7 +20,7 @@ are acceptance work across the phases, not substitutes for conformance.
 | 06 Columns | Immutable segments, compression, statistics, vector scans | Scalar/vector equivalence, null/overflow tests and pruning correctness |
 | 07 HTAP | Unified delta/column visibility and background consolidation | No duplicate/lost rows, pinned old snapshots, crash during consolidation |
 | 08 Optimizer | Cost model, joins, aggregates, storage choice and parallelism | Result equivalence, plan regressions, bounded resource use |
-| 09 Optimization | SIMD dispatch, cache locality, profiling and benchmarks | Native ISA matrices, fallback equivalence, fair SQLite/DuckDB comparisons |
+| 09 Optimization | macOS-first profiling, cache locality, measured kernels and future SIMD dispatch | Native macOS measurements, reference/fallback equivalence, ISA matrices and fair SQLite/DuckDB comparisons |
 | 10 Distribution | Stable C++ API, CLI, compatibility and platform packaging | Consumer builds, upgrade/reopen matrix and release gates |
 
 The executable baseline crosses parts of Foundation, SQL and Transactions to test
@@ -31,6 +31,27 @@ SIMD and AUTO policy remain separate work.
 
 No Python/Rust/C bindings are planned in this C++23-only baseline. A later request
 for additional language interfaces would need an explicit scope decision.
+
+## Platform order and optimization admission
+
+Prioritize functional correctness and measured optimization on macOS. Current
+local execution evidence is macOS arm64. Keep the portable engine and one
+persistence protocol behind the [platform boundary](spec/models/platform-boundary.md)
+while the native implementations evolve. Linux, Windows and macOS x86_64 each
+require a later native campaign; source/configuration availability is not a port
+qualification. ARM64 is an instruction set, not an operating system.
+
+Native builds are the current build contract. Cross-compilation remains rejected
+until host grammar/audit bootstrap and target execution are modelled and verified.
+Explicit SDK/architecture settings and universal compilation do not close those
+execution or qualification obligations.
+
+An optimized default must preserve reference results, NULL/overflow/error behavior
+and the `.gsdb`/WAL representation, then show a measured benefit on the declared
+macOS workload. Retain compiler/SDK/ISA, resource limits and raw samples. Do not
+silently use a local CPU model, `-march=native` or fast-math. Hardware-accelerated CRC, SIMD
+and runtime CPU feature dispatch remain planned; the platform extraction supplies
+neither those kernels nor a speedup claim.
 
 ## Performance experiments
 
@@ -52,6 +73,6 @@ remain deferred until manual layouts and snapshot-safe consolidation are stable.
 
 The first complete functional milestone is the complete relational HTAP product on
 macOS, as described in the target architecture. This baseline does not mark it complete.
-Other native platform campaigns follow macOS functional qualification. Algorithm
+Other OS/ISA native campaigns follow the macOS acceptance priority. Algorithm
 choices must use explicit invariants, bounded resource/complexity analysis and
 measured tradeoffs; a claim to use all newest techniques is not an acceptance test.

@@ -9,6 +9,9 @@ GlifiStore is an architectural prototype. Certification: none. DAL: unassigned.
 
 | ID | Requirement | Status |
 | --- | --- | --- |
+| GFS-PLATFORM-001 | macOS-first optimization with statically selected native adapters | locally_verified |
+| GFS-FAULT-001 | Bounded native VFS commit and recovery interruption campaign | locally_verified |
+| GFS-BENCH-COMMIT-001 | Bounded measured complete-snapshot commit cost | locally_verified |
 | GFS-MODEL-001 | Source-derived component models and prior specification obligations | implemented |
 | GFS-VERIFY-001 | Efficient layered native verification with bounded extended campaigns | locally_verified |
 | GFS-FOUNDATION-001 | Checked codecs, bounded arena and vector-view primitives | locally_verified |
@@ -17,6 +20,7 @@ GlifiStore is an architectural prototype. Certification: none. DAL: unassigned.
 | GFS-ARCH-001 | Shared prototype catalog and commit authority | locally_verified |
 | GFS-SQL-001 | Bounded SQL subset and explicit unsupported syntax | locally_verified |
 | GFS-GRAMMAR-001 | Bounded EBNF analysis and generated C++ metadata | locally_verified |
+| GFS-CLI-001 | Bounded CLI input and explicit transaction sessions | locally_verified |
 | GFS-TX-001 | Prototype snapshots, atomic statements and bounded commit outcomes | locally_verified |
 | GFS-STORAGE-001 | Experimental LE snapshot/WAL codec and deterministic recovery cases | locally_verified |
 | GFS-HTAP-001 | Manual row-delta/immutable-column snapshot visibility | locally_verified |
@@ -52,6 +56,9 @@ GlifiStore is an architectural prototype. Certification: none. DAL: unassigned.
 
 ## Evidence
 
+- **GFS-EVID-MACOS-PLATFORM-20261129** passed on macOS 27.2.1 (26B131) arm64; Apple M4; Apple Clang 21.0.0; SDK27.2; C++23; CMake 4.5.0; Ninja 1.13.2; LLVM23 analyzer; [record](../engineering/evidence/macos-platform-local-2026-11-29/README.md).
+- **GFS-EVID-SNAPSHOT-FAULT-20261129** passed on macOS 27.2.1 (26B131) arm64; Apple M4; 16 GiB; APFS SSD; Apple Clang 21.0.0; LLVM23 for fuzz/analyzer; C++23; CMake 4.5.0; Ninja 1.13.2; [record](../engineering/evidence/snapshot-fault-local-2026-11-29/README.md).
+- **GFS-EVID-ROADMAP-20261129** passed on macOS 27.2.1 (26B131) arm64; Apple Clang 21.0.0; C++23; CMake 4.5.0; Ninja 1.13.2; Debug with ASan/UBSan and separate TSan; [record](../engineering/evidence/roadmap-increment-2026-11-29/README.md).
 - **GFS-EVID-VERIFY-MODELS-20261129** passed on macOS 27.2.1 arm64; native Apple clang 21.0.0; LLVM23 clang-tidy and complete fuzz compiler/runtime; C++23; CMake4.5.0; Ninja; [record](../engineering/evidence/verification-models-local-2026-11-29/README.md).
 - **GFS-EVID-CPP23-CONCURRENCY-20261129** passed on macOS 27.2.1 arm64; Apple clang 21.0.0; C++23; CMake 4.5.0; Ninja Debug; separate ASan/UBSan and TSan; [record](../engineering/evidence/cpp23-concurrency-local-2026-11-29/README.md).
 - **GFS-EVID-REPO-20261129** passed on macOS 27.2.1 (26B131) arm64; Apple clang 21.0.0; C++23; CMake 4.5.0; Unix Makefiles; sanitizer Debug and Release; [record](../engineering/evidence/repository-foundation-2026-11-29/README.md).

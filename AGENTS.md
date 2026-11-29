@@ -8,6 +8,12 @@ The former key-value server and its evidence do not describe this implementation
   The [mandatory C++23 policy](docs/development/cpp23-policy.md) defines ownership,
   error, arithmetic and concurrency obligations and the scoped automated checks.
 - Keep one catalog, one transactional authority and one persistence format.
+- Prioritize measured macOS optimization while keeping SQL, transactions and `.gsdb`
+  codecs portable. Isolate production OS/ISA dependencies under `src/platform/` and follow
+  `docs/adr/0007-macos-first-platform-boundary.md`. Target admission is not qualification;
+  OS and ISA are separate axes. Native builds are currently required. Do not introduce
+  automatic `-march=native`, a fixed Apple CPU, fast-math or a platform-specific format.
+  An accelerated default requires reference equivalence and retained native measurements.
 - Before implementing a new component or behavioural change, define and review its
   states, modes, guarded transitions, invariants, outcomes and refinement obligations
   under `docs/spec/models/`. Follow `docs/spec/operational-model-v1.md` and ADR 0004.

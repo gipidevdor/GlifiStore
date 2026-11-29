@@ -53,8 +53,12 @@ An allocated record begins at
 | 28 | 4 | Reserved zero |
 
 Exactly one fixed-size payload follows. Reading verifies header, identity, size
-and payload checksum. A freed page is inaccessible; reallocation first writes a
-fresh zeroed page so old payload bytes are not exposed through the API.
+and payload checksum. `read()` returns an owning vector. `read_into()` borrows an
+exactly page-sized writable span for the call. Rejected arguments and header
+failures leave the span untouched. A payload transfer or checksum failure can
+leave unverified bytes in the span. A freed page is inaccessible. Reallocation
+first writes a fresh zeroed page so old payload bytes are not exposed through
+the API.
 
 Allocation writes and synchronizes the zeroed record, then publishes and
 synchronizes each metadata slot. Deallocation publishes both metadata slots.
@@ -71,10 +75,14 @@ shrunk after deallocation.
 `BufferPool` admits a fixed positive number of frames, with at most 64 MiB of
 resident frame payloads plus at most one page of transient loading storage.
 Metadata and control structures add bounded per-frame overhead. LRU selection
-uses the most recent successful pin and can only evict unpinned frames. Every
-dirty victim is written before its frame is reused. `flush()` writes dirty frames
-and synchronizes the file, including prior dirty evictions; it rejects while any
-frame remains pinned. Exhaustion with all frames pinned returns `busy`.
+uses the most recent successful pin and can only evict unpinned frames. A cache
+miss reads and verifies its replacement into one reusable staging buffer before
+writing a dirty victim. A failed staged read leaves the existing frame and its
+dirty bytes alone. A successful miss writes a dirty victim before replacing it.
+`flush()` writes dirty frames and synchronizes the file, including prior dirty
+evictions. It rejects while any frame remains pinned. Exhaustion with all frames
+pinned returns `busy`. The [page-read model](models/page-read-staging.md)
+specifies admission, replacement and failure outcomes.
 
 `PagePin` is move-only. Its spans expire when the pin is released or moved; it
 retains the frame, pool state and backing file even after `BufferPool` is
@@ -99,10 +107,10 @@ integrated buffer manager must own page mutation and allocation together.
 ## Verification limits
 
 `tests/page_tests.cpp` checks every page size, bounded allocation and reuse,
-reopen settings, zeroing, exact-size writes, exclusive ownership, invalid ids,
-pin exhaustion and moves, shared pins, LRU dirty eviction, explicit flush,
-invalidation and deallocation, retained-pin lifetimes, payload corruption and
-poisoning, and rejection of destroyed allocation roots. These deterministic
-tests do not qualify process-kill recovery, disk-full behavior, torn writes,
-physical power loss, or transaction WAL integration. Page-size performance
-comparisons remain unmeasured.
+reopen settings, zeroing, exact-size borrowed reads and writes, exclusive
+ownership, invalid ids, pin exhaustion and moves, shared pins, LRU dirty eviction,
+failed replacement preservation, repeated eviction and reopen, explicit flush,
+invalidation and deallocation, retained-pin lifetimes, header and payload
+corruption, poisoning, and rejection of destroyed allocation roots. Process-kill
+recovery, disk-full behavior, torn writes, physical power loss, transaction WAL
+integration and page-size performance comparisons remain open.

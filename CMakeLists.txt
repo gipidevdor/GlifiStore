@@ -5,8 +5,10 @@ set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+include(cmake/Platform.cmake)
 option(GLIFISTORE_SANITIZERS "Enable AddressSanitizer and UndefinedBehaviorSanitizer" OFF)
 option(GLIFISTORE_THREAD_SANITIZER "Enable ThreadSanitizer separately from ASan/UBSan" OFF)
+option(GLIFISTORE_BENCHMARKS "Expose bounded opt-in commit-cost experiments" OFF)
 if(GLIFISTORE_SANITIZERS AND GLIFISTORE_THREAD_SANITIZER)
     message(FATAL_ERROR "ThreadSanitizer requires its own configuration, separate from ASan/UBSan")
 endif()
@@ -99,8 +101,14 @@ glifistore_native(glifistore_assurance)
 add_executable(glifistore_cpp23_policy tools/cpp23_policy/main.cpp)
 glifistore_native(glifistore_cpp23_policy)
 
+if(GLIFISTORE_BENCHMARKS)
+    add_executable(glifistore_commit_benchmark EXCLUDE_FROM_ALL benchmarks/commit_cost.cpp)
+    target_link_libraries(glifistore_commit_benchmark PRIVATE glifistore_engine)
+    glifistore_native(glifistore_commit_benchmark)
+endif()
+
 if(BUILD_TESTING)
-    foreach(suite IN ITEMS foundation scalar sql storage page engine catalog concurrency publication parallel property)
+    foreach(suite IN ITEMS foundation scalar sql storage page engine catalog concurrency publication parallel property vfs)
         add_executable(glifistore_${suite}_tests tests/${suite}_tests.cpp)
         target_link_libraries(glifistore_${suite}_tests PRIVATE glifistore_engine)
         glifistore_native(glifistore_${suite}_tests)
@@ -108,6 +116,7 @@ if(BUILD_TESTING)
     endforeach()
     target_include_directories(glifistore_sql_tests PRIVATE "${GENERATED_INCLUDE}")
     target_include_directories(glifistore_catalog_tests PRIVATE "${PROJECT_SOURCE_DIR}/src")
+    target_include_directories(glifistore_vfs_tests PRIVATE "${PROJECT_SOURCE_DIR}/src")
     add_test(NAME grammar_analysis COMMAND glifistore_grammar_compiler --self-test)
     add_test(NAME grammar_check COMMAND glifistore_grammar_compiler --check "${PROJECT_SOURCE_DIR}/grammar/sql.ebnf")
     add_test(NAME grammar_generation_reproducibility COMMAND "${CMAKE_COMMAND}"
@@ -123,9 +132,41 @@ if(BUILD_TESTING)
     add_test(NAME assurance_metadata COMMAND glifistore_assurance "${PROJECT_SOURCE_DIR}")
     add_test(NAME cpp23_policy_self_test COMMAND glifistore_cpp23_policy --self-test)
     add_test(NAME cpp23_policy_repository COMMAND glifistore_cpp23_policy "${PROJECT_SOURCE_DIR}")
+    add_test(NAME platform_configuration COMMAND "${CMAKE_COMMAND}" "-DROOT=${PROJECT_SOURCE_DIR}"
+        -P "${PROJECT_SOURCE_DIR}/cmake/CheckPlatformAdmission.cmake")
+
+    # Never link this executable to the ordinary Storage/Engine libraries: NativeFile
+    # has a different private test definition, so mixing variants would violate ODR.
+    if(UNIX)
+        add_library(glifistore_fault_engine STATIC EXCLUDE_FROM_ALL
+            src/storage/snapshot_file.cpp src/core/database.cpp src/catalog/catalog_codec.cpp
+            src/execution/executor.cpp)
+        target_compile_definitions(glifistore_fault_engine PRIVATE GLIFISTORE_VFS_FAULT_TESTING=1)
+        target_include_directories(glifistore_fault_engine PRIVATE "${PROJECT_SOURCE_DIR}/src")
+        target_link_libraries(glifistore_fault_engine PUBLIC glifistore_grammar)
+        glifistore_native(glifistore_fault_engine)
+        add_executable(glifistore_fault_tests tests/fault_tests.cpp)
+        target_compile_definitions(glifistore_fault_tests PRIVATE GLIFISTORE_VFS_FAULT_TESTING=1)
+        target_include_directories(glifistore_fault_tests PRIVATE "${PROJECT_SOURCE_DIR}/src")
+        target_link_libraries(glifistore_fault_tests PRIVATE glifistore_fault_engine)
+        glifistore_native(glifistore_fault_tests)
+        add_test(NAME fault COMMAND glifistore_fault_tests)
+        set_tests_properties(fault PROPERTIES LABELS "fault;storage" TIMEOUT 180)
+    endif()
 endif()
 
 include(cmake/QualityChecks.cmake)
+
+if(BUILD_TESTING)
+    add_test(NAME cli_session COMMAND "${CMAKE_COMMAND}"
+        "-DCLI=$<TARGET_FILE:glifistore>" "-DWORK_DIRECTORY=${PROJECT_BINARY_DIR}"
+        -P "${PROJECT_SOURCE_DIR}/cmake/CheckCliSession.cmake")
+    set_tests_properties(cli_session PROPERTIES LABELS "integration" TIMEOUT 60)
+    if(GLIFISTORE_COVERAGE)
+        set_property(TEST cli_session APPEND PROPERTY ENVIRONMENT
+            "LLVM_PROFILE_FILE=${PROJECT_BINARY_DIR}/verification/coverage/raw/glifistore/%p-%m.profraw")
+    endif()
+endif()
 
 install(TARGETS glifistore_foundation glifistore_grammar glifistore_storage glifistore_engine
     EXPORT GlifiStoreTargets ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}

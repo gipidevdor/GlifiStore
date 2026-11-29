@@ -3,6 +3,8 @@
 #include "glifistore/sql/generated_grammar.hpp"
 #include "glifistore/sql/lexer.hpp"
 
+#include <algorithm>
+#include <array>
 #include <charconv>
 #include <cmath>
 #include <cstdint>
@@ -17,6 +19,9 @@ namespace {
 struct ParseFailure {
     Error error;
 };
+
+constexpr std::array<std::string_view, 11> kContextualSelectKeywords{
+    "offset", "rows", "fetch", "first", "next", "only", "order", "asc", "desc", "nulls", "last"};
 
 std::string lower(std::string_view value) {
     std::string result(value);
@@ -102,7 +107,9 @@ class Parser {
             return name;
         }
         const auto name = lower(current().text);
-        if (current().kind != TokenKind::identifier || generated::is_reserved_keyword(name)) {
+        if (current().kind != TokenKind::identifier ||
+            (generated::is_reserved_keyword(name) &&
+             std::ranges::find(kContextualSelectKeywords, name) == kContextualSelectKeywords.end())) {
             fail("expected identifier");
         }
         ++cursor_;
@@ -232,7 +239,64 @@ class Parser {
                 result.group_by.push_back(identifier());
             } while (take(","));
         }
+        if (take("order")) {
+            expect("by");
+            do {
+                SortKey key;
+                key.name = identifier();
+                key.descending = take("desc");
+                if (!key.descending) {
+                    take("asc");
+                }
+                if (take("nulls")) {
+                    key.nulls_first = take("first");
+                    if (!key.nulls_first) {
+                        expect("last");
+                    }
+                }
+                result.order_by.push_back(std::move(key));
+            } while (take(","));
+        }
+        if (take("offset")) {
+            result.offset = row_count();
+            row_unit();
+        }
+        if (take("fetch")) {
+            if (!take("first")) {
+                expect("next");
+            }
+            if (matches("row") || matches("rows")) {
+                result.fetch = node(Expression::Kind::literal);
+                result.fetch->literal = std::int64_t{1};
+            } else {
+                result.fetch = row_count();
+            }
+            const bool percentage = take("percent");
+            row_unit();
+            if (take("with")) {
+                expect("ties");
+                fail("FETCH WITH TIES is unsupported", ErrorCode::unsupported);
+            }
+            expect("only");
+            if (percentage) {
+                fail("FETCH PERCENT is unsupported", ErrorCode::unsupported);
+            }
+        }
         return result;
+    }
+
+    Expr row_count() {
+        if (!matches("?") && (current().kind != TokenKind::number ||
+                              current().text.find_first_of(".eE") != std::string_view::npos)) {
+            fail("row count must be a nonnegative BIGINT literal or '?' parameter");
+        }
+        return prefix();
+    }
+
+    void row_unit() {
+        if (!take("row")) {
+            expect("rows");
+        }
     }
 
     Update update() {

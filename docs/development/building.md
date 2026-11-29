@@ -16,6 +16,34 @@ No external runtime library is required beyond the C++ runtime and operating
 system APIs. macOS is the first complete functional target; passing a build on
 another system does not close its native verification campaign.
 
+## Native targets and optimization policy
+
+Current profiling and optimization prioritize macOS. Retained native execution
+evidence is from macOS arm64; macOS x86_64, Linux and Windows need their own
+campaigns. ARM64/x86_64 are instruction sets, distinct from operating systems.
+CMake reports the selected target OS/backend and checks agreement with the
+compiler target. Admitted systems are macOS (`Darwin`), Linux and Windows; other
+Apple OS families and other targets reject explicitly.
+
+The private VFS boundary selects one owning backend statically: shared POSIX code
+for macOS/Linux or the experimental Windows path. SQL, transactions and persisted
+bytes remain common. See [ADR 0007](../adr/0007-macos-first-platform-boundary.md).
+
+Native builds are currently required because the grammar compiler and auditor
+execute during the build. CMake cross-compiling configurations reject until a
+reviewed host-tool bootstrap/target-runner contract is implemented. Selecting an
+architecture, SDK or universal build does not establish native execution support
+or qualification for those outputs.
+
+Use explicit `CMAKE_OSX_ARCHITECTURES`, `CMAKE_OSX_SYSROOT` and
+`CMAKE_OSX_DEPLOYMENT_TARGET` settings when selecting a macOS target, through CMake,
+the toolchain or untracked user presets. Values must match the intended supported
+target and available SDK; the project does not choose a minimum deployment OS or
+processor model from the developer's machine. Defaults add no `-march=native`,
+fixed Apple CPU or fast-math tuning. Portable-reference equivalence and retained
+native performance evidence are required before enabling an optimized default;
+hardware-accelerated CRC, SIMD and CPU feature dispatch remain planned.
+
 Configuration checks the official SQL grammar bytes against `grammar/iso/manifest.json`
 without downloading anything. The build runs the C++23 grammar auditor and verifies
 that repeated reports match. The generated inventory is
@@ -94,6 +122,28 @@ Changing compiler or generator requires a separate build tree or removal of the
 previous generated tree. `CMakeUserPresets.json` can hold local settings and
 should remain untracked.
 
+## Use the CLI
+
+Run `build/glifistore` for an in-memory session or give it a database path.
+Enter one SQL statement per line. Use `.begin`, `.commit` and `.rollback` for
+explicit transactions, `.consolidate` outside a transaction, and `.quit` to exit.
+`.help` lists the commands. SQL normally runs in autocommit mode.
+
+```sh
+build/glifistore demo.gsdb <<'SQL'
+CREATE TABLE invoice (id BIGINT PRIMARY KEY, amount BIGINT) STORAGE HYBRID;
+.begin
+INSERT INTO invoice VALUES (1, 120), (2, 75);
+.commit
+SELECT COUNT(*), SUM(amount) FROM invoice;
+SQL
+```
+
+The example prints `2` and `195`, separated by a tab. Input lines may contain up
+to 1 MiB. An error gives the session exit status 1, even if a later command
+succeeds. Exiting with an active transaction rolls back its private writes and
+returns status 1. See the [CLI session model](../spec/models/cli-session.md).
+
 ## Verify the installed CMake package
 
 After building, run:
@@ -115,8 +165,8 @@ workspace when it is no longer useful. For a multi-configuration generator,
 pass the built configuration explicitly with `-DCONFIG=Debug` before `-P`.
 
 The smoke helper reuses the original compiler, generator and relevant macOS
-settings. Custom cross-compilation environments may need additional toolchain
-settings and a target runner; this helper is intended for native execution.
+settings and runs the consumer natively. It supplies no cross-compilation bootstrap
+or target emulator; the current project rejects cross-compiling configurations.
 
 ## Use the package in an application
 

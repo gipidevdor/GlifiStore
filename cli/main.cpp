@@ -1,12 +1,79 @@
 #include "glifistore/database.hpp"
 
-#include <cstdint>
+#include <cstddef>
+#include <cstdio>
+#include <exception>
 #include <iostream>
+#include <limits>
+#include <optional>
 #include <string>
+#include <string_view>
 #include <type_traits>
+#include <utility>
 #include <variant>
 
 namespace {
+
+using glifistore::Database;
+using glifistore::Error;
+using glifistore::ErrorCode;
+using glifistore::Result;
+using glifistore::Transaction;
+
+constexpr std::size_t kMaxLineBytes = 1024 * 1024;
+constexpr std::string_view kUsage = "usage: glifistore [database.gsdb]\n"
+                                    "One SQL statement per input line.\n"
+                                    ".begin, .commit, .rollback, .consolidate, .help, .quit\n";
+
+enum class Command { sql, begin, commit, rollback, consolidate, help };
+
+Command command_for(std::string_view line) {
+    if (line == ".begin") {
+        return Command::begin;
+    }
+    if (line == ".commit") {
+        return Command::commit;
+    }
+    if (line == ".rollback") {
+        return Command::rollback;
+    }
+    if (line == ".consolidate") {
+        return Command::consolidate;
+    }
+    if (line == ".help") {
+        return Command::help;
+    }
+    return Command::sql;
+}
+
+[[nodiscard]] Result<std::optional<std::string_view>> read_line(std::string& buffer) {
+    auto& input = std::cin;
+    input.getline(buffer.data(), static_cast<std::streamsize>(buffer.size()));
+    if (input.bad() || std::ferror(stdin)) {
+        return std::unexpected(Error{ErrorCode::io, "could not read standard input"});
+    }
+    const auto count = static_cast<std::size_t>(input.gcount());
+    if (input.eof() && count == 0) {
+        return std::nullopt;
+    }
+    if (input.fail()) {
+        input.clear();
+        input.ignore(std::numeric_limits<std::streamsize>::max(), '\n');
+        if (input.bad() || std::ferror(stdin)) {
+            return std::unexpected(Error{ErrorCode::io, "could not read standard input"});
+        }
+        return std::unexpected(Error{ErrorCode::limit, "input line exceeds 1 MiB limit"});
+    }
+    // getline counts the delimiter when it finds one; the delimiter is not stored.
+    std::string_view line(buffer.data(), input.eof() ? count : count - 1);
+    if (line.ends_with('\r')) {
+        line.remove_suffix(1);
+    }
+    if (line.size() > kMaxLineBytes) {
+        return std::unexpected(Error{ErrorCode::limit, "input line exceeds 1 MiB limit"});
+    }
+    return line;
+}
 
 void print(const glifistore::Value& value) {
     std::visit(
@@ -23,50 +90,147 @@ void print(const glifistore::Value& value) {
         value);
 }
 
+void report(const Error& error, bool include_offset = false) {
+    if (error.code == ErrorCode::indeterminate) {
+        std::cerr << "Indeterminate outcome. Close and reopen the database. ";
+    }
+    std::cerr << error.message;
+    if (include_offset) {
+        std::cerr << " at " << error.offset;
+    }
+    std::cerr << '\n';
+}
+
+[[nodiscard]] Result<void> flush_output() {
+    if (!std::cout.flush() || std::ferror(stdout)) {
+        return std::unexpected(Error{ErrorCode::io, "could not write standard output"});
+    }
+    return {};
+}
+
+[[nodiscard]] Result<void> dispatch(Command command, std::string_view line, const Database& database,
+                                    std::optional<Transaction>& transaction) {
+    switch (command) {
+    case Command::begin: {
+        if (transaction) {
+            return std::unexpected(Error{ErrorCode::invalid_argument, "a transaction is already active"});
+        }
+        auto started = database.begin_transaction();
+        if (!started) {
+            return std::unexpected(std::move(started.error()));
+        }
+        transaction.emplace(std::move(*started));
+        return {};
+    }
+    case Command::commit: {
+        if (!transaction) {
+            return std::unexpected(Error{ErrorCode::invalid_argument, "no active transaction to commit"});
+        }
+        auto result = transaction->commit();
+        transaction.reset();
+        return result;
+    }
+    case Command::rollback:
+        if (!transaction) {
+            return std::unexpected(Error{ErrorCode::invalid_argument, "no active transaction to roll back"});
+        }
+        transaction.reset();
+        return {};
+    case Command::consolidate:
+        if (transaction) {
+            return std::unexpected(
+                Error{ErrorCode::invalid_argument, "cannot consolidate during a transaction"});
+        }
+        return database.consolidate();
+    case Command::help:
+        std::cout << kUsage;
+        return {};
+    case Command::sql:
+        break;
+    }
+    auto result = transaction ? transaction->execute(line) : database.execute(line);
+    if (!result) {
+        return std::unexpected(std::move(result.error()));
+    }
+    for (const auto& row : *result) {
+        for (std::size_t index = 0; index < row.values.size(); ++index) {
+            if (index != 0) {
+                std::cout << '\t';
+            }
+            print(row.values[index]);
+        }
+        std::cout << '\n';
+    }
+    return {};
+}
+
+int run_session(const Database& database) {
+    std::string buffer(kMaxLineBytes + 2, '\0');
+    std::optional<Transaction> transaction;
+    bool failed = false;
+    while (true) {
+        const auto input = read_line(buffer);
+        if (!input) {
+            report(input.error());
+            failed = true;
+            if (input.error().code == ErrorCode::io) {
+                break;
+            }
+            continue;
+        }
+        if (!*input || **input == ".quit") {
+            break;
+        }
+        const auto line = **input;
+        if (line.empty()) {
+            continue;
+        }
+        const auto command = command_for(line);
+        const auto result = dispatch(command, line, database, transaction);
+        if (!result) {
+            report(result.error(), command == Command::sql);
+            failed = true;
+        }
+        if (!std::cout) {
+            break;
+        }
+    }
+    if (transaction) {
+        transaction.reset();
+        std::cerr << "active transaction rolled back when the session ended\n";
+        failed = true;
+    }
+    if (const auto flushed = flush_output(); !flushed) {
+        report(flushed.error());
+        failed = true;
+    }
+    return failed ? 1 : 0;
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
     if (argc > 2) {
-        std::cerr
-            << "usage: glifistore [database.gsdb]\nOne SQL statement per input line; .consolidate, .quit\n";
+        std::cerr << kUsage;
         return 2;
     }
-    auto database = glifistore::Database::open(argc == 2 ? argv[1] : ":memory:");
-    if (!database) {
-        std::cerr << database.error().message << '\n';
+    try {
+        if (argc == 2 && std::string_view(argv[1]) == "--help") {
+            std::cout << kUsage;
+            if (const auto flushed = flush_output(); !flushed) {
+                report(flushed.error());
+                return 1;
+            }
+            return 0;
+        }
+        const auto database = Database::open(argc == 2 ? argv[1] : ":memory:");
+        if (!database) {
+            report(database.error());
+            return 1;
+        }
+        return run_session(*database);
+    } catch (const std::exception& error) {
+        std::cerr << error.what() << '\n';
         return 1;
     }
-    bool failed = false;
-    for (std::string line; std::getline(std::cin, line);) {
-        if (line == ".quit") {
-            break;
-        }
-        if (line.empty()) {
-            continue;
-        }
-        if (line == ".consolidate") {
-            auto result = database->consolidate();
-            if (!result) {
-                std::cerr << result.error().message << '\n';
-                failed = true;
-            }
-            continue;
-        }
-        auto result = database->execute(line);
-        if (!result) {
-            std::cerr << result.error().message << " at " << result.error().offset << '\n';
-            failed = true;
-            continue;
-        }
-        for (const auto& row : *result) {
-            for (std::size_t index = 0; index < row.values.size(); ++index) {
-                if (index != 0) {
-                    std::cout << '\t';
-                }
-                print(row.values[index]);
-            }
-            std::cout << '\n';
-        }
-    }
-    return failed ? 1 : 0;
 }
