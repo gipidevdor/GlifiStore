@@ -6,6 +6,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <functional>
 #include <limits>
 #include <memory>
 #include <optional>
@@ -13,6 +14,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <type_traits>
 #include <unordered_set>
 #include <utility>
 #include <variant>
@@ -31,18 +33,22 @@ struct CodecFailure {
     throw CodecFailure{Error{code, std::move(message)}};
 }
 
-class Writer {
+template <bool Emit> class Writer {
   public:
     void integer(std::uint64_t value, std::size_t width) {
-        reserve(width);
-        for (std::size_t index = 0; index < width; ++index) {
-            output_.push_back(static_cast<std::byte>((value >> (index * 8)) & 0xff));
+        account(width);
+        if constexpr (Emit) {
+            for (std::size_t index = 0; index < width; ++index) {
+                output_.push_back(static_cast<std::byte>((value >> (index * 8)) & 0xff));
+            }
         }
     }
 
     void bytes(std::span<const std::byte> value) {
-        reserve(value.size());
-        output_.insert(output_.end(), value.begin(), value.end());
+        account(value.size());
+        if constexpr (Emit) {
+            output_.insert(output_.end(), value.begin(), value.end());
+        }
     }
 
     void text(std::string_view value) {
@@ -66,18 +72,31 @@ class Writer {
         }
     }
 
-    std::vector<std::byte> take() {
+    std::vector<std::byte> take()
+        requires Emit
+    {
         return std::move(output_);
     }
 
   private:
-    void reserve(std::size_t bytes) {
-        if (bytes > kMaxSnapshotBytes - output_.size()) {
+    void account(std::size_t bytes) {
+        if (bytes > kMaxSnapshotBytes - size()) {
             fail("catalog snapshot exceeds 64 MiB limit", ErrorCode::limit);
+        }
+        if constexpr (!Emit) {
+            output_ += bytes;
         }
     }
 
-    std::vector<std::byte> output_;
+    std::size_t size() const {
+        if constexpr (Emit) {
+            return output_.size();
+        } else {
+            return output_;
+        }
+    }
+
+    std::conditional_t<Emit, std::vector<std::byte>, std::size_t> output_{};
 };
 
 class Reader {
@@ -212,19 +231,33 @@ void account_cells(std::size_t rows, std::size_t columns, std::size_t& total_cel
     total_cells += rows * columns;
 }
 
-void check_key(std::unordered_set<Value>& keys, const Value& value) {
+using BorrowedKey = std::reference_wrapper<const Value>;
+
+struct KeyHash {
+    std::size_t operator()(BorrowedKey key) const {
+        return std::hash<Value>{}(key.get());
+    }
+};
+
+struct KeyEqual {
+    bool operator()(BorrowedKey left, BorrowedKey right) const {
+        return left.get() == right.get();
+    }
+};
+
+template <typename Key, typename Hash, typename Equal>
+void check_key(std::unordered_set<Key, Hash, Equal>& keys, const Value& value) {
     if (!keys.insert(value).second) {
         fail("duplicate persisted PRIMARY KEY");
     }
 }
-} // namespace
 
-[[nodiscard]] Result<std::vector<std::byte>> encode_catalog(const CatalogState& state) {
+template <bool Emit>
+[[nodiscard]] Result<void> traverse_catalog(const CatalogState& state, Writer<Emit>& writer) {
     try {
         if (state.tables.size() > kMaxTables) {
             fail("catalog table limit exceeded", ErrorCode::limit);
         }
-        Writer writer;
         writer.bytes(kMagic);
         writer.integer(state.generation, 8);
         writer.integer(state.tables.size(), 4);
@@ -250,7 +283,8 @@ void check_key(std::unordered_set<Value>& keys, const Value& value) {
                 writer.integer((column.primary_key ? 1 : 0) | (column.nullable ? 2 : 0), 1);
                 writer.integer(column.max_length, 4);
             }
-            std::unordered_set<Value> keys;
+            // These cells belong to the stable input catalog for the lifetime of the key set.
+            std::unordered_set<BorrowedKey, KeyHash, KeyEqual> keys;
             writer.integer(base_rows, 8);
             if (table.base) {
                 for (std::size_t column_index = 0; column_index < table.columns.size(); ++column_index) {
@@ -281,10 +315,24 @@ void check_key(std::unordered_set<Value>& keys, const Value& value) {
                 }
             }
         }
-        return writer.take();
+        return {};
     } catch (const CodecFailure& failure) {
         return std::unexpected(failure.error);
     }
+}
+} // namespace
+
+[[nodiscard]] Result<std::vector<std::byte>> encode_catalog(const CatalogState& state) {
+    Writer<true> writer;
+    if (auto encoded = traverse_catalog(state, writer); !encoded) {
+        return std::unexpected(std::move(encoded.error()));
+    }
+    return writer.take();
+}
+
+[[nodiscard]] Result<void> validate_catalog(const CatalogState& state) {
+    Writer<false> writer;
+    return traverse_catalog(state, writer);
 }
 
 [[nodiscard]] Result<CatalogState> decode_catalog(std::span<const std::byte> payload) {

@@ -124,16 +124,31 @@ Committed generations use bounded hazard-protected atomic publication, as specif
 in [concurrency v1](spec/concurrency-v1.md) and [ADR 0003](adr/0003-cpp23-concurrency.md).
 Readers pin immutable shared snapshots without the commit mutex; the single writer
 authority still serializes persistence. Explicit consolidation can build independent
-columns using a bounded per-database executor. Native atomic metadata, shared-owner
-lifetime, blocking worker coordination and storage I/O have separate progress
-contracts. Neither complete database operations nor the executor are claimed
-lock-free. Per-worker SPSC channels transfer borrowed batch jobs; persistence
-retains its serialized authority.
+columns using a bounded per-database executor. Opt-in modes use this same executor
+for eligible SELECT input materialization and for one consolidation batch across
+tables. Native atomic metadata, shared-owner lifetime, blocking worker coordination
+and storage I/O have separate progress contracts. Per-worker SPSC channels
+transfer borrowed batch jobs. Persistence retains its serialized authority.
 
 SELECT reads a const pinned catalog instead of copying the full catalog. Private
 working catalogs share const publication ownership prepared before commit I/O;
 published values remain immutable. These changes preserve the experimental format
 and whole-catalog conflict unit. Performance benefits remain benchmark hypotheses.
+
+## Parallel execution
+
+Partition independent work by row ranges or output columns. Each task reads
+stable inputs and owns a disjoint destination. Join the work before the caller
+consumes results, installs new segments, or starts publication. The caller owns
+logical SQL order, error reporting and commit decisions.
+
+Use one bounded executor per database for synchronous batches. Under contention,
+an operation can continue on its caller thread after the pool rejects admission.
+This limits the workers committed to a single batch while allowing independent
+transactions to overlap. It does not provide a process-wide scheduler. Runtime
+evaluation, sorting and numeric reductions keep their existing semantics until
+separate models and native evidence justify parallel versions. See the
+[parallel admission model](spec/models/parallel-engine-admission.md).
 
 ## SQL frontend and grammar tooling
 

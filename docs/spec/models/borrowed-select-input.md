@@ -1,0 +1,109 @@
+# Borrowed SELECT input and group keys
+
+Reviewed prior contract for GFS-SQL-001 and GFS-PARALLEL-001. This model refines the
+[SQL execution model](frontend-tooling.md) and the
+[opt-in parallel SELECT materializer](parallel-select-materialization.md).
+[ADR 0007](../../adr/0007-macos-first-platform-boundary.md) requires native
+equivalence and measurements before a faster path becomes the default.
+
+## State and ownership
+
+`M = (Q, D, Σ, →, Q0, Inv, Out)` has
+`Q = {Bound, ChooseInput, Scan, Group, Emit, Sort, Done, Error}` and
+`Q0 = {Bound}`. Data includes the retained catalog or private candidate, table
+geometry, logical row ordinals, bound expressions and column names, parameters,
+group membership, work counter and owned result. Modes are direct borrowing or
+explicit eligible parallel materialization. The chosen input spans, table, AST
+and parameters outlive all evaluation and group comparisons. The transaction
+retains the catalog for the whole call. The query returns owned row values.
+
+The logical row order is every base ordinal followed by every delta ordinal.
+A view resolves `(row, column)` to `base.columns[column][row]` within the base,
+otherwise to the corresponding delta row after subtracting the base count.
+In materialized mode the joined rows form the same sequence and use a row-only
+view. UPDATE and DELETE keep their private mutable materialization and borrow
+cells through a row-only view while evaluating one statement. Each UPDATE
+still completes simultaneous assignment evaluation before writing cells.
+
+## Guarded transitions
+
+| From and guard | Action and successor |
+| --- | --- |
+| `Bound` and bindings admit zero FETCH | Return the empty owned result in `Done`, without choosing an input or starting workers. |
+| `Bound → ChooseInput`, opt-in absent, one worker, no column base, or below threshold | View the stable base and delta directly. Check their combined ordinal extent before scanning. |
+| `ChooseInput`, eligible opt-in batch can start | Reuse the existing parallel materializer and wait for all callbacks. On success view the joined row vector. Propagate the documented non-admission errors. |
+| `ChooseInput`, startup returns `busy` or `limit`, or batch admission returns `busy` before callbacks | Use the direct view. Busy batch admission may transiently allocate private row descriptors before the attempt. No cell copies are required for fallback. |
+| `Scan`, ordinary SELECT | Visit logical ordinals in order, evaluate WHERE, advance OFFSET only for selected rows, then emit or stop after the last unordered FETCH row. |
+| `Scan → Group` | Evaluate WHERE in ordinal order. Grouped queries compare borrowed key cells in GROUP BY column order and store member ordinals. Preserve the first selected ordinal as the representative of equivalent keys. |
+| `Scan → Group`, aggregate without GROUP BY | Keep the single aggregate bucket, including for empty input. Key comparison has zero columns and never accesses a representative cell. |
+| `Group → Emit` | Iterate groups in the same lexicographic Value order as owned vector keys. Evaluate aggregate members in input order. An empty aggregate bucket has no current row. |
+| `Emit → Sort → Done` | Retain existing owning projection, result bounds, ORDER BY comparison/work accounting and slice behavior. Return no borrowed cells. |
+| Active state → `Error` | Preserve existing checked SQL rejection and input immutability. Release private output and groups. Work previously spent on serial row materialization or group-key copies was not a SQL work charge. |
+
+## Invariants, progress and refinement
+
+- **BSI-01:** every visited ordinal is strictly within the checked logical
+  extent and identifies the same typed values as the reference materializer.
+  Catalog validation supplies per-column and delta row geometry. No input cell
+  is moved or overwritten by SELECT. No view survives catalog release.
+- **BSI-02:** under the admissible Value domain, the group comparator has the
+  same lexicographic ordering and equality as `std::vector<Value>`. It compares
+  variants using their ordinary comparison, including NULL type ordering and
+  finite REAL semantics. Stable inputs keep map ordering valid for its lifetime.
+- **BSI-03:** default input traversal allocates no whole-table row vector.
+  Group keys borrow source cells and grouping scratch consists of ordinals,
+  group node metadata and the bound column list. Evaluated values and final
+  rows still own data at the established expression and result boundaries.
+  Grouping and ORDER BY can still retain data proportional to cardinality.
+- **BSI-04:** directly borrowing the cells changes neither SQL work charges,
+  expression visitation and error order, NULL behavior, aggregate reduction
+  order, ordering rules, nor output ownership. Standard allocation outcomes
+  can differ when the eliminated allocations would otherwise fail. Resource
+  errors from accepted parallel batches still cross the existing join boundary.
+
+Refinement maps each borrowed slot to the equivalent value in a hypothetical
+base-then-delta materialization. For grouping it also maps each representative
+to its key tuple and each member ordinal to the same reference row. Witnesses
+compare exact rows and errors on mixed input, group identity and order, empty
+aggregates, pinned snapshots, and matching serial/parallel execution. Native
+benchmarks should distinguish latency from resident memory and keep result and
+dataset sizes fixed in each comparison. Whole-query RSS can include the owning
+catalog, allocator, results, groups, sorting and components outside this view.
+
+The implementation uses `InputRows` as a borrowed resolver in `executor.cpp`.
+`select` owns its optional materialized rows and group map. Its synchronous
+`Evaluation` contexts borrow the resolver and carry the current ordinal. The
+map holds representative and member ordinals, keeping its comparisons within
+the same stable input. The parallel helper returns an empty optional only when
+the operator can use the stable direct view without worker effects.
+
+## Contiguous aggregate group and COUNT(*) charging
+
+This prior refinement keeps aggregate expression visitation and its checked
+work limit. In `Scan → Group`, an aggregate without WHERE or GROUP BY uses one
+group over the entire logical ordinal range `[0,N)`. The absent predicate
+selects every input row without evaluating an expression or charging work. The
+range representation therefore retains the same group and row order without
+allocating a member vector. Empty input still produces one empty aggregate
+group without a current row. Filtered or grouped paths keep indexed members.
+
+Each aggregate interface borrows either a contiguous extent or the established
+ordinal span until its synchronous evaluation ends. Walking a contiguous group
+uses the loop position as its row ordinal. Walking an indexed group resolves
+the same position through its borrowed span. Neither representation adds a
+new public guard or a result-owner lifetime.
+
+For `COUNT(*)`, `evaluate` first makes the usual unit expression charge and
+checks the aggregate context. Its per-member branch previously charged one
+unit and incremented the count without reading any cell. The bulk branch
+charges exactly the group cardinality at that same aggregate expression and
+returns that cardinality. If the remaining budget is insufficient, it returns
+the same `limit` error before any subsequent expression can run. The difference
+in the private counter after this discarded result is unobservable. The
+existing admitted table row bound fits BIGINT. Other aggregates and COUNT of
+an expression continue visiting and charging their members individually.
+
+`GroupRows` borrows a membership span or represents a contiguous extent.
+`select` supplies the extent for the single unfiltered global group and spans
+for other groups. `evaluate` resolves one ordinal at a time for an aggregate
+over cells. Its star branch uses the same aggregate work counter in one charge.

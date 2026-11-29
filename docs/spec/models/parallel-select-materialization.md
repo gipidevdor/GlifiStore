@@ -10,11 +10,12 @@ sets the evidence required for an accelerated default.
 ## State, modes and ownership
 
 `M = (Q, D, Σ, →, Q0, Inv, Out)` uses
-`Q = {Bound, Borrowing, SerialCopying, Acquiring, Preparing, Filling, Joining,
+`Q = {Bound, Borrowing, Acquiring, Preparing, Filling, Joining,
 Ready, Failed}` and `Q0 = {Bound}`. `D` holds the const table, optional database
 state and worker pool, checked base and delta row extents, private row vector,
-and the block assignment. Outcomes are the input span for the calling SELECT,
-a recoverable error, or the established serial allocation exception path.
+and the block assignment. Outcomes are directly borrowed input, an owning
+materialized input, or an error. The direct path is specified in the
+[borrowed SELECT model](borrowed-select-input.md).
 
 The SELECT owns any materialized rows and retains the catalog borrow until all
 workers finish. The transaction owns a committed snapshot or its own working
@@ -25,8 +26,8 @@ start, and each block exclusively owns a disjoint range of row slots. Each row
 owns its own values after copying. The caller is the only consumer of the fused
 input and starts that work after synchronous completion.
 
-Modes are borrowed delta-only input, the existing serial materializer, and an
-explicitly enabled worker path. `DatabaseOptions::enable_parallel_queries` is
+Modes are borrowed base and delta input and an explicitly enabled worker path.
+`DatabaseOptions::enable_parallel_queries` is
 false by default. A worker path also requires `max_workers > 1`, at least 256
 base rows, and at least 4,096 base cells. Those cutoffs bound admission for this
 experiment. The single per-database executor is shared with consolidation under
@@ -39,12 +40,12 @@ discovery and allocation of the pool, with no wait for a batch under that lock.
 | --- | --- | --- | --- |
 | `Bound` | SELECT binding succeeded and has no further row input obligation | An explicit zero FETCH returns its already bound result before materialization. | `Ready` |
 | `Bound` | Table has no column base | Borrow the existing delta span for evaluation. | `Borrowing`, then `Ready` |
-| `Bound` | Column base exists and parallel configuration or size checks fail | Use the existing serial materializer. | `SerialCopying`, then `Ready` or `Failed` |
+| `Bound` | Column base exists and parallel configuration or size checks fail | Borrow from the base and delta directly. | `Borrowing`, then `Ready` or `Failed` |
 | `Bound` | Column base exists and all opt-in and size guards pass | Acquire the database's executor. | `Acquiring` |
-| `Acquiring` | Executor startup reports a busy or memory limit admission error | Take the serial path, with no submitted callbacks. | `SerialCopying` |
+| `Acquiring` | Executor startup reports a busy or memory limit admission error | Borrow from the base and delta directly. No callbacks were submitted. | `Borrowing` |
 | `Acquiring` | Executor is available | Size the private output, preserving checked catalog bounds, and establish bounded contiguous blocks. | `Preparing` |
 | `Preparing` | Executor accepts the batch | Each task fills its ordered rows from the read-only base or delta. The task may allocate its row values. | `Filling`, then `Joining` |
-| `Preparing` | Existing batch already owns the executor | `busy` means no callback ran. Use the same admitted source and serial copy into its private destination. | `SerialCopying` |
+| `Preparing` | Existing batch already owns the executor | `busy` means no callback ran. Discard private row descriptors and borrow directly from the original input. | `Borrowing` |
 | `Preparing` or `Joining` | Allocation failure during parallel preparation or executor reports a non-busy failure | Translate the preparation allocation failure to `limit`. Propagate the applicable executor error after all started tasks have finished. Release partial output. | `Failed` |
 | `Joining` | Every range finished and was acknowledged | Hand the fully owned row vector to the caller's existing SELECT traversal. | `Ready` |
 

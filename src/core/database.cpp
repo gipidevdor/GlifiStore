@@ -12,6 +12,7 @@
 #include <thread>
 #include <utility>
 #include <variant>
+#include <vector>
 
 namespace glifistore {
 namespace {
@@ -46,9 +47,15 @@ namespace {
         return std::unexpected(Error{ErrorCode::limit, "generation exhausted"});
     }
     transaction.working->generation = current->generation + 1;
-    auto encoded = detail::encode_catalog(*transaction.working);
-    if (!encoded) {
-        return std::unexpected(encoded.error());
+    std::vector<std::byte> encoded;
+    if (database.file) {
+        auto payload = detail::encode_catalog(*transaction.working);
+        if (!payload) {
+            return std::unexpected(std::move(payload.error()));
+        }
+        encoded = std::move(*payload);
+    } else if (auto valid = detail::validate_catalog(*transaction.working); !valid) {
+        return std::unexpected(std::move(valid.error()));
     }
     // Prepare all publication storage before crossing the persistence boundary. The working
     // catalog has one mutable transaction owner; after publication it is only accessed as const.
@@ -57,7 +64,7 @@ namespace {
         return std::unexpected(prepared.error());
     }
     if (database.file) {
-        const auto committed = database.file->commit(*encoded, transaction.working->generation);
+        const auto committed = database.file->commit(encoded, transaction.working->generation);
         if (!committed) {
             if (committed.error().code == ErrorCode::indeterminate) {
                 database.poisoned.store(true, std::memory_order_release);
@@ -95,7 +102,9 @@ namespace {
     }
     const auto& visible = transaction->working ? *transaction->working : *transaction->snapshot;
     if (selection) {
-        return detail::run_select(visible, std::get<sql::Select>(*statement), parameters);
+        auto* workers =
+            transaction->database->enable_parallel_queries ? transaction->database.get() : nullptr;
+        return detail::run_select(visible, std::get<sql::Select>(*statement), parameters, workers);
     }
     // A failed statement leaves both the snapshot and earlier successful statements untouched.
     auto candidate = std::make_shared<detail::CatalogState>(visible);
@@ -103,15 +112,27 @@ namespace {
     if (!result) {
         return result;
     }
-    auto encoded = detail::encode_catalog(*candidate);
-    if (!encoded) {
-        return std::unexpected(encoded.error());
+    if (auto valid = detail::validate_catalog(*candidate); !valid) {
+        return std::unexpected(std::move(valid.error()));
     }
     transaction->working = std::move(candidate);
     return result;
 }
 
 } // namespace
+
+[[nodiscard]] Result<concurrency::ParallelExecutor*>
+detail::acquire_executor(detail::DatabaseState& database) {
+    const std::lock_guard lock(database.executor_mutex);
+    if (!database.executor) {
+        auto created = concurrency::ParallelExecutor::create(database.max_workers);
+        if (!created) {
+            return std::unexpected(std::move(created.error()));
+        }
+        database.executor = std::move(*created);
+    }
+    return database.executor.get();
+}
 
 [[nodiscard]] Result<Database> Database::open(const std::filesystem::path& path) {
     return open(path, DatabaseOptions{});
@@ -132,6 +153,8 @@ namespace {
     state->max_workers = options.max_workers == 0
                              ? std::clamp<std::size_t>(std::thread::hardware_concurrency(), 1, 8)
                              : options.max_workers;
+    state->enable_parallel_queries = options.enable_parallel_queries;
+    state->enable_catalog_wide_consolidation = options.enable_catalog_wide_consolidation;
     auto catalog = std::make_shared<detail::CatalogState>();
     if (path != ":memory:") {
         auto file = storage::SnapshotFile::open(path);
@@ -215,25 +238,26 @@ namespace {
     if (!transaction) {
         return std::unexpected(transaction.error());
     }
-    auto& context = *transaction->state_;
-    context.working = std::make_shared<detail::CatalogState>(*context.snapshot);
-    bool changed = false;
-    for (auto& [name, table] : context.working->tables) {
-        if (table.storage == StorageMode::row || table.delta.empty()) {
-            continue;
+
+    struct Plan {
+        detail::Table& table;
+        std::shared_ptr<detail::ColumnSegment> segment;
+
+        [[nodiscard]] static Result<Plan> prepare(detail::Table& table) {
+            const auto base_rows = table.base ? table.base->row_count : 0;
+            const auto combined = core::checked_add(base_rows, table.delta.size());
+            if (!combined) {
+                return std::unexpected(combined.error());
+            }
+            auto segment = std::make_shared<detail::ColumnSegment>();
+            segment->row_count = *combined;
+            segment->columns.resize(table.columns.size());
+            return Plan{table, std::move(segment)};
         }
-        const auto base_rows = table.base ? table.base->row_count : 0;
-        const auto combined = core::checked_add(base_rows, table.delta.size());
-        if (!combined) {
-            return std::unexpected(combined.error());
-        }
-        const auto row_count = *combined;
-        auto segment = std::make_shared<detail::ColumnSegment>();
-        segment->row_count = row_count;
-        segment->columns.resize(table.columns.size());
-        auto build_column = [&](std::size_t column) {
+
+        void build_column(std::size_t column) const {
             auto& output = segment->columns[column];
-            output.reserve(row_count);
+            output.reserve(segment->row_count);
             if (table.base) {
                 for (const auto& value : table.base->columns[column]) {
                     output.push_back(value);
@@ -244,37 +268,105 @@ namespace {
             for (auto& row : table.delta) {
                 output.push_back(std::move(row.values[column]));
             }
-        };
-        concurrency::ParallelExecutor* executor = nullptr;
-        if (context.database->max_workers > 1 && table.columns.size() > 1 && row_count >= 256) {
-            const std::lock_guard lock(context.database->executor_mutex);
-            if (!context.database->executor) {
-                auto created = concurrency::ParallelExecutor::create(context.database->max_workers);
-                if (!created) {
-                    return std::unexpected(created.error());
-                }
-                context.database->executor = std::move(*created);
-            }
-            executor = context.database->executor.get();
         }
-        if (executor) {
-            auto completed = executor->parallel_for(table.columns.size(), build_column);
-            if (!completed) {
-                if (completed.error().code != ErrorCode::busy) {
-                    return std::unexpected(completed.error());
-                }
-                // Busy is reported before any callback runs, so a serial attempt is safe.
-                for (std::size_t column = 0; column < table.columns.size(); ++column) {
-                    build_column(column);
-                }
+
+        void install() {
+            table.base = std::move(segment);
+            table.delta.clear();
+        }
+    };
+
+    struct ColumnJob {
+        std::size_t plan;
+        std::size_t column;
+    };
+
+    auto& context = *transaction->state_;
+    auto& database = *context.database;
+    context.working = std::make_shared<detail::CatalogState>(*context.snapshot);
+    const auto eligible = [](const detail::Table& table) {
+        return table.storage != StorageMode::row && !table.delta.empty();
+    };
+    const auto run = [&database] [[nodiscard]] (std::size_t count, bool parallel,
+                                                const auto& callback) -> Result<void> {
+        if (parallel) {
+            const auto executor = detail::acquire_executor(database);
+            if (!executor) {
+                return std::unexpected(executor.error());
             }
-        } else {
+            auto completed = (*executor)->parallel_for(count, callback);
+            if (completed || completed.error().code != ErrorCode::busy) {
+                return completed;
+            }
+            // Batch admission reports busy before any callback runs.
+        }
+        for (std::size_t index = 0; index < count; ++index) {
+            callback(index);
+        }
+        return {};
+    };
+
+    if (database.enable_catalog_wide_consolidation && database.max_workers > 1) {
+        constexpr std::size_t kMinimumParallelCells = 512;
+        std::vector<Plan> plans;
+        std::vector<ColumnJob> jobs;
+        std::size_t cell_count = 0;
+        for (auto& [name, table] : context.working->tables) {
+            if (!eligible(table)) {
+                continue;
+            }
+            auto plan = Plan::prepare(table);
+            if (!plan) {
+                return std::unexpected(std::move(plan.error()));
+            }
+            const auto cells = core::checked_multiply(plan->segment->row_count, table.columns.size());
+            if (!cells) {
+                return std::unexpected(cells.error());
+            }
+            const auto combined = core::checked_add(cell_count, *cells);
+            if (!combined) {
+                return std::unexpected(combined.error());
+            }
+            cell_count = *combined;
             for (std::size_t column = 0; column < table.columns.size(); ++column) {
-                build_column(column);
+                jobs.push_back({plans.size(), column});
             }
+            plans.push_back(std::move(*plan));
         }
-        table.base = std::move(segment);
-        table.delta.clear();
+        if (plans.empty()) {
+            return {};
+        }
+        const auto completed =
+            run(jobs.size(), jobs.size() > 1 && cell_count >= kMinimumParallelCells, [&](std::size_t index) {
+                const auto& job = jobs[index];
+                plans[job.plan].build_column(job.column);
+            });
+        if (!completed) {
+            return std::unexpected(completed.error());
+        }
+        for (auto& plan : plans) {
+            plan.install();
+        }
+        return transaction->commit();
+    }
+
+    bool changed = false;
+    for (auto& [name, table] : context.working->tables) {
+        if (!eligible(table)) {
+            continue;
+        }
+        auto plan = Plan::prepare(table);
+        if (!plan) {
+            return std::unexpected(std::move(plan.error()));
+        }
+        const bool parallel =
+            database.max_workers > 1 && table.columns.size() > 1 && plan->segment->row_count >= 256;
+        const auto completed =
+            run(table.columns.size(), parallel, [&](std::size_t column) { plan->build_column(column); });
+        if (!completed) {
+            return std::unexpected(completed.error());
+        }
+        plan->install();
         changed = true;
     }
     if (!changed) {

@@ -74,7 +74,8 @@ Orthogonal modes are:
 | Persistence | `Memory` or `File`, fixed by `open` | Exact path `:memory:` selects an independent memory database; other nonempty paths delegate to snapshot storage |
 | Requested participants | `0..16`, fixed by options | Zero is an initial selection policy, not a dynamic workload controller |
 | Resolved participants `w` | `1..16`, fixed after open | Zero resolves to `clamp(hardware_concurrency(), 1, 8)`; explicit `1..16` is retained |
-| Executor presence | Absent or owned executor | Created lazily for eligible consolidation; this is resource state, not a second transaction authority |
+| Executor presence | Absent or owned executor | Created lazily for eligible consolidation or opt-in SELECT input materialization |
+| Optional batch schedules | Two independent flags, fixed by `open` | Enable SELECT materialization or catalog-wide explicit consolidation. Both use the single executor and retain the existing transaction authority. |
 
 The `.gsdb` suffix is a filename convention, not a state discriminator or a
 substitute for storage-format validation.
@@ -427,7 +428,7 @@ Creation starts in `Empty`. Transient private layout states are `Materializing`,
 | INSERT | Append checked rows to delta; preserve existing immutable base; validate combined rows and keys before installing the statement candidate |
 | UPDATE | Materialize rows; evaluate each row's assignments against that original row, stage/coerce them, then move assignments into it; after whole-statement validation, replace base/delta by row delta |
 | DELETE | Materialize, retain unselected rows, then replace base/delta by the retained row delta |
-| SELECT | No source-layout transition; delta-only reads can borrow rows; current base/mixed paths can materialize temporary rows; returned values own their storage |
+| SELECT | Borrow the checked base and delta through logical ordinals. Explicit eligible parallel mode can materialize local rows. Returned values own storage. |
 | Consolidate with ROW intent or empty delta | Skip that table |
 | Consolidate eligible non-ROW table | Build a new private column segment from existing base rows followed by delta rows, then install it and clear delta |
 
@@ -439,11 +440,12 @@ are non-null and unique over base plus delta. Persisted/validated real values mu
 be finite. These are acceptance conditions, not assumptions about arbitrary
 user-constructed `Value`, `Row` or internal structs before validation.
 
-Consolidation starts from a private copy of a pinned catalog. It uses serial column
-construction unless `w > 1`, columns exceed one and combined rows are at least
-256. Eligible work lazily creates the executor; factory errors propagate. Executor
-`busy` falls back to serial only because that outcome precedes every callback.
-An already poisoned executor returns `closed`, not an automatic serial fallback.
+Consolidation starts from a private copy of a pinned catalog. The default schedule
+uses a parallel batch for a table when `w > 1`, the table has multiple columns and
+it has at least 256 combined rows. The [catalog-wide model](catalog-wide-consolidation.md)
+covers the opt-in shared batch. Eligible work lazily creates the executor, and
+factory errors propagate. Executor admission `busy` falls back to serial because
+that outcome precedes every callback. A closed executor returns `closed`.
 
 For each column, immutable base values are copied and the corresponding private
 delta values are moved into that column's output. Container shapes remain stable

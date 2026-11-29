@@ -48,6 +48,8 @@ struct DatabaseState {
     std::unique_ptr<storage::SnapshotFile> file;
     std::atomic<bool> poisoned{false};
     std::size_t max_workers = 1;
+    bool enable_parallel_queries = false;
+    bool enable_catalog_wide_consolidation = false;
     std::mutex executor_mutex;
     std::unique_ptr<concurrency::ParallelExecutor> executor;
 };
@@ -60,11 +62,15 @@ struct TransactionState {
 };
 
 [[nodiscard]] std::vector<Row> materialize(const Table& table);
+/// The caller retains the database owner through all accesses to the returned executor.
+[[nodiscard]] Result<concurrency::ParallelExecutor*> acquire_executor(DatabaseState& database);
 [[nodiscard]] Result<std::vector<std::byte>> encode_catalog(const CatalogState& state);
+[[nodiscard]] Result<void> validate_catalog(const CatalogState& state);
 [[nodiscard]] Result<CatalogState> decode_catalog(std::span<const std::byte> payload);
 [[nodiscard]] Result<QueryResult> run_statement(CatalogState& state, const sql::Statement& statement,
                                                 std::span<const Value> parameters);
 [[nodiscard]] Result<QueryResult> run_select(const CatalogState& state, const sql::Select& statement,
-                                             std::span<const Value> parameters);
+                                             std::span<const Value> parameters,
+                                             DatabaseState* workers = nullptr);
 
 } // namespace glifistore::detail

@@ -106,8 +106,12 @@ template <Parameter... Args> [[nodiscard]] Result<std::vector<Value>> parameters
 } // namespace detail
 
 struct DatabaseOptions {
-    /// Total consolidation workers including the caller: 0 chooses at most 8; 1 is serial; maximum 16.
+    /// Total participants in an engine batch including the caller. 0 chooses at most 8, 1 is serial, maximum 16.
     std::size_t max_workers = 0;
+    /// Opt in to parallel row materialization for eligible SELECTs on consolidated tables.
+    bool enable_parallel_queries = false;
+    /// Opt in to one batch spanning eligible tables during explicit consolidation.
+    bool enable_catalog_wide_consolidation = false;
 };
 
 /// A thread-confined transaction pins its read snapshot. Destruction rolls back private writes.

@@ -231,9 +231,9 @@ with bounds from [`state.hpp`](../../../src/core/state.hpp).
 | Transition | Guard and effect |
 | --- | --- |
 | `validate_parameters -> bind` | Validate supplied values, table/column references and context-specific expressions; an internal failure enters rejected. |
-| `bind -> choose_input` | Projection count/context and GROUP BY rules are valid. Delta-only SELECT borrows existing rows; base-present SELECT materializes rows in local owning storage. |
+| `bind -> choose_input` | Projection count/context and GROUP BY rules are valid. Default SELECT borrows the base segment and delta in logical row order. An eligible explicit parallel copy may produce local owning rows. |
 | `choose_input -> scan <-> evaluate` | Visit rows; absent WHERE selects all, otherwise only BOOLEAN true selects. NULL/false do not select. |
-| `scan -> group -> emit` | Group selected row references by key, then evaluate projections per group. An ungrouped aggregate creates one group even when input is empty. |
+| `scan -> group -> emit` | Group selected ordinals using borrowed key cells, then evaluate projections per group. An unfiltered global aggregate borrows the whole logical row range. An empty global aggregate still has one group. |
 | `scan -> stage_assignment -> scan` | UPDATE computes all assigned values from the original row, then nonthrowingly moves the prepared values into that private row. |
 | `scan -> validate_rows -> accepted` | INSERT/UPDATE check row width, constraints, primary-key uniqueness and row/cell bounds before returning. |
 | `scan -> accepted` | DELETE installs its retained unselected private rows and returns the affected count. |
@@ -247,12 +247,13 @@ ordinary Value alternatives and the stable, well-formed AST described above;
 these private helpers do not defensively validate every representable malformed
 container/graph or exceptional variant state.
 
-**FE-EXEC-1.** Successful SELECT does not mutate its const catalog input; returned
-values own storage. Group-row references remain valid because borrowed input or
-local materialization stays alive until all projections are evaluated.
+**FE-EXEC-1.** SELECT reads a stable const catalog. Borrowed input or local
+materialization stays alive until all group comparisons and projections finish.
+Returned values own storage. See the [borrowed SELECT model](borrowed-select-input.md).
 **FE-EXEC-2.** The work counter starts at 10,000,000 for SELECT/INSERT/UPDATE/DELETE;
-`evaluate` entries and aggregate row iterations consume it, rejecting at zero
-before the next charged step. Binding, copying/materialization and all row-scan
+`evaluate` entries and aggregate row iterations consume it, rejecting before
+work exceeds the budget. COUNT(*) charges its member count at once. Binding,
+copying/materialization and all row-scan
 overhead are not individually charged. This is not a CPU-instruction, complete
 operation-count or wall-clock upper bound.
 **FE-EXEC-3.** Result limits are 100,000 rows, 1,000,000 cells, 256 projections and
@@ -264,11 +265,13 @@ arithmetic checks overflow/division guards; invalid/non-finite real results reje
 **FE-EXEC-4.** `run_statement(CatalogState&)` is not itself a transactional strong
 exception-guarantee boundary: it can modify its supplied state before a later
 error. The public Database statement path obtains atomicity by operating on a
-separate candidate and adopting it only after successful execution/encoding in
-[`database.cpp`](../../../src/core/database.cpp). These are separate refinements.
+separate candidate. It adopts that candidate after successful execution and
+count-only catalog validation. See [`database.cpp`](../../../src/core/database.cpp).
 **FE-EXEC-5.** GROUP BY uses ordered containers internally. The SQL output-order
-contract requires [an explicit ORDER BY](select-ordering.md). Join, cost-plan,
-parallel SQL and vector/SIMD physical-operator modes are deferred.
+contract requires [an explicit ORDER BY](select-ordering.md). The opt-in
+[parallel materializer](parallel-select-materialization.md) copies consolidated
+inputs before the existing traversal. Joins, cost planning, parallel predicate
+and aggregate evaluation, and vector/SIMD operators remain open.
 
 Evidence: [engine](../../../tests/engine_tests.cpp),
 [catalog](../../../tests/catalog_tests.cpp),
@@ -320,6 +323,8 @@ Evidence: [catalog regressions](../../../tests/catalog_tests.cpp) and
 do not prove every malformed input, allocation failure or target representation.
 The [codec bounds refinement](catalog-codec-bounds.md) specifies bulk text
 transfer and minimum-size checks before decoder allocations.
+The [count-only model](catalog-count-validation.md) specifies validation along
+the canonical traversal without allocating a byte payload.
 
 ## TL-GRAM: prototype grammar compiler and generated recognizer [I]
 

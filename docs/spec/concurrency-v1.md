@@ -134,10 +134,10 @@ generation stays fixed, and whole-catalog writer conflict detection still applie
 ## Read and mutation ownership
 
 SELECT evaluates against a const pinned catalog. Delta-only tables can be read
-through a span without copying every source row. The current mixed column/delta
-path may still materialize a row representation. Temporary materialized storage
-must outlive any group/row references used during evaluation. Result rows own their
-values and remain valid after transaction or source-state destruction.
+through a span. The default mixed column/delta path reads cells directly from
+stable base and delta storage. Opt-in materialization keeps temporary rows live
+through evaluation. Result rows own their values and remain valid after the
+transaction or source state is destroyed.
 
 Validation borrows existing values. UPDATE evaluates and coerces all assigned
 expressions against the original row before moving the prepared values into that
@@ -147,7 +147,7 @@ whole statement succeeds. An invalid later row or expression preserves the prior
 transaction state. These changes do not alter NULL handling, numeric overflow,
 parameter-count checks or execution-work budgets.
 
-## Bounded parallel consolidation
+## Bounded parallel engine batches
 
 `DatabaseOptions::max_workers` counts total participating threads including the
 caller. Zero selects `max(1, min(hardware_concurrency(), 8))`; a hardware report of
@@ -156,13 +156,13 @@ upper bound. Values above sixteen return an invalid-argument error. The reported
 hardware count is advisory; it supplies no wall-clock or dedicated-core guarantee.
 The existing `Database::open(path)` retains default options.
 
-The database lazily creates its executor for explicit consolidation behind a
-separate executor mutex. Executor construction does not change database files;
-allocation or worker-start failure can return an explicit resource error.
-Batch admission uses a single atomic flag attempt: busy is reported before any
-callback begins. Database consolidation uses its serial path when that batch
-admission is busy. Per-worker SPSC channels carry borrowed batch references;
-their native index-atomic property does not cover worker parking or callbacks.
+The database creates one executor lazily behind a separate initialization mutex.
+It shares that executor between explicit consolidation and opt-in SELECT
+materialization. Batch admission uses a single atomic flag attempt. A busy
+result arrives before any callback begins, allowing the caller to continue
+serially. Simultaneous callers and other database handles can still consume
+CPU outside that batch's worker bound. Per-worker SPSC channels carry borrowed
+batch references. Worker parking and callbacks have their own progress contracts.
 
 The executor partitions task indices across the bounded participants. C++23
 constraints require a nonvolatile callable object with const invocation for an
@@ -198,13 +198,20 @@ Caller-side callable construction, error construction and other standard allocat
 are not declared nonthrowing. Complete translation of allocation exceptions at every public boundary
 remains unverified; the Result contract is not an exception-free implementation claim.
 
-Consolidation assigns independent column outputs. Each job copies values from the
-immutable base and moves values directly from its column of private delta rows.
-Container shapes remain stable while jobs access distinct value elements. Within
-each column, source row order is retained. All jobs finish before the delta is
-cleared, the new base is installed or commit begins. Failure discards the private
-candidate, preserving published snapshots. The pool does not run WAL, checkpoint,
-commit I/O or general parallel SQL operators.
+Consolidation assigns independent column outputs. Each job copies values from
+the immutable base and moves values from its column of private delta rows.
+The default admits one eligible table at a time. The optional
+`enable_catalog_wide_consolidation` batches columns from all eligible tables
+and joins every job before installing the segments. The caller commits once.
+See the [catalog-wide consolidation model](models/catalog-wide-consolidation.md).
+
+Optional `enable_parallel_queries` partitions the materialized input into row
+ranges. It admits a consolidated base with at least 256 rows and 4,096 cells
+and uses up to four tasks per participant, capped at 64. Each task fills only
+its own rows, keeping base then delta order. The caller runs SQL evaluation on
+the joined result. Pool startup `busy` or `limit` permits direct borrowing. A
+parallel preparation or callback failure discards the private result.
+See the [SELECT materialization model](models/parallel-select-materialization.md).
 
 ## Verification and remaining work
 

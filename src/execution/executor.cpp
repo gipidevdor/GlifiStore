@@ -1,4 +1,5 @@
 #include "core/state.hpp"
+#include "glifistore/core/codec.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -7,6 +8,7 @@
 #include <functional>
 #include <limits>
 #include <map>
+#include <new>
 #include <optional>
 #include <set>
 #include <span>
@@ -276,12 +278,41 @@ int compare(const Value& left, const Value& right) {
     return left < right ? -1 : left > right ? 1 : 0;
 }
 
+struct InputRows {
+    const ColumnSegment* base;
+    std::span<const Row> delta;
+
+    [[nodiscard]] std::size_t base_size() const noexcept {
+        return base ? base->row_count : 0;
+    }
+
+    [[nodiscard]] const Value& value(std::size_t row, std::size_t column) const noexcept {
+        const auto base_rows = base_size();
+        if (row < base_rows) {
+            return base->columns[column][row];
+        }
+        return delta[row - base_rows].values[column];
+    }
+};
+
+constexpr auto kNoRow = std::numeric_limits<std::size_t>::max();
+
+struct GroupRows {
+    std::span<const std::size_t> members;
+    std::size_t count;
+
+    [[nodiscard]] std::size_t row(std::size_t position) const noexcept {
+        return members.empty() ? position : members[position];
+    }
+};
+
 struct Evaluation {
     const Table* table;
-    const Row* row;
+    const InputRows* rows;
     std::span<const Value> parameters;
-    const std::vector<const Row*>* group = nullptr;
+    const GroupRows* group = nullptr;
     std::size_t* work_budget = nullptr;
+    std::size_t row = kNoRow;
 };
 
 void consume_work(std::size_t& budget, std::size_t units) {
@@ -311,26 +342,31 @@ Value evaluate(const sql::Expr& expression, const Evaluation& context, std::size
         return context.parameters[node.parameter_index];
     }
     if (node.kind == Kind::column) {
-        if (!context.row || !context.table) {
+        if (!context.rows || context.row == kNoRow || !context.table) {
             fail("column expression has no row context");
         }
-        return context.row->values[find_column(*context.table, node.name)];
+        return context.rows->value(context.row, find_column(*context.table, node.name));
     }
     if (node.kind == Kind::call) {
         if (!context.group) {
             fail("aggregate has no group context");
         }
+        if (node.children[0]->kind == Kind::star) {
+            static_assert(std::in_range<std::int64_t>(kMaxRows));
+            if (context.work_budget) {
+                consume_work(*context.work_budget, context.group->count);
+            }
+            return static_cast<std::int64_t>(context.group->count);
+        }
         std::int64_t count = 0;
         Value total;
-        for (const auto* row : *context.group) {
+        for (std::size_t position = 0; position < context.group->count; ++position) {
             consume_work(context);
-            if (node.children[0]->kind == Kind::star) {
-                ++count;
-                continue;
-            }
-            const auto value = evaluate(
-                node.children[0],
-                Evaluation{context.table, row, context.parameters, nullptr, context.work_budget}, depth + 1);
+            const auto row = context.group->row(position);
+            const auto value = evaluate(node.children[0],
+                                        Evaluation{context.table, context.rows, context.parameters, nullptr,
+                                                   context.work_budget, row},
+                                        depth + 1);
             if (std::holds_alternative<std::monostate>(value)) {
                 continue;
             }
@@ -596,8 +632,74 @@ void order_and_slice(std::vector<Row>& rows, std::span<const BoundSortKey> keys,
     rows.erase(rows.begin(), rows.begin() + static_cast<std::ptrdiff_t>(skip));
 }
 
+void copy_base_row(Row& row, const ColumnSegment& base, std::size_t index) {
+    row.values.reserve(base.columns.size());
+    for (const auto& column : base.columns) {
+        row.values.push_back(column[index]);
+    }
+}
+
+[[nodiscard]] Result<std::optional<std::vector<Row>>> materialize_select(const Table& table,
+                                                                         DatabaseState& workers) {
+    constexpr std::size_t kMinimumBaseRows = 256;
+    constexpr std::size_t kMinimumBaseCells = 4096;
+    constexpr std::size_t kTasksPerWorker = 4;
+    const auto& base = *table.base;
+    if (workers.max_workers <= 1 || base.row_count < kMinimumBaseRows) {
+        return std::nullopt;
+    }
+    const auto cells = core::checked_multiply(base.row_count, base.columns.size());
+    if (!cells) {
+        return std::unexpected(cells.error());
+    }
+    if (*cells < kMinimumBaseCells) {
+        return std::nullopt;
+    }
+    const auto row_count = core::checked_add(base.row_count, table.delta.size());
+    if (!row_count) {
+        return std::unexpected(row_count.error());
+    }
+    auto acquired = acquire_executor(workers);
+    if (!acquired) {
+        if (acquired.error().code == ErrorCode::busy || acquired.error().code == ErrorCode::limit) {
+            return std::nullopt;
+        }
+        return std::unexpected(std::move(acquired.error()));
+    }
+    auto& executor = **acquired;
+    try {
+        std::vector<Row> rows(*row_count);
+        const auto tasks = kTasksPerWorker * executor.worker_count();
+        const auto rows_per_task = rows.size() / tasks;
+        const auto larger_tasks = rows.size() % tasks;
+        const auto fill_block = [&](std::size_t task) {
+            // Distribute remainder rows to the first tasks. Every endpoint is within rows.size().
+            const auto begin = task * rows_per_task + std::min(task, larger_tasks);
+            const auto end = begin + rows_per_task + (task < larger_tasks ? 1U : 0U);
+            for (auto index = begin; index < end; ++index) {
+                if (index < base.row_count) {
+                    copy_base_row(rows[index], base, index);
+                } else {
+                    rows[index] = table.delta[index - base.row_count];
+                }
+            }
+        };
+        auto copied = executor.parallel_for(tasks, fill_block);
+        if (!copied) {
+            // Busy arrives before callbacks, so the caller can borrow the original input.
+            if (copied.error().code == ErrorCode::busy) {
+                return std::nullopt;
+            }
+            return std::unexpected(std::move(copied.error()));
+        }
+        return std::optional{std::move(rows)};
+    } catch (const std::bad_alloc&) {
+        return std::unexpected(Error{ErrorCode::limit, "insufficient memory to materialize SELECT input"});
+    }
+}
+
 QueryResult select(const sql::Select& statement, const Table& table, std::span<const Value> parameters,
-                   std::size_t& parameter_count) {
+                   std::size_t& parameter_count, DatabaseState* workers = nullptr) {
     std::size_t work_budget = 10000000;
     QueryResult result;
     std::vector<sql::Expr> projections;
@@ -660,12 +762,21 @@ QueryResult select(const sql::Select& statement, const Table& table, std::span<c
     if (remaining == std::uint64_t{0}) {
         return result;
     }
-    // A row-only snapshot already owns stable rows; projection and grouping can borrow them.
     std::vector<Row> materialized;
-    std::span<const Row> rows = table.delta;
-    if (table.base) {
-        materialized = materialize(table);
-        rows = materialized;
+    InputRows input{table.base.get(), table.delta};
+    if (table.base && workers) {
+        auto copied = materialize_select(table, *workers);
+        if (!copied) {
+            throw ExecutionFailure{std::move(copied.error())};
+        }
+        if (*copied) {
+            materialized = std::move(**copied);
+            input = {nullptr, materialized};
+        }
+    }
+    const auto row_count = core::checked_add(input.base_size(), input.delta.size());
+    if (!row_count) {
+        throw ExecutionFailure{row_count.error()};
     }
     std::size_t result_bytes = 0;
     auto append = [&](const Evaluation& evaluation) {
@@ -694,8 +805,8 @@ QueryResult select(const sql::Select& statement, const Table& table, std::span<c
         }
     };
     if (!aggregates && group_indices.empty()) {
-        for (const auto& row : rows) {
-            const Evaluation evaluation{&table, &row, parameters, nullptr, &work_budget};
+        for (std::size_t row = 0; row < *row_count; ++row) {
+            const Evaluation evaluation{&table, &input, parameters, nullptr, &work_budget, row};
             if (selected(statement.where, evaluation)) {
                 append(evaluation);
                 if (remaining == std::uint64_t{0}) {
@@ -703,23 +814,36 @@ QueryResult select(const sql::Select& statement, const Table& table, std::span<c
                 }
             }
         }
+    } else if (group_indices.empty() && !statement.where) {
+        const GroupRows group{{}, *row_count};
+        append(Evaluation{&table, &input, parameters, &group, &work_budget, *row_count == 0 ? kNoRow : 0});
     } else {
-        std::map<std::vector<Value>, std::vector<const Row*>> groups;
+        const auto key_less = [&](std::size_t left, std::size_t right) {
+            for (const auto column : group_indices) {
+                const auto& first = input.value(left, column);
+                const auto& second = input.value(right, column);
+                const auto order = first <=> second;
+                if (order != 0) {
+                    return order < 0;
+                }
+            }
+            return false;
+        };
+        std::map<std::size_t, std::vector<std::size_t>, decltype(key_less)> groups(key_less);
         if (group_indices.empty()) {
-            groups.emplace(std::vector<Value>{}, std::vector<const Row*>{});
+            // With no key columns the comparator never resolves this sentinel to a row.
+            groups.try_emplace(kNoRow);
         }
-        for (const auto& row : rows) {
-            if (!selected(statement.where, Evaluation{&table, &row, parameters, nullptr, &work_budget})) {
-                continue;
+        for (std::size_t row = 0; row < *row_count; ++row) {
+            if (selected(statement.where,
+                         Evaluation{&table, &input, parameters, nullptr, &work_budget, row})) {
+                groups[row].push_back(row);
             }
-            std::vector<Value> key;
-            for (const auto index : group_indices) {
-                key.push_back(row.values[index]);
-            }
-            groups[std::move(key)].push_back(&row);
         }
-        for (const auto& [key, group] : groups) {
-            append(Evaluation{&table, group.empty() ? nullptr : group[0], parameters, &group, &work_budget});
+        for (const auto& [key, members] : groups) {
+            const GroupRows group{members, members.size()};
+            append(Evaluation{&table, &input, parameters, &group, &work_budget,
+                              members.empty() ? kNoRow : members.front()});
             if (remaining == std::uint64_t{0}) {
                 break;
             }
@@ -821,12 +945,14 @@ QueryResult update(const sql::Update& statement, Table& table, std::span<const V
         static_cast<void>(bind_expression(assignment.value, &table, parameters, parameter_count, false));
     }
     auto rows = materialize(table);
+    const InputRows input{nullptr, rows};
     QueryResult result;
     std::vector<Value> prepared;
     prepared.reserve(indices.size());
     static_assert(std::is_nothrow_move_assignable_v<Value>);
-    for (auto& row : rows) {
-        const Evaluation context{&table, &row, parameters, nullptr, &work_budget};
+    for (std::size_t ordinal = 0; ordinal < rows.size(); ++ordinal) {
+        auto& row = rows[ordinal];
+        const Evaluation context{&table, &input, parameters, nullptr, &work_budget, ordinal};
         if (!selected(statement.where, context)) {
             continue;
         }
@@ -852,14 +978,16 @@ QueryResult erase(const sql::Delete& statement, Table& table, std::span<const Va
     std::size_t work_budget = 10000000;
     bind_predicate(statement.where, table, parameters, parameter_count);
     auto rows = materialize(table);
+    const InputRows input{nullptr, rows};
     QueryResult result;
     std::vector<Row> remaining;
     remaining.reserve(rows.size());
-    for (auto& row : rows) {
-        if (selected(statement.where, Evaluation{&table, &row, parameters, nullptr, &work_budget})) {
+    for (std::size_t ordinal = 0; ordinal < rows.size(); ++ordinal) {
+        if (selected(statement.where,
+                     Evaluation{&table, &input, parameters, nullptr, &work_budget, ordinal})) {
             ++result.affected_rows;
         } else {
-            remaining.push_back(std::move(row));
+            remaining.push_back(std::move(rows[ordinal]));
         }
     }
     table.base.reset();
@@ -873,12 +1001,7 @@ std::vector<Row> materialize(const Table& table) {
     rows.reserve(table.delta.size() + (table.base ? table.base->row_count : 0));
     if (table.base) {
         for (std::size_t index = 0; index < table.base->row_count; ++index) {
-            Row row;
-            row.values.reserve(table.columns.size());
-            for (const auto& column : table.base->columns) {
-                row.values.push_back(column[index]);
-            }
-            rows.push_back(std::move(row));
+            copy_base_row(rows.emplace_back(), *table.base, index);
         }
     }
     rows.insert(rows.end(), table.delta.begin(), table.delta.end());
@@ -886,13 +1009,14 @@ std::vector<Row> materialize(const Table& table) {
 }
 
 [[nodiscard]] Result<QueryResult> run_select(const CatalogState& state, const sql::Select& statement,
-                                             std::span<const Value> parameters) {
+                                             std::span<const Value> parameters, DatabaseState* workers) {
     try {
         for (const auto& parameter : parameters) {
             validate_value(parameter);
         }
         std::size_t parameter_count = 0;
-        auto result = select(statement, find_table(state, statement.table), parameters, parameter_count);
+        auto result =
+            select(statement, find_table(state, statement.table), parameters, parameter_count, workers);
         if (parameter_count != parameters.size()) {
             fail("SQL parameter count mismatch");
         }

@@ -8,12 +8,16 @@
 #include <cstdint>
 #include <functional>
 #include <iostream>
+#include <latch>
 #include <limits>
 #include <memory>
+#include <semaphore>
 #include <span>
 #include <stdexcept>
+#include <stop_token>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <type_traits>
 #include <utility>
 #include <variant>
@@ -164,6 +168,69 @@ void malformed_state() {
     require(!detail::encode_catalog(state), "ragged column segment encoded");
 }
 
+void count_only_validation() {
+    using namespace glifistore;
+    using namespace glifistore::detail;
+
+    const auto require_rejection_parity = [](const CatalogState& state, std::string_view diagnostic) {
+        const auto encoded = encode_catalog(state);
+        const auto validated = validate_catalog(state);
+        require(!encoded && !validated && encoded.error().message == diagnostic &&
+                    validated.error().code == encoded.error().code &&
+                    validated.error().message == encoded.error().message &&
+                    validated.error().offset == encoded.error().offset,
+                "count-only validation must preserve the first checked encoding error");
+    };
+    auto mixed = sample();
+    require(validate_catalog(mixed).has_value() && encode_catalog(mixed).has_value(),
+            "count and encode both admit mixed base and delta rows");
+    mixed.tables.at("sample").delta[0].values[2] = std::numeric_limits<double>::infinity();
+    require_rejection_parity(mixed, "non-finite persisted DOUBLE");
+    mixed.tables.at("sample").delta[0].values[0] = std::int64_t{1};
+    require_rejection_parity(mixed, "duplicate persisted PRIMARY KEY");
+
+    CatalogState keys;
+    Table table;
+    table.columns = {{"v", SqlType::text, true, false, 0}};
+    auto base = std::make_shared<ColumnSegment>();
+    base->row_count = 1;
+    base->columns = {{std::string(256, 'a')}};
+    table.base = std::move(base);
+    table.delta.push_back(Row{{std::string(256, 'b')}});
+    keys.tables.emplace("keys", std::move(table));
+    require(validate_catalog(keys).has_value() && encode_catalog(keys).has_value(),
+            "key membership admits distinct borrowed TEXT values");
+    keys.tables.at("keys").delta[0].values[0] = std::string(256, 'a');
+    require_rejection_parity(keys, "duplicate persisted PRIMARY KEY");
+
+    // Fixed format accounting for 64 tables with four-byte names and one one-byte column name.
+    constexpr std::size_t header_bytes = 8 + 8 + 4;
+    constexpr std::size_t table_bytes = (4 + 4) + (1 + 4) + (4 + 1 + 1 + 1 + 4) + 8 + (1 + 4) + 8;
+    constexpr std::size_t table_count = 64;
+    constexpr std::size_t last_text_bytes =
+        kMaxSnapshotBytes - header_bytes - table_count * table_bytes - (table_count - 1) * kMaxTextBytes;
+    static_assert(last_text_bytes > 0 && last_text_bytes < kMaxTextBytes);
+    auto full = std::make_shared<ColumnSegment>();
+    full->row_count = 1;
+    full->columns = {{std::string(kMaxTextBytes, 'x')}};
+    auto last = std::make_shared<ColumnSegment>();
+    last->row_count = 1;
+    last->columns = {{std::string(last_text_bytes, 'x')}};
+    CatalogState bounded;
+    for (std::size_t index = 0; index < table_count; ++index) {
+        Table entry;
+        entry.columns = {{"v", SqlType::text, false, true, 0}};
+        entry.base = index + 1 == table_count ? last : full;
+        bounded.tables.emplace("t" + std::to_string(100 + index), std::move(entry));
+    }
+    require(validate_catalog(bounded).has_value(), "count-only accepts the exact 64 MiB cap");
+    std::get<std::string>(last->columns[0][0]).push_back('x');
+    const auto oversized = validate_catalog(bounded);
+    require(!oversized && oversized.error().code == ErrorCode::limit &&
+                oversized.error().message == "catalog snapshot exceeds 64 MiB limit",
+            "count-only rejects one byte beyond the cap using shared input storage");
+}
+
 glifistore::Result<glifistore::QueryResult> execute(glifistore::detail::CatalogState& state,
                                                     std::string_view input,
                                                     std::span<const glifistore::Value> parameters = {}) {
@@ -263,17 +330,29 @@ void execution_semantics() {
 
 void bounded_aggregation() {
     using namespace glifistore;
+    constexpr std::size_t row_count = 99999;
     detail::CatalogState state;
-    take(execute(state, "CREATE TABLE a (n BIGINT)"));
-    state.tables.at("a").delta.resize(100000, Row{{std::int64_t{1}}});
+    take(execute(state, "CREATE TABLE a (n BIGINT) STORAGE HYBRID"));
+    auto base = std::make_shared<detail::ColumnSegment>();
+    base->row_count = row_count;
+    base->columns.emplace_back(row_count, Value{std::int64_t{1}});
+    state.tables.at("a").base = std::move(base);
     std::string input = "SELECT COUNT(*)";
-    for (int index = 1; index < 128; ++index) {
+    for (int index = 1; index < 100; ++index) {
         input += ", COUNT(*)";
     }
-    input += " FROM a";
-    const auto result = execute(state, input);
-    require(!result && result.error().code == ErrorCode::limit,
-            "aggregate execution budget was not enforced");
+    const auto exact = take(execute(state, input + " FROM a"));
+    require(
+        exact.rows.size() == 1 && exact.rows[0].values.size() == 100 &&
+            std::ranges::all_of(exact.rows[0].values,
+                                [](const Value& count) { return count == Value{std::int64_t{row_count}}; }),
+        "100 COUNT evaluations use exactly the ten-million-unit budget");
+    const auto excessive = execute(state, input + ", COUNT(*) FROM a");
+    require(!excessive && excessive.error().code == ErrorCode::limit,
+            "aggregate execution budget was not enforced across bulk counts");
+    const auto later_error = execute(state, input + ", 1 / 0 FROM a");
+    require(!later_error && later_error.error().code == ErrorCode::limit,
+            "exhausted budget must precede a later expression error");
 }
 
 void parameter_binding() {
@@ -333,6 +412,68 @@ void const_snapshot_execution() {
             "result string borrowed mutable source storage");
 }
 
+void select_worker_admission() {
+    using namespace glifistore;
+    using namespace glifistore::detail;
+
+    auto source = sample();
+    const auto statement = take(sql::parse("SELECT id, name FROM sample"));
+    const auto& selection = std::get<sql::Select>(statement);
+    DatabaseState workers;
+    workers.max_workers = 4;
+    require(take(run_select(source, selection, {}, &workers)).rows.size() == 3 && !workers.executor,
+            "below-threshold SELECT must leave the pool uncreated");
+
+    auto& table = source.tables.at("sample");
+    auto base = std::make_shared<ColumnSegment>();
+    base->row_count = 1025;
+    base->columns.resize(table.columns.size());
+    for (std::size_t row = 0; row < base->row_count; ++row) {
+        base->columns[0].emplace_back(static_cast<std::int64_t>(row));
+        base->columns[1].emplace_back(row % 7 == 0 ? Value{} : Value(std::string(35, 'x')));
+        base->columns[2].emplace_back(1.25);
+        base->columns[3].emplace_back(true);
+    }
+    table.base = std::move(base);
+    const auto zero = take(sql::parse("SELECT id, name FROM sample FETCH FIRST 0 ROWS ONLY"));
+    require(take(run_select(source, std::get<sql::Select>(zero), {}, &workers)).rows.empty() &&
+                !workers.executor,
+            "zero FETCH must finish before starting a pool");
+
+    const auto reference = take(run_select(source, selection, {}));
+    const auto equal_result = [&](const QueryResult& result) {
+        return result.columns == reference.columns &&
+               std::ranges::equal(result.rows, reference.rows, {}, &Row::values, &Row::values);
+    };
+    require(equal_result(take(run_select(source, selection, {}, &workers))) && workers.executor &&
+                workers.executor->worker_count() == workers.max_workers,
+            "eligible SELECT must create the bounded pool and preserve base and delta rows");
+
+    auto* const executor = workers.executor.get();
+    std::latch entered{1};
+    std::binary_semaphore release{0};
+    bool callback_started = false;
+    Result<void> occupying_result;
+    std::jthread occupying([&](std::stop_token token) {
+        const std::stop_callback on_stop(token, [&] { release.release(); });
+        occupying_result = executor->parallel_for(1, [&](std::size_t) {
+            callback_started = true;
+            entered.count_down();
+            release.acquire();
+        });
+        if (!callback_started) {
+            entered.count_down();
+        }
+    });
+    entered.wait();
+    require(callback_started, "fixture must occupy the executor before the test query");
+    const auto fallback = run_select(source, selection, {}, &workers);
+    occupying.request_stop();
+    occupying.join();
+    require(occupying_result && fallback && equal_result(*fallback) && workers.executor.get() == executor,
+            "busy fallback must preserve the exact result and reuse the same pool");
+}
+
 void narrow_updates() {
     using namespace glifistore;
     detail::CatalogState state;
@@ -359,11 +500,13 @@ int main() {
         round_trip();
         golden_catalog_bytes_and_segment_bounds();
         malformed_state();
+        count_only_validation();
         typed_row_access();
         execution_semantics();
         bounded_aggregation();
         parameter_binding();
         const_snapshot_execution();
+        select_worker_admission();
         narrow_updates();
         std::cout << "catalog codec layout, truncation and constraint tests passed\n";
         return 0;

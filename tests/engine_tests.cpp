@@ -390,6 +390,107 @@ void select_ordering_budget() {
             "failed ordered query discards only its own scratch results");
 }
 
+void parallel_select_materialization(const Scratch& scratch) {
+    using namespace glifistore;
+    constexpr std::int64_t base_rows = 1031;
+    constexpr DatabaseOptions options{
+        .max_workers = 4, .enable_parallel_queries = true, .enable_catalog_wide_consolidation = true};
+    const auto path = scratch.directory / "parallel-engine.gsdb";
+    auto serial = take(Database::open(":memory:", DatabaseOptions{.max_workers = 1}));
+    std::optional<Database> opened(take(Database::open(path, options)));
+    auto& parallel = *opened;
+    std::string insert = "INSERT INTO samples VALUES ";
+    // Over 4,096 base cells and an uneven tail across 16 worker tasks.
+    for (std::int64_t id = 0; id < base_rows; ++id) {
+        if (id != 0) {
+            insert += ',';
+        }
+        const auto label =
+            id % 11 == 0 ? "NULL" : "'retained text payload number " + std::to_string(id) + "'";
+        const auto amount = id % 3 == 0   ? "10000000000000000.0"
+                            : id % 3 == 1 ? "1.0"
+                                          : "-10000000000000000.0";
+        insert += '(' + std::to_string(id) + ',' + label + ',' + amount + ',' +
+                  (id % 2 == 0 ? "TRUE" : "FALSE") + ')';
+    }
+    for (auto* database : {&serial, &parallel}) {
+        take(database->execute("CREATE TABLE samples (id BIGINT PRIMARY KEY, label TEXT, amount DOUBLE, "
+                               "enabled BOOLEAN) STORAGE HYBRID"));
+        take(database->execute("CREATE TABLE companion (id BIGINT PRIMARY KEY) STORAGE COLUMN"));
+        take(database->execute("INSERT INTO companion VALUES (7)"));
+        take(database->execute(insert));
+        success(database->consolidate());
+        take(database->execute("INSERT INTO samples VALUES (1031, 'first delta row', 2.0, TRUE), "
+                               "(1032, NULL, 3.0, TRUE), (1033, 'last delta row', 4.0, FALSE)"));
+    }
+    const auto same_result = [](const QueryResult& expected, const QueryResult& actual) {
+        require(expected.columns == actual.columns && expected.rows.size() == actual.rows.size() &&
+                    expected.affected_rows == actual.affected_rows,
+                "parallel and serial SELECT result shapes agree");
+        for (std::size_t row = 0; row < expected.rows.size(); ++row) {
+            require(expected.rows[row].values == actual.rows[row].values,
+                    "parallel SELECT preserves the serial value and row sequence");
+        }
+    };
+    for (const auto sql : {"SELECT * FROM samples",
+                           "SELECT id, label FROM samples WHERE id >= 1029 "
+                           "OFFSET 1 ROW FETCH FIRST 4 ROWS ONLY",
+                           "SELECT id, label FROM samples WHERE label IS NOT NULL "
+                           "ORDER BY id DESC OFFSET 1 ROW FETCH NEXT 7 ROWS ONLY",
+                           "SELECT enabled, SUM(amount) AS subtotal, COUNT(label) AS named FROM samples "
+                           "GROUP BY enabled ORDER BY enabled DESC",
+                           "SELECT label, COUNT(*) AS n FROM samples WHERE id >= 1010 "
+                           "GROUP BY label ORDER BY label ASC NULLS FIRST",
+                           "SELECT COUNT(*), SUM(amount), COUNT(label) FROM samples",
+                           "SELECT COUNT(*), SUM(amount) FROM samples WHERE FALSE",
+                           "SELECT id, 1 / (id - 1031) FROM samples FETCH FIRST ROW ONLY",
+                           "SELECT id, 1 / (id - 1031) FROM samples ORDER BY id FETCH FIRST 0 ROWS ONLY"}) {
+        same_result(take(serial.query(sql)), take(parallel.query(sql)));
+    }
+    const auto failing_sql = "SELECT id, 1 / (id - 1031) FROM samples ORDER BY id FETCH FIRST ROW ONLY";
+    const auto serial_error = serial.query(failing_sql);
+    const auto parallel_error = parallel.query(failing_sql);
+    require(!serial_error && !parallel_error && serial_error.error().code == parallel_error.error().code &&
+                serial_error.error().message == parallel_error.error().message &&
+                serial_error.error().offset == parallel_error.error().offset,
+            "parallel SELECT preserves traversal-dependent SQL error outcomes");
+
+    auto pinned = take(parallel.begin_transaction());
+    auto pending = take(parallel.begin_transaction());
+    take(pending.execute("INSERT INTO samples VALUES (1034, 'private text row', 5.0, TRUE)"));
+    auto owned = take(pending.execute("SELECT label FROM samples WHERE id = 1034"));
+    require(owned.rows.size() == 1 && take(owned.rows[0].get<std::string>(0)).get() == "private text row" &&
+                take(parallel.query("SELECT label FROM samples WHERE id = 1034")).rows.empty(),
+            "parallel SELECT sees the transaction's private delta only in that transaction");
+    success(pending.commit());
+    const auto old = take(pinned.query("SELECT id FROM samples WHERE id >= 1031"));
+    same_result(take(serial.query("SELECT id FROM samples WHERE id >= 1031")), old);
+    const auto newest = take(parallel.execute("SELECT id FROM samples WHERE id >= 1031"));
+    require(newest.rows.size() == 4 && take(newest.rows.back().get<std::int64_t>(0)).get() == 1034,
+            "parallel SELECT through execute sees the newly published delta row");
+    take(parallel.execute("DELETE FROM samples WHERE id = 1034"));
+    require(take(owned.rows[0].get<std::string>(0)).get() == "private text row",
+            "parallel SELECT results retain owning text after the source changes");
+
+    const auto read = "SELECT id, label FROM samples WHERE id >= 1000 ORDER BY id";
+    const auto expected = take(serial.query(read));
+    // Consolidate again because the preceding DELETE produced an ordinary row candidate.
+    success(parallel.consolidate());
+    Result<QueryResult> other;
+    std::jthread reader([&] { other = parallel.query(read); });
+    const auto current = take(parallel.query(read));
+    reader.join();
+    same_result(expected, current);
+    same_result(expected, take(std::move(other)));
+
+    pinned.rollback();
+    opened.reset();
+    const auto reopened = take(Database::open(path, options));
+    same_result(expected, take(reopened.query(read)));
+    same_result(take(serial.query("SELECT id FROM companion")),
+                take(reopened.query("SELECT id FROM companion")));
+}
+
 void result_value_ownership() {
     using namespace glifistore;
     QueryResult result;
@@ -467,6 +568,7 @@ int main() {
         select_result_windows();
         select_ordering(scratch);
         select_ordering_budget();
+        parallel_select_materialization(scratch);
         result_value_ownership();
         parallel_consolidation();
         std::cout << "engine tests passed\n";

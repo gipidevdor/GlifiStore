@@ -65,6 +65,10 @@ ordering by projected names and aliases, and `OFFSET` / `FETCH` pagination.
 See the [API and transaction specification](docs/spec/client-semantics-v1.md) for
 supported behavior and limits.
 
+**Parallel work.** One bounded worker pool per database supports explicit
+consolidation. C++ options also enable SELECT input materialization and one
+consolidation batch spanning multiple tables.
+
 ## Verification is part of the design
 
 Requirements link to implementation and tests. Verification evidence is retained,

@@ -86,18 +86,37 @@ with the indeterminate outcome contract. Already running operations are not forc
 cancelled. Open rejects targets without lock-free native publication/health metadata;
 shared ownership, allocation and complete query operations have no lock-free promise.
 
-## Consolidation parallelism
+## Parallel engine options
 
 `Database::open(path, DatabaseOptions)` accepts `max_workers`, counting the caller.
 The default zero selects at most eight participants from the reported hardware
 concurrency, with a minimum of one; one is serial, and explicit bounds two through
 sixteen are accepted. A greater value returns `invalid_argument`.
 
-Explicit consolidation may build independent columns in a lazy per-database worker
-pool. On executor contention it falls back to serial work. All work finishes before
-commit, and an exception cannot publish a partial result. Commit and storage I/O
-remain serialized by the same writer authority. This does not add parallel SQL
-operators, change result-order semantics or guarantee a performance gain.
+Explicit consolidation builds independent columns. Two options, both disabled
+by default, extend the same lazy per-database executor to other work:
+
+- `enable_parallel_queries` copies ranges of consolidated SELECT input into
+  owned rows. The caller evaluates predicates, aggregates, ordering and paging
+  on the same row sequence used by serial execution.
+- `enable_catalog_wide_consolidation` runs eligible `(table, column)` tasks in
+  one explicit consolidation batch, including tasks from one-column tables.
+  One commit publishes the finished candidate catalog.
+
+Set `max_workers = 1` to use serial execution. A busy pool admits no callbacks
+for the rejected batch, and that operation continues on its caller thread.
+Commit and storage I/O use the existing writer authority. See
+[concurrency v1](concurrency-v1.md#bounded-parallel-engine-batches) for the
+admission, ownership and failure contracts.
+
+```cpp
+const glifistore::DatabaseOptions options{
+    .max_workers = 4,
+    .enable_parallel_queries = true,
+    .enable_catalog_wide_consolidation = true,
+};
+auto database = glifistore::Database::open(":memory:", options);
+```
 
 ## SQL subset
 

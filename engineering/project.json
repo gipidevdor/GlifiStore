@@ -214,14 +214,14 @@
     },
     {
       "id": "GFS-PARALLEL-001",
-      "title": "Bounded C++23 executor and joined independent-column consolidation",
+      "title": "Bounded C++23 executor shared by SELECT and consolidation",
       "status": "locally_verified",
-      "authority": ["docs/adr/0003-cpp23-concurrency.md", "docs/spec/concurrency-v1.md", "docs/spec/client-semantics-v1.md"],
-      "implementation": ["include/glifistore/concurrency/parallel_executor.hpp", "src/concurrency/parallel_executor.cpp", "include/glifistore/database.hpp", "src/core/database.cpp"],
-      "tests": ["tests/parallel_tests.cpp", "tests/engine_tests.cpp"],
-      "evidence": ["GFS-EVID-CPP23-CONCURRENCY-20261129"],
-      "verification_scope": "Local ASan/UBSan and TSan tests of real overlap, exactly-once indices, 2,000 successive batches, move-only borrowed callable lifetime, null pointers, worker/item limits, recursive/busy admission and callback-to-Result quiescence/reuse. Serial/parallel engine consolidation agrees across base/delta generations and pinned older snapshots.",
-      "residual_risk": "Worker parking/control can block and busy admission is explicit; callback thread safety is a caller obligation. General parallel SQL, exhaustive cancellation/OOM schedules and measured CPU performance remain open; no SQLite speedup is forecast."
+      "authority": ["docs/adr/0003-cpp23-concurrency.md", "docs/spec/concurrency-v1.md", "docs/spec/client-semantics-v1.md", "docs/spec/models/parallel-engine-admission.md", "docs/spec/models/parallel-select-materialization.md", "docs/spec/models/catalog-wide-consolidation.md", "docs/spec/models/parallel-engine-benchmark.md"],
+      "implementation": ["include/glifistore/concurrency/parallel_executor.hpp", "src/concurrency/parallel_executor.cpp", "include/glifistore/database.hpp", "src/core/state.hpp", "src/core/database.cpp", "src/execution/executor.cpp", "benchmarks/parallel_engine.cpp"],
+      "tests": ["tests/parallel_tests.cpp", "tests/engine_tests.cpp", "tests/catalog_tests.cpp"],
+      "evidence": ["GFS-EVID-CPP23-CONCURRENCY-20261129", "GFS-EVID-PARALLEL-ENGINE-20261129"],
+      "verification_scope": "Native bounded batch and callback lifetime checks, eligibility and pre-callback busy fallback, SELECT parity across mixed and pinned snapshots, catalog-wide consolidation versus per-table and serial schedules, and four paired native benchmark workloads.",
+      "residual_risk": "Worker parking can block. Callers and separate databases can consume CPU outside the per-batch worker bound. General parallel SQL, exhaustive cancellation and allocation faults, scheduler fairness and default tuning across workloads remain open."
     },
     {
       "id": "GFS-MOVE-001",
@@ -232,7 +232,18 @@
       "tests": ["tests/catalog_tests.cpp", "tests/engine_tests.cpp"],
       "evidence": ["GFS-EVID-CPP23-CONCURRENCY-20261129"],
       "verification_scope": "Local ASan/UBSan and TSan const SELECT parity, owning result lifetime, unchanged parameter/NULL/error budgets, staged UPDATE failure preservation, expected typed row access and reference identity, prepared commit ownership and direct private delta-to-column consolidation regressions.",
-      "residual_risk": "Mixed column/delta SELECT still materializes rows and statements still clone candidate catalogs. Allocation failures, all lifetime schedules and performance effects are not comprehensively qualified."
+      "residual_risk": "Explicit parallel SELECT can materialize rows, and writes still clone candidate catalogs. Allocation failures, all lifetime schedules and performance across workload families remain open."
+    },
+    {
+      "id": "GFS-PERF-RSS-001",
+      "title": "Borrowed SELECT and payload-free catalog validation with measured peak RSS",
+      "status": "locally_verified",
+      "authority": ["docs/adr/0007-macos-first-platform-boundary.md", "docs/spec/models/borrowed-select-input.md", "docs/spec/models/catalog-count-validation.md", "docs/spec/models/select-rss-benchmark.md"],
+      "implementation": ["src/execution/executor.cpp", "src/catalog/catalog_codec.cpp", "src/core/database.cpp", "benchmarks/select_rss.cpp"],
+      "tests": ["tests/catalog_tests.cpp", "tests/engine_tests.cpp", "benchmarks/select_rss.cpp"],
+      "evidence": ["GFS-EVID-LOW-RSS-20261129"],
+      "verification_scope": "Mixed base/delta equivalence, borrowed group keys, owning results, exact COUNT work limits, byte-limit and diagnostic parity between encoding and count-only validation, and matched native latency and process peak RSS observations.",
+      "residual_risk": "Owned results, sorting, some grouping, opt-in parallel materialization and private write candidates retain bounded memory costs. Native peaks depend on the measured workload, allocator, and platform."
     },
     {
       "id": "GFS-OPT-001",
@@ -387,6 +398,24 @@
     }
   ],
   "evidence": [
+    {
+      "id": "GFS-EVID-LOW-RSS-20261129",
+      "path": "engineering/evidence/low-rss-native-2026-11-29/README.md",
+      "platform": "macOS 27.2.1 (26B131) arm64; Apple M4; Apple Clang 21.0.0; C++23; CMake 4.5.0; matched Release and separate sanitizer configurations",
+      "command": "CMake glifistore_select_rss_benchmark with five alternating pairs per mode under /usr/bin/time -l; separately run the native ASan/UBSan and TSan suites",
+      "scope": "local",
+      "result": "passed",
+      "note": "Fifty successful verified child samples. Measured SELECT workloads use roughly half the process peak RSS. The in-memory UPDATE workload also reduced peak RSS. Results apply to the retained fixtures and native platform."
+    },
+    {
+      "id": "GFS-EVID-PARALLEL-ENGINE-20261129",
+      "path": "engineering/evidence/parallel-engine-local-2026-11-29/README.md",
+      "platform": "macOS 27.2.1 (26B131) arm64; Apple M4; Apple Clang 21.0.0; C++23; CMake 4.5.0; ASan/UBSan, TSan and native Release",
+      "command": "CMake Ninja Debug ASan/UBSan suite and installed-package consumer; separate TSan engine/catalog/concurrency/publication/parallel; native Release glifistore_parallel_benchmark 5",
+      "scope": "local",
+      "result": "passed",
+      "note": "25 ASan/UBSan tests, five targeted TSan tests and the installed consumer passed. Native paired measurements cover two SELECT sizes and two narrow-table consolidation sizes. Default tuning and release qualification remain open."
+    },
     {
       "id": "GFS-EVID-MACOS-PLATFORM-20261129",
       "path": "engineering/evidence/macos-platform-local-2026-11-29/README.md",

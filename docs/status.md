@@ -27,8 +27,9 @@ GlifiStore is an architectural prototype. Certification: none. DAL: unassigned.
 | GFS-CPP-POLICY-001 | Mandatory C++23 source rules and scoped deterministic policy checks | locally_verified |
 | GFS-CONC-PUB-001 | Bounded immutable publication with native atomic metadata and shared snapshot lifetime | locally_verified |
 | GFS-CONC-QUEUE-001 | Bounded single-producer/single-consumer move-only ownership transfer | locally_verified |
-| GFS-PARALLEL-001 | Bounded C++23 executor and joined independent-column consolidation | locally_verified |
+| GFS-PARALLEL-001 | Bounded C++23 executor shared by SELECT and consolidation | locally_verified |
 | GFS-MOVE-001 | Const snapshot reads and explicit private-data ownership transfer | locally_verified |
+| GFS-PERF-RSS-001 | Borrowed SELECT and payload-free catalog validation with measured peak RSS | locally_verified |
 | GFS-OPT-001 | Measured optimizer, indexes and portable SIMD execution | planned |
 | GFS-MACOS-001 | Complete functional relational HTAP product on macOS | planned |
 | GFS-REPO-001 | Contributor guidance and reproducible installed-package verification | locally_verified |
@@ -56,6 +57,8 @@ GlifiStore is an architectural prototype. Certification: none. DAL: unassigned.
 
 ## Evidence
 
+- **GFS-EVID-LOW-RSS-20261129** passed on macOS 27.2.1 (26B131) arm64; Apple M4; Apple Clang 21.0.0; C++23; CMake 4.5.0; matched Release and separate sanitizer configurations; [record](../engineering/evidence/low-rss-native-2026-11-29/README.md).
+- **GFS-EVID-PARALLEL-ENGINE-20261129** passed on macOS 27.2.1 (26B131) arm64; Apple M4; Apple Clang 21.0.0; C++23; CMake 4.5.0; ASan/UBSan, TSan and native Release; [record](../engineering/evidence/parallel-engine-local-2026-11-29/README.md).
 - **GFS-EVID-MACOS-PLATFORM-20261129** passed on macOS 27.2.1 (26B131) arm64; Apple M4; Apple Clang 21.0.0; SDK27.2; C++23; CMake 4.5.0; Ninja 1.13.2; LLVM23 analyzer; [record](../engineering/evidence/macos-platform-local-2026-11-29/README.md).
 - **GFS-EVID-SNAPSHOT-FAULT-20261129** passed on macOS 27.2.1 (26B131) arm64; Apple M4; 16 GiB; APFS SSD; Apple Clang 21.0.0; LLVM23 for fuzz/analyzer; C++23; CMake 4.5.0; Ninja 1.13.2; [record](../engineering/evidence/snapshot-fault-local-2026-11-29/README.md).
 - **GFS-EVID-ROADMAP-20261129** passed on macOS 27.2.1 (26B131) arm64; Apple Clang 21.0.0; C++23; CMake 4.5.0; Ninja 1.13.2; Debug with ASan/UBSan and separate TSan; [record](../engineering/evidence/roadmap-increment-2026-11-29/README.md).

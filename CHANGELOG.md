@@ -9,6 +9,8 @@ Versioning and release review are described in the
 
 ### Added
 
+- Opt-in parallel SELECT input materialization and catalog-wide consolidation
+  on one shared bounded executor, with native reference measurements.
 - A macOS-first platform policy, static owning VFS adapters, compiler/target
   admission checks and a bounded source rule for native dependencies.
 - Isolated native VFS fault tests for snapshot commits and interrupted recovery,
@@ -41,6 +43,10 @@ Versioning and release review are described in the
 
 ### Changed
 
+- SELECT borrows consolidated columns and row deltas by default. GROUP BY borrows
+  key cells, and an unfiltered global `COUNT(*)` uses the logical row count.
+- Statement validation and in-memory commits count canonical catalog bytes
+  without building a serialized payload.
 - Snapshot checksums share the incremental table-based CRC32C implementation and
   typed little-endian codecs, preserving the existing on-disk representation.
 - The buffer pool stages and verifies the replacement page before writing a dirty

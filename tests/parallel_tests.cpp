@@ -1,4 +1,5 @@
 #include "glifistore/concurrency/parallel_executor.hpp"
+#include "glifistore/database.hpp"
 
 #include <array>
 #include <atomic>
@@ -228,6 +229,99 @@ void exceptions_quiesce_and_executor_reuses() {
     }
 }
 
+void catalog_wide_consolidation() {
+    using glifistore::Database;
+    using glifistore::DatabaseOptions;
+    auto serial = take(Database::open(
+        ":memory:", DatabaseOptions{.max_workers = 1, .enable_catalog_wide_consolidation = true}));
+    auto per_table = take(Database::open(":memory:", DatabaseOptions{.max_workers = 4}));
+    auto catalog_wide = take(Database::open(
+        ":memory:", DatabaseOptions{.max_workers = 4, .enable_catalog_wide_consolidation = true}));
+    const std::array<Database*, 3> databases{&serial, &per_table, &catalog_wide};
+    for (auto* database : databases) {
+        take(database->execute("CREATE TABLE samples (id BIGINT PRIMARY KEY) STORAGE COLUMN"));
+        take(database->execute("CREATE TABLE measurements (id BIGINT PRIMARY KEY) STORAGE HYBRID"));
+        take(database->execute("CREATE TABLE mixed (id BIGINT PRIMARY KEY, reading TEXT) STORAGE HYBRID"));
+        take(database->execute("CREATE TABLE staging (id BIGINT PRIMARY KEY) STORAGE ROW"));
+    }
+
+    std::string samples = "INSERT INTO samples VALUES ";
+    std::string measurements = "INSERT INTO measurements VALUES ";
+    std::string mixed = "INSERT INTO mixed VALUES ";
+    for (std::int64_t id = 0; id < 280; ++id) {
+        if (id != 0) {
+            samples += ',';
+            measurements += ',';
+            mixed += ',';
+        }
+        samples += '(' + std::to_string(id) + ')';
+        measurements += '(' + std::to_string(1000 + id) + ')';
+        mixed += '(' + std::to_string(id) + ',' +
+                 (id % 7 == 0 ? "NULL" : "'series-" + std::to_string(id) + '\'') + ')';
+    }
+    for (auto* database : databases) {
+        take(database->execute(samples));
+        take(database->execute(measurements));
+        take(database->execute(mixed));
+        take(database->execute("INSERT INTO staging VALUES (42)"));
+        success(database->consolidate());
+    }
+
+    auto pinned = take(catalog_wide.begin_transaction());
+    for (auto* database : databases) {
+        take(database->execute("INSERT INTO samples VALUES (280), (281)"));
+        take(database->execute("INSERT INTO measurements VALUES (1280), (1281)"));
+        take(database->execute("INSERT INTO mixed VALUES (280, 'last'), (281, NULL)"));
+        take(database->execute("INSERT INTO staging VALUES (43)"));
+    }
+    success(serial.consolidate());
+    success(per_table.consolidate());
+
+    // These overlapping calls can see distinct generations or share a base generation.
+    // The public results must reflect a single full installation in either schedule.
+    std::barrier start(2);
+    glifistore::Result<void> other;
+    std::jthread concurrent([&] {
+        start.arrive_and_wait();
+        other = catalog_wide.consolidate();
+    });
+    start.arrive_and_wait();
+    const auto current = catalog_wide.consolidate();
+    concurrent.join();
+    require((current || other) && (current || current.error().code == ErrorCode::conflict) &&
+                (other || other.error().code == ErrorCode::conflict),
+            "catalog-wide consolidation admits success or a losing generation conflict");
+
+    const auto equivalent = [](const glifistore::QueryResult& left, const glifistore::QueryResult& right) {
+        require(left.columns == right.columns && left.rows.size() == right.rows.size(),
+                "all consolidation schedules agree on the result shape");
+        for (std::size_t index = 0; index < left.rows.size(); ++index) {
+            require(left.rows[index].values == right.rows[index].values,
+                    "all consolidation schedules produce the same rows");
+        }
+    };
+
+    struct Expected {
+        std::string_view query;
+        std::size_t pinned_count;
+        std::size_t current_count;
+    };
+
+    constexpr std::array checks{Expected{"SELECT * FROM samples ORDER BY id", 280, 282},
+                                Expected{"SELECT * FROM measurements ORDER BY id", 280, 282},
+                                Expected{"SELECT * FROM mixed ORDER BY id", 280, 282},
+                                Expected{"SELECT * FROM staging ORDER BY id", 1, 2}};
+    for (const auto& [query, pinned_count, current_count] : checks) {
+        auto reference = take(serial.query(query));
+        require(reference.rows.size() == current_count, "newly committed rows appear before snapshot check");
+        equivalent(reference, take(per_table.query(query)));
+        equivalent(reference, take(catalog_wide.query(query)));
+        reference.rows.resize(pinned_count);
+        equivalent(reference, take(pinned.query(query)));
+    }
+    success(catalog_wide.consolidate());
+}
+
 } // namespace
 
 int main() {
@@ -238,6 +332,7 @@ int main() {
         borrowed_callable_forms();
         overlapping_and_recursive_admission();
         exceptions_quiesce_and_executor_reuses();
+        catalog_wide_consolidation();
         std::cout << "parallel executor tests passed\n";
         return 0;
     } catch (const std::exception& error) {
