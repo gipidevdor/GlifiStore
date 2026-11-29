@@ -9,9 +9,9 @@ GlifiStore is an architectural prototype. Certification: none. DAL: unassigned.
 
 | ID | Requirement | Status |
 | --- | --- | --- |
-| GFS-PAGE-IMAGES-001 | Generation-checked v2 pages and sparse same-extent commit | implemented |
-| GFS-RECORD-PAGES-001 | Canonical row-record pages with stable local slots | implemented |
-| GFS-COLUMN-BLOCK-001 | Canonical bounded nullable BIGINT block compression | implemented |
+| GFS-PAGE-IMAGES-001 | Generation-checked v2 pages and sparse same-extent commit | locally_verified |
+| GFS-RECORD-PAGES-001 | Canonical row-record pages with stable local slots | locally_verified |
+| GFS-COLUMN-BLOCK-001 | Canonical bounded nullable BIGINT block compression | locally_verified |
 | GFS-INDEX-PAGES-001 | Canonical slotted index pages and bounded tree lookup | locally_verified |
 | GFS-COLUMN-STATS-001 | Immutable BIGINT statistics and whole-base predicate pruning | locally_verified |
 | GFS-TX-TABLE-001 | Concurrent disjoint-table writers with validated read/write dependencies | locally_verified |
@@ -71,6 +71,7 @@ GlifiStore is an architectural prototype. Certification: none. DAL: unassigned.
 
 ## Evidence
 
+- **GFS-EVID-PAGED-COMPONENTS-20261129** passed on macOS 27.2.1 (26B131) arm64, Apple M4, APFS, Apple Clang 21.0.0, C++23; [record](../engineering/evidence/paged-components-local-2026-11-29/README.md).
 - **GFS-EVID-NATIVE-FORMAT-20261129** passed on macOS 27.2.1 arm64; Apple Clang 21.0.0; C++23; CMake 4.5.0; Ninja; clang-format 21.1.8; [record](../engineering/evidence/native-formatting-local-2026-11-29/README.md).
 - **GFS-EVID-INDEX-GRAMMAR-COLUMNS-20261129** passed on macOS 27.2.1 (26B131) arm64, Apple M4, APFS, Apple Clang 21.0.0, C++23; [record](../engineering/evidence/roadmap-index-grammar-columns-2026-11-29/README.md).
 - **GFS-EVID-ROW-BLOCKS-20261129** passed on macOS 27.2.1 (26B131) arm64, Apple M4, APFS, Apple Clang 21.0.0, C++23, reference engine 3.54.1; [record](../engineering/evidence/row-blocks-local-2026-11-29/README.md).

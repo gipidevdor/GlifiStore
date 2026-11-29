@@ -44,7 +44,8 @@ compression, a cost optimizer, query SIMD and AUTO policy remain open.
 
 Index and record pages compose with the independent Foundation pager. A
 component fixture reopens both index and record images under one v2 commit.
-The SQL engine still reads through the v2 catalog snapshot. The steps above leave the full
+The SQL engine still reads through the v2 catalog snapshot.
+[Paged component verification](../engineering/evidence/paged-components-local-2026-11-29/README.md) The steps above leave the full
 phase acceptance criteria and release gates open. [Native verification and measurements](../engineering/evidence/roadmap-index-grammar-columns-2026-11-29/README.md)
 
 No Python/Rust/C bindings are planned in this C++23-only baseline. A later request
