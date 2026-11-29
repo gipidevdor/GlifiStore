@@ -10,8 +10,8 @@ GlifiStore is an architectural prototype. Certification: none. DAL: unassigned.
 | ID | Requirement | Status |
 | --- | --- | --- |
 | GFS-SQLITE-001 | SQLite capacity and measured performance baseline with fivefold stretch targets | planned |
-| GFS-SQLITE-WIDE-001 | Bounded 10000-column schemas with checked codec and reopen behavior | implemented |
-| GFS-SQLITE-BENCH-001 | Optional paired C++23 SQLite comparison with exact result and configuration checks | implemented |
+| GFS-SQLITE-WIDE-001 | Bounded 10000-column schemas with checked codec and reopen behavior | locally_verified |
+| GFS-SQLITE-BENCH-001 | Optional paired C++23 SQLite comparison with exact result and configuration checks | locally_verified |
 | GFS-PAGE-WAL-001 | Changed-page redo persistence with fixed logical addresses | locally_verified |
 | GFS-MACOS-SYNC-001 | Required macOS full file synchronization request without weaker fallback | locally_verified |
 | GFS-FILE-FUZZ-001 | Bounded complete main/WAL file-pair fuzzing | locally_verified |
@@ -48,6 +48,7 @@ GlifiStore is an architectural prototype. Certification: none. DAL: unassigned.
 
 | ID | Gate | Status |
 | --- | --- | --- |
+| GFS-GATE-SQLITE-BASELINE | SQLite capacity and declared-workload performance acceptance | open |
 | GFS-GATE-FOUNDATION | Verified integrated foundation, including transactional pager integration | open |
 | GFS-GATE-SQL-CONFORMANCE | Verified SQL:2023 Core and declared optional feature conformance | open |
 | GFS-GATE-MACOS-COMPLETE | Complete functional relational HTAP product on macOS | open |
@@ -63,6 +64,7 @@ GlifiStore is an architectural prototype. Certification: none. DAL: unassigned.
 
 ## Evidence
 
+- **GFS-EVID-SQLITE-20261129** passed on macOS 27.2.1 (26B131) arm64; Apple M4; 16 GiB; APFS SSD; Apple Clang 21/SDK 27.2; C++23; CMake 4.5.0; Ninja; SQLite 3.54.0; [record](../engineering/evidence/sqlite-baseline-local-2026-11-29/README.md).
 - **GFS-EVID-CURRENT-WAL-20261129** passed on macOS 27.2.1 (26B131) arm64; Apple Clang 21.0.0; C++23; native Debug ASan/UBSan; [record](../engineering/evidence/current-wal-only-local-2026-11-29/README.md).
 - **GFS-EVID-PAGE-WAL-INTEGRATION-20261129** passed on macOS 27.2.1 arm64; Apple Clang 21.0.0; C++23; native Debug ASan/UBSan and separate TSan; [record](../engineering/evidence/page-wal-integration-2026-11-29/README.md).
 - **GFS-EVID-PAGE-WAL-V2-20261129** passed on macOS 27.2.1 (26B131) arm64; Apple M4; APFS SSD; Apple Clang 21/SDK 27.2; LLVM 23 analyzer/fuzzer; C++23; CMake 4.5.0; Ninja 1.13.2; [record](../engineering/evidence/page-wal-v2-local-2026-11-29/README.md).

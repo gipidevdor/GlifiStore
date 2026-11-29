@@ -3,7 +3,7 @@
 This opt-in C++23 tool measures the current shared SQL subset against the SQLite
 library actually installed on the host. It implements the prior
 [comparison model](../spec/models/sqlite-comparison.md), under the
-[SQLite capacity/performance targets](../sqlite-baseline.md). It does not establish
+[SQLite capacity/performance targets](../spec/sqlite-baseline.md). It does not establish
 SQLite feature parity, production capacity, equivalent physical durability or a
 universal speed advantage.
 
@@ -41,6 +41,10 @@ check. Build the comparison target before running that test:
 ```sh
 ctest --test-dir build -R '^sqlite_comparison_smoke$' --output-on-failure --no-tests=error
 ```
+
+The native macOS sanitizer CI job enables the comparison and runs this correctness
+check with the installed system SQLite. Its instrumented timings are not
+performance evidence. Ordinary developer presets keep the optional dependency off.
 
 ## Workload and measurements
 

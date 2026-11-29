@@ -1,8 +1,10 @@
 # Wide-column capacity admission
 
 - Status: prior capacity contract and wide SELECT lookup extension reviewed before
-  their respective implementation changes on 2026-11-29; local evidence pending.
-- Requirements: GFS-SQL-001, GFS-STORAGE-001, GFS-MODEL-001.
+  their respective implementation changes on 2026-11-29;
+  [scoped local evidence](../../../engineering/evidence/sqlite-baseline-local-2026-11-29/README.md)
+  records the implemented schema/sparse-row bounds.
+- Requirements: GFS-SQLITE-WIDE-001, GFS-SQL-001, GFS-STORAGE-001, GFS-MODEL-001.
 - Decision: [ADR 0011](../../adr/0011-wide-column-capacity.md).
 - Implementation authority: `src/core/state.hpp`, `src/parser/parser.cpp`, existing
   execution/codec column guards and the focused `tests/capacity_tests.cpp` witness.

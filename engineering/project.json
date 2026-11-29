@@ -27,21 +27,23 @@
     {
       "id": "GFS-SQLITE-WIDE-001",
       "title": "Bounded 10000-column schemas with checked codec and reopen behavior",
-      "status": "implemented",
+      "status": "locally_verified",
       "authority": ["docs/adr/0011-wide-column-capacity.md", "docs/spec/models/sqlite-column-capacity.md"],
       "implementation": ["src/core/state.hpp", "src/parser/parser.cpp", "src/execution/executor.cpp", "src/catalog/catalog_codec.cpp"],
       "tests": ["tests/capacity_tests.cpp"],
-      "evidence": [],
-      "residual_risk": "Column count alone is five times SQLite's default; configurable SQLite maximum parity and all other current global bounds remain separate. Old readers reject wider schemas; name binding can be quadratic."
+      "evidence": ["GFS-EVID-SQLITE-20261129"],
+      "verification_scope": "Frozen-source macOS ASan/UBSan and Release tests of exact/excess schema width, sparse rows, wide SELECT lookup, ordering, codec bounds and persistent reopen.",
+      "residual_risk": "Schema/sparse-row width alone is five times SQLite's default; the 8192-expression bound, configurable SQLite maximum and all other global limits remain separate. Old readers reject wider schemas; ordering and mutation lookup retain scaling gaps."
     },
     {
       "id": "GFS-SQLITE-BENCH-001",
       "title": "Optional paired C++23 SQLite comparison with exact result and configuration checks",
-      "status": "implemented",
+      "status": "locally_verified",
       "authority": ["docs/spec/models/sqlite-comparison.md", "docs/development/sqlite-comparison.md"],
       "implementation": ["benchmarks/sqlite_comparison.cpp", "cmake/SQLiteComparison.cmake"],
       "tests": ["benchmarks/sqlite_comparison.cpp", "cmake/SQLiteComparison.cmake"],
-      "evidence": [],
+      "evidence": ["GFS-EVID-SQLITE-20261129"],
+      "verification_scope": "Paired memory/file integer oracles, invalid arguments, setup rejection, scratch ownership, installed-package isolation and optimized raw samples at 1000/10000 rows on one macOS host.",
       "residual_risk": "Initial bounded bulk insert and aggregate latency cases only; no full SQL, capacity, memory, concurrency, tail-latency or physical durability equivalence is established."
     },
     {
@@ -432,6 +434,13 @@
   ],
   "gates": [
     {
+      "id": "GFS-GATE-SQLITE-BASELINE",
+      "title": "SQLite capacity and declared-workload performance acceptance",
+      "status": "open",
+      "requirements": ["GFS-SQLITE-001", "GFS-SQLITE-WIDE-001", "GFS-SQLITE-BENCH-001"],
+      "evidence": ["GFS-EVID-SQLITE-20261129"]
+    },
+    {
       "id": "GFS-GATE-FOUNDATION",
       "title": "Verified integrated foundation, including transactional pager integration",
       "status": "open",
@@ -449,18 +458,27 @@
       "id": "GFS-GATE-MACOS-COMPLETE",
       "title": "Complete functional relational HTAP product on macOS",
       "status": "open",
-      "requirements": ["GFS-MACOS-001", "GFS-PLATFORM-001", "GFS-OPT-001", "GFS-HTAP-001", "GFS-STORAGE-001", "GFS-TX-001", "GFS-SQLSTANDARD-001", "GFS-DETERMINISM-001", "GFS-CONC-PUB-001", "GFS-CONC-QUEUE-001", "GFS-PARALLEL-001", "GFS-MOVE-001"],
+      "requirements": ["GFS-MACOS-001", "GFS-PLATFORM-001", "GFS-OPT-001", "GFS-HTAP-001", "GFS-STORAGE-001", "GFS-TX-001", "GFS-SQLSTANDARD-001", "GFS-DETERMINISM-001", "GFS-CONC-PUB-001", "GFS-CONC-QUEUE-001", "GFS-PARALLEL-001", "GFS-MOVE-001", "GFS-SQLITE-001"],
       "evidence": []
     },
     {
       "id": "GFS-GATE-RELEASE",
       "title": "Release acceptance and qualified claims",
       "status": "open",
-      "requirements": ["GFS-MACOS-001", "GFS-PLATFORM-001", "GFS-ASSURE-001", "GFS-CPP-POLICY-001", "GFS-VERIFY-001", "GFS-MODEL-001", "GFS-CLI-001"],
+      "requirements": ["GFS-MACOS-001", "GFS-PLATFORM-001", "GFS-ASSURE-001", "GFS-CPP-POLICY-001", "GFS-VERIFY-001", "GFS-MODEL-001", "GFS-CLI-001", "GFS-SQLITE-001"],
       "evidence": []
     }
   ],
   "evidence": [
+    {
+      "id": "GFS-EVID-SQLITE-20261129",
+      "path": "engineering/evidence/sqlite-baseline-local-2026-11-29/README.md",
+      "platform": "macOS 27.2.1 (26B131) arm64; Apple M4; 16 GiB; APFS SSD; Apple Clang 21/SDK 27.2; C++23; CMake 4.5.0; Ninja; SQLite 3.54.0",
+      "command": "ctest --test-dir source/build --output-on-failure --parallel 2 --no-tests=error; glifistore_sqlite_comparison --rows 1000/10000 --samples 5 --mode memory/file",
+      "scope": "local",
+      "result": "passed",
+      "note": "Frozen source 5b042d9: native suites, installed consumers and bounded CLI/file checks passed. Wide schema/sparse rows only; baseline performance/capacity and fivefold goals remain open."
+    },
     {
       "id": "GFS-EVID-CURRENT-WAL-20261129",
       "path": "engineering/evidence/current-wal-only-local-2026-11-29/README.md",

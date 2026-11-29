@@ -1,0 +1,5 @@
+{
+  "status": 1,
+  "stdout": "",
+  "stderr": "SQLite comparison failed: scratch parent must already exist\n"
+}

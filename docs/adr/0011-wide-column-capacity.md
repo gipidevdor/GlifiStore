@@ -1,7 +1,7 @@
 # ADR 0011: Admit 10,000-column schemas as a bounded capacity milestone
 
 - Status: accepted for implementation after prior-model review on 2026-11-29;
-  local verification pending.
+  [scoped local verification retained](../../engineering/evidence/sqlite-baseline-local-2026-11-29/README.md).
 - Date: 2026-11-29.
 - Requirements: GFS-SQL-001, GFS-STORAGE-001, GFS-MODEL-001.
 - Prior model: [Wide-column capacity admission](../spec/models/sqlite-column-capacity.md).

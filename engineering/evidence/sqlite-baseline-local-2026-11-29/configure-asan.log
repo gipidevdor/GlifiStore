@@ -1,0 +1,20 @@
+-- The CXX compiler identification is AppleClang 21.0.0.21000401
+-- Detecting CXX compiler ABI info
+-- Detecting CXX compiler ABI info - done
+-- Check for working CXX compiler: /usr/bin/c++ - skipped
+-- Detecting CXX compile features
+-- Detecting CXX compile features - done
+-- GlifiStore target: macos; architecture(s): arm64; VFS: posix; current optimization and verification priority
+-- Performing Test GLIFISTORE_COMPILER_TARGET_MATCHES
+-- Performing Test GLIFISTORE_COMPILER_TARGET_MATCHES - Success
+-- Performing Test CMAKE_HAVE_LIBC_PTHREAD
+-- Performing Test CMAKE_HAVE_LIBC_PTHREAD - Success
+-- Found Threads: TRUE
+-- Performing Test GLIFISTORE_CPP23_CONTRACT_COMPILES
+-- Performing Test GLIFISTORE_CPP23_CONTRACT_COMPILES - Success
+-- Performing Test GLIFISTORE_IGNORED_RESULT_COMPILES
+-- Performing Test GLIFISTORE_IGNORED_RESULT_COMPILES - Failed
+-- Found SQLite3: /Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk/usr/lib/libsqlite3.tbd (found suitable version "3.54.0", minimum required is "3.8.8.2")
+-- Configuring done (2.6s)
+-- Generating done (0.1s)
+-- Build files have been written to: /Users/gpicchiarelli/Library/Caches/glifistore-sqlite-v7ms8lwh/source/build

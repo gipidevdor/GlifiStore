@@ -61,7 +61,11 @@ jobs:
           CLANG_FORMAT="${RUNNER_TEMP}/glifistore-format/bin/clang-format" ./scripts/dev.sh format-check 2>&1 | tee build/verification/format.log
       - name: Configure C++23
         run: |
-          cmake --preset "${{ matrix.preset }}" 2>&1 | tee build/verification/configure.log
+          sqlite_reference=OFF
+          if [ "${{ matrix.preset }}" = sanitizers ]; then
+            sqlite_reference=ON
+          fi
+          cmake --preset "${{ matrix.preset }}" -DGLIFISTORE_SQLITE_COMPARISON="${sqlite_reference}" 2>&1 | tee build/verification/configure.log
       - name: Build
         run: cmake --build --preset "${{ matrix.preset }}" 2>&1 | tee build/verification/build.log
       - name: Verify native tests and assurance metadata
