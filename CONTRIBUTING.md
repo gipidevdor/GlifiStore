@@ -106,3 +106,6 @@ release acceptance. Review availability is best effort.
 Contributions are submitted under the repository's [BSD 3-Clause license](LICENSE).
 Only submit material you have the right to contribute. There is currently no
 separate contributor license agreement or mandatory sign-off process.
+
+Project credits are listed in [CONTRIBUTORS.md](CONTRIBUTORS.md). Include a credit
+update with your contribution if you would like to be listed.

@@ -135,6 +135,11 @@ Project decisions and maintainer responsibilities are described in
 See the [changelog](CHANGELOG.md), [release process](docs/development/releases.md)
 and [documentation index](docs/README.md) for the wider project context.
 
+## Contributors
+
+**[Giacomo Picchiarelli](https://github.com/gipidevdor)** — maintainer and contributor.
+See [CONTRIBUTORS.md](CONTRIBUTORS.md) for project credits.
+
 ---
 
 [Architecture](docs/architecture.md) · [API and transactions](docs/spec/client-semantics-v1.md) ·

@@ -60,6 +60,7 @@ verification limits before depending on a behavior or database format.
 ## Project policies
 
 - [Governance and maintainership](../GOVERNANCE.md)
+- [Contributors](../CONTRIBUTORS.md)
 - [Code of conduct](../CODE_OF_CONDUCT.md)
 - [Security reporting and review boundaries](../SECURITY.md)
 - [BSD 3-Clause license](../LICENSE)
