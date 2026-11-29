@@ -5,7 +5,9 @@ the optimized source was `1cbde2d38b59eb5e29f00a00e1084349aeae0c00`. The two bui
 workload and SQLite library. Source hashes cover the implementation, workload
 and regression suite. [Source hashes](SOURCE_SHA256SUMS)
 
-## Paired native measurements
+## Historical paired native measurements
+
+The benchmark results are preserved at their publication revision. [Archived files](https://github.com/gipidevdor/GlifiStore/tree/4b10974a105732bb0248c6c1b53dd476e1778107/engineering/evidence/fixed-width-point-local-2026-11-29)
 
 Apple M4, macOS 27.2.1 (26B131), Apple Clang 21.0.0, APFS, CMake 4.5.0, Ninja
 1.13.2 and SQLite 3.54.1. Both builds used native C++23 Release
@@ -30,7 +32,7 @@ checkpoint after commit with auto-checkpoint disabled. It used WAL,
 `synchronous=FULL`, `fullfsync=ON` and `checkpoint_fullfsync=ON`, verified
 by readback. Each sample checked every row after closing and reopening both
 engines. File samples reported empty WAL after the measured checkpoint
-boundary. [Summary](performance-summary.json) · [50,000-row baseline](baseline-50000.jsonl) · [50,000-row optimized](optimized-50000.jsonl)
+boundary. [Summary](https://github.com/gipidevdor/GlifiStore/blob/4b10974a105732bb0248c6c1b53dd476e1778107/engineering/evidence/fixed-width-point-local-2026-11-29/performance-summary.json) · [50,000-row baseline](https://github.com/gipidevdor/GlifiStore/blob/4b10974a105732bb0248c6c1b53dd476e1778107/engineering/evidence/fixed-width-point-local-2026-11-29/baseline-50000.jsonl) · [50,000-row optimized](https://github.com/gipidevdor/GlifiStore/blob/4b10974a105732bb0248c6c1b53dd476e1778107/engineering/evidence/fixed-width-point-local-2026-11-29/optimized-50000.jsonl)
 
 | Rows | GlifiStore prepare before → after (ms) | GlifiStore commit before → after (ms) | SQLite commit + checkpoint (ms) |
 | ---: | ---: | ---: | ---: |
@@ -44,11 +46,11 @@ run because GlifiStore retires the WAL within commit. These measurements are
 descriptive for the recorded device and dataset. The process RSS covers
 both backends within each run, including database setup and all reopen checks.
 At 50,000 rows it was 73.33 MiB with the baseline and 73.45 MiB with the
-optimized engine. [Mixed-process RSS](mixed-process-rss.csv)
+optimized engine. [Mixed-process RSS](https://github.com/gipidevdor/GlifiStore/blob/4b10974a105732bb0248c6c1b53dd476e1778107/engineering/evidence/fixed-width-point-local-2026-11-29/mixed-process-rss.csv)
 
-The point path eliminates whole-payload encoding, comparison and checksum
-work for the admitted commit. Staging retains a private catalog copy, and
-reopen decodes the complete catalog. This workload contains a single table
+The point path eliminated whole-payload encoding, comparison and checksum
+work for the admitted commit. The measured implementation still copied the
+catalog during staging and decoded the complete catalog on reopen. This workload contains a single table
 with two fixed-width BIGINT columns. General page-backed row ownership, lazy
 read and device power-loss qualification are separate obligations.
 

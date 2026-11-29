@@ -1,7 +1,0 @@
-rows,variant,both_backends_process_peak_rss_bytes
-1000,baseline,5177344
-1000,optimized,4915200
-10000,optimized,9715712
-10000,baseline,10321920
-50000,baseline,76890112
-50000,optimized,77021184

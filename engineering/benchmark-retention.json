@@ -4,6 +4,25 @@
   "ordering": "Newest accepted campaign publication first; directory modification times are not authoritative",
   "campaigns": [
     {
+      "evidence_id": "GFS-EVID-ROW-BLOCKS-20261129",
+      "directory": "engineering/evidence/row-blocks-local-2026-11-29",
+      "accepted_source": "47351d813a611a822a60eb35db0e782d386a28bc",
+      "results": [
+        "baseline-bulk-file-50000.jsonl",
+        "baseline-bulk-memory-50000.jsonl",
+        "baseline-point-file-1000.jsonl",
+        "baseline-point-file-10000.jsonl",
+        "baseline-point-file-50000.jsonl",
+        "optimized-bulk-file-50000.jsonl",
+        "optimized-bulk-memory-50000.jsonl",
+        "optimized-point-file-1000.jsonl",
+        "optimized-point-file-10000.jsonl",
+        "optimized-point-file-50000.jsonl",
+        "mixed-process-rss.csv",
+        "performance-summary.json"
+      ]
+    },
+    {
       "evidence_id": "GFS-EVID-APPEND-SYNC-20261129",
       "directory": "engineering/evidence/append-sync-local-2026-11-29",
       "accepted_source": "3e53d45320e32839f27509df48c1b9f1b4a729cc",
@@ -20,21 +39,6 @@
         "optimized-bulk-memory-1000.jsonl",
         "optimized-bulk-memory-10000.jsonl",
         "optimized-point-file-50000.jsonl",
-        "mixed-process-rss.csv",
-        "performance-summary.json"
-      ]
-    },
-    {
-      "evidence_id": "GFS-EVID-FIXED-POINT-20261129",
-      "directory": "engineering/evidence/fixed-width-point-local-2026-11-29",
-      "accepted_source": "1cbde2d38b59eb5e29f00a00e1084349aeae0c00",
-      "results": [
-        "baseline-1000.jsonl",
-        "baseline-10000.jsonl",
-        "baseline-50000.jsonl",
-        "optimized-1000.jsonl",
-        "optimized-10000.jsonl",
-        "optimized-50000.jsonl",
         "mixed-process-rss.csv",
         "performance-summary.json"
       ]
