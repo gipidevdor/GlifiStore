@@ -9,6 +9,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <iostream>
+#include <limits>
 #include <span>
 #include <stdexcept>
 #include <string>
@@ -27,8 +28,10 @@ static_assert(!std::is_move_constructible_v<NativeFile> && !std::is_move_assigna
 static_assert(!std::is_polymorphic_v<NativeFile> && std::is_nothrow_destructible_v<NativeFile>);
 static_assert(!std::is_copy_constructible_v<platform::NativeFileBackend> &&
               !std::is_move_constructible_v<platform::NativeFileBackend>);
+#ifndef GLIFISTORE_VFS_FAULT_TESTING
 static_assert(sizeof(NativeFile) == sizeof(platform::NativeFileBackend));
 static_assert(alignof(NativeFile) == alignof(platform::NativeFileBackend));
+#endif
 static_assert((platform::kOperatingSystem == platform::OperatingSystem::windows) ==
               (platform::kBackendFamily == platform::BackendFamily::windows));
 static_assert((platform::kOperatingSystem == platform::OperatingSystem::macos) ==
@@ -159,6 +162,143 @@ void failed_open(const std::filesystem::path& root) {
     }
 }
 
+void admission_and_owner_preservation(const std::filesystem::path& root) {
+    std::array<std::byte, 2> canary{std::byte{0xa1}, std::byte{0xb2}};
+    const auto unchanged = canary;
+    NativeFile unopened;
+    const auto no_size = unopened.size();
+    const auto no_lock = unopened.lock();
+    const auto no_read = unopened.read(0, canary);
+    const auto no_write = unopened.write(0, canary);
+    const auto no_resize = unopened.resize(0);
+    const auto no_sync = unopened.sync();
+    require(!no_size && no_size.error().code == ErrorCode::closed && !no_lock &&
+                no_lock.error().code == ErrorCode::closed && !no_read &&
+                no_read.error().code == ErrorCode::closed && !no_write &&
+                no_write.error().code == ErrorCode::closed && !no_resize &&
+                no_resize.error().code == ErrorCode::closed && !no_sync &&
+                no_sync.error().code == ErrorCode::closed && canary == unchanged,
+            "unopened operations reject before native effects or buffer changes");
+
+    const auto empty = unopened.open({});
+    require(!empty && empty.error().code == ErrorCode::invalid_argument,
+            "empty native path is rejected before acquisition");
+    const auto prefix = root / "nul-prefix.dat";
+    auto native = prefix.native();
+    native.push_back(std::filesystem::path::value_type{});
+    native += std::filesystem::path{"ignored-suffix"}.native();
+    const std::filesystem::path ambiguous{native};
+    const auto nul = unopened.open(ambiguous);
+    const auto nul_parent = glifistore::vfs::detail::sync_parent(ambiguous);
+    require(!nul && nul.error().code == ErrorCode::invalid_argument && !std::filesystem::exists(prefix) &&
+                !nul_parent && nul_parent.error().code == ErrorCode::invalid_argument,
+            "embedded NUL cannot create or synchronize the OS-visible path prefix");
+
+    const auto owned_path = root / "admission.dat";
+    const auto other_path = root / "must-not-open.dat";
+    {
+        NativeFile owner;
+        require(take(owner.open(owned_path)), "create admission fixture");
+        success(owner.lock());
+        success(owner.write(0, unchanged));
+        const auto repeated = owner.open(other_path);
+        require(!repeated && repeated.error().code == ErrorCode::invalid_argument &&
+                    !std::filesystem::exists(other_path),
+                "repeated open preserves the original owner instead of replacing its handle");
+        NativeFile contender;
+        require(!take(contender.open(owned_path)), "original file remains available for lock contention");
+        const auto denied = contender.lock();
+        require(!denied && denied.error().code == ErrorCode::busy,
+                "rejected repeated open preserves the original exclusive lock");
+
+        constexpr auto maximum = platform::NativeFileBackend::maximum_offset();
+        success(owner.read(maximum, std::span<std::byte>{}));
+        success(owner.write(maximum, std::span<const std::byte>{}));
+        const auto read_past_limit = owner.read(maximum, canary);
+        const auto write_past_limit = owner.write(maximum, unchanged);
+        const auto overflowing_read = owner.read(std::numeric_limits<std::uint64_t>::max(), canary);
+        require(!read_past_limit && read_past_limit.error().code == ErrorCode::limit && !write_past_limit &&
+                    write_past_limit.error().code == ErrorCode::limit && !overflowing_read &&
+                    overflowing_read.error().code == ErrorCode::limit && canary == unchanged &&
+                    take(owner.size()) == unchanged.size(),
+                "extreme ranges reject without touching buffers, stored bytes or file extent");
+        if constexpr (maximum != std::numeric_limits<std::uint64_t>::max()) {
+            const auto beyond = owner.read(maximum + 1, std::span<std::byte>{});
+            const auto huge_resize = owner.resize(maximum + 1);
+            require(!beyond && beyond.error().code == ErrorCode::limit,
+                    "even an empty transfer requires a representable native offset");
+            require(!huge_resize && huge_resize.error().code == ErrorCode::limit &&
+                        take(owner.size()) == unchanged.size(),
+                    "overlarge resize is rejected before creating a huge file");
+        }
+        canary.fill(std::byte{});
+        success(owner.read(0, canary));
+        require(canary == unchanged, "rejected range and repeated-open operations preserve original bytes");
+    }
+    NativeFile released;
+    require(!take(released.open(owned_path)), "original file reopens after owner destruction");
+    success(released.lock());
+}
+
+#ifdef GLIFISTORE_VFS_FAULT_TESTING
+void instrumented_admission(const std::filesystem::path& root) {
+    namespace fault = glifistore::vfs::detail::testing;
+
+    struct Trace {
+        const std::filesystem::path& expected;
+        std::size_t events = 0;
+        bool correct_path = true;
+        fault::Effect effect = fault::Effect::fail_io;
+
+        static fault::Decision observe(void* context, const fault::Event& event) noexcept {
+            auto& self = *static_cast<Trace*>(context);
+            ++self.events;
+            self.correct_path = self.correct_path && event.path.native() == self.expected.native();
+            return {self.effect, 0};
+        }
+    };
+
+    const auto path = root / "observed-owner.dat";
+    Trace trace{path};
+    fault::Observer observer{&trace, &Trace::observe};
+    const fault::ObserverScope scope{observer};
+    const std::array<std::byte, 1> byte{std::byte{0x7a}};
+    NativeFile unopened;
+    const auto closed_write = unopened.write(0, byte);
+    const auto closed_resize = unopened.resize(0);
+    const auto closed_sync = unopened.sync();
+    require(!closed_write && closed_write.error().code == ErrorCode::closed && !closed_resize &&
+                closed_resize.error().code == ErrorCode::closed && !closed_sync &&
+                closed_sync.error().code == ErrorCode::closed && trace.events == 0,
+            "known closed requests reject before an armed fault observer");
+
+    NativeFile owner;
+    require(take(owner.open(path)), "create observed owner");
+    success(owner.lock());
+    const auto rejected = owner.open(root / "wrong-observer-path.dat");
+    require(!rejected && rejected.error().code == ErrorCode::invalid_argument,
+            "observed owner rejects a replacement path");
+
+    trace.effect = fault::Effect::write_prefix;
+    constexpr auto maximum = platform::NativeFileBackend::maximum_offset();
+    const auto invalid_write = owner.write(maximum, byte);
+    require(!invalid_write && invalid_write.error().code == ErrorCode::limit && trace.events == 0 &&
+                take(owner.size()) == 0,
+            "prefix-zero injection cannot bypass original full-span range admission");
+    if constexpr (maximum != std::numeric_limits<std::uint64_t>::max()) {
+        const auto invalid_empty = owner.write(maximum + 1, std::span<const std::byte>{});
+        const auto invalid_resize = owner.resize(maximum + 1);
+        require(!invalid_empty && invalid_empty.error().code == ErrorCode::limit && !invalid_resize &&
+                    invalid_resize.error().code == ErrorCode::limit && trace.events == 0,
+                "unrepresentable requests do not reach the armed observer");
+    }
+    trace.effect = fault::Effect::proceed;
+    success(owner.write(0, byte));
+    require(trace.events == 2 && trace.correct_path && take(owner.size()) == byte.size(),
+            "admitted writes retain before/after events and the original owner path");
+}
+#endif
+
 } // namespace
 
 int main() {
@@ -167,6 +307,10 @@ int main() {
         exclusive_ownership(scratch.directory / "ownership.dat");
         transfers_and_resize(scratch.directory / "transfers.dat");
         failed_open(scratch.directory);
+        admission_and_owner_preservation(scratch.directory);
+#ifdef GLIFISTORE_VFS_FAULT_TESTING
+        instrumented_admission(scratch.directory);
+#endif
         std::cout << "Native VFS contract passed: target=" << platform::kOperatingSystemName
                   << ", backend=" << platform::kBackendFamilyName
                   << "; syscall results only, no physical durability qualification\n";

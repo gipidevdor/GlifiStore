@@ -6,6 +6,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <iostream>
+#include <limits>
 #include <memory>
 #include <stdexcept>
 #include <string>
@@ -59,8 +60,8 @@ struct ImmutablePublicationTestAccess {
     };
 
     template <typename T, std::size_t Readers, std::size_t Attempts>
-    static Guard<T, Readers, Attempts> protect(ImmutablePublication<T, Readers, Attempts>& owner,
-                                               std::size_t index) {
+    static Guard<T, Readers, Attempts> claim(ImmutablePublication<T, Readers, Attempts>& owner,
+                                             std::size_t index) {
         if (index >= Readers) {
             throw std::runtime_error("invalid test hazard index");
         }
@@ -70,10 +71,40 @@ struct ImmutablePublicationTestAccess {
                                                   std::memory_order_seq_cst)) {
             throw std::runtime_error("test hazard already occupied");
         }
-        Guard<T, Readers, Attempts> guard(owner, index);
-        auto* const current = owner.published_.load(std::memory_order_seq_cst);
-        slot.pointer.store(current, std::memory_order_seq_cst);
-        if (!current || current != owner.published_.load(std::memory_order_seq_cst)) {
+        return Guard<T, Readers, Attempts>(owner, index);
+    }
+
+    template <typename T, std::size_t Readers, std::size_t Attempts>
+    static auto load_candidate(ImmutablePublication<T, Readers, Attempts>& owner) noexcept {
+        return owner.published_.load(std::memory_order_seq_cst);
+    }
+
+    template <typename T, std::size_t Readers, std::size_t Attempts>
+    static void store_candidate(ImmutablePublication<T, Readers, Attempts>& owner, std::size_t index,
+                                void* candidate) noexcept {
+        owner.hazards_[index].pointer.store(
+            static_cast<typename ImmutablePublication<T, Readers, Attempts>::Node*>(candidate),
+            std::memory_order_seq_cst);
+    }
+
+    template <typename T, std::size_t Readers, std::size_t Attempts>
+    static bool validates(ImmutablePublication<T, Readers, Attempts>& owner, const void* candidate) noexcept {
+        return candidate == owner.published_.load(std::memory_order_seq_cst);
+    }
+
+    template <typename T, std::size_t Readers, std::size_t Attempts>
+    static std::shared_ptr<const T> copy_protected(ImmutablePublication<T, Readers, Attempts>& owner,
+                                                   std::size_t index) {
+        return owner.hazards_[index].pointer.load(std::memory_order_seq_cst)->value;
+    }
+
+    template <typename T, std::size_t Readers, std::size_t Attempts>
+    static Guard<T, Readers, Attempts> protect(ImmutablePublication<T, Readers, Attempts>& owner,
+                                               std::size_t index) {
+        auto guard = claim(owner, index);
+        auto* const current = load_candidate(owner);
+        store_candidate(owner, index, current);
+        if (!current || !validates(owner, current)) {
             throw std::runtime_error("test hazard could not validate its generation");
         }
         return guard;
@@ -140,6 +171,150 @@ bool coherent(const Generation& value) {
         }
     }
     return true;
+}
+
+class StepGate {
+  public:
+    bool advance(unsigned before, unsigned next) noexcept {
+        const bool advanced =
+            step_.compare_exchange_strong(before, next, std::memory_order_acq_rel, std::memory_order_acquire);
+        if (!advanced) {
+            cancel();
+            return false;
+        }
+        step_.notify_all();
+        return true;
+    }
+
+    bool wait_for(unsigned target) const noexcept {
+        auto current = step_.load(std::memory_order_acquire);
+        while (current < target) {
+            step_.wait(current, std::memory_order_acquire);
+            current = step_.load(std::memory_order_acquire);
+        }
+        return current != kCancelled;
+    }
+
+    void cancel() noexcept {
+        step_.store(kCancelled, std::memory_order_release);
+        step_.notify_all();
+    }
+
+  private:
+    static constexpr auto kCancelled = std::numeric_limits<unsigned>::max();
+    std::atomic<unsigned> step_{0};
+};
+
+struct ReleaseGate {
+    StepGate& gate;
+
+    ~ReleaseGate() {
+        gate.cancel();
+    }
+};
+
+enum class ReaderPause { before_hazard, before_validation, before_copy };
+
+void controlled_acquisition(ReaderPause pause) {
+    using SmallPublication = glifistore::concurrency::ImmutablePublication<Generation, 1>;
+    using Access = glifistore::concurrency::detail::ImmutablePublicationTestAccess;
+    SmallPublication publication;
+    publication.publish(take(SmallPublication::prepare(std::make_shared<const Generation>(0))));
+    std::weak_ptr<const Generation> old_value = publication.current_for_writer();
+    StepGate gate;
+    std::atomic<bool> failed{false};
+    std::atomic<bool> validated{false};
+    std::shared_ptr<const Generation> copied;
+    std::jthread reader([&] {
+        try {
+            auto slot = Access::claim(publication, 0);
+            auto* const candidate = Access::load_candidate(publication);
+            if (pause != ReaderPause::before_hazard) {
+                Access::store_candidate(publication, 0, candidate);
+            }
+            if (pause == ReaderPause::before_copy && !Access::validates(publication, candidate)) {
+                failed.store(true, std::memory_order_relaxed);
+                gate.cancel();
+                return;
+            }
+            if (!gate.advance(0, 1) || !gate.wait_for(2)) {
+                return;
+            }
+            if (pause == ReaderPause::before_hazard) {
+                // Only store/compare the old address; never dereference an unvalidated candidate.
+                Access::store_candidate(publication, 0, candidate);
+            }
+            const bool accepted =
+                pause == ReaderPause::before_copy || Access::validates(publication, candidate);
+            validated.store(accepted, std::memory_order_relaxed);
+            if (accepted) {
+                copied = Access::copy_protected(publication, 0);
+            }
+            if (!gate.advance(2, 3) || !gate.wait_for(4)) {
+                return;
+            }
+            slot.release();
+            gate.advance(4, 5);
+        } catch (...) {
+            failed.store(true, std::memory_order_relaxed);
+            gate.cancel();
+        }
+    });
+    // Declared after the thread, so assertion failure releases it before jthread joins.
+    const ReleaseGate release{gate};
+    require(gate.wait_for(1), "reader reached the selected acquisition boundary");
+    publication.publish(take(SmallPublication::prepare(std::make_shared<const Generation>(1))));
+    require(publication.retired_count_for_writer() == (pause == ReaderPause::before_hazard ? 0 : 1),
+            "only a published hazard retains the replaced node");
+    require(old_value.expired() == (pause == ReaderPause::before_hazard),
+            "unprotected value expires while a protected value survives the writer");
+    require(gate.advance(1, 2) && gate.wait_for(3), "reader validated or copied its selected candidate");
+    require(!failed.load() && validated.load() == (pause == ReaderPause::before_copy),
+            "a replaced candidate is rejected unless validation already linearized the snapshot");
+    if (pause == ReaderPause::before_copy) {
+        require(copied && copied->sequence == 0 && coherent(*copied),
+                "validated acquisition copies the old immutable owner after replacement");
+    } else {
+        require(!copied, "rejected stale candidate is never dereferenced or copied");
+    }
+    publication.publish(take(SmallPublication::prepare(std::make_shared<const Generation>(2))));
+    require(gate.advance(3, 4) && gate.wait_for(5), "reader released its protected slot");
+    reader.join();
+    publication.publish(take(SmallPublication::prepare(std::make_shared<const Generation>(3))));
+    require(publication.retired_count_for_writer() == 0, "released hazard permits node reclamation");
+    const auto current = take(publication.snapshot());
+    require(current->sequence == 3 && coherent(*current), "public acquisition reuses the released slot");
+    if (copied) {
+        require(!old_value.expired() && copied->sequence == 0,
+                "copied value survives node reclamation independently of its hazard");
+        copied.reset();
+    }
+    require(old_value.expired(), "the final owning snapshot release reclaims the old value");
+}
+
+void claimed_null_slot_admission_and_reuse() {
+    using SmallPublication = glifistore::concurrency::ImmutablePublication<Generation, 2>;
+    using Access = glifistore::concurrency::detail::ImmutablePublicationTestAccess;
+    SmallPublication publication;
+    publication.publish(take(SmallPublication::prepare(std::make_shared<const Generation>(20))));
+    std::weak_ptr<const Generation> retained = publication.current_for_writer();
+    auto pending = Access::claim(publication, 0);
+    auto protected_slot = Access::protect(publication, 1);
+    const auto exhausted = publication.snapshot();
+    require(!exhausted && exhausted.error().code == glifistore::ErrorCode::busy,
+            "a claimed slot consumes capacity even before it contains a hazard");
+    publication.publish(take(SmallPublication::prepare(std::make_shared<const Generation>(21))));
+    require(publication.retired_count_for_writer() == 1 && !retained.expired(),
+            "claimed/null slot does not create a fictitious retired-node protection");
+    pending.release();
+    require(take(publication.snapshot())->sequence == 21,
+            "clearing a claimed/null slot restores public acquisition admission");
+    protected_slot.release();
+    publication.publish(take(SmallPublication::prepare(std::make_shared<const Generation>(22))));
+    require(retained.expired() && publication.retired_count_for_writer() == 0,
+            "released protected slot permits its own value to expire");
+    auto reused = Access::protect(publication, 1);
+    require(reused.value().sequence == 22, "the same hazard slot can protect a later generation");
 }
 
 void ownership_and_terminal_lifetime() {
@@ -308,6 +483,10 @@ int main() {
     try {
         ownership_and_terminal_lifetime();
         barrier_controlled_readers();
+        controlled_acquisition(ReaderPause::before_hazard);
+        controlled_acquisition(ReaderPause::before_validation);
+        controlled_acquisition(ReaderPause::before_copy);
+        claimed_null_slot_admission_and_reuse();
         paused_hazards_and_bounded_retirement();
         concurrent_publication_and_reclamation();
         require(Generation::live.load() == 0, "no generations leaked after publication teardown");

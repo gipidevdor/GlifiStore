@@ -1,0 +1,6 @@
+6ecaca8db89efc86dace435ef4845935404c515b47d4127fd45a40d046b97f35  engineering/evidence/native-io-admission-2026-11-29/README.md
+a8fa51e6f6d78ae72fe6be28507087ff976caffc8c6cc4a2c85d68ebdba8badd  engineering/evidence/native-io-admission-2026-11-29/verification.log
+813f9e4e59cc7b36655a1e0e58c36ec78bd86e2c71ea8cb26fe5a4b768cbeb50  engineering/evidence/native-io-admission-2026-11-29/SOURCE_SHA256SUMS
+1a3483b18ed223d2b906e18964f60b265fdf42605b91bef8172158de1043df62  engineering/evidence/native-io-admission-2026-11-29/cleanup.log
+d0a0a85e078aa9299a8f3acd3cd2e3c852e28b63a257e448838cb0725bee429b  docs/adr/0015-native-io-admission.md
+18e1a94f053b94b8b686f0e668747c4e31560833b6064bec3f8f0920dbc75449  docs/spec/models/native-io-admission.md

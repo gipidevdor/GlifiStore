@@ -2,6 +2,7 @@
 // definitions. Preinclude every backend dependency before substituting only the
 // two native sync calls; production binaries receive no hook or altered class.
 #include "glifistore/error.hpp"
+#include "platform/io_admission.hpp"
 #include "platform/target.hpp"
 
 #include <array>
@@ -138,8 +139,8 @@ void full_request_contract(const std::filesystem::path& path) {
         const auto result = file.sync();
         require(!result && result.error().code == glifistore::ErrorCode::io,
                 "terminal full-sync failure is a checked I/O error");
-        require(result.error().message.starts_with("fully synchronize database file: ") &&
-                    result.error().message.ends_with(std::strerror(error)),
+        require(result.error().message.starts_with("fully synchronize database file: errno ") &&
+                    result.error().message.ends_with(std::to_string(error)),
                 "full-sync error retains operation and native error context");
         verify_script(1, 0);
     }

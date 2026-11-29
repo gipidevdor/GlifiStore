@@ -4,7 +4,6 @@
 #include <array>
 #include <atomic>
 #include <barrier>
-#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <exception>
@@ -196,22 +195,126 @@ struct CallbackFailure final : std::exception {
     }
 };
 
+void controlled_exception_and_borrowed_context_lifetime() {
+    constexpr std::size_t kItems = 128;
+    constexpr unsigned kThrowing = 1;
+    constexpr unsigned kPeer = 2;
+    constexpr unsigned kReady = kThrowing + 3 * kPeer;
+    constexpr unsigned kReturned = 256;
+
+    struct State {
+        std::barrier<> entered{4};
+        std::array<std::atomic<unsigned>, kItems> hits{};
+        std::atomic<unsigned> events{0};
+        std::atomic<unsigned> active{0};
+        std::atomic<unsigned> finished{0};
+        std::atomic<bool> release_peers{false};
+        std::atomic<bool> premature_destruction{false};
+        std::atomic<bool> destroyed{false};
+        std::atomic<bool> invalid_index{false};
+    } state;
+
+    struct Callable {
+        State& state;
+
+        ~Callable() {
+            if (state.active.load(std::memory_order_acquire) != 0) {
+                state.premature_destruction.store(true, std::memory_order_relaxed);
+            }
+            state.destroyed.store(true, std::memory_order_release);
+        }
+
+        void operator()(std::size_t index) const {
+            if (index >= state.hits.size()) {
+                state.invalid_index.store(true, std::memory_order_relaxed);
+                return;
+            }
+            state.hits[index].fetch_add(1, std::memory_order_relaxed);
+            state.active.fetch_add(1, std::memory_order_relaxed);
+
+            struct Exit {
+                State& state;
+
+                ~Exit() {
+                    state.finished.fetch_add(1, std::memory_order_relaxed);
+                    state.active.fetch_sub(1, std::memory_order_release);
+                }
+            } exit{state};
+
+            if (index < 4) {
+                state.entered.arrive_and_wait();
+                if (index == 0) {
+                    state.events.fetch_add(kThrowing, std::memory_order_release);
+                    state.events.notify_all();
+                    throw CallbackFailure(91);
+                }
+                state.events.fetch_add(kPeer, std::memory_order_release);
+                state.events.notify_all();
+                state.release_peers.wait(false, std::memory_order_acquire);
+            }
+        }
+    };
+
+    auto executor = take(ParallelExecutor::create(4));
+    std::atomic<bool> expected_failure{false};
+    std::jthread invoker([&] {
+        {
+            const Callable callable{state};
+            const auto result = executor->parallel_for(kItems, callable);
+            expected_failure.store(!result && result.error().code == ErrorCode::execution,
+                                   std::memory_order_release);
+        }
+        state.events.fetch_add(kReturned, std::memory_order_release);
+        state.events.notify_all();
+    });
+
+    struct ReleasePeers {
+        std::atomic<bool>& flag;
+
+        ~ReleasePeers() {
+            flag.store(true, std::memory_order_release);
+            flag.notify_all();
+        }
+    } release{state.release_peers};
+
+    auto observed = state.events.load(std::memory_order_acquire);
+    while (observed < kReady) {
+        state.events.wait(observed, std::memory_order_acquire);
+        observed = state.events.load(std::memory_order_acquire);
+    }
+    const bool peers_kept_alive = observed == kReady && state.active.load(std::memory_order_acquire) >= 3 &&
+                                  !state.destroyed.load(std::memory_order_acquire);
+    state.release_peers.store(true, std::memory_order_release);
+    state.release_peers.notify_all();
+    invoker.join();
+    require(peers_kept_alive && expected_failure.load(std::memory_order_acquire),
+            "error return remains behind explicitly parked running peers");
+    require(state.active.load() == 0 && state.destroyed.load() && !state.premature_destruction.load() &&
+                !state.invalid_index.load(),
+            "borrowed callable is destroyed only after all callback accesses end");
+    std::array<unsigned, kItems> completed_hits{};
+    unsigned invoked = 0;
+    for (std::size_t index = 0; index < kItems; ++index) {
+        completed_hits[index] = state.hits[index].load();
+        require(completed_hits[index] <= 1, "cancelled batch never invokes one index twice");
+        invoked += completed_hits[index];
+    }
+    require(invoked >= 4 && state.finished.load() == invoked,
+            "every callback that entered completed or unwound before return");
+    std::array<std::atomic<unsigned>, kItems> reused{};
+    success(executor->parallel_for(kItems, [&](std::size_t index) { reused[index].fetch_add(1); }));
+    for (std::size_t index = 0; index < kItems; ++index) {
+        require(reused[index].load() == 1 && state.hits[index].load() == completed_hits[index],
+                "reused batch visits once and cannot access the previous borrowed context");
+    }
+}
+
 void exceptions_quiesce_and_executor_reuses() {
     auto executor = take(ParallelExecutor::create(2));
-    std::barrier rendezvous(2);
-    std::atomic<bool> other_finished{false};
-    auto failed = executor->parallel_for(2, [&](std::size_t index) {
-        rendezvous.arrive_and_wait();
-        if (index == 0) {
-            throw CallbackFailure(73);
-        }
-        std::this_thread::sleep_for(std::chrono::milliseconds(5));
-        other_finished.store(true, std::memory_order_release);
-    });
+    auto failed = executor->parallel_for(128, [](std::size_t) { throw CallbackFailure(73); });
     require(!failed && failed.error().code == ErrorCode::execution,
             "callback exception maps to expected error");
     require(failed.error().message == "parallel callback failed", "callback diagnostics are stable");
-    require(other_finished.load(std::memory_order_acquire), "error return waits for every running callback");
     auto allocation_failed = executor->parallel_for(128, [](std::size_t) { throw std::bad_alloc(); });
     require(!allocation_failed && allocation_failed.error().code == ErrorCode::limit,
             "callback allocation failure maps to resource limit");
@@ -331,6 +434,7 @@ int main() {
         move_only_callable_and_repeated_batches();
         borrowed_callable_forms();
         overlapping_and_recursive_admission();
+        controlled_exception_and_borrowed_context_lifetime();
         exceptions_quiesce_and_executor_reuses();
         catalog_wide_consolidation();
         std::cout << "parallel executor tests passed\n";

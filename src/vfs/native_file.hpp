@@ -9,7 +9,9 @@
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <new>
 #include <span>
+#include <utility>
 
 namespace glifistore::vfs::detail {
 
@@ -26,9 +28,23 @@ class NativeFile {
 
     [[nodiscard]] Result<bool> open(const std::filesystem::path& path) {
 #ifdef GLIFISTORE_VFS_FAULT_TESTING
-        observed_path_ = path;
+        if (auto admitted = backend_.admit_open(path); !admitted) {
+            return std::unexpected(std::move(admitted.error()));
+        }
+        std::filesystem::path observed;
+        try {
+            observed = path;
+        } catch (const std::bad_alloc&) {
+            return std::unexpected(Error{ErrorCode::limit, "insufficient memory for observed native path"});
+        }
 #endif
-        return backend_.open(path);
+        auto opened = backend_.open(path);
+#ifdef GLIFISTORE_VFS_FAULT_TESTING
+        if (opened) {
+            observed_path_ = std::move(observed);
+        }
+#endif
+        return opened;
     }
 
     [[nodiscard]] Result<void> lock() {
@@ -45,6 +61,9 @@ class NativeFile {
 
     [[nodiscard]] Result<void> write(std::uint64_t offset, std::span<const std::byte> bytes) {
 #ifdef GLIFISTORE_VFS_FAULT_TESTING
+        if (auto admitted = backend_.admit_transfer(offset, bytes.size()); !admitted) {
+            return admitted;
+        }
         const auto requested = bytes.size();
         const auto decision = testing::observe(
             {testing::Operation::write, testing::Boundary::before, observed_path_, offset, requested, 0});
@@ -78,6 +97,9 @@ class NativeFile {
 
     [[nodiscard]] Result<void> resize(std::uint64_t bytes) {
 #ifdef GLIFISTORE_VFS_FAULT_TESTING
+        if (auto admitted = backend_.admit_resize(bytes); !admitted) {
+            return admitted;
+        }
         const auto before = testing::observe(
             {testing::Operation::resize, testing::Boundary::before, observed_path_, 0, bytes, 0});
         if (before.effect != testing::Effect::proceed) {
@@ -101,6 +123,9 @@ class NativeFile {
 
     [[nodiscard]] Result<void> sync() {
 #ifdef GLIFISTORE_VFS_FAULT_TESTING
+        if (auto admitted = backend_.admit_owned(); !admitted) {
+            return admitted;
+        }
         const auto before =
             testing::observe({testing::Operation::sync, testing::Boundary::before, observed_path_, 0, 0, 0});
         if (before.effect != testing::Effect::proceed) {
