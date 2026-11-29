@@ -508,6 +508,66 @@ void result_value_ownership() {
             "typed references borrow result-owned values after database lifetime");
 }
 
+void borrowed_expression_operands() {
+    using namespace glifistore;
+    std::string label(96, 'q');
+    label[47] = '\0';
+    label[48] = '\'';
+    label.back() = 'z';
+    auto smaller = label;
+    smaller.back() = 'y';
+
+    QueryResult retained;
+    {
+        auto database = take(Database::open(":memory:", DatabaseOptions{.max_workers = 1}));
+        take(database.execute("CREATE TABLE items (id BIGINT PRIMARY KEY, body TEXT, alternate TEXT, "
+                              "divisor BIGINT) STORAGE HYBRID"));
+        take(database.execute("INSERT INTO items VALUES (1, ?, ?, 0), (2, NULL, ?, 0)", label, smaller,
+                              label));
+        success(database.consolidate());
+        take(database.execute("INSERT INTO items VALUES (3, ?, ?, 0), (4, ?, ?, 0)", label, label, smaller,
+                              label));
+
+        std::array<Value, 1> bound{label};
+        const auto truth = take(database.query(
+            "SELECT id, body = ? AS matched, body IS NULL AS missing FROM items ORDER BY id", bound));
+        require(truth.rows.size() == 4 &&
+                    truth.rows[0].values == std::vector<Value>{std::int64_t{1}, true, false} &&
+                    truth.rows[1].values == std::vector<Value>{std::int64_t{2}, std::monostate{}, true} &&
+                    truth.rows[2].values == std::vector<Value>{std::int64_t{3}, true, false} &&
+                    truth.rows[3].values == std::vector<Value>{std::int64_t{4}, false, false},
+                "borrowed TEXT comparison preserves NULL and full bytewise comparison");
+        retained = take(database.query(
+            "SELECT id, body FROM items WHERE body = ? AND body >= alternate ORDER BY id", bound));
+        require(retained.rows.size() == 2 && take(retained.rows[0].get<std::int64_t>(0)).get() == 1 &&
+                    take(retained.rows[1].get<std::int64_t>(0)).get() == 3,
+                "comparison operands stay valid across base and delta rows");
+
+        const auto counts = take(database.query(
+            "SELECT COUNT(body), COUNT(?), COUNT('quoted '' literal'), COUNT(divisor + 1) FROM items",
+            bound));
+        require(counts.rows.size() == 1 &&
+                    counts.rows[0].values == std::vector<Value>{std::int64_t{3}, std::int64_t{4},
+                                                                std::int64_t{4}, std::int64_t{4}},
+                "COUNT observes nullable columns, parameters, literals and computed members");
+        const auto eager = database.query("SELECT id FROM items WHERE FALSE AND 1 / divisor > 0");
+        require(!eager && eager.error().message == "invalid BIGINT division",
+                "AND still evaluates its right operand after a false left operand");
+        const auto precedence =
+            database.query("SELECT id FROM items WHERE 9223372036854775807 + id > 0 OR 1 / divisor > 0");
+        require(!precedence && precedence.error().message == "BIGINT overflow",
+                "a left operand failure precedes a right operand failure");
+
+        take(database.execute("UPDATE items SET body = alternate, alternate = body WHERE id = 1"));
+        const auto swapped = take(database.query("SELECT body, alternate FROM items WHERE id = 1"));
+        require(swapped.rows.size() == 1 && swapped.rows[0].values == std::vector<Value>{smaller, label},
+                "UPDATE retains independent owned assignment values before changing its source row");
+    }
+    require(take(retained.rows[0].get<std::string>(1)).get() == label &&
+                take(retained.rows[1].get<std::string>(1)).get() == label,
+            "projected TEXT remains owned after inputs and the database are destroyed");
+}
+
 void parallel_consolidation() {
     using namespace glifistore;
     require(!Database::open(":memory:", DatabaseOptions{17}), "worker limit is explicit");
@@ -570,6 +630,7 @@ int main() {
         select_ordering_budget();
         parallel_select_materialization(scratch);
         result_value_ownership();
+        borrowed_expression_operands();
         parallel_consolidation();
         std::cout << "engine tests passed\n";
         return 0;

@@ -1,4 +1,5 @@
 #include "core/state.hpp"
+#include "glifistore/database.hpp"
 #include "glifistore/sql/parser.hpp"
 
 #include <algorithm>
@@ -128,8 +129,10 @@ void golden_catalog_bytes_and_segment_bounds() {
                 rows[1].values ==
                     std::vector<Value>{std::monostate{}, std::string{}, false, std::int64_t{0}, 0.0},
             "golden catalog preserves counted text and exact scalar values");
-    const auto encoded = encode_catalog(*decoded);
-    require(encoded && std::ranges::equal(*encoded, bytes), "catalog encoding matches golden bytes");
+    const auto extent = validate_catalog(*decoded);
+    require(extent && *extent == bytes.size(), "count-only extent matches the golden payload");
+    const auto encoded = encode_catalog(*decoded, *extent);
+    require(encoded && std::ranges::equal(*encoded, bytes), "reserved encoding matches golden bytes");
 
     constexpr std::size_t delta_count_bytes = 8;
     constexpr std::size_t delta_cell_bytes = 1 + 5 + 2 + 9 + 9;
@@ -175,15 +178,25 @@ void count_only_validation() {
     const auto require_rejection_parity = [](const CatalogState& state, std::string_view diagnostic) {
         const auto encoded = encode_catalog(state);
         const auto validated = validate_catalog(state);
-        require(!encoded && !validated && encoded.error().message == diagnostic &&
+        const auto reserved = encode_catalog(state, std::size_t{4096});
+        require(!encoded && !validated && !reserved && encoded.error().message == diagnostic &&
                     validated.error().code == encoded.error().code &&
                     validated.error().message == encoded.error().message &&
-                    validated.error().offset == encoded.error().offset,
-                "count-only validation must preserve the first checked encoding error");
+                    validated.error().offset == encoded.error().offset &&
+                    reserved.error().code == encoded.error().code &&
+                    reserved.error().message == encoded.error().message &&
+                    reserved.error().offset == encoded.error().offset,
+                "count-only validation and reserved encoding preserve the first checked encoding error");
     };
     auto mixed = sample();
-    require(validate_catalog(mixed).has_value() && encode_catalog(mixed).has_value(),
-            "count and encode both admit mixed base and delta rows");
+    const auto extent = validate_catalog(mixed);
+    const auto ordinary = encode_catalog(mixed);
+    require(extent && ordinary && *extent == ordinary->size(), "count matches mixed base/delta encoding");
+    for (const auto hint : {*extent, std::size_t{1}, std::numeric_limits<std::size_t>::max()}) {
+        const auto reserved = encode_catalog(mixed, hint);
+        require(reserved && *reserved == *ordinary,
+                "exact, undersized and oversized hints preserve canonical bytes");
+    }
     mixed.tables.at("sample").delta[0].values[2] = std::numeric_limits<double>::infinity();
     require_rejection_parity(mixed, "non-finite persisted DOUBLE");
     mixed.tables.at("sample").delta[0].values[0] = std::int64_t{1};
@@ -223,7 +236,8 @@ void count_only_validation() {
         entry.base = index + 1 == table_count ? last : full;
         bounded.tables.emplace("t" + std::to_string(100 + index), std::move(entry));
     }
-    require(validate_catalog(bounded).has_value(), "count-only accepts the exact 64 MiB cap");
+    const auto full_extent = validate_catalog(bounded);
+    require(full_extent && *full_extent == kMaxSnapshotBytes, "count-only accepts the exact 64 MiB cap");
     std::get<std::string>(last->columns[0][0]).push_back('x');
     const auto oversized = validate_catalog(bounded);
     require(!oversized && oversized.error().code == ErrorCode::limit &&
@@ -493,6 +507,30 @@ void narrow_updates() {
     const auto after_failure = detail::encode_catalog(state);
     require(after_failure && *after_failure == *before, "failed prepared UPDATE published assignments");
 }
+
+void working_extent_publication() {
+    using namespace glifistore;
+    auto database = take(Database::open(":memory:"));
+    take(database.execute("CREATE TABLE retained (id BIGINT PRIMARY KEY, body TEXT)"));
+    auto writer = take(database.begin_transaction());
+    take(writer.execute("INSERT INTO retained VALUES (1, 'first')"));
+    const std::string body(32768, 'k');
+    take(writer.execute("UPDATE retained SET body = ? WHERE id = 1", body));
+
+    const auto rejected = writer.execute("INSERT INTO retained VALUES (2, ?), (1, 'duplicate')", body);
+    require(!rejected && rejected.error().code == ErrorCode::constraint,
+            "a later failed write leaves the previously validated candidate in place");
+    constexpr std::string_view query = "SELECT id, body FROM retained";
+    const std::vector<Value> expected{std::int64_t{1}, body};
+    const auto working = take(writer.query(query));
+    require(working.rows.size() == 1 && working.rows.front().values == expected,
+            "a read observes the last successful candidate after failed write");
+    require(take(database.query(query)).rows.empty(), "private candidate is unpublished before commit");
+    require(writer.commit().has_value(), "memory commit accepts the previously validated candidate");
+    const auto committed = take(database.query(query));
+    require(committed.rows.size() == 1 && committed.rows.front().values == expected,
+            "publication uses the current validated candidate after a failed replacement");
+}
 } // namespace
 
 int main() {
@@ -508,6 +546,7 @@ int main() {
         const_snapshot_execution();
         select_worker_admission();
         narrow_updates();
+        working_extent_publication();
         std::cout << "catalog codec layout, truncation and constraint tests passed\n";
         return 0;
     } catch (const std::exception& failure) {

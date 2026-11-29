@@ -35,6 +35,12 @@ struct CodecFailure {
 
 template <bool Emit> class Writer {
   public:
+    void reserve(std::size_t capacity)
+        requires Emit
+    {
+        output_.reserve(capacity);
+    }
+
     void integer(std::uint64_t value, std::size_t width) {
         account(width);
         if constexpr (Emit) {
@@ -78,6 +84,14 @@ template <bool Emit> class Writer {
         return std::move(output_);
     }
 
+    std::size_t size() const {
+        if constexpr (Emit) {
+            return output_.size();
+        } else {
+            return output_;
+        }
+    }
+
   private:
     void account(std::size_t bytes) {
         if (bytes > kMaxSnapshotBytes - size()) {
@@ -85,14 +99,6 @@ template <bool Emit> class Writer {
         }
         if constexpr (!Emit) {
             output_ += bytes;
-        }
-    }
-
-    std::size_t size() const {
-        if constexpr (Emit) {
-            return output_.size();
-        } else {
-            return output_;
         }
     }
 
@@ -322,17 +328,24 @@ template <bool Emit>
 }
 } // namespace
 
-[[nodiscard]] Result<std::vector<std::byte>> encode_catalog(const CatalogState& state) {
+[[nodiscard]] Result<std::vector<std::byte>> encode_catalog(const CatalogState& state,
+                                                            std::optional<std::size_t> capacity_hint) {
     Writer<true> writer;
+    if (capacity_hint && *capacity_hint <= kMaxSnapshotBytes) {
+        writer.reserve(*capacity_hint);
+    }
     if (auto encoded = traverse_catalog(state, writer); !encoded) {
         return std::unexpected(std::move(encoded.error()));
     }
     return writer.take();
 }
 
-[[nodiscard]] Result<void> validate_catalog(const CatalogState& state) {
+[[nodiscard]] Result<std::size_t> validate_catalog(const CatalogState& state) {
     Writer<false> writer;
-    return traverse_catalog(state, writer);
+    if (auto validated = traverse_catalog(state, writer); !validated) {
+        return std::unexpected(std::move(validated.error()));
+    }
+    return writer.size();
 }
 
 [[nodiscard]] Result<CatalogState> decode_catalog(std::span<const std::byte> payload) {

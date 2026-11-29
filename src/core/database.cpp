@@ -9,6 +9,7 @@
 #include <limits>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <thread>
 #include <utility>
 #include <variant>
@@ -46,25 +47,31 @@ namespace {
     if (current->generation == std::numeric_limits<std::uint64_t>::max()) {
         return std::unexpected(Error{ErrorCode::limit, "generation exhausted"});
     }
-    transaction.working->generation = current->generation + 1;
+    auto& working = *transaction.working;
+    // Changing the fixed-width generation preserves validation and encoded extent.
+    working.catalog->generation = current->generation + 1;
     std::vector<std::byte> encoded;
     if (database.file) {
-        auto payload = detail::encode_catalog(*transaction.working);
+        auto payload = detail::encode_catalog(*working.catalog, working.validated_extent);
         if (!payload) {
             return std::unexpected(std::move(payload.error()));
         }
         encoded = std::move(*payload);
-    } else if (auto valid = detail::validate_catalog(*transaction.working); !valid) {
-        return std::unexpected(std::move(valid.error()));
+    } else if (!working.validated_extent) {
+        auto valid = detail::validate_catalog(*working.catalog);
+        if (!valid) {
+            return std::unexpected(std::move(valid.error()));
+        }
+        working.validated_extent = *valid;
     }
     // Prepare all publication storage before crossing the persistence boundary. The working
     // catalog has one mutable transaction owner; after publication it is only accessed as const.
-    auto prepared = concurrency::ImmutablePublication<detail::CatalogState>::prepare(transaction.working);
+    auto prepared = concurrency::ImmutablePublication<detail::CatalogState>::prepare(working.catalog);
     if (!prepared) {
         return std::unexpected(prepared.error());
     }
     if (database.file) {
-        const auto committed = database.file->commit(encoded, transaction.working->generation);
+        const auto committed = database.file->commit(encoded, working.catalog->generation);
         if (!committed) {
             if (committed.error().code == ErrorCode::indeterminate) {
                 database.poisoned.store(true, std::memory_order_release);
@@ -100,7 +107,7 @@ namespace {
     if (read_only && !selection) {
         return std::unexpected(Error{ErrorCode::invalid_argument, "query requires SELECT"});
     }
-    const auto& visible = transaction->working ? *transaction->working : *transaction->snapshot;
+    const auto& visible = transaction->working ? *transaction->working->catalog : *transaction->snapshot;
     if (selection) {
         auto* workers =
             transaction->database->enable_parallel_queries ? transaction->database.get() : nullptr;
@@ -112,10 +119,11 @@ namespace {
     if (!result) {
         return result;
     }
-    if (auto valid = detail::validate_catalog(*candidate); !valid) {
+    auto valid = detail::validate_catalog(*candidate);
+    if (!valid) {
         return std::unexpected(std::move(valid.error()));
     }
-    transaction->working = std::move(candidate);
+    transaction->working.emplace(detail::TransactionState::WorkingCatalog{std::move(candidate), *valid});
     return result;
 }
 
@@ -283,7 +291,8 @@ detail::acquire_executor(detail::DatabaseState& database) {
 
     auto& context = *transaction->state_;
     auto& database = *context.database;
-    context.working = std::make_shared<detail::CatalogState>(*context.snapshot);
+    auto& working = context.working.emplace(detail::TransactionState::WorkingCatalog{
+        std::make_shared<detail::CatalogState>(*context.snapshot), std::nullopt});
     const auto eligible = [](const detail::Table& table) {
         return table.storage != StorageMode::row && !table.delta.empty();
     };
@@ -311,7 +320,7 @@ detail::acquire_executor(detail::DatabaseState& database) {
         std::vector<Plan> plans;
         std::vector<ColumnJob> jobs;
         std::size_t cell_count = 0;
-        for (auto& [name, table] : context.working->tables) {
+        for (auto& [name, table] : working.catalog->tables) {
             if (!eligible(table)) {
                 continue;
             }
@@ -351,7 +360,7 @@ detail::acquire_executor(detail::DatabaseState& database) {
     }
 
     bool changed = false;
-    for (auto& [name, table] : context.working->tables) {
+    for (auto& [name, table] : working.catalog->tables) {
         if (!eligible(table)) {
             continue;
         }

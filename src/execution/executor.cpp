@@ -328,25 +328,54 @@ void consume_work(const Evaluation& context) {
     }
 }
 
-Value evaluate(const sql::Expr& expression, const Evaluation& context, std::size_t depth = 0) {
+const sql::Expression& checked_expression(const sql::Expr& expression, const Evaluation& context,
+                                          std::size_t depth) {
     consume_work(context);
     if (depth >= 128) {
         fail("expression nesting exceeds 128", ErrorCode::limit);
     }
-    const auto& node = *expression;
+    return *expression;
+}
+
+const Value* borrow_leaf(const sql::Expression& node, const Evaluation& context) {
     using Kind = sql::Expression::Kind;
     if (node.kind == Kind::literal) {
-        return node.literal;
+        return &node.literal;
     }
     if (node.kind == Kind::parameter) {
-        return context.parameters[node.parameter_index];
+        return &context.parameters[node.parameter_index];
     }
     if (node.kind == Kind::column) {
         if (!context.rows || context.row == kNoRow || !context.table) {
             fail("column expression has no row context");
         }
-        return context.rows->value(context.row, find_column(*context.table, node.name));
+        return &context.rows->value(context.row, find_column(*context.table, node.name));
     }
+    return nullptr;
+}
+
+Value evaluate_node(const sql::Expression& node, const Evaluation& context, std::size_t depth);
+
+const Value& evaluate_operand(const sql::Expr& expression, const Evaluation& context, std::size_t depth,
+                              Value& temporary) {
+    const auto& node = checked_expression(expression, context, depth);
+    if (const auto* leaf = borrow_leaf(node, context)) {
+        return *leaf;
+    }
+    temporary = evaluate_node(node, context, depth);
+    return temporary;
+}
+
+Value evaluate(const sql::Expr& expression, const Evaluation& context) {
+    const auto& node = checked_expression(expression, context, 0);
+    if (const auto* leaf = borrow_leaf(node, context)) {
+        return *leaf;
+    }
+    return evaluate_node(node, context, 0);
+}
+
+Value evaluate_node(const sql::Expression& node, const Evaluation& context, std::size_t depth) {
+    using Kind = sql::Expression::Kind;
     if (node.kind == Kind::call) {
         if (!context.group) {
             fail("aggregate has no group context");
@@ -363,10 +392,10 @@ Value evaluate(const sql::Expr& expression, const Evaluation& context, std::size
         for (std::size_t position = 0; position < context.group->count; ++position) {
             consume_work(context);
             const auto row = context.group->row(position);
-            const auto value = evaluate(node.children[0],
-                                        Evaluation{context.table, context.rows, context.parameters, nullptr,
-                                                   context.work_budget, row},
-                                        depth + 1);
+            const Evaluation member{context.table, context.rows,        context.parameters,
+                                    nullptr,       context.work_budget, row};
+            Value temporary;
+            const auto& value = evaluate_operand(node.children[0], member, depth + 1, temporary);
             if (std::holds_alternative<std::monostate>(value)) {
                 continue;
             }
@@ -385,7 +414,8 @@ Value evaluate(const sql::Expr& expression, const Evaluation& context, std::size
         }
         return node.name == "count" ? Value{count} : total;
     }
-    auto left = evaluate(node.children[0], context, depth + 1);
+    Value left_temporary;
+    const auto& left = evaluate_operand(node.children[0], context, depth + 1, left_temporary);
     const bool left_null = std::holds_alternative<std::monostate>(left);
     if (node.kind == Kind::unary) {
         if (left_null || node.name == "+") {
@@ -405,7 +435,8 @@ Value evaluate(const sql::Expr& expression, const Evaluation& context, std::size
     if (node.name == "is" || node.name == "is not") {
         return node.name == "is" ? left_null : !left_null;
     }
-    const auto right = evaluate(node.children[1], context, depth + 1);
+    Value right_temporary;
+    const auto& right = evaluate_operand(node.children[1], context, depth + 1, right_temporary);
     const bool right_null = std::holds_alternative<std::monostate>(right);
     if (node.name == "and" || node.name == "or") {
         const bool conjunction = node.name == "and";

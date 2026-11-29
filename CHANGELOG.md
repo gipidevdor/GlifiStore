@@ -43,6 +43,10 @@ Versioning and release review are described in the
 
 ### Changed
 
+- Recursive SQL expressions borrow stable leaf values during comparisons and
+  aggregation. Results and prepared writes keep owning values.
+- File commits can reserve the catalog payload at its validated size. In-memory
+  commits reuse validation for the same private catalog.
 - SELECT borrows consolidated columns and row deltas by default. GROUP BY borrows
   key cells, and an unfiltered global `COUNT(*)` uses the logical row count.
 - Statement validation and in-memory commits count canonical catalog bytes

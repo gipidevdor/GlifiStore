@@ -250,6 +250,9 @@ container/graph or exceptional variant state.
 **FE-EXEC-1.** SELECT reads a stable const catalog. Borrowed input or local
 materialization stays alive until all group comparisons and projections finish.
 Returned values own storage. See the [borrowed SELECT model](borrowed-select-input.md).
+Recursive expression consumers can borrow literal, parameter and column values.
+The evaluator retains computed temporaries only for their consumer. See the
+[borrowed operand model](borrowed-expression-operands.md).
 **FE-EXEC-2.** The work counter starts at 10,000,000 for SELECT/INSERT/UPDATE/DELETE;
 `evaluate` entries and aggregate row iterations consume it, rejecting before
 work exceeds the budget. COUNT(*) charges its member count at once. Binding,
@@ -325,6 +328,8 @@ The [codec bounds refinement](catalog-codec-bounds.md) specifies bulk text
 transfer and minimum-size checks before decoder allocations.
 The [count-only model](catalog-count-validation.md) specifies validation along
 the canonical traversal without allocating a byte payload.
+The [validated extent model](catalog-size-reuse.md) pairs that byte count with
+the accepted private catalog. File encoding can request capacity in advance.
 
 ## TL-GRAM: prototype grammar compiler and generated recognizer [I]
 

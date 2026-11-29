@@ -12,6 +12,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <span>
 #include <string>
 #include <vector>
@@ -55,17 +56,24 @@ struct DatabaseState {
 };
 
 struct TransactionState {
+    struct WorkingCatalog {
+        std::shared_ptr<CatalogState> catalog;
+        // Present only after this complete catalog has passed count-only validation.
+        std::optional<std::size_t> validated_extent;
+    };
+
     std::shared_ptr<DatabaseState> database;
     std::shared_ptr<const CatalogState> snapshot;
-    std::shared_ptr<CatalogState> working;
+    std::optional<WorkingCatalog> working;
     bool active = true;
 };
 
 [[nodiscard]] std::vector<Row> materialize(const Table& table);
 /// The caller retains the database owner through all accesses to the returned executor.
 [[nodiscard]] Result<concurrency::ParallelExecutor*> acquire_executor(DatabaseState& database);
-[[nodiscard]] Result<std::vector<std::byte>> encode_catalog(const CatalogState& state);
-[[nodiscard]] Result<void> validate_catalog(const CatalogState& state);
+[[nodiscard]] Result<std::vector<std::byte>>
+encode_catalog(const CatalogState& state, std::optional<std::size_t> capacity_hint = std::nullopt);
+[[nodiscard]] Result<std::size_t> validate_catalog(const CatalogState& state);
 [[nodiscard]] Result<CatalogState> decode_catalog(std::span<const std::byte> payload);
 [[nodiscard]] Result<QueryResult> run_statement(CatalogState& state, const sql::Statement& statement,
                                                 std::span<const Value> parameters);

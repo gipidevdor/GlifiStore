@@ -81,3 +81,27 @@ cmake --build --preset release --target glifistore_select_rss_benchmark
 The result line contains `workload,base_rows,delta_rows,columns,result_count,elapsed_ns`
 with no header. The launcher collects maximum RSS from standard error. Use the
 same probe and native build flags for both builds when forming paired samples.
+
+## Additional borrowed-text and catalog workloads
+
+This amendment defines the additional measurement paths before implementation.
+The existing `fixture`, `count`, `aggregate`, `page`, and `memory_update`
+inputs and timing boundaries stay in effect. The new modes enter through the
+same argument and process boundary, with the original table bounds and the same
+single CSV record.
+
+| Mode | Prepared input | Timed operation | Post-timer oracle and outcome |
+| --- | --- | --- | --- |
+| `text_filter` | Use the SELECT shape above. In this mode and `count_text` only, `body` is nullable and every eleventh body cell, including row zero, is NULL. Other body cells contain 256 copies of their row's letter. Prepare one owning TEXT parameter containing 256 `m` bytes. | Run `SELECT COUNT(*) AS n FROM samples WHERE body = ?` through `run_select`. | Verify one BIGINT result. The expected count is the number of represented ordinals whose letter is `m` and whose body is present. |
+| `count_text` | Use the same nullable body fixture without parameters. | Run `SELECT COUNT(body) AS n FROM samples` through `run_select`. | Verify one BIGINT result equal to the number of represented ordinals whose body is present. |
+| `encode` | Use the original SELECT fixture, including its non-nullable body cells. Derive its exact canonical byte extent analytically from the published catalog field widths, its known schemas and nullable-cell counts. Setup neither serializes nor allocates an auxiliary payload. | Call `encode_catalog` once. Both source builds compile the same probe, selecting the size-hint overload when it is available. The baseline invokes the one-argument form. | Require the analytical extent and compare each emitted byte against a streaming fixture oracle. The oracle borrows the actual payload and source cells and allocates no second payload. Print the emitted byte count in the existing `result_count` field for this mode. |
+
+Nullable TEXT cells and the bound equality value exercise both value comparison
+and NULL filtering without copying body bytes into reported results. The text
+mode oracles depend only on row ordinals. The encode oracle reads the canonical
+header, schema, base columns and delta values in wire order, and rejects field
+mismatches, truncation and trailing bytes. Its verification observes the same
+owning payload measured by the caller. It never decodes a second owning catalog.
+The reserve-hint preparation occurs before timing for both binaries. Neither
+oracle adds production capabilities or changes the original result, catalog or
+encoding contracts.

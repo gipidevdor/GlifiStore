@@ -4,7 +4,9 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <chrono>
+#include <concepts>
 #include <cstddef>
 #include <cstdint>
 #include <exception>
@@ -43,6 +45,8 @@ constexpr std::size_t kPageOffset = 31;
 constexpr std::size_t kPageRows = 64;
 constexpr std::size_t kLabelBytes = 32;
 constexpr std::size_t kBodyBytes = 256;
+constexpr std::size_t kBodyNullStride = 11;
+constexpr char kBodyProbeLetter = 'm';
 constexpr std::size_t kUpdateRows = 16;
 constexpr std::size_t kUpdateBatchRows = 4;
 constexpr std::size_t kUpdateColumns = 3;
@@ -69,25 +73,29 @@ char letter(std::size_t index) {
     return static_cast<char>('a' + index % 26);
 }
 
-std::array<Value, kColumns> select_values(std::size_t index) {
+bool body_present(std::size_t index) {
+    return index % kBodyNullStride != 0;
+}
+
+std::array<Value, kColumns> select_values(std::size_t index, bool nullable_body) {
     return {identifier(index),
             index % 5 == 0 ? Value{} : Value(amount(index)),
             index % 3 != 0,
             index % 7 == 0 ? Value{} : Value(std::string(kLabelBytes, letter(index))),
-            std::string(kBodyBytes, letter(index)),
+            nullable_body && !body_present(index) ? Value{} : Value(std::string(kBodyBytes, letter(index))),
             identifier(index % 4),
             static_cast<double>(index % 128) / 2.0,
             index % 2 == 0};
 }
 
-CatalogState select_fixture() {
+CatalogState select_fixture(bool nullable_body = false) {
     Table table;
     table.storage = StorageMode::hybrid;
     table.columns = {{"id", SqlType::bigint, true, false},
                      {"amount", SqlType::bigint},
                      {"enabled", SqlType::boolean, false, false},
                      {"label", SqlType::text, false, true, kLabelBytes},
-                     {"body", SqlType::text, false, false, kBodyBytes},
+                     {"body", SqlType::text, false, nullable_body, kBodyBytes},
                      {"region", SqlType::bigint, false, false},
                      {"score", SqlType::real, false, false},
                      {"seen", SqlType::boolean, false, false}};
@@ -98,7 +106,7 @@ CatalogState select_fixture() {
         column.reserve(kBaseRows);
     }
     for (std::size_t index = 0; index < kBaseRows; ++index) {
-        auto values = select_values(index);
+        auto values = select_values(index, nullable_body);
         for (std::size_t column = 0; column < values.size(); ++column) {
             segment->columns[column].push_back(std::move(values[column]));
         }
@@ -106,7 +114,7 @@ CatalogState select_fixture() {
     table.base = std::move(segment);
     table.delta.reserve(kDeltaRows);
     for (std::size_t index = kBaseRows; index < kBaseRows + kDeltaRows; ++index) {
-        auto values = select_values(index);
+        auto values = select_values(index, nullable_body);
         Row row;
         row.values.reserve(values.size());
         for (auto& value : values) {
@@ -130,13 +138,33 @@ bool matches_shape(const QueryResult& result, std::span<const std::string_view> 
            std::ranges::equal(result.columns, columns);
 }
 
-bool matches_count(const QueryResult& result) {
+bool matches_count_value(const QueryResult& result, std::size_t count) {
     constexpr std::array<std::string_view, 1> columns{"n"};
     if (!matches_shape(result, columns, 1)) {
         return false;
     }
     const auto& values = result.rows.front().values;
-    return values.size() == 1 && values.front() == Value(identifier(kBaseRows + kDeltaRows));
+    return values.size() == 1 && values.front() == Value(identifier(count));
+}
+
+bool matches_count(const QueryResult& result) {
+    return matches_count_value(result, kBaseRows + kDeltaRows);
+}
+
+bool matches_text_filter(const QueryResult& result) {
+    std::size_t count = 0;
+    for (std::size_t id = 0; id < kBaseRows + kDeltaRows; ++id) {
+        if (body_present(id) && letter(id) == kBodyProbeLetter) {
+            ++count;
+        }
+    }
+    return matches_count_value(result, count);
+}
+
+bool matches_count_text(const QueryResult& result) {
+    constexpr auto rows = kBaseRows + kDeltaRows;
+    constexpr auto nulls = 1 + (rows - 1) / kBodyNullStride;
+    return matches_count_value(result, rows - nulls);
 }
 
 bool matches_aggregate(const QueryResult& result) {
@@ -179,7 +207,8 @@ bool matches_page(const QueryResult& result) {
 }
 
 [[nodiscard]] Result<Sample> measure_select(std::string_view workload) {
-    const auto catalog = select_fixture();
+    const bool nullable_body = workload == "text_filter" || workload == "count_text";
+    const auto catalog = select_fixture(nullable_body);
     if (workload == "fixture") {
         const auto& table = catalog.tables.at("samples");
         if (!table.base || table.columns.size() != kColumns || table.base->row_count != kBaseRows ||
@@ -191,7 +220,9 @@ bool matches_page(const QueryResult& result) {
         return Sample{kBaseRows, kDeltaRows, kColumns, 0, Nanoseconds{0}};
     }
 
-    const std::array<Value, 1> parameters{identifier(kFilterStart)};
+    const std::array<Value, 1> parameters{workload == "text_filter"
+                                              ? Value(std::string(kBodyBytes, kBodyProbeLetter))
+                                              : Value(identifier(kFilterStart))};
     std::span<const Value> bound_values(parameters);
     std::string_view query =
         "SELECT id, label FROM samples WHERE id >= ? OFFSET 31 ROWS FETCH FIRST 64 ROWS ONLY";
@@ -203,6 +234,13 @@ bool matches_page(const QueryResult& result) {
     } else if (workload == "aggregate") {
         query = "SELECT COUNT(*) AS matches, SUM(amount) AS total FROM samples WHERE enabled AND id >= ?";
         matches_result = &matches_aggregate;
+    } else if (workload == "text_filter") {
+        query = "SELECT COUNT(*) AS n FROM samples WHERE body = ?";
+        matches_result = &matches_text_filter;
+    } else if (workload == "count_text") {
+        query = "SELECT COUNT(body) AS n FROM samples";
+        matches_result = &matches_count_text;
+        bound_values = {};
     }
     const auto statement = glifistore::sql::parse(query);
     if (!statement) {
@@ -222,6 +260,134 @@ bool matches_page(const QueryResult& result) {
         return std::unexpected(Error{ErrorCode::corruption, "SELECT benchmark result differs"});
     }
     return Sample{kBaseRows, kDeltaRows, kColumns, result->rows.size(), elapsed};
+}
+
+std::size_t fixture_payload_extent(std::string_view table_name, const Table& table) {
+    // Header, table name, storage mode, column count and both row counts.
+    std::size_t extent = 8 + 8 + 4 + (4 + table_name.size()) + 1 + 4 + 8 + 8;
+    for (const auto& column : table.columns) {
+        // Each schema entry has a counted name, type, flags and length limit.
+        extent += 4 + column.name.size() + 1 + 1 + 4;
+    }
+    constexpr auto rows = kBaseRows + kDeltaRows;
+    // Three fixed-width numbers, two Booleans, the body, and two nullable-cell tags.
+    constexpr auto fixed_width = 3 * (1 + 8) + 2 * (1 + 1) + (1 + 4 + kBodyBytes) + 2;
+    constexpr auto amount_count = rows - (1 + (rows - 1) / 5);
+    constexpr auto label_count = rows - (1 + (rows - 1) / 7);
+    return extent + rows * fixed_width + amount_count * 8 + label_count * (4 + kLabelBytes);
+}
+
+class PayloadOracle {
+  public:
+    explicit PayloadOracle(std::span<const std::byte> payload) : remaining_(payload) {}
+
+    bool bytes(std::string_view expected) {
+        const auto bytes = std::as_bytes(std::span(expected));
+        if (bytes.size() > remaining_.size() || !std::ranges::equal(bytes, remaining_.first(bytes.size()))) {
+            return false;
+        }
+        remaining_ = remaining_.subspan(bytes.size());
+        return true;
+    }
+
+    bool number(std::uint64_t expected, std::size_t width) {
+        if (width > remaining_.size()) {
+            return false;
+        }
+        for (const auto byte : remaining_.first(width)) {
+            if (std::to_integer<std::uint64_t>(byte) != expected % 256) {
+                return false;
+            }
+            expected /= 256;
+        }
+        remaining_ = remaining_.subspan(width);
+        return expected == 0;
+    }
+
+    bool text(std::string_view expected) {
+        return number(expected.size(), 4) && bytes(expected);
+    }
+
+    bool cell(const Value& expected) {
+        if (!number(expected.index(), 1)) {
+            return false;
+        }
+        if (const auto* integer = std::get_if<std::int64_t>(&expected)) {
+            return number(std::bit_cast<std::uint64_t>(*integer), 8);
+        }
+        if (const auto* real = std::get_if<double>(&expected)) {
+            return number(std::bit_cast<std::uint64_t>(*real), 8);
+        }
+        if (const auto* string = std::get_if<std::string>(&expected)) {
+            return text(*string);
+        }
+        if (const auto* boolean = std::get_if<bool>(&expected)) {
+            return number(*boolean ? 1U : 0U, 1);
+        }
+        return std::holds_alternative<std::monostate>(expected);
+    }
+
+    [[nodiscard]] bool complete() const noexcept {
+        return remaining_.empty();
+    }
+
+  private:
+    std::span<const std::byte> remaining_;
+};
+
+bool matches_payload(const CatalogState& catalog, std::span<const std::byte> payload) {
+    const auto& [name, table] = *catalog.tables.begin();
+    PayloadOracle wire(payload);
+    if (!wire.bytes("GSCAT001") || !wire.number(catalog.generation, 8) || !wire.number(1, 4) ||
+        !wire.text(name) || !wire.number(static_cast<std::uint8_t>(table.storage), 1) ||
+        !wire.number(table.columns.size(), 4)) {
+        return false;
+    }
+    for (const auto& column : table.columns) {
+        const auto flags = (column.primary_key ? 1U : 0U) + (column.nullable ? 2U : 0U);
+        if (!wire.text(column.name) || !wire.number(static_cast<std::uint8_t>(column.type), 1) ||
+            !wire.number(flags, 1) || !wire.number(column.max_length, 4)) {
+            return false;
+        }
+    }
+    const auto matches_cells = [&wire](std::span<const Value> values) {
+        return std::ranges::all_of(values, [&wire](const Value& value) { return wire.cell(value); });
+    };
+    if (!wire.number(kBaseRows, 8) || !std::ranges::all_of(table.base->columns, matches_cells) ||
+        !wire.number(kDeltaRows, 8)) {
+        return false;
+    }
+    for (const auto& row : table.delta) {
+        if (!matches_cells(row.values)) {
+            return false;
+        }
+    }
+    return wire.complete();
+}
+
+template <std::same_as<CatalogState> State>
+[[nodiscard]] Result<std::vector<std::byte>> encode_with_extent(const State& state, std::size_t extent) {
+    if constexpr (requires { encode_catalog(state, extent); }) {
+        return encode_catalog(state, extent);
+    } else {
+        return encode_catalog(state);
+    }
+}
+
+[[nodiscard]] Result<Sample> measure_encode() {
+    const auto catalog = select_fixture();
+    const auto& [name, table] = *catalog.tables.begin();
+    const auto extent = fixture_payload_extent(name, table);
+    const auto start = Clock::now();
+    const auto payload = encode_with_extent(catalog, extent);
+    const auto elapsed = std::chrono::duration_cast<Nanoseconds>(Clock::now() - start);
+    if (!payload) {
+        return std::unexpected(payload.error());
+    }
+    if (payload->size() != extent || !matches_payload(catalog, *payload)) {
+        return std::unexpected(Error{ErrorCode::corruption, "encoded fixture payload differs"});
+    }
+    return Sample{kBaseRows, kDeltaRows, kColumns, payload->size(), elapsed};
 }
 
 [[nodiscard]] Result<void> seed_update(Database& database) {
@@ -293,18 +459,29 @@ bool matches_page(const QueryResult& result) {
     return Sample{0, kUpdateRows, kUpdateColumns, 1, elapsed};
 }
 
+[[nodiscard]] Result<Sample> measure(std::string_view workload) {
+    if (workload == "memory_update") {
+        return measure_update();
+    }
+    if (workload == "encode") {
+        return measure_encode();
+    }
+    return measure_select(workload);
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
     try {
         const std::string_view workload = argc == 2 ? argv[1] : "";
-        constexpr std::array<std::string_view, 5> workloads{"count", "aggregate", "page", "fixture",
-                                                            "memory_update"};
+        constexpr std::array<std::string_view, 8> workloads{
+            "count", "aggregate", "page", "fixture", "memory_update", "text_filter", "count_text", "encode"};
         if (std::ranges::find(workloads, workload) == workloads.end()) {
-            std::cerr << "expected count, aggregate, page, fixture or memory_update\n";
+            std::cerr << "expected count, aggregate, page, fixture, memory_update, text_filter, count_text "
+                         "or encode\n";
             return 2;
         }
-        const auto sample = workload == "memory_update" ? measure_update() : measure_select(workload);
+        const auto sample = measure(workload);
         if (!sample) {
             std::cerr << sample.error().message << '\n';
             return 1;
