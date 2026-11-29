@@ -7,14 +7,15 @@ Its opening notice permits SQL implementors to use the grammar when generating
 parsers. Preserve that upstream notice and the artifact bytes.
 
 `manifest.json` records the edition-6 source URL, byte count, SHA-256 fingerprint
-and the structural inventory expected from the C++23 audit tool. Configuration
-verifies the pinned bytes without network access. Builds audit the artifact and
-require identical reports from repeated runs.
+and expected structural inventories. The build verifies the pinned bytes offline
+and reproduces `generated/sql-standard-audit.json` and
+`generated/sql-standard-ir.jsonl` across independent input and output paths.
 
-The source has 1,758 named productions, 4,427 nonterminal references and 38 markers
-that explicitly refer to normative syntax rules. Those textual rules are not
-contained in this XML. A successful audit checks structure and provenance, not
-agreement with all rules of SQL/Foundation.
+The versioned IR contains 15,265 source-order nodes, including 1,758 named
+productions, 4,427 references and 38 markers for normative syntax rules.
+Each node records its parent and source byte span. Defined constructs retain
+their attributes, terminal text and ordered children. The normative rules
+referred to by the markers remain a separate source. [IR contract](../../docs/spec/models/official-grammar-ir.md)
 
 The selected normative target is SQL:2023 with published corrigenda, including
 [SQL/Foundation Cor 1:2026](https://www.iso.org/standard/93691.html).

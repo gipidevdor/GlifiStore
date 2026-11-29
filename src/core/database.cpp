@@ -444,20 +444,28 @@ detail::acquire_executor(detail::DatabaseState& database) {
             auto segment = std::make_shared<detail::ColumnSegment>();
             segment->row_count = *combined;
             segment->columns.resize(table.columns.size());
+            segment->prepare_bounds(table.columns);
             return Plan{table, std::move(segment)};
         }
 
         void build_column(std::size_t column) const {
             auto& output = segment->columns[column];
             output.reserve(segment->row_count);
+            auto* bounds = segment->build_bounds(column, table.columns[column].type);
+            const auto copy_cell = [&](const Value& value) {
+                output.push_back(value);
+                if (bounds) {
+                    bounds->include(value);
+                }
+            };
             if (table.base) {
                 for (const auto& value : table.base->columns[column]) {
-                    output.push_back(value);
+                    copy_cell(value);
                 }
             }
             // Each job writes its own column while sharing immutable source rows.
             for (const auto& row : table.delta.view()) {
-                output.push_back(row.values[column]);
+                copy_cell(row.values[column]);
             }
         }
 

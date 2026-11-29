@@ -19,9 +19,29 @@
     "external_references_count": 0,
     "missing_references_count": 0
   },
+  "expected_ir": {
+    "nodes_count": 15265,
+    "kinds": {
+      "grammar": 1,
+      "definition": 1758,
+      "body": 1758,
+      "alternative": 2814,
+      "reference": 4427,
+      "delegated_alternatives": 0,
+      "optional": 837,
+      "group": 178,
+      "repeat_marker": 185,
+      "terminal": 306,
+      "keyword": 2900,
+      "json_keyword": 63,
+      "bold_text": 0,
+      "syntax_rules": 38,
+      "opaque_text": 0
+    }
+  },
   "authority": [
     "https://www.iso.org/standard/76584.html",
     "https://www.iso.org/standard/93691.html"
   ],
-  "scope": "Official grammar artifact provenance and structural inventory; no SQL conformance or complete parser generation claim."
+  "scope": "Official grammar artifact provenance, structural inventory and ordered BNF import. SQL conformance and parser generation remain open."
 }

@@ -547,6 +547,76 @@ bool selected(const sql::Expr& predicate, const Evaluation& context) {
     return std::holds_alternative<bool>(value) && std::get<bool>(value);
 }
 
+// The caller has already bound the predicate and validated parameters.
+[[nodiscard]] std::size_t excluded_base_where_work(const Table& table, const sql::Expr& predicate,
+                                                   std::span<const Value> parameters,
+                                                   const ColumnBindings* bindings) {
+    using Kind = sql::Expression::Kind;
+    constexpr std::size_t kComparisonWork = 3;
+    constexpr std::size_t kNullTestWork = 2;
+    if (!table.base || table.base->bigint_bounds.empty() || !predicate || predicate->kind != Kind::binary) {
+        return 0;
+    }
+    const auto& left = *predicate->children[0];
+    const auto& right = *predicate->children[1];
+    const bool reversed = left.kind != Kind::column;
+    const auto& column = reversed ? right : left;
+    const auto& constant = reversed ? left : right;
+    if (column.kind != Kind::column || (constant.kind != Kind::literal && constant.kind != Kind::parameter)) {
+        return 0;
+    }
+    const auto index = find_column(table, column.name, bindings);
+    if (table.columns[index].type != SqlType::bigint) {
+        return 0;
+    }
+    const auto& bounds = table.base->bigint_bounds[index];
+    const auto& value =
+        constant.kind == Kind::literal ? constant.literal : parameters[constant.parameter_index];
+    const bool is_null = std::holds_alternative<std::monostate>(value);
+    std::string_view operation = predicate->name;
+    if (!reversed && constant.kind == Kind::literal && is_null) {
+        if (operation == "is") {
+            return bounds.has_null ? 0 : kNullTestWork;
+        }
+        if (operation == "is not") {
+            return bounds.has_value ? 0 : kNullTestWork;
+        }
+    }
+    const auto* integer = std::get_if<std::int64_t>(&value);
+    if (!integer && !is_null) {
+        return 0;
+    }
+    if (reversed) {
+        if (operation == "<") {
+            operation = ">";
+        } else if (operation == "<=") {
+            operation = ">=";
+        } else if (operation == ">") {
+            operation = "<";
+        } else if (operation == ">=") {
+            operation = "<=";
+        }
+    }
+    const auto key = integer ? *integer : 0;
+    bool impossible = false;
+    if (operation == "=") {
+        impossible = key < bounds.minimum || key > bounds.maximum;
+    } else if (operation == "<>" || operation == "!=") {
+        impossible = key == bounds.minimum && key == bounds.maximum;
+    } else if (operation == "<") {
+        impossible = key <= bounds.minimum;
+    } else if (operation == "<=") {
+        impossible = key < bounds.minimum;
+    } else if (operation == ">") {
+        impossible = key >= bounds.maximum;
+    } else if (operation == ">=") {
+        impossible = key > bounds.maximum;
+    } else {
+        return 0;
+    }
+    return is_null || !bounds.has_value || impossible ? kComparisonWork : 0;
+}
+
 void validate_rows(const Table& table, const InputRows& rows) {
     const auto base_rows = rows.base_size();
     const auto row_count = core::checked_add(base_rows, rows.delta_size());
@@ -850,6 +920,18 @@ QueryResult select(const sql::Select& statement, const Table& table, std::span<c
     if (!row_count) {
         throw ExecutionFailure{row_count.error()};
     }
+    std::size_t first_row = 0;
+    if (!workers) {
+        const auto work = excluded_base_where_work(table, statement.where, parameters, bindings);
+        if (work != 0) {
+            first_row = input.base_size();
+            const auto omitted_work = core::checked_multiply(first_row, work);
+            if (!omitted_work) {
+                throw ExecutionFailure{omitted_work.error()};
+            }
+            consume_work(work_budget, *omitted_work);
+        }
+    }
     std::size_t result_bytes = 0;
     auto append = [&](const Evaluation& evaluation) {
         if (streaming && offset != 0) {
@@ -877,7 +959,7 @@ QueryResult select(const sql::Select& statement, const Table& table, std::span<c
         }
     };
     if (!aggregates && group_indices.empty()) {
-        for (std::size_t row = 0; row < *row_count; ++row) {
+        for (std::size_t row = first_row; row < *row_count; ++row) {
             const Evaluation evaluation{&table, &input, parameters, nullptr, &work_budget, row, bindings};
             if (selected(statement.where, evaluation)) {
                 append(evaluation);
@@ -907,7 +989,7 @@ QueryResult select(const sql::Select& statement, const Table& table, std::span<c
             // With no key columns the comparator never resolves this sentinel to a row.
             groups.try_emplace(kNoRow);
         }
-        for (std::size_t row = 0; row < *row_count; ++row) {
+        for (std::size_t row = first_row; row < *row_count; ++row) {
             if (selected(statement.where,
                          Evaluation{&table, &input, parameters, nullptr, &work_budget, row, bindings})) {
                 groups[row].push_back(row);

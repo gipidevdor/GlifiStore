@@ -12,6 +12,7 @@
 #include <memory>
 #include <optional>
 #include <source_location>
+#include <span>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -616,6 +617,120 @@ void parallel_consolidation() {
             "moved text retained exactly");
 }
 
+void column_statistics_pruning(const Scratch& scratch) {
+    using namespace glifistore;
+    const auto path = scratch.directory / "column-bounds.gsdb";
+    const auto read_count = [](auto& db, std::string_view predicate, std::span<const Value> parameters = {}) {
+        std::string query = "SELECT COUNT(*) FROM samples WHERE ";
+        query += predicate;
+        const QueryResult count = take(db.query(query, parameters));
+        return take(count.rows.front().get<std::int64_t>(0)).get();
+    };
+    const auto verify_mixed = [&](const Database& db) {
+        constexpr std::pair<std::string_view, std::int64_t> cases[] = {
+            {"id < 1", 0},
+            {"1 >= id", 1},
+            {"256 < id", 2},
+            {"id >= 256", 3},
+            {"score IS NULL", 65},
+            {"score IS NOT NULL", 193},
+            {"absent IS NULL", 257},
+            {"absent IS NOT NULL", 1},
+            {"category != 7", 2},
+            {"7 <> category", 2},
+            {"category = 7", 256},
+            {"score = NULL", 0},
+            {"id < -9223372036854775808", 0},
+            {"id >= 9223372036854775807", 0},
+            {"id > 255.0", 3},
+            {"amount > 1500.0", 1},
+        };
+        for (const auto& [predicate, expected] : cases) {
+            require(read_count(db, predicate) == expected, predicate);
+        }
+        const std::array<Value, 1> threshold{std::int64_t{256}};
+        const std::array<Value, 1> null{std::monostate{}};
+        require(read_count(db, "id > ?", threshold) == 2 && read_count(db, "score = ?", null) == 0,
+                "base exclusion with bound BIGINT and NULL parameters");
+        const auto ordered = take(db.query("SELECT id FROM samples WHERE 256 < id ORDER BY id DESC "
+                                           "OFFSET 1 ROW FETCH FIRST ROW ONLY"));
+        require(ordered.rows.size() == 1 &&
+                    ordered.rows.front().values == std::vector<Value>{std::int64_t{257}},
+                "pruning retains delta ordinal with ordering and row window");
+        const auto groups = take(db.query("SELECT category, COUNT(*) FROM samples "
+                                          "WHERE id > 999 GROUP BY category"));
+        require(groups.rows.empty(), "excluded base and delta leave no grouped result");
+        const auto empty = take(db.query("SELECT SUM(1 / 0), COUNT(*) FROM samples WHERE id > 999"));
+        require(empty.rows.size() == 1 &&
+                    empty.rows.front().values == std::vector<Value>{std::monostate{}, std::int64_t{0}},
+                "empty aggregate does not evaluate member errors");
+        const auto projection_error = db.query("SELECT unknown FROM samples WHERE id > 999");
+        require(!projection_error && projection_error.error().message == "unknown column: unknown",
+                "binding still rejects hidden projection");
+        const auto predicate_error = db.query("SELECT id FROM samples WHERE id = 'incompatible'");
+        require(!predicate_error &&
+                    predicate_error.error().message == "comparison requires compatible operand types",
+                "binding still rejects mismatched comparisons");
+        const auto compound = db.query("SELECT id FROM samples WHERE id > 999 AND 1 / 0 = 0");
+        require(!compound && compound.error().message == "invalid BIGINT division",
+                "compound predicate retains scalar evaluation and its error");
+    };
+
+    {
+        auto db = take(Database::open(path, DatabaseOptions{.max_workers = 4}));
+        take(db.execute("CREATE TABLE samples (id BIGINT PRIMARY KEY, score BIGINT, absent BIGINT, "
+                        "category BIGINT, amount DOUBLE) STORAGE HYBRID"));
+        std::string insert = "INSERT INTO samples VALUES ";
+        for (std::int64_t id = 1; id <= 256; ++id) {
+            if (id != 1) {
+                insert += ',';
+            }
+            insert +=
+                '(' + std::to_string(id) + ',' + (id % 4 == 0 ? "NULL" : std::to_string(id)) + ",NULL,7,1.5)";
+        }
+        take(db.execute(insert));
+        success(db.consolidate());
+        auto pinned = take(db.begin_transaction());
+        take(db.execute("INSERT INTO samples VALUES (257, 2000, 5, 8, 2000.5), (258, NULL, NULL, 8, 2.5)"));
+        verify_mixed(db);
+        require(read_count(pinned, "id > 256") == 0 && read_count(pinned, "absent IS NOT NULL") == 0,
+                "older immutable base keeps its rows and statistics");
+    }
+
+    verify_mixed(take(Database::open(path)));
+    // A worker count of one leaves the opt-in materialization path on scalar evaluation.
+    verify_mixed(
+        take(Database::open(path, DatabaseOptions{.max_workers = 1, .enable_parallel_queries = true})));
+}
+
+void pruned_where_work_budget() {
+    using namespace glifistore;
+    auto db = take(Database::open(":memory:"));
+    auto insert = [](std::size_t count, std::string_view token) {
+        std::string sql = "INSERT INTO samples VALUES ";
+        sql += token;
+        for (std::size_t row = 1; row < count; ++row) {
+            sql += ',';
+            sql += token;
+        }
+        return sql;
+    };
+    take(db.execute("CREATE TABLE samples (n BIGINT) STORAGE HYBRID"));
+    take(db.execute(insert(256, "(1)")));
+    success(db.consolidate());
+    take(db.execute(insert(2502, "(2)")));
+    std::string query = "SELECT COUNT(*)";
+    for (std::size_t column = 1; column < 3992; ++column) {
+        query += ", COUNT(*)";
+    }
+    // 3992 * 2503 aggregate units + 3 * 2758 predicate units exhaust the budget.
+    // Forgetting the 768 units for omitted base predicates would admit the query.
+    const auto result = db.query(query + " FROM samples WHERE n >= 2");
+    require(!result && result.error().code == ErrorCode::limit &&
+                result.error().message == "statement exceeds 10 million execution steps",
+            "virtual base scan consumes the ordinary WHERE work budget");
+}
+
 } // namespace
 
 int main() {
@@ -632,6 +747,8 @@ int main() {
         result_value_ownership();
         borrowed_expression_operands();
         parallel_consolidation();
+        column_statistics_pruning(scratch);
+        pruned_where_work_budget();
         std::cout << "engine tests passed\n";
         return 0;
     } catch (const std::exception& error) {

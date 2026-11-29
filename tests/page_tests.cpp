@@ -1,14 +1,17 @@
 #include "glifistore/storage/buffer_pool.hpp"
 #include "glifistore/storage/page_file.hpp"
+#include "storage/index/leaf_page.hpp"
 
 #include <algorithm>
 #include <array>
 #include <chrono>
 #include <cstddef>
+#include <cstdint>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <map>
 #include <optional>
 #include <span>
 #include <stdexcept>
@@ -23,6 +26,15 @@ using glifistore::ErrorCode;
 using glifistore::storage::BufferPool;
 using glifistore::storage::PageFile;
 using glifistore::storage::PagePin;
+using glifistore::storage::detail::erase_index_leaf;
+using glifistore::storage::detail::IndexLeafBalance;
+using glifistore::storage::detail::IndexLeafEntry;
+using glifistore::storage::detail::IndexLeafView;
+using glifistore::storage::detail::initialize_index_leaf;
+using glifistore::storage::detail::insert_index_leaf;
+using glifistore::storage::detail::insert_split_index_leaf;
+using glifistore::storage::detail::max_index_key_bytes;
+using glifistore::storage::detail::rebalance_index_leaves;
 
 void require(bool condition, std::string_view message) {
     if (!condition) {
@@ -321,6 +333,240 @@ void corrupt_page_and_metadata_fail_closed(const Scratch& scratch) {
             "both invalid metadata roots reject open");
 }
 
+void index_leaf_golden_and_corruption() {
+    std::vector<std::byte> page(4096);
+    constexpr auto next = UINT64_C(0x0807060504030201);
+    constexpr auto first_record = UINT64_C(0x0102030405060708);
+    const std::array first_key{std::byte{1}, std::byte{0x80}};
+    const std::array prefix{std::byte{1}};
+    const std::array last_key{std::byte{0xff}};
+    success(initialize_index_leaf(page, next));
+    success(insert_index_leaf(page, {last_key, 1}));
+    success(insert_index_leaf(page, {first_key, first_record}));
+    std::vector<std::byte> golden(page.size());
+    const std::array header{0x47, 0x53, 0x4c, 0x31, 2, 0, 0xe9, 0x0f, 1,    2,
+                            3,    4,    5,    6,    7, 8, 0xe9, 0x0f, 0xf5, 0x0f};
+    const std::array cells{2, 0, 8, 7, 6, 5, 4, 3, 2, 1, 1, 0x80, 1, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0xff};
+    for (std::size_t index = 0; index < header.size(); ++index) {
+        golden[index] = static_cast<std::byte>(header[index]);
+    }
+    for (std::size_t index = 0; index < cells.size(); ++index) {
+        golden[golden.size() - cells.size() + index] = static_cast<std::byte>(cells[index]);
+    }
+    require(page == golden, "slotted leaf has the exact canonical little-endian bytes");
+    {
+        const auto view = take(IndexLeafView::open(page));
+        require(view.next_page() == next && view.size() == 2 && view.used_bytes() == 27 &&
+                    view.find(first_key) == first_record && view.find(last_key) == 1 &&
+                    view.lower_bound(prefix) == 0 && !view.find(prefix),
+                "checked view handles unsigned order, proper prefix and record bytes");
+    }
+
+    const auto require_rejection = [&](std::size_t offset, std::byte invalid) {
+        auto corrupt = golden;
+        corrupt[offset] = invalid;
+        const auto view = IndexLeafView::open(corrupt);
+        require(!view && view.error().code == ErrorCode::corruption, "reject a malformed leaf");
+        const auto prior = corrupt;
+        const auto insert = insert_index_leaf(corrupt, {prefix, 1});
+        const auto erase = erase_index_leaf(corrupt, first_key);
+        require(!insert && !erase && corrupt == prior, "rejected mutations keep malformed page bytes");
+    };
+    require_rejection(0, std::byte{0});
+    require_rejection(5, std::byte{0xff});
+    require_rejection(7, std::byte{0xff});
+    require_rejection(16, std::byte{0xf5});
+    require_rejection(18, std::byte{0xe9});
+    require_rejection(20, std::byte{1});
+    require_rejection(page.size() - cells.size(), std::byte{0});
+    require_rejection(page.size() - cells.size() + 1, std::byte{0xff});
+    require_rejection(page.size() - 9, std::byte{0});
+    require_rejection(page.size() - 1, std::byte{0});
+    const auto truncated = IndexLeafView::open(std::span{page}.first(page.size() - 1));
+    require(!truncated && truncated.error().code == ErrorCode::invalid_argument,
+            "reject unsupported truncated geometry");
+}
+
+void index_leaf_ordered_mutations() {
+    using Key = std::array<std::byte, 2>;
+    for (const std::size_t size : {4096U, 8192U, 16384U, 32768U}) {
+        std::vector<std::byte> page(size);
+        success(initialize_index_leaf(page, 42));
+        const auto empty = page;
+        std::map<Key, std::uint64_t> reference;
+        for (std::size_t step = 0; step < 300; ++step) {
+            const auto code = (step * 73) % 97;
+            const Key key{static_cast<std::byte>(code * 37 % 256), static_cast<std::byte>(code)};
+            if (step % 5 < 3) {
+                const auto [unused, added] = reference.emplace(key, code + 1);
+                const auto before = page;
+                const auto inserted = insert_index_leaf(page, {key, code + 1});
+                require(added ? inserted.has_value()
+                              : !inserted && inserted.error().code == ErrorCode::constraint && page == before,
+                        "insert and duplicate rejection match the ordered reference");
+            } else {
+                const auto before = page;
+                const auto expected = reference.erase(key) != 0;
+                require(take(erase_index_leaf(page, key)) == expected && (expected || page == before),
+                        "erase and absent-key no-op match the ordered reference");
+            }
+            const auto checked = take(IndexLeafView::open(page));
+            require(checked.size() == reference.size() && checked.next_page() == 42,
+                    "ordered mutations maintain count and sibling link");
+            std::size_t index = 0;
+            for (const auto& [key_value, record] : reference) {
+                const auto actual = checked[index++];
+                require(std::ranges::equal(actual.key, key_value) && actual.record_id == record &&
+                            checked.find(key_value) == record,
+                        "ordered page equality and binary search match the reference");
+            }
+        }
+        for (const auto& [key, record] : reference) {
+            require(take(erase_index_leaf(page, key)), "erase every remaining key");
+        }
+        require(page == empty, "erasing all keys reconstructs exact empty encoding");
+    }
+}
+
+std::vector<std::byte> full_width_index_key(std::size_t page_bytes, unsigned first) {
+    auto key = std::vector<std::byte>(max_index_key_bytes(page_bytes), std::byte{0x9c});
+    key.front() = static_cast<std::byte>(first);
+    return key;
+}
+
+void index_leaf_split_redistribute_merge() {
+    std::vector<std::byte> left(4096);
+    std::vector<std::byte> right(left.size(), std::byte{0x75});
+    constexpr glifistore::storage::PageId right_id = 2;
+    constexpr glifistore::storage::PageId last_id = 3;
+    success(initialize_index_leaf(left, last_id));
+    const auto empty = left;
+    const auto untouched = right;
+    const auto middle = full_width_index_key(left.size(), 37);
+    const auto no_split = insert_split_index_leaf(left, right, right_id, {middle, 37});
+    require(!no_split && no_split.error().code == ErrorCode::limit && left == empty && right == untouched,
+            "an empty leaf cannot split one entry across nonempty outputs");
+    for (const unsigned key : {64U, 48U, 32U, 16U}) {
+        success(insert_index_leaf(left, {full_width_index_key(left.size(), key), key}));
+    }
+    const auto full = left;
+    require(take(IndexLeafView::open(left)).used_bytes() == left.size() - 16,
+            "four shared maximum key widths exactly fill a page");
+    const auto no_space = insert_index_leaf(left, {middle, 37});
+    const auto oversized = insert_index_leaf(left, {std::vector<std::byte>(middle.size() + 1), 1});
+    const auto overlap = insert_split_index_leaf(left, left, right_id, {middle, 37});
+    const auto duplicate =
+        insert_split_index_leaf(left, right, right_id, {full_width_index_key(left.size(), 32), 9});
+    require(!no_space && no_space.error().code == ErrorCode::limit && !oversized &&
+                oversized.error().code == ErrorCode::limit && !overlap &&
+                overlap.error().code == ErrorCode::invalid_argument && !duplicate &&
+                duplicate.error().code == ErrorCode::constraint && left == full && right == untouched,
+            "full, overlong, aliased and duplicate admission preserve both destinations");
+
+    success(insert_split_index_leaf(left, right, right_id, {middle, 37}));
+    {
+        const auto first = take(IndexLeafView::open(left));
+        const auto second = take(IndexLeafView::open(right));
+        require(first.size() == 2 && second.size() == 3 && first.next_page() == right_id &&
+                    second.next_page() == last_id && second[0].record_id == 37,
+                "split picks the first equal-balance cut and links both sorted pages");
+    }
+
+    for (const unsigned key : {8U, 24U}) {
+        success(insert_index_leaf(left, {full_width_index_key(left.size(), key), key}));
+    }
+    const auto left_before = left;
+    const auto right_before = right;
+    const auto not_adjacent = rebalance_index_leaves(left, right, last_id);
+    require(!not_adjacent && not_adjacent.error().code == ErrorCode::invalid_argument &&
+                left == left_before && right == right_before,
+            "rebalance rejects an invalid successor identity without changing the pair");
+    require(take(rebalance_index_leaves(left, right, right_id)) == IndexLeafBalance::redistributed,
+            "combined entries larger than a page require redistribution");
+    {
+        const auto first = take(IndexLeafView::open(left));
+        const auto second = take(IndexLeafView::open(right));
+        require(first.size() == 3 && second.size() == 4 && first.next_page() == right_id &&
+                    second.next_page() == last_id && second[0].record_id == 32 &&
+                    second.find(full_width_index_key(left.size(), 32)) == 32,
+                "redistribution moves the separator with its record and preserves links");
+    }
+
+    require(take(erase_index_leaf(left, full_width_index_key(left.size(), 8))) &&
+                take(erase_index_leaf(left, full_width_index_key(left.size(), 16))) &&
+                take(erase_index_leaf(right, full_width_index_key(right.size(), 64))),
+            "erase entries across both leaves");
+    require(take(rebalance_index_leaves(left, right, right_id)) == IndexLeafBalance::merged,
+            "combined exact-capacity leaves merge");
+    const auto merged = take(IndexLeafView::open(left));
+    const auto retired = take(IndexLeafView::open(right));
+    require(merged.next_page() == last_id && merged.size() == 4 && retired.size() == 0 &&
+                retired.next_page() == 0 && merged[0].record_id == 24 && merged[1].record_id == 32 &&
+                merged[2].record_id == 37 && merged[3].record_id == 48,
+            "merge preserves sorted records, bypasses its sibling and empties the retired frame");
+}
+
+void index_leaf_split_balances_bytes() {
+    for (const std::size_t size : {4096U, 8192U, 16384U, 32768U}) {
+        std::vector<std::byte> left(size);
+        std::vector<std::byte> right(size);
+        success(initialize_index_leaf(left));
+        for (const unsigned key : {0x10U, 0x20U, 0x60U}) {
+            success(insert_index_leaf(left, {full_width_index_key(size, key), key}));
+        }
+        for (const auto key : {std::byte{0x30}, std::byte{0x50}}) {
+            const std::array bytes{key};
+            success(insert_index_leaf(left, {bytes, std::to_integer<unsigned>(key)}));
+        }
+        const std::array key{std::byte{0x40}};
+        success(insert_split_index_leaf(left, right, 2, {key, 0x40}));
+        const auto first = take(IndexLeafView::open(left));
+        const auto second = take(IndexLeafView::open(right));
+        const auto quarter = (size - 16) / 4;
+        require(first.used_bytes() == 2 * quarter && second.used_bytes() == quarter + 39 &&
+                    first.size() == 2 && second.size() == 4 && second[0].record_id == 0x30 &&
+                    second.find(key) == 0x40,
+                "split balances variable bytes instead of balancing only slot counts");
+    }
+}
+
+void index_leaves_reopen_through_pager(const Scratch& scratch) {
+    const auto path = scratch.directory / "index-leaves.pages";
+    constexpr std::uint32_t size = 4096;
+    auto file = take(PageFile::open(path, size, 2));
+    const auto left = take(file->allocate());
+    const auto right = take(file->allocate());
+    auto pool = take(BufferPool::create(file, 2));
+    {
+        auto first = take(pool->pin(left));
+        auto second = take(pool->pin(right));
+        auto left_bytes = first.mutable_bytes();
+        const auto right_bytes = second.mutable_bytes();
+        success(initialize_index_leaf(left_bytes));
+        for (const unsigned key : {5U, 10U, 15U, 20U}) {
+            success(insert_index_leaf(left_bytes, {full_width_index_key(size, key), key}));
+        }
+        success(
+            insert_split_index_leaf(left_bytes, right_bytes, right, {full_width_index_key(size, 25), 25}));
+    }
+    success(pool->flush());
+    pool.reset();
+    file.reset();
+    file = take(PageFile::open(path, size, 2));
+    pool = take(BufferPool::create(file, 2));
+    const auto first_pin = take(pool->pin(left));
+    const auto first = take(IndexLeafView::open(first_pin.bytes()));
+    const auto second_pin = take(pool->pin(first.next_page()));
+    const auto second = take(IndexLeafView::open(second_pin.bytes()));
+    require(first.next_page() == right && second.next_page() == 0 &&
+                first.find(full_width_index_key(size, 5)) == 5 &&
+                first.find(full_width_index_key(size, 10)) == 10 &&
+                second.find(full_width_index_key(size, 15)) == 15 &&
+                second.find(full_width_index_key(size, 20)) == 20 &&
+                second.find(full_width_index_key(size, 25)) == 25 && first.size() + second.size() == 5,
+            "pin-owned checked leaves preserve split entries and successor across explicit pager reopen");
+}
+
 } // namespace
 
 int main() {
@@ -332,6 +578,11 @@ int main() {
         corrupt_staged_read_preserves_disk_victim(scratch);
         corrupt_header_preserves_borrowed_buffer(scratch);
         corrupt_page_and_metadata_fail_closed(scratch);
+        index_leaf_golden_and_corruption();
+        index_leaf_ordered_mutations();
+        index_leaf_split_redistribute_merge();
+        index_leaf_split_balances_bytes();
+        index_leaves_reopen_through_pager(scratch);
         std::cout << "page and buffer tests passed\n";
         return 0;
     } catch (const std::exception& exception) {

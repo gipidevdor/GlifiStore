@@ -89,6 +89,35 @@ void round_trip() {
     require(!decode_catalog(bad_magic), "unknown catalog format accepted");
 }
 
+void column_bounds_are_derived() {
+    using namespace glifistore;
+    using namespace glifistore::detail;
+    CatalogState original;
+    auto& table = original.tables["bounds"];
+    table.columns = {{"n", SqlType::bigint}, {"absent", SqlType::bigint}, {"label", SqlType::text}};
+    auto base = std::make_shared<ColumnSegment>();
+    base->row_count = 256;
+    base->columns.resize(table.columns.size(), std::vector<Value>(base->row_count));
+    base->columns[0].front() = std::numeric_limits<std::int64_t>::min();
+    base->columns[0].back() = std::numeric_limits<std::int64_t>::max();
+    base->columns[2].front() = std::string{"retained"};
+    table.base = std::move(base);
+
+    const auto payload = encode_catalog(original);
+    require(payload.has_value(), "encode raw base without statistics");
+    const auto decoded = decode_catalog(*payload);
+    require(decoded.has_value(), "decode typed base and derive statistics");
+    const auto& bounds = decoded->tables.at("bounds").base->bigint_bounds;
+    require(bounds.size() == table.columns.size() && bounds[0].has_value && bounds[0].has_null &&
+                bounds[0].minimum == std::numeric_limits<std::int64_t>::min() &&
+                bounds[0].maximum == std::numeric_limits<std::int64_t>::max() && bounds[1].has_null &&
+                !bounds[1].has_value && !bounds[2].has_value && !bounds[2].has_null,
+            "decoder distinguishes BIGINT endpoints, all NULLs and ineligible columns");
+    const auto reencoded = encode_catalog(*decoded);
+    require(reencoded.has_value() && *reencoded == *payload,
+            "derived statistics do not change canonical v2 bytes");
+}
+
 void golden_catalog_bytes_and_segment_bounds() {
     using namespace glifistore;
     using namespace glifistore::detail;
@@ -671,6 +700,7 @@ void shared_delta_row_blocks() {
 int main() {
     try {
         round_trip();
+        column_bounds_are_derived();
         golden_catalog_bytes_and_segment_bounds();
         malformed_state();
         count_only_validation();

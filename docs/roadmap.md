@@ -23,11 +23,23 @@ are acceptance work across the phases, not substitutes for conformance.
 | 09 Optimization | macOS-first profiling, cache locality, measured kernels and future SIMD dispatch | Native macOS measurements, reference/fallback equivalence, ISA matrices and fair SQLite/DuckDB comparisons |
 | 10 Distribution | Stable C++ API, CLI, compatibility and platform packaging | Consumer builds, upgrade/reopen matrix and release gates |
 
-The executable baseline crosses parts of Foundation, SQL and Transactions to test
-integration early. It does not close those phases. Whole-catalog copying, table-level
-conflict detection and snapshot serialization are temporary implementations with explicit
-scaling limits. The pager, B+Tree, record-level MVCC, compression, cost optimizer,
-SIMD and AUTO policy remain separate work.
+The executable baseline integrates parts of Foundation, SQL and Transactions.
+Table-level conflict detection, catalog metadata copying and snapshot serialization
+still impose scaling limits. Paged SQL records, transactional indexes, record-level MVCC,
+compression, a cost optimizer, query SIMD and AUTO policy remain open.
+
+## Completed implementation steps
+
+| Phase | Implemented scope | Next dependency |
+| --- | --- | --- |
+| 02 Storage | Canonical [slotted leaf pages](spec/models/index-leaf-page.md) with lookup, insertion, erasure, split and adjacent redistribution or merge | Record encoding and a tree update authority for parent changes and page retirement |
+| 02 Storage | [Internal branch pages](spec/models/index-branch-page.md) with lower-fence routing, deterministic split promotion and bounded lookup from a root using one buffer pin | Transactional root publication with the existing WAL and SQL catalog |
+| 03 SQL frontend | [Structural IR](spec/models/official-grammar-ir.md) import from the pinned SQL/Foundation grammar with provenance and byte-reproducible output | Semantic lowering, reviewed corrigendum mapping and generation equivalence |
+| 06 Columns | Immutable [BIGINT bounds and null presence](spec/models/column-statistics-pruning.md) with conservative whole-base pruning on the borrowed SELECT path | Multi-segment pruning, compression and scalar/vector equivalence |
+
+The index pages compose with the independent Foundation pager. The SQL engine
+still reads through the v2 catalog snapshot. The steps above leave the full
+phase acceptance criteria and release gates open.
 
 No Python/Rust/C bindings are planned in this C++23-only baseline. A later request
 for additional language interfaces would need an explicit scope decision.
@@ -49,9 +61,9 @@ execution or qualification obligations.
 An optimized default must preserve reference results, NULL/overflow/error behavior
 and the `.gsdb`/WAL representation, then show a measured benefit on the declared
 macOS workload. Retain compiler/SDK/ISA, resource limits and raw samples. Do not
-silently use a local CPU model, `-march=native` or fast-math. Hardware-accelerated CRC, SIMD
-and runtime CPU feature dispatch remain planned; the platform extraction supplies
-neither those kernels nor a speedup claim.
+silently use a local CPU model, `-march=native` or fast-math. CRC32C compile-time
+selection has local ARM64 equivalence and measurement evidence. Query SIMD
+and runtime CPU feature dispatch remain planned.
 
 ## SQLite capacity and performance baseline
 

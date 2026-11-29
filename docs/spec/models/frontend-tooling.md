@@ -384,18 +384,20 @@ and same-input [generation comparison](../../../cmake/CheckGrammarGeneration.cma
 Identical bytes in that controlled comparison do not prove reproducible binaries
 or deterministic arbitrary SQL/concurrent execution.
 
-## TL-ISO: official grammar structural audit [I]
+## TL-ISO: official grammar structural audit and import [I]
 
 Authority: [`Reader`/`report`](../../../tools/sql_grammar_audit/main.cpp),
 [source manifest check](../../../cmake/VerifySqlGrammar.cmake),
-[repeated audit](../../../cmake/AuditSqlGrammar.cmake).
+[repeated generation](../../../cmake/AuditSqlGrammar.cmake),
+[structural IR model](official-grammar-ir.md).
 
 `Q = {arguments, read, utf8, prolog, inert_doctype, element, attribute, text,
 inventory, report, accepted, rejected, usage}`, `Q0 = {arguments}`.
 `D` contains input/offset, element stack, node count, attributes and sorted
-definition/reference/semantic-marker inventories. `Modes = {self_test, audit}`;
-`Out` is exit 0/report, exit 1/error, or exit 2/usage. Reader failures use exceptions
-contained by the process entry point.
+definition/reference/semantic-marker inventories. `Modes = {self_test, audit, import}`;
+`Out` is exit 0 with the selected artifact or test result, exit 1/error, or
+exit 2/usage. Reader failures use exceptions contained by the process entry point.
+Import mode also records a typed structure of ordered nodes with source spans.
 
 `read -> utf8 -> prolog -> [inert_doctype] -> element <-> attribute/text/inventory
 -> report -> accepted` is the normal audit relation. Guards reject invalid UTF-8/
@@ -413,7 +415,8 @@ semantic-rule markers; it does not erase or claim to implement their meaning.
 `parser_generation_ready` is always false in the report.
 **TL-ISO-3.** Standalone audit success authenticates no source. The CMake wrapper
 first compares the reviewed artifact name, length and SHA-256 with the pinned
-manifest, then requires two identical audit reports and selected expected counts.
+manifest, then reproduces both audit and IR bytes in independent directories
+and checks their inventories.
 Neither source authentication nor inventory reproducibility establishes SQL
 semantics, corrigendum application or runtime parser equivalence.
 

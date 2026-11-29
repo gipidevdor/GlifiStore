@@ -1,12 +1,14 @@
-#include <algorithm>
 #include <array>
 #include <charconv>
 #include <cstddef>
 #include <cstdint>
 #include <fstream>
 #include <iostream>
+#include <locale>
 #include <map>
+#include <optional>
 #include <set>
+#include <span>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -120,11 +122,68 @@ struct Inventory {
 
 using Attributes = std::map<std::string, std::string>;
 
+enum class NodeKind : std::size_t {
+    grammar,
+    definition,
+    body,
+    alternative,
+    reference,
+    delegated_alternatives,
+    optional,
+    group,
+    repeat_marker,
+    terminal,
+    keyword,
+    json_keyword,
+    bold_text,
+    syntax_rules,
+    opaque_text,
+};
+
+constexpr auto kVocabulary = std::to_array<std::pair<std::string_view, std::string_view>>({
+    {"grammar", "grammar"},
+    {"BNFdef", "definition"},
+    {"rhs", "body"},
+    {"alt", "alternative"},
+    {"BNF", "reference"},
+    {"allAltsFrom", "delegated_alternatives"},
+    {"opt", "optional"},
+    {"group", "group"},
+    {"repeat", "repeat_marker"},
+    {"terminalsymbol", "terminal"},
+    {"kw", "keyword"},
+    {"sjkw", "json_keyword"},
+    {"bold", "bold_text"},
+    {"seeTheRules", "syntax_rules"},
+    {"", "opaque_text"},
+});
+
+static_assert(kVocabulary.size() == static_cast<std::size_t>(NodeKind::opaque_text) + 1);
+
+std::optional<NodeKind> node_kind(std::string_view tag) {
+    for (std::size_t ordinal = 0; ordinal < kVocabulary.size() - 1; ++ordinal) {
+        if (kVocabulary[ordinal].first == tag) {
+            return static_cast<NodeKind>(ordinal);
+        }
+    }
+    return std::nullopt;
+}
+
+struct Node {
+    NodeKind kind;
+    std::size_t parent;
+    std::size_t begin;
+    std::size_t end;
+    Attributes attributes;
+    std::string text;
+};
+
 /// This is a bounded reader for the ISO artifact vocabulary, not a general XML/DTD processor.
 /// DTD declarations never alter parsing rules and no resource resolver or entity table exists.
 class Reader {
   public:
-    explicit Reader(std::string_view input) : input_(input) {
+    explicit Reader(std::string_view input, std::vector<Node>* structure = nullptr)
+        : input_(input), structure_(structure) {
         if (input.size() > kMaximumInputBytes) {
             fail("XML input exceeds 1 MiB limit");
         }
@@ -146,7 +205,7 @@ class Reader {
         if (!starts("<grammar") || (offset_ + 8 < input_.size() && name_part(input_[offset_ + 8]))) {
             fail("expected grammar document element");
         }
-        element({}, {}, 0);
+        element({}, {}, 0, 0);
         miscellaneous();
         if (offset_ != input_.size()) {
             fail("unexpected trailing XML input");
@@ -338,20 +397,13 @@ class Reader {
         }
     }
 
-    static bool known_element(std::string_view tag) {
-        constexpr std::array tags = {"grammar",     "BNFdef", "rhs",   "alt",        "BNF",
-                                     "allAltsFrom", "opt",    "group", "repeat",     "terminalsymbol",
-                                     "kw",          "sjkw",   "bold",  "seeTheRules"};
-        return std::ranges::any_of(tags, [&](std::string_view known) { return known == tag; });
-    }
-
     void dtd_declaration(std::string_view prefix) {
         require(prefix);
         if (!space()) {
             fail("invalid internal DTD declaration");
         }
         const auto tag = name();
-        if (!known_element(tag) || !dtd_declarations_.emplace(std::string(prefix), tag).second) {
+        if (!node_kind(tag) || !dtd_declarations_.emplace(std::string(prefix), tag).second) {
             fail("unknown or repeated internal DTD vocabulary declaration");
         }
         char quoted = 0;
@@ -499,8 +551,11 @@ class Reader {
         }
     }
 
-    void text(std::string_view tag) {
+    void text(std::string_view tag, NodeKind kind, std::size_t parent) {
         const auto begin = offset_;
+        const bool lexical = kind == NodeKind::terminal || kind == NodeKind::keyword ||
+                             kind == NodeKind::json_keyword || kind == NodeKind::bold_text;
+        std::string decoded;
         bool nonwhitespace = false;
         while (offset_ < input_.size() && input_[offset_] != '<') {
             if (starts("]]>")) {
@@ -511,9 +566,18 @@ class Reader {
                 const bool whitespace =
                     codepoint == 9 || codepoint == 10 || codepoint == 13 || codepoint == 32;
                 nonwhitespace = !whitespace || nonwhitespace;
+                if (structure_) {
+                    append_utf8(decoded, codepoint);
+                }
             } else {
-                nonwhitespace = !xml_space(input_[offset_]) || nonwhitespace;
-                ++offset_;
+                const auto character = input_[offset_++];
+                nonwhitespace = !xml_space(character) || nonwhitespace;
+                if (structure_) {
+                    decoded += character == '\r' ? '\n' : character;
+                    if (character == '\r') {
+                        static_cast<void>(take("\n"));
+                    }
+                }
             }
         }
         if (empty_element(tag) && offset_ != begin) {
@@ -522,19 +586,33 @@ class Reader {
         if ((tag == "grammar" || tag == "BNFdef" || tag == "rhs") && nonwhitespace) {
             fail("unexpected character data in structural artifact element");
         }
+        if (structure_) {
+            if (lexical) {
+                (*structure_)[parent].text += decoded;
+            } else if (nonwhitespace) {
+                structure_->push_back(
+                    {NodeKind::opaque_text, parent, begin, offset_, {}, std::move(decoded)});
+            }
+        }
     }
 
-    void element(std::string_view parent, std::string_view owner, std::size_t depth) {
+    void element(std::string_view parent, std::string_view owner, std::size_t depth, std::size_t parent_id) {
         if (depth >= kMaximumDepth || ++nodes_ > kMaximumNodes) {
             fail("XML node or nesting limit exceeded");
         }
+        const auto begin = offset_;
         require("<");
         const auto tag = name();
-        if (!known_element(tag) || !child_allowed(parent, tag)) {
+        const auto kind = node_kind(tag);
+        if (!kind || !child_allowed(parent, tag)) {
             fail("unknown or misplaced ISO grammar vocabulary element");
         }
-        const auto values = attributes(">");
+        auto values = attributes(">");
         inventory(tag, values, owner);
+        const auto ordinal = structure_ ? structure_->size() : 0;
+        if (structure_) {
+            structure_->push_back({*kind, parent_id, begin, 0, {}, {}});
+        }
         if (tag == "BNFdef") {
             owner = values.at("name");
         }
@@ -554,16 +632,21 @@ class Reader {
                     comment();
                 } else if (starts("<")) {
                     ++children;
-                    element(tag, owner, depth + 1);
+                    element(tag, owner, depth + 1, ordinal);
                 } else if (offset_ == input_.size()) {
                     fail("unterminated XML element");
                 } else {
-                    text(tag);
+                    text(tag, *kind, ordinal);
                 }
             }
         }
         if (tag == "BNFdef" && children != 1) {
             fail("BNFdef must contain exactly one rhs element");
+        }
+        if (structure_) {
+            auto& node = (*structure_)[ordinal];
+            node.end = offset_;
+            node.attributes = std::move(values);
         }
     }
 
@@ -572,6 +655,7 @@ class Reader {
     std::size_t nodes_ = 0;
     std::set<std::pair<std::string, std::string>> dtd_declarations_;
     Inventory inventory_;
+    std::vector<Node>* structure_;
 };
 
 std::string json_string(std::string_view value) {
@@ -594,9 +678,13 @@ std::string json_string(std::string_view value) {
     return result;
 }
 
-bool external(const Reference& reference) {
-    return (!reference.part.empty() && reference.part != "2") ||
-           (!reference.standard.empty() && reference.standard != "9075");
+bool external(std::string_view part, std::string_view standard) {
+    return (!part.empty() && part != "2") || (!standard.empty() && standard != "9075");
+}
+
+std::string_view attribute(const Attributes& values, const std::string& name) {
+    const auto found = values.find(name);
+    return found != values.end() ? std::string_view(found->second) : std::string_view{};
 }
 
 void name_counts(std::ostream& output, const std::map<std::string, std::size_t>& counts) {
@@ -631,7 +719,7 @@ std::string report(const Inventory& inventory) {
     std::map<std::string, std::size_t> missing;
     std::map<Reference, std::size_t> external_references;
     for (const auto& [reference, occurrences] : inventory.references) {
-        if (external(reference)) {
+        if (external(reference.part, reference.standard)) {
             external_count += occurrences;
             external_references.emplace(reference, occurrences);
         } else {
@@ -671,6 +759,60 @@ std::string report(const Inventory& inventory) {
     return output.str();
 }
 
+void write_ir(std::ostream& output, std::span<const Node> nodes, const Inventory& inventory,
+              std::size_t source_bytes) {
+    output.imbue(std::locale::classic());
+    std::array<std::size_t, kVocabulary.size()> counts{};
+    for (const auto& node : nodes) {
+        ++counts[static_cast<std::size_t>(node.kind)];
+    }
+    output << "{\"record\":\"header\",\"format_version\":1,\"ir_scope\":\"ordered_bnf_structure\","
+              "\"vocabulary_baseline\":\"ISO/IEC 9075-2:2023\","
+              "\"source_authentication\":\"external_pinned_manifest_required\","
+              "\"source_bytes\":"
+           << source_bytes << ",\"nodes_count\":" << nodes.size()
+           << ",\"parser_generation_ready\":false,"
+              "\"readiness_obligations\":[\"normative_semantics_not_encoded\","
+              "\"grammar_lowering_not_verified\",\"corrigendum_application_not_verified\"],\"kinds\":{";
+    for (std::size_t key = 0; key < kVocabulary.size(); ++key) {
+        output << (key == 0 ? "" : ",") << json_string(kVocabulary[key].second) << ':' << counts[key];
+    }
+    output << "}}\n";
+    for (std::size_t ordinal = 0; ordinal < nodes.size(); ++ordinal) {
+        const auto& node = nodes[ordinal];
+        output << "{\"record\":\"node\",\"id\":" << ordinal
+               << ",\"kind\":" << json_string(kVocabulary[static_cast<std::size_t>(node.kind)].second)
+               << ",\"parent\":";
+        if (ordinal == 0) {
+            output << "null";
+        } else {
+            output << node.parent;
+        }
+        output << ",\"begin\":" << node.begin << ",\"end\":" << node.end;
+        if (!node.attributes.empty()) {
+            output << ",\"attributes\":{";
+            bool first = true;
+            for (const auto& [name, value] : node.attributes) {
+                output << (first ? "" : ",") << json_string(name) << ':' << json_string(value);
+                first = false;
+            }
+            output << '}';
+        }
+        if (node.kind == NodeKind::reference) {
+            const auto part = attribute(node.attributes, "part");
+            const auto standard = attribute(node.attributes, "standard");
+            const auto resolution = external(part, standard)                                     ? "external"
+                                    : inventory.definitions.contains(node.attributes.at("name")) ? "local"
+                                                                                                 : "missing";
+            output << ",\"resolution\":" << json_string(resolution);
+        }
+        if (!node.text.empty()) {
+            output << ",\"text\":" << json_string(node.text);
+        }
+        output << "}\n";
+    }
+}
+
 std::string read_file(const char* path) {
     std::ifstream input(path, std::ios::binary);
     if (!input) {
@@ -699,7 +841,64 @@ std::string document(std::string_view body) {
     return "<grammar><BNFdef name=\"root\"><rhs>" + std::string(body) + "</rhs></BNFdef></grammar>";
 }
 
+void ir_self_test() {
+    const auto input = document("<alt><group><opt><kw>A</kw></opt><repeat/>"
+                                "<terminalsymbol unicode=\"0026\">&amp;&#x3a9;\r\n &#13;</terminalsymbol>"
+                                "<sjkw>key<!--layout-->value</sjkw><BNF name=\"root\"/>"
+                                "<BNF name=\"remote\" part=\"14\"/><BNF name=\"absent\"/></group>"
+                                "opaque &lt; <bold>constraint</bold><allAltsFrom part=\"16\"/></alt>"
+                                "<seeTheRules/>");
+    std::vector<Node> nodes;
+    const auto inventory = Reader(input, &nodes).parse();
+    using enum NodeKind;
+    constexpr std::array expected = {
+        std::pair{grammar, 0U},      std::pair{definition, 0U},
+        std::pair{body, 1U},         std::pair{alternative, 2U},
+        std::pair{group, 3U},        std::pair{optional, 4U},
+        std::pair{keyword, 5U},      std::pair{repeat_marker, 4U},
+        std::pair{terminal, 4U},     std::pair{json_keyword, 4U},
+        std::pair{reference, 4U},    std::pair{reference, 4U},
+        std::pair{reference, 4U},    std::pair{opaque_text, 3U},
+        std::pair{bold_text, 3U},    std::pair{delegated_alternatives, 3U},
+        std::pair{syntax_rules, 2U},
+    };
+    check(nodes.size() == expected.size(), "structural IR omitted or duplicated a fixture node");
+    for (std::size_t ordinal = 0; ordinal < nodes.size(); ++ordinal) {
+        const auto& node = nodes[ordinal];
+        const auto [kind, parent] = expected[ordinal];
+        check(node.kind == kind && node.parent == parent && node.begin < node.end,
+              "structural IR nesting or node kind differs from the fixture");
+        check(ordinal == 0 ? node.begin == 0 && node.end == input.size()
+                           : node.parent < ordinal && nodes[node.parent].begin < node.begin &&
+                                 node.end < nodes[node.parent].end && nodes[ordinal - 1].begin < node.begin,
+              "structural IR source spans or ordering are invalid");
+    }
+    check(nodes[6].text == "A" && nodes[8].text == "&\xce\xa9\n \r" && nodes[9].text == "keyvalue" &&
+              nodes[13].text == "opaque < " && nodes[14].text == "constraint" &&
+              nodes[8].attributes.at("unicode") == "0026",
+          "structural IR lost literal decodes or an opaque textual obligation");
+    check(input.substr(nodes[7].begin, nodes[7].end - nodes[7].begin) == "<repeat/>" &&
+              input.substr(nodes[13].begin, nodes[13].end - nodes[13].begin) == "opaque &lt; ",
+          "structural IR did not retain the source range of an interpreted construct");
+    std::ostringstream output;
+    write_ir(output, nodes, inventory, input.size());
+    const auto encoded = output.str();
+    check(encoded.find("\"parent\":null,\"begin\":0") != std::string::npos &&
+              encoded.find("\"unicode\":\"0026\"},\"text\":\"&\xce\xa9\\u000a \\u000d\"") !=
+                  std::string::npos &&
+              encoded.find("\"attributes\":{\"name\":\"root\"},\"resolution\":\"local\"") !=
+                  std::string::npos &&
+              encoded.find(
+                  "\"attributes\":{\"name\":\"remote\",\"part\":\"14\"},\"resolution\":\"external\"") !=
+                  std::string::npos &&
+              encoded.find("\"attributes\":{\"name\":\"absent\"},\"resolution\":\"missing\"") !=
+                  std::string::npos,
+          "serialized IR lost provenance or a reference resolution");
+    check(report(inventory) == report(Reader(input).parse()), "IR recording changed the structural audit");
+}
+
 void self_test() {
+    ir_self_test();
     const auto input = document("<BNF name=\"root\"/><BNF name=\"absent\"/><BNF name=\"remote\" part=\"14\"/>"
                                 "<seeTheRules/><alt><allAltsFrom part=\"16\"/></alt>");
     const auto inventory = Reader(input).parse();
@@ -799,16 +998,25 @@ int main(int argc, char** argv) {
             std::cout << "SQL grammar artifact audit regressions passed\n";
             return 0;
         }
-        if (argc != 2) {
-            std::cerr << "usage: glifistore_sql_grammar_audit INPUT.xml | --self-test\n";
+        const bool ir = argc == 3 && std::string_view(argv[1]) == "--ir";
+        if (argc != 2 && !ir) {
+            std::cerr << "usage: glifistore_sql_grammar_audit [--ir] INPUT.xml | --self-test\n";
             return 2;
         }
-        const auto source = read_file(argv[1]);
-        const auto inventory = Reader(source).parse();
+        const auto source = read_file(argv[ir ? 2 : 1]);
+        std::vector<Node> nodes;
+        const auto inventory = Reader(source, ir ? &nodes : nullptr).parse();
         if (inventory.definitions.empty()) {
             throw std::runtime_error("artifact contains no BNF definitions");
         }
-        std::cout << report(inventory);
+        if (ir) {
+            write_ir(std::cout, nodes, inventory, source.size());
+        } else {
+            std::cout << report(inventory);
+        }
+        if (!std::cout.flush()) {
+            throw std::runtime_error("grammar artifact output failed");
+        }
         return 0;
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';

@@ -7,6 +7,7 @@
 #include "glifistore/storage/snapshot_file.hpp"
 #include "glifistore/types.hpp"
 
+#include <algorithm>
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
@@ -18,6 +19,7 @@
 #include <set>
 #include <span>
 #include <string>
+#include <variant>
 #include <vector>
 
 namespace glifistore::detail {
@@ -34,9 +36,40 @@ inline constexpr std::size_t kCatalogValueTagBytes = 1;
 inline constexpr std::size_t kCatalogBigintBytes = 8;
 inline constexpr std::size_t kCatalogBigintCellBytes = kCatalogValueTagBytes + kCatalogBigintBytes;
 
+struct BigintColumnBounds {
+    std::int64_t minimum = 0;
+    std::int64_t maximum = 0;
+    bool has_null = false;
+    bool has_value = false;
+
+    void include(const Value& value) noexcept {
+        if (const auto* integer = std::get_if<std::int64_t>(&value)) {
+            minimum = has_value ? std::min(minimum, *integer) : *integer;
+            maximum = has_value ? std::max(maximum, *integer) : *integer;
+            has_value = true;
+        } else {
+            has_null = true;
+        }
+    }
+};
+
 struct ColumnSegment {
     std::vector<std::vector<Value>> columns;
     std::size_t row_count = 0;
+    std::vector<BigintColumnBounds> bigint_bounds;
+
+    void prepare_bounds(std::span<const Column> schema) {
+        constexpr std::size_t kMinimumRows = 256;
+        if (row_count >= kMinimumRows && std::ranges::any_of(schema, [](const Column& column) {
+                return column.type == SqlType::bigint;
+            })) {
+            bigint_bounds.resize(schema.size());
+        }
+    }
+
+    [[nodiscard]] BigintColumnBounds* build_bounds(std::size_t column, SqlType type) noexcept {
+        return !bigint_bounds.empty() && type == SqlType::bigint ? &bigint_bounds[column] : nullptr;
+    }
 };
 
 struct FixedPointLayout {

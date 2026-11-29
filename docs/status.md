@@ -9,6 +9,8 @@ GlifiStore is an architectural prototype. Certification: none. DAL: unassigned.
 
 | ID | Requirement | Status |
 | --- | --- | --- |
+| GFS-INDEX-PAGES-001 | Canonical slotted index pages and bounded tree lookup | implemented |
+| GFS-COLUMN-STATS-001 | Immutable BIGINT statistics and whole-base predicate pruning | implemented |
 | GFS-TX-TABLE-001 | Concurrent disjoint-table writers with validated read/write dependencies | locally_verified |
 | GFS-SQL-VERIFY-001 | Bounded owned SLT runner, selected SQLite test cases and optional independent reference | locally_verified |
 | GFS-SQLITE-001 | SQLite capacity and measured performance baseline with fivefold stretch targets | planned |
@@ -43,7 +45,7 @@ GlifiStore is an architectural prototype. Certification: none. DAL: unassigned.
 | GFS-REPO-001 | Contributor guidance and reproducible installed-package verification | locally_verified |
 | GFS-SQLSTANDARD-001 | SQL:2023 Core and explicitly selected optional conformance | planned |
 | GFS-DETERMINISM-001 | Reproducible generation/builds and controlled verification replay | planned |
-| GFS-ISO-GRAMMAR-001 | Pinned official SQL/Foundation grammar provenance and structural audit | locally_verified |
+| GFS-ISO-GRAMMAR-001 | Pinned official SQL/Foundation grammar audit and structural import | locally_verified |
 | GFS-ASSURE-001 | C++23 traceability metadata validation and scoped evidence | locally_verified |
 
 ## Gates

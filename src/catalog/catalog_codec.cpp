@@ -492,13 +492,18 @@ encode_indexed_catalog(CatalogState& state, std::optional<std::size_t> capacity_
                 auto segment = std::make_shared<ColumnSegment>();
                 segment->row_count = static_cast<std::size_t>(base_rows);
                 segment->columns.resize(table.columns.size());
+                segment->prepare_bounds(table.columns);
                 for (std::size_t column = 0; column < table.columns.size(); ++column) {
                     segment->columns[column].reserve(static_cast<std::size_t>(base_rows));
+                    auto* bounds = segment->build_bounds(column, table.columns[column].type);
                     for (std::size_t row = 0; row < base_rows; ++row) {
                         auto value = reader.value();
                         check_value(value, table.columns[column]);
                         if (primary && *primary == column) {
                             check_key(keys, value);
+                        }
+                        if (bounds) {
+                            bounds->include(value);
                         }
                         segment->columns[column].push_back(std::move(value));
                     }

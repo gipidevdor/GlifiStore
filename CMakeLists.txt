@@ -58,14 +58,16 @@ add_executable(glifistore_sql_grammar_audit tools/sql_grammar_audit/main.cpp)
 glifistore_native(glifistore_sql_grammar_audit)
 set(GENERATED_INCLUDE "${PROJECT_BINARY_DIR}/generated")
 set(ISO_GRAMMAR_REPORT "${GENERATED_INCLUDE}/sql-standard-audit.json")
-add_custom_command(OUTPUT "${ISO_GRAMMAR_REPORT}"
+set(ISO_GRAMMAR_IR "${GENERATED_INCLUDE}/sql-standard-ir.jsonl")
+add_custom_command(OUTPUT "${ISO_GRAMMAR_REPORT}" "${ISO_GRAMMAR_IR}"
     COMMAND "${CMAKE_COMMAND}" "-DROOT=${PROJECT_SOURCE_DIR}"
         "-DAUDITOR=$<TARGET_FILE:glifistore_sql_grammar_audit>" "-DREPORT=${ISO_GRAMMAR_REPORT}"
+        "-DIR=${ISO_GRAMMAR_IR}"
         -P "${PROJECT_SOURCE_DIR}/cmake/AuditSqlGrammar.cmake"
     DEPENDS glifistore_sql_grammar_audit grammar/iso/sql-foundation-2023.bnf.xml grammar/iso/manifest.json
         cmake/AuditSqlGrammar.cmake cmake/VerifySqlGrammar.cmake
     VERBATIM)
-add_custom_target(glifistore_sql_standard_baseline ALL DEPENDS "${ISO_GRAMMAR_REPORT}")
+add_custom_target(glifistore_sql_standard_baseline ALL DEPENDS "${ISO_GRAMMAR_REPORT}" "${ISO_GRAMMAR_IR}")
 set(GENERATED_GRAMMAR "${GENERATED_INCLUDE}/glifistore/sql/generated_grammar.hpp")
 add_custom_command(OUTPUT "${GENERATED_GRAMMAR}"
     COMMAND glifistore_grammar_compiler "${PROJECT_SOURCE_DIR}/grammar/sql.ebnf" "${GENERATED_GRAMMAR}"
@@ -80,7 +82,8 @@ glifistore_native(glifistore_grammar)
 
 add_library(glifistore_storage src/platform/snapshot_checksum.cpp src/storage/snapshot_file.cpp
     src/storage/pager/page_file.cpp
-    src/storage/buffer/buffer_pool.cpp)
+    src/storage/buffer/buffer_pool.cpp
+    src/storage/index/leaf_page.cpp src/storage/index/branch_page.cpp src/storage/index/tree_lookup.cpp)
 add_library(GlifiStore::Storage ALIAS glifistore_storage)
 target_link_libraries(glifistore_storage PUBLIC glifistore_foundation Threads::Threads)
 target_include_directories(glifistore_storage PRIVATE "${PROJECT_SOURCE_DIR}/src")
@@ -116,7 +119,7 @@ if(GLIFISTORE_BENCHMARKS)
 endif()
 
 if(BUILD_TESTING)
-    foreach(suite IN ITEMS foundation scalar sql storage page engine catalog concurrency publication parallel property vfs)
+    foreach(suite IN ITEMS foundation scalar sql storage page index_branch engine catalog concurrency publication parallel property vfs)
         add_executable(glifistore_${suite}_tests tests/${suite}_tests.cpp)
         target_link_libraries(glifistore_${suite}_tests PRIVATE glifistore_engine)
         glifistore_native(glifistore_${suite}_tests)
@@ -126,6 +129,8 @@ if(BUILD_TESTING)
     target_include_directories(glifistore_sql_tests PRIVATE "${GENERATED_INCLUDE}")
     target_include_directories(glifistore_catalog_tests PRIVATE "${PROJECT_SOURCE_DIR}/src")
     target_include_directories(glifistore_vfs_tests PRIVATE "${PROJECT_SOURCE_DIR}/src")
+    target_include_directories(glifistore_page_tests PRIVATE "${PROJECT_SOURCE_DIR}/src")
+    target_include_directories(glifistore_index_branch_tests PRIVATE "${PROJECT_SOURCE_DIR}/src")
     add_test(NAME grammar_analysis COMMAND glifistore_grammar_compiler --self-test)
     add_test(NAME grammar_check COMMAND glifistore_grammar_compiler --check "${PROJECT_SOURCE_DIR}/grammar/sql.ebnf")
     add_test(NAME grammar_generation_reproducibility COMMAND "${CMAKE_COMMAND}"
@@ -136,6 +141,7 @@ if(BUILD_TESTING)
         -P "${PROJECT_SOURCE_DIR}/cmake/VerifySqlGrammar.cmake")
     add_test(NAME iso_grammar_reproducibility COMMAND "${CMAKE_COMMAND}" "-DROOT=${PROJECT_SOURCE_DIR}"
         "-DAUDITOR=$<TARGET_FILE:glifistore_sql_grammar_audit>" "-DREPORT=${ISO_GRAMMAR_REPORT}"
+        "-DIR=${ISO_GRAMMAR_IR}" "-DVERIFY_ONLY=ON"
         -P "${PROJECT_SOURCE_DIR}/cmake/AuditSqlGrammar.cmake")
     add_test(NAME assurance_parser COMMAND glifistore_assurance --self-test)
     add_test(NAME assurance_metadata COMMAND glifistore_assurance "${PROJECT_SOURCE_DIR}")

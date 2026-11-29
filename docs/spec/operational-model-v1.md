@@ -92,6 +92,7 @@ source line, allocation failure or memory-model interleaving has been verified.
 | Engine worker admission | [Parallel engine admission](models/parallel-engine-admission.md); `src/core/database.cpp` |
 | Opt-in SELECT materialization | [Parallel SELECT input](models/parallel-select-materialization.md); `src/execution/executor.cpp` |
 | Default borrowed SELECT input and aggregate groups | [Borrowed SELECT input](models/borrowed-select-input.md); `src/execution/executor.cpp` |
+| Immutable BIGINT segment bounds and conservative WHERE pruning | [Column statistics](models/column-statistics-pruning.md); `src/core/state.hpp`, `src/execution/executor.cpp` |
 | Borrowed SQL expression operands | [Borrowed operands](models/borrowed-expression-operands.md); `src/execution/executor.cpp` |
 | Count-only catalog validation | [Catalog count validation](models/catalog-count-validation.md); `src/catalog/catalog_codec.cpp`, `src/core/database.cpp` |
 | Reuse of validated catalog extent | [Catalog size reuse](models/catalog-size-reuse.md); `src/catalog/catalog_codec.cpp`, `src/core/database.cpp` |
@@ -105,6 +106,7 @@ source line, allocation failure or memory-model interleaving has been verified.
 | Snapshot container, WAL and recovery | [Incremental page WAL](models/incremental-page-wal.md); `src/storage/snapshot_file.cpp` |
 | Independent pager | [Storage/foundation](models/storage-foundation.md); `src/storage/pager/page_file.cpp` |
 | Buffer pool, dirty state and page pins | [Storage/foundation](models/storage-foundation.md); `src/storage/buffer/buffer_pool.cpp` |
+| Slotted index leaves, branch pages and bounded tree lookup | [Leaf model](models/index-leaf-page.md), [branch and lookup model](models/index-branch-page.md); `src/storage/index/` |
 | Arena and PMR allocation | [Storage/foundation](models/storage-foundation.md); `src/memory/arena.cpp` |
 | Checked arithmetic, LE codec and CRC32C | [Storage/foundation](models/storage-foundation.md); `include/glifistore/core/codec.hpp` |
 | Decimal, Date and Timestamp values | [Storage/foundation](models/storage-foundation.md); `src/types/scalars.cpp` |
@@ -114,6 +116,7 @@ source line, allocation failure or memory-model interleaving has been verified.
 | Catalog binary codec | [Frontend/tooling](models/frontend-tooling.md); `src/catalog/catalog_codec.cpp` |
 | Prototype EBNF compiler and generated recognizer | [Frontend/tooling](models/frontend-tooling.md); `tools/grammar_compiler/` |
 | Official grammar provenance/structural auditor | [Frontend/tooling](models/frontend-tooling.md); `tools/sql_grammar_audit/`, `cmake/VerifySqlGrammar.cmake` |
+| Reproducible official grammar structural import | [BNF IR](models/official-grammar-ir.md); `tools/sql_grammar_audit/`, `cmake/AuditSqlGrammar.cmake` |
 | Assurance metadata and generated status | [Frontend/tooling](models/frontend-tooling.md); `tools/assurance/` |
 | C++23 policy checker and compiler probes | [Frontend/tooling](models/frontend-tooling.md); `tools/cpp23_policy/`, `cmake/VerifyCpp23.cmake` |
 | CLI process | [CLI transaction session](models/cli-session.md); `cli/main.cpp` |

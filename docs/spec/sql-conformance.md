@@ -53,8 +53,11 @@ The official source is [SQL/Foundation BNF XML](../../grammar/iso/sql-foundation
 with [pinned provenance](../../grammar/iso/manifest.json). Upstream bytes are kept
 verbatim. No network download may silently replace them during a normal build.
 The source audit checks structure and inventories definitions, references and
-markers that require additional rules. A successful audit proves only the checked
-structural properties.
+markers that require additional rules. The source importer also emits a
+versioned, ordered structural IR with byte spans into the exact XML. Both
+outputs are reproduced across independent input and output paths. The IR
+keeps repetition, terminal and unresolved-rule markers available for later
+lowering. [Structural IR model](models/official-grammar-ir.md)
 
 The intended generation path is:
 
@@ -72,17 +75,14 @@ Pinned ISO BNF XML + reviewed corrigendum mapping
       binding and execution contracts
 ```
 
-The importer must account for every source construct, including optional groups,
-repetition, character symbols, references and textual-rule markers. Unsupported
-constructs and conflicts must be reported explicitly. Transformations must retain
-a source-to-generated mapping and have independent equivalence tests. Reformatting
-the official BNF into EBNF does not make the translation automatically correct.
+Each later transformation must account for the structural IR, report unsupported
+constructs and conflicts, and retain a source-to-generated mapping. Independent
+equivalence tests must cover those transformations.
 
-`grammar/sql.ebnf` currently defines a local subset. Its generated metadata and the
-handwritten runtime parser do not establish language equivalence. Official-grammar
-import, full parser/AST generation and semantic implementation remain distinct
-acceptance items. The artifact's application of the 2026 corrections is unverified;
-do not label it as corrected until the mapping is reviewed.
+`grammar/sql.ebnf` currently defines the separately generated local subset used
+alongside the handwritten runtime parser. Official grammar lowering, independent
+parser equivalence, parser/AST generation and semantic implementation remain open.
+The artifact's application of the 2026 corrections is unverified.
 
 ## Standard mode and extensions
 
