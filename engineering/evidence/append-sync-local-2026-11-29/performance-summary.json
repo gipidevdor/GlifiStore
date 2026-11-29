@@ -1,0 +1,225 @@
+{
+  "result": "bounded_native_paired_append_and_sync",
+  "measurements": [
+    {
+      "case": "bulk-memory-1000",
+      "rows": 1000,
+      "variant": "baseline",
+      "backend": "glifistore",
+      "paired_samples": 5,
+      "bulk_insert_median_ns": 885250,
+      "aggregate_median_ns": 37084
+    },
+    {
+      "case": "bulk-memory-1000",
+      "rows": 1000,
+      "variant": "baseline",
+      "backend": "sqlite",
+      "paired_samples": 5,
+      "bulk_insert_median_ns": 268083,
+      "aggregate_median_ns": 52541
+    },
+    {
+      "case": "bulk-memory-1000",
+      "rows": 1000,
+      "variant": "optimized",
+      "backend": "glifistore",
+      "paired_samples": 5,
+      "bulk_insert_median_ns": 657584,
+      "aggregate_median_ns": 38750
+    },
+    {
+      "case": "bulk-memory-1000",
+      "rows": 1000,
+      "variant": "optimized",
+      "backend": "sqlite",
+      "paired_samples": 5,
+      "bulk_insert_median_ns": 285666,
+      "aggregate_median_ns": 52208
+    },
+    {
+      "case": "bulk-memory-10000",
+      "rows": 10000,
+      "variant": "optimized",
+      "backend": "glifistore",
+      "paired_samples": 5,
+      "bulk_insert_median_ns": 6484250,
+      "aggregate_median_ns": 309875
+    },
+    {
+      "case": "bulk-memory-10000",
+      "rows": 10000,
+      "variant": "optimized",
+      "backend": "sqlite",
+      "paired_samples": 5,
+      "bulk_insert_median_ns": 2618833,
+      "aggregate_median_ns": 454625
+    },
+    {
+      "case": "bulk-memory-10000",
+      "rows": 10000,
+      "variant": "baseline",
+      "backend": "glifistore",
+      "paired_samples": 5,
+      "bulk_insert_median_ns": 29147584,
+      "aggregate_median_ns": 309792
+    },
+    {
+      "case": "bulk-memory-10000",
+      "rows": 10000,
+      "variant": "baseline",
+      "backend": "sqlite",
+      "paired_samples": 5,
+      "bulk_insert_median_ns": 2619250,
+      "aggregate_median_ns": 463333
+    },
+    {
+      "case": "bulk-file-1000",
+      "rows": 1000,
+      "variant": "baseline",
+      "backend": "glifistore",
+      "paired_samples": 5,
+      "bulk_insert_median_ns": 19963625,
+      "aggregate_median_ns": 61000
+    },
+    {
+      "case": "bulk-file-1000",
+      "rows": 1000,
+      "variant": "baseline",
+      "backend": "sqlite",
+      "paired_samples": 5,
+      "bulk_insert_median_ns": 11959250,
+      "aggregate_median_ns": 145583
+    },
+    {
+      "case": "bulk-file-1000",
+      "rows": 1000,
+      "variant": "optimized",
+      "backend": "glifistore",
+      "paired_samples": 5,
+      "bulk_insert_median_ns": 15908333,
+      "aggregate_median_ns": 92125
+    },
+    {
+      "case": "bulk-file-1000",
+      "rows": 1000,
+      "variant": "optimized",
+      "backend": "sqlite",
+      "paired_samples": 5,
+      "bulk_insert_median_ns": 11980041,
+      "aggregate_median_ns": 192458
+    },
+    {
+      "case": "bulk-file-10000",
+      "rows": 10000,
+      "variant": "optimized",
+      "backend": "glifistore",
+      "paired_samples": 5,
+      "bulk_insert_median_ns": 22942792,
+      "aggregate_median_ns": 392625
+    },
+    {
+      "case": "bulk-file-10000",
+      "rows": 10000,
+      "variant": "optimized",
+      "backend": "sqlite",
+      "paired_samples": 5,
+      "bulk_insert_median_ns": 14879875,
+      "aggregate_median_ns": 531292
+    },
+    {
+      "case": "bulk-file-10000",
+      "rows": 10000,
+      "variant": "baseline",
+      "backend": "glifistore",
+      "paired_samples": 5,
+      "bulk_insert_median_ns": 47961167,
+      "aggregate_median_ns": 311292
+    },
+    {
+      "case": "bulk-file-10000",
+      "rows": 10000,
+      "variant": "baseline",
+      "backend": "sqlite",
+      "paired_samples": 5,
+      "bulk_insert_median_ns": 14040792,
+      "aggregate_median_ns": 470625
+    },
+    {
+      "case": "bulk-file-50000",
+      "rows": 50000,
+      "variant": "baseline",
+      "backend": "glifistore",
+      "paired_samples": 5,
+      "bulk_insert_median_ns": 615573125,
+      "aggregate_median_ns": 1609291
+    },
+    {
+      "case": "bulk-file-50000",
+      "rows": 50000,
+      "variant": "baseline",
+      "backend": "sqlite",
+      "paired_samples": 5,
+      "bulk_insert_median_ns": 28960792,
+      "aggregate_median_ns": 2262708
+    },
+    {
+      "case": "bulk-file-50000",
+      "rows": 50000,
+      "variant": "optimized",
+      "backend": "glifistore",
+      "paired_samples": 5,
+      "bulk_insert_median_ns": 49941583,
+      "aggregate_median_ns": 1476625
+    },
+    {
+      "case": "bulk-file-50000",
+      "rows": 50000,
+      "variant": "optimized",
+      "backend": "sqlite",
+      "paired_samples": 5,
+      "bulk_insert_median_ns": 29013209,
+      "aggregate_median_ns": 2292375
+    },
+    {
+      "case": "point-file-50000",
+      "rows": 50000,
+      "variant": "optimized",
+      "backend": "glifistore",
+      "paired_samples": 5,
+      "point_prepare_median_ns": 1074625,
+      "point_commit_median_ns": 15750291,
+      "point_commit_and_checkpoint_median_ns": 15750291
+    },
+    {
+      "case": "point-file-50000",
+      "rows": 50000,
+      "variant": "optimized",
+      "backend": "sqlite",
+      "paired_samples": 5,
+      "point_prepare_median_ns": 11791,
+      "point_commit_median_ns": 7937875,
+      "point_commit_and_checkpoint_median_ns": 11019958
+    },
+    {
+      "case": "point-file-50000",
+      "rows": 50000,
+      "variant": "baseline",
+      "backend": "glifistore",
+      "paired_samples": 5,
+      "point_prepare_median_ns": 1119125,
+      "point_commit_median_ns": 19707625,
+      "point_commit_and_checkpoint_median_ns": 19707625
+    },
+    {
+      "case": "point-file-50000",
+      "rows": 50000,
+      "variant": "baseline",
+      "backend": "sqlite",
+      "paired_samples": 5,
+      "point_prepare_median_ns": 10542,
+      "point_commit_median_ns": 7909917,
+      "point_commit_and_checkpoint_median_ns": 11022833
+    }
+  ]
+}

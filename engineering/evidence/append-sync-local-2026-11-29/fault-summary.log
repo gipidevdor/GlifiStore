@@ -1,0 +1,2 @@
+fixed-width point recovery: sync_requests=4, verified exact complete-encode payload after apply failure
+Fault campaign passed: returned_errors=380, process_cuts=304, sampled_prefix_cases=328; native process interruption only, not physical power loss

@@ -21,8 +21,8 @@
       "authority": ["docs/adr/0013-concurrent-table-writers.md", "docs/spec/models/concurrent-table-writers.md", "docs/spec/client-semantics-v1.md", "docs/spec/models/fixed-width-commit-integration.md", "docs/spec/models/transaction-append.md"],
       "implementation": ["src/core/database.cpp", "src/core/state.hpp"],
       "tests": ["tests/concurrent_writer_tests.cpp", "tests/concurrent_writer_fault_tests.cpp", "tests/engine_tests.cpp", "tests/fault_tests.cpp"],
-      "evidence": ["GFS-EVID-CONCURRENT-SQL-20261129", "GFS-EVID-FIXED-POINT-20261129"],
-      "verification_scope": "Local macOS ASan/UBSan and separate TSan verification of same-snapshot disjoint writers, same-table and read dependency conflicts, bounded observation/global admission, old snapshots, reopen, 4x12 threaded commits and 52 returned-error recovery cases across stale/unchanged-generation paths. Table revision bytes are not persisted. The point campaign verified complete encoding for a staged update when a disjoint commit moved encoded offsets.",
+      "evidence": ["GFS-EVID-CONCURRENT-SQL-20261129", "GFS-EVID-FIXED-POINT-20261129", "GFS-EVID-APPEND-SYNC-20261129"],
+      "verification_scope": "Local macOS ASan/UBSan and separate TSan verification of same-snapshot disjoint writers, same-table and read dependency conflicts, bounded observation/global admission, old snapshots, reopen, 4x12 threaded commits and 52 returned-error recovery cases across stale/unchanged-generation paths. Table revision bytes are not persisted. The point campaign verified complete encoding for a staged update when a disjoint commit moved encoded offsets. The append regression commits a stale disjoint-table merge, verifies reopened rows and preserves the candidate when a merged catalog exceeds the table bound.",
       "residual_risk": "Table-level conflicts still include distinct rows. Commit encoding, WAL I/O and publication remain serialized; per-record MVCC, group commit, exhaustive schedules, allocation faults and a matched SQLite performance comparison remain open."
     },
     {
@@ -64,8 +64,8 @@
       "authority": ["docs/spec/models/sqlite-comparison.md", "docs/development/sqlite-comparison.md"],
       "implementation": ["benchmarks/sqlite_comparison.cpp", "cmake/SQLiteComparison.cmake"],
       "tests": ["benchmarks/sqlite_comparison.cpp", "cmake/SQLiteComparison.cmake"],
-      "evidence": ["GFS-EVID-SQLITE-20261129", "GFS-EVID-FIXED-POINT-20261129"],
-      "verification_scope": "Paired memory/file integer oracles, invalid arguments, setup rejection, scratch ownership, installed-package isolation and optimized raw samples at 1000/10000 rows on one macOS host. The paired point workload separately times statement prepare, commit and SQLite checkpoint, and checks every row after reopen.",
+      "evidence": ["GFS-EVID-SQLITE-20261129", "GFS-EVID-FIXED-POINT-20261129", "GFS-EVID-APPEND-SYNC-20261129"],
+      "verification_scope": "Paired memory/file integer oracles, invalid arguments, setup rejection, scratch ownership, installed-package isolation and optimized raw samples at 1000/10000 rows on one macOS host. The paired point workload separately times statement prepare, commit and SQLite checkpoint, and checks every row after reopen. The append and sync campaign compares the same tool before and after the changes, with bulk inserts and staged point commits on file and the memory insertion control.",
       "residual_risk": "Initial bounded bulk insert and aggregate latency cases only; no full SQL, capacity, memory, concurrency, tail-latency or physical durability equivalence is established."
     },
     {
@@ -75,8 +75,8 @@
       "authority": ["docs/adr/0008-incremental-page-wal.md", "docs/adr/0012-current-snapshot-format-only.md", "docs/spec/storage-v2.md", "docs/spec/models/incremental-page-wal.md", "docs/spec/models/snapshot-checksum-selection.md", "docs/adr/0014-owned-snapshot-input.md", "docs/adr/0016-fixed-width-v2-point-update.md", "docs/spec/models/fixed-width-commit-integration.md", "docs/adr/0017-v2-main-sync-coalescing.md", "docs/spec/models/incremental-page-wal-verification.md"],
       "implementation": ["src/storage/snapshot_file.cpp", "include/glifistore/storage/snapshot_file.hpp", "src/platform/snapshot_checksum.cpp", "src/storage/snapshot_checksum.hpp", "src/core/database.cpp", "src/catalog/catalog_codec.cpp"],
       "tests": ["tests/storage_tests.cpp", "tests/fault_tests.cpp", "tests/foundation_tests.cpp", "tests/concurrent_writer_tests.cpp"],
-      "evidence": ["GFS-EVID-PAGE-WAL-V2-20261129", "GFS-EVID-PAGE-WAL-INTEGRATION-20261129", "GFS-EVID-CURRENT-WAL-20261129", "GFS-EVID-SNAPSHOT-PREP-20261129", "GFS-EVID-FIXED-POINT-20261129"],
-      "verification_scope": "Immutable source commit 54b5bbdc passed independent v2 fixtures, changed/new/shrunk/zero pages, partial and same-generation replay, full WAL validation before mutation and exact raw/SQL write budgets. A 4 MiB SQL point update requested 32768 data bytes, 32768 root bytes and 32960 WAL bytes with no main growth. The ADR 0012 check separately verified v2-only admission, recovery with one valid v2 root, and byte-preserving rejection of foreign inputs. The new native campaign verified borrowed and owned paths, padded page equivalence, owned input on failure, borrowed reopen and matched commit latency. The fixed-width campaign verified sparse preparation and exact canonical CRC and checkpoint equivalence with the complete encoder.",
+      "evidence": ["GFS-EVID-PAGE-WAL-V2-20261129", "GFS-EVID-PAGE-WAL-INTEGRATION-20261129", "GFS-EVID-CURRENT-WAL-20261129", "GFS-EVID-SNAPSHOT-PREP-20261129", "GFS-EVID-FIXED-POINT-20261129", "GFS-EVID-APPEND-SYNC-20261129"],
+      "verification_scope": "Immutable source commit 54b5bbdc passed independent v2 fixtures, changed/new/shrunk/zero pages, partial and same-generation replay, full WAL validation before mutation and exact raw/SQL write budgets. A 4 MiB SQL point update requested 32768 data bytes, 32768 root bytes and 32960 WAL bytes with no main growth. The ADR 0012 check separately verified v2-only admission, recovery with one valid v2 root, and byte-preserving rejection of foreign inputs. The new native campaign verified borrowed and owned paths, padded page equivalence, owned input on failure, borrowed reopen and matched commit latency. The fixed-width campaign verified sparse preparation and exact canonical CRC and checkpoint equivalence with the complete encoder. The coalescing campaign verified the four requested file synchronizations and exact recovery after an interrupted main application.",
       "residual_risk": "Full catalog encoding/comparison/CRC remain linear CPU work. Variable-length updates can dirty many pages. Integration of the independent pager, reclamation, record MVCC and physical durability remain open. Compatibility and migration policy after the milestone is deferred."
     },
     {
@@ -119,8 +119,8 @@
       "authority": ["docs/adr/0005-snapshot-fault-injection.md", "docs/spec/models/incremental-page-wal-verification.md", "docs/adr/0017-v2-main-sync-coalescing.md"],
       "implementation": ["src/vfs/fault_hook.hpp", "src/vfs/native_file.hpp", "CMakeLists.txt", "src/storage/snapshot_file.cpp"],
       "tests": ["tests/fault_tests.cpp", "tests/storage_tests.cpp"],
-      "evidence": ["GFS-EVID-SNAPSHOT-FAULT-20261129", "GFS-EVID-PAGE-WAL-V2-20261129"],
-      "verification_scope": "Historical 508-case evidence describes v1. Immutable v2 source 54b5bbdc passed 702 injected cases: 392 returned errors + 310 process cuts, including 328 sampled-prefix cases. The matrix includes same-generation repair of a corrupted framed main page, exact full-payload/SQL oracles, poison, interrupted replay and idempotent reopen; write-budget witnesses are separate successful checks.",
+      "evidence": ["GFS-EVID-SNAPSHOT-FAULT-20261129", "GFS-EVID-PAGE-WAL-V2-20261129", "GFS-EVID-APPEND-SYNC-20261129"],
+      "verification_scope": "Historical 508-case evidence describes v1. Immutable v2 source 54b5bbdc passed 702 injected cases: 392 returned errors + 310 process cuts, including 328 sampled-prefix cases. The matrix includes same-generation repair of a corrupted framed main page, exact full-payload/SQL oracles, poison, interrupted replay and idempotent reopen; write-budget witnesses are separate successful checks. The coalescing campaign exercised a readable complete WAL before replay, a surviving first target root over partial data and interruption with a sole matching anchor.",
       "residual_risk": "Native process death preserves the kernel cache. Synthetic no-space does not fill a filesystem. Every native syscall retry, sector tear, allocation failure, directory sync, durable/volatile model and physical power-loss qualification remain open; arbitrary corrupted files may correctly fail closed."
     },
     {
@@ -240,8 +240,8 @@
       "authority": ["docs/spec/client-semantics-v1.md", "docs/spec/models/fixed-width-commit-integration.md", "docs/spec/models/fixed-width-v2-point-update.md", "docs/spec/models/transaction-append.md"],
       "implementation": ["include/glifistore/database.hpp", "src/core/database.cpp"],
       "tests": ["tests/engine_tests.cpp", "tests/storage_tests.cpp", "tests/fault_tests.cpp", "tests/concurrent_writer_tests.cpp"],
-      "evidence": ["GFS-EVID-MACOS-20261129", "GFS-EVID-SNAPSHOT-FAULT-20261129", "GFS-EVID-FIXED-POINT-20261129"],
-      "verification_scope": "Pinned snapshots, conservative writer conflict, destructor rollback, multirow statement atomicity, typed parameter ranges and terminal-handle lifetime regressions. Bounded SQL UPDATE/INSERT fault cases compare complete old/new payloads and query results, post-arm poison and terminal committing transactions. The fixed-width campaign exercised point staging, read-your-writes, pinned snapshots and failure before main apply.",
+      "evidence": ["GFS-EVID-MACOS-20261129", "GFS-EVID-SNAPSHOT-FAULT-20261129", "GFS-EVID-FIXED-POINT-20261129", "GFS-EVID-APPEND-SYNC-20261129"],
+      "verification_scope": "Pinned snapshots, conservative writer conflict, destructor rollback, multirow statement atomicity, typed parameter ranges and terminal-handle lifetime regressions. Bounded SQL UPDATE/INSERT fault cases compare complete old/new payloads and query results, post-arm poison and terminal committing transactions. The fixed-width campaign exercised point staging, read-your-writes, pinned snapshots and failure before main apply. The validated append regression covers late SQL errors, duplicate and unordered key fallback, prior working rows and pinned readers.",
       "residual_risk": "Table-level dependency validation and ordered commit; per-record MVCC, complete I/O fault matrices, allocation failure and adversarial concurrency schedules remain unqualified."
     },
     {
@@ -251,8 +251,8 @@
       "authority": ["docs/spec/storage-v2.md", "docs/adr/0008-incremental-page-wal.md", "docs/adr/0009-macos-full-sync.md", "docs/adr/0012-current-snapshot-format-only.md", "docs/spec/models/incremental-page-wal.md", "docs/spec/models/snapshot-checksum-selection.md", "docs/adr/0014-owned-snapshot-input.md", "docs/adr/0016-fixed-width-v2-point-update.md", "docs/spec/models/fixed-width-v2-point-update.md", "docs/adr/0017-v2-main-sync-coalescing.md", "docs/spec/models/transaction-append.md"],
       "implementation": ["include/glifistore/storage/snapshot_file.hpp", "src/storage/snapshot_file.cpp", "src/vfs/native_file.hpp", "src/platform/target.hpp", "src/platform/native_file.hpp", "src/platform/posix_file.hpp", "src/platform/windows_file.hpp", "src/platform/snapshot_checksum.cpp", "src/storage/snapshot_checksum.hpp", "src/core/database.cpp"],
       "tests": ["tests/storage_tests.cpp", "tests/engine_tests.cpp", "tests/fault_tests.cpp", "tests/foundation_tests.cpp", "tests/catalog_tests.cpp", "tests/concurrent_writer_tests.cpp"],
-      "evidence": ["GFS-EVID-MACOS-20261129", "GFS-EVID-SNAPSHOT-FAULT-20261129", "GFS-EVID-MACOS-PLATFORM-20261129", "GFS-EVID-PAGE-WAL-V2-20261129", "GFS-EVID-CURRENT-WAL-20261129", "GFS-EVID-SNAPSHOT-PREP-20261129", "GFS-EVID-FIXED-POINT-20261129"],
-      "verification_scope": "Earlier evidence is historical v1. V2 wire/recovery and macOS full-sync were verified in immutable source 54b5bbdc through independent fixtures, 702 logical fault cases, exact request-byte budgets and 2437 complete-file fuzz inputs. The ADR 0012 check covers the current v2-only open guard separately. The earlier records retain their own source identities. The new campaign verified CRC32C reference equivalence, owned input on rejection and interrupted recovery under native sanitizers. The fixed-width campaign verified bounded patch admission, page straddles, exact replay and idempotent reopen.",
+      "evidence": ["GFS-EVID-MACOS-20261129", "GFS-EVID-SNAPSHOT-FAULT-20261129", "GFS-EVID-MACOS-PLATFORM-20261129", "GFS-EVID-PAGE-WAL-V2-20261129", "GFS-EVID-CURRENT-WAL-20261129", "GFS-EVID-SNAPSHOT-PREP-20261129", "GFS-EVID-FIXED-POINT-20261129", "GFS-EVID-APPEND-SYNC-20261129"],
+      "verification_scope": "Earlier evidence is historical v1. V2 wire/recovery and macOS full-sync were verified in immutable source 54b5bbdc through independent fixtures, 702 logical fault cases, exact request-byte budgets and 2437 complete-file fuzz inputs. The ADR 0012 check covers the current v2-only open guard separately. The earlier records retain their own source identities. The new campaign verified CRC32C reference equivalence, owned input on rejection and interrupted recovery under native sanitizers. The fixed-width campaign verified bounded patch admission, page straddles, exact replay and idempotent reopen. The append and coalescing revision verified canonical extent updates and the same v2 codec under the new main synchronization order.",
       "residual_risk": "Snapshot container only; integrated paged storage, complete fault matrices and physical power-loss durability remain unqualified."
     },
     {
@@ -328,8 +328,8 @@
       "authority": ["docs/adr/0007-macos-first-platform-boundary.md", "docs/spec/models/borrowed-select-input.md", "docs/spec/models/borrowed-expression-operands.md", "docs/spec/models/catalog-count-validation.md", "docs/spec/models/catalog-size-reuse.md", "docs/spec/models/select-rss-benchmark.md", "docs/spec/models/transaction-append.md"],
       "implementation": ["src/execution/executor.cpp", "src/catalog/catalog_codec.cpp", "src/core/database.cpp", "benchmarks/select_rss.cpp", "src/storage/snapshot_file.cpp", "benchmarks/commit_cost.cpp", "benchmarks/sqlite_comparison.cpp"],
       "tests": ["tests/catalog_tests.cpp", "tests/engine_tests.cpp", "benchmarks/select_rss.cpp", "tests/storage_tests.cpp", "benchmarks/commit_cost.cpp", "tests/concurrent_writer_tests.cpp", "benchmarks/sqlite_comparison.cpp"],
-      "evidence": ["GFS-EVID-LOW-RSS-20261129", "GFS-EVID-EXPRESSION-CATALOG-20261129", "GFS-EVID-SNAPSHOT-PREP-20261129"],
-      "verification_scope": "Mixed base/delta equivalence, borrowed group keys and scalar operands, owning results, exact COUNT work limits, byte-limit and diagnostic parity, validated extent reuse, and matched native observations of latency and process peak RSS. The snapshot preparation campaign removed intermediate copies in the selected write and reopen paths. Its 4 MiB commit latencies fell while the full fixture's process peak RSS rose.",
+      "evidence": ["GFS-EVID-LOW-RSS-20261129", "GFS-EVID-EXPRESSION-CATALOG-20261129", "GFS-EVID-SNAPSHOT-PREP-20261129", "GFS-EVID-APPEND-SYNC-20261129"],
+      "verification_scope": "Mixed base/delta equivalence, borrowed group keys and scalar operands, owning results, exact COUNT work limits, byte-limit and diagnostic parity, validated extent reuse, and matched native observations of latency and process peak RSS. The snapshot preparation campaign removed intermediate copies in the selected write and reopen paths. Its 4 MiB commit latencies fell while the full fixture's process peak RSS rose. The paired append workload reduces repeated catalog preparation and reports mixed-engine process RSS for bounded insertion fixtures.",
       "residual_risk": "Owned results, sorting, some grouping, opt-in parallel materialization and private write candidates retain bounded memory costs. Native peaks depend on the measured workload, allocator, and platform."
     },
     {
@@ -493,6 +493,15 @@
   ],
   "evidence": [
     {
+      "id": "GFS-EVID-APPEND-SYNC-20261129",
+      "path": "engineering/evidence/append-sync-local-2026-11-29/README.md",
+      "platform": "macOS 27.2.1 (26B131) arm64; Apple M4; APFS; Apple Clang 21.0.0; C++23; SQLite 3.54.1",
+      "command": "Paired Release glifistore_sqlite_comparison for bulk inserts and point updates, native Debug ASan/UBSan and TSan, and installed CMake consumer",
+      "scope": "local",
+      "result": "passed",
+      "note": "Source 3e53d45320e32839f27509df48c1b9f1b4a729cc passed 45 ASan/UBSan tests, six TSan checks and the installed consumer. At 50000 rows, file bulk insert fell 615.573 to 49.942 ms, with paired SQLite at 29.013 ms. Point commit fell 19.708 to 15.750 ms with four logical sync requests. The fault campaign verified exact replay and sole-root preservation."
+    },
+    {
       "id": "GFS-EVID-FIXED-POINT-20261129",
       "path": "engineering/evidence/fixed-width-point-local-2026-11-29/README.md",
       "platform": "macOS 27.2.1 (26B131) arm64; Apple M4; APFS; Apple Clang 21.0.0; C++23; SQLite 3.54.1",
@@ -508,7 +517,7 @@
       "command": "Compare five paired glifistore_commit_benchmark Release processes per variant against 6231cce with /usr/bin/time -l, then run the native sanitizers and installed CMake consumer",
       "scope": "local",
       "result": "passed",
-      "note": "Source d78ca535989ed6da9076a8bddff47459ad1be810 passed 37 ASan/UBSan tests, six TSan checks and the installed CMake consumer. Verified 750 latency samples and ten whole-process peak-RSS observations. Median latency fell 44.5–49.5% at 4 MiB, and median whole-process peak RSS rose 3.22 MiB on this fixture."
+      "note": "Source d78ca535989ed6da9076a8bddff47459ad1be810 passed 37 ASan/UBSan tests, six TSan checks and the installed CMake consumer. Verified 750 latency samples and ten whole-process peak-RSS observations. Median latency fell 44.5–49.5% at 4 MiB, and median whole-process peak RSS rose 3.22 MiB on this fixture. The original raw data and summary are archived in immutable published fefd7fd."
     },
     {
       "id": "GFS-EVID-SQLITE-20261129",

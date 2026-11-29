@@ -1,0 +1,13 @@
+case,variant,both_backends_process_peak_rss_bytes
+bulk-memory-1000,baseline,4341760
+bulk-memory-1000,optimized,4112384
+bulk-memory-10000,optimized,6062080
+bulk-memory-10000,baseline,7798784
+bulk-file-1000,baseline,4784128
+bulk-file-1000,optimized,4440064
+bulk-file-10000,optimized,6897664
+bulk-file-10000,baseline,8650752
+bulk-file-50000,baseline,68747264
+bulk-file-50000,optimized,18710528
+point-file-50000,optimized,27787264
+point-file-50000,baseline,73728000
