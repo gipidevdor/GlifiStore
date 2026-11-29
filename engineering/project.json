@@ -161,21 +161,21 @@
       "title": "Source-derived component models and prior specification obligations",
       "status": "implemented",
       "authority": ["docs/adr/0004-operational-models.md", "docs/spec/operational-model-v1.md", "AGENTS.md"],
-      "implementation": ["docs/spec/models/engine-concurrency.md", "docs/spec/models/storage-foundation.md", "docs/spec/models/frontend-tooling.md", "docs/spec/models/template.md", "docs/spec/models/catalog-codec-bounds.md", "docs/spec/models/cli-session.md", "docs/spec/models/page-read-staging.md", "docs/spec/models/select-ordering.md", "docs/spec/models/platform-boundary.md", "docs/spec/snapshot-fault-model-v1.md", "docs/development/commit-benchmark.md", "docs/spec/models/native-io-admission.md", "docs/spec/models/publication-interleavings.md", "docs/spec/models/delta-row-ownership.md", "docs/spec/models/index-leaf-page.md", "docs/spec/models/index-branch-page.md", "docs/spec/models/official-grammar-ir.md", "docs/spec/models/column-statistics-pruning.md"],
-      "tests": ["tests/engine_tests.cpp", "tests/storage_tests.cpp", "tests/page_tests.cpp", "tests/publication_tests.cpp", "tests/concurrency_tests.cpp", "tests/parallel_tests.cpp", "tests/property_tests.cpp"],
-      "evidence": ["GFS-EVID-VERIFY-MODELS-20261129", "GFS-EVID-MACOS-PLATFORM-20261129", "GFS-EVID-NATIVE-INTERLEAVINGS-20261129", "GFS-EVID-ROW-BLOCKS-20261129", "GFS-EVID-INDEX-GRAMMAR-COLUMNS-20261129"],
-      "verification_scope": "Reviewed source-derived component states, modes, guarded transitions and composition obligations, followed by prior refinement contracts for platform admission, native ownership and source boundaries. Native transition tests are supporting examples rather than an exhaustive model-to-code correspondence proof; future behavioural changes still require prior model review. The integrated campaign links bounded native admission and controlled lifetime witnesses to their reviewed models.",
+      "implementation": ["docs/spec/models/engine-concurrency.md", "docs/spec/models/storage-foundation.md", "docs/spec/models/frontend-tooling.md", "docs/spec/models/template.md", "docs/spec/models/catalog-codec-bounds.md", "docs/spec/models/cli-session.md", "docs/spec/models/page-read-staging.md", "docs/spec/models/select-ordering.md", "docs/spec/models/platform-boundary.md", "docs/spec/snapshot-fault-model-v1.md", "docs/development/commit-benchmark.md", "docs/spec/models/native-io-admission.md", "docs/spec/models/publication-interleavings.md", "docs/spec/models/delta-row-ownership.md", "docs/spec/models/index-leaf-page.md", "docs/spec/models/index-branch-page.md", "docs/spec/models/official-grammar-ir.md", "docs/spec/models/column-statistics-pruning.md", "docs/spec/models/native-formatting-gate.md"],
+      "tests": ["tests/engine_tests.cpp", "tests/storage_tests.cpp", "tests/page_tests.cpp", "tests/publication_tests.cpp", "tests/concurrency_tests.cpp", "tests/parallel_tests.cpp", "tests/property_tests.cpp", "cmake/CheckFormattingGate.cmake"],
+      "evidence": ["GFS-EVID-VERIFY-MODELS-20261129", "GFS-EVID-MACOS-PLATFORM-20261129", "GFS-EVID-NATIVE-INTERLEAVINGS-20261129", "GFS-EVID-ROW-BLOCKS-20261129", "GFS-EVID-INDEX-GRAMMAR-COLUMNS-20261129", "GFS-EVID-NATIVE-FORMAT-20261129"],
+      "verification_scope": "Reviewed source-derived component states, modes, guarded transitions and composition obligations, followed by prior refinement contracts for platform admission, native ownership and source boundaries. Native transition tests are supporting examples rather than an exhaustive model-to-code correspondence proof; future behavioural changes still require prior model review. The integrated campaign links bounded native admission and controlled lifetime witnesses to their reviewed models. The native formatting gate has a reviewed prior contract and isolated build, inventory and rejection witnesses; these remain bounded tests rather than a refinement proof.",
       "residual_risk": "Models are reviewable specifications rather than executable model checking or inductive proofs. Initial-state correspondence, weak simulation, C++ weak-memory refinement, liveness, formal model completeness and independent qualified verification remain open."
     },
     {
       "id": "GFS-VERIFY-001",
       "title": "Efficient layered native verification with bounded extended campaigns",
       "status": "locally_verified",
-      "authority": ["docs/development/verification.md", "docs/development/cpp23-policy.md", "docs/assurance.md"],
-      "implementation": ["cmake/QualityOptions.cmake", "cmake/QualityChecks.cmake", "cmake/VerifyCpp23.cmake", "CMakePresets.json", "scripts/verify.cmake", "scripts/coverage.cmake", "scripts/check-workflows.cmake", ".clang-tidy", ".actionlint-version", ".actionlint-checksums", ".github/workflows/native.yml", ".github/workflows/extended.yml"],
-      "tests": ["tests/property_tests.cpp", "fuzzing/sql_frontend.cpp", "fuzzing/catalog_decoder.cpp"],
-      "evidence": ["GFS-EVID-VERIFY-MODELS-20261129", "GFS-EVID-SNAPSHOT-FAULT-20261129", "GFS-EVID-MACOS-PLATFORM-20261129"],
-      "verification_scope": "Prior quick/incremental/negative-control and bounded fuzz campaigns remain recorded. The latest platform campaign passed 25 ASan/UBSan checks, four TSan checks, an installed consumer, 16 independent public headers, 12 ordinary plus four instrumented analyzer units and 18 isolated coverage reports without diagnostics. SQL/catalog fuzzing was not repeated for the native adapter extraction; those inputs were unchanged. The fault matrix has its own bounded requirement. No global coverage percentage or model correctness proof is inferred.",
+      "authority": ["docs/development/verification.md", "docs/development/cpp23-policy.md", "docs/assurance.md", "docs/development/code-style.md", "docs/spec/models/native-formatting-gate.md"],
+      "implementation": ["cmake/QualityOptions.cmake", "cmake/QualityChecks.cmake", "cmake/VerifyCpp23.cmake", "CMakePresets.json", "scripts/verify.cmake", "scripts/coverage.cmake", "scripts/check-workflows.cmake", ".clang-tidy", ".actionlint-version", ".actionlint-checksums", ".github/workflows/native.yml", ".github/workflows/extended.yml", "scripts/format.cmake", "cmake/Formatting.cmake", "cmake/FormattingTests.cmake"],
+      "tests": ["tests/property_tests.cpp", "fuzzing/sql_frontend.cpp", "fuzzing/catalog_decoder.cpp", "cmake/CheckFormattingGate.cmake"],
+      "evidence": ["GFS-EVID-VERIFY-MODELS-20261129", "GFS-EVID-SNAPSHOT-FAULT-20261129", "GFS-EVID-MACOS-PLATFORM-20261129", "GFS-EVID-NATIVE-FORMAT-20261129"],
+      "verification_scope": "Prior quick/incremental/negative-control and bounded fuzz campaigns remain recorded. The latest platform campaign passed 25 ASan/UBSan checks, four TSan checks, an installed consumer, 16 independent public headers, 12 ordinary plus four instrumented analyzer units and 18 isolated coverage reports without diagnostics. SQL/catalog fuzzing was not repeated for the native adapter extraction; those inputs were unchanged. The fault matrix has its own bounded requirement. No global coverage percentage or model correctness proof is inferred. The pinned formatting gate passed local full-build, explicit-target, BUILD_TESTING=OFF and filtered-CTest rejection checks; workflow definitions passed pinned actionlint, without a hosted CI execution claim.",
       "residual_risk": "Profiles select explicit maintained coverage rather than inferred impact. Static analysis, fixed-seed cases, fuzz budgets and mapped source coverage do not prove all failures, interleavings, SQL semantics, durability or certification. Hosted workflow execution and complete I/O/allocation fault matrices remain open."
     },
     {
@@ -292,11 +292,11 @@
       "id": "GFS-CPP-POLICY-001",
       "title": "Mandatory C++23 source rules and scoped deterministic policy checks",
       "status": "locally_verified",
-      "authority": ["docs/development/cpp23-policy.md", "AGENTS.md", "docs/spec/concurrency-v1.md", "docs/adr/0015-native-io-admission.md", "docs/spec/models/native-io-admission.md", "docs/spec/models/delta-row-ownership.md"],
-      "implementation": ["tools/cpp23_policy/main.cpp", "cmake/VerifyCpp23.cmake", "CMakeLists.txt", "include/glifistore/error.hpp"],
-      "tests": ["tools/cpp23_policy/main.cpp", "cmake/VerifyCpp23.cmake", "tests/vfs_tests.cpp", "tests/macos_sync_tests.cpp"],
-      "evidence": ["GFS-EVID-CPP23-CONCURRENCY-20261129", "GFS-EVID-SNAPSHOT-FAULT-20261129", "GFS-EVID-MACOS-PLATFORM-20261129", "GFS-EVID-NATIVE-INTERLEAVINGS-20261129", "GFS-EVID-ROW-BLOCKS-20261129", "GFS-EVID-INDEX-GRAMMAR-COLUMNS-20261129"],
-      "verification_scope": "Local fatal-warning builds, positive public API and negative ignored-result compiler probes, native policy self-tests and deterministic source checks under ASan/UBSan and TSan. The integrated inventory covers 49 owned source files including benchmark and platform code. Known native dependencies are guarded within include/src with normalized include operands and scoped negative fixtures. Public expected declarations, known API inventory and platform checks are lexical, not inferred semantic coverage. The current native admission and interleaving campaign passed the scoped policy checks.",
+      "authority": ["docs/development/cpp23-policy.md", "AGENTS.md", "docs/spec/concurrency-v1.md", "docs/adr/0015-native-io-admission.md", "docs/spec/models/native-io-admission.md", "docs/spec/models/delta-row-ownership.md", "docs/development/code-style.md", "docs/spec/models/native-formatting-gate.md"],
+      "implementation": ["tools/cpp23_policy/main.cpp", "cmake/VerifyCpp23.cmake", "CMakeLists.txt", "include/glifistore/error.hpp", "scripts/format.cmake", "cmake/Formatting.cmake", "cmake/FormattingTests.cmake"],
+      "tests": ["tools/cpp23_policy/main.cpp", "cmake/VerifyCpp23.cmake", "tests/vfs_tests.cpp", "tests/macos_sync_tests.cpp", "cmake/CheckFormattingGate.cmake"],
+      "evidence": ["GFS-EVID-CPP23-CONCURRENCY-20261129", "GFS-EVID-SNAPSHOT-FAULT-20261129", "GFS-EVID-MACOS-PLATFORM-20261129", "GFS-EVID-NATIVE-INTERLEAVINGS-20261129", "GFS-EVID-ROW-BLOCKS-20261129", "GFS-EVID-INDEX-GRAMMAR-COLUMNS-20261129", "GFS-EVID-NATIVE-FORMAT-20261129"],
+      "verification_scope": "Local fatal-warning builds, positive public API and negative ignored-result compiler probes, native policy self-tests and deterministic source checks under ASan/UBSan and TSan. The integrated inventory covers 49 owned source files including benchmark and platform code. Known native dependencies are guarded within include/src with normalized include operands and scoped negative fixtures. Public expected declarations, known API inventory and platform checks are lexical, not inferred semantic coverage. The current native admission and interleaving campaign passed the scoped policy checks. clang-format 21.1.8 is mandatory before every owned compile target and CTest selection; local checks cover non-mutating rejection, explicit repair, source inventory freshness, nested styles, version/configuration failures and path ownership.",
       "residual_risk": "Scoped source checks cannot prove semantic correctness, complete expected/error coverage, ownership safety or race freedom. Compiler diagnostics, design review, sanitizer/fault campaigns and qualified-tool evidence remain separate obligations."
     },
     {
@@ -514,6 +514,15 @@
     }
   ],
   "evidence": [
+    {
+      "id": "GFS-EVID-NATIVE-FORMAT-20261129",
+      "path": "engineering/evidence/native-formatting-local-2026-11-29/README.md",
+      "platform": "macOS 27.2.1 arm64; Apple Clang 21.0.0; C++23; CMake 4.5.0; Ninja; clang-format 21.1.8",
+      "command": "Pinned format/write and check; native ASan/UBSan build and 40 CTest checks; isolated and real-project negative gates; filtered CTest fixture; installed consumer with unavailable formatter; pinned actionlint",
+      "scope": "local",
+      "result": "passed",
+      "note": "Runtime source 5f30a93 passed 40 ASan/UBSan tests. Final gate source 1afbcf8 passed the formatter regression and native build after adding strict C++23 fixtures and rejecting ignore files, directories, symlinks and filesystem name aliases before tool probing. Native runtime sources are unchanged. Default, explicit-target and BUILD_TESTING=OFF builds reject malformed sources without rewriting them. Filtered CTest acquires the formatting fixture. Hosted CI and tool qualification remain unclaimed."
+    },
     {
       "id": "GFS-EVID-INDEX-GRAMMAR-COLUMNS-20261129",
       "path": "engineering/evidence/roadmap-index-grammar-columns-2026-11-29/README.md",

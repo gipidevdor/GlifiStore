@@ -1,0 +1,98 @@
+$ cmake --build /var/folders/07/57bk4fl91n9_9gk_j124c_q80000gn/T/glifistore-format-20261129-annpfbrd/source/build --parallel 3
+[0/2] Re-checking globbed directories...
+[1/94] Checking mandatory pinned native formatting
+-- Checked 77 native source files with clang-format 21.1.8 (check)
+[2/94] Building CXX object CMakeFiles/glifistore_foundation.dir/src/memory/arena.cpp.o
+[3/94] Building CXX object CMakeFiles/glifistore_foundation.dir/src/types/scalars.cpp.o
+[4/94] Building CXX object CMakeFiles/glifistore_foundation.dir/src/concurrency/parallel_executor.cpp.o
+[5/94] Linking CXX static library libglifistore_foundation.a
+[6/94] Building CXX object CMakeFiles/glifistore_storage.dir/src/platform/snapshot_checksum.cpp.o
+[7/94] Building CXX object CMakeFiles/glifistore_storage.dir/src/storage/pager/page_file.cpp.o
+[8/94] Building CXX object CMakeFiles/glifistore_grammar_compiler.dir/tools/grammar_compiler/main.cpp.o
+[9/94] Linking CXX executable glifistore_grammar_compiler
+[10/94] Building CXX object CMakeFiles/glifistore_storage.dir/src/storage/snapshot_file.cpp.o
+[11/94] Generating generated/glifistore/sql/generated_grammar.hpp
+[12/94] Building CXX object CMakeFiles/glifistore_grammar.dir/src/lexer/lexer.cpp.o
+[13/94] Building CXX object CMakeFiles/glifistore_storage.dir/src/storage/buffer/buffer_pool.cpp.o
+[14/94] Building CXX object CMakeFiles/glifistore_storage.dir/src/storage/index/leaf_page.cpp.o
+[15/94] Building CXX object CMakeFiles/glifistore_storage.dir/src/storage/index/branch_page.cpp.o
+[16/94] Building CXX object CMakeFiles/glifistore_storage.dir/src/storage/index/tree_lookup.cpp.o
+[17/94] Linking CXX static library libglifistore_storage.a
+[18/94] Building CXX object CMakeFiles/glifistore_grammar.dir/src/parser/parser.cpp.o
+[19/94] Linking CXX static library libglifistore_grammar.a
+[20/94] Building CXX object CMakeFiles/glifistore_sql_grammar_audit.dir/tools/sql_grammar_audit/main.cpp.o
+[21/94] Building CXX object CMakeFiles/glifistore_engine.dir/src/catalog/catalog_codec.cpp.o
+[22/94] Building CXX object CMakeFiles/glifistore_engine.dir/src/core/database.cpp.o
+[23/94] Building CXX object CMakeFiles/glifistore_fault_engine.dir/src/platform/snapshot_checksum.cpp.o
+[24/94] Building CXX object CMakeFiles/glifistore_cpp23_policy.dir/tools/cpp23_policy/main.cpp.o
+[25/94] Building CXX object CMakeFiles/glifistore_engine.dir/src/execution/executor.cpp.o
+[26/94] Building CXX object CMakeFiles/glifistore_fault_engine.dir/src/storage/snapshot_file.cpp.o
+[27/94] Building CXX object CMakeFiles/glifistore_fault_engine.dir/src/catalog/catalog_codec.cpp.o
+[28/94] Linking CXX executable glifistore_sql_grammar_audit
+[29/94] Building CXX object CMakeFiles/glifistore_fault_engine.dir/src/core/database.cpp.o
+[30/94] Linking CXX static library libglifistore_engine.a
+[31/94] Building CXX object CMakeFiles/glifistore_fault_engine.dir/src/execution/executor.cpp.o
+[32/94] Linking CXX executable glifistore_cpp23_policy
+[33/94] Building CXX object CMakeFiles/glifistore.dir/cli/main.cpp.o
+[34/94] Building CXX object CMakeFiles/glifistore_assurance.dir/tools/assurance/main.cpp.o
+[35/94] Building CXX object CMakeFiles/glifistore_scalar_tests.dir/tests/scalar_tests.cpp.o
+[36/94] Building CXX object CMakeFiles/glifistore_foundation_tests.dir/tests/foundation_tests.cpp.o
+[37/94] Building CXX object CMakeFiles/glifistore_sql_tests.dir/tests/sql_tests.cpp.o
+[38/94] Building CXX object CMakeFiles/glifistore_storage_tests.dir/tests/storage_tests.cpp.o
+[39/94] Building CXX object CMakeFiles/glifistore_page_tests.dir/tests/page_tests.cpp.o
+[40/94] Building CXX object CMakeFiles/glifistore_index_branch_tests.dir/tests/index_branch_tests.cpp.o
+[41/94] Building CXX object CMakeFiles/glifistore_concurrency_tests.dir/tests/concurrency_tests.cpp.o
+[42/94] Building CXX object CMakeFiles/glifistore_engine_tests.dir/tests/engine_tests.cpp.o
+[43/94] Building CXX object CMakeFiles/glifistore_publication_tests.dir/tests/publication_tests.cpp.o
+[44/94] Building CXX object CMakeFiles/glifistore_catalog_tests.dir/tests/catalog_tests.cpp.o
+[45/94] Building CXX object CMakeFiles/glifistore_parallel_tests.dir/tests/parallel_tests.cpp.o
+[46/94] Linking CXX static library libglifistore_fault_engine.a
+[47/94] Building CXX object CMakeFiles/glifistore_vfs_tests.dir/tests/vfs_tests.cpp.o
+[48/94] Building CXX object CMakeFiles/glifistore_property_tests.dir/tests/property_tests.cpp.o
+[49/94] Building CXX object CMakeFiles/glifistore_macos_sync_tests.dir/tests/macos_sync_tests.cpp.o
+[50/94] Building CXX object CMakeFiles/glifistore_fault_tests.dir/tests/fault_tests.cpp.o
+[51/94] Building CXX object CMakeFiles/glifistore_capacity_tests.dir/tests/capacity_tests.cpp.o
+[52/94] Building CXX object CMakeFiles/glifistore_sqllogictest.dir/tools/sqllogictest/main.cpp.o
+[53/94] Linking CXX executable glifistore
+[54/94] Linking CXX executable glifistore_assurance
+[55/94] Building CXX object CMakeFiles/glifistore_concurrent_writer_tests.dir/tests/concurrent_writer_tests.cpp.o
+[56/94] Linking CXX executable glifistore_foundation_tests
+[57/94] Linking CXX executable glifistore_sql_tests
+[58/94] Linking CXX executable glifistore_scalar_tests
+[59/94] Linking CXX executable glifistore_page_tests
+[60/94] Linking CXX executable glifistore_storage_tests
+[61/94] Linking CXX executable glifistore_index_branch_tests
+[62/94] Linking CXX executable glifistore_engine_tests
+[63/94] Linking CXX executable glifistore_concurrency_tests
+[64/94] Linking CXX executable glifistore_catalog_tests
+[65/94] Linking CXX executable glifistore_publication_tests
+[66/94] Linking CXX executable glifistore_parallel_tests
+[67/94] Building CXX object CMakeFiles/glifistore_concurrent_writer_fault_tests.dir/tests/concurrent_writer_fault_tests.cpp.o
+[68/94] Linking CXX executable glifistore_vfs_tests
+[69/94] Linking CXX executable glifistore_property_tests
+[70/94] Linking CXX executable glifistore_fault_tests
+[71/94] Linking CXX executable glifistore_macos_sync_tests
+[72/94] Linking CXX executable glifistore_capacity_tests
+[73/94] Linking CXX executable glifistore_sqllogictest
+[74/94] Linking CXX executable glifistore_concurrent_writer_tests
+[75/94] Linking CXX executable glifistore_concurrent_writer_fault_tests
+[76/94] Building CXX object CMakeFiles/glifistore_header_checks.dir/header-checks/da967c12c636af2e65736eaa78542afa3c06e9c1a884ddfc319fae79fe9c3989.cpp.o
+[77/94] Building CXX object CMakeFiles/glifistore_header_checks.dir/header-checks/365c4627b366f7008433e2cf80d79297784ac2324f09aafa5d4a660f9e891a8a.cpp.o
+[78/94] Building CXX object CMakeFiles/glifistore_header_checks.dir/header-checks/8e10b44f558c97bddc411ef22b629d336b83e5fb9d90019b11b66e6f7b5e164b.cpp.o
+[79/94] Building CXX object CMakeFiles/glifistore_header_checks.dir/header-checks/e5b31d25da4f98302a8f05481a931c5407cb1a673fb7cd2baf9cc1cf62d9e220.cpp.o
+[80/94] Building CXX object CMakeFiles/glifistore_header_checks.dir/header-checks/d63447d9db8fa409d2399964de6180877cccf58cd9446f3bb8f51cd9b178d9c0.cpp.o
+[81/94] Building CXX object CMakeFiles/glifistore_header_checks.dir/header-checks/76106500ce27be41d252d0722495147732e7b67fafbc2014d6aa87114e2e49a0.cpp.o
+[82/94] Building CXX object CMakeFiles/glifistore_header_checks.dir/header-checks/47efe61313789b77e7bdfb37cb5a568cec5884905bfb0346582b4cf19042acbd.cpp.o
+[83/94] Building CXX object CMakeFiles/glifistore_header_checks.dir/header-checks/df2384d2a232f7fb3e4ef9392262cfc6fcaf5d2fbad4d0668fb08845b2cd13b8.cpp.o
+[84/94] Building CXX object CMakeFiles/glifistore_header_checks.dir/header-checks/ff75dcd2a56efe4f3bc57541407d83fab36ec43b1fed98ab2d7a524cacd70bf7.cpp.o
+[85/94] Building CXX object CMakeFiles/glifistore_header_checks.dir/header-checks/1773baf0bd1c750f3e04d17562ef5ba2856681cb83cf772d809d6bf20fccbb66.cpp.o
+[86/94] Building CXX object CMakeFiles/glifistore_header_checks.dir/header-checks/015c35da4364c7d85f02124cf2b0e151e39dad4ead21a21fd8c3b00594000d85.cpp.o
+[87/94] Building CXX object CMakeFiles/glifistore_header_checks.dir/header-checks/570ede1ce6df975dad933db774ca83f003a5fee68b8abee8a27e258d5fbe4b5b.cpp.o
+[88/94] Building CXX object CMakeFiles/glifistore_header_checks.dir/header-checks/66db51741a8b25f1823431d69238eb40af8308ce25edcd1c849f037294c84d74.cpp.o
+[89/94] Building CXX object CMakeFiles/glifistore_header_checks.dir/header-checks/7263378ecbba4b67a3c9ae91efcbe5d2666c13f33e654de717f52149dd722e98.cpp.o
+[90/94] Building CXX object CMakeFiles/glifistore_header_checks.dir/header-checks/47fd6f7039a3d0c2748afb14f578f54d97117e4f5d0c33b457965805b5553479.cpp.o
+[91/94] Building CXX object CMakeFiles/glifistore_header_checks.dir/header-checks/36cd216955174a5f397c2643bc7fa4e6f264e277bced5dd5ca80029d677fcb85.cpp.o
+[92/94] Generating verification/cpp23-policy.stamp
+C++23 scoped policy passed: 56 owned source files
+[93/94] Generating generated/sql-standard-audit.json, generated/sql-standard-ir.jsonl
+-- Official SQL grammar audit and 15265 IR nodes reproduced across input and output paths

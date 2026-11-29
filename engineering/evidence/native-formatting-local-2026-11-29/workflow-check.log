@@ -1,0 +1,2 @@
+$ cmake -DACTIONLINT=/Users/gpicchiarelli/Documents/GlifiStore/.tools/actionlint/actionlint -P scripts/check-workflows.cmake
+-- GitHub workflows passed actionlint 1.7.12

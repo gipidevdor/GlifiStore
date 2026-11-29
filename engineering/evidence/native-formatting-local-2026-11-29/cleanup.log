@@ -1,0 +1,7 @@
+{
+  "temporary_checkout_and_build_allocated_kib_removed": 246592,
+  "bytecode_cache_allocated_kib_removed": 4,
+  "bytecode_cache_directories_removed": 1,
+  "active_toolchain_preserved": true,
+  "new_benchmark_campaigns": 0
+}
