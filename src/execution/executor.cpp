@@ -62,7 +62,15 @@ bool nullable_boolean(Type type) {
     return type == Type::boolean || type == Type::null;
 }
 
-std::size_t find_column(const Table& table, std::string_view name) {
+using ColumnBindings = std::map<std::string_view, std::size_t, std::less<>>;
+
+std::size_t find_column(const Table& table, std::string_view name, const ColumnBindings* bindings = nullptr) {
+    if (bindings) {
+        if (const auto found = bindings->find(name); found != bindings->end()) {
+            return found->second;
+        }
+        fail("unknown column: " + std::string(name));
+    }
     for (std::size_t index = 0; index < table.columns.size(); ++index) {
         if (table.columns[index].name == name) {
             return index;
@@ -123,7 +131,7 @@ Value coerce(Value value, const Column& column) {
 
 Type bind_expression(const sql::Expr& expression, const Table* table, std::span<const Value> parameters,
                      std::size_t& parameter_count, bool aggregates, bool inside_aggregate = false,
-                     std::size_t depth = 0) {
+                     std::size_t depth = 0, const ColumnBindings* bindings = nullptr) {
     if (!expression || depth >= 128) {
         fail("expression nesting exceeds 128", ErrorCode::limit);
     }
@@ -137,7 +145,7 @@ Type bind_expression(const sql::Expr& expression, const Table* table, std::span<
         if (!table) {
             fail("column references are not valid in VALUES");
         }
-        return column_type(table->columns[find_column(*table, node.name)].type);
+        return column_type(table->columns[find_column(*table, node.name, bindings)].type);
     }
     if (node.kind == Kind::parameter) {
         if (node.parameter_index >= parameters.size()) {
@@ -163,7 +171,7 @@ Type bind_expression(const sql::Expr& expression, const Table* table, std::span<
             return Type::integer;
         }
         const auto type = bind_expression(node.children[0], table, parameters, parameter_count, aggregates,
-                                          true, depth + 1);
+                                          true, depth + 1, bindings);
         if (node.name == "count") {
             return Type::integer;
         }
@@ -177,7 +185,7 @@ Type bind_expression(const sql::Expr& expression, const Table* table, std::span<
             fail("invalid unary expression");
         }
         const auto type = bind_expression(node.children[0], table, parameters, parameter_count, aggregates,
-                                          inside_aggregate, depth + 1);
+                                          inside_aggregate, depth + 1, bindings);
         if (node.name == "not") {
             if (!nullable_boolean(type)) {
                 fail("NOT requires BOOLEAN");
@@ -193,9 +201,9 @@ Type bind_expression(const sql::Expr& expression, const Table* table, std::span<
         fail("invalid binary expression");
     }
     const auto left = bind_expression(node.children[0], table, parameters, parameter_count, aggregates,
-                                      inside_aggregate, depth + 1);
+                                      inside_aggregate, depth + 1, bindings);
     const auto right = bind_expression(node.children[1], table, parameters, parameter_count, aggregates,
-                                       inside_aggregate, depth + 1);
+                                       inside_aggregate, depth + 1, bindings);
     if (node.name == "and" || node.name == "or") {
         if (!nullable_boolean(left) || !nullable_boolean(right)) {
             fail("AND and OR require BOOLEAN operands");
@@ -313,6 +321,7 @@ struct Evaluation {
     const GroupRows* group = nullptr;
     std::size_t* work_budget = nullptr;
     std::size_t row = kNoRow;
+    const ColumnBindings* column_bindings = nullptr;
 };
 
 void consume_work(std::size_t& budget, std::size_t units) {
@@ -349,7 +358,8 @@ const Value* borrow_leaf(const sql::Expression& node, const Evaluation& context)
         if (!context.rows || context.row == kNoRow || !context.table) {
             fail("column expression has no row context");
         }
-        return &context.rows->value(context.row, find_column(*context.table, node.name));
+        return &context.rows->value(context.row,
+                                    find_column(*context.table, node.name, context.column_bindings));
     }
     return nullptr;
 }
@@ -392,8 +402,8 @@ Value evaluate_node(const sql::Expression& node, const Evaluation& context, std:
         for (std::size_t position = 0; position < context.group->count; ++position) {
             consume_work(context);
             const auto row = context.group->row(position);
-            const Evaluation member{context.table, context.rows,        context.parameters,
-                                    nullptr,       context.work_budget, row};
+            const Evaluation member{context.table,       context.rows, context.parameters,     nullptr,
+                                    context.work_budget, row,          context.column_bindings};
             Value temporary;
             const auto& value = evaluate_operand(node.children[0], member, depth + 1, temporary);
             if (std::holds_alternative<std::monostate>(value)) {
@@ -506,9 +516,9 @@ Value evaluate_node(const sql::Expression& node, const Evaluation& context, std:
 }
 
 void bind_predicate(const sql::Expr& predicate, const Table& table, std::span<const Value> parameters,
-                    std::size_t& parameter_count) {
-    if (predicate &&
-        !nullable_boolean(bind_expression(predicate, &table, parameters, parameter_count, false))) {
+                    std::size_t& parameter_count, const ColumnBindings* bindings = nullptr) {
+    if (predicate && !nullable_boolean(bind_expression(predicate, &table, parameters, parameter_count, false,
+                                                       false, 0, bindings))) {
         fail("WHERE requires a BOOLEAN expression");
     }
 }
@@ -732,6 +742,16 @@ void copy_base_row(Row& row, const ColumnSegment& base, std::size_t index) {
 QueryResult select(const sql::Select& statement, const Table& table, std::span<const Value> parameters,
                    std::size_t& parameter_count, DatabaseState* workers = nullptr) {
     std::size_t work_budget = 10000000;
+    // The retained table owns the names until all synchronous binding/evaluation contexts end.
+    // Keep previously admitted narrow queries on their existing lookup/allocation path.
+    ColumnBindings wide_columns;
+    const ColumnBindings* bindings = nullptr;
+    if (table.columns.size() > 256) {
+        for (std::size_t column = 0; column < table.columns.size(); ++column) {
+            wide_columns.emplace(table.columns[column].name, column);
+        }
+        bindings = &wide_columns;
+    }
     QueryResult result;
     std::vector<sql::Expr> projections;
     std::vector<std::string_view> projected_names;
@@ -767,14 +787,15 @@ QueryResult select(const sql::Select& statement, const Table& table, std::span<c
         fail("projection count exceeds limit", ErrorCode::limit);
     }
     for (const auto& projection : projections) {
-        static_cast<void>(bind_expression(projection, &table, parameters, parameter_count, true));
+        static_cast<void>(
+            bind_expression(projection, &table, parameters, parameter_count, true, false, 0, bindings));
     }
-    bind_predicate(statement.where, table, parameters, parameter_count);
+    bind_predicate(statement.where, table, parameters, parameter_count, bindings);
     const bool aggregates = std::ranges::any_of(projections, contains_aggregate);
     std::set<std::string> group_columns;
     std::vector<std::size_t> group_indices;
     for (const auto& column : statement.group_by) {
-        group_indices.push_back(find_column(table, column));
+        group_indices.push_back(find_column(table, column, bindings));
         if (!group_columns.insert(column).second) {
             fail("duplicate GROUP BY column");
         }
@@ -837,7 +858,7 @@ QueryResult select(const sql::Select& statement, const Table& table, std::span<c
     };
     if (!aggregates && group_indices.empty()) {
         for (std::size_t row = 0; row < *row_count; ++row) {
-            const Evaluation evaluation{&table, &input, parameters, nullptr, &work_budget, row};
+            const Evaluation evaluation{&table, &input, parameters, nullptr, &work_budget, row, bindings};
             if (selected(statement.where, evaluation)) {
                 append(evaluation);
                 if (remaining == std::uint64_t{0}) {
@@ -847,7 +868,8 @@ QueryResult select(const sql::Select& statement, const Table& table, std::span<c
         }
     } else if (group_indices.empty() && !statement.where) {
         const GroupRows group{{}, *row_count};
-        append(Evaluation{&table, &input, parameters, &group, &work_budget, *row_count == 0 ? kNoRow : 0});
+        append(Evaluation{&table, &input, parameters, &group, &work_budget, *row_count == 0 ? kNoRow : 0,
+                          bindings});
     } else {
         const auto key_less = [&](std::size_t left, std::size_t right) {
             for (const auto column : group_indices) {
@@ -867,14 +889,14 @@ QueryResult select(const sql::Select& statement, const Table& table, std::span<c
         }
         for (std::size_t row = 0; row < *row_count; ++row) {
             if (selected(statement.where,
-                         Evaluation{&table, &input, parameters, nullptr, &work_budget, row})) {
+                         Evaluation{&table, &input, parameters, nullptr, &work_budget, row, bindings})) {
                 groups[row].push_back(row);
             }
         }
         for (const auto& [key, members] : groups) {
             const GroupRows group{members, members.size()};
             append(Evaluation{&table, &input, parameters, &group, &work_budget,
-                              members.empty() ? kNoRow : members.front()});
+                              members.empty() ? kNoRow : members.front(), bindings});
             if (remaining == std::uint64_t{0}) {
                 break;
             }

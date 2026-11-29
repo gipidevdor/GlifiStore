@@ -20,7 +20,7 @@
 namespace glifistore::detail {
 
 inline constexpr std::size_t kMaxTables = 128;
-inline constexpr std::size_t kMaxColumns = 256;
+inline constexpr std::size_t kMaxColumns = 10000;
 inline constexpr std::size_t kMaxRows = 100000;
 inline constexpr std::size_t kMaxTextBytes = 1024 * 1024;
 inline constexpr std::size_t kMaxSnapshotBytes = 64 * 1024 * 1024;

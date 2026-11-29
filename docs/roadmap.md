@@ -53,14 +53,49 @@ silently use a local CPU model, `-march=native` or fast-math. Hardware-accelerat
 and runtime CPU feature dispatch remain planned; the platform extraction supplies
 neither those kernels nor a speedup claim.
 
+## SQLite capacity and performance baseline
+
+The owner-selected minimum is SQLite's documented default capacity profile, with
+its configurable implementation ceilings tracked separately. The stretch direction
+is five times each feasible capacity and five times measured performance on each
+declared workload. Exact values, distinctions and unresolved representation limits
+are normative in the [SQLite baseline](spec/sqlite-baseline.md) and
+[ADR 0010](adr/0010-sqlite-capacity-performance-target.md). These are acceptance
+targets, not implemented or verified product claims.
+
+The first focused capacity increment admits 10,000 columns, five times SQLite's
+default 2,000, under [ADR 0011](adr/0011-wide-column-capacity.md). It does not remove
+the global cell, row, text or complete-catalog byte ceilings; SQLite's configurable
+32,767-column ceiling remains a separate target.
+
+Progress beyond the current complete-catalog design requires the following order:
+
+1. Integrate paged catalog/record ownership and indexes with the one transaction
+   and WAL authority. SQL must access a working set without decoding the entire
+   database; database size must become independent of process RAM.
+2. Add overflow/chunked values and checked streaming reads/writes, with explicit
+   value and row bounds, cancellation and transaction lifetime contracts.
+3. Add bounded result iteration, external sorting/aggregation and spill ownership
+   so query size is independent of an owning result vector's size.
+4. Replace whole-catalog copying/validation/serialization with affected-record/page
+   work while preserving statement atomicity, snapshot visibility and recovery.
+5. Qualify progressively larger native workloads and failures. Use byte/offset
+   boundary models and bounded synthetic fixtures; do not allocate theoretical
+   SQLite maxima on a developer workstation.
+
 ## Performance experiments
 
-The initial ratios to SQLite are hypotheses: key lookup 2x, batch insert 4x,
-concurrent writes 5x, full scan 10x, numeric aggregate 15x, selected analytic queries
-20x. Use DuckDB as an additional analytic reference. Report compiler, build flags,
-CPU, memory limits, filesystem, dataset, SQL, indexes, concurrency, isolation and
-synchronization policy. Retain raw samples and uncertainty. Reject comparisons
-that trade durability or isolation for a favorable throughput figure.
+Use the [SQLite comparison harness](development/sqlite-comparison.md) for an initial
+paired baseline. The minimum performance target is parity and the stretch target
+is a SQLite/GlifiStore time ratio of at least 5 on each declared comparable workload.
+The initial two-workload harness does not cover indexes, joins, multi-client access
+or all durability contracts. A result for one case cannot establish general parity.
+
+Report compiler, build flags, CPU, memory limits, filesystem, dataset, SQL, indexes,
+concurrency, isolation and synchronization policy. Keep memory and file modes and
+instrumented and optimized builds separate. Retain raw samples and uncertainty.
+Use DuckDB as an additional analytic reference when the analytic feature set exists.
+Reject comparisons that trade durability, isolation or correctness for throughput.
 
 ## Format experiments
 

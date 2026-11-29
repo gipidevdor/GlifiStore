@@ -374,7 +374,7 @@ void select_ordering_budget() {
     take(
         database.execute("INSERT INTO work_items VALUES (?), (?), (?), (?), (?), (?), (?), (?)", parameters));
     std::string sql = "SELECT label FROM work_items ORDER BY label";
-    for (std::size_t key = 1; key < 256; ++key) {
+    for (std::size_t key = 1; key < 10000; ++key) {
         sql += ", label";
     }
     require(take(database.query(sql + " FETCH FIRST 0 ROWS ONLY")).rows.empty(),

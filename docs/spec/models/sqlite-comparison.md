@@ -1,0 +1,138 @@
+# Component model: bounded SQLite comparison
+
+- Requirements: GFS-SQLITE-BENCH-001 and the target-only GFS-SQLITE-001.
+- Authority: [SQLite baseline](../sqlite-baseline.md),
+  [ADR 0010](../../adr/0010-sqlite-capacity-performance-target.md),
+  [C++23 policy](../../development/cpp23-policy.md).
+- Status: **[P] prior implementation contract**. This model must be reviewed before
+  benchmark code is introduced. A later passing campaign supplies only its stated
+  implementation correspondence and explored bounds, not universal speedup.
+
+## States, modes and ownership
+
+Instantiate `M=(Q,D,Sigma,->,Q0,Inv,Out)` under the
+[modelling contract](../operational-model-v1.md).
+
+`Q={arguments,own_scratch,setup,insert,aggregate,verify,close,emit,cleanup,done,failed}`;
+`Q0={arguments}`. `D` owns admitted arguments, the deterministic input generator,
+backend handles, statements, transaction state, raw timing records and expected
+results. File mode additionally owns one exclusively created child directory and
+only the files created beneath it. A parent directory is borrowed, never adopted
+or recursively removed. SQLite statements borrow their still-live database.
+
+Orthogonal modes are backend `{glifistore,sqlite}`, storage `{memory,file}` and
+sample order `{glifistore_first,sqlite_first}`. Arguments fix storage mode for the
+whole process. Every sample starts fresh databases and alternates backend order.
+All benchmark operations run on the caller thread; GlifiStore selects one worker
+and disables optional query/consolidation parallelism. There are no concurrent
+benchmark clients and no background workload under the program's ownership.
+
+The optional SQLite library is linked only into this benchmark. It does not
+become a database runtime dependency or a persistence backend for GlifiStore.
+
+## Admission and workload
+
+CLI: `--rows N --samples N --mode memory|file --directory PATH`. Rows are admitted
+in `1..100000`, default `1000`; samples are odd `1..9`, default `3`; mode defaults
+to memory. File mode requires an explicit parent directory. Invalid, repeated,
+unknown or overflowing arguments fail before creating databases. A self-test may
+exercise argument/statistic logic without producing performance observations.
+
+Each backend uses two `BIGINT NOT NULL` columns, `id` and `value`, with no index or
+primary key. IDs are `1..N`; values are `id % 997 - 498`. An independent integer
+oracle checks count `N`, ID sum `N*(N+1)/2` and value sum
+`r*(r+1)/2 - 498*r`, where `r=N%997`; every complete 997-value cycle sums to zero.
+Checked arithmetic must admit these expressions at the largest input. A fresh schema is
+created outside timing. Both backends insert in batches of at most 128 rows with
+the same positional-parameter SQL. They parse/prepare each batch anew and bind
+the same typed integers; no backend receives prepared-statement reuse that the
+other backend lacks. Input SQL and typed batches are generated once outside both
+timers and borrowed equally by the backend runs. One explicit transaction contains
+every insertion. This measures submission/execution of already generated input,
+not end-to-end application data generation.
+
+Workloads are measured separately:
+
+- `bulk_insert`: begin the transaction, execute all batches, then complete the
+  specified commit/retirement operation. Normal backend SQL parsing/preparation,
+  parameter binding, execution and finalization belong inside this interval.
+  File-mode SQLite explicitly completes a `TRUNCATE` WAL checkpoint after COMMIT
+  inside the same interval; GlifiStore's normal commit already checkpoints and
+  retires its WAL. Initial schema checkpoint is outside the interval.
+- `aggregate`: execute `COUNT(*)`, `SUM(value)` and `SUM(id)` over all inserted
+  rows and materialize their single result row. Result validation is outside the
+  interval. Do not infer point-lookup, index, join or concurrent-writer performance.
+
+Memory and file records are distinct populations. File mode requests SQLite WAL
+with `synchronous=FULL`, `fullfsync=ON` and `checkpoint_fullfsync=ON`, and reads back
+the effective settings. No `OFF` or `NORMAL` synchronization result can be used as
+a matching durable comparison. GlifiStore uses its normal platform synchronization
+and commit protocol without a benchmark-specific durability shortcut. Publication,
+checkpoint and WAL retirement costs must be named explicitly for both backends;
+equal setting names do not prove equal physical durability. Reopen verification
+and filesystem-size inspection remain outside measured intervals.
+
+## Guarded transitions
+
+| From | Event / guard | Action and observable effect | Outcome / successor |
+| --- | --- | --- | --- |
+| arguments | Complete arguments satisfy all bounds | Fix immutable options; compute expected results | `ok` -> own_scratch in file mode, otherwise setup |
+| arguments | Invalid or overflowing input | Emit diagnostic; create no database or directory | checked error -> failed |
+| own_scratch | Exclusive child creation succeeds | Own the new directory; preserve all pre-existing paths | `ok` -> setup |
+| setup | Fresh backend opens and schema/settings succeed | Record effective configuration outside timing | `ok` -> insert |
+| insert | Begin succeeds; every batch succeeds | Commit one complete deterministic dataset; retain elapsed time only after success | `ok` -> aggregate |
+| aggregate | Query succeeds | Own one complete result and elapsed time | `ok` -> verify |
+| verify | Types, count and both sums equal independent expectations | Mark this backend/sample valid; in file mode verify persisted values after closing/reopening | `ok` -> close |
+| close | All statements/transactions can be released | Close handles before deleting their files | `ok` -> next backend/setup, or emit after both validate |
+| emit | Both backend records for the sample are verified | Emit raw records and a descriptive ratio; emit min/median/max only for complete populations | `ok` -> cleanup/next sample |
+| cleanup | Only exclusively owned paths are selected | Remove generated databases, WAL/sidecars and child directory | `ok` -> done; cleanup error -> failed |
+| any active state | API, verification, allocation or I/O failure | Emit diagnostic/nonzero status; suppress a success ratio for the failed pair; close then attempt owned cleanup | error -> failed |
+
+A failed or indeterminate commit is never automatically retried. C++ RAII owns
+native SQLite handles and statements, transaction rollback and scratch lifetime.
+Explicit cleanup reports failure; a destructor can provide only a best-effort
+fallback. Tool-level exceptional failures are contained at the process boundary.
+
+## Invariants and refinement obligations
+
+| ID | Predicate at observation boundary | Implementation obligation |
+| --- | --- | --- |
+| SQLCMP-1 | Inputs, transaction scope and expected SQL values are equal | Same typed data generator, batch SQL and cardinality; exact integer oracle independent of either engine |
+| SQLCMP-2 | A reported successful sample has a successful commit and exact checked result | Check every API return and result type; reject mismatches and incomplete samples |
+| SQLCMP-3 | Setup, diagnostics, explicit correctness checks and cleanup are not timed | Use a monotonic clock around the specified normal API interval only |
+| SQLCMP-4 | No existing user file is overwritten or deleted | Exclusive child ownership; close handles before removing only owned paths |
+| SQLCMP-5 | Ratios have declared direction and population | Report `sqlite_duration / glifistore_duration`; keep operation, storage, dataset and configuration fixed |
+| SQLCMP-6 | Configuration and result are reproducible inputs, timing is an observation | Record SQLite runtime version/source ID, compile options, effective limits and PRAGMAs, GlifiStore configuration, row/sample counts and raw durations |
+| SQLCMP-7 | A result does not silently weaken persistence | Report native sync selection and SQLite effective settings; file observations do not assert physical-durability equivalence |
+
+The output identifies its format version and emits machine-readable sample and
+configuration records. Parent evidence must identify the exact source revision,
+compiler/standard library, optimization/sanitizer flags, OS/SDK, CPU, filesystem,
+storage device where known, command line and any competing workload. Missing
+environment facts remain explicitly unknown; the executable must not invent them.
+
+The model does not add a global memory budget. Same-process peak RSS is a
+high-water mark affected by earlier backends and cannot be attributed as one
+backend's peak. A later memory comparison requires isolated processes and separate
+execution/retention phases; it is not derived from these latency samples.
+
+## Progress, bounds and verification
+
+There are at most nine pairs of fresh databases, 100000 rows per backend and
+ceil(rows/128) insert batches. One backend's handles and owned files must be closed
+and cleaned before unbounded accumulation of later samples. Allocator capacity,
+OS scheduling, device response time and total process RSS are not bounded by the
+row/sample cap. No fairness, real-time or deadline guarantee follows.
+
+Implementation verification must include argument boundaries and malformed input,
+normal memory execution, small file execution, exact aggregate output, backend
+failure handling, existing-parent sentinel preservation and cleanup. Retain raw
+samples and configuration for an optimized uninstrumented comparison; use separate
+instrumented runs for correctness. Instrumented or nonoptimized results must be
+marked ineligible for performance claims. A few samples support descriptive medians only,
+without a confidence interval, p95 or steady-state throughput claim.
+
+The initial two-workload harness is a baseline instrument. It does not discharge
+the SQLite capacity targets, full SQL feature parity, all isolation/failure cases,
+5x speedup or durability qualification. Expand workloads and verification through
+reviewed models before making those claims.

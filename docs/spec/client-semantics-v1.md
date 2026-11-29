@@ -153,7 +153,9 @@ Paging counts filtered result rows or completed groups. For example,
 returns one aggregate result while counting every row in its group. An ordered
 query with positive FETCH evaluates and bounds all candidate projections before
 applying OFFSET and FETCH. The candidate caps are 100,000 rows, 1,000,000 cells and
-64 MiB of accounted result bytes. ORDER BY admits up to 256 keys. Each examined
+64 MiB of accounted result bytes. Table widths, expanded SELECT projections and
+ORDER BY admit up to 10,000 columns/keys; explicitly written expressions remain
+subject to the separate 8,192-node parser bound. Each examined
 key draws from the existing 10-million-unit statement work budget. TEXT keys
 also charge for potential shared-prefix comparisons. Without ORDER BY, skipped
 projections and the unvisited plain-SELECT suffix are not evaluated. See the

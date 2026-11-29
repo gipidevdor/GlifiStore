@@ -9,6 +9,9 @@ GlifiStore is an architectural prototype. Certification: none. DAL: unassigned.
 
 | ID | Requirement | Status |
 | --- | --- | --- |
+| GFS-SQLITE-001 | SQLite capacity and measured performance baseline with fivefold stretch targets | planned |
+| GFS-SQLITE-WIDE-001 | Bounded 10000-column schemas with checked codec and reopen behavior | implemented |
+| GFS-SQLITE-BENCH-001 | Optional paired C++23 SQLite comparison with exact result and configuration checks | implemented |
 | GFS-PAGE-WAL-001 | Changed-page redo persistence with fixed logical addresses | locally_verified |
 | GFS-MACOS-SYNC-001 | Required macOS full file synchronization request without weaker fallback | locally_verified |
 | GFS-FILE-FUZZ-001 | Bounded complete main/WAL file-pair fuzzing | locally_verified |

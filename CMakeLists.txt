@@ -171,7 +171,12 @@ if(BUILD_TESTING)
     endif()
 endif()
 
+include(cmake/CapacityChecks.cmake)
 include(cmake/QualityChecks.cmake)
+if(TARGET glifistore_quick_checks)
+    add_dependencies(glifistore_quick_checks glifistore_capacity_tests)
+    set_tests_properties(capacity PROPERTIES TIMEOUT 120)
+endif()
 
 if(BUILD_TESTING)
     add_test(NAME cli_session COMMAND "${CMAKE_COMMAND}"
@@ -196,3 +201,5 @@ write_basic_package_version_file("${PROJECT_BINARY_DIR}/GlifiStoreConfigVersion.
     VERSION ${PROJECT_VERSION} COMPATIBILITY SameMinorVersion)
 install(FILES "${PROJECT_BINARY_DIR}/GlifiStoreConfig.cmake" "${PROJECT_BINARY_DIR}/GlifiStoreConfigVersion.cmake"
     DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/GlifiStore)
+
+include(cmake/SQLiteComparison.cmake)

@@ -15,6 +15,36 @@
   },
   "requirements": [
     {
+      "id": "GFS-SQLITE-001",
+      "title": "SQLite capacity and measured performance baseline with fivefold stretch targets",
+      "status": "planned",
+      "authority": ["docs/spec/sqlite-baseline.md", "docs/adr/0010-sqlite-capacity-performance-target.md", "docs/roadmap.md"],
+      "implementation": [],
+      "tests": [],
+      "evidence": [],
+      "residual_risk": "Current whole-catalog row/cell/text/snapshot limits remain below SQLite; paged ownership, overflow values, streaming execution and complete fair workload acceptance remain open."
+    },
+    {
+      "id": "GFS-SQLITE-WIDE-001",
+      "title": "Bounded 10000-column schemas with checked codec and reopen behavior",
+      "status": "implemented",
+      "authority": ["docs/adr/0011-wide-column-capacity.md", "docs/spec/models/sqlite-column-capacity.md"],
+      "implementation": ["src/core/state.hpp", "src/parser/parser.cpp", "src/execution/executor.cpp", "src/catalog/catalog_codec.cpp"],
+      "tests": ["tests/capacity_tests.cpp"],
+      "evidence": [],
+      "residual_risk": "Column count alone is five times SQLite's default; configurable SQLite maximum parity and all other current global bounds remain separate. Old readers reject wider schemas; name binding can be quadratic."
+    },
+    {
+      "id": "GFS-SQLITE-BENCH-001",
+      "title": "Optional paired C++23 SQLite comparison with exact result and configuration checks",
+      "status": "implemented",
+      "authority": ["docs/spec/models/sqlite-comparison.md", "docs/development/sqlite-comparison.md"],
+      "implementation": ["benchmarks/sqlite_comparison.cpp", "cmake/SQLiteComparison.cmake"],
+      "tests": ["benchmarks/sqlite_comparison.cpp", "cmake/SQLiteComparison.cmake"],
+      "evidence": [],
+      "residual_risk": "Initial bounded bulk insert and aggregate latency cases only; no full SQL, capacity, memory, concurrency, tail-latency or physical durability equivalence is established."
+    },
+    {
       "id": "GFS-PAGE-WAL-001",
       "title": "Changed-page redo persistence with fixed logical addresses",
       "status": "locally_verified",

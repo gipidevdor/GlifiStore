@@ -1,0 +1,122 @@
+# SQLite capacity and performance baseline
+
+Status: **required product targets, largely unimplemented**. This specification
+records the maintainer's direction: SQLite is the minimum reference for capacity
+and practical capability, with a fivefold capacity/performance stretch goal where
+meaningful. The first concrete column milestone and any passing benchmark are
+only scoped progress; they do not make the complete engine SQLite-equivalent.
+
+[ADR 0010](../adr/0010-sqlite-capacity-performance-target.md) selects the comparison
+policy. Requirements GFS-SQLITE-001 and GFS-SQLITE-BENCH-001 must keep current
+implementation, tested envelope, representational ceiling and target separate.
+
+## Reference and units
+
+Reference retrieved on 2026-11-29:
+[SQLite implementation limits](https://www.sqlite.org/limits.html). Record the
+linked SQLite library version, source ID, compile options and effective limits
+in every actual comparison. Distributor builds may select different defaults.
+Decimal bytes and binary units must not be interchanged: `1 MiB=1048576` bytes,
+`1 TiB=1099511627776` bytes.
+
+| Resource | SQLite documented reference | GlifiStore target and interpretation |
+| --- | --- | --- |
+| Columns | Default 2000; configurable ceiling 32767 | First milestone 10000 = 5x default. Full ceiling parity still requires at least 32767. |
+| String/BLOB and encoded row bytes | Default 1000000000; string/BLOB ceiling 2147483645 | At least the reference ceiling; 5000000000-byte practical stretch profile requires wider lengths and overflow storage. BLOB support is separate work. |
+| SQL text bytes | Default 1000000000 | Minimum 1000000000; stretch 5000000000 with bounded streaming parsing/admission. |
+| Host parameter numbers | Current default 32766 | At least this profile; stretch 163830, with independently bounded allocation and expression representation. |
+| Expression depth | Default 1000; a compile-time zero can remove the cap | At least 1000; a 5000-depth profile needs an iterative or otherwise stack-safe implementation. Do not claim parity with an unbounded option using a larger fixed constant. |
+| Database pages/file | 4294967294 pages; default 4096-byte pages, maximum 65536-byte pages | Addressability and checked offsets must cover the exact capacities below; an allocation policy or filesystem can admit less. |
+| Tables/indexes | Bound by file pages and memory rather than a small fixed schema cap | Remove the prototype's fixed 128-table ceiling through paged/lazy schema and explicit resource admission. |
+| Rows | Theoretical 2^64; file capacity is reached first | Scale with admitted storage and checked record identity/counts. Multiplying that theoretical count by five is not a valid 64-bit design. |
+
+SQLite's default-page file addressability is exactly `17592186036224` bytes.
+At its maximum page size it is `281474976579584` bytes, approximately 281.475 TB
+or almost 256 TiB. The fivefold maximum-file stretch is `1407374882897920` bytes,
+approximately 1.407 PB. These are representation/design targets, not allocations
+to perform in routine tests or a statement that the local filesystem supports
+such files. The filesystem, device and configured quota remain independent bounds.
+
+A release may describe a narrower tested envelope precisely. An unqualified
+"matches SQLite limits" claim requires reviewing both the default profile and
+applicable configurable ceilings, not selecting only the easier reference.
+
+## Capacity acceptance
+
+Capacity acceptance requires all of the following for the declared envelope:
+
+1. Checked dimensions, offsets, lengths, identifiers and multiplication across
+   public APIs, SQL, catalog, execution, WAL/recovery and persistent codecs.
+2. Data volumes larger than RAM without requiring a complete decoded database,
+   complete catalog payload or complete result in memory. Use bounded caches,
+   incremental persistence and incremental/streaming result ownership.
+3. Runtime resource policies that can be lowered for untrusted input. A larger
+   representation ceiling must not silently reserve its maximum size on open.
+4. Tests below/at/above relevant logical boundaries, malformed lengths and counts,
+   allocation/I/O rejection and recovery behavior. Huge representational ceilings
+   need sparse/model/codec boundary evidence with explicit assumptions; bounded
+   practical campaigns report their actual physical dataset sizes separately.
+5. No hidden cross-limit assertion: columns, rows, cell counts, value sizes,
+   statement nodes and snapshot/result byte caps must be checked together.
+
+Increasing a constant supplies none of the missing storage, memory or recovery
+properties. A higher column count can be accepted within the existing prototype
+envelope while its global cell/snapshot limits remain open capacity gaps.
+
+## Performance acceptance
+
+The minimum objective is parity with SQLite on a reviewed workload matrix; the
+stretch is at least `5x` on each explicitly named accepted workload. Define
+speedup for latency as `SQLite duration / GlifiStore duration`; a value below one
+is a GlifiStore regression. Do not average away regressions or extrapolate one
+aggregate scan to every SQL workload.
+
+The matrix must eventually cover point reads, range scans, full scans, aggregates,
+batched insertion, single-row commits, updates/deletes, mixed readers/writers,
+reopen/recovery and datasets both below and above available RAM. Index and
+prepared-statement differences must be explicit rather than suppressed to obtain
+a favorable result. Include storage growth/write traffic, memory and tail latency
+where the workload requires them.
+
+Hold data, results, isolation requirements, transaction batching, synchronization,
+hardware, filesystem and compiler conditions fixed or document the mismatch.
+Correctness, recovery and durability cannot be weakened to obtain the target.
+Memory and persistent comparisons are distinct populations. Raw timings,
+environment and failed correctness checks must be retained. Performance claims
+require optimized uninstrumented builds and a campaign sufficient to characterize
+uncertainty; sanitizer timings remain correctness diagnostics.
+
+The first [comparison model](models/sqlite-comparison.md) covers only bounded
+two-column bulk insertion and exact integer aggregation. It supplies a baseline
+instrument and measurements; it is not the complete performance acceptance matrix.
+SQLite is optional for that executable and is not an engine runtime dependency.
+
+SQLite's [synchronous](https://www.sqlite.org/pragma.html#pragma_synchronous),
+[fullfsync](https://www.sqlite.org/pragma.html#pragma_fullfsync) and
+[WAL checkpoint](https://www.sqlite.org/c3ref/wal_checkpoint_v2.html) contracts
+must be considered when interpreting file-mode comparisons. Requesting settings
+and reading them back does not qualify equivalent physical power-loss behavior.
+
+## Architecture and staged delivery
+
+1. Establish an executable reference comparison and reviewed limit matrix. Remove
+   independently addressable small ceilings with boundary evidence; the first
+   column milestone is 10000, subject to the unchanged aggregate resource limits.
+2. Replace full-catalog resident snapshots/serialization as the capacity boundary
+   with transactional paged records, lazy catalog access, overflow values and a
+   bounded integrated buffer manager. Preserve one catalog and commit authority.
+3. Add record visibility/reclamation, indexes and streaming/spilling operators,
+   using the selected SQL:2023 semantics and explicit supported-feature tracking.
+4. Expand practical capacity campaigns and fair SQLite workloads incrementally;
+   promote only the evidenced envelopes and workload-specific speedups.
+
+SQLite's C API, file bytes, extensions and permissive dialect are not automatically
+GlifiStore compatibility commitments. [SQL:2023 conformance](sql-conformance.md)
+remains the selected semantic baseline; common capabilities require their own
+requirements and tests. Full functional compatibility needs an explicit feature
+inventory and semantic mapping, beyond these capacity/performance targets.
+
+All new persistence/commit/snapshot/recovery contracts require a prior operational
+model, ADR and updated traceability. Current incomplete SQL, indexes, background
+consolidation, durability qualification and assurance gates remain open until their
+own evidence supports closure. These targets confer no certification or DAL.

@@ -91,8 +91,8 @@ precedence is `OR < AND < comparisons/IS < +/- < */`; unary arithmetic uses a
 higher threshold and `NOT` uses the comparison threshold. This specifies this
 parser, not all SQL:2023 precedence/semantic requirements.
 **FE-PARSE-2.** Parser node construction rejects the 8,193rd expression node;
-expression recursion rejects depth 129. CREATE parsing rejects more than 1,024
-columns, while execution later imposes the smaller 256-column table limit.
+expression recursion rejects depth 129. CREATE parsing and execution admit at most
+10,000 columns under the [wide-column model](sqlite-column-capacity.md).
 An exceptional exit need not restore private parser counters: the parser is
 discarded rather than resumed.
 **FE-AST-1.** Parser-produced names and literal values own their storage; they do
@@ -259,7 +259,7 @@ work exceeds the budget. COUNT(*) charges its member count at once. Binding,
 copying/materialization and all row-scan
 overhead are not individually charged. This is not a CPU-instruction, complete
 operation-count or wall-clock upper bound.
-**FE-EXEC-3.** Result limits are 100,000 rows, 1,000,000 cells, 256 projections and
+**FE-EXEC-3.** Result limits are 100,000 rows, 1,000,000 cells, 10,000 projections and
 64 MiB of the executor's byte-accounting measure, not total heap consumption.
 SUM skips NULL; an empty SUM is NULL and COUNT is zero. BOOLEAN AND/OR implement
 the source's three-valued result rules but evaluate both operands; a caller may
@@ -300,7 +300,7 @@ Source inputs must remain alive and unmodified during the call.
 | Mode and transition | Guard, action and outcome |
 | --- | --- |
 | Encode `admit -> header` | Reject more than 128 tables with `limit`; emit `GSCAT001`, generation and table count into private bytes. |
-| Encode `schema -> base -> delta` | Validate nonempty/unique column names, supported type/storage tags, column widths, nullability/primary-key schema, row/segment dimensions and values. Enforce at most 256 columns/table, 100,000 base-plus-delta rows/table and 1,000,000 cells/catalog; validate primary-key uniqueness across both stores. Process every table before finish. |
+| Encode `schema -> base -> delta` | Validate nonempty/unique column names, supported type/storage tags, column widths, nullability/primary-key schema, row/segment dimensions and values. Enforce at most 10,000 columns/table, 100,000 base-plus-delta rows/table and 1,000,000 cells/catalog; validate primary-key uniqueness across both stores. Process every table before finish. |
 | Encode rejection | Schema/dimension/value/key failures return `corruption`; writer text above 1 MiB or output above 64 MiB returns `limit`. Discard private output; the input catalog is unchanged. |
 | Decode `admit -> header` | Reject payload above 64 MiB, truncation or wrong magic with `corruption`; read generation and bounded table count using explicit little-endian fields. |
 | Decode `schema -> base -> delta` | Check field availability before consumption, nonempty names, schema/flags/tags and the same row/cell/value/key predicates. Decode strings and rows into owned storage; create an immutable base owner only for a nonzero base-row count. |

@@ -44,8 +44,13 @@ limits and one database-owned executor.
   succeeds. A failed transformation or conflict discards the candidate. An
   indeterminate commit follows the existing database health and reopen contract.
   Readers keep their pinned generations throughout transformation and commit.
-- **CATPAR-4:** Validated catalog limits bound plans to 128 and jobs to 128 × 256.
-  Output cells follow the existing one-million-cell catalog bound. Plans and
+- **CATPAR-4:** Validated catalog limits bound plans to 128. With the
+  [wide-column bound](sqlite-column-capacity.md), jobs are bounded by the smaller
+  of `128 * 10000` and the existing one-million-cell catalog bound: every eligible
+  table has at least one delta row, so each planned column accounts for at least
+  one admitted input cell. Thus the joined batch has at most 1,000,000 jobs and
+  remains within the parallel executor's item bound. Output cells follow that
+  same one-million-cell catalog bound. Plans and
   staged outputs can retain every eligible table's copied delta until join.
   This describes admitted data sizes. Actual memory use depends on value sizes,
   allocation and the number of concurrently retained snapshots.

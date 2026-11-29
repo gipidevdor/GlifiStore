@@ -173,8 +173,8 @@ class Parser {
                 }
             }
             result.columns.push_back(std::move(column));
-            if (result.columns.size() > 1024) {
-                fail("table exceeds 1024 columns", ErrorCode::limit);
+            if (result.columns.size() > 10000) {
+                fail("table exceeds 10000 columns", ErrorCode::limit);
             }
         } while (take(","));
         expect(")");

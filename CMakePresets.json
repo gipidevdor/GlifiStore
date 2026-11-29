@@ -13,6 +13,7 @@
         "GLIFISTORE_SANITIZERS": false,
         "GLIFISTORE_THREAD_SANITIZER": false,
         "GLIFISTORE_BENCHMARKS": false,
+        "GLIFISTORE_SQLITE_COMPARISON": false,
         "GLIFISTORE_STATIC_ANALYSIS": false,
         "GLIFISTORE_COVERAGE": false,
         "GLIFISTORE_FUZZING": false

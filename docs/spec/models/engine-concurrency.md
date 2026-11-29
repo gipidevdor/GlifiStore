@@ -433,7 +433,7 @@ Creation starts in `Empty`. Transient private layout states are `Materializing`,
 | Consolidate eligible non-ROW table | Build a new private column segment from existing base rows followed by delta rows, then install it and clear delta |
 
 Catalog acceptance requires the checked schema/codec/execution invariants, including
-at most 128 tables, 256 columns per table, 100,000 rows per table, 1,000,000 cells
+at most 128 tables, 10,000 columns per table, 100,000 rows per table, 1,000,000 cells
 across the catalog, 1 MiB text bounds and 64 MiB encoded snapshot bounds. Every
 base column has its segment row count; delta rows match schema width; primary keys
 are non-null and unique over base plus delta. Persisted/validated real values must

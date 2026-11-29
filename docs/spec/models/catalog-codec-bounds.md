@@ -6,7 +6,10 @@
 
 The refinement uses `M=(Q,D,Sigma,->,Q0,Inv,Out)` from the
 [operational-model contract](../operational-model-v1.md). It preserves the
-`GSCAT001` format, accepted canonical payloads, and result error classes.
+`GSCAT001` format and result error classes. The subsequent
+[wide-column refinement](sqlite-column-capacity.md) broadens admitted schemas
+without changing field representation; old readers reject the newly admitted
+wide-schema subset as described in [ADR 0011](../../adr/0011-wide-column-capacity.md).
 
 `Q={admit,schema,base_guard,base,delta_guard,delta,finish,accepted,rejected}`.
 `Q0={admit}` with a live, stable catalog or byte span and a private, empty result.
@@ -26,10 +29,10 @@ uncovered allocation exception as described by FE-CODEC.
 | Decode `base` or `delta` | Continue field availability, tag, type, schema and key checks for every value. Sufficient lower-bound bytes permit allocation and parsing without authenticating any field. |
 | Either mode on failure | Discard the private output or candidate. Preserve the source and the existing distinction between checked failures and escaping standard allocation failures. |
 
-**FE-BOUND-1.** A validated schema has between one and 256 columns. Each nullable
+**FE-BOUND-1.** A validated schema has between one and 10,000 columns. Each nullable
 column requires at least one byte per cell for its tag. For non-nullable BIGINT,
 DOUBLE, text and BOOLEAN, the respective minima are nine, nine, five and two
-bytes. Their sum `w` is in `[1,2304]`. Column-major base storage and row-major
+bytes. Their sum `w` is in `[1,90000]`. Column-major base storage and row-major
 delta storage each require at least `w` bytes per row.
 **FE-BOUND-2.** The base guard first checks the mandatory suffix fits and then
 compares `base_rows <= (remaining-8)/w`. The delta guard compares

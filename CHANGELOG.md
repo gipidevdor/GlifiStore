@@ -9,6 +9,10 @@ Versioning and release review are described in the
 
 ### Added
 
+- A SQLite capacity/performance reference, explicit fivefold stretch targets and
+  an optional C++23 paired bulk-insert/aggregate comparison with exact result checks.
+- A bounded 10,000-column capacity suite covering rejection, mixed storage,
+  projection/ordering, canonical codec roundtrip and persistent reopen.
 - Opt-in parallel SELECT input materialization and catalog-wide consolidation
   on one shared bounded executor, with native reference measurements.
 - A macOS-first platform policy, static owning VFS adapters, compiler/target
@@ -43,6 +47,9 @@ Versioning and release review are described in the
 
 ### Changed
 
+- Table schemas, expanded projections and ORDER BY keys admit up to 10,000
+  columns/keys, five times SQLite's documented default column count. Other
+  row/cell/text/catalog limits remain unchanged; older readers reject wider schemas.
 - Recursive SQL expressions borrow stable leaf values during comparisons and
   aggregation. Results and prepared writes keep owning values.
 - File commits can reserve the catalog payload at its validated size. In-memory
