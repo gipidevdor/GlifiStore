@@ -39,6 +39,11 @@ selection is an error. CI supplies and checks the pinned tool in every native
 verification profile. Installed-package consumers do not inherit this repository
 tool requirement.
 
+Do not add `.clang-format-ignore` exemptions. The gate rejects ignore entries in
+owned source trees, the checkout root or its parent directories because the tool
+can otherwise silently skip a file. Parent configuration is reported, never removed
+or edited by the gate. Nested style files cannot override the root style.
+
 See the [formatting-gate model](../spec/models/native-formatting-gate.md) for
 inventory, failure and ownership boundaries. Formatting establishes layout
 conformance; it does not prove semantics or qualify the tool. Keep mechanical

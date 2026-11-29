@@ -161,6 +161,53 @@ expect_result(nested_style_override failure "[Ff]ormat" ${environment} ${check_c
 assert_unchanged("${source}/src/nested/override.hpp" "${nested_hash}" "Root-style check")
 file(REMOVE_RECURSE "${source}/src/nested")
 
+# Explicit file arguments still honor clang-format ignore files. Reject every
+# owned or ancestor ignore entry before probing the tool or touching sources.
+function(expect_ignore_rejection name ignore_file subject)
+    if(ARGC GREATER 3 AND ARGV3 STREQUAL "directory")
+        file(MAKE_DIRECTORY "${ignore_file}")
+    elseif(ARGC GREATER 3 AND ARGV3 STREQUAL "dangling_symlink")
+        file(CREATE_LINK "${work}/missing-ignore-target" "${ignore_file}" SYMBOLIC RESULT ignore_link_status)
+        if(NOT ignore_link_status STREQUAL "0")
+            message(FATAL_ERROR "Could not create the ignore-symlink fixture: ${ignore_link_status}")
+        endif()
+    else()
+        file(WRITE "${ignore_file}" "*\n")
+    endif()
+    file(SHA256 "${subject}" subject_hash)
+    foreach(mode IN ITEMS check write)
+        expect_result("${name}_${mode}" failure "Unsupported [.]clang-format-ignore"
+            ${environment} "${CMAKE_COMMAND}" "-DROOT=${source}" "-DMODE=${mode}"
+            -P "${source}/scripts/format.cmake")
+        assert_unchanged("${subject}" "${subject_hash}" "Ignore-policy ${mode} rejection")
+    endforeach()
+    expect_result("${name}_before_tool_probe" failure "Unsupported [.]clang-format-ignore"
+        "${CMAKE_COMMAND}" -E env "CLANG_FORMAT=${work}/missing-clang-format" "PYTHONDONTWRITEBYTECODE=1"
+        ${check_command})
+    assert_unchanged("${subject}" "${subject_hash}" "Ignore-policy pre-probe rejection")
+    if(ARGC GREATER 3 AND ARGV3 STREQUAL "directory")
+        file(REMOVE_RECURSE "${ignore_file}")
+    else()
+        file(REMOVE "${ignore_file}")
+    endif()
+endfunction()
+
+set(ignore_candidate "${source}/src/ignore-candidate.hxx")
+file(WRITE "${ignore_candidate}" "struct IgnoreCandidate{int value;};\n")
+expect_ignore_rejection(root_ignore "${source}/.clang-format-ignore" "${ignore_candidate}")
+expect_ignore_rejection(nested_ignore "${source}/src/.clang-format-ignore" "${ignore_candidate}")
+expect_ignore_rejection(ancestor_ignore "${work}/.clang-format-ignore" "${ignore_candidate}")
+expect_ignore_rejection(root_ignore_directory "${source}/.clang-format-ignore" "${ignore_candidate}" directory)
+expect_ignore_rejection(nested_ignore_symlink "${source}/src/.clang-format-ignore" "${ignore_candidate}" dangling_symlink)
+file(WRITE "${source}/src/.CLANG-FORMAT-IGNORE" "*\n")
+if(EXISTS "${source}/src/.clang-format-ignore")
+    expect_ignore_rejection(nested_ignore_case_alias "${source}/src/.CLANG-FORMAT-IGNORE" "${ignore_candidate}")
+    message(STATUS "Case-insensitive ignore-file alias guard passed")
+else()
+    file(REMOVE "${source}/src/.CLANG-FORMAT-IGNORE")
+endif()
+file(REMOVE "${ignore_candidate}")
+
 # Validation must fail closed for unavailable or wrong toolchains.
 expect_result(missing_formatter failure "[Ff]ormat|[Vv]ersion|[Nn]ot found|[Nn]o such"
     "${CMAKE_COMMAND}" -E env "CLANG_FORMAT=${work}/missing-clang-format" "PYTHONDONTWRITEBYTECODE=1"
@@ -210,11 +257,16 @@ file(WRITE "${source}/.clang-format" "${accepted_config}")
 
 file(MAKE_DIRECTORY "${source}/tests/sql_logic/upstream" "${source}/vendor")
 file(WRITE "${source}/tests/sql_logic/upstream/ignored.hxx" "struct Vendor{int value;};\n")
+file(WRITE "${source}/tests/sql_logic/upstream/.clang-format-ignore" "*\n")
 file(WRITE "${source}/vendor/ignored.cpp" "int ignored(){return 1;}\n")
+file(WRITE "${source}/vendor/.clang-format-ignore" "*\n")
 file(SHA256 "${source}/tests/sql_logic/upstream/ignored.hxx" vendor_hash)
+file(SHA256 "${source}/vendor/ignored.cpp" outside_vendor_hash)
 expect_result(excluded_vendor success "" ${environment} ${check_command})
+expect_result(excluded_vendor_write success "" ${environment} ${write_command})
 expect_result(final_native_target success "" ${environment} ${build_command} --target format_gate_native)
 assert_unchanged("${source}/tests/sql_logic/upstream/ignored.hxx" "${vendor_hash}" "Vendored-source exclusion")
+assert_unchanged("${source}/vendor/ignored.cpp" "${outside_vendor_hash}" "Outside-owned-root exclusion")
 assert_unchanged("${main_source}" "${accepted_hash}" "Final native-source check")
 
 file(REMOVE_RECURSE "${work}")

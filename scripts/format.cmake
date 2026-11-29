@@ -7,6 +7,17 @@ if(NOT DEFINED ROOT)
     get_filename_component(ROOT "${CMAKE_CURRENT_LIST_DIR}/.." ABSOLUTE)
 endif()
 file(REAL_PATH "${ROOT}" ROOT)
+set(ANCESTOR "${ROOT}")
+while(TRUE)
+    if(EXISTS "${ANCESTOR}/.clang-format-ignore" OR IS_SYMLINK "${ANCESTOR}/.clang-format-ignore")
+        message(FATAL_ERROR "Unsupported .clang-format-ignore: ${ANCESTOR}/.clang-format-ignore")
+    endif()
+    get_filename_component(PARENT "${ANCESTOR}" DIRECTORY)
+    if(PARENT STREQUAL ANCESTOR)
+        break()
+    endif()
+    set(ANCESTOR "${PARENT}")
+endwhile()
 foreach(CONFIG IN ITEMS .clang-format .clang-format-version)
     if(NOT EXISTS "${ROOT}/${CONFIG}" OR IS_DIRECTORY "${ROOT}/${CONFIG}" OR
             IS_SYMLINK "${ROOT}/${CONFIG}")
@@ -25,17 +36,6 @@ elseif(EXISTS "${ROOT}/.tools/venv/bin/clang-format")
 else()
     find_program(FORMATTER NAMES clang-format REQUIRED)
 endif()
-execute_process(COMMAND "${CMAKE_COMMAND}" -E env PYTHONDONTWRITEBYTECODE=1 "${FORMATTER}" --version
-    OUTPUT_VARIABLE VERSION_RESULT ERROR_VARIABLE VERSION_ERROR RESULT_VARIABLE STATUS TIMEOUT 10)
-if(NOT "${STATUS}" STREQUAL "0" OR
-        NOT VERSION_RESULT MATCHES "version ([0-9]+\\.[0-9]+\\.[0-9]+)([ \t\r\n]|$)")
-    message(FATAL_ERROR "Cannot identify clang-format ${REQUIRED_VERSION}: ${FORMATTER}\n${STATUS}\n${VERSION_RESULT}${VERSION_ERROR}")
-endif()
-set(FOUND_VERSION "${CMAKE_MATCH_1}")
-if(NOT FOUND_VERSION STREQUAL REQUIRED_VERSION)
-    message(FATAL_ERROR "clang-format ${REQUIRED_VERSION} is required; found ${FOUND_VERSION}: ${FORMATTER}")
-endif()
-
 # Inspect directory entries as well as native files: GLOB_RECURSE does not follow
 # symlink directories, which must be rejected rather than silently hiding sources.
 set(SOURCES)
@@ -48,6 +48,14 @@ foreach(DIRECTORY IN ITEMS include src tests tools cli examples benchmarks fuzzi
         file(RELATIVE_PATH RELATIVE "${ROOT}" "${ENTRY}")
         if(RELATIVE MATCHES "^tests/sql_logic/upstream(/|$)")
             continue()
+        endif()
+        get_filename_component(ENTRY_NAME "${ENTRY}" NAME)
+        get_filename_component(ENTRY_PARENT "${ENTRY}" DIRECTORY)
+        if(ENTRY_NAME STREQUAL ".clang-format-ignore" OR
+                EXISTS "${ENTRY_PARENT}/.clang-format-ignore" OR
+                IS_SYMLINK "${ENTRY_PARENT}/.clang-format-ignore")
+            # Use filesystem lookup too: macOS may accept case aliases of this name.
+            message(FATAL_ERROR "Unsupported .clang-format-ignore: ${ENTRY_PARENT}/.clang-format-ignore")
         endif()
         if(IS_SYMLINK "${ENTRY}" OR NOT EXISTS "${ENTRY}" OR RELATIVE MATCHES "^\\.\\./" OR
                 RELATIVE MATCHES "[\r\n;]")
@@ -64,6 +72,17 @@ list(SORT SOURCES)
 list(LENGTH SOURCES COUNT)
 if(COUNT EQUAL 0)
     message(FATAL_ERROR "No owned native sources found under ${ROOT}")
+endif()
+
+execute_process(COMMAND "${CMAKE_COMMAND}" -E env PYTHONDONTWRITEBYTECODE=1 "${FORMATTER}" --version
+    OUTPUT_VARIABLE VERSION_RESULT ERROR_VARIABLE VERSION_ERROR RESULT_VARIABLE STATUS TIMEOUT 10)
+if(NOT "${STATUS}" STREQUAL "0" OR
+        NOT VERSION_RESULT MATCHES "version ([0-9]+\\.[0-9]+\\.[0-9]+)([ \t\r\n]|$)")
+    message(FATAL_ERROR "Cannot identify clang-format ${REQUIRED_VERSION}: ${FORMATTER}\n${STATUS}\n${VERSION_RESULT}${VERSION_ERROR}")
+endif()
+set(FOUND_VERSION "${CMAKE_MATCH_1}")
+if(NOT FOUND_VERSION STREQUAL REQUIRED_VERSION)
+    message(FATAL_ERROR "clang-format ${REQUIRED_VERSION} is required; found ${FOUND_VERSION}: ${FORMATTER}")
 endif()
 
 set(OPTIONS "--style=file:${ROOT}/.clang-format" --Werror --fail-on-incomplete-format)

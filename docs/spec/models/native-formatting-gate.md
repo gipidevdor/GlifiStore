@@ -1,24 +1,33 @@
 # Mandatory native formatting gate
 
-- Status: **[P] reviewed prior contract**, reviewed on 2026-11-29 before implementation.
+- Status: **[I] implementation-derived**, refined from the prior contract reviewed
+  on 2026-11-29 before implementation.
 - Review scope: root review accepted FMT-1 through FMT-6 and unconditional checking
-  as the strategy that avoids stale success stamps. This is a contract review;
-  implementation and verification obligations below remain to be discharged.
+  as the strategy that avoids stale success stamps. Subsequent implementation
+  review maps configuration/inventory guards before the external version probe,
+  separate check/write paths and build/CTest dependencies to those obligations.
+  Bounded witnesses are retained separately; complete refinement proof and hosted
+  CI execution remain open.
 - Extension review on 2026-11-29: include existing Objective-C++ `.mm` platform
   sources in the same exact-version, root-style and mandatory-check obligations.
   This extends inventory coverage without introducing a formatting-policy bypass.
+- Ignore-policy refinement reviewed on 2026-11-29 before implementation: reject
+  `.clang-format-ignore` in the checkout, its ancestors and owned inventory as
+  specified below. An explicit root style alone does not prevent silent file
+  exemptions; the reviewed guards preserve FMT-1 and FMT-2, including filesystem
+  aliases of ignore names. Bounded witnesses do not prove complete correspondence.
 - Requirements: GFS-CPP-POLICY-001, GFS-VERIFY-001, GFS-MODEL-001.
 - Authority: [C++23 policy](../../development/cpp23-policy.md),
   [code style](../../development/code-style.md), `.clang-format` and
   `.clang-format-version`.
-- Intended implementation: `scripts/format.cmake`, CMake target dependencies,
-  verification profiles and native CI workflows.
+- Implementation: `scripts/format.cmake`, `cmake/Formatting.cmake`,
+  `cmake/FormattingTests.cmake`, `CMakeLists.txt` and native CI workflows.
 
 ## States, modes and owners
 
 Use `M=(Q,D,Sigma,->,Q0,Inv,Out)` from the
 [operational-model discipline](../operational-model-v1.md).
-`Q={requested,configuration,inventory,checking,writing,accepted,rejected}` and
+`Q={requested,configuration,inventory,tool-validation,checking,writing,accepted,rejected}` and
 `Q0={requested}`. `D` owns the resolved repository/style paths, required formatter
 version, selected executable, a sorted source-path inventory, child process status
 and diagnostics. Source/configuration files and the formatter executable are
@@ -50,6 +59,18 @@ baseline, pinned parser mode and token-preserving settings are configuration
 inputs, not instructions to compile the database in another C++ language version.
 Nested configurations must not override that explicit root style.
 
+No `.clang-format-ignore` entry is admitted in the resolved checkout root or any
+ancestor up to and including the filesystem root. Walk that parent chain
+explicitly, stopping when a directory is its own parent. Also reject an entry
+named `.clang-format-ignore` anywhere within the owned roots below, except within
+the excluded upstream corpus. Reject regular files, directories and symlinks
+with that name, including dangling symlinks; do not attempt to interpret whether
+their patterns would affect a particular source. Report the offending path.
+Finish these ancestor and inventory checks before invoking the formatter, even
+for its version probe. An ignore-policy rejection performs no source writes and
+does not count as successful inventory or formatting. The gate neither removes
+nor modifies ignore entries, including those owned by a parent workspace.
+
 Inventory the owned roots `include`, `src`, `tests`, `tools`, `cli`, `examples`,
 `benchmarks` and `fuzzing`. Include existing tracked and untracked native files
 with extensions `.c`, `.cc`, `.cpp`, `.cxx`, `.h`, `.hh`, `.hpp`, `.hxx`, `.inl`,
@@ -68,9 +89,9 @@ An unexpectedly empty inventory is an error rather than a successful empty check
 
 | State / event | Guard and effect | Outcome and successor |
 | --- | --- | --- |
-| `requested -> configuration` | Admit only a known mode; read root style and required version; resolve the selected executable without installation | Continue on valid inputs; otherwise diagnostic/nonzero status -> `rejected`, without source writes |
-| `configuration`, version probe | Run the executable with a finite timeout and check both completion status and exact version | Matching success -> `inventory`; missing/wrong/hung tool -> `rejected`, without source writes |
-| `inventory` | Enumerate the complete owned scope, validate path containment, sort and deduplicate | Nonempty valid inventory -> `checking` or `writing`; discovery failure -> `rejected` |
+| `requested -> configuration` | Admit only a known mode; read root style and required version; reject ignore entries in the checkout root and its explicit ancestor chain; resolve the selected executable without installation | Continue on valid inputs -> `inventory`; otherwise diagnostic/nonzero status -> `rejected`, without source writes or formatter invocation |
+| `inventory` | Enumerate the complete owned scope, reject nested ignore entries outside the excluded upstream corpus, validate path containment, sort and deduplicate | Nonempty valid inventory -> `tool-validation`; discovery or ignore-policy failure -> `rejected`, without source writes or formatter invocation |
+| `tool-validation`, version probe | Run the executable with a finite timeout and check both completion status and exact version | Matching success -> `checking` or `writing`; missing/wrong/hung tool -> `rejected`, without source writes |
 | `checking`, each source/batch | Invoke pinned clang-format with the explicit root style in dry-run/error mode; check process completion and status | Continue only on success; formatting differences, tool failure or timeout -> `rejected` |
 | `checking`, inventory complete | Every admitted file passed the selected check | Emit checked count/version/mode; return zero -> `accepted` |
 | `writing`, each source/batch | Invoke pinned clang-format in-place only for the explicit write request | Continue on success; tool/I/O failure or timeout -> `rejected`, with earlier successfully formatted files possibly changed |
@@ -86,10 +107,12 @@ contents and must never repair a failure automatically.
 ## Invariants and composition
 
 - **FMT-1:** a successful gate used the required exact formatter and root style,
-  and checked every source in its admitted deterministic inventory.
+  and checked every source in its admitted deterministic inventory. No admitted
+  ignore entry can silently exempt a source from that check.
 - **FMT-2:** ordinary builds, including explicit owned library/executable targets
   and `BUILD_TESTING=OFF`, cannot bypass the check by omitting an `ALL` quality
-  target. There is no ordinary developer option that disables this requirement.
+  target. There is no ordinary developer option or `.clang-format-ignore` file
+  exemption that disables this requirement.
 - **FMT-3:** dependency edges remain acyclic. The formatting gate invokes the
   external formatter and CMake orchestration; it cannot depend on a project
   executable whose own compilation depends on that same gate.
@@ -122,7 +145,9 @@ Required witnesses include a clean repository; deterministic write/check
 idempotence; an unformatted owned file rejected without mutation; missing/wrong
 formatter and invalid mode rejection; new untracked/header-extension discovery;
 source removal and configuration/version changes; vendored exclusion and unsafe
-path rejection; explicit-target and testing-disabled build rejection; and CTest
+path rejection; root, ancestor and nested-owned ignore entries rejected before
+formatter invocation without mutation; ignore entries confined to the excluded
+upstream corpus; explicit-target and testing-disabled build rejection; and CTest
 and CI profile execution. Negative fixtures must be isolated from user sources.
 
 Formatting is not SQL/database correctness, a semantic-equivalence proof, static
