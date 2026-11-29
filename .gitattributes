@@ -13,3 +13,7 @@ CMakeLists.txt linguist-detectable=false
 docs/** linguist-documentation
 engineering/** linguist-documentation
 grammar/** linguist-documentation
+
+# Preserve upstream and retained evidence bytes covered by recorded checksums.
+grammar/iso/sql-foundation-2023.bnf.xml -whitespace
+engineering/evidence/sql-grammar-local-2026-11-29/provenance-negative.log -whitespace

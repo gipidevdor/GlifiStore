@@ -1,0 +1,3 @@
+[1/3] Building CXX object CMakeFiles/glifistore_sql_grammar_audit.dir/tools/sql_grammar_audit/main.cpp.o
+[2/3] Linking CXX executable glifistore_sql_grammar_audit
+[3/3] Generating generated/sql-standard-audit.json

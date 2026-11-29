@@ -5,6 +5,9 @@ The former key-value server and its evidence do not describe this implementation
 
 - Implement the database, build tools and native tests in C++23. CMake >= 3.25.
 - Keep one catalog, one transactional authority and one persistence format.
+- Follow the SQL:2023 baseline and published corrigenda selected in ADR 0002.
+  Use the pinned official BNF XML under `grammar/iso/`; grammar provenance alone
+  does not establish parser equivalence or SQL conformance. See `docs/spec/sql-conformance.md`.
 - Use explicit little-endian codecs and checked size/offset arithmetic. Never persist
   the memory layout of C++ objects. Prefer RAII and explicit ownership.
 - Keep changes traceable to requirements, specifications, tests, evidence and residual

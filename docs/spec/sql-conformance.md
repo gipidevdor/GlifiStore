@@ -1,0 +1,157 @@
+# SQL conformance and determinism contract
+
+**Normative target, not a statement of current conformance.** Accepted direction:
+[ADR 0002](../adr/0002-sql-standard-determinism.md). The current executable subset
+continues to follow [client semantics v1](client-semantics-v1.md) until versioned
+implementation changes explicitly replace those contracts.
+
+## Baseline and authority
+
+The selected published edition is ISO/IEC 9075:2023 (SQL:2023), with published
+corrigenda for the adopted parts. Record each part and corrigendum separately.
+Later committee drafts must not silently become requirements. Baseline updates
+need an ADR, a compatibility review and an affected-test campaign.
+
+SQL/Framework (part 1), SQL/Foundation (part 2) and SQL/Schemata (part 11) are the
+initial conformance authorities. The objective is full Core coverage before
+claiming Core conformance, with optional features and additional parts enumerated
+explicitly. C++23 is the implementation language; it does not require adopting
+every optional language-binding part of the SQL family. Unimplemented features
+remain unimplemented even when the grammar recognizes their syntax.
+
+Every conformance row must record:
+
+- The normative part, edition, corrigendum, clause and actual ISO feature ID.
+- Whether the feature is mandatory Core, optional or an implementation choice.
+- Syntax, binding/type rules, execution behavior and diagnostics.
+- Implementation, positive/negative/boundary tests, retained evidence and residual risk.
+- The exact status and any intentionally unsupported scope.
+
+The initial work list below is a decomposition plan. It is not a substitute for
+the normative feature taxonomy and makes no verified clause-level claim.
+
+| Work package | Required review and proof | Current position |
+| --- | --- | --- |
+| Lexical rules and identifiers | Keywords, quoted names, folding, Unicode and character repertoire | Prototype rules need normative audit |
+| Exact and approximate values | Precision/scale, conversions, rounding, overflow and exceptional values | Several scalar types exist independently; SQL integration incomplete |
+| Character values | Character lengths, padding, comparison and versioned collations | Current VARCHAR byte limits need normative audit |
+| Expressions and predicates | NULL, three-valued logic, type inference and defined evaluation semantics | Small tested subset; complete clause mapping pending |
+| Queries | Duplicates, grouping, ordering, joins, subqueries, windows and diagnostics | Basic SELECT/WHERE/GROUP BY only |
+| Schema and constraints | Catalog visibility, DDL, keys, constraints and information schemas | Prototype CREATE and single-column primary keys |
+| Transactions | Isolation levels, statement/transaction outcomes and diagnostics | Coarse snapshot prototype; scalable MVCC and Serializable pending |
+| Diagnostics | SQLSTATE, conditions, warnings and native-API mapping | Custom ErrorCode today; SQLSTATE implementation pending |
+| Optional features and parts | Explicit scope, dependencies and independent acceptance | Selection and normative inventory pending |
+
+The full normative text is required for clause-level implementation and review.
+Catalogue entries, previews and grammar artifacts establish provenance and scope;
+they do not replace its syntax rules, access rules, general rules and conformance
+requirements. Access and review of that complete text remain open work.
+
+## Official syntax and generated code
+
+The official source is [SQL/Foundation BNF XML](../../grammar/iso/sql-foundation-2023.bnf.xml),
+with [pinned provenance](../../grammar/iso/manifest.json). Upstream bytes are kept
+verbatim. No network download may silently replace them during a normal build.
+The source audit checks structure and inventories definitions, references and
+markers that require additional rules. A successful audit proves only the checked
+structural properties.
+
+The intended generation path is:
+
+```text
+Pinned ISO BNF XML + reviewed corrigendum mapping
+                    |
+            bounded C++23 import
+                    |
+      normalized grammar IR + provenance
+                    |
+      deterministic C++23 generation
+                    |
+       lexer / parser / AST interfaces
+                    |
+      binding and execution contracts
+```
+
+The importer must account for every source construct, including optional groups,
+repetition, character symbols, references and textual-rule markers. Unsupported
+constructs and conflicts must be reported explicitly. Transformations must retain
+a source-to-generated mapping and have independent equivalence tests. Reformatting
+the official BNF into EBNF does not make the translation automatically correct.
+
+`grammar/sql.ebnf` currently defines a local subset. Its generated metadata and the
+handwritten runtime parser do not establish language equivalence. Official-grammar
+import, full parser/AST generation and semantic implementation remain distinct
+acceptance items. The artifact's application of the 2026 corrections is unverified;
+do not label it as corrected until the mapping is reviewed.
+
+## Standard mode and extensions
+
+The target default mode follows the selected SQL standard. Canonical examples use
+standard forms such as `<>`, `DOUBLE PRECISION`, `VARCHAR` and `FETCH FIRST`.
+Classify convenience aliases against the normative clauses rather than assuming
+that another engine's accepted syntax is standard SQL.
+
+Physical `STORAGE ROW|COLUMN|HYBRID|AUTO` controls are a GlifiStore extension.
+They must be isolated from the strict grammar and enabled through an explicit,
+versioned extension mode or native API. Audit current `TEXT`, `BOOL`, `DOUBLE`,
+`!=`, identifier folding and byte-counted VARCHAR behavior before deciding their
+strict-mode acceptance. This target does not remove or reinterpret them today.
+
+Unsupported standard features and syntax errors need distinct, specified
+diagnostics. Add SQLSTATE and an explicit mapping to the native API's ErrorCode;
+do not derive a stable machine contract from human-readable messages.
+
+## Reproducible generation and builds
+
+For each claimed reproducible artifact, fix source bytes, generator version,
+compiler and standard-library versions, macOS SDK, flags and relevant environment.
+Control enumeration order, locale, timestamps, paths and entropy in generated
+outputs. Repeat generation in independent directories and compare exact bytes and
+cryptographic hashes. Apply the same discipline to grammar inventories and tables.
+
+Define the reproducible artifact set explicitly. Generated sources and unsigned
+libraries can have different requirements from signatures, logs or package metadata.
+A reproducible build claim covers only the tested environment and artifact set;
+it is not a promise of identical output from arbitrary compilers or hardware.
+
+## Deterministic verification
+
+Implement the test harness and owned generation tools in C++23. Give test subjects
+controlled providers for clock, entropy, file I/O and scheduling. Persist concrete
+input cases and event traces, not just a seed: replay must remain possible after a
+generator changes. Record the PRNG algorithm/version when generated cases are used.
+
+For concurrency and persistence, enumerate state transitions and interleavings
+within declared bounds. Inject short I/O, sync errors, disk-full conditions,
+allocation failure and crash/restart at specified operations. Check visible and
+durable state against a simple independent model. Retain the explored bounds,
+invariants, counterexamples and replay commands. Model coverage does not replace
+native platform fault tests or prove cases outside the model.
+
+Expected SQL results must be derived from reviewed semantic requirements. Compare
+optimized/scalar/vector execution against an independently implemented reference
+path. A shared generator must not be the sole oracle for both an implementation
+and its tests. Differential tests with other DBMSs are additional evidence; their
+dialects and defects do not override ISO semantics.
+
+## Behavioral guarantees and explicit freedoms
+
+| Area | Contract to establish |
+| --- | --- |
+| Exact numerics | Decimal precision, scale, rounding and overflow are explicit; money examples use exact arithmetic |
+| Approximate numerics | Specify reduction order or another reproducible algorithm and its platform scope before bitwise equality claims |
+| Row order | Compare unordered results as multisets preserving duplicates; require a total ORDER BY when sequence identity matters |
+| Concurrency | Guarantee the selected isolation/outcome rules; replay schedules for tests without promising the same winner in uncontrolled runs |
+| Time and collations | Pin semantic versions and timezone/clock behavior; no hidden dependence on the user's locale |
+| Persistence | State acknowledgement boundaries and fault assumptions; preserve explicit indeterminate outcomes |
+| File bytes | Distinguish logical equivalence from byte identity; production database/WAL identities may use entropy |
+
+The current DOUBLE accumulator, storage identity generation and runtime scheduler
+have not been qualified for universal bitwise reproducibility. Tests can inject
+controlled identities without weakening production identity checks. Serializable
+behavior must be implemented and verified separately from Snapshot Isolation.
+
+An assurance claim must state its assumptions, configuration, model bounds,
+evidence and remaining risks. Absolute correctness for every program, environment
+and arbitrary hardware failure is not an acceptance claim. The supported goal is
+precise, strong contracts with reproducible and independently reviewable evidence.

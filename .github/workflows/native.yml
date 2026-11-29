@@ -66,6 +66,7 @@ jobs:
           name: macos-verification-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
             build/verification/*.log
+            build/generated/sql-standard-audit.json
             build/Testing/Temporary/LastTest.log
             build/Testing/Temporary/LastTestsFailed.log
           if-no-files-found: warn

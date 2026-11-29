@@ -21,6 +21,9 @@ GlifiStore is an architectural prototype. Certification: none. DAL: unassigned.
 | GFS-OPT-001 | Measured optimizer, indexes and portable SIMD execution | planned |
 | GFS-MACOS-001 | Complete functional relational HTAP product on macOS | planned |
 | GFS-REPO-001 | Contributor guidance and reproducible installed-package verification | locally_verified |
+| GFS-SQLSTANDARD-001 | SQL:2023 Core and explicitly selected optional conformance | planned |
+| GFS-DETERMINISM-001 | Reproducible generation/builds and controlled verification replay | planned |
+| GFS-ISO-GRAMMAR-001 | Pinned official SQL/Foundation grammar provenance and structural audit | locally_verified |
 | GFS-ASSURE-001 | C++23 traceability metadata validation and scoped evidence | locally_verified |
 
 ## Gates
@@ -28,6 +31,7 @@ GlifiStore is an architectural prototype. Certification: none. DAL: unassigned.
 | ID | Gate | Status |
 | --- | --- | --- |
 | GFS-GATE-FOUNDATION | Verified integrated foundation, including transactional pager integration | open |
+| GFS-GATE-SQL-CONFORMANCE | Verified SQL:2023 Core and declared optional feature conformance | open |
 | GFS-GATE-MACOS-COMPLETE | Complete functional relational HTAP product on macOS | open |
 | GFS-GATE-RELEASE | Release acceptance and qualified claims | open |
 
@@ -43,3 +47,4 @@ GlifiStore is an architectural prototype. Certification: none. DAL: unassigned.
 - **GFS-EVID-REPO-20261129** passed on macOS 27.2.1 (26B131) arm64; Apple clang 21.0.0; C++23; CMake 4.5.0; Unix Makefiles; sanitizer Debug and Release; [record](../engineering/evidence/repository-foundation-2026-11-29/README.md).
 - **GFS-EVID-MACOS-FIRST-20261129** failed on macOS 27.2.1 (26B131) arm64; Apple clang 21.0.0; C++23; CMake 4.5.0; Ninja Debug; ASan+UBSan; [record](../engineering/evidence/macos-local-2026-11-29/tests-first.log).
 - **GFS-EVID-MACOS-20261129** passed on macOS 27.2.1 (26B131) arm64; Apple clang 21.0.0; C++23; CMake 4.5.0; Ninja Debug; ASan+UBSan; [record](../engineering/evidence/macos-local-2026-11-29/README.md).
+- **GFS-EVID-ISO-GRAMMAR-20261129** passed on macOS 27.2.1 arm64; Apple clang 21.0.0; C++23; CMake 4.5.0; Ninja Debug; ASan+UBSan; [record](../engineering/evidence/sql-grammar-local-2026-11-29/README.md).

@@ -89,11 +89,21 @@ An ambiguous I/O outcome is reconciled by reopen rather than automatic retry.
 
 ## SQL frontend and grammar tooling
 
+The normative target is [SQL:2023 with applicable published corrigenda](spec/sql-conformance.md),
+as selected by [ADR 0002](adr/0002-sql-standard-determinism.md). An official ISO
+BNF XML artifact is pinned separately from the local EBNF subset. Structural
+source auditing does not prove full parsing or semantic conformance. The target
+strict SQL mode and separately enabled physical-storage extensions remain to be
+implemented; current runtime syntax and behavior are unchanged by that decision.
+
 The grammar subproject targets EBNF analysis, NULLABLE/FIRST/FOLLOW computation,
 conflict diagnostics and generated C++ artifacts. The runtime frontend combines
 recursive descent for statements with Pratt parsing for expressions. Lexing borrows
 input for the duration of parsing; the resulting AST owns its strings and values.
 AST/visitor generation through annotations remains a separate feature until proven.
+Import must preserve every source construct and textual-rule marker, with reviewed
+correction provenance. The current handwritten parser's equivalence to generated
+grammar artifacts remains unproven.
 
 The supported SQL subset and explicit rejections are documented in the frontend
 and client specification. DATE, TIMESTAMP and exact DECIMAL must receive real value

@@ -17,6 +17,12 @@ I/O and allocation fault injection, crash tests, malformed-input tests and fuzz
 regressions. GlifiStore has not inherited SQLite's test suite or achieved its
 coverage. This document does not describe SQLite as DO-178C certified.
 
+[ADR 0002](adr/0002-sql-standard-determinism.md) selects SQL:2023 with applicable
+published corrigenda. The [conformance contract](spec/sql-conformance.md) separates
+official grammar provenance, complete Core/optional-feature tracking, semantic
+correctness, reproducible generation/builds and replayable verification. A pinned
+grammar hash or repeatable parser output does not establish SQL conformance.
+
 ## Traceability
 
 `engineering/project.json` is the machine-readable project record. Each requirement
@@ -55,6 +61,13 @@ scalar/vector equivalence, fuzzing, concurrency schedules, crash-boundary fault
 injection, disk-full/short-I/O/OOM tests and native platform matrices. Coverage tools
 must distinguish statement, branch/decision and MC/DC metrics. A passing local
 suite establishes only the recorded local result.
+
+Deterministic campaigns must capture clock/entropy/I/O/scheduler inputs and concrete
+traces, use reviewed expected outcomes and an independent reference model, and
+retain explored bounds. State which artifacts are byte-reproducible and under
+which exact toolchain/SDK. Unordered SQL results, approximate reductions and
+concurrent winners require their own contracts. These policies are targets until
+the corresponding implementation and evidence exist.
 
 Independence of verification, objective tailoring by software level, configuration
 management, problem reporting, tool qualification, external audits and sustained

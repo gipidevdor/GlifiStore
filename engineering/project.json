@@ -4,6 +4,15 @@
   "language": "C++23",
   "certified": false,
   "dal": "unassigned",
+  "sql_standard": {
+    "edition": "ISO/IEC 9075:2023",
+    "corrigenda_policy": "Published corrections for each adopted part; subsequent drafts are not the normative baseline",
+    "current_conformance": "not_claimed",
+    "complete_normative_text_review": "pending",
+    "strict_mode": "planned",
+    "official_grammar_manifest": "grammar/iso/manifest.json",
+    "official_grammar_corrigenda_application": "unverified"
+  },
   "requirements": [
     {
       "id": "GFS-FOUNDATION-001",
@@ -136,6 +145,38 @@
       "residual_risk": "Local repository-tooling evidence only; GitHub service configuration and hosted CI are external state, policy enforcement is best effort, other native platforms and release acceptance remain open."
     },
     {
+      "id": "GFS-SQLSTANDARD-001",
+      "title": "SQL:2023 Core and explicitly selected optional conformance",
+      "status": "planned",
+      "authority": ["docs/adr/0002-sql-standard-determinism.md", "docs/spec/sql-conformance.md"],
+      "implementation": [],
+      "tests": [],
+      "evidence": [],
+      "residual_risk": "Full normative text and applicable corrigenda need clause/feature mapping; strict mode, SQLSTATE and complete Core semantics are not implemented or certified. Existing runtime behavior is unchanged."
+    },
+    {
+      "id": "GFS-DETERMINISM-001",
+      "title": "Reproducible generation/builds and controlled verification replay",
+      "status": "planned",
+      "authority": ["docs/adr/0002-sql-standard-determinism.md", "docs/spec/sql-conformance.md", "docs/assurance.md"],
+      "implementation": ["cmake/CheckGrammarGeneration.cmake"],
+      "tests": ["cmake/CheckGrammarGeneration.cmake"],
+      "evidence": [],
+      "residual_risk": "Pinned full toolchain/SDK, independent semantic reference, controlled clock/entropy/I/O/scheduler, bounded state enumeration and approximate-numeric reduction contracts remain work; universal correctness or byte identity is not claimed.",
+      "verification_scope": "A local fixed-toolchain generation check reproduces identical prototype headers across input/output directories; the broader build and runtime replay contract remains planned."
+    },
+    {
+      "id": "GFS-ISO-GRAMMAR-001",
+      "title": "Pinned official SQL/Foundation grammar provenance and structural audit",
+      "status": "locally_verified",
+      "authority": ["docs/adr/0002-sql-standard-determinism.md", "docs/spec/sql-conformance.md"],
+      "implementation": ["grammar/iso/manifest.json", "grammar/iso/sql-foundation-2023.bnf.xml", "tools/sql_grammar_audit/main.cpp", "cmake/VerifySqlGrammar.cmake", "cmake/AuditSqlGrammar.cmake"],
+      "tests": ["tools/sql_grammar_audit/main.cpp", "cmake/VerifySqlGrammar.cmake", "cmake/AuditSqlGrammar.cmake"],
+      "evidence": ["GFS-EVID-ISO-GRAMMAR-20261129"],
+      "verification_scope": "Local ASan/UBSan reader regressions, pinned SHA-256/size validation including a same-length single-byte negative case, exact ISO source inventory and identical reports from repeated audit processes. This proves no SQL semantic or full-parser conformance.",
+      "residual_risk": "Application of 2026 corrections to these source bytes is unverified; textual-rule markers, XML-to-parser equivalence, generated AST and full SQL semantics remain unresolved. A successful source audit is not SQL conformance."
+    },
+    {
       "id": "GFS-ASSURE-001",
       "title": "C++23 traceability metadata validation and scoped evidence",
       "status": "locally_verified",
@@ -170,7 +211,7 @@
       "id": "GFS-HAZ-003",
       "title": "Unbounded work or incorrect SQL result on adversarial input",
       "status": "open",
-      "requirements": ["GFS-SQL-001", "GFS-GRAMMAR-001", "GFS-FOUNDATION-001", "GFS-OPT-001"],
+      "requirements": ["GFS-SQL-001", "GFS-GRAMMAR-001", "GFS-FOUNDATION-001", "GFS-OPT-001", "GFS-SQLSTANDARD-001", "GFS-ISO-GRAMMAR-001"],
       "prevention": "Bounded parser depth/input and expression work, explicit unsupported features, checked arithmetic and measured algorithm selection.",
       "containment": "Return errors on limits instead of accepting partial or silently reinterpreted input.",
       "residual_risk": "Differential SQL, fuzz, malformed persistence and allocation fault campaigns remain incomplete."
@@ -179,7 +220,7 @@
       "id": "GFS-HAZ-004",
       "title": "Prototype evidence mistaken for certification or complete functionality",
       "status": "open",
-      "requirements": ["GFS-ASSURE-001", "GFS-MACOS-001"],
+      "requirements": ["GFS-ASSURE-001", "GFS-MACOS-001", "GFS-DETERMINISM-001", "GFS-SQLSTANDARD-001"],
       "prevention": "Trace requirements and record platform, commands, outcomes and limitations.",
       "containment": "All milestone/release gates stay open; DAL is unassigned and certification claims are rejected.",
       "residual_risk": "Independent verification, tool qualification, structural coverage and full product acceptance remain open."
@@ -194,10 +235,17 @@
       "evidence": []
     },
     {
+      "id": "GFS-GATE-SQL-CONFORMANCE",
+      "title": "Verified SQL:2023 Core and declared optional feature conformance",
+      "status": "open",
+      "requirements": ["GFS-SQLSTANDARD-001", "GFS-ISO-GRAMMAR-001", "GFS-DETERMINISM-001", "GFS-SQL-001", "GFS-ASSURE-001"],
+      "evidence": []
+    },
+    {
       "id": "GFS-GATE-MACOS-COMPLETE",
       "title": "Complete functional relational HTAP product on macOS",
       "status": "open",
-      "requirements": ["GFS-MACOS-001", "GFS-OPT-001", "GFS-HTAP-001", "GFS-STORAGE-001", "GFS-TX-001"],
+      "requirements": ["GFS-MACOS-001", "GFS-OPT-001", "GFS-HTAP-001", "GFS-STORAGE-001", "GFS-TX-001", "GFS-SQLSTANDARD-001", "GFS-DETERMINISM-001"],
       "evidence": []
     },
     {
@@ -235,6 +283,15 @@
       "scope": "local",
       "result": "passed",
       "note": "11/11 CTest tests passed in 1.71 seconds after corrections; clang-format 21.1.8 format/check passed on 35 native files. Bounded prototype evidence only; no full milestone closure."
+    },
+    {
+      "id": "GFS-EVID-ISO-GRAMMAR-20261129",
+      "path": "engineering/evidence/sql-grammar-local-2026-11-29/README.md",
+      "platform": "macOS 27.2.1 arm64; Apple clang 21.0.0; C++23; CMake 4.5.0; Ninja Debug; ASan+UBSan",
+      "command": "cmake --preset sanitizers -G Ninja; cmake --build --preset sanitizers; ctest --preset sanitizers --parallel 3",
+      "scope": "local",
+      "result": "passed",
+      "note": "15/15 suites passed in 2.55 seconds; source provenance, 1758 definitions/4427 references/38 textual-rule markers, deterministic repeated audit and prototype code generation. Full SQL conformance and binary/runtime determinism remain open."
     }
   ]
 }

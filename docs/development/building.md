@@ -16,6 +16,12 @@ No external runtime library is required beyond the C++ runtime and operating
 system APIs. macOS is the first complete functional target; passing a build on
 another system does not close its native verification campaign.
 
+Configuration checks the official SQL grammar bytes against `grammar/iso/manifest.json`
+without downloading anything. The build runs the C++23 grammar auditor and verifies
+that repeated reports match. The generated inventory is
+`build/generated/sql-standard-audit.json`; this source audit does not make the
+current SQL runtime conformant. See the [SQL contract](../spec/sql-conformance.md).
+
 ## Configure, build and test
 
 Run from the repository root:

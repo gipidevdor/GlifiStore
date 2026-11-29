@@ -4,11 +4,17 @@ All phases are incremental engineering milestones. A phase closes only with link
 requirements, implementation, reproducible tests, retained evidence and residual-risk
 review. Existing files do not establish completion.
 
+The normative SQL target is [SQL:2023 with applicable published corrigenda](spec/sql-conformance.md).
+Use the pinned official BNF XML as the syntax authority and track Core features,
+optional parts, semantic rules and diagnostics separately. The existing EBNF
+subset is a prototype. Deterministic generation, replay and bounded model checks
+are acceptance work across the phases, not substitutes for conformance.
+
 | Phase | Deliverables | Acceptance evidence |
 | --- | --- | --- |
 | 01 Foundation | SQL values, bounded memory, LE codecs, CRC32C, VFS, pager and buffer pool | Codec golden vectors, bounds/corruption tests, platform I/O matrix |
 | 02 Storage | B+Tree, row records, primary indexes, allocation map | Split/merge/property tests, crash/reopen and corruption matrices |
-| 03 SQL frontend | EBNF compiler, lexer/parser/AST, binder and catalog | Grammar diagnostics, generated-artifact reproducibility, negative SQL corpus |
+| 03 SQL frontend | Official-grammar import, compiler, lexer/parser/AST, binder and catalog | Source/corrigendum mapping, grammar diagnostics, generated-artifact equivalence and reproducibility, negative SQL corpus |
 | 04 Transactions | CRUD, WAL, recovery, checkpoint, ACID contract | Every commit boundary faulted, I/O failure outcomes, recovery invariants |
 | 05 MVCC | Snapshot versions, concurrent writers, conflict checks and GC | Snapshot/anomaly tests, retained-version lifetimes, concurrency schedules |
 | 06 Columns | Immutable segments, compression, statistics, vector scans | Scalar/vector equivalence, null/overflow tests and pruning correctness |

@@ -10,6 +10,7 @@ include(CTest)
 include(GNUInstallDirs)
 include(CMakePackageConfigHelpers)
 find_package(Threads REQUIRED)
+include(cmake/VerifySqlGrammar.cmake)
 
 function(glifistore_native target)
     target_compile_features(${target} PUBLIC cxx_std_23)
@@ -33,7 +34,18 @@ glifistore_native(glifistore_foundation)
 
 add_executable(glifistore_grammar_compiler tools/grammar_compiler/main.cpp)
 glifistore_native(glifistore_grammar_compiler)
+add_executable(glifistore_sql_grammar_audit tools/sql_grammar_audit/main.cpp)
+glifistore_native(glifistore_sql_grammar_audit)
 set(GENERATED_INCLUDE "${PROJECT_BINARY_DIR}/generated")
+set(ISO_GRAMMAR_REPORT "${GENERATED_INCLUDE}/sql-standard-audit.json")
+add_custom_command(OUTPUT "${ISO_GRAMMAR_REPORT}"
+    COMMAND "${CMAKE_COMMAND}" "-DROOT=${PROJECT_SOURCE_DIR}"
+        "-DAUDITOR=$<TARGET_FILE:glifistore_sql_grammar_audit>" "-DREPORT=${ISO_GRAMMAR_REPORT}"
+        -P "${PROJECT_SOURCE_DIR}/cmake/AuditSqlGrammar.cmake"
+    DEPENDS glifistore_sql_grammar_audit grammar/iso/sql-foundation-2023.bnf.xml grammar/iso/manifest.json
+        cmake/AuditSqlGrammar.cmake cmake/VerifySqlGrammar.cmake
+    VERBATIM)
+add_custom_target(glifistore_sql_standard_baseline ALL DEPENDS "${ISO_GRAMMAR_REPORT}")
 set(GENERATED_GRAMMAR "${GENERATED_INCLUDE}/glifistore/sql/generated_grammar.hpp")
 add_custom_command(OUTPUT "${GENERATED_GRAMMAR}"
     COMMAND glifistore_grammar_compiler "${PROJECT_SOURCE_DIR}/grammar/sql.ebnf" "${GENERATED_GRAMMAR}"
@@ -78,6 +90,15 @@ if(BUILD_TESTING)
     target_include_directories(glifistore_catalog_tests PRIVATE "${PROJECT_SOURCE_DIR}/src")
     add_test(NAME grammar_analysis COMMAND glifistore_grammar_compiler --self-test)
     add_test(NAME grammar_check COMMAND glifistore_grammar_compiler --check "${PROJECT_SOURCE_DIR}/grammar/sql.ebnf")
+    add_test(NAME grammar_generation_reproducibility COMMAND "${CMAKE_COMMAND}"
+        "-DCOMPILER=$<TARGET_FILE:glifistore_grammar_compiler>" "-DINPUT=${PROJECT_SOURCE_DIR}/grammar/sql.ebnf"
+        "-DBUILD_DIRECTORY=${PROJECT_BINARY_DIR}" -P "${PROJECT_SOURCE_DIR}/cmake/CheckGrammarGeneration.cmake")
+    add_test(NAME iso_grammar_auditor COMMAND glifistore_sql_grammar_audit --self-test)
+    add_test(NAME iso_grammar_provenance COMMAND "${CMAKE_COMMAND}" "-DROOT=${PROJECT_SOURCE_DIR}"
+        -P "${PROJECT_SOURCE_DIR}/cmake/VerifySqlGrammar.cmake")
+    add_test(NAME iso_grammar_reproducibility COMMAND "${CMAKE_COMMAND}" "-DROOT=${PROJECT_SOURCE_DIR}"
+        "-DAUDITOR=$<TARGET_FILE:glifistore_sql_grammar_audit>" "-DREPORT=${ISO_GRAMMAR_REPORT}"
+        -P "${PROJECT_SOURCE_DIR}/cmake/AuditSqlGrammar.cmake")
     add_test(NAME assurance_parser COMMAND glifistore_assurance --self-test)
     add_test(NAME assurance_metadata COMMAND glifistore_assurance "${PROJECT_SOURCE_DIR}")
 endif()
