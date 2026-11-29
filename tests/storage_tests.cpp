@@ -300,7 +300,8 @@ void damaged_complete_wal_fails_closed(const Scratch& scratch) {
     const auto path = scratch.path("damaged-wal");
     auto database = take(SnapshotFile::open(path));
     database.reset();
-    const auto original = make_wal(read_file(path), 1, bytes("new"));
+    const auto main = read_file(path);
+    const auto original = make_wal(main, 1, bytes("new"));
     auto wal = original;
     wal[kWalHeaderBytes + 16] ^= std::byte{1};
     write_file(wal_path(path), wal);
@@ -323,6 +324,19 @@ void damaged_complete_wal_fails_closed(const Scratch& scratch) {
     result = SnapshotFile::open(path);
     require(!result && result.error().code == ErrorCode::corruption, "non-successor WAL fails closed");
     require(read_file(wal_path(path)) == wal, "rejected recovery retains evidence");
+
+    wal = original;
+    const auto foreign_magic = bytes("GLIFW001");
+    std::copy(foreign_magic.begin(), foreign_magic.end(), wal.begin());
+    store(wal, 8, 1, 4);
+    reseal_wal(wal);
+    wal.resize(kWalHeaderBytes);
+    write_file(wal_path(path), wal);
+    result = SnapshotFile::open(path);
+    require(!result && result.error().code == ErrorCode::corruption,
+            "a header-sized WAL with foreign magic and version is rejected");
+    require(read_file(path) == main && read_file(wal_path(path)) == wal,
+            "unknown WAL format preserves both files");
 }
 
 void foreign_or_divergent_wal_fails_closed(const Scratch& scratch) {
@@ -581,34 +595,42 @@ void invalid_sparse_wal_never_mutates_main(const Scratch& scratch) {
             "every newly logical page requires an explicit frame even when zero-filled");
 }
 
-void v1_rejection_preserves_user_files(const Scratch& scratch) {
-    const auto path = scratch.path("v1-preserved");
+void current_root_admission_preserves_user_files(const Scratch& scratch) {
+    const auto path = scratch.path("current-root-admission");
+    const auto payload = bytes("preserve database bytes");
     {
         auto database = take(SnapshotFile::open(path));
-        success(database->commit(bytes("preserve old database"), 1));
+        success(database->commit(payload, 1));
     }
-    auto old_main = read_file(path);
+    auto main = read_file(path);
+    auto first_root = std::span{main}.first(kPageBytes);
     const auto magic = bytes("GLIFR001");
-    for (std::size_t slot = 0; slot != 2; ++slot) {
-        auto header = std::span{old_main}.subspan(slot * kPageBytes, kPageBytes);
-        std::copy(magic.begin(), magic.end(), header.begin());
-        store(header, 8, 1, 4);
-        store(header, 44, 0, 4);
-        store(header, 44, checksum(header), 4);
+    std::copy(magic.begin(), magic.end(), first_root.begin());
+    store(first_root, 8, 1, 4);
+    store(first_root, 44, 0, 4);
+    store(first_root, 44, checksum(first_root), 4);
+    write_file(path, main);
+    {
+        auto database = take(SnapshotFile::open(path));
+        const auto snapshot = take(database->read());
+        require(snapshot.generation == 1 && snapshot.payload == payload,
+                "a valid current root can recover with a foreign peer");
     }
-    const auto old_wal = bytes("preserve unrecognized old WAL bytes");
-    write_file(path, old_main);
-    write_file(wal_path(path), old_wal);
+
+    std::copy(first_root.begin(), first_root.end(), main.begin() + kPageBytes);
+    const auto wal = bytes("preserve opaque WAL bytes");
+    write_file(path, main);
+    write_file(wal_path(path), wal);
     const auto rejected = SnapshotFile::open(path);
-    require(!rejected && rejected.error().code == ErrorCode::unsupported,
-            "recognizable v1 requires explicit migration");
-    require(read_file(path) == old_main && read_file(wal_path(path)) == old_wal,
-            "v1 rejection preserves both user files exactly");
+    require(!rejected && rejected.error().code == ErrorCode::corruption,
+            "a database without a valid current root is rejected");
+    require(read_file(path) == main && read_file(wal_path(path)) == wal,
+            "root rejection preserves both files exactly");
     std::filesystem::remove(wal_path(path));
     const auto absent_wal = SnapshotFile::open(path);
-    require(!absent_wal && absent_wal.error().code == ErrorCode::unsupported &&
-                !std::filesystem::exists(wal_path(path)) && read_file(path) == old_main,
-            "v1 rejection does not create an absent WAL");
+    require(!absent_wal && absent_wal.error().code == ErrorCode::corruption &&
+                !std::filesystem::exists(wal_path(path)) && read_file(path) == main,
+            "root rejection does not create an absent WAL");
 }
 
 } // namespace
@@ -628,7 +650,7 @@ int main() {
         incremental_pages_and_retained_tail(scratch);
         reconstruct_before_replay_and_old_crc(scratch);
         invalid_sparse_wal_never_mutates_main(scratch);
-        v1_rejection_preserves_user_files(scratch);
+        current_root_admission_preserves_user_files(scratch);
         std::cout << "storage tests passed\n";
         return 0;
     } catch (const std::exception& exception) {

@@ -39,10 +39,10 @@ resource and progress bounds.
 Database filenames conventionally use `.gsdb`; the separate WAL appends `.wal`.
 
 The active persistence container is [version 2](storage-v2.md), with changed-page
-redo images. Recognizable v1 files return `unsupported` without changing either
-file; automatic migration is not provided. The SQL catalog is still encoded and
-compared as a complete in-memory payload, so this does not yet provide record-level
-incremental serialization.
+redo images. An existing main outside the physical bounds or without a valid v2
+root returns `corruption` before opening its WAL. The main and any existing WAL
+are preserved byte-for-byte. The SQL catalog is encoded and compared as a
+complete in-memory payload. Record-level incremental serialization remains open.
 `:memory:` opens an independent nonpersistent database. File extension alone is not
 authority: the versioned file magic and checksums determine whether a file is valid.
 

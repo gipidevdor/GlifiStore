@@ -18,12 +18,12 @@
       "id": "GFS-PAGE-WAL-001",
       "title": "Changed-page redo persistence with fixed logical addresses",
       "status": "locally_verified",
-      "authority": ["docs/adr/0008-incremental-page-wal.md", "docs/spec/storage-v2.md", "docs/spec/models/incremental-page-wal.md"],
+      "authority": ["docs/adr/0008-incremental-page-wal.md", "docs/adr/0012-current-snapshot-format-only.md", "docs/spec/storage-v2.md", "docs/spec/models/incremental-page-wal.md"],
       "implementation": ["src/storage/snapshot_file.cpp", "include/glifistore/storage/snapshot_file.hpp"],
       "tests": ["tests/storage_tests.cpp", "tests/fault_tests.cpp"],
-      "evidence": ["GFS-EVID-PAGE-WAL-V2-20261129", "GFS-EVID-PAGE-WAL-INTEGRATION-20261129"],
-      "verification_scope": "Immutable source commit 54b5bbdc passed independent v2 fixtures, changed/new/shrunk/zero pages, partial and same-generation replay, full WAL validation before mutation, v1 byte-preserving rejection and exact raw/SQL write budgets. A 4 MiB SQL point update requested 32768 data bytes, 32768 root bytes and 32960 WAL bytes with no main growth.",
-      "residual_risk": "Full catalog encoding/comparison/CRC remain linear CPU work. Variable-length updates can dirty many pages. The independent pager is not yet the SQL backend; migration, reclamation, record MVCC and physical durability remain open."
+      "evidence": ["GFS-EVID-PAGE-WAL-V2-20261129", "GFS-EVID-PAGE-WAL-INTEGRATION-20261129", "GFS-EVID-CURRENT-WAL-20261129"],
+      "verification_scope": "Immutable source commit 54b5bbdc passed independent v2 fixtures, changed/new/shrunk/zero pages, partial and same-generation replay, full WAL validation before mutation and exact raw/SQL write budgets. A 4 MiB SQL point update requested 32768 data bytes, 32768 root bytes and 32960 WAL bytes with no main growth. The ADR 0012 check separately verified v2-only admission, recovery with one valid v2 root, and byte-preserving rejection of foreign inputs.",
+      "residual_risk": "Full catalog encoding/comparison/CRC remain linear CPU work. Variable-length updates can dirty many pages. Integration of the independent pager, reclamation, record MVCC and physical durability remain open. Compatibility and migration policy after the milestone is deferred."
     },
     {
       "id": "GFS-MACOS-SYNC-001",
@@ -194,11 +194,11 @@
       "id": "GFS-STORAGE-001",
       "title": "Experimental LE snapshot/WAL codec and deterministic recovery cases",
       "status": "locally_verified",
-      "authority": ["docs/spec/storage-v2.md", "docs/adr/0008-incremental-page-wal.md", "docs/adr/0009-macos-full-sync.md", "docs/spec/models/incremental-page-wal.md"],
+      "authority": ["docs/spec/storage-v2.md", "docs/adr/0008-incremental-page-wal.md", "docs/adr/0009-macos-full-sync.md", "docs/adr/0012-current-snapshot-format-only.md", "docs/spec/models/incremental-page-wal.md"],
       "implementation": ["include/glifistore/storage/snapshot_file.hpp", "src/storage/snapshot_file.cpp", "src/vfs/native_file.hpp", "src/platform/target.hpp", "src/platform/native_file.hpp", "src/platform/posix_file.hpp", "src/platform/windows_file.hpp"],
       "tests": ["tests/storage_tests.cpp", "tests/engine_tests.cpp", "tests/fault_tests.cpp"],
-      "evidence": ["GFS-EVID-MACOS-20261129", "GFS-EVID-SNAPSHOT-FAULT-20261129", "GFS-EVID-MACOS-PLATFORM-20261129", "GFS-EVID-PAGE-WAL-V2-20261129"],
-      "verification_scope": "Earlier evidence is historical v1. V2 wire/recovery and macOS full-sync were verified in immutable source 54b5bbdc through independent fixtures, 702 logical fault cases, exact request-byte budgets and 2437 complete-file fuzz inputs. Source identity, reconstructing patch and later workspace drift are retained; no earlier format/sync evidence is transferred automatically.",
+      "evidence": ["GFS-EVID-MACOS-20261129", "GFS-EVID-SNAPSHOT-FAULT-20261129", "GFS-EVID-MACOS-PLATFORM-20261129", "GFS-EVID-PAGE-WAL-V2-20261129", "GFS-EVID-CURRENT-WAL-20261129"],
+      "verification_scope": "Earlier evidence is historical v1. V2 wire/recovery and macOS full-sync were verified in immutable source 54b5bbdc through independent fixtures, 702 logical fault cases, exact request-byte budgets and 2437 complete-file fuzz inputs. The ADR 0012 check covers the current v2-only open guard separately. The earlier records retain their own source identities.",
       "residual_risk": "Snapshot container only; integrated paged storage, complete fault matrices and physical power-loss durability remain unqualified."
     },
     {
@@ -431,6 +431,15 @@
     }
   ],
   "evidence": [
+    {
+      "id": "GFS-EVID-CURRENT-WAL-20261129",
+      "path": "engineering/evidence/current-wal-only-local-2026-11-29/README.md",
+      "platform": "macOS 27.2.1 (26B131) arm64; Apple Clang 21.0.0; C++23; native Debug ASan/UBSan",
+      "command": "Build from 84ce243 with the ADR 0012 source changes, run the native sanitizer suite and verify the installed CMake consumer",
+      "scope": "local",
+      "result": "passed",
+      "note": "The added storage regression fails against the earlier implementation. The v2-only implementation passes the storage and fault suites and preserves rejected files in the test cases."
+    },
     {
       "id": "GFS-EVID-PAGE-WAL-INTEGRATION-20261129",
       "path": "engineering/evidence/page-wal-integration-2026-11-29/README.md",

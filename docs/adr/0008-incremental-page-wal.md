@@ -7,6 +7,8 @@
 - Wire contract: [snapshot container v2](../spec/storage-v2.md)
 - Supersedes: the active whole-payload append protocol in
   [storage v1](../spec/storage-v1.md); historical v1 evidence remains scoped to v1
+- Amendment: [ADR 0012](0012-current-snapshot-format-only.md) supersedes the v1
+  recognition rule recorded below.
 - Verified source: `54b5bbdc78adc8ba04bdbf7135ca17991240a1f7`
 - Evidence: [page-WAL v2 local campaign](../../engineering/evidence/page-wal-v2-local-2026-11-29/README.md)
 

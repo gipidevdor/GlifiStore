@@ -100,7 +100,7 @@ source line, allocation failure or memory-model interleaving has been verified.
 | Bounded complete-snapshot cost experiment | [Experiment model](../development/commit-benchmark.md); `benchmarks/commit_cost.cpp` |
 | Parallel engine experiment | [Parallel engine benchmark](models/parallel-engine-benchmark.md); `benchmarks/parallel_engine.cpp` |
 | Native SQL latency and process peak RSS | [RSS benchmark](models/select-rss-benchmark.md); `benchmarks/select_rss.cpp` |
-| Snapshot container, WAL and recovery | [Storage/foundation](models/storage-foundation.md); `src/storage/snapshot_file.cpp` |
+| Snapshot container, WAL and recovery | [Incremental page WAL](models/incremental-page-wal.md); `src/storage/snapshot_file.cpp` |
 | Independent pager | [Storage/foundation](models/storage-foundation.md); `src/storage/pager/page_file.cpp` |
 | Buffer pool, dirty state and page pins | [Storage/foundation](models/storage-foundation.md); `src/storage/buffer/buffer_pool.cpp` |
 | Arena and PMR allocation | [Storage/foundation](models/storage-foundation.md); `src/memory/arena.cpp` |

@@ -26,7 +26,6 @@ constexpr std::size_t kFrameBytes = kFrameHeaderBytes + kPageBytes;
 constexpr std::size_t kWalFooterBytes = 32;
 constexpr std::uint64_t kMaxWalBytes = kWalHeaderBytes + kMaxPages * kFrameBytes + kWalFooterBytes;
 constexpr std::array<char, 8> kMainMagic = {'G', 'L', 'I', 'F', 'R', '0', '0', '2'};
-constexpr std::array<char, 8> kOldMainMagic = {'G', 'L', 'I', 'F', 'R', '0', '0', '1'};
 constexpr std::array<char, 8> kWalMagic = {'G', 'L', 'I', 'F', 'W', '0', '0', '2'};
 constexpr std::array<char, 8> kCommitMagic = {'G', 'L', 'I', 'F', 'C', '0', '0', '2'};
 
@@ -446,19 +445,6 @@ SnapshotFile::~SnapshotFile() = default;
                 return std::unexpected(synced.error());
             }
         } else {
-            // Detect the old container before even opening its WAL: no implicit migration.
-            for (const auto offset : {std::uint64_t{0}, kPageBytes}) {
-                if (*main_bytes >= offset + 16) {
-                    std::array<std::byte, 16> prefix{};
-                    if (auto read = impl->main.read(offset, prefix); !read) {
-                        return std::unexpected(read.error());
-                    }
-                    if (has_magic(prefix, kOldMainMagic) && get_le<std::uint32_t, 8>(prefix) == 1) {
-                        return std::unexpected(error(ErrorCode::unsupported,
-                                                     "snapshot container v1 requires explicit migration"));
-                    }
-                }
-            }
             if (*main_bytes < kDataOffset || *main_bytes > kMaxFileBytes) {
                 return std::unexpected(error(ErrorCode::corruption, "invalid snapshot file size"));
             }

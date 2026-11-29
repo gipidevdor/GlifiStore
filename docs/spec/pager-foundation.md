@@ -2,7 +2,7 @@
 
 `PageFile` and `BufferPool` are isolated Foundation components. The SQL engine
 currently persists catalogs through `SnapshotFile` and its separate WAL, defined
-in [storage-v1.md](storage-v1.md). It does **not** use this mutable pager. The
+in the [snapshot container v2 specification](storage-v2.md). The
 `GLIFP001` Foundation format is an experimental test format, not a second official
 database runtime, an alternative SQL persistence backend, or a compatible `.gsdb`
 container. Integration with the transaction WAL and the final page layout remains
@@ -17,7 +17,7 @@ serialization. Exclusive native file locking rejects additional open owners.
 ## Allocation metadata
 
 Two fixed 16 KiB metadata slots precede page records. Every unsigned integer is
-little-endian and every checksum uses the CRC32C convention in storage-v1.md.
+little-endian and every checksum uses the [CRC32C convention](storage-v2.md#encoding-and-bounds).
 
 | Offset | Bytes | Meaning |
 | --- | --- | --- |

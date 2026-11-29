@@ -1,24 +1,24 @@
 # Incremental fixed-page redo WAL model
 
-- Status: prior design implemented and exercised by a bounded local macOS campaign
-- Requirements: GFS-STORAGE-001, GFS-MACOS-001, GFS-CPP-POLICY-001
-- Decision: [ADR 0008](../../adr/0008-incremental-page-wal.md)
+- Status: implemented; original v2 protocol exercised by a bounded local macOS campaign
+- Requirements: GFS-PAGE-WAL-001, GFS-STORAGE-001, GFS-MACOS-001, GFS-CPP-POLICY-001
+- Decisions: [ADR 0008](../../adr/0008-incremental-page-wal.md),
+  [ADR 0012](../../adr/0012-current-snapshot-format-only.md)
 - Representation: [container v2](../storage-v2.md)
 - Composition: [operational models](../operational-model-v1.md),
   [native VFS](storage-foundation.md#native-file-and-vfs),
   [fault observation](../snapshot-fault-model-v1.md),
   [engine publication](engine-concurrency.md)
-- Verified source: `54b5bbdc78adc8ba04bdbf7135ca17991240a1f7`
-- Evidence: [page-WAL v2 local campaign](../../../engineering/evidence/page-wal-v2-local-2026-11-29/README.md)
+- Historical verification source: `54b5bbdc78adc8ba04bdbf7135ca17991240a1f7`
+- Historical evidence: [page-WAL v2 local campaign](../../../engineering/evidence/page-wal-v2-local-2026-11-29/README.md)
+- Admission evidence: [current format regressions](../../../engineering/evidence/current-wal-only-local-2026-11-29/README.md)
 
 Use `M=(Q,D,Sigma,->,Q0,Inv,Out)` as defined by the operational-model contract.
 The protocol descriptions are **[I]**, implementation-derived from
-`src/storage/snapshot_file.cpp` and the declared native VFS contract; the bounded
-test observations are recorded below. Universal initialization, preservation and
-refinement obligations remain **[P]**. The model is not a formal proof,
-qualification or exhaustive state space. These result annotations are reporting
-changes after the immutable verified source commit, separately identified from
-its tested source tree.
+`src/storage/snapshot_file.cpp` and the declared native VFS contract. The
+current model includes the admission amendment in ADR 0012. Bounded observations
+from the historical campaign below apply to its immutable source. Universal
+initialization, preservation and refinement obligations remain **[P]**.
 
 ## Owners, modes and initial predicate
 
@@ -39,11 +39,12 @@ catalog owners and sole transactional authority; SQL readers do not borrow disk
 page addresses. This model admits no external replacement or mutation of live
 main/WAL files.
 
-`Init` requires a fresh, unopened C++ owner and a supplied path. Opening may create
-a previously absent main file, but an existing empty file is corruption. A
-recognizable v1 main file is an unsupported input, not an initialization request.
-Factory failure returns no owner; a failed creation/recovery need not leave all
-external bytes unchanged. The special v1 rejection does preserve main/WAL bytes.
+`Init` requires a fresh, unopened C++ owner and a supplied path. Only a newly
+created main may be initialized. Existing main admission uses the v2 size and
+root guards, including for an empty file or bytes from another format. Factory
+failure returns no owner. Rejection at the existing main admission guard preserves
+main and WAL bytes and leaves a previously absent sidecar absent. A failure
+during creation or subsequent recovery may leave external effects.
 
 ## Descriptors and bounds
 
@@ -72,12 +73,13 @@ declared length is required for a complete transaction; trailing bytes reject.
 
 | Transition | Guard, effects and visible outcome |
 | --- | --- |
-| unopened -> classifying | Open and exclusively lock main. Check recognizable incompatible v1 before any WAL open/create. A recognized v1 returns `unsupported` with both files unchanged. New files receive both empty v2 roots and synchronization/creation-directory handling. |
-| classifying -> healthy | Select structurally valid highest root; peers must agree on identity and equal-generation descriptors. Classify WAL first. With empty/incomplete WAL, validate selected logical payload extent, complete CRC and final padding; then retire incomplete bytes if needed. Cache this snapshot. |
+| unopened -> classifying | Open and exclusively lock main. On new main, write both empty v2 roots with synchronization/creation-directory handling. On existing main, validate physical bounds and decode both v2 root slots. Select the highest valid root; two valid roots must agree on identity and equal-generation descriptors. A single valid root admits an invalid peer. The WAL may be opened only after a new main has initialized or an existing main passes admission. |
+| unopened -> rejected | Existing main has invalid size, no valid v2 root, or two valid but conflicting roots. Return `corruption` before opening the WAL and preserve both files. Earlier native path, lock, size and read errors retain their visible outcomes. |
+| classifying -> healthy | Classify the WAL before checking the selected root's payload. With empty/incomplete WAL, validate selected logical payload extent, complete CRC and final padding; then retire incomplete bytes if needed. Cache this snapshot. |
 | classifying -> reconstructing | A complete WAL validates in full and binds the database identity. Selected root exactly matches its base or target descriptor. Do not require the selected old payload CRC or extent before overlay. Allocate bounded target and overlay all validated after-images on unchanged main bytes. |
 | reconstructing -> replaying | Every required new page is framed; all unframed target bytes exist in main; target final padding is canonical and complete target CRC matches. The predicted extent after all framed writes is page aligned: an unaligned tail beyond all frames rejects. This is the first transition permitting recovery main writes. |
 | replaying -> publishing -> retiring -> healthy | Apply every framed image idempotently; sync main; write/sync first target root and its peer; resize WAL to zero and sync it. Cache the complete target. Repeating open/recovery has the same target outcome. |
-| classifying/reconstructing -> rejected | Invalid roots, complete malformed WAL, unsupported generation/identity/descriptor, missing unmodified bytes, bad reconstructed checksum or bounds return an error and no handle. Complete invalid WAL is retained; no replay main writes precede validation. |
+| classifying/reconstructing -> rejected | Malformed WAL with a complete invalid header or invalid complete transaction, generation/identity/descriptor disagreement, missing unmodified bytes, bad reconstructed checksum or bounds return an error and no handle. Such invalid WAL is retained; replay main writes require validation. |
 | healthy -> prepared | Validate successor generation and payload bounds, copy the next payload and prepare complete changed-page metadata and owned image-source bytes before arming persistence. Frame encoding can subsequently use bounded stack buffers without new ownership allocation. Admission failure returns known rejection; cached state and file bytes remain unchanged. |
 | prepared -> wal_armed | Set poison before the first WAL resize/write. Clearing an old empty WAL is still an externally effective operation. |
 | wal_armed -> wal_committed | Write full header, ordered page frames and footer; synchronize WAL successfully. No main page mutation precedes this boundary. |
@@ -114,8 +116,10 @@ are never an implicit source for new payload. Final page padding is canonical.
 **IPW-7:** known pre-arm rejection leaves persistent and cached snapshots
 unchanged. Post-arm failure is distinguishable and poisons the handle. Recovery
 errors return no usable handle; they need not erase prior valid recovery effects.
-**IPW-8:** recognizing v1 causes `unsupported` before any WAL side effect. There
-is no automatic migration or automatic deletion of user data.
+**IPW-8:** an existing main reaches the WAL only with a valid v2 root inside
+the physical size bounds and with agreement between two valid roots. A root
+admission rejection preserves main and existing WAL bytes and leaves an absent
+WAL absent. Existing bytes cannot trigger fresh initialization.
 
 ## Refinement and verification
 
@@ -131,9 +135,12 @@ discharge weak simulation or liveness obligations.
 It exercises base/target-root recovery, a partially applied main failing its old
 CRC, missing new zero pages, unframed corruption, duplicate/out-of-range IDs,
 padding, footer/header binding, exact lengths and unrepairable physical tails.
-Complete malformed WAL and v1 rejection fixtures compare the resulting files
-to require no replay/main mutation, and v1 rejection preserves an existing WAL
-or leaves an absent WAL absent.
+Complete malformed WAL fixtures compare the resulting files to require byte
+preservation. The historical campaign also tested the old classification of a
+v1 main. The amended guard requires an invalid-main fixture to preserve an
+existing sidecar or leave it absent, a valid v2 root with invalid peer to open
+successfully, and an invalid WAL header beside a valid v2 main to reject before
+mutation.
 
 `tests/fault_tests.cpp` records and enumerates its bounded commit/recovery traces,
 requiring each selected fault to fire, comparing exact generation/payload and

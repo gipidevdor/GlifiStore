@@ -3,7 +3,7 @@
 This contract covers the bounded primitives and the current whole-catalog engine.
 [ADR 0003](../adr/0003-cpp23-concurrency.md) records the publication decision.
 [Client semantics](client-semantics-v1.md) remain authoritative for SQL, transactions
-and returned values; [storage v1](storage-v1.md) defines persistent commit outcomes.
+and returned values. [Storage v2](storage-v2.md) defines persistent commit outcomes.
 
 ## Engineering profile
 

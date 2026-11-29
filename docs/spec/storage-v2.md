@@ -1,16 +1,17 @@
 # GlifiStore incremental snapshot container v2
 
 Status: implemented experimental wire contract, with bounded local evidence.
-[ADR 0008](../adr/0008-incremental-page-wal.md) and the
-[prior operational model](models/incremental-page-wal.md) define the ordering,
+[ADR 0008](../adr/0008-incremental-page-wal.md),
+[ADR 0012](../adr/0012-current-snapshot-format-only.md) and the
+[operational model](models/incremental-page-wal.md) define the ordering,
 states and error outcomes. This is an experimental container, not the final HTAP
 layout or a qualified durability claim. The catalog payload codec is separately
 versioned. Names remain `database.gsdb` and `database.gsdb.wal`.
 
-The immutable verified source is `54b5bbdc78adc8ba04bdbf7135ca17991240a1f7`.
-The [local campaign](../../engineering/evidence/page-wal-v2-local-2026-11-29/README.md)
-retains source identity, tests and declared limits. This result annotation is a
-later reporting change, separately identified from that tested source commit.
+The [original v2 campaign](../../engineering/evidence/page-wal-v2-local-2026-11-29/README.md)
+retains source `54b5bbdc78adc8ba04bdbf7135ca17991240a1f7`, tests and declared limits.
+The [current admission campaign](../../engineering/evidence/current-wal-only-local-2026-11-29/README.md)
+covers the change in ADR 0012.
 **[I]** describes the implemented codec/protocol; **[P]** universal refinement and
 physical durability qualification remain open.
 
@@ -31,9 +32,10 @@ Its high-water tail may exceed the selected logical extent after shrink and is i
 never grows by appending another complete historical snapshot. Every calculation
 is checked before conversion, allocation or I/O.
 
-Recognizable `GLIFR001` version 1 files return `unsupported` without opening,
-creating or mutating the WAL, and without mutating main bytes. No automatic
-migration is provided. A malformed unsupported file is not silently initialized.
+Existing main admission requires an in-bounds physical extent and at least one
+valid v2 root. An existing main outside those bounds or without a valid v2 root
+returns `corruption` before reaching the WAL. This preserves main and existing WAL
+bytes and leaves a missing WAL absent. Only a newly created main is initialized.
 
 ## Main file
 

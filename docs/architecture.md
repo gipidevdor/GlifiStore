@@ -109,7 +109,8 @@ changed after-images, as specified in [storage v2](spec/storage-v2.md) and
 the affected data pages plus constant root/WAL metadata writes. Catalog encoding,
 comparison and full payload CRC remain linear CPU work; variable-width changes
 can dirty many pages. This is not the completed paged relational format.
-Recognizable v1 files are rejected unchanged; automatic migration is not provided.
+[ADR 0012](adr/0012-current-snapshot-format-only.md) limits existing-main admission
+to v2 roots. Rejection at this boundary preserves the file pair.
 The independent [Foundation pager and buffer pool](spec/pager-foundation.md) provide
 bounded page allocation, checksums, pins and explicit flushing for isolated tests.
 Their mutable page format is not the SQL engine's persistence backend; integration
