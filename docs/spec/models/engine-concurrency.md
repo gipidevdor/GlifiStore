@@ -177,22 +177,23 @@ and `Publishing`. These are not additional externally selectable modes.
 | `ActiveRead / Checking` | Health check observes poison | `err(indeterminate)`; keep owners | `ActiveRead` |
 | `ActiveRead / Checking` | Health check succeeds | Release owners; return `ok()` without writer mutex, I/O or generation increment | `Terminal` |
 | `ActiveWrite / Checking` | Under commit mutex, health check observes poison | `err(indeterminate)`; keep private state | `ActiveWrite` |
-| `ActiveWrite / Checking` | `current.generation != S.generation` | Discard private state and owners; return `err(conflict)` | `Terminal` |
+| `ActiveWrite / Checking` | An observed table's existence or transient revision differs from `S` | Discard private state and owners; return `err(conflict)` | `Terminal` |
 | `ActiveWrite / Checking` | Current generation is `uint64_t` maximum | `err(limit)`; retain private state | `ActiveWrite` |
-| `ActiveWrite / Encoding` | Generation matches and can advance | Set `W.generation = current.generation + 1`; encode `W` | Continue, or return encoding error with private state retained |
-| `ActiveWrite / Preparing` | Encoding succeeded | Prepare a const shared view of the same `W` and its owning publication node before any storage commit | Continue, or return preparation error with private state retained |
+| `ActiveWrite / Encoding` | Dependencies match and generation can advance | Privately merge written tables into current catalog, or guarded reuse of `W` when generations match; validate/encode the next candidate | Continue, or return encoding error with private state retained |
+| `ActiveWrite / Preparing` | Encoding succeeded | Prepare the next candidate's owning publication node before any storage commit | Continue, or return preparation error with private state retained |
 | `ActiveWrite / Persisting` | Memory mode | No storage call | `Publishing` |
 | `ActiveWrite / Persisting` | File mode, known storage rejection | Discard unpublished prepared owner; propagate error; retain `W`, `S` and authority | `ActiveWrite` |
 | `ActiveWrite / Persisting` | File mode, storage returns `indeterminate` | Poison authority, discard this transaction's owners; propagate error | `Terminal` |
 | `ActiveWrite / Publishing` | Memory mode or successful persistent commit; valid prepared token | Publish the prepared node without allocation, release mutable/private owners; return `ok()` | `Terminal` |
 
 A retained candidate following an encoding/preparation/known persistence rejection
-can carry the provisional next generation already assigned by commit. Its logical
-SQL data remain private; byte-for-byte equality of all candidate metadata before
-and after rejection is not an invariant. Retry rechecks the original pinned
-generation, so it can subsequently conflict with another committed writer.
+keeps its private logical SQL data. Guarded reuse restores attempted generation
+and table revisions on failure; a stale disjoint merge uses a separate candidate.
+Retry rechecks original table dependencies, so it can subsequently conflict with
+another writer of a depended-on table. [Concurrent table writers](concurrent-table-writers.md)
+specifies the read/write sets, transient revisions and merge admission in detail.
 
-The const prepared owner temporarily aliases a mutable `W`. **TX-INV-1:** no
+The const prepared owner temporarily aliases a private candidate. **TX-INV-1:** no
 mutation occurs while that prepared alias participates in commit; after successful
 publication, no mutable owner is used to modify the published catalog. A rejected
 unpublished token is destroyed before ordinary transaction mutation resumes.

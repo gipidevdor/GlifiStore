@@ -5,6 +5,7 @@
 #include "glifistore/sql/parser.hpp"
 
 #include <algorithm>
+#include <array>
 #include <functional>
 #include <limits>
 #include <memory>
@@ -18,6 +19,65 @@
 namespace glifistore {
 namespace {
 
+void terminate(detail::TransactionState& transaction) {
+    transaction.active = false;
+    transaction.working.reset();
+    transaction.snapshot.reset();
+    transaction.database.reset();
+    transaction.observed_tables.clear();
+    transaction.written_tables.clear();
+}
+
+[[nodiscard]] Result<void> observe(detail::TransactionState& transaction, const std::string& table) {
+    if (transaction.observed_tables.contains(table)) {
+        return {};
+    }
+    if (transaction.observed_tables.size() >= detail::kMaxObservedTables) {
+        return std::unexpected(Error{ErrorCode::limit, "transaction table observation limit exceeded"});
+    }
+    transaction.observed_tables.insert(table);
+    return {};
+}
+
+[[nodiscard]] bool dependencies_match(const detail::TransactionState& transaction,
+                                      const detail::CatalogState& current) {
+    for (const auto& name : transaction.observed_tables) {
+        const auto before = transaction.snapshot->tables.find(name);
+        const auto now = current.tables.find(name);
+        if ((before == transaction.snapshot->tables.end()) != (now == current.tables.end())) {
+            return false;
+        }
+        if (before != transaction.snapshot->tables.end() && before->second.revision != now->second.revision) {
+            return false;
+        }
+    }
+    return true;
+}
+
+struct CommitMetadataGuard {
+    explicit CommitMetadataGuard(std::shared_ptr<detail::CatalogState> candidate)
+        : catalog(std::move(candidate)), generation(catalog->generation) {}
+
+    ~CommitMetadataGuard() noexcept {
+        if (armed) {
+            catalog->generation = generation;
+            for (std::size_t index = 0; index < count; ++index) {
+                revisions[index].first->revision = revisions[index].second;
+            }
+        }
+    }
+
+    CommitMetadataGuard(const CommitMetadataGuard&) = delete;
+    CommitMetadataGuard& operator=(const CommitMetadataGuard&) = delete;
+
+    // Retain ownership even when an indeterminate commit terminates its transaction.
+    std::shared_ptr<detail::CatalogState> catalog;
+    std::uint64_t generation;
+    std::array<std::pair<detail::Table*, std::uint64_t>, detail::kMaxTables> revisions{};
+    std::size_t count = 0;
+    bool armed = true;
+};
+
 [[nodiscard]] Result<void> publish(detail::TransactionState& transaction) {
     const auto owner = transaction.database;
     auto& database = *owner;
@@ -26,9 +86,7 @@ namespace {
             return std::unexpected(
                 Error{ErrorCode::indeterminate, "database requires close and reopen after I/O failure"});
         }
-        transaction.active = false;
-        transaction.snapshot.reset();
-        transaction.database.reset();
+        terminate(transaction);
         return {};
     }
     const std::lock_guard lock(database.commit_mutex);
@@ -37,57 +95,75 @@ namespace {
             Error{ErrorCode::indeterminate, "database requires close and reopen after I/O failure"});
     }
     const auto& current = database.current.current_for_writer();
-    if (current->generation != transaction.snapshot->generation) {
-        transaction.active = false;
-        transaction.working.reset();
-        transaction.snapshot.reset();
-        transaction.database.reset();
-        return std::unexpected(Error{ErrorCode::conflict, "snapshot changed; transaction rolled back"});
+    if (!dependencies_match(transaction, *current)) {
+        terminate(transaction);
+        return std::unexpected(Error{ErrorCode::conflict, "observed table changed; transaction rolled back"});
     }
     if (current->generation == std::numeric_limits<std::uint64_t>::max()) {
         return std::unexpected(Error{ErrorCode::limit, "generation exhausted"});
     }
+    const bool unchanged = current->generation == transaction.snapshot->generation;
     auto& working = *transaction.working;
-    // Changing the fixed-width generation preserves validation and encoded extent.
-    working.catalog->generation = current->generation + 1;
+    auto merged = unchanged ? working.catalog : std::make_shared<detail::CatalogState>(*current);
+    const auto validated_extent = unchanged ? working.validated_extent : std::nullopt;
+    if (!unchanged) {
+        for (const auto& name : transaction.written_tables) {
+            const auto source = transaction.working->catalog->tables.find(name);
+            if (source == transaction.working->catalog->tables.end()) {
+                return std::unexpected(Error{ErrorCode::execution, "missing private written table"});
+            }
+            merged->tables.insert_or_assign(name, source->second);
+        }
+    }
+    // Populate bounded restoration metadata before mutating the reused private catalog.
+    CommitMetadataGuard metadata(merged);
+    for (const auto& name : transaction.written_tables) {
+        const auto table = merged->tables.find(name);
+        if (table == merged->tables.end() || metadata.count == metadata.revisions.size()) {
+            return std::unexpected(Error{ErrorCode::execution, "invalid private written table set"});
+        }
+        metadata.revisions[metadata.count] = {&table->second, table->second.revision};
+        ++metadata.count;
+    }
+    merged->generation = current->generation + 1;
+    for (std::size_t index = 0; index < metadata.count; ++index) {
+        metadata.revisions[index].first->revision = merged->generation;
+    }
     std::vector<std::byte> encoded;
     if (database.file) {
-        auto payload = detail::encode_catalog(*working.catalog, working.validated_extent);
+        auto payload = detail::encode_catalog(*merged, validated_extent);
         if (!payload) {
             return std::unexpected(std::move(payload.error()));
         }
         encoded = std::move(*payload);
-    } else if (!working.validated_extent) {
-        auto valid = detail::validate_catalog(*working.catalog);
+    } else if (!validated_extent) {
+        auto valid = detail::validate_catalog(*merged);
         if (!valid) {
             return std::unexpected(std::move(valid.error()));
         }
-        working.validated_extent = *valid;
+        if (unchanged) {
+            working.validated_extent = *valid;
+        }
     }
-    // Prepare all publication storage before crossing the persistence boundary. The working
-    // catalog has one mutable transaction owner; after publication it is only accessed as const.
-    auto prepared = concurrency::ImmutablePublication<detail::CatalogState>::prepare(working.catalog);
+    // Prepare all publication storage before crossing the persistence boundary. The merged
+    // catalog has one mutable local owner; after publication it is only accessed as const.
+    auto prepared = concurrency::ImmutablePublication<detail::CatalogState>::prepare(merged);
     if (!prepared) {
         return std::unexpected(prepared.error());
     }
     if (database.file) {
-        const auto committed = database.file->commit(encoded, working.catalog->generation);
+        const auto committed = database.file->commit(encoded, merged->generation);
         if (!committed) {
             if (committed.error().code == ErrorCode::indeterminate) {
                 database.poisoned.store(true, std::memory_order_release);
-                transaction.active = false;
-                transaction.working.reset();
-                transaction.snapshot.reset();
-                transaction.database.reset();
+                terminate(transaction);
             }
             return std::unexpected(committed.error());
         }
     }
+    metadata.armed = false;
     database.current.publish(std::move(*prepared));
-    transaction.active = false;
-    transaction.working.reset();
-    transaction.snapshot.reset();
-    transaction.database.reset();
+    terminate(transaction);
     return {};
 }
 
@@ -107,6 +183,11 @@ namespace {
     if (read_only && !selection) {
         return std::unexpected(Error{ErrorCode::invalid_argument, "query requires SELECT"});
     }
+    const auto& table =
+        std::visit([](const auto& parsed) -> const std::string& { return parsed.table; }, *statement);
+    if (auto observed = observe(*transaction, table); !observed) {
+        return std::unexpected(std::move(observed.error()));
+    }
     const auto& visible = transaction->working ? *transaction->working->catalog : *transaction->snapshot;
     if (selection) {
         auto* workers =
@@ -123,6 +204,9 @@ namespace {
     if (!valid) {
         return std::unexpected(std::move(valid.error()));
     }
+    // written_tables is a subset of the already admitted observed_tables. Allocate its
+    // node before installing the successful candidate, preserving statement atomicity.
+    transaction->written_tables.insert(table);
     transaction->working.emplace(detail::TransactionState::WorkingCatalog{std::move(candidate), *valid});
     return result;
 }
@@ -293,6 +377,12 @@ detail::acquire_executor(detail::DatabaseState& database) {
     auto& database = *context.database;
     auto& working = context.working.emplace(detail::TransactionState::WorkingCatalog{
         std::make_shared<detail::CatalogState>(*context.snapshot), std::nullopt});
+    for (const auto& [name, table] : working.catalog->tables) {
+        if (auto observed = observe(context, name); !observed) {
+            return std::unexpected(std::move(observed.error()));
+        }
+        context.written_tables.insert(name);
+    }
     const auto eligible = [](const detail::Table& table) {
         return table.storage != StorageMode::row && !table.delta.empty();
     };

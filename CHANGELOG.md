@@ -13,6 +13,11 @@ Versioning and release review are described in the
   an optional C++23 paired bulk-insert/aggregate comparison with exact result checks.
 - A bounded 10,000-column capacity suite covering rejection, mixed storage,
   projection/ordering, canonical codec roundtrip and persistent reopen.
+- Concurrent disjoint-table writer commits with observed-table validation, bounded
+  dependency tracking and preserved older snapshots; persistence remains ordered.
+- An owned C++23 SQL logic test runner, selected public-domain SQLite SQL cases,
+  pinned corpus provenance and optional test-only SQLite reference comparisons.
+
 - Opt-in parallel SELECT input materialization and catalog-wide consolidation
   on one shared bounded executor, with native reference measurements.
 - A macOS-first platform policy, static owning VFS adapters, compiler/target

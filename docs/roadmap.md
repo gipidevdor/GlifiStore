@@ -24,8 +24,8 @@ are acceptance work across the phases, not substitutes for conformance.
 | 10 Distribution | Stable C++ API, CLI, compatibility and platform packaging | Consumer builds, upgrade/reopen matrix and release gates |
 
 The executable baseline crosses parts of Foundation, SQL and Transactions to test
-integration early. It does not close those phases. Whole-catalog copying/conflict
-detection and snapshot serialization are temporary implementations with explicit
+integration early. It does not close those phases. Whole-catalog copying, table-level
+conflict detection and snapshot serialization are temporary implementations with explicit
 scaling limits. The pager, B+Tree, record-level MVCC, compression, cost optimizer,
 SIMD and AUTO policy remain separate work.
 

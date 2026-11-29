@@ -75,9 +75,11 @@ Consolidation publishes a new physical generation atomically and retains older
 versions until active snapshots no longer need them. Reclamation and visibility are
 separate decisions. No target design permits two independently committed copies.
 
-The first engine uses immutable whole-catalog generations and conservative
-whole-catalog write-conflict detection. This demonstrates snapshot retention and
-integration, not scalable record-level MVCC. Explicit consolidation is a prototype;
+The first engine uses immutable whole-catalog generations with table dependency
+validation. Disjoint-table writers may prepare concurrently and commit from the same
+snapshot; observed-table revisions and existence are checked before a private merge
+into the current catalog. Same-table writers still conflict. This demonstrates
+snapshot retention and integration, not scalable record-level MVCC. Explicit consolidation is a prototype;
 background scheduling, retention accounting and GC require additional proofs.
 
 ## Storage modes
@@ -139,7 +141,9 @@ transfer borrowed batch jobs. Persistence retains its serialized authority.
 SELECT reads a const pinned catalog instead of copying the full catalog. Private
 working catalogs share const publication ownership prepared before commit I/O;
 published values remain immutable. These changes preserve the experimental format
-and whole-catalog conflict unit. Performance benefits remain benchmark hypotheses.
+while [ADR 0010](adr/0010-concurrent-table-writers.md) changes conflict admission to
+table dependencies. WAL writes and publication remain ordered by one commit
+authority. Performance benefits remain benchmark hypotheses.
 
 ## Parallel execution
 

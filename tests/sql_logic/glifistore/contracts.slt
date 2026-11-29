@@ -1,0 +1,142 @@
+# Original GlifiStore-specific contracts (project BSD-3-Clause); SQLite dialect outcomes are intentionally not the oracle.
+# Executable SQL logic records; each file starts with an independent database.
+
+# glifistore-typed-schema
+statement ok
+CREATE TABLE typed(id BIGINT PRIMARY KEY,flag BOOLEAN,label VARCHAR(4),n BIGINT);
+
+# glifistore-typed-data
+statement ok
+INSERT INTO typed VALUES(1,TRUE,'text',10),(2,FALSE,'',NULL),(3,NULL,NULL,-10);
+
+# glifistore-typed-values
+query IITI rowsort glifistore-typed-values
+SELECT id,flag,label,n FROM typed;
+----
+1
+1
+text
+10
+2
+0
+(empty)
+NULL
+3
+NULL
+NULL
+-10
+
+# glifistore-primary-null
+statement error
+INSERT INTO typed VALUES(NULL,TRUE,'x',0);
+
+# glifistore-bool-integer
+statement error
+INSERT INTO typed VALUES(4,1,'x',0);
+
+# glifistore-bigint-text
+statement error
+INSERT INTO typed VALUES(4,TRUE,'x','12');
+
+# glifistore-varchar-bound
+statement error
+INSERT INTO typed VALUES(4,TRUE,'large',0);
+
+# glifistore-truthy-integer
+statement error
+SELECT id FROM typed WHERE 1;
+
+# glifistore-not-integer
+statement error
+SELECT NOT id FROM typed;
+
+# glifistore-integer-overflow
+statement error
+SELECT 9223372036854775807+id FROM typed WHERE id=1;
+
+# glifistore-division-zero
+statement error
+SELECT n/0 FROM typed WHERE id=1;
+
+# glifistore-auto-storage
+statement error
+CREATE TABLE adaptive(id BIGINT) STORAGE AUTO;
+
+# glifistore-decimal-deferred
+statement error
+CREATE TABLE exact(n DECIMAL(18,2));
+
+# glifistore-join-deferred
+statement error
+SELECT * FROM typed,typed;
+
+# glifistore-subquery-deferred
+statement error
+SELECT id FROM typed WHERE id=(SELECT id FROM typed);
+
+# glifistore-multiple-statements
+statement error
+INSERT INTO typed VALUES(4,TRUE,'x',0); DELETE FROM typed;
+
+# glifistore-error-state
+query I rowsort glifistore-error-state
+SELECT COUNT(*) FROM typed;
+----
+3
+
+# glifistore-result-window
+query I nosort glifistore-result-window
+SELECT id FROM typed ORDER BY id OFFSET 1 ROW FETCH NEXT 1 ROW ONLY;
+----
+2
+
+# glifistore-zero-window
+query I nosort glifistore-zero-window
+SELECT id FROM typed ORDER BY id FETCH FIRST 0 ROWS ONLY;
+----
+
+# glifistore-offset-past-end
+query I nosort glifistore-offset-past-end
+SELECT id FROM typed ORDER BY id OFFSET 100 ROWS;
+----
+
+# glifistore-boolean-groups
+query II rowsort glifistore-boolean-groups
+SELECT flag,COUNT(*) FROM typed GROUP BY flag;
+----
+0
+1
+1
+1
+NULL
+1
+
+# glifistore-hybrid-schema
+statement ok
+CREATE TABLE hybrid_intent(id BIGINT,n TEXT) STORAGE HYBRID;
+
+# glifistore-hybrid-row
+statement ok
+INSERT INTO hybrid_intent VALUES(1,'retained');
+
+# glifistore-hybrid-visible
+query IT rowsort glifistore-hybrid-visible
+SELECT * FROM hybrid_intent;
+----
+1
+retained
+
+# glifistore-column-schema
+statement ok
+CREATE TABLE column_intent(id BIGINT) STORAGE COLUMN;
+
+# glifistore-column-row
+statement ok
+INSERT INTO column_intent VALUES(7);
+
+# glifistore-column-visible
+query I rowsort glifistore-column-visible
+SELECT id FROM column_intent;
+----
+7
+

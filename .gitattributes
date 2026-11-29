@@ -13,6 +13,9 @@ CMakeLists.txt linguist-detectable=false
 docs/** linguist-documentation
 engineering/** linguist-documentation
 grammar/** linguist-documentation
+tests/sql_logic/** linguist-documentation
+tests/sql_logic/upstream/** -text linguist-vendored
+tests/sql_logic/upstream/sqlite/*.test -whitespace
 
 # Preserve upstream and retained evidence bytes covered by recorded checksums.
 grammar/iso/sql-foundation-2023.bnf.xml -whitespace

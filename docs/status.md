@@ -9,6 +9,8 @@ GlifiStore is an architectural prototype. Certification: none. DAL: unassigned.
 
 | ID | Requirement | Status |
 | --- | --- | --- |
+| GFS-TX-TABLE-001 | Concurrent disjoint-table writers with validated read/write dependencies | locally_verified |
+| GFS-SQL-VERIFY-001 | Bounded owned SLT runner, selected SQLite test cases and optional independent reference | locally_verified |
 | GFS-SQLITE-001 | SQLite capacity and measured performance baseline with fivefold stretch targets | planned |
 | GFS-SQLITE-WIDE-001 | Bounded 10000-column schemas with checked codec and reopen behavior | locally_verified |
 | GFS-SQLITE-BENCH-001 | Optional paired C++23 SQLite comparison with exact result and configuration checks | locally_verified |
@@ -80,3 +82,4 @@ GlifiStore is an architectural prototype. Certification: none. DAL: unassigned.
 - **GFS-EVID-MACOS-FIRST-20261129** failed on macOS 27.2.1 (26B131) arm64; Apple clang 21.0.0; C++23; CMake 4.5.0; Ninja Debug; ASan+UBSan; [record](../engineering/evidence/macos-local-2026-11-29/tests-first.log).
 - **GFS-EVID-MACOS-20261129** passed on macOS 27.2.1 (26B131) arm64; Apple clang 21.0.0; C++23; CMake 4.5.0; Ninja Debug; ASan+UBSan; [record](../engineering/evidence/macos-local-2026-11-29/README.md).
 - **GFS-EVID-ISO-GRAMMAR-20261129** passed on macOS 27.2.1 arm64; Apple clang 21.0.0; C++23; CMake 4.5.0; Ninja Debug; ASan+UBSan; [record](../engineering/evidence/sql-grammar-local-2026-11-29/README.md).
+- **GFS-EVID-CONCURRENT-SQL-20261129** passed on macOS arm64; Apple clang21; C++23; CMake4.5.0; ASan+UBSan and separate TSan; SQLite3.54.1 reference; [record](../engineering/evidence/concurrent-sql-local-2026-11-29/README.md).

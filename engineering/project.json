@@ -15,6 +15,28 @@
   },
   "requirements": [
     {
+      "id": "GFS-TX-TABLE-001",
+      "title": "Concurrent disjoint-table writers with validated read/write dependencies",
+      "status": "locally_verified",
+      "authority": ["docs/adr/0013-concurrent-table-writers.md", "docs/spec/models/concurrent-table-writers.md", "docs/spec/client-semantics-v1.md"],
+      "implementation": ["src/core/database.cpp", "src/core/state.hpp"],
+      "tests": ["tests/concurrent_writer_tests.cpp", "tests/concurrent_writer_fault_tests.cpp", "tests/engine_tests.cpp", "tests/fault_tests.cpp"],
+      "evidence": ["GFS-EVID-CONCURRENT-SQL-20261129"],
+      "verification_scope": "Local macOS ASan/UBSan and separate TSan verification of same-snapshot disjoint writers, same-table and read dependency conflicts, bounded observation/global admission, old snapshots, reopen, 4x12 threaded commits and 52 returned-error recovery cases across stale/unchanged-generation paths. Table revision bytes are not persisted.",
+      "residual_risk": "Table-level conflicts still include distinct rows. Commit encoding, WAL I/O and publication remain serialized; per-record MVCC, group commit, exhaustive schedules, allocation faults and a matched SQLite performance comparison remain open."
+    },
+    {
+      "id": "GFS-SQL-VERIFY-001",
+      "title": "Bounded owned SLT runner, selected SQLite test cases and optional independent reference",
+      "status": "locally_verified",
+      "authority": ["docs/spec/models/sql-logic-tests.md", "docs/development/sql-logic-testing.md", "docs/spec/sql-conformance.md"],
+      "implementation": ["tools/sqllogictest/main.cpp", "cmake/SqlLogicTests.cmake", "cmake/VerifySqlLogicCorpus.cmake", "tests/sql_logic/manifest.json"],
+      "tests": ["tools/sqllogictest/main.cpp", "tests/sql_logic/common/glifistore-common.slt", "tests/sql_logic/common/sqlite-expr.slt", "tests/sql_logic/common/sqlite-select.slt", "tests/sql_logic/common/sqlite-select2.slt", "tests/sql_logic/common/sqlite-null.slt", "tests/sql_logic/glifistore/contracts.slt"],
+      "evidence": ["GFS-EVID-CONCURRENT-SQL-20261129"],
+      "verification_scope": "Local owned runner self-tests, pinned corpus integrity and 264 records/157 query assertions passed; common149 queries per engine pass against SQLite3.54.1 with zero skips. Eight SQL logic checks pass with SQLite OFF and no SQLite binary dependency; the requested-reference SDK resource-API negative probe rejects clearly.",
+      "residual_risk": "Selected corpus only. SLT canonical real/text formatting loses distinctions, SQLite dialect does not override SQL:2023, and SQL logic does not establish concurrency, recovery, performance or structural coverage. TH3/dbsqlfuzz and the original SLT C runner are not imported."
+    },
+    {
       "id": "GFS-SQLITE-001",
       "title": "SQLite capacity and measured performance baseline with fivefold stretch targets",
       "status": "planned",
@@ -220,7 +242,7 @@
       "tests": ["tests/engine_tests.cpp", "tests/storage_tests.cpp", "tests/fault_tests.cpp"],
       "evidence": ["GFS-EVID-MACOS-20261129", "GFS-EVID-SNAPSHOT-FAULT-20261129"],
       "verification_scope": "Pinned snapshots, conservative writer conflict, destructor rollback, multirow statement atomicity, typed parameter ranges and terminal-handle lifetime regressions. Bounded SQL UPDATE/INSERT fault cases compare complete old/new payloads and query results, post-arm poison and terminal committing transactions.",
-      "residual_risk": "Whole-catalog conflict detection; complete I/O fault matrices, allocation failure and adversarial concurrency schedules remain unqualified."
+      "residual_risk": "Table-level dependency validation and ordered commit; per-record MVCC, complete I/O fault matrices, allocation failure and adversarial concurrency schedules remain unqualified."
     },
     {
       "id": "GFS-STORAGE-001",
@@ -390,7 +412,7 @@
       "id": "GFS-HAZ-001",
       "title": "Acknowledged commit lost or recovered inconsistently",
       "status": "open",
-      "requirements": ["GFS-STORAGE-001", "GFS-TX-001", "GFS-PAGER-001", "GFS-CONC-PUB-001"],
+      "requirements": ["GFS-STORAGE-001", "GFS-TX-001", "GFS-PAGER-001", "GFS-CONC-PUB-001", "GFS-TX-TABLE-001"],
       "prevention": "Explicit commit authority, checked codecs, WAL ordering and checksums.",
       "containment": "Fail closed on corruption; indeterminate commit errors require reopen and reconciliation.",
       "residual_risk": "Physical power-loss, disk-full, partial I/O and all crash boundaries are not qualified; the standalone mutable pager is not integrated with SQL transaction WAL."
@@ -408,7 +430,7 @@
       "id": "GFS-HAZ-003",
       "title": "Unbounded work or incorrect SQL result on adversarial input",
       "status": "open",
-      "requirements": ["GFS-SQL-001", "GFS-GRAMMAR-001", "GFS-FOUNDATION-001", "GFS-CLI-001", "GFS-OPT-001", "GFS-SQLSTANDARD-001", "GFS-ISO-GRAMMAR-001"],
+      "requirements": ["GFS-SQL-001", "GFS-GRAMMAR-001", "GFS-FOUNDATION-001", "GFS-CLI-001", "GFS-OPT-001", "GFS-SQLSTANDARD-001", "GFS-ISO-GRAMMAR-001", "GFS-SQL-VERIFY-001"],
       "prevention": "Bounded parser depth/input and expression work, explicit unsupported features, checked arithmetic and measured algorithm selection.",
       "containment": "Return errors on limits instead of accepting partial or silently reinterpreted input.",
       "residual_risk": "Differential SQL, fuzz, malformed persistence and allocation fault campaigns remain incomplete."
@@ -417,7 +439,7 @@
       "id": "GFS-HAZ-004",
       "title": "Prototype evidence mistaken for certification or complete functionality",
       "status": "open",
-      "requirements": ["GFS-ASSURE-001", "GFS-MACOS-001", "GFS-DETERMINISM-001", "GFS-SQLSTANDARD-001", "GFS-CPP-POLICY-001", "GFS-VERIFY-001", "GFS-MODEL-001"],
+      "requirements": ["GFS-ASSURE-001", "GFS-MACOS-001", "GFS-DETERMINISM-001", "GFS-SQLSTANDARD-001", "GFS-CPP-POLICY-001", "GFS-VERIFY-001", "GFS-MODEL-001", "GFS-SQL-VERIFY-001"],
       "prevention": "Trace requirements and record platform, commands, outcomes and limitations.",
       "containment": "All milestone/release gates stay open; DAL is unassigned and certification claims are rejected.",
       "residual_risk": "Independent verification, tool qualification, structural coverage and full product acceptance remain open."
@@ -426,7 +448,7 @@
       "id": "GFS-HAZ-005",
       "title": "Concurrent publication or worker lifetime error corrupts ownership or exposes partial state",
       "status": "open",
-      "requirements": ["GFS-CONC-PUB-001", "GFS-CONC-QUEUE-001", "GFS-PARALLEL-001", "GFS-MOVE-001", "GFS-TX-001"],
+      "requirements": ["GFS-CONC-PUB-001", "GFS-CONC-QUEUE-001", "GFS-PARALLEL-001", "GFS-MOVE-001", "GFS-TX-001", "GFS-TX-TABLE-001"],
       "prevention": "Bounded hazard protection before dereference, immutable published owners, single writer authority, constrained SPSC endpoints and independent column outputs with stable container shapes.",
       "containment": "Explicit busy on publication budgets, executor busy before callbacks with serial fallback, pool-owned acknowledgements after final borrowed-batch access, and completion before callback-error return or private-state release.",
       "residual_risk": "Exhaustive weak-memory/reclamation schedules, thread-safety misuse, aggregate retention, allocation faults and a complete platform race-detector campaign remain open. Native metadata progress does not establish whole-operation lock freedom."
@@ -613,6 +635,15 @@
       "scope": "local",
       "result": "passed",
       "note": "15/15 suites passed in 2.55 seconds; source provenance, 1758 definitions/4427 references/38 textual-rule markers, deterministic repeated audit and prototype code generation. Full SQL conformance and binary/runtime determinism remain open."
+    },
+    {
+      "id": "GFS-EVID-CONCURRENT-SQL-20261129",
+      "path": "engineering/evidence/concurrent-sql-local-2026-11-29/README.md",
+      "platform": "macOS arm64; Apple clang21; C++23; CMake4.5.0; ASan+UBSan and separate TSan; SQLite3.54.1 reference",
+      "command": "cmake --preset sanitizers/tsan with GLIFISTORE_SQLITE_REFERENCE=ON; build/ctest presets; reference OFF checks; installed consumer; pinned format and actionlint",
+      "scope": "local",
+      "result": "passed",
+      "note": "42 native sanitizer checks,6 TSan checks,52 writer I/O-error recovery cases,264 script records/157 query assertions,149 common queries per engine with no skips,8 SQLite-disabled checks and installed consumer passed. New WAL integration preserves catalog extent reuse; no per-record MVCC, concurrent WAL or speedup claim."
     }
   ]
 }

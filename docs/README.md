@@ -17,6 +17,10 @@ verification limits before depending on a behavior or database format.
 
 ## Design and contracts
 
+- [Concurrent table writers](spec/models/concurrent-table-writers.md) and
+  [ADR 0013](adr/0013-concurrent-table-writers.md).
+- [SQL logic testing and SQLite reference](development/sql-logic-testing.md).
+
 - [Architecture](architecture.md): target design and executable baseline.
 - [C++ API, SQL subset and transaction semantics](spec/client-semantics-v1.md)
 - [Incremental page-WAL format](spec/storage-v2.md)

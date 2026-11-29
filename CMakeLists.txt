@@ -172,9 +172,11 @@ if(BUILD_TESTING)
 endif()
 
 include(cmake/CapacityChecks.cmake)
+include(cmake/SqlLogicTests.cmake)
 include(cmake/QualityChecks.cmake)
 if(TARGET glifistore_quick_checks)
-    add_dependencies(glifistore_quick_checks glifistore_capacity_tests)
+    add_dependencies(glifistore_quick_checks glifistore_capacity_tests glifistore_sql_logic_checks)
+    add_dependencies(glifistore_race_checks glifistore_concurrent_writer_tests)
     set_tests_properties(capacity PROPERTIES TIMEOUT 120)
 endif()
 

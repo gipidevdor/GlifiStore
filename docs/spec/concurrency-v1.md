@@ -36,7 +36,7 @@ are separate properties with no current guarantee.
 | `SpscQueue<T, Capacity>` | One producer, one consumer; endpoints quiescent for destruction or reassignment | Fixed payload storage; constant cursor work per attempt; native index atomics checked separately |
 | `ImmutablePublication<T>` | One serialized publisher; concurrent acquisition; immutable shared snapshot values | Database uses 128 acquisition slots and 16 validation attempts; `busy` on exhaustion |
 | Database readers | Shared database state, separate thread-confined transactions | No commit mutex for pinning/evaluating SELECT; allocation and shared ownership can block |
-| Database writers | One commit mutex and private transaction working state | Serialized generation check, I/O and publication; whole-catalog conflicts |
+| Database writers | One commit mutex and private transaction working state | Serialized table-dependency validation, merge, I/O and publication; disjoint-table writers may both commit |
 | `ParallelExecutor` | One admitted batch; owned workers, borrowed callback batch until completion | Bounded participants; blocking control plane; busy before callbacks |
 
 The 128 publication slots limit simultaneous pin-acquisition handshakes, not active
@@ -106,10 +106,11 @@ operations have no formal lock-free guarantee.
 
 ## Database publication and failures
 
-One commit mutex serializes the current-generation comparison, encoding,
+One commit mutex serializes dependency comparison, merge/encoding,
 persistence and publication. All required catalog/publication owning allocations
-are prepared before the persistence layer may commit. The private working catalog
-is shared into a const prepared view without copying the whole candidate again.
+are prepared before the persistence layer may commit. When generations match,
+the private working catalog is shared into a const prepared view with a metadata
+restoration guard; stale disjoint writers instead build a private merged catalog.
 The committing transaction is thread-confined and must not mutate that candidate
 while the prepared alias exists.
 
@@ -129,7 +130,8 @@ concurrent error does not retroactively retract a previously returned result.
 Readers do not acquire the commit mutex to pin a committed generation or evaluate
 SELECT. A begin operation overlapping writer I/O may observe the previous committed
 generation. It never observes an unpublished candidate. A transaction's own pinned
-generation stays fixed, and whole-catalog writer conflict detection still applies.
+generation stays fixed, and table-level dependency validation applies to writing
+transactions. See [ADR 0013](../adr/0013-concurrent-table-writers.md).
 
 ## Read and mutation ownership
 

@@ -9,10 +9,12 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <set>
 #include <span>
 #include <string>
 #include <vector>
@@ -25,6 +27,7 @@ inline constexpr std::size_t kMaxRows = 100000;
 inline constexpr std::size_t kMaxTextBytes = 1024 * 1024;
 inline constexpr std::size_t kMaxSnapshotBytes = 64 * 1024 * 1024;
 inline constexpr std::size_t kMaxCells = 1000000;
+inline constexpr std::size_t kMaxObservedTables = 256;
 
 struct ColumnSegment {
     std::vector<std::vector<Value>> columns;
@@ -36,6 +39,8 @@ struct Table {
     StorageMode storage = StorageMode::hybrid;
     std::shared_ptr<const ColumnSegment> base;
     std::vector<Row> delta;
+    // Live-authority conflict metadata. Catalog codecs deliberately do not persist it.
+    std::uint64_t revision = 0;
 };
 
 struct CatalogState {
@@ -65,6 +70,8 @@ struct TransactionState {
     std::shared_ptr<DatabaseState> database;
     std::shared_ptr<const CatalogState> snapshot;
     std::optional<WorkingCatalog> working;
+    std::set<std::string, std::less<>> observed_tables;
+    std::set<std::string, std::less<>> written_tables;
     bool active = true;
 };
 

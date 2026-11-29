@@ -1,0 +1,481 @@
+# Selected public-domain SQLite expr.test cases; original expected values retained.
+# Executable SQL logic records; each file starts with an independent database.
+
+# sqlite-expr-fixture-schema
+statement ok
+CREATE TABLE test1(i1 INTEGER,i2 INTEGER,r1 REAL,r2 REAL,t1 TEXT,t2 TEXT);
+
+# sqlite-expr-fixture-row
+statement ok
+INSERT INTO test1 VALUES(1,2,1.1,2.2,'hello','world');
+
+# expr-1.1-setup
+statement ok
+UPDATE test1 SET i1=10, i2=20, r1=1.1, r2=2.2, t1='hello', t2='world';
+
+# expr-1.1
+query I rowsort expr-1.1
+SELECT i1+i2 FROM test1;
+----
+30
+
+# expr-1.2-setup
+statement ok
+UPDATE test1 SET i1=10, i2=20, r1=1.1, r2=2.2, t1='hello', t2='world';
+
+# expr-1.2
+query I rowsort expr-1.2
+SELECT i1-i2 FROM test1;
+----
+-10
+
+# expr-1.3-setup
+statement ok
+UPDATE test1 SET i1=10, i2=20, r1=1.1, r2=2.2, t1='hello', t2='world';
+
+# expr-1.3
+query I rowsort expr-1.3
+SELECT i1*i2 FROM test1;
+----
+200
+
+# expr-1.4-setup
+statement ok
+UPDATE test1 SET i1=10, i2=20, r1=1.1, r2=2.2, t1='hello', t2='world';
+
+# expr-1.4
+query I rowsort expr-1.4
+SELECT i1/i2 FROM test1;
+----
+0
+
+# expr-1.5-setup
+statement ok
+UPDATE test1 SET i1=10, i2=20, r1=1.1, r2=2.2, t1='hello', t2='world';
+
+# expr-1.5
+query I rowsort expr-1.5
+SELECT i2/i1 FROM test1;
+----
+2
+
+# expr-1.6-setup
+statement ok
+UPDATE test1 SET i1=10, i2=20, r1=1.1, r2=2.2, t1='hello', t2='world';
+
+# expr-1.6
+query I rowsort expr-1.6
+SELECT i2<i1 FROM test1;
+----
+0
+
+# expr-1.7-setup
+statement ok
+UPDATE test1 SET i1=10, i2=20, r1=1.1, r2=2.2, t1='hello', t2='world';
+
+# expr-1.7
+query I rowsort expr-1.7
+SELECT i2<=i1 FROM test1;
+----
+0
+
+# expr-1.8-setup
+statement ok
+UPDATE test1 SET i1=10, i2=20, r1=1.1, r2=2.2, t1='hello', t2='world';
+
+# expr-1.8
+query I rowsort expr-1.8
+SELECT i2>i1 FROM test1;
+----
+1
+
+# expr-1.9-setup
+statement ok
+UPDATE test1 SET i1=10, i2=20, r1=1.1, r2=2.2, t1='hello', t2='world';
+
+# expr-1.9
+query I rowsort expr-1.9
+SELECT i2>=i1 FROM test1;
+----
+1
+
+# expr-1.10-setup
+statement ok
+UPDATE test1 SET i1=10, i2=20, r1=1.1, r2=2.2, t1='hello', t2='world';
+
+# expr-1.10
+query I rowsort expr-1.10
+SELECT i2!=i1 FROM test1;
+----
+1
+
+# expr-1.11-setup
+statement ok
+UPDATE test1 SET i1=10, i2=20, r1=1.1, r2=2.2, t1='hello', t2='world';
+
+# expr-1.11
+query I rowsort expr-1.11
+SELECT i2=i1 FROM test1;
+----
+0
+
+# expr-1.12-setup
+statement ok
+UPDATE test1 SET i1=10, i2=20, r1=1.1, r2=2.2, t1='hello', t2='world';
+
+# expr-1.12
+query I rowsort expr-1.12
+SELECT i2<>i1 FROM test1;
+----
+1
+
+# expr-1.13-setup
+statement ok
+UPDATE test1 SET i1=10, i2=20, r1=1.1, r2=2.2, t1='hello', t2='world';
+
+# expr-1.13
+query I rowsort expr-1.13
+SELECT i2=i1 FROM test1;
+----
+0
+
+# expr-1.14-setup
+statement ok
+UPDATE test1 SET i1=20, i2=20, r1=1.1, r2=2.2, t1='hello', t2='world';
+
+# expr-1.14
+query I rowsort expr-1.14
+SELECT i2<i1 FROM test1;
+----
+0
+
+# expr-1.15-setup
+statement ok
+UPDATE test1 SET i1=20, i2=20, r1=1.1, r2=2.2, t1='hello', t2='world';
+
+# expr-1.15
+query I rowsort expr-1.15
+SELECT i2<=i1 FROM test1;
+----
+1
+
+# expr-1.16-setup
+statement ok
+UPDATE test1 SET i1=20, i2=20, r1=1.1, r2=2.2, t1='hello', t2='world';
+
+# expr-1.16
+query I rowsort expr-1.16
+SELECT i2>i1 FROM test1;
+----
+0
+
+# expr-1.17-setup
+statement ok
+UPDATE test1 SET i1=20, i2=20, r1=1.1, r2=2.2, t1='hello', t2='world';
+
+# expr-1.17
+query I rowsort expr-1.17
+SELECT i2>=i1 FROM test1;
+----
+1
+
+# expr-1.18-setup
+statement ok
+UPDATE test1 SET i1=20, i2=20, r1=1.1, r2=2.2, t1='hello', t2='world';
+
+# expr-1.18
+query I rowsort expr-1.18
+SELECT i2!=i1 FROM test1;
+----
+0
+
+# expr-1.19-setup
+statement ok
+UPDATE test1 SET i1=20, i2=20, r1=1.1, r2=2.2, t1='hello', t2='world';
+
+# expr-1.19
+query I rowsort expr-1.19
+SELECT i2=i1 FROM test1;
+----
+1
+
+# expr-1.20-setup
+statement ok
+UPDATE test1 SET i1=20, i2=20, r1=1.1, r2=2.2, t1='hello', t2='world';
+
+# expr-1.20
+query I rowsort expr-1.20
+SELECT i2<>i1 FROM test1;
+----
+0
+
+# expr-1.21-setup
+statement ok
+UPDATE test1 SET i1=20, i2=20, r1=1.1, r2=2.2, t1='hello', t2='world';
+
+# expr-1.21
+query I rowsort expr-1.21
+SELECT i2=i1 FROM test1;
+----
+1
+
+# expr-1.22-setup
+statement ok
+UPDATE test1 SET i1=1, i2=2, r1=3.0, r2=2.2, t1='hello', t2='world';
+
+# expr-1.22
+query R rowsort expr-1.22
+SELECT i1+i2*r1 FROM test1;
+----
+7.000
+
+# expr-1.23-setup
+statement ok
+UPDATE test1 SET i1=1, i2=2, r1=3.0, r2=2.2, t1='hello', t2='world';
+
+# expr-1.23
+query R rowsort expr-1.23
+SELECT (i1+i2)*r1 FROM test1;
+----
+9.000
+
+# expr-1.27-setup
+statement ok
+UPDATE test1 SET i1=1, i2=2, r1=1.1, r2=2.2, t1='hello', t2='world';
+
+# expr-1.27
+query I rowsort expr-1.27
+SELECT i1=1 AND i2=2 FROM test1;
+----
+1
+
+# expr-1.28-setup
+statement ok
+UPDATE test1 SET i1=1, i2=2, r1=1.1, r2=2.2, t1='hello', t2='world';
+
+# expr-1.28
+query I rowsort expr-1.28
+SELECT i1=2 AND i2=1 FROM test1;
+----
+0
+
+# expr-1.29-setup
+statement ok
+UPDATE test1 SET i1=1, i2=2, r1=1.1, r2=2.2, t1='hello', t2='world';
+
+# expr-1.29
+query I rowsort expr-1.29
+SELECT i1=1 AND i2=1 FROM test1;
+----
+0
+
+# expr-1.30-setup
+statement ok
+UPDATE test1 SET i1=1, i2=2, r1=1.1, r2=2.2, t1='hello', t2='world';
+
+# expr-1.30
+query I rowsort expr-1.30
+SELECT i1=2 AND i2=2 FROM test1;
+----
+0
+
+# expr-1.31-setup
+statement ok
+UPDATE test1 SET i1=1, i2=2, r1=1.1, r2=2.2, t1='hello', t2='world';
+
+# expr-1.31
+query I rowsort expr-1.31
+SELECT i1=1 OR i2=2 FROM test1;
+----
+1
+
+# expr-1.31c-setup
+statement ok
+UPDATE test1 SET i1=1, i2=2, r1=1.1, r2=2.2, t1='hello', t2='world';
+
+# expr-1.31c
+query I rowsort expr-1.31c
+SELECT false OR true FROM test1;
+----
+1
+
+# expr-1.32-setup
+statement ok
+UPDATE test1 SET i1=1, i2=2, r1=1.1, r2=2.2, t1='hello', t2='world';
+
+# expr-1.32
+query I rowsort expr-1.32
+SELECT i1=2 OR i2=1 FROM test1;
+----
+0
+
+# expr-1.33-setup
+statement ok
+UPDATE test1 SET i1=1, i2=2, r1=1.1, r2=2.2, t1='hello', t2='world';
+
+# expr-1.33
+query I rowsort expr-1.33
+SELECT i1=1 OR i2=1 FROM test1;
+----
+1
+
+# expr-1.34-setup
+statement ok
+UPDATE test1 SET i1=1, i2=2, r1=1.1, r2=2.2, t1='hello', t2='world';
+
+# expr-1.34
+query I rowsort expr-1.34
+SELECT i1=2 OR i2=2 FROM test1;
+----
+1
+
+# expr-1.35-setup
+statement ok
+UPDATE test1 SET i1=1, i2=2, r1=1.1, r2=2.2, t1='hello', t2='world';
+
+# expr-1.35
+query I rowsort expr-1.35
+SELECT i1-i2=-1 FROM test1;
+----
+1
+
+# expr-1.38-setup
+statement ok
+UPDATE test1 SET i1=1, i2=2, r1=1.1, r2=2.2, t1='hello', t2='world';
+
+# expr-1.38
+query I rowsort expr-1.38
+SELECT -i1 FROM test1;
+----
+-1
+
+# expr-1.39-setup
+statement ok
+UPDATE test1 SET i1=1, i2=2, r1=1.1, r2=2.2, t1='hello', t2='world';
+
+# expr-1.39
+query I rowsort expr-1.39
+SELECT +i1 FROM test1;
+----
+1
+
+# expr-1.40-setup
+statement ok
+UPDATE test1 SET i1=1, i2=2, r1=1.1, r2=2.2, t1='hello', t2='world';
+
+# expr-1.40
+query I rowsort expr-1.40
+SELECT +(i2+i1) FROM test1;
+----
+3
+
+# expr-1.41-setup
+statement ok
+UPDATE test1 SET i1=1, i2=2, r1=1.1, r2=2.2, t1='hello', t2='world';
+
+# expr-1.41
+query I rowsort expr-1.41
+SELECT -(i2+i1) FROM test1;
+----
+-3
+
+# expr-1.47-setup
+statement ok
+UPDATE test1 SET i1=9999999999, i2=8888888888, r1=1.1, r2=2.2, t1='hello', t2='world';
+
+# expr-1.47
+query I rowsort expr-1.47
+SELECT i1<i2 FROM test1;
+----
+0
+
+# expr-1.48-setup
+statement ok
+UPDATE test1 SET i1=9999999999, i2=8888888888, r1=1.1, r2=2.2, t1='hello', t2='world';
+
+# expr-1.48
+query I rowsort expr-1.48
+SELECT i1=i2 FROM test1;
+----
+0
+
+# expr-1.49-setup
+statement ok
+UPDATE test1 SET i1=9999999999, i2=8888888888, r1=1.1, r2=2.2, t1='hello', t2='world';
+
+# expr-1.49
+query I rowsort expr-1.49
+SELECT i1>i2 FROM test1;
+----
+1
+
+# expr-1.50-setup
+statement ok
+UPDATE test1 SET i1=99999999999, i2=99999999998, r1=1.1, r2=2.2, t1='hello', t2='world';
+
+# expr-1.50
+query I rowsort expr-1.50
+SELECT i1<i2 FROM test1;
+----
+0
+
+# expr-1.51-setup
+statement ok
+UPDATE test1 SET i1=99999999999, i2=99999999998, r1=1.1, r2=2.2, t1='hello', t2='world';
+
+# expr-1.51
+query I rowsort expr-1.51
+SELECT i1=i2 FROM test1;
+----
+0
+
+# expr-1.52-setup
+statement ok
+UPDATE test1 SET i1=99999999999, i2=99999999998, r1=1.1, r2=2.2, t1='hello', t2='world';
+
+# expr-1.52
+query I rowsort expr-1.52
+SELECT i1>i2 FROM test1;
+----
+1
+
+# expr-1.53-setup
+statement ok
+UPDATE test1 SET i1=099999999999, i2=99999999999, r1=1.1, r2=2.2, t1='hello', t2='world';
+
+# expr-1.53
+query I rowsort expr-1.53
+SELECT i1<i2 FROM test1;
+----
+0
+
+# expr-1.54-setup
+statement ok
+UPDATE test1 SET i1=099999999999, i2=99999999999, r1=1.1, r2=2.2, t1='hello', t2='world';
+
+# expr-1.54
+query I rowsort expr-1.54
+SELECT i1=i2 FROM test1;
+----
+1
+
+# expr-1.55-setup
+statement ok
+UPDATE test1 SET i1=099999999999, i2=99999999999, r1=1.1, r2=2.2, t1='hello', t2='world';
+
+# expr-1.55
+query I rowsort expr-1.55
+SELECT i1>i2 FROM test1;
+----
+0
+
+# expr-1.110-setup
+statement ok
+UPDATE test1 SET i1=0, i2=2, r1=1.1, r2=2.2, t1='hello', t2='world';
+
+# expr-1.110
+query I rowsort expr-1.110
+SELECT -9223372036854775807/-1 FROM test1;
+----
+9223372036854775807
+

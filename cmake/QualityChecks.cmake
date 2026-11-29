@@ -95,6 +95,19 @@ if(GLIFISTORE_COVERAGE)
         set_property(TEST ${suite} APPEND PROPERTY ENVIRONMENT
             "LLVM_PROFILE_FILE=${profile_root}/glifistore_${suite}_tests/%p-%m.profraw")
     endforeach()
+    set_property(TEST concurrent_writer APPEND PROPERTY ENVIRONMENT
+        "LLVM_PROFILE_FILE=${profile_root}/glifistore_concurrent_writer_tests/%p-%m.profraw")
+    if(TEST concurrent_writer_fault)
+        set_property(TEST concurrent_writer_fault APPEND PROPERTY ENVIRONMENT
+            "LLVM_PROFILE_FILE=${profile_root}/glifistore_concurrent_writer_fault_tests/%p-%m.profraw")
+    endif()
+    get_property(sql_logic_coverage_tests DIRECTORY PROPERTY TESTS)
+    foreach(test IN LISTS sql_logic_coverage_tests)
+        if(test MATCHES "^sql_logic_" AND NOT test STREQUAL "sql_logic_provenance")
+            set_property(TEST ${test} APPEND PROPERTY ENVIRONMENT
+                "LLVM_PROFILE_FILE=${profile_root}/glifistore_sqllogictest/%p-%m.profraw")
+        endif()
+    endforeach()
     if(TEST fault)
         set_property(TEST fault APPEND PROPERTY ENVIRONMENT
             "LLVM_PROFILE_FILE=${profile_root}/glifistore_fault_tests/%p-%m.profraw")

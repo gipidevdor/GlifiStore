@@ -1,0 +1,368 @@
+#include "core/state.hpp"
+#include "glifistore/database.hpp"
+
+#include <array>
+#include <barrier>
+#include <chrono>
+#include <cstddef>
+#include <cstdint>
+#include <exception>
+#include <filesystem>
+#include <iostream>
+#include <optional>
+#include <source_location>
+#include <stdexcept>
+#include <string>
+#include <string_view>
+#include <thread>
+#include <utility>
+#include <vector>
+
+namespace {
+
+void require(bool condition, std::string_view message) {
+    if (!condition) {
+        throw std::runtime_error(std::string(message));
+    }
+}
+
+template <typename T>
+T take(glifistore::Result<T> result, std::source_location location = std::source_location::current()) {
+    if (!result) {
+        throw std::runtime_error(result.error().message + " at test line " + std::to_string(location.line()));
+    }
+    return std::move(*result);
+}
+
+void success(glifistore::Result<void> result) {
+    if (!result) {
+        throw std::runtime_error(result.error().message);
+    }
+}
+
+template <typename T>
+void rejects(const glifistore::Result<T>& result, glifistore::ErrorCode code, std::string_view message) {
+    require(!result && result.error().code == code, message);
+}
+
+template <typename Session> std::int64_t scalar(Session& session, std::string_view sql) {
+    const auto result = take(session.query(sql));
+    require(result.rows.size() == 1 && result.rows[0].values.size() == 1, "scalar query shape");
+    return take(result.rows[0].template get<std::int64_t>(0)).get();
+}
+
+struct Scratch {
+    std::filesystem::path directory;
+
+    Scratch() {
+        directory = std::filesystem::temp_directory_path() /
+                    ("glifistore-table-writers-" +
+                     std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+        require(std::filesystem::create_directory(directory), "create bounded writer test scratch");
+    }
+
+    ~Scratch() {
+        // Cleanup is best effort during stack unwinding; no user files are stored here.
+        std::error_code ignored;
+        std::filesystem::remove_all(directory, ignored);
+    }
+};
+
+void create_pair(glifistore::Database& database) {
+    take(database.execute("CREATE TABLE left_table (id BIGINT PRIMARY KEY, value BIGINT)"));
+    take(database.execute("CREATE TABLE right_table (id BIGINT PRIMARY KEY, value BIGINT)"));
+    take(database.execute("INSERT INTO left_table VALUES (1, 0)"));
+    take(database.execute("INSERT INTO right_table VALUES (1, 0)"));
+}
+
+void disjoint_same_snapshot(const std::filesystem::path& path) {
+    using namespace glifistore;
+    auto database = take(Database::open(path));
+    create_pair(database);
+    auto reader = take(database.begin_transaction());
+    auto left = take(database.begin_transaction());
+    auto right = take(database.begin_transaction());
+    take(left.execute("UPDATE left_table SET value = value + 1"));
+    take(right.execute("UPDATE right_table SET value = value + 2"));
+    success(left.commit());
+    require(scalar(right, "SELECT value FROM right_table") == 2,
+            "pending writer retains its own private writes");
+    success(right.commit());
+    require(scalar(database, "SELECT value FROM left_table") == 1 &&
+                scalar(database, "SELECT value FROM right_table") == 2,
+            "same-snapshot disjoint writers both survive publication");
+    require(scalar(reader, "SELECT value FROM left_table") == 0 &&
+                scalar(reader, "SELECT value FROM right_table") == 0,
+            "old reader retains a consistent pre-write catalog");
+    success(reader.commit());
+    rejects(left.commit(), ErrorCode::closed, "committed writer is terminal");
+    rejects(right.query("SELECT * FROM right_table"), ErrorCode::closed,
+            "committed writer releases its snapshot");
+}
+
+void same_table_and_dependency_conflicts() {
+    using namespace glifistore;
+    auto database = take(Database::open(":memory:"));
+    create_pair(database);
+    take(database.execute("INSERT INTO left_table VALUES (2, 0)"));
+    auto first = take(database.begin_transaction());
+    auto second = take(database.begin_transaction());
+    take(first.execute("UPDATE left_table SET value = 1 WHERE id = 1"));
+    take(second.execute("UPDATE left_table SET value = 2 WHERE id = 2"));
+    success(first.commit());
+    rejects(second.commit(), ErrorCode::conflict, "different rows in one table still conflict");
+    rejects(second.execute("DELETE FROM right_table"), ErrorCode::closed, "conflict is terminal");
+    require(scalar(database, "SELECT value FROM left_table WHERE id = 2") == 0,
+            "conflicted candidate was not published");
+
+    auto left = take(database.begin_transaction());
+    auto right = take(database.begin_transaction());
+    require(scalar(left, "SELECT value FROM right_table") == 0, "first cross dependency");
+    require(scalar(right, "SELECT value FROM left_table WHERE id = 1") == 1, "second cross dependency");
+    take(left.execute("UPDATE left_table SET value = 3 WHERE id = 1"));
+    take(right.execute("UPDATE right_table SET value = 4"));
+    success(left.commit());
+    rejects(right.commit(), ErrorCode::conflict, "cross-table read/write cycle rejects a writer");
+
+    auto stale = take(database.begin_transaction());
+    require(scalar(stale, "SELECT value FROM right_table") == 0, "read records dependency");
+    take(database.execute("UPDATE right_table SET value = 5"));
+    take(database.execute("UPDATE right_table SET value = 0"));
+    take(stale.execute("UPDATE left_table SET value = 6 WHERE id = 1"));
+    rejects(stale.commit(), ErrorCode::conflict, "change-and-revert retains a revision conflict");
+}
+
+void absent_observations_and_creation() {
+    using namespace glifistore;
+    auto database = take(Database::open(":memory:"));
+    create_pair(database);
+    auto observer = take(database.begin_transaction());
+    rejects(observer.query("SELECT * FROM missing_table"), ErrorCode::invalid_argument,
+            "absent table observation fails as expected");
+    take(observer.execute("UPDATE left_table SET value = 1"));
+    take(database.execute("CREATE TABLE missing_table (id BIGINT)"));
+    rejects(observer.commit(), ErrorCode::conflict, "failed absent read prevents stale write commit");
+
+    auto first = take(database.begin_transaction());
+    auto second = take(database.begin_transaction());
+    take(first.execute("CREATE TABLE created (id BIGINT PRIMARY KEY)"));
+    take(second.execute("CREATE TABLE created (id BIGINT PRIMARY KEY)"));
+    take(first.execute("INSERT INTO created VALUES (1)"));
+    require(scalar(first, "SELECT COUNT(*) FROM created") == 1, "read own created table");
+    success(first.commit());
+    rejects(second.commit(), ErrorCode::conflict, "same-name creation races conflict");
+
+    auto left = take(database.begin_transaction());
+    auto right = take(database.begin_transaction());
+    take(left.execute("CREATE TABLE new_left (id BIGINT)"));
+    take(right.execute("CREATE TABLE new_right (id BIGINT)"));
+    success(right.commit());
+    success(left.commit());
+    require(scalar(database, "SELECT COUNT(*) FROM new_left") == 0 &&
+                scalar(database, "SELECT COUNT(*) FROM new_right") == 0,
+            "distinct new tables are merged without losing another creation");
+}
+
+void failed_statements_and_observation_bound() {
+    using namespace glifistore;
+    auto database = take(Database::open(":memory:"));
+    create_pair(database);
+    auto transaction = take(database.begin_transaction());
+    take(transaction.execute("UPDATE left_table SET value = 1"));
+    rejects(transaction.execute("INSERT INTO left_table VALUES (2, 2), (1, 3)"), ErrorCode::constraint,
+            "later invalid row preserves candidate");
+    rejects(transaction.execute("UPDATE right_table SET value = 'wrong'"), ErrorCode::constraint,
+            "failed write observes another table");
+    take(database.execute("UPDATE right_table SET value = 4"));
+    require(scalar(transaction, "SELECT COUNT(*) FROM left_table") == 1,
+            "failed statement left previous successful statement intact");
+    rejects(transaction.commit(), ErrorCode::conflict, "failed write observation is validated");
+    require(scalar(database, "SELECT value FROM left_table") == 0,
+            "dependency conflict discards all transaction-private writes");
+
+    auto bounded = take(database.begin_transaction());
+    take(bounded.execute("UPDATE left_table SET value = 9"));
+    for (std::size_t index = 0; index < 255; ++index) {
+        rejects(bounded.query("SELECT * FROM absent_" + std::to_string(index)), ErrorCode::invalid_argument,
+                "failed missing-table reads consume a bounded observation slot");
+    }
+    rejects(bounded.query("SELECT * FROM one_name_too_many"), ErrorCode::limit,
+            "observation set rejects its 257th distinct name");
+    require(scalar(bounded, "SELECT value FROM left_table") == 9,
+            "repeated admitted table remains accessible at the observation cap");
+    success(bounded.commit());
+    require(scalar(database, "SELECT value FROM left_table") == 9,
+            "observation overflow did not discard an earlier valid statement");
+}
+
+void merged_catalog_admission() {
+    using namespace glifistore;
+    auto database = take(Database::open(":memory:"));
+    auto setup = take(database.begin_transaction());
+    for (std::size_t index = 0; index < 127; ++index) {
+        take(setup.execute("CREATE TABLE initial_" + std::to_string(index) + " (id BIGINT)"));
+    }
+    success(setup.commit());
+    auto first = take(database.begin_transaction());
+    auto second = take(database.begin_transaction());
+    take(first.execute("CREATE TABLE accepted (id BIGINT)"));
+    take(second.execute("CREATE TABLE beyond_limit (id BIGINT)"));
+    success(first.commit());
+    rejects(second.commit(), ErrorCode::limit, "merged catalog rechecks the global table limit");
+    require(scalar(second, "SELECT COUNT(*) FROM beyond_limit") == 0,
+            "pre-persistence admission failure retains the private candidate");
+    second.rollback();
+    require(scalar(database, "SELECT COUNT(*) FROM accepted") == 0,
+            "merged admission failure preserves the preceding successful commit");
+    rejects(database.query("SELECT * FROM beyond_limit"), ErrorCode::invalid_argument,
+            "over-limit merge was never published");
+}
+
+void revisions_are_not_persisted() {
+    using namespace glifistore;
+    detail::CatalogState catalog;
+    catalog.generation = 42;
+    detail::Table table;
+    table.columns = {{"id", SqlType::bigint, true, false, 0}};
+    table.delta.push_back(Row{{std::int64_t{7}}});
+    catalog.tables.emplace("sample", std::move(table));
+    const auto initial = take(detail::encode_catalog(catalog));
+    catalog.tables.at("sample").revision = 39;
+    require(take(detail::encode_catalog(catalog)) == initial,
+            "transient table revisions leave catalog bytes unchanged");
+    const auto decoded = take(detail::decode_catalog(initial));
+    require(decoded.generation == 42 && decoded.tables.at("sample").revision == 0,
+            "decoding resets revisions for a new live authority");
+}
+
+void consolidation_dependencies() {
+    using namespace glifistore;
+    auto database = take(Database::open(":memory:"));
+    create_pair(database);
+    auto pending = take(database.begin_transaction());
+    take(pending.execute("UPDATE left_table SET value = 1"));
+    auto old = take(database.begin_transaction());
+    success(database.consolidate());
+    rejects(pending.commit(), ErrorCode::conflict, "consolidation revisions invalidate prior table writers");
+    require(scalar(old, "SELECT value FROM left_table") == 0, "consolidation retains pinned readers");
+    auto first = take(database.begin_transaction());
+    auto second = take(database.begin_transaction());
+    take(first.execute("UPDATE left_table SET value = 2"));
+    take(second.execute("UPDATE right_table SET value = 3"));
+    success(first.commit());
+    success(second.commit());
+    require(scalar(database, "SELECT value FROM left_table") == 2 &&
+                scalar(database, "SELECT value FROM right_table") == 3,
+            "disjoint writes still merge after consolidated storage");
+
+    auto empty = take(Database::open(":memory:"));
+    auto creator = take(empty.begin_transaction());
+    take(creator.execute("CREATE TABLE later (id BIGINT)"));
+    success(empty.consolidate());
+    success(creator.commit());
+}
+
+void threaded_disjoint_writers(const std::filesystem::path& path) {
+    using namespace glifistore;
+    constexpr std::size_t workers = 4;
+    constexpr std::size_t rounds = 12;
+    auto database = take(Database::open(path));
+    for (std::size_t worker = 0; worker < workers; ++worker) {
+        take(database.execute("CREATE TABLE worker_" + std::to_string(worker) +
+                              " (id BIGINT PRIMARY KEY, value BIGINT)"));
+        take(database.execute("INSERT INTO worker_" + std::to_string(worker) + " VALUES (1, 0)"));
+    }
+    std::barrier phases(static_cast<std::ptrdiff_t>(workers));
+    std::array<std::exception_ptr, workers> failures{};
+    std::vector<std::jthread> threads;
+    threads.reserve(workers);
+    try {
+        for (std::size_t worker = 0; worker < workers; ++worker) {
+            threads.emplace_back([&, worker] {
+                try {
+                    const auto name = "worker_" + std::to_string(worker);
+                    for (std::size_t round = 0; round < rounds; ++round) {
+                        auto transaction = take(database.begin_transaction());
+                        take(transaction.execute("UPDATE " + name + " SET value = value + 1"));
+                        phases.arrive_and_wait();
+                        success(transaction.commit());
+                        phases.arrive_and_wait();
+                    }
+                } catch (...) {
+                    failures[worker] = std::current_exception();
+                    phases.arrive_and_drop();
+                }
+            });
+        }
+    } catch (...) {
+        // Release participants that could not be started before joining the existing ones.
+        for (std::size_t missing = threads.size(); missing < workers; ++missing) {
+            phases.arrive_and_drop();
+        }
+        throw;
+    }
+    threads.clear();
+    for (const auto& failure : failures) {
+        if (failure) {
+            std::rethrow_exception(failure);
+        }
+    }
+    for (std::size_t worker = 0; worker < workers; ++worker) {
+        require(scalar(database, "SELECT value FROM worker_" + std::to_string(worker)) ==
+                    static_cast<std::int64_t>(rounds),
+                "all disjoint threaded writers commit without retries or lost updates");
+    }
+}
+
+void file_reopen_and_terminal_ownership(const Scratch& scratch) {
+    using namespace glifistore;
+    const auto path = scratch.directory / "reopen.gsdb";
+    std::optional<Transaction> retained;
+    {
+        auto database = take(Database::open(path));
+        create_pair(database);
+        retained.emplace(take(database.begin_transaction()));
+        take(retained->execute("UPDATE left_table SET value = 7"));
+        auto right = take(database.begin_transaction());
+        take(right.execute("UPDATE right_table SET value = 8"));
+        success(right.commit());
+        success(retained->commit());
+    }
+    auto reopened = take(Database::open(path));
+    require(scalar(reopened, "SELECT value FROM left_table") == 7 &&
+                scalar(reopened, "SELECT value FROM right_table") == 8,
+            "file reopen preserves both merged commits despite retained terminal handle");
+    auto first = take(reopened.begin_transaction());
+    auto second = take(reopened.begin_transaction());
+    take(first.execute("UPDATE left_table SET value = 9"));
+    take(second.execute("UPDATE right_table SET value = 10"));
+    success(first.commit());
+    success(second.commit());
+    require(scalar(reopened, "SELECT value FROM left_table") == 9 &&
+                scalar(reopened, "SELECT value FROM right_table") == 10,
+            "transient revision initialization after reopen admits disjoint writers");
+}
+
+} // namespace
+
+int main() {
+    try {
+        const Scratch scratch;
+        disjoint_same_snapshot(":memory:");
+        disjoint_same_snapshot(scratch.directory / "disjoint.gsdb");
+        same_table_and_dependency_conflicts();
+        absent_observations_and_creation();
+        failed_statements_and_observation_bound();
+        merged_catalog_admission();
+        revisions_are_not_persisted();
+        consolidation_dependencies();
+        threaded_disjoint_writers(":memory:");
+        threaded_disjoint_writers(scratch.directory / "threaded.gsdb");
+        file_reopen_and_terminal_ownership(scratch);
+        std::cout << "concurrent table writer tests passed\n";
+        return 0;
+    } catch (const std::exception& failure) {
+        std::cerr << failure.what() << '\n';
+        return 1;
+    }
+}

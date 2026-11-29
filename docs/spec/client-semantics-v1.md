@@ -69,11 +69,19 @@ new generation after the persistence boundary succeeds. An unfinished transactio
 rolls back when destroyed; rollback discards private state and does not write a
 compensating transaction.
 
-The baseline conflict unit is the whole catalog: a writer whose starting generation
-has changed is rejected even if the concurrent change affects another table. This
-is intentionally conservative and has different throughput characteristics from
-record-level MVCC. No claim of enterprise concurrency follows from immutable
-snapshots alone. Read-only transactions must not manufacture a new write generation.
+The conflict unit is a table. Transactions track observed and written table names;
+a writer rejects changed existence/revisions for its dependencies at commit. Writers
+from the same snapshot may both commit when their table dependencies are disjoint:
+their written tables are merged into the latest catalog. Reads inside either
+transaction retain the original snapshot plus that transaction's own changes.
+Failed database-dependent statements conservatively record observations as well.
+At most 256 distinct table names may be observed per transaction; excess returns
+`limit` before applying a new statement. Same-table writers still conflict, including
+writes to different rows. Commit persistence/publication remains ordered under one
+mutex. See [ADR 0013](../adr/0013-concurrent-table-writers.md) and the
+[operational model](models/concurrent-table-writers.md). This is not per-record MVCC
+or a general serializability/performance claim. Read-only transactions must not
+manufacture a new write generation.
 Successful commit, conflict rollback and explicit rollback release snapshot and
 database ownership. Keeping an inactive transaction handle alive therefore does
 not by itself retain an old generation or the file lock. Result rows remain owning
