@@ -1,6 +1,7 @@
 #include "glifistore/database.hpp"
 #include "glifistore/storage/snapshot_file.hpp"
 #include "vfs/fault_hook.hpp"
+#include "vfs/native_file.hpp"
 
 #include <algorithm>
 #include <array>
@@ -35,6 +36,11 @@ namespace fault = glifistore::vfs::detail::testing;
 
 constexpr int kCutExit = 73;
 constexpr std::size_t kNoTarget = std::numeric_limits<std::size_t>::max();
+constexpr std::uint64_t kPageBytes = 16384;
+constexpr std::uint64_t kDataOffset = 2 * kPageBytes;
+constexpr std::uint64_t kWalHeaderBytes = 128;
+constexpr std::uint64_t kWalFrameBytes = 16400;
+constexpr std::uint64_t kWalFooterBytes = 32;
 std::string current_case;
 
 void require(bool condition, std::string_view message) {
@@ -141,6 +147,11 @@ void copy_pair(const std::filesystem::path& from, const std::filesystem::path& t
     const auto overwrite = std::filesystem::copy_options::overwrite_existing;
     require(std::filesystem::copy_file(from, to, overwrite), "copy main fixture");
     require(std::filesystem::copy_file(wal_path(from), wal_path(to), overwrite), "copy WAL fixture");
+}
+
+void remove_pair(const std::filesystem::path& path) {
+    require(std::filesystem::remove(path), "remove owned budget main file");
+    require(std::filesystem::remove(wal_path(path)), "remove owned budget WAL");
 }
 
 std::vector<std::byte> payload(std::size_t bytes, unsigned salt) {
@@ -419,6 +430,21 @@ void run_recovery(const std::filesystem::path& path, Trace& trace) {
     }
 }
 
+void corrupt_framed_main_byte(const std::filesystem::path& path, const Scenario& scenario) {
+    constexpr std::size_t index = 23;
+    require(scenario.next.payload.size() > index, "repair fixture has the framed target byte");
+    const std::array changed{scenario.next.payload[index] ^ std::byte{1}};
+    glifistore::vfs::detail::NativeFile file;
+    require(!take(file.open(path)), "repair fixture already exists");
+    success(file.lock());
+    success(file.write(kDataOffset + index, changed));
+    success(file.sync());
+    std::array<std::byte, 1> observed{};
+    success(file.read(kDataOffset + index, observed));
+    require(observed == changed && observed[0] != scenario.next.payload[index],
+            "same-generation replay starts from an actually changed framed main byte");
+}
+
 void recovery_campaign(const std::filesystem::path& executable, const Scratch& scratch,
                        const Scenario& scenario, Counters& counts) {
     std::array<std::size_t, 3> targets{kNoTarget, kNoTarget, kNoTarget};
@@ -433,19 +459,23 @@ void recovery_campaign(const std::filesystem::path& executable, const Scratch& s
         if (event.wal && event.operation == fault::Operation::resize) {
             targets[1] = ordinal; // Last resize: mirrored new roots, complete same-generation WAL.
         }
-        if (event.wal && event.operation == fault::Operation::write &&
-            event.offset == 64 + scenario.next.payload.size()) {
+        if (event.wal && event.operation == fault::Operation::write && event.requested == kWalFooterBytes &&
+            event.offset >= kWalHeaderBytes) {
             targets[2] = ordinal; // Incomplete WAL without its footer.
         }
     }
-    for (std::size_t kind = 0; kind < targets.size(); ++kind) {
-        require(targets[kind] != kNoTarget, "recovery fixture preparation cut exists");
+    for (std::size_t kind = 0; kind < 4; ++kind) {
+        const auto target = targets[kind == 3 ? 1 : kind];
+        require(target != kNoTarget, "recovery fixture preparation cut exists");
         const auto seed = scratch.path("recovery-" + std::to_string(kind));
         copy_pair(scenario.seed, seed);
         Trace prepare;
-        prepare.target = targets[kind];
+        prepare.target = target;
         prepare.action = Action::io;
         run_commit(seed, scenario, prepare);
+        if (kind == 3) {
+            corrupt_framed_main_byte(seed, scenario);
+        }
         const auto path = scratch.path("recovery-case");
         copy_pair(seed, path);
         Trace baseline;
@@ -494,6 +524,177 @@ void recovery_campaign(const std::filesystem::path& executable, const Scratch& s
             }
         }
     }
+}
+
+struct WriteBudget {
+    std::uint64_t main_data_bytes = 0;
+    std::uint64_t main_root_bytes = 0;
+    std::uint64_t wal_bytes = 0;
+    std::size_t data_pages = 0;
+    std::size_t roots = 0;
+};
+
+WriteBudget write_budget(const Trace& trace) {
+    require(!trace.overflow, "successful write-budget trace stays within its fixed buffer");
+    WriteBudget budget;
+    auto add = [](std::uint64_t& total, std::uint64_t bytes) {
+        require(bytes <= std::numeric_limits<std::uint64_t>::max() - total,
+                "logical requested-byte counter does not overflow");
+        total += bytes;
+    };
+    for (std::size_t index = 0; index < trace.count; ++index) {
+        const auto& event = trace.events[index];
+        if (event.operation != fault::Operation::write || event.boundary != fault::Boundary::before) {
+            continue;
+        }
+        if (event.wal) {
+            add(budget.wal_bytes, event.requested);
+        } else if (event.offset >= kDataOffset) {
+            require((event.offset - kDataOffset) % kPageBytes == 0 && event.requested == kPageBytes,
+                    "data writes request complete fixed-address pages");
+            add(budget.main_data_bytes, event.requested);
+            ++budget.data_pages;
+        } else {
+            require((event.offset == 0 || event.offset == kPageBytes) && event.requested == kPageBytes,
+                    "root writes request complete root slots");
+            add(budget.main_root_bytes, event.requested);
+            ++budget.roots;
+        }
+    }
+    return budget;
+}
+
+void verify_common_budget(const std::filesystem::path& path, std::uintmax_t before,
+                          const WriteBudget& budget) {
+    require(budget.roots == 2 && budget.main_root_bytes == 2 * kPageBytes,
+            "successful commit writes exactly two root slots");
+    require(std::filesystem::file_size(path) == before, "fixed-length update does not grow main extent");
+    require(std::filesystem::file_size(wal_path(path)) == 0, "successful budget commit retires WAL");
+    require(before < 5 * 1024 * 1024, "retained budget pair stays below 5 MiB after setup");
+}
+
+void raw_write_budgets(const Scratch& scratch) {
+    for (const auto bytes :
+         {std::size_t{64 * 1024}, std::size_t{1024 * 1024}, std::size_t{4 * 1024 * 1024}}) {
+        current_case = "raw write budget bytes=" + std::to_string(bytes);
+        const auto path = scratch.path("raw-budget");
+        auto next = payload(bytes, 71);
+        Trace trace;
+        std::uintmax_t before = 0;
+        {
+            auto file = take(SnapshotFile::open(path));
+            success(file->commit(next, 1));
+            before = std::filesystem::file_size(path);
+            next[bytes / 2 + 17] ^= std::byte{1};
+            fault::Observer observer{&trace, Trace::observe};
+            {
+                const fault::ObserverScope scope(observer);
+                success(file->commit(next, 2));
+            }
+        }
+        const auto budget = write_budget(trace);
+        require(budget.data_pages == 1 && budget.main_data_bytes == kPageBytes &&
+                    budget.wal_bytes == kWalHeaderBytes + kWalFrameBytes + kWalFooterBytes,
+                "one changed byte writes one data page and one WAL frame at every payload size");
+        verify_common_budget(path, before, budget);
+        for (unsigned reopened = 0; reopened < 2; ++reopened) {
+            const auto observed = raw_snapshot(path);
+            require(observed.generation == 2 && observed.payload == next,
+                    "large budget fixture reopens with the exact target generation and bytes");
+        }
+        std::cout << "raw write budget payload=" << bytes << " main_data=" << budget.main_data_bytes
+                  << " main_roots=" << budget.main_root_bytes << " wal=" << budget.wal_bytes
+                  << " main_growth=0; logical requested bytes\n";
+        remove_pair(path);
+    }
+}
+
+constexpr std::size_t kBudgetRows = 128;
+constexpr std::size_t kBudgetTextBytes = 4 * 1024 * 1024;
+constexpr std::size_t kBudgetRowTextBytes = kBudgetTextBytes / kBudgetRows;
+
+char budget_character(std::size_t index) {
+    return static_cast<char>('a' + index % 26);
+}
+
+void seed_sql_budget(const std::filesystem::path& path) {
+    auto database = take(glifistore::Database::open(path, glifistore::DatabaseOptions{1}));
+    take(database.execute(
+        "CREATE TABLE samples (id BIGINT PRIMARY KEY, payload TEXT, tick BIGINT) STORAGE HYBRID"));
+    std::string insert = "INSERT INTO samples VALUES ";
+    std::vector<glifistore::Value> parameters;
+    parameters.reserve(kBudgetRows);
+    for (std::size_t index = 0; index < kBudgetRows; ++index) {
+        if (index != 0) {
+            insert += ',';
+        }
+        insert += '(' + std::to_string(index) + ", ?, 0)";
+        parameters.emplace_back(std::string(kBudgetRowTextBytes, budget_character(index)));
+    }
+    const auto inserted = take(database.execute(insert, std::span<const glifistore::Value>(parameters)));
+    require(inserted.affected_rows == kBudgetRows, "one parameterized statement seeds all budget rows");
+}
+
+void verify_sql_budget(const std::filesystem::path& path) {
+    auto database = take(glifistore::Database::open(path, glifistore::DatabaseOptions{1}));
+    const auto selected = take(database.query("SELECT id, payload, tick FROM samples"));
+    require(selected.rows.size() == kBudgetRows, "budget update preserves the complete SQL row count");
+    std::array<bool, kBudgetRows> seen{};
+    for (const auto& row : selected) {
+        const auto id = take(row.get<std::int64_t>(0));
+        const auto text = take(row.get<std::string>(1));
+        const auto tick = take(row.get<std::int64_t>(2));
+        require(id.get() >= 0 && std::in_range<std::size_t>(id.get()), "SQL budget ID remains representable");
+        const auto index = static_cast<std::size_t>(id.get());
+        require(index < kBudgetRows && !seen[index], "SQL budget IDs remain unique and in range");
+        require(text.get().size() == kBudgetRowTextBytes &&
+                    std::ranges::all_of(text.get(),
+                                        [index](char value) { return value == budget_character(index); }) &&
+                    tick.get() == (index == 0 ? 1 : 0),
+                "budget reopen preserves every text byte and changes only the selected integer");
+        seen[index] = true;
+    }
+}
+
+void sql_write_budget(const Scratch& scratch) {
+    current_case = "SQL write budget 128 rows / 4 MiB text";
+    const auto path = scratch.path("sql-budget");
+    seed_sql_budget(path);
+    const auto before = std::filesystem::file_size(path);
+    std::uint64_t old_generation = 0;
+    std::size_t old_bytes = 0;
+    {
+        const auto old = raw_snapshot(path);
+        old_generation = old.generation;
+        old_bytes = old.payload.size();
+    }
+    Trace trace;
+    {
+        auto database = take(glifistore::Database::open(path, glifistore::DatabaseOptions{1}));
+        fault::Observer observer{&trace, Trace::observe};
+        {
+            const fault::ObserverScope scope(observer);
+            const auto updated = take(database.execute("UPDATE samples SET tick = 1 WHERE id = 0"));
+            require(updated.affected_rows == 1, "SQL witness changes exactly one row");
+        }
+    }
+    const auto budget = write_budget(trace);
+    require(budget.data_pages >= 1 && budget.data_pages <= 2 &&
+                budget.main_data_bytes == budget.data_pages * kPageBytes &&
+                budget.wal_bytes == kWalHeaderBytes + budget.data_pages * kWalFrameBytes + kWalFooterBytes &&
+                budget.wal_bytes <= 32960,
+            "fixed-width SQL update writes at most two data pages and matching WAL frames");
+    verify_common_budget(path, before, budget);
+    for (unsigned reopened = 0; reopened < 2; ++reopened) {
+        const auto observed = raw_snapshot(path);
+        require(observed.generation == old_generation + 1 && observed.payload.size() == old_bytes,
+                "SQL witness advances one generation without changing encoded payload length");
+        verify_sql_budget(path);
+    }
+    std::cout << "SQL write budget rows=" << kBudgetRows << " text=" << kBudgetTextBytes
+              << " main_data=" << budget.main_data_bytes << " main_roots=" << budget.main_root_bytes
+              << " wal=" << budget.wal_bytes << " main_growth=0; logical requested bytes\n";
+    remove_pair(path);
 }
 
 int child_main(int argc, char** argv) {
@@ -545,6 +746,8 @@ int main(int argc, char** argv) {
         commit_campaign(executable, scratch, raw_scenario(scratch, "empty", true), counts);
         commit_campaign(executable, scratch, database_scenario(scratch), counts);
         recovery_campaign(executable, scratch, large, counts);
+        raw_write_budgets(scratch);
+        sql_write_budget(scratch);
         std::cout << "Fault campaign passed: returned_errors=" << counts.returned
                   << ", process_cuts=" << counts.stopped << ", sampled_prefix_cases=" << counts.prefixes
                   << "; native process interruption only, not physical power loss\n";

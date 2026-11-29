@@ -22,6 +22,8 @@ namespace {
 using glifistore::ErrorCode;
 using glifistore::storage::SnapshotFile;
 constexpr std::uint64_t kPageBytes = 16384;
+constexpr std::size_t kWalHeaderBytes = 128;
+constexpr std::size_t kFrameBytes = 16400;
 
 void require(bool condition, std::string_view message) {
     if (!condition) {
@@ -124,28 +126,74 @@ std::uint32_t checksum(std::span<const std::byte> data) {
 
 std::vector<std::byte> make_wal(std::span<const std::byte> main, std::uint64_t generation,
                                 std::span<const std::byte> payload) {
-    std::vector<std::byte> wal(64 + payload.size() + 32);
-    const auto magic = bytes("GLIFW001");
+    const auto count = (payload.size() + kPageBytes - 1) / kPageBytes;
+    std::vector<std::byte> wal(kWalHeaderBytes + count * kFrameBytes + 32);
+    const auto magic = bytes("GLIFW002");
     std::copy(magic.begin(), magic.end(), wal.begin());
-    store(wal, 8, 1, 4);
-    store(wal, 16, generation);
-    store(wal, 24, payload.size());
-    store(wal, 32, checksum(payload), 4);
-    std::copy(main.begin() + 48, main.begin() + 64, wal.begin() + 40);
-    store(wal, 36, checksum(std::span{wal}.first(64)), 4);
-    std::copy(payload.begin(), payload.end(), wal.begin() + 64);
+    store(wal, 8, 2, 4);
+    store(wal, 12, kPageBytes, 4);
+    store(wal, 16, generation - 1);
+    store(wal, 24, generation);
+    store(wal, 32, load(main, 32));
+    store(wal, 40, payload.size());
+    store(wal, 48, load(main, 40, 4), 4);
+    store(wal, 52, checksum(payload), 4);
+    store(wal, 56, count);
+    std::copy(main.begin() + 48, main.begin() + 64, wal.begin() + 64);
+    store(wal, 80, checksum(std::span{wal}.first(kWalHeaderBytes)), 4);
+    for (std::size_t page = 0; page != count; ++page) {
+        auto frame = std::span{wal}.subspan(kWalHeaderBytes + page * kFrameBytes, kFrameBytes);
+        store(frame, 0, page);
+        const auto offset = page * static_cast<std::size_t>(kPageBytes);
+        const auto length = std::min(static_cast<std::size_t>(kPageBytes), payload.size() - offset);
+        std::copy_n(payload.begin() + static_cast<std::ptrdiff_t>(offset), length, frame.begin() + 16);
+        store(frame, 8, checksum(frame), 4);
+    }
     auto footer = std::span{wal}.last(32);
-    const auto commit_magic = bytes("GLIFC001");
+    const auto commit_magic = bytes("GLIFC002");
     std::copy(commit_magic.begin(), commit_magic.end(), footer.begin());
     store(footer, 8, generation);
-    store(footer, 16, payload.size());
-    store(footer, 24, checksum(footer), 4);
+    store(footer, 16, count);
+    store(footer, 24, load(wal, 80, 4), 4);
+    store(footer, 28, checksum(footer), 4);
     return wal;
 }
 
 std::filesystem::path wal_path(std::filesystem::path path) {
     path += ".wal";
     return path;
+}
+
+void reseal_wal(std::vector<std::byte>& wal) {
+    store(wal, 80, 0, 4);
+    store(wal, 80, checksum(std::span{wal}.first(kWalHeaderBytes)), 4);
+    auto footer = std::span{wal}.last(32);
+    store(footer, 24, load(wal, 80, 4), 4);
+    store(footer, 28, 0, 4);
+    store(footer, 28, checksum(footer), 4);
+}
+
+void reseal_frame(std::vector<std::byte>& wal, std::size_t index) {
+    auto frame = std::span{wal}.subspan(kWalHeaderBytes + index * kFrameBytes, kFrameBytes);
+    store(frame, 8, 0, 4);
+    store(frame, 8, checksum(frame), 4);
+}
+
+std::vector<std::byte> select_frames(std::span<const std::byte> original,
+                                     std::initializer_list<std::size_t> selected) {
+    std::vector<std::byte> result(kWalHeaderBytes + selected.size() * kFrameBytes + 32);
+    std::copy_n(original.begin(), kWalHeaderBytes, result.begin());
+    std::size_t next = kWalHeaderBytes;
+    for (const auto index : selected) {
+        std::copy_n(original.begin() + static_cast<std::ptrdiff_t>(kWalHeaderBytes + index * kFrameBytes),
+                    kFrameBytes, result.begin() + static_cast<std::ptrdiff_t>(next));
+        next += kFrameBytes;
+    }
+    std::copy(original.end() - 32, original.end(), result.end() - 32);
+    store(result, 56, selected.size());
+    store(std::span{result}.last(32), 16, selected.size());
+    reseal_wal(result);
+    return result;
 }
 
 void round_trip_and_exclusive_lock(const Scratch& scratch) {
@@ -164,11 +212,11 @@ void round_trip_and_exclusive_lock(const Scratch& scratch) {
     database.reset();
     auto raw = read_file(path);
     require(load(raw, 40, 4) == 0xe3069283U, "CRC32C standard check vector");
-    // Construct the v1 root independently of the production width/offset codecs.
+    // Construct the v2 root independently of the production width/offset codecs.
     std::vector<std::byte> expected_header(static_cast<std::size_t>(kPageBytes));
-    const auto main_magic = bytes("GLIFR001");
+    const auto main_magic = bytes("GLIFR002");
     std::copy(main_magic.begin(), main_magic.end(), expected_header.begin());
-    store(expected_header, 8, 1, 4);
+    store(expected_header, 8, 2, 4);
     store(expected_header, 12, kPageBytes, 4);
     store(expected_header, 16, 1);
     store(expected_header, 24, 2 * kPageBytes);
@@ -177,7 +225,7 @@ void round_trip_and_exclusive_lock(const Scratch& scratch) {
     std::copy(raw.begin() + 48, raw.begin() + 64, expected_header.begin() + 48);
     store(expected_header, 44, checksum(expected_header), 4);
     require(std::equal(expected_header.begin(), expected_header.end(), raw.begin()),
-            "root encoding stays byte-compatible with the independent v1 layout");
+            "root encoding stays byte-compatible with the independent v2 layout");
     require(std::equal(raw.begin(), raw.begin() + kPageBytes, raw.begin() + kPageBytes),
             "acknowledged superblocks mirror the same root");
     require(std::filesystem::file_size(wal_path(path)) == 0, "successful checkpoint clears WAL");
@@ -254,7 +302,7 @@ void damaged_complete_wal_fails_closed(const Scratch& scratch) {
     database.reset();
     const auto original = make_wal(read_file(path), 1, bytes("new"));
     auto wal = original;
-    wal[64] ^= std::byte{1};
+    wal[kWalHeaderBytes + 16] ^= std::byte{1};
     write_file(wal_path(path), wal);
     auto result = SnapshotFile::open(path);
     require(!result && result.error().code == ErrorCode::corruption,
@@ -372,6 +420,197 @@ void checksum_valid_extent_boundaries(const Scratch& scratch) {
     }
 }
 
+void incremental_pages_and_retained_tail(const Scratch& scratch) {
+    const auto path = scratch.path("incremental-pages");
+    auto database = take(SnapshotFile::open(path));
+    std::vector<std::byte> payload(3 * kPageBytes, std::byte{0x71});
+    success(database->commit(payload, 1));
+    const auto initial = read_file(path);
+    payload[kPageBytes + 19] = std::byte{0x39};
+    success(database->commit(payload, 2));
+    const auto changed = read_file(path);
+    require(changed.size() == initial.size(), "fixed-size update does not append a full payload");
+    require(std::equal(initial.begin() + 2 * kPageBytes, initial.begin() + 3 * kPageBytes,
+                       changed.begin() + 2 * kPageBytes) &&
+                std::equal(initial.begin() + 4 * kPageBytes, initial.end(), changed.begin() + 4 * kPageBytes),
+            "unmodified logical pages retain their exact bytes");
+    success(database->commit(payload, 3));
+    require(read_file(path).size() == initial.size(), "identical payload advances generation without growth");
+    payload.resize(kPageBytes + 1);
+    success(database->commit(payload, 4));
+    auto raw = read_file(path);
+    require(raw.size() == initial.size() && raw[4 * kPageBytes] == std::byte{0x71},
+            "shrink retains an invisible physical high-water tail");
+    require(std::all_of(raw.begin() + 3 * kPageBytes + 1, raw.begin() + 4 * kPageBytes,
+                        [](std::byte byte) { return byte == std::byte{}; }),
+            "shrunk final page has canonical zero padding");
+    payload.resize(3 * kPageBytes);
+    success(database->commit(payload, 5));
+    database.reset();
+    database = take(SnapshotFile::open(path));
+    require(take(database->read()).payload == payload,
+            "new all-zero logical page never inherits stale retained tail bytes");
+    success(database->commit({}, 6));
+    database.reset();
+    database = take(SnapshotFile::open(path));
+    require(take(database->read()).payload.empty() && std::filesystem::file_size(path) == initial.size(),
+            "empty snapshot retains bounded capacity and reopens");
+}
+
+void reconstruct_before_replay_and_old_crc(const Scratch& scratch) {
+    const auto path = scratch.path("partial-main-replay");
+    std::vector<std::byte> old_payload(2 * kPageBytes, std::byte{0x42});
+    {
+        auto database = take(SnapshotFile::open(path));
+        success(database->commit(old_payload, 1));
+    }
+    auto raw = read_file(path);
+    auto target = old_payload;
+    target[3] = std::byte{0x99};
+    target.resize(2 * kPageBytes + 111, std::byte{0x23});
+    const auto wal = select_frames(make_wal(raw, 2, target), {0, 2});
+    // Model an in-place prefix on an existing page and an extending prefix on a new page.
+    raw[2 * kPageBytes + 3] = target[3];
+    raw.resize(4 * kPageBytes + 7, std::byte{0x23});
+    write_file(path, raw);
+    write_file(wal_path(path), wal);
+    auto database = take(SnapshotFile::open(path));
+    require(take(database->read()).payload == target && take(database->read()).generation == 2,
+            "committed WAL repairs an old-CRC-invalid, unaligned partial main before root validation");
+    require(std::filesystem::file_size(path) == 5 * kPageBytes,
+            "replay completes the extending full logical page");
+    database.reset();
+    write_file(wal_path(path), wal);
+    database = take(SnapshotFile::open(path));
+    require(take(database->read()).payload == target && std::filesystem::file_size(wal_path(path)) == 0,
+            "same-target descriptor replays sparse frames idempotently");
+}
+
+void invalid_sparse_wal_never_mutates_main(const Scratch& scratch) {
+    const auto path = scratch.path("sparse-wal-validation");
+    std::vector<std::byte> base(3 * kPageBytes, std::byte{0x45});
+    {
+        auto database = take(SnapshotFile::open(path));
+        success(database->commit(base, 1));
+    }
+    const auto baseline = read_file(path);
+    auto target = base;
+    target[1] = std::byte{0x89};
+    target.resize(target.size() - 3);
+    const auto original = make_wal(baseline, 2, target);
+    for (unsigned variant = 0; variant != 8; ++variant) {
+        auto wal = original;
+        switch (variant) {
+        case 0:
+            store(wal, kWalHeaderBytes + kFrameBytes, 0);
+            reseal_frame(wal, 1);
+            break;
+        case 1:
+            store(wal, kWalHeaderBytes, 3);
+            reseal_frame(wal, 0);
+            break;
+        case 2:
+            store(wal, kWalHeaderBytes + 12, 1, 4);
+            reseal_frame(wal, 0);
+            break;
+        case 3:
+            wal[kWalHeaderBytes + 16] ^= std::byte{1};
+            break;
+        case 4:
+            wal[kWalHeaderBytes + 3 * kFrameBytes - 1] = std::byte{1};
+            reseal_frame(wal, 2);
+            break;
+        case 5:
+            store(wal, 52, load(wal, 52, 4) ^ 1U, 4);
+            reseal_wal(wal);
+            break;
+        case 6:
+            store(wal, 32, base.size() + 1);
+            reseal_wal(wal);
+            break;
+        case 7: {
+            auto footer = std::span{wal}.last(32);
+            store(footer, 24, load(wal, 80, 4) ^ 1U, 4);
+            store(footer, 28, 0, 4);
+            store(footer, 28, checksum(footer), 4);
+            break;
+        }
+        }
+        write_file(path, baseline);
+        write_file(wal_path(path), wal);
+        const auto result = SnapshotFile::open(path);
+        require(!result && result.error().code == ErrorCode::corruption,
+                "complete malformed frame/descriptor/footer rejects");
+        require(read_file(path) == baseline && read_file(wal_path(path)) == wal,
+                "complete WAL validation precedes all replay mutation and preserves evidence");
+    }
+    auto damaged = baseline;
+    damaged[3 * kPageBytes + 5] ^= std::byte{1};
+    const auto sparse = select_frames(make_wal(baseline, 2, base), {0});
+    write_file(path, damaged);
+    write_file(wal_path(path), sparse);
+    auto result = SnapshotFile::open(path);
+    require(!result && result.error().code == ErrorCode::corruption && read_file(path) == damaged,
+            "unframed corruption fails complete target CRC before replay");
+
+    auto partial_tail = baseline;
+    partial_tail.push_back(std::byte{});
+    const auto unrepairable = make_wal(baseline, 2, base);
+    write_file(path, partial_tail);
+    write_file(wal_path(path), unrepairable);
+    result = SnapshotFile::open(path);
+    require(!result && result.error().code == ErrorCode::corruption && read_file(path) == partial_tail &&
+                read_file(wal_path(path)) == unrepairable,
+            "unaligned tail beyond all redo frames rejects before mutation rather than failing next reopen");
+
+    auto one_page = baseline;
+    for (std::size_t slot = 0; slot != 2; ++slot) {
+        auto header = std::span{one_page}.subspan(slot * kPageBytes, kPageBytes);
+        store(header, 32, kPageBytes);
+        store(header, 40, checksum(std::span{base}.first(kPageBytes)), 4);
+        store(header, 44, 0, 4);
+        store(header, 44, checksum(header), 4);
+    }
+    std::vector<std::byte> zero_growth(2 * kPageBytes);
+    std::copy_n(base.begin(), kPageBytes, zero_growth.begin());
+    const auto missing_new = select_frames(make_wal(one_page, 2, zero_growth), {0});
+    write_file(path, one_page);
+    write_file(wal_path(path), missing_new);
+    result = SnapshotFile::open(path);
+    require(!result && result.error().code == ErrorCode::corruption && read_file(path) == one_page,
+            "every newly logical page requires an explicit frame even when zero-filled");
+}
+
+void v1_rejection_preserves_user_files(const Scratch& scratch) {
+    const auto path = scratch.path("v1-preserved");
+    {
+        auto database = take(SnapshotFile::open(path));
+        success(database->commit(bytes("preserve old database"), 1));
+    }
+    auto old_main = read_file(path);
+    const auto magic = bytes("GLIFR001");
+    for (std::size_t slot = 0; slot != 2; ++slot) {
+        auto header = std::span{old_main}.subspan(slot * kPageBytes, kPageBytes);
+        std::copy(magic.begin(), magic.end(), header.begin());
+        store(header, 8, 1, 4);
+        store(header, 44, 0, 4);
+        store(header, 44, checksum(header), 4);
+    }
+    const auto old_wal = bytes("preserve unrecognized old WAL bytes");
+    write_file(path, old_main);
+    write_file(wal_path(path), old_wal);
+    const auto rejected = SnapshotFile::open(path);
+    require(!rejected && rejected.error().code == ErrorCode::unsupported,
+            "recognizable v1 requires explicit migration");
+    require(read_file(path) == old_main && read_file(wal_path(path)) == old_wal,
+            "v1 rejection preserves both user files exactly");
+    std::filesystem::remove(wal_path(path));
+    const auto absent_wal = SnapshotFile::open(path);
+    require(!absent_wal && absent_wal.error().code == ErrorCode::unsupported &&
+                !std::filesystem::exists(wal_path(path)) && read_file(path) == old_main,
+            "v1 rejection does not create an absent WAL");
+}
+
 } // namespace
 
 int main() {
@@ -386,6 +625,10 @@ int main() {
         malformed_main_files_and_limits(scratch);
         generation_overflow_is_rejected(scratch);
         checksum_valid_extent_boundaries(scratch);
+        incremental_pages_and_retained_tail(scratch);
+        reconstruct_before_replay_and_old_crc(scratch);
+        invalid_sparse_wal_never_mutates_main(scratch);
+        v1_rejection_preserves_user_files(scratch);
         std::cout << "storage tests passed\n";
         return 0;
     } catch (const std::exception& exception) {

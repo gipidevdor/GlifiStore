@@ -1,5 +1,10 @@
 # Snapshot commit fault model v1
 
+This is the historical whole-payload v1 container campaign contract. The common
+observer remains in use; active v2 persistence and its changed traces follow the
+[incremental WAL model](models/incremental-page-wal.md) and
+[v2 verification contract](models/incremental-page-wal-verification.md).
+
 This specification was defined as the prior contract for a bounded fault-injection campaign
 against the existing snapshot/WAL backend. It supplements the
 [storage/Foundation model](models/storage-foundation.md), the

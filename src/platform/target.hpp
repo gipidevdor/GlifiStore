@@ -32,7 +32,7 @@ namespace glifistore::platform {
 
 enum class OperatingSystem { macos, linux, windows };
 enum class BackendFamily { posix, windows };
-enum class SyncPrimitive { fsync, flush_file_buffers };
+enum class SyncPrimitive { fsync, full_fsync, flush_file_buffers };
 enum class DirectorySync { fsync, unqualified_noop };
 enum class OffsetIo { positional, shared_seek };
 
@@ -48,13 +48,14 @@ inline constexpr OffsetIo kOffsetIo = OffsetIo::shared_seek;
 #if defined(__APPLE__)
 inline constexpr OperatingSystem kOperatingSystem = OperatingSystem::macos;
 inline constexpr std::string_view kOperatingSystemName = "macos";
+inline constexpr SyncPrimitive kFileSync = SyncPrimitive::full_fsync;
 #else
 inline constexpr OperatingSystem kOperatingSystem = OperatingSystem::linux;
 inline constexpr std::string_view kOperatingSystemName = "linux";
+inline constexpr SyncPrimitive kFileSync = SyncPrimitive::fsync;
 #endif
 inline constexpr BackendFamily kBackendFamily = BackendFamily::posix;
 inline constexpr std::string_view kBackendFamilyName = "posix";
-inline constexpr SyncPrimitive kFileSync = SyncPrimitive::fsync;
 inline constexpr DirectorySync kDirectorySync = DirectorySync::fsync;
 inline constexpr OffsetIo kOffsetIo = OffsetIo::positional;
 #endif

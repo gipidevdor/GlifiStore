@@ -19,7 +19,7 @@ verification limits before depending on a behavior or database format.
 
 - [Architecture](architecture.md): target design and executable baseline.
 - [C++ API, SQL subset and transaction semantics](spec/client-semantics-v1.md)
-- [Experimental snapshot/WAL format](spec/storage-v1.md)
+- [Incremental page-WAL format](spec/storage-v2.md) and [historical v1](spec/storage-v1.md)
 - [Commit/recovery fault model and native interruption bounds](spec/snapshot-fault-model-v1.md)
 - [Independent Foundation pager and buffer pool](spec/pager-foundation.md)
 - [Exact decimal and Gregorian UTC scalar values](spec/scalars-v1.md)
@@ -34,6 +34,8 @@ verification limits before depending on a behavior or database format.
 - [ADR 0005: isolated snapshot fault injection](adr/0005-snapshot-fault-injection.md)
 - [ADR 0006 on buffer-pool replacement order](adr/0006-buffer-pool-replacement-order.md)
 - [ADR 0007: optimize macOS first and preserve portability](adr/0007-macos-first-platform-boundary.md)
+- [ADR 0008: incremental fixed-page redo persistence](adr/0008-incremental-page-wal.md)
+- [ADR 0009: macOS full synchronization request](adr/0009-macos-full-sync.md)
 - [Template for new architectural decisions](adr/template.md)
 
 ## Planning and evidence
@@ -43,6 +45,7 @@ verification limits before depending on a behavior or database format.
 - [Generated verification status](status.md): requirements, gates and residual risks.
 - [Machine-readable project record](../engineering/project.json)
 - [Retained verification campaigns](../engineering/evidence/)
+- [Committed source-tree verification](development/immutable-verification.md)
 - [Changelog](../CHANGELOG.md) and [release process](development/releases.md)
 
 ## Project policies

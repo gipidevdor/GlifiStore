@@ -31,8 +31,12 @@ static_assert(sizeof(NativeFile) == sizeof(platform::NativeFileBackend));
 static_assert(alignof(NativeFile) == alignof(platform::NativeFileBackend));
 static_assert((platform::kOperatingSystem == platform::OperatingSystem::windows) ==
               (platform::kBackendFamily == platform::BackendFamily::windows));
-static_assert((platform::kBackendFamily == platform::BackendFamily::posix) ==
+static_assert((platform::kOperatingSystem == platform::OperatingSystem::macos) ==
+              (platform::kFileSync == platform::SyncPrimitive::full_fsync));
+static_assert((platform::kOperatingSystem == platform::OperatingSystem::linux) ==
               (platform::kFileSync == platform::SyncPrimitive::fsync));
+static_assert((platform::kOperatingSystem == platform::OperatingSystem::windows) ==
+              (platform::kFileSync == platform::SyncPrimitive::flush_file_buffers));
 static_assert((platform::kBackendFamily == platform::BackendFamily::posix) ==
               (platform::kDirectorySync == platform::DirectorySync::fsync));
 static_assert((platform::kBackendFamily == platform::BackendFamily::posix) ==

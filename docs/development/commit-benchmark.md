@@ -1,10 +1,19 @@
 # Bounded commit-cost experiment
 
-This opt-in C++23 experiment measures the current complete-snapshot design before
-choosing an incremental format. It is not a SQLite comparison or a performance
+This opt-in C++23 experiment measures the complete-payload API, including the
+current incremental v2 page persistence. Historical v1 results used whole-payload
+WAL/main writes. It is not a SQLite comparison or a performance
 acceptance gate. It changes no `.gsdb` bytes, persistence ordering, isolation or
 durability flags. Native synchronization is exercised; physical power-loss
 durability remains unqualified.
+
+Record container version and the selected sync primitive with every run. Current
+macOS uses `F_FULLFSYNC`; earlier `fsync` timings are not a durability-matched
+baseline. A successful fixed-size update may have zero file growth while still
+writing roots, WAL and dirty pages. The separate
+[v2 write-budget witnesses](../spec/models/incremental-page-wal-verification.md)
+count logical VFS write requests, not physical device traffic. Encoding, comparison
+and complete payload CRC remain linear CPU work.
 
 ## Operational contract specified before implementation
 

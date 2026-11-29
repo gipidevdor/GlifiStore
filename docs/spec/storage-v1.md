@@ -1,5 +1,9 @@
 # GlifiStore relational snapshot format v1
 
+This is the historical v1 contract and evidence scope. The active writer uses
+[container v2](storage-v2.md). Recognizable v1 files return `unsupported` unchanged;
+there is no implicit conversion. The remainder describes the previous backend.
+
 This specification defines the **experimental** storage implementation in
 `src/storage/snapshot_file.cpp`. A filename convention is `database.gsdb`, with
 `database.gsdb.wal` alongside it. It is incompatible with the previous GlifiStore

@@ -1,0 +1,28 @@
+UTC 2026-11-29 18:17:29
+54b5bbdc78adc8ba04bdbf7135ca17991240a1f7
+16642d099f462d4bfc014e2c9213b0a73c17e512
+915e559682026efef91f264a0f547862fc9faede
+ProductName:		macOS
+ProductVersion:		27.2.1
+BuildVersion:		26B131
+arm64
+Apple M4
+17179869184
+10
+Apple clang version 21.0.0 (clang-2100.4.1.1)
+Target: arm64-apple-darwin27.2.0
+Thread model: posix
+InstalledDir: /Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin
+Homebrew LLVM version 23.1.5
+  Optimized build.
+cmake version 4.5.0
+
+CMake suite maintained and supported by Kitware (kitware.com/cmake).
+1.13.2
+/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk
+27.2
+   File System Personality:   APFS
+   Type (Bundle):             apfs
+   Protocol:                  Apple Fabric
+   Container Free Space:      169.1 GB (169138323456 Bytes) (exactly 330348288 512-Byte-Units)
+   Solid State:               Yes

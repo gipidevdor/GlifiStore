@@ -9,6 +9,9 @@ GlifiStore is an architectural prototype. Certification: none. DAL: unassigned.
 
 | ID | Requirement | Status |
 | --- | --- | --- |
+| GFS-PAGE-WAL-001 | Changed-page redo persistence with fixed logical addresses | locally_verified |
+| GFS-MACOS-SYNC-001 | Required macOS full file synchronization request without weaker fallback | locally_verified |
+| GFS-FILE-FUZZ-001 | Bounded complete main/WAL file-pair fuzzing | locally_verified |
 | GFS-PLATFORM-001 | macOS-first optimization with statically selected native adapters | locally_verified |
 | GFS-FAULT-001 | Bounded native VFS commit and recovery interruption campaign | locally_verified |
 | GFS-BENCH-COMMIT-001 | Bounded measured complete-snapshot commit cost | locally_verified |
@@ -57,6 +60,8 @@ GlifiStore is an architectural prototype. Certification: none. DAL: unassigned.
 
 ## Evidence
 
+- **GFS-EVID-PAGE-WAL-INTEGRATION-20261129** passed on macOS 27.2.1 arm64; Apple Clang 21.0.0; C++23; native Debug ASan/UBSan and separate TSan; [record](../engineering/evidence/page-wal-integration-2026-11-29/README.md).
+- **GFS-EVID-PAGE-WAL-V2-20261129** passed on macOS 27.2.1 (26B131) arm64; Apple M4; APFS SSD; Apple Clang 21/SDK 27.2; LLVM 23 analyzer/fuzzer; C++23; CMake 4.5.0; Ninja 1.13.2; [record](../engineering/evidence/page-wal-v2-local-2026-11-29/README.md).
 - **GFS-EVID-EXPRESSION-CATALOG-20261129** passed on macOS 27.2.1 (26B131) arm64; Apple M4; Apple Clang 21.0.0; C++23; matched native Release and separate sanitizer configurations; [record](../engineering/evidence/expression-catalog-local-2026-11-29/README.md).
 - **GFS-EVID-LOW-RSS-20261129** passed on macOS 27.2.1 (26B131) arm64; Apple M4; Apple Clang 21.0.0; C++23; CMake 4.5.0; matched Release and separate sanitizer configurations; [record](../engineering/evidence/low-rss-native-2026-11-29/README.md).
 - **GFS-EVID-PARALLEL-ENGINE-20261129** passed on macOS 27.2.1 (26B131) arm64; Apple M4; Apple Clang 21.0.0; C++23; CMake 4.5.0; ASan/UBSan, TSan and native Release; [record](../engineering/evidence/parallel-engine-local-2026-11-29/README.md).

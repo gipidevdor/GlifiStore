@@ -103,8 +103,13 @@ file in the first version. Persistent page, transaction and record identifiers a
 page-size candidate is 16 KiB. The design must compare 4, 8, 16 and 32 KiB before
 freezing the long-term physical layout.
 
-The current experimental snapshot container is specified separately in
-[storage v1](spec/storage-v1.md). It is not the completed paged relational format.
+The current experimental container uses fixed logical pages and a redo WAL of
+changed after-images, as specified in [storage v2](spec/storage-v2.md) and
+[ADR 0008](adr/0008-incremental-page-wal.md). Small fixed-width changes need only
+the affected data pages plus constant root/WAL metadata writes. Catalog encoding,
+comparison and full payload CRC remain linear CPU work; variable-width changes
+can dirty many pages. This is not the completed paged relational format.
+Recognizable v1 files are rejected unchanged; automatic migration is not provided.
 The independent [Foundation pager and buffer pool](spec/pager-foundation.md) provide
 bounded page allocation, checksums, pins and explicit flushing for isolated tests.
 Their mutable page format is not the SQL engine's persistence backend; integration

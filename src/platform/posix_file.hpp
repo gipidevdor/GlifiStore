@@ -120,11 +120,21 @@ class PosixFile {
     }
 
     [[nodiscard]] Result<void> sync() {
+#if defined(__APPLE__)
+        // F_FULLFSYNC includes fsync before requesting the device-cache flush.
+        // Failure must not select a weaker request; see ADR 0009.
+        while (::fcntl(descriptor_, F_FULLFSYNC) == -1) {
+            if (errno != EINTR) {
+                return std::unexpected(io_error("fully synchronize database file"));
+            }
+        }
+#else
         while (::fsync(descriptor_) != 0) {
             if (errno != EINTR) {
                 return std::unexpected(io_error("synchronize database file"));
             }
         }
+#endif
         return {};
     }
 

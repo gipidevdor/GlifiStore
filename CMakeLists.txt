@@ -144,7 +144,7 @@ if(BUILD_TESTING)
 
     # Never link this executable to the ordinary Storage/Engine libraries: NativeFile
     # has a different private test definition, so mixing variants would violate ODR.
-    if(UNIX)
+    if(UNIX OR GLIFISTORE_FUZZING)
         add_library(glifistore_fault_engine STATIC EXCLUDE_FROM_ALL
             src/storage/snapshot_file.cpp src/core/database.cpp src/catalog/catalog_codec.cpp
             src/execution/executor.cpp)
@@ -152,6 +152,8 @@ if(BUILD_TESTING)
         target_include_directories(glifistore_fault_engine PRIVATE "${PROJECT_SOURCE_DIR}/src")
         target_link_libraries(glifistore_fault_engine PUBLIC glifistore_grammar)
         glifistore_native(glifistore_fault_engine)
+    endif()
+    if(UNIX)
         add_executable(glifistore_fault_tests tests/fault_tests.cpp)
         target_compile_definitions(glifistore_fault_tests PRIVATE GLIFISTORE_VFS_FAULT_TESTING=1)
         target_include_directories(glifistore_fault_tests PRIVATE "${PROJECT_SOURCE_DIR}/src")
@@ -159,6 +161,13 @@ if(BUILD_TESTING)
         glifistore_native(glifistore_fault_tests)
         add_test(NAME fault COMMAND glifistore_fault_tests)
         set_tests_properties(fault PROPERTIES LABELS "fault;storage" TIMEOUT 180)
+    endif()
+    if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
+        add_executable(glifistore_macos_sync_tests tests/macos_sync_tests.cpp)
+        target_include_directories(glifistore_macos_sync_tests PRIVATE
+            "${PROJECT_SOURCE_DIR}/include" "${PROJECT_SOURCE_DIR}/src")
+        glifistore_native(glifistore_macos_sync_tests)
+        add_test(NAME macos_sync COMMAND glifistore_macos_sync_tests)
     endif()
 endif()
 

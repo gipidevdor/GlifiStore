@@ -5,8 +5,6 @@
 
 #include <algorithm>
 #include <array>
-#include <cerrno>
-#include <cstring>
 #include <limits>
 #include <new>
 #include <optional>
@@ -21,17 +19,24 @@ constexpr std::uint64_t kPageBytes = 16 * 1024;
 constexpr std::uint64_t kDataOffset = 2 * kPageBytes;
 constexpr std::uint64_t kMaxPayloadBytes = 64 * 1024 * 1024;
 constexpr std::uint64_t kMaxFileBytes = 1024 * 1024 * 1024;
-constexpr std::size_t kWalHeaderBytes = 64;
+constexpr std::uint64_t kMaxPages = kMaxPayloadBytes / kPageBytes;
+constexpr std::size_t kWalHeaderBytes = 128;
+constexpr std::size_t kFrameHeaderBytes = 16;
+constexpr std::size_t kFrameBytes = kFrameHeaderBytes + kPageBytes;
 constexpr std::size_t kWalFooterBytes = 32;
-constexpr std::array<char, 8> kMainMagic = {'G', 'L', 'I', 'F', 'R', '0', '0', '1'};
-constexpr std::array<char, 8> kWalMagic = {'G', 'L', 'I', 'F', 'W', '0', '0', '1'};
-constexpr std::array<char, 8> kCommitMagic = {'G', 'L', 'I', 'F', 'C', '0', '0', '1'};
+constexpr std::uint64_t kMaxWalBytes = kWalHeaderBytes + kMaxPages * kFrameBytes + kWalFooterBytes;
+constexpr std::array<char, 8> kMainMagic = {'G', 'L', 'I', 'F', 'R', '0', '0', '2'};
+constexpr std::array<char, 8> kOldMainMagic = {'G', 'L', 'I', 'F', 'R', '0', '0', '1'};
+constexpr std::array<char, 8> kWalMagic = {'G', 'L', 'I', 'F', 'W', '0', '0', '2'};
+constexpr std::array<char, 8> kCommitMagic = {'G', 'L', 'I', 'F', 'C', '0', '0', '2'};
 
 Error error(ErrorCode code, std::string message) {
     return Error{code, std::move(message)};
 }
 
 using core::crc32c;
+using vfs::detail::NativeFile;
+using vfs::detail::sync_parent;
 
 template <core::UnsignedInteger T, std::size_t Offset, std::size_t Size>
 void put_le(std::array<std::byte, Size>& bytes, T value) noexcept {
@@ -70,25 +75,36 @@ bool checksum_valid(std::span<const std::byte> bytes, std::size_t checksum_offse
     return stored && calculated && *stored == *calculated;
 }
 
-using vfs::detail::NativeFile;
-using vfs::detail::sync_parent;
+bool zeroes(std::span<const std::byte> bytes) {
+    return std::all_of(bytes.begin(), bytes.end(), [](std::byte byte) { return byte == std::byte{}; });
+}
+
+std::uint64_t page_count(std::uint64_t length) {
+    // All callers first admit length <= kMaxPayloadBytes.
+    return (length + kPageBytes - 1) / kPageBytes;
+}
 
 struct Header {
     std::uint64_t generation = 0;
-    std::uint64_t offset = 0;
     std::uint64_t length = 0;
     std::uint32_t payload_crc = 0;
     std::uint64_t identity_low = 0;
     std::uint64_t identity_high = 0;
 };
 
+bool valid_descriptor(const Header& header) {
+    return header.length <= kMaxPayloadBytes && (header.identity_low != 0 || header.identity_high != 0) &&
+           (header.generation != 0 || (header.length == 0 && header.payload_crc == 0)) &&
+           (header.length != 0 || header.payload_crc == 0);
+}
+
 std::array<std::byte, kPageBytes> encode_header(const Header& header) {
     std::array<std::byte, kPageBytes> bytes{};
     put_magic(bytes, kMainMagic);
-    put_le<std::uint32_t, 8>(bytes, std::uint32_t{1});
+    put_le<std::uint32_t, 8>(bytes, std::uint32_t{2});
     put_le<std::uint32_t, 12>(bytes, std::uint32_t{kPageBytes});
     put_le<std::uint64_t, 16>(bytes, header.generation);
-    put_le<std::uint64_t, 24>(bytes, header.offset);
+    put_le<std::uint64_t, 24>(bytes, kDataOffset);
     put_le<std::uint64_t, 32>(bytes, header.length);
     put_le<std::uint32_t, 40>(bytes, header.payload_crc);
     put_le<std::uint64_t, 48>(bytes, header.identity_low);
@@ -98,26 +114,15 @@ std::array<std::byte, kPageBytes> encode_header(const Header& header) {
 }
 
 std::optional<Header> decode_header(const std::array<std::byte, kPageBytes>& bytes) {
-    if (!has_magic(bytes, kMainMagic) || get_le<std::uint32_t, 8>(bytes) != 1 ||
-        get_le<std::uint32_t, 12>(bytes) != kPageBytes || !checksum_valid(bytes, 44) ||
-        !std::all_of(bytes.begin() + 64, bytes.end(), [](std::byte byte) { return byte == std::byte{}; })) {
+    if (!has_magic(bytes, kMainMagic) || get_le<std::uint32_t, 8>(bytes) != 2 ||
+        get_le<std::uint32_t, 12>(bytes) != kPageBytes || get_le<std::uint64_t, 24>(bytes) != kDataOffset ||
+        !checksum_valid(bytes, 44) || !zeroes(std::span{bytes}.subspan(64))) {
         return std::nullopt;
     }
-    Header header{get_le<std::uint64_t, 16>(bytes), get_le<std::uint64_t, 24>(bytes),
-                  get_le<std::uint64_t, 32>(bytes), get_le<std::uint32_t, 40>(bytes),
-                  get_le<std::uint64_t, 48>(bytes), get_le<std::uint64_t, 56>(bytes)};
-    if (header.length > kMaxPayloadBytes || (header.identity_low == 0 && header.identity_high == 0)) {
-        return std::nullopt;
-    }
-    if (header.generation == 0) {
-        if (header.offset != 0 || header.length != 0 || header.payload_crc != 0) {
-            return std::nullopt;
-        }
-    } else if (header.offset < kDataOffset || header.offset % kPageBytes != 0 ||
-               header.offset > kMaxFileBytes || header.length > kMaxFileBytes - header.offset) {
-        return std::nullopt;
-    }
-    return header;
+    Header header{get_le<std::uint64_t, 16>(bytes), get_le<std::uint64_t, 32>(bytes),
+                  get_le<std::uint32_t, 40>(bytes), get_le<std::uint64_t, 48>(bytes),
+                  get_le<std::uint64_t, 56>(bytes)};
+    return valid_descriptor(header) ? std::optional{header} : std::nullopt;
 }
 
 bool same_identity(const Header& left, const Header& right) {
@@ -125,8 +130,83 @@ bool same_identity(const Header& left, const Header& right) {
 }
 
 bool same_snapshot(const Header& left, const Header& right) {
-    return same_identity(left, right) && left.generation == right.generation && left.offset == right.offset &&
-           left.length == right.length && left.payload_crc == right.payload_crc;
+    return same_identity(left, right) && left.generation == right.generation && left.length == right.length &&
+           left.payload_crc == right.payload_crc;
+}
+
+struct WalDescriptor {
+    Header base;
+    Header target;
+    std::uint64_t frame_count = 0;
+    std::uint32_t header_crc = 0;
+};
+
+std::array<std::byte, kWalHeaderBytes> encode_wal_header(const WalDescriptor& wal) {
+    std::array<std::byte, kWalHeaderBytes> bytes{};
+    put_magic(bytes, kWalMagic);
+    put_le<std::uint32_t, 8>(bytes, std::uint32_t{2});
+    put_le<std::uint32_t, 12>(bytes, std::uint32_t{kPageBytes});
+    put_le<std::uint64_t, 16>(bytes, wal.base.generation);
+    put_le<std::uint64_t, 24>(bytes, wal.target.generation);
+    put_le<std::uint64_t, 32>(bytes, wal.base.length);
+    put_le<std::uint64_t, 40>(bytes, wal.target.length);
+    put_le<std::uint32_t, 48>(bytes, wal.base.payload_crc);
+    put_le<std::uint32_t, 52>(bytes, wal.target.payload_crc);
+    put_le<std::uint64_t, 56>(bytes, wal.frame_count);
+    put_le<std::uint64_t, 64>(bytes, wal.base.identity_low);
+    put_le<std::uint64_t, 72>(bytes, wal.base.identity_high);
+    put_le<std::uint32_t, 80>(bytes, crc32c(bytes));
+    return bytes;
+}
+
+std::optional<WalDescriptor> decode_wal_header(const std::array<std::byte, kWalHeaderBytes>& bytes) {
+    if (!has_magic(bytes, kWalMagic) || get_le<std::uint32_t, 8>(bytes) != 2 ||
+        get_le<std::uint32_t, 12>(bytes) != kPageBytes || !checksum_valid(bytes, 80) ||
+        !zeroes(std::span{bytes}.subspan(84))) {
+        return std::nullopt;
+    }
+    const auto low = get_le<std::uint64_t, 64>(bytes);
+    const auto high = get_le<std::uint64_t, 72>(bytes);
+    WalDescriptor wal{Header{get_le<std::uint64_t, 16>(bytes), get_le<std::uint64_t, 32>(bytes),
+                             get_le<std::uint32_t, 48>(bytes), low, high},
+                      Header{get_le<std::uint64_t, 24>(bytes), get_le<std::uint64_t, 40>(bytes),
+                             get_le<std::uint32_t, 52>(bytes), low, high},
+                      get_le<std::uint64_t, 56>(bytes), get_le<std::uint32_t, 80>(bytes)};
+    if (!valid_descriptor(wal.base) || !valid_descriptor(wal.target) ||
+        wal.base.generation == std::numeric_limits<std::uint64_t>::max() ||
+        wal.target.generation != wal.base.generation + 1 || wal.frame_count > page_count(wal.target.length)) {
+        return std::nullopt;
+    }
+    return wal;
+}
+
+std::array<std::byte, kWalFooterBytes> encode_footer(const WalDescriptor& wal) {
+    std::array<std::byte, kWalFooterBytes> bytes{};
+    put_magic(bytes, kCommitMagic);
+    put_le<std::uint64_t, 8>(bytes, wal.target.generation);
+    put_le<std::uint64_t, 16>(bytes, wal.frame_count);
+    put_le<std::uint32_t, 24>(bytes, wal.header_crc);
+    put_le<std::uint32_t, 28>(bytes, crc32c(bytes));
+    return bytes;
+}
+
+std::array<std::byte, kPageBytes> payload_page(std::span<const std::byte> payload, std::uint64_t page) {
+    std::array<std::byte, kPageBytes> image{};
+    const auto offset = static_cast<std::size_t>(page * kPageBytes);
+    const auto length = std::min(image.size(), payload.size() - offset);
+    std::copy_n(payload.begin() + static_cast<std::ptrdiff_t>(offset), length, image.begin());
+    return image;
+}
+
+std::array<std::byte, kFrameBytes> encode_frame(std::span<const std::byte> payload, std::uint64_t page) {
+    std::array<std::byte, kFrameBytes> bytes{};
+    put_le<std::uint64_t, 0>(bytes, page);
+    const auto offset = static_cast<std::size_t>(page * kPageBytes);
+    const auto length = std::min(static_cast<std::size_t>(kPageBytes), payload.size() - offset);
+    std::copy_n(payload.begin() + static_cast<std::ptrdiff_t>(offset), length,
+                bytes.begin() + kFrameHeaderBytes);
+    put_le<std::uint32_t, 8>(bytes, crc32c(bytes));
+    return bytes;
 }
 
 } // namespace
@@ -145,37 +225,49 @@ struct SnapshotFile::Impl {
         return wal.sync();
     }
 
-    [[nodiscard]] Result<void> publish(std::span<const std::byte> payload, std::uint64_t generation) {
-        auto file_bytes = main.size();
-        if (!file_bytes) {
-            return std::unexpected(file_bytes.error());
+    [[nodiscard]] Result<void> load_checkpoint() {
+        const auto extent = main.size();
+        if (!extent) {
+            return std::unexpected(extent.error());
         }
-        const auto occupied_bytes = std::max(*file_bytes, kDataOffset);
-        if (occupied_bytes > kMaxFileBytes - (kPageBytes - 1)) {
-            return std::unexpected(
-                error(ErrorCode::limit, "snapshot file reached its 1 GiB prototype limit"));
+        if (*extent % kPageBytes != 0 || *extent < kDataOffset + page_count(header.length) * kPageBytes) {
+            return std::unexpected(error(ErrorCode::corruption, "checkpoint page extent is invalid"));
         }
-        const auto offset = ((occupied_bytes + kPageBytes - 1) / kPageBytes) * kPageBytes;
-        if (payload.size() > kMaxFileBytes - offset) {
-            return std::unexpected(
-                error(ErrorCode::limit, "snapshot file reached its 1 GiB prototype limit"));
+        Snapshot candidate{header.generation,
+                           std::vector<std::byte>(static_cast<std::size_t>(header.length))};
+        if (auto read = main.read(kDataOffset, candidate.payload); !read) {
+            return read;
         }
-        Header next{generation,          offset, payload.size(), crc32c(payload), header.identity_low,
-                    header.identity_high};
-        if (auto written = main.write(offset, payload); !written) {
-            return written;
+        if (crc32c(candidate.payload) != header.payload_crc) {
+            return std::unexpected(error(ErrorCode::corruption, "checkpoint payload checksum mismatch"));
         }
-        // Empty payloads still need their referenced extent to exist.
-        if (payload.empty() && *file_bytes < offset) {
-            if (auto resized = main.resize(offset); !resized) {
-                return resized;
+        if (header.length % kPageBytes != 0) {
+            std::array<std::byte, kPageBytes> last{};
+            if (auto read = main.read(kDataOffset + (page_count(header.length) - 1) * kPageBytes, last);
+                !read) {
+                return read;
+            }
+            if (!zeroes(std::span{last}.subspan(static_cast<std::size_t>(header.length % kPageBytes)))) {
+                return std::unexpected(error(ErrorCode::corruption, "checkpoint page padding is nonzero"));
+            }
+        }
+        snapshot = std::move(candidate);
+        return {};
+    }
+
+    [[nodiscard]] Result<void> publish(std::span<const std::byte> payload,
+                                       std::span<const std::uint64_t> pages, const Header& target) {
+        for (const auto page : pages) {
+            const auto image = payload_page(payload, page);
+            if (auto written = main.write(kDataOffset + page * kPageBytes, image); !written) {
+                return written;
             }
         }
         if (auto synced = main.sync(); !synced) {
             return synced;
         }
-        const auto bytes = encode_header(next);
-        const auto first_slot = generation % 2;
+        const auto bytes = encode_header(target);
+        const auto first_slot = target.generation % 2;
         for (const auto slot : {first_slot, std::uint64_t{1} - first_slot}) {
             if (auto written = main.write(slot * kPageBytes, bytes); !written) {
                 return written;
@@ -184,88 +276,132 @@ struct SnapshotFile::Impl {
                 return synced;
             }
         }
-        header = next;
+        header = target;
         return {};
     }
 
     [[nodiscard]] Result<void> recover() {
-        auto wal_bytes = wal.size();
+        const auto wal_bytes = wal.size();
         if (!wal_bytes) {
             return std::unexpected(wal_bytes.error());
         }
         if (*wal_bytes == 0) {
-            return {};
+            return load_checkpoint();
         }
         if (*wal_bytes < kWalHeaderBytes) {
+            if (auto loaded = load_checkpoint(); !loaded) {
+                return loaded;
+            }
             return clear_wal();
         }
-        if (*wal_bytes > kMaxPayloadBytes + kWalHeaderBytes + kWalFooterBytes) {
-            return std::unexpected(error(ErrorCode::corruption, "WAL exceeds the snapshot format limit"));
+        if (*wal_bytes > kMaxWalBytes) {
+            return std::unexpected(error(ErrorCode::corruption, "WAL exceeds the page format limit"));
         }
         std::array<std::byte, kWalHeaderBytes> wal_header{};
         if (auto read = wal.read(0, wal_header); !read) {
             return read;
         }
-        if (!has_magic(wal_header, kWalMagic) || get_le<std::uint32_t, 8>(wal_header) != 1 ||
-            get_le<std::uint32_t, 12>(wal_header) != 0 || get_le<std::uint64_t, 56>(wal_header) != 0 ||
-            !checksum_valid(wal_header, 36)) {
-            return std::unexpected(error(ErrorCode::corruption, "invalid WAL header"));
+        const auto descriptor = decode_wal_header(wal_header);
+        if (!descriptor || !same_identity(descriptor->base, header)) {
+            return std::unexpected(error(ErrorCode::corruption, "invalid WAL header or database identity"));
         }
-        const auto generation = get_le<std::uint64_t, 16>(wal_header);
-        const auto length = get_le<std::uint64_t, 24>(wal_header);
-        if (length > kMaxPayloadBytes || get_le<std::uint64_t, 40>(wal_header) != header.identity_low ||
-            get_le<std::uint64_t, 48>(wal_header) != header.identity_high) {
-            return std::unexpected(error(ErrorCode::corruption, "WAL length or database identity mismatch"));
-        }
-        const auto expected_bytes = kWalHeaderBytes + length + kWalFooterBytes;
+        const auto& transaction = *descriptor;
+        const auto footer_offset = kWalHeaderBytes + transaction.frame_count * kFrameBytes;
+        const auto expected_bytes = footer_offset + kWalFooterBytes;
         if (*wal_bytes < expected_bytes) {
+            if (auto loaded = load_checkpoint(); !loaded) {
+                return loaded;
+            }
             return clear_wal();
         }
         if (*wal_bytes != expected_bytes) {
             return std::unexpected(error(ErrorCode::corruption, "unexpected trailing bytes in WAL"));
         }
         std::array<std::byte, kWalFooterBytes> footer{};
-        if (auto read = wal.read(kWalHeaderBytes + length, footer); !read) {
+        if (auto read = wal.read(footer_offset, footer); !read) {
             return read;
         }
-        if (!has_magic(footer, kCommitMagic) || get_le<std::uint64_t, 8>(footer) != generation ||
-            get_le<std::uint64_t, 16>(footer) != length || get_le<std::uint32_t, 28>(footer) != 0 ||
-            !checksum_valid(footer, 24)) {
+        if (!has_magic(footer, kCommitMagic) ||
+            get_le<std::uint64_t, 8>(footer) != transaction.target.generation ||
+            get_le<std::uint64_t, 16>(footer) != transaction.frame_count ||
+            get_le<std::uint32_t, 24>(footer) != transaction.header_crc || !checksum_valid(footer, 28)) {
             return std::unexpected(error(ErrorCode::corruption, "invalid complete WAL commit marker"));
         }
-        std::vector<std::byte> payload(static_cast<std::size_t>(length));
-        if (auto read = wal.read(kWalHeaderBytes, payload); !read) {
-            return read;
+        if (!same_snapshot(header, transaction.base) && !same_snapshot(header, transaction.target)) {
+            return std::unexpected(error(ErrorCode::corruption, "WAL disagrees with base or target root"));
         }
-        const auto payload_crc = get_le<std::uint32_t, 32>(wal_header);
-        if (crc32c(payload) != payload_crc) {
-            return std::unexpected(error(ErrorCode::corruption, "committed WAL checksum mismatch"));
+        Snapshot candidate{transaction.target.generation,
+                           std::vector<std::byte>(static_cast<std::size_t>(transaction.target.length))};
+        std::vector<std::uint64_t> pages;
+        pages.reserve(static_cast<std::size_t>(transaction.frame_count));
+        std::array<bool, kMaxPages> framed{};
+        const auto target_pages = page_count(transaction.target.length);
+        for (std::uint64_t index = 0; index != transaction.frame_count; ++index) {
+            std::array<std::byte, kFrameBytes> frame{};
+            if (auto read = wal.read(kWalHeaderBytes + index * kFrameBytes, frame); !read) {
+                return read;
+            }
+            const auto page = get_le<std::uint64_t, 0>(frame);
+            if (page >= target_pages || (!pages.empty() && page <= pages.back()) ||
+                get_le<std::uint32_t, 12>(frame) != 0 || !checksum_valid(frame, 8)) {
+                return std::unexpected(error(ErrorCode::corruption, "invalid or unordered WAL page frame"));
+            }
+            const auto offset = static_cast<std::size_t>(page * kPageBytes);
+            const auto length =
+                std::min(static_cast<std::size_t>(kPageBytes), candidate.payload.size() - offset);
+            const auto image = std::span{frame}.subspan(kFrameHeaderBytes);
+            if (!zeroes(image.subspan(length))) {
+                return std::unexpected(error(ErrorCode::corruption, "WAL page padding is nonzero"));
+            }
+            std::copy_n(image.begin(), length,
+                        candidate.payload.begin() + static_cast<std::ptrdiff_t>(offset));
+            framed[static_cast<std::size_t>(page)] = true;
+            pages.push_back(page);
         }
-        if (generation == header.generation) {
-            if (payload != snapshot.payload) {
-                return std::unexpected(error(ErrorCode::corruption, "WAL disagrees with checkpoint"));
-            }
-            // Repair the redundant slot before retiring the only remaining recovery record.
-            const auto bytes = encode_header(header);
-            for (std::uint64_t slot = 0; slot != 2; ++slot) {
-                if (auto written = main.write(slot * kPageBytes, bytes); !written) {
-                    return written;
-                }
-            }
-            if (auto synced = main.sync(); !synced) {
-                return synced;
-            }
-        } else {
-            if (header.generation == std::numeric_limits<std::uint64_t>::max() ||
-                generation != header.generation + 1) {
-                return std::unexpected(error(ErrorCode::corruption, "WAL generation is not a successor"));
-            }
-            if (auto published = publish(payload, generation); !published) {
-                return published;
-            }
-            snapshot = Snapshot{generation, std::move(payload)};
+        const auto main_bytes = main.size();
+        if (!main_bytes) {
+            return std::unexpected(main_bytes.error());
         }
-        return clear_wal();
+        const auto replay_extent = pages.empty()
+                                       ? *main_bytes
+                                       : std::max(*main_bytes, kDataOffset + (pages.back() + 1) * kPageBytes);
+        if (replay_extent % kPageBytes != 0) {
+            return std::unexpected(error(ErrorCode::corruption, "WAL cannot repair the partial main extent"));
+        }
+        for (std::uint64_t page = 0; page != target_pages; ++page) {
+            if (framed[static_cast<std::size_t>(page)]) {
+                continue;
+            }
+            if (page >= page_count(transaction.base.length) ||
+                *main_bytes < kDataOffset + (page + 1) * kPageBytes) {
+                return std::unexpected(error(ErrorCode::corruption, "missing unframed target page"));
+            }
+            std::array<std::byte, kPageBytes> image{};
+            if (auto read = main.read(kDataOffset + page * kPageBytes, image); !read) {
+                return read;
+            }
+            const auto offset = static_cast<std::size_t>(page * kPageBytes);
+            const auto length = std::min(image.size(), candidate.payload.size() - offset);
+            if (!zeroes(std::span{image}.subspan(length))) {
+                return std::unexpected(
+                    error(ErrorCode::corruption, "unframed target page padding is nonzero"));
+            }
+            std::copy_n(image.begin(), length,
+                        candidate.payload.begin() + static_cast<std::ptrdiff_t>(offset));
+        }
+        if (crc32c(candidate.payload) != transaction.target.payload_crc) {
+            return std::unexpected(
+                error(ErrorCode::corruption, "reconstructed WAL payload checksum mismatch"));
+        }
+        // Main bytes may already be partly new. Only the validated reconstructed target is authoritative.
+        if (auto published = publish(candidate.payload, pages, transaction.target); !published) {
+            return published;
+        }
+        if (auto cleared = clear_wal(); !cleared) {
+            return cleared;
+        }
+        snapshot = std::move(candidate);
+        return {};
     }
 };
 
@@ -279,14 +415,14 @@ SnapshotFile::~SnapshotFile() = default;
             return std::unexpected(error(ErrorCode::invalid_argument, "database path is empty"));
         }
         auto impl = std::make_unique<Impl>();
-        auto created = impl->main.open(path);
+        const auto created = impl->main.open(path);
         if (!created) {
             return std::unexpected(created.error());
         }
         if (auto locked = impl->main.lock(); !locked) {
             return std::unexpected(locked.error());
         }
-        auto main_bytes = impl->main.size();
+        const auto main_bytes = impl->main.size();
         if (!main_bytes) {
             return std::unexpected(main_bytes.error());
         }
@@ -310,6 +446,19 @@ SnapshotFile::~SnapshotFile() = default;
                 return std::unexpected(synced.error());
             }
         } else {
+            // Detect the old container before even opening its WAL: no implicit migration.
+            for (const auto offset : {std::uint64_t{0}, kPageBytes}) {
+                if (*main_bytes >= offset + 16) {
+                    std::array<std::byte, 16> prefix{};
+                    if (auto read = impl->main.read(offset, prefix); !read) {
+                        return std::unexpected(read.error());
+                    }
+                    if (has_magic(prefix, kOldMainMagic) && get_le<std::uint32_t, 8>(prefix) == 1) {
+                        return std::unexpected(error(ErrorCode::unsupported,
+                                                     "snapshot container v1 requires explicit migration"));
+                    }
+                }
+            }
             if (*main_bytes < kDataOffset || *main_bytes > kMaxFileBytes) {
                 return std::unexpected(error(ErrorCode::corruption, "invalid snapshot file size"));
             }
@@ -325,7 +474,7 @@ SnapshotFile::~SnapshotFile() = default;
             const auto second = decode_header(second_bytes);
             if (!first && !second) {
                 return std::unexpected(
-                    error(ErrorCode::corruption, "no valid GlifiStore relational v1 superblock"));
+                    error(ErrorCode::corruption, "no valid GlifiStore relational v2 superblock"));
             }
             if (first && second &&
                 (!same_identity(*first, *second) ||
@@ -334,23 +483,10 @@ SnapshotFile::~SnapshotFile() = default;
                     error(ErrorCode::corruption, "superblocks disagree on database identity or root"));
             }
             impl->header = first && (!second || first->generation >= second->generation) ? *first : *second;
-            const auto& header = impl->header;
-            if (header.generation != 0 &&
-                (header.offset > *main_bytes || header.length > *main_bytes - header.offset)) {
-                return std::unexpected(error(ErrorCode::corruption, "checkpoint payload is truncated"));
-            }
-            impl->snapshot.generation = header.generation;
-            impl->snapshot.payload.resize(static_cast<std::size_t>(header.length));
-            if (auto read = impl->main.read(header.offset, impl->snapshot.payload); !read) {
-                return std::unexpected(read.error());
-            }
-            if (crc32c(impl->snapshot.payload) != header.payload_crc) {
-                return std::unexpected(error(ErrorCode::corruption, "checkpoint payload checksum mismatch"));
-            }
         }
         auto wal_path = path;
         wal_path += ".wal";
-        auto wal_created = impl->wal.open(wal_path);
+        const auto wal_created = impl->wal.open(wal_path);
         if (!wal_created) {
             return std::unexpected(wal_created.error());
         }
@@ -399,50 +535,47 @@ SnapshotFile::~SnapshotFile() = default;
         next_generation != impl_->header.generation + 1) {
         return std::unexpected(error(ErrorCode::conflict, "snapshot generation is not the next generation"));
     }
-    auto file_bytes = impl_->main.size();
-    if (!file_bytes) {
-        return std::unexpected(file_bytes.error());
-    }
-    if (*file_bytes > kMaxFileBytes - (kPageBytes - 1) ||
-        payload.size() > kMaxFileBytes - ((*file_bytes + kPageBytes - 1) / kPageBytes) * kPageBytes) {
-        return std::unexpected(error(ErrorCode::limit, "snapshot file reached its 1 GiB prototype limit"));
-    }
     try {
         Snapshot next{next_generation, std::vector<std::byte>{payload.begin(), payload.end()}};
-        std::array<std::byte, kWalHeaderBytes> header{};
-        put_magic(header, kWalMagic);
-        put_le<std::uint32_t, 8>(header, std::uint32_t{1});
-        put_le<std::uint64_t, 16>(header, next_generation);
-        put_le<std::uint64_t, 24>(header, payload.size());
-        put_le<std::uint32_t, 32>(header, crc32c(payload));
-        put_le<std::uint64_t, 40>(header, impl_->header.identity_low);
-        put_le<std::uint64_t, 48>(header, impl_->header.identity_high);
-        put_le<std::uint32_t, 36>(header, crc32c(header));
-        std::array<std::byte, kWalFooterBytes> footer{};
-        put_magic(footer, kCommitMagic);
-        put_le<std::uint64_t, 8>(footer, next_generation);
-        put_le<std::uint64_t, 16>(footer, payload.size());
-        put_le<std::uint32_t, 24>(footer, crc32c(footer));
-
-        // Once the WAL is touched, an I/O failure cannot be advertised as a rollback.
+        std::vector<std::uint64_t> pages;
+        const auto old_pages = page_count(impl_->header.length);
+        const auto new_pages = page_count(payload.size());
+        for (std::uint64_t page = 0; page != new_pages; ++page) {
+            if (page >= old_pages ||
+                payload_page(next.payload, page) != payload_page(impl_->snapshot.payload, page)) {
+                pages.push_back(page);
+            }
+        }
+        const Header target{next_generation, payload.size(), crc32c(next.payload), impl_->header.identity_low,
+                            impl_->header.identity_high};
+        WalDescriptor transaction{impl_->header, target, pages.size(), 0};
+        const auto wal_header = encode_wal_header(transaction);
+        transaction.header_crc = get_le<std::uint32_t, 80>(wal_header);
+        const auto footer = encode_footer(transaction);
+        // All payload ownership and dirty-page discovery precede the first potentially effective operation.
         impl_->poisoned = true;
-        auto attempt = [&]() -> Result<void> {
+        const auto attempt = [&]() -> Result<void> {
             if (auto resized = impl_->wal.resize(0); !resized) {
                 return resized;
             }
-            if (auto written = impl_->wal.write(0, header); !written) {
+            if (auto written = impl_->wal.write(0, wal_header); !written) {
                 return written;
             }
-            if (auto written = impl_->wal.write(kWalHeaderBytes, payload); !written) {
-                return written;
+            std::uint64_t offset = kWalHeaderBytes;
+            for (const auto page : pages) {
+                const auto frame = encode_frame(next.payload, page);
+                if (auto written = impl_->wal.write(offset, frame); !written) {
+                    return written;
+                }
+                offset += kFrameBytes;
             }
-            if (auto written = impl_->wal.write(kWalHeaderBytes + payload.size(), footer); !written) {
+            if (auto written = impl_->wal.write(offset, footer); !written) {
                 return written;
             }
             if (auto synced = impl_->wal.sync(); !synced) {
                 return synced;
             }
-            if (auto published = impl_->publish(payload, next_generation); !published) {
+            if (auto published = impl_->publish(next.payload, pages, target); !published) {
                 return published;
             }
             return impl_->clear_wal();

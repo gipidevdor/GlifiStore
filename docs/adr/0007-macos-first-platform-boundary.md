@@ -63,8 +63,9 @@ dependency analysis or a proof that portable C++ behaves identically everywhere.
 There remains one format and one commit/recovery protocol. Backend selection must
 not change endianness, checksums, SQL results, isolation or commit-outcome classes.
 No successful synchronization primitive is presented as proven physical durability.
-The current macOS primitive remains `fsync`; adopting a stronger or different
-barrier requires a separate reviewed durability contract and fault evidence.
+At this decision's baseline the macOS primitive was `fsync`. The subsequent
+[ADR 0009](0009-macos-full-sync.md) selects `F_FULLFSYNC` with its own prior
+native-request contract and scoped evidence obligations.
 Windows' existing directory-sync no-op remains explicitly unqualified.
 
 A new port must pass the same native adapter, storage, pager, snapshot, SQL and

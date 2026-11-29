@@ -17,6 +17,7 @@ struct Snapshot {
 };
 
 /// Experimental single-owner file. Commit errors can be indeterminate; reopen to reconcile.
+/// Container v2 persists changed logical pages; the caller still supplies a complete payload.
 class SnapshotFile {
     struct Impl;
 

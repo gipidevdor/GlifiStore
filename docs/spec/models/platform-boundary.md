@@ -58,7 +58,7 @@ a call. Default destruction delegates native ownership release exactly once.
 **PLAT-2:** target extraction preserves syscall arguments, loops, error classes,
 format bytes, publication and synchronization ordering. macOS/Linux share POSIX
 code until measured, contract-preserving specialization is justified.
-**PLAT-3:** `fsync`, `FlushFileBuffers` and Windows' unqualified directory no-op
+**PLAT-3:** macOS `F_FULLFSYNC`, Linux `fsync`, `FlushFileBuffers` and Windows' unqualified directory no-op
 remain distinct descriptors. No equivalence of physical durability is assumed.
 **PLAT-4:** SQL/catalog/transaction code includes no native backend directly.
 Within the scanned `include/` and `src/` core, known OS/ISA headers, platform
@@ -82,7 +82,8 @@ Choose explicit bounds, workload and error behavior before code; compare with th
 reference before selecting it by default. A generalization adds/reviews an adapter
 and target admission without forking SQL, catalog, WAL or persisted page formats.
 
-Current qualification priority is macOS, with existing local evidence on arm64.
+The [macOS sync refinement](macos-sync.md) supersedes this model's earlier
+`fsync` file baseline. Current qualification priority is macOS, with existing local evidence on arm64.
 macOS x86_64, Linux and Windows require their own native campaigns. CPU feature
 detection, accelerated CRC/SIMD, stronger macOS sync, platform durability,
 exhaustive syscall failures and qualified cross-platform equivalence remain open.

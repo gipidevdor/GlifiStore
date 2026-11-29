@@ -133,6 +133,6 @@ and [documentation index](docs/README.md) for the wider project context.
 ---
 
 [Architecture](docs/architecture.md) · [API and transactions](docs/spec/client-semantics-v1.md) ·
-[`.gsdb` format](docs/spec/storage-v1.md) · [Contributing](CONTRIBUTING.md)
+[`.gsdb` format](docs/spec/storage-v2.md) · [Contributing](CONTRIBUTING.md)
 
 Licensed under [BSD 3-Clause](LICENSE).

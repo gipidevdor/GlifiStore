@@ -53,7 +53,7 @@ mode as a separate field; it records the successful lock acquisition abstractly.
 | `size()` from `Owned` | Query the OS; POSIX additionally rejects a negative file size. | `ok(size)`; `err(io)` or POSIX `err(corruption)`; no local ownership change. |
 | `read(offset, span)` from `Owned` | Caller provides live writable storage and representable offset/range. Repeated transfers advance `completed`; POSIX `EINTR` retries. | Full completion gives `ok`; zero transfer before completion gives `err(corruption)`; native failure gives `err(io)`. A failed read may have filled a prefix of the span. |
 | `write(offset, span)` from `Owned` | Caller provides live readable storage and representable offset/range. Repeated transfers advance `completed`; POSIX `EINTR` retries. | Full completion gives `ok`; zero transfer gives `err(io)`; another native failure gives `err(io)`. Failure may follow a written prefix. |
-| `resize(n)` / `sync()` from `Owned` | Request native resize / synchronization; POSIX `sync` retries `EINTR`. | `ok` or `err(io)`; this class has no poison bit. Failure does not imply that no disk/OS state changed. |
+| `resize(n)` / `sync()` from `Owned` | Request native resize / synchronization; macOS requests `F_FULLFSYNC`, Linux requests `fsync`, each with `EINTR` retry. | `ok` or `err(io)`; this class has no poison bit. Failure does not imply that no disk/OS state changed. |
 | Destruction | Attempt close, set the stored descriptor/handle to its invalid value, release the C++ owner. | `Dead`; native close errors are not reported by the destructor. |
 
 An empty read or write completes its loop without a native transfer. Reopening an
@@ -77,6 +77,12 @@ entry durability guarantee.
   durability. Native syscall success alone does not discharge these obligations.
 
 ## SnapshotFile, main file and WAL
+
+The following SnapshotFile tables describe the historical v1 backend and its
+earlier **[I]** scope. The active implementation is now the
+[incremental-page refinement](incremental-page-wal.md) with
+[container v2](../storage-v2.md); its ordering and evidence supersede these v1
+append/recovery transitions. No historical v1 proof or campaign is transferred.
 
 **[I] Sources:** [API](../../../include/glifistore/storage/snapshot_file.hpp),
 [implementation](../../../src/storage/snapshot_file.cpp),
