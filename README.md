@@ -2,80 +2,88 @@
 
 # GlifiStore
 
-### Un database. Tutti i tuoi dati.
+### One database. Transactions and analytics.
 
-Transazioni e analisi, nello stesso motore.<br>
-Progettato per vivere dentro la tua applicazione.
+An embedded relational HTAP database prototype.<br>
+Written in C++23. Designed to run inside your application.
 
-**C++23 · Embedded · Relazionale · HTAP**
+**C++23 · Embedded · Relational · HTAP**
 
-[Il progetto](docs/architecture.md) · [Lo sviluppo](docs/roadmap.md) · [Le verifiche](docs/status.md)
+[Architecture](docs/architecture.md) · [Roadmap](docs/roadmap.md) · [Verification status](docs/status.md)
 
 </div>
 
 ---
 
-## Tutto parte da un file.
+## Built to live inside your application
 
-Un file `.gsdb` per i dati. Un WAL separato per il recupero. Nessun server da
-amministrare. Nessun servizio esterno da avviare.
+GlifiStore explores transactional and analytical workloads in the same local
+database, with one catalog, one transaction authority and an explicit, versioned
+binary format. HTAP stands for hybrid transactional and analytical processing.
 
-GlifiStore nasce per portare operazioni quotidiane e analisi nello stesso database
-locale. Con un solo catalogo, un solo sistema transazionale e un formato binario
-esplicito e versionato.
+Data lives in a `.gsdb` file, with a separate write-ahead log (WAL) for recovery.
+There is no database server to administer or external service to start.
 
-## Scrivere per righe. Leggere per colonne.
+**GlifiStore is an architectural prototype under active development.** The
+repository contains initial implementations and native tests. The complete HTAP
+engine, performance targets and durability qualification remain open work.
 
-I dati recenti entrano nel Delta Store. Quelli consolidati passano a segmenti
-colonnari immutabili. Uno snapshot comune tiene insieme entrambe le rappresentazioni.
+## Rows for writes. Columns for scans.
 
-È la direzione del motore: meno duplicazione, scritture agili e scansioni pensate
-per grandi quantità di dati.
+The target architecture combines a row delta for recent writes with immutable
+column segments for consolidated data. A shared snapshot provides a consistent
+view across both representations.
+
+The current prototype demonstrates manual consolidation and snapshot visibility
+using immutable whole-catalog generations. Background consolidation, record-level
+MVCC, optimized scans and automatic storage placement remain planned.
 
 ```sql
-CREATE TABLE fatture (
+CREATE TABLE invoices (
     id       BIGINT PRIMARY KEY,
-    cliente  BIGINT,
-    importo  DOUBLE
+    customer BIGINT,
+    amount   DOUBLE
 ) STORAGE HYBRID;
 ```
 
-`ROW`, `COLUMN` e `HYBRID` esprimono l'intento di ogni tabella.
-`AUTO` arriverà dopo la stabilizzazione del motore.
+`ROW`, `COLUMN` and `HYBRID` record each table's storage intent; they do not imply
+completed physical optimizations. `AUTO` is reserved and currently rejected.
 
-## Tre parti. Un progetto.
+## Three components. One engine.
 
-**Grammar.** Dalla grammatica EBNF agli strumenti SQL. Tutto in C++23.
+**Grammar.** EBNF analysis, generated C++ metadata and the SQL frontend.
 
-**Storage.** Byte, pagine e persistenza. Contratti espliciti fino al disco.
+**Storage.** Checked binary codecs, experimental snapshot/WAL persistence and an
+independent pager and buffer pool. Pager integration with the SQL engine is pending.
 
-**Engine.** Catalogo, transazioni ed esecuzione. Una sola visione dei dati.
+**Engine.** A shared catalog, transactions and a bounded SQL subset: `CREATE TABLE`,
+`INSERT`, `SELECT`, `UPDATE` and `DELETE`, with initial `SUM` and `COUNT` aggregates.
+See the [API and transaction specification](docs/spec/client-semantics-v1.md) for
+supported behavior and limits.
 
-## La fiducia si costruisce.
+## Verification is part of the design
 
-Requisiti collegati al codice. Test collegati ai requisiti. Evidenze conservate.
-Errori e limiti dichiarati.
+Requirements link to implementation and tests. Verification evidence is retained,
+and known failures and limitations are documented.
 
-Il processo di sviluppo è ispirato a **DO-178C** e descritto nel
-[piano di assurance](docs/assurance.md). La certificazione non è acquisita e
-nessun livello DAL è assegnato.
+The engineering process is inspired by **DO-178C** and described in the
+[assurance plan](docs/assurance.md). GlifiStore is not certified, and no software
+level/DAL has been assigned.
 
-## Si comincia da macOS.
+## macOS first
 
-Il primo traguardo è il prodotto completo su macOS. Foundation, SQL, transazioni,
-storage ibrido e ottimizzazione sono le fasi che lo compongono.
+The first complete functional milestone targets macOS, covering foundations, SQL,
+transactions, hybrid storage and optimization. Windows, Linux and ARM64 remain
+architectural targets with further native verification required.
 
-**Oggi GlifiStore è un prototipo architetturale in sviluppo.** Il repository contiene
-le prime implementazioni e i relativi test. Il motore HTAP completo, le prestazioni
-obiettivo e la qualificazione della durabilità restano da dimostrare.
+The [verification status](docs/status.md) separates implemented work from verified
+results and open gates. The [roadmap](docs/roadmap.md) describes the remaining
+milestones.
 
-Lo [stato delle verifiche](docs/status.md) distingue le implementazioni dai risultati
-verificati. La [roadmap](docs/roadmap.md) descrive ciò che resta da costruire.
+## Build and explore
 
-## Compila. Esplora. Costruisci.
-
-Servono CMake 3.25 o successivo e un compilatore con libreria standard C++23,
-incluso `std::expected`. Implementazione, generatore e test sono C++23.
+Use CMake 3.25 or later and a compiler with a C++23 standard library, including
+`std::expected`. The database, build tools and native tests are written in C++23.
 
 ```sh
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug
@@ -83,12 +91,12 @@ cmake --build build --parallel
 ctest --test-dir build --output-on-failure
 ```
 
-Nessuna libreria esterna richiesta a runtime, oltre al runtime C++ e alle API
-del sistema operativo.
+No external runtime libraries are required beyond the C++ runtime and operating
+system APIs.
 
 ---
 
-[Architettura](docs/architecture.md) · [API e transazioni](docs/spec/client-semantics-v1.md) ·
-[Formato `.gsdb`](docs/spec/storage-v1.md) · [Contribuire](docs/development/code-style.md)
+[Architecture](docs/architecture.md) · [API and transactions](docs/spec/client-semantics-v1.md) ·
+[`.gsdb` format](docs/spec/storage-v1.md) · [Contributing](docs/development/code-style.md)
 
-Licenza [BSD 3-Clause](LICENSE).
+Licensed under [BSD 3-Clause](LICENSE).
