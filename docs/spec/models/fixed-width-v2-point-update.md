@@ -12,7 +12,7 @@ base segment, every column is `BIGINT NOT NULL`, and one `BIGINT` primary key is
 strictly increasing in delta order. Each cell occupies a one-byte v2 value tag
 and an eight-byte value. The coordinates are the first row offset, fixed row
 stride and primary-key ordinal. The metadata owns no row or page and has no wire encoding.
-The empty eligible row vector uses the same coordinates and contains no match.
+An eligible empty delta uses the same coordinates and contains no match.
 
 The immutable published catalog binds those coordinates to its exact encoded
 payload. Complete encode and decode derive coordinates from the codec cursor
@@ -51,5 +51,5 @@ Refinement requires exact agreement with full encode on length, generation,
 tag and value bytes for every admitted point. Compare normal SQL work and error
 outcomes at matched and missed keys, bad parameter counts, invalid RHS values,
 boundary BIGINT values and unsupported shapes. Verify stale-generation fallback,
-unmodified previously pinned readers, and exact reopened bytes. The initial
-point path still makes a private catalog copy during staging.
+unmodified previously pinned readers, and exact reopened bytes. Staging copies
+catalog entries and detaches the affected [delta block](delta-row-ownership.md).

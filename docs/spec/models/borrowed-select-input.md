@@ -113,7 +113,7 @@ over cells. Its star branch uses the same aggregate work counter in one charge.
 This refinement covers INSERT validation and UPDATE input ownership. The
 production mutable `run_statement` caller in `src/core/database.cpp` constructs
 an exclusive candidate by copying the transaction's visible catalog. That copy
-owns independent delta rows and may share immutable base segments. It remains
+shares immutable base segments and [delta blocks](delta-row-ownership.md). It remains
 unpublished through execution and count-only validation. Direct internal calls
 must supply an exclusive mutable catalog and follow FE-EXEC-4's private failure
 contract. SELECT and DELETE keep their existing transition rules.
@@ -121,9 +121,9 @@ contract. SELECT and DELETE keep their existing transition rules.
 | Transition | Guard, effect and outcome |
 | --- | --- |
 | `Bound → Validate`, INSERT | Complete existing VALUES evaluation, coercion and delta append. Borrow the stable base and candidate delta via `InputRows`. |
-| `Bound → Scan`, UPDATE with no base | Borrow the exclusive candidate's delta through a row-only view and retain its vector for mutation. Neither row shape nor vector extent changes during the scan. |
+| `Bound → Scan`, UPDATE with no base | Resolve the private candidate's delta through a row-only view. Its row shape and count stay stable during the scan. |
 | `Bound → Scan`, UPDATE with a base | Materialize private rows in the existing order. The immutable base and candidate delta remain visible to the executor only as input for that materialization. |
-| `Scan → Scan`, UPDATE | Visit one logical ordinal. Use the existing WHERE and work charge. For a selected row, evaluate and own every coerced assignment from the original row, then move the staged values into that private row. |
+| `Scan → Scan`, UPDATE | Visit one logical ordinal. Use the existing WHERE and work charge. For a selected row, evaluate and own every coerced assignment from the original row, detach its block if inherited, and move the staged values into that private row. |
 | `Scan → Validate`, UPDATE | Check the completed private row view after evaluating all predicates and assignments. |
 | `Validate → Accepted` | Check existing row/cell bounds, then row widths, values and primary-key uniqueness in the existing row-major order. A base-backed UPDATE installs the validated materialization as delta and releases its base. A delta-only UPDATE retains the same delta owner. INSERT keeps its base and delta layout. Return the existing affected count. |
 | `Bound/Scan/Validate → Rejected` | Return the existing checked error or follow the existing exceptional exit. Destroy all borrowed views and staged values. A delta-only UPDATE may have changed earlier rows in this private candidate. The Database discards a rejected candidate and retains the transaction's last successful catalog. |

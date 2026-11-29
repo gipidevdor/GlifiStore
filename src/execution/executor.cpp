@@ -289,10 +289,25 @@ int compare(const Value& left, const Value& right) {
 
 struct InputRows {
     const ColumnSegment* base;
-    std::span<const Row> delta;
+    const DeltaRows* delta = nullptr;
+    std::span<const Row> materialized{};
+
+    InputRows(const ColumnSegment* column_base, const DeltaRows& rows) noexcept
+        : base(column_base), delta(&rows) {}
+
+    InputRows(const ColumnSegment* column_base, std::span<const Row> rows) noexcept
+        : base(column_base), materialized(rows) {}
 
     [[nodiscard]] std::size_t base_size() const noexcept {
         return base ? base->row_count : 0;
+    }
+
+    [[nodiscard]] std::size_t delta_size() const noexcept {
+        return delta ? delta->size() : materialized.size();
+    }
+
+    [[nodiscard]] const Row& delta_row(std::size_t ordinal) const noexcept {
+        return delta ? (*delta)[ordinal] : materialized[ordinal];
     }
 
     [[nodiscard]] const Value& value(std::size_t row, std::size_t column) const noexcept {
@@ -300,7 +315,7 @@ struct InputRows {
         if (row < base_rows) {
             return base->columns[column][row];
         }
-        return delta[row - base_rows].values[column];
+        return delta_row(row - base_rows).values[column];
     }
 };
 
@@ -534,7 +549,7 @@ bool selected(const sql::Expr& predicate, const Evaluation& context) {
 
 void validate_rows(const Table& table, const InputRows& rows) {
     const auto base_rows = rows.base_size();
-    const auto row_count = core::checked_add(base_rows, rows.delta.size());
+    const auto row_count = core::checked_add(base_rows, rows.delta_size());
     const auto width = table.columns.size();
     if (!row_count || *row_count > kMaxRows || (width != 0 && *row_count > kMaxCells / width)) {
         fail("table exceeds row or cell limit", ErrorCode::limit);
@@ -548,7 +563,7 @@ void validate_rows(const Table& table, const InputRows& rows) {
     std::unordered_set<Value> keys;
     for (std::size_t row = 0; row < *row_count; ++row) {
         const auto row_width =
-            row < base_rows ? rows.base->columns.size() : rows.delta[row - base_rows].values.size();
+            row < base_rows ? rows.base->columns.size() : rows.delta_row(row - base_rows).values.size();
         if (row_width != width) {
             fail("record width mismatch", ErrorCode::corruption);
         }
@@ -831,7 +846,7 @@ QueryResult select(const sql::Select& statement, const Table& table, std::span<c
             input = {nullptr, materialized};
         }
     }
-    const auto row_count = core::checked_add(input.base_size(), input.delta.size());
+    const auto row_count = core::checked_add(input.base_size(), input.delta_size());
     if (!row_count) {
         throw ExecutionFailure{row_count.error()};
     }
@@ -1010,35 +1025,37 @@ QueryResult update(const sql::Update& statement, Table& table, std::span<const V
         indices.push_back(index);
         static_cast<void>(bind_expression(assignment.value, &table, parameters, parameter_count, false));
     }
-    auto materialized = table.base ? materialize(table) : std::vector<Row>{};
-    // Delta rows already belong exclusively to the mutable statement candidate.
-    auto& rows = table.base ? materialized : table.delta;
-    const InputRows input{nullptr, rows};
+    const bool has_base = static_cast<bool>(table.base);
+    auto materialized = has_base ? materialize(table) : std::vector<Row>{};
     QueryResult result;
-    std::vector<Value> prepared;
-    prepared.reserve(indices.size());
-    static_assert(std::is_nothrow_move_assignable_v<Value>);
-    for (std::size_t ordinal = 0; ordinal < rows.size(); ++ordinal) {
-        auto& row = rows[ordinal];
-        const Evaluation context{&table, &input, parameters, nullptr, &work_budget, ordinal};
-        if (!selected(statement.where, context)) {
-            continue;
+    {
+        const auto input = has_base ? InputRows{nullptr, materialized} : InputRows{nullptr, table.delta};
+        std::vector<Value> prepared;
+        prepared.reserve(indices.size());
+        static_assert(std::is_nothrow_move_assignable_v<Value>);
+        const auto row_count = input.delta_size();
+        for (std::size_t ordinal = 0; ordinal < row_count; ++ordinal) {
+            const Evaluation context{&table, &input, parameters, nullptr, &work_budget, ordinal};
+            if (!selected(statement.where, context)) {
+                continue;
+            }
+            // Own every RHS value before detaching the selected block or changing any cell.
+            prepared.clear();
+            for (std::size_t index = 0; index < indices.size(); ++index) {
+                prepared.push_back(coerce(evaluate(statement.assignments[index].value, context),
+                                          table.columns[indices[index]]));
+            }
+            auto& row = has_base ? materialized[ordinal] : table.delta.mutable_at(ordinal);
+            for (std::size_t index = 0; index < indices.size(); ++index) {
+                row.values[indices[index]] = std::move(prepared[index]);
+            }
+            ++result.affected_rows;
         }
-        // Evaluate every RHS against the original row before publishing any assignment.
-        prepared.clear();
-        for (std::size_t index = 0; index < indices.size(); ++index) {
-            prepared.push_back(
-                coerce(evaluate(statement.assignments[index].value, context), table.columns[indices[index]]));
-        }
-        for (std::size_t index = 0; index < indices.size(); ++index) {
-            row.values[indices[index]] = std::move(prepared[index]);
-        }
-        ++result.affected_rows;
+        validate_rows(table, input);
     }
-    validate_rows(table, input);
-    if (table.base) {
+    if (has_base) {
+        table.delta = DeltaRows(std::move(materialized));
         table.base.reset();
-        table.delta = std::move(materialized);
     }
     return result;
 }
@@ -1050,7 +1067,7 @@ QueryResult erase(const sql::Delete& statement, Table& table, std::span<const Va
     auto rows = materialize(table);
     const InputRows input{nullptr, rows};
     QueryResult result;
-    std::vector<Row> remaining;
+    DeltaRows remaining;
     remaining.reserve(rows.size());
     for (std::size_t ordinal = 0; ordinal < rows.size(); ++ordinal) {
         if (selected(statement.where,
@@ -1074,7 +1091,9 @@ std::vector<Row> materialize(const Table& table) {
             copy_base_row(rows.emplace_back(), *table.base, index);
         }
     }
-    rows.insert(rows.end(), table.delta.begin(), table.delta.end());
+    for (const auto& row : table.delta.view()) {
+        rows.push_back(row);
+    }
     return rows;
 }
 
@@ -1126,11 +1145,12 @@ prepare_fixed_point(const Table& table, const sql::Update& statement, std::span<
     const auto primary_value = [ordinal = layout->primary](const Row& row) {
         return std::get<std::int64_t>(row.values[ordinal]);
     };
-    const auto match = std::ranges::lower_bound(table.delta, *key, {}, primary_value);
-    if (match == table.delta.end() || primary_value(*match) != *key) {
+    const auto rows = table.delta.view();
+    const auto match = std::ranges::lower_bound(rows, *key, {}, primary_value);
+    if (match == rows.end() || primary_value(*match) != *key) {
         return std::nullopt;
     }
-    const auto ordinal = static_cast<std::size_t>(match - table.delta.begin());
+    const auto ordinal = static_cast<std::size_t>(match - rows.begin());
     const auto column_index = static_cast<std::size_t>(column - table.columns.begin());
     const auto row_offset = core::checked_multiply(ordinal, layout->stride);
     if (!row_offset) {
@@ -1168,7 +1188,7 @@ prepare_fixed_point(const Table& table, const sql::Update& statement, std::span<
             fail("SQL parameter count mismatch");
         }
         return FixedPointMutation{ordinal, column_index, *offset,
-                                  std::get<std::int64_t>(match->values[column_index]),
+                                  std::get<std::int64_t>((*match).values[column_index]),
                                   std::get<std::int64_t>(updated)};
     } catch (const ExecutionFailure& failure) {
         return std::unexpected(failure.error);
@@ -1205,7 +1225,7 @@ prepare_catalog_append(const Table& table, const sql::Insert& statement, std::sp
             if (!table.delta.empty()) {
                 previous = std::get<std::int64_t>(table.delta.back().values[key_index]);
             }
-        } else if (!std::ranges::all_of(table.delta, extends_order)) {
+        } else if (!std::ranges::all_of(table.delta.view(), extends_order)) {
             return std::nullopt;
         }
     }

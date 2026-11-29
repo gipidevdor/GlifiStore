@@ -353,7 +353,7 @@ template <bool Emit>
             writer.integer(table.delta.size(), 8);
             auto layout = layouts.empty() ? std::nullopt : point_layout(table, primary, writer.size());
             std::optional<std::int64_t> previous_key;
-            for (const auto& row : table.delta) {
+            for (const auto& row : table.delta.view()) {
                 if (row.values.size() != table.columns.size()) {
                     fail("invalid delta record dimensions");
                 }

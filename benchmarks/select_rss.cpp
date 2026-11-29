@@ -357,7 +357,7 @@ bool matches_payload(const CatalogState& catalog, std::span<const std::byte> pay
         !wire.number(kDeltaRows, 8)) {
         return false;
     }
-    for (const auto& row : table.delta) {
+    for (const auto& row : table.delta.view()) {
         if (!matches_cells(row.values)) {
             return false;
         }

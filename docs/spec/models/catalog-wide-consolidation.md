@@ -28,15 +28,15 @@ limits and one database-owned executor.
 | `Capture` | Begin a transaction and copy its snapshot privately. | `Plan` or the existing begin/allocation failure. |
 | `Plan` | For each eligible table, check combined base and delta row count, allocate a private segment and prepare one job per column. The per-table mode prepares one table at a time. | `Transform`. An empty plan finishes without a commit. Invalid bounds or allocation failures discard the private candidate. |
 | `Transform` | In catalog-wide mode admit parallel work only with at least two jobs and at least 512 combined cells, equivalent to the smallest existing parallel per-table batch. Use checked arithmetic to sum work from known table dimensions. Smaller workloads run on the caller. | An acquired executor runs the batch or returns a startup error. Batch admission `busy` runs the same jobs on the caller because it precedes callbacks. |
-| `Transform -> Join` | A job copies the existing base column and moves the corresponding private delta cells, in row order, into its own output column. Container shapes stay fixed except for the job's output vector. | A joined success allows installation. A callback error is quiescent before the private candidate is destroyed. Existing executor errors and serial allocation exception behavior apply. |
+| `Transform -> Join` | A job copies the immutable base and corresponding delta cells, in row order, into its own output column. Container shapes stay fixed except for the job's output vector. | A joined success allows installation. A callback error is quiescent before the private candidate is destroyed. Existing executor errors and serial allocation exception behavior apply. |
 | `Join -> Install` | All required jobs succeeded. Move the produced segment owner to each table and clear its delta. The per-table mode repeats planning as needed. | `Publish` after all tables are ready. |
 | `Publish` | Commit the candidate once using the same generation check, write order and error mapping as other writes. | `Complete` on acknowledged commit or `Rejected` with the original commit result. |
 
 ## Invariants and refinement
 
-- **CATPAR-1:** Every job has a unique `(plan, column)` pair. It is the only job
-  permitted to modify its output vector and the associated source delta cells.
-  Jobs borrow the catalog's immutable base and never access the database file.
+- **CATPAR-1:** Every job has a unique `(plan, column)` pair and edits only its
+  own output vector. Jobs borrow immutable base and delta rows from the retained
+  owner while constructing the column segment in memory.
 - **CATPAR-2:** Every new segment keeps the logical sequence of the existing base
   followed by the current delta. Serial and parallel jobs use the same column
   transformation. Each job's output remains private until its batch is joined.
@@ -50,8 +50,8 @@ limits and one database-owned executor.
   table has at least one delta row, so each planned column accounts for at least
   one admitted input cell. Thus the joined batch has at most 1,000,000 jobs and
   remains within the parallel executor's item bound. Output cells follow that
-  same one-million-cell catalog bound. Plans and
-  staged outputs can retain every eligible table's copied delta until join.
+  same one-million-cell catalog bound. Plans and staged outputs can retain every
+  eligible table's shared delta blocks until join.
   This describes admitted data sizes. Actual memory use depends on value sizes,
   allocation and the number of concurrently retained snapshots.
 

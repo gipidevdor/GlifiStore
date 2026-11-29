@@ -13,7 +13,6 @@
 #include <mutex>
 #include <optional>
 #include <thread>
-#include <type_traits>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -223,18 +222,14 @@ storage::SnapshotPatch fixed_patch(std::size_t offset, std::uint64_t before, std
         return std::nullopt;
     }
 
-    const auto required = table.delta.size() + rows.size();
-    if (required > table.delta.capacity()) {
-        // In this branch capacity is below the admitted required count.
-        static_assert(detail::kMaxRows <= std::numeric_limits<std::size_t>::max() / 2);
-        const auto growth = std::min(detail::kMaxRows, table.delta.capacity() * 2);
-        table.delta.reserve(std::max(required, growth));
-    }
-    transaction.written_tables.insert(found->first);
-    // Admission and all potentially allocating publication preparation are complete.
-    static_assert(std::is_nothrow_move_constructible_v<Row>);
-    for (auto& row : rows) {
-        table.delta.push_back(std::move(row));
+    const auto [entry, inserted] = transaction.written_tables.insert(found->first);
+    try {
+        table.delta.append(rows);
+    } catch (...) {
+        if (inserted) {
+            transaction.written_tables.erase(entry);
+        }
+        throw;
     }
     table.fixed_point_layout.reset();
     working.validated_extent = *extent;
@@ -297,7 +292,8 @@ storage::SnapshotPatch fixed_patch(std::size_t offset, std::uint64_t before, std
     Result<QueryResult> result;
     std::optional<std::size_t> extent;
     if (point) {
-        auto& value = candidate->tables.find(table)->second.delta[point->row].values[point->column];
+        auto& value =
+            candidate->tables.find(table)->second.delta.mutable_at(point->row).values[point->column];
         value = point->after;
         result->affected_rows = 1;
     } else {
@@ -459,10 +455,9 @@ detail::acquire_executor(detail::DatabaseState& database) {
                     output.push_back(value);
                 }
             }
-            // Each job owns a distinct column of private transaction data. The container
-            // shapes stay fixed until all jobs finish; no mutable state is shared with readers.
-            for (auto& row : table.delta) {
-                output.push_back(std::move(row.values[column]));
+            // Each job writes its own column while sharing immutable source rows.
+            for (const auto& row : table.delta.view()) {
+                output.push_back(row.values[column]);
             }
         }
 

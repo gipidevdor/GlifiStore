@@ -428,7 +428,7 @@ Creation starts in `Empty`. Transient private layout states are `Materializing`,
 | --- | --- |
 | CREATE | Install checked schema/intent with empty base and delta |
 | INSERT | Append checked rows to delta and validate the combined base and delta through borrowed rows before installing the candidate |
-| UPDATE | Reuse the candidate delta for a row-only table or materialize a table with a base. Evaluate assignments against each original row and stage the coerced values before replacing its cells. Install the validated delta according to the [mutation ownership model](borrowed-select-input.md#private-mutation-input-i) |
+| UPDATE | Detach affected [delta blocks](delta-row-ownership.md) for a row-only table or materialize a table with a base. Evaluate assignments against each original row and stage the coerced values before replacing its cells. Install the validated delta according to the [mutation ownership model](borrowed-select-input.md#private-mutation-input-i) |
 | DELETE | Materialize, retain unselected rows, then replace base/delta by the retained row delta |
 | SELECT | Borrow the checked base and delta through logical ordinals. Explicit eligible parallel mode can materialize local rows. Returned values own storage. |
 | Consolidate with ROW intent or empty delta | Skip that table |
@@ -449,10 +449,10 @@ covers the opt-in shared batch. Eligible work lazily creates the executor, and
 factory errors propagate. Executor admission `busy` falls back to serial because
 that outcome precedes every callback. A closed executor returns `closed`.
 
-For each column, immutable base values are copied and the corresponding private
-delta values are moved into that column's output. Container shapes remain stable
-while distinct jobs access distinct elements. **L-INV-1:** no published row is moved
-from. **L-INV-2:** every worker finishes before installing the new base or clearing
+Each column job copies its base values and the corresponding immutable delta
+values into its own output. Shapes remain stable through the join.
+**L-INV-1:** delta and base cells remain immutable during transformation.
+**L-INV-2:** every worker finishes before installing the new base or clearing
 delta. **L-INV-3:** within a column, base-then-delta row order is preserved; no SQL
 output-order promise follows from that implementation order. **L-INV-4:** publication
 still passes through the transaction generation check and persistent commit.

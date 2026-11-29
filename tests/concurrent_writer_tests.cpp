@@ -183,6 +183,68 @@ void fixed_width_point_commits(const Scratch& scratch) {
             "reopened point update preserves its exact target");
 }
 
+void blocked_rows_survive_consolidation(const Scratch& scratch) {
+    using namespace glifistore;
+    constexpr auto boundary = static_cast<std::int64_t>(detail::DeltaRows::kRowsPerBlock);
+    constexpr auto count = 4 * boundary + 1;
+    constexpr std::int64_t replacement = -7;
+    const auto path = scratch.directory / "blocked-rows.gsdb";
+    const auto at_boundary = "SELECT value FROM entries WHERE id = " + std::to_string(boundary);
+    {
+        auto database = take(Database::open(
+            path, DatabaseOptions{.max_workers = 4, .enable_catalog_wide_consolidation = true}));
+        take(database.execute("CREATE TABLE entries (id BIGINT PRIMARY KEY, value BIGINT NOT NULL) "
+                              "STORAGE HYBRID"));
+        std::string seed = "INSERT INTO entries VALUES ";
+        for (std::int64_t id = 0; id < count; ++id) {
+            if (id != 0) {
+                seed += ',';
+            }
+            seed += '(' + std::to_string(id) + ',' + std::to_string(id) + ')';
+        }
+        take(database.execute(seed));
+
+        auto reader = take(database.begin_transaction());
+        const std::array<Value, 2> patch{replacement, boundary};
+        require(take(database.execute("UPDATE entries SET value = ? WHERE id = ?", patch)).affected_rows == 1,
+                "point update finds the first row of the second block");
+
+        auto writer = take(database.begin_transaction());
+        for (auto id : {count, count + 1}) {
+            const std::array<Value, 2> suffix{id, id};
+            require(take(writer.execute("INSERT INTO entries VALUES (?, ?)", suffix)).affected_rows == 1,
+                    "staged append extends the partial tail");
+        }
+        success(writer.commit());
+        success(database.consolidate());
+        require(scalar(reader, at_boundary) == boundary &&
+                    scalar(reader, "SELECT COUNT(*) FROM entries") == count &&
+                    scalar(database, at_boundary) == replacement,
+                "parallel consolidation and new publications preserve the pinned row blocks");
+        success(reader.commit());
+    }
+
+    {
+        auto file = take(storage::SnapshotFile::open(path));
+        const auto snapshot = take(file->read());
+        const auto catalog = take(detail::decode_catalog(snapshot.payload));
+        const auto& table = catalog.tables.at("entries");
+        require(table.base && table.base->row_count == static_cast<std::size_t>(count + 2) &&
+                    table.delta.empty(),
+                "consolidation persists all blocks in the column segment");
+    }
+    const auto reopened = take(Database::open(path));
+    const auto rows = take(reopened.query("SELECT id, value FROM entries ORDER BY id"));
+    require(rows.rows.size() == static_cast<std::size_t>(count + 2),
+            "reopen preserves the consolidated rows");
+    for (std::size_t index = 0; index < rows.rows.size(); ++index) {
+        const auto id = static_cast<std::int64_t>(index);
+        require(take(rows.rows[index].get<std::int64_t>(0)).get() == id &&
+                    take(rows.rows[index].get<std::int64_t>(1)).get() == (id == boundary ? replacement : id),
+                "reopen preserves all row keys and the exact changed value");
+    }
+}
+
 void validated_appends_reopen_and_merge(const Scratch& scratch) {
     using namespace glifistore;
     const auto path = scratch.directory / "validated-appends.gsdb";
@@ -485,6 +547,7 @@ int main() {
         disjoint_same_snapshot(":memory:");
         disjoint_same_snapshot(scratch.directory / "disjoint.gsdb");
         fixed_width_point_commits(scratch);
+        blocked_rows_survive_consolidation(scratch);
         validated_appends_reopen_and_merge(scratch);
         validated_appends_with_base();
         same_table_and_dependency_conflicts();

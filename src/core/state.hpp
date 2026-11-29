@@ -1,5 +1,6 @@
 #pragma once
 
+#include "core/delta_rows.hpp"
 #include "glifistore/concurrency/immutable_publication.hpp"
 #include "glifistore/concurrency/parallel_executor.hpp"
 #include "glifistore/sql/ast.hpp"
@@ -56,7 +57,7 @@ struct Table {
     std::vector<Column> columns;
     StorageMode storage = StorageMode::hybrid;
     std::shared_ptr<const ColumnSegment> base;
-    std::vector<Row> delta;
+    DeltaRows delta;
     // Live-authority conflict metadata. Catalog codecs deliberately do not persist it.
     std::uint64_t revision = 0;
     // Valid only on the published catalog that owns the associated encoded bytes.

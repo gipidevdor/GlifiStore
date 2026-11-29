@@ -152,16 +152,16 @@ void golden_catalog_bytes_and_segment_bounds() {
 void malformed_state() {
     using namespace glifistore;
     auto state = sample();
-    state.tables.at("sample").delta[0].values[0] = std::int64_t{1};
+    state.tables.at("sample").delta.mutable_at(0).values[0] = std::int64_t{1};
     require(!detail::encode_catalog(state), "duplicate PRIMARY KEY encoded");
     state = sample();
-    state.tables.at("sample").delta[0].values[0] = std::monostate{};
+    state.tables.at("sample").delta.mutable_at(0).values[0] = std::monostate{};
     require(!detail::encode_catalog(state), "NULL PRIMARY KEY encoded");
     state = sample();
-    state.tables.at("sample").delta[0].values[2] = std::numeric_limits<double>::infinity();
+    state.tables.at("sample").delta.mutable_at(0).values[2] = std::numeric_limits<double>::infinity();
     require(!detail::encode_catalog(state), "infinite DOUBLE encoded");
     state = sample();
-    state.tables.at("sample").delta[0].values[1] = std::string(101, 'a');
+    state.tables.at("sample").delta.mutable_at(0).values[1] = std::string(101, 'a');
     require(!detail::encode_catalog(state), "VARCHAR constraint ignored by codec");
     state = sample();
     state.tables.at("sample").columns[1].name = state.tables.at("sample").columns[0].name;
@@ -199,9 +199,9 @@ void count_only_validation() {
         require(reserved && *reserved == *ordinary,
                 "exact, undersized and oversized hints preserve canonical bytes");
     }
-    mixed.tables.at("sample").delta[0].values[2] = std::numeric_limits<double>::infinity();
+    mixed.tables.at("sample").delta.mutable_at(0).values[2] = std::numeric_limits<double>::infinity();
     require_rejection_parity(mixed, "non-finite persisted DOUBLE");
-    mixed.tables.at("sample").delta[0].values[0] = std::int64_t{1};
+    mixed.tables.at("sample").delta.mutable_at(0).values[0] = std::int64_t{1};
     require_rejection_parity(mixed, "duplicate persisted PRIMARY KEY");
 
     CatalogState keys;
@@ -215,7 +215,7 @@ void count_only_validation() {
     keys.tables.emplace("keys", std::move(table));
     require(validate_catalog(keys).has_value() && encode_catalog(keys).has_value(),
             "key membership admits distinct borrowed TEXT values");
-    keys.tables.at("keys").delta[0].values[0] = std::string(256, 'a');
+    keys.tables.at("keys").delta.mutable_at(0).values[0] = std::string(256, 'a');
     require_rejection_parity(keys, "duplicate persisted PRIMARY KEY");
 
     // Fixed format accounting for 64 tables with four-byte names and one one-byte column name.
@@ -602,11 +602,69 @@ void fixed_point_catalog_coordinates() {
                 rejected.error().message == ordinary_rejected.error().message,
             "localized evaluation retains existing unmatched-parameter diagnostics");
 
-    std::ranges::reverse(state.tables.at("point_values").delta);
+    take(execute(state, "INSERT INTO point_values VALUES (2, 10)"));
     const auto unsorted = take(detail::encode_indexed_catalog(state));
     require(!state.tables.at("point_values").fixed_point_layout &&
                 !take(detail::decode_catalog(unsorted)).tables.at("point_values").fixed_point_layout,
             "ordinary encode and decode reject an unsorted layout only for point preparation");
+}
+
+void shared_delta_row_blocks() {
+    using namespace glifistore;
+    using namespace glifistore::detail;
+    constexpr auto block = DeltaRows::kRowsPerBlock;
+    constexpr auto count = 3 * block - 1;
+    const std::string body(80, 'a');
+    CatalogState original;
+    auto& table = original.tables["samples"];
+    table.columns = {{"id", SqlType::bigint, true, false, 0}, {"body", SqlType::text, false, false, 0}};
+    for (std::size_t index = 0; index < count; ++index) {
+        table.delta.push_back(Row{{static_cast<std::int64_t>(index), body}});
+    }
+    const auto baseline = take(encode_catalog(original));
+    auto candidate = original;
+    const auto& before = table.delta;
+    auto& edited = candidate.tables.at("samples").delta;
+    require(&edited[0] == &before[0] && &edited[block] == &before[block] &&
+                &edited[count - 1] == &before[count - 1],
+            "candidate initially shares rows across all blocks");
+
+    edited.mutable_at(block).values[1] = std::string{"changed"};
+    require(&edited[0] == &before[0] && &edited[block] != &before[block] &&
+                &edited[count - 1] == &before[count - 1],
+            "indexed write detaches the affected block and keeps the other blocks shared");
+    require(std::get<std::string>(edited[block + 1].values[1]).data() !=
+                std::get<std::string>(before[block + 1].values[1]).data(),
+            "the detached block owns its TEXT values");
+
+    std::array<Row, 2> tail{Row{{static_cast<std::int64_t>(count), std::string{"tail"}}},
+                            Row{{static_cast<std::int64_t>(count + 1), std::string{"next block"}}}};
+    edited.append(tail);
+    require(edited.size() == count + 2 && before.size() == count &&
+                &edited[count - 1] != &before[count - 1] && &edited[0] == &before[0] &&
+                std::get<std::int64_t>(edited[count].values[0]) == static_cast<std::int64_t>(count) &&
+                std::get<std::int64_t>(edited[count + 1].values[0]) == static_cast<std::int64_t>(count + 1),
+            "append copies the shared partial tail and crosses a block boundary in order");
+    const auto encoded = take(encode_catalog(candidate));
+    const auto reopened = take(decode_catalog(encoded));
+    require(take(encode_catalog(reopened)) == encoded && take(encode_catalog(original)) == baseline,
+            "detaching and extending preserve canonical encoding and the original catalog");
+    edited.clear();
+    require(edited.empty() && before.size() == count &&
+                std::get<std::string>(before[block].values[1]) == body,
+            "clearing the private candidate leaves all original rows alive");
+
+    DeltaRows formerly_shared;
+    formerly_shared.push_back(Row{{std::int64_t{1}}});
+    const auto prior_address = reinterpret_cast<std::uintptr_t>(&formerly_shared[0]);
+    {
+        const auto other = formerly_shared;
+        require(&other[0] == &formerly_shared[0], "the temporary owner shares its block");
+    }
+    formerly_shared.mutable_at(0).values[0] = std::int64_t{2};
+    require(reinterpret_cast<std::uintptr_t>(&formerly_shared[0]) != prior_address &&
+                std::get<std::int64_t>(formerly_shared[0].values[0]) == 2,
+            "dropping the last alias does not thaw previously shared rows");
 }
 } // namespace
 
@@ -625,6 +683,7 @@ int main() {
         narrow_updates();
         working_extent_publication();
         fixed_point_catalog_coordinates();
+        shared_delta_row_blocks();
         std::cout << "catalog codec layout, truncation and constraint tests passed\n";
         return 0;
     } catch (const std::exception& failure) {
