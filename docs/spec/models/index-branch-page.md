@@ -81,7 +81,9 @@ transfer on variable-width keys. Corrupt or rejected pages retain complete
 prior bytes. Compose an encoded branch with two split leaves through actual
 pager pins and reopen to check routing and the record oracle.
 
-Recursive tree updates, page reclamation, coherent SQL index ownership,
+The [insertion planner](index-insert-planning.md) composes these pages and
+prepares recursive split images. Durable root publication, deletion across
+levels, page reclamation, coherent SQL index ownership,
 transaction atomicity across pages and power-loss durability remain open.
 
 ## Bounded tree lookup
@@ -102,6 +104,7 @@ retains the pool's diagnostic. An invalid child pin for an out-of-range or
 unallocated id is corruption. Malformed branch/leaf payloads give corruption.
 Busy, failed I/O and poisoned pool outcomes retain their existing error
 classes. The first such outcome ends the operation and releases any pin.
+The [v2 read adapter](same-extent-page-commit.md#point-lookup-from-a-v2-generation) uses the same routing.
 Finite descent rejects a branch cycle at the required leaf boundary because
 a page reached repeatedly along a stable path remains a branch. The lookup
 validates one path. Split installation, fences on unvisited paths, global

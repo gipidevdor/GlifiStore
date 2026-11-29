@@ -16,9 +16,21 @@ class Database;
 
 namespace glifistore::storage {
 
+inline constexpr std::size_t kSnapshotPageBytes = 16 * 1024;
+
 struct Snapshot {
     std::uint64_t generation = 0;
     std::vector<std::byte> payload;
+};
+
+struct SnapshotLayout {
+    std::uint64_t generation;
+    std::size_t payload_bytes;
+};
+
+struct SnapshotPageUpdate {
+    std::uint64_t index;
+    std::span<const std::byte> bytes;
 };
 
 struct SnapshotPatch {
@@ -48,6 +60,11 @@ class SnapshotFile {
     SnapshotFile(const SnapshotFile&) = delete;
     SnapshotFile& operator=(const SnapshotFile&) = delete;
     [[nodiscard]] Result<Snapshot> read();
+    [[nodiscard]] Result<SnapshotLayout> layout() const;
+    /// Copies one already-validated logical page into exactly kSnapshotPageBytes.
+    /// Uses the cached generation and leaves the destination untouched on rejection.
+    [[nodiscard]] Result<void> read_page(std::uint64_t index, std::uint64_t expected_generation,
+                                         std::span<std::byte> destination) const;
     [[nodiscard]] Result<void> commit(std::span<const std::byte> payload, std::uint64_t next_generation);
     /// Commit an exclusive snapshot. Move its payload into the cache on success.
     /// The snapshot is preserved if the operation returns an error.
@@ -56,6 +73,10 @@ class SnapshotFile {
     /// The immutable input must remain live through the synchronous call.
     [[nodiscard]] Result<void> commit_fixed(std::span<const SnapshotPatch> patches,
                                             std::uint64_t next_generation);
+    /// Commit a nonempty sorted batch of full after-images at the current payload extent.
+    /// Image bytes must remain immutable and live through the synchronous call.
+    [[nodiscard]] Result<void> commit_page_images(std::span<const SnapshotPageUpdate> updates,
+                                                  std::uint64_t next_generation);
 
   private:
     friend class ::glifistore::Database;

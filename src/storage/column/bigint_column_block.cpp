@@ -1,0 +1,232 @@
+#include "storage/column/bigint_column_block.hpp"
+
+#include "glifistore/core/codec.hpp"
+
+#include <algorithm>
+#include <array>
+#include <bit>
+#include <limits>
+#include <new>
+
+namespace glifistore::storage::detail {
+namespace {
+
+constexpr std::array kMagic{std::byte{'G'}, std::byte{'C'}, std::byte{'B'}, std::byte{'1'}};
+constexpr std::size_t kHeaderBytes = 16;
+constexpr std::size_t kCountOffset = 4;
+constexpr std::size_t kWidthOffset = 6;
+constexpr std::size_t kModeOffset = 7;
+constexpr std::size_t kBaseOffset = 8;
+constexpr std::uint64_t kSignBit = std::uint64_t{1} << 63;
+
+static_assert(kBigintColumnBlockRows <= std::numeric_limits<std::uint16_t>::max());
+
+constexpr std::uint64_t rank(std::int64_t value) noexcept {
+    return static_cast<std::uint64_t>(value) ^ kSignBit;
+}
+
+constexpr std::int64_t from_rank(std::uint64_t value) noexcept {
+    if (value < kSignBit) {
+        return std::numeric_limits<std::int64_t>::min() + static_cast<std::int64_t>(value);
+    }
+    return static_cast<std::int64_t>(value - kSignBit);
+}
+
+constexpr std::size_t bytes_for_bits(std::size_t bits) noexcept {
+    return bits / 8 + (bits % 8 != 0 ? 1U : 0U);
+}
+
+bool has_zero_padding(std::span<const std::byte> bytes, std::size_t bits) noexcept {
+    return bits % 8 == 0 || (std::to_integer<unsigned>(bytes.back()) >> (bits % 8)) == 0;
+}
+
+bool input_present(std::span<const std::uint64_t> validity, std::size_t row) noexcept {
+    return validity.empty() || (validity[row / 64] & (std::uint64_t{1} << (row % 64))) != 0;
+}
+
+bool block_present(std::span<const std::byte> validity, std::size_t row) noexcept {
+    return validity.empty() || (std::to_integer<unsigned>(validity[row / 8]) & (1U << (row % 8))) != 0;
+}
+
+std::uint64_t read_delta(std::span<const std::byte> packed, std::size_t row, unsigned width) noexcept {
+    const auto start = row * width;
+    std::uint64_t value = 0;
+    for (unsigned consumed = 0; consumed < width;) {
+        const auto bit = start + consumed;
+        const auto shift = static_cast<unsigned>(bit % 8);
+        const auto chunk = std::min(width - consumed, 8U - shift);
+        const auto mask = (1U << chunk) - 1U;
+        const auto byte = std::to_integer<unsigned>(packed[bit / 8]);
+        value |= static_cast<std::uint64_t>((byte >> shift) & mask) << consumed;
+        consumed += chunk;
+    }
+    return value;
+}
+
+void write_delta(std::span<std::byte> packed, std::size_t row, unsigned width, std::uint64_t value) noexcept {
+    const auto start = row * width;
+    for (unsigned consumed = 0; consumed < width;) {
+        const auto bit = start + consumed;
+        const auto shift = static_cast<unsigned>(bit % 8);
+        const auto chunk = std::min(width - consumed, 8U - shift);
+        const auto mask = (1U << chunk) - 1U;
+        packed[bit / 8] |= static_cast<std::byte>(((value >> consumed) & mask) << shift);
+        consumed += chunk;
+    }
+}
+
+} // namespace
+
+Result<std::vector<std::byte>> encode_bigint_column_block(ColumnVector<const std::int64_t> input) {
+    const auto rows = input.values.size();
+    if (rows > kBigintColumnBlockRows) {
+        return std::unexpected(Error{ErrorCode::limit, "BIGINT column block exceeds its row bound"});
+    }
+    if (rows == 0) {
+        return std::unexpected(Error{ErrorCode::invalid_argument, "BIGINT column block needs a row"});
+    }
+    const auto words = rows / 64 + (rows % 64 != 0 ? 1U : 0U);
+    if (!input.validity.empty() &&
+        (input.validity.size() != words || (rows % 64 != 0 && (input.validity.back() >> (rows % 64)) != 0))) {
+        return std::unexpected(Error{ErrorCode::invalid_argument, "invalid BIGINT validity bitmap"});
+    }
+
+    auto base = std::numeric_limits<std::uint64_t>::max();
+    std::uint64_t greatest = 0;
+    std::size_t present_count = 0;
+    for (std::size_t row = 0; row < rows; ++row) {
+        if (input_present(input.validity, row)) {
+            const auto value = rank(input.values[row]);
+            base = std::min(base, value);
+            greatest = std::max(greatest, value);
+            ++present_count;
+        }
+    }
+    if (present_count == 0) {
+        base = 0;
+    }
+    const auto width = static_cast<unsigned>(std::bit_width(greatest - base));
+    const auto bitmap_bytes = present_count == rows ? 0 : bytes_for_bits(rows);
+    // The admitted row count and 64-bit width bound these extents by kBigintColumnBlockBytes.
+    const auto packed_bytes = bytes_for_bits(rows * width);
+    try {
+        std::vector<std::byte> result(kHeaderBytes + bitmap_bytes + packed_bytes);
+        auto output = std::span{result};
+        std::ranges::copy(kMagic, output.begin());
+        core::write_le<std::uint16_t>(output.subspan<kCountOffset, sizeof(std::uint16_t)>(),
+                                      static_cast<std::uint16_t>(rows));
+        output[kWidthOffset] = static_cast<std::byte>(width);
+        output[kModeOffset] = bitmap_bytes == 0 ? std::byte{} : std::byte{1};
+        core::write_le<std::uint64_t>(output.subspan<kBaseOffset, sizeof(std::uint64_t)>(), base);
+        auto validity = output.subspan(kHeaderBytes, bitmap_bytes);
+        auto packed = output.subspan(kHeaderBytes + bitmap_bytes);
+        for (std::size_t row = 0; row < rows; ++row) {
+            if (input_present(input.validity, row)) {
+                if (!validity.empty()) {
+                    validity[row / 8] |= static_cast<std::byte>(1U << (row % 8));
+                }
+                write_delta(packed, row, width, rank(input.values[row]) - base);
+            }
+        }
+        return result;
+    } catch (const std::bad_alloc&) {
+        return std::unexpected(Error{ErrorCode::limit, "cannot allocate encoded BIGINT column block"});
+    }
+}
+
+BigintColumnBlockView::BigintColumnBlockView(std::span<const std::byte> validity,
+                                             std::span<const std::byte> deltas, std::size_t rows,
+                                             unsigned width, std::uint64_t base,
+                                             std::uint64_t greatest_delta) noexcept
+    : validity_(validity), deltas_(deltas), rows_(rows), width_(width), base_(base),
+      greatest_delta_(greatest_delta) {}
+
+Result<BigintColumnBlockView> BigintColumnBlockView::open(std::span<const std::byte> bytes) {
+    if (bytes.size() < kHeaderBytes || bytes.size() > kBigintColumnBlockBytes ||
+        !std::ranges::equal(kMagic, bytes.first(kMagic.size()))) {
+        return std::unexpected(Error{ErrorCode::corruption, "invalid BIGINT column block header"});
+    }
+    const std::size_t rows =
+        core::read_le<std::uint16_t>(bytes.subspan<kCountOffset, sizeof(std::uint16_t)>());
+    const auto width = std::to_integer<unsigned>(bytes[kWidthOffset]);
+    const auto mode = std::to_integer<unsigned>(bytes[kModeOffset]);
+    if (rows == 0 || rows > kBigintColumnBlockRows || width > 64 || mode > 1) {
+        return std::unexpected(Error{ErrorCode::corruption, "invalid BIGINT column block parameters"});
+    }
+    const auto base = core::read_le<std::uint64_t>(bytes.subspan<kBaseOffset, sizeof(std::uint64_t)>());
+    const auto bitmap_bytes = mode == 0 ? 0 : bytes_for_bits(rows);
+    const auto delta_bits = rows * width;
+    if (bytes.size() != kHeaderBytes + bitmap_bytes + bytes_for_bits(delta_bits)) {
+        return std::unexpected(Error{ErrorCode::corruption, "invalid BIGINT column block extent"});
+    }
+    const auto validity = bytes.subspan(kHeaderBytes, bitmap_bytes);
+    const auto deltas = bytes.subspan(kHeaderBytes + bitmap_bytes);
+    if ((!validity.empty() && !has_zero_padding(validity, rows)) || !has_zero_padding(deltas, delta_bits)) {
+        return std::unexpected(Error{ErrorCode::corruption, "nonzero BIGINT column block padding"});
+    }
+
+    bool has_base = false;
+    std::size_t present_count = 0;
+    std::uint64_t greatest_delta = 0;
+    for (std::size_t row = 0; row < rows; ++row) {
+        const auto delta = read_delta(deltas, row, width);
+        if (!block_present(validity, row)) {
+            if (delta != 0) {
+                return std::unexpected(
+                    Error{ErrorCode::corruption, "nonzero BIGINT column delta for NULL", row});
+            }
+            continue;
+        }
+        if (delta > std::numeric_limits<std::uint64_t>::max() - base) {
+            return std::unexpected(Error{ErrorCode::corruption, "BIGINT column delta overflows", row});
+        }
+        ++present_count;
+        has_base = has_base || delta == 0;
+        greatest_delta = std::max(greatest_delta, delta);
+    }
+    if ((mode == 1 && present_count == rows) || (present_count == 0 ? base != 0 : !has_base) ||
+        static_cast<unsigned>(std::bit_width(greatest_delta)) != width) {
+        return std::unexpected(Error{ErrorCode::corruption, "noncanonical BIGINT column block"});
+    }
+    return BigintColumnBlockView{validity, deltas, rows, width, base, greatest_delta};
+}
+
+std::size_t BigintColumnBlockView::size() const noexcept {
+    return rows_;
+}
+
+Result<std::optional<std::int64_t>> BigintColumnBlockView::value_at(std::size_t row) const {
+    if (row >= rows_) {
+        return std::unexpected(Error{ErrorCode::invalid_argument, "BIGINT column row is outside the block"});
+    }
+    if (!block_present(validity_, row)) {
+        return std::nullopt;
+    }
+    return from_rank(base_ + read_delta(deltas_, row, width_));
+}
+
+BigintBlockSelection BigintColumnBlockView::select_inclusive(std::int64_t lower,
+                                                             std::int64_t upper) const noexcept {
+    BigintBlockSelection selection{};
+    const auto upper_rank = rank(upper);
+    if (lower > upper || upper_rank < base_) {
+        return selection;
+    }
+    const auto lower_rank = rank(lower);
+    const auto lower_delta = lower_rank < base_ ? 0 : lower_rank - base_;
+    const auto upper_delta = upper_rank - base_;
+    if (lower_delta > greatest_delta_) {
+        return selection;
+    }
+    for (std::size_t row = 0; row < rows_; ++row) {
+        if (block_present(validity_, row)) {
+            const auto delta = read_delta(deltas_, row, width_);
+            if (lower_delta <= delta && delta <= upper_delta) {
+                selection[row / 64] |= std::uint64_t{1} << (row % 64);
+            }
+        }
+    }
+    return selection;
+}
+
+} // namespace glifistore::storage::detail

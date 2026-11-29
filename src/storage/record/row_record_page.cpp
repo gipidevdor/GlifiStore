@@ -1,0 +1,227 @@
+#include "storage/record/row_record_page.hpp"
+
+#include "glifistore/core/codec.hpp"
+
+#include <algorithm>
+#include <array>
+#include <bit>
+#include <cstring>
+#include <functional>
+#include <limits>
+#include <utility>
+
+namespace glifistore::storage::detail {
+namespace {
+
+constexpr std::array kTag{std::byte{'G'}, std::byte{'S'}, std::byte{'R'}, std::byte{'1'}};
+constexpr std::size_t kSlotCountOffset = 4;
+constexpr std::size_t kPayloadStartOffset = 6;
+constexpr std::size_t kHeaderBytes = 8;
+constexpr std::size_t kSlotBytes = 4;
+constexpr std::size_t kMaximumPageBytes = 32768;
+
+static_assert(kMaximumPageBytes <= std::numeric_limits<std::uint16_t>::max());
+
+struct RecordExtent {
+    std::size_t offset;
+    std::size_t length;
+};
+
+struct PageLayout {
+    std::size_t slot_count;
+    std::size_t payload_start;
+
+    [[nodiscard]] std::size_t free_bytes() const noexcept {
+        return payload_start - (kHeaderBytes + slot_count * kSlotBytes);
+    }
+};
+
+bool valid_geometry(std::size_t size) noexcept {
+    return size >= 4096 && size <= kMaximumPageBytes && std::has_single_bit(size);
+}
+
+std::size_t read_field(std::span<const std::byte> page, std::size_t offset) noexcept {
+    return core::read_le<std::uint16_t>(page.subspan(offset).first<2>());
+}
+
+void write_field(std::span<std::byte> page, std::size_t offset, std::size_t value) noexcept {
+    core::write_le<std::uint16_t>(page.subspan(offset).first<2>(), static_cast<std::uint16_t>(value));
+}
+
+constexpr std::size_t slot_offset(std::size_t slot) noexcept {
+    return kHeaderBytes + (slot - 1) * kSlotBytes;
+}
+
+RecordExtent read_slot(std::span<const std::byte> page, std::size_t slot) noexcept {
+    const auto entry = slot_offset(slot);
+    return {read_field(page, entry), read_field(page, entry + 2)};
+}
+
+void write_slot(std::span<std::byte> page, std::size_t slot, RecordExtent record) noexcept {
+    const auto entry = slot_offset(slot);
+    write_field(page, entry, record.offset);
+    write_field(page, entry + 2, record.length);
+}
+
+[[nodiscard]] Result<PageLayout> inspect_page(std::span<const std::byte> page) {
+    if (!valid_geometry(page.size())) {
+        return std::unexpected(Error{ErrorCode::invalid_argument, "invalid row-record page extent"});
+    }
+    if (!std::ranges::equal(page.first(kTag.size()), kTag)) {
+        return std::unexpected(Error{ErrorCode::corruption, "invalid row-record page tag"});
+    }
+    const PageLayout layout{read_field(page, kSlotCountOffset), read_field(page, kPayloadStartOffset)};
+    // Issuing even the last slot required room for a nonempty record as well.
+    const auto maximum_slots = (page.size() - kHeaderBytes - 1) / kSlotBytes;
+    if (layout.slot_count > maximum_slots || layout.payload_start > page.size() ||
+        slot_offset(layout.slot_count + 1) > layout.payload_start) {
+        return std::unexpected(Error{ErrorCode::corruption, "invalid row-record page bounds"});
+    }
+
+    const auto directory_end = slot_offset(layout.slot_count + 1);
+    auto cursor = layout.payload_start;
+    for (auto slot = layout.slot_count; slot != 0; --slot) {
+        const auto record = read_slot(page, slot);
+        if (record.offset == 0 && record.length == 0) {
+            continue;
+        }
+        if (record.offset != cursor || record.length == 0 || record.length > page.size() - cursor) {
+            return std::unexpected(
+                Error{ErrorCode::corruption, "invalid row-record slot", slot_offset(slot)});
+        }
+        cursor += record.length;
+    }
+    if (cursor != page.size() ||
+        !std::ranges::all_of(page.subspan(directory_end, layout.free_bytes()),
+                             [](std::byte byte) noexcept { return byte == std::byte{}; })) {
+        return std::unexpected(Error{ErrorCode::corruption, "noncanonical row-record packing"});
+    }
+    return layout;
+}
+
+RecordExtent find_slot(std::span<const std::byte> page, std::size_t count, RecordSlotId slot) noexcept {
+    return slot == 0 || slot > count ? RecordExtent{} : read_slot(page, slot);
+}
+
+bool valid_record(std::span<const std::byte> page, std::span<const std::byte> record) noexcept {
+    const auto before = std::less<const std::byte*>{};
+    return !record.empty() && (!before(record.data(), page.data() + page.size()) ||
+                               !before(page.data(), record.data() + record.size()));
+}
+
+// All source extents, destination extents and net growth are admitted before mutation.
+void apply_record(std::span<std::byte> page, PageLayout layout, RecordSlotId slot, RecordExtent previous,
+                  std::span<const std::byte> record) noexcept {
+    const auto new_start = layout.payload_start + previous.length - record.size();
+    if (new_start != layout.payload_start) {
+        const auto prefix_bytes = previous.offset - layout.payload_start;
+        if (prefix_bytes != 0) {
+            std::memmove(page.data() + new_start, page.data() + layout.payload_start, prefix_bytes);
+        }
+        for (auto higher = static_cast<std::size_t>(slot) + 1; higher <= layout.slot_count; ++higher) {
+            auto moved = read_slot(page, higher);
+            if (moved.length != 0) {
+                moved.offset = moved.offset + previous.length - record.size();
+                write_slot(page, higher, moved);
+            }
+        }
+        if (new_start > layout.payload_start) {
+            std::ranges::fill(page.subspan(layout.payload_start, new_start - layout.payload_start),
+                              std::byte{});
+        }
+        write_field(page, kPayloadStartOffset, new_start);
+    }
+
+    if (record.empty()) {
+        write_slot(page, slot, {});
+    } else {
+        const auto offset = previous.offset + previous.length - record.size();
+        std::ranges::copy(record, page.subspan(offset).begin());
+        write_slot(page, slot, {offset, record.size()});
+    }
+}
+
+} // namespace
+
+Result<RowRecordPageView> RowRecordPageView::open(std::span<const std::byte> page) {
+    auto layout = inspect_page(page);
+    if (!layout) {
+        return std::unexpected(std::move(layout.error()));
+    }
+    return RowRecordPageView{page, layout->slot_count};
+}
+
+std::optional<std::span<const std::byte>> RowRecordPageView::find(RecordSlotId slot) const noexcept {
+    const auto record = find_slot(page_, slot_count_, slot);
+    if (record.length == 0) {
+        return std::nullopt;
+    }
+    return page_.subspan(record.offset, record.length);
+}
+
+Result<void> initialize_row_record_page(std::span<std::byte> page) {
+    if (!valid_geometry(page.size())) {
+        return std::unexpected(Error{ErrorCode::invalid_argument, "invalid row-record page extent"});
+    }
+    std::ranges::fill(page, std::byte{});
+    std::ranges::copy(kTag, page.begin());
+    write_field(page, kPayloadStartOffset, page.size());
+    return {};
+}
+
+Result<RecordSlotId> insert_row_record(std::span<std::byte> page, std::span<const std::byte> record) {
+    auto layout = inspect_page(page);
+    if (!layout) {
+        return std::unexpected(std::move(layout.error()));
+    }
+    if (!valid_record(page, record)) {
+        return std::unexpected(Error{ErrorCode::invalid_argument, "empty or aliased row record"});
+    }
+    const auto free_bytes = layout->free_bytes();
+    if (free_bytes < kSlotBytes || record.size() > free_bytes - kSlotBytes) {
+        return std::unexpected(Error{ErrorCode::limit, "row-record page is full"});
+    }
+
+    const auto slot = layout->slot_count + 1;
+    const auto start = layout->payload_start - record.size();
+    std::ranges::copy(record, page.subspan(start).begin());
+    write_slot(page, slot, {start, record.size()});
+    write_field(page, kSlotCountOffset, slot);
+    write_field(page, kPayloadStartOffset, start);
+    return static_cast<RecordSlotId>(slot);
+}
+
+Result<bool> replace_row_record(std::span<std::byte> page, RecordSlotId slot,
+                                std::span<const std::byte> record) {
+    auto layout = inspect_page(page);
+    if (!layout) {
+        return std::unexpected(std::move(layout.error()));
+    }
+    if (!valid_record(page, record)) {
+        return std::unexpected(Error{ErrorCode::invalid_argument, "empty or aliased row record"});
+    }
+    const auto previous = find_slot(page, layout->slot_count, slot);
+    if (previous.length == 0) {
+        return false;
+    }
+    if (record.size() > previous.length + layout->free_bytes()) {
+        return std::unexpected(Error{ErrorCode::limit, "row-record replacement does not fit"});
+    }
+    apply_record(page, *layout, slot, previous, record);
+    return true;
+}
+
+Result<bool> erase_row_record(std::span<std::byte> page, RecordSlotId slot) {
+    auto layout = inspect_page(page);
+    if (!layout) {
+        return std::unexpected(std::move(layout.error()));
+    }
+    const auto previous = find_slot(page, layout->slot_count, slot);
+    if (previous.length == 0) {
+        return false;
+    }
+    apply_record(page, *layout, slot, previous, {});
+    return true;
+}
+
+} // namespace glifistore::storage::detail

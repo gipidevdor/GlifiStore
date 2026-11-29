@@ -20,7 +20,7 @@
 namespace glifistore::storage {
 namespace {
 
-constexpr std::uint64_t kPageBytes = 16 * 1024;
+constexpr std::uint64_t kPageBytes = kSnapshotPageBytes;
 constexpr std::uint64_t kDataOffset = 2 * kPageBytes;
 constexpr std::uint64_t kMaxPayloadBytes = 64 * 1024 * 1024;
 constexpr std::uint64_t kMaxFileBytes = 1024 * 1024 * 1024;
@@ -214,7 +214,7 @@ using PageImage = std::array<std::byte, kPageBytes>;
 
 struct PageImages {
     std::span<const std::byte> payload;
-    std::span<const PageImage> staged;
+    std::span<const std::span<const std::byte>> staged;
 
     [[nodiscard]] std::span<const std::byte> get(std::size_t index, std::uint64_t page) const noexcept {
         if (staged.empty()) {
@@ -264,9 +264,11 @@ consteval auto make_crc_zero_byte_powers() {
 
 constexpr auto kCrcZeroBytePowers = make_crc_zero_byte_powers();
 
-std::uint32_t patch_crc_difference(const SnapshotPatch& patch, std::size_t suffix_bytes) noexcept {
+std::uint32_t replacement_crc_difference(std::span<const std::byte> before, std::span<const std::byte> after,
+                                         std::size_t suffix_bytes) noexcept {
     // Equal widths cancel the initial state and final complement. Advance the difference only.
-    auto difference = snapshot_crc32c(patch.before) ^ snapshot_crc32c(patch.after);
+    assert(before.size() == after.size());
+    auto difference = snapshot_crc32c(before) ^ snapshot_crc32c(after);
     for (std::size_t bit = 0; suffix_bytes != 0; ++bit, suffix_bytes >>= 1) {
         if ((suffix_bytes & 1U) != 0) {
             difference = apply_crc_transform(kCrcZeroBytePowers[bit], difference);
@@ -291,6 +293,8 @@ struct SnapshotFile::Impl {
     [[nodiscard]] Result<void> commit_snapshot(Snapshot& next);
     [[nodiscard]] Result<void> commit_patches(std::span<const SnapshotPatch> patches,
                                               std::uint64_t next_generation);
+    [[nodiscard]] Result<void> commit_after_images(std::span<const SnapshotPageUpdate> updates,
+                                                   std::uint64_t next_generation);
     [[nodiscard]] Result<void> commit_pages(const Header& target, std::span<const std::uint64_t> pages,
                                             PageImages images);
 
@@ -607,6 +611,33 @@ SnapshotFile::~SnapshotFile() = default;
     }
 }
 
+[[nodiscard]] Result<SnapshotLayout> SnapshotFile::layout() const {
+    if (impl_->poisoned) {
+        return std::unexpected(
+            error(ErrorCode::indeterminate, "snapshot file must be reopened after commit failure"));
+    }
+    return SnapshotLayout{impl_->snapshot.generation, impl_->snapshot.payload.size()};
+}
+
+[[nodiscard]] Result<void> SnapshotFile::read_page(std::uint64_t index, std::uint64_t expected_generation,
+                                                   std::span<std::byte> destination) const {
+    auto current = layout();
+    if (!current) {
+        return std::unexpected(std::move(current.error()));
+    }
+    if (expected_generation != current->generation) {
+        return std::unexpected(error(ErrorCode::conflict, "snapshot generation changed before page read"));
+    }
+    if (destination.size() != kPageBytes || index >= page_count(current->payload_bytes)) {
+        return std::unexpected(error(ErrorCode::invalid_argument, "invalid snapshot page read"));
+    }
+
+    const auto source = logical_page(impl_->snapshot.payload, index);
+    std::ranges::copy(source, destination.begin());
+    std::ranges::fill(destination.subspan(source.size()), std::byte{});
+    return {};
+}
+
 [[nodiscard]] Result<void> SnapshotFile::Impl::admit_commit(std::size_t size,
                                                             std::uint64_t next_generation) const {
     if (poisoned) {
@@ -715,11 +746,13 @@ SnapshotFile::~SnapshotFile() = default;
         if (!std::ranges::equal(payload.subspan(patch.offset, patch.before.size()), patch.before)) {
             return std::unexpected(error(ErrorCode::conflict, "snapshot patch expected bytes differ"));
         }
-        checksum ^= patch_crc_difference(patch, payload.size() - patch.offset - patch.before.size());
+        checksum ^= replacement_crc_difference(patch.before, patch.after,
+                                               payload.size() - patch.offset - patch.before.size());
     }
 
     std::array<std::uint64_t, kMaxFixedPatchPages> pages{};
     std::array<PageImage, kMaxFixedPatchPages> images{};
+    std::array<std::span<const std::byte>, kMaxFixedPatchPages> views{};
     std::size_t page_count = 0;
     constexpr auto page_bytes = static_cast<std::size_t>(kPageBytes);
     for (const auto& patch : patches) {
@@ -735,6 +768,7 @@ SnapshotFile::~SnapshotFile() = default;
                     // Sorted disjoint ranges visit each page in order. An edit can touch at most two.
                     pages[page_count] = page;
                     std::ranges::copy(logical_page(payload, page), images[page_count].begin());
+                    views[page_count] = images[page_count];
                     ++page_count;
                 }
                 std::ranges::copy(after, std::span(images[page_count - 1]).subspan(page_offset).begin());
@@ -745,12 +779,71 @@ SnapshotFile::~SnapshotFile() = default;
 
     const Header target{next_generation, header.length, checksum, header.identity_low, header.identity_high};
     if (auto committed = commit_pages(target, std::span(pages).first(page_count),
-                                      {{}, std::span(images).first(page_count)});
+                                      {{}, std::span(views).first(page_count)});
         !committed) {
         return committed;
     }
     for (const auto& patch : patches) {
         std::ranges::copy(patch.after, std::span(snapshot.payload).subspan(patch.offset).begin());
+    }
+    snapshot.generation = target.generation;
+    poisoned = false;
+    return {};
+}
+
+[[nodiscard]] Result<void>
+SnapshotFile::Impl::commit_after_images(std::span<const SnapshotPageUpdate> updates,
+                                        std::uint64_t next_generation) {
+    const auto logical_pages = page_count(header.length);
+    if (updates.empty() || updates.size() > logical_pages) {
+        return std::unexpected(error(ErrorCode::invalid_argument, "invalid snapshot page update count"));
+    }
+    const std::span<const std::byte> payload = snapshot.payload;
+    std::optional<std::uint64_t> previous;
+    for (const auto& update : updates) {
+        if (update.index >= logical_pages || (previous && update.index <= *previous) ||
+            update.bytes.size() != kPageBytes) {
+            return std::unexpected(
+                error(ErrorCode::invalid_argument, "invalid or unordered snapshot page image"));
+        }
+        const auto logical_bytes = logical_page(payload, update.index).size();
+        if (!zeroes(update.bytes.subspan(logical_bytes))) {
+            return std::unexpected(
+                error(ErrorCode::invalid_argument, "snapshot page image has nonzero padding"));
+        }
+        previous = update.index;
+    }
+
+    std::vector<std::uint64_t> pages;
+    std::vector<std::span<const std::byte>> views;
+    try {
+        pages.reserve(updates.size());
+        views.reserve(updates.size());
+    } catch (const std::bad_alloc&) {
+        return std::unexpected(
+            error(ErrorCode::limit, "insufficient memory to prepare snapshot page images"));
+    }
+
+    auto checksum = header.payload_crc;
+    for (const auto& update : updates) {
+        const auto before = logical_page(payload, update.index);
+        const auto after = update.bytes.first(before.size());
+        if (std::ranges::equal(before, after)) {
+            continue;
+        }
+        const auto end = static_cast<std::size_t>(update.index * kPageBytes) + before.size();
+        checksum ^= replacement_crc_difference(before, after, payload.size() - end);
+        pages.push_back(update.index);
+        views.push_back(after);
+    }
+
+    const Header target{next_generation, header.length, checksum, header.identity_low, header.identity_high};
+    if (auto committed = commit_pages(target, pages, {{}, views}); !committed) {
+        return committed;
+    }
+    for (std::size_t index = 0; index < pages.size(); ++index) {
+        const auto offset = static_cast<std::size_t>(pages[index] * kPageBytes);
+        std::ranges::copy(views[index], std::span(snapshot.payload).subspan(offset).begin());
     }
     snapshot.generation = target.generation;
     poisoned = false;
@@ -784,6 +877,14 @@ SnapshotFile::~SnapshotFile() = default;
         return admitted;
     }
     return impl_->commit_patches(patches, next_generation);
+}
+
+[[nodiscard]] Result<void> SnapshotFile::commit_page_images(std::span<const SnapshotPageUpdate> updates,
+                                                            std::uint64_t next_generation) {
+    if (auto admitted = impl_->admit_commit(impl_->snapshot.payload.size(), next_generation); !admitted) {
+        return admitted;
+    }
+    return impl_->commit_after_images(updates, next_generation);
 }
 
 } // namespace glifistore::storage

@@ -104,9 +104,13 @@ source line, allocation failure or memory-model interleaving has been verified.
 | Parallel engine experiment | [Parallel engine benchmark](models/parallel-engine-benchmark.md); `benchmarks/parallel_engine.cpp` |
 | Native SQL latency and process peak RSS | [RSS benchmark](models/select-rss-benchmark.md); `benchmarks/select_rss.cpp` |
 | Snapshot container, WAL and recovery | [Incremental page WAL](models/incremental-page-wal.md); `src/storage/snapshot_file.cpp` |
+| Cached v2 page access, same-extent updates and point lookup | [Page commit model](models/same-extent-page-commit.md) |
 | Independent pager | [Storage/foundation](models/storage-foundation.md); `src/storage/pager/page_file.cpp` |
 | Buffer pool, dirty state and page pins | [Storage/foundation](models/storage-foundation.md); `src/storage/buffer/buffer_pool.cpp` |
 | Slotted index leaves, branch pages and bounded tree lookup | [Leaf model](models/index-leaf-page.md), [branch and lookup model](models/index-branch-page.md); `src/storage/index/` |
+| Private recursive index insertion | [Insert planning](models/index-insert-planning.md); `src/storage/index/tree_insert.cpp` |
+| Row record slots and compaction | [Row records](models/row-record-page.md); `src/storage/record/` |
+| Bounded nullable BIGINT compression | [Column blocks](models/bigint-column-block.md); `src/storage/column/` |
 | Arena and PMR allocation | [Storage/foundation](models/storage-foundation.md); `src/memory/arena.cpp` |
 | Checked arithmetic, LE codec and CRC32C | [Storage/foundation](models/storage-foundation.md); `include/glifistore/core/codec.hpp` |
 | Decimal, Date and Timestamp values | [Storage/foundation](models/storage-foundation.md); `src/types/scalars.cpp` |

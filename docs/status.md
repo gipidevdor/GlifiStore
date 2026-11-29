@@ -9,6 +9,9 @@ GlifiStore is an architectural prototype. Certification: none. DAL: unassigned.
 
 | ID | Requirement | Status |
 | --- | --- | --- |
+| GFS-PAGE-IMAGES-001 | Generation-checked v2 pages and sparse same-extent commit | implemented |
+| GFS-RECORD-PAGES-001 | Canonical row-record pages with stable local slots | implemented |
+| GFS-COLUMN-BLOCK-001 | Canonical bounded nullable BIGINT block compression | implemented |
 | GFS-INDEX-PAGES-001 | Canonical slotted index pages and bounded tree lookup | locally_verified |
 | GFS-COLUMN-STATS-001 | Immutable BIGINT statistics and whole-base predicate pruning | locally_verified |
 | GFS-TX-TABLE-001 | Concurrent disjoint-table writers with validated read/write dependencies | locally_verified |

@@ -1,0 +1,231 @@
+#include "storage/column/bigint_column_block.hpp"
+
+#include <algorithm>
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <iostream>
+#include <limits>
+#include <optional>
+#include <span>
+#include <stdexcept>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+namespace {
+
+using glifistore::ErrorCode;
+using glifistore::storage::detail::BigintBlockSelection;
+using glifistore::storage::detail::BigintColumnBlockView;
+using glifistore::storage::detail::encode_bigint_column_block;
+using glifistore::storage::detail::kBigintColumnBlockBytes;
+using glifistore::storage::detail::kBigintColumnBlockRows;
+
+constexpr auto kMin = std::numeric_limits<std::int64_t>::min();
+constexpr auto kMax = std::numeric_limits<std::int64_t>::max();
+
+void require(bool condition, std::string_view message) {
+    if (!condition) {
+        throw std::runtime_error(std::string{message});
+    }
+}
+
+template <typename T> T take(glifistore::Result<T> result) {
+    if (!result) {
+        throw std::runtime_error(result.error().message);
+    }
+    return std::move(*result);
+}
+
+template <typename T>
+void expect_error(const glifistore::Result<T>& result, ErrorCode code, std::string_view message) {
+    require(!result && result.error().code == code, message);
+}
+
+constexpr std::array kGolden{
+    std::byte{'G'},  std::byte{'C'},  std::byte{'B'},  std::byte{'1'},  std::byte{5},
+    std::byte{0},    std::byte{2},    std::byte{1},    std::byte{0xfe}, std::byte{0xff},
+    std::byte{0xff}, std::byte{0xff}, std::byte{0xff}, std::byte{0xff}, std::byte{0xff},
+    std::byte{0x7f}, std::byte{0x1d}, std::byte{0x70}, std::byte{0x03},
+};
+
+bool valid(std::span<const std::uint64_t> validity, std::size_t row) {
+    return validity.empty() || ((validity[row / 64] >> (row % 64)) & 1U) != 0;
+}
+
+void compare_scalar(const BigintColumnBlockView& block, std::span<const std::int64_t> values,
+                    std::span<const std::uint64_t> validity, std::span<const std::int64_t> boundaries) {
+    require(block.size() == values.size(), "logical block count matches input column");
+    for (std::size_t row = 0; row < values.size(); ++row) {
+        const auto decoded = take(block.value_at(row));
+        if (valid(validity, row)) {
+            require(decoded == values[row], "decoded BIGINT agrees with scalar row");
+        } else {
+            require(!decoded, "decoded invalid lane is NULL");
+        }
+    }
+    expect_error(block.value_at(values.size()), ErrorCode::invalid_argument,
+                 "read at logical end is rejected");
+    for (const auto lower : boundaries) {
+        for (const auto upper : boundaries) {
+            BigintBlockSelection expected{};
+            for (std::size_t row = 0; row < values.size(); ++row) {
+                if (valid(validity, row) && lower <= values[row] && values[row] <= upper) {
+                    expected[row / 64] |= std::uint64_t{1} << (row % 64);
+                }
+            }
+            require(block.select_inclusive(lower, upper) == expected, "inclusive filter preserves ordinals");
+        }
+    }
+}
+
+void canonical_golden_and_null_lanes() {
+    std::array<std::int64_t, 5> values{-2, kMax, 1, -1, 1};
+    constexpr std::array<std::uint64_t, 1> validity{0x1d};
+    const auto encoded = take(encode_bigint_column_block({values, validity}));
+    require(std::ranges::equal(encoded, kGolden), "exact nullable block encoding");
+    values[1] = kMin;
+    require(take(encode_bigint_column_block({values, validity})) == encoded,
+            "NULL lane contents cannot affect encoded bytes");
+
+    constexpr std::array<std::int64_t, 6> boundaries{kMin, -2, -1, 0, 1, kMax};
+    compare_scalar(take(BigintColumnBlockView::open(encoded)), values, validity, boundaries);
+
+    constexpr std::array<std::uint64_t, 1> all_valid{0x1f};
+    const auto dense = take(encode_bigint_column_block({values, {}}));
+    require(dense == take(encode_bigint_column_block({values, all_valid})),
+            "explicit all-valid input canonicalizes to dense mode");
+    require(dense[7] == std::byte{}, "dense mode stores no validity bitmap");
+    compare_scalar(take(BigintColumnBlockView::open(dense)), values, all_valid, boundaries);
+
+    constexpr std::array<std::uint64_t, 1> all_null{0};
+    const auto nullable = take(encode_bigint_column_block({values, all_null}));
+    require(nullable.size() == 17 && std::ranges::all_of(std::span{nullable}.subspan(8),
+                                                         [](std::byte byte) { return byte == std::byte{}; }),
+            "all-NULL block has zero base and no delta payload");
+    compare_scalar(take(BigintColumnBlockView::open(nullable)), values, all_null, boundaries);
+}
+
+void all_widths_and_bitmap_word_boundaries() {
+    constexpr std::array<std::uint64_t, 2> validity{0xbfff'ffff'ffff'ffff, 0b101};
+    for (unsigned width = 0; width <= 64; ++width) {
+        const auto maximum = width == 64 ? kMax : kMin + static_cast<std::int64_t>((1ULL << width) - 1);
+        std::array<std::int64_t, 67> values{};
+        for (std::size_t row = 0; row < values.size(); ++row) {
+            values[row] = row % 7 == 0 ? kMin : maximum;
+        }
+        if (width >= 2) {
+            values[2] = kMin + 1;
+            values[3] = maximum - 1;
+        }
+        const auto encoded = take(encode_bigint_column_block({values, validity}));
+        require(encoded[6] == static_cast<std::byte>(width), "canonical minimal width across all 65 widths");
+
+        const auto payload_start = std::size_t{16 + 9};
+        const auto bit_count = values.size() * width;
+        std::vector<std::byte> reference((bit_count + 7) / 8);
+        for (std::size_t row = 0; row < values.size(); ++row) {
+            if (!valid(validity, row)) {
+                continue;
+            }
+            const auto delta = static_cast<std::uint64_t>(values[row]) - static_cast<std::uint64_t>(kMin);
+            for (unsigned bit = 0; bit < width; ++bit) {
+                if (((delta >> bit) & 1U) != 0) {
+                    const auto address = row * width + bit;
+                    reference[address / 8] |= static_cast<std::byte>(1U << (address % 8));
+                }
+            }
+        }
+        require(std::ranges::equal(std::span{encoded}.subspan(payload_start), reference),
+                "every packed bit matches independent per-bit encoder");
+
+        const std::array boundaries{kMin, kMin + 1, maximum, std::int64_t{0}, kMax};
+        compare_scalar(take(BigintColumnBlockView::open(encoded)), values, validity, boundaries);
+    }
+}
+
+void maximum_block_and_admission() {
+    std::array<std::int64_t, kBigintColumnBlockRows> rows;
+    std::ranges::fill(rows, kMax);
+    rows[0] = kMin;
+    rows.back() = 1;
+    std::array<std::uint64_t, 4> validity;
+    validity.fill(std::numeric_limits<std::uint64_t>::max());
+    validity[0] ^= std::uint64_t{1} << 1;
+
+    const auto encoded = take(encode_bigint_column_block({rows, validity}));
+    require(encoded.size() == kBigintColumnBlockBytes, "maximum block reaches exact admitted byte bound");
+    constexpr std::array<std::int64_t, 5> boundaries{kMin, -1, 0, 1, kMax};
+    compare_scalar(take(BigintColumnBlockView::open(encoded)), rows, validity, boundaries);
+
+    const std::array<std::int64_t, kBigintColumnBlockRows + 1> too_many{};
+    expect_error(encode_bigint_column_block({too_many, {}}), ErrorCode::limit, "excess rows rejected");
+    expect_error(encode_bigint_column_block({{}, {}}), ErrorCode::invalid_argument, "empty block rejected");
+    expect_error(encode_bigint_column_block({rows, std::span{validity}.first(3)}),
+                 ErrorCode::invalid_argument, "truncated input bitmap rejected");
+    expect_error(encode_bigint_column_block({std::span{rows}.first(1), validity}),
+                 ErrorCode::invalid_argument, "excess input bitmap words rejected");
+    expect_error(encode_bigint_column_block({std::span{rows}.first(1), std::span{validity}.first(1)}),
+                 ErrorCode::invalid_argument, "set input bitmap padding rejected");
+}
+
+void malformed_block_rejection() {
+    for (std::size_t length = 0; length < kGolden.size(); ++length) {
+        expect_error(BigintColumnBlockView::open(std::span{kGolden}.first(length)), ErrorCode::corruption,
+                     "truncated column block rejected");
+    }
+    auto trailing = std::vector<std::byte>(kGolden.begin(), kGolden.end());
+    trailing.push_back(std::byte{});
+    expect_error(BigintColumnBlockView::open(trailing), ErrorCode::corruption, "trailing byte rejected");
+    const std::vector<std::byte> oversized(kBigintColumnBlockBytes + 1);
+    expect_error(BigintColumnBlockView::open(oversized), ErrorCode::corruption, "oversized block rejected");
+
+    for (const auto& [offset, byte] :
+         {std::pair{0U, std::byte{'X'}}, std::pair{4U, std::byte{0}}, std::pair{5U, std::byte{1}},
+          std::pair{6U, std::byte{65}}, std::pair{7U, std::byte{2}}, std::pair{16U, std::byte{0x9d}},
+          std::pair{16U, std::byte{0x1f}}, std::pair{17U, std::byte{0x74}}, std::pair{17U, std::byte{0x71}},
+          std::pair{18U, std::byte{0x83}}}) {
+        auto damaged = kGolden;
+        damaged[offset] = byte;
+        const auto preserved = damaged;
+        expect_error(BigintColumnBlockView::open(damaged), ErrorCode::corruption,
+                     "invalid header, padding, base, NULL delta or validity mode rejected");
+        require(damaged == preserved, "rejected column input stays byte-identical");
+    }
+
+    auto too_wide = kGolden;
+    too_wide[17] = std::byte{0x50};
+    too_wide[18] = std::byte{0x01};
+    expect_error(BigintColumnBlockView::open(too_wide), ErrorCode::corruption,
+                 "nonminimal bit width rejected");
+
+    auto overflowing = kGolden;
+    std::ranges::fill(std::span{overflowing}.subspan(8, 8), std::byte{0xff});
+    expect_error(BigintColumnBlockView::open(overflowing), ErrorCode::corruption,
+                 "unsigned base plus delta overflow rejected");
+
+    constexpr std::array<std::int64_t, 4> values{};
+    constexpr std::array<std::uint64_t, 1> all_null{0};
+    auto invalid_null = take(encode_bigint_column_block({values, all_null}));
+    invalid_null[8] = std::byte{1};
+    expect_error(BigintColumnBlockView::open(invalid_null), ErrorCode::corruption,
+                 "nonzero all-NULL base rejected");
+}
+
+} // namespace
+
+int main() {
+    try {
+        canonical_golden_and_null_lanes();
+        all_widths_and_bitmap_word_boundaries();
+        maximum_block_and_admission();
+        malformed_block_rejection();
+        std::cout << "BIGINT column blocks passed canonical bytes, 65 widths, nullable range and corruption "
+                     "checks\n";
+    } catch (const std::exception& error) {
+        std::cerr << error.what() << '\n';
+        return 1;
+    }
+}

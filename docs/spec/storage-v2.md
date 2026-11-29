@@ -132,6 +132,18 @@ reconstructed target fails closed and is retained. A complete footer binds the
 checksummed header; each checksummed frame binds its page and image. These checks
 detect accidental damage and do not authenticate adversarial alterations.
 
+## Cached page access and same-extent commit
+
+A serialized SnapshotFile owner can report the cached generation and payload
+length, then copy a single logical page for that generation. The returned
+full image has canonical final padding. A same-extent update submits a
+nonempty sorted list of complete after-images and the next generation.
+Admission checks the entire list before arm. The writer emits frames only
+for images whose logical bytes differ and advances the target CRC using those
+differences. The existing WAL sequence and root representation apply. The
+cached snapshot remains complete, and reopening still validates the complete
+payload. [Page batch contract](models/same-extent-page-commit.md)
+
 ## Commit and recovery ordering
 
 Prepare the owned target payload and changed-page list before setting poison.

@@ -47,6 +47,7 @@ verification limits before depending on a behavior or database format.
 - [ADR 0016: fixed-width point updates through the v2 WAL](adr/0016-fixed-width-v2-point-update.md)
 - [ADR 0017: coalesce data and first-root synchronization](adr/0017-v2-main-sync-coalescing.md)
 - [ADR 0018: share immutable delta row blocks](adr/0018-shared-delta-row-blocks.md)
+- [ADR 0019 — same-extent page access and commit](adr/0019-same-extent-page-commit.md)
 - [Template for new architectural decisions](adr/template.md)
 
 ## Planning and evidence

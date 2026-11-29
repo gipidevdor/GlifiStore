@@ -1,7 +1,10 @@
 #include "glifistore/storage/buffer_pool.hpp"
+#include "glifistore/storage/snapshot_file.hpp"
 #include "storage/index/branch_page.hpp"
 #include "storage/index/leaf_page.hpp"
+#include "storage/index/tree_insert.hpp"
 #include "storage/index/tree_lookup.hpp"
+#include "storage/record/row_record_page.hpp"
 
 #include <algorithm>
 #include <array>
@@ -24,16 +27,23 @@ namespace {
 
 using glifistore::ErrorCode;
 using glifistore::storage::BufferPool;
+using glifistore::storage::kSnapshotPageBytes;
 using glifistore::storage::PageFile;
 using glifistore::storage::PageId;
+using glifistore::storage::SnapshotFile;
+using glifistore::storage::SnapshotPageUpdate;
 using glifistore::storage::detail::BranchSeparator;
 using glifistore::storage::detail::build_index_branch;
 using glifistore::storage::detail::find_index_record;
 using glifistore::storage::detail::IndexBranchView;
 using glifistore::storage::detail::IndexLeafView;
 using glifistore::storage::detail::initialize_index_leaf;
+using glifistore::storage::detail::initialize_row_record_page;
 using glifistore::storage::detail::insert_index_leaf;
+using glifistore::storage::detail::insert_row_record;
 using glifistore::storage::detail::insert_split_index_leaf;
+using glifistore::storage::detail::plan_index_insert;
+using glifistore::storage::detail::RowRecordPageView;
 using glifistore::storage::detail::split_index_branch;
 
 void require(bool condition, std::string_view message) {
@@ -286,6 +296,87 @@ void reopened_pager_branch_routes_to_split_leaves() {
     }
 }
 
+void same_v2_owner_persists_index_and_record_images() {
+    const Scratch scratch;
+    const auto index_path = scratch.directory / "index-planning.pages";
+    const auto v2_path = scratch.directory / "records.gsdb";
+    constexpr std::size_t kPageSize = kSnapshotPageBytes;
+    std::vector<std::byte> original(7 * kPageSize + 1);
+    const auto image = [&](std::size_t id) {
+        return std::span(original).subspan((id - 1) * kPageSize, kPageSize);
+    };
+    take(initialize_index_leaf(image(2)));
+    take(initialize_index_leaf(image(3)));
+    take(initialize_row_record_page(image(4)));
+    const auto first_key = key_for(3);
+    const auto right_key = key_for(9);
+    const auto inserted_key = key_for(6);
+    const auto first_slot = take(insert_row_record(image(4), first_key));
+    const auto right_slot = take(insert_row_record(image(4), right_key));
+    take(insert_index_leaf(image(2), {first_key, first_slot}));
+    take(insert_index_leaf(image(3), {right_key, right_slot}));
+    const std::array separators{BranchSeparator{right_key, 3}};
+    take(build_index_branch(image(1), 2, separators));
+    take(build_index_branch(image(7), 8, {}));
+
+    auto planning_file = take(PageFile::open(index_path, kPageSize, 6));
+    for (PageId id = 1; id <= 6; ++id) {
+        require(take(planning_file->allocate()) == id, "prepare known index page identifiers");
+        if (id <= 3) {
+            take(planning_file->write(id, image(id)));
+        }
+    }
+    auto pool = take(BufferPool::create(planning_file, 1));
+    const std::array<PageId, 2> reserved{5, 6};
+
+    auto file = take(SnapshotFile::open(v2_path));
+    take(file->commit(original, 1));
+    require(take(find_index_record(*file, 1, 2, first_key, 1)) == first_slot &&
+                !take(find_index_record(*file, 1, 2, inserted_key, 1)),
+            "existing index paths use one v2 generation");
+    std::array<std::byte, kPageSize> records;
+    take(file->read_page(3, 1, records));
+    const auto inserted_slot = take(insert_row_record(records, inserted_key));
+    const auto plan = take(plan_index_insert(*pool, 1, 2, {inserted_key, inserted_slot}, reserved));
+    require(plan.root == 6 && plan.height == 2 && plan.images.size() == 2,
+            "private copied leaf and branch consume the two reserved images");
+
+    const std::array after_images{SnapshotPageUpdate{3, records},
+                                  SnapshotPageUpdate{plan.images[0].id - 1, plan.images[0].bytes},
+                                  SnapshotPageUpdate{plan.images[1].id - 1, plan.images[1].bytes}};
+    take(file->commit_page_images(after_images, 2));
+    file.reset();
+    file = take(SnapshotFile::open(v2_path));
+    const auto current = take(file->layout());
+    require(current.generation == 2 && current.payload_bytes == original.size(),
+            "index and record changes reopen under the same v2 root generation");
+    for (PageId root : {PageId{1}, plan.root}) {
+        require(take(find_index_record(*file, root, 2, first_key, 2)) == first_slot &&
+                    take(find_index_record(*file, root, 2, right_key, 2)) == right_slot,
+                "both roots retain old point entries under the current v2 generation");
+    }
+    require(!take(find_index_record(*file, 1, 2, inserted_key, 2)) &&
+                take(find_index_record(*file, plan.root, 2, inserted_key, 2)) == inserted_slot,
+            "only the newly prepared root reaches the inserted record");
+    take(file->read_page(3, 2, records));
+    const auto rows = take(RowRecordPageView::open(records));
+    const auto inserted = rows.find(inserted_slot);
+    require(inserted && std::ranges::equal(*inserted, inserted_key),
+            "returned slot borrows exact record bytes");
+    const auto first = rows.find(first_slot);
+    const auto right = rows.find(right_slot);
+    require(first && right && std::ranges::equal(*first, first_key) && std::ranges::equal(*right, right_key),
+            "existing record slots still name the original data");
+
+    const auto stale = find_index_record(*file, 1, 2, first_key, 1);
+    const auto partial_root = find_index_record(*file, 8, 1, first_key, 2);
+    const auto partial_child = find_index_record(*file, 7, 2, first_key, 2);
+    require(!stale && stale.error().code == ErrorCode::conflict && !partial_root &&
+                partial_root.error().code == ErrorCode::invalid_argument && !partial_child &&
+                partial_child.error().code == ErrorCode::corruption,
+            "stale generations and incomplete page bounds reject before navigation");
+}
+
 } // namespace
 
 int main() {
@@ -294,6 +385,7 @@ int main() {
         routes_against_linear_reference();
         split_matches_occupied_byte_reference();
         reopened_pager_branch_routes_to_split_leaves();
+        same_v2_owner_persists_index_and_record_images();
         std::cout << "Index branch encoding, routing, split and leaf composition passed\n";
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';

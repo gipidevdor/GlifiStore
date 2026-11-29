@@ -85,7 +85,9 @@ glifistore_native(glifistore_grammar)
 add_library(glifistore_storage src/platform/snapshot_checksum.cpp src/storage/snapshot_file.cpp
     src/storage/pager/page_file.cpp
     src/storage/buffer/buffer_pool.cpp
-    src/storage/index/leaf_page.cpp src/storage/index/branch_page.cpp src/storage/index/tree_lookup.cpp)
+    src/storage/index/leaf_page.cpp src/storage/index/branch_page.cpp
+    src/storage/index/tree_lookup.cpp src/storage/index/tree_insert.cpp
+    src/storage/record/row_record_page.cpp src/storage/column/bigint_column_block.cpp)
 add_library(GlifiStore::Storage ALIAS glifistore_storage)
 target_link_libraries(glifistore_storage PUBLIC glifistore_foundation Threads::Threads)
 target_include_directories(glifistore_storage PRIVATE "${PROJECT_SOURCE_DIR}/src")
@@ -121,7 +123,7 @@ if(GLIFISTORE_BENCHMARKS)
 endif()
 
 if(BUILD_TESTING)
-    foreach(suite IN ITEMS foundation scalar sql storage page index_branch engine catalog concurrency publication parallel property vfs)
+    foreach(suite IN ITEMS foundation scalar sql storage page index_branch index_insert row_record column_block engine catalog concurrency publication parallel property vfs)
         add_executable(glifistore_${suite}_tests tests/${suite}_tests.cpp)
         target_link_libraries(glifistore_${suite}_tests PRIVATE glifistore_engine)
         glifistore_native(glifistore_${suite}_tests)
@@ -133,6 +135,9 @@ if(BUILD_TESTING)
     target_include_directories(glifistore_vfs_tests PRIVATE "${PROJECT_SOURCE_DIR}/src")
     target_include_directories(glifistore_page_tests PRIVATE "${PROJECT_SOURCE_DIR}/src")
     target_include_directories(glifistore_index_branch_tests PRIVATE "${PROJECT_SOURCE_DIR}/src")
+    foreach(suite IN ITEMS index_insert row_record column_block)
+        target_include_directories(glifistore_${suite}_tests PRIVATE "${PROJECT_SOURCE_DIR}/src")
+    endforeach()
     add_test(NAME grammar_analysis COMMAND glifistore_grammar_compiler --self-test)
     add_test(NAME grammar_check COMMAND glifistore_grammar_compiler --check "${PROJECT_SOURCE_DIR}/grammar/sql.ebnf")
     add_test(NAME grammar_generation_reproducibility COMMAND "${CMAKE_COMMAND}"

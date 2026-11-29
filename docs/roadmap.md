@@ -34,12 +34,17 @@ compression, a cost optimizer, query SIMD and AUTO policy remain open.
 | --- | --- | --- |
 | 02 Storage | Canonical [slotted leaf pages](spec/models/index-leaf-page.md) with lookup, insertion, erasure, split and adjacent redistribution or merge | Record encoding and a tree update authority for parent changes and page retirement |
 | 02 Storage | [Internal branch pages](spec/models/index-branch-page.md) with lower-fence routing, deterministic split promotion and bounded lookup from a root using one buffer pin | Transactional root publication with the existing WAL and SQL catalog |
+| 02 Storage | [Row-record slots](spec/models/row-record-page.md) with borrowed access, stable identifiers and in-page compaction | SQL row encoding, overflow values and address lifetime through page retirement |
+| 02 Storage | [Copy-on-write index insertion](spec/models/index-insert-planning.md) prepares recursive splits and root growth with caller-reserved pages | Transactional root publication, recursive deletion and version-aware range scans |
+| 04 Transactions | [Same-extent v2 page batches](spec/models/same-extent-page-commit.md) reuse the existing WAL and support generation-checked index lookup | Page allocation and catalog root ownership in the SQL path |
 | 03 SQL frontend | [Structural IR](spec/models/official-grammar-ir.md) import from the pinned SQL/Foundation grammar with provenance and byte-reproducible output | Semantic lowering, reviewed corrigendum mapping and generation equivalence |
 | 06 Columns | Immutable [BIGINT bounds and null presence](spec/models/column-statistics-pruning.md) with conservative whole-base pruning on the borrowed SELECT path | Multi-segment pruning, compression and scalar/vector equivalence |
+| 06 Columns | [Nullable BIGINT block codec](spec/models/bigint-column-block.md) with packed deltas and exact scalar range selection | Compressed SQL segment integration, vector kernels and matched measurements |
 | 09 Optimization | [NEON quoted-token scanning and portable contiguous COUNT](development/macos-optimization.md), with an opt-in Metal batch filter experiment | Typed vector inputs and engine-shaped measurements for analytical kernels |
 
-The index pages compose with the independent Foundation pager. The SQL engine
-still reads through the v2 catalog snapshot. The steps above leave the full
+Index and record pages compose with the independent Foundation pager. A
+component fixture reopens both index and record images under one v2 commit.
+The SQL engine still reads through the v2 catalog snapshot. The steps above leave the full
 phase acceptance criteria and release gates open. [Native verification and measurements](../engineering/evidence/roadmap-index-grammar-columns-2026-11-29/README.md)
 
 No Python/Rust/C bindings are planned in this C++23-only baseline. A later request

@@ -32,6 +32,7 @@ namespace {
 using glifistore::ErrorCode;
 using glifistore::storage::Snapshot;
 using glifistore::storage::SnapshotFile;
+using glifistore::storage::SnapshotPageUpdate;
 namespace fault = glifistore::vfs::detail::testing;
 
 constexpr int kCutExit = 73;
@@ -806,6 +807,124 @@ void raw_write_budgets(const Scratch& scratch) {
     }
 }
 
+void run_page_images(const std::filesystem::path& path, Trace& trace) {
+    auto file = take(SnapshotFile::open(path));
+    std::array<std::byte, kPageBytes> first{};
+    std::array<std::byte, kPageBytes> unchanged{};
+    std::array<std::byte, kPageBytes> last{};
+    success(file->read_page(0, 1, first));
+    success(file->read_page(1, 1, unchanged));
+    success(file->read_page(3, 1, last));
+    first[2] ^= std::byte{0x15};
+    last[6] ^= std::byte{0x76};
+    const std::array page_updates{SnapshotPageUpdate{0, first}, SnapshotPageUpdate{1, unchanged},
+                                  SnapshotPageUpdate{3, last}};
+    fault::Observer observer{&trace, Trace::observe};
+    const auto result = [&]() {
+        const fault::ObserverScope scope(observer);
+        return file->commit_page_images(page_updates, 2);
+    }();
+    if (!trace.fired) {
+        success(result);
+        return;
+    }
+
+    require(!result && result.error().code == ErrorCode::indeterminate,
+            "armed same-extent write reports indeterminate");
+    const auto layout = file->layout();
+    std::array<std::byte, kPageBytes> destination;
+    destination.fill(std::byte{0xa3});
+    const auto read = file->read_page(0, 1, destination);
+    const auto retry = file->commit_page_images(page_updates, 2);
+    require(!layout && layout.error().code == ErrorCode::indeterminate && !read &&
+                read.error().code == ErrorCode::indeterminate && !retry &&
+                retry.error().code == ErrorCode::indeterminate &&
+                std::ranges::all_of(destination, [](auto byte) { return byte == std::byte{0xa3}; }),
+            "poison rejects layout, page reads and retries without writing the buffer");
+}
+
+void same_extent_page_images_faults(const std::filesystem::path& executable, const Scratch& scratch) {
+    current_case = "same-extent page images";
+    const auto seed = scratch.path("sparse-page-seed");
+    const auto path = scratch.path("sparse-page-case");
+    const auto original = payload(3 * kPageBytes + 7, 45);
+    {
+        auto file = take(SnapshotFile::open(seed));
+        success(file->commit(original, 1));
+        Trace trace;
+        fault::Observer observer{&trace, Trace::observe};
+        {
+            const fault::ObserverScope scope(observer);
+            std::array<std::byte, kPageBytes> image{};
+            success(file->read_page(0, 1, image));
+            const std::array stale{SnapshotPageUpdate{0, image}};
+            const auto wrong = file->commit_page_images(stale, 3);
+            require(!wrong && wrong.error().code == ErrorCode::conflict, "stale batch rejected");
+            const std::array bad{SnapshotPageUpdate{0, image}, SnapshotPageUpdate{0, image}};
+            const auto duplicate = file->commit_page_images(bad, 2);
+            require(!duplicate && duplicate.error().code == ErrorCode::invalid_argument,
+                    "duplicate batch rejected as a pre-arm admission error");
+        }
+        require(trace.count == 0, "cached page reads and pre-arm batch rejects issue no native transfers");
+    }
+    auto target = original;
+    target[2] ^= std::byte{0x15};
+    target.back() ^= std::byte{0x76};
+    copy_pair(seed, path);
+    Trace baseline;
+    run_page_images(path, baseline);
+    const auto before = std::filesystem::file_size(seed);
+    const auto written = write_budget(baseline);
+    require(written.data_pages == 2 && written.main_data_bytes == 2 * kPageBytes &&
+                written.wal_bytes == kWalHeaderBytes + 2 * kWalFrameBytes + kWalFooterBytes,
+            "sparse batch writes exactly the two different page images");
+    verify_common_budget(path, before, written);
+    require(same(raw_snapshot(path), Snapshot{2, target}), "ordinary batch publishes exact target bytes");
+
+    {
+        auto file = take(SnapshotFile::open(path));
+        std::array<std::byte, kPageBytes> image{};
+        success(file->read_page(3, 2, image));
+        const std::array unchanged{SnapshotPageUpdate{3, image}};
+        Trace trace;
+        fault::Observer observer{&trace, Trace::observe};
+        {
+            const fault::ObserverScope scope(observer);
+            success(file->commit_page_images(unchanged, 3));
+        }
+        const auto no_op = write_budget(trace);
+        require(no_op.data_pages == 0 && no_op.wal_bytes == kWalHeaderBytes + kWalFooterBytes &&
+                    same(take(file->read()), Snapshot{3, target}),
+                "unchanged image advances generation with zero frames");
+        verify_common_budget(path, before, no_op);
+    }
+
+    const auto events = std::span(baseline.events).first(baseline.count);
+    const auto first_apply = std::ranges::find_if(events, [](const Record& event) {
+        return !event.wal && event.operation == fault::Operation::write &&
+               event.boundary == fault::Boundary::before && event.offset >= kDataOffset;
+    });
+    require(first_apply != events.end(), "found first main data write for replay witness");
+    const auto apply_ordinal = static_cast<std::size_t>(first_apply - events.begin());
+
+    copy_pair(seed, path);
+    Trace returned;
+    returned.target = apply_ordinal;
+    returned.action = Action::prefix_io;
+    returned.prefix = 9;
+    run_page_images(path, returned);
+    require(returned.fired && same(raw_snapshot(path), Snapshot{2, target}) &&
+                std::filesystem::file_size(wal_path(path)) == 0,
+            "complete WAL replays exact target after partial returned main write");
+
+    copy_pair(seed, path);
+    stop_child(executable, "page-images", path, "", apply_ordinal, Action::prefix_stop, 9);
+    require(same(raw_snapshot(path), Snapshot{2, target}) && std::filesystem::file_size(wal_path(path)) == 0,
+            "complete WAL replays exact target after partial main process cut");
+    std::cout << "Same-extent page images passed: two frames, zero-frame no-op, pre-arm preservation, "
+                 "one returned partial write and one partial-write process cut\n";
+}
+
 constexpr std::size_t kBudgetRows = 128;
 constexpr std::size_t kBudgetTextBytes = 4 * 1024 * 1024;
 constexpr std::size_t kBudgetRowTextBytes = kBudgetTextBytes / kBudgetRows;
@@ -903,6 +1022,8 @@ int child_main(int argc, char** argv) {
     const std::filesystem::path path(argv[3]);
     if (std::string_view(argv[2]) == "recovery") {
         run_recovery(path, trace);
+    } else if (std::string_view(argv[2]) == "page-images") {
+        run_page_images(path, trace);
     } else {
         Scenario scenario;
         scenario.database = std::string_view(argv[4]) == "database";
@@ -946,6 +1067,7 @@ int main(int argc, char** argv) {
         degraded_root_cuts(scratch);
         recovery_campaign(executable, scratch, large, counts);
         raw_write_budgets(scratch);
+        same_extent_page_images_faults(executable, scratch);
         sql_write_budget(scratch);
         std::cout << "Fault campaign passed: returned_errors=" << counts.returned
                   << ", process_cuts=" << counts.stopped << ", sampled_prefix_cases=" << counts.prefixes

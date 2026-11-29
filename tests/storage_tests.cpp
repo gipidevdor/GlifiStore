@@ -22,6 +22,7 @@ namespace {
 using glifistore::ErrorCode;
 using glifistore::storage::Snapshot;
 using glifistore::storage::SnapshotFile;
+using glifistore::storage::SnapshotPageUpdate;
 using glifistore::storage::SnapshotPatch;
 constexpr std::uint64_t kPageBytes = 16384;
 constexpr std::size_t kWalHeaderBytes = 128;
@@ -586,6 +587,108 @@ void fixed_commit_matches_full_payload(const Scratch& scratch) {
     require(recovered.generation == 4 && recovered.payload == target, "fixed patch checkpoint reopens");
 }
 
+void page_images_match_full_payload(const Scratch& scratch) {
+    const auto path = scratch.path("same-extent-pages");
+    const auto reference_path = scratch.path("same-extent-reference");
+    auto file = take(SnapshotFile::open(path));
+    const auto empty = take(file->layout());
+    require(empty.generation == 0 && empty.payload_bytes == 0, "new snapshot layout is empty");
+
+    std::vector<std::byte> original(4 * kPageBytes + 11);
+    for (std::size_t index = 0; index < original.size(); ++index) {
+        original[index] = static_cast<std::byte>((index * 13 + index / 31) & 255U);
+    }
+    success(file->commit(original, 1));
+    const auto prior = read_file(path);
+    write_file(reference_path, prior);
+    auto reference = take(SnapshotFile::open(reference_path));
+
+    using Image = std::array<std::byte, kPageBytes>;
+    Image first{};
+    Image second{};
+    Image unchanged{};
+    Image last{};
+    for (const auto& [page, output] : std::array{std::pair{0U, &first}, std::pair{1U, &second},
+                                                 std::pair{3U, &unchanged}, std::pair{4U, &last}}) {
+        output->fill(std::byte{0xf5});
+        success(file->read_page(page, 1, *output));
+        const auto offset = page * kPageBytes;
+        const auto bytes = std::min<std::size_t>(kPageBytes, original.size() - offset);
+        require(
+            std::ranges::equal(std::span(*output).first(bytes), std::span(original).subspan(offset, bytes)) &&
+                std::ranges::all_of(std::span(*output).subspan(bytes),
+                                    [](auto byte) { return byte == std::byte{}; }),
+            "page read produces exact logical data and canonical padding");
+    }
+
+    Image destination{};
+    destination.fill(std::byte{0xf5});
+    const auto sentinel = destination;
+    const auto rejected_read = [&](std::uint64_t page, std::uint64_t gen, std::span<std::byte> output,
+                                   ErrorCode code) {
+        const auto result = file->read_page(page, gen, output);
+        require(!result && result.error().code == code && destination == sentinel,
+                "page read rejection leaves the destination untouched");
+    };
+    rejected_read(0, 0, destination, ErrorCode::conflict);
+    rejected_read(5, 1, destination, ErrorCode::invalid_argument);
+    rejected_read(0, 1, std::span(destination).first(kPageBytes - 1), ErrorCode::invalid_argument);
+
+    first.back() ^= std::byte{0x11};
+    second.front() ^= std::byte{0x20};
+    last[10] ^= std::byte{0x34};
+    const std::array updates{SnapshotPageUpdate{0, first}, SnapshotPageUpdate{1, second},
+                             SnapshotPageUpdate{3, unchanged}, SnapshotPageUpdate{4, last}};
+    const auto reject = [&](std::span<const SnapshotPageUpdate> batch, std::uint64_t generation,
+                            ErrorCode code) {
+        const auto result = file->commit_page_images(batch, generation);
+        const auto layout = take(file->layout());
+        require(!result && result.error().code == code && layout.generation == 1 &&
+                    layout.payload_bytes == original.size() && take(file->read()).payload == original &&
+                    read_file(path) == prior && read_file(wal_path(path)).empty(),
+                "rejected images preserve the cache and both files");
+    };
+    reject(updates, 3, ErrorCode::conflict);
+    reject({}, 2, ErrorCode::invalid_argument);
+    const std::array duplicate{updates[0], updates[0]};
+    reject(duplicate, 2, ErrorCode::invalid_argument);
+    const std::array unordered{updates[1], updates[0]};
+    reject(unordered, 2, ErrorCode::invalid_argument);
+    const std::array bad_id{updates[0], SnapshotPageUpdate{5, last}};
+    reject(bad_id, 2, ErrorCode::invalid_argument);
+    const std::array bad_size{SnapshotPageUpdate{0, std::span(first).first(kPageBytes - 1)}};
+    reject(bad_size, 2, ErrorCode::invalid_argument);
+    last.back() = std::byte{1};
+    reject(updates, 2, ErrorCode::invalid_argument);
+    last.back() = std::byte{0};
+
+    auto target = original;
+    for (const auto& update : updates) {
+        const auto offset = update.index * kPageBytes;
+        std::ranges::copy(update.bytes.first(std::min<std::size_t>(kPageBytes, target.size() - offset)),
+                          std::span(target).subspan(offset).begin());
+    }
+    const auto verify = [&](std::uint64_t generation) {
+        success(reference->commit_owned(Snapshot{generation, target}));
+        const auto raw = read_file(path);
+        const auto observed = take(file->read());
+        require(load(raw, 40, 4) == checksum(target) && raw == read_file(reference_path) &&
+                    observed.generation == generation && observed.payload == target &&
+                    read_file(wal_path(path)).empty(),
+                "sparse page checkpoint and checksum equal the complete encoder");
+    };
+
+    success(file->commit_page_images(updates, 2));
+    verify(2);
+    rejected_read(0, 1, destination, ErrorCode::conflict);
+    success(file->commit_page_images(updates, 3));
+    verify(3);
+    file.reset();
+    file = take(SnapshotFile::open(path));
+    require(take(file->layout()).generation == 3 && take(file->read()).payload == target,
+            "same-extent result reopens through the existing v2 recovery authority");
+}
+
 void reconstruct_before_replay_and_old_crc(const Scratch& scratch) {
     const auto path = scratch.path("partial-main-replay");
     std::vector<std::byte> old_payload(2 * kPageBytes, std::byte{0x42});
@@ -777,6 +880,7 @@ int main() {
         incremental_pages_and_retained_tail(scratch);
         owned_commit_preserves_input_and_canonical_padding(scratch);
         fixed_commit_matches_full_payload(scratch);
+        page_images_match_full_payload(scratch);
         reconstruct_before_replay_and_old_crc(scratch);
         invalid_sparse_wal_never_mutates_main(scratch);
         current_root_admission_preserves_user_files(scratch);
