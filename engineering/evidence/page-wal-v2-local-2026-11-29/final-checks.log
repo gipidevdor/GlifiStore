@@ -1,10 +1,14 @@
-Reconstructed frozen tree 16642d099f462d4bfc014e2c9213b0a73c17e512 from tested-source.patch.
-Frozen worktree 54b5bbd has no tracked changes.
-Verified 92 frozen source hashes.
-/tmp/glifistore-publish-wal.GX9kWNB8/tsan-tests.log:100% tests passed out of 5
-/tmp/glifistore-publish-wal.GX9kWNB8/asan-tests.log:100% tests passed out of 26
--- Installed-package smoke test passed; temporary workspace removed
--- Checked 60 native source files with clang-format 21.1.8 (write)
--- Checked 60 native source files with clang-format 21.1.8 (check)
 Assurance metadata valid; all release gates remain open
-Verified contract digests for the scoped delivery.
+Frozen source hashes matched and tracked source remained clean.
+Frozen-source patch reproduced tree 16642d099f462d4bfc014e2c9213b0a73c17e512.
+src/storage/snapshot_file.cpp: OK
+include/glifistore/storage/snapshot_file.hpp: OK
+src/platform/posix_file.hpp: OK
+src/platform/target.hpp: OK
+tests/storage_tests.cpp: OK
+tests/fault_tests.cpp: OK
+tests/vfs_tests.cpp: OK
+tests/macos_sync_tests.cpp: OK
+fuzzing/snapshot_file.cpp: OK
+45 delivered benchmark samples: zero main growth and zero resident WAL.
+Current tracked diff whitespace passed.

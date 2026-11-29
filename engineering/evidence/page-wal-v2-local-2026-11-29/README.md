@@ -140,3 +140,13 @@ Recoverable allocation exceptions are not yet uniformly translated throughout
 the entire engine. Integrity inventories [SHA256SUMS](SHA256SUMS) and
 [CONTRACT_SHA256SUMS](CONTRACT_SHA256SUMS) protect retained artifacts/final reports;
 they are separate from the frozen code identity.
+
+`report-project.json` and `report-status.md` capture the post-run ledger separately.
+An early current-workspace metadata check encountered a still-missing document
+from parallel work ([transient log](metadata-first-transient.log)); the later
+[current check](current-metadata.log) passed after that work supplied its file.
+This was separate from the clean frozen campaign's metadata check.
+
+[Cleanup](cleanup.log) removed 66,620 KiB (about 65.1 MiB) of owned detached
+worktree/build/cache allocation. The verification ref, reconstructing patch,
+final file corpus and evidence remain; other worktrees and dependencies were kept.

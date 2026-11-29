@@ -1,0 +1,78 @@
+# Assurance status
+
+Generated from `engineering/project.json` by the C++23 assurance tool.
+Metadata consistency is not proof of correctness or release acceptance.
+
+GlifiStore is an architectural prototype. Certification: none. DAL: unassigned.
+
+## Requirements
+
+| ID | Requirement | Status |
+| --- | --- | --- |
+| GFS-SQLITE-001 | SQLite capacity and measured performance baseline with fivefold stretch targets | planned |
+| GFS-SQLITE-WIDE-001 | Bounded 10000-column schemas with checked codec and reopen behavior | implemented |
+| GFS-SQLITE-BENCH-001 | Optional paired C++23 SQLite comparison with exact result and configuration checks | implemented |
+| GFS-PAGE-WAL-001 | Changed-page redo persistence with fixed logical addresses | locally_verified |
+| GFS-MACOS-SYNC-001 | Required macOS full file synchronization request without weaker fallback | locally_verified |
+| GFS-FILE-FUZZ-001 | Bounded complete main/WAL file-pair fuzzing | locally_verified |
+| GFS-PLATFORM-001 | macOS-first optimization with statically selected native adapters | locally_verified |
+| GFS-FAULT-001 | Bounded native VFS commit and recovery interruption campaign | locally_verified |
+| GFS-BENCH-COMMIT-001 | Bounded measured complete-snapshot commit cost | locally_verified |
+| GFS-MODEL-001 | Source-derived component models and prior specification obligations | implemented |
+| GFS-VERIFY-001 | Efficient layered native verification with bounded extended campaigns | locally_verified |
+| GFS-FOUNDATION-001 | Checked codecs, bounded arena and vector-view primitives | locally_verified |
+| GFS-SCALAR-001 | Standalone exact decimal and bounded Gregorian UTC values | locally_verified |
+| GFS-PAGER-001 | Independent bounded pager and pinned LRU buffer pool | locally_verified |
+| GFS-ARCH-001 | Shared prototype catalog and commit authority | locally_verified |
+| GFS-SQL-001 | Bounded SQL subset and explicit unsupported syntax | locally_verified |
+| GFS-GRAMMAR-001 | Bounded EBNF analysis and generated C++ metadata | locally_verified |
+| GFS-CLI-001 | Bounded CLI input and explicit transaction sessions | locally_verified |
+| GFS-TX-001 | Prototype snapshots, atomic statements and bounded commit outcomes | locally_verified |
+| GFS-STORAGE-001 | Experimental LE snapshot/WAL codec and deterministic recovery cases | locally_verified |
+| GFS-HTAP-001 | Manual row-delta/immutable-column snapshot visibility | locally_verified |
+| GFS-CPP-POLICY-001 | Mandatory C++23 source rules and scoped deterministic policy checks | locally_verified |
+| GFS-CONC-PUB-001 | Bounded immutable publication with native atomic metadata and shared snapshot lifetime | locally_verified |
+| GFS-CONC-QUEUE-001 | Bounded single-producer/single-consumer move-only ownership transfer | locally_verified |
+| GFS-PARALLEL-001 | Bounded C++23 executor shared by SELECT and consolidation | locally_verified |
+| GFS-MOVE-001 | Const snapshot reads and explicit private-data ownership transfer | locally_verified |
+| GFS-PERF-RSS-001 | Borrowed SELECT and payload-free catalog validation with measured peak RSS | locally_verified |
+| GFS-OPT-001 | Measured optimizer, indexes and portable SIMD execution | planned |
+| GFS-MACOS-001 | Complete functional relational HTAP product on macOS | planned |
+| GFS-REPO-001 | Contributor guidance and reproducible installed-package verification | locally_verified |
+| GFS-SQLSTANDARD-001 | SQL:2023 Core and explicitly selected optional conformance | planned |
+| GFS-DETERMINISM-001 | Reproducible generation/builds and controlled verification replay | planned |
+| GFS-ISO-GRAMMAR-001 | Pinned official SQL/Foundation grammar provenance and structural audit | locally_verified |
+| GFS-ASSURE-001 | C++23 traceability metadata validation and scoped evidence | locally_verified |
+
+## Gates
+
+| ID | Gate | Status |
+| --- | --- | --- |
+| GFS-GATE-FOUNDATION | Verified integrated foundation, including transactional pager integration | open |
+| GFS-GATE-SQL-CONFORMANCE | Verified SQL:2023 Core and declared optional feature conformance | open |
+| GFS-GATE-MACOS-COMPLETE | Complete functional relational HTAP product on macOS | open |
+| GFS-GATE-RELEASE | Release acceptance and qualified claims | open |
+
+## Open hazards
+
+- **GFS-HAZ-001** Acknowledged commit lost or recovered inconsistently: Physical power-loss, disk-full, partial I/O and all crash boundaries are not qualified; the standalone mutable pager is not integrated with SQL transaction WAL.
+- **GFS-HAZ-002** Consolidation duplicates rows or invalidates active snapshots: Large concurrent consolidation and per-record MVCC lifetime campaigns remain open.
+- **GFS-HAZ-003** Unbounded work or incorrect SQL result on adversarial input: Differential SQL, fuzz, malformed persistence and allocation fault campaigns remain incomplete.
+- **GFS-HAZ-004** Prototype evidence mistaken for certification or complete functionality: Independent verification, tool qualification, structural coverage and full product acceptance remain open.
+- **GFS-HAZ-005** Concurrent publication or worker lifetime error corrupts ownership or exposes partial state: Exhaustive weak-memory/reclamation schedules, thread-safety misuse, aggregate retention, allocation faults and a complete platform race-detector campaign remain open. Native metadata progress does not establish whole-operation lock freedom.
+
+## Evidence
+
+- **GFS-EVID-PAGE-WAL-V2-20261129** passed on macOS 27.2.1 (26B131) arm64; Apple M4; APFS SSD; Apple Clang 21/SDK 27.2; LLVM 23 analyzer/fuzzer; C++23; CMake 4.5.0; Ninja 1.13.2; [record](../engineering/evidence/page-wal-v2-local-2026-11-29/README.md).
+- **GFS-EVID-EXPRESSION-CATALOG-20261129** passed on macOS 27.2.1 (26B131) arm64; Apple M4; Apple Clang 21.0.0; C++23; matched native Release and separate sanitizer configurations; [record](../engineering/evidence/expression-catalog-local-2026-11-29/README.md).
+- **GFS-EVID-LOW-RSS-20261129** passed on macOS 27.2.1 (26B131) arm64; Apple M4; Apple Clang 21.0.0; C++23; CMake 4.5.0; matched Release and separate sanitizer configurations; [record](../engineering/evidence/low-rss-native-2026-11-29/README.md).
+- **GFS-EVID-PARALLEL-ENGINE-20261129** passed on macOS 27.2.1 (26B131) arm64; Apple M4; Apple Clang 21.0.0; C++23; CMake 4.5.0; ASan/UBSan, TSan and native Release; [record](../engineering/evidence/parallel-engine-local-2026-11-29/README.md).
+- **GFS-EVID-MACOS-PLATFORM-20261129** passed on macOS 27.2.1 (26B131) arm64; Apple M4; Apple Clang 21.0.0; SDK27.2; C++23; CMake 4.5.0; Ninja 1.13.2; LLVM23 analyzer; [record](../engineering/evidence/macos-platform-local-2026-11-29/README.md).
+- **GFS-EVID-SNAPSHOT-FAULT-20261129** passed on macOS 27.2.1 (26B131) arm64; Apple M4; 16 GiB; APFS SSD; Apple Clang 21.0.0; LLVM23 for fuzz/analyzer; C++23; CMake 4.5.0; Ninja 1.13.2; [record](../engineering/evidence/snapshot-fault-local-2026-11-29/README.md).
+- **GFS-EVID-ROADMAP-20261129** passed on macOS 27.2.1 (26B131) arm64; Apple Clang 21.0.0; C++23; CMake 4.5.0; Ninja 1.13.2; Debug with ASan/UBSan and separate TSan; [record](../engineering/evidence/roadmap-increment-2026-11-29/README.md).
+- **GFS-EVID-VERIFY-MODELS-20261129** passed on macOS 27.2.1 arm64; native Apple clang 21.0.0; LLVM23 clang-tidy and complete fuzz compiler/runtime; C++23; CMake4.5.0; Ninja; [record](../engineering/evidence/verification-models-local-2026-11-29/README.md).
+- **GFS-EVID-CPP23-CONCURRENCY-20261129** passed on macOS 27.2.1 arm64; Apple clang 21.0.0; C++23; CMake 4.5.0; Ninja Debug; separate ASan/UBSan and TSan; [record](../engineering/evidence/cpp23-concurrency-local-2026-11-29/README.md).
+- **GFS-EVID-REPO-20261129** passed on macOS 27.2.1 (26B131) arm64; Apple clang 21.0.0; C++23; CMake 4.5.0; Unix Makefiles; sanitizer Debug and Release; [record](../engineering/evidence/repository-foundation-2026-11-29/README.md).
+- **GFS-EVID-MACOS-FIRST-20261129** failed on macOS 27.2.1 (26B131) arm64; Apple clang 21.0.0; C++23; CMake 4.5.0; Ninja Debug; ASan+UBSan; [record](../engineering/evidence/macos-local-2026-11-29/tests-first.log).
+- **GFS-EVID-MACOS-20261129** passed on macOS 27.2.1 (26B131) arm64; Apple clang 21.0.0; C++23; CMake 4.5.0; Ninja Debug; ASan+UBSan; [record](../engineering/evidence/macos-local-2026-11-29/README.md).
+- **GFS-EVID-ISO-GRAMMAR-20261129** passed on macOS 27.2.1 arm64; Apple clang 21.0.0; C++23; CMake 4.5.0; Ninja Debug; ASan+UBSan; [record](../engineering/evidence/sql-grammar-local-2026-11-29/README.md).

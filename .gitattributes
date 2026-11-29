@@ -31,3 +31,8 @@ engineering/evidence/snapshot-fault-local-2026-11-29/coverage/coverage-*.txt -wh
 engineering/evidence/macos-platform-local-2026-11-29/*.log -whitespace
 engineering/evidence/macos-platform-local-2026-11-29/coverage/environment.log -whitespace
 engineering/evidence/macos-platform-local-2026-11-29/coverage/coverage-*.txt -whitespace
+engineering/evidence/page-wal-v2-local-2026-11-29/*.log -whitespace
+engineering/evidence/page-wal-v2-local-2026-11-29/coverage/coverage-*.txt -whitespace
+engineering/evidence/page-wal-v2-local-2026-11-29/coverage/environment.log -whitespace
+engineering/evidence/page-wal-v2-local-2026-11-29/tested-source.patch -whitespace
+engineering/evidence/page-wal-v2-local-2026-11-29/fuzz-corpus/** -text -diff
