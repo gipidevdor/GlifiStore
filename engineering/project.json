@@ -45,49 +45,49 @@
       "tests": ["tests/concurrent_writer_tests.cpp", "tests/concurrent_writer_fault_tests.cpp", "tests/engine_tests.cpp", "tests/fault_tests.cpp"],
       "evidence": ["GFS-EVID-CONCURRENT-SQL-20261129", "GFS-EVID-FIXED-POINT-20261129", "GFS-EVID-APPEND-SYNC-20261129", "GFS-EVID-ROW-BLOCKS-20261129"],
       "verification_scope": "Local macOS ASan/UBSan and separate TSan verification of same-snapshot disjoint writers, same-table and read dependency conflicts, bounded observation/global admission, old snapshots, reopen, 4x12 threaded commits and 52 returned-error recovery cases across stale/unchanged-generation paths. Table revision bytes are not persisted. The point campaign verified complete encoding for a staged update when a disjoint commit moved encoded offsets. The append regression commits a stale disjoint-table merge, verifies reopened rows and preserves the candidate when a merged catalog exceeds the table bound. Shared delta blocks keep inherited row values immutable while disjoint writers merge tables.",
-      "residual_risk": "Table-level conflicts still include distinct rows. Commit encoding, WAL I/O and publication remain serialized; per-record MVCC, group commit, exhaustive schedules, allocation faults and a matched SQLite performance comparison remain open."
+      "residual_risk": "Table-level conflicts still include distinct rows. Commit encoding, WAL I/O and publication remain serialized; per-record MVCC, group commit, exhaustive schedules, allocation faults and a matched reference engine performance comparison remain open."
     },
     {
       "id": "GFS-SQL-VERIFY-001",
-      "title": "Bounded owned SLT runner, selected SQLite test cases and optional independent reference",
+      "title": "Bounded owned SLT runner, selected public-domain SQL test cases and optional independent reference",
       "status": "locally_verified",
       "authority": ["docs/spec/models/sql-logic-tests.md", "docs/development/sql-logic-testing.md", "docs/spec/sql-conformance.md"],
       "implementation": ["tools/sqllogictest/main.cpp", "cmake/SqlLogicTests.cmake", "cmake/VerifySqlLogicCorpus.cmake", "tests/sql_logic/manifest.json"],
       "tests": ["tools/sqllogictest/main.cpp", "tests/sql_logic/common/glifistore-common.slt", "tests/sql_logic/common/sqlite-expr.slt", "tests/sql_logic/common/sqlite-select.slt", "tests/sql_logic/common/sqlite-select2.slt", "tests/sql_logic/common/sqlite-null.slt", "tests/sql_logic/glifistore/contracts.slt"],
       "evidence": ["GFS-EVID-CONCURRENT-SQL-20261129"],
-      "verification_scope": "Local owned runner self-tests, pinned corpus integrity and 264 records/157 query assertions passed; common149 queries per engine pass against SQLite3.54.1 with zero skips. Eight SQL logic checks pass with SQLite OFF and no SQLite binary dependency; the requested-reference SDK resource-API negative probe rejects clearly.",
-      "residual_risk": "Selected corpus only. SLT canonical real/text formatting loses distinctions, SQLite dialect does not override SQL:2023, and SQL logic does not establish concurrency, recovery, performance or structural coverage. TH3/dbsqlfuzz and the original SLT C runner are not imported."
+      "verification_scope": "Local owned runner self-tests, pinned corpus integrity and 264 records/157 query assertions passed; common149 queries per engine pass against the reference engine at version 3.54.1 with zero skips. Eight SQL logic checks pass with the optional reference disabled and no reference engine binary dependency; the requested-reference SDK resource-API negative probe rejects clearly.",
+      "residual_risk": "Selected corpus only. SLT canonical real/text formatting loses distinctions, reference engine dialect does not override SQL:2023, and SQL logic does not establish concurrency, recovery, performance or structural coverage. TH3/dbsqlfuzz and the original SLT C runner are not imported."
     },
     {
-      "id": "GFS-SQLITE-001",
-      "title": "SQLite capacity and measured performance baseline with fivefold stretch targets",
+      "id": "GFS-REFERENCE-001",
+      "title": "Capacity and measured performance baseline with fivefold stretch targets",
       "status": "planned",
-      "authority": ["docs/spec/sqlite-baseline.md", "docs/adr/0010-sqlite-capacity-performance-target.md", "docs/roadmap.md"],
+      "authority": ["docs/spec/capacity-performance-targets.md", "docs/adr/0010-capacity-performance-target.md", "docs/roadmap.md"],
       "implementation": [],
       "tests": [],
       "evidence": [],
-      "residual_risk": "Current whole-catalog row/cell/text/snapshot limits remain below SQLite; paged ownership, overflow values, streaming execution and complete fair workload acceptance remain open."
+      "residual_risk": "Current whole-catalog row/cell/text/snapshot limits remain below reference engine; paged ownership, overflow values, streaming execution and complete fair workload acceptance remain open."
     },
     {
-      "id": "GFS-SQLITE-WIDE-001",
+      "id": "GFS-REFERENCE-WIDE-001",
       "title": "Bounded 10000-column schemas with checked codec and reopen behavior",
       "status": "locally_verified",
-      "authority": ["docs/adr/0011-wide-column-capacity.md", "docs/spec/models/sqlite-column-capacity.md"],
+      "authority": ["docs/adr/0011-wide-column-capacity.md", "docs/spec/models/wide-column-capacity.md"],
       "implementation": ["src/core/state.hpp", "src/parser/parser.cpp", "src/execution/executor.cpp", "src/catalog/catalog_codec.cpp"],
       "tests": ["tests/capacity_tests.cpp"],
-      "evidence": ["GFS-EVID-SQLITE-20261129"],
+      "evidence": ["GFS-EVID-REFERENCE-20261129"],
       "verification_scope": "Frozen-source macOS ASan/UBSan and Release tests of exact/excess schema width, sparse rows, wide SELECT lookup, ordering, codec bounds and persistent reopen.",
-      "residual_risk": "Schema/sparse-row width alone is five times SQLite's default; the 8192-expression bound, configurable SQLite maximum and all other global limits remain separate. Old readers reject wider schemas; ordering and mutation lookup retain scaling gaps."
+      "residual_risk": "Schema/sparse-row width alone is five times the reference profile default; the 8192-expression bound, configurable reference engine maximum and all other global limits remain separate. Old readers reject wider schemas; ordering and mutation lookup retain scaling gaps."
     },
     {
-      "id": "GFS-SQLITE-BENCH-001",
-      "title": "Optional paired C++23 SQLite comparison with exact result and configuration checks",
+      "id": "GFS-REFERENCE-BENCH-001",
+      "title": "Optional paired C++23 reference engine comparison with exact result and configuration checks",
       "status": "locally_verified",
-      "authority": ["docs/spec/models/sqlite-comparison.md", "docs/development/sqlite-comparison.md"],
+      "authority": ["docs/spec/models/reference-comparison.md", "docs/development/reference-comparison.md"],
       "implementation": ["benchmarks/sqlite_comparison.cpp", "cmake/SQLiteComparison.cmake"],
       "tests": ["benchmarks/sqlite_comparison.cpp", "cmake/SQLiteComparison.cmake"],
-      "evidence": ["GFS-EVID-SQLITE-20261129", "GFS-EVID-FIXED-POINT-20261129", "GFS-EVID-APPEND-SYNC-20261129", "GFS-EVID-ROW-BLOCKS-20261129"],
-      "verification_scope": "Paired memory/file integer oracles, invalid arguments, setup rejection, scratch ownership, installed-package isolation and optimized raw samples at 1000/10000 rows on one macOS host. The paired point workload separately times statement prepare, commit and SQLite checkpoint, and checks every row after reopen. The append and sync campaign compares the same tool before and after the changes, with bulk inserts and staged point commits on file and the memory insertion control.",
+      "evidence": ["GFS-EVID-REFERENCE-20261129", "GFS-EVID-FIXED-POINT-20261129", "GFS-EVID-APPEND-SYNC-20261129", "GFS-EVID-ROW-BLOCKS-20261129"],
+      "verification_scope": "Paired memory/file integer oracles, invalid arguments, setup rejection, scratch ownership, installed-package isolation and optimized raw samples at 1000/10000 rows on one macOS host. The paired point workload separately times statement prepare, commit and reference engine checkpoint, and checks every row after reopen. The append and sync campaign compares the same tool before and after the changes, with bulk inserts and staged point commits on file and the memory insertion control.",
       "residual_risk": "Initial bounded bulk insert and aggregate latency cases only; no full SQL, capacity, memory, concurrency, tail-latency or physical durability equivalence is established."
     },
     {
@@ -154,7 +154,7 @@
       "tests": ["benchmarks/commit_cost.cpp"],
       "evidence": ["GFS-EVID-SNAPSHOT-FAULT-20261129"],
       "verification_scope": "Argument/statistic self-tests and 45 optimized raw/staged-commit/execute samples across five bounded sizes passed, plus a six-sample smoke run. Reopen oracles, CSV delivery and owned scratch cleanup passed; raw samples retain observed latency, encoded payload size and aligned main-file growth.",
-      "residual_risk": "Three samples provide descriptive values, not quantiles, confidence intervals, device traffic, cold-cache or steady-state performance. No SQLite speedup, delta design, automatic crossover threshold or hardware durability is established."
+      "residual_risk": "Three samples provide descriptive values, not quantiles, confidence intervals, device traffic, cold-cache or steady-state performance. No reference engine speedup, delta design, automatic crossover threshold or hardware durability is established."
     },
     {
       "id": "GFS-MODEL-001",
@@ -478,11 +478,11 @@
   ],
   "gates": [
     {
-      "id": "GFS-GATE-SQLITE-BASELINE",
-      "title": "SQLite capacity and declared-workload performance acceptance",
+      "id": "GFS-GATE-REFERENCE-BASELINE",
+      "title": "Capacity and declared-workload performance acceptance",
       "status": "open",
-      "requirements": ["GFS-SQLITE-001", "GFS-SQLITE-WIDE-001", "GFS-SQLITE-BENCH-001"],
-      "evidence": ["GFS-EVID-SQLITE-20261129"]
+      "requirements": ["GFS-REFERENCE-001", "GFS-REFERENCE-WIDE-001", "GFS-REFERENCE-BENCH-001"],
+      "evidence": ["GFS-EVID-REFERENCE-20261129"]
     },
     {
       "id": "GFS-GATE-FOUNDATION",
@@ -502,14 +502,14 @@
       "id": "GFS-GATE-MACOS-COMPLETE",
       "title": "Complete functional relational HTAP product on macOS",
       "status": "open",
-      "requirements": ["GFS-INDEX-PAGES-001", "GFS-COLUMN-STATS-001", "GFS-MACOS-001", "GFS-PLATFORM-001", "GFS-OPT-001", "GFS-HTAP-001", "GFS-STORAGE-001", "GFS-TX-001", "GFS-SQLSTANDARD-001", "GFS-DETERMINISM-001", "GFS-CONC-PUB-001", "GFS-CONC-QUEUE-001", "GFS-PARALLEL-001", "GFS-MOVE-001", "GFS-SQLITE-001"],
+      "requirements": ["GFS-INDEX-PAGES-001", "GFS-COLUMN-STATS-001", "GFS-MACOS-001", "GFS-PLATFORM-001", "GFS-OPT-001", "GFS-HTAP-001", "GFS-STORAGE-001", "GFS-TX-001", "GFS-SQLSTANDARD-001", "GFS-DETERMINISM-001", "GFS-CONC-PUB-001", "GFS-CONC-QUEUE-001", "GFS-PARALLEL-001", "GFS-MOVE-001", "GFS-REFERENCE-001"],
       "evidence": []
     },
     {
       "id": "GFS-GATE-RELEASE",
       "title": "Release acceptance and qualified claims",
       "status": "open",
-      "requirements": ["GFS-MACOS-001", "GFS-PLATFORM-001", "GFS-ASSURE-001", "GFS-CPP-POLICY-001", "GFS-VERIFY-001", "GFS-MODEL-001", "GFS-CLI-001", "GFS-SQLITE-001"],
+      "requirements": ["GFS-MACOS-001", "GFS-PLATFORM-001", "GFS-ASSURE-001", "GFS-CPP-POLICY-001", "GFS-VERIFY-001", "GFS-MODEL-001", "GFS-CLI-001", "GFS-REFERENCE-001"],
       "evidence": []
     }
   ],
@@ -535,7 +535,7 @@
     {
       "id": "GFS-EVID-ROW-BLOCKS-20261129",
       "path": "engineering/evidence/row-blocks-local-2026-11-29/README.md",
-      "platform": "macOS 27.2.1 (26B131) arm64, Apple M4, APFS, Apple Clang 21.0.0, C++23, SQLite 3.54.1",
+      "platform": "macOS 27.2.1 (26B131) arm64, Apple M4, APFS, Apple Clang 21.0.0, C++23, reference engine 3.54.1",
       "command": "Paired Release point updates and bulk inserts with 100 verified engine samples, separate native ASan/UBSan and TSan, installed CMake consumer",
       "scope": "local",
       "result": "passed",
@@ -553,20 +553,20 @@
     {
       "id": "GFS-EVID-APPEND-SYNC-20261129",
       "path": "engineering/evidence/append-sync-local-2026-11-29/README.md",
-      "platform": "macOS 27.2.1 (26B131) arm64; Apple M4; APFS; Apple Clang 21.0.0; C++23; SQLite 3.54.1",
-      "command": "Paired Release glifistore_sqlite_comparison for bulk inserts and point updates, native Debug ASan/UBSan and TSan, and installed CMake consumer",
+      "platform": "macOS 27.2.1 (26B131) arm64; Apple M4; APFS; Apple Clang 21.0.0; C++23; reference engine 3.54.1",
+      "command": "Paired Release paired comparison executable for bulk inserts and point updates, native Debug ASan/UBSan and TSan, and installed CMake consumer",
       "scope": "local",
       "result": "passed",
-      "note": "Source 3e53d45320e32839f27509df48c1b9f1b4a729cc passed 45 ASan/UBSan tests, six TSan checks and the installed consumer. At 50000 rows, file bulk insert fell 615.573 to 49.942 ms, with paired SQLite at 29.013 ms. Point commit fell 19.708 to 15.750 ms with four logical sync requests. The fault campaign verified exact replay and sole-root preservation. Raw observations are archived at published fc6fe3610fe4b1248f47fc7506186d3fe24a884e."
+      "note": "Source 3e53d45320e32839f27509df48c1b9f1b4a729cc passed 45 ASan/UBSan tests, six TSan checks and the installed consumer. At 50000 rows, file bulk insert fell 615.573 to 49.942 ms, with paired reference engine at 29.013 ms. Point commit fell 19.708 to 15.750 ms with four logical sync requests. The fault campaign verified exact replay and sole-root preservation. Raw observations are archived at published fc6fe3610fe4b1248f47fc7506186d3fe24a884e."
     },
     {
       "id": "GFS-EVID-FIXED-POINT-20261129",
       "path": "engineering/evidence/fixed-width-point-local-2026-11-29/README.md",
-      "platform": "macOS 27.2.1 (26B131) arm64; Apple M4; APFS; Apple Clang 21.0.0; C++23; SQLite 3.54.1",
-      "command": "Paired glifistore_sqlite_comparison point-update at 1000, 10000 and 50000 rows with five samples per engine for each build, plus native ASan/UBSan, TSan and installed consumer",
+      "platform": "macOS 27.2.1 (26B131) arm64; Apple M4; APFS; Apple Clang 21.0.0; C++23; reference engine 3.54.1",
+      "command": "Paired paired comparison executable point-update at 1000, 10000 and 50000 rows with five samples per engine for each build, plus native ASan/UBSan, TSan and installed consumer",
       "scope": "local",
       "result": "passed",
-      "note": "Source 1cbde2d38b59eb5e29f00a00e1084349aeae0c00 passed 45 ASan/UBSan tests, six TSan checks and the installed CMake consumer. Exact fixed-width WAL recovery after a main apply fault matched complete encoding. On the 50000-row fixture, staged prepare fell 12.372 to 1.185 ms and commit fell 25.253 to 19.738 ms. The matched SQLite commit plus checkpoint was 11.947 ms. Whole-process RSS combines both engines. Raw observations are archived at published 4b10974a105732bb0248c6c1b53dd476e1778107."
+      "note": "Source 1cbde2d38b59eb5e29f00a00e1084349aeae0c00 passed 45 ASan/UBSan tests, six TSan checks and the installed CMake consumer. Exact fixed-width WAL recovery after a main apply fault matched complete encoding. On the 50000-row fixture, staged prepare fell 12.372 to 1.185 ms and commit fell 25.253 to 19.738 ms. The matched reference engine commit plus checkpoint was 11.947 ms. Whole-process RSS combines both engines. Raw observations are archived at published 4b10974a105732bb0248c6c1b53dd476e1778107."
     },
     {
       "id": "GFS-EVID-SNAPSHOT-PREP-20261129",
@@ -578,10 +578,10 @@
       "note": "Source d78ca535989ed6da9076a8bddff47459ad1be810 passed 37 ASan/UBSan tests, six TSan checks and the installed CMake consumer. Verified 750 latency samples and ten whole-process peak-RSS observations. Median latency fell 44.5–49.5% at 4 MiB, and median whole-process peak RSS rose 3.22 MiB on this fixture. The original raw data and summary are archived in immutable published fefd7fd."
     },
     {
-      "id": "GFS-EVID-SQLITE-20261129",
-      "path": "engineering/evidence/sqlite-baseline-local-2026-11-29/README.md",
-      "platform": "macOS 27.2.1 (26B131) arm64; Apple M4; 16 GiB; APFS SSD; Apple Clang 21/SDK 27.2; C++23; CMake 4.5.0; Ninja; SQLite 3.54.0",
-      "command": "ctest --test-dir source/build --output-on-failure --parallel 2 --no-tests=error; glifistore_sqlite_comparison --rows 1000/10000 --samples 5 --mode memory/file",
+      "id": "GFS-EVID-REFERENCE-20261129",
+      "path": "engineering/evidence/reference-baseline-local-2026-11-29/README.md",
+      "platform": "macOS 27.2.1 (26B131) arm64; Apple M4; 16 GiB; APFS SSD; Apple Clang 21/SDK 27.2; C++23; CMake 4.5.0; Ninja; reference engine 3.54.0",
+      "command": "ctest --test-dir source/build --output-on-failure --parallel 2 --no-tests=error; paired comparison executable --rows 1000/10000 --samples 5 --mode memory/file",
       "scope": "local",
       "result": "passed",
       "note": "Frozen source 5b042d9 passed native suites, installed consumers and bounded CLI/file checks. Its original paired bulk-insert and aggregate measurements are archived in published fefd7fd. Capacity and fivefold goals remain open."
@@ -656,7 +656,7 @@
       "command": "cmake --preset analyze; cmake --build --preset analyze; scripts/dev.sh verify/races/coverage; GLIFISTORE_FUZZ_CXX=/opt/homebrew/opt/llvm/bin/clang++ scripts/dev.sh fuzz; optimized glifistore_commit_benchmark with three samples per five sizes and three API paths",
       "scope": "local",
       "result": "passed",
-      "note": "23 ASan/UBSan checks, installed consumer, four TSan checks, 508 injected native fault cases, nine checksum-valid malformed extents, 16 scoped analyzer units, two 10000-run fuzz harnesses, 17 isolated coverage summaries and 45 Release benchmark samples passed. Source inventories matched across campaigns. An initial analyzer width-inference diagnostic and the explicit guard refinement are retained. No full fault matrix, corrupted-file fuzz, hardware durability, SQLite speedup or release qualification is claimed."
+      "note": "23 ASan/UBSan checks, installed consumer, four TSan checks, 508 injected native fault cases, nine checksum-valid malformed extents, 16 scoped analyzer units, two 10000-run fuzz harnesses, 17 isolated coverage summaries and 45 Release benchmark samples passed. Source inventories matched across campaigns. An initial analyzer width-inference diagnostic and the explicit guard refinement are retained. No full fault matrix, corrupted-file fuzz, hardware durability, reference engine speedup or release qualification is claimed."
     },
     {
       "id": "GFS-EVID-ROADMAP-20261129",
@@ -683,7 +683,7 @@
       "command": "cmake --preset sanitizers/tsan; cmake --build --preset sanitizers/tsan; ctest --preset sanitizers/tsan; cmake -DBUILD_DIR=build -P scripts/verify-install.cmake",
       "scope": "local",
       "result": "passed",
-      "note": "20/20 native tests and 1/1 installed consumer passed in each instrumentation; fatal-warning and nodiscard compiler probes, scoped 35-source policy checks, formatter and actionlint passed. Evidence does not prove exhaustive race/error coverage, whole-operation lock freedom or SQLite performance; all release gates remain open."
+      "note": "20/20 native tests and 1/1 installed consumer passed in each instrumentation; fatal-warning and nodiscard compiler probes, scoped 35-source policy checks, formatter and actionlint passed. Evidence does not prove exhaustive race/error coverage, whole-operation lock freedom or reference engine performance; all release gates remain open."
     },
     {
       "id": "GFS-EVID-REPO-20261129",
@@ -724,11 +724,11 @@
     {
       "id": "GFS-EVID-CONCURRENT-SQL-20261129",
       "path": "engineering/evidence/concurrent-sql-local-2026-11-29/README.md",
-      "platform": "macOS arm64; Apple clang21; C++23; CMake4.5.0; ASan+UBSan and separate TSan; SQLite3.54.1 reference",
-      "command": "cmake --preset sanitizers/tsan with GLIFISTORE_SQLITE_REFERENCE=ON; build/ctest presets; reference OFF checks; installed consumer; pinned format and actionlint",
+      "platform": "macOS arm64; Apple clang21; C++23; CMake4.5.0; ASan+UBSan and separate TSan; reference engine 3.54.1 reference",
+      "command": "cmake --preset sanitizers/tsan with the optional reference enabled; build/ctest presets; reference OFF checks; installed consumer; pinned format and actionlint",
       "scope": "local",
       "result": "passed",
-      "note": "42 native sanitizer checks,6 TSan checks,52 writer I/O-error recovery cases,264 script records/157 query assertions,149 common queries per engine with no skips,8 SQLite-disabled checks and installed consumer passed. New WAL integration preserves catalog extent reuse; no per-record MVCC, concurrent WAL or speedup claim."
+      "note": "42 native sanitizer checks,6 TSan checks,52 writer I/O-error recovery cases,264 script records/157 query assertions,149 common queries per engine with no skips,8 reference engine-disabled checks and installed consumer passed. New WAL integration preserves catalog extent reuse; no per-record MVCC, concurrent WAL or speedup claim."
     }
   ]
 }

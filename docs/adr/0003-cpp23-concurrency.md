@@ -179,7 +179,7 @@ parallel SQL operators, deterministic schedule replay, formal state exploration 
 platform-specific race/durability qualification remain open. All assurance gates
 remain open.
 
-Any advantage over SQLite or another engine is a benchmark hypothesis. Compare
+Any advantage over another engine is a benchmark hypothesis. Compare
 matched datasets, indexes, durability, isolation, memory budgets, hardware and worker
 counts before assigning a numerical speedup. This decision supplies no CPU-performance
 guarantee or performance forecast.

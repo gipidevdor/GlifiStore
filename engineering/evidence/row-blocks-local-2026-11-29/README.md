@@ -9,29 +9,22 @@ configure-time Git identity because builds used source exports. [Source hashes](
 ## Native comparison
 
 Apple M4 with 16 GiB RAM, macOS 27.2.1 (26B131), APFS, Apple Clang 21.0.0,
-C++23, CMake 4.5.0, Ninja and SQLite 3.54.1. Both builds used native Release
+C++23, CMake 4.5.0, Ninja and an external reference engine, version 3.54.1. Both builds used native Release
 `-O3 -DNDEBUG`. Five paired fixtures used five samples per engine per revision.
 The comparator alternated engine order by sample. Between fixtures, baseline
 and optimized execution order alternated. All 100 samples passed the exact
 result checks. File fixtures also checked reopened data and WAL retirement.
 
-```sh
-cmake -S "$source" -B "$build" -G Ninja -DCMAKE_BUILD_TYPE=Release \
-  -DCMAKE_CXX_COMPILER=/usr/bin/clang++ -DBUILD_TESTING=OFF \
-  -DGLIFISTORE_SQLITE_COMPARISON=ON -DSQLite3_ROOT=/opt/homebrew/opt/sqlite
-cmake --build "$build" --parallel 5 --target glifistore_sqlite_comparison
-/usr/bin/time -l "$build/glifistore_sqlite_comparison" --workload point-update \
-  --rows "$rows" --samples 5 --mode file --directory "$scratch"
-```
+Recorded build and test commands are retained in the campaign logs.
 
 The point fixture uses 1,000, 10,000 and 50,000 rows. It measures begin and
 execution together, then commit. The bulk variants use 50,000 rows and omit
 `--workload point-update`. The memory variant also uses `--mode memory` and
-omits `--directory`. File bulk insert includes commit and SQLite's explicit
-TRUNCATE checkpoint. SQLite uses WAL, FULL synchronous, fullfsync and
+omits `--directory`. File bulk insert includes commit and the reference engine's explicit
+TRUNCATE checkpoint. The reference engine uses WAL, FULL synchronous, fullfsync and
 checkpoint_fullfsync with auto-checkpoint off in file mode.
 
-| Workload | GlifiStore baseline median (ms) | GlifiStore optimized median (ms) | SQLite paired optimized-run median (ms) |
+| Workload | GlifiStore baseline median (ms) | GlifiStore optimized median (ms) | Paired reference optimized-run median (ms) |
 | --- | ---: | ---: | ---: |
 | File point prepare, 1,000 rows | 0.104 | 0.055 | 0.046 |
 | File point prepare, 10,000 rows | 0.404 | 0.031 | 0.027 |
@@ -42,7 +35,7 @@ checkpoint_fullfsync with auto-checkpoint off in file mode.
 | File aggregate, 50,000 rows | 1.470 | 1.613 | 2.337 |
 | Memory aggregate, 50,000 rows | 1.534 | 1.540 | 2.316 |
 
-The file point prepare median at 50,000 rows fell 96.6 percent. The SQLite
+The file point prepare median at 50,000 rows fell 96.6 percent. The reference-engine
 column for point commit includes its separately timed checkpoint. The
 optimized file aggregate was 9.8 percent slower than the baseline on this
 fixture. The small commit and bulk median shifts are descriptive observations
@@ -59,9 +52,9 @@ sampling and verification. At 50,000 rows, point file RSS fell from 26.66 to
 ## Native verification
 
 The same Ninja tree was reconfigured for Debug ASan/UBSan and then for
-separate TSan. The former ran all 45 CTest entries with SQLite enabled,
+separate TSan. The former ran all 45 CTest entries with the external comparison enabled,
 fatal ASan/UBSan settings and three CTest jobs. The installed CMake consumer
-also passed. The latter used `glifistore_race_checks`, SQLite comparison
+also passed. The latter used `glifistore_race_checks`, external comparison
 disabled and `TSAN_OPTIONS=halt_on_error=1` with the concurrency label.
 All six TSan tests passed. The C++23 policy inventory covered 49 owned source files.
 

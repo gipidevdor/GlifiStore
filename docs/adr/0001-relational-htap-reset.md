@@ -39,7 +39,8 @@ the relational engine.
 The new engine needs fresh specifications, requirements, tests and assurance
 records. B+Tree/Hash/ART, compression, optimizer, SIMD, background consolidation and
 AUTO remain unproven until their acceptance evidence exists. The assurance process
-is inspired by DO-178C and SQLite testing; it confers no aviation certification,
+is inspired by DO-178C and database testing practices; it confers no aviation
+certification,
 DAL assignment, qualified tooling or measured performance advantage.
 
 See [architecture](../architecture.md), [assurance](../assurance.md),

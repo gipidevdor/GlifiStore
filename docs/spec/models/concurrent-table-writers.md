@@ -86,7 +86,7 @@ outcomes preserved. Use bounded small fixtures and remove each disposable case.
 Map implementation `R/X` sets, table revision and merge candidate to this model.
 Review initialization, invariant preservation and refinement separately. Tests
 and a review of this descriptive model are not a formal correctness proof or a
-physical durability qualification. No throughput advantage over SQLite follows
+physical durability qualification. No throughput advantage over another engine follows
 without a matched benchmark.
 
 Pre-implementation design review: the coordinator and implementation worker

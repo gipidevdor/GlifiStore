@@ -9,25 +9,10 @@ retains its own source and result checksums.
 
 The native host was macOS 27.2.1 (26B131) arm64 using Apple Clang 21.0.0.
 Build flags use C++23, fatal warnings, Debug and separate sanitizer
-configurations. The ASan/UBSan build includes the optional SQLite comparison
+configurations. The ASan/UBSan build includes the optional external comparison
 and its linked reference tests. Both runs reuse the same scoped Ninja tree.
 
-```sh
-cmake -S "$source" -B "$build" -G Ninja -DCMAKE_BUILD_TYPE=Debug \
-  -DBUILD_TESTING=ON -DGLIFISTORE_SQLITE_COMPARISON=ON \
-  -DSQLite3_ROOT=/opt/homebrew/opt/sqlite -DGLIFISTORE_SANITIZERS=ON \
-  -DCMAKE_CXX_COMPILER=/usr/bin/clang++
-cmake --build "$build" --parallel 5
-ASAN_OPTIONS=halt_on_error=1 UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 \
-  ctest --test-dir "$build" --parallel 3 --output-on-failure --no-tests=error
-cmake "-DBUILD_DIR=$build" -P "$source/scripts/verify-install.cmake"
-
-cmake -S "$source" -B "$build" -DGLIFISTORE_SQLITE_COMPARISON=OFF \
-  -DGLIFISTORE_SANITIZERS=OFF -DGLIFISTORE_THREAD_SANITIZER=ON
-cmake --build "$build" --parallel 5 --target glifistore_race_checks
-TSAN_OPTIONS=halt_on_error=1 ctest --test-dir "$build" -L '^concurrency$' \
-  --output-on-failure --no-tests=error
-```
+Recorded build and test commands are retained in the campaign logs.
 
 All 45 native ASan/UBSan tests, six separate ThreadSanitizer tests and
 the installed CMake consumer passed. The v2 matrix included 380 injected

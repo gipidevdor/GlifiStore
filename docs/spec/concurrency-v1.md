@@ -229,5 +229,5 @@ snapshot-retention bounds, formal exploration and a complete platform/race campa
 remain open until specifically evidenced. SQL output order and concurrent winners
 are not made deterministic by these primitives. Parallel consolidation does not
 change numeric reduction order because it builds columns rather than SQL aggregates.
-No CPU-performance or SQLite-speedup claim follows from this contract; matched
-benchmarks are required. All full-product and assurance gates remain open.
+This contract establishes no CPU-performance or comparative speedup claim;
+matched benchmarks are required. All full-product and assurance gates remain open.

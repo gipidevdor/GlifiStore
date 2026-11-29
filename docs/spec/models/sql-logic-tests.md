@@ -4,12 +4,12 @@ Status: **[I] implemented with bounded local verification**, specified and revie
 `GFS-SQL-VERIFY-001`, `GFS-SQL-001`, `GFS-HAZ-003` and `GFS-HAZ-004`.
 
 The test-only C++23 runner owns a bounded input script, parsed records and one
-independent in-memory database per input file. The optional SQLite adapter owns a
-separate reference connection and prepared statements using RAII. It never
+independent in-memory database per input file. The optional reference adapter
+owns a separate connection and prepared statements using RAII. It never
 becomes part of the GlifiStore runtime, persistence format or transaction authority.
-The runner executes one reference connection at a time. Its SQLite-only process
-temporarily installs a 64 MiB hard SQLite heap limit, restoring the previous
-limit after all owned SQLite resources are destroyed. The main database also
+The runner executes one reference connection at a time. The reference process
+temporarily installs a 64 MiB hard reference heap limit, restoring the previous
+limit after all owned reference resources are destroyed. The main database also
 has a 64 MiB page budget. Initialize `temp_store=MEMORY` before the authorizer;
 deny PRAGMA, ATTACH/DETACH, explicit TEMP schema creation/drop and authorizer
 access to the temp database. Profile denial and resource failures are runner
@@ -32,7 +32,7 @@ SLT integer/real/text canonicalization must be specified and tested, including
 finite numeric formatting, empty text, whitespace and type rejection. Read-only
 query execution must reject write statements. Bounds include script bytes,
 record count, SQL bytes, cells and diagnostic output; CTest supplies the process
-timeout. SQLite work is additionally bounded through its progress handler.
+timeout. Reference work is additionally bounded through its progress handler.
 
 A script finishes `Passed` only if every applicable record was checked and at
 least one query or statement executed. Optional engine conditions must be
@@ -44,7 +44,8 @@ Verification must test the runner with incorrect expected values, wrong column
 counts, duplicates, NULLs, sort modes, malformed input, unsupported directives,
 empty inputs and error expectations. Corpus tests use independently reviewed
 expected results; optional differential execution compares the common supported
-SQL semantics only. SQLite's dialect does not override the SQL:2023 contract.
+SQL semantics only. The reference dialect does not override the SQL:2023
+contract.
 
 Separate native tests cover concurrent writers, snapshots, commit outcomes and
 reopen. SQL logic results do not establish locking, recovery, performance,
@@ -53,7 +54,7 @@ not establish correctness of expected outcomes or of this runner.
 
 Pre-implementation design review: coordinator and runner worker reviewed full
 parsing before execution, exact shape, sort modes, conditions, all-skipped/empty
-campaign rejection, SQLite ownership and progress limits. Canonical SLT real
+campaign rejection, reference ownership and progress limits. Canonical SLT real
 formatting to three decimals and text control-byte/empty-string substitutions
 lose distinctions; native typed/precision tests remain necessary. This review
 is not qualified independent verification.

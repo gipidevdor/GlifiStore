@@ -7,7 +7,7 @@
 The refinement uses `M=(Q,D,Sigma,->,Q0,Inv,Out)` from the
 [operational-model contract](../operational-model-v1.md). It preserves the
 `GSCAT001` format and result error classes. The subsequent
-[wide-column refinement](sqlite-column-capacity.md) broadens admitted schemas
+[wide-column refinement](wide-column-capacity.md) broadens admitted schemas
 without changing field representation; old readers reject the newly admitted
 wide-schema subset as described in [ADR 0011](../../adr/0011-wide-column-capacity.md).
 

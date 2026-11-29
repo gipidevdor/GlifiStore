@@ -1,19 +1,20 @@
 # ADR 0011: Admit 10,000-column schemas as a bounded capacity milestone
 
 - Status: accepted for implementation after prior-model review on 2026-11-29;
-  [scoped local verification retained](../../engineering/evidence/sqlite-baseline-local-2026-11-29/README.md).
+  [scoped local verification retained](../../engineering/evidence/reference-baseline-local-2026-11-29/README.md).
 - Date: 2026-11-29.
 - Requirements: GFS-SQL-001, GFS-STORAGE-001, GFS-MODEL-001.
-- Prior model: [Wide-column capacity admission](../spec/models/sqlite-column-capacity.md).
-- Related direction: [SQLite capacity and performance target](0010-sqlite-capacity-performance-target.md).
+- Prior model: [Wide-column capacity admission](../spec/models/wide-column-capacity.md).
+- Related direction: [Capacity and performance target](0010-capacity-performance-target.md).
 
 ## Context
 
-The owner requires at least SQLite capacity, with a fivefold stretch target where
-feasible, and measured performance comparisons. The current engine admits only
+The owner requires at least the external baseline capacity, with a fivefold
+stretch target where feasible, and measured performance comparisons. The current engine admits only
 256 columns per table, while its CREATE parser independently admits 1,024.
-SQLite documents 2,000 columns by default and a configurable maximum of 32,767
-in its [implementation limits](https://www.sqlite.org/limits.html#max_column).
+The reference capacity profile specifies 2,000 columns by default and a
+configurable maximum of 32,767; the [baseline specification](../spec/capacity-performance-targets.md)
+records the target values.
 
 The existing GSCAT001 schema uses four-byte column counts and the table/result
 representations use dynamically sized containers. A 10,000-column schema fits
@@ -24,9 +25,9 @@ bound, needs a separate storage/ownership design.
 ## Decision
 
 Set the common engine/codec/projection/ORDER BY column ceiling to 10,000 and
-align CREATE parsing with it. This is five times SQLite's documented default
-column count. It remains below SQLite's configurable maximum and establishes
-neither complete capacity parity nor a fivefold speed claim.
+align CREATE parsing with it. This is five times the reference profile's default
+column count. It remains below the reference profile's configurable maximum and
+establishes neither complete capacity parity nor a fivefold speed claim.
 
 Keep every other current bound, in particular the global million-cell and 64 MiB
 catalog ceilings. A 10,000-column table therefore has at most 100 rows if it alone

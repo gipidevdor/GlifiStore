@@ -12,10 +12,10 @@ GlifiStore is an architectural prototype. Certification: none. DAL: unassigned.
 | GFS-INDEX-PAGES-001 | Canonical slotted index pages and bounded tree lookup | locally_verified |
 | GFS-COLUMN-STATS-001 | Immutable BIGINT statistics and whole-base predicate pruning | locally_verified |
 | GFS-TX-TABLE-001 | Concurrent disjoint-table writers with validated read/write dependencies | locally_verified |
-| GFS-SQL-VERIFY-001 | Bounded owned SLT runner, selected SQLite test cases and optional independent reference | locally_verified |
-| GFS-SQLITE-001 | SQLite capacity and measured performance baseline with fivefold stretch targets | planned |
-| GFS-SQLITE-WIDE-001 | Bounded 10000-column schemas with checked codec and reopen behavior | locally_verified |
-| GFS-SQLITE-BENCH-001 | Optional paired C++23 SQLite comparison with exact result and configuration checks | locally_verified |
+| GFS-SQL-VERIFY-001 | Bounded owned SLT runner, selected public-domain SQL test cases and optional independent reference | locally_verified |
+| GFS-REFERENCE-001 | Capacity and measured performance baseline with fivefold stretch targets | planned |
+| GFS-REFERENCE-WIDE-001 | Bounded 10000-column schemas with checked codec and reopen behavior | locally_verified |
+| GFS-REFERENCE-BENCH-001 | Optional paired C++23 reference engine comparison with exact result and configuration checks | locally_verified |
 | GFS-PAGE-WAL-001 | Changed-page redo persistence with fixed logical addresses | locally_verified |
 | GFS-MACOS-SYNC-001 | Required macOS full file synchronization request without weaker fallback | locally_verified |
 | GFS-FILE-FUZZ-001 | Bounded complete main/WAL file-pair fuzzing | locally_verified |
@@ -52,7 +52,7 @@ GlifiStore is an architectural prototype. Certification: none. DAL: unassigned.
 
 | ID | Gate | Status |
 | --- | --- | --- |
-| GFS-GATE-SQLITE-BASELINE | SQLite capacity and declared-workload performance acceptance | open |
+| GFS-GATE-REFERENCE-BASELINE | Capacity and declared-workload performance acceptance | open |
 | GFS-GATE-FOUNDATION | Verified integrated foundation, including transactional pager integration | open |
 | GFS-GATE-SQL-CONFORMANCE | Verified SQL:2023 Core and declared optional feature conformance | open |
 | GFS-GATE-MACOS-COMPLETE | Complete functional relational HTAP product on macOS | open |
@@ -70,12 +70,12 @@ GlifiStore is an architectural prototype. Certification: none. DAL: unassigned.
 
 - **GFS-EVID-NATIVE-FORMAT-20261129** passed on macOS 27.2.1 arm64; Apple Clang 21.0.0; C++23; CMake 4.5.0; Ninja; clang-format 21.1.8; [record](../engineering/evidence/native-formatting-local-2026-11-29/README.md).
 - **GFS-EVID-INDEX-GRAMMAR-COLUMNS-20261129** passed on macOS 27.2.1 (26B131) arm64, Apple M4, APFS, Apple Clang 21.0.0, C++23; [record](../engineering/evidence/roadmap-index-grammar-columns-2026-11-29/README.md).
-- **GFS-EVID-ROW-BLOCKS-20261129** passed on macOS 27.2.1 (26B131) arm64, Apple M4, APFS, Apple Clang 21.0.0, C++23, SQLite 3.54.1; [record](../engineering/evidence/row-blocks-local-2026-11-29/README.md).
+- **GFS-EVID-ROW-BLOCKS-20261129** passed on macOS 27.2.1 (26B131) arm64, Apple M4, APFS, Apple Clang 21.0.0, C++23, reference engine 3.54.1; [record](../engineering/evidence/row-blocks-local-2026-11-29/README.md).
 - **GFS-EVID-NATIVE-INTERLEAVINGS-20261129** passed on macOS 27.2.1 (26B131) arm64; Apple M4; Apple Clang 21.0.0; C++23; [record](../engineering/evidence/native-publication-integration-2026-11-29/README.md).
-- **GFS-EVID-APPEND-SYNC-20261129** passed on macOS 27.2.1 (26B131) arm64; Apple M4; APFS; Apple Clang 21.0.0; C++23; SQLite 3.54.1; [record](../engineering/evidence/append-sync-local-2026-11-29/README.md).
-- **GFS-EVID-FIXED-POINT-20261129** passed on macOS 27.2.1 (26B131) arm64; Apple M4; APFS; Apple Clang 21.0.0; C++23; SQLite 3.54.1; [record](../engineering/evidence/fixed-width-point-local-2026-11-29/README.md).
+- **GFS-EVID-APPEND-SYNC-20261129** passed on macOS 27.2.1 (26B131) arm64; Apple M4; APFS; Apple Clang 21.0.0; C++23; reference engine 3.54.1; [record](../engineering/evidence/append-sync-local-2026-11-29/README.md).
+- **GFS-EVID-FIXED-POINT-20261129** passed on macOS 27.2.1 (26B131) arm64; Apple M4; APFS; Apple Clang 21.0.0; C++23; reference engine 3.54.1; [record](../engineering/evidence/fixed-width-point-local-2026-11-29/README.md).
 - **GFS-EVID-SNAPSHOT-PREP-20261129** passed on macOS 27.2.1 (26B131) arm64; Apple M4; Apple Clang 21.0.0; C++23; matched native Release and separate ASan/UBSan and TSan; [record](../engineering/evidence/snapshot-preparation-local-2026-11-29/README.md).
-- **GFS-EVID-SQLITE-20261129** passed on macOS 27.2.1 (26B131) arm64; Apple M4; 16 GiB; APFS SSD; Apple Clang 21/SDK 27.2; C++23; CMake 4.5.0; Ninja; SQLite 3.54.0; [record](../engineering/evidence/sqlite-baseline-local-2026-11-29/README.md).
+- **GFS-EVID-REFERENCE-20261129** passed on macOS 27.2.1 (26B131) arm64; Apple M4; 16 GiB; APFS SSD; Apple Clang 21/SDK 27.2; C++23; CMake 4.5.0; Ninja; reference engine 3.54.0; [record](../engineering/evidence/reference-baseline-local-2026-11-29/README.md).
 - **GFS-EVID-CURRENT-WAL-20261129** passed on macOS 27.2.1 (26B131) arm64; Apple Clang 21.0.0; C++23; native Debug ASan/UBSan; [record](../engineering/evidence/current-wal-only-local-2026-11-29/README.md).
 - **GFS-EVID-PAGE-WAL-INTEGRATION-20261129** passed on macOS 27.2.1 arm64; Apple Clang 21.0.0; C++23; native Debug ASan/UBSan and separate TSan; [record](../engineering/evidence/page-wal-integration-2026-11-29/README.md).
 - **GFS-EVID-PAGE-WAL-V2-20261129** passed on macOS 27.2.1 (26B131) arm64; Apple M4; APFS SSD; Apple Clang 21/SDK 27.2; LLVM 23 analyzer/fuzzer; C++23; CMake 4.5.0; Ninja 1.13.2; [record](../engineering/evidence/page-wal-v2-local-2026-11-29/README.md).
@@ -91,4 +91,4 @@ GlifiStore is an architectural prototype. Certification: none. DAL: unassigned.
 - **GFS-EVID-MACOS-FIRST-20261129** failed on macOS 27.2.1 (26B131) arm64; Apple clang 21.0.0; C++23; CMake 4.5.0; Ninja Debug; ASan+UBSan; [record](../engineering/evidence/macos-local-2026-11-29/tests-first.log).
 - **GFS-EVID-MACOS-20261129** passed on macOS 27.2.1 (26B131) arm64; Apple clang 21.0.0; C++23; CMake 4.5.0; Ninja Debug; ASan+UBSan; [record](../engineering/evidence/macos-local-2026-11-29/README.md).
 - **GFS-EVID-ISO-GRAMMAR-20261129** passed on macOS 27.2.1 arm64; Apple clang 21.0.0; C++23; CMake 4.5.0; Ninja Debug; ASan+UBSan; [record](../engineering/evidence/sql-grammar-local-2026-11-29/README.md).
-- **GFS-EVID-CONCURRENT-SQL-20261129** passed on macOS arm64; Apple clang21; C++23; CMake4.5.0; ASan+UBSan and separate TSan; SQLite3.54.1 reference; [record](../engineering/evidence/concurrent-sql-local-2026-11-29/README.md).
+- **GFS-EVID-CONCURRENT-SQL-20261129** passed on macOS arm64; Apple clang21; C++23; CMake4.5.0; ASan+UBSan and separate TSan; reference engine 3.54.1 reference; [record](../engineering/evidence/concurrent-sql-local-2026-11-29/README.md).

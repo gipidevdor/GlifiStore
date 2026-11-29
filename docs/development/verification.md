@@ -70,7 +70,7 @@ Production libraries contain no fault observer or observer TLS state.
 
 The separate [commit-cost experiment](commit-benchmark.md) is opt-in and uses
 optimized uninstrumented builds. Its samples are descriptive measurements of
-complete-snapshot costs, not release acceptance or a comparison with SQLite.
+complete-snapshot costs, not release acceptance or a comparison with another engine.
 
 Static analysis, coverage and bounded fuzzing run separately from the pull-request
 feedback path, weekly on Sunday at 04:17 UTC and through the extended workflow's

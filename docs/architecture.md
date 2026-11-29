@@ -141,7 +141,7 @@ transfer borrowed batch jobs. Persistence retains its serialized authority.
 SELECT reads a const pinned catalog instead of copying the full catalog. Private
 working catalogs share const publication ownership prepared before commit I/O;
 published values remain immutable. These changes preserve the experimental format
-while [ADR 0010](adr/0010-concurrent-table-writers.md) changes conflict admission to
+while [ADR 0010](adr/0013-concurrent-table-writers.md) changes conflict admission to
 table dependencies. WAL writes and publication remain ordered by one commit
 authority. Performance benefits remain benchmark hypotheses.
 
@@ -202,8 +202,9 @@ An admitted CMake configuration is not platform qualification. Avoid external
 runtime libraries; compiler/runtime and OS facilities remain necessary. API stability, CLI packaging
 and SQL compatibility are later milestones.
 
-Study SQLite for pager/VFS/recovery, DuckDB for vector execution, HyPer and Umbra for
-HTAP, LeanStore for buffer management, LMDB for B+Tree/COW, ClickHouse for compression,
+Study embedded-database pager/VFS/recovery designs, DuckDB for vector execution,
+HyPer and Umbra for HTAP, LeanStore for buffer management, LMDB for B+Tree/COW,
+ClickHouse for compression,
 Hyrise for hybrid storage/MVCC and Arrow for column layouts. These are design
 references, not integrated dependencies or inherited guarantees.
 

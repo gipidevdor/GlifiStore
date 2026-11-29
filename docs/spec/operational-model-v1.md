@@ -83,7 +83,7 @@ source line, allocation failure or memory-model interleaving has been verified.
 | Database state, handles and open modes | [Engine/concurrency](models/engine-concurrency.md); `src/core/database.cpp`, `src/core/state.hpp` |
 | Transactions, private writes and commit visibility | [Engine/concurrency](models/engine-concurrency.md); `include/glifistore/database.hpp` |
 | Table dependency validation and disjoint writer merge | [Concurrent table writers](models/concurrent-table-writers.md); `src/core/database.cpp`, `src/core/state.hpp` |
-| Owned SLT runner and optional SQLite test reference | [SQL logic verification](models/sql-logic-tests.md); `tools/sqllogictest/main.cpp`, `tests/sql_logic/` |
+| Owned SLT runner and optional external test reference | [SQL logic verification](models/sql-logic-tests.md); `tools/sqllogictest/main.cpp`, `tests/sql_logic/` |
 | Catalog, tables, delta/base and explicit consolidation | [Engine/concurrency](models/engine-concurrency.md); `src/core/state.hpp` |
 | Result rows and borrowed typed access | [Engine/concurrency](models/engine-concurrency.md); `include/glifistore/types.hpp` |
 | Immutable publication and prepared ownership | [Engine/concurrency](models/engine-concurrency.md); `include/glifistore/concurrency/immutable_publication.hpp` |

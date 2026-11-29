@@ -33,6 +33,10 @@ The former key-value server and its evidence do not describe this implementation
   durability qualification remain unassigned or open until supported by evidence.
 - Do not describe performance targets, planned SQL, indexes, SIMD, AUTO placement,
   background consolidation or durability as implemented merely because documented.
+- Describe the external SQL reference engine generically in all owned documentation,
+  documentation filenames, links and generated status. Preserve original raw technical
+  evidence and upstream provenance. Run `cmake -P scripts/check-documentation.cmake`
+  before handoff; publication runs the same check before generating the site.
 - Follow `.clang-format`, using the version in `.clang-format-version`.
   The pinned native beautifier is mandatory for every owned C++ target and CI
   profile, including explicit target builds and `BUILD_TESTING=OFF`. Build and

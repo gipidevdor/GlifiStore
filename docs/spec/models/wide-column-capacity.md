@@ -2,18 +2,18 @@
 
 - Status: prior capacity contract and wide SELECT lookup extension reviewed before
   their respective implementation changes on 2026-11-29;
-  [scoped local evidence](../../../engineering/evidence/sqlite-baseline-local-2026-11-29/README.md)
+  [scoped local evidence](../../../engineering/evidence/reference-baseline-local-2026-11-29/README.md)
   records the implemented schema/sparse-row bounds.
-- Requirements: GFS-SQLITE-WIDE-001, GFS-SQL-001, GFS-STORAGE-001, GFS-MODEL-001.
+- Requirements: GFS-REFERENCE-WIDE-001, GFS-SQL-001, GFS-STORAGE-001, GFS-MODEL-001.
 - Decision: [ADR 0011](../../adr/0011-wide-column-capacity.md).
 - Implementation authority: `src/core/state.hpp`, `src/parser/parser.cpp`, existing
   execution/codec column guards and the focused `tests/capacity_tests.cpp` witness.
 
 This model refines the [frontend/codec model](frontend-tooling.md) and
 [catalog allocation bounds](catalog-codec-bounds.md). It increases one admitted
-dimension to 10,000 columns: five times SQLite's documented default of 2,000.
-SQLite's configurable maximum is 32,767; this change does not reach that maximum
-or establish general SQLite parity.
+dimension to 10,000 columns: five times the reference profile's default of 2,000.
+The reference profile's configurable maximum is 32,767; this change does not reach
+that maximum or establish general capacity parity.
 
 ## State, modes and ownership
 
@@ -135,4 +135,4 @@ copies of one expected row.
 Use one or a few bounded synthetic rows; do not create a maximum-cell database.
 Retain native sanitizer/build results and source identity before describing the
 new bound as locally verified. This model is not a formal proof or a performance,
-full SQLite parity, durability or certification claim.
+complete capacity parity, durability or certification claim.

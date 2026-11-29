@@ -1,5 +1,6 @@
 cmake_minimum_required(VERSION 3.25)
 get_filename_component(ROOT "${CMAKE_CURRENT_LIST_DIR}/.." ABSOLUTE)
+include("${ROOT}/scripts/check-documentation.cmake")
 find_program(DOXYGEN NAMES doxygen REQUIRED)
 set(PAGES_WORK "${ROOT}/build/pages-work")
 set(PAGES_OUTPUT "${ROOT}/build/pages")

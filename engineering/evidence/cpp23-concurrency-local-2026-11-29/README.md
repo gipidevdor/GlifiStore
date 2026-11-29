@@ -101,7 +101,7 @@ Commit and storage I/O remain serialized; the `.gsdb` snapshot/WAL format is
 unchanged. DML still clones private candidate catalogs, and mixed column/delta
 SELECT still materializes rows. Consolidation remains explicit. General parallel
 SQL, background consolidation, SIMD, indexes and the complete macOS product are
-not established by this campaign. No SQLite comparison or speedup was measured.
+not established by this campaign. No external comparison or speedup was measured.
 
 Temporary test databases were bounded and removed by their owning tests. The
 regenerable build tree and campaign scratch are removed after retaining evidence;

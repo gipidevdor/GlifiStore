@@ -1,9 +1,10 @@
 # Assurance approach
 
-GlifiStore adopts an engineering process inspired by DO-178C and by SQLite's test
-culture. It remains a database architectural prototype. No software level/DAL has
-been assigned; there is no aviation certification, certification authority approval,
-qualified toolchain, independent verification claim or demonstrated MC/DC coverage.
+GlifiStore adopts an engineering process inspired by DO-178C and established
+database verification practices. It remains a database architectural prototype.
+No software level/DAL has been assigned; there is no aviation certification,
+certification authority approval, qualified toolchain, independent verification
+claim or demonstrated MC/DC coverage.
 
 FAA [AC 20-115D](https://www.faa.gov/documentLibrary/media/Advisory_Circular/AC_20-115D.pdf)
 recognizes DO-178C and related documents in the airborne-software approval context.
@@ -11,11 +12,10 @@ Applying selected practices to this repository does not place this database unde
 that approval or establish compliance. The actual standard, system context and a
 competent certification plan would be needed for a compliance assessment.
 
-SQLite's [testing description](https://www.sqlite.org/testing.html) motivates
-requirements-based tests, independent test approaches, structural coverage,
-I/O and allocation fault injection, crash tests, malformed-input tests and fuzz
-regressions. GlifiStore has not inherited SQLite's test suite or achieved its
-coverage. This document does not describe SQLite as DO-178C certified.
+Verification combines requirements-based tests, independent test approaches,
+structural coverage, I/O and allocation fault injection, crash tests,
+malformed-input tests and fuzz regressions. Selected external test cases do not
+establish complete suite adoption or equivalent coverage.
 
 [ADR 0002](adr/0002-sql-standard-determinism.md) selects SQL:2023 with applicable
 published corrigenda. The [conformance contract](spec/sql-conformance.md) separates

@@ -15,22 +15,13 @@ evidence, not a benchmark campaign, qualified tooling or a hosted CI result.
 ## Configuration and positive checks
 
 Native Apple Clang 21.0.0, C++23, Debug ASan/UBSan, fatal sanitizer settings,
-CMake 4.5.0 and Ninja on macOS 27.2.1 arm64. SQLite comparison/reference were OFF.
+CMake 4.5.0 and Ninja on macOS 27.2.1 arm64. External comparison and reference checks were disabled.
 The exact external formatter was clang-format 21.1.8; both explicit write and
 read-only check passed on 77 owned native files without a tracked source diff.
 The default build passed. Full CTest passed 40/40; no runtime source was changed
 by this task. [Environment](environment.log), [build](build.log), [tests](ctest.log)
 
-```sh
-CLANG_FORMAT=<pinned-executable> scripts/dev.sh format
-CLANG_FORMAT=<pinned-executable> scripts/dev.sh format-check
-cmake -S <source> -B <source>/build -G Ninja -DCMAKE_BUILD_TYPE=Debug \
-  -DCMAKE_CXX_COMPILER=/usr/bin/clang++ -DBUILD_TESTING=ON \
-  -DGLIFISTORE_SANITIZERS=ON -DGLIFISTORE_SQLITE_COMPARISON=OFF \
-  -DGLIFISTORE_SQLITE_REFERENCE=OFF
-cmake --build <source>/build --parallel 3
-ctest --test-dir <source>/build --output-on-failure --no-tests=error --parallel 2
-```
+Recorded build and test commands are retained in the campaign logs.
 
 All formatter invocations set `PYTHONDONTWRITEBYTECODE=1`. The isolated harness
 uses the real CMake module/script, exact formatter and a disposable native C++23

@@ -20,7 +20,7 @@ are acceptance work across the phases, not substitutes for conformance.
 | 06 Columns | Immutable segments, compression, statistics, vector scans | Scalar/vector equivalence, null/overflow tests and pruning correctness |
 | 07 HTAP | Unified delta/column visibility and background consolidation | No duplicate/lost rows, pinned old snapshots, crash during consolidation |
 | 08 Optimizer | Cost model, joins, aggregates, storage choice and parallelism | Result equivalence, plan regressions, bounded resource use |
-| 09 Optimization | macOS-first profiling, cache locality, measured kernels and future SIMD dispatch | Native macOS measurements, reference/fallback equivalence, ISA matrices and fair SQLite/DuckDB comparisons |
+| 09 Optimization | macOS-first profiling, cache locality, measured kernels and future SIMD dispatch | Native macOS measurements, reference/fallback equivalence, ISA matrices and fair external-engine comparisons |
 | 10 Distribution | Stable C++ API, CLI, compatibility and platform packaging | Consumer builds, upgrade/reopen matrix and release gates |
 
 The executable baseline integrates parts of Foundation, SQL and Transactions.
@@ -66,20 +66,21 @@ silently use a local CPU model, `-march=native` or fast-math. CRC32C compile-tim
 selection has local ARM64 equivalence and measurement evidence. Query SIMD
 and runtime CPU feature dispatch remain planned.
 
-## SQLite capacity and performance baseline
+## Capacity and performance baseline
 
-The owner-selected minimum is SQLite's documented default capacity profile, with
+The owner-selected minimum is the reference engine's default capacity profile, with
 its configurable implementation ceilings tracked separately. The stretch direction
 is five times each feasible capacity and five times measured performance on each
 declared workload. Exact values, distinctions and unresolved representation limits
-are normative in the [SQLite baseline](spec/sqlite-baseline.md) and
-[ADR 0010](adr/0010-sqlite-capacity-performance-target.md). These are acceptance
+are normative in the [capacity baseline](spec/capacity-performance-targets.md) and
+[ADR 0010](adr/0010-capacity-performance-target.md). These are acceptance
 targets, not implemented or verified product claims.
 
-The first focused capacity increment admits 10,000 columns, five times SQLite's
-default 2,000, under [ADR 0011](adr/0011-wide-column-capacity.md). It does not remove
-the global cell, row, text or complete-catalog byte ceilings; SQLite's configurable
-32,767-column ceiling remains a separate target.
+The first focused capacity increment admits 10,000 columns, five times the
+reference profile's default 2,000, under [ADR 0011](adr/0011-wide-column-capacity.md).
+It does not remove the global cell, row, text or complete-catalog byte ceilings;
+the reference profile's configurable 32,767-column ceiling remains a separate
+target.
 
 Progress beyond the current complete-catalog design requires the following order:
 
@@ -94,13 +95,13 @@ Progress beyond the current complete-catalog design requires the following order
    work while preserving statement atomicity, snapshot visibility and recovery.
 5. Qualify progressively larger native workloads and failures. Use byte/offset
    boundary models and bounded synthetic fixtures; do not allocate theoretical
-   SQLite maxima on a developer workstation.
+   reference maxima on a developer workstation.
 
 ## Performance experiments
 
-Use the [SQLite comparison harness](development/sqlite-comparison.md) for an initial
+Use the [paired comparison harness](development/reference-comparison.md) for an initial
 paired baseline. The minimum performance target is parity and the stretch target
-is a SQLite/GlifiStore time ratio of at least 5 on each declared comparable workload.
+is a reference/GlifiStore time ratio of at least 5 on each declared comparable workload.
 The initial two-workload harness does not cover indexes, joins, multi-client access
 or all durability contracts. A result for one case cannot establish general parity.
 

@@ -1,10 +1,10 @@
 # SQL logic and concurrent writer verification
 
-GlifiStore uses an owned C++23 SQL logic test runner and selected SQL cases from
-SQLite's public-domain Tcl tests. The original Tcl harness, TH3, dbsqlfuzz and
-the original SLT C runner are not imported. The source selection, transformation
-and licenses are recorded under `tests/sql_logic/`; raw upstream sources are
-test fixtures, not build tools or runtime dependencies.
+GlifiStore uses an owned C++23 SQL logic test runner and selected public-domain
+SQL cases. The original Tcl harness and external proprietary test harnesses are
+not imported. Source selection, transformations and licenses are recorded under
+`tests/sql_logic/`; raw upstream sources are test fixtures, not build tools or
+runtime dependencies.
 
 The runner and [concurrent writer tests](../../tests/concurrent_writer_tests.cpp)
 exercise separate properties. SQL result comparisons do not verify transaction
@@ -13,22 +13,21 @@ and [SQL logic model](../spec/models/sql-logic-tests.md) were reviewed before co
 
 ## Build and run
 
-The normal test build enables the owned runner. `GLIFISTORE_SQLITE_REFERENCE` is
-`AUTO` by default: use an available SQLite development library for additional
-reference checks, with an explicit configure message if it is absent. Set `ON`
-to require the reference, or `OFF` to build without SQLite. The installed engine
-does not link SQLite in any mode.
+The normal test build enables the owned runner. The optional external reference
+has automatic discovery, required and disabled modes. Consult the SQL logic CMake
+configuration for the option and dependency selection; configuration reports
+whether the reference is enabled. The installed engine has no reference-library
+dependency in any mode.
 
-SQLite must expose the hard-heap-limit API used by the bounded reference. CMake
-checks compilation and linking rather than trusting the version number alone.
-Some macOS SDKs hide this API: use a full SQLite development package, for example
-the existing Homebrew installation with `-DCMAKE_PREFIX_PATH=/opt/homebrew/opt/sqlite`
-(or `/usr/local/opt/sqlite` on Intel). If a previous configure cached SDK paths,
-also select `SQLite3_INCLUDE_DIR` and `SQLite3_LIBRARY` for that installation.
-`AUTO` disables an unavailable reference with a clear message; `ON` fails.
+The reference library must expose the hard-heap-limit API used by the bounded
+adapter. CMake checks compilation and linking rather than trusting the version
+number alone. Some macOS SDKs hide this API, so select a full development package
+through CMake's dependency search paths. Clear stale SDK include/library cache
+entries when switching installations. Automatic discovery disables an unavailable
+reference with a clear message; required mode fails configuration.
 
 ```sh
-cmake --preset sanitizers -DGLIFISTORE_SQLITE_REFERENCE=ON
+cmake --preset sanitizers
 cmake --build --preset sanitizers
 ctest --test-dir build -L sql_logic --output-on-failure --no-tests=error
 ctest --test-dir build -R '^concurrent_writer$' --output-on-failure --no-tests=error
@@ -47,11 +46,11 @@ the whole bounded script before executing any record. Invalid/unknown directives
 unsupported SQL, setup errors and incorrect results are failures; they do not
 automatically become skipped tests. Explicit engine conditions are counted, and
 an empty or entirely skipped campaign fails.
-The profile requires `----` even for an empty query result. SQLite runs with
-bounded VM work, SQL/result sizes, a 64 MiB page/SQLite-heap budget and in-memory
+The profile requires `----` even for an empty query result. The reference engine
+runs with bounded VM work, SQL/result sizes, a 64 MiB page/heap budget and in-memory
 temporary storage. Explicit TEMP schemas, PRAGMA and attached databases are
 outside the supported reference profile; policy/resource failures cannot count
-as a successful expected SQL error. The SQLite heap budget is local to this
+as a successful expected SQL error. The reference engine heap budget is local to this
 single-reference test process and is not a whole-process GlifiStore memory bound.
 
 Check column count and expected result cardinality. `rowsort` compares sorted
@@ -71,7 +70,8 @@ The first increment is at table granularity. Different rows in one table still
 conflict. One commit mutex continues to order generation assignment, persistence
 and publication, and there is one file/WAL owner. This permits parallel write
 preparation and disjoint-table commit admission; it does not add parallel WAL
-writers, per-record MVCC, group commit or a demonstrated SQLite throughput gain.
+writers, per-record MVCC, group commit or a demonstrated throughput gain over
+the reference engine.
 
 Next increments need their own contracts and evidence: stable record identities,
 per-record write sets and versions, snapshot-safe version reclamation, finer

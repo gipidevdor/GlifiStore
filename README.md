@@ -31,9 +31,9 @@ There is no database server to administer or external service to start.
 repository contains initial implementations and native tests. The complete HTAP
 engine, performance targets and durability qualification remain open work.
 
-The [SQLite baseline](docs/spec/sqlite-baseline.md) sets the minimum capacity and
-performance direction, with fivefold stretch targets on declared dimensions and
-workloads. Current implementation limits and measured results remain separate
+The [capacity and performance baseline](docs/spec/capacity-performance-targets.md) sets
+the minimum capacity and performance direction, with fivefold stretch targets on
+declared dimensions and workloads. Current implementation limits and measured results remain separate
 from those targets.
 
 ## Rows for writes. Columns for scans.

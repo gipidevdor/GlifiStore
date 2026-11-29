@@ -19,7 +19,8 @@ verification limits before depending on a behavior or database format.
 
 - [Concurrent table writers](spec/models/concurrent-table-writers.md) and
   [ADR 0013](adr/0013-concurrent-table-writers.md).
-- [SQL logic testing and SQLite reference](development/sql-logic-testing.md).
+- [Documentation naming policy](spec/models/documentation-policy.md).
+- [SQL logic testing and optional reference engine](development/sql-logic-testing.md).
 
 - [Architecture](architecture.md): target design and executable baseline.
 - [C++ API, SQL subset and transaction semantics](spec/client-semantics-v1.md)
@@ -51,9 +52,9 @@ verification limits before depending on a behavior or database format.
 ## Planning and evidence
 
 - [Roadmap](roadmap.md): planned milestones and acceptance criteria.
-- [SQLite capacity and performance baseline](spec/sqlite-baseline.md): minimum
+- [Capacity and performance baseline](spec/capacity-performance-targets.md): minimum
   reference, fivefold targets and remaining architecture gaps.
-- [SQLite comparison experiment](development/sqlite-comparison.md): paired native
+- [Paired comparison experiment](development/reference-comparison.md): paired native
   measurements with exact result checks.
 - [Assurance approach](assurance.md): requirements, evidence and claim limits.
 - [Generated verification status](status.md): requirements, gates and residual risks.

@@ -1,8 +1,8 @@
-# Component model: bounded SQLite comparison
+# Component model: bounded independent comparison
 
-- Requirements: GFS-SQLITE-BENCH-001 and the target-only GFS-SQLITE-001.
-- Authority: [SQLite baseline](../sqlite-baseline.md),
-  [ADR 0010](../../adr/0010-sqlite-capacity-performance-target.md),
+- Requirements: GFS-REFERENCE-BENCH-001 and the target-only GFS-REFERENCE-001.
+- Authority: [Capacity and performance targets](../capacity-performance-targets.md),
+  [ADR 0010](../../adr/0010-capacity-performance-target.md),
   [C++23 policy](../../development/cpp23-policy.md).
 - Status: **[P] prior implementation contract**. This model must be reviewed before
   benchmark code is introduced. A later passing campaign supplies only its stated
@@ -18,16 +18,16 @@ Instantiate `M=(Q,D,Sigma,->,Q0,Inv,Out)` under the
 backend handles, statements, transaction state, raw timing records and expected
 results. File mode additionally owns one exclusively created child directory and
 only the files created beneath it. A parent directory is borrowed, never adopted
-or recursively removed. SQLite statements borrow their still-live database.
+or recursively removed. Reference statements borrow their still-live database.
 
-Orthogonal modes are backend `{glifistore,sqlite}`, storage `{memory,file}` and
-sample order `{glifistore_first,sqlite_first}`. Arguments fix storage mode for the
+Orthogonal modes are backend `{glifistore,reference}`, storage `{memory,file}` and
+sample order `{glifistore_first,reference_first}`. Arguments fix storage mode for the
 whole process. Every sample starts fresh databases and alternates backend order.
 All benchmark operations run on the caller thread; GlifiStore selects one worker
 and disables optional query/consolidation parallelism. There are no concurrent
 benchmark clients and no background workload under the program's ownership.
 
-The optional SQLite library is linked only into this benchmark. It does not
+The optional reference library is linked only into this benchmark. It does not
 become a database runtime dependency or a persistence backend for GlifiStore.
 
 ## Admission and workload
@@ -56,14 +56,14 @@ Workloads are measured separately:
 - `bulk_insert`: begin the transaction, execute all batches, then complete the
   specified commit/retirement operation. Normal backend SQL parsing/preparation,
   parameter binding, execution and finalization belong inside this interval.
-  File-mode SQLite explicitly completes a `TRUNCATE` WAL checkpoint after COMMIT
-  inside the same interval; GlifiStore's normal commit already checkpoints and
+  In file mode, the reference engine explicitly completes a `TRUNCATE` WAL
+  checkpoint after COMMIT inside the same interval; GlifiStore's normal commit already checkpoints and
   retires its WAL. Initial schema checkpoint is outside the interval.
 - `aggregate`: execute `COUNT(*)`, `SUM(value)` and `SUM(id)` over all inserted
   rows and materialize their single result row. Result validation is outside the
   interval. Do not infer point-lookup, index, join or concurrent-writer performance.
 
-Memory and file records are distinct populations. File mode requests SQLite WAL
+Memory and file records are distinct populations. File mode requests reference WAL mode
 with `synchronous=FULL`, `fullfsync=ON` and `checkpoint_fullfsync=ON`, and reads back
 the effective settings. No `OFF` or `NORMAL` synchronization result can be used as
 a matching durable comparison. GlifiStore uses its normal platform synchronization
@@ -89,7 +89,7 @@ and filesystem-size inspection remain outside measured intervals.
 | any active state | API, verification, allocation or I/O failure | Emit diagnostic/nonzero status; suppress a success ratio for the failed pair; close then attempt owned cleanup | error -> failed |
 
 A failed or indeterminate commit is never automatically retried. C++ RAII owns
-native SQLite handles and statements, transaction rollback and scratch lifetime.
+native reference handles and statements, transaction rollback and scratch lifetime.
 Explicit cleanup reports failure; a destructor can provide only a best-effort
 fallback. Tool-level exceptional failures are contained at the process boundary.
 
@@ -101,9 +101,9 @@ fallback. Tool-level exceptional failures are contained at the process boundary.
 | SQLCMP-2 | A reported successful sample has a successful commit and exact checked result | Check every API return and result type; reject mismatches and incomplete samples |
 | SQLCMP-3 | Setup, diagnostics, explicit correctness checks and cleanup are not timed | Use a monotonic clock around the specified normal API interval only |
 | SQLCMP-4 | No existing user file is overwritten or deleted | Exclusive child ownership; close handles before removing only owned paths |
-| SQLCMP-5 | Ratios have declared direction and population | Report `sqlite_duration / glifistore_duration`; keep operation, storage, dataset and configuration fixed |
-| SQLCMP-6 | Configuration and result are reproducible inputs, timing is an observation | Record SQLite runtime version/source ID, compile options, effective limits and PRAGMAs, GlifiStore configuration, row/sample counts and raw durations |
-| SQLCMP-7 | A result does not silently weaken persistence | Report native sync selection and SQLite effective settings; file observations do not assert physical-durability equivalence |
+| SQLCMP-5 | Ratios have declared direction and population | Report `reference_duration / glifistore_duration`; keep operation, storage, dataset and configuration fixed |
+| SQLCMP-6 | Configuration and result are reproducible inputs, timing is an observation | Record the reference engine runtime version/source ID, compile options, effective limits and PRAGMAs, GlifiStore configuration, row/sample counts and raw durations |
+| SQLCMP-7 | A result does not silently weaken persistence | Report native sync selection and effective reference settings; file observations do not assert physical-durability equivalence |
 
 The output identifies its format version and emits machine-readable sample and
 configuration records. Parent evidence must identify the exact source revision,
@@ -133,7 +133,7 @@ marked ineligible for performance claims. A few samples support descriptive medi
 without a confidence interval, p95 or steady-state throughput claim.
 
 The initial two-workload harness is a baseline instrument. It does not discharge
-the SQLite capacity targets, full SQL feature parity, all isolation/failure cases,
+the capacity targets, full SQL feature parity, all isolation/failure cases,
 5x speedup or durability qualification. Expand workloads and verification through
 reviewed models before making those claims.
 
@@ -145,23 +145,23 @@ The point fixture uses `id INTEGER PRIMARY KEY NOT NULL` and
 `value BIGINT NOT NULL`, the existing bounded row count and integer generator,
 and one committed seed. The same parameters identify key `1` and assign
 `-496` to its value, whose seed is `-497`. This keeps the value fixed-width in
-GlifiStore and within the same SQLite integer storage class and byte width.
+GlifiStore and within the same reference integer storage class and byte width.
 Setup, including complete retirement of the seed WAL on either backend, is
-outside timing. SQLite retains the same checked WAL and synchronization settings.
+outside timing. The reference engine retains the same checked WAL and synchronization settings.
 
 | From | Guard, action and observation | Outcome / successor |
 | --- | --- | --- |
 | setup | Fresh seed fully committed and checkpointed when applicable | `ok` -> prepare_update |
 | prepare_update | Begin a transaction and execute the same bound UPDATE. Record API time and require one affected row | `ok` -> commit_update |
-| commit_update | Commit through the native API. Record elapsed time and inspect file-mode WAL size outside timing with the handle live | `ok` -> checkpoint_update for SQLite file, otherwise verify |
-| checkpoint_update | Run checked SQLite `TRUNCATE` checkpoint and record elapsed time separately | `ok` -> verify |
+| commit_update | Commit through the native API. Record elapsed time and inspect file-mode WAL size outside timing with the handle live | `ok` -> checkpoint_update for the reference file, otherwise verify |
+| checkpoint_update | Run a checked reference `TRUNCATE` checkpoint and record elapsed time separately | `ok` -> verify |
 | verify | Check every integer key and value against the generator with the one expected replacement. For file mode close and reopen before checking | `ok` -> close; any mismatch -> failed |
 
 The point update is the sole measured mutation, one per fresh sample per backend.
-The GlifiStore commit interval includes checkpoint and WAL retirement. SQLite's
+The GlifiStore commit interval includes checkpoint and WAL retirement. The reference engine's
 file commit interval excludes its separate checkpoint. Per-backend commit
 medians and a comparison of commit plus retirement identify these boundaries
-explicitly. The SQLite checkpoint interval is absent for memory and for
+explicitly. The reference checkpoint interval is absent for memory and for
 GlifiStore. WAL size is file extent, with no implication about bytes written,
 number of sync requests or duration of individual sync operations. Same-process
 RSS remains unattributed. Verification and deletion of files reuse the existing

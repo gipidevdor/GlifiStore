@@ -64,8 +64,8 @@ evidence; keep all full-product and durability gates open.
 Measure the current complete-snapshot commit path at bounded increasing payloads
 and disclose bytes, repetitions, durability settings and filesystem/toolchain.
 Separate raw SnapshotFile payload commit from SQL/catalog cloning and encoding.
-Do not extrapolate a universal latency, assign a SQLite speedup, or declare a
-delta-transition threshold without a reviewed workload and measured evidence.
+Do not extrapolate a universal latency, assign a comparative speedup, or declare
+a delta-transition threshold without a reviewed workload and measured evidence.
 Changing to delta persistence requires its own architecture decision and prior
 operational/recovery model.
 

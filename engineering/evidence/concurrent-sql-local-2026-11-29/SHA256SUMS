@@ -1,4 +1,4 @@
-8f9825aab5c9a179cf9ea4a8935ee98f0bdbba6e0f236f547a370f16aa739ea3  engineering/evidence/concurrent-sql-local-2026-11-29/README.md
+b7fccc2e55eb73ee836aa9583063a10207cfa44f85e320e51093dd2dc1bed368  engineering/evidence/concurrent-sql-local-2026-11-29/README.md
 c49bb3ff4b2ab32f619ff7325db6dc9b1ce634f7c9451e6a34bd51655ea3bcdf  engineering/evidence/concurrent-sql-local-2026-11-29/assurance.log
 011cc9683cf338efbbc2e31a6a0d5234b2c2e84cb241672c780a9aaadcd4708a  engineering/evidence/concurrent-sql-local-2026-11-29/build-combined-ci.log
 4e947d7ce40a9d6d0265e3583670d42e75cbb350a7fe343ec487c332ce587551  engineering/evidence/concurrent-sql-local-2026-11-29/build-first.log
@@ -15,12 +15,12 @@ cd2cd41499dd029d6c0d1ebd36247f17c7055fae1b8a169554c03721e1cfa650  engineering/ev
 9b0ec892fcffc4f01883330ebd7b63782f3925f61ebf8bb9502c3392e3e2faf1  engineering/evidence/concurrent-sql-local-2026-11-29/format.log
 dc857170b2c99b51e73a32b52cf741e9c20457114098cd54dc0203fb99563425  engineering/evidence/concurrent-sql-local-2026-11-29/install-consumer.log
 d2d5c562a692378163e1f59043fe1b3de5a63b26de8111bf9fd5d7489ed98933  engineering/evidence/concurrent-sql-local-2026-11-29/metadata-final.log
-e37b1f6058e5e1ba24e43031a95466d3c98e58146e19451843182fb50763c6f2  engineering/evidence/concurrent-sql-local-2026-11-29/no-sqlite-linkage.log
+e37b1f6058e5e1ba24e43031a95466d3c98e58146e19451843182fb50763c6f2  engineering/evidence/concurrent-sql-local-2026-11-29/no-reference-linkage.log
 8c38e11d5e9916af913476d6a5ece174ba6a3f90460333b45be44df23f92576f  engineering/evidence/concurrent-sql-local-2026-11-29/reference-records.log
 2c06f65317bb2ec4e40cfd4584b176be4af54318d9210ac4e57c7680d008e6d1  engineering/evidence/concurrent-sql-local-2026-11-29/reference-sdk-negative.log
 99e9fcd687fc9058d1dbf279fed9f4e254d8fe92f6bc710626628c50d9596140  engineering/evidence/concurrent-sql-local-2026-11-29/tests-combined-ci.log
 c97fd5c7d92aaf60c31e4d3bd4fbb0ce4ef0b1fd84a35c431bdc86873b540a5d  engineering/evidence/concurrent-sql-local-2026-11-29/tests-final-focused.log
-1c6f688c595cae33c83894532d8bed04e744a963bbf53bfff4907ddbea912871  engineering/evidence/concurrent-sql-local-2026-11-29/tests-no-sqlite.log
+1c6f688c595cae33c83894532d8bed04e744a963bbf53bfff4907ddbea912871  engineering/evidence/concurrent-sql-local-2026-11-29/tests-no-reference.log
 8950cdbf7b249fdf09db95cf7bd9eb428fb018e06a4cd6932d798368cb9f40f7  engineering/evidence/concurrent-sql-local-2026-11-29/tests-sanitizers.log
 ccfdc2c941253e3cef769b3d34ba0e4aa098348a57f33ffb8da2d85cf58e7109  engineering/evidence/concurrent-sql-local-2026-11-29/tests-sql-first.log
 44175cb833104876661d37d78ae0af8033f54773084a84dea61f3facdad873e9  engineering/evidence/concurrent-sql-local-2026-11-29/tests-tsan.log

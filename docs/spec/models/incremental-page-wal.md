@@ -291,7 +291,7 @@ setup writes are excluded and complete payload/SQL values are checked on reopen.
 | Fixed-width integer SQL update, catalog containing 4 MiB of text | 32768 | 32768 | 32960 | 0 |
 
 These witnesses establish neither constant CPU cost nor physical device write
-counts, latency or an advantage over SQLite. Catalog encoding/comparison/full
+counts, latency or an advantage over another engine. Catalog encoding/comparison/full
 CRC work remains proportional to payload bytes. Native ASan/UBSan reports 26
 passing tests and the installed consumer passed. Sixteen scoped analyzer checks,
 five TSan cases and 19 generated coverage reports are retained; they imply no

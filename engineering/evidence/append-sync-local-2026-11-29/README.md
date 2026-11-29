@@ -10,31 +10,23 @@ synchronization under the existing v2 WAL. [Source hashes](SOURCE_SHA256SUMS)
 The benchmark results are preserved at their publication revision. [Archived files](https://github.com/gipidevdor/GlifiStore/tree/fc6fe3610fe4b1248f47fc7506186d3fe24a884e/engineering/evidence/append-sync-local-2026-11-29)
 
 Apple M4, macOS 27.2.1 (26B131), APFS, Apple Clang 21.0.0, C++23, CMake 4.5.0,
-Ninja and SQLite 3.54.1. Both native builds used Release `-O3 -DNDEBUG`.
-The same optional comparator ran on both versions. Rebuild each revision
-with the following options. Use five samples for each file or memory
-population. Add `--workload point-update` for the point fixture.
+Ninja and an external reference engine, version 3.54.1. Both native builds used Release `-O3 -DNDEBUG`.
+The same optional comparator ran on both versions. Each file or memory
+population used five samples; the point fixture selected `--workload point-update`.
 
-```sh
-cmake -S "$source" -B "$build" -G Ninja -DCMAKE_BUILD_TYPE=Release \
-  -DCMAKE_CXX_COMPILER=/usr/bin/clang++ -DBUILD_TESTING=OFF \
-  -DGLIFISTORE_SQLITE_COMPARISON=ON -DSQLite3_ROOT=/opt/homebrew/opt/sqlite
-cmake --build "$build" --parallel 5 --target glifistore_sqlite_comparison
-/usr/bin/time -l "$build/glifistore_sqlite_comparison" \
-  --rows "$rows" --samples 5 --mode file --directory "$scratch"
-```
+Recorded build and test commands are retained in the campaign logs.
 
 Twelve fresh processes contributed five engine pairs each, for 120 verified
 engine samples. The order of the two versions alternated by fixture, and the
 comparator alternated backend order between samples. Bulk timing includes
-all 128-row INSERT batches in the transaction, commit and explicit SQLite
+all 128-row INSERT batches in the transaction, commit and the reference engine's explicit
 TRUNCATE checkpoint in file mode. The staged point workload reports execution,
-commit and SQLite checkpoint separately. Effective SQLite settings include WAL,
+commit and reference checkpoint separately. The reference settings include WAL,
 `synchronous=FULL`, `fullfsync=ON`, `checkpoint_fullfsync=ON` and disabled automatic
 checkpointing. Every file sample verified its reopened data.
 [Summary](https://github.com/gipidevdor/GlifiStore/blob/fc6fe3610fe4b1248f47fc7506186d3fe24a884e/engineering/evidence/append-sync-local-2026-11-29/performance-summary.json) · [50,000-row baseline](https://github.com/gipidevdor/GlifiStore/blob/fc6fe3610fe4b1248f47fc7506186d3fe24a884e/engineering/evidence/append-sync-local-2026-11-29/baseline-bulk-file-50000.jsonl) · [50,000-row optimized](https://github.com/gipidevdor/GlifiStore/blob/fc6fe3610fe4b1248f47fc7506186d3fe24a884e/engineering/evidence/append-sync-local-2026-11-29/optimized-bulk-file-50000.jsonl)
 
-| Workload | GlifiStore baseline (ms) | GlifiStore optimized (ms) | SQLite paired (ms) |
+| Workload | GlifiStore baseline (ms) | GlifiStore optimized (ms) | Paired reference (ms) |
 | --- | ---: | ---: | ---: |
 | Bulk insert, memory, 1,000 rows | 0.885 | 0.658 | 0.286 |
 | Bulk insert, memory, 10,000 rows | 29.148 | 6.484 | 2.619 |

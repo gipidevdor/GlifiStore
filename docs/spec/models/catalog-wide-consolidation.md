@@ -45,7 +45,7 @@ limits and one database-owned executor.
   indeterminate commit follows the existing database health and reopen contract.
   Readers keep their pinned generations throughout transformation and commit.
 - **CATPAR-4:** Validated catalog limits bound plans to 128. With the
-  [wide-column bound](sqlite-column-capacity.md), jobs are bounded by the smaller
+  [wide-column bound](wide-column-capacity.md), jobs are bounded by the smaller
   of `128 * 10000` and the existing one-million-cell catalog bound: every eligible
   table has at least one delta row, so each planned column accounts for at least
   one admitted input cell. Thus the joined batch has at most 1,000,000 jobs and

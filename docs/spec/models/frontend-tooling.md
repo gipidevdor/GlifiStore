@@ -92,7 +92,7 @@ higher threshold and `NOT` uses the comparison threshold. This specifies this
 parser, not all SQL:2023 precedence/semantic requirements.
 **FE-PARSE-2.** Parser node construction rejects the 8,193rd expression node;
 expression recursion rejects depth 129. CREATE parsing and execution admit at most
-10,000 columns under the [wide-column model](sqlite-column-capacity.md).
+10,000 columns under the [wide-column model](wide-column-capacity.md).
 An exceptional exit need not restore private parser counters: the parser is
 discarded rather than resumed.
 **FE-AST-1.** Parser-produced names and literal values own their storage; they do

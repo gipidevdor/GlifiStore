@@ -1,25 +1,24 @@
-# SQLite capacity and performance baseline
+# Capacity and performance targets
 
 Status: **required product targets, largely unimplemented**. This specification
-records the maintainer's direction: SQLite is the minimum reference for capacity
-and practical capability, with a fivefold capacity/performance stretch goal where
-meaningful. The first concrete column milestone and any passing benchmark are
-only scoped progress; they do not make the complete engine SQLite-equivalent.
+records GlifiStore's minimum capacity and practical capability profile, with a
+fivefold capacity/performance stretch goal where meaningful. A schema milestone
+or a passing benchmark establishes progress only within its stated scope; it does
+not establish complete equivalence with the external reference engine.
 
-[ADR 0010](../adr/0010-sqlite-capacity-performance-target.md) selects the comparison
-policy. Requirements GFS-SQLITE-001 and GFS-SQLITE-BENCH-001 must keep current
+[ADR 0010](../adr/0010-capacity-performance-target.md) selects the comparison
+policy. Requirements GFS-REFERENCE-001 and GFS-REFERENCE-BENCH-001 must keep current
 implementation, tested envelope, representational ceiling and target separate.
 
 ## Reference and units
 
-Reference retrieved on 2026-11-29:
-[SQLite implementation limits](https://www.sqlite.org/limits.html). Record the
-linked SQLite library version, source ID, compile options and effective limits
-in every actual comparison. Distributor builds may select different defaults.
-Decimal bytes and binary units must not be interchanged: `1 MiB=1048576` bytes,
+Reference profile recorded on 2026-11-29. Record the actual linked library
+version, source identity, compile options and effective limits in each comparison.
+Distributor builds can select different defaults. Decimal bytes and binary units
+must not be interchanged: `1 MiB=1048576` bytes,
 `1 TiB=1099511627776` bytes.
 
-| Resource | SQLite documented reference | GlifiStore target and interpretation |
+| Resource | External reference profile | GlifiStore target and interpretation |
 | --- | --- | --- |
 | Columns | Default 2000; configurable ceiling 32767 | First milestone 10000 = 5x default. Full ceiling parity still requires at least 32767. |
 | String/BLOB and encoded row bytes | Default 1000000000; string/BLOB ceiling 2147483645 | At least the reference ceiling; 5000000000-byte practical stretch profile requires wider lengths and overflow storage. BLOB support is separate work. |
@@ -30,7 +29,8 @@ Decimal bytes and binary units must not be interchanged: `1 MiB=1048576` bytes,
 | Tables/indexes | Bound by file pages and memory rather than a small fixed schema cap | Remove the prototype's fixed 128-table ceiling through paged/lazy schema and explicit resource admission. |
 | Rows | Theoretical 2^64; file capacity is reached first | Scale with admitted storage and checked record identity/counts. Multiplying that theoretical count by five is not a valid 64-bit design. |
 
-SQLite's default-page file addressability is exactly `17592186036224` bytes.
+With default-size pages, the reference profile addresses exactly
+`17592186036224` file bytes.
 At its maximum page size it is `281474976579584` bytes, approximately 281.475 TB
 or almost 256 TiB. The fivefold maximum-file stretch is `1407374882897920` bytes,
 approximately 1.407 PB. These are representation/design targets, not allocations
@@ -38,7 +38,7 @@ to perform in routine tests or a statement that the local filesystem supports
 such files. The filesystem, device and configured quota remain independent bounds.
 
 A release may describe a narrower tested envelope precisely. An unqualified
-"matches SQLite limits" claim requires reviewing both the default profile and
+capacity-parity claim requires reviewing both the default profile and
 applicable configurable ceilings, not selecting only the easier reference.
 
 ## Capacity acceptance
@@ -65,10 +65,10 @@ envelope while its global cell/snapshot limits remain open capacity gaps.
 
 ## Performance acceptance
 
-The minimum objective is parity with SQLite on a reviewed workload matrix; the
-stretch is at least `5x` on each explicitly named accepted workload. Define
-speedup for latency as `SQLite duration / GlifiStore duration`; a value below one
-is a GlifiStore regression. Do not average away regressions or extrapolate one
+The minimum objective is parity on a reviewed workload matrix; the stretch is at
+least `5x` on each explicitly named accepted workload. Define latency speedup as
+`reference duration / GlifiStore duration`; a value below one is a GlifiStore
+regression. Do not average away regressions or extrapolate one
 aggregate scan to every SQL workload.
 
 The matrix must eventually cover point reads, range scans, full scans, aggregates,
@@ -86,15 +86,13 @@ environment and failed correctness checks must be retained. Performance claims
 require optimized uninstrumented builds and a campaign sufficient to characterize
 uncertainty; sanitizer timings remain correctness diagnostics.
 
-The first [comparison model](models/sqlite-comparison.md) covers only bounded
+The first [comparison model](models/reference-comparison.md) covers only bounded
 two-column bulk insertion and exact integer aggregation. It supplies a baseline
 instrument and measurements; it is not the complete performance acceptance matrix.
-SQLite is optional for that executable and is not an engine runtime dependency.
+The comparison dependency is optional and is not part of the database runtime.
 
-SQLite's [synchronous](https://www.sqlite.org/pragma.html#pragma_synchronous),
-[fullfsync](https://www.sqlite.org/pragma.html#pragma_fullfsync) and
-[WAL checkpoint](https://www.sqlite.org/c3ref/wal_checkpoint_v2.html) contracts
-must be considered when interpreting file-mode comparisons. Requesting settings
+The reference engine's synchronous, fullfsync and WAL checkpoint contracts must
+be considered when interpreting file-mode comparisons. Requesting settings
 and reading them back does not qualify equivalent physical power-loss behavior.
 
 ## Architecture and staged delivery
@@ -107,12 +105,13 @@ and reading them back does not qualify equivalent physical power-loss behavior.
    bounded integrated buffer manager. Preserve one catalog and commit authority.
 3. Add record visibility/reclamation, indexes and streaming/spilling operators,
    using the selected SQL:2023 semantics and explicit supported-feature tracking.
-4. Expand practical capacity campaigns and fair SQLite workloads incrementally;
+4. Expand practical capacity campaigns and fair comparative workloads
+   incrementally;
    promote only the evidenced envelopes and workload-specific speedups.
 
-SQLite's C API, file bytes, extensions and permissive dialect are not automatically
-GlifiStore compatibility commitments. [SQL:2023 conformance](sql-conformance.md)
-remains the selected semantic baseline; common capabilities require their own
+External APIs, file bytes, extensions and permissive dialect rules are not
+automatically GlifiStore compatibility commitments.
+[SQL:2023 conformance](sql-conformance.md) remains the selected semantic baseline; common capabilities require their own
 requirements and tests. Full functional compatibility needs an explicit feature
 inventory and semantic mapping, beyond these capacity/performance targets.
 

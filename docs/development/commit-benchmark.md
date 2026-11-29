@@ -2,7 +2,7 @@
 
 This opt-in C++23 experiment measures the complete-payload API, including the
 current incremental v2 page persistence. Historical v1 results used whole-payload
-WAL/main writes. It is not a SQLite comparison or a performance
+WAL/main writes. It is not a reference engine comparison or a performance
 acceptance gate. It changes no `.gsdb` bytes, persistence ordering, isolation or
 durability flags. Native synchronization is exercised; physical power-loss
 durability remains unqualified.

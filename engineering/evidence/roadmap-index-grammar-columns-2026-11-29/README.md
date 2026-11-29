@@ -74,9 +74,9 @@ were slower in this fixture. [Raw measurements](raw-observations.csv) · [Summar
 ## Integrated verification
 
 The single Ninja build tree was reused for separate native ASan/UBSan and
-ThreadSanitizer configurations. ASan/UBSan used CMake Debug, the optional SQLite
-comparison with SQLite 3.54.1, fatal sanitizer settings and three CTest jobs.
-TSan used Debug, SQLite comparison disabled, the `glifistore_race_checks`
+ThreadSanitizer configurations. ASan/UBSan used CMake Debug, the optional external
+comparison with reference engine version 3.54.1, fatal sanitizer settings and three CTest jobs.
+TSan used Debug, external comparison disabled, the `glifistore_race_checks`
 target and the concurrency CTest label with `TSAN_OPTIONS=halt_on_error=1`.
 All 46 ASan/UBSan tests, six TSan tests and the installed CMake consumer passed.
 The v2 fault matrix covered 380 returned errors, 304 process cuts and 328

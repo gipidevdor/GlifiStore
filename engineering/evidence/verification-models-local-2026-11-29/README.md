@@ -124,7 +124,7 @@ verification was supplied. Native tests are witnesses, not proofs of those oblig
 Hosted workflows were configured and statically checked, not executed by this
 local campaign. Complete allocation/I/O fault matrices, formal model-to-code
 correspondence, all concurrency schedules, platform durability and full product
-features remain open. No SQLite performance comparison was performed.
+features remain open. No external performance comparison was performed.
 
 The campaign reused one build tree. Temporary negative fixtures were removed;
 regenerable builds, generated corpus growth, raw profiles and redundant downloaded
