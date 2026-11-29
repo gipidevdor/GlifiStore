@@ -38,8 +38,10 @@ marks documentation, assurance evidence and grammar inputs as documentation.
 Those files retain their normal contents and syntax highlighting. No source is
 reclassified as C++ merely to change the displayed percentage.
 
-GitHub computes language statistics asynchronously. A successful push may precede
-the visible update to the repository language bar and languages API.
+GitHub computes language statistics in a
+[background job](https://github.com/github-linguist/linguist/blob/main/docs/how-linguist-works.md).
+A successful push may precede the visible update to the repository language bar
+and languages API.
 
 ## Traceability and limits
 

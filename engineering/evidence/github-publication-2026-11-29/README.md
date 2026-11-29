@@ -60,6 +60,20 @@ environment. Each deployed homepage records its own source revision. GitHub
 Actions and the public site must be checked for that revision after pushing;
 local generation alone does not establish successful deployment.
 
+The initial correction was deployed successfully from
+`ab1a6847c43cdfa5bb893c7b39b1fde7998733bc`:
+
+- [Documentation build and Pages deployment](https://github.com/gipidevdor/GlifiStore/actions/runs/46274058684): passed.
+- [Native macOS verification](https://github.com/gipidevdor/GlifiStore/actions/runs/46274058724): passed.
+- Public homepage, `Database` and `Transaction` references: HTTP 200 and current
+  relational prototype identity; see [deployment checks](deployment-checks.log).
+- Browser inspection confirmed the updated rendered homepage and source links.
+
+The hosted generator was Doxygen 1.15.0. Generated API filenames differ from the
+local 1.18.0 generator, so hosted checks followed links from the hosted class
+index. The deployment check still observed the previous cached language counts;
+it does not claim that GitHub had completed language recomputation.
+
 GitHub language recomputation is asynchronous, and its completion time is outside
 this configuration's control. Doxygen references expose current declarations,
 including undocumented headers; they are not proof of implementation correctness,
