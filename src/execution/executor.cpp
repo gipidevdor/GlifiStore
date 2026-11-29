@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <concepts>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -943,8 +944,10 @@ QueryResult create(CatalogState& state, const sql::CreateTable& statement) {
     return {};
 }
 
-QueryResult insert(const sql::Insert& statement, Table& table, std::span<const Value> parameters,
-                   std::size_t& parameter_count) {
+template <typename Append>
+    requires std::invocable<Append&, Row&&>
+void evaluate_insert_rows(const sql::Insert& statement, const Table& table, std::span<const Value> parameters,
+                          std::size_t& parameter_count, Append append) {
     std::size_t work_budget = 10000000;
     std::vector<std::size_t> indices;
     if (statement.columns.empty()) {
@@ -979,8 +982,14 @@ QueryResult insert(const sql::Insert& statement, Table& table, std::span<const V
         for (std::size_t index = 0; index < row.values.size(); ++index) {
             row.values[index] = coerce(std::move(row.values[index]), table.columns[index]);
         }
-        table.delta.push_back(std::move(row));
+        append(std::move(row));
     }
+}
+
+QueryResult insert(const sql::Insert& statement, Table& table, std::span<const Value> parameters,
+                   std::size_t& parameter_count) {
+    evaluate_insert_rows(statement, table, parameters, parameter_count,
+                         [&table](Row&& row) { table.delta.push_back(std::move(row)); });
     validate_rows(table, {table.base.get(), table.delta});
     QueryResult result;
     result.affected_rows = statement.rows.size();
@@ -1161,6 +1170,62 @@ prepare_fixed_point(const Table& table, const sql::Update& statement, std::span<
         return FixedPointMutation{ordinal, column_index, *offset,
                                   std::get<std::int64_t>(match->values[column_index]),
                                   std::get<std::int64_t>(updated)};
+    } catch (const ExecutionFailure& failure) {
+        return std::unexpected(failure.error);
+    }
+}
+
+[[nodiscard]] Result<std::optional<std::vector<Row>>>
+prepare_catalog_append(const Table& table, const sql::Insert& statement, std::span<const Value> parameters,
+                       bool ordered_prefix) {
+    const auto primary = std::ranges::find(table.columns, true, &Column::primary_key);
+    const bool keyed = primary != table.columns.end();
+    if (table.columns.empty() || (keyed && (table.base || primary->type != SqlType::bigint))) {
+        return std::nullopt;
+    }
+    // The existing candidate passed catalog validation, which bounds sums and width.
+    const auto previous_rows = table.delta.size() + (table.base ? table.base->row_count : 0);
+    const auto row_limit = std::min(kMaxRows, kMaxCells / table.columns.size());
+    if (previous_rows > row_limit || statement.rows.size() > row_limit - previous_rows) {
+        return std::nullopt;
+    }
+
+    const auto key_index = static_cast<std::size_t>(primary - table.columns.begin());
+    std::optional<std::int64_t> previous;
+    const auto extends_order = [key_index, &previous](const Row& row) {
+        const auto key = std::get<std::int64_t>(row.values[key_index]);
+        if (previous && key <= *previous) {
+            return false;
+        }
+        previous = key;
+        return true;
+    };
+    if (keyed) {
+        if (ordered_prefix) {
+            if (!table.delta.empty()) {
+                previous = std::get<std::int64_t>(table.delta.back().values[key_index]);
+            }
+        } else if (!std::ranges::all_of(table.delta, extends_order)) {
+            return std::nullopt;
+        }
+    }
+
+    try {
+        for (const auto& parameter : parameters) {
+            validate_value(parameter);
+        }
+        std::size_t parameter_count = 0;
+        std::vector<Row> rows;
+        rows.reserve(statement.rows.size());
+        evaluate_insert_rows(statement, table, parameters, parameter_count,
+                             [&rows](Row&& row) { rows.push_back(std::move(row)); });
+        if (keyed && !std::ranges::all_of(rows, extends_order)) {
+            return std::nullopt;
+        }
+        if (parameter_count != parameters.size()) {
+            fail("SQL parameter count mismatch");
+        }
+        return rows;
     } catch (const ExecutionFailure& failure) {
         return std::unexpected(failure.error);
     }

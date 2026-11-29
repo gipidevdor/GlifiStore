@@ -483,7 +483,16 @@ void fixed_width_point_recovery(const Scratch& scratch) {
     const auto syncs = std::ranges::count_if(events, [](const Record& event) {
         return event.operation == fault::Operation::sync && event.boundary == fault::Boundary::before;
     });
-    require(syncs == 5, "point commit reaches all v2 synchronization boundaries");
+    const auto first_root = std::ranges::find_if(events, [](const Record& event) {
+        return !event.wal && event.operation == fault::Operation::write &&
+               event.boundary == fault::Boundary::before && event.offset < kDataOffset;
+    });
+    const auto first_main_sync = std::ranges::find_if(events, [](const Record& event) {
+        return !event.wal && event.operation == fault::Operation::sync &&
+               event.boundary == fault::Boundary::before;
+    });
+    require(syncs == 4 && first_root < first_main_sync && first_main_sync != events.end(),
+            "point commit shares main synchronization with the first target root");
     const auto first_apply = std::ranges::find_if(events, [](const Record& event) {
         return !event.wal && event.operation == fault::Operation::write &&
                event.boundary == fault::Boundary::before;
@@ -522,6 +531,96 @@ void run_recovery(const std::filesystem::path& path, Trace& trace) {
         require(trace.fired && !result && result.error().code == ErrorCode::io,
                 "injected recovery failure returns no usable handle and its I/O error");
     }
+}
+
+std::array<std::byte, kPageBytes> read_root(const std::filesystem::path& path, std::uint64_t slot) {
+    glifistore::vfs::detail::NativeFile file;
+    require(!take(file.open(path)), "root fixture already exists");
+    success(file.lock());
+    std::array<std::byte, kPageBytes> bytes{};
+    success(file.read(slot * kPageBytes, bytes));
+    return bytes;
+}
+
+std::size_t first_root_write(const Trace& trace) {
+    const auto events = std::span(trace.events).first(trace.count);
+    const auto first = std::ranges::find_if(events, [](const Record& event) {
+        return !event.wal && event.operation == fault::Operation::write &&
+               event.boundary == fault::Boundary::before && event.offset < kDataOffset;
+    });
+    require(first != events.end() && first->offset == kPageBytes,
+            "first root write replaces slot one and preserves the sole matching root in slot zero");
+    return static_cast<std::size_t>(first - events.begin());
+}
+
+void degraded_root_cuts(const Scratch& scratch) {
+    const auto seed = scratch.path("one-matching-root");
+    const auto degraded = scratch.path("degraded-root-seed");
+    const auto interrupted = scratch.path("degraded-root-interrupted");
+    const auto replay = scratch.path("degraded-root-replay");
+    Scenario scenario;
+    scenario.old = {1, payload(8 * 1024, 19)};
+    scenario.next = {2, payload(40 * 1024, 107)};
+    take(SnapshotFile::open(seed)).reset();
+    const auto older_peer = read_root(seed, 1);
+    success(take(SnapshotFile::open(seed))->commit(scenario.old.payload, scenario.old.generation));
+    const auto anchor = read_root(seed, 0);
+
+    for (const bool invalid_peer : {false, true}) {
+        current_case = invalid_peer ? "invalid-root-peer cut" : "older-root-peer cut";
+        auto peer = older_peer;
+        if (invalid_peer) {
+            peer.front() ^= std::byte{1};
+        }
+        copy_pair(seed, degraded);
+        {
+            glifistore::vfs::detail::NativeFile file;
+            require(!take(file.open(degraded)), "degraded root fixture already exists");
+            success(file.lock());
+            success(file.write(kPageBytes, peer));
+            success(file.sync());
+        }
+
+        copy_pair(degraded, interrupted);
+        Trace commit_baseline;
+        run_commit(interrupted, scenario, commit_baseline);
+        Trace commit_cut;
+        commit_cut.target = first_root_write(commit_baseline);
+        commit_cut.action = Action::prefix_io;
+        commit_cut.prefix = 17;
+        copy_pair(degraded, interrupted);
+        run_commit(interrupted, scenario, commit_cut);
+        require(read_root(interrupted, 0) == anchor, "commit cut preserves the exact old matching root");
+
+        copy_pair(interrupted, replay);
+        Trace recovery_baseline;
+        run_recovery(replay, recovery_baseline);
+        const auto& first = recovery_baseline.events.front();
+        require(recovery_baseline.count > 0 && first.wal && first.operation == fault::Operation::sync &&
+                    first.boundary == fault::Boundary::before,
+                "recovery syncs the validated WAL before main mutation");
+        static_cast<void>(verify_raw(replay, scenario.old, scenario.next, Expected::next));
+
+        Trace sync_cut;
+        sync_cut.target = 0;
+        sync_cut.action = Action::io;
+        copy_pair(interrupted, replay);
+        run_recovery(replay, sync_cut);
+        require(sync_cut.count == 1 && read_root(replay, 0) == anchor,
+                "failed replay WAL sync occurs before any main mutation");
+        static_cast<void>(verify_raw(replay, scenario.old, scenario.next, Expected::next));
+
+        Trace recovery_cut;
+        recovery_cut.target = first_root_write(recovery_baseline);
+        recovery_cut.action = Action::prefix_io;
+        recovery_cut.prefix = 17;
+        copy_pair(interrupted, replay);
+        run_recovery(replay, recovery_cut);
+        require(read_root(replay, 0) == anchor, "recovery cut preserves the exact old matching root");
+        static_cast<void>(verify_raw(replay, scenario.old, scenario.next, Expected::next));
+    }
+    std::cout << "degraded root cuts: older and invalid peers preserve the matching root during commit and "
+                 "replay\n";
 }
 
 void corrupt_framed_main_byte(const std::filesystem::path& path, const Scenario& scenario) {
@@ -844,6 +943,7 @@ int main(int argc, char** argv) {
         commit_campaign(executable, scratch, raw_scenario(scratch, "empty", true), counts);
         commit_campaign(executable, scratch, database_scenario(scratch), counts);
         fixed_width_point_recovery(scratch);
+        degraded_root_cuts(scratch);
         recovery_campaign(executable, scratch, large, counts);
         raw_write_budgets(scratch);
         sql_write_budget(scratch);

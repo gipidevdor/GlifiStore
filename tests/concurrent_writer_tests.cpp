@@ -16,6 +16,7 @@
 #include <string_view>
 #include <thread>
 #include <utility>
+#include <variant>
 #include <vector>
 
 namespace {
@@ -182,6 +183,87 @@ void fixed_width_point_commits(const Scratch& scratch) {
             "reopened point update preserves its exact target");
 }
 
+void validated_appends_reopen_and_merge(const Scratch& scratch) {
+    using namespace glifistore;
+    const auto path = scratch.directory / "validated-appends.gsdb";
+    {
+        auto database = take(Database::open(path));
+        take(database.execute("CREATE TABLE a_prefix (id BIGINT PRIMARY KEY)"));
+        take(database.execute("CREATE TABLE z_entries (id BIGINT PRIMARY KEY, value BIGINT NOT NULL)"));
+        take(database.execute("INSERT INTO a_prefix VALUES (1)"));
+        take(database.execute("INSERT INTO z_entries VALUES (1, 10)"));
+
+        auto reader = take(database.begin_transaction());
+        auto writer = take(database.begin_transaction());
+        take(writer.execute("INSERT INTO z_entries VALUES (2, 20)"));
+        require(take(writer.execute("INSERT INTO z_entries VALUES (3, 30)")).affected_rows == 1,
+                "an ordered batch extends a previously validated candidate");
+        rejects(writer.execute("INSERT INTO z_entries VALUES (4, 40), (5, 1 / 0)"),
+                ErrorCode::invalid_argument, "a late expression error rejects the entire batch");
+        rejects(writer.execute("INSERT INTO z_entries VALUES (4, 40), (5, ?)"), ErrorCode::invalid_argument,
+                "a late missing bind rejects the entire batch");
+        const std::array<Value, 1> extra{std::int64_t{777}};
+        rejects(writer.execute("INSERT INTO z_entries VALUES (4, 40), (5, 50)", extra),
+                ErrorCode::invalid_argument, "an extra bind rejects an otherwise valid batch");
+        rejects(writer.execute("INSERT INTO z_entries VALUES (4, 40), (2, 99)"), ErrorCode::constraint,
+                "a duplicate after a valid prefix preserves the earlier rows");
+        require(scalar(writer, "SELECT COUNT(*) FROM z_entries") == 3 &&
+                    scalar(writer, "SELECT SUM(value) FROM z_entries") == 60,
+                "each rejected batch leaves the accepted private rows intact");
+
+        take(writer.execute("INSERT INTO z_entries VALUES (4, 40), (5, 50)"));
+        take(writer.execute("INSERT INTO z_entries VALUES (0, 0), (7, 70)"));
+        take(writer.execute("INSERT INTO z_entries VALUES (8, 80)"));
+        rejects(writer.execute("INSERT INTO z_entries VALUES (9, 90), (0, 99)"), ErrorCode::constraint,
+                "inserting out of order still checks an earlier key on the next batch");
+        take(database.execute("INSERT INTO a_prefix VALUES (2), (3)"));
+        success(writer.commit());
+        require(scalar(reader, "SELECT COUNT(*) FROM z_entries") == 1 &&
+                    scalar(reader, "SELECT COUNT(*) FROM a_prefix") == 1,
+                "both commits preserve the reader's pinned snapshot");
+        success(reader.commit());
+    }
+    {
+        auto file = take(storage::SnapshotFile::open(path));
+        require(take(file->read()).generation == 6, "the disjoint commit and append merge each publish once");
+    }
+    auto reopened = take(Database::open(path));
+    const auto rows = take(reopened.query("SELECT id, value FROM z_entries ORDER BY id"));
+    constexpr std::array<std::int64_t, 8> keys{0, 1, 2, 3, 4, 5, 7, 8};
+    require(rows.rows.size() == keys.size(), "reopen preserves the exact number of accepted rows");
+    for (std::size_t index = 0; index < keys.size(); ++index) {
+        require(take(rows.rows[index].get<std::int64_t>(0)).get() == keys[index] &&
+                    take(rows.rows[index].get<std::int64_t>(1)).get() == 10 * keys[index],
+                "reopen preserves every accepted key and value");
+    }
+    require(scalar(reopened, "SELECT COUNT(*) FROM a_prefix") == 3,
+            "append merge retains the disjoint commit that shifted the encoding");
+}
+
+void validated_appends_with_base() {
+    using namespace glifistore;
+    auto database = take(Database::open(":memory:"));
+    take(database.execute("CREATE TABLE entries (id BIGINT, weight DOUBLE, label TEXT, flag BOOLEAN)"));
+    take(database.execute("INSERT INTO entries VALUES (1, 1.5, 'seed', TRUE)"));
+    success(database.consolidate());
+    auto writer = take(database.begin_transaction());
+    take(writer.execute("INSERT INTO entries VALUES (2, NULL, 'x', FALSE)"));
+    take(writer.execute("INSERT INTO entries VALUES (3, -0.5, NULL, TRUE), (4, 1.25, 'xyz', NULL)"));
+    const auto result = take(writer.query("SELECT id, weight, label, flag FROM entries ORDER BY id"));
+    const std::array<std::vector<Value>, 4> expected{{
+        {std::int64_t{1}, 1.5, std::string{"seed"}, true},
+        {std::int64_t{2}, std::monostate{}, std::string{"x"}, false},
+        {std::int64_t{3}, -0.5, std::monostate{}, true},
+        {std::int64_t{4}, 1.25, std::string{"xyz"}, std::monostate{}},
+    }};
+    require(result.rows.size() == expected.size(), "read-your-writes joins base and appended rows");
+    for (std::size_t index = 0; index < expected.size(); ++index) {
+        require(result.rows[index].values == expected[index],
+                "base and delta retain all encoded value types");
+    }
+    success(writer.commit());
+}
+
 void absent_observations_and_creation() {
     using namespace glifistore;
     auto database = take(Database::open(":memory:"));
@@ -257,10 +339,12 @@ void merged_catalog_admission() {
     auto second = take(database.begin_transaction());
     take(first.execute("CREATE TABLE accepted (id BIGINT)"));
     take(second.execute("CREATE TABLE beyond_limit (id BIGINT)"));
+    take(second.execute("INSERT INTO beyond_limit VALUES (6)"));
+    take(second.execute("INSERT INTO beyond_limit VALUES (7)"));
     success(first.commit());
     rejects(second.commit(), ErrorCode::limit, "merged catalog rechecks the global table limit");
-    require(scalar(second, "SELECT COUNT(*) FROM beyond_limit") == 0,
-            "pre-persistence admission failure retains the private candidate");
+    require(scalar(second, "SELECT COUNT(*) FROM beyond_limit") == 2,
+            "pre-persistence admission failure retains the previously accepted appends");
     second.rollback();
     require(scalar(database, "SELECT COUNT(*) FROM accepted") == 0,
             "merged admission failure preserves the preceding successful commit");
@@ -401,6 +485,8 @@ int main() {
         disjoint_same_snapshot(":memory:");
         disjoint_same_snapshot(scratch.directory / "disjoint.gsdb");
         fixed_width_point_commits(scratch);
+        validated_appends_reopen_and_merge(scratch);
+        validated_appends_with_base();
         same_table_and_dependency_conflicts();
         absent_observations_and_creation();
         failed_statements_and_observation_bound();

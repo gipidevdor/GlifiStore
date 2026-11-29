@@ -9,6 +9,8 @@
   [storage v1](../spec/storage-v1.md); historical v1 evidence remains scoped to v1
 - Amendment: [ADR 0012](0012-current-snapshot-format-only.md) supersedes the v1
   recognition rule recorded below.
+- Amendment: [ADR 0017](0017-v2-main-sync-coalescing.md) supersedes the
+  original main publication ordering.
 - Verified source: `54b5bbdc78adc8ba04bdbf7135ca17991240a1f7`
 - Evidence: [page-WAL v2 local campaign](../../engineering/evidence/page-wal-v2-local-2026-11-29/README.md)
 

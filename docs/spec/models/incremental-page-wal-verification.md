@@ -2,7 +2,8 @@
 
 - Status: prior test contract implemented; bounded committed-source campaign passed
 - Requirements: GFS-STORAGE-001, GFS-MACOS-001, GFS-CPP-POLICY-001
-- Decision: [ADR 0008](../../adr/0008-incremental-page-wal.md)
+- Decisions: [ADR 0008](../../adr/0008-incremental-page-wal.md),
+  [ADR 0017](../../adr/0017-v2-main-sync-coalescing.md)
 - Composition: [incremental WAL model](incremental-page-wal.md),
   [container v2](../storage-v2.md),
   [logical fault boundary](../snapshot-fault-model-v1.md)
@@ -57,6 +58,29 @@ The deliberate main corruption occurs only with all owners closed and injection
 detached, in a prepared disposable test image. It is a specific replay-before-
 payload-validation regression, not an admitted external mutation of a live
 database or a universal arbitrary-corruption salvage claim.
+
+## Coalesced main synchronization [I]
+
+For the publication order in [ADR 0017](../../adr/0017-v2-main-sync-coalescing.md),
+the successful trace must observe WAL sync, changed data and first root requests,
+the shared main sync, peer root request and main sync, then WAL truncate and sync.
+Retain the existing exact request-byte and old/target recovery checks. Re-record
+logical trace ordinals for fault enumeration instead of carrying forward old
+sync event counts. A complete recovery trace starts with its own WAL sync
+after validation and before main writes. A pre-effect failure of that sync
+returns no owner and leaves main bytes in their previous state.
+
+Use a disposable byte-level fixture with one valid target root, one base root,
+stale or partial changed data and a complete WAL. Require exact target replay
+and an idempotent second reopen. Use a separate degraded-root fixture with one
+matching base root, a non-matching peer, and target parity that would otherwise
+overwrite the base anchor. An injected first-root short write must target the
+peer, preserve the selected root, and recover the exact target. An interrupted
+recovery from a prepared single matching root carries the same obligation.
+
+The synthesized image exercises visibility of the first root before its data;
+native process cuts alone retain the operating system's page cache. Counts
+identify requested syncs and cannot qualify physical device persistence.
 
 ## Request-byte witnesses
 

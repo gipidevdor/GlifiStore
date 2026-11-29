@@ -154,7 +154,8 @@ For an active transaction, its visible catalog is `V = W` if present, otherwise
 | Parse/bind/validate | Active; parse, unsupported feature, argument, constraint or budget error | Return the supplied error; do not install a candidate | Same active state and prior SQL-visible data |
 | `query(non-SELECT)` | Statement parses successfully | Return `err(invalid_argument)` | Unchanged |
 | `SELECT` through either method | Active, checks succeed | Evaluate `V` as const; return an owning result without creating `W` | Same active state |
-| Successful DML | Active | Clone `V` into a private statement candidate; run and validate the complete statement; check catalog encoding; install it as `W` | `ActiveWrite` |
+| Successful ordinary DML | Active | Clone `V` into a private statement candidate, validate the statement and encoded catalog, and install it as `W` | `ActiveWrite` |
+| Accepted INSERT continuation | ActiveWrite with validated `W` | Prepare detached rows, check the appended extent and publish the rows into the private candidate as defined by the [append model](transaction-append.md) | `ActiveWrite` |
 | `rollback` | Any live transaction state | Reset context and release its owners; no compensating storage write | `Empty` |
 | Move | No concurrent use of either transaction | Transfer context, releasing the target's former context on assignment | Source `Empty`; target retains transferred state |
 | Destruction | Thread-confined/quiescent use | Release context; unfinished private changes are discarded | `Destroyed` |

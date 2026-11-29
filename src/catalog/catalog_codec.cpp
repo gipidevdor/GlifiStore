@@ -38,6 +38,12 @@ struct CodecFailure {
 
 template <bool Emit> class Writer {
   public:
+    Writer() = default;
+
+    explicit Writer(std::size_t counted_bytes)
+        requires(!Emit)
+        : output_(counted_bytes) {}
+
     void reserve(std::size_t capacity)
         requires Emit
     {
@@ -408,6 +414,23 @@ encode_indexed_catalog(CatalogState& state, std::optional<std::size_t> capacity_
         return std::unexpected(std::move(validated.error()));
     }
     return writer.size();
+}
+
+[[nodiscard]] Result<std::size_t> measure_catalog_append(std::span<const Row> rows, std::size_t prior_bytes) {
+    try {
+        if (prior_bytes > kMaxSnapshotBytes) {
+            fail("catalog snapshot exceeds 64 MiB limit", ErrorCode::limit);
+        }
+        Writer<false> writer(prior_bytes);
+        for (const auto& row : rows) {
+            for (const auto& value : row.values) {
+                writer.value(value);
+            }
+        }
+        return writer.size();
+    } catch (const CodecFailure& failure) {
+        return std::unexpected(failure.error);
+    }
 }
 
 [[nodiscard]] Result<CatalogState> decode_catalog(std::span<const std::byte> payload) {

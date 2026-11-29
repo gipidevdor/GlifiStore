@@ -283,6 +283,7 @@ struct SnapshotFile::Impl {
     NativeFile main;
     NativeFile wal;
     Header header;
+    std::optional<std::uint64_t> sole_matching_root;
     Snapshot snapshot;
     bool poisoned = false;
 
@@ -347,11 +348,10 @@ struct SnapshotFile::Impl {
                 return written;
             }
         }
-        if (auto synced = main.sync(); !synced) {
-            return synced;
-        }
         const auto bytes = encode_header(target);
-        const auto first_slot = target.generation % 2;
+        // Keep an untouched root matching the WAL base or target until main sync covers the new root and data.
+        const auto first_slot =
+            sole_matching_root ? std::uint64_t{1} - *sole_matching_root : target.generation % 2;
         for (const auto slot : {first_slot, std::uint64_t{1} - first_slot}) {
             if (auto written = main.write(slot * kPageBytes, bytes); !written) {
                 return written;
@@ -361,6 +361,7 @@ struct SnapshotFile::Impl {
             }
         }
         header = target;
+        sole_matching_root.reset();
         return {};
     }
 
@@ -477,6 +478,10 @@ struct SnapshotFile::Impl {
             return std::unexpected(
                 error(ErrorCode::corruption, "reconstructed WAL payload checksum mismatch"));
         }
+        // The previous process may have made the complete WAL readable before syncing it.
+        if (auto synced = wal.sync(); !synced) {
+            return synced;
+        }
         // Main bytes may already be partly new. Only the validated reconstructed target is authoritative.
         if (auto published = publish({candidate.payload, {}}, pages, transaction.target); !published) {
             return published;
@@ -553,7 +558,11 @@ SnapshotFile::~SnapshotFile() = default;
                 return std::unexpected(
                     error(ErrorCode::corruption, "superblocks disagree on database identity or root"));
             }
-            impl->header = first && (!second || first->generation >= second->generation) ? *first : *second;
+            const bool select_first = first && (!second || first->generation >= second->generation);
+            impl->header = select_first ? *first : *second;
+            if (!first || !second || !same_snapshot(*first, *second)) {
+                impl->sole_matching_root = select_first ? 0U : 1U;
+            }
         }
         auto wal_path = path;
         wal_path += ".wal";

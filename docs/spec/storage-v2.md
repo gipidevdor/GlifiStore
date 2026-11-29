@@ -135,10 +135,13 @@ detect accidental damage and do not authenticate adversarial alterations.
 ## Commit and recovery ordering
 
 Prepare the owned target payload and changed-page list before setting poison.
-Set poison before the first WAL mutation; truncate WAL, write header, frames and
-footer, and sync WAL. Apply framed pages in main, then sync main. Publish the
-target superblock in slot `target_generation % 2` and sync; mirror its peer and
-sync. Empty WAL and sync it. Only then publish cached payload and return success.
+Set poison before the first WAL mutation. Truncate WAL, write header, frames and
+footer, and sync WAL. Apply framed pages in main and write the first target
+superblock, then sync their main file. Select slot `target_generation % 2` when
+both roots match the selected descriptor. Otherwise write its peer first and
+preserve the sole matching root until that shared sync succeeds. Write and
+sync the remaining target root, then empty and sync WAL. Publish the cached
+payload and return success after those operations. [ADR 0017](../adr/0017-v2-main-sync-coalescing.md)
 No main truncation is performed on shrink. New full-page writes extend main as
 needed within bounds. Any post-arm returned failure is `indeterminate`; the
 handle rejects reads and retries until reopen. Pre-arm admission failures leave
@@ -152,9 +155,10 @@ reading only unframed target portions of main and overlaying framed images.
 Every required new page must be framed; missing unchanged bytes are corruption.
 The predicted extent after replay must be page aligned; an unaligned tail beyond
 all framed page ends is unrepaired corruption and rejects before mutation.
-Validate full target CRC and canonical padding before writing any main bytes.
-Then apply all frames idempotently and follow the same main/root/WAL retirement
-ordering. Reopening an already applied transaction repeats target safely.
+Validate full target CRC and canonical padding, then sync the complete WAL
+before writing main. Apply all frames idempotently and follow the same
+main/root/WAL retirement ordering. Reopening an already applied transaction
+repeats target safely.
 
 Two destroyed root metadata slots are not recovered from WAL alone. Arbitrary
 corruption may return `corruption` rather than old/new state. Native process-exit

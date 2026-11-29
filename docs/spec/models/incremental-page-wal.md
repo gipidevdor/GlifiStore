@@ -5,7 +5,8 @@
 - Decisions: [ADR 0008](../../adr/0008-incremental-page-wal.md),
   [ADR 0012](../../adr/0012-current-snapshot-format-only.md),
   [ADR 0014](../../adr/0014-owned-snapshot-input.md),
-  [ADR 0016](../../adr/0016-fixed-width-v2-point-update.md)
+  [ADR 0016](../../adr/0016-fixed-width-v2-point-update.md),
+  [ADR 0017](../../adr/0017-v2-main-sync-coalescing.md)
 - Representation: [container v2](../storage-v2.md)
 - Composition: [operational models](../operational-model-v1.md),
   [native VFS](storage-foundation.md#native-file-and-vfs),
@@ -24,8 +25,9 @@ initialization, preservation and refinement obligations remain **[P]**.
 
 ## Owners, modes and initial predicate
 
-`Q={unopened,classifying,reconstructing,replaying,healthy,prepared,wal_armed,
-wal_committed,applying,publishing,retiring,poisoned,rejected,destroyed}`.
+`Q={unopened,classifying,reconstructing,syncing_replay_wal,replaying,healthy,
+prepared,wal_armed,wal_committed,applying,publishing,first_root_sync,
+peer_root_sync,retiring,poisoned,rejected,destroyed}`.
 `Q0={unopened}`. `D` contains the uniquely owned main/WAL native handles, file
 identity, valid root descriptors, cached immutable payload and generation,
 prepared next payload, ordered changed-page images, native effects, and health.
@@ -161,19 +163,49 @@ declared length is required for a complete transaction; trailing bytes reject.
 
 ## Guarded transitions
 
+### Main sync coalescing [I]
+
+[ADR 0017](../../adr/0017-v2-main-sync-coalescing.md) defines a common main
+publication transition for commits and recovery. The main owner additionally
+records an optional sole matching root slot. When both decoded roots match the
+selected descriptor, or both were initialized and synchronized, either can
+anchor the next operation. An invalid or older peer leaves only the selected
+slot as an anchor. This field is transient and is derived again on every open.
+
+| Transition | Guard, effects and visible outcome |
+| --- | --- |
+| reconstructing -> syncing_replay_wal -> replaying | A readable complete WAL alone has no successful sync witness after a prior interruption. Validate it and the full reconstructed target before requesting WAL sync, then apply on success. The selected descriptor is its base or target. Preserve a slot matching that descriptor. Sync failure returns no owner before any main mutation. |
+| wal_committed/replaying -> first_root_sync | Write changed data pages and the first target root. Choose generation parity when both roots match the selected descriptor. Otherwise choose the peer of its sole matching slot. Retain the complete synchronized WAL. |
+| first_root_sync -> peer_root_sync | A successful shared main sync covers the preceding data and first root writes. Write the other root with the target descriptor and request its own main sync. The first target slot remains untouched through this transition. |
+| peer_root_sync -> retiring | A successful peer sync lets the owner adopt the target descriptor and clear the sole-slot marker. Retire the WAL with the existing truncate and sync. |
+| applying/first_root_sync/peer_root_sync/retiring -> failure | Retain the existing commit poison and indeterminate result. A failed recovery returns no owner. An interruption requires fresh open and classification. |
+
+Before the shared sync, an untouched selected root remains available. An intact
+new root may be visible before all changed data. Classification accepts either
+descriptor; reconstruction overlays the complete WAL before checking the target
+payload. A torn first root rejected by root decoding leaves the selected root
+available. On success of the shared sync, the preceding writes are covered by the
+existing file-sync assumption, so a torn peer write can leave the first target
+root and target data available to replay. No WAL retirement begins until both
+root writes and data are covered. These obligations admit a single usable slot
+or a distinct older peer at entry and do not establish recovery from independently
+damaged anchors or physical power loss.
+
+### Complete lifecycle
+
 | Transition | Guard, effects and visible outcome |
 | --- | --- |
 | unopened -> classifying | Open and exclusively lock main. On new main, write both empty v2 roots with synchronization/creation-directory handling. On existing main, validate physical bounds and decode both v2 root slots. Select the highest valid root; two valid roots must agree on identity and equal-generation descriptors. A single valid root admits an invalid peer. The WAL may be opened only after a new main has initialized or an existing main passes admission. |
 | unopened -> rejected | Existing main has invalid size, no valid v2 root, or two valid but conflicting roots. Return `corruption` before opening the WAL and preserve both files. Earlier native path, lock, size and read errors retain their visible outcomes. |
 | classifying -> healthy | Classify the WAL before checking the selected root's payload. With empty/incomplete WAL, validate selected logical payload extent, complete CRC and final padding; then retire incomplete bytes if needed. Cache this snapshot. |
 | classifying -> reconstructing | A complete WAL validates in full and binds the database identity. Selected root exactly matches its base or target descriptor. Do not require the selected old payload CRC or extent before overlay. Allocate bounded target and overlay all validated after-images on unchanged main bytes. |
-| reconstructing -> replaying | Every required new page is framed; all unframed target bytes exist in main; target final padding is canonical and complete target CRC matches. The predicted extent after all framed writes is page aligned: an unaligned tail beyond all frames rejects. This is the first transition permitting recovery main writes. |
-| replaying -> publishing -> retiring -> healthy | Apply every framed image idempotently; sync main; write/sync first target root and its peer; resize WAL to zero and sync it. Cache the complete target. Repeating open/recovery has the same target outcome. |
+| reconstructing -> syncing_replay_wal -> replaying | Every required new page is framed, all unframed target bytes exist in main, target final padding is canonical and complete target CRC matches. The predicted extent after all framed writes is page aligned. Sync the complete validated WAL before any main writes. |
+| replaying -> publishing -> retiring -> healthy | Apply every framed image idempotently. Write the first target root and sync main together with its changed data. Write and sync its peer, then resize WAL to zero and sync it. Cache the complete target. Repeating open/recovery has the same target outcome. |
 | classifying/reconstructing -> rejected | Malformed WAL with a complete invalid header or invalid complete transaction, generation/identity/descriptor disagreement, missing unmodified bytes, bad reconstructed checksum or bounds return an error and no handle. Such invalid WAL is retained; replay main writes require validation. |
 | healthy -> prepared | Validate successor generation and payload bounds. Prepare the stable complete payload or stage the affected page images as specified above. Finish changed-page discovery before arming persistence. Frame encoding uses bounded stack buffers. Admission failure returns known rejection and preserves the cached state and file bytes. |
 | prepared -> wal_armed | Set poison before the first WAL resize/write. Clearing an old empty WAL is still an externally effective operation. |
 | wal_armed -> wal_committed | Write full header, ordered page frames and footer; synchronize WAL successfully. No main page mutation precedes this boundary. |
-| wal_committed -> applying -> publishing | Write each frame at its fixed logical address; sync main; write and sync root slot `target_generation % 2`, then write and sync its peer. Retained physical tail is never made logical without a new required frame. |
+| wal_committed -> applying -> publishing | Write each frame at its fixed logical address and write the first target root selected by the main-sync rule. Sync main, then write and sync the peer. Retained physical tail is never made logical without a new required frame. |
 | publishing -> retiring -> healthy | Empty and sync WAL. Move the prepared complete payload into the cache or overwrite the admitted fixed-width ranges. Publish the cached generation, clear poison and return success. Publication to SQL readers follows the existing prepared immutable-catalog protocol. |
 | wal_armed/wal_committed/applying/publishing/retiring -> poisoned | Any returned operation failure or translated allocation failure returns `indeterminate`. Earlier effects may remain; a retry cannot assume rollback. Reads and commits reject until owners close and reopen reconciles. |
 | healthy -> healthy | Read returns the cached owned snapshot copy. A failed copy returns admission error without changing health. Generation/admission rejection does not arm the WAL. |
@@ -190,10 +222,11 @@ have prefix effects even when an operation did not return success.
 **IPW-1:** only one native owner modifies a main/WAL pair, and only one SQL commit
 authority publishes its catalog. Active SQL snapshots retain immutable memory.
 **IPW-2:** before complete WAL synchronization, no main data page is modified by
-that commit. During application, the committed redo transaction is retained.
+that commit. During commit and recovery application, the synchronized complete
+redo transaction is retained.
 **IPW-3:** every complete WAL is validated and its reconstructed complete target
-CRC/padding checked before the first recovery write. No unvalidated page ID
-becomes a native file offset.
+CRC/padding checked before the replay WAL sync. Successful sync permits recovery
+writes. No unvalidated page ID becomes a native file offset.
 **IPW-4:** successful acknowledgement follows all declared WAL/main/root/WAL
 retirement sync calls. Under the admitted filesystem model, a subsequent open
 returns the target; this does not establish physical power-loss qualification.
@@ -238,7 +271,7 @@ SQL values, checking poison and reopening twice with injection detached. The
 retained local result is 702 injected cases: 392 returned errors plus 310 abrupt
 process exits. Its 328 sampled-prefix cases are a subset of those 702.
 
-| Successful baseline | Logical before/after events |
+| Historical successful baseline from the five-sync commit protocol | Logical before/after events |
 | --- | ---: |
 | Raw 8 KiB to 40 KiB commit | 34 |
 | Raw payload to empty commit | 22 |

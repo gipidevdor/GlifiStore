@@ -83,9 +83,11 @@ struct DatabaseState {
 struct TransactionState {
     struct WorkingCatalog {
         std::shared_ptr<CatalogState> catalog;
-        // Present only after this complete catalog has passed count-only validation.
+        // Exact encoded extent of the validated working catalog.
         std::optional<std::size_t> validated_extent;
         std::optional<FixedPointMutation> point_update{};
+        // An ascending primary-key witness belongs only to this private candidate.
+        const Table* append_order_table{};
     };
 
     std::shared_ptr<DatabaseState> database;
@@ -104,9 +106,16 @@ encode_catalog(const CatalogState& state, std::optional<std::size_t> capacity_hi
 [[nodiscard]] Result<std::vector<std::byte>>
 encode_indexed_catalog(CatalogState& state, std::optional<std::size_t> capacity_hint = std::nullopt);
 [[nodiscard]] Result<std::size_t> validate_catalog(const CatalogState& state);
+/// Count validated appended row values starting at the exact current encoded extent.
+[[nodiscard]] Result<std::size_t> measure_catalog_append(std::span<const Row> rows, std::size_t prior_bytes);
 [[nodiscard]] Result<CatalogState> decode_catalog(std::span<const std::byte> payload);
 [[nodiscard]] Result<QueryResult> run_statement(CatalogState& state, const sql::Statement& statement,
                                                 std::span<const Value> parameters);
+/// Prepare detached rows for a validated working table. An empty optional requests ordinary execution.
+/// ordered_prefix proves ascending keys for this table's current delta.
+[[nodiscard]] Result<std::optional<std::vector<Row>>>
+prepare_catalog_append(const Table& table, const sql::Insert& statement, std::span<const Value> parameters,
+                       bool ordered_prefix);
 [[nodiscard]] Result<std::optional<FixedPointMutation>>
 prepare_fixed_point(const Table& table, const sql::Update& statement, std::span<const Value> parameters);
 [[nodiscard]] Result<QueryResult> run_select(const CatalogState& state, const sql::Select& statement,

@@ -609,6 +609,18 @@ void reconstruct_before_replay_and_old_crc(const Scratch& scratch) {
     require(std::filesystem::file_size(path) == 5 * kPageBytes,
             "replay completes the extending full logical page");
     database.reset();
+
+    // Synthesize the new root becoming visible ahead of some data in the shared main sync.
+    const auto target_main = read_file(path);
+    std::copy_n(target_main.begin(), kPageBytes, raw.begin());
+    write_file(path, raw);
+    write_file(wal_path(path), wal);
+    database = take(SnapshotFile::open(path));
+    require(take(database->read()).payload == target && take(database->read()).generation == 2 &&
+                read_file(path) == target_main,
+            "one visible target root and partial data replay the exact synchronized WAL target");
+    database.reset();
+
     write_file(wal_path(path), wal);
     database = take(SnapshotFile::open(path));
     require(take(database->read()).payload == target && std::filesystem::file_size(wal_path(path)) == 0,

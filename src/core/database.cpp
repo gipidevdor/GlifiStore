@@ -13,6 +13,7 @@
 #include <mutex>
 #include <optional>
 #include <thread>
+#include <type_traits>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -186,6 +187,64 @@ storage::SnapshotPatch fixed_patch(std::size_t offset, std::uint64_t before, std
     return {};
 }
 
+[[nodiscard]] Result<std::optional<QueryResult>> append_to_working(detail::TransactionState& transaction,
+                                                                   const sql::Insert& insert,
+                                                                   std::span<const Value> parameters) {
+    if (!transaction.working || !transaction.working->validated_extent) {
+        return std::nullopt;
+    }
+    auto& working = *transaction.working;
+    const auto found = working.catalog->tables.find(insert.table);
+    if (found == working.catalog->tables.end()) {
+        return std::nullopt;
+    }
+    auto& table = found->second;
+    auto staged =
+        detail::prepare_catalog_append(table, insert, parameters, working.append_order_table == &table);
+    if (!staged) {
+        return std::unexpected(std::move(staged.error()));
+    }
+    if (!*staged) {
+        return std::nullopt;
+    }
+    auto& rows = **staged;
+
+    // The complete prior validation bounds every factor and their sum.
+    std::size_t cells = 0;
+    for (const auto& [name, existing] : working.catalog->tables) {
+        const auto base_rows = existing.base ? existing.base->row_count : 0;
+        cells += (base_rows + existing.delta.size()) * existing.columns.size();
+    }
+    if (rows.size() > (detail::kMaxCells - cells) / table.columns.size()) {
+        return std::nullopt;
+    }
+    const auto extent = detail::measure_catalog_append(rows, *working.validated_extent);
+    if (!extent) {
+        return std::nullopt;
+    }
+
+    const auto required = table.delta.size() + rows.size();
+    if (required > table.delta.capacity()) {
+        // In this branch capacity is below the admitted required count.
+        static_assert(detail::kMaxRows <= std::numeric_limits<std::size_t>::max() / 2);
+        const auto growth = std::min(detail::kMaxRows, table.delta.capacity() * 2);
+        table.delta.reserve(std::max(required, growth));
+    }
+    transaction.written_tables.insert(found->first);
+    // Admission and all potentially allocating publication preparation are complete.
+    static_assert(std::is_nothrow_move_constructible_v<Row>);
+    for (auto& row : rows) {
+        table.delta.push_back(std::move(row));
+    }
+    table.fixed_point_layout.reset();
+    working.validated_extent = *extent;
+    working.point_update.reset();
+    working.append_order_table = &table;
+    QueryResult result;
+    result.affected_rows = rows.size();
+    return result;
+}
+
 [[nodiscard]] Result<QueryResult> evaluate(detail::TransactionState* transaction, std::string_view input,
                                            std::span<const Value> parameters, bool read_only) {
     if (!transaction || !transaction->active) {
@@ -212,6 +271,15 @@ storage::SnapshotPatch fixed_patch(std::size_t offset, std::uint64_t before, std
         auto* workers =
             transaction->database->enable_parallel_queries ? transaction->database.get() : nullptr;
         return detail::run_select(visible, std::get<sql::Select>(*statement), parameters, workers);
+    }
+    if (const auto* insert = std::get_if<sql::Insert>(&*statement)) {
+        auto appended = append_to_working(*transaction, *insert, parameters);
+        if (!appended) {
+            return std::unexpected(std::move(appended.error()));
+        }
+        if (*appended) {
+            return std::move(**appended);
+        }
     }
     std::optional<detail::FixedPointMutation> point;
     if (const auto* update = std::get_if<sql::Update>(&*statement);

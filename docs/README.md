@@ -43,6 +43,7 @@ verification limits before depending on a behavior or database format.
 - [ADR 0012: admit only the current snapshot format](adr/0012-current-snapshot-format-only.md)
 - [ADR 0014: transfer owned snapshot input](adr/0014-owned-snapshot-input.md)
 - [ADR 0016: fixed-width point updates through the v2 WAL](adr/0016-fixed-width-v2-point-update.md)
+- [ADR 0017: coalesce data and first-root synchronization](adr/0017-v2-main-sync-coalescing.md)
 - [Template for new architectural decisions](adr/template.md)
 
 ## Planning and evidence
