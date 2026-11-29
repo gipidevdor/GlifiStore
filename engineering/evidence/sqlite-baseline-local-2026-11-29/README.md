@@ -19,6 +19,8 @@ an isolated index. `final-source-check.json` records that reconstruction and cle
 source check. `SOURCE_SHA256SUMS` identifies the frozen repository inputs excluding
 historical evidence; `compile-commands-release.json` records the measured build.
 Later evidence/status annotations are reporting changes, not earlier tested bytes.
+The local `.gitattributes` preserves patch bytes as opaque evidence: diff context
+markers must not be normalized or mistaken for source trailing whitespace.
 
 ## Platform and configuration
 

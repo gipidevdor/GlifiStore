@@ -1,0 +1,2 @@
+# Reconstructing source patches are byte-exact evidence, including diff context markers.
+*.patch -text -diff -merge -whitespace
