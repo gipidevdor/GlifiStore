@@ -1,0 +1,23 @@
+Test project /tmp/glifistore-point.IqmySy7f/build
+    Start  6: engine
+1/6 Test  #6: engine ...........................   Passed    3.03 sec
+    Start  7: catalog
+2/6 Test  #7: catalog ..........................   Passed    0.52 sec
+    Start  8: concurrency
+3/6 Test  #8: concurrency ......................   Passed    0.41 sec
+    Start  9: publication
+4/6 Test  #9: publication ......................   Passed    0.55 sec
+    Start 10: parallel
+5/6 Test #10: parallel .........................   Passed    0.71 sec
+    Start 27: concurrent_writer
+6/6 Test #27: concurrent_writer ................   Passed    2.21 sec
+
+100% tests passed out of 6
+
+Label Time Summary:
+concurrency    =   7.41 sec*proc (6 tests)
+integration    =   2.21 sec*proc (1 test)
+quick          =   7.41 sec*proc (6 tests)
+unit           =   0.52 sec*proc (1 test)
+
+Total Test time (real) =   7.42 sec

@@ -28,7 +28,7 @@ markers must not be normalized or mistaken for source trailing whitespace.
 - Apple Clang 21.0.0, SDK 27.2, C++23, CMake 4.5.0, Ninja.
 - One reusable build tree: first Debug ASan/UBSan, then uninstrumented Release.
 - SQLite headers/runtime 3.54.0, linked from the installed Apple SDK/system library.
-  Exact source ID, compile options and effective limits are in each JSONL header.
+  The archived JSONL headers record the source ID, compile options and effective limits.
 - clang-format 21.1.8; 62 native sources in the delivered worktree were checked.
 - Background activity, CPU frequency and device caches were not controlled. These
   are descriptive local observations with five samples, not confidence intervals.
@@ -94,7 +94,7 @@ The delivered native workflow enables the optional correctness comparison in its
 sanitizer job; actionlint passed. Workflow and documentation/report annotations
 are identified separately in `REPORT_SHA256SUMS`; hosted execution is separate.
 
-## Initial paired observations
+## Archived paired observations
 
 Commands used `--rows 1000` and `--rows 10000`, each with `--samples 5`, separately
 for `--mode memory` and `--mode file --directory <owned-scratch-parent>`.
@@ -109,22 +109,10 @@ commit and full-sync protocol. This records policies, not proven physical
 durability equivalence. Aggregate queries used recently populated databases,
 so these are warm, bounded scans rather than cold-storage measurements.
 
-| Mode | Rows | Operation | GlifiStore median ms | SQLite median ms | SQLite / GlifiStore |
-| --- | ---: | --- | ---: | ---: | ---: |
-| Memory | 1000 | Bulk insert | 1.115917 | 0.278292 | 0.249384 |
-| Memory | 1000 | Aggregate | 0.037625 | 0.056333 | 1.497223 |
-| Memory | 10000 | Bulk insert | 44.577917 | 2.633875 | 0.059085 |
-| Memory | 10000 | Aggregate | 0.308959 | 0.469416 | 1.519347 |
-| File | 1000 | Bulk insert | 19.963084 | 1.580334 | 0.079163 |
-| File | 1000 | Aggregate | 0.050125 | 0.091333 | 1.822105 |
-| File | 10000 | Bulk insert | 67.055875 | 5.066667 | 0.075559 |
-| File | 10000 | Aggregate | 0.316416 | 0.490458 | 1.550042 |
-
-A ratio above one means GlifiStore was faster in that population. Insert parity
-is not reached; none of these observations reaches the fivefold target. The
-remaining full-catalog candidate copy/validation path is a source-identified
-scaling concern, not a profiler-derived attribution of all measured insertion time.
-Do not combine the eight populations into a general speedup claim.
+The historical report retains the eight population medians and their limits.
+The four raw runs and machine-readable summary are archived in the published
+revision under the two-campaign retention policy.
+[Frozen report](https://github.com/gipidevdor/GlifiStore/blob/fefd7fd1ad67874c4bb2eb49b9d8ae3da8e4f9dc/engineering/evidence/sqlite-baseline-local-2026-11-29/README.md#initial-paired-observations) · [Archived files](https://github.com/gipidevdor/GlifiStore/tree/fefd7fd1ad67874c4bb2eb49b9d8ae3da8e4f9dc/engineering/evidence/sqlite-baseline-local-2026-11-29)
 
 ## Remaining limits
 
