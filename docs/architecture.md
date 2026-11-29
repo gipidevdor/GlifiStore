@@ -1,0 +1,137 @@
+# Architecture
+
+GlifiStore is an embedded relational HTAP database written in C++23. This document
+separates the target architecture from the first executable baseline. See
+[ADR 0001](adr/0001-relational-htap-reset.md) for the intentional compatibility reset.
+
+## One engine
+
+```text
+C++ API / CLI
+      |
+SQL lexer -> parser -> AST -> binder -> logical plan -> cost optimizer
+                                                       |
+                                      scalar / vector physical operators
+                                                       |
+                         shared catalog and transaction manager
+                                                       |
+                        snapshot visibility and record identities
+                               /                      \
+                      row delta                 immutable columns
+                               \                      /
+                          one persistence authority
+                          main file + separate WAL
+```
+
+Grammar, Storage and Engine are independently buildable components. The grammar
+compiler runs at build time; it is not a runtime dependency. Storage does not depend
+on SQL. Engine combines the parser, catalog, transactions and storage contracts.
+
+The baseline is deliberately smaller than the diagram: it does not yet contain a
+cost-based optimizer, generalized relational algebra, all SQL types or all indexes.
+
+## Hybrid storage target
+
+Committed data is represented by immutable column segments plus a transactionally
+visible row delta. An update creates a new version; it does not mutate an immutable
+segment. A delete has a versioned tombstone. Every logical row has one identity
+across delta, segments, indexes and consolidation.
+
+A scan must resolve visibility at one snapshot and emit each visible row once.
+Consolidation publishes a new physical generation atomically and retains older
+versions until active snapshots no longer need them. Reclamation and visibility are
+separate decisions. No target design permits two independently committed copies.
+
+The first engine uses immutable whole-catalog generations and conservative
+whole-catalog write-conflict detection. This demonstrates snapshot retention and
+integration, not scalable record-level MVCC. Explicit consolidation is a prototype;
+background scheduling, retention accounting and GC require additional proofs.
+
+## Storage modes
+
+`CREATE TABLE ... STORAGE ROW|COLUMN|HYBRID` records the requested layout. All modes
+must use the same catalog and commit authority. Mode names alone do not establish
+an optimized physical implementation. `STORAGE AUTO` is reserved and rejected until
+workload statistics, policy stability, migration and snapshot safety are implemented.
+
+| Workload | Target preference |
+| --- | --- |
+| Primary-key lookup, frequent updates | ROW |
+| Telemetry, large aggregations | COLUMN |
+| Transactional application and reporting | HYBRID |
+| Changing workload | AUTO, deferred |
+
+## Persistence
+
+The target main file contains redundant superblocks, catalog, allocation map,
+B+Tree pages, delta pages and immutable column segments. WAL remains a separate
+file in the first version. Persistent page, transaction and record identifiers are
+64 bit; integers are explicitly little-endian; checksums use CRC32C. The initial
+page-size candidate is 16 KiB. The design must compare 4, 8, 16 and 32 KiB before
+freezing the long-term physical layout.
+
+The current experimental snapshot container is specified separately in
+[storage v1](spec/storage-v1.md). It is not the completed paged relational format.
+The independent [Foundation pager and buffer pool](spec/pager-foundation.md) provide
+bounded page allocation, checksums, pins and explicit flushing for isolated tests.
+Their mutable page format is not the SQL engine's persistence backend; integration
+with transactional WAL and the final page layout remains open.
+No struct layout, host endianness or C++ allocator state is serialized.
+
+## Transactions
+
+The intended initial isolation level is Snapshot Isolation. MVCC alone is not a
+serializability claim. Serializable requires a specified conflict protocol and
+anomaly tests. The baseline retains immutable generations and rejects conflicting
+writers conservatively; transactions roll back on destruction unless committed.
+Persistence succeeds before a new committed generation is published to readers.
+An ambiguous I/O outcome is reconciled by reopen rather than automatic retry.
+
+## SQL frontend and grammar tooling
+
+The grammar subproject targets EBNF analysis, NULLABLE/FIRST/FOLLOW computation,
+conflict diagnostics and generated C++ artifacts. The runtime frontend combines
+recursive descent for statements with Pratt parsing for expressions. Lexing borrows
+input for the duration of parsing; the resulting AST owns its strings and values.
+AST/visitor generation through annotations remains a separate feature until proven.
+
+The supported SQL subset and explicit rejections are documented in the frontend
+and client specification. DATE, TIMESTAMP and exact DECIMAL must receive real value
+representations; they must not silently become approximate doubles or untyped text.
+
+## Execution and optimization target
+
+Operators process vectors with validity bitmaps and selection vectors, retaining a
+portable scalar path. Runtime CPU dispatch will select AVX2, AVX-512 where useful,
+NEON and SVE where supported. C++23 does not provide standard `std::simd`; the
+project needs its own intrinsic abstraction before advertising SIMD support.
+
+The cost optimizer will require cardinalities and statistics for predicate and
+projection pushdown, constant folding, join order, segment pruning, index choice
+and parallel operators. Template specialization is a measured implementation
+choice, not a substitute for a cost model or profiling.
+
+## Scope and references to study
+
+Windows, Linux, macOS and ARM64 are target platforms. A configured CMake branch is
+not platform qualification. Avoid external runtime libraries; compiler/runtime and
+OS facilities remain necessary. API stability, CLI packaging and SQL compatibility
+are later milestones.
+
+Study SQLite for pager/VFS/recovery, DuckDB for vector execution, HyPer and Umbra for
+HTAP, LeanStore for buffer management, LMDB for B+Tree/COW, ClickHouse for compression,
+Hyrise for hybrid storage/MVCC and Arrow for column layouts. These are design
+references, not integrated dependencies or inherited guarantees.
+
+## Algorithm selection discipline
+
+Choose algorithms for stated invariants, bounded complexity, memory behavior and
+measured workload characteristics. Favor explicit checked arithmetic, deterministic
+recovery, immutable snapshot ownership and testable commit boundaries. Evaluate
+indexes, compression, vector widths, CPU dispatch and cost models with correctness
+and equivalence tests before performance comparisons. There is no blanket promise
+that the newest published algorithm is appropriate or faster for this engine.
+
+The first complete functional milestone targets **macOS**. Windows, Linux and ARM64
+remain architectural targets, with native verification deferred until their campaigns
+exist. A first macOS foundation test run does not establish complete HTAP functionality.

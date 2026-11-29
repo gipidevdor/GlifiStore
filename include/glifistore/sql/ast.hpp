@@ -1,0 +1,62 @@
+#pragma once
+
+#include "glifistore/types.hpp"
+
+#include <cstddef>
+#include <memory>
+#include <string>
+#include <variant>
+#include <vector>
+
+namespace glifistore::sql {
+
+struct Expression {
+    enum class Kind { literal, column, parameter, binary, unary, call, star };
+    Kind kind = Kind::literal;
+    Value literal;
+    std::string name;
+    std::size_t parameter_index = 0;
+    std::vector<std::shared_ptr<Expression>> children;
+};
+
+using Expr = std::shared_ptr<Expression>;
+
+struct CreateTable {
+    std::string table;
+    std::vector<Column> columns;
+    StorageMode storage = StorageMode::hybrid;
+};
+
+struct Insert {
+    std::string table;
+    std::vector<std::string> columns;
+    std::vector<std::vector<Expr>> rows;
+};
+
+struct Select {
+    std::string table;
+    std::vector<Expr> projections;
+    std::vector<std::string> aliases;
+    Expr where;
+    std::vector<std::string> group_by;
+};
+
+struct Assignment {
+    std::string column;
+    Expr value;
+};
+
+struct Update {
+    std::string table;
+    std::vector<Assignment> assignments;
+    Expr where;
+};
+
+struct Delete {
+    std::string table;
+    Expr where;
+};
+
+using Statement = std::variant<CreateTable, Insert, Select, Update, Delete>;
+
+} // namespace glifistore::sql

@@ -1,0 +1,96 @@
+cmake_minimum_required(VERSION 3.25)
+project(GlifiStore VERSION 0.1.0 LANGUAGES CXX)
+
+set(CMAKE_CXX_STANDARD 23)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+option(GLIFISTORE_SANITIZERS "Enable AddressSanitizer and UndefinedBehaviorSanitizer" OFF)
+include(CTest)
+include(GNUInstallDirs)
+include(CMakePackageConfigHelpers)
+find_package(Threads REQUIRED)
+
+function(glifistore_native target)
+    target_compile_features(${target} PUBLIC cxx_std_23)
+    if(MSVC)
+        target_compile_options(${target} PRIVATE /W4 /permissive-)
+    else()
+        target_compile_options(${target} PRIVATE -Wall -Wextra -Wpedantic)
+        if(GLIFISTORE_SANITIZERS)
+            target_compile_options(${target} PRIVATE -fsanitize=address,undefined -fno-omit-frame-pointer)
+            target_link_options(${target} PUBLIC -fsanitize=address,undefined)
+        endif()
+    endif()
+endfunction()
+
+add_library(glifistore_foundation src/memory/arena.cpp src/types/scalars.cpp)
+add_library(GlifiStore::Foundation ALIAS glifistore_foundation)
+target_include_directories(glifistore_foundation PUBLIC
+    $<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/include> $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>)
+set_target_properties(glifistore_foundation PROPERTIES EXPORT_NAME Foundation)
+glifistore_native(glifistore_foundation)
+
+add_executable(glifistore_grammar_compiler tools/grammar_compiler/main.cpp)
+glifistore_native(glifistore_grammar_compiler)
+set(GENERATED_INCLUDE "${PROJECT_BINARY_DIR}/generated")
+set(GENERATED_GRAMMAR "${GENERATED_INCLUDE}/glifistore/sql/generated_grammar.hpp")
+add_custom_command(OUTPUT "${GENERATED_GRAMMAR}"
+    COMMAND glifistore_grammar_compiler "${PROJECT_SOURCE_DIR}/grammar/sql.ebnf" "${GENERATED_GRAMMAR}"
+    DEPENDS glifistore_grammar_compiler grammar/sql.ebnf
+    VERBATIM)
+add_library(glifistore_grammar src/lexer/lexer.cpp src/parser/parser.cpp "${GENERATED_GRAMMAR}")
+add_library(GlifiStore::Grammar ALIAS glifistore_grammar)
+target_link_libraries(glifistore_grammar PUBLIC glifistore_foundation)
+target_include_directories(glifistore_grammar PRIVATE "${GENERATED_INCLUDE}")
+set_target_properties(glifistore_grammar PROPERTIES EXPORT_NAME Grammar)
+glifistore_native(glifistore_grammar)
+
+add_library(glifistore_storage src/storage/snapshot_file.cpp src/storage/pager/page_file.cpp
+    src/storage/buffer/buffer_pool.cpp)
+add_library(GlifiStore::Storage ALIAS glifistore_storage)
+target_link_libraries(glifistore_storage PUBLIC glifistore_foundation Threads::Threads)
+target_include_directories(glifistore_storage PRIVATE "${PROJECT_SOURCE_DIR}/src")
+set_target_properties(glifistore_storage PROPERTIES EXPORT_NAME Storage)
+glifistore_native(glifistore_storage)
+
+add_library(glifistore_engine src/core/database.cpp src/catalog/catalog_codec.cpp src/execution/executor.cpp)
+add_library(GlifiStore::Engine ALIAS glifistore_engine)
+target_link_libraries(glifistore_engine PUBLIC glifistore_storage glifistore_grammar)
+target_include_directories(glifistore_engine PRIVATE "${PROJECT_SOURCE_DIR}/src")
+set_target_properties(glifistore_engine PROPERTIES EXPORT_NAME Engine)
+glifistore_native(glifistore_engine)
+
+add_executable(glifistore cli/main.cpp)
+target_link_libraries(glifistore PRIVATE glifistore_engine)
+glifistore_native(glifistore)
+add_executable(glifistore_assurance tools/assurance/main.cpp)
+glifistore_native(glifistore_assurance)
+
+if(BUILD_TESTING)
+    foreach(suite IN ITEMS foundation scalar sql storage page engine catalog)
+        add_executable(glifistore_${suite}_tests tests/${suite}_tests.cpp)
+        target_link_libraries(glifistore_${suite}_tests PRIVATE glifistore_engine)
+        glifistore_native(glifistore_${suite}_tests)
+        add_test(NAME ${suite} COMMAND glifistore_${suite}_tests)
+    endforeach()
+    target_include_directories(glifistore_sql_tests PRIVATE "${GENERATED_INCLUDE}")
+    target_include_directories(glifistore_catalog_tests PRIVATE "${PROJECT_SOURCE_DIR}/src")
+    add_test(NAME grammar_analysis COMMAND glifistore_grammar_compiler --self-test)
+    add_test(NAME grammar_check COMMAND glifistore_grammar_compiler --check "${PROJECT_SOURCE_DIR}/grammar/sql.ebnf")
+    add_test(NAME assurance_parser COMMAND glifistore_assurance --self-test)
+    add_test(NAME assurance_metadata COMMAND glifistore_assurance "${PROJECT_SOURCE_DIR}")
+endif()
+
+install(TARGETS glifistore_foundation glifistore_grammar glifistore_storage glifistore_engine
+    EXPORT GlifiStoreTargets ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
+    LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR} RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+install(TARGETS glifistore RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+install(DIRECTORY include/ DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
+install(EXPORT GlifiStoreTargets NAMESPACE GlifiStore:: DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/GlifiStore)
+configure_package_config_file(cmake/GlifiStoreConfig.cmake.in "${PROJECT_BINARY_DIR}/GlifiStoreConfig.cmake"
+    INSTALL_DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/GlifiStore)
+write_basic_package_version_file("${PROJECT_BINARY_DIR}/GlifiStoreConfigVersion.cmake"
+    VERSION ${PROJECT_VERSION} COMPATIBILITY SameMinorVersion)
+install(FILES "${PROJECT_BINARY_DIR}/GlifiStoreConfig.cmake" "${PROJECT_BINARY_DIR}/GlifiStoreConfigVersion.cmake"
+    DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/GlifiStore)

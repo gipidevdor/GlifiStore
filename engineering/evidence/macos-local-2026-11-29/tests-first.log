@@ -1,0 +1,33 @@
+Test project /Users/gpicchiarelli/Documents/GlifiStore/build
+      Start  1: foundation
+      Start  2: scalar
+      Start  3: sql
+ 1/11 Test  #1: foundation .......................   Passed    0.19 sec
+      Start  4: storage
+ 2/11 Test  #3: sql ..............................   Passed    0.21 sec
+      Start  5: page
+ 3/11 Test  #5: page .............................   Passed    0.28 sec
+      Start  6: engine
+ 4/11 Test  #2: scalar ...........................   Passed    0.59 sec
+      Start  7: catalog
+ 5/11 Test  #6: engine ...........................***Failed    0.23 sec
+SQL parameter count mismatch
+
+      Start  8: grammar_analysis
+ 6/11 Test  #8: grammar_analysis .................   Passed    0.03 sec
+      Start  9: grammar_check
+ 7/11 Test  #9: grammar_check ....................   Passed    0.03 sec
+      Start 10: assurance_parser
+ 8/11 Test  #7: catalog ..........................   Passed    0.22 sec
+      Start 11: assurance_metadata
+ 9/11 Test #10: assurance_parser .................   Passed    0.19 sec
+10/11 Test #11: assurance_metadata ...............   Passed    0.17 sec
+11/11 Test  #4: storage ..........................   Passed    1.17 sec
+
+91% tests passed, 1 tests failed out of 11
+
+Total Test time (real) =   1.36 sec
+
+The following tests FAILED:
+	  6 - engine (Failed)
+Errors while running CTest

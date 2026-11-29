@@ -1,0 +1,27 @@
+name: Native macOS prototype
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install pinned formatter
+        run: |
+          python3 -m venv "${RUNNER_TEMP}/glifistore-format"
+          "${RUNNER_TEMP}/glifistore-format/bin/pip" install "clang-format==$(cat .clang-format-version)"
+      - name: Check native layout
+        run: CLANG_FORMAT="${RUNNER_TEMP}/glifistore-format/bin/clang-format" ./scripts/dev.sh format-check
+      - name: Configure C++23
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug -DGLIFISTORE_SANITIZERS=ON
+      - name: Build
+        run: cmake --build build --parallel 3
+      - name: Verify
+        run: ctest --test-dir build --output-on-failure
+      - name: Retain verification logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-verification-log
+          path: build/Testing/Temporary/

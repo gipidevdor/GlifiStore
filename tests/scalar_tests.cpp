@@ -1,0 +1,141 @@
+#include "glifistore/scalars.hpp"
+
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <iostream>
+#include <limits>
+#include <stdexcept>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+namespace {
+
+void require(bool condition, std::string_view message) {
+    if (!condition) {
+        throw std::runtime_error(std::string(message));
+    }
+}
+
+template <typename T> T take(glifistore::Result<T> result) {
+    if (!result) {
+        throw std::runtime_error(result.error().message);
+    }
+    return std::move(*result);
+}
+
+void decimals() {
+    using glifistore::Decimal;
+    const auto maximum = take(Decimal::parse("999999999999999999"));
+    require(maximum.coefficient() == 999999999999999999 && maximum.scale() == 0, "18-digit coefficient");
+    require(take(Decimal::parse("-999999999999999999")).coefficient() == -999999999999999999,
+            "negative coefficient");
+    require(take(Decimal::parse("0.000000000000000001")).scale() == 18, "18-digit fraction");
+    require(take(Decimal::parse("001.20")).to_string() == "1.20", "scale preservation");
+    require(take(Decimal::parse("-0.000")).to_string() == "0.000", "signed zero canonicalization");
+    require(take(Decimal::parse("+12.300")).to_string() == "12.300", "explicit positive sign");
+    require(take(Decimal::parse("1.20")) == take(Decimal::parse("1.2")), "numeric equality across scales");
+    require(take(Decimal::parse("0.000")) == Decimal{}, "zero equality across scales");
+    const std::array<std::string_view, 12> ordered = {"-999999999999999999",
+                                                      "-100",
+                                                      "-1.001",
+                                                      "-1.000",
+                                                      "-0.000000000000000001",
+                                                      "0",
+                                                      "0.000000000000000001",
+                                                      "0.999",
+                                                      "1",
+                                                      "1.001",
+                                                      "100",
+                                                      "999999999999999999"};
+    for (std::size_t left = 0; left < ordered.size(); ++left) {
+        const auto value = take(Decimal::parse(ordered[left]));
+        require(take(Decimal::parse(value.to_string())) == value, "decimal roundtrip");
+        for (std::size_t right = 0; right < ordered.size(); ++right) {
+            const auto other = take(Decimal::parse(ordered[right]));
+            require((value < other) == (left < right), "exact decimal ordering");
+        }
+    }
+    for (const auto input : {"", "+", "-", ".1", "1.", "1..2", "1e2", " 1", "1 ", "1,2", "NaN",
+                             "1000000000000000000", "-1000000000000000000", "0.0000000000000000001"}) {
+        require(!Decimal::parse(input), "reject invalid or overflowing decimal");
+    }
+    require(!Decimal::from_parts(std::numeric_limits<std::int64_t>::min(), 0),
+            "INT64_MIN is checked without overflow");
+    require(!Decimal::from_parts(std::numeric_limits<std::int64_t>::max(), 0), "INT64_MAX exceeds precision");
+    require(!Decimal::from_parts(1, 19), "reject excessive scale");
+    require(!Decimal::parse(std::string(65, '0')), "bound decimal input");
+}
+
+void dates() {
+    using glifistore::Date;
+    require(take(Date::parse("1970-01-01")).days_since_epoch() == 0, "date epoch");
+    require(take(Date::parse("1969-12-31")).days_since_epoch() == -1, "negative date epoch");
+    require(take(Date::parse("2000-02-29")).to_string() == "2000-02-29", "Gregorian 400-year leap rule");
+    const auto first = take(Date::parse("0001-01-01"));
+    const auto last = take(Date::parse("9999-12-31"));
+    require(take(Date::from_days(first.days_since_epoch())).to_string() == "0001-01-01", "first date");
+    require(take(Date::from_days(last.days_since_epoch())).to_string() == "9999-12-31", "last date");
+    require(!Date::from_days(first.days_since_epoch() - 1), "reject prior calendar year");
+    require(!Date::from_days(last.days_since_epoch() + 1), "reject next calendar year");
+    require(!Date::from_days(std::numeric_limits<std::int32_t>::min()), "reject extreme negative days");
+    require(!Date::from_days(std::numeric_limits<std::int32_t>::max()), "reject extreme positive days");
+    for (const auto input :
+         {"", "0000-01-01", "1900-02-29", "2100-02-29", "2023-02-29", "2024-04-31", "2024-00-01",
+          "2024-13-01", "2024-01-00", "2024-01-32", "2024-1-01", "2024/01/01", "2024-01-01Z", "abcd-ef-gh"}) {
+        require(!Date::parse(input), "reject invalid date");
+    }
+    const auto cycle_start = take(Date::parse("2000-01-01")).days_since_epoch();
+    // One complete Gregorian cycle covers every leap-year rule and month boundary.
+    for (std::int32_t offset = 0; offset < 146097; ++offset) {
+        const auto value = take(Date::from_days(cycle_start + offset));
+        require(take(Date::parse(value.to_string())) == value, "400-year date roundtrip");
+    }
+}
+
+void timestamps() {
+    using glifistore::Timestamp;
+    require(take(Timestamp::parse("1970-01-01 00:00:00")).microseconds_since_epoch() == 0, "timestamp epoch");
+    require(take(Timestamp::parse("1969-12-31T23:59:59.999999Z")).microseconds_since_epoch() == -1,
+            "negative microseconds use floor-day conversion");
+    require(take(Timestamp::from_microseconds(-1)).to_string() == "1969-12-31T23:59:59.999999Z",
+            "negative timestamp formatting");
+    require(take(Timestamp::parse("2024-02-29 12:34:56.1Z")).to_string() == "2024-02-29T12:34:56.100000Z",
+            "fractional timestamp padding");
+    const auto first = take(Timestamp::parse("0001-01-01T00:00:00Z"));
+    const auto last = take(Timestamp::parse("9999-12-31T23:59:59.999999Z"));
+    require(!Timestamp::from_microseconds(first.microseconds_since_epoch() - 1), "timestamp lower bound");
+    require(!Timestamp::from_microseconds(last.microseconds_since_epoch() + 1), "timestamp upper bound");
+    require(!Timestamp::from_microseconds(std::numeric_limits<std::int64_t>::min()),
+            "timestamp int64 lower bound");
+    require(!Timestamp::from_microseconds(std::numeric_limits<std::int64_t>::max()),
+            "timestamp int64 upper bound");
+    for (const auto input : {"0001-01-01T00:00:00Z", "9999-12-31T23:59:59.999999Z", "1970-01-01T00:00:00Z",
+                             "1900-03-01T00:00:00.000001Z", "2000-02-29T23:59:59.012345Z"}) {
+        const auto value = take(Timestamp::parse(input));
+        require(take(Timestamp::parse(value.to_string())) == value, "timestamp exact roundtrip");
+    }
+    for (const auto input : {"", "2024-01-01", "2024-01-01T24:00:00", "2024-01-01T00:60:00",
+                             "2024-01-01T00:00:60", "2024-01-01T00:00:00.", "2024-01-01T00:00:00.1234567",
+                             "2024-01-01T00:00:00+01:00", "2024-01-01T00:00:00z", "2024-01-01T00:00:00ZZ",
+                             "2023-02-29T00:00:00Z", "2024-01-01X00:00:00", "2024-01-01Taa:00:00Z"}) {
+        require(!Timestamp::parse(input), "reject invalid timestamp");
+    }
+}
+
+} // namespace
+
+int main() {
+    try {
+        decimals();
+        dates();
+        timestamps();
+        std::cout << "Scalar type regressions passed\n";
+        return 0;
+    } catch (const std::exception& error) {
+        std::cerr << "scalar tests: " << error.what() << '\n';
+        return 1;
+    }
+}

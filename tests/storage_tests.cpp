@@ -1,0 +1,341 @@
+#include "glifistore/storage/snapshot_file.hpp"
+
+#include <algorithm>
+#include <chrono>
+#include <cstddef>
+#include <cstdint>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <limits>
+#include <span>
+#include <stdexcept>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace {
+
+using glifistore::ErrorCode;
+using glifistore::storage::SnapshotFile;
+constexpr std::uint64_t kPageBytes = 16384;
+
+void require(bool condition, std::string_view message) {
+    if (!condition) {
+        throw std::runtime_error(std::string{message});
+    }
+}
+
+template <typename T> T take(glifistore::Result<T> result) {
+    if (!result) {
+        throw std::runtime_error(result.error().message);
+    }
+    return std::move(*result);
+}
+
+void success(glifistore::Result<void> result) {
+    if (!result) {
+        throw std::runtime_error(result.error().message);
+    }
+}
+
+struct Scratch {
+    std::filesystem::path directory;
+
+    Scratch() {
+        std::filesystem::path root;
+        if (const char* configured = std::getenv("GLIFISTORE_TEST_DIRECTORY")) {
+            root = configured;
+        } else if (const char* home = std::getenv("HOME")) {
+            root = std::filesystem::path{home} / ".cache" / "glifistore-tests";
+        } else if (const char* local = std::getenv("LOCALAPPDATA")) {
+            root = std::filesystem::path{local} / "GlifiStore" / "tests";
+        } else {
+            throw std::runtime_error("set GLIFISTORE_TEST_DIRECTORY to a scratch directory");
+        }
+        const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
+        directory = root / ("storage-" + std::to_string(stamp));
+        require(std::filesystem::create_directories(directory), "create unique storage test directory");
+    }
+
+    ~Scratch() {
+        std::error_code ignored;
+        std::filesystem::remove_all(directory, ignored);
+    }
+
+    std::filesystem::path path(std::string_view name) const {
+        return directory / (std::string{name} + ".gsdb");
+    }
+};
+
+std::vector<std::byte> bytes(std::string_view text) {
+    std::vector<std::byte> result;
+    for (const char character : text) {
+        result.push_back(static_cast<std::byte>(character));
+    }
+    return result;
+}
+
+std::vector<std::byte> read_file(const std::filesystem::path& path) {
+    const auto length = std::filesystem::file_size(path);
+    require(length <= 2 * 1024 * 1024, "test reads stay bounded");
+    std::vector<std::byte> result(static_cast<std::size_t>(length));
+    std::ifstream stream{path, std::ios::binary};
+    stream.read(reinterpret_cast<char*>(result.data()), static_cast<std::streamsize>(result.size()));
+    require(stream.good() || (result.empty() && stream.eof()), "read test file");
+    return result;
+}
+
+void write_file(const std::filesystem::path& path, std::span<const std::byte> data) {
+    std::ofstream stream{path, std::ios::binary | std::ios::trunc};
+    stream.write(reinterpret_cast<const char*>(data.data()), static_cast<std::streamsize>(data.size()));
+    require(stream.good(), "write test file");
+}
+
+std::uint64_t load(std::span<const std::byte> data, std::size_t offset, std::size_t width = 8) {
+    std::uint64_t result = 0;
+    for (std::size_t index = 0; index != width; ++index) {
+        result += static_cast<std::uint64_t>(std::to_integer<unsigned char>(data[offset + index]))
+                  << (8 * index);
+    }
+    return result;
+}
+
+void store(std::span<std::byte> data, std::size_t offset, std::uint64_t value, std::size_t width = 8) {
+    for (std::size_t index = 0; index != width; ++index) {
+        data[offset + index] = static_cast<std::byte>(value & 255U);
+        value >>= 8;
+    }
+}
+
+std::uint32_t checksum(std::span<const std::byte> data) {
+    std::uint32_t crc = ~std::uint32_t{0};
+    for (const auto byte : data) {
+        crc ^= std::to_integer<std::uint8_t>(byte);
+        for (unsigned bit = 0; bit != 8; ++bit) {
+            crc = (crc >> 1) ^ ((crc & 1U) != 0 ? 0x82f63b78U : 0U);
+        }
+    }
+    return ~crc;
+}
+
+std::vector<std::byte> make_wal(std::span<const std::byte> main, std::uint64_t generation,
+                                std::span<const std::byte> payload) {
+    std::vector<std::byte> wal(64 + payload.size() + 32);
+    const auto magic = bytes("GLIFW001");
+    std::copy(magic.begin(), magic.end(), wal.begin());
+    store(wal, 8, 1, 4);
+    store(wal, 16, generation);
+    store(wal, 24, payload.size());
+    store(wal, 32, checksum(payload), 4);
+    std::copy(main.begin() + 48, main.begin() + 64, wal.begin() + 40);
+    store(wal, 36, checksum(std::span{wal}.first(64)), 4);
+    std::copy(payload.begin(), payload.end(), wal.begin() + 64);
+    auto footer = std::span{wal}.last(32);
+    const auto commit_magic = bytes("GLIFC001");
+    std::copy(commit_magic.begin(), commit_magic.end(), footer.begin());
+    store(footer, 8, generation);
+    store(footer, 16, payload.size());
+    store(footer, 24, checksum(footer), 4);
+    return wal;
+}
+
+std::filesystem::path wal_path(std::filesystem::path path) {
+    path += ".wal";
+    return path;
+}
+
+void round_trip_and_exclusive_lock(const Scratch& scratch) {
+    const auto path = scratch.path("round-trip");
+    auto database = take(SnapshotFile::open(path));
+    auto empty = take(database->read());
+    require(empty.generation == 0 && empty.payload.empty(), "new snapshot starts empty");
+    auto duplicate = SnapshotFile::open(path);
+    require(!duplicate && duplicate.error().code == ErrorCode::busy, "second owner is rejected");
+    const auto first = bytes("123456789");
+    success(database->commit(first, 1));
+    auto wrong_generation = database->commit(bytes("wrong"), 3);
+    require(!wrong_generation && wrong_generation.error().code == ErrorCode::conflict,
+            "generation must be an immediate successor");
+    require(take(database->read()).payload == first, "rejected commit preserves current state");
+    database.reset();
+    auto raw = read_file(path);
+    require(load(raw, 40, 4) == 0xe3069283U, "CRC32C standard check vector");
+    require(std::equal(raw.begin(), raw.begin() + kPageBytes, raw.begin() + kPageBytes),
+            "acknowledged superblocks mirror the same root");
+    require(std::filesystem::file_size(wal_path(path)) == 0, "successful checkpoint clears WAL");
+    database = take(SnapshotFile::open(path));
+    require(take(database->read()).generation == 1 && take(database->read()).payload == first,
+            "committed snapshot reopens");
+    success(database->commit(bytes("next snapshot"), 2));
+    database.reset();
+    database = take(SnapshotFile::open(path));
+    require(take(database->read()).payload == bytes("next snapshot"), "successor replaces logical snapshot");
+    success(database->commit({}, 3));
+    database.reset();
+    database = take(SnapshotFile::open(path));
+    require(take(database->read()).payload.empty() && take(database->read()).generation == 3,
+            "empty committed payload has a valid generation");
+}
+
+void redundant_superblock_and_payload_corruption(const Scratch& scratch) {
+    const auto path = scratch.path("redundant");
+    auto database = take(SnapshotFile::open(path));
+    success(database->commit(bytes("protected data"), 1));
+    database.reset();
+    auto raw = read_file(path);
+    raw[100] ^= std::byte{1};
+    write_file(path, raw);
+    database = take(SnapshotFile::open(path));
+    require(take(database->read()).payload == bytes("protected data"), "one damaged superblock is tolerated");
+    database.reset();
+    raw[static_cast<std::size_t>(load(raw, kPageBytes + 24))] ^= std::byte{1};
+    write_file(path, raw);
+    const auto corrupted = SnapshotFile::open(path);
+    require(!corrupted && corrupted.error().code == ErrorCode::corruption,
+            "committed payload corruption is rejected instead of falling back");
+}
+
+void complete_wal_recovery_and_idempotence(const Scratch& scratch) {
+    const auto path = scratch.path("replay");
+    auto database = take(SnapshotFile::open(path));
+    database.reset();
+    const auto payload = bytes("durable intent without checkpoint");
+    const auto wal = make_wal(read_file(path), 1, payload);
+    write_file(wal_path(path), wal);
+    database = take(SnapshotFile::open(path));
+    require(take(database->read()).generation == 1 && take(database->read()).payload == payload,
+            "complete WAL recovers the successor");
+    database.reset();
+    write_file(wal_path(path), wal);
+    database = take(SnapshotFile::open(path));
+    require(take(database->read()).generation == 1 && take(database->read()).payload == payload,
+            "checkpointed WAL replay is idempotent");
+    require(std::filesystem::file_size(wal_path(path)) == 0, "recovery retires WAL after checkpoint");
+}
+
+void incomplete_wal_is_uncommitted(const Scratch& scratch) {
+    const auto path = scratch.path("incomplete");
+    auto database = take(SnapshotFile::open(path));
+    success(database->commit(bytes("old"), 1));
+    database.reset();
+    auto wal = make_wal(read_file(path), 2, bytes("new"));
+    wal.resize(65);
+    write_file(wal_path(path), wal);
+    database = take(SnapshotFile::open(path));
+    require(take(database->read()).payload == bytes("old"), "WAL without commit marker is ignored");
+    require(std::filesystem::file_size(wal_path(path)) == 0, "uncommitted WAL is cleared");
+    database.reset();
+    write_file(wal_path(path), bytes("short header"));
+    database = take(SnapshotFile::open(path));
+    require(take(database->read()).generation == 1, "partial WAL header preserves checkpoint");
+}
+
+void damaged_complete_wal_fails_closed(const Scratch& scratch) {
+    const auto path = scratch.path("damaged-wal");
+    auto database = take(SnapshotFile::open(path));
+    database.reset();
+    const auto original = make_wal(read_file(path), 1, bytes("new"));
+    auto wal = original;
+    wal[64] ^= std::byte{1};
+    write_file(wal_path(path), wal);
+    auto result = SnapshotFile::open(path);
+    require(!result && result.error().code == ErrorCode::corruption,
+            "committed WAL payload checksum is checked");
+    wal = original;
+    wal.back() = std::byte{1};
+    write_file(wal_path(path), wal);
+    result = SnapshotFile::open(path);
+    require(!result && result.error().code == ErrorCode::corruption,
+            "damaged complete commit marker fails closed");
+    wal = original;
+    wal.push_back(std::byte{});
+    write_file(wal_path(path), wal);
+    result = SnapshotFile::open(path);
+    require(!result && result.error().code == ErrorCode::corruption, "trailing bytes in WAL fail closed");
+    wal = make_wal(read_file(path), 4, bytes("skipped generation"));
+    write_file(wal_path(path), wal);
+    result = SnapshotFile::open(path);
+    require(!result && result.error().code == ErrorCode::corruption, "non-successor WAL fails closed");
+    require(read_file(wal_path(path)) == wal, "rejected recovery retains evidence");
+}
+
+void foreign_or_divergent_wal_fails_closed(const Scratch& scratch) {
+    const auto path = scratch.path("foreign-wal");
+    const auto foreign_path = scratch.path("foreign-database");
+    auto database = take(SnapshotFile::open(path));
+    success(database->commit(bytes("committed"), 1));
+    database.reset();
+    auto foreign = take(SnapshotFile::open(foreign_path));
+    foreign.reset();
+    auto wal = make_wal(read_file(foreign_path), 2, bytes("foreign"));
+    write_file(wal_path(path), wal);
+    auto result = SnapshotFile::open(path);
+    require(!result && result.error().code == ErrorCode::corruption, "foreign database identity is rejected");
+    wal = make_wal(read_file(path), 1, bytes("different committed payload"));
+    write_file(wal_path(path), wal);
+    result = SnapshotFile::open(path);
+    require(!result && result.error().code == ErrorCode::corruption,
+            "same-generation disagreement is rejected");
+}
+
+void malformed_main_files_and_limits(const Scratch& scratch) {
+    auto result = SnapshotFile::open({});
+    require(!result && result.error().code == ErrorCode::invalid_argument, "empty path is rejected");
+    const auto path = scratch.path("malformed");
+    write_file(path, {});
+    result = SnapshotFile::open(path);
+    require(!result && result.error().code == ErrorCode::corruption,
+            "preexisting empty file is not initialized");
+    std::filesystem::remove(path);
+    auto database = take(SnapshotFile::open(path));
+    std::vector<std::byte> oversized(64 * 1024 * 1024 + 1);
+    const auto rejected = database->commit(oversized, 1);
+    require(!rejected && rejected.error().code == ErrorCode::limit, "oversized payload rejected before I/O");
+    success(database->commit(bytes("x"), 1));
+    database.reset();
+    std::filesystem::resize_file(path, 2 * kPageBytes);
+    result = SnapshotFile::open(path);
+    require(!result && result.error().code == ErrorCode::corruption,
+            "truncated committed payload is rejected");
+}
+
+void generation_overflow_is_rejected(const Scratch& scratch) {
+    const auto path = scratch.path("overflow");
+    auto database = take(SnapshotFile::open(path));
+    success(database->commit(bytes("last generation"), 1));
+    database.reset();
+    auto raw = read_file(path);
+    for (std::size_t slot = 0; slot != 2; ++slot) {
+        auto header = std::span{raw}.subspan(slot * kPageBytes, kPageBytes);
+        store(header, 16, std::numeric_limits<std::uint64_t>::max());
+        store(header, 44, 0, 4);
+        store(header, 44, checksum(header), 4);
+    }
+    write_file(path, raw);
+    database = take(SnapshotFile::open(path));
+    const auto result = database->commit(bytes("wrap"), 0);
+    require(!result && result.error().code == ErrorCode::conflict, "generation wrap is rejected");
+}
+
+} // namespace
+
+int main() {
+    try {
+        const Scratch scratch;
+        round_trip_and_exclusive_lock(scratch);
+        redundant_superblock_and_payload_corruption(scratch);
+        complete_wal_recovery_and_idempotence(scratch);
+        incomplete_wal_is_uncommitted(scratch);
+        damaged_complete_wal_fails_closed(scratch);
+        foreign_or_divergent_wal_fails_closed(scratch);
+        malformed_main_files_and_limits(scratch);
+        generation_overflow_is_rejected(scratch);
+        std::cout << "storage tests passed\n";
+        return 0;
+    } catch (const std::exception& exception) {
+        std::cerr << "storage tests failed: " << exception.what() << '\n';
+        return 1;
+    }
+}

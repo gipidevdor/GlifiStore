@@ -1,0 +1,27 @@
+(* GlifiStore SQL subset. Expressions are lowered by the owning Pratt AST parser.
+   identifier, number and string are lexer categories, not reserved SQL words. *)
+statement = (create_table | insert | select | update | delete) [";"] ;
+create_table = "create" "table" "identifier" "(" column_definition {"," column_definition} ")" ["storage" storage_mode] ;
+column_definition = "identifier" sql_type {column_constraint} ;
+sql_type = "bigint" | "integer" | "int" | "double" | "real" | "text" | "boolean" | "bool" | "varchar" "(" "number" ")" ;
+column_constraint = "primary" "key" | "not" "null" | "null" ;
+storage_mode = "row" | "column" | "hybrid" | "auto" ;
+insert = "insert" "into" "identifier" ["(" identifier_list ")"] "values" value_row {"," value_row} ;
+identifier_list = "identifier" {"," "identifier"} ;
+value_row = "(" expression {"," expression} ")" ;
+select = "select" projection {"," projection} "from" "identifier" ["where" expression] ["group" "by" identifier_list] ;
+projection = ("*" | expression) ["as" "identifier"] ;
+update = "update" "identifier" "set" assignment {"," assignment} ["where" expression] ;
+assignment = "identifier" "=" expression ;
+delete = "delete" "from" "identifier" ["where" expression] ;
+expression = conjunction {"or" conjunction} ;
+conjunction = negation {"and" negation} ;
+negation = "not" negation | comparison ;
+comparison = additive [comparison_tail] ;
+comparison_tail = comparison_operator additive | "is" ["not"] "null" ;
+comparison_operator = "=" | "!=" | "<>" | "<" | "<=" | ">" | ">=" ;
+additive = multiplicative {("+" | "-") multiplicative} ;
+multiplicative = unary {("*" | "/") unary} ;
+unary = ("+" | "-") unary | primary ;
+primary = "identifier" | "number" | "string" | "null" | "true" | "false" | "?" | "(" expression ")" | aggregate ;
+aggregate = ("sum" | "count") "(" ("*" | expression) ")" ;

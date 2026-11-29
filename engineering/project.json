@@ -1,0 +1,220 @@
+{
+  "project": "GlifiStore",
+  "baseline": "relational-htap-2026-11-29",
+  "language": "C++23",
+  "certified": false,
+  "dal": "unassigned",
+  "requirements": [
+    {
+      "id": "GFS-FOUNDATION-001",
+      "title": "Checked codecs, bounded arena and vector-view primitives",
+      "status": "locally_verified",
+      "authority": ["docs/architecture.md", "docs/roadmap.md"],
+      "implementation": ["include/glifistore/core/codec.hpp", "include/glifistore/memory/arena.hpp", "src/memory/arena.cpp", "include/glifistore/vector.hpp"],
+      "tests": ["tests/foundation_tests.cpp"],
+      "evidence": ["GFS-EVID-MACOS-20261129"],
+      "verification_scope": "Local sanitizer tests of LE golden bytes, arithmetic overflow, CRC32C, arena alignment/exhaustion and validity/selection bounds.",
+      "residual_risk": "Primitive tests only; comprehensive OOM fault injection, all resource interactions and SIMD execution remain unqualified."
+    },
+    {
+      "id": "GFS-SCALAR-001",
+      "title": "Standalone exact decimal and bounded Gregorian UTC values",
+      "status": "locally_verified",
+      "authority": ["docs/spec/scalars-v1.md"],
+      "implementation": ["include/glifistore/scalars.hpp", "src/types/scalars.cpp"],
+      "tests": ["tests/scalar_tests.cpp"],
+      "evidence": ["GFS-EVID-MACOS-20261129"],
+      "verification_scope": "Exact mixed-scale decimal comparison, coefficient/scale bounds, 400-year Gregorian roundtrip and UTC timestamp endpoints under local sanitizers.",
+      "residual_risk": "Native scalar representation only; decimal arithmetic, SQL binding and catalog persistence integration remain separate work."
+    },
+    {
+      "id": "GFS-PAGER-001",
+      "title": "Independent bounded pager and pinned LRU buffer pool",
+      "status": "locally_verified",
+      "authority": ["docs/spec/pager-foundation.md"],
+      "implementation": ["include/glifistore/storage/page_file.hpp", "include/glifistore/storage/buffer_pool.hpp", "src/storage/pager/page_file.cpp", "src/storage/buffer/buffer_pool.cpp", "src/vfs/native_file.hpp"],
+      "tests": ["tests/page_tests.cpp"],
+      "evidence": ["GFS-EVID-MACOS-20261129"],
+      "verification_scope": "Deterministic local tests of 4/8/16/32 KiB pages, allocation/reuse, reopen, locks, pin lifetime/exhaustion, dirty LRU eviction, flush, invalidation and corruption rejection.",
+      "residual_risk": "Independent Foundation format only; SQL/WAL integration, process-kill recovery, torn writes, disk-full and physical power-loss qualification remain open."
+    },
+    {
+      "id": "GFS-ARCH-001",
+      "title": "Shared prototype catalog and commit authority",
+      "status": "locally_verified",
+      "authority": ["docs/architecture.md", "docs/adr/0001-relational-htap-reset.md"],
+      "implementation": ["src/core/database.cpp", "src/core/state.hpp", "src/catalog/catalog_codec.cpp"],
+      "tests": ["tests/engine_tests.cpp"],
+      "evidence": ["GFS-EVID-MACOS-20261129"],
+      "verification_scope": "One integrated SQL catalog, snapshot commits and persistent reopen in deterministic local engine tests.",
+      "residual_risk": "Whole-catalog snapshots are a bounded integration prototype, not the complete HTAP architecture or integrated pager."
+    },
+    {
+      "id": "GFS-SQL-001",
+      "title": "Bounded SQL subset and explicit unsupported syntax",
+      "status": "locally_verified",
+      "authority": ["docs/spec/client-semantics-v1.md"],
+      "implementation": ["src/lexer/lexer.cpp", "src/parser/parser.cpp", "src/execution/executor.cpp"],
+      "tests": ["tests/sql_tests.cpp", "tests/engine_tests.cpp"],
+      "evidence": ["GFS-EVID-MACOS-20261129"],
+      "verification_scope": "Local frontend and engine regressions for the documented statement/expression subset, invalid binding, empty inputs, parameters, aggregates and explicit feature rejection.",
+      "residual_risk": "SQL subset only; generated AST, joins, full optimizer and broader SQL conformance remain open."
+    },
+    {
+      "id": "GFS-GRAMMAR-001",
+      "title": "Bounded EBNF analysis and generated C++ metadata",
+      "status": "locally_verified",
+      "authority": ["docs/architecture.md", "docs/roadmap.md"],
+      "implementation": ["tools/grammar_compiler/main.cpp", "grammar/sql.ebnf"],
+      "tests": ["tools/grammar_compiler/main.cpp"],
+      "evidence": ["GFS-EVID-MACOS-20261129"],
+      "verification_scope": "Local grammar self-tests, repository grammar check and build-time generated metadata used by the frontend.",
+      "residual_risk": "Generated metadata does not establish correctness of every hand-written SQL production; AST/visitor/parser generation remains deferred."
+    },
+    {
+      "id": "GFS-TX-001",
+      "title": "Prototype snapshots, atomic statements and bounded commit outcomes",
+      "status": "locally_verified",
+      "authority": ["docs/spec/client-semantics-v1.md"],
+      "implementation": ["include/glifistore/database.hpp", "src/core/database.cpp"],
+      "tests": ["tests/engine_tests.cpp", "tests/storage_tests.cpp"],
+      "evidence": ["GFS-EVID-MACOS-20261129"],
+      "verification_scope": "Pinned snapshots, conservative writer conflict, destructor rollback, multirow statement atomicity, typed parameter ranges and terminal-handle lifetime regressions.",
+      "residual_risk": "Whole-catalog conflict detection; complete I/O fault matrices, allocation failure and adversarial concurrency schedules remain unqualified."
+    },
+    {
+      "id": "GFS-STORAGE-001",
+      "title": "Experimental LE snapshot/WAL codec and deterministic recovery cases",
+      "status": "locally_verified",
+      "authority": ["docs/spec/storage-v1.md", "docs/adr/0001-relational-htap-reset.md"],
+      "implementation": ["include/glifistore/storage/snapshot_file.hpp", "src/storage/snapshot_file.cpp", "src/vfs/native_file.hpp"],
+      "tests": ["tests/storage_tests.cpp", "tests/engine_tests.cpp"],
+      "evidence": ["GFS-EVID-MACOS-20261129"],
+      "verification_scope": "Bounded local snapshot/WAL reopen, checksum corruption, redundancy, incomplete/committed WAL states, ownership and generation-limit regressions.",
+      "residual_risk": "Snapshot container only; integrated paged storage, complete fault matrices and physical power-loss durability remain unqualified."
+    },
+    {
+      "id": "GFS-HTAP-001",
+      "title": "Manual row-delta/immutable-column snapshot visibility",
+      "status": "locally_verified",
+      "authority": ["docs/architecture.md", "docs/spec/client-semantics-v1.md"],
+      "implementation": ["src/core/state.hpp", "src/core/database.cpp", "src/execution/executor.cpp"],
+      "tests": ["tests/engine_tests.cpp"],
+      "evidence": ["GFS-EVID-MACOS-20261129"],
+      "verification_scope": "Deterministic manual consolidation without duplicate visible rows, pinned older snapshot and persistent reopen under local sanitizers.",
+      "residual_risk": "Manual prototype only; background compaction, per-record MVCC, vectorized scans, compression and GC remain open."
+    },
+    {
+      "id": "GFS-OPT-001",
+      "title": "Measured optimizer, indexes and portable SIMD execution",
+      "status": "planned",
+      "authority": ["docs/architecture.md", "docs/roadmap.md"],
+      "implementation": [],
+      "tests": [],
+      "evidence": [],
+      "residual_risk": "No implemented B+Tree/Hash/ART, cost optimizer or SIMD advantage is claimed."
+    },
+    {
+      "id": "GFS-MACOS-001",
+      "title": "Complete functional relational HTAP product on macOS",
+      "status": "planned",
+      "authority": ["docs/roadmap.md", "docs/assurance.md"],
+      "implementation": [],
+      "tests": [],
+      "evidence": [],
+      "residual_risk": "The complete product milestone remains open. Local foundation/integration tests do not establish complete HTAP functionality or later platform qualification."
+    },
+    {
+      "id": "GFS-ASSURE-001",
+      "title": "C++23 traceability metadata validation and scoped evidence",
+      "status": "locally_verified",
+      "authority": ["docs/assurance.md"],
+      "implementation": ["tools/assurance/main.cpp"],
+      "tests": ["tools/assurance/main.cpp"],
+      "evidence": ["GFS-EVID-MACOS-20261129"],
+      "verification_scope": "Local malformed-JSON parser regressions and catalog/generated-status consistency checks; no test execution is inferred from metadata validation alone.",
+      "residual_risk": "Validator is unqualified; independence, structural coverage, MC/DC and DO-178C compliance remain unproven."
+    }
+  ],
+  "hazards": [
+    {
+      "id": "GFS-HAZ-001",
+      "title": "Acknowledged commit lost or recovered inconsistently",
+      "status": "open",
+      "requirements": ["GFS-STORAGE-001", "GFS-TX-001", "GFS-PAGER-001"],
+      "prevention": "Explicit commit authority, checked codecs, WAL ordering and checksums.",
+      "containment": "Fail closed on corruption; indeterminate commit errors require reopen and reconciliation.",
+      "residual_risk": "Physical power-loss, disk-full, partial I/O and all crash boundaries are not qualified; the standalone mutable pager is not integrated with SQL transaction WAL."
+    },
+    {
+      "id": "GFS-HAZ-002",
+      "title": "Consolidation duplicates rows or invalidates active snapshots",
+      "status": "open",
+      "requirements": ["GFS-ARCH-001", "GFS-HTAP-001", "GFS-TX-001"],
+      "prevention": "One visibility authority and immutable generation ownership.",
+      "containment": "Explicit manual consolidation until background publication and reclamation are proven.",
+      "residual_risk": "Large concurrent consolidation and per-record MVCC lifetime campaigns remain open."
+    },
+    {
+      "id": "GFS-HAZ-003",
+      "title": "Unbounded work or incorrect SQL result on adversarial input",
+      "status": "open",
+      "requirements": ["GFS-SQL-001", "GFS-GRAMMAR-001", "GFS-FOUNDATION-001", "GFS-OPT-001"],
+      "prevention": "Bounded parser depth/input and expression work, explicit unsupported features, checked arithmetic and measured algorithm selection.",
+      "containment": "Return errors on limits instead of accepting partial or silently reinterpreted input.",
+      "residual_risk": "Differential SQL, fuzz, malformed persistence and allocation fault campaigns remain incomplete."
+    },
+    {
+      "id": "GFS-HAZ-004",
+      "title": "Prototype evidence mistaken for certification or complete functionality",
+      "status": "open",
+      "requirements": ["GFS-ASSURE-001", "GFS-MACOS-001"],
+      "prevention": "Trace requirements and record platform, commands, outcomes and limitations.",
+      "containment": "All milestone/release gates stay open; DAL is unassigned and certification claims are rejected.",
+      "residual_risk": "Independent verification, tool qualification, structural coverage and full product acceptance remain open."
+    }
+  ],
+  "gates": [
+    {
+      "id": "GFS-GATE-FOUNDATION",
+      "title": "Verified integrated foundation, including transactional pager integration",
+      "status": "open",
+      "requirements": ["GFS-ARCH-001", "GFS-FOUNDATION-001", "GFS-SCALAR-001", "GFS-PAGER-001", "GFS-SQL-001", "GFS-GRAMMAR-001", "GFS-TX-001", "GFS-STORAGE-001", "GFS-HTAP-001", "GFS-ASSURE-001"],
+      "evidence": []
+    },
+    {
+      "id": "GFS-GATE-MACOS-COMPLETE",
+      "title": "Complete functional relational HTAP product on macOS",
+      "status": "open",
+      "requirements": ["GFS-MACOS-001", "GFS-OPT-001", "GFS-HTAP-001", "GFS-STORAGE-001", "GFS-TX-001"],
+      "evidence": []
+    },
+    {
+      "id": "GFS-GATE-RELEASE",
+      "title": "Release acceptance and qualified claims",
+      "status": "open",
+      "requirements": ["GFS-MACOS-001", "GFS-ASSURE-001"],
+      "evidence": []
+    }
+  ],
+  "evidence": [
+    {
+      "id": "GFS-EVID-MACOS-FIRST-20261129",
+      "path": "engineering/evidence/macos-local-2026-11-29/tests-first.log",
+      "platform": "macOS 27.2.1 (26B131) arm64; Apple clang 21.0.0; C++23; CMake 4.5.0; Ninja Debug; ASan+UBSan",
+      "command": "ctest --test-dir build --output-on-failure --parallel 3",
+      "scope": "local",
+      "result": "failed",
+      "note": "10/11 tests passed. First parameterized INSERT exposed unintended std::bind ADL selection; helper renamed bind_expression and retained regression rerun."
+    },
+    {
+      "id": "GFS-EVID-MACOS-20261129",
+      "path": "engineering/evidence/macos-local-2026-11-29/README.md",
+      "platform": "macOS 27.2.1 (26B131) arm64; Apple clang 21.0.0; C++23; CMake 4.5.0; Ninja Debug; ASan+UBSan",
+      "command": "ctest --test-dir build --output-on-failure --parallel 3",
+      "scope": "local",
+      "result": "passed",
+      "note": "11/11 CTest tests passed in 1.71 seconds after corrections; clang-format 21.1.8 format/check passed on 35 native files. Bounded prototype evidence only; no full milestone closure."
+    }
+  ]
+}

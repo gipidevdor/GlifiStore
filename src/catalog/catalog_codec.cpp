@@ -1,0 +1,378 @@
+#include "core/state.hpp"
+
+#include <array>
+#include <bit>
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <limits>
+#include <memory>
+#include <optional>
+#include <set>
+#include <span>
+#include <string>
+#include <string_view>
+#include <unordered_set>
+#include <utility>
+#include <variant>
+#include <vector>
+
+namespace glifistore::detail {
+namespace {
+constexpr std::array<std::byte, 8> kMagic = {std::byte{'G'}, std::byte{'S'}, std::byte{'C'}, std::byte{'A'},
+                                             std::byte{'T'}, std::byte{'0'}, std::byte{'0'}, std::byte{'1'}};
+
+struct CodecFailure {
+    Error error;
+};
+
+[[noreturn]] void fail(std::string message, ErrorCode code = ErrorCode::corruption) {
+    throw CodecFailure{Error{code, std::move(message)}};
+}
+
+class Writer {
+  public:
+    void integer(std::uint64_t value, std::size_t width) {
+        reserve(width);
+        for (std::size_t index = 0; index < width; ++index) {
+            output_.push_back(static_cast<std::byte>((value >> (index * 8)) & 0xff));
+        }
+    }
+
+    void bytes(std::span<const std::byte> value) {
+        reserve(value.size());
+        output_.insert(output_.end(), value.begin(), value.end());
+    }
+
+    void text(std::string_view value) {
+        if (value.size() > kMaxTextBytes) {
+            fail("catalog text exceeds 1 MiB limit", ErrorCode::limit);
+        }
+        integer(value.size(), 4);
+        reserve(value.size());
+        for (const auto character : value) {
+            output_.push_back(static_cast<std::byte>(static_cast<unsigned char>(character)));
+        }
+    }
+
+    void value(const Value& value) {
+        integer(value.index(), 1);
+        if (const auto* integer_value = std::get_if<std::int64_t>(&value)) {
+            integer(std::bit_cast<std::uint64_t>(*integer_value), 8);
+        } else if (const auto* real = std::get_if<double>(&value)) {
+            integer(std::bit_cast<std::uint64_t>(*real), 8);
+        } else if (const auto* string = std::get_if<std::string>(&value)) {
+            text(*string);
+        } else if (const auto* boolean = std::get_if<bool>(&value)) {
+            integer(*boolean ? 1 : 0, 1);
+        }
+    }
+
+    std::vector<std::byte> take() {
+        return std::move(output_);
+    }
+
+  private:
+    void reserve(std::size_t bytes) {
+        if (bytes > kMaxSnapshotBytes - output_.size()) {
+            fail("catalog snapshot exceeds 64 MiB limit", ErrorCode::limit);
+        }
+    }
+
+    std::vector<std::byte> output_;
+};
+
+class Reader {
+  public:
+    explicit Reader(std::span<const std::byte> input) : input_(input) {}
+
+    std::uint64_t integer(std::size_t width) {
+        require(width);
+        std::uint64_t value = 0;
+        for (std::size_t index = 0; index < width; ++index) {
+            value |= static_cast<std::uint64_t>(std::to_integer<std::uint8_t>(input_[cursor_++]))
+                     << (index * 8);
+        }
+        return value;
+    }
+
+    std::string text(bool name = false) {
+        const auto bytes = integer(4);
+        if (bytes > kMaxTextBytes || (name && bytes == 0)) {
+            fail("invalid catalog text length");
+        }
+        require(static_cast<std::size_t>(bytes));
+        std::string value;
+        value.reserve(static_cast<std::size_t>(bytes));
+        for (std::size_t index = 0; index < bytes; ++index) {
+            value += static_cast<char>(std::to_integer<unsigned char>(input_[cursor_++]));
+        }
+        return value;
+    }
+
+    Value value() {
+        switch (integer(1)) {
+        case 0:
+            return std::monostate{};
+        case 1:
+            return std::bit_cast<std::int64_t>(integer(8));
+        case 2:
+            return std::bit_cast<double>(integer(8));
+        case 3:
+            return text();
+        case 4: {
+            const auto boolean = integer(1);
+            if (boolean > 1) {
+                fail("invalid persisted BOOLEAN");
+            }
+            return boolean == 1;
+        }
+        default:
+            fail("invalid persisted value tag");
+        }
+    }
+
+    std::size_t remaining() const {
+        return input_.size() - cursor_;
+    }
+
+  private:
+    void require(std::size_t bytes) const {
+        if (bytes > remaining()) {
+            fail("truncated catalog payload");
+        }
+    }
+
+    std::span<const std::byte> input_;
+    std::size_t cursor_ = 0;
+};
+
+void check_value(const Value& value, const Column& column) {
+    if (std::holds_alternative<std::monostate>(value)) {
+        if (!column.nullable || column.primary_key) {
+            fail("persisted NULL violates schema");
+        }
+        return;
+    }
+    const auto expected = static_cast<std::size_t>(column.type) + 1;
+    if (value.index() != expected) {
+        fail("persisted value type does not match schema");
+    }
+    if (const auto* real = std::get_if<double>(&value); real && !std::isfinite(*real)) {
+        fail("non-finite persisted DOUBLE");
+    }
+    if (const auto* text = std::get_if<std::string>(&value);
+        text &&
+        (text->size() > kMaxTextBytes || (column.max_length != 0 && text->size() > column.max_length))) {
+        fail("persisted text violates size limit");
+    }
+}
+
+std::optional<std::size_t> check_schema(const Table& table) {
+    if (table.columns.empty() || table.columns.size() > kMaxColumns ||
+        static_cast<std::uint8_t>(table.storage) > static_cast<std::uint8_t>(StorageMode::hybrid)) {
+        fail("invalid catalog schema or storage mode");
+    }
+    std::set<std::string> names;
+    std::optional<std::size_t> primary;
+    for (std::size_t index = 0; index < table.columns.size(); ++index) {
+        const auto& column = table.columns[index];
+        if (column.name.empty() || column.name.size() > kMaxTextBytes || !names.insert(column.name).second ||
+            static_cast<std::uint8_t>(column.type) > static_cast<std::uint8_t>(SqlType::boolean) ||
+            (column.max_length != 0 && column.type != SqlType::text)) {
+            fail("invalid persisted column definition");
+        }
+        if (column.primary_key) {
+            if (primary || column.nullable) {
+                fail("invalid persisted PRIMARY KEY");
+            }
+            primary = index;
+        }
+    }
+    return primary;
+}
+
+void account_cells(std::size_t rows, std::size_t columns, std::size_t& total_cells) {
+    if (rows > kMaxRows || columns == 0 || rows > (kMaxCells - total_cells) / columns) {
+        fail("catalog row or cell limit exceeded");
+    }
+    total_cells += rows * columns;
+}
+
+void check_key(std::unordered_set<Value>& keys, const Value& value) {
+    if (!keys.insert(value).second) {
+        fail("duplicate persisted PRIMARY KEY");
+    }
+}
+} // namespace
+
+Result<std::vector<std::byte>> encode_catalog(const CatalogState& state) {
+    try {
+        if (state.tables.size() > kMaxTables) {
+            fail("catalog table limit exceeded", ErrorCode::limit);
+        }
+        Writer writer;
+        writer.bytes(kMagic);
+        writer.integer(state.generation, 8);
+        writer.integer(state.tables.size(), 4);
+        std::size_t total_cells = 0;
+        for (const auto& [name, table] : state.tables) {
+            if (name.empty()) {
+                fail("empty table name");
+            }
+            const auto primary = check_schema(table);
+            const auto base_rows = table.base ? table.base->row_count : 0;
+            if (base_rows > kMaxRows || table.delta.size() > kMaxRows - base_rows ||
+                (table.base &&
+                 (table.base->columns.size() != table.columns.size() || table.storage == StorageMode::row))) {
+                fail("invalid column segment dimensions");
+            }
+            account_cells(base_rows + table.delta.size(), table.columns.size(), total_cells);
+            writer.text(name);
+            writer.integer(static_cast<std::uint8_t>(table.storage), 1);
+            writer.integer(table.columns.size(), 4);
+            for (const auto& column : table.columns) {
+                writer.text(column.name);
+                writer.integer(static_cast<std::uint8_t>(column.type), 1);
+                writer.integer((column.primary_key ? 1 : 0) | (column.nullable ? 2 : 0), 1);
+                writer.integer(column.max_length, 4);
+            }
+            std::unordered_set<Value> keys;
+            writer.integer(base_rows, 8);
+            if (table.base) {
+                for (std::size_t column_index = 0; column_index < table.columns.size(); ++column_index) {
+                    const auto& column = table.base->columns[column_index];
+                    if (column.size() != base_rows) {
+                        fail("ragged column segment");
+                    }
+                    for (const auto& value : column) {
+                        check_value(value, table.columns[column_index]);
+                        if (primary && *primary == column_index) {
+                            check_key(keys, value);
+                        }
+                        writer.value(value);
+                    }
+                }
+            }
+            writer.integer(table.delta.size(), 8);
+            for (const auto& row : table.delta) {
+                if (row.values.size() != table.columns.size()) {
+                    fail("invalid delta record dimensions");
+                }
+                for (std::size_t index = 0; index < row.values.size(); ++index) {
+                    check_value(row.values[index], table.columns[index]);
+                    if (primary && *primary == index) {
+                        check_key(keys, row.values[index]);
+                    }
+                    writer.value(row.values[index]);
+                }
+            }
+        }
+        return writer.take();
+    } catch (const CodecFailure& failure) {
+        return std::unexpected(failure.error);
+    }
+}
+
+Result<CatalogState> decode_catalog(std::span<const std::byte> payload) {
+    try {
+        if (payload.size() > kMaxSnapshotBytes) {
+            fail("catalog payload exceeds 64 MiB limit");
+        }
+        Reader reader(payload);
+        for (const auto byte : kMagic) {
+            if (reader.integer(1) != std::to_integer<std::uint8_t>(byte)) {
+                fail("unsupported catalog payload format");
+            }
+        }
+        CatalogState state;
+        state.generation = reader.integer(8);
+        const auto tables = reader.integer(4);
+        if (tables > kMaxTables) {
+            fail("catalog table limit exceeded");
+        }
+        std::size_t total_cells = 0;
+        for (std::size_t table_index = 0; table_index < tables; ++table_index) {
+            auto name = reader.text(true);
+            Table table;
+            table.storage = static_cast<StorageMode>(reader.integer(1));
+            const auto column_count = reader.integer(4);
+            if (column_count == 0 || column_count > kMaxColumns) {
+                fail("catalog column limit exceeded");
+            }
+            for (std::size_t index = 0; index < column_count; ++index) {
+                Column column;
+                column.name = reader.text(true);
+                column.type = static_cast<SqlType>(reader.integer(1));
+                const auto flags = reader.integer(1);
+                if (flags > 3) {
+                    fail("invalid persisted column flags");
+                }
+                column.primary_key = (flags & 1) != 0;
+                column.nullable = (flags & 2) != 0;
+                column.max_length = static_cast<std::uint32_t>(reader.integer(4));
+                table.columns.push_back(std::move(column));
+            }
+            const auto primary = check_schema(table);
+            std::unordered_set<Value> keys;
+            const auto base_rows = reader.integer(8);
+            if (base_rows > kMaxRows || (base_rows != 0 && table.storage == StorageMode::row)) {
+                fail("invalid base column segment size");
+            }
+            account_cells(static_cast<std::size_t>(base_rows), table.columns.size(), total_cells);
+            if (base_rows > reader.remaining() / table.columns.size()) {
+                fail("truncated base column segment");
+            }
+            if (base_rows != 0) {
+                auto segment = std::make_shared<ColumnSegment>();
+                segment->row_count = static_cast<std::size_t>(base_rows);
+                segment->columns.resize(table.columns.size());
+                for (std::size_t column = 0; column < table.columns.size(); ++column) {
+                    segment->columns[column].reserve(static_cast<std::size_t>(base_rows));
+                    for (std::size_t row = 0; row < base_rows; ++row) {
+                        auto value = reader.value();
+                        check_value(value, table.columns[column]);
+                        if (primary && *primary == column) {
+                            check_key(keys, value);
+                        }
+                        segment->columns[column].push_back(std::move(value));
+                    }
+                }
+                table.base = std::move(segment);
+            }
+            const auto delta_rows = reader.integer(8);
+            if (delta_rows > kMaxRows - base_rows) {
+                fail("invalid delta record count");
+            }
+            account_cells(static_cast<std::size_t>(delta_rows), table.columns.size(), total_cells);
+            if (delta_rows > reader.remaining() / table.columns.size()) {
+                fail("truncated delta records");
+            }
+            table.delta.reserve(static_cast<std::size_t>(delta_rows));
+            for (std::size_t row = 0; row < delta_rows; ++row) {
+                Row record;
+                record.values.reserve(table.columns.size());
+                for (std::size_t column = 0; column < table.columns.size(); ++column) {
+                    auto value = reader.value();
+                    check_value(value, table.columns[column]);
+                    if (primary && *primary == column) {
+                        check_key(keys, value);
+                    }
+                    record.values.push_back(std::move(value));
+                }
+                table.delta.push_back(std::move(record));
+            }
+            if (!state.tables.emplace(std::move(name), std::move(table)).second) {
+                fail("duplicate persisted table name");
+            }
+        }
+        if (reader.remaining() != 0) {
+            fail("trailing catalog payload bytes");
+        }
+        return state;
+    } catch (const CodecFailure& failure) {
+        return std::unexpected(failure.error);
+    }
+}
+
+} // namespace glifistore::detail

@@ -1,0 +1,775 @@
+#include "core/state.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <functional>
+#include <limits>
+#include <map>
+#include <optional>
+#include <set>
+#include <span>
+#include <string>
+#include <string_view>
+#include <type_traits>
+#include <unordered_set>
+#include <utility>
+#include <variant>
+#include <vector>
+
+namespace glifistore::detail {
+namespace {
+struct ExecutionFailure {
+    Error error;
+};
+
+[[noreturn]] void fail(std::string message, ErrorCode code = ErrorCode::invalid_argument) {
+    throw ExecutionFailure{Error{code, std::move(message)}};
+}
+
+enum class Type { null, integer, real, text, boolean };
+
+Type value_type(const Value& value) {
+    return static_cast<Type>(value.index());
+}
+
+Type column_type(SqlType type) {
+    switch (type) {
+    case SqlType::bigint:
+        return Type::integer;
+    case SqlType::real:
+        return Type::real;
+    case SqlType::text:
+        return Type::text;
+    case SqlType::boolean:
+        return Type::boolean;
+    }
+    fail("invalid column type", ErrorCode::corruption);
+}
+
+bool numeric(Type type) {
+    return type == Type::integer || type == Type::real;
+}
+
+bool nullable_numeric(Type type) {
+    return numeric(type) || type == Type::null;
+}
+
+bool nullable_boolean(Type type) {
+    return type == Type::boolean || type == Type::null;
+}
+
+std::size_t find_column(const Table& table, std::string_view name) {
+    for (std::size_t index = 0; index < table.columns.size(); ++index) {
+        if (table.columns[index].name == name) {
+            return index;
+        }
+    }
+    fail("unknown column: " + std::string(name));
+}
+
+Table& find_table(CatalogState& state, const std::string& name) {
+    const auto found = state.tables.find(name);
+    if (found == state.tables.end()) {
+        fail("unknown table: " + name);
+    }
+    return found->second;
+}
+
+void validate_value(const Value& value) {
+    if (const auto* text = std::get_if<std::string>(&value); text && text->size() > kMaxTextBytes) {
+        fail("text exceeds 1 MiB limit", ErrorCode::limit);
+    }
+    if (const auto* real = std::get_if<double>(&value); real && !std::isfinite(*real)) {
+        fail("non-finite DOUBLE values are unsupported");
+    }
+}
+
+Value coerce(Value value, const Column& column) {
+    validate_value(value);
+    if (std::holds_alternative<std::monostate>(value)) {
+        if (!column.nullable || column.primary_key) {
+            fail("NULL violates constraint on " + column.name, ErrorCode::constraint);
+        }
+        return value;
+    }
+    if (column.type == SqlType::real && std::holds_alternative<std::int64_t>(value)) {
+        value = static_cast<double>(std::get<std::int64_t>(value));
+    }
+    if (value_type(value) != column_type(column.type)) {
+        fail("value type does not match column " + column.name, ErrorCode::constraint);
+    }
+    if (column.max_length != 0 && std::get<std::string>(value).size() > column.max_length) {
+        fail("VARCHAR byte length exceeded on " + column.name, ErrorCode::constraint);
+    }
+    return value;
+}
+
+Type bind_expression(const sql::Expr& expression, const Table* table, std::span<const Value> parameters,
+                     std::size_t& parameter_count, bool aggregates, bool inside_aggregate = false,
+                     std::size_t depth = 0) {
+    if (!expression || depth >= 128) {
+        fail("expression nesting exceeds 128", ErrorCode::limit);
+    }
+    const auto& node = *expression;
+    using Kind = sql::Expression::Kind;
+    if (node.kind == Kind::literal) {
+        validate_value(node.literal);
+        return value_type(node.literal);
+    }
+    if (node.kind == Kind::column) {
+        if (!table) {
+            fail("column references are not valid in VALUES");
+        }
+        return column_type(table->columns[find_column(*table, node.name)].type);
+    }
+    if (node.kind == Kind::parameter) {
+        if (node.parameter_index >= parameters.size()) {
+            fail("missing SQL parameter");
+        }
+        parameter_count = std::max(parameter_count, node.parameter_index + 1);
+        return value_type(parameters[node.parameter_index]);
+    }
+    if (node.kind == Kind::star) {
+        fail("star is valid only in SELECT * or COUNT(*)");
+    }
+    if (node.kind == Kind::call) {
+        if (!aggregates || inside_aggregate || node.children.size() != 1) {
+            fail("aggregate is not valid in this expression");
+        }
+        if (node.name != "sum" && node.name != "count") {
+            fail("unsupported function", ErrorCode::unsupported);
+        }
+        if (node.children[0]->kind == Kind::star) {
+            if (node.name != "count") {
+                fail("only COUNT accepts a star argument");
+            }
+            return Type::integer;
+        }
+        const auto type = bind_expression(node.children[0], table, parameters, parameter_count, aggregates,
+                                          true, depth + 1);
+        if (node.name == "count") {
+            return Type::integer;
+        }
+        if (!nullable_numeric(type)) {
+            fail("SUM requires a numeric expression");
+        }
+        return type;
+    }
+    if (node.kind == Kind::unary) {
+        if (node.children.size() != 1) {
+            fail("invalid unary expression");
+        }
+        const auto type = bind_expression(node.children[0], table, parameters, parameter_count, aggregates,
+                                          inside_aggregate, depth + 1);
+        if (node.name == "not") {
+            if (!nullable_boolean(type)) {
+                fail("NOT requires BOOLEAN");
+            }
+            return Type::boolean;
+        }
+        if ((node.name != "+" && node.name != "-") || !nullable_numeric(type)) {
+            fail("unary arithmetic requires a numeric expression");
+        }
+        return type;
+    }
+    if (node.children.size() != 2) {
+        fail("invalid binary expression");
+    }
+    const auto left = bind_expression(node.children[0], table, parameters, parameter_count, aggregates,
+                                      inside_aggregate, depth + 1);
+    const auto right = bind_expression(node.children[1], table, parameters, parameter_count, aggregates,
+                                       inside_aggregate, depth + 1);
+    if (node.name == "and" || node.name == "or") {
+        if (!nullable_boolean(left) || !nullable_boolean(right)) {
+            fail("AND and OR require BOOLEAN operands");
+        }
+        return Type::boolean;
+    }
+    if (node.name == "is" || node.name == "is not") {
+        return Type::boolean;
+    }
+    if (node.name == "+" || node.name == "-" || node.name == "*" || node.name == "/") {
+        if (!nullable_numeric(left) || !nullable_numeric(right)) {
+            fail("arithmetic requires numeric operands");
+        }
+        return left == Type::real || right == Type::real ? Type::real : left == Type::null ? right : left;
+    }
+    if (left != Type::null && right != Type::null && left != right && !(numeric(left) && numeric(right))) {
+        fail("comparison requires compatible operand types");
+    }
+    return Type::boolean;
+}
+
+std::int64_t checked_add(std::int64_t left, std::int64_t right) {
+    if ((right > 0 && left > std::numeric_limits<std::int64_t>::max() - right) ||
+        (right < 0 && left < std::numeric_limits<std::int64_t>::min() - right)) {
+        fail("BIGINT overflow");
+    }
+    return left + right;
+}
+
+std::int64_t checked_multiply(std::int64_t left, std::int64_t right) {
+    if (left == 0 || right == 0) {
+        return 0;
+    }
+    const auto minimum = std::numeric_limits<std::int64_t>::min();
+    const auto maximum = std::numeric_limits<std::int64_t>::max();
+    if ((left == -1 && right == minimum) || (right == -1 && left == minimum) ||
+        (left > 0 && right > 0 && left > maximum / right) ||
+        (left > 0 && right < 0 && right < minimum / left) ||
+        (left < 0 && right > 0 && left < minimum / right) ||
+        (left < 0 && right < 0 && left < maximum / right)) {
+        fail("BIGINT multiplication overflow");
+    }
+    return left * right;
+}
+
+double as_double(const Value& value) {
+    if (const auto* integer = std::get_if<std::int64_t>(&value)) {
+        return static_cast<double>(*integer);
+    }
+    return std::get<double>(value);
+}
+
+int compare_integer_real(std::int64_t integer, double real) {
+    // Avoid rounding BIGINT to DOUBLE before comparison above the exact 53-bit range.
+    if (real >= 9223372036854775808.0) {
+        return -1;
+    }
+    if (real < -9223372036854775808.0) {
+        return 1;
+    }
+    const auto truncated = static_cast<std::int64_t>(real);
+    if (integer != truncated) {
+        return integer < truncated ? -1 : 1;
+    }
+    const auto converted = static_cast<double>(truncated);
+    return converted < real ? -1 : converted > real ? 1 : 0;
+}
+
+int compare(const Value& left, const Value& right) {
+    if (const auto* integer = std::get_if<std::int64_t>(&left)) {
+        if (const auto* real = std::get_if<double>(&right)) {
+            return compare_integer_real(*integer, *real);
+        }
+    }
+    if (const auto* real = std::get_if<double>(&left)) {
+        if (const auto* integer = std::get_if<std::int64_t>(&right)) {
+            return -compare_integer_real(*integer, *real);
+        }
+    }
+    return left < right ? -1 : left > right ? 1 : 0;
+}
+
+struct Evaluation {
+    const Table* table;
+    const Row* row;
+    std::span<const Value> parameters;
+    const std::vector<const Row*>* group = nullptr;
+    std::size_t* work_budget = nullptr;
+};
+
+void consume_work(const Evaluation& context) {
+    if (context.work_budget) {
+        if (*context.work_budget == 0) {
+            fail("statement exceeds 10 million execution steps", ErrorCode::limit);
+        }
+        --*context.work_budget;
+    }
+}
+
+Value evaluate(const sql::Expr& expression, const Evaluation& context, std::size_t depth = 0) {
+    consume_work(context);
+    if (depth >= 128) {
+        fail("expression nesting exceeds 128", ErrorCode::limit);
+    }
+    const auto& node = *expression;
+    using Kind = sql::Expression::Kind;
+    if (node.kind == Kind::literal) {
+        return node.literal;
+    }
+    if (node.kind == Kind::parameter) {
+        return context.parameters[node.parameter_index];
+    }
+    if (node.kind == Kind::column) {
+        if (!context.row || !context.table) {
+            fail("column expression has no row context");
+        }
+        return context.row->values[find_column(*context.table, node.name)];
+    }
+    if (node.kind == Kind::call) {
+        if (!context.group) {
+            fail("aggregate has no group context");
+        }
+        std::int64_t count = 0;
+        Value total;
+        for (const auto* row : *context.group) {
+            consume_work(context);
+            if (node.children[0]->kind == Kind::star) {
+                ++count;
+                continue;
+            }
+            const auto value = evaluate(
+                node.children[0],
+                Evaluation{context.table, row, context.parameters, nullptr, context.work_budget}, depth + 1);
+            if (std::holds_alternative<std::monostate>(value)) {
+                continue;
+            }
+            ++count;
+            if (node.name == "sum") {
+                if (std::holds_alternative<std::monostate>(total)) {
+                    total = value;
+                } else if (std::holds_alternative<std::int64_t>(total) &&
+                           std::holds_alternative<std::int64_t>(value)) {
+                    total = checked_add(std::get<std::int64_t>(total), std::get<std::int64_t>(value));
+                } else {
+                    total = as_double(total) + as_double(value);
+                    validate_value(total);
+                }
+            }
+        }
+        return node.name == "count" ? Value{count} : total;
+    }
+    auto left = evaluate(node.children[0], context, depth + 1);
+    const bool left_null = std::holds_alternative<std::monostate>(left);
+    if (node.kind == Kind::unary) {
+        if (left_null || node.name == "+") {
+            return left;
+        }
+        if (node.name == "not") {
+            return !std::get<bool>(left);
+        }
+        if (const auto* integer = std::get_if<std::int64_t>(&left)) {
+            if (*integer == std::numeric_limits<std::int64_t>::min()) {
+                fail("BIGINT negation overflow");
+            }
+            return -*integer;
+        }
+        return -std::get<double>(left);
+    }
+    if (node.name == "is" || node.name == "is not") {
+        return node.name == "is" ? left_null : !left_null;
+    }
+    const auto right = evaluate(node.children[1], context, depth + 1);
+    const bool right_null = std::holds_alternative<std::monostate>(right);
+    if (node.name == "and" || node.name == "or") {
+        const bool conjunction = node.name == "and";
+        if ((!left_null && std::get<bool>(left) != conjunction) ||
+            (!right_null && std::get<bool>(right) != conjunction)) {
+            return !conjunction;
+        }
+        if (left_null || right_null) {
+            return std::monostate{};
+        }
+        return conjunction;
+    }
+    if (left_null || right_null) {
+        return std::monostate{};
+    }
+    if (node.name == "+" || node.name == "-" || node.name == "*" || node.name == "/") {
+        if (std::holds_alternative<std::int64_t>(left) && std::holds_alternative<std::int64_t>(right)) {
+            const auto first = std::get<std::int64_t>(left);
+            const auto second = std::get<std::int64_t>(right);
+            if (node.name == "+") {
+                return checked_add(first, second);
+            }
+            if (node.name == "-") {
+                if ((second < 0 && first > std::numeric_limits<std::int64_t>::max() + second) ||
+                    (second > 0 && first < std::numeric_limits<std::int64_t>::min() + second)) {
+                    fail("BIGINT subtraction overflow");
+                }
+                return first - second;
+            }
+            if (node.name == "*") {
+                return checked_multiply(first, second);
+            }
+            if (second == 0 || (first == std::numeric_limits<std::int64_t>::min() && second == -1)) {
+                fail("invalid BIGINT division");
+            }
+            return first / second;
+        }
+        const auto first = as_double(left);
+        const auto second = as_double(right);
+        if (node.name == "/" && second == 0) {
+            fail("division by zero");
+        }
+        Value result = node.name == "+"   ? first + second
+                       : node.name == "-" ? first - second
+                       : node.name == "*" ? first * second
+                                          : first / second;
+        validate_value(result);
+        return result;
+    }
+    const int ordering = compare(left, right);
+    if (node.name == "=") {
+        return ordering == 0;
+    }
+    if (node.name == "!=" || node.name == "<>") {
+        return ordering != 0;
+    }
+    if (node.name == "<") {
+        return ordering < 0;
+    }
+    if (node.name == "<=") {
+        return ordering <= 0;
+    }
+    if (node.name == ">") {
+        return ordering > 0;
+    }
+    return ordering >= 0;
+}
+
+void bind_predicate(const sql::Expr& predicate, const Table& table, std::span<const Value> parameters,
+                    std::size_t& parameter_count) {
+    if (predicate &&
+        !nullable_boolean(bind_expression(predicate, &table, parameters, parameter_count, false))) {
+        fail("WHERE requires a BOOLEAN expression");
+    }
+}
+
+bool selected(const sql::Expr& predicate, const Evaluation& context) {
+    if (!predicate) {
+        return true;
+    }
+    const auto value = evaluate(predicate, context);
+    return std::holds_alternative<bool>(value) && std::get<bool>(value);
+}
+
+void validate_rows(const Table& table, const std::vector<Row>& rows) {
+    if (rows.size() > kMaxRows ||
+        (table.columns.size() != 0 && rows.size() > kMaxCells / table.columns.size())) {
+        fail("table exceeds row or cell limit", ErrorCode::limit);
+    }
+    std::optional<std::size_t> primary_key;
+    for (std::size_t index = 0; index < table.columns.size(); ++index) {
+        if (table.columns[index].primary_key) {
+            primary_key = index;
+        }
+    }
+    std::unordered_set<Value> keys;
+    for (const auto& row : rows) {
+        if (row.values.size() != table.columns.size()) {
+            fail("record width mismatch", ErrorCode::corruption);
+        }
+        for (std::size_t index = 0; index < table.columns.size(); ++index) {
+            static_cast<void>(coerce(row.values[index], table.columns[index]));
+        }
+        if (primary_key && !keys.insert(row.values[*primary_key]).second) {
+            fail("duplicate PRIMARY KEY", ErrorCode::constraint);
+        }
+    }
+}
+
+bool contains_aggregate(const sql::Expr& expression) {
+    if (expression->kind == sql::Expression::Kind::call) {
+        return true;
+    }
+    return std::ranges::any_of(expression->children, contains_aggregate);
+}
+
+void grouped_columns(const sql::Expr& expression, const std::set<std::string>& group_by) {
+    if (expression->kind == sql::Expression::Kind::call) {
+        return;
+    }
+    if (expression->kind == sql::Expression::Kind::column && !group_by.contains(expression->name)) {
+        fail("non-aggregate projection must reference only GROUP BY columns");
+    }
+    for (const auto& child : expression->children) {
+        grouped_columns(child, group_by);
+    }
+}
+
+std::string projection_name(const sql::Expr& expression) {
+    if (expression->kind == sql::Expression::Kind::column) {
+        return expression->name;
+    }
+    if (expression->kind == sql::Expression::Kind::call) {
+        return expression->name + "(" +
+               (expression->children[0]->kind == sql::Expression::Kind::star
+                    ? "*"
+                    : projection_name(expression->children[0])) +
+               ")";
+    }
+    return "expression";
+}
+
+QueryResult select(const sql::Select& statement, const Table& table, std::span<const Value> parameters,
+                   std::size_t& parameter_count) {
+    std::size_t work_budget = 10000000;
+    QueryResult result;
+    std::vector<sql::Expr> projections;
+    for (std::size_t index = 0; index < statement.projections.size(); ++index) {
+        if (statement.projections[index]->kind == sql::Expression::Kind::star) {
+            if (!statement.aliases[index].empty()) {
+                fail("SELECT * cannot have an alias");
+            }
+            for (const auto& column : table.columns) {
+                auto expression = std::make_shared<sql::Expression>();
+                expression->kind = sql::Expression::Kind::column;
+                expression->name = column.name;
+                projections.push_back(std::move(expression));
+                result.columns.push_back(column.name);
+            }
+        } else {
+            projections.push_back(statement.projections[index]);
+            result.columns.push_back(statement.aliases[index].empty()
+                                         ? projection_name(statement.projections[index])
+                                         : statement.aliases[index]);
+        }
+    }
+    if (projections.empty() || projections.size() > kMaxColumns) {
+        fail("projection count exceeds limit", ErrorCode::limit);
+    }
+    for (const auto& projection : projections) {
+        static_cast<void>(bind_expression(projection, &table, parameters, parameter_count, true));
+    }
+    bind_predicate(statement.where, table, parameters, parameter_count);
+    const bool aggregates = std::ranges::any_of(projections, contains_aggregate);
+    std::set<std::string> group_columns;
+    std::vector<std::size_t> group_indices;
+    for (const auto& column : statement.group_by) {
+        group_indices.push_back(find_column(table, column));
+        if (!group_columns.insert(column).second) {
+            fail("duplicate GROUP BY column");
+        }
+    }
+    if (aggregates || !group_indices.empty()) {
+        for (const auto& projection : projections) {
+            grouped_columns(projection, group_columns);
+        }
+    }
+    const auto rows = materialize(table);
+    std::size_t result_bytes = 0;
+    auto append = [&](const Evaluation& evaluation) {
+        if (result.rows.size() >= kMaxRows || result.rows.size() >= kMaxCells / projections.size()) {
+            fail("query result exceeds row or cell limit", ErrorCode::limit);
+        }
+        Row row;
+        row.values.reserve(projections.size());
+        for (const auto& projection : projections) {
+            auto value = evaluate(projection, evaluation);
+            const auto* text = std::get_if<std::string>(&value);
+            const auto bytes = text ? text->size() + 5 : 9;
+            if (bytes > kMaxSnapshotBytes - result_bytes) {
+                fail("query result exceeds 64 MiB limit", ErrorCode::limit);
+            }
+            result_bytes += bytes;
+            row.values.push_back(std::move(value));
+        }
+        result.rows.push_back(std::move(row));
+    };
+    if (!aggregates && group_indices.empty()) {
+        for (const auto& row : rows) {
+            const Evaluation evaluation{&table, &row, parameters, nullptr, &work_budget};
+            if (selected(statement.where, evaluation)) {
+                append(evaluation);
+            }
+        }
+        return result;
+    }
+    std::map<std::vector<Value>, std::vector<const Row*>> groups;
+    if (group_indices.empty()) {
+        groups.emplace(std::vector<Value>{}, std::vector<const Row*>{});
+    }
+    for (const auto& row : rows) {
+        if (!selected(statement.where, Evaluation{&table, &row, parameters, nullptr, &work_budget})) {
+            continue;
+        }
+        std::vector<Value> key;
+        for (const auto index : group_indices) {
+            key.push_back(row.values[index]);
+        }
+        groups[std::move(key)].push_back(&row);
+    }
+    for (const auto& [key, group] : groups) {
+        append(Evaluation{&table, group.empty() ? nullptr : group[0], parameters, &group, &work_budget});
+    }
+    return result;
+}
+
+QueryResult create(CatalogState& state, const sql::CreateTable& statement) {
+    if (state.tables.contains(statement.table)) {
+        fail("table already exists", ErrorCode::constraint);
+    }
+    if (state.tables.size() >= kMaxTables || statement.columns.empty() ||
+        statement.columns.size() > kMaxColumns) {
+        fail("table or column limit exceeded", ErrorCode::limit);
+    }
+    if (statement.storage == StorageMode::automatic) {
+        fail("STORAGE AUTO is deferred", ErrorCode::unsupported);
+    }
+    std::set<std::string> names;
+    std::size_t primary_count = 0;
+    for (const auto& column : statement.columns) {
+        if (!names.insert(column.name).second) {
+            fail("duplicate column name", ErrorCode::constraint);
+        }
+        if (column.primary_key) {
+            ++primary_count;
+        }
+    }
+    if (primary_count > 1) {
+        fail("composite PRIMARY KEY is not implemented", ErrorCode::unsupported);
+    }
+    Table table;
+    table.columns = statement.columns;
+    table.storage = statement.storage;
+    state.tables.emplace(statement.table, std::move(table));
+    return {};
+}
+
+QueryResult insert(const sql::Insert& statement, Table& table, std::span<const Value> parameters,
+                   std::size_t& parameter_count) {
+    std::size_t work_budget = 10000000;
+    std::vector<std::size_t> indices;
+    if (statement.columns.empty()) {
+        for (std::size_t index = 0; index < table.columns.size(); ++index) {
+            indices.push_back(index);
+        }
+    } else {
+        std::set<std::size_t> used;
+        for (const auto& column : statement.columns) {
+            const auto index = find_column(table, column);
+            if (!used.insert(index).second) {
+                fail("duplicate INSERT column");
+            }
+            indices.push_back(index);
+        }
+    }
+    const auto previous_rows = table.delta.size() + (table.base ? table.base->row_count : 0);
+    if (statement.rows.size() > kMaxRows - previous_rows) {
+        fail("table exceeds row limit", ErrorCode::limit);
+    }
+    for (const auto& source : statement.rows) {
+        if (source.size() != indices.size()) {
+            fail("VALUES count does not match INSERT columns");
+        }
+        Row row;
+        row.values.resize(table.columns.size());
+        for (std::size_t index = 0; index < source.size(); ++index) {
+            static_cast<void>(bind_expression(source[index], nullptr, parameters, parameter_count, false));
+            row.values[indices[index]] =
+                evaluate(source[index], Evaluation{nullptr, nullptr, parameters, nullptr, &work_budget});
+        }
+        for (std::size_t index = 0; index < row.values.size(); ++index) {
+            row.values[index] = coerce(std::move(row.values[index]), table.columns[index]);
+        }
+        table.delta.push_back(std::move(row));
+    }
+    validate_rows(table, materialize(table));
+    QueryResult result;
+    result.affected_rows = statement.rows.size();
+    return result;
+}
+
+QueryResult update(const sql::Update& statement, Table& table, std::span<const Value> parameters,
+                   std::size_t& parameter_count) {
+    std::size_t work_budget = 10000000;
+    bind_predicate(statement.where, table, parameters, parameter_count);
+    std::vector<std::size_t> indices;
+    std::set<std::size_t> used;
+    for (const auto& assignment : statement.assignments) {
+        const auto index = find_column(table, assignment.column);
+        if (!used.insert(index).second) {
+            fail("duplicate UPDATE assignment");
+        }
+        indices.push_back(index);
+        static_cast<void>(bind_expression(assignment.value, &table, parameters, parameter_count, false));
+    }
+    auto rows = materialize(table);
+    QueryResult result;
+    for (auto& row : rows) {
+        const Evaluation context{&table, &row, parameters, nullptr, &work_budget};
+        if (!selected(statement.where, context)) {
+            continue;
+        }
+        auto updated = row;
+        for (std::size_t index = 0; index < indices.size(); ++index) {
+            updated.values[indices[index]] =
+                coerce(evaluate(statement.assignments[index].value, context), table.columns[indices[index]]);
+        }
+        row = std::move(updated);
+        ++result.affected_rows;
+    }
+    validate_rows(table, rows);
+    table.base.reset();
+    table.delta = std::move(rows);
+    return result;
+}
+
+QueryResult erase(const sql::Delete& statement, Table& table, std::span<const Value> parameters,
+                  std::size_t& parameter_count) {
+    std::size_t work_budget = 10000000;
+    bind_predicate(statement.where, table, parameters, parameter_count);
+    auto rows = materialize(table);
+    QueryResult result;
+    std::vector<Row> remaining;
+    remaining.reserve(rows.size());
+    for (auto& row : rows) {
+        if (selected(statement.where, Evaluation{&table, &row, parameters, nullptr, &work_budget})) {
+            ++result.affected_rows;
+        } else {
+            remaining.push_back(std::move(row));
+        }
+    }
+    table.base.reset();
+    table.delta = std::move(remaining);
+    return result;
+}
+} // namespace
+
+std::vector<Row> materialize(const Table& table) {
+    std::vector<Row> rows;
+    rows.reserve(table.delta.size() + (table.base ? table.base->row_count : 0));
+    if (table.base) {
+        for (std::size_t index = 0; index < table.base->row_count; ++index) {
+            Row row;
+            row.values.reserve(table.columns.size());
+            for (const auto& column : table.base->columns) {
+                row.values.push_back(column[index]);
+            }
+            rows.push_back(std::move(row));
+        }
+    }
+    rows.insert(rows.end(), table.delta.begin(), table.delta.end());
+    return rows;
+}
+
+Result<QueryResult> run_statement(CatalogState& state, const sql::Statement& statement,
+                                  std::span<const Value> parameters) {
+    try {
+        for (const auto& parameter : parameters) {
+            validate_value(parameter);
+        }
+        std::size_t parameter_count = 0;
+        auto result = std::visit(
+            [&](const auto& command) -> QueryResult {
+                using Command = std::decay_t<decltype(command)>;
+                if constexpr (std::is_same_v<Command, sql::CreateTable>) {
+                    return create(state, command);
+                } else {
+                    auto& table = find_table(state, command.table);
+                    if constexpr (std::is_same_v<Command, sql::Insert>) {
+                        return insert(command, table, parameters, parameter_count);
+                    } else if constexpr (std::is_same_v<Command, sql::Select>) {
+                        return select(command, table, parameters, parameter_count);
+                    } else if constexpr (std::is_same_v<Command, sql::Update>) {
+                        return update(command, table, parameters, parameter_count);
+                    } else {
+                        return erase(command, table, parameters, parameter_count);
+                    }
+                }
+            },
+            statement);
+        if (parameter_count != parameters.size()) {
+            fail("SQL parameter count mismatch");
+        }
+        return result;
+    } catch (const ExecutionFailure& failure) {
+        return std::unexpected(failure.error);
+    }
+}
+
+} // namespace glifistore::detail

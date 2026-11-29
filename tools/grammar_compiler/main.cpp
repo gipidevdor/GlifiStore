@@ -1,0 +1,532 @@
+#include <algorithm>
+#include <array>
+#include <cctype>
+#include <cstddef>
+#include <cstdint>
+#include <filesystem>
+#include <fstream>
+#include <functional>
+#include <iostream>
+#include <iterator>
+#include <map>
+#include <set>
+#include <sstream>
+#include <stdexcept>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+namespace {
+struct Symbol {
+    bool terminal;
+    std::string name;
+};
+
+using Sequence = std::vector<Symbol>;
+
+struct Rule {
+    std::string name;
+    std::vector<Sequence> alternatives;
+};
+
+struct Token {
+    enum class Kind { identifier, terminal, punctuation, end };
+    Kind kind;
+    std::string text;
+    std::size_t offset;
+};
+
+[[noreturn]] void error(std::string message, std::size_t offset) {
+    throw std::runtime_error(std::move(message) + " at byte " + std::to_string(offset));
+}
+
+std::vector<Token> tokenize(std::string_view source) {
+    if (source.size() > 1024 * 1024) {
+        throw std::runtime_error("grammar exceeds 1 MiB limit");
+    }
+    std::vector<Token> tokens;
+    std::size_t cursor = 0;
+    while (cursor < source.size()) {
+        if (tokens.size() >= 65536) {
+            error("grammar exceeds token limit", cursor);
+        }
+        const char character = source[cursor];
+        if (std::isspace(static_cast<unsigned char>(character)) != 0) {
+            ++cursor;
+            continue;
+        }
+        if (source.substr(cursor, 2) == "(*") {
+            const auto close = source.find("*)", cursor + 2);
+            if (close == std::string_view::npos) {
+                error("unterminated EBNF comment", cursor);
+            }
+            cursor = close + 2;
+            continue;
+        }
+        const auto start = cursor;
+        if (std::isalpha(static_cast<unsigned char>(character)) != 0 || character == '_') {
+            while (++cursor < source.size() &&
+                   (std::isalnum(static_cast<unsigned char>(source[cursor])) != 0 || source[cursor] == '_')) {
+            }
+            tokens.push_back(
+                {Token::Kind::identifier, std::string(source.substr(start, cursor - start)), start});
+        } else if (character == '\'' || character == '"') {
+            ++cursor;
+            std::string terminal;
+            bool closed = false;
+            while (cursor < source.size()) {
+                char value = source[cursor++];
+                if (value == character) {
+                    closed = true;
+                    break;
+                }
+                if (value == '\\') {
+                    if (cursor == source.size()) {
+                        error("unterminated terminal escape", start);
+                    }
+                    value = source[cursor++];
+                    if (value == 'n') {
+                        value = '\n';
+                    } else if (value == 't') {
+                        value = '\t';
+                    } else if (value != '\\' && value != '\'' && value != '"') {
+                        error("unsupported terminal escape", cursor - 1);
+                    }
+                }
+                terminal += value;
+            }
+            if (!closed || terminal.empty() || terminal == "$end") {
+                error("invalid, empty or unterminated terminal", start);
+            }
+            tokens.push_back({Token::Kind::terminal, std::move(terminal), start});
+        } else if (std::string_view("=;|()[]{}").find(character) != std::string_view::npos) {
+            ++cursor;
+            tokens.push_back({Token::Kind::punctuation, std::string(1, character), start});
+        } else {
+            error("invalid EBNF character", cursor);
+        }
+    }
+    tokens.push_back({Token::Kind::end, {}, source.size()});
+    return tokens;
+}
+
+class GrammarParser {
+  public:
+    explicit GrammarParser(std::string_view source) : tokens_(tokenize(source)) {}
+
+    std::vector<Rule> run() {
+        while (current().kind != Token::Kind::end) {
+            if (current().kind != Token::Kind::identifier || current().text.starts_with("_ebnf_")) {
+                error("expected production name (prefix _ebnf_ is reserved)", current().offset);
+            }
+            auto name = current().text;
+            ++cursor_;
+            expect("=");
+            const auto index = add_rule(name, {});
+            auto alternatives = choice();
+            expect(";");
+            rules_[index].alternatives = std::move(alternatives);
+        }
+        if (rules_.empty()) {
+            throw std::runtime_error("grammar contains no productions");
+        }
+        return std::move(rules_);
+    }
+
+  private:
+    const Token& current() const {
+        return tokens_[cursor_];
+    }
+
+    bool take(std::string_view token) {
+        if (current().kind == Token::Kind::punctuation && current().text == token) {
+            ++cursor_;
+            return true;
+        }
+        return false;
+    }
+
+    void expect(std::string_view token) {
+        if (!take(token)) {
+            error("expected '" + std::string(token) + "'", current().offset);
+        }
+    }
+
+    std::size_t add_rule(std::string name, std::vector<Sequence> alternatives) {
+        if (rules_.size() >= 2048) {
+            error("grammar exceeds 2048 expanded productions", current().offset);
+        }
+        if (std::ranges::any_of(rules_, [&](const Rule& rule) { return rule.name == name; })) {
+            error("duplicate production '" + name + "'", current().offset);
+        }
+        rules_.push_back({std::move(name), std::move(alternatives)});
+        return rules_.size() - 1;
+    }
+
+    std::vector<Sequence> choice() {
+        if (++depth_ > 128) {
+            error("grammar nesting exceeds 128", current().offset);
+        }
+        std::vector<Sequence> alternatives;
+        do {
+            Sequence sequence;
+            while (current().kind == Token::Kind::identifier || current().kind == Token::Kind::terminal ||
+                   current().text == "(" || current().text == "[" || current().text == "{") {
+                sequence.push_back(atom());
+            }
+            alternatives.push_back(std::move(sequence));
+        } while (take("|"));
+        --depth_;
+        return alternatives;
+    }
+
+    Symbol atom() {
+        if (current().kind == Token::Kind::identifier || current().kind == Token::Kind::terminal) {
+            Symbol symbol{current().kind == Token::Kind::terminal, current().text};
+            ++cursor_;
+            return symbol;
+        }
+        const auto opening = current().text;
+        ++cursor_;
+        auto alternatives = choice();
+        expect(opening == "(" ? ")" : opening == "[" ? "]" : "}");
+        const auto name = "_ebnf_" + std::to_string(synthetic_count_++);
+        if (opening == "[") {
+            alternatives.emplace_back();
+        } else if (opening == "{") {
+            for (auto& sequence : alternatives) {
+                sequence.push_back({false, name});
+            }
+            alternatives.emplace_back();
+        }
+        add_rule(name, std::move(alternatives));
+        return {false, name};
+    }
+
+    std::vector<Token> tokens_;
+    std::vector<Rule> rules_;
+    std::size_t cursor_ = 0;
+    std::size_t synthetic_count_ = 0;
+    std::size_t depth_ = 0;
+};
+
+struct Analysis {
+    std::vector<Rule> rules;
+    std::map<std::string, std::size_t> indices;
+    std::vector<bool> nullable;
+    std::vector<std::set<std::string>> first;
+    std::vector<std::set<std::string>> follow;
+
+    std::pair<std::set<std::string>, bool> sequence_first(const Sequence& sequence) const {
+        std::set<std::string> result;
+        for (const auto& symbol : sequence) {
+            if (symbol.terminal) {
+                result.insert(symbol.name);
+                return {result, false};
+            }
+            const auto index = indices.at(symbol.name);
+            result.insert(first[index].begin(), first[index].end());
+            if (!nullable[index]) {
+                return {result, false};
+            }
+        }
+        return {result, true};
+    }
+
+    std::set<std::string> predict(std::size_t rule, const Sequence& sequence) const {
+        auto [result, empty] = sequence_first(sequence);
+        if (empty) {
+            result.insert(follow[rule].begin(), follow[rule].end());
+        }
+        return result;
+    }
+};
+
+bool merge(std::set<std::string>& target, const std::set<std::string>& source) {
+    const auto previous = target.size();
+    target.insert(source.begin(), source.end());
+    return target.size() != previous;
+}
+
+Analysis analyze(std::string_view source) {
+    Analysis analysis;
+    analysis.rules = GrammarParser(source).run();
+    const auto count = analysis.rules.size();
+    analysis.nullable.resize(count, false);
+    analysis.first.resize(count);
+    analysis.follow.resize(count);
+    for (std::size_t index = 0; index < count; ++index) {
+        analysis.indices.emplace(analysis.rules[index].name, index);
+    }
+    for (const auto& rule : analysis.rules) {
+        for (const auto& sequence : rule.alternatives) {
+            for (const auto& symbol : sequence) {
+                if (!symbol.terminal && !analysis.indices.contains(symbol.name)) {
+                    throw std::runtime_error("undefined production '" + symbol.name + "'");
+                }
+            }
+        }
+    }
+    bool changed = true;
+    while (changed) {
+        changed = false;
+        for (std::size_t index = 0; index < count; ++index) {
+            for (const auto& sequence : analysis.rules[index].alternatives) {
+                auto [first, empty] = analysis.sequence_first(sequence);
+                changed = merge(analysis.first[index], first) || changed;
+                if (empty && !analysis.nullable[index]) {
+                    analysis.nullable[index] = true;
+                    changed = true;
+                }
+            }
+        }
+    }
+    analysis.follow[0].insert("$end");
+    changed = true;
+    while (changed) {
+        changed = false;
+        for (std::size_t index = 0; index < count; ++index) {
+            for (const auto& sequence : analysis.rules[index].alternatives) {
+                for (std::size_t position = 0; position < sequence.size(); ++position) {
+                    if (sequence[position].terminal) {
+                        continue;
+                    }
+                    const auto target = analysis.indices.at(sequence[position].name);
+                    const Sequence suffix(sequence.begin() + static_cast<std::ptrdiff_t>(position + 1),
+                                          sequence.end());
+                    const auto [first, empty] = analysis.sequence_first(suffix);
+                    changed = merge(analysis.follow[target], first) || changed;
+                    if (empty) {
+                        changed = merge(analysis.follow[target], analysis.follow[index]) || changed;
+                    }
+                }
+            }
+        }
+    }
+    std::vector<int> colors(count, 0);
+    std::function<void(std::size_t)> visit = [&](std::size_t index) {
+        if (colors[index] == 1) {
+            throw std::runtime_error("left recursion through production '" + analysis.rules[index].name +
+                                     "'");
+        }
+        if (colors[index] == 2) {
+            return;
+        }
+        colors[index] = 1;
+        for (const auto& sequence : analysis.rules[index].alternatives) {
+            for (const auto& symbol : sequence) {
+                if (symbol.terminal) {
+                    break;
+                }
+                const auto target = analysis.indices.at(symbol.name);
+                visit(target);
+                if (!analysis.nullable[target]) {
+                    break;
+                }
+            }
+        }
+        colors[index] = 2;
+    };
+    for (std::size_t index = 0; index < count; ++index) {
+        visit(index);
+        std::set<std::string> seen;
+        for (const auto& sequence : analysis.rules[index].alternatives) {
+            for (const auto& terminal : analysis.predict(index, sequence)) {
+                if (!seen.insert(terminal).second) {
+                    throw std::runtime_error("LL(1) conflict in production '" + analysis.rules[index].name +
+                                             "' on token '" + terminal + "'");
+                }
+            }
+        }
+        if (analysis.first[index].empty() && !analysis.nullable[index]) {
+            throw std::runtime_error("unproductive production '" + analysis.rules[index].name + "'");
+        }
+    }
+    return analysis;
+}
+
+std::string quote(std::string_view text) {
+    std::string result = "\"";
+    for (const char source_character : text) {
+        const auto character = static_cast<unsigned char>(source_character);
+        if (character == '\\' || character == '"') {
+            result += '\\';
+            result += static_cast<char>(character);
+        } else if (character == '\n') {
+            result += "\\n";
+        } else if (character == '\t') {
+            result += "\\t";
+        } else if (character < 32 || character >= 127) {
+            throw std::runtime_error("code generation supports printable ASCII terminals, newline and tab");
+        } else {
+            result += static_cast<char>(character);
+        }
+    }
+    result += '"';
+    return result;
+}
+
+void write_array(std::ostream& output, std::string_view name, const std::set<std::string>& values) {
+    output << "inline constexpr std::array<std::string_view, " << values.size() << "> " << name << " = {";
+    for (const auto& value : values) {
+        output << quote(value) << ',';
+    }
+    output << "};\n";
+}
+
+void generate(const Analysis& analysis, std::ostream& output) {
+    output << "// Generated by the GlifiStore C++23 EBNF compiler. Do not edit.\n#pragma once\n"
+              "#include <array>\n#include <cstddef>\n#include <span>\n#include <string_view>\n"
+              "namespace glifistore::sql::generated {\n";
+    std::set<std::string> keywords;
+    for (const auto& rule : analysis.rules) {
+        for (const auto& sequence : rule.alternatives) {
+            for (const auto& symbol : sequence) {
+                if (symbol.terminal && symbol.name != "identifier" && symbol.name != "number" &&
+                    symbol.name != "string" &&
+                    std::isalpha(static_cast<unsigned char>(symbol.name.front())) != 0) {
+                    keywords.insert(symbol.name);
+                }
+            }
+        }
+    }
+    write_array(output, "reserved_keywords", keywords);
+    output << "inline bool is_reserved_keyword(std::string_view value) {\n"
+              "for (auto keyword : reserved_keywords) { if (keyword == value) { return true; } } return "
+              "false;\n}\n"
+              "struct RuleMetadata { std::string_view name; bool nullable; "
+              "std::span<const std::string_view> first; std::span<const std::string_view> follow; };\n";
+    for (std::size_t index = 0; index < analysis.rules.size(); ++index) {
+        write_array(output, "first_" + std::to_string(index), analysis.first[index]);
+        write_array(output, "follow_" + std::to_string(index), analysis.follow[index]);
+    }
+    output << "inline constexpr std::array<RuleMetadata, " << analysis.rules.size() << "> rules = {{\n";
+    for (std::size_t index = 0; index < analysis.rules.size(); ++index) {
+        output << '{' << quote(analysis.rules[index].name) << ','
+               << (analysis.nullable[index] ? "true" : "false") << ", first_" << index << ", follow_" << index
+               << "},\n";
+    }
+    output << "}};\nstruct ParseState { std::span<const std::string_view> tokens; "
+              "std::size_t cursor = 0; std::size_t depth = 0;\n"
+              "std::string_view lookahead() const { return cursor == tokens.size() ? \"$end\" : "
+              "tokens[cursor]; }\n"
+              "bool accept(std::string_view terminal) { if (cursor < tokens.size() && tokens[cursor] == "
+              "terminal) "
+              "{ ++cursor; return true; } return false; }\n};\n";
+    for (std::size_t index = 0; index < analysis.rules.size(); ++index) {
+        output << "inline bool parse_" << index << "(ParseState& state);\n";
+    }
+    for (std::size_t index = 0; index < analysis.rules.size(); ++index) {
+        output << "inline bool parse_" << index << "(ParseState& state) {\n"
+               << "if (state.depth >= 128) { return false; } ++state.depth;\n";
+        for (const auto& sequence : analysis.rules[index].alternatives) {
+            const auto predict = analysis.predict(index, sequence);
+            if (predict.empty()) {
+                continue;
+            }
+            output << "if (";
+            bool first = true;
+            for (const auto& terminal : predict) {
+                if (!first) {
+                    output << " || ";
+                }
+                first = false;
+                output << "state.lookahead() == " << quote(terminal);
+            }
+            output << ") { const bool result = true";
+            for (const auto& symbol : sequence) {
+                if (symbol.terminal) {
+                    output << " && state.accept(" << quote(symbol.name) << ')';
+                } else {
+                    output << " && parse_" << analysis.indices.at(symbol.name) << "(state)";
+                }
+            }
+            output << "; --state.depth; return result; }\n";
+        }
+        output << "--state.depth; return false;\n}\n";
+    }
+    output << "inline bool recognize(std::span<const std::string_view> tokens) {\n"
+              "if (tokens.size() > 65536) { return false; } ParseState state{tokens}; "
+              "return parse_0(state) && state.cursor == tokens.size();\n}\n"
+              "} // namespace glifistore::sql::generated\n";
+}
+
+void self_test() {
+    const auto example = analyze("start = [\"x\"] tail ; tail = {\"z\"} \"y\" ;");
+    if (example.nullable[0] || !example.first[0].contains("x") || !example.first[0].contains("y") ||
+        !example.first[0].contains("z") || !example.follow[0].contains("$end")) {
+        throw std::runtime_error("FIRST/FOLLOW/NULLABLE self-test failed");
+    }
+    const std::array invalid = {"start = \"x\" | \"x\" ;", "start = start \"x\" ;", "start = missing ;",
+                                "start = [\"x\"] \"x\" ;", "start = {[\"x\"]} ;",   "start = (\"x\" ;"};
+    for (const auto* source : invalid) {
+        bool rejected = false;
+        try {
+            static_cast<void>(analyze(source));
+        } catch (const std::runtime_error&) {
+            rejected = true;
+        }
+        if (!rejected) {
+            throw std::runtime_error("invalid grammar was accepted in self-test");
+        }
+    }
+    std::cout << "grammar compiler self-tests passed\n";
+}
+
+std::string read_source(const std::filesystem::path& path) {
+    std::ifstream input(path, std::ios::binary);
+    if (!input) {
+        throw std::runtime_error("cannot open grammar: " + path.string());
+    }
+    std::string source;
+    std::array<char, 4096> buffer{};
+    while (input.read(buffer.data(), static_cast<std::streamsize>(buffer.size())) || input.gcount() > 0) {
+        source.append(buffer.data(), static_cast<std::size_t>(input.gcount()));
+        if (source.size() > 1024 * 1024) {
+            throw std::runtime_error("grammar exceeds 1 MiB limit");
+        }
+    }
+    if (!input.eof()) {
+        throw std::runtime_error("failed while reading grammar");
+    }
+    return source;
+}
+} // namespace
+
+int main(int argc, char** argv) {
+    try {
+        if (argc == 2 && std::string_view(argv[1]) == "--self-test") {
+            self_test();
+            return 0;
+        }
+        if (argc != 3) {
+            std::cerr << "usage: glifistore_grammar_compiler <grammar.ebnf> <output.hpp>\n"
+                         "       glifistore_grammar_compiler --check <grammar.ebnf>\n"
+                         "       glifistore_grammar_compiler --self-test\n";
+            return 2;
+        }
+        if (std::string_view(argv[1]) == "--check") {
+            const auto analysis = analyze(read_source(argv[2]));
+            std::cout << analysis.rules.size() << " LL(1) productions validated\n";
+            return 0;
+        }
+        const auto analysis = analyze(read_source(argv[1]));
+        std::ostringstream generated;
+        generate(analysis, generated);
+        const std::filesystem::path output_path(argv[2]);
+        if (!output_path.parent_path().empty()) {
+            std::filesystem::create_directories(output_path.parent_path());
+        }
+        std::ofstream output(output_path, std::ios::binary | std::ios::trunc);
+        output << generated.str();
+        output.close();
+        if (!output) {
+            throw std::runtime_error("cannot write generated header: " + output_path.string());
+        }
+        return 0;
+    } catch (const std::exception& failure) {
+        std::cerr << "grammar: " << failure.what() << '\n';
+        return 1;
+    }
+}

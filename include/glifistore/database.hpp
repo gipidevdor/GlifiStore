@@ -1,0 +1,173 @@
+#pragma once
+
+#include "glifistore/error.hpp"
+#include "glifistore/types.hpp"
+
+#include <concepts>
+#include <cstddef>
+#include <cstdint>
+#include <filesystem>
+#include <limits>
+#include <memory>
+#include <optional>
+#include <span>
+#include <string>
+#include <string_view>
+#include <type_traits>
+#include <utility>
+#include <vector>
+
+namespace glifistore {
+namespace detail {
+struct DatabaseState;
+struct TransactionState;
+
+inline Result<Value> parameter(Value value) {
+    return value;
+}
+
+inline Result<Value> parameter(std::string_view value) {
+    if (value.size() > 1024 * 1024) {
+        return std::unexpected(Error{ErrorCode::limit, "text parameter exceeds 1 MiB"});
+    }
+    return Value(std::string(value));
+}
+
+inline Result<Value> parameter(const char* value) {
+    if (!value) {
+        return Value{};
+    }
+    std::size_t bytes = 0;
+    while (bytes <= 1024 * 1024 && value[bytes] != '\0') {
+        ++bytes;
+    }
+    return parameter(std::string_view(value, bytes));
+}
+
+inline Result<Value> parameter(std::string value) {
+    if (value.size() > 1024 * 1024) {
+        return std::unexpected(Error{ErrorCode::limit, "text parameter exceeds 1 MiB"});
+    }
+    return Value(std::move(value));
+}
+
+inline Result<Value> parameter(std::nullptr_t) {
+    return Value{};
+}
+
+inline Result<Value> parameter(bool value) {
+    return Value(value);
+}
+
+template <std::signed_integral T> Result<Value> parameter(T value) {
+    return Value(static_cast<std::int64_t>(value));
+}
+
+template <std::unsigned_integral T>
+    requires(!std::same_as<T, bool>)
+Result<Value> parameter(T value) {
+    if (std::cmp_greater(value, std::numeric_limits<std::int64_t>::max())) {
+        return std::unexpected(Error{ErrorCode::invalid_argument, "unsigned parameter exceeds BIGINT range"});
+    }
+    return Value(static_cast<std::int64_t>(value));
+}
+
+template <std::floating_point T> Result<Value> parameter(T value) {
+    return Value(static_cast<double>(value));
+}
+
+template <typename T>
+concept Parameter =
+    std::same_as<std::remove_cvref_t<T>, Value> || std::same_as<std::remove_cvref_t<T>, std::nullptr_t> ||
+    std::integral<std::remove_cvref_t<T>> || std::floating_point<std::remove_cvref_t<T>> ||
+    std::convertible_to<T, std::string_view>;
+
+template <Parameter... Args> Result<std::vector<Value>> parameters(Args&&... args) {
+    std::vector<Value> result;
+    result.reserve(sizeof...(Args));
+    std::optional<Error> error;
+    auto append = [&](auto&& argument) {
+        if (error) {
+            return;
+        }
+        auto value = parameter(std::forward<decltype(argument)>(argument));
+        if (!value) {
+            error = value.error();
+            return;
+        }
+        result.push_back(std::move(*value));
+    };
+    (append(std::forward<Args>(args)), ...);
+    if (error) {
+        return std::unexpected(*error);
+    }
+    return result;
+}
+} // namespace detail
+
+/// A thread-confined transaction pins its read snapshot. Destruction rolls back private writes.
+class Transaction {
+  public:
+    Transaction(Transaction&&) noexcept;
+    Transaction& operator=(Transaction&&) noexcept;
+    ~Transaction();
+    Transaction(const Transaction&) = delete;
+    Transaction& operator=(const Transaction&) = delete;
+
+    [[nodiscard]] Result<QueryResult> execute(std::string_view sql, std::span<const Value> parameters = {});
+    [[nodiscard]] Result<QueryResult> query(std::string_view sql, std::span<const Value> parameters = {});
+
+    template <detail::Parameter... Args>
+        requires(sizeof...(Args) > 0)
+    [[nodiscard]] Result<QueryResult> execute(std::string_view sql, Args&&... args) {
+        auto parameters = detail::parameters(std::forward<Args>(args)...);
+        if (!parameters) {
+            return std::unexpected(parameters.error());
+        }
+        return execute(sql, std::span<const Value>(*parameters));
+    }
+
+    [[nodiscard]] Result<void> commit();
+    void rollback() noexcept;
+
+  private:
+    friend class Database;
+    explicit Transaction(std::unique_ptr<detail::TransactionState> state);
+    std::unique_ptr<detail::TransactionState> state_;
+};
+
+/// Embedded prototype. Database operations may run concurrently; transactions remain thread-confined.
+class Database {
+  public:
+    [[nodiscard]] static Result<Database> open(const std::filesystem::path& path);
+    Database(Database&&) noexcept = default;
+    Database& operator=(Database&&) noexcept = default;
+    Database(const Database&) = delete;
+    Database& operator=(const Database&) = delete;
+
+    [[nodiscard]] Result<Transaction> begin_transaction() const;
+    [[nodiscard]] Result<QueryResult> execute(std::string_view sql,
+                                              std::span<const Value> parameters = {}) const;
+    [[nodiscard]] Result<QueryResult> query(std::string_view sql,
+                                            std::span<const Value> parameters = {}) const;
+
+    template <detail::Parameter... Args>
+        requires(sizeof...(Args) > 0)
+    [[nodiscard]] Result<QueryResult> execute(std::string_view sql, Args&&... args) const {
+        auto parameters = detail::parameters(std::forward<Args>(args)...);
+        if (!parameters) {
+            return std::unexpected(parameters.error());
+        }
+        return execute(sql, std::span<const Value>(*parameters));
+    }
+
+    /// Explicit prototype consolidation; existing transactions retain their original immutable snapshot.
+    [[nodiscard]] Result<void> consolidate() const;
+
+  private:
+    explicit Database(std::shared_ptr<detail::DatabaseState> state) : state_(std::move(state)) {}
+
+    std::shared_ptr<detail::DatabaseState> state_;
+};
+
+} // namespace glifistore

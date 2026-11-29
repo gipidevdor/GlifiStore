@@ -1,0 +1,62 @@
+#pragma once
+
+#include "glifistore/sql/ast.hpp"
+#include "glifistore/storage/snapshot_file.hpp"
+#include "glifistore/types.hpp"
+
+#include <cstddef>
+#include <cstdint>
+#include <map>
+#include <memory>
+#include <mutex>
+#include <span>
+#include <string>
+#include <vector>
+
+namespace glifistore::detail {
+
+inline constexpr std::size_t kMaxTables = 128;
+inline constexpr std::size_t kMaxColumns = 256;
+inline constexpr std::size_t kMaxRows = 100000;
+inline constexpr std::size_t kMaxTextBytes = 1024 * 1024;
+inline constexpr std::size_t kMaxSnapshotBytes = 64 * 1024 * 1024;
+inline constexpr std::size_t kMaxCells = 1000000;
+
+struct ColumnSegment {
+    std::vector<std::vector<Value>> columns;
+    std::size_t row_count = 0;
+};
+
+struct Table {
+    std::vector<Column> columns;
+    StorageMode storage = StorageMode::hybrid;
+    std::shared_ptr<const ColumnSegment> base;
+    std::vector<Row> delta;
+};
+
+struct CatalogState {
+    std::uint64_t generation = 0;
+    std::map<std::string, Table> tables;
+};
+
+struct DatabaseState {
+    std::mutex mutex;
+    std::shared_ptr<const CatalogState> current;
+    std::unique_ptr<storage::SnapshotFile> file;
+    bool poisoned = false;
+};
+
+struct TransactionState {
+    std::shared_ptr<DatabaseState> database;
+    std::shared_ptr<const CatalogState> snapshot;
+    std::unique_ptr<CatalogState> working;
+    bool active = true;
+};
+
+[[nodiscard]] std::vector<Row> materialize(const Table& table);
+[[nodiscard]] Result<std::vector<std::byte>> encode_catalog(const CatalogState& state);
+[[nodiscard]] Result<CatalogState> decode_catalog(std::span<const std::byte> payload);
+[[nodiscard]] Result<QueryResult> run_statement(CatalogState& state, const sql::Statement& statement,
+                                                std::span<const Value> parameters);
+
+} // namespace glifistore::detail

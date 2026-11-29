@@ -1,0 +1,108 @@
+# Independent Foundation pager and buffer pool
+
+`PageFile` and `BufferPool` are isolated Foundation components. The SQL engine
+currently persists catalogs through `SnapshotFile` and its separate WAL, defined
+in [storage-v1.md](storage-v1.md). It does **not** use this mutable pager. The
+`GLIFP001` Foundation format is an experimental test format, not a second official
+database runtime, an alternative SQL persistence backend, or a compatible `.gsdb`
+container. Integration with the transaction WAL and the final page layout remains
+open. Use a separate test filename such as `foundation.pages`.
+
+The pager supports payload sizes 4096, 8192, 16384 (default), and 32768 bytes.
+Page identifiers are 64-bit and begin at one. A configured allocation limit of
+1 through 65536 pages bounds metadata and offset arithmetic. Both settings are
+persisted; reopen requires the same settings. Every method requires external
+serialization. Exclusive native file locking rejects additional open owners.
+
+## Allocation metadata
+
+Two fixed 16 KiB metadata slots precede page records. Every unsigned integer is
+little-endian and every checksum uses the CRC32C convention in storage-v1.md.
+
+| Offset | Bytes | Meaning |
+| --- | --- | --- |
+| 0 | 8 | ASCII `GLIFP001` |
+| 8 | 4 | Format version, 1 |
+| 12 | 4 | Metadata slot size, 16384 |
+| 16 | 4 | Page payload bytes |
+| 20 | 4 | Configured maximum page count |
+| 24 | 8 | Allocation-map generation |
+| 32 | 8 | Allocated page count |
+| 40 | 4 | Bitmap bytes, `ceil(maximum_pages / 8)` |
+| 44 | 4 | Whole-slot CRC32C, checksum field zeroed |
+| 48 | 16 | Reserved zero |
+| 64 | variable | Allocation bitmap, low bit first; bit zero names page 1 |
+| following | remaining | Reserved zero |
+
+Unused bitmap bits must be zero and the population count must match the declared
+allocation count. Generation zero has an empty allocation map. If both slots are
+valid, settings must agree; equal generations must contain identical bytes. The
+highest valid generation is selected and allocated extents must fit in the file.
+One invalid slot can be tolerated. No checksum bypass or salvage mode exists.
+
+An allocated record begins at
+`32768 + (page_id - 1) * (32 + page_payload_bytes)`. Its 32-byte header is:
+
+| Offset | Bytes | Meaning |
+| --- | --- | --- |
+| 0 | 8 | ASCII `GLIFD001` |
+| 8 | 8 | Page id |
+| 16 | 4 | Payload bytes |
+| 20 | 4 | Payload CRC32C |
+| 24 | 4 | Header CRC32C, checksum field zeroed |
+| 28 | 4 | Reserved zero |
+
+Exactly one fixed-size payload follows. Reading verifies header, identity, size
+and payload checksum. A freed page is inaccessible; reallocation first writes a
+fresh zeroed page so old payload bytes are not exposed through the API.
+
+Allocation writes and synchronizes the zeroed record, then publishes and
+synchronizes each metadata slot. Deallocation publishes both metadata slots.
+Allocation-map generation exhaustion is rejected. Ordinary page writes update
+the existing record in place; `sync()` must succeed before a caller treats them as
+synchronized. There is no atomic multi-page transaction and no crash-safe page
+update guarantee. A write or sync error may be indeterminate and poisons the
+open pager; a corrupt page or read I/O failure also poisons it. Reopen is required
+for further operations and may itself reject damaged data. The file is not
+shrunk after deallocation.
+
+## Buffer ownership and synchronization
+
+`BufferPool` admits a fixed positive number of frames, with at most 64 MiB of
+resident frame payloads plus at most one page of transient loading storage.
+Metadata and control structures add bounded per-frame overhead. LRU selection
+uses the most recent successful pin and can only evict unpinned frames. Every
+dirty victim is written before its frame is reused. `flush()` writes dirty frames
+and synchronizes the file, including prior dirty evictions; it rejects while any
+frame remains pinned. Exhaustion with all frames pinned returns `busy`.
+
+`PagePin` is move-only. Its spans expire when the pin is released or moved; it
+retains the frame, pool state and backing file even after `BufferPool` is
+destroyed. `mutable_bytes()` marks the frame dirty before returning the span.
+Access through pins to the same page must be externally serialized. Pool control
+operations serialize their own metadata, but this does not make mutable spans
+safe for simultaneous access.
+
+Pool destruction does not flush and cannot report a flush failure. Callers must
+explicitly call `flush()` and check its result before discarding dirty data.
+I/O/corruption failures poison the pool until all pins and the pool are discarded
+and the backing pager is reopened as necessary. Read admission and invalid page
+errors do not poison the pool.
+
+Cache coherence requires more than serialized calls. Before a direct `PageFile`
+write, deallocation, or a write through another pool, callers must invalidate the
+corresponding page in every other pool. `invalidate()` rejects pinned pages and
+explicitly discards dirty cached bytes. Deallocation without invalidation can
+leave a cached stale page and violates this Foundation API contract. The future
+integrated buffer manager must own page mutation and allocation together.
+
+## Verification limits
+
+`tests/page_tests.cpp` checks every page size, bounded allocation and reuse,
+reopen settings, zeroing, exact-size writes, exclusive ownership, invalid ids,
+pin exhaustion and moves, shared pins, LRU dirty eviction, explicit flush,
+invalidation and deallocation, retained-pin lifetimes, payload corruption and
+poisoning, and rejection of destroyed allocation roots. These deterministic
+tests do not qualify process-kill recovery, disk-full behavior, torn writes,
+physical power loss, or transaction WAL integration. Page-size performance
+comparisons remain unmeasured.

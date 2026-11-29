@@ -1,0 +1,427 @@
+#include "glifistore/sql/parser.hpp"
+
+#include "glifistore/sql/generated_grammar.hpp"
+#include "glifistore/sql/lexer.hpp"
+
+#include <charconv>
+#include <cmath>
+#include <cstdint>
+#include <limits>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+namespace glifistore::sql {
+namespace {
+struct ParseFailure {
+    Error error;
+};
+
+std::string lower(std::string_view value) {
+    std::string result(value);
+    for (auto& character : result) {
+        if (character >= 'A' && character <= 'Z') {
+            character = static_cast<char>(character - 'A' + 'a');
+        }
+    }
+    return result;
+}
+
+std::string unquote(std::string_view input) {
+    std::string result;
+    for (std::size_t index = 1; index + 1 < input.size(); ++index) {
+        result += input[index];
+        if (input[index] == input.front() && index + 2 < input.size() && input[index + 1] == input.front()) {
+            ++index;
+        }
+    }
+    return result;
+}
+
+class Parser {
+  public:
+    explicit Parser(const std::vector<Token>& tokens) : tokens_(tokens) {}
+
+    Statement run() {
+        Statement statement;
+        if (take("create")) {
+            statement = create_table();
+        } else if (take("insert")) {
+            statement = insert();
+        } else if (take("select")) {
+            statement = select();
+        } else if (take("update")) {
+            statement = update();
+        } else if (take("delete")) {
+            statement = erase();
+        } else {
+            fail("expected CREATE, INSERT, SELECT, UPDATE or DELETE");
+        }
+        take(";");
+        if (current().kind != TokenKind::end) {
+            fail("only one SQL statement is accepted; unexpected trailing token");
+        }
+        return statement;
+    }
+
+  private:
+    const Token& current() const {
+        return tokens_[cursor_];
+    }
+
+    [[noreturn]] void fail(std::string message, ErrorCode code = ErrorCode::syntax) const {
+        throw ParseFailure{Error{code, std::move(message), current().offset}};
+    }
+
+    bool matches(std::string_view text) const {
+        return current().kind != TokenKind::quoted_identifier && lower(current().text) == text;
+    }
+
+    bool take(std::string_view text) {
+        if (matches(text)) {
+            ++cursor_;
+            return true;
+        }
+        return false;
+    }
+
+    void expect(std::string_view text) {
+        if (!take(text)) {
+            fail("expected '" + std::string(text) + "'");
+        }
+    }
+
+    std::string identifier() {
+        if (current().kind == TokenKind::quoted_identifier) {
+            auto name = unquote(current().text);
+            if (name.empty()) {
+                fail("empty quoted identifier");
+            }
+            ++cursor_;
+            return name;
+        }
+        const auto name = lower(current().text);
+        if (current().kind != TokenKind::identifier || generated::is_reserved_keyword(name)) {
+            fail("expected identifier");
+        }
+        ++cursor_;
+        return name;
+    }
+
+    CreateTable create_table() {
+        expect("table");
+        CreateTable result;
+        result.table = identifier();
+        expect("(");
+        do {
+            Column column;
+            column.name = identifier();
+            if (take("bigint") || take("integer") || take("int")) {
+                column.type = SqlType::bigint;
+            } else if (take("double") || take("real")) {
+                column.type = SqlType::real;
+            } else if (take("text")) {
+                column.type = SqlType::text;
+            } else if (take("varchar")) {
+                column.type = SqlType::text;
+                expect("(");
+                std::uint32_t length = 0;
+                const auto token = current();
+                const auto conversion =
+                    std::from_chars(token.text.data(), token.text.data() + token.text.size(), length);
+                if (token.kind != TokenKind::number || conversion.ec != std::errc{} ||
+                    conversion.ptr != token.text.data() + token.text.size() || length == 0) {
+                    fail("VARCHAR length must be a positive 32-bit integer");
+                }
+                column.max_length = length;
+                ++cursor_;
+                expect(")");
+            } else if (take("boolean") || take("bool")) {
+                column.type = SqlType::boolean;
+            } else {
+                fail("unsupported SQL type; supported types are BIGINT, DOUBLE, TEXT, VARCHAR and BOOLEAN",
+                     ErrorCode::unsupported);
+            }
+            bool has_nullability = false;
+            while (matches("primary") || matches("not") || matches("null")) {
+                if (take("primary")) {
+                    expect("key");
+                    if (column.primary_key) {
+                        fail("duplicate PRIMARY KEY clause");
+                    }
+                    column.primary_key = true;
+                    column.nullable = false;
+                } else {
+                    if (has_nullability) {
+                        fail("duplicate nullability clause");
+                    }
+                    has_nullability = true;
+                    const bool not_null = take("not");
+                    expect("null");
+                    if (!not_null && column.primary_key) {
+                        fail("PRIMARY KEY cannot be nullable");
+                    }
+                    column.nullable = !not_null;
+                }
+            }
+            result.columns.push_back(std::move(column));
+            if (result.columns.size() > 1024) {
+                fail("table exceeds 1024 columns", ErrorCode::limit);
+            }
+        } while (take(","));
+        expect(")");
+        if (take("storage")) {
+            if (take("row")) {
+                result.storage = StorageMode::row;
+            } else if (take("column")) {
+                result.storage = StorageMode::column;
+            } else if (take("hybrid")) {
+                result.storage = StorageMode::hybrid;
+            } else if (take("auto")) {
+                fail("STORAGE AUTO is deferred until workload adaptation is implemented",
+                     ErrorCode::unsupported);
+            } else {
+                fail("expected ROW, COLUMN or HYBRID storage mode");
+            }
+        }
+        return result;
+    }
+
+    Insert insert() {
+        expect("into");
+        Insert result;
+        result.table = identifier();
+        if (take("(")) {
+            do {
+                result.columns.push_back(identifier());
+            } while (take(","));
+            expect(")");
+        }
+        expect("values");
+        do {
+            expect("(");
+            std::vector<Expr> row;
+            do {
+                row.push_back(expression());
+            } while (take(","));
+            expect(")");
+            result.rows.push_back(std::move(row));
+        } while (take(","));
+        return result;
+    }
+
+    Select select() {
+        Select result;
+        do {
+            if (take("*")) {
+                result.projections.push_back(node(Expression::Kind::star));
+            } else {
+                result.projections.push_back(expression());
+            }
+            result.aliases.push_back(take("as") ? identifier() : std::string{});
+        } while (take(","));
+        expect("from");
+        result.table = identifier();
+        if (take("where")) {
+            result.where = expression();
+        }
+        if (take("group")) {
+            expect("by");
+            do {
+                result.group_by.push_back(identifier());
+            } while (take(","));
+        }
+        return result;
+    }
+
+    Update update() {
+        Update result;
+        result.table = identifier();
+        expect("set");
+        do {
+            auto name = identifier();
+            expect("=");
+            result.assignments.push_back({std::move(name), expression()});
+        } while (take(","));
+        if (take("where")) {
+            result.where = expression();
+        }
+        return result;
+    }
+
+    Delete erase() {
+        expect("from");
+        Delete result;
+        result.table = identifier();
+        if (take("where")) {
+            result.where = expression();
+        }
+        return result;
+    }
+
+    Expr node(Expression::Kind kind, std::string name = {}) {
+        if (++node_count_ > 8192) {
+            fail("SQL exceeds 8192 expression nodes", ErrorCode::limit);
+        }
+        auto value = std::make_shared<Expression>();
+        value->kind = kind;
+        value->name = std::move(name);
+        return value;
+    }
+
+    static int binding_power(std::string_view operation) {
+        if (operation == "or") {
+            return 1;
+        }
+        if (operation == "and") {
+            return 2;
+        }
+        if (operation == "=" || operation == "!=" || operation == "<>" || operation == "<" ||
+            operation == "<=" || operation == ">" || operation == ">=" || operation == "is") {
+            return 3;
+        }
+        if (operation == "+" || operation == "-") {
+            return 4;
+        }
+        if (operation == "*" || operation == "/") {
+            return 5;
+        }
+        return 0;
+    }
+
+    Expr expression(int minimum_power = 1) {
+        if (++expression_depth_ > 128) {
+            fail("SQL expression nesting exceeds 128", ErrorCode::limit);
+        }
+        auto left = prefix();
+        while (true) {
+            const auto operation = lower(current().text);
+            const int power = current().kind == TokenKind::quoted_identifier ? 0 : binding_power(operation);
+            if (power < minimum_power) {
+                break;
+            }
+            ++cursor_;
+            auto combined = node(Expression::Kind::binary, operation);
+            combined->children.push_back(std::move(left));
+            if (operation == "is") {
+                if (take("not")) {
+                    combined->name = "is not";
+                }
+                expect("null");
+                combined->children.push_back(node(Expression::Kind::literal));
+            } else {
+                combined->children.push_back(expression(power + 1));
+            }
+            left = std::move(combined);
+        }
+        --expression_depth_;
+        return left;
+    }
+
+    Expr prefix() {
+        if (take("(")) {
+            auto result = expression();
+            expect(")");
+            return result;
+        }
+        if (matches("-") && cursor_ + 1 < tokens_.size() && tokens_[cursor_ + 1].kind == TokenKind::number &&
+            tokens_[cursor_ + 1].text == "9223372036854775808") {
+            cursor_ += 2;
+            auto result = node(Expression::Kind::literal);
+            result->literal = std::numeric_limits<std::int64_t>::min();
+            return result;
+        }
+        if (matches("+") || matches("-") || matches("not")) {
+            auto operation = lower(current().text);
+            ++cursor_;
+            auto result = node(Expression::Kind::unary, operation);
+            result->children.push_back(expression(operation == "not" ? 3 : 6));
+            return result;
+        }
+        if (take("?")) {
+            auto result = node(Expression::Kind::parameter);
+            result->parameter_index = parameter_count_++;
+            return result;
+        }
+        if (take("null")) {
+            return node(Expression::Kind::literal);
+        }
+        if (matches("true") || matches("false")) {
+            const bool value = take("true");
+            if (!value) {
+                expect("false");
+            }
+            auto result = node(Expression::Kind::literal);
+            result->literal = value;
+            return result;
+        }
+        if (current().kind == TokenKind::string) {
+            auto result = node(Expression::Kind::literal);
+            result->literal = unquote(current().text);
+            ++cursor_;
+            return result;
+        }
+        if (current().kind == TokenKind::number) {
+            auto result = node(Expression::Kind::literal);
+            const auto token = current();
+            if (token.text.find_first_of(".eE") == std::string_view::npos) {
+                std::int64_t value = 0;
+                const auto conversion =
+                    std::from_chars(token.text.data(), token.text.data() + token.text.size(), value);
+                if (conversion.ec != std::errc{} || conversion.ptr != token.text.data() + token.text.size()) {
+                    fail("integer literal outside BIGINT range");
+                }
+                result->literal = value;
+            } else {
+                double value = 0;
+                const auto conversion =
+                    std::from_chars(token.text.data(), token.text.data() + token.text.size(), value);
+                if (conversion.ec != std::errc{} || conversion.ptr != token.text.data() + token.text.size() ||
+                    !std::isfinite(value)) {
+                    fail("invalid or non-finite DOUBLE literal");
+                }
+                result->literal = value;
+            }
+            ++cursor_;
+            return result;
+        }
+        if (matches("sum") || matches("count")) {
+            auto result = node(Expression::Kind::call, lower(current().text));
+            ++cursor_;
+            expect("(");
+            if (take("*")) {
+                result->children.push_back(node(Expression::Kind::star));
+            } else {
+                result->children.push_back(expression());
+            }
+            expect(")");
+            return result;
+        }
+        if (current().kind == TokenKind::identifier || current().kind == TokenKind::quoted_identifier) {
+            return node(Expression::Kind::column, identifier());
+        }
+        fail("expected SQL expression");
+    }
+
+    const std::vector<Token>& tokens_;
+    std::size_t cursor_ = 0;
+    std::size_t parameter_count_ = 0;
+    std::size_t node_count_ = 0;
+    std::size_t expression_depth_ = 0;
+};
+} // namespace
+
+Result<Statement> parse(std::string_view input) {
+    auto tokens = tokenize(input);
+    if (!tokens) {
+        return std::unexpected(tokens.error());
+    }
+    try {
+        return Parser(*tokens).run();
+    } catch (const ParseFailure& failure) {
+        return std::unexpected(failure.error);
+    }
+}
+
+} // namespace glifistore::sql
