@@ -4,6 +4,12 @@ Scope: **GFS-REPO-001**, publication configuration, and **GFS-HAZ-004**, stale p
 claims. No database, persistence, transaction or recovery contract changes. No
 assurance gate is closed by this record.
 
+Repository lifecycle note: the owner deleted the original GitHub repository on
+2026-11-29 and the repository was recreated with a new identity. The Actions run
+URLs in this historical record are no longer available. The retained logs still
+record observations from the original repository; current verification belongs
+to the replacement repository. See the [recreation record](../github-recreation-2026-11-29/README.md).
+
 ## Observed failure
 
 At the start of this correction, the default branch was
