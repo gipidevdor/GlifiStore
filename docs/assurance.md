@@ -43,6 +43,23 @@ A successful metadata check proves internal consistency of the record. It does n
 prove that the test commands ran, that a requirement is complete or that a release
 is accepted. The tool is not qualified under DO-330.
 
+## Evidence retention and cleanup
+
+The current checkout retains at most the two newest accepted benchmark campaigns,
+listed in [the retention registry](../engineering/benchmark-retention.json).
+Keep the final observations and their required provenance; remove older raw samples,
+superseded runs and duplicate benchmark archives. Point older verification records
+to immutable Git revisions containing their original measurements, so their
+historical scope remains inspectable without retaining every run locally.
+
+Correctness tests, useful failure evidence and benchmark/test source code have
+separate value and are not deleted merely because a benchmark result expires.
+Update affected result links and checksum manifests after pruning. Historical
+verification statuses remain historical; cleanup does not establish fresh evidence.
+At each handoff, remove completed task caches, scratch databases, generated test
+executables, build/profile output and bytecode caches. Preserve active work and
+the toolchains/dependencies still required by the project.
+
 ## Lifecycle evidence
 
 For each meaningful change:

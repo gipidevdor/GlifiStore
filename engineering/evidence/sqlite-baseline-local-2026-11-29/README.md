@@ -63,8 +63,10 @@ metadata reporting. The row was regenerated and committed in the detached source
 then the full 28-test campaign passed on `efff76f72e873c3bd52b6ede41f557aa4faedb1a`.
 No runtime code changed for that correction. After integrating the separately
 committed current-format admission change, verification and measurements were
-repeated on the accepted source named above. Earlier observations, source patch
-and identity remain separately under `preintegration/`. The failed output is retained as
+repeated on the accepted source named above. Superseded observations and provenance
+were pruned under the two-campaign retention policy; their
+[historical revision](https://github.com/gipidevdor/GlifiStore/tree/9398a282e4c37540ce4b1d174f2e63a57eba1fea/engineering/evidence/sqlite-baseline-local-2026-11-29/preintegration)
+remains inspectable in Git. The failed correctness output is retained as
 `tests-asan-first.log`.
 
 Release verification used the same source and build tree:

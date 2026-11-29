@@ -11,41 +11,14 @@ manifests and logs. [Environment](environment.log) ·
 [Reference flags](reference-flags.log) · [Candidate flags](candidate-flags.log) ·
 [Reference sources](REFERENCE_SOURCE_SHA256SUMS) · [Candidate sources](SOURCE_SHA256SUMS)
 
-## Measurements
+## Historical benchmark
 
-Each of five alternating pairs per workload uses a fresh process. The probe
-checks exact typed answers and output shape. `/usr/bin/time -l` reports the
-whole process's maximum resident set size in bytes. It includes preparation,
-runtime, execution and verification. Steady-clock timing excludes preparation
-and verification. The SELECT timer begins after parsing. The UPDATE timer
-includes public execution and in-memory commit. [Raw samples](native-rss.csv)
-
-| Workload | Reference latency | Candidate latency | Reference peak RSS | Candidate peak RSS |
-| --- | ---: | ---: | ---: | ---: |
-| Fixture without a query | — | — | 21.16 MiB | 21.19 MiB |
-| Global `COUNT(*)` | 8.460 ms | 0.008 ms | 42.31 MiB | 21.30 MiB |
-| Filtered `COUNT` and `SUM` | 12.103 ms | 3.946 ms | 41.77 MiB | 21.55 MiB |
-| Filtered `OFFSET` / `FETCH` page | 9.519 ms | 1.378 ms | 41.55 MiB | 21.33 MiB |
-| In-memory `UPDATE` and commit | 0.688 ms | 0.231 ms | 20.89 MiB | 14.86 MiB |
-
-Values are medians rounded for display. The SELECT fixture has 32,768 base rows,
-17 delta rows and eight columns, including unused 256-byte TEXT. The UPDATE
-fixture has 16 rows with 256 KiB of TEXT per row. These measurements cover one
-machine and the listed workloads. Result ownership, grouping, sorting and
-private write candidates can still require memory proportional to their input.
-The explicit parallel copy keeps a separate materialization path.
-
-## Reproduction
-
-Use the same native C++23 toolchain and copy `benchmarks/select_rss.cpp` and its
-CMake target to the reference source snapshot. Reuse one scratch build tree
-with `cmake --fresh` when switching source trees. Build
-`glifistore_select_rss_benchmark` in Release with `GLIFISTORE_BENCHMARKS=ON` and
-both sanitizers disabled. Preserve the reference and candidate executables in
-scratch while sampling. Run `/usr/bin/time -l <probe> <workload>` for `fixture`,
-`count`, `aggregate`, `page` or `memory_update`. Alternate which executable runs
-first, and require a successful verified result from each process. See the
-[benchmark contract](../../../docs/spec/models/select-rss-benchmark.md).
+The two-campaign retention policy removes this older benchmark's output from the
+current tree. The [original report and reproduction method](https://github.com/gipidevdor/GlifiStore/blob/942170a/engineering/evidence/low-rss-native-2026-11-29/README.md)
+and [raw samples](https://github.com/gipidevdor/GlifiStore/blob/942170a/engineering/evidence/low-rss-native-2026-11-29/native-rss.csv)
+remain in Git history. They describe the recorded source and host; they are not
+current retained performance measurements. The correctness records below remain
+available independently of those measurements.
 
 ## Correctness checks
 

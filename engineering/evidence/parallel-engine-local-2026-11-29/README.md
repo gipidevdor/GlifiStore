@@ -43,32 +43,14 @@ GLIFISTORE_TEST_DIRECTORY="$build_dir/data" TSAN_OPTIONS=halt_on_error=1 \
   ctest --test-dir "$build_dir" \
   -R '^(engine|catalog|concurrency|publication|parallel)$' \
   --output-on-failure --no-tests=error --timeout 75
-cmake -S . -B "$build_dir" -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF \
-  -DGLIFISTORE_SANITIZERS=OFF -DGLIFISTORE_THREAD_SANITIZER=OFF -DGLIFISTORE_BENCHMARKS=ON
-cmake --build "$build_dir" --target glifistore_parallel_benchmark --parallel 3
-"$build_dir/glifistore_parallel_benchmark" 5 > parallel-engine.csv
 ```
 
-The benchmark uses one caller and four configured participants. Its SELECT pairs
-reuse the same databases after warmup. Consolidation measures a first explicit
-call on fresh in-memory fixtures and includes any worker startup and in-memory
-commit. Setup and exact row verification are outside timings. See the
-[benchmark model](../../../docs/spec/models/parallel-engine-benchmark.md).
+## Historical benchmark
 
-## Native measurements
-
-Medians are from five alternating pairs in an uninstrumented Release build on an
-Apple M4. The table rounds to the nearest microsecond. Raw values are in
-[parallel-engine.csv](parallel-engine.csv).
-
-| Workload | Reference median | Opt-in median | Change in median |
-| --- | ---: | ---: | ---: |
-| SELECT, 4,096 base rows and 17 delta rows | 0.772 ms | 0.658 ms | −14.8% |
-| SELECT, 16,384 base rows and 17 delta rows | 3.104 ms | 2.721 ms | −12.4% |
-| First consolidation, 8 one-column tables × 1,024 rows | 0.920 ms | 0.938 ms | +2.0% |
-| First consolidation, 8 one-column tables × 4,096 rows | 3.904 ms | 4.034 ms | +3.3% |
-
-The SELECT measurements use warm workers. The reference and opt-in consolidation
-calls begin with fresh handles, and the opt-in case includes worker startup. These
-results are specific to the fixtures and hardware. Both options remain explicit
-while broader workload measurements and default tuning are open.
+The two-campaign retention policy removes this older benchmark's outputs from
+the current tree. The [original report and benchmark commands](https://github.com/gipidevdor/GlifiStore/blob/942170a/engineering/evidence/parallel-engine-local-2026-11-29/README.md)
+and [raw samples](https://github.com/gipidevdor/GlifiStore/blob/942170a/engineering/evidence/parallel-engine-local-2026-11-29/parallel-engine.csv)
+remain in Git history. They describe the recorded source and host; they are not
+current retained performance measurements. Both parallel options remain explicit
+while broader workload measurements and default tuning are open. The functional
+and concurrency evidence above remains retained.

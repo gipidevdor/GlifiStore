@@ -41,6 +41,20 @@ The former key-value server and its evidence do not describe this implementation
 ## End-of-task cleanup
 
 When finishing a task, remove temporary files, redundant downloads, and regenerable
-build or test artifacts that are no longer needed. Keep deliverables, useful
-verification evidence, active toolchains and dependencies, and user files. Report
-material space savings when measured. Reuse a build tree; bound test database sizes.
+build/test artifacts and task caches that are no longer needed. Reuse a build tree;
+bound test database sizes. Remove scratch databases, executable test output,
+profiling data, bytecode caches and completed temporary worktrees after retaining
+the required evidence. Do not remove native test/benchmark source, user files,
+active workspaces or the toolchains/dependencies still used by the project.
+
+Retain at most the two newest accepted benchmark campaigns in the current checkout,
+globally across benchmark tools. The retained campaigns are listed in
+`engineering/benchmark-retention.json`. Keep only final accepted observations for
+each retained campaign; remove superseded/preintegration copies. When adding a new
+campaign, prune the oldest raw results and associated redundant benchmark artifacts,
+update the registry and affected checksums, and replace historical result links
+with immutable Git links. Preserve non-benchmark correctness/failure evidence and
+never present pruned results as a newly verified claim. Historical Git revisions
+provide the archive; do not accumulate extra benchmark archives in the checkout.
+
+Perform this cleanup before every handoff and report measured material space savings.

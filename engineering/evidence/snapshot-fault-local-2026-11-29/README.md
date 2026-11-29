@@ -82,34 +82,15 @@ directory-sync or allocation failures. General corrupted-file fuzzing and an
 explicit durable/volatile filesystem model remain open. The catalog fuzzer does
 not fuzz complete `.gsdb`/WAL files.
 
-## Commit-cost observation
+## Historical commit-cost benchmark
 
-The [experiment contract](../../../docs/development/commit-benchmark.md) was written
-before the C++23 benchmark. [Release configuration](configure-release.log) and
-[build](build-release.log) use native Apple Clang 21, C++23 and an optimized
-uninstrumented build on macOS 27.2.1 arm64, Apple M4, 16 GiB RAM and local APFS SSD.
-OS caches were not dropped and background load was not controlled. The default
-experiment collected three samples for each of five sizes and three API paths:
-45 samples in [the CSV](commit-cost.csv). A separate
-[six-sample smoke run](commit-smoke.csv) also passed. Reopen/payload/SQL oracles
-execute outside the timed intervals. CSV diagnostics were empty.
-
-| Requested text/raw bytes | Raw commit median | Staged SQL commit median | SQL execute median | SQL payload bytes | Main-file growth per SQL commit |
-| ---: | ---: | ---: | ---: | ---: | ---: |
-| 0 | 0.196 ms | 0.342 ms | 0.429 ms | 3,039 | 16,384 |
-| 65,536 | 0.797 ms | 0.873 ms | 0.931 ms | 68,575 | 81,920 |
-| 262,144 | 2.349 ms | 2.418 ms | 2.524 ms | 265,183 | 278,528 |
-| 1,048,576 | 8.870 ms | 8.946 ms | 9.204 ms | 1,051,615 | 1,064,960 |
-| 4,194,304 | 34.481 ms | 35.381 ms | 36.549 ms | 4,197,343 | 4,210,688 |
-
-SQL cases keep 128 rows and change one fixed-width tick in one row per sample.
-Staged commit excludes statement preparation; execute includes it. The raw zero
-payload is not the SQL zero-text catalog. Raw min/max and all individual samples
-remain in the CSV. The main-file growth is aligned appended payload storage,
-excluding overwritten roots and WAL traffic. Zero resident WAL bytes after
-success do not mean zero WAL writes. Repeated small updates therefore still
-append the complete catalog. These small-N observations establish neither a
-SQLite speedup nor a universal crossover threshold for an incremental design.
+The two-campaign retention policy removes this older benchmark's outputs from
+the current tree. The [original report](https://github.com/gipidevdor/GlifiStore/blob/915e559/engineering/evidence/snapshot-fault-local-2026-11-29/README.md),
+[raw observations](https://github.com/gipidevdor/GlifiStore/blob/915e559/engineering/evidence/snapshot-fault-local-2026-11-29/commit-cost.csv)
+and [smoke observations](https://github.com/gipidevdor/GlifiStore/blob/915e559/engineering/evidence/snapshot-fault-local-2026-11-29/commit-smoke.csv)
+remain in Git history. They describe the recorded historical source and host;
+they are not current retained performance measurements. The fault, correctness,
+analysis and coverage evidence in this campaign remains retained.
 
 ## Reproduction and retained coverage
 

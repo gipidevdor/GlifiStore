@@ -1,7 +1,0 @@
-mode,requested_data_bytes,snapshot_payload_bytes,iteration,samples,elapsed_ns,min_ns,median_ns,max_ns,main_growth_bytes,wal_resident_bytes
-snapshot_commit,0,0,1,1,242917,242917,242917,242917,0,0
-transaction_commit,0,3039,1,1,350625,350625,350625,350625,16384,0
-database_execute,0,3039,1,1,440375,440375,440375,440375,16384,0
-snapshot_commit,65536,65536,1,1,767208,767208,767208,767208,65536,0
-transaction_commit,65536,68575,1,1,901458,901458,901458,901458,81920,0
-database_execute,65536,68575,1,1,904666,904666,904666,904666,81920,0

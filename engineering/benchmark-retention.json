@@ -1,0 +1,25 @@
+{
+  "version": 1,
+  "maximum_retained_campaigns": 2,
+  "ordering": "Newest accepted campaign publication first; directory modification times are not authoritative",
+  "campaigns": [
+    {
+      "evidence_id": "GFS-EVID-SQLITE-20261129",
+      "directory": "engineering/evidence/sqlite-baseline-local-2026-11-29",
+      "accepted_source": "5b042d93d04ccc730291cf1c09d62927f155af32",
+      "results": [
+        "comparison-memory-1000.jsonl",
+        "comparison-memory-10000.jsonl",
+        "comparison-file-1000.jsonl",
+        "comparison-file-10000.jsonl",
+        "performance-summary.json"
+      ]
+    },
+    {
+      "evidence_id": "GFS-EVID-PAGE-WAL-V2-20261129",
+      "directory": "engineering/evidence/page-wal-v2-local-2026-11-29",
+      "accepted_source": "54b5bbdc78adc8ba04bdbf7135ca17991240a1f7",
+      "results": ["commit-cost-v2.csv"]
+    }
+  ]
+}
