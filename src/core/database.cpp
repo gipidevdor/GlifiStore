@@ -152,7 +152,8 @@ struct CommitMetadataGuard {
         return std::unexpected(prepared.error());
     }
     if (database.file) {
-        const auto committed = database.file->commit(encoded, merged->generation);
+        const auto committed =
+            database.file->commit_owned(storage::Snapshot{merged->generation, std::move(encoded)});
         if (!committed) {
             if (committed.error().code == ErrorCode::indeterminate) {
                 database.poisoned.store(true, std::memory_order_release);
@@ -253,20 +254,16 @@ detail::acquire_executor(detail::DatabaseState& database) {
         if (!file) {
             return std::unexpected(file.error());
         }
-        auto snapshot = (*file)->read();
-        if (!snapshot) {
-            return std::unexpected(snapshot.error());
-        }
-        if (!snapshot->payload.empty()) {
-            auto decoded = detail::decode_catalog(snapshot->payload);
+        if (const auto& snapshot = (*file)->opened_snapshot(); !snapshot.payload.empty()) {
+            auto decoded = detail::decode_catalog(snapshot.payload);
             if (!decoded) {
                 return std::unexpected(decoded.error());
             }
-            if (decoded->generation != snapshot->generation) {
+            if (decoded->generation != snapshot.generation) {
                 return std::unexpected(Error{ErrorCode::corruption, "catalog generation mismatch"});
             }
             *catalog = std::move(*decoded);
-        } else if (snapshot->generation != 0) {
+        } else if (snapshot.generation != 0) {
             return std::unexpected(Error{ErrorCode::corruption, "missing catalog payload"});
         }
         state->file = std::move(*file);

@@ -426,8 +426,8 @@ Creation starts in `Empty`. Transient private layout states are `Materializing`,
 | Operation on a private candidate | Data/layout effect |
 | --- | --- |
 | CREATE | Install checked schema/intent with empty base and delta |
-| INSERT | Append checked rows to delta; preserve existing immutable base; validate combined rows and keys before installing the statement candidate |
-| UPDATE | Materialize rows; evaluate each row's assignments against that original row, stage/coerce them, then move assignments into it; after whole-statement validation, replace base/delta by row delta |
+| INSERT | Append checked rows to delta and validate the combined base and delta through borrowed rows before installing the candidate |
+| UPDATE | Reuse the candidate delta for a row-only table or materialize a table with a base. Evaluate assignments against each original row and stage the coerced values before replacing its cells. Install the validated delta according to the [mutation ownership model](borrowed-select-input.md#private-mutation-input-i) |
 | DELETE | Materialize, retain unselected rows, then replace base/delta by the retained row delta |
 | SELECT | Borrow the checked base and delta through logical ordinals. Explicit eligible parallel mode can materialize local rows. Returned values own storage. |
 | Consolidate with ROW intent or empty delta | Skip that table |

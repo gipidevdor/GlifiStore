@@ -1,15 +1,19 @@
 #include "glifistore/storage/snapshot_file.hpp"
 
 #include "glifistore/core/codec.hpp"
+#include "storage/snapshot_checksum.hpp"
 #include "vfs/native_file.hpp"
 
 #include <algorithm>
 #include <array>
+#include <cassert>
+#include <cstring>
 #include <limits>
 #include <new>
 #include <optional>
 #include <random>
 #include <string>
+#include <type_traits>
 #include <utility>
 
 namespace glifistore::storage {
@@ -33,7 +37,7 @@ Error error(ErrorCode code, std::string message) {
     return Error{code, std::move(message)};
 }
 
-using core::crc32c;
+using detail::snapshot_crc32c;
 using vfs::detail::NativeFile;
 using vfs::detail::sync_parent;
 
@@ -70,7 +74,7 @@ bool has_magic(const std::array<std::byte, Size>& bytes, const std::array<char, 
 
 bool checksum_valid(std::span<const std::byte> bytes, std::size_t checksum_offset) {
     const auto stored = core::read_le<std::uint32_t>(bytes, checksum_offset);
-    const auto calculated = core::crc32c_zeroed(bytes, checksum_offset, sizeof(std::uint32_t));
+    const auto calculated = detail::snapshot_crc32c_zeroed(bytes, checksum_offset, sizeof(std::uint32_t));
     return stored && calculated && *stored == *calculated;
 }
 
@@ -108,7 +112,7 @@ std::array<std::byte, kPageBytes> encode_header(const Header& header) {
     put_le<std::uint32_t, 40>(bytes, header.payload_crc);
     put_le<std::uint64_t, 48>(bytes, header.identity_low);
     put_le<std::uint64_t, 56>(bytes, header.identity_high);
-    put_le<std::uint32_t, 44>(bytes, crc32c(bytes));
+    put_le<std::uint32_t, 44>(bytes, snapshot_crc32c(bytes));
     return bytes;
 }
 
@@ -154,7 +158,7 @@ std::array<std::byte, kWalHeaderBytes> encode_wal_header(const WalDescriptor& wa
     put_le<std::uint64_t, 56>(bytes, wal.frame_count);
     put_le<std::uint64_t, 64>(bytes, wal.base.identity_low);
     put_le<std::uint64_t, 72>(bytes, wal.base.identity_high);
-    put_le<std::uint32_t, 80>(bytes, crc32c(bytes));
+    put_le<std::uint32_t, 80>(bytes, snapshot_crc32c(bytes));
     return bytes;
 }
 
@@ -185,37 +189,46 @@ std::array<std::byte, kWalFooterBytes> encode_footer(const WalDescriptor& wal) {
     put_le<std::uint64_t, 8>(bytes, wal.target.generation);
     put_le<std::uint64_t, 16>(bytes, wal.frame_count);
     put_le<std::uint32_t, 24>(bytes, wal.header_crc);
-    put_le<std::uint32_t, 28>(bytes, crc32c(bytes));
+    put_le<std::uint32_t, 28>(bytes, snapshot_crc32c(bytes));
     return bytes;
 }
 
-std::array<std::byte, kPageBytes> payload_page(std::span<const std::byte> payload, std::uint64_t page) {
-    std::array<std::byte, kPageBytes> image{};
+std::span<const std::byte> logical_page(std::span<const std::byte> payload, std::uint64_t page) {
+    // Page IDs are admitted against the page count of this bounded payload.
     const auto offset = static_cast<std::size_t>(page * kPageBytes);
-    const auto length = std::min(image.size(), payload.size() - offset);
-    std::copy_n(payload.begin() + static_cast<std::ptrdiff_t>(offset), length, image.begin());
-    return image;
+    const auto length = std::min(static_cast<std::size_t>(kPageBytes), payload.size() - offset);
+    return payload.subspan(offset, length);
+}
+
+bool same_page_image(std::span<const std::byte> left, std::span<const std::byte> right) {
+    // Both spans name logical pages, so their shared prefix contains at least one byte.
+    const auto shared = std::min(left.size(), right.size());
+    return std::memcmp(left.data(), right.data(), shared) == 0 && zeroes(left.subspan(shared)) &&
+           zeroes(right.subspan(shared));
 }
 
 std::array<std::byte, kFrameBytes> encode_frame(std::span<const std::byte> payload, std::uint64_t page) {
     std::array<std::byte, kFrameBytes> bytes{};
     put_le<std::uint64_t, 0>(bytes, page);
-    const auto offset = static_cast<std::size_t>(page * kPageBytes);
-    const auto length = std::min(static_cast<std::size_t>(kPageBytes), payload.size() - offset);
-    std::copy_n(payload.begin() + static_cast<std::ptrdiff_t>(offset), length,
-                bytes.begin() + kFrameHeaderBytes);
-    put_le<std::uint32_t, 8>(bytes, crc32c(bytes));
+    const auto image = logical_page(payload, page);
+    std::copy(image.begin(), image.end(), bytes.begin() + kFrameHeaderBytes);
+    put_le<std::uint32_t, 8>(bytes, snapshot_crc32c(bytes));
     return bytes;
 }
 
 } // namespace
 
 struct SnapshotFile::Impl {
+    static_assert(std::is_nothrow_move_assignable_v<Snapshot>);
+
     NativeFile main;
     NativeFile wal;
     Header header;
     Snapshot snapshot;
     bool poisoned = false;
+
+    [[nodiscard]] Result<void> admit_commit(std::size_t size, std::uint64_t next_generation) const;
+    [[nodiscard]] Result<void> commit_snapshot(Snapshot& next);
 
     [[nodiscard]] Result<void> clear_wal() {
         if (auto resized = wal.resize(0); !resized) {
@@ -237,7 +250,7 @@ struct SnapshotFile::Impl {
         if (auto read = main.read(kDataOffset, candidate.payload); !read) {
             return read;
         }
-        if (crc32c(candidate.payload) != header.payload_crc) {
+        if (snapshot_crc32c(candidate.payload) != header.payload_crc) {
             return std::unexpected(error(ErrorCode::corruption, "checkpoint payload checksum mismatch"));
         }
         if (header.length % kPageBytes != 0) {
@@ -254,11 +267,20 @@ struct SnapshotFile::Impl {
         return {};
     }
 
+    [[nodiscard]] Result<void> write_page(std::uint64_t page, std::span<const std::byte> image) {
+        const auto offset = kDataOffset + page * kPageBytes;
+        if (image.size() == kPageBytes) {
+            return main.write(offset, image);
+        }
+        std::array<std::byte, kPageBytes> padded{};
+        std::copy(image.begin(), image.end(), padded.begin());
+        return main.write(offset, padded);
+    }
+
     [[nodiscard]] Result<void> publish(std::span<const std::byte> payload,
                                        std::span<const std::uint64_t> pages, const Header& target) {
         for (const auto page : pages) {
-            const auto image = payload_page(payload, page);
-            if (auto written = main.write(kDataOffset + page * kPageBytes, image); !written) {
+            if (auto written = write_page(page, logical_page(payload, page)); !written) {
                 return written;
             }
         }
@@ -388,7 +410,7 @@ struct SnapshotFile::Impl {
             std::copy_n(image.begin(), length,
                         candidate.payload.begin() + static_cast<std::ptrdiff_t>(offset));
         }
-        if (crc32c(candidate.payload) != transaction.target.payload_crc) {
+        if (snapshot_crc32c(candidate.payload) != transaction.target.payload_crc) {
             return std::unexpected(
                 error(ErrorCode::corruption, "reconstructed WAL payload checksum mismatch"));
         }
@@ -496,6 +518,11 @@ SnapshotFile::~SnapshotFile() = default;
     }
 }
 
+[[nodiscard]] const Snapshot& SnapshotFile::opened_snapshot() const noexcept {
+    assert(!impl_->poisoned);
+    return impl_->snapshot;
+}
+
 [[nodiscard]] Result<Snapshot> SnapshotFile::read() {
     if (impl_->poisoned) {
         return std::unexpected(
@@ -508,75 +535,99 @@ SnapshotFile::~SnapshotFile() = default;
     }
 }
 
-[[nodiscard]] Result<void> SnapshotFile::commit(std::span<const std::byte> payload,
-                                                std::uint64_t next_generation) {
-    if (impl_->poisoned) {
+[[nodiscard]] Result<void> SnapshotFile::Impl::admit_commit(std::size_t size,
+                                                            std::uint64_t next_generation) const {
+    if (poisoned) {
         return std::unexpected(
             error(ErrorCode::indeterminate, "snapshot file must be reopened after commit failure"));
     }
-    if (payload.size() > kMaxPayloadBytes) {
+    if (size > kMaxPayloadBytes) {
         return std::unexpected(error(ErrorCode::limit, "snapshot payload exceeds 64 MiB"));
     }
-    if (impl_->header.generation == std::numeric_limits<std::uint64_t>::max() ||
-        next_generation != impl_->header.generation + 1) {
+    if (header.generation == std::numeric_limits<std::uint64_t>::max() ||
+        next_generation != header.generation + 1) {
         return std::unexpected(error(ErrorCode::conflict, "snapshot generation is not the next generation"));
     }
+    return {};
+}
+
+[[nodiscard]] Result<void> SnapshotFile::Impl::commit_snapshot(Snapshot& next) {
     try {
-        Snapshot next{next_generation, std::vector<std::byte>{payload.begin(), payload.end()}};
         std::vector<std::uint64_t> pages;
-        const auto old_pages = page_count(impl_->header.length);
-        const auto new_pages = page_count(payload.size());
+        const auto old_pages = page_count(header.length);
+        const auto new_pages = page_count(next.payload.size());
         for (std::uint64_t page = 0; page != new_pages; ++page) {
             if (page >= old_pages ||
-                payload_page(next.payload, page) != payload_page(impl_->snapshot.payload, page)) {
+                !same_page_image(logical_page(next.payload, page), logical_page(snapshot.payload, page))) {
                 pages.push_back(page);
             }
         }
-        const Header target{next_generation, payload.size(), crc32c(next.payload), impl_->header.identity_low,
-                            impl_->header.identity_high};
-        WalDescriptor transaction{impl_->header, target, pages.size(), 0};
+        const Header target{next.generation, next.payload.size(), snapshot_crc32c(next.payload),
+                            header.identity_low, header.identity_high};
+        WalDescriptor transaction{header, target, pages.size(), 0};
         const auto wal_header = encode_wal_header(transaction);
         transaction.header_crc = get_le<std::uint32_t, 80>(wal_header);
         const auto footer = encode_footer(transaction);
-        // All payload ownership and dirty-page discovery precede the first potentially effective operation.
-        impl_->poisoned = true;
+        // The payload is stable and page discovery is complete before the first native effect.
+        poisoned = true;
         const auto attempt = [&]() -> Result<void> {
-            if (auto resized = impl_->wal.resize(0); !resized) {
+            if (auto resized = wal.resize(0); !resized) {
                 return resized;
             }
-            if (auto written = impl_->wal.write(0, wal_header); !written) {
+            if (auto written = wal.write(0, wal_header); !written) {
                 return written;
             }
             std::uint64_t offset = kWalHeaderBytes;
             for (const auto page : pages) {
                 const auto frame = encode_frame(next.payload, page);
-                if (auto written = impl_->wal.write(offset, frame); !written) {
+                if (auto written = wal.write(offset, frame); !written) {
                     return written;
                 }
                 offset += kFrameBytes;
             }
-            if (auto written = impl_->wal.write(offset, footer); !written) {
+            if (auto written = wal.write(offset, footer); !written) {
                 return written;
             }
-            if (auto synced = impl_->wal.sync(); !synced) {
+            if (auto synced = wal.sync(); !synced) {
                 return synced;
             }
-            if (auto published = impl_->publish(next.payload, pages, target); !published) {
+            if (auto published = publish(next.payload, pages, target); !published) {
                 return published;
             }
-            return impl_->clear_wal();
+            return clear_wal();
         };
         if (auto committed = attempt(); !committed) {
             return std::unexpected(error(ErrorCode::indeterminate,
                                          "commit outcome requires reopen: " + committed.error().message));
         }
-        impl_->snapshot = std::move(next);
-        impl_->poisoned = false;
+        snapshot = std::move(next);
+        poisoned = false;
         return {};
     } catch (const std::bad_alloc&) {
-        return std::unexpected(error(impl_->poisoned ? ErrorCode::indeterminate : ErrorCode::limit,
+        return std::unexpected(error(poisoned ? ErrorCode::indeterminate : ErrorCode::limit,
                                      "insufficient memory during snapshot commit"));
     }
+}
+
+[[nodiscard]] Result<void> SnapshotFile::commit(std::span<const std::byte> payload,
+                                                std::uint64_t next_generation) {
+    if (auto admitted = impl_->admit_commit(payload.size(), next_generation); !admitted) {
+        return admitted;
+    }
+    Snapshot next{next_generation, {}};
+    try {
+        next.payload.assign(payload.begin(), payload.end());
+    } catch (const std::bad_alloc&) {
+        return std::unexpected(error(ErrorCode::limit, "insufficient memory during snapshot commit"));
+    }
+    return impl_->commit_snapshot(next);
+}
+
+[[nodiscard]] Result<void> SnapshotFile::commit_owned(Snapshot&& next) {
+    if (auto admitted = impl_->admit_commit(next.payload.size(), next.generation); !admitted) {
+        return admitted;
+    }
+    return impl_->commit_snapshot(next);
 }
 
 } // namespace glifistore::storage

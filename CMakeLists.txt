@@ -78,7 +78,8 @@ target_include_directories(glifistore_grammar PRIVATE "${GENERATED_INCLUDE}")
 set_target_properties(glifistore_grammar PROPERTIES EXPORT_NAME Grammar)
 glifistore_native(glifistore_grammar)
 
-add_library(glifistore_storage src/storage/snapshot_file.cpp src/storage/pager/page_file.cpp
+add_library(glifistore_storage src/platform/snapshot_checksum.cpp src/storage/snapshot_file.cpp
+    src/storage/pager/page_file.cpp
     src/storage/buffer/buffer_pool.cpp)
 add_library(GlifiStore::Storage ALIAS glifistore_storage)
 target_link_libraries(glifistore_storage PUBLIC glifistore_foundation Threads::Threads)
@@ -121,6 +122,7 @@ if(BUILD_TESTING)
         glifistore_native(glifistore_${suite}_tests)
         add_test(NAME ${suite} COMMAND glifistore_${suite}_tests)
     endforeach()
+    target_include_directories(glifistore_foundation_tests PRIVATE "${PROJECT_SOURCE_DIR}/src")
     target_include_directories(glifistore_sql_tests PRIVATE "${GENERATED_INCLUDE}")
     target_include_directories(glifistore_catalog_tests PRIVATE "${PROJECT_SOURCE_DIR}/src")
     target_include_directories(glifistore_vfs_tests PRIVATE "${PROJECT_SOURCE_DIR}/src")
@@ -146,7 +148,8 @@ if(BUILD_TESTING)
     # has a different private test definition, so mixing variants would violate ODR.
     if(UNIX OR GLIFISTORE_FUZZING)
         add_library(glifistore_fault_engine STATIC EXCLUDE_FROM_ALL
-            src/storage/snapshot_file.cpp src/core/database.cpp src/catalog/catalog_codec.cpp
+            src/platform/snapshot_checksum.cpp src/storage/snapshot_file.cpp
+            src/core/database.cpp src/catalog/catalog_codec.cpp
             src/execution/executor.cpp)
         target_compile_definitions(glifistore_fault_engine PRIVATE GLIFISTORE_VFS_FAULT_TESTING=1)
         target_include_directories(glifistore_fault_engine PRIVATE "${PROJECT_SOURCE_DIR}/src")

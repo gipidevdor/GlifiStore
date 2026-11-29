@@ -21,9 +21,9 @@ The logical row order is every base ordinal followed by every delta ordinal.
 A view resolves `(row, column)` to `base.columns[column][row]` within the base,
 otherwise to the corresponding delta row after subtracting the base count.
 In materialized mode the joined rows form the same sequence and use a row-only
-view. UPDATE and DELETE keep their private mutable materialization and borrow
-cells through a row-only view while evaluating one statement. Each UPDATE
-still completes simultaneous assignment evaluation before writing cells.
+view. UPDATE and DELETE borrow cells from a row-only view while evaluating one
+statement. Each UPDATE completes simultaneous assignment evaluation before
+writing cells.
 
 ## Guarded transitions
 
@@ -107,3 +107,41 @@ an expression continue visiting and charging their members individually.
 `select` supplies the extent for the single unfiltered global group and spans
 for other groups. `evaluate` resolves one ordinal at a time for an aggregate
 over cells. Its star branch uses the same aggregate work counter in one charge.
+
+## Private mutation input [I]
+
+This refinement covers INSERT validation and UPDATE input ownership. The
+production mutable `run_statement` caller in `src/core/database.cpp` constructs
+an exclusive candidate by copying the transaction's visible catalog. That copy
+owns independent delta rows and may share immutable base segments. It remains
+unpublished through execution and count-only validation. Direct internal calls
+must supply an exclusive mutable catalog and follow FE-EXEC-4's private failure
+contract. SELECT and DELETE keep their existing transition rules.
+
+| Transition | Guard, effect and outcome |
+| --- | --- |
+| `Bound → Validate`, INSERT | Complete existing VALUES evaluation, coercion and delta append. Borrow the stable base and candidate delta via `InputRows`. |
+| `Bound → Scan`, UPDATE with no base | Borrow the exclusive candidate's delta through a row-only view and retain its vector for mutation. Neither row shape nor vector extent changes during the scan. |
+| `Bound → Scan`, UPDATE with a base | Materialize private rows in the existing order. The immutable base and candidate delta remain visible to the executor only as input for that materialization. |
+| `Scan → Scan`, UPDATE | Visit one logical ordinal. Use the existing WHERE and work charge. For a selected row, evaluate and own every coerced assignment from the original row, then move the staged values into that private row. |
+| `Scan → Validate`, UPDATE | Check the completed private row view after evaluating all predicates and assignments. |
+| `Validate → Accepted` | Check existing row/cell bounds, then row widths, values and primary-key uniqueness in the existing row-major order. A base-backed UPDATE installs the validated materialization as delta and releases its base. A delta-only UPDATE retains the same delta owner. INSERT keeps its base and delta layout. Return the existing affected count. |
+| `Bound/Scan/Validate → Rejected` | Return the existing checked error or follow the existing exceptional exit. Destroy all borrowed views and staged values. A delta-only UPDATE may have changed earlier rows in this private candidate. The Database discards a rejected candidate and retains the transaction's last successful catalog. |
+
+The mutable owner, borrowed row view and staged assignments remain local to
+one synchronous execution. Predicate and assignment code accesses the current
+row only. Stable row shape and the owned assignment values keep every accessed
+cell live until its consumer completes. INSERT validation checks the cells in
+base-then-delta order, with the same key set and error precedence as the owning
+row list. Catalog row geometry is an executor input precondition. The final
+parameter-count check and existing catalog-wide validation precede installation.
+
+Refinement compares logical visit order, work charges, typed values, selected
+rows, affected counts, and accepted layouts against the owning materialization.
+The public failure outcome must retain the exact prior working catalog and
+published snapshot even after failure on a later row or final key validation.
+Allocation failures can differ when an eliminated copy would have failed.
+The ownership change affects neither commit nor recovery. No lock or additional
+thread is introduced. The existing count, value and work bounds apply. Witnesses
+cover a rejected UPDATE after an earlier private row was modified, simultaneous
+assignments, mixed-layout INSERT uniqueness and exact successful values.

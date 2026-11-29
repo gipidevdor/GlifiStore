@@ -531,26 +531,30 @@ bool selected(const sql::Expr& predicate, const Evaluation& context) {
     return std::holds_alternative<bool>(value) && std::get<bool>(value);
 }
 
-void validate_rows(const Table& table, const std::vector<Row>& rows) {
-    if (rows.size() > kMaxRows ||
-        (table.columns.size() != 0 && rows.size() > kMaxCells / table.columns.size())) {
+void validate_rows(const Table& table, const InputRows& rows) {
+    const auto base_rows = rows.base_size();
+    const auto row_count = core::checked_add(base_rows, rows.delta.size());
+    const auto width = table.columns.size();
+    if (!row_count || *row_count > kMaxRows || (width != 0 && *row_count > kMaxCells / width)) {
         fail("table exceeds row or cell limit", ErrorCode::limit);
     }
     std::optional<std::size_t> primary_key;
-    for (std::size_t index = 0; index < table.columns.size(); ++index) {
+    for (std::size_t index = 0; index < width; ++index) {
         if (table.columns[index].primary_key) {
             primary_key = index;
         }
     }
     std::unordered_set<Value> keys;
-    for (const auto& row : rows) {
-        if (row.values.size() != table.columns.size()) {
+    for (std::size_t row = 0; row < *row_count; ++row) {
+        const auto row_width =
+            row < base_rows ? rows.base->columns.size() : rows.delta[row - base_rows].values.size();
+        if (row_width != width) {
             fail("record width mismatch", ErrorCode::corruption);
         }
-        for (std::size_t index = 0; index < table.columns.size(); ++index) {
-            validate_column_value(row.values[index], table.columns[index]);
+        for (std::size_t index = 0; index < width; ++index) {
+            validate_column_value(rows.value(row, index), table.columns[index]);
         }
-        if (primary_key && !keys.insert(row.values[*primary_key]).second) {
+        if (primary_key && !keys.insert(rows.value(row, *primary_key)).second) {
             fail("duplicate PRIMARY KEY", ErrorCode::constraint);
         }
     }
@@ -977,7 +981,7 @@ QueryResult insert(const sql::Insert& statement, Table& table, std::span<const V
         }
         table.delta.push_back(std::move(row));
     }
-    validate_rows(table, materialize(table));
+    validate_rows(table, {table.base.get(), table.delta});
     QueryResult result;
     result.affected_rows = statement.rows.size();
     return result;
@@ -997,7 +1001,9 @@ QueryResult update(const sql::Update& statement, Table& table, std::span<const V
         indices.push_back(index);
         static_cast<void>(bind_expression(assignment.value, &table, parameters, parameter_count, false));
     }
-    auto rows = materialize(table);
+    auto materialized = table.base ? materialize(table) : std::vector<Row>{};
+    // Delta rows already belong exclusively to the mutable statement candidate.
+    auto& rows = table.base ? materialized : table.delta;
     const InputRows input{nullptr, rows};
     QueryResult result;
     std::vector<Value> prepared;
@@ -1020,9 +1026,11 @@ QueryResult update(const sql::Update& statement, Table& table, std::span<const V
         }
         ++result.affected_rows;
     }
-    validate_rows(table, rows);
-    table.base.reset();
-    table.delta = std::move(rows);
+    validate_rows(table, input);
+    if (table.base) {
+        table.base.reset();
+        table.delta = std::move(materialized);
+    }
     return result;
 }
 

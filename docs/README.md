@@ -41,6 +41,7 @@ verification limits before depending on a behavior or database format.
 - [ADR 0008: incremental fixed-page redo persistence](adr/0008-incremental-page-wal.md)
 - [ADR 0009: macOS full synchronization request](adr/0009-macos-full-sync.md)
 - [ADR 0012: admit only the current snapshot format](adr/0012-current-snapshot-format-only.md)
+- [ADR 0014: transfer owned snapshot input](adr/0014-owned-snapshot-input.md)
 - [Template for new architectural decisions](adr/template.md)
 
 ## Planning and evidence

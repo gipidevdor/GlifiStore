@@ -20,6 +20,7 @@
 namespace {
 
 using glifistore::ErrorCode;
+using glifistore::storage::Snapshot;
 using glifistore::storage::SnapshotFile;
 constexpr std::uint64_t kPageBytes = 16384;
 constexpr std::size_t kWalHeaderBytes = 128;
@@ -471,6 +472,44 @@ void incremental_pages_and_retained_tail(const Scratch& scratch) {
             "empty snapshot retains bounded capacity and reopens");
 }
 
+void owned_commit_preserves_input_and_canonical_padding(const Scratch& scratch) {
+    const auto path = scratch.path("owned-commit");
+    auto database = take(SnapshotFile::open(path));
+    const auto initial = bytes("owned");
+    success(database->commit(initial, 1));
+    const auto before = read_file(path);
+
+    Snapshot candidate{3, initial};
+    candidate.payload.resize(13);
+    const auto extended = candidate.payload;
+    const auto rejected = database->commit_owned(std::move(candidate));
+    require(!rejected && rejected.error().code == ErrorCode::conflict && candidate.generation == 3 &&
+                candidate.payload == extended,
+            "rejected owned commit preserves the candidate");
+    require(read_file(path) == before && std::filesystem::file_size(wal_path(path)) == 0,
+            "rejected owned commit preserves both files");
+
+    candidate.generation = 2;
+    success(database->commit_owned(std::move(candidate)));
+    const auto grown = take(database->read());
+    require(grown.generation == 2 && grown.payload == extended, "owned commit publishes zero growth");
+    success(database->commit_owned(Snapshot{3, initial}));
+
+    auto nonzero = extended;
+    nonzero.back() = std::byte{0x71};
+    success(database->commit_owned(Snapshot{4, nonzero}));
+    const auto grown_file = read_file(path);
+    const auto last_data_byte = 2 * kPageBytes + nonzero.size() - 1;
+    require(last_data_byte < grown_file.size() && grown_file[last_data_byte] == nonzero.back(),
+            "growth into padding persists new nonzero bytes");
+    success(database->commit_owned(Snapshot{5, initial}));
+    database.reset();
+    database = take(SnapshotFile::open(path));
+    const auto reopened = take(database->read());
+    require(reopened.generation == 5 && reopened.payload == initial,
+            "owned shrink restores canonical padding and reopens");
+}
+
 void reconstruct_before_replay_and_old_crc(const Scratch& scratch) {
     const auto path = scratch.path("partial-main-replay");
     std::vector<std::byte> old_payload(2 * kPageBytes, std::byte{0x42});
@@ -648,6 +687,7 @@ int main() {
         generation_overflow_is_rejected(scratch);
         checksum_valid_extent_boundaries(scratch);
         incremental_pages_and_retained_tail(scratch);
+        owned_commit_preserves_input_and_canonical_padding(scratch);
         reconstruct_before_replay_and_old_crc(scratch);
         invalid_sparse_wal_never_mutates_main(scratch);
         current_root_admission_preserves_user_files(scratch);

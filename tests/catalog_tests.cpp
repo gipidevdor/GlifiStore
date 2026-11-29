@@ -511,7 +511,7 @@ void narrow_updates() {
 void working_extent_publication() {
     using namespace glifistore;
     auto database = take(Database::open(":memory:"));
-    take(database.execute("CREATE TABLE retained (id BIGINT PRIMARY KEY, body TEXT)"));
+    take(database.execute("CREATE TABLE retained (id BIGINT PRIMARY KEY, body TEXT) STORAGE HYBRID"));
     auto writer = take(database.begin_transaction());
     take(writer.execute("INSERT INTO retained VALUES (1, 'first')"));
     const std::string body(32768, 'k');
@@ -520,16 +520,40 @@ void working_extent_publication() {
     const auto rejected = writer.execute("INSERT INTO retained VALUES (2, ?), (1, 'duplicate')", body);
     require(!rejected && rejected.error().code == ErrorCode::constraint,
             "a later failed write leaves the previously validated candidate in place");
-    constexpr std::string_view query = "SELECT id, body FROM retained";
+    constexpr std::string_view query = "SELECT id, body FROM retained ORDER BY id";
     const std::vector<Value> expected{std::int64_t{1}, body};
     const auto working = take(writer.query(query));
     require(working.rows.size() == 1 && working.rows.front().values == expected,
             "a read observes the last successful candidate after failed write");
+    take(writer.execute("INSERT INTO retained VALUES (2, 'second')"));
+    const auto failed_update = writer.execute("UPDATE retained SET body = 'changed' WHERE 1 / (2 - id) > 0");
+    require(!failed_update && failed_update.error().message == "invalid BIGINT division",
+            "a later UPDATE predicate error rejects the statement");
+    const std::vector<Value> second{std::int64_t{2}, std::string{"second"}};
+    const auto after_update = take(writer.query(query));
+    require(after_update.rows.size() == 2 && after_update.rows[0].values == expected &&
+                after_update.rows[1].values == second,
+            "a later-row UPDATE failure preserves every row in the prior working catalog");
     require(take(database.query(query)).rows.empty(), "private candidate is unpublished before commit");
     require(writer.commit().has_value(), "memory commit accepts the previously validated candidate");
     const auto committed = take(database.query(query));
-    require(committed.rows.size() == 1 && committed.rows.front().values == expected,
+    require(committed.rows.size() == 2 && committed.rows[0].values == expected &&
+                committed.rows[1].values == second,
             "publication uses the current validated candidate after a failed replacement");
+
+    require(database.consolidate().has_value(), "build an immutable base for INSERT validation");
+    auto mixed = take(database.begin_transaction());
+    take(mixed.execute("INSERT INTO retained VALUES (3, 'delta')"));
+    const auto duplicate_base = mixed.execute("INSERT INTO retained VALUES (4, 'candidate'), (1, 'base')");
+    const auto duplicate_delta = mixed.execute("INSERT INTO retained VALUES (3, 'duplicate')");
+    require(!duplicate_base && duplicate_base.error().code == ErrorCode::constraint && !duplicate_delta &&
+                duplicate_delta.error().code == ErrorCode::constraint,
+            "borrowed INSERT validation enforces uniqueness across base and delta");
+    const auto after_inserts = take(mixed.query(query));
+    require(after_inserts.rows.size() == 3 && after_inserts.rows[0].values == expected &&
+                after_inserts.rows[1].values == second &&
+                after_inserts.rows[2].values == std::vector<Value>{std::int64_t{3}, std::string{"delta"}},
+            "failed mixed INSERTs retain the previous accepted base and delta rows");
 }
 } // namespace
 

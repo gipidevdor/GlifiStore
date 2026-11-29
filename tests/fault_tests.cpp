@@ -263,6 +263,38 @@ void run_commit(const std::filesystem::path& path, const Scenario& scenario, Tra
     }
 }
 
+void fail_owned_commit_at_retirement(const std::filesystem::path& path, const Scenario& scenario,
+                                     Trace& trace) {
+    current_case = "owned commit at WAL retirement";
+    auto file = take(SnapshotFile::open(path));
+    auto next = scenario.next;
+    const auto backing = reinterpret_cast<std::uintptr_t>(next.payload.data());
+    const auto verify_owner = [&] {
+        require(same(next, scenario.next) && reinterpret_cast<std::uintptr_t>(next.payload.data()) == backing,
+                "failed owned commit retains the generation, exact payload and backing allocation");
+    };
+    fault::Observer observer{&trace, Trace::observe};
+    glifistore::Result<void> result;
+    {
+        const fault::ObserverScope scope(observer);
+        result = file->commit_owned(std::move(next));
+    }
+    require(trace.fired && !trace.overflow && !result && result.error().code == ErrorCode::indeterminate,
+            "injected retirement I/O returns indeterminate");
+    const auto& boundary = trace.events[trace.target];
+    require(boundary.wal && boundary.operation == fault::Operation::resize &&
+                boundary.boundary == fault::Boundary::before,
+            "owned commit reaches the expected WAL retirement boundary");
+    verify_owner();
+
+    const auto read = file->read();
+    const auto retry = file->commit_owned(std::move(next));
+    require(!read && read.error().code == ErrorCode::indeterminate && !retry &&
+                retry.error().code == ErrorCode::indeterminate,
+            "poisoned storage rejects reads and owned retries");
+    verify_owner();
+}
+
 void verify_scenario(const std::filesystem::path& path, const Scenario& scenario,
                      Expected expected = Expected::either) {
     const auto recovered = verify_raw(path, scenario.old, scenario.next, expected);
@@ -472,7 +504,11 @@ void recovery_campaign(const std::filesystem::path& executable, const Scratch& s
         Trace prepare;
         prepare.target = target;
         prepare.action = Action::io;
-        run_commit(seed, scenario, prepare);
+        if (kind == 1) {
+            fail_owned_commit_at_retirement(seed, scenario, prepare);
+        } else {
+            run_commit(seed, scenario, prepare);
+        }
         if (kind == 3) {
             corrupt_framed_main_byte(seed, scenario);
         }

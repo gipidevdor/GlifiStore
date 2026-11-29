@@ -9,6 +9,10 @@
 #include <span>
 #include <vector>
 
+namespace glifistore {
+class Database;
+}
+
 namespace glifistore::storage {
 
 struct Snapshot {
@@ -38,8 +42,16 @@ class SnapshotFile {
     SnapshotFile& operator=(const SnapshotFile&) = delete;
     [[nodiscard]] Result<Snapshot> read();
     [[nodiscard]] Result<void> commit(std::span<const std::byte> payload, std::uint64_t next_generation);
+    /// Commit an exclusive snapshot. Move its payload into the cache on success.
+    /// The snapshot is preserved if the operation returns an error.
+    [[nodiscard]] Result<void> commit_owned(Snapshot&& next);
 
   private:
+    friend class ::glifistore::Database;
+
+    /// Borrow only during Database::open while the freshly opened file is unpublished.
+    [[nodiscard]] const Snapshot& opened_snapshot() const noexcept;
+
     std::unique_ptr<Impl> impl_;
 };
 

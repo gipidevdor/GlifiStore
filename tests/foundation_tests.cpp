@@ -1,6 +1,7 @@
 #include "glifistore/core/codec.hpp"
 #include "glifistore/memory/arena.hpp"
 #include "glifistore/vector.hpp"
+#include "storage/snapshot_checksum.hpp"
 
 #include <algorithm>
 #include <array>
@@ -120,6 +121,44 @@ void crc_contracts() {
                 "zero range rejects overflowing length before arithmetic");
     }
 }
+
+void snapshot_checksum_contract() {
+    using namespace glifistore;
+    std::array<std::byte, 80> input{};
+    for (std::size_t index = 0; index < input.size(); ++index) {
+        input[index] = static_cast<std::byte>((index * 131 + 17) & 255U);
+    }
+    const auto original = input;
+    for (std::size_t offset = 0; offset < sizeof(std::uint64_t); ++offset) {
+        const auto suffix = std::span<const std::byte>{input}.subspan(offset);
+        for (std::size_t length = 0; length <= suffix.size(); ++length) {
+            const auto bytes = suffix.first(length);
+            require(storage::detail::snapshot_crc32c(bytes) == reference_crc32c(bytes),
+                    "selected snapshot CRC matches independent reference at every word alignment");
+            for (const auto zero_offset : {std::size_t{0}, length / 2, length}) {
+                const auto available = length - zero_offset;
+                for (const auto count : {std::min(std::size_t{4}, available), available}) {
+                    auto masked = input;
+                    auto masked_bytes = std::span{masked}.subspan(offset, length);
+                    std::ranges::fill(masked_bytes.subspan(zero_offset, count), std::byte{});
+                    require(storage::detail::snapshot_crc32c_zeroed(bytes, zero_offset, count) ==
+                                reference_crc32c(masked_bytes),
+                            "selected zeroed snapshot CRC matches independently masked bytes");
+                }
+            }
+        }
+    }
+    require(input == original, "selected snapshot CRC leaves its input immutable");
+    const auto maximum = std::numeric_limits<std::size_t>::max();
+    const auto invalid_offset = storage::detail::snapshot_crc32c_zeroed(input, maximum, 0);
+    const auto invalid_count = storage::detail::snapshot_crc32c_zeroed(input, 1, maximum);
+    require(!invalid_offset && invalid_offset.error().code == ErrorCode::invalid_argument &&
+                invalid_offset.error().offset == maximum,
+            "selected snapshot CRC propagates the reference error on invalid offset");
+    require(!invalid_count && invalid_count.error().code == ErrorCode::invalid_argument &&
+                invalid_count.error().offset == 1,
+            "selected snapshot CRC propagates the reference error on invalid length");
+}
 } // namespace
 
 int main() {
@@ -130,6 +169,7 @@ int main() {
         fixed_le_contract<std::uint32_t>();
         fixed_le_contract<std::uint64_t>();
         crc_contracts();
+        snapshot_checksum_contract();
         std::array<std::byte, 8> bytes{};
         require(core::write_le<std::uint64_t>(bytes, 0, 0x0102030405060708ULL).has_value(), "write LE");
         require(bytes[0] == std::byte{8} && bytes[7] == std::byte{1}, "LE exact bytes");

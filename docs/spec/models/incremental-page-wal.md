@@ -3,7 +3,8 @@
 - Status: implemented; original v2 protocol exercised by a bounded local macOS campaign
 - Requirements: GFS-PAGE-WAL-001, GFS-STORAGE-001, GFS-MACOS-001, GFS-CPP-POLICY-001
 - Decisions: [ADR 0008](../../adr/0008-incremental-page-wal.md),
-  [ADR 0012](../../adr/0012-current-snapshot-format-only.md)
+  [ADR 0012](../../adr/0012-current-snapshot-format-only.md),
+  [ADR 0014](../../adr/0014-owned-snapshot-input.md)
 - Representation: [container v2](../storage-v2.md)
 - Composition: [operational models](../operational-model-v1.md),
   [native VFS](storage-foundation.md#native-file-and-vfs),
@@ -38,6 +39,61 @@ platform contracts. No live mode change is admitted. A caller serializes raw
 catalog owners and sole transactional authority; SQL readers do not borrow disk
 page addresses. This model admits no external replacement or mutation of live
 main/WAL files.
+
+### Commit input ownership and page images [I]
+
+Borrowed and owned input are per-call preparation modes. Both require one live,
+serialized `SnapshotFile` owner. For the borrowed call the input span remains
+live and immutable throughout the call. In the owned call an exclusive caller
+snapshot provides the generation and payload vector. The caller keeps the
+snapshot live and grants its payload storage to the file on successful return.
+The SQL commit authority uses owned input after encoding and prepares catalog
+publication before calling storage.
+
+| Transition | Guard, effects and outcome |
+| --- | --- |
+| healthy -> healthy | A payload over the bound or a generation other than the nonwrapping successor returns the existing known error before allocating or arming the WAL. Both input modes preserve the cached snapshot and files. |
+| healthy -> prepared | Admit generation and size. Borrowed input creates a private payload copy. Owned input uses the caller's vector as the stable image source. Prepare ordered page IDs, the target descriptor and WAL metadata before arming. A preparation allocation failure returns `limit` and leaves the owned input intact. |
+| prepared -> wal_armed -> wal_committed -> applying -> publishing -> retiring | Both input modes follow the same WAL and main transitions below. On a returned post-arm failure the file is poisoned and the caller's owned input remains intact. |
+| retiring -> healthy | After successful WAL retirement, move the prepared payload vector into the cache and acknowledge the commit. Owned input's vector remains valid in its moved-from state. |
+| poisoned -> poisoned | Both commit calls return `indeterminate` before input preparation and preserve the caller's owned input. |
+
+For a page present in both generations, compare the shared logical prefix and
+require any excess logical bytes of either generation to be zero. This is
+equivalent to comparing the full zero-padded images. A page newly logical in
+the target is always framed. Main publication borrows a full logical image
+directly and builds one zero-padded buffer for a partial image. Each native
+page write receives exactly `B` bytes at its existing offset. Every borrowed
+page view expires before the next transition that can move its vector.
+
+Refinement requires equality of page IDs, frame bytes, checksums and the native
+write/sync trace for equal inputs across both entry points and across the page
+comparison implementations. Errors keep their pre-arm/post-arm boundary. The
+owned cache handoff cannot allocate and occurs only after retirement. Verify
+partial-page growth/shrink with zero and nonzero excess, newly logical zero
+pages, owned input retention after rejected commit, raw and SQL recovery fault
+cuts, and reopened generation and payload. The native backend uses the page
+view synchronously, while the fault observer records operation metadata.
+
+### Initial catalog decoding [I]
+
+After successful storage open and recovery, the fresh file owner is healthy and
+confined to the SQL database factory. A private factory-only read may borrow
+the cached snapshot for synchronous decoding. The file owner remains live and
+its snapshot stays immutable during the borrow. The resulting catalog owns its
+decoded values. The factory ends the borrow before moving the file owner into
+the database state or publishing the catalog.
+
+| Transition | Guard, effects and outcome |
+| --- | --- |
+| healthy -> healthy | A freshly opened file under the unpublished factory owner yields a read-only reference to the cached snapshot. The reference is valid only for local factory decoding before publication. No cached bytes or generation change. |
+| healthy -> destroyed | If decoding or the catalog generation check rejects input, the factory returns the existing error. The hidden file owner releases the native lock and no database handle is published. |
+
+Refinement requires the same decoder input bytes, generation checks and
+decode errors as the previous factory path. The borrow eliminates the
+intermediate payload allocation and its allocation-failure path. The decoded
+catalog owns every value independently of the cached snapshot. The public
+owning read remains available to raw storage callers.
 
 `Init` requires a fresh, unopened C++ owner and a supplied path. Only a newly
 created main may be initialized. Existing main admission uses the v2 size and
@@ -80,7 +136,7 @@ declared length is required for a complete transaction; trailing bytes reject.
 | reconstructing -> replaying | Every required new page is framed; all unframed target bytes exist in main; target final padding is canonical and complete target CRC matches. The predicted extent after all framed writes is page aligned: an unaligned tail beyond all frames rejects. This is the first transition permitting recovery main writes. |
 | replaying -> publishing -> retiring -> healthy | Apply every framed image idempotently; sync main; write/sync first target root and its peer; resize WAL to zero and sync it. Cache the complete target. Repeating open/recovery has the same target outcome. |
 | classifying/reconstructing -> rejected | Malformed WAL with a complete invalid header or invalid complete transaction, generation/identity/descriptor disagreement, missing unmodified bytes, bad reconstructed checksum or bounds return an error and no handle. Such invalid WAL is retained; replay main writes require validation. |
-| healthy -> prepared | Validate successor generation and payload bounds, copy the next payload and prepare complete changed-page metadata and owned image-source bytes before arming persistence. Frame encoding can subsequently use bounded stack buffers without new ownership allocation. Admission failure returns known rejection; cached state and file bytes remain unchanged. |
+| healthy -> prepared | Validate successor generation and payload bounds. Prepare a stable payload owner as specified above and finish changed-page discovery before arming persistence. Frame encoding uses bounded stack buffers. Admission failure returns known rejection and preserves the cached state and file bytes. |
 | prepared -> wal_armed | Set poison before the first WAL resize/write. Clearing an old empty WAL is still an externally effective operation. |
 | wal_armed -> wal_committed | Write full header, ordered page frames and footer; synchronize WAL successfully. No main page mutation precedes this boundary. |
 | wal_committed -> applying -> publishing | Write each frame at its fixed logical address; sync main; write and sync root slot `target_generation % 2`, then write and sync its peer. Retained physical tail is never made logical without a new required frame. |
