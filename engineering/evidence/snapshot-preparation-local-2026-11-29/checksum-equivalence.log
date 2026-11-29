@@ -1,0 +1,8 @@
+Ordinary native macOS arm64 target
+foundation tests passed
+Fallback selection on the same target with -U__ARM_FEATURE_CRC32
+foundation tests passed
+
+CRC32C instructions in the optimized Release executable
+0000000100025b40	crc32cx	w8, w8, x9
+0000000100025b58	crc32cb	w8, w8, w9

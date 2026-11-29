@@ -1,0 +1,11 @@
+pair,position,variant,maximum_rss_bytes
+1,1,baseline,59932672
+1,2,optimized,63340544
+2,1,optimized,65257472
+2,2,baseline,60014592
+3,1,baseline,59981824
+3,2,optimized,63389696
+4,1,optimized,59260928
+4,2,baseline,59965440
+5,1,baseline,59899904
+5,2,optimized,59293696

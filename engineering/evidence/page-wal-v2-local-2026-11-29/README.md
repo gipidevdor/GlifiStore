@@ -88,13 +88,16 @@ single-translation-unit test scripts success, positive return, interruptions and
 terminal errors without linking mixed substituted/ordinary backend definitions.
 Directory fsync remains a separate operation and is not full-file qualification.
 
-[Release core configuration](configure-release-core.log),
-[build](build-release-core.log) and [45 raw latency samples](commit-cost-v2.csv)
-are from the same frozen code with full sync, three samples per mode/size.
-At 4 MiB, medians were 36.956 ms raw, 38.060 ms staged SQL commit and 39.000 ms SQL
-execute. At zero requested text the SQL medians were 19.734/19.053 ms. Full sync
-has substantial observed cost, and CPU work still grows with payload bytes.
-Earlier fsync-only numbers are not a durability-matched speedup comparison.
+The historical Release run used the same frozen code with full sync and three
+samples per mode and size. At 4 MiB, medians were 36.956 ms raw, 38.060 ms staged SQL
+commit and 39.000 ms SQL execute. At zero requested text the SQL medians were
+19.734/19.053 ms. Full sync has substantial observed cost, and CPU work still
+grows with payload bytes. Earlier fsync-only numbers are not a durability-matched
+speedup comparison.
+
+The Release logs and raw latency samples are archived in the original Git
+revision. [Release core configuration][release-config] ·
+[Release core build][release-build] · [45 raw latency samples][release-results]
 
 The [initial optional-benchmark configure attempt](benchmark-configure-first-rejected.log)
 failed because the captured concurrent CMake file named a not-yet-present
@@ -139,7 +142,8 @@ No independent security audit or absence-of-vulnerabilities proof is claimed.
 Recoverable allocation exceptions are not yet uniformly translated throughout
 the entire engine. Integrity inventories [SHA256SUMS](SHA256SUMS) and
 [CONTRACT_SHA256SUMS](CONTRACT_SHA256SUMS) protect retained artifacts/final reports;
-they are separate from the frozen code identity.
+they are separate from the frozen code identity. Check the historical contract
+manifest against the [original publication][wal-v2-publication].
 
 `report-project.json` and `report-status.md` capture the post-run ledger separately.
 An early current-workspace metadata check encountered a still-missing document
@@ -150,3 +154,8 @@ This was separate from the clean frozen campaign's metadata check.
 [Cleanup](cleanup.log) removed 66,620 KiB (about 65.1 MiB) of owned detached
 worktree/build/cache allocation. The verification ref, reconstructing patch,
 final file corpus and evidence remain; other worktrees and dependencies were kept.
+
+[release-config]: https://github.com/gipidevdor/GlifiStore/blob/84ce24388977f22d060583578a6e7bd6a17f0e23/engineering/evidence/page-wal-v2-local-2026-11-29/configure-release-core.log
+[release-build]: https://github.com/gipidevdor/GlifiStore/blob/84ce24388977f22d060583578a6e7bd6a17f0e23/engineering/evidence/page-wal-v2-local-2026-11-29/build-release-core.log
+[release-results]: https://github.com/gipidevdor/GlifiStore/blob/84ce24388977f22d060583578a6e7bd6a17f0e23/engineering/evidence/page-wal-v2-local-2026-11-29/commit-cost-v2.csv
+[wal-v2-publication]: https://github.com/gipidevdor/GlifiStore/tree/84ce24388977f22d060583578a6e7bd6a17f0e23
