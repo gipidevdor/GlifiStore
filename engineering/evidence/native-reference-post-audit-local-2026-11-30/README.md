@@ -40,7 +40,7 @@ inside commit. The harness reads back the reference file synchronization and
 checkpoint settings. Its exact row verification after reopen is outside the
 timed intervals. The experiment covers the declared two-BIGINT fixtures and
 leaves physical durability qualification as a separate gate.
-[Raw observations](comparison.jsonl) · [Validated distributions](performance-summary.json)
+[Raw observations](https://github.com/gipidevdor/GlifiStore/blob/019956947b262f27be0acfbf04b83e2da58e9a47/engineering/evidence/native-reference-post-audit-local-2026-11-30/comparison.jsonl) · [Validated distributions](https://github.com/gipidevdor/GlifiStore/blob/019956947b262f27be0acfbf04b83e2da58e9a47/engineering/evidence/native-reference-post-audit-local-2026-11-30/performance-summary.json)
 
 ## Reproduction
 
@@ -49,4 +49,4 @@ target. The paged adapter modifies only a scratch copy of the comparison driver
 and checks that its fixture takes the paged storage route. Both drivers link the
 same measured engine archives. Three comparison cases and the required format
 fixture passed. The owned database parent was empty after the runs.
-[Checks](comparison-tests.log) · [Commands](reproduction.txt) · [Stock compile database](compile-commands.json) · [Paged commands](paged-compile-commands.json) · [Paged build](paged-build.log)
+[Checks](comparison-tests.log) · [Commands](reproduction.txt) · [Stock compile database](https://github.com/gipidevdor/GlifiStore/blob/019956947b262f27be0acfbf04b83e2da58e9a47/engineering/evidence/native-reference-post-audit-local-2026-11-30/compile-commands.json) · [Paged commands](https://github.com/gipidevdor/GlifiStore/blob/019956947b262f27be0acfbf04b83e2da58e9a47/engineering/evidence/native-reference-post-audit-local-2026-11-30/paged-compile-commands.json) · [Paged build](paged-build.log)

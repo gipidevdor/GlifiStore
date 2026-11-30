@@ -127,7 +127,8 @@ sample counts support descriptive observations, not confidence intervals, p95,
 steady-state throughput, all workloads, arbitrary database sizes or release gates.
 Its capacity targets remain planned until their separate acceptance evidence exists.
 
-The latest native rerun repeats the seven published fixtures, including the
-experimental paged point update, on the identified Apple M4 source revision.
-The record includes phase medians, raw paired observations and exact build
-commands. [Latest native comparison](../../engineering/evidence/native-reference-post-audit-local-2026-11-30/README.md)
+The latest native campaign covers 1,000 to 100,000 rows, in-memory and
+file point updates, a batched update, warm reopen and first lookup,
+isolated process RSS, and the 512-row paged probe. Its paired native
+control measures the block aggregate refinement on the same integer
+layout. [Latest native comparison](../../engineering/evidence/native-reference-current-local-2026-11-30/README.md)
