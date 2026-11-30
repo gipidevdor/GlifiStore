@@ -1,0 +1,26 @@
+Test project <native build>
+    Start 51: native_format
+1/7 Test #51: native_format ....................   Passed    1.39 sec
+    Start 11: engine
+2/7 Test #11: engine ...........................   Passed   12.31 sec
+    Start 12: catalog
+3/7 Test #12: catalog ..........................   Passed    1.51 sec
+    Start 13: concurrency
+4/7 Test #13: concurrency ......................   Passed    0.39 sec
+    Start 14: publication
+5/7 Test #14: publication ......................   Passed    0.45 sec
+    Start 15: parallel
+6/7 Test #15: parallel .........................   Passed    0.57 sec
+    Start 35: concurrent_writer
+7/7 Test #35: concurrent_writer ................   Passed    3.47 sec
+
+100% tests passed out of 7
+
+Label Time Summary:
+concurrency    =  18.70 sec*proc (6 tests)
+integration    =   3.47 sec*proc (1 test)
+quick          =  20.09 sec*proc (7 tests)
+tooling        =   1.39 sec*proc (1 test)
+unit           =   1.51 sec*proc (1 test)
+
+Total Test time (real) =  20.16 sec

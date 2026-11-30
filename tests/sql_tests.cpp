@@ -58,6 +58,13 @@ void test_schema() {
     rejects("CREATE TABLE a (name VARCHAR(4294967296))");
     rejects("CREATE TABLE select (id BIGINT)");
     rejects("CREATE TABLE a (id BIGINT PRIMARY KEY NULL)");
+    rejects("CREATE TABLE a (id BIGINT NULL PRIMARY KEY)");
+    const auto constraints = parse("CREATE TABLE a (id BIGINT NOT NULL PRIMARY KEY, "
+                                   "fallback BIGINT PRIMARY KEY NOT NULL, description TEXT NULL)");
+    const auto& columns = std::get<glifistore::sql::CreateTable>(constraints).columns;
+    require(columns[0].primary_key && !columns[0].nullable && columns[1].primary_key &&
+                !columns[1].nullable && !columns[2].primary_key && columns[2].nullable,
+            "explicit NOT NULL agrees with PRIMARY KEY in either order");
 }
 
 void test_expressions() {

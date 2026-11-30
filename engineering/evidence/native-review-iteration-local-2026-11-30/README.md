@@ -3,7 +3,11 @@
 Apple M4 arm64, macOS 27.2.1 (26B131), SDK 27.2 and Apple Clang 21.0.0.
 The paired performance observations use native Release C++23. Exact
 results, bytes or error codes were checked for each comparison.
-[Source hashes](SOURCE_SHA256SUMS)
+[Source hashes](SOURCE_SHA256SUMS) · [Frozen source](https://github.com/gipidevdor/GlifiStore/tree/0b6a659c9614f51eff57c95730cad2f5909dad1f)
+
+The [follow-up](../native-review-followup-local-2026-11-30/README.md) retains additional scopes with its own
+source manifest and paired observations. The original scopes below keep
+their source identity and original samples.
 
 ## Storage authority and v3 commit
 

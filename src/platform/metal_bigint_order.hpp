@@ -49,6 +49,8 @@ struct MetalBigintOrderTiming {
     std::chrono::duration<double, std::nano> gpu{};
 };
 
+enum class MetalBigintOrderPlacement { automatic, gpu_only };
+
 class MetalBigintOrder {
   public:
     MetalBigintOrder(MetalBigintOrder&&) noexcept;
@@ -56,6 +58,7 @@ class MetalBigintOrder {
     ~MetalBigintOrder();
 
     [[nodiscard]] static Result<MetalBigintOrder> open();
+    [[nodiscard]] static Result<MetalBigintOrder> open(MetalBigintOrderPlacement placement);
 
     // The caller maintains the two disjoint spans throughout the call and serializes use and movement.
     [[nodiscard]] Result<MetalBigintOrderTiming> order(std::span<const Value> values, BigintOrdering ordering,

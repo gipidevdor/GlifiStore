@@ -69,6 +69,61 @@ void decimals() {
     require(!Decimal::parse(std::string(65, '0')), "bound decimal input");
 }
 
+void decimal_ordering_oracle() {
+    using glifistore::Decimal;
+
+    struct Sample {
+        Decimal value;
+        std::string padded_digits;
+    };
+
+    constexpr std::array<std::int64_t, 23> coefficients{-999999999999999999,
+                                                        -100000000000000001,
+                                                        -100000000000000000,
+                                                        -999999999,
+                                                        -1001,
+                                                        -1000,
+                                                        -101,
+                                                        -100,
+                                                        -99,
+                                                        -10,
+                                                        -1,
+                                                        0,
+                                                        1,
+                                                        10,
+                                                        99,
+                                                        100,
+                                                        101,
+                                                        1000,
+                                                        1001,
+                                                        999999999,
+                                                        100000000000000000,
+                                                        100000000000000001,
+                                                        999999999999999999};
+    std::vector<Sample> samples;
+    for (std::uint8_t scale = 0; scale <= 18; ++scale) {
+        for (const auto coefficient : coefficients) {
+            // The independent oracle scales via decimal text. Equal-width magnitude
+            // strings have exact lexicographic order up to all 36 scaled digits.
+            auto digits = std::to_string(coefficient < 0 ? -coefficient : coefficient);
+            digits.append(static_cast<std::size_t>(18 - scale), '0');
+            digits.insert(0, 36 - digits.size(), '0');
+            samples.push_back({take(Decimal::from_parts(coefficient, scale)), std::move(digits)});
+        }
+    }
+    for (const auto& left : samples) {
+        for (const auto& right : samples) {
+            const bool left_negative = left.value.coefficient() < 0;
+            const bool right_negative = right.value.coefficient() < 0;
+            const auto expected = left_negative != right_negative ? right_negative <=> left_negative
+                                  : left_negative                 ? right.padded_digits <=> left.padded_digits
+                                                  : left.padded_digits <=> right.padded_digits;
+            require((left.value <=> right.value) == expected, "all-scale signed decimal ordering oracle");
+            require((left.value == right.value) == (expected == 0), "all-scale decimal equality oracle");
+        }
+    }
+}
+
 void dates() {
     using glifistore::Date;
     require(take(Date::parse("1970-01-01")).days_since_epoch() == 0, "date epoch");
@@ -130,6 +185,7 @@ void timestamps() {
 int main() {
     try {
         decimals();
+        decimal_ordering_oracle();
         dates();
         timestamps();
         std::cout << "Scalar type regressions passed\n";

@@ -168,7 +168,7 @@ bool measure(MetalBigintOrder& native, std::size_t rows, bool mixed) {
 
 bool run() {
     const auto start = Clock::now();
-    auto native = MetalBigintOrder::open();
+    auto native = MetalBigintOrder::open(glifistore::platform::MetalBigintOrderPlacement::gpu_only);
     const auto setup = std::chrono::duration_cast<Nanoseconds>(Clock::now() - start);
     if (!native) {
         std::cerr << native.error().message << '\n';

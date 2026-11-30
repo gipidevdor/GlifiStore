@@ -7,6 +7,7 @@
 #include <cstring>
 #include <limits>
 #include <new>
+#include <numeric>
 #include <string>
 #include <utility>
 
@@ -106,6 +107,7 @@ struct MetalBigintOrder::State {
     id<MTLComputePipelineState> cross_tile_pipeline;
     id<MTLCommandQueue> queue;
     id<MTLBuffer> entries;
+    MetalBigintOrderPlacement placement = MetalBigintOrderPlacement::automatic;
 };
 
 MetalBigintOrder::MetalBigintOrder() noexcept = default;
@@ -114,6 +116,14 @@ MetalBigintOrder& MetalBigintOrder::operator=(MetalBigintOrder&&) noexcept = def
 MetalBigintOrder::~MetalBigintOrder() = default;
 
 [[nodiscard]] Result<MetalBigintOrder> MetalBigintOrder::open() {
+    return open(MetalBigintOrderPlacement::automatic);
+}
+
+[[nodiscard]] Result<MetalBigintOrder> MetalBigintOrder::open(MetalBigintOrderPlacement placement) {
+    if (placement != MetalBigintOrderPlacement::automatic &&
+        placement != MetalBigintOrderPlacement::gpu_only) {
+        return std::unexpected(Error{ErrorCode::invalid_argument, "unknown Metal BIGINT order placement"});
+    }
     @autoreleasepool {
         if (@available(macOS 11.0, *)) {
             id<MTLDevice> gpu = MTLCreateSystemDefaultDevice();
@@ -159,6 +169,7 @@ MetalBigintOrder::~MetalBigintOrder() = default;
             try {
                 MetalBigintOrder handle;
                 handle.state_ = std::make_unique<State>();
+                handle.state_->placement = placement;
                 handle.state_->tile_pipeline = local;
                 handle.state_->cross_tile_pipeline = global;
                 handle.state_->queue = [gpu newCommandQueue];
@@ -195,16 +206,54 @@ MetalBigintOrder::~MetalBigintOrder() = default;
         const auto start = Clock::now();
         auto* memory = static_cast<std::byte*>(state_->entries.contents);
         const auto count = static_cast<std::uint32_t>(values.size());
-        const auto padded = std::max(kTile, std::bit_ceil(count));
-        for (std::uint32_t index = 0; index < count; ++index) {
+        const auto pack = [&](std::uint32_t index) {
             const auto key = encode_bigint_order_key(values[index], index, ordering);
-            if (!key) {
-                return std::unexpected(
-                    Error{ErrorCode::invalid_argument, "Metal order accepts BIGINT and NULL cells", index});
+            if (key) {
+                std::memcpy(memory + index * kKeyBytes, key->data(), kKeyBytes);
             }
-            std::memcpy(memory + index * kKeyBytes, key->data(), kKeyBytes);
+            return key;
+        };
+        const auto invalid_tag = [](std::uint32_t index) {
+            return std::unexpected(
+                Error{ErrorCode::invalid_argument, "Metal order accepts BIGINT and NULL cells", index});
+        };
+        const auto tail_may_be_ordered = [&] {
+            if (count == 1) {
+                return true;
+            }
+            const auto before = encode_bigint_order_key(values[count - 2], count - 2, ordering);
+            const auto last = encode_bigint_order_key(values.back(), count - 1, ordering);
+            return before && last && *before <= *last;
+        };
+
+        std::uint32_t index = 0;
+        if (state_->placement == MetalBigintOrderPlacement::automatic && tail_may_be_ordered()) {
+            BigintOrderKey previous{};
+            for (; index < count; ++index) {
+                const auto key = pack(index);
+                if (!key) {
+                    return invalid_tag(index);
+                }
+                if (*key < previous) {
+                    break;
+                }
+                previous = *key;
+            }
+            if (index == count) {
+                const auto packed = Clock::now();
+                std::iota(ordinals.begin(), ordinals.end(), std::uint32_t{0});
+                return MetalBigintOrderTiming{packed - start, {}, Clock::now() - packed, {}};
+            }
+            // The first inverted key has already been validated and packed.
+            ++index;
         }
-        for (std::uint32_t index = count; index < padded; ++index) {
+        for (; index < count; ++index) {
+            if (!pack(index)) {
+                return invalid_tag(index);
+            }
+        }
+        const auto padded = std::max(kTile, std::bit_ceil(count));
+        for (; index < padded; ++index) {
             std::memcpy(memory + index * kKeyBytes, kPadding.data(), kKeyBytes);
         }
 
@@ -240,7 +289,7 @@ MetalBigintOrder::~MetalBigintOrder() = default;
             return std::unexpected(order_failure("execute Metal BIGINT ordering", command.error));
         }
         const auto completed = Clock::now();
-        for (std::uint32_t index = 0; index < count; ++index) {
+        for (index = 0; index < count; ++index) {
             std::memcpy(&ordinals[index], memory + index * kKeyBytes + kOrdinalOffset, sizeof(std::uint32_t));
         }
         return MetalBigintOrderTiming{

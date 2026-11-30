@@ -38,9 +38,10 @@ external ordering relation and have no GPU resources.
 | --- | --- |
 | `opening`, macOS 11 or later, unified GPU of Apple family 7 or later | Compile the two built-in shaders, acquire both pipelines, queue and a checked buffer sized for 131,072 entries. Transfer the ready owner. Setup failure returns a checked error and releases all acquired objects. |
 | `opening`, unsupported macOS version or device | Return `unsupported` and release acquired objects. The build option is admitted only on macOS. |
+| `opening`, unknown placement | Return `invalid_argument` before opening native resources. |
 | `ready`, invalid row count or output size | Return `limit` or `invalid_argument` before output publication. |
 | `ready`, empty input with matching output | Return zero timings and preserve readiness. |
-| `ready`, valid nonempty input and current owner | Pack signed, normalized keys, NULL ranks and original ordinal into the native buffer. A cell of another type returns `invalid_argument` with its row offset and leaves the owner ready for the next call. Pad to a power of two with a minimum of 512 entries and enter `packed`. |
+| `ready`, valid nonempty input and current owner | Pack signed, normalized keys, NULL ranks and original ordinal into the native buffer. A cell of another type returns `invalid_argument` with its row offset and leaves the owner ready for the next call. An ordered automatic batch completes on the host. Otherwise pad to a power of two with a minimum of 512 entries and enter `packed`. |
 | `packed`, native encoder and command acquired | Encode a local bitonic sort, then ordered global and local exchanges on a single command buffer. Commit once and wait for completion. |
 | `submitted`, successful completion | Copy exactly the unpadded ordinals to the caller; report wall-clock packing, encoding and waiting, and result copy durations, alongside the GPU command timestamps. Return to `ready`. |
 | `packed`, command or encoder creation failure; `submitted`, completion error | Return `execution` without writing output. Native work is idle and the owner returns to `ready` before the caller sees a result. |
@@ -85,3 +86,26 @@ packing, waiting, device execution and ordinal-read phases alongside total
 latency. This isolates the key-ordering stage. A future end-to-end SQL evaluation
 also needs projection, the existing comparator work budget and moving result
 rows. [Metal synchronization](https://developer.apple.com/documentation/metal/resource-synchronization)
+
+## Already ordered input
+
+- Status [I] implemented after review and paired native validation
+
+Opening selects automatic or GPU-only placement. Automatic placement tests
+monotonicity while packing the existing normalized, ordinal-tagged keys. It
+can complete on the host only after every row is admitted and every adjacent
+key is nondecreasing. The resulting permutation is exactly the sequence of
+source ordinals, including duplicate values and NULL keys. The call uses the
+existing buffer and requires no additional allocation. Packing and ordinal
+output are reported separately, with zero command and GPU durations.
+
+A tail-pair probe can disqualify the host route before scanning a long ordered
+prefix. An inverted or invalid tail pair selects ordinary packing, where tag
+diagnostics keep their input order. A first inversion during packing ends the
+monotonicity test and uses the existing GPU submit and completion protocol.
+Rejected cell types and bad extents leave caller output untouched.
+GPU-only mode preserves the command path as a matched comparison. Native
+witnesses cover the four direction and NULL placement combinations, stable
+ties, invalid later cells, inversions at the end, context reuse and paired
+timings over ordered and unordered input.
+[Native paired evidence](../../../engineering/evidence/native-review-followup-local-2026-11-30/README.md)

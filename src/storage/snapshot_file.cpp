@@ -210,6 +210,23 @@ bool same_page_image(std::span<const std::byte> left, std::span<const std::byte>
 
 using PageImage = std::array<std::byte, kPageBytes>;
 
+[[nodiscard]] Result<void> check_main_padding(const NativeFile& main, std::uint64_t length,
+                                              const char* diagnostic) {
+    const auto used = static_cast<std::size_t>(length % kPageBytes);
+    if (used == 0) {
+        return {};
+    }
+    PageImage storage;
+    const auto padding = std::span{storage}.first(storage.size() - used);
+    if (auto read = main.read(kDataOffset + length, padding); !read) {
+        return read;
+    }
+    if (!padding_is_zero(padding)) {
+        return std::unexpected(error(ErrorCode::corruption, diagnostic));
+    }
+    return {};
+}
+
 struct PageImages {
     std::span<const std::byte> payload;
     std::span<const std::span<const std::byte>> staged;
@@ -319,16 +336,9 @@ struct SnapshotFile::Impl {
         if (storage_crc32c(candidate.payload) != header.payload_crc) {
             return std::unexpected(error(ErrorCode::corruption, "checkpoint payload checksum mismatch"));
         }
-        if (header.length % kPageBytes != 0) {
-            std::array<std::byte, kPageBytes> last{};
-            if (auto read = main.read(kDataOffset + (page_count(header.length) - 1) * kPageBytes, last);
-                !read) {
-                return read;
-            }
-            if (!padding_is_zero(
-                    std::span{last}.subspan(static_cast<std::size_t>(header.length % kPageBytes)))) {
-                return std::unexpected(error(ErrorCode::corruption, "checkpoint page padding is nonzero"));
-            }
+        if (auto padding = check_main_padding(main, header.length, "checkpoint page padding is nonzero");
+            !padding) {
+            return padding;
         }
         snapshot = std::move(candidate);
         return {};
@@ -397,6 +407,10 @@ struct SnapshotFile::Impl {
         const auto footer_offset = kWalHeaderBytes + transaction.frame_count * kFrameBytes;
         const auto expected_bytes = footer_offset + kWalFooterBytes;
         if (*wal_bytes < expected_bytes) {
+            if (!same_snapshot(header, transaction.base)) {
+                return std::unexpected(
+                    error(ErrorCode::corruption, "incomplete WAL disagrees with base root"));
+            }
             if (auto loaded = load_checkpoint(); !loaded) {
                 return loaded;
             }
@@ -422,7 +436,6 @@ struct SnapshotFile::Impl {
                            std::vector<std::byte>(static_cast<std::size_t>(transaction.target.length))};
         std::vector<std::uint64_t> pages;
         pages.reserve(static_cast<std::size_t>(transaction.frame_count));
-        std::array<bool, kMaxPages> framed{};
         const auto target_pages = page_count(transaction.target.length);
         for (std::uint64_t index = 0; index != transaction.frame_count; ++index) {
             std::array<std::byte, kFrameBytes> frame{};
@@ -443,7 +456,6 @@ struct SnapshotFile::Impl {
             }
             std::copy_n(image.begin(), length,
                         candidate.payload.begin() + static_cast<std::ptrdiff_t>(offset));
-            framed[static_cast<std::size_t>(page)] = true;
             pages.push_back(page);
         }
         const auto main_bytes = main.size();
@@ -456,26 +468,39 @@ struct SnapshotFile::Impl {
         if (replay_extent % kPageBytes != 0) {
             return std::unexpected(error(ErrorCode::corruption, "WAL cannot repair the partial main extent"));
         }
-        for (std::uint64_t page = 0; page != target_pages; ++page) {
-            if (framed[static_cast<std::size_t>(page)]) {
-                continue;
-            }
-            if (page >= page_count(transaction.base.length) ||
-                *main_bytes < kDataOffset + (page + 1) * kPageBytes) {
+        const auto base_pages = page_count(transaction.base.length);
+        const auto load_gap = [&](std::uint64_t first, std::uint64_t last) -> Result<void> {
+            if (last > base_pages || *main_bytes < kDataOffset + last * kPageBytes) {
                 return std::unexpected(error(ErrorCode::corruption, "missing unframed target page"));
             }
-            std::array<std::byte, kPageBytes> image{};
-            if (auto read = main.read(kDataOffset + page * kPageBytes, image); !read) {
+            // Ordered framed ordinals delimit immutable, disjoint gaps in the target.
+            const auto offset = static_cast<std::size_t>(first * kPageBytes);
+            const auto end = static_cast<std::size_t>(std::min(last * kPageBytes, transaction.target.length));
+            if (auto read = main.read(kDataOffset + offset,
+                                      std::span{candidate.payload}.subspan(offset, end - offset));
+                !read) {
                 return read;
             }
-            const auto offset = static_cast<std::size_t>(page * kPageBytes);
-            const auto length = std::min(image.size(), candidate.payload.size() - offset);
-            if (!padding_is_zero(std::span{image}.subspan(length))) {
-                return std::unexpected(
-                    error(ErrorCode::corruption, "unframed target page padding is nonzero"));
+            return {};
+        };
+        std::uint64_t first = 0;
+        for (const auto page : pages) {
+            if (first != page) {
+                if (auto loaded = load_gap(first, page); !loaded) {
+                    return loaded;
+                }
             }
-            std::copy_n(image.begin(), length,
-                        candidate.payload.begin() + static_cast<std::ptrdiff_t>(offset));
+            first = page + 1;
+        }
+        if (first != target_pages) {
+            if (auto loaded = load_gap(first, target_pages); !loaded) {
+                return loaded;
+            }
+            if (auto padding = check_main_padding(main, transaction.target.length,
+                                                  "unframed target page padding is nonzero");
+                !padding) {
+                return padding;
+            }
         }
         if (storage_crc32c(candidate.payload) != transaction.target.payload_crc) {
             return std::unexpected(

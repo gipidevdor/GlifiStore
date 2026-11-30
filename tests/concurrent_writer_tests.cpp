@@ -10,6 +10,7 @@
 #include <filesystem>
 #include <iostream>
 #include <limits>
+#include <new>
 #include <optional>
 #include <source_location>
 #include <stdexcept>
@@ -222,6 +223,43 @@ void text_parameter_domains() {
                 take(rows.rows[5].get<std::string>(1)).get() ==
                     std::string_view{oversized}.substr(0, kMaxTextBytes),
             "typed text, C strings and boundary-size owners round-trip exactly");
+}
+
+void parameter_conversion_failures() {
+    using namespace glifistore;
+
+    struct ThrowingText {
+        bool allocation_failure;
+
+        operator std::string_view() const {
+            if (allocation_failure) {
+                throw std::bad_alloc{};
+            }
+            throw std::runtime_error("client conversion failed");
+        }
+    };
+
+    auto database = take(Database::open(":memory:"));
+    take(database.execute("CREATE TABLE binding_faults (id BIGINT PRIMARY KEY, value TEXT)"));
+    constexpr auto insert = "INSERT INTO binding_faults VALUES (?, ?)";
+    rejects(database.execute(insert, 1, ThrowingText{true}), ErrorCode::limit,
+            "one-shot text allocation failure uses the recoverable error channel");
+    rejects(database.execute(insert, 1, ThrowingText{false}), ErrorCode::execution,
+            "one-shot client conversion failure uses the recoverable error channel");
+
+    auto transaction = take(database.begin_transaction());
+    take(transaction.execute(insert, 1, "retained"));
+    rejects(transaction.execute(insert, 2, ThrowingText{true}), ErrorCode::limit,
+            "transaction text allocation failure uses the recoverable error channel");
+    rejects(transaction.execute(insert, 2, ThrowingText{false}), ErrorCode::execution,
+            "transaction client conversion failure uses the recoverable error channel");
+    require(scalar(transaction, "SELECT COUNT(*) FROM binding_faults") == 1 &&
+                scalar(database, "SELECT COUNT(*) FROM binding_faults") == 0,
+            "failed binding preserves private writes and snapshot isolation");
+    success(transaction.commit());
+    const auto selected = take(database.query("SELECT value FROM binding_faults"));
+    require(selected.rows.size() == 1 && take(selected.rows.front().get<std::string>(0)).get() == "retained",
+            "only the successful statement reaches publication");
 }
 
 void one_shot_read_admission(const Scratch& scratch) {
@@ -721,6 +759,7 @@ int main() {
         same_table_and_dependency_conflicts();
         integral_parameter_domains();
         text_parameter_domains();
+        parameter_conversion_failures();
         one_shot_read_admission(scratch);
         absent_observations_and_creation();
         failed_statements_and_observation_bound();

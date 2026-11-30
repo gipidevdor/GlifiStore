@@ -4,6 +4,23 @@
   "ordering": "Newest accepted campaign publication first; directory modification times are not authoritative",
   "campaigns": [
     {
+      "evidence_id": "GFS-EVID-NATIVE-REVIEW-FOLLOWUP-20261130",
+      "directory": "engineering/evidence/native-review-followup-local-2026-11-30",
+      "accepted_source_manifest": "SOURCE_SHA256SUMS",
+      "results": [
+        "decimal-order-paired.csv",
+        "metal-ordered-paired.csv",
+        "metal-ordered-summary.txt",
+        "replay-paired.csv",
+        "replay-summary.txt",
+        "sql-text-compare.csv",
+        "sql-text-compare-summary.txt",
+        "v2-reopen-paired.csv",
+        "v2-reopen-summary.txt"
+      ],
+      "accepted_source": "sha256:567119d14018e45621fa573acbc077bfbe492414b3f954afb93e504943273cbf"
+    },
+    {
       "evidence_id": "GFS-EVID-NATIVE-REVIEW-ITERATION-20261130",
       "directory": "engineering/evidence/native-review-iteration-local-2026-11-30",
       "accepted_source_manifest": "SOURCE_SHA256SUMS",
@@ -17,22 +34,6 @@
         "storage-v3-commit.csv"
       ],
       "accepted_source": "sha256:7e2bab7d63a914e957d4d8ffe3bbc03427179640da86631f720423135eb21cc4"
-    },
-    {
-      "evidence_id": "GFS-EVID-MACOS-NEON-BRANCHLESS-20261130",
-      "directory": "engineering/evidence/macos-neon-branchless-local-2026-11-30",
-      "accepted_source_manifest": "SOURCE_SHA256SUMS",
-      "results": [
-        "column-delta-paired.csv",
-        "cpu-order-bind.csv",
-        "cpu-parse.csv",
-        "storage-routing.csv",
-        "storage-routing-summary.json",
-        "metal-prepared-paired.csv",
-        "metal-prepared-opening.csv",
-        "metal-prepared-summary.json"
-      ],
-      "accepted_source": "sha256:b64f8dad7ac13604c3605443ec00850b00ff63a41f30ad2d11f131620fd62c87"
     }
   ]
 }

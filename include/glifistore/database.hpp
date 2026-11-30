@@ -9,6 +9,7 @@
 #include <filesystem>
 #include <limits>
 #include <memory>
+#include <new>
 #include <optional>
 #include <span>
 #include <string>
@@ -99,7 +100,7 @@ concept Parameter =
     std::integral<std::remove_cvref_t<T>> || std::floating_point<std::remove_cvref_t<T>> ||
     std::convertible_to<T, std::string_view>;
 
-template <Parameter... Args> [[nodiscard]] Result<std::vector<Value>> parameters(Args&&... args) {
+template <Parameter... Args> [[nodiscard]] Result<std::vector<Value>> parameters(Args&&... args) try {
     std::vector<Value> result;
     result.reserve(sizeof...(Args));
     std::optional<Error> error;
@@ -119,6 +120,11 @@ template <Parameter... Args> [[nodiscard]] Result<std::vector<Value>> parameters
         return std::unexpected(std::move(*error));
     }
     return result;
+} catch (const std::bad_alloc&) {
+
+    return std::unexpected(Error{ErrorCode::limit, "insufficient memory to bind parameters"});
+} catch (...) {
+    return std::unexpected(Error{ErrorCode::execution, "parameter conversion failed"});
 }
 } // namespace detail
 

@@ -20,8 +20,9 @@ coefficient/scale bounds, including for INT64_MIN inputs without signed overflow
 Formatting preserves scale, removes a redundant positive sign and leading integer
 zeros, and canonicalizes negative zero. Thus `001.20` formats as `1.20`, while
 `-0.000` formats as `0.000`. Equality and ordering are mathematical: `1.20 == 1.2`.
-Comparison uses bounded decimal digit/exponent comparisons and does not rescale
-into a potentially overflowing coefficient. Arithmetic and SQL precision/scale
+Equal scales compare the signed coefficients directly. For unequal scales, a
+signed quotient and remainder compare the finer coefficient at the coarser
+scale without multiplying either operand. Arithmetic and SQL precision/scale
 propagation are separate work.
 
 ## Date

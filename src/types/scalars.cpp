@@ -1,7 +1,6 @@
 #include "glifistore/scalars.hpp"
 
 #include <array>
-#include <charconv>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -13,6 +12,14 @@ namespace glifistore {
 namespace {
 
 constexpr std::uint64_t kMaximumCoefficient = 999999999999999999;
+constexpr auto kDecimalPowers = [] {
+    std::array<std::int64_t, 19> powers{};
+    powers.front() = 1;
+    for (std::size_t index = 1; index < powers.size(); ++index) {
+        powers[index] = powers[index - 1] * 10;
+    }
+    return powers;
+}();
 constexpr std::int64_t kMicrosecondsPerSecond = 1000000;
 constexpr std::int64_t kMicrosecondsPerDay = 86400 * kMicrosecondsPerSecond;
 constexpr auto kFirstDay = std::chrono::sys_days(std::chrono::year{1} / 1 / 1);
@@ -53,34 +60,13 @@ void append_digits(std::string& output, unsigned value, std::size_t width) {
     }
 }
 
-std::strong_ordering compare_magnitudes(const Decimal& left, const Decimal& right) noexcept {
-    const auto left_value = magnitude(left.coefficient());
-    const auto right_value = magnitude(right.coefficient());
-    if (left_value == 0 || right_value == 0) {
-        return left_value <=> right_value;
+std::strong_ordering compare_at_coarse_scale(std::int64_t coarse, std::int64_t fine,
+                                             std::size_t scale_difference) noexcept {
+    const auto divisor = kDecimalPowers[scale_difference];
+    if (const auto order = coarse <=> fine / divisor; order != 0) {
+        return order;
     }
-    std::array<char, 20> left_digits{};
-    std::array<char, 20> right_digits{};
-    const auto left_end =
-        std::to_chars(left_digits.data(), left_digits.data() + left_digits.size(), left_value);
-    const auto right_end =
-        std::to_chars(right_digits.data(), right_digits.data() + right_digits.size(), right_value);
-    const auto left_size = static_cast<std::size_t>(left_end.ptr - left_digits.data());
-    const auto right_size = static_cast<std::size_t>(right_end.ptr - right_digits.data());
-    const auto left_exponent = static_cast<int>(left_size) - static_cast<int>(left.scale());
-    const auto right_exponent = static_cast<int>(right_size) - static_cast<int>(right.scale());
-    if (left_exponent != right_exponent) {
-        return left_exponent <=> right_exponent;
-    }
-    const auto width = left_size > right_size ? left_size : right_size;
-    for (std::size_t index = 0; index < width; ++index) {
-        const auto left_digit = index < left_size ? left_digits[index] : '0';
-        const auto right_digit = index < right_size ? right_digits[index] : '0';
-        if (left_digit != right_digit) {
-            return left_digit <=> right_digit;
-        }
-    }
-    return std::strong_ordering::equal;
+    return std::int64_t{0} <=> (fine % divisor);
 }
 
 } // namespace
@@ -157,17 +143,15 @@ std::uint8_t Decimal::scale() const noexcept {
 }
 
 std::strong_ordering Decimal::operator<=>(const Decimal& other) const noexcept {
-    const bool negative = coefficient_ < 0;
-    if (negative != (other.coefficient_ < 0)) {
-        return negative ? std::strong_ordering::less : std::strong_ordering::greater;
+    if (scale_ == other.scale_) {
+        return coefficient_ <=> other.coefficient_;
     }
-    const auto comparison = compare_magnitudes(*this, other);
-    if (!negative) {
-        return comparison;
+    if (scale_ < other.scale_) {
+        return compare_at_coarse_scale(coefficient_, other.coefficient_,
+                                       static_cast<std::size_t>(other.scale_ - scale_));
     }
-    return comparison < 0   ? std::strong_ordering::greater
-           : comparison > 0 ? std::strong_ordering::less
-                            : std::strong_ordering::equal;
+    return 0 <=> compare_at_coarse_scale(other.coefficient_, coefficient_,
+                                         static_cast<std::size_t>(scale_ - other.scale_));
 }
 
 bool Decimal::operator==(const Decimal& other) const noexcept {

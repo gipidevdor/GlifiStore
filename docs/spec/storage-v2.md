@@ -135,8 +135,9 @@ The footer begins at `128+frame_count*16400`:
 
 The total complete WAL length is exactly `160+frame_count*16400`, at most
 `67174560` bytes. No trailing bytes are allowed. A WAL shorter than 128 bytes,
-or a valid bounded bound-to-main header whose declared frame/footer extent is
-incomplete, is uncommitted. A complete invalid header, frame, footer, binding or
+or an admitted header whose declared frame/footer extent is incomplete, is
+uncommitted. A complete header on an incomplete WAL must bind the selected
+checkpoint exactly to its base descriptor. A complete invalid header, frame, footer, binding or
 reconstructed target fails closed and is retained. A complete footer binds the
 checksummed header; each checksummed frame binds its page and image. These checks
 detect accidental damage and do not authenticate adversarial alterations.

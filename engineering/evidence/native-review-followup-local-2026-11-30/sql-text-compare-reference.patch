@@ -1,0 +1,27 @@
+--- a/src/execution/executor.cpp
++++ b/src/execution/executor.cpp
+@@ -354,17 +353,0 @@
+-}
+-
+-std::size_t text_comparison_units(const std::string& left, const std::string& right) noexcept {
+-    constexpr std::size_t kTextBytesPerWorkUnit = 64;
+-    return std::min(left.size(), right.size()) / kTextBytesPerWorkUnit;
+-}
+-
+-int compare_expression_operands(const Value& left, const Value& right, std::size_t* work_budget) {
+-    if (const auto* left_text = std::get_if<std::string>(&left)) {
+-        // Binding admitted a compatible pair and expression evaluation has excluded NULL.
+-        const auto& right_text = std::get<std::string>(right);
+-        if (work_budget) {
+-            consume_work(*work_budget, text_comparison_units(*left_text, right_text));
+-        }
+-        return left_text->compare(right_text);
+-    }
+-    return compare(left, right);
+@@ -575 +558 @@
+-    const int ordering = compare_expression_operands(left, right, context.work_budget);
++    const int ordering = compare(left, right);
+@@ -917 +900,2 @@
+-    const auto text_units = left && right ? text_comparison_units(*left, *right) : 0;
++    constexpr std::size_t kTextBytesPerWorkUnit = 64;
++    const auto text_units = left && right ? std::min(left->size(), right->size()) / kTextBytesPerWorkUnit : 0;

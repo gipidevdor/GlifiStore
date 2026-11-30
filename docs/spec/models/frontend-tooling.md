@@ -108,6 +108,17 @@ edges, malformed arities or concurrent external mutation are not all converted
 into checked syntax errors. No parser/AST equivalence proof follows from the
 presence of the grammar artifact.
 
+### Column nullability composition [I]
+
+After consuming a column's type, the parser tracks whether a nullability
+clause has been seen and whether a primary key has been declared. An explicit
+`NULL` and `PRIMARY KEY` are incompatible. The second of those clauses rejects
+with `syntax`, regardless of their order, before completing a column definition.
+The default nullable state can still be narrowed by `PRIMARY KEY`, and
+`NOT NULL` can accompany `PRIMARY KEY` in either order. Duplicate clauses
+retain their checked syntax errors. The resulting AST can therefore never
+record a primary key with `nullable=true` or mask an explicit nullable clause.
+
 ### Doubled-delimiter decoding
 
 Quote decoding consumes only views from complete lexer-admitted quote tokens.
@@ -273,8 +284,9 @@ The evaluator retains computed temporaries only for their consumer. See the
 work exceeds the budget. COUNT(*) charges its member count at once. The
 [contiguous column count](contiguous-column-count.md) charges two units per
 member at once. GROUP BY and ORDER BY charge each examined key plus a
-conservative TEXT comparison allowance before comparison. Binding,
-copying/materialization and general row-scan overhead are outside the
+conservative TEXT comparison allowance before comparison. Ordinary expression
+comparisons use the same TEXT allowance in addition to their expression charge.
+Binding, copying/materialization and general row-scan overhead are outside the
 accounting model. The counter bounds logical work units.
 **FE-EXEC-3.** Result limits are 100,000 rows, 1,000,000 cells, 10,000 projections and
 64 MiB of the executor's byte-accounting measure, not total heap consumption.

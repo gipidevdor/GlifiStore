@@ -57,3 +57,21 @@ stores a computed result in local scratch, and `evaluate` returns an owning
 result to its callers. The general aggregate evaluator consumes a member step
 before the operand prologue. The [contiguous column count](contiguous-column-count.md)
 refinement charges both steps together for every row of its admitted group.
+
+## TEXT comparison work [I]
+
+With both comparison operands resolved to non-NULL TEXT, charge one additional
+unit for each complete 64 bytes in the shorter operand before examining its byte
+contents. This is the same conservative shared-prefix allowance as grouping and
+ordering. The expression node and operands keep their existing charges. NULL,
+numeric, and BOOLEAN comparisons have no TEXT surcharge. Both operands are
+still evaluated in their existing order, and the TEXT charge is drawn from the
+same statement budget as the other visited expressions and aggregate members.
+
+If the budget cannot cover the allowance, the comparison returns the existing
+`limit` outcome and the statement discards any private output or candidate
+changes. Otherwise the two borrowed strings are compared once by their bytes,
+and each relational operator applies the same ordering sign as scalar
+comparison. Verify equal and unequal long operands, NULL, operand error
+precedence, the aggregate work limit, and late failure before mutation
+publication.

@@ -1,0 +1,3 @@
+text_equal: 495352.7 -> 281224.0 ns; median paired ratio 1.825x; 8/8 selected wins
+text_greater: 491883.1 -> 291911.3 ns; median paired ratio 1.874x; 8/8 selected wins
+bigint_equal: 158043.3 -> 154183.4 ns; median paired ratio 1.006x; 5/8 selected wins

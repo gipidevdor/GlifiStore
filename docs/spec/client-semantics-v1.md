@@ -64,6 +64,9 @@ bounded scan. A binding error leaves the statement unapplied.
 For a typed argument convertible to `std::string_view`, the variadic adapter
 uses that view as TEXT. String lvalues are checked before copying and string
 rvalues can transfer their storage after checking the byte limit.
+Allocation failure during variadic binding returns `limit`. Another exception
+from a user conversion returns `execution` before the statement runs. Earlier
+arguments passed by move can already have transferred their storage.
 
 ## Snapshots and commits
 
@@ -182,14 +185,16 @@ applying OFFSET and FETCH. The candidate caps are 100,000 rows, 1,000,000 cells 
 ORDER BY admit up to 10,000 columns/keys. The parser admits up to 8,192 expression
 nodes and 128 levels in each expression tree. Each grouping and ordering key
 examined during comparison draws from the existing 10-million-unit statement
-work budget. TEXT keys also charge for potential shared-prefix comparisons. Without ORDER BY, skipped
+work budget. TEXT comparisons in expressions, grouping and ordering also charge
+for potential shared-prefix comparisons. Without ORDER BY, skipped
 projections and the unvisited plain-SELECT suffix are not evaluated. See the
 [ordering model](models/select-ordering.md) and
 [paging model](models/frontend-tooling.md#select-result-window-contract-i).
 
 Types initially include BIGINT/INTEGER, DOUBLE/REAL, TEXT/VARCHAR and BOOLEAN.
 NULL is a distinct value with SQL-style three-valued expression semantics where
-implemented. Primary keys are non-null and unique. Unsupported SQL must fail
+implemented. Primary keys are non-null and unique. Explicit `NULL` conflicts
+with `PRIMARY KEY` in either declaration order. Unsupported SQL must fail
 explicitly rather than being partially executed or silently reinterpreted. Exact
 DECIMAL, DATE/TIMESTAMP, joins, subqueries, foreign keys, window functions and a full
 SQL compatibility claim are deferred.

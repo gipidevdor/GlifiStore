@@ -3,7 +3,7 @@
 Apple M4 arm64, macOS 27.2.1 (26B131), SDK 27.2 and Apple Clang 21.0.0.
 Native benchmarks use C++23 Release with standard architecture flags. The
 reference source is commit `0d7c5285f4c79ed12c1c2216e08e3dd48d54d3a6`.
-[Source hashes](SOURCE_SHA256SUMS)
+[Source hashes](SOURCE_SHA256SUMS) · [Archived raw observations](https://github.com/gipidevdor/GlifiStore/tree/0b6a659c9614f51eff57c95730cad2f5909dad1f/engineering/evidence/macos-neon-branchless-local-2026-11-30)
 
 ## Packed BIGINT ranges
 
@@ -29,7 +29,7 @@ The 17-, 67- and 256-row fixtures cover dense, 80% valid and mostly NULL
 inputs. NEON won 215 of 216 comparisons over those shapes. The five-row
 controls use scalar selection and show a 0.4–3.5 ns absolute median overhead
 alongside the new admission check. These are standalone block selections.
-[Paired observations](column-delta-paired.csv) · [Instructions](column-assembly.log)
+[Paired observations](https://github.com/gipidevdor/GlifiStore/blob/0b6a659c9614f51eff57c95730cad2f5909dad1f/engineering/evidence/macos-neon-branchless-local-2026-11-30/column-delta-paired.csv) · [Instructions](column-assembly.log)
 
 To reproduce the selected route, configure Release with
 `GLIFISTORE_BENCHMARKS=ON`, build `glifistore_column_delta_selection_benchmark`
@@ -48,7 +48,7 @@ doubled text went from 26.78 to 15.34 µs, with a 1.85× median paired speedup
 and eight wins in eight pairs. Disassembly shows NEON `cmeq` in the delimiter
 count and `cinc` in the writing loop. Short and undoubled controls were near
 parity. Tests compare exact decoded bytes including NUL and high bytes.
-[Parser observations](cpu-parse.csv) · [Instructions](cpu-unquote-assembly.log)
+[Parser observations](https://github.com/gipidevdor/GlifiStore/blob/0b6a659c9614f51eff57c95730cad2f5909dad1f/engineering/evidence/macos-neon-branchless-local-2026-11-30/cpu-parse.csv) · [Instructions](cpu-unquote-assembly.log)
 
 `ORDER BY` binds large lists through a sorted ordinal index. The default
 uses it from 256 projected names and 32 ordering keys. At 10,000 projected
@@ -56,7 +56,7 @@ names and 10,000 keys, median end-to-end execution fell from 285.8 to 3.62 ms
 with exact rows. At 10,000 names and 32 keys the median paired gain was 1.19×.
 Small-list cases verify the linear route. Tests cover repeated keys, missing
 names, ambiguous aliases and their statement-order diagnostics.
-[Binding observations](cpu-order-bind.csv) · [Comparison setup](cpu-sql-reproduction.txt)
+[Binding observations](https://github.com/gipidevdor/GlifiStore/blob/0b6a659c9614f51eff57c95730cad2f5909dad1f/engineering/evidence/macos-neon-branchless-local-2026-11-30/cpu-order-bind.csv) · [Comparison setup](cpu-sql-reproduction.txt)
 
 ## Index routing, page checks and pager admission
 
@@ -69,7 +69,7 @@ pairs favored the selected route. Mixed variable-width controls were near
 parity. Validation of a 16 KiB page with 16 records dropped from 4.40 µs to
 0.244 µs when the checker reused NEON for canonical padding. The paired
 probe verifies exact results on all 43 shapes.
-[Storage observations](storage-routing.csv) · [Summary](storage-routing-summary.json) · [Instructions](storage-routes-arm64.asm)
+[Storage observations](https://github.com/gipidevdor/GlifiStore/blob/0b6a659c9614f51eff57c95730cad2f5909dad1f/engineering/evidence/macos-neon-branchless-local-2026-11-30/storage-routing.csv) · [Summary](https://github.com/gipidevdor/GlifiStore/blob/0b6a659c9614f51eff57c95730cad2f5909dad1f/engineering/evidence/macos-neon-branchless-local-2026-11-30/storage-routing-summary.json) · [Instructions](storage-routes-arm64.asm)
 
 An injected directory sync failure used to leave a visible pager that its
 next opener could admit without retrying the request. Both create and
@@ -89,7 +89,7 @@ threshold pair, preparation plus the first call rose from 289.6 to 319.3 µs.
 The mode is a private prepared experiment, with its caller selecting the
 batching policy. The 4,320 scored observations check both tilings against
 exact counts and include dense, sparse and empty inputs.
-[Observations](metal-prepared-paired.csv) · [Summary](metal-prepared-summary.json) · [Comparison setup](metal-prepared-reproduction.txt)
+[Observations](https://github.com/gipidevdor/GlifiStore/blob/0b6a659c9614f51eff57c95730cad2f5909dad1f/engineering/evidence/macos-neon-branchless-local-2026-11-30/metal-prepared-paired.csv) · [Summary](https://github.com/gipidevdor/GlifiStore/blob/0b6a659c9614f51eff57c95730cad2f5909dad1f/engineering/evidence/macos-neon-branchless-local-2026-11-30/metal-prepared-summary.json) · [Comparison setup](metal-prepared-reproduction.txt)
 
 ## Verification
 

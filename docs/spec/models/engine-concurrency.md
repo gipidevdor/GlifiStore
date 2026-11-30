@@ -187,6 +187,16 @@ string rvalue may transfer its buffer after size admission. A string lvalue or
 text view checks the byte limit before copying and preserves embedded zero bytes.
 Verify both public adapters with overlapping conversions and exact boundary input.
 
+The `Binding` state owns the temporary vector and evaluates user conversions on
+the caller thread. If a conversion or allocation raises `std::bad_alloc`,
+discard the vector and return `limit`. Any other exception from conversion
+returns `execution`. In either case no database evaluation starts and there
+is no change to the transaction's observations or private writes. Transfers
+from earlier rvalue arguments may already have taken effect. As elsewhere,
+construction of the returned diagnostic may itself allocate. Verify both
+public adapters with throwing view conversions and check that private and
+published data retain their exact values.
+
 ### Commit transitions and ordering
 
 Commit has transient phases `Checking`, `Encoding`, `Preparing`, `Persisting`

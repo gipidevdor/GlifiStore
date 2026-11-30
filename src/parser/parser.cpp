@@ -186,6 +186,9 @@ class Parser {
                     if (column.primary_key) {
                         fail("duplicate PRIMARY KEY clause");
                     }
+                    if (has_nullability && column.nullable) {
+                        fail("PRIMARY KEY cannot be nullable");
+                    }
                     column.primary_key = true;
                     column.nullable = false;
                 } else {

@@ -22,6 +22,7 @@ using glifistore::Value;
 using glifistore::platform::BigintOrdering;
 using glifistore::platform::kMaxMetalBigintOrderRows;
 using glifistore::platform::MetalBigintOrder;
+using glifistore::platform::MetalBigintOrderPlacement;
 
 constexpr auto kSentinel = std::numeric_limits<std::uint32_t>::max();
 constexpr auto kMinimum = std::numeric_limits<std::int64_t>::min();
@@ -72,6 +73,42 @@ void exact_orders(MetalBigintOrder& native) {
     require(desc && output == descending, "descending with nulls first and stable duplicate order");
 }
 
+void automatic_orders() {
+    auto native = MetalBigintOrder::open();
+    require(native.has_value(), "automatic control opens on an admitted device");
+    const std::array<Value, 5> numbers{kMinimum, std::int64_t{-1}, std::int64_t{-1}, std::int64_t{0},
+                                       kMaximum};
+    constexpr std::array<std::uint32_t, 7> identity{0, 1, 2, 3, 4, 5, 6};
+    for (const bool descending : {false, true}) {
+        for (const bool nulls_first : {false, true}) {
+            std::array<Value, 7> input{};
+            auto non_null = std::span{input}.subspan(nulls_first ? 2U : 0U, numbers.size());
+            std::ranges::copy(numbers, non_null.begin());
+            if (descending) {
+                std::ranges::reverse(non_null);
+            }
+            std::array<std::uint32_t, 7> output{};
+            const auto result = native->order(input, {descending, nulls_first}, output);
+            require(result && output == identity && result->submit_and_wait.count() == 0 &&
+                        result->gpu.count() == 0,
+                    "already ordered rows keep stable ordinals and skip submission");
+            input.back() = true;
+            output.fill(kSentinel);
+            const auto invalid = native->order(input, {descending, nulls_first}, output);
+            require(!invalid && invalid.error().offset == input.size() - 1 &&
+                        std::ranges::all_of(output, [](auto value) { return value == kSentinel; }),
+                    "an invalid late tag preserves automatic output");
+        }
+    }
+    const std::array<Value, 5> late_inversion{kMinimum, std::int64_t{0}, std::int64_t{2}, kMaximum,
+                                              std::int64_t{-1}};
+    constexpr std::array<std::uint32_t, 5> sorted{0, 4, 1, 2, 3};
+    std::array<std::uint32_t, 5> output{};
+    const auto result = native->order(late_inversion, {}, output);
+    require(result && output == sorted && result->submit_and_wait.count() > 0,
+            "an inversion at the last row dispatches with all keys present");
+}
+
 void sizes_and_distributions(MetalBigintOrder& native) {
     constexpr std::array<std::size_t, 10> sizes{1,    31,   511,  512,    513,
                                                 1023, 1024, 1025, 65'537, kMaxMetalBigintOrderRows};
@@ -117,7 +154,9 @@ void sizes_and_distributions(MetalBigintOrder& native) {
 
 int main() {
     try {
-        auto native = MetalBigintOrder::open();
+        const auto unknown = MetalBigintOrder::open(static_cast<MetalBigintOrderPlacement>(-1));
+        require(!unknown && unknown.error().code == ErrorCode::invalid_argument, "unknown placement rejects");
+        auto native = MetalBigintOrder::open(MetalBigintOrderPlacement::gpu_only);
         if (!native) {
             std::cerr << native.error().message << '\n';
             return native.error().code == ErrorCode::unsupported ? 77 : 1;
@@ -125,7 +164,8 @@ int main() {
         errors_and_moves(*native);
         exact_orders(*native);
         sizes_and_distributions(*native);
-        std::cout << "Metal BIGINT order passed 42 native dispatch cases and checked rejection\n";
+        automatic_orders();
+        std::cout << "Metal BIGINT order passed 42 GPU cases and automatic identity/rejection checks\n";
         return 0;
     } catch (const std::exception& failure) {
         std::cerr << failure.what() << '\n';

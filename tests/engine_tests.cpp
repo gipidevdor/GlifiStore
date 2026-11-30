@@ -1128,6 +1128,42 @@ void filtered_bigint_select_windows() {
             "zero FETCH returns before evaluating projection and predicate values");
 }
 
+void text_predicate_comparison_budget() {
+    using namespace glifistore;
+    auto db = take(Database::open(":memory:", DatabaseOptions{.max_workers = 1}));
+    take(db.execute("CREATE TABLE text_comparison (a TEXT, b TEXT) STORAGE ROW"));
+    constexpr std::size_t row_count = 96;
+    constexpr std::size_t text_bytes = 64 * 1024;
+    std::string insert = "INSERT INTO text_comparison VALUES (?, ?)";
+    for (std::size_t row = 1; row < row_count; ++row) {
+        insert += ", (?, ?)";
+    }
+    {
+        const std::vector<Value> arguments(row_count * 2, Value{std::string(text_bytes, 'a')});
+        take(db.execute(insert, std::span<const Value>{arguments}));
+    }
+    std::string predicate = "a = b";
+    for (std::size_t index = 1; index < 100; ++index) {
+        predicate += " AND a = b";
+    }
+    const std::vector<Value> count{static_cast<std::int64_t>(row_count)};
+    const auto admitted = take(db.query("SELECT COUNT(*) FROM text_comparison WHERE " + predicate));
+    require(admitted.rows.front().values == count, "admitted long TEXT comparisons preserve equality");
+    predicate += " AND a = b AND a = b";
+    const auto exhausted = db.query("SELECT COUNT(*) FROM text_comparison WHERE " + predicate);
+    require(!exhausted && exhausted.error().code == ErrorCode::limit &&
+                exhausted.error().message == "statement exceeds 10 million execution steps",
+            "TEXT predicates charge the potential prefix to the statement budget");
+    auto writer = take(db.begin_transaction());
+    const auto denied = writer.execute("DELETE FROM text_comparison WHERE " + predicate);
+    require(!denied && denied.error().code == ErrorCode::limit &&
+                take(writer.query("SELECT COUNT(*) FROM text_comparison")).rows.front().values == count,
+            "late TEXT budget failure preserves the transaction's rows");
+    const auto null = take(db.query("SELECT COUNT(*) FROM text_comparison WHERE a = NULL"));
+    require(null.rows.front().values == std::vector<Value>{std::int64_t{0}},
+            "NULL comparisons produce no matching rows");
+}
+
 } // namespace
 
 int main() {
@@ -1153,6 +1189,7 @@ int main() {
         pruned_where_work_budget();
         filtered_bigint_count();
         filtered_bigint_select_windows();
+        text_predicate_comparison_budget();
         std::cout << "engine tests passed\n";
         return 0;
     } catch (const std::exception& error) {

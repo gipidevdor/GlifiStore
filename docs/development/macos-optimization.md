@@ -119,6 +119,12 @@ from 323 to 79 µs for the 100,000-row, 25%-valid fixture with an open context.
 The short one-byte filter and single-pass v3 frame assembly also have exact
 paired measurements. [Native review iteration](../../engineering/evidence/native-review-iteration-local-2026-11-30/README.md)
 
+The experimental Metal ordering context can complete an already ordered batch
+with the identity permutation after validating every key. Its GPU-only mode
+preserves the comparison route. On Apple M4 the 100,000-row ordered fixture
+fell from 2.68 to 0.195 ms. `Decimal` comparison also uses an exact integer
+path in scalar and mixed-scale cases. [Follow-up measurements](../../engineering/evidence/native-review-followup-local-2026-11-30/README.md)
+
 Build the experiments on a native Mac.
 
 ```sh

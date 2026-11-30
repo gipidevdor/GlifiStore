@@ -1,0 +1,9 @@
+Apple M4 arm64, APFS, native Release C++23, Apple Clang 21.0.0
+Fixture: 16 MiB less 31 bytes, two redo frames, partial final page.
+Eight process blocks in counterbalanced order. Per-process warmups omitted.
+Reconstruction rejects an incorrect target CRC before syncing.
+Durable replay checks the generation, selected frames, canonical padding and retired WAL.
+
+scenario                 samples/arm  reference median ms  selected median ms
+reconstruction_reject             32                6.334               6.217
+durable_replay                    12               23.377              22.512

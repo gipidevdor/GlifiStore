@@ -284,19 +284,41 @@ void complete_wal_recovery_and_idempotence(const Scratch& scratch) {
 
 void incomplete_wal_is_uncommitted(const Scratch& scratch) {
     const auto path = scratch.path("incomplete");
-    auto database = take(SnapshotFile::open(path));
-    success(database->commit(bytes("old"), 1));
-    database.reset();
-    auto wal = make_wal(read_file(path), 2, bytes("new"));
-    wal.resize(65);
-    write_file(wal_path(path), wal);
-    database = take(SnapshotFile::open(path));
-    require(take(database->read()).payload == bytes("old"), "WAL without commit marker is ignored");
-    require(std::filesystem::file_size(wal_path(path)) == 0, "uncommitted WAL is cleared");
-    database.reset();
-    write_file(wal_path(path), bytes("short header"));
-    database = take(SnapshotFile::open(path));
-    require(take(database->read()).generation == 1, "partial WAL header preserves checkpoint");
+    take(SnapshotFile::open(path)).reset();
+    const auto initial = read_file(path);
+    {
+        auto database = take(SnapshotFile::open(path));
+        success(database->commit(bytes("old"), 1));
+    }
+    const auto checkpoint = read_file(path);
+    const auto next = make_wal(checkpoint, 2, bytes("new"));
+    for (const auto length : {std::size_t{65}, kWalHeaderBytes, kWalHeaderBytes + 1, next.size() - 1}) {
+        write_file(wal_path(path), std::span{next}.first(length));
+        auto database = take(SnapshotFile::open(path));
+        const auto snapshot = take(database->read());
+        database.reset();
+        require(snapshot.generation == 1 && snapshot.payload == bytes("old"),
+                "an admitted incomplete WAL preserves the checkpoint");
+        require(read_file(path) == checkpoint && read_file(wal_path(path)).empty(),
+                "retiring an admitted incomplete WAL leaves the main file intact");
+    }
+
+    auto different_crc = next;
+    store(different_crc, 48, load(different_crc, 48, 4) ^ 1U, 4);
+    reseal_wal(different_crc);
+    // The old WAL descriptor's target is the current checkpoint, but its
+    // base is not. Only complete WAL recovery can admit the target root.
+    const auto previous = make_wal(initial, 1, bytes("old"));
+    const std::array<std::span<const std::byte>, 2> unbound{previous, different_crc};
+    for (const auto wal : unbound) {
+        const auto prefix = wal.first(kWalHeaderBytes + 1);
+        write_file(wal_path(path), prefix);
+        const auto rejected = SnapshotFile::open(path);
+        require(!rejected && rejected.error().code == ErrorCode::corruption,
+                "incomplete WAL needs the selected base descriptor");
+        require(read_file(path) == checkpoint && std::ranges::equal(read_file(wal_path(path)), prefix),
+                "inconsistent incomplete WAL leaves both files intact");
+    }
 }
 
 void damaged_complete_wal_fails_closed(const Scratch& scratch) {
@@ -730,6 +752,45 @@ void reconstruct_before_replay_and_old_crc(const Scratch& scratch) {
             "same-target descriptor replays sparse frames idempotently");
 }
 
+void reconstruct_unframed_runs_and_partial_padding(const Scratch& scratch) {
+    const auto path = scratch.path("unframed-runs");
+    std::vector<std::byte> base(7 * kPageBytes + 37);
+    for (std::size_t index = 0; index < base.size(); ++index) {
+        base[index] = static_cast<std::byte>((index / 73) % 251);
+    }
+    {
+        auto database = take(SnapshotFile::open(path));
+        success(database->commit(base, 1));
+    }
+    const auto checkpoint = read_file(path);
+    auto target = base;
+    target[2 * kPageBytes + 3] ^= std::byte{1};
+    target[5 * kPageBytes + 11] ^= std::byte{1};
+    const auto archive = select_frames(make_wal(checkpoint, 2, target), {2, 5});
+
+    auto damaged = checkpoint;
+    damaged.back() = std::byte{1};
+    write_file(path, damaged);
+    write_file(wal_path(path), archive);
+    const auto rejected = SnapshotFile::open(path);
+    require(!rejected && rejected.error().code == ErrorCode::corruption && read_file(path) == damaged &&
+                read_file(wal_path(path)) == archive,
+            "invalid unframed final padding is rejected before replay");
+
+    write_file(path, checkpoint);
+    auto database = take(SnapshotFile::open(path));
+    const auto recovered = take(database->read());
+    database.reset();
+    require(recovered.payload == target && recovered.generation == 2 && read_file(wal_path(path)).empty(),
+            "base gaps around both frames reconstruct the exact payload with a partial final page");
+    const auto result = read_file(path);
+    const auto logical = std::span{result}.subspan(2 * kPageBytes, target.size());
+    require(std::ranges::equal(logical, target) &&
+                std::ranges::all_of(std::span{result}.subspan(2 * kPageBytes + target.size()),
+                                    [](auto byte) { return byte == std::byte{}; }),
+            "replayed logical bytes and full final padding remain canonical");
+}
+
 void invalid_sparse_wal_never_mutates_main(const Scratch& scratch) {
     const auto path = scratch.path("sparse-wal-validation");
     std::vector<std::byte> base(3 * kPageBytes, std::byte{0x45});
@@ -882,6 +943,7 @@ int main() {
         fixed_commit_matches_full_payload(scratch);
         page_images_match_full_payload(scratch);
         reconstruct_before_replay_and_old_crc(scratch);
+        reconstruct_unframed_runs_and_partial_padding(scratch);
         invalid_sparse_wal_never_mutates_main(scratch);
         current_root_admission_preserves_user_files(scratch);
         std::cout << "storage tests passed\n";

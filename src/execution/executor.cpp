@@ -353,6 +353,23 @@ void consume_work(std::size_t& budget, std::size_t units) {
     budget -= units;
 }
 
+std::size_t text_comparison_units(const std::string& left, const std::string& right) noexcept {
+    constexpr std::size_t kTextBytesPerWorkUnit = 64;
+    return std::min(left.size(), right.size()) / kTextBytesPerWorkUnit;
+}
+
+int compare_expression_operands(const Value& left, const Value& right, std::size_t* work_budget) {
+    if (const auto* left_text = std::get_if<std::string>(&left)) {
+        // Binding admitted a compatible pair and expression evaluation has excluded NULL.
+        const auto& right_text = std::get<std::string>(right);
+        if (work_budget) {
+            consume_work(*work_budget, text_comparison_units(*left_text, right_text));
+        }
+        return left_text->compare(right_text);
+    }
+    return compare(left, right);
+}
+
 void consume_work(const Evaluation& context) {
     if (context.work_budget) {
         consume_work(*context.work_budget, 1);
@@ -555,7 +572,7 @@ Value evaluate_node(const sql::Expression& node, const Evaluation& context, std:
         validate_value(result);
         return result;
     }
-    const int ordering = compare(left, right);
+    const int ordering = compare_expression_operands(left, right, context.work_budget);
     if (node.name == "=") {
         return ordering == 0;
     }
@@ -897,8 +914,7 @@ std::vector<BoundSortKey> bind_sort_keys(std::span<const sql::SortKey> keys,
 }
 
 void charge_key_comparison(std::size_t& work_budget, const std::string* left, const std::string* right) {
-    constexpr std::size_t kTextBytesPerWorkUnit = 64;
-    const auto text_units = left && right ? std::min(left->size(), right->size()) / kTextBytesPerWorkUnit : 0;
+    const auto text_units = left && right ? text_comparison_units(*left, *right) : 0;
     consume_work(work_budget, 1 + text_units);
 }
 

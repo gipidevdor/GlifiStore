@@ -400,6 +400,23 @@ other independent scalar copies or owning strings previously returned by formatt
   resource behavior and integration with SQL types. These standalone scalar
   classes do not establish runtime DECIMAL/DATE/TIMESTAMP SQL support by themselves.
 
+### Exact Decimal comparison by scale
+
+Status [I] refinement for two `Valid` Decimal operands. Equal scales
+compare the signed coefficients directly. For a coarser coefficient `c`, finer
+coefficient `f` and positive `d = 10^(fine_scale - coarse_scale)`, write
+`f = d*q + r` using truncation toward zero. If `c` differs from `q`, their
+ordering is decisive because `abs(r) < d`. If `c = q`, compare zero with the
+signed remainder. Reverse the order when the finer operand is on the left.
+
+The scale difference is in `1..18` on the unequal-scale path, so the table
+of powers and both signed operands fit 64 bits. The divisor is positive and
+the quotient and remainder cannot overflow. No ownership, representation,
+construction or formatting transition changes. Comparison returns its exact
+ordering without allocation or formatting. Verify all scale pairs against a
+decimal-digit oracle, including signed values, zero, ties and an adjacent
+remainder. Native paired timings cover same-scale, mixed-scale and tied inputs.
+
 ## Non-owning column and selection views
 
 **[I] Source:** [vector views](../../../include/glifistore/vector.hpp).

@@ -8,7 +8,8 @@
   [ADR 0016](../../adr/0016-fixed-width-v2-point-update.md),
   [ADR 0017](../../adr/0017-v2-main-sync-coalescing.md),
   [ADR 0025](../../adr/0025-v2-wal-namespace-admission.md),
-  [ADR 0027](../../adr/0027-exclusive-wal-handles.md)
+  [ADR 0027](../../adr/0027-exclusive-wal-handles.md),
+  [ADR 0028](../../adr/0028-v2-incomplete-wal-binding.md)
 - Representation: [container v2](../storage-v2.md)
 - Composition: [operational models](../operational-model-v1.md),
   [native VFS](storage-foundation.md#native-file-and-vfs),
@@ -171,6 +172,43 @@ zero. Header, each bound page/image and
 commit footer have independently checked checksums and reserved fields. Exact
 declared length is required for a complete transaction; trailing bytes reject.
 
+## Incomplete header admission
+
+An incomplete body following a checked header is classified under the main
+and WAL ownership claims. If the header's base descriptor matches the
+selected root, validate the selected checkpoint extent, logical checksum and
+padding before retiring the incomplete suffix. A mismatch gives `corruption`
+and preserves both byte streams. The single-commit model reaches the base
+root here because main application follows a complete, synchronized WAL.
+A shorter prefix cannot provide a descriptor and retains the existing
+checkpoint guard. Complete WAL recovery still accepts either its base or
+target when the reconstructed target verifies.
+
+The refinement witness starts with the same database identity across
+generations and retains an incomplete WAL whose target is the selected
+checkpoint. It also independently changes a same-generation base CRC and
+recomputes the header checksum. Both inconsistent pairs must fail before
+truncation, while a matching incomplete header and a short prefix retire.
+
+## Contiguous reconstruction reads
+
+In `reconstructing`, validate and overlay the sorted after-images first.
+The gaps between framed ordinals partition the unchanged target pages. For
+each nonempty gap, its exclusive end must fit the base page count and the
+observed main extent. Then read its logical bytes directly into its disjoint
+range in the private target. If a gap includes a partial final target page,
+read and check its zero padding separately. A checkpoint also checks only
+its final padding after validating the full logical checksum.
+
+The bounds remain those of the same target and base descriptors. If a read
+or padding check fails, discard the private target and retain both files.
+The full reconstructed-target checksum and synchronization still precede
+any replay write. Each unchanged logical byte is read once, and at most one
+padding suffix is read. Each nonempty gap needs one logical transfer in the
+VFS; there is no frame bitmap or page-sized copy for that gap. Tests compare
+exact visible bytes for separated gaps and a partial final page, and verify
+that bad unframed padding fails without touching the WAL or main file.
+
 ## Guarded transitions
 
 ### Main sync coalescing [I]
@@ -229,7 +267,7 @@ durability qualification boundary.
 | unopened -> rejected | Existing main has invalid size, no valid v2 root, or two valid but conflicting roots. Return `corruption` before opening the WAL and preserve both files. Earlier native path, lock, size and read errors retain their visible outcomes. |
 | binding_wal -> classifying | Open the sidecar. Synchronize it if newly created. Request parent directory synchronization regardless of whether the name existed. Advance only on success. |
 | binding_wal -> rejected | Return the native binding error before recovery writes, without an owner. An empty name created during this open can remain visible. |
-| classifying -> healthy | Classify the WAL before checking the selected root's payload. With empty/incomplete WAL, validate selected logical payload extent, complete CRC and final padding; then retire incomplete bytes if needed. Cache this snapshot. |
+| classifying -> healthy | Classify the WAL before checking the selected root's payload. With a complete header and incomplete body, require that its base matches the selected root. With an empty or admitted incomplete WAL, validate selected logical payload extent, complete CRC and final padding; then retire incomplete bytes if needed. Cache this snapshot. |
 | classifying -> reconstructing | A complete WAL validates in full and binds the database identity. Selected root exactly matches its base or target descriptor. Do not require the selected old payload CRC or extent before overlay. Allocate bounded target and overlay all validated after-images on unchanged main bytes. |
 | reconstructing -> syncing_replay_wal -> replaying | Every required new page is framed, all unframed target bytes exist in main, target final padding is canonical and complete target CRC matches. The predicted extent after all framed writes is page aligned. Sync the complete validated WAL before any main writes. |
 | replaying -> publishing -> retiring -> healthy | Apply every framed image idempotently. Write the first target root and sync main together with its changed data. Write and sync its peer, then resize WAL to zero and sync it. Cache the complete target. Repeating open/recovery has the same target outcome. |
