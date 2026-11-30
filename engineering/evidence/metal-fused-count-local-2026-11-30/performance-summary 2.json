@@ -1,0 +1,4621 @@
+{
+  "time_unit": "nanoseconds",
+  "statistic": "median of complete per-trial costs",
+  "native_processes": 3,
+  "verified_batch_observations": 3600,
+  "metal_setup_ns": [
+    62669416,
+    54511541,
+    55918375
+  ],
+  "fixtures": [
+    {
+      "rows": 1024,
+      "nullable": false,
+      "thresholds": 1,
+      "valid_pairs": 1024,
+      "tagged_input_bytes": 65536,
+      "packed_input_bytes": 16384,
+      "samples_per_backend": 30,
+      "medians": {
+        "cpu_index": {
+          "tagged_pack_ns": 7083.0,
+          "typed_prepare_ns": 458.5,
+          "index_build_ns": 62729.0,
+          "prepared_bytes": 98304.0,
+          "warm_batch_ns": 105.47
+        },
+        "cpu_packed_scan": {
+          "tagged_pack_ns": 7083.0,
+          "typed_prepare_ns": 458.5,
+          "index_build_ns": 0.0,
+          "prepared_bytes": 16384.0,
+          "warm_batch_ns": 305.33
+        },
+        "cpu_tagged_scan": {
+          "tagged_pack_ns": 0.0,
+          "typed_prepare_ns": 0.0,
+          "index_build_ns": 0.0,
+          "prepared_bytes": 0.0,
+          "warm_batch_ns": 1500.0
+        },
+        "cpu_typed_scan": {
+          "tagged_pack_ns": 7083.0,
+          "typed_prepare_ns": 0.0,
+          "index_build_ns": 0.0,
+          "prepared_bytes": 0.0,
+          "warm_batch_ns": 305.67
+        },
+        "metal": {
+          "tagged_pack_ns": 7083.0,
+          "typed_prepare_ns": 667.0,
+          "index_build_ns": 0.0,
+          "prepared_bytes": 1663192.0,
+          "warm_batch_ns": 237021.0
+        }
+      },
+      "lifecycle": [
+        {
+          "input": "typed",
+          "batches_per_preparation": 1,
+          "metal_open_context_ns": 237771.0,
+          "metal_fresh_context_ns": 56139166.5,
+          "best_cpu": "cpu_typed_scan",
+          "best_cpu_ns": 305.67,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "typed",
+          "batches_per_preparation": 2,
+          "metal_open_context_ns": 474792.0,
+          "metal_fresh_context_ns": 56359104.0,
+          "best_cpu": "cpu_typed_scan",
+          "best_cpu_ns": 611.33,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "typed",
+          "batches_per_preparation": 4,
+          "metal_open_context_ns": 948834.0,
+          "metal_fresh_context_ns": 56834667.0,
+          "best_cpu": "cpu_typed_scan",
+          "best_cpu_ns": 1222.67,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "typed",
+          "batches_per_preparation": 8,
+          "metal_open_context_ns": 1896918.0,
+          "metal_fresh_context_ns": 57805251.0,
+          "best_cpu": "cpu_typed_scan",
+          "best_cpu_ns": 2445.33,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "typed",
+          "batches_per_preparation": 16,
+          "metal_open_context_ns": 3793086.0,
+          "metal_fresh_context_ns": 59711461.0,
+          "best_cpu": "cpu_typed_scan",
+          "best_cpu_ns": 4890.67,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "typed",
+          "batches_per_preparation": 32,
+          "metal_open_context_ns": 7585422.0,
+          "metal_fresh_context_ns": 63503797.0,
+          "best_cpu": "cpu_typed_scan",
+          "best_cpu_ns": 9781.33,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "typed",
+          "batches_per_preparation": 64,
+          "metal_open_context_ns": 15170094.0,
+          "metal_fresh_context_ns": 71088469.0,
+          "best_cpu": "cpu_typed_scan",
+          "best_cpu_ns": 19562.67,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "typed",
+          "batches_per_preparation": 128,
+          "metal_open_context_ns": 30339438.0,
+          "metal_fresh_context_ns": 86257813.0,
+          "best_cpu": "cpu_typed_scan",
+          "best_cpu_ns": 39125.33,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "tagged",
+          "batches_per_preparation": 1,
+          "metal_open_context_ns": 244791.5,
+          "metal_fresh_context_ns": 56146333.5,
+          "best_cpu": "cpu_tagged_scan",
+          "best_cpu_ns": 1500.0,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "tagged",
+          "batches_per_preparation": 2,
+          "metal_open_context_ns": 481812.5,
+          "metal_fresh_context_ns": 56366271.0,
+          "best_cpu": "cpu_tagged_scan",
+          "best_cpu_ns": 3000.0,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "tagged",
+          "batches_per_preparation": 4,
+          "metal_open_context_ns": 955854.5,
+          "metal_fresh_context_ns": 56841813.0,
+          "best_cpu": "cpu_tagged_scan",
+          "best_cpu_ns": 6000.0,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "tagged",
+          "batches_per_preparation": 8,
+          "metal_open_context_ns": 1903938.5,
+          "metal_fresh_context_ns": 57812251.0,
+          "best_cpu": "cpu_typed_scan",
+          "best_cpu_ns": 9527.0,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "tagged",
+          "batches_per_preparation": 16,
+          "metal_open_context_ns": 3800106.5,
+          "metal_fresh_context_ns": 59718481.5,
+          "best_cpu": "cpu_typed_scan",
+          "best_cpu_ns": 11973.67,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "tagged",
+          "batches_per_preparation": 32,
+          "metal_open_context_ns": 7592442.5,
+          "metal_fresh_context_ns": 63510817.5,
+          "best_cpu": "cpu_typed_scan",
+          "best_cpu_ns": 16864.33,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "tagged",
+          "batches_per_preparation": 64,
+          "metal_open_context_ns": 15177114.5,
+          "metal_fresh_context_ns": 71095489.5,
+          "best_cpu": "cpu_typed_scan",
+          "best_cpu_ns": 26645.67,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "tagged",
+          "batches_per_preparation": 128,
+          "metal_open_context_ns": 30346458.5,
+          "metal_fresh_context_ns": 86264833.5,
+          "best_cpu": "cpu_typed_scan",
+          "best_cpu_ns": 46208.33,
+          "metal_open_context_paired_wins": 0
+        }
+      ]
+    },
+    {
+      "rows": 1024,
+      "nullable": false,
+      "thresholds": 8,
+      "valid_pairs": 1024,
+      "tagged_input_bytes": 65536,
+      "packed_input_bytes": 16384,
+      "samples_per_backend": 30,
+      "medians": {
+        "cpu_index": {
+          "tagged_pack_ns": 7083.0,
+          "typed_prepare_ns": 458.5,
+          "index_build_ns": 62729.0,
+          "prepared_bytes": 98304.0,
+          "warm_batch_ns": 711.59
+        },
+        "cpu_packed_scan": {
+          "tagged_pack_ns": 7083.0,
+          "typed_prepare_ns": 458.5,
+          "index_build_ns": 0.0,
+          "prepared_bytes": 16384.0,
+          "warm_batch_ns": 2020.83
+        },
+        "cpu_tagged_scan": {
+          "tagged_pack_ns": 0.0,
+          "typed_prepare_ns": 0.0,
+          "index_build_ns": 0.0,
+          "prepared_bytes": 0.0,
+          "warm_batch_ns": 10041.5
+        },
+        "cpu_typed_scan": {
+          "tagged_pack_ns": 7083.0,
+          "typed_prepare_ns": 0.0,
+          "index_build_ns": 0.0,
+          "prepared_bytes": 0.0,
+          "warm_batch_ns": 2027.67
+        },
+        "metal": {
+          "tagged_pack_ns": 7083.0,
+          "typed_prepare_ns": 667.0,
+          "index_build_ns": 0.0,
+          "prepared_bytes": 1663192.0,
+          "warm_batch_ns": 227541.5
+        }
+      },
+      "lifecycle": [
+        {
+          "input": "typed",
+          "batches_per_preparation": 1,
+          "metal_open_context_ns": 228375.0,
+          "metal_fresh_context_ns": 56136749.5,
+          "best_cpu": "cpu_typed_scan",
+          "best_cpu_ns": 2027.67,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "typed",
+          "batches_per_preparation": 2,
+          "metal_open_context_ns": 455916.5,
+          "metal_fresh_context_ns": 56354353.5,
+          "best_cpu": "cpu_typed_scan",
+          "best_cpu_ns": 4055.33,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "typed",
+          "batches_per_preparation": 4,
+          "metal_open_context_ns": 910999.5,
+          "metal_fresh_context_ns": 56789561.5,
+          "best_cpu": "cpu_typed_scan",
+          "best_cpu_ns": 8110.67,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "typed",
+          "batches_per_preparation": 8,
+          "metal_open_context_ns": 1821165.5,
+          "metal_fresh_context_ns": 57696977.5,
+          "best_cpu": "cpu_typed_scan",
+          "best_cpu_ns": 16221.33,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "typed",
+          "batches_per_preparation": 16,
+          "metal_open_context_ns": 3641497.5,
+          "metal_fresh_context_ns": 59559872.5,
+          "best_cpu": "cpu_typed_scan",
+          "best_cpu_ns": 32442.67,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "typed",
+          "batches_per_preparation": 32,
+          "metal_open_context_ns": 7282161.5,
+          "metal_fresh_context_ns": 63200536.5,
+          "best_cpu": "cpu_typed_scan",
+          "best_cpu_ns": 64885.33,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "typed",
+          "batches_per_preparation": 64,
+          "metal_open_context_ns": 14563489.5,
+          "metal_fresh_context_ns": 70481864.5,
+          "best_cpu": "cpu_index",
+          "best_cpu_ns": 110500.5,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "typed",
+          "batches_per_preparation": 128,
+          "metal_open_context_ns": 29126145.5,
+          "metal_fresh_context_ns": 85044520.5,
+          "best_cpu": "cpu_index",
+          "best_cpu_ns": 157752.5,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "tagged",
+          "batches_per_preparation": 1,
+          "metal_open_context_ns": 235437.5,
+          "metal_fresh_context_ns": 56143874.5,
+          "best_cpu": "cpu_typed_scan",
+          "best_cpu_ns": 9103.67,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "tagged",
+          "batches_per_preparation": 2,
+          "metal_open_context_ns": 462979.0,
+          "metal_fresh_context_ns": 56361478.5,
+          "best_cpu": "cpu_typed_scan",
+          "best_cpu_ns": 11138.33,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "tagged",
+          "batches_per_preparation": 4,
+          "metal_open_context_ns": 918062.0,
+          "metal_fresh_context_ns": 56796686.5,
+          "best_cpu": "cpu_typed_scan",
+          "best_cpu_ns": 15181.0,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "tagged",
+          "batches_per_preparation": 8,
+          "metal_open_context_ns": 1828228.0,
+          "metal_fresh_context_ns": 57704040.0,
+          "best_cpu": "cpu_typed_scan",
+          "best_cpu_ns": 23285.17,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "tagged",
+          "batches_per_preparation": 16,
+          "metal_open_context_ns": 3648560.0,
+          "metal_fresh_context_ns": 59566935.0,
+          "best_cpu": "cpu_typed_scan",
+          "best_cpu_ns": 39507.83,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "tagged",
+          "batches_per_preparation": 32,
+          "metal_open_context_ns": 7289224.0,
+          "metal_fresh_context_ns": 63207599.0,
+          "best_cpu": "cpu_typed_scan",
+          "best_cpu_ns": 71953.17,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "tagged",
+          "batches_per_preparation": 64,
+          "metal_open_context_ns": 14570552.0,
+          "metal_fresh_context_ns": 70488927.0,
+          "best_cpu": "cpu_index",
+          "best_cpu_ns": 117604.5,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "tagged",
+          "batches_per_preparation": 128,
+          "metal_open_context_ns": 29133208.0,
+          "metal_fresh_context_ns": 85051583.0,
+          "best_cpu": "cpu_index",
+          "best_cpu_ns": 164856.5,
+          "metal_open_context_paired_wins": 0
+        }
+      ]
+    },
+    {
+      "rows": 1024,
+      "nullable": false,
+      "thresholds": 32,
+      "valid_pairs": 1024,
+      "tagged_input_bytes": 65536,
+      "packed_input_bytes": 16384,
+      "samples_per_backend": 30,
+      "medians": {
+        "cpu_index": {
+          "tagged_pack_ns": 7083.0,
+          "typed_prepare_ns": 458.5,
+          "index_build_ns": 62729.0,
+          "prepared_bytes": 98304.0,
+          "warm_batch_ns": 2863.3
+        },
+        "cpu_packed_scan": {
+          "tagged_pack_ns": 7083.0,
+          "typed_prepare_ns": 458.5,
+          "index_build_ns": 0.0,
+          "prepared_bytes": 16384.0,
+          "warm_batch_ns": 7930.67
+        },
+        "cpu_tagged_scan": {
+          "tagged_pack_ns": 0.0,
+          "typed_prepare_ns": 0.0,
+          "index_build_ns": 0.0,
+          "prepared_bytes": 0.0,
+          "warm_batch_ns": 42208.5
+        },
+        "cpu_typed_scan": {
+          "tagged_pack_ns": 7083.0,
+          "typed_prepare_ns": 0.0,
+          "index_build_ns": 0.0,
+          "prepared_bytes": 0.0,
+          "warm_batch_ns": 7930.67
+        },
+        "metal": {
+          "tagged_pack_ns": 7083.0,
+          "typed_prepare_ns": 667.0,
+          "index_build_ns": 0.0,
+          "prepared_bytes": 1663192.0,
+          "warm_batch_ns": 258771.0
+        }
+      },
+      "lifecycle": [
+        {
+          "input": "typed",
+          "batches_per_preparation": 1,
+          "metal_open_context_ns": 261458.5,
+          "metal_fresh_context_ns": 56145042.0,
+          "best_cpu": "cpu_typed_scan",
+          "best_cpu_ns": 7930.67,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "typed",
+          "batches_per_preparation": 2,
+          "metal_open_context_ns": 520229.5,
+          "metal_fresh_context_ns": 56370917.0,
+          "best_cpu": "cpu_typed_scan",
+          "best_cpu_ns": 15861.33,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "typed",
+          "batches_per_preparation": 4,
+          "metal_open_context_ns": 1037771.5,
+          "metal_fresh_context_ns": 56822667.0,
+          "best_cpu": "cpu_typed_scan",
+          "best_cpu_ns": 31722.67,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "typed",
+          "batches_per_preparation": 8,
+          "metal_open_context_ns": 2072855.5,
+          "metal_fresh_context_ns": 57760522.0,
+          "best_cpu": "cpu_typed_scan",
+          "best_cpu_ns": 63445.33,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "typed",
+          "batches_per_preparation": 16,
+          "metal_open_context_ns": 4143023.5,
+          "metal_fresh_context_ns": 60061398.5,
+          "best_cpu": "cpu_index",
+          "best_cpu_ns": 109155.75,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "typed",
+          "batches_per_preparation": 32,
+          "metal_open_context_ns": 8283359.5,
+          "metal_fresh_context_ns": 64201734.5,
+          "best_cpu": "cpu_index",
+          "best_cpu_ns": 155334.0,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "typed",
+          "batches_per_preparation": 64,
+          "metal_open_context_ns": 16564031.5,
+          "metal_fresh_context_ns": 72482406.5,
+          "best_cpu": "cpu_index",
+          "best_cpu_ns": 250478.5,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "typed",
+          "batches_per_preparation": 128,
+          "metal_open_context_ns": 33125375.5,
+          "metal_fresh_context_ns": 89043750.5,
+          "best_cpu": "cpu_index",
+          "best_cpu_ns": 438271.5,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "tagged",
+          "batches_per_preparation": 1,
+          "metal_open_context_ns": 270187.5,
+          "metal_fresh_context_ns": 56152188.0,
+          "best_cpu": "cpu_typed_scan",
+          "best_cpu_ns": 15013.67,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "tagged",
+          "batches_per_preparation": 2,
+          "metal_open_context_ns": 528958.5,
+          "metal_fresh_context_ns": 56378063.0,
+          "best_cpu": "cpu_typed_scan",
+          "best_cpu_ns": 22944.33,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "tagged",
+          "batches_per_preparation": 4,
+          "metal_open_context_ns": 1046500.5,
+          "metal_fresh_context_ns": 56829813.0,
+          "best_cpu": "cpu_typed_scan",
+          "best_cpu_ns": 38812.0,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "tagged",
+          "batches_per_preparation": 8,
+          "metal_open_context_ns": 2081584.5,
+          "metal_fresh_context_ns": 57767668.0,
+          "best_cpu": "cpu_typed_scan",
+          "best_cpu_ns": 70528.33,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "tagged",
+          "batches_per_preparation": 16,
+          "metal_open_context_ns": 4151752.5,
+          "metal_fresh_context_ns": 60070127.5,
+          "best_cpu": "cpu_index",
+          "best_cpu_ns": 116259.75,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "tagged",
+          "batches_per_preparation": 32,
+          "metal_open_context_ns": 8292088.5,
+          "metal_fresh_context_ns": 64210463.5,
+          "best_cpu": "cpu_index",
+          "best_cpu_ns": 162417.0,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "tagged",
+          "batches_per_preparation": 64,
+          "metal_open_context_ns": 16572760.5,
+          "metal_fresh_context_ns": 72491135.5,
+          "best_cpu": "cpu_index",
+          "best_cpu_ns": 257561.5,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "tagged",
+          "batches_per_preparation": 128,
+          "metal_open_context_ns": 33134104.5,
+          "metal_fresh_context_ns": 89052479.5,
+          "best_cpu": "cpu_index",
+          "best_cpu_ns": 445292.5,
+          "metal_open_context_paired_wins": 0
+        }
+      ]
+    },
+    {
+      "rows": 1024,
+      "nullable": false,
+      "thresholds": 128,
+      "valid_pairs": 1024,
+      "tagged_input_bytes": 65536,
+      "packed_input_bytes": 16384,
+      "samples_per_backend": 30,
+      "medians": {
+        "cpu_index": {
+          "tagged_pack_ns": 7083.0,
+          "typed_prepare_ns": 458.5,
+          "index_build_ns": 62729.0,
+          "prepared_bytes": 98304.0,
+          "warm_batch_ns": 11152.36
+        },
+        "cpu_packed_scan": {
+          "tagged_pack_ns": 7083.0,
+          "typed_prepare_ns": 458.5,
+          "index_build_ns": 0.0,
+          "prepared_bytes": 16384.0,
+          "warm_batch_ns": 31555.67
+        },
+        "cpu_tagged_scan": {
+          "tagged_pack_ns": 0.0,
+          "typed_prepare_ns": 0.0,
+          "index_build_ns": 0.0,
+          "prepared_bytes": 0.0,
+          "warm_batch_ns": 152708.0
+        },
+        "cpu_typed_scan": {
+          "tagged_pack_ns": 7083.0,
+          "typed_prepare_ns": 0.0,
+          "index_build_ns": 0.0,
+          "prepared_bytes": 0.0,
+          "warm_batch_ns": 31555.67
+        },
+        "metal": {
+          "tagged_pack_ns": 7083.0,
+          "typed_prepare_ns": 667.0,
+          "index_build_ns": 0.0,
+          "prepared_bytes": 1663192.0,
+          "warm_batch_ns": 306854.0
+        }
+      },
+      "lifecycle": [
+        {
+          "input": "typed",
+          "batches_per_preparation": 1,
+          "metal_open_context_ns": 307646.0,
+          "metal_fresh_context_ns": 56160541.5,
+          "best_cpu": "cpu_typed_scan",
+          "best_cpu_ns": 31555.67,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "typed",
+          "batches_per_preparation": 2,
+          "metal_open_context_ns": 614500.0,
+          "metal_fresh_context_ns": 56401958.0,
+          "best_cpu": "cpu_typed_scan",
+          "best_cpu_ns": 63111.33,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "typed",
+          "batches_per_preparation": 4,
+          "metal_open_context_ns": 1228208.0,
+          "metal_fresh_context_ns": 56884791.0,
+          "best_cpu": "cpu_index",
+          "best_cpu_ns": 107104.19,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "typed",
+          "batches_per_preparation": 8,
+          "metal_open_context_ns": 2455624.0,
+          "metal_fresh_context_ns": 57862751.5,
+          "best_cpu": "cpu_index",
+          "best_cpu_ns": 151630.12,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "typed",
+          "batches_per_preparation": 16,
+          "metal_open_context_ns": 4910456.0,
+          "metal_fresh_context_ns": 60480372.0,
+          "best_cpu": "cpu_index",
+          "best_cpu_ns": 241281.5,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "typed",
+          "batches_per_preparation": 32,
+          "metal_open_context_ns": 9820120.0,
+          "metal_fresh_context_ns": 65745036.0,
+          "best_cpu": "cpu_index",
+          "best_cpu_ns": 420541.5,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "typed",
+          "batches_per_preparation": 64,
+          "metal_open_context_ns": 19639448.0,
+          "metal_fresh_context_ns": 76274364.0,
+          "best_cpu": "cpu_index",
+          "best_cpu_ns": 782603.5,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "typed",
+          "batches_per_preparation": 128,
+          "metal_open_context_ns": 39278104.0,
+          "metal_fresh_context_ns": 97333020.0,
+          "best_cpu": "cpu_index",
+          "best_cpu_ns": 1498646.0,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "tagged",
+          "batches_per_preparation": 1,
+          "metal_open_context_ns": 314771.0,
+          "metal_fresh_context_ns": 56167562.0,
+          "best_cpu": "cpu_typed_scan",
+          "best_cpu_ns": 38652.33,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "tagged",
+          "batches_per_preparation": 2,
+          "metal_open_context_ns": 621625.0,
+          "metal_fresh_context_ns": 56408978.5,
+          "best_cpu": "cpu_typed_scan",
+          "best_cpu_ns": 70221.67,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "tagged",
+          "batches_per_preparation": 4,
+          "metal_open_context_ns": 1235333.0,
+          "metal_fresh_context_ns": 56891811.5,
+          "best_cpu": "cpu_index",
+          "best_cpu_ns": 114166.69,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "tagged",
+          "batches_per_preparation": 8,
+          "metal_open_context_ns": 2462749.0,
+          "metal_fresh_context_ns": 57869793.0,
+          "best_cpu": "cpu_index",
+          "best_cpu_ns": 158650.62,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "tagged",
+          "batches_per_preparation": 16,
+          "metal_open_context_ns": 4917581.0,
+          "metal_fresh_context_ns": 60487497.0,
+          "best_cpu": "cpu_index",
+          "best_cpu_ns": 248364.5,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "tagged",
+          "batches_per_preparation": 32,
+          "metal_open_context_ns": 9827245.0,
+          "metal_fresh_context_ns": 65752161.0,
+          "best_cpu": "cpu_index",
+          "best_cpu_ns": 427603.5,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "tagged",
+          "batches_per_preparation": 64,
+          "metal_open_context_ns": 19646573.0,
+          "metal_fresh_context_ns": 76281489.0,
+          "best_cpu": "cpu_index",
+          "best_cpu_ns": 789624.5,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "tagged",
+          "batches_per_preparation": 128,
+          "metal_open_context_ns": 39285229.0,
+          "metal_fresh_context_ns": 97340145.0,
+          "best_cpu": "cpu_index",
+          "best_cpu_ns": 1505729.0,
+          "metal_open_context_paired_wins": 0
+        }
+      ]
+    },
+    {
+      "rows": 1024,
+      "nullable": true,
+      "thresholds": 1,
+      "valid_pairs": 699,
+      "tagged_input_bytes": 65536,
+      "packed_input_bytes": 16640,
+      "samples_per_backend": 30,
+      "medians": {
+        "cpu_index": {
+          "tagged_pack_ns": 7270.5,
+          "typed_prepare_ns": 1125.0,
+          "index_build_ns": 37895.5,
+          "prepared_bytes": 67104.0,
+          "warm_batch_ns": 99.59
+        },
+        "cpu_packed_scan": {
+          "tagged_pack_ns": 7270.5,
+          "typed_prepare_ns": 1125.0,
+          "index_build_ns": 0.0,
+          "prepared_bytes": 11184.0,
+          "warm_batch_ns": 215.17
+        },
+        "cpu_tagged_scan": {
+          "tagged_pack_ns": 0.0,
+          "typed_prepare_ns": 0.0,
+          "index_build_ns": 0.0,
+          "prepared_bytes": 0.0,
+          "warm_batch_ns": 1542.0
+        },
+        "cpu_typed_scan": {
+          "tagged_pack_ns": 7270.5,
+          "typed_prepare_ns": 0.0,
+          "index_build_ns": 0.0,
+          "prepared_bytes": 0.0,
+          "warm_batch_ns": 861.17
+        },
+        "metal": {
+          "tagged_pack_ns": 7270.5,
+          "typed_prepare_ns": 792.0,
+          "index_build_ns": 0.0,
+          "prepared_bytes": 1663192.0,
+          "warm_batch_ns": 219291.5
+        }
+      },
+      "lifecycle": [
+        {
+          "input": "typed",
+          "batches_per_preparation": 1,
+          "metal_open_context_ns": 219979.5,
+          "metal_fresh_context_ns": 56134875.0,
+          "best_cpu": "cpu_typed_scan",
+          "best_cpu_ns": 861.17,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "typed",
+          "batches_per_preparation": 2,
+          "metal_open_context_ns": 439270.5,
+          "metal_fresh_context_ns": 56350646.0,
+          "best_cpu": "cpu_packed_scan",
+          "best_cpu_ns": 1569.67,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "typed",
+          "batches_per_preparation": 4,
+          "metal_open_context_ns": 877875.0,
+          "metal_fresh_context_ns": 56782188.0,
+          "best_cpu": "cpu_packed_scan",
+          "best_cpu_ns": 2013.0,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "typed",
+          "batches_per_preparation": 8,
+          "metal_open_context_ns": 1755041.0,
+          "metal_fresh_context_ns": 57645272.0,
+          "best_cpu": "cpu_packed_scan",
+          "best_cpu_ns": 2876.0,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "typed",
+          "batches_per_preparation": 16,
+          "metal_open_context_ns": 3509373.0,
+          "metal_fresh_context_ns": 59371440.0,
+          "best_cpu": "cpu_packed_scan",
+          "best_cpu_ns": 4570.33,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "typed",
+          "batches_per_preparation": 32,
+          "metal_open_context_ns": 7018037.0,
+          "metal_fresh_context_ns": 62823776.0,
+          "best_cpu": "cpu_packed_scan",
+          "best_cpu_ns": 8015.67,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "typed",
+          "batches_per_preparation": 64,
+          "metal_open_context_ns": 14035365.0,
+          "metal_fresh_context_ns": 69728448.0,
+          "best_cpu": "cpu_packed_scan",
+          "best_cpu_ns": 14906.33,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "typed",
+          "batches_per_preparation": 128,
+          "metal_open_context_ns": 28070021.0,
+          "metal_fresh_context_ns": 83537792.0,
+          "best_cpu": "cpu_packed_scan",
+          "best_cpu_ns": 28687.33,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "tagged",
+          "batches_per_preparation": 1,
+          "metal_open_context_ns": 227354.5,
+          "metal_fresh_context_ns": 56142499.5,
+          "best_cpu": "cpu_tagged_scan",
+          "best_cpu_ns": 1542.0,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "tagged",
+          "batches_per_preparation": 2,
+          "metal_open_context_ns": 446500.5,
+          "metal_fresh_context_ns": 56358187.0,
+          "best_cpu": "cpu_tagged_scan",
+          "best_cpu_ns": 3084.0,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "tagged",
+          "batches_per_preparation": 4,
+          "metal_open_context_ns": 885125.0,
+          "metal_fresh_context_ns": 56789521.0,
+          "best_cpu": "cpu_tagged_scan",
+          "best_cpu_ns": 6168.0,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "tagged",
+          "batches_per_preparation": 8,
+          "metal_open_context_ns": 1762291.0,
+          "metal_fresh_context_ns": 57652605.0,
+          "best_cpu": "cpu_packed_scan",
+          "best_cpu_ns": 10133.0,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "tagged",
+          "batches_per_preparation": 16,
+          "metal_open_context_ns": 3516623.0,
+          "metal_fresh_context_ns": 59378773.0,
+          "best_cpu": "cpu_packed_scan",
+          "best_cpu_ns": 11846.17,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "tagged",
+          "batches_per_preparation": 32,
+          "metal_open_context_ns": 7025287.0,
+          "metal_fresh_context_ns": 62831109.0,
+          "best_cpu": "cpu_packed_scan",
+          "best_cpu_ns": 15322.83,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "tagged",
+          "batches_per_preparation": 64,
+          "metal_open_context_ns": 14042615.0,
+          "metal_fresh_context_ns": 69735781.0,
+          "best_cpu": "cpu_packed_scan",
+          "best_cpu_ns": 22208.17,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "tagged",
+          "batches_per_preparation": 128,
+          "metal_open_context_ns": 28077271.0,
+          "metal_fresh_context_ns": 83545125.0,
+          "best_cpu": "cpu_packed_scan",
+          "best_cpu_ns": 35978.83,
+          "metal_open_context_paired_wins": 0
+        }
+      ]
+    },
+    {
+      "rows": 1024,
+      "nullable": true,
+      "thresholds": 8,
+      "valid_pairs": 699,
+      "tagged_input_bytes": 65536,
+      "packed_input_bytes": 16640,
+      "samples_per_backend": 30,
+      "medians": {
+        "cpu_index": {
+          "tagged_pack_ns": 7270.5,
+          "typed_prepare_ns": 1125.0,
+          "index_build_ns": 37895.5,
+          "prepared_bytes": 67104.0,
+          "warm_batch_ns": 723.97
+        },
+        "cpu_packed_scan": {
+          "tagged_pack_ns": 7270.5,
+          "typed_prepare_ns": 1125.0,
+          "index_build_ns": 0.0,
+          "prepared_bytes": 11184.0,
+          "warm_batch_ns": 1395.83
+        },
+        "cpu_tagged_scan": {
+          "tagged_pack_ns": 0.0,
+          "typed_prepare_ns": 0.0,
+          "index_build_ns": 0.0,
+          "prepared_bytes": 0.0,
+          "warm_batch_ns": 11167.0
+        },
+        "cpu_typed_scan": {
+          "tagged_pack_ns": 7270.5,
+          "typed_prepare_ns": 0.0,
+          "index_build_ns": 0.0,
+          "prepared_bytes": 0.0,
+          "warm_batch_ns": 6264.0
+        },
+        "metal": {
+          "tagged_pack_ns": 7270.5,
+          "typed_prepare_ns": 792.0,
+          "index_build_ns": 0.0,
+          "prepared_bytes": 1663192.0,
+          "warm_batch_ns": 218417.0
+        }
+      },
+      "lifecycle": [
+        {
+          "input": "typed",
+          "batches_per_preparation": 1,
+          "metal_open_context_ns": 219146.5,
+          "metal_fresh_context_ns": 56133791.5,
+          "best_cpu": "cpu_packed_scan",
+          "best_cpu_ns": 2541.67,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "typed",
+          "batches_per_preparation": 2,
+          "metal_open_context_ns": 437563.5,
+          "metal_fresh_context_ns": 56348478.5,
+          "best_cpu": "cpu_packed_scan",
+          "best_cpu_ns": 3944.5,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "typed",
+          "batches_per_preparation": 4,
+          "metal_open_context_ns": 874397.5,
+          "metal_fresh_context_ns": 56777519.5,
+          "best_cpu": "cpu_packed_scan",
+          "best_cpu_ns": 6735.67,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "typed",
+          "batches_per_preparation": 8,
+          "metal_open_context_ns": 1748065.5,
+          "metal_fresh_context_ns": 57635601.5,
+          "best_cpu": "cpu_packed_scan",
+          "best_cpu_ns": 12346.33,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "typed",
+          "batches_per_preparation": 16,
+          "metal_open_context_ns": 3495401.5,
+          "metal_fresh_context_ns": 59351765.5,
+          "best_cpu": "cpu_packed_scan",
+          "best_cpu_ns": 23541.33,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "typed",
+          "batches_per_preparation": 32,
+          "metal_open_context_ns": 6990073.5,
+          "metal_fresh_context_ns": 62784093.5,
+          "best_cpu": "cpu_packed_scan",
+          "best_cpu_ns": 45874.67,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "typed",
+          "batches_per_preparation": 64,
+          "metal_open_context_ns": 13979417.5,
+          "metal_fresh_context_ns": 69711208.5,
+          "best_cpu": "cpu_index",
+          "best_cpu_ns": 84979.0,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "typed",
+          "batches_per_preparation": 128,
+          "metal_open_context_ns": 27958105.5,
+          "metal_fresh_context_ns": 83503208.5,
+          "best_cpu": "cpu_index",
+          "best_cpu_ns": 130833.5,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "tagged",
+          "batches_per_preparation": 1,
+          "metal_open_context_ns": 226855.0,
+          "metal_fresh_context_ns": 56141124.5,
+          "best_cpu": "cpu_packed_scan",
+          "best_cpu_ns": 9833.83,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "tagged",
+          "batches_per_preparation": 2,
+          "metal_open_context_ns": 445959.5,
+          "metal_fresh_context_ns": 56355728.0,
+          "best_cpu": "cpu_packed_scan",
+          "best_cpu_ns": 11215.83,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "tagged",
+          "batches_per_preparation": 4,
+          "metal_open_context_ns": 883460.5,
+          "metal_fresh_context_ns": 56784769.0,
+          "best_cpu": "cpu_packed_scan",
+          "best_cpu_ns": 13986.33,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "tagged",
+          "batches_per_preparation": 8,
+          "metal_open_context_ns": 1755712.5,
+          "metal_fresh_context_ns": 57642851.0,
+          "best_cpu": "cpu_packed_scan",
+          "best_cpu_ns": 19595.83,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "tagged",
+          "batches_per_preparation": 16,
+          "metal_open_context_ns": 3502714.0,
+          "metal_fresh_context_ns": 59359015.0,
+          "best_cpu": "cpu_packed_scan",
+          "best_cpu_ns": 30804.83,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "tagged",
+          "batches_per_preparation": 32,
+          "metal_open_context_ns": 6997386.0,
+          "metal_fresh_context_ns": 62791343.0,
+          "best_cpu": "cpu_packed_scan",
+          "best_cpu_ns": 53103.67,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "tagged",
+          "batches_per_preparation": 64,
+          "metal_open_context_ns": 13986730.0,
+          "metal_fresh_context_ns": 69718500.0,
+          "best_cpu": "cpu_index",
+          "best_cpu_ns": 92270.0,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "tagged",
+          "batches_per_preparation": 128,
+          "metal_open_context_ns": 27965418.0,
+          "metal_fresh_context_ns": 83510500.0,
+          "best_cpu": "cpu_index",
+          "best_cpu_ns": 138021.0,
+          "metal_open_context_paired_wins": 0
+        }
+      ]
+    },
+    {
+      "rows": 1024,
+      "nullable": true,
+      "thresholds": 32,
+      "valid_pairs": 699,
+      "tagged_input_bytes": 65536,
+      "packed_input_bytes": 16640,
+      "samples_per_backend": 30,
+      "medians": {
+        "cpu_index": {
+          "tagged_pack_ns": 7270.5,
+          "typed_prepare_ns": 1125.0,
+          "index_build_ns": 37895.5,
+          "prepared_bytes": 67104.0,
+          "warm_batch_ns": 2714.2
+        },
+        "cpu_packed_scan": {
+          "tagged_pack_ns": 7270.5,
+          "typed_prepare_ns": 1125.0,
+          "index_build_ns": 0.0,
+          "prepared_bytes": 11184.0,
+          "warm_batch_ns": 5430.33
+        },
+        "cpu_tagged_scan": {
+          "tagged_pack_ns": 0.0,
+          "typed_prepare_ns": 0.0,
+          "index_build_ns": 0.0,
+          "prepared_bytes": 0.0,
+          "warm_batch_ns": 49271.0
+        },
+        "cpu_typed_scan": {
+          "tagged_pack_ns": 7270.5,
+          "typed_prepare_ns": 0.0,
+          "index_build_ns": 0.0,
+          "prepared_bytes": 0.0,
+          "warm_batch_ns": 24770.83
+        },
+        "metal": {
+          "tagged_pack_ns": 7270.5,
+          "typed_prepare_ns": 792.0,
+          "index_build_ns": 0.0,
+          "prepared_bytes": 1663192.0,
+          "warm_batch_ns": 218959.0
+        }
+      },
+      "lifecycle": [
+        {
+          "input": "typed",
+          "batches_per_preparation": 1,
+          "metal_open_context_ns": 219584.0,
+          "metal_fresh_context_ns": 56134875.0,
+          "best_cpu": "cpu_packed_scan",
+          "best_cpu_ns": 6569.33,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "typed",
+          "batches_per_preparation": 2,
+          "metal_open_context_ns": 438543.0,
+          "metal_fresh_context_ns": 56350458.5,
+          "best_cpu": "cpu_packed_scan",
+          "best_cpu_ns": 12000.33,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "typed",
+          "batches_per_preparation": 4,
+          "metal_open_context_ns": 876461.0,
+          "metal_fresh_context_ns": 56781625.5,
+          "best_cpu": "cpu_packed_scan",
+          "best_cpu_ns": 22847.0,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "typed",
+          "batches_per_preparation": 8,
+          "metal_open_context_ns": 1752297.0,
+          "metal_fresh_context_ns": 57643959.5,
+          "best_cpu": "cpu_packed_scan",
+          "best_cpu_ns": 44554.5,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "typed",
+          "batches_per_preparation": 16,
+          "metal_open_context_ns": 3503969.0,
+          "metal_fresh_context_ns": 59376452.5,
+          "best_cpu": "cpu_index",
+          "best_cpu_ns": 84135.0,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "typed",
+          "batches_per_preparation": 32,
+          "metal_open_context_ns": 7007313.0,
+          "metal_fresh_context_ns": 62833780.5,
+          "best_cpu": "cpu_index",
+          "best_cpu_ns": 127416.5,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "typed",
+          "batches_per_preparation": 64,
+          "metal_open_context_ns": 14014001.0,
+          "metal_fresh_context_ns": 69748436.5,
+          "best_cpu": "cpu_index",
+          "best_cpu_ns": 213646.5,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "typed",
+          "batches_per_preparation": 128,
+          "metal_open_context_ns": 28027377.0,
+          "metal_fresh_context_ns": 83577748.5,
+          "best_cpu": "cpu_index",
+          "best_cpu_ns": 386564.0,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "tagged",
+          "batches_per_preparation": 1,
+          "metal_open_context_ns": 226938.0,
+          "metal_fresh_context_ns": 56142104.0,
+          "best_cpu": "cpu_packed_scan",
+          "best_cpu_ns": 13861.5,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "tagged",
+          "batches_per_preparation": 2,
+          "metal_open_context_ns": 446063.5,
+          "metal_fresh_context_ns": 56357687.5,
+          "best_cpu": "cpu_packed_scan",
+          "best_cpu_ns": 19291.83,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "tagged",
+          "batches_per_preparation": 4,
+          "metal_open_context_ns": 883628.0,
+          "metal_fresh_context_ns": 56788854.5,
+          "best_cpu": "cpu_packed_scan",
+          "best_cpu_ns": 30118.33,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "tagged",
+          "batches_per_preparation": 8,
+          "metal_open_context_ns": 1759464.0,
+          "metal_fresh_context_ns": 57651188.5,
+          "best_cpu": "cpu_packed_scan",
+          "best_cpu_ns": 51832.5,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "tagged",
+          "batches_per_preparation": 16,
+          "metal_open_context_ns": 3511136.0,
+          "metal_fresh_context_ns": 59383786.0,
+          "best_cpu": "cpu_index",
+          "best_cpu_ns": 91365.0,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "tagged",
+          "batches_per_preparation": 32,
+          "metal_open_context_ns": 7014480.0,
+          "metal_fresh_context_ns": 62841114.0,
+          "best_cpu": "cpu_index",
+          "best_cpu_ns": 134707.5,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "tagged",
+          "batches_per_preparation": 64,
+          "metal_open_context_ns": 14021168.0,
+          "metal_fresh_context_ns": 69755770.0,
+          "best_cpu": "cpu_index",
+          "best_cpu_ns": 220917.5,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "tagged",
+          "batches_per_preparation": 128,
+          "metal_open_context_ns": 28034544.0,
+          "metal_fresh_context_ns": 83585082.0,
+          "best_cpu": "cpu_index",
+          "best_cpu_ns": 393814.0,
+          "metal_open_context_paired_wins": 0
+        }
+      ]
+    },
+    {
+      "rows": 1024,
+      "nullable": true,
+      "thresholds": 128,
+      "valid_pairs": 699,
+      "tagged_input_bytes": 65536,
+      "packed_input_bytes": 16640,
+      "samples_per_backend": 30,
+      "medians": {
+        "cpu_index": {
+          "tagged_pack_ns": 7270.5,
+          "typed_prepare_ns": 1125.0,
+          "index_build_ns": 37895.5,
+          "prepared_bytes": 67104.0,
+          "warm_batch_ns": 11000.66
+        },
+        "cpu_packed_scan": {
+          "tagged_pack_ns": 7270.5,
+          "typed_prepare_ns": 1125.0,
+          "index_build_ns": 0.0,
+          "prepared_bytes": 11184.0,
+          "warm_batch_ns": 21541.67
+        },
+        "cpu_tagged_scan": {
+          "tagged_pack_ns": 0.0,
+          "typed_prepare_ns": 0.0,
+          "index_build_ns": 0.0,
+          "prepared_bytes": 0.0,
+          "warm_batch_ns": 181458.5
+        },
+        "cpu_typed_scan": {
+          "tagged_pack_ns": 7270.5,
+          "typed_prepare_ns": 0.0,
+          "index_build_ns": 0.0,
+          "prepared_bytes": 0.0,
+          "warm_batch_ns": 98756.83
+        },
+        "metal": {
+          "tagged_pack_ns": 7270.5,
+          "typed_prepare_ns": 792.0,
+          "index_build_ns": 0.0,
+          "prepared_bytes": 1663192.0,
+          "warm_batch_ns": 220062.5
+        }
+      },
+      "lifecycle": [
+        {
+          "input": "typed",
+          "batches_per_preparation": 1,
+          "metal_open_context_ns": 220708.0,
+          "metal_fresh_context_ns": 56129916.0,
+          "best_cpu": "cpu_packed_scan",
+          "best_cpu_ns": 22694.67,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "typed",
+          "batches_per_preparation": 2,
+          "metal_open_context_ns": 440770.5,
+          "metal_fresh_context_ns": 56340478.0,
+          "best_cpu": "cpu_packed_scan",
+          "best_cpu_ns": 44229.67,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "typed",
+          "batches_per_preparation": 4,
+          "metal_open_context_ns": 880895.5,
+          "metal_fresh_context_ns": 56761602.0,
+          "best_cpu": "cpu_index",
+          "best_cpu_ns": 82947.94,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "typed",
+          "batches_per_preparation": 8,
+          "metal_open_context_ns": 1761145.5,
+          "metal_fresh_context_ns": 57603850.0,
+          "best_cpu": "cpu_index",
+          "best_cpu_ns": 126728.75,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "typed",
+          "batches_per_preparation": 16,
+          "metal_open_context_ns": 3521645.5,
+          "metal_fresh_context_ns": 59288346.0,
+          "best_cpu": "cpu_index",
+          "best_cpu_ns": 214344.0,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "typed",
+          "batches_per_preparation": 32,
+          "metal_open_context_ns": 7042645.5,
+          "metal_fresh_context_ns": 62657338.0,
+          "best_cpu": "cpu_index",
+          "best_cpu_ns": 390313.0,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "typed",
+          "batches_per_preparation": 64,
+          "metal_open_context_ns": 14084645.5,
+          "metal_fresh_context_ns": 69395322.0,
+          "best_cpu": "cpu_index",
+          "best_cpu_ns": 742521.5,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "typed",
+          "batches_per_preparation": 128,
+          "metal_open_context_ns": 28168645.5,
+          "metal_fresh_context_ns": 83018561.5,
+          "best_cpu": "cpu_index",
+          "best_cpu_ns": 1446938.5,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "tagged",
+          "batches_per_preparation": 1,
+          "metal_open_context_ns": 227875.0,
+          "metal_fresh_context_ns": 56137124.0,
+          "best_cpu": "cpu_packed_scan",
+          "best_cpu_ns": 30000.0,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "tagged",
+          "batches_per_preparation": 2,
+          "metal_open_context_ns": 447937.5,
+          "metal_fresh_context_ns": 56347686.0,
+          "best_cpu": "cpu_packed_scan",
+          "best_cpu_ns": 51541.83,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "tagged",
+          "batches_per_preparation": 4,
+          "metal_open_context_ns": 888062.5,
+          "metal_fresh_context_ns": 56768810.0,
+          "best_cpu": "cpu_index",
+          "best_cpu_ns": 90177.44,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "tagged",
+          "batches_per_preparation": 8,
+          "metal_open_context_ns": 1768312.5,
+          "metal_fresh_context_ns": 57611058.0,
+          "best_cpu": "cpu_index",
+          "best_cpu_ns": 133958.75,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "tagged",
+          "batches_per_preparation": 16,
+          "metal_open_context_ns": 3528812.5,
+          "metal_fresh_context_ns": 59295554.0,
+          "best_cpu": "cpu_index",
+          "best_cpu_ns": 221656.5,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "tagged",
+          "batches_per_preparation": 32,
+          "metal_open_context_ns": 7049812.5,
+          "metal_fresh_context_ns": 62664546.0,
+          "best_cpu": "cpu_index",
+          "best_cpu_ns": 397500.5,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "tagged",
+          "batches_per_preparation": 64,
+          "metal_open_context_ns": 14091812.5,
+          "metal_fresh_context_ns": 69402530.0,
+          "best_cpu": "cpu_index",
+          "best_cpu_ns": 749730.0,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "tagged",
+          "batches_per_preparation": 128,
+          "metal_open_context_ns": 28175812.5,
+          "metal_fresh_context_ns": 83025811.0,
+          "best_cpu": "cpu_index",
+          "best_cpu_ns": 1454147.0,
+          "metal_open_context_paired_wins": 0
+        }
+      ]
+    },
+    {
+      "rows": 32768,
+      "nullable": false,
+      "thresholds": 1,
+      "valid_pairs": 32768,
+      "tagged_input_bytes": 2097152,
+      "packed_input_bytes": 524288,
+      "samples_per_backend": 30,
+      "medians": {
+        "cpu_index": {
+          "tagged_pack_ns": 225583.5,
+          "typed_prepare_ns": 16562.5,
+          "index_build_ns": 4745250.0,
+          "prepared_bytes": 4456448.0,
+          "warm_batch_ns": 201.19
+        },
+        "cpu_packed_scan": {
+          "tagged_pack_ns": 225583.5,
+          "typed_prepare_ns": 16562.5,
+          "index_build_ns": 0.0,
+          "prepared_bytes": 524288.0,
+          "warm_batch_ns": 8486.0
+        },
+        "cpu_tagged_scan": {
+          "tagged_pack_ns": 0.0,
+          "typed_prepare_ns": 0.0,
+          "index_build_ns": 0.0,
+          "prepared_bytes": 0.0,
+          "warm_batch_ns": 145521.0
+        },
+        "cpu_typed_scan": {
+          "tagged_pack_ns": 225583.5,
+          "typed_prepare_ns": 0.0,
+          "index_build_ns": 0.0,
+          "prepared_bytes": 0.0,
+          "warm_batch_ns": 8500.0
+        },
+        "metal": {
+          "tagged_pack_ns": 225583.5,
+          "typed_prepare_ns": 15145.5,
+          "index_build_ns": 0.0,
+          "prepared_bytes": 1663192.0,
+          "warm_batch_ns": 661479.5
+        }
+      },
+      "lifecycle": [
+        {
+          "input": "typed",
+          "batches_per_preparation": 1,
+          "metal_open_context_ns": 678208.5,
+          "metal_fresh_context_ns": 56530458.0,
+          "best_cpu": "cpu_typed_scan",
+          "best_cpu_ns": 8500.0,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "typed",
+          "batches_per_preparation": 2,
+          "metal_open_context_ns": 1339688.0,
+          "metal_fresh_context_ns": 57126228.5,
+          "best_cpu": "cpu_typed_scan",
+          "best_cpu_ns": 17000.0,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "typed",
+          "batches_per_preparation": 4,
+          "metal_open_context_ns": 2662647.0,
+          "metal_fresh_context_ns": 58317769.5,
+          "best_cpu": "cpu_typed_scan",
+          "best_cpu_ns": 34000.0,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "typed",
+          "batches_per_preparation": 8,
+          "metal_open_context_ns": 5308565.0,
+          "metal_fresh_context_ns": 60836642.5,
+          "best_cpu": "cpu_typed_scan",
+          "best_cpu_ns": 68000.0,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "typed",
+          "batches_per_preparation": 16,
+          "metal_open_context_ns": 10600401.0,
+          "metal_fresh_context_ns": 66167656.5,
+          "best_cpu": "cpu_typed_scan",
+          "best_cpu_ns": 136000.0,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "typed",
+          "batches_per_preparation": 32,
+          "metal_open_context_ns": 21184073.0,
+          "metal_fresh_context_ns": 77087921.5,
+          "best_cpu": "cpu_typed_scan",
+          "best_cpu_ns": 272000.0,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "typed",
+          "batches_per_preparation": 64,
+          "metal_open_context_ns": 42351417.0,
+          "metal_fresh_context_ns": 99536103.5,
+          "best_cpu": "cpu_typed_scan",
+          "best_cpu_ns": 544000.0,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "typed",
+          "batches_per_preparation": 128,
+          "metal_open_context_ns": 84686105.0,
+          "metal_fresh_context_ns": 143581061.5,
+          "best_cpu": "cpu_typed_scan",
+          "best_cpu_ns": 1088000.0,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "tagged",
+          "batches_per_preparation": 1,
+          "metal_open_context_ns": 904354.0,
+          "metal_fresh_context_ns": 56756416.0,
+          "best_cpu": "cpu_tagged_scan",
+          "best_cpu_ns": 145521.0,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "tagged",
+          "batches_per_preparation": 2,
+          "metal_open_context_ns": 1565833.5,
+          "metal_fresh_context_ns": 57352186.5,
+          "best_cpu": "cpu_typed_scan",
+          "best_cpu_ns": 242625.0,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "tagged",
+          "batches_per_preparation": 4,
+          "metal_open_context_ns": 2888792.5,
+          "metal_fresh_context_ns": 58543727.5,
+          "best_cpu": "cpu_typed_scan",
+          "best_cpu_ns": 259625.0,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "tagged",
+          "batches_per_preparation": 8,
+          "metal_open_context_ns": 5534710.5,
+          "metal_fresh_context_ns": 61061996.5,
+          "best_cpu": "cpu_typed_scan",
+          "best_cpu_ns": 293666.17,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "tagged",
+          "batches_per_preparation": 16,
+          "metal_open_context_ns": 10826546.5,
+          "metal_fresh_context_ns": 66392948.5,
+          "best_cpu": "cpu_typed_scan",
+          "best_cpu_ns": 361702.67,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "tagged",
+          "batches_per_preparation": 32,
+          "metal_open_context_ns": 21410218.5,
+          "metal_fresh_context_ns": 77315588.0,
+          "best_cpu": "cpu_typed_scan",
+          "best_cpu_ns": 497740.0,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "tagged",
+          "batches_per_preparation": 64,
+          "metal_open_context_ns": 42577562.5,
+          "metal_fresh_context_ns": 99763020.0,
+          "best_cpu": "cpu_typed_scan",
+          "best_cpu_ns": 770093.33,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "tagged",
+          "batches_per_preparation": 128,
+          "metal_open_context_ns": 84912250.5,
+          "metal_fresh_context_ns": 143806644.5,
+          "best_cpu": "cpu_typed_scan",
+          "best_cpu_ns": 1314604.0,
+          "metal_open_context_paired_wins": 0
+        }
+      ]
+    },
+    {
+      "rows": 32768,
+      "nullable": false,
+      "thresholds": 8,
+      "valid_pairs": 32768,
+      "tagged_input_bytes": 2097152,
+      "packed_input_bytes": 524288,
+      "samples_per_backend": 30,
+      "medians": {
+        "cpu_index": {
+          "tagged_pack_ns": 225583.5,
+          "typed_prepare_ns": 16562.5,
+          "index_build_ns": 4745250.0,
+          "prepared_bytes": 4456448.0,
+          "warm_batch_ns": 1910.16
+        },
+        "cpu_packed_scan": {
+          "tagged_pack_ns": 225583.5,
+          "typed_prepare_ns": 16562.5,
+          "index_build_ns": 0.0,
+          "prepared_bytes": 524288.0,
+          "warm_batch_ns": 67069.5
+        },
+        "cpu_tagged_scan": {
+          "tagged_pack_ns": 0.0,
+          "typed_prepare_ns": 0.0,
+          "index_build_ns": 0.0,
+          "prepared_bytes": 0.0,
+          "warm_batch_ns": 862062.5
+        },
+        "cpu_typed_scan": {
+          "tagged_pack_ns": 225583.5,
+          "typed_prepare_ns": 0.0,
+          "index_build_ns": 0.0,
+          "prepared_bytes": 0.0,
+          "warm_batch_ns": 67090.17
+        },
+        "metal": {
+          "tagged_pack_ns": 225583.5,
+          "typed_prepare_ns": 15145.5,
+          "index_build_ns": 0.0,
+          "prepared_bytes": 1663192.0,
+          "warm_batch_ns": 653041.5
+        }
+      },
+      "lifecycle": [
+        {
+          "input": "typed",
+          "batches_per_preparation": 1,
+          "metal_open_context_ns": 669146.0,
+          "metal_fresh_context_ns": 56568813.0,
+          "best_cpu": "cpu_typed_scan",
+          "best_cpu_ns": 67090.17,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "typed",
+          "batches_per_preparation": 2,
+          "metal_open_context_ns": 1322771.0,
+          "metal_fresh_context_ns": 57205063.5,
+          "best_cpu": "cpu_typed_scan",
+          "best_cpu_ns": 134180.33,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "typed",
+          "batches_per_preparation": 4,
+          "metal_open_context_ns": 2628854.0,
+          "metal_fresh_context_ns": 58477564.5,
+          "best_cpu": "cpu_typed_scan",
+          "best_cpu_ns": 268360.67,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "typed",
+          "batches_per_preparation": 8,
+          "metal_open_context_ns": 5241020.0,
+          "metal_fresh_context_ns": 61022566.5,
+          "best_cpu": "cpu_typed_scan",
+          "best_cpu_ns": 536721.33,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "typed",
+          "batches_per_preparation": 16,
+          "metal_open_context_ns": 10465352.0,
+          "metal_fresh_context_ns": 66112570.5,
+          "best_cpu": "cpu_typed_scan",
+          "best_cpu_ns": 1073442.67,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "typed",
+          "batches_per_preparation": 32,
+          "metal_open_context_ns": 20914016.0,
+          "metal_fresh_context_ns": 76912889.5,
+          "best_cpu": "cpu_typed_scan",
+          "best_cpu_ns": 2146885.33,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "typed",
+          "batches_per_preparation": 64,
+          "metal_open_context_ns": 41811344.0,
+          "metal_fresh_context_ns": 98666573.0,
+          "best_cpu": "cpu_typed_scan",
+          "best_cpu_ns": 4293770.67,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "typed",
+          "batches_per_preparation": 128,
+          "metal_open_context_ns": 83606000.0,
+          "metal_fresh_context_ns": 141463395.0,
+          "best_cpu": "cpu_index",
+          "best_cpu_ns": 5016020.5,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "tagged",
+          "batches_per_preparation": 1,
+          "metal_open_context_ns": 895000.0,
+          "metal_fresh_context_ns": 56794167.5,
+          "best_cpu": "cpu_typed_scan",
+          "best_cpu_ns": 292777.67,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "tagged",
+          "batches_per_preparation": 2,
+          "metal_open_context_ns": 1548541.5,
+          "metal_fresh_context_ns": 57430418.0,
+          "best_cpu": "cpu_typed_scan",
+          "best_cpu_ns": 359840.5,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "tagged",
+          "batches_per_preparation": 4,
+          "metal_open_context_ns": 2854624.5,
+          "metal_fresh_context_ns": 58702919.0,
+          "best_cpu": "cpu_typed_scan",
+          "best_cpu_ns": 494111.83,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "tagged",
+          "batches_per_preparation": 8,
+          "metal_open_context_ns": 5466790.5,
+          "metal_fresh_context_ns": 61247921.0,
+          "best_cpu": "cpu_typed_scan",
+          "best_cpu_ns": 762422.67,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "tagged",
+          "batches_per_preparation": 16,
+          "metal_open_context_ns": 10691122.5,
+          "metal_fresh_context_ns": 66337925.0,
+          "best_cpu": "cpu_typed_scan",
+          "best_cpu_ns": 1299104.33,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "tagged",
+          "batches_per_preparation": 32,
+          "metal_open_context_ns": 21139786.5,
+          "metal_fresh_context_ns": 77138598.0,
+          "best_cpu": "cpu_typed_scan",
+          "best_cpu_ns": 2372479.0,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "tagged",
+          "batches_per_preparation": 64,
+          "metal_open_context_ns": 42037114.5,
+          "metal_fresh_context_ns": 98893156.5,
+          "best_cpu": "cpu_typed_scan",
+          "best_cpu_ns": 4519583.0,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "tagged",
+          "batches_per_preparation": 128,
+          "metal_open_context_ns": 83831770.5,
+          "metal_fresh_context_ns": 141690332.5,
+          "best_cpu": "cpu_index",
+          "best_cpu_ns": 5241521.0,
+          "metal_open_context_paired_wins": 0
+        }
+      ]
+    },
+    {
+      "rows": 32768,
+      "nullable": false,
+      "thresholds": 32,
+      "valid_pairs": 32768,
+      "tagged_input_bytes": 2097152,
+      "packed_input_bytes": 524288,
+      "samples_per_backend": 30,
+      "medians": {
+        "cpu_index": {
+          "tagged_pack_ns": 225583.5,
+          "typed_prepare_ns": 16562.5,
+          "index_build_ns": 4745250.0,
+          "prepared_bytes": 4456448.0,
+          "warm_batch_ns": 8727.22
+        },
+        "cpu_packed_scan": {
+          "tagged_pack_ns": 225583.5,
+          "typed_prepare_ns": 16562.5,
+          "index_build_ns": 0.0,
+          "prepared_bytes": 524288.0,
+          "warm_batch_ns": 268583.33
+        },
+        "cpu_tagged_scan": {
+          "tagged_pack_ns": 0.0,
+          "typed_prepare_ns": 0.0,
+          "index_build_ns": 0.0,
+          "prepared_bytes": 0.0,
+          "warm_batch_ns": 3304437.5
+        },
+        "cpu_typed_scan": {
+          "tagged_pack_ns": 225583.5,
+          "typed_prepare_ns": 0.0,
+          "index_build_ns": 0.0,
+          "prepared_bytes": 0.0,
+          "warm_batch_ns": 268000.0
+        },
+        "metal": {
+          "tagged_pack_ns": 225583.5,
+          "typed_prepare_ns": 15145.5,
+          "index_build_ns": 0.0,
+          "prepared_bytes": 1663192.0,
+          "warm_batch_ns": 698729.0
+        }
+      },
+      "lifecycle": [
+        {
+          "input": "typed",
+          "batches_per_preparation": 1,
+          "metal_open_context_ns": 714145.5,
+          "metal_fresh_context_ns": 56579666.5,
+          "best_cpu": "cpu_typed_scan",
+          "best_cpu_ns": 268000.0,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "typed",
+          "batches_per_preparation": 2,
+          "metal_open_context_ns": 1412500.0,
+          "metal_fresh_context_ns": 57227354.0,
+          "best_cpu": "cpu_typed_scan",
+          "best_cpu_ns": 536000.0,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "typed",
+          "batches_per_preparation": 4,
+          "metal_open_context_ns": 2809958.0,
+          "metal_fresh_context_ns": 58522729.0,
+          "best_cpu": "cpu_typed_scan",
+          "best_cpu_ns": 1072000.0,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "typed",
+          "batches_per_preparation": 8,
+          "metal_open_context_ns": 5604874.0,
+          "metal_fresh_context_ns": 61113479.0,
+          "best_cpu": "cpu_typed_scan",
+          "best_cpu_ns": 2144000.0,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "typed",
+          "batches_per_preparation": 16,
+          "metal_open_context_ns": 11194706.0,
+          "metal_fresh_context_ns": 66731897.5,
+          "best_cpu": "cpu_typed_scan",
+          "best_cpu_ns": 4288000.0,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "typed",
+          "batches_per_preparation": 32,
+          "metal_open_context_ns": 22374370.0,
+          "metal_fresh_context_ns": 78700030.5,
+          "best_cpu": "cpu_index",
+          "best_cpu_ns": 5055583.5,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "typed",
+          "batches_per_preparation": 64,
+          "metal_open_context_ns": 44733698.0,
+          "metal_fresh_context_ns": 102342780.0,
+          "best_cpu": "cpu_index",
+          "best_cpu_ns": 5344500.5,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "typed",
+          "batches_per_preparation": 128,
+          "metal_open_context_ns": 89452354.0,
+          "metal_fresh_context_ns": 148450562.5,
+          "best_cpu": "cpu_index",
+          "best_cpu_ns": 5892000.0,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "tagged",
+          "batches_per_preparation": 1,
+          "metal_open_context_ns": 940478.5,
+          "metal_fresh_context_ns": 56805416.5,
+          "best_cpu": "cpu_typed_scan",
+          "best_cpu_ns": 493993.33,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "tagged",
+          "batches_per_preparation": 2,
+          "metal_open_context_ns": 1638479.0,
+          "metal_fresh_context_ns": 57453104.0,
+          "best_cpu": "cpu_typed_scan",
+          "best_cpu_ns": 762333.17,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "tagged",
+          "batches_per_preparation": 4,
+          "metal_open_context_ns": 3035937.0,
+          "metal_fresh_context_ns": 58748479.0,
+          "best_cpu": "cpu_typed_scan",
+          "best_cpu_ns": 1298312.5,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "tagged",
+          "batches_per_preparation": 8,
+          "metal_open_context_ns": 5830853.0,
+          "metal_fresh_context_ns": 61339229.0,
+          "best_cpu": "cpu_typed_scan",
+          "best_cpu_ns": 2370653.67,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "tagged",
+          "batches_per_preparation": 16,
+          "metal_open_context_ns": 11420685.0,
+          "metal_fresh_context_ns": 66957522.5,
+          "best_cpu": "cpu_typed_scan",
+          "best_cpu_ns": 4514632.67,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "tagged",
+          "batches_per_preparation": 32,
+          "metal_open_context_ns": 22600349.0,
+          "metal_fresh_context_ns": 78925531.0,
+          "best_cpu": "cpu_index",
+          "best_cpu_ns": 5280854.5,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "tagged",
+          "batches_per_preparation": 64,
+          "metal_open_context_ns": 44959677.0,
+          "metal_fresh_context_ns": 102569759.5,
+          "best_cpu": "cpu_index",
+          "best_cpu_ns": 5570063.0,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "tagged",
+          "batches_per_preparation": 128,
+          "metal_open_context_ns": 89678333.0,
+          "metal_fresh_context_ns": 148677771.0,
+          "best_cpu": "cpu_index",
+          "best_cpu_ns": 6117333.5,
+          "metal_open_context_paired_wins": 0
+        }
+      ]
+    },
+    {
+      "rows": 32768,
+      "nullable": false,
+      "thresholds": 128,
+      "valid_pairs": 32768,
+      "tagged_input_bytes": 2097152,
+      "packed_input_bytes": 524288,
+      "samples_per_backend": 30,
+      "medians": {
+        "cpu_index": {
+          "tagged_pack_ns": 225583.5,
+          "typed_prepare_ns": 16562.5,
+          "index_build_ns": 4745250.0,
+          "prepared_bytes": 4456448.0,
+          "warm_batch_ns": 39513.03
+        },
+        "cpu_packed_scan": {
+          "tagged_pack_ns": 225583.5,
+          "typed_prepare_ns": 16562.5,
+          "index_build_ns": 0.0,
+          "prepared_bytes": 524288.0,
+          "warm_batch_ns": 1072180.67
+        },
+        "cpu_tagged_scan": {
+          "tagged_pack_ns": 0.0,
+          "typed_prepare_ns": 0.0,
+          "index_build_ns": 0.0,
+          "prepared_bytes": 0.0,
+          "warm_batch_ns": 12801896.0
+        },
+        "cpu_typed_scan": {
+          "tagged_pack_ns": 225583.5,
+          "typed_prepare_ns": 0.0,
+          "index_build_ns": 0.0,
+          "prepared_bytes": 0.0,
+          "warm_batch_ns": 1072597.33
+        },
+        "metal": {
+          "tagged_pack_ns": 225583.5,
+          "typed_prepare_ns": 15145.5,
+          "index_build_ns": 0.0,
+          "prepared_bytes": 1663192.0,
+          "warm_batch_ns": 927541.5
+        }
+      },
+      "lifecycle": [
+        {
+          "input": "typed",
+          "batches_per_preparation": 1,
+          "metal_open_context_ns": 944291.5,
+          "metal_fresh_context_ns": 56814541.0,
+          "best_cpu": "cpu_typed_scan",
+          "best_cpu_ns": 1072597.33,
+          "metal_open_context_paired_wins": 29
+        },
+        {
+          "input": "typed",
+          "batches_per_preparation": 2,
+          "metal_open_context_ns": 1872645.5,
+          "metal_fresh_context_ns": 57696561.5,
+          "best_cpu": "cpu_typed_scan",
+          "best_cpu_ns": 2145194.67,
+          "metal_open_context_paired_wins": 29
+        },
+        {
+          "input": "typed",
+          "batches_per_preparation": 4,
+          "metal_open_context_ns": 3727728.5,
+          "metal_fresh_context_ns": 59460602.5,
+          "best_cpu": "cpu_typed_scan",
+          "best_cpu_ns": 4290389.33,
+          "metal_open_context_paired_wins": 29
+        },
+        {
+          "input": "typed",
+          "batches_per_preparation": 8,
+          "metal_open_context_ns": 7437894.5,
+          "metal_fresh_context_ns": 62988684.5,
+          "best_cpu": "cpu_index",
+          "best_cpu_ns": 5082999.88,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "typed",
+          "batches_per_preparation": 16,
+          "metal_open_context_ns": 14858226.5,
+          "metal_fresh_context_ns": 70330389.5,
+          "best_cpu": "cpu_index",
+          "best_cpu_ns": 5403062.75,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "typed",
+          "batches_per_preparation": 32,
+          "metal_open_context_ns": 29698890.5,
+          "metal_fresh_context_ns": 85837520.5,
+          "best_cpu": "cpu_index",
+          "best_cpu_ns": 6038396.0,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "typed",
+          "batches_per_preparation": 64,
+          "metal_open_context_ns": 59380218.5,
+          "metal_fresh_context_ns": 116532238.5,
+          "best_cpu": "cpu_index",
+          "best_cpu_ns": 7299416.5,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "typed",
+          "batches_per_preparation": 128,
+          "metal_open_context_ns": 118742874.5,
+          "metal_fresh_context_ns": 175575251.0,
+          "best_cpu": "cpu_index",
+          "best_cpu_ns": 9817313.0,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "tagged",
+          "batches_per_preparation": 1,
+          "metal_open_context_ns": 1169750.0,
+          "metal_fresh_context_ns": 57040270.5,
+          "best_cpu": "cpu_typed_scan",
+          "best_cpu_ns": 1298340.5,
+          "metal_open_context_paired_wins": 29
+        },
+        {
+          "input": "tagged",
+          "batches_per_preparation": 2,
+          "metal_open_context_ns": 2098145.5,
+          "metal_fresh_context_ns": 57922291.0,
+          "best_cpu": "cpu_typed_scan",
+          "best_cpu_ns": 2370764.5,
+          "metal_open_context_paired_wins": 29
+        },
+        {
+          "input": "tagged",
+          "batches_per_preparation": 4,
+          "metal_open_context_ns": 3953228.5,
+          "metal_fresh_context_ns": 59686332.0,
+          "best_cpu": "cpu_typed_scan",
+          "best_cpu_ns": 4515827.33,
+          "metal_open_context_paired_wins": 29
+        },
+        {
+          "input": "tagged",
+          "batches_per_preparation": 8,
+          "metal_open_context_ns": 7663394.5,
+          "metal_fresh_context_ns": 63214414.0,
+          "best_cpu": "cpu_index",
+          "best_cpu_ns": 5308499.88,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "tagged",
+          "batches_per_preparation": 16,
+          "metal_open_context_ns": 15083726.5,
+          "metal_fresh_context_ns": 70556119.0,
+          "best_cpu": "cpu_index",
+          "best_cpu_ns": 5628687.75,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "tagged",
+          "batches_per_preparation": 32,
+          "metal_open_context_ns": 29924390.5,
+          "metal_fresh_context_ns": 86064478.5,
+          "best_cpu": "cpu_index",
+          "best_cpu_ns": 6264021.0,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "tagged",
+          "batches_per_preparation": 64,
+          "metal_open_context_ns": 59605718.5,
+          "metal_fresh_context_ns": 116758926.0,
+          "best_cpu": "cpu_index",
+          "best_cpu_ns": 7524979.0,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "tagged",
+          "batches_per_preparation": 128,
+          "metal_open_context_ns": 118968374.5,
+          "metal_fresh_context_ns": 175800563.0,
+          "best_cpu": "cpu_index",
+          "best_cpu_ns": 10042855.0,
+          "metal_open_context_paired_wins": 0
+        }
+      ]
+    },
+    {
+      "rows": 32768,
+      "nullable": true,
+      "thresholds": 1,
+      "valid_pairs": 22654,
+      "tagged_input_bytes": 2097152,
+      "packed_input_bytes": 532480,
+      "samples_per_backend": 30,
+      "medians": {
+        "cpu_index": {
+          "tagged_pack_ns": 249562.5,
+          "typed_prepare_ns": 33354.5,
+          "index_build_ns": 2740396.5,
+          "prepared_bytes": 3080944.0,
+          "warm_batch_ns": 200.52
+        },
+        "cpu_packed_scan": {
+          "tagged_pack_ns": 249562.5,
+          "typed_prepare_ns": 33354.5,
+          "index_build_ns": 0.0,
+          "prepared_bytes": 362464.0,
+          "warm_batch_ns": 5930.33
+        },
+        "cpu_tagged_scan": {
+          "tagged_pack_ns": 0.0,
+          "typed_prepare_ns": 0.0,
+          "index_build_ns": 0.0,
+          "prepared_bytes": 0.0,
+          "warm_batch_ns": 198146.0
+        },
+        "cpu_typed_scan": {
+          "tagged_pack_ns": 249562.5,
+          "typed_prepare_ns": 0.0,
+          "index_build_ns": 0.0,
+          "prepared_bytes": 0.0,
+          "warm_batch_ns": 28986.17
+        },
+        "metal": {
+          "tagged_pack_ns": 249562.5,
+          "typed_prepare_ns": 16375.0,
+          "index_build_ns": 0.0,
+          "prepared_bytes": 1663192.0,
+          "warm_batch_ns": 697937.5
+        }
+      },
+      "lifecycle": [
+        {
+          "input": "typed",
+          "batches_per_preparation": 1,
+          "metal_open_context_ns": 714729.0,
+          "metal_fresh_context_ns": 56615291.0,
+          "best_cpu": "cpu_typed_scan",
+          "best_cpu_ns": 28986.17,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "typed",
+          "batches_per_preparation": 2,
+          "metal_open_context_ns": 1412666.5,
+          "metal_fresh_context_ns": 57296228.5,
+          "best_cpu": "cpu_packed_scan",
+          "best_cpu_ns": 45200.83,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "typed",
+          "batches_per_preparation": 4,
+          "metal_open_context_ns": 2808541.5,
+          "metal_fresh_context_ns": 58658103.5,
+          "best_cpu": "cpu_packed_scan",
+          "best_cpu_ns": 57075.5,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "typed",
+          "batches_per_preparation": 8,
+          "metal_open_context_ns": 5600291.5,
+          "metal_fresh_context_ns": 61381853.5,
+          "best_cpu": "cpu_packed_scan",
+          "best_cpu_ns": 80852.17,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "typed",
+          "batches_per_preparation": 16,
+          "metal_open_context_ns": 11183791.5,
+          "metal_fresh_context_ns": 66829353.5,
+          "best_cpu": "cpu_packed_scan",
+          "best_cpu_ns": 128296.5,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "typed",
+          "batches_per_preparation": 32,
+          "metal_open_context_ns": 22350791.5,
+          "metal_fresh_context_ns": 77900119.5,
+          "best_cpu": "cpu_packed_scan",
+          "best_cpu_ns": 223166.17,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "typed",
+          "batches_per_preparation": 64,
+          "metal_open_context_ns": 44684791.5,
+          "metal_fresh_context_ns": 100789676.0,
+          "best_cpu": "cpu_packed_scan",
+          "best_cpu_ns": 412936.83,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "typed",
+          "batches_per_preparation": 128,
+          "metal_open_context_ns": 89352791.5,
+          "metal_fresh_context_ns": 146069019.5,
+          "best_cpu": "cpu_packed_scan",
+          "best_cpu_ns": 792478.17,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "tagged",
+          "batches_per_preparation": 1,
+          "metal_open_context_ns": 961583.5,
+          "metal_fresh_context_ns": 56862520.0,
+          "best_cpu": "cpu_tagged_scan",
+          "best_cpu_ns": 198146.0,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "tagged",
+          "batches_per_preparation": 2,
+          "metal_open_context_ns": 1659521.0,
+          "metal_fresh_context_ns": 57543457.5,
+          "best_cpu": "cpu_packed_scan",
+          "best_cpu_ns": 294944.33,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "tagged",
+          "batches_per_preparation": 4,
+          "metal_open_context_ns": 3055396.0,
+          "metal_fresh_context_ns": 58905332.5,
+          "best_cpu": "cpu_packed_scan",
+          "best_cpu_ns": 306813.0,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "tagged",
+          "batches_per_preparation": 8,
+          "metal_open_context_ns": 5847146.0,
+          "metal_fresh_context_ns": 61629082.5,
+          "best_cpu": "cpu_packed_scan",
+          "best_cpu_ns": 330647.0,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "tagged",
+          "batches_per_preparation": 16,
+          "metal_open_context_ns": 11430646.0,
+          "metal_fresh_context_ns": 67076582.5,
+          "best_cpu": "cpu_packed_scan",
+          "best_cpu_ns": 378161.5,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "tagged",
+          "batches_per_preparation": 32,
+          "metal_open_context_ns": 22597646.0,
+          "metal_fresh_context_ns": 78148703.0,
+          "best_cpu": "cpu_packed_scan",
+          "best_cpu_ns": 473203.33,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "tagged",
+          "batches_per_preparation": 64,
+          "metal_open_context_ns": 44931646.0,
+          "metal_fresh_context_ns": 101039592.5,
+          "best_cpu": "cpu_packed_scan",
+          "best_cpu_ns": 663020.67,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "tagged",
+          "batches_per_preparation": 128,
+          "metal_open_context_ns": 89599646.0,
+          "metal_fresh_context_ns": 146317665.0,
+          "best_cpu": "cpu_packed_scan",
+          "best_cpu_ns": 1041979.33,
+          "metal_open_context_paired_wins": 0
+        }
+      ]
+    },
+    {
+      "rows": 32768,
+      "nullable": true,
+      "thresholds": 8,
+      "valid_pairs": 22654,
+      "tagged_input_bytes": 2097152,
+      "packed_input_bytes": 532480,
+      "samples_per_backend": 30,
+      "medians": {
+        "cpu_index": {
+          "tagged_pack_ns": 249562.5,
+          "typed_prepare_ns": 33354.5,
+          "index_build_ns": 2740396.5,
+          "prepared_bytes": 3080944.0,
+          "warm_batch_ns": 1456.38
+        },
+        "cpu_packed_scan": {
+          "tagged_pack_ns": 249562.5,
+          "typed_prepare_ns": 33354.5,
+          "index_build_ns": 0.0,
+          "prepared_bytes": 362464.0,
+          "warm_batch_ns": 46736.33
+        },
+        "cpu_tagged_scan": {
+          "tagged_pack_ns": 0.0,
+          "typed_prepare_ns": 0.0,
+          "index_build_ns": 0.0,
+          "prepared_bytes": 0.0,
+          "warm_batch_ns": 1500708.5
+        },
+        "cpu_typed_scan": {
+          "tagged_pack_ns": 249562.5,
+          "typed_prepare_ns": 0.0,
+          "index_build_ns": 0.0,
+          "prepared_bytes": 0.0,
+          "warm_batch_ns": 231437.33
+        },
+        "metal": {
+          "tagged_pack_ns": 249562.5,
+          "typed_prepare_ns": 16375.0,
+          "index_build_ns": 0.0,
+          "prepared_bytes": 1663192.0,
+          "warm_batch_ns": 646604.5
+        }
+      },
+      "lifecycle": [
+        {
+          "input": "typed",
+          "batches_per_preparation": 1,
+          "metal_open_context_ns": 662229.5,
+          "metal_fresh_context_ns": 56600791.0,
+          "best_cpu": "cpu_packed_scan",
+          "best_cpu_ns": 80138.33,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "typed",
+          "batches_per_preparation": 2,
+          "metal_open_context_ns": 1308834.0,
+          "metal_fresh_context_ns": 57267228.5,
+          "best_cpu": "cpu_packed_scan",
+          "best_cpu_ns": 126868.17,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "typed",
+          "batches_per_preparation": 4,
+          "metal_open_context_ns": 2602043.0,
+          "metal_fresh_context_ns": 58600103.5,
+          "best_cpu": "cpu_packed_scan",
+          "best_cpu_ns": 220326.83,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "typed",
+          "batches_per_preparation": 8,
+          "metal_open_context_ns": 5188461.0,
+          "metal_fresh_context_ns": 61265853.5,
+          "best_cpu": "cpu_packed_scan",
+          "best_cpu_ns": 407313.33,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "typed",
+          "batches_per_preparation": 16,
+          "metal_open_context_ns": 10361297.0,
+          "metal_fresh_context_ns": 66597353.5,
+          "best_cpu": "cpu_packed_scan",
+          "best_cpu_ns": 781190.17,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "typed",
+          "batches_per_preparation": 32,
+          "metal_open_context_ns": 20706969.0,
+          "metal_fresh_context_ns": 77848822.5,
+          "best_cpu": "cpu_packed_scan",
+          "best_cpu_ns": 1529192.83,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "typed",
+          "batches_per_preparation": 64,
+          "metal_open_context_ns": 41398313.0,
+          "metal_fresh_context_ns": 99952259.5,
+          "best_cpu": "cpu_index",
+          "best_cpu_ns": 2875458.5,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "typed",
+          "batches_per_preparation": 128,
+          "metal_open_context_ns": 82781001.0,
+          "metal_fresh_context_ns": 141328415.0,
+          "best_cpu": "cpu_index",
+          "best_cpu_ns": 2971854.5,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "tagged",
+          "batches_per_preparation": 1,
+          "metal_open_context_ns": 911978.5,
+          "metal_fresh_context_ns": 56848020.0,
+          "best_cpu": "cpu_packed_scan",
+          "best_cpu_ns": 329916.5,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "tagged",
+          "batches_per_preparation": 2,
+          "metal_open_context_ns": 1558771.0,
+          "metal_fresh_context_ns": 57514457.5,
+          "best_cpu": "cpu_packed_scan",
+          "best_cpu_ns": 376845.83,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "tagged",
+          "batches_per_preparation": 4,
+          "metal_open_context_ns": 2851980.0,
+          "metal_fresh_context_ns": 58847332.5,
+          "best_cpu": "cpu_packed_scan",
+          "best_cpu_ns": 470276.17,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "tagged",
+          "batches_per_preparation": 8,
+          "metal_open_context_ns": 5438398.0,
+          "metal_fresh_context_ns": 61513082.5,
+          "best_cpu": "cpu_packed_scan",
+          "best_cpu_ns": 657136.83,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "tagged",
+          "batches_per_preparation": 16,
+          "metal_open_context_ns": 10611234.0,
+          "metal_fresh_context_ns": 66844582.5,
+          "best_cpu": "cpu_packed_scan",
+          "best_cpu_ns": 1030861.33,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "tagged",
+          "batches_per_preparation": 32,
+          "metal_open_context_ns": 20956906.0,
+          "metal_fresh_context_ns": 78095926.5,
+          "best_cpu": "cpu_packed_scan",
+          "best_cpu_ns": 1779072.0,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "tagged",
+          "batches_per_preparation": 64,
+          "metal_open_context_ns": 41648250.0,
+          "metal_fresh_context_ns": 100201155.5,
+          "best_cpu": "cpu_index",
+          "best_cpu_ns": 3122562.5,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "tagged",
+          "batches_per_preparation": 128,
+          "metal_open_context_ns": 83030938.0,
+          "metal_fresh_context_ns": 141577332.0,
+          "best_cpu": "cpu_index",
+          "best_cpu_ns": 3220062.5,
+          "metal_open_context_paired_wins": 0
+        }
+      ]
+    },
+    {
+      "rows": 32768,
+      "nullable": true,
+      "thresholds": 32,
+      "valid_pairs": 22654,
+      "tagged_input_bytes": 2097152,
+      "packed_input_bytes": 532480,
+      "samples_per_backend": 30,
+      "medians": {
+        "cpu_index": {
+          "tagged_pack_ns": 249562.5,
+          "typed_prepare_ns": 33354.5,
+          "index_build_ns": 2740396.5,
+          "prepared_bytes": 3080944.0,
+          "warm_batch_ns": 6380.22
+        },
+        "cpu_packed_scan": {
+          "tagged_pack_ns": 249562.5,
+          "typed_prepare_ns": 33354.5,
+          "index_build_ns": 0.0,
+          "prepared_bytes": 362464.0,
+          "warm_batch_ns": 187222.33
+        },
+        "cpu_tagged_scan": {
+          "tagged_pack_ns": 0.0,
+          "typed_prepare_ns": 0.0,
+          "index_build_ns": 0.0,
+          "prepared_bytes": 0.0,
+          "warm_batch_ns": 6075562.5
+        },
+        "cpu_typed_scan": {
+          "tagged_pack_ns": 249562.5,
+          "typed_prepare_ns": 0.0,
+          "index_build_ns": 0.0,
+          "prepared_bytes": 0.0,
+          "warm_batch_ns": 924173.5
+        },
+        "metal": {
+          "tagged_pack_ns": 249562.5,
+          "typed_prepare_ns": 16375.0,
+          "index_build_ns": 0.0,
+          "prepared_bytes": 1663192.0,
+          "warm_batch_ns": 732916.0
+        }
+      },
+      "lifecycle": [
+        {
+          "input": "typed",
+          "batches_per_preparation": 1,
+          "metal_open_context_ns": 749020.5,
+          "metal_fresh_context_ns": 56655500.0,
+          "best_cpu": "cpu_packed_scan",
+          "best_cpu_ns": 220604.33,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "typed",
+          "batches_per_preparation": 2,
+          "metal_open_context_ns": 1481936.5,
+          "metal_fresh_context_ns": 57375416.5,
+          "best_cpu": "cpu_packed_scan",
+          "best_cpu_ns": 408250.17,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "typed",
+          "batches_per_preparation": 4,
+          "metal_open_context_ns": 2947768.5,
+          "metal_fresh_context_ns": 58815249.5,
+          "best_cpu": "cpu_packed_scan",
+          "best_cpu_ns": 783403.0,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "typed",
+          "batches_per_preparation": 8,
+          "metal_open_context_ns": 5879432.5,
+          "metal_fresh_context_ns": 61694915.5,
+          "best_cpu": "cpu_packed_scan",
+          "best_cpu_ns": 1533680.83,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "typed",
+          "batches_per_preparation": 16,
+          "metal_open_context_ns": 11742760.5,
+          "metal_fresh_context_ns": 67516737.0,
+          "best_cpu": "cpu_index",
+          "best_cpu_ns": 2883708.75,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "typed",
+          "batches_per_preparation": 32,
+          "metal_open_context_ns": 23469416.5,
+          "metal_fresh_context_ns": 80195260.0,
+          "best_cpu": "cpu_index",
+          "best_cpu_ns": 2980542.0,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "typed",
+          "batches_per_preparation": 64,
+          "metal_open_context_ns": 46922728.5,
+          "metal_fresh_context_ns": 105721177.0,
+          "best_cpu": "cpu_index",
+          "best_cpu_ns": 3179084.5,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "typed",
+          "batches_per_preparation": 128,
+          "metal_open_context_ns": 93829352.5,
+          "metal_fresh_context_ns": 153538855.0,
+          "best_cpu": "cpu_index",
+          "best_cpu_ns": 3587709.5,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "tagged",
+          "batches_per_preparation": 1,
+          "metal_open_context_ns": 998103.0,
+          "metal_fresh_context_ns": 56905041.5,
+          "best_cpu": "cpu_packed_scan",
+          "best_cpu_ns": 469770.33,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "tagged",
+          "batches_per_preparation": 2,
+          "metal_open_context_ns": 1730498.5,
+          "metal_fresh_context_ns": 57624958.0,
+          "best_cpu": "cpu_packed_scan",
+          "best_cpu_ns": 657166.0,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "tagged",
+          "batches_per_preparation": 4,
+          "metal_open_context_ns": 3196330.5,
+          "metal_fresh_context_ns": 59064791.0,
+          "best_cpu": "cpu_packed_scan",
+          "best_cpu_ns": 1031139.83,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "tagged",
+          "batches_per_preparation": 8,
+          "metal_open_context_ns": 6127994.5,
+          "metal_fresh_context_ns": 61944457.0,
+          "best_cpu": "cpu_packed_scan",
+          "best_cpu_ns": 1780715.67,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "tagged",
+          "batches_per_preparation": 16,
+          "metal_open_context_ns": 11991322.5,
+          "metal_fresh_context_ns": 67766883.0,
+          "best_cpu": "cpu_index",
+          "best_cpu_ns": 3131302.5,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "tagged",
+          "batches_per_preparation": 32,
+          "metal_open_context_ns": 23717978.5,
+          "metal_fresh_context_ns": 80445135.0,
+          "best_cpu": "cpu_index",
+          "best_cpu_ns": 3229458.5,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "tagged",
+          "batches_per_preparation": 64,
+          "metal_open_context_ns": 47171290.5,
+          "metal_fresh_context_ns": 105968468.5,
+          "best_cpu": "cpu_index",
+          "best_cpu_ns": 3427501.0,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "tagged",
+          "batches_per_preparation": 128,
+          "metal_open_context_ns": 94077914.5,
+          "metal_fresh_context_ns": 153785917.5,
+          "best_cpu": "cpu_index",
+          "best_cpu_ns": 3835980.0,
+          "metal_open_context_paired_wins": 0
+        }
+      ]
+    },
+    {
+      "rows": 32768,
+      "nullable": true,
+      "thresholds": 128,
+      "valid_pairs": 22654,
+      "tagged_input_bytes": 2097152,
+      "packed_input_bytes": 532480,
+      "samples_per_backend": 30,
+      "medians": {
+        "cpu_index": {
+          "tagged_pack_ns": 249562.5,
+          "typed_prepare_ns": 33354.5,
+          "index_build_ns": 2740396.5,
+          "prepared_bytes": 3080944.0,
+          "warm_batch_ns": 31121.73
+        },
+        "cpu_packed_scan": {
+          "tagged_pack_ns": 249562.5,
+          "typed_prepare_ns": 33354.5,
+          "index_build_ns": 0.0,
+          "prepared_bytes": 362464.0,
+          "warm_batch_ns": 747555.5
+        },
+        "cpu_tagged_scan": {
+          "tagged_pack_ns": 0.0,
+          "typed_prepare_ns": 0.0,
+          "index_build_ns": 0.0,
+          "prepared_bytes": 0.0,
+          "warm_batch_ns": 23574916.5
+        },
+        "cpu_typed_scan": {
+          "tagged_pack_ns": 249562.5,
+          "typed_prepare_ns": 0.0,
+          "index_build_ns": 0.0,
+          "prepared_bytes": 0.0,
+          "warm_batch_ns": 3695354.17
+        },
+        "metal": {
+          "tagged_pack_ns": 249562.5,
+          "typed_prepare_ns": 16375.0,
+          "index_build_ns": 0.0,
+          "prepared_bytes": 1663192.0,
+          "warm_batch_ns": 1021979.0
+        }
+      },
+      "lifecycle": [
+        {
+          "input": "typed",
+          "batches_per_preparation": 1,
+          "metal_open_context_ns": 1038354.0,
+          "metal_fresh_context_ns": 56956729.0,
+          "best_cpu": "cpu_packed_scan",
+          "best_cpu_ns": 780958.67,
+          "metal_open_context_paired_wins": 1
+        },
+        {
+          "input": "typed",
+          "batches_per_preparation": 2,
+          "metal_open_context_ns": 2060520.5,
+          "metal_fresh_context_ns": 57978895.5,
+          "best_cpu": "cpu_packed_scan",
+          "best_cpu_ns": 1528520.67,
+          "metal_open_context_paired_wins": 1
+        },
+        {
+          "input": "typed",
+          "batches_per_preparation": 4,
+          "metal_open_context_ns": 4104645.5,
+          "metal_fresh_context_ns": 60023020.5,
+          "best_cpu": "cpu_index",
+          "best_cpu_ns": 2901711.56,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "typed",
+          "batches_per_preparation": 8,
+          "metal_open_context_ns": 8192790.0,
+          "metal_fresh_context_ns": 64111165.0,
+          "best_cpu": "cpu_index",
+          "best_cpu_ns": 3028875.12,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "typed",
+          "batches_per_preparation": 16,
+          "metal_open_context_ns": 16368622.0,
+          "metal_fresh_context_ns": 72286997.0,
+          "best_cpu": "cpu_index",
+          "best_cpu_ns": 3281594.25,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "typed",
+          "batches_per_preparation": 32,
+          "metal_open_context_ns": 32720286.0,
+          "metal_fresh_context_ns": 88638661.0,
+          "best_cpu": "cpu_index",
+          "best_cpu_ns": 3784270.5,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "typed",
+          "batches_per_preparation": 64,
+          "metal_open_context_ns": 65423614.0,
+          "metal_fresh_context_ns": 121428635.0,
+          "best_cpu": "cpu_index",
+          "best_cpu_ns": 4780271.5,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "typed",
+          "batches_per_preparation": 128,
+          "metal_open_context_ns": 130830270.0,
+          "metal_fresh_context_ns": 187107811.5,
+          "best_cpu": "cpu_index",
+          "best_cpu_ns": 6776791.5,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "tagged",
+          "batches_per_preparation": 1,
+          "metal_open_context_ns": 1285958.0,
+          "metal_fresh_context_ns": 57204333.0,
+          "best_cpu": "cpu_packed_scan",
+          "best_cpu_ns": 1031006.17,
+          "metal_open_context_paired_wins": 1
+        },
+        {
+          "input": "tagged",
+          "batches_per_preparation": 2,
+          "metal_open_context_ns": 2309312.0,
+          "metal_fresh_context_ns": 58227687.0,
+          "best_cpu": "cpu_packed_scan",
+          "best_cpu_ns": 1778276.83,
+          "metal_open_context_paired_wins": 1
+        },
+        {
+          "input": "tagged",
+          "batches_per_preparation": 4,
+          "metal_open_context_ns": 4353749.5,
+          "metal_fresh_context_ns": 60272124.5,
+          "best_cpu": "cpu_index",
+          "best_cpu_ns": 3151555.38,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "tagged",
+          "batches_per_preparation": 8,
+          "metal_open_context_ns": 8441999.5,
+          "metal_fresh_context_ns": 64360374.5,
+          "best_cpu": "cpu_index",
+          "best_cpu_ns": 3279464.25,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "tagged",
+          "batches_per_preparation": 16,
+          "metal_open_context_ns": 16618499.5,
+          "metal_fresh_context_ns": 72536874.5,
+          "best_cpu": "cpu_index",
+          "best_cpu_ns": 3529896.0,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "tagged",
+          "batches_per_preparation": 32,
+          "metal_open_context_ns": 32971499.5,
+          "metal_fresh_context_ns": 88889874.5,
+          "best_cpu": "cpu_index",
+          "best_cpu_ns": 4031437.5,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "tagged",
+          "batches_per_preparation": 64,
+          "metal_open_context_ns": 65675134.5,
+          "metal_fresh_context_ns": 121675635.0,
+          "best_cpu": "cpu_index",
+          "best_cpu_ns": 5027646.5,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "tagged",
+          "batches_per_preparation": 128,
+          "metal_open_context_ns": 131081790.5,
+          "metal_fresh_context_ns": 187356457.0,
+          "best_cpu": "cpu_index",
+          "best_cpu_ns": 7026729.5,
+          "metal_open_context_paired_wins": 0
+        }
+      ]
+    },
+    {
+      "rows": 100000,
+      "nullable": false,
+      "thresholds": 1,
+      "valid_pairs": 100000,
+      "tagged_input_bytes": 6400000,
+      "packed_input_bytes": 1600000,
+      "samples_per_backend": 30,
+      "medians": {
+        "cpu_index": {
+          "tagged_pack_ns": 691021.0,
+          "typed_prepare_ns": 50833.5,
+          "index_build_ns": 16433646.0,
+          "prepared_bytes": 15200000.0,
+          "warm_batch_ns": 265.62
+        },
+        "cpu_packed_scan": {
+          "tagged_pack_ns": 691021.0,
+          "typed_prepare_ns": 50833.5,
+          "index_build_ns": 0.0,
+          "prepared_bytes": 1600000.0,
+          "warm_batch_ns": 26541.67
+        },
+        "cpu_tagged_scan": {
+          "tagged_pack_ns": 0.0,
+          "typed_prepare_ns": 0.0,
+          "index_build_ns": 0.0,
+          "prepared_bytes": 0.0,
+          "warm_batch_ns": 476708.5
+        },
+        "cpu_typed_scan": {
+          "tagged_pack_ns": 691021.0,
+          "typed_prepare_ns": 0.0,
+          "index_build_ns": 0.0,
+          "prepared_bytes": 0.0,
+          "warm_batch_ns": 26757.0
+        },
+        "metal": {
+          "tagged_pack_ns": 691021.0,
+          "typed_prepare_ns": 58583.0,
+          "index_build_ns": 0.0,
+          "prepared_bytes": 1663192.0,
+          "warm_batch_ns": 790000.0
+        }
+      },
+      "lifecycle": [
+        {
+          "input": "typed",
+          "batches_per_preparation": 1,
+          "metal_open_context_ns": 883417.0,
+          "metal_fresh_context_ns": 56822979.0,
+          "best_cpu": "cpu_typed_scan",
+          "best_cpu_ns": 26757.0,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "typed",
+          "batches_per_preparation": 2,
+          "metal_open_context_ns": 1682749.0,
+          "metal_fresh_context_ns": 57653229.0,
+          "best_cpu": "cpu_typed_scan",
+          "best_cpu_ns": 53514.0,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "typed",
+          "batches_per_preparation": 4,
+          "metal_open_context_ns": 3250748.0,
+          "metal_fresh_context_ns": 59313729.0,
+          "best_cpu": "cpu_typed_scan",
+          "best_cpu_ns": 107028.0,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "typed",
+          "batches_per_preparation": 8,
+          "metal_open_context_ns": 6398375.0,
+          "metal_fresh_context_ns": 63365480.0,
+          "best_cpu": "cpu_typed_scan",
+          "best_cpu_ns": 214056.0,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "typed",
+          "batches_per_preparation": 16,
+          "metal_open_context_ns": 12718375.0,
+          "metal_fresh_context_ns": 72011770.0,
+          "best_cpu": "cpu_typed_scan",
+          "best_cpu_ns": 428112.0,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "typed",
+          "batches_per_preparation": 32,
+          "metal_open_context_ns": 25358375.0,
+          "metal_fresh_context_ns": 84257728.0,
+          "best_cpu": "cpu_typed_scan",
+          "best_cpu_ns": 856224.0,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "typed",
+          "batches_per_preparation": 64,
+          "metal_open_context_ns": 50638375.0,
+          "metal_fresh_context_ns": 110141260.5,
+          "best_cpu": "cpu_typed_scan",
+          "best_cpu_ns": 1712448.0,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "typed",
+          "batches_per_preparation": 128,
+          "metal_open_context_ns": 101198375.0,
+          "metal_fresh_context_ns": 161612998.0,
+          "best_cpu": "cpu_typed_scan",
+          "best_cpu_ns": 3424896.0,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "tagged",
+          "batches_per_preparation": 1,
+          "metal_open_context_ns": 1578354.5,
+          "metal_fresh_context_ns": 57516500.0,
+          "best_cpu": "cpu_tagged_scan",
+          "best_cpu_ns": 476708.5,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "tagged",
+          "batches_per_preparation": 2,
+          "metal_open_context_ns": 2378020.0,
+          "metal_fresh_context_ns": 58346750.0,
+          "best_cpu": "cpu_typed_scan",
+          "best_cpu_ns": 745632.0,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "tagged",
+          "batches_per_preparation": 4,
+          "metal_open_context_ns": 3946019.0,
+          "metal_fresh_context_ns": 60007250.0,
+          "best_cpu": "cpu_typed_scan",
+          "best_cpu_ns": 799243.67,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "tagged",
+          "batches_per_preparation": 8,
+          "metal_open_context_ns": 7090125.5,
+          "metal_fresh_context_ns": 64056334.0,
+          "best_cpu": "cpu_typed_scan",
+          "best_cpu_ns": 906270.5,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "tagged",
+          "batches_per_preparation": 16,
+          "metal_open_context_ns": 13410125.5,
+          "metal_fresh_context_ns": 72703062.0,
+          "best_cpu": "cpu_typed_scan",
+          "best_cpu_ns": 1119211.0,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "tagged",
+          "batches_per_preparation": 32,
+          "metal_open_context_ns": 26050125.5,
+          "metal_fresh_context_ns": 84949707.0,
+          "best_cpu": "cpu_typed_scan",
+          "best_cpu_ns": 1546547.0,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "tagged",
+          "batches_per_preparation": 64,
+          "metal_open_context_ns": 51330125.5,
+          "metal_fresh_context_ns": 110833177.5,
+          "best_cpu": "cpu_typed_scan",
+          "best_cpu_ns": 2402261.0,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "tagged",
+          "batches_per_preparation": 128,
+          "metal_open_context_ns": 101890125.5,
+          "metal_fresh_context_ns": 162306518.5,
+          "best_cpu": "cpu_typed_scan",
+          "best_cpu_ns": 4114709.0,
+          "metal_open_context_paired_wins": 0
+        }
+      ]
+    },
+    {
+      "rows": 100000,
+      "nullable": false,
+      "thresholds": 8,
+      "valid_pairs": 100000,
+      "tagged_input_bytes": 6400000,
+      "packed_input_bytes": 1600000,
+      "samples_per_backend": 30,
+      "medians": {
+        "cpu_index": {
+          "tagged_pack_ns": 691021.0,
+          "typed_prepare_ns": 50833.5,
+          "index_build_ns": 16433646.0,
+          "prepared_bytes": 15200000.0,
+          "warm_batch_ns": 2332.69
+        },
+        "cpu_packed_scan": {
+          "tagged_pack_ns": 691021.0,
+          "typed_prepare_ns": 50833.5,
+          "index_build_ns": 0.0,
+          "prepared_bytes": 1600000.0,
+          "warm_batch_ns": 204771.0
+        },
+        "cpu_tagged_scan": {
+          "tagged_pack_ns": 0.0,
+          "typed_prepare_ns": 0.0,
+          "index_build_ns": 0.0,
+          "prepared_bytes": 0.0,
+          "warm_batch_ns": 2941104.0
+        },
+        "cpu_typed_scan": {
+          "tagged_pack_ns": 691021.0,
+          "typed_prepare_ns": 0.0,
+          "index_build_ns": 0.0,
+          "prepared_bytes": 0.0,
+          "warm_batch_ns": 204958.17
+        },
+        "metal": {
+          "tagged_pack_ns": 691021.0,
+          "typed_prepare_ns": 58583.0,
+          "index_build_ns": 0.0,
+          "prepared_bytes": 1663192.0,
+          "warm_batch_ns": 707958.0
+        }
+      },
+      "lifecycle": [
+        {
+          "input": "typed",
+          "batches_per_preparation": 1,
+          "metal_open_context_ns": 762854.5,
+          "metal_fresh_context_ns": 56698771.0,
+          "best_cpu": "cpu_typed_scan",
+          "best_cpu_ns": 204958.17,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "typed",
+          "batches_per_preparation": 2,
+          "metal_open_context_ns": 1472229.0,
+          "metal_fresh_context_ns": 57401771.0,
+          "best_cpu": "cpu_typed_scan",
+          "best_cpu_ns": 409916.33,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "typed",
+          "batches_per_preparation": 4,
+          "metal_open_context_ns": 2884542.0,
+          "metal_fresh_context_ns": 59035372.0,
+          "best_cpu": "cpu_typed_scan",
+          "best_cpu_ns": 819832.67,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "typed",
+          "batches_per_preparation": 8,
+          "metal_open_context_ns": 5711539.0,
+          "metal_fresh_context_ns": 63463870.0,
+          "best_cpu": "cpu_typed_scan",
+          "best_cpu_ns": 1639665.33,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "typed",
+          "batches_per_preparation": 16,
+          "metal_open_context_ns": 11375203.0,
+          "metal_fresh_context_ns": 72320866.0,
+          "best_cpu": "cpu_typed_scan",
+          "best_cpu_ns": 3279330.67,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "typed",
+          "batches_per_preparation": 32,
+          "metal_open_context_ns": 22702531.0,
+          "metal_fresh_context_ns": 84280624.0,
+          "best_cpu": "cpu_typed_scan",
+          "best_cpu_ns": 6558661.33,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "typed",
+          "batches_per_preparation": 64,
+          "metal_open_context_ns": 45357187.0,
+          "metal_fresh_context_ns": 105816624.0,
+          "best_cpu": "cpu_typed_scan",
+          "best_cpu_ns": 13117322.67,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "typed",
+          "batches_per_preparation": 128,
+          "metal_open_context_ns": 90666499.0,
+          "metal_fresh_context_ns": 150575707.0,
+          "best_cpu": "cpu_index",
+          "best_cpu_ns": 16773395.5,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "tagged",
+          "batches_per_preparation": 1,
+          "metal_open_context_ns": 1452917.5,
+          "metal_fresh_context_ns": 57390854.0,
+          "best_cpu": "cpu_typed_scan",
+          "best_cpu_ns": 896694.67,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "tagged",
+          "batches_per_preparation": 2,
+          "metal_open_context_ns": 2161104.0,
+          "metal_fresh_context_ns": 58093854.0,
+          "best_cpu": "cpu_typed_scan",
+          "best_cpu_ns": 1101493.33,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "tagged",
+          "batches_per_preparation": 4,
+          "metal_open_context_ns": 3574500.0,
+          "metal_fresh_context_ns": 59723851.5,
+          "best_cpu": "cpu_typed_scan",
+          "best_cpu_ns": 1511318.67,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "tagged",
+          "batches_per_preparation": 8,
+          "metal_open_context_ns": 6402122.5,
+          "metal_fresh_context_ns": 64152349.5,
+          "best_cpu": "cpu_typed_scan",
+          "best_cpu_ns": 2331158.83,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "tagged",
+          "batches_per_preparation": 16,
+          "metal_open_context_ns": 12065786.5,
+          "metal_fresh_context_ns": 73009345.5,
+          "best_cpu": "cpu_typed_scan",
+          "best_cpu_ns": 3971380.17,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "tagged",
+          "batches_per_preparation": 32,
+          "metal_open_context_ns": 23393114.5,
+          "metal_fresh_context_ns": 84970437.0,
+          "best_cpu": "cpu_typed_scan",
+          "best_cpu_ns": 7251822.83,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "tagged",
+          "batches_per_preparation": 64,
+          "metal_open_context_ns": 46047770.5,
+          "metal_fresh_context_ns": 106506437.0,
+          "best_cpu": "cpu_typed_scan",
+          "best_cpu_ns": 13810843.67,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "tagged",
+          "batches_per_preparation": 128,
+          "metal_open_context_ns": 91357082.5,
+          "metal_fresh_context_ns": 151267957.0,
+          "best_cpu": "cpu_index",
+          "best_cpu_ns": 17464271.0,
+          "metal_open_context_paired_wins": 0
+        }
+      ]
+    },
+    {
+      "rows": 100000,
+      "nullable": false,
+      "thresholds": 32,
+      "valid_pairs": 100000,
+      "tagged_input_bytes": 6400000,
+      "packed_input_bytes": 1600000,
+      "samples_per_backend": 30,
+      "medians": {
+        "cpu_index": {
+          "tagged_pack_ns": 691021.0,
+          "typed_prepare_ns": 50833.5,
+          "index_build_ns": 16433646.0,
+          "prepared_bytes": 15200000.0,
+          "warm_batch_ns": 12330.08
+        },
+        "cpu_packed_scan": {
+          "tagged_pack_ns": 691021.0,
+          "typed_prepare_ns": 50833.5,
+          "index_build_ns": 0.0,
+          "prepared_bytes": 1600000.0,
+          "warm_batch_ns": 815896.0
+        },
+        "cpu_tagged_scan": {
+          "tagged_pack_ns": 0.0,
+          "typed_prepare_ns": 0.0,
+          "index_build_ns": 0.0,
+          "prepared_bytes": 0.0,
+          "warm_batch_ns": 11097062.5
+        },
+        "cpu_typed_scan": {
+          "tagged_pack_ns": 691021.0,
+          "typed_prepare_ns": 0.0,
+          "index_build_ns": 0.0,
+          "prepared_bytes": 0.0,
+          "warm_batch_ns": 816951.33
+        },
+        "metal": {
+          "tagged_pack_ns": 691021.0,
+          "typed_prepare_ns": 58583.0,
+          "index_build_ns": 0.0,
+          "prepared_bytes": 1663192.0,
+          "warm_batch_ns": 916063.0
+        }
+      },
+      "lifecycle": [
+        {
+          "input": "typed",
+          "batches_per_preparation": 1,
+          "metal_open_context_ns": 1008041.5,
+          "metal_fresh_context_ns": 56908958.5,
+          "best_cpu": "cpu_typed_scan",
+          "best_cpu_ns": 816951.33,
+          "metal_open_context_paired_wins": 3
+        },
+        {
+          "input": "typed",
+          "batches_per_preparation": 2,
+          "metal_open_context_ns": 1914792.0,
+          "metal_fresh_context_ns": 57777125.5,
+          "best_cpu": "cpu_typed_scan",
+          "best_cpu_ns": 1633902.67,
+          "metal_open_context_paired_wins": 6
+        },
+        {
+          "input": "typed",
+          "batches_per_preparation": 4,
+          "metal_open_context_ns": 3754106.5,
+          "metal_fresh_context_ns": 59795105.0,
+          "best_cpu": "cpu_typed_scan",
+          "best_cpu_ns": 3267805.33,
+          "metal_open_context_paired_wins": 6
+        },
+        {
+          "input": "typed",
+          "batches_per_preparation": 8,
+          "metal_open_context_ns": 7426399.5,
+          "metal_fresh_context_ns": 64042354.0,
+          "best_cpu": "cpu_typed_scan",
+          "best_cpu_ns": 6535610.67,
+          "metal_open_context_paired_wins": 6
+        },
+        {
+          "input": "typed",
+          "batches_per_preparation": 16,
+          "metal_open_context_ns": 14760403.5,
+          "metal_fresh_context_ns": 73049731.0,
+          "best_cpu": "cpu_typed_scan",
+          "best_cpu_ns": 13071221.33,
+          "metal_open_context_paired_wins": 7
+        },
+        {
+          "input": "typed",
+          "batches_per_preparation": 32,
+          "metal_open_context_ns": 29428411.5,
+          "metal_fresh_context_ns": 88792577.5,
+          "best_cpu": "cpu_index",
+          "best_cpu_ns": 16869708.5,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "typed",
+          "batches_per_preparation": 64,
+          "metal_open_context_ns": 58750615.0,
+          "metal_fresh_context_ns": 116385561.5,
+          "best_cpu": "cpu_index",
+          "best_cpu_ns": 17273374.5,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "typed",
+          "batches_per_preparation": 128,
+          "metal_open_context_ns": 117378647.0,
+          "metal_fresh_context_ns": 173735103.5,
+          "best_cpu": "cpu_index",
+          "best_cpu_ns": 18057124.0,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "tagged",
+          "batches_per_preparation": 1,
+          "metal_open_context_ns": 1696271.0,
+          "metal_fresh_context_ns": 57600208.5,
+          "best_cpu": "cpu_typed_scan",
+          "best_cpu_ns": 1508798.0,
+          "metal_open_context_paired_wins": 3
+        },
+        {
+          "input": "tagged",
+          "batches_per_preparation": 2,
+          "metal_open_context_ns": 2605542.5,
+          "metal_fresh_context_ns": 58468375.5,
+          "best_cpu": "cpu_typed_scan",
+          "best_cpu_ns": 2326104.0,
+          "metal_open_context_paired_wins": 6
+        },
+        {
+          "input": "tagged",
+          "batches_per_preparation": 4,
+          "metal_open_context_ns": 4445251.5,
+          "metal_fresh_context_ns": 60484605.5,
+          "best_cpu": "cpu_typed_scan",
+          "best_cpu_ns": 3959680.33,
+          "metal_open_context_paired_wins": 6
+        },
+        {
+          "input": "tagged",
+          "batches_per_preparation": 8,
+          "metal_open_context_ns": 8117775.0,
+          "metal_fresh_context_ns": 64733437.0,
+          "best_cpu": "cpu_typed_scan",
+          "best_cpu_ns": 7226687.33,
+          "metal_open_context_paired_wins": 6
+        },
+        {
+          "input": "tagged",
+          "batches_per_preparation": 16,
+          "metal_open_context_ns": 15451779.0,
+          "metal_fresh_context_ns": 73740293.0,
+          "best_cpu": "cpu_typed_scan",
+          "best_cpu_ns": 13761554.83,
+          "metal_open_context_paired_wins": 7
+        },
+        {
+          "input": "tagged",
+          "batches_per_preparation": 32,
+          "metal_open_context_ns": 30119787.0,
+          "metal_fresh_context_ns": 89483057.0,
+          "best_cpu": "cpu_index",
+          "best_cpu_ns": 17562438.0,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "tagged",
+          "batches_per_preparation": 64,
+          "metal_open_context_ns": 59441636.0,
+          "metal_fresh_context_ns": 117077478.0,
+          "best_cpu": "cpu_index",
+          "best_cpu_ns": 17964896.0,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "tagged",
+          "batches_per_preparation": 128,
+          "metal_open_context_ns": 118069668.0,
+          "metal_fresh_context_ns": 174428187.0,
+          "best_cpu": "cpu_index",
+          "best_cpu_ns": 18750832.0,
+          "metal_open_context_paired_wins": 0
+        }
+      ]
+    },
+    {
+      "rows": 100000,
+      "nullable": false,
+      "thresholds": 128,
+      "valid_pairs": 100000,
+      "tagged_input_bytes": 6400000,
+      "packed_input_bytes": 1600000,
+      "samples_per_backend": 30,
+      "medians": {
+        "cpu_index": {
+          "tagged_pack_ns": 691021.0,
+          "typed_prepare_ns": 50833.5,
+          "index_build_ns": 16433646.0,
+          "prepared_bytes": 15200000.0,
+          "warm_batch_ns": 55843.75
+        },
+        "cpu_packed_scan": {
+          "tagged_pack_ns": 691021.0,
+          "typed_prepare_ns": 50833.5,
+          "index_build_ns": 0.0,
+          "prepared_bytes": 1600000.0,
+          "warm_batch_ns": 3259097.17
+        },
+        "cpu_tagged_scan": {
+          "tagged_pack_ns": 0.0,
+          "typed_prepare_ns": 0.0,
+          "index_build_ns": 0.0,
+          "prepared_bytes": 0.0,
+          "warm_batch_ns": 43133041.5
+        },
+        "cpu_typed_scan": {
+          "tagged_pack_ns": 691021.0,
+          "typed_prepare_ns": 0.0,
+          "index_build_ns": 0.0,
+          "prepared_bytes": 0.0,
+          "warm_batch_ns": 3262048.5
+        },
+        "metal": {
+          "tagged_pack_ns": 691021.0,
+          "typed_prepare_ns": 58583.0,
+          "index_build_ns": 0.0,
+          "prepared_bytes": 1663192.0,
+          "warm_batch_ns": 1540187.5
+        }
+      },
+      "lifecycle": [
+        {
+          "input": "typed",
+          "batches_per_preparation": 1,
+          "metal_open_context_ns": 1602896.0,
+          "metal_fresh_context_ns": 57511541.5,
+          "best_cpu": "cpu_typed_scan",
+          "best_cpu_ns": 3262048.5,
+          "metal_open_context_paired_wins": 30
+        },
+        {
+          "input": "typed",
+          "batches_per_preparation": 2,
+          "metal_open_context_ns": 3154438.0,
+          "metal_fresh_context_ns": 59044771.0,
+          "best_cpu": "cpu_typed_scan",
+          "best_cpu_ns": 6524097.0,
+          "metal_open_context_paired_wins": 30
+        },
+        {
+          "input": "typed",
+          "batches_per_preparation": 4,
+          "metal_open_context_ns": 6241645.5,
+          "metal_fresh_context_ns": 62161082.5,
+          "best_cpu": "cpu_typed_scan",
+          "best_cpu_ns": 13048194.0,
+          "metal_open_context_paired_wins": 30
+        },
+        {
+          "input": "typed",
+          "batches_per_preparation": 8,
+          "metal_open_context_ns": 12397895.5,
+          "metal_fresh_context_ns": 68330498.5,
+          "best_cpu": "cpu_index",
+          "best_cpu_ns": 16934578.25,
+          "metal_open_context_paired_wins": 30
+        },
+        {
+          "input": "typed",
+          "batches_per_preparation": 16,
+          "metal_open_context_ns": 24716291.5,
+          "metal_fresh_context_ns": 80865333.0,
+          "best_cpu": "cpu_index",
+          "best_cpu_ns": 17374468.5,
+          "metal_open_context_paired_wins": 3
+        },
+        {
+          "input": "typed",
+          "batches_per_preparation": 32,
+          "metal_open_context_ns": 49359291.5,
+          "metal_fresh_context_ns": 105765333.0,
+          "best_cpu": "cpu_index",
+          "best_cpu_ns": 18267625.5,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "typed",
+          "batches_per_preparation": 64,
+          "metal_open_context_ns": 98645291.5,
+          "metal_fresh_context_ns": 155565333.0,
+          "best_cpu": "cpu_index",
+          "best_cpu_ns": 20054500.5,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "typed",
+          "batches_per_preparation": 128,
+          "metal_open_context_ns": 197217291.5,
+          "metal_fresh_context_ns": 255127625.0,
+          "best_cpu": "cpu_index",
+          "best_cpu_ns": 23626706.0,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "tagged",
+          "batches_per_preparation": 1,
+          "metal_open_context_ns": 2296083.5,
+          "metal_fresh_context_ns": 58202270.5,
+          "best_cpu": "cpu_typed_scan",
+          "best_cpu_ns": 3953847.5,
+          "metal_open_context_paired_wins": 30
+        },
+        {
+          "input": "tagged",
+          "batches_per_preparation": 2,
+          "metal_open_context_ns": 3844500.5,
+          "metal_fresh_context_ns": 59734521.0,
+          "best_cpu": "cpu_typed_scan",
+          "best_cpu_ns": 7215388.83,
+          "metal_open_context_paired_wins": 30
+        },
+        {
+          "input": "tagged",
+          "batches_per_preparation": 4,
+          "metal_open_context_ns": 6930083.0,
+          "metal_fresh_context_ns": 62850624.0,
+          "best_cpu": "cpu_typed_scan",
+          "best_cpu_ns": 13740632.67,
+          "metal_open_context_paired_wins": 30
+        },
+        {
+          "input": "tagged",
+          "batches_per_preparation": 8,
+          "metal_open_context_ns": 13086333.0,
+          "metal_fresh_context_ns": 69021349.5,
+          "best_cpu": "cpu_index",
+          "best_cpu_ns": 17626578.25,
+          "metal_open_context_paired_wins": 30
+        },
+        {
+          "input": "tagged",
+          "batches_per_preparation": 16,
+          "metal_open_context_ns": 25408507.5,
+          "metal_fresh_context_ns": 81554471.5,
+          "best_cpu": "cpu_index",
+          "best_cpu_ns": 18066385.5,
+          "metal_open_context_paired_wins": 3
+        },
+        {
+          "input": "tagged",
+          "batches_per_preparation": 32,
+          "metal_open_context_ns": 50051791.5,
+          "metal_fresh_context_ns": 106454187.5,
+          "best_cpu": "cpu_index",
+          "best_cpu_ns": 18961667.5,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "tagged",
+          "batches_per_preparation": 64,
+          "metal_open_context_ns": 99337791.5,
+          "metal_fresh_context_ns": 156254187.5,
+          "best_cpu": "cpu_index",
+          "best_cpu_ns": 20745084.0,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "tagged",
+          "batches_per_preparation": 128,
+          "metal_open_context_ns": 197909791.5,
+          "metal_fresh_context_ns": 255816292.0,
+          "best_cpu": "cpu_index",
+          "best_cpu_ns": 24320706.0,
+          "metal_open_context_paired_wins": 0
+        }
+      ]
+    },
+    {
+      "rows": 100000,
+      "nullable": true,
+      "thresholds": 1,
+      "valid_pairs": 68613,
+      "tagged_input_bytes": 6400000,
+      "packed_input_bytes": 1625008,
+      "samples_per_backend": 30,
+      "medians": {
+        "cpu_index": {
+          "tagged_pack_ns": 764166.5,
+          "typed_prepare_ns": 99500.0,
+          "index_build_ns": 9493624.5,
+          "prepared_bytes": 10429176.0,
+          "warm_batch_ns": 246.09
+        },
+        "cpu_packed_scan": {
+          "tagged_pack_ns": 764166.5,
+          "typed_prepare_ns": 99500.0,
+          "index_build_ns": 0.0,
+          "prepared_bytes": 1097808.0,
+          "warm_batch_ns": 19146.0
+        },
+        "cpu_tagged_scan": {
+          "tagged_pack_ns": 0.0,
+          "typed_prepare_ns": 0.0,
+          "index_build_ns": 0.0,
+          "prepared_bytes": 0.0,
+          "warm_batch_ns": 686458.5
+        },
+        "cpu_typed_scan": {
+          "tagged_pack_ns": 764166.5,
+          "typed_prepare_ns": 0.0,
+          "index_build_ns": 0.0,
+          "prepared_bytes": 0.0,
+          "warm_batch_ns": 88993.17
+        },
+        "metal": {
+          "tagged_pack_ns": 764166.5,
+          "typed_prepare_ns": 57792.0,
+          "index_build_ns": 0.0,
+          "prepared_bytes": 1663192.0,
+          "warm_batch_ns": 785813.0
+        }
+      },
+      "lifecycle": [
+        {
+          "input": "typed",
+          "batches_per_preparation": 1,
+          "metal_open_context_ns": 862229.5,
+          "metal_fresh_context_ns": 56756000.5,
+          "best_cpu": "cpu_typed_scan",
+          "best_cpu_ns": 88993.17,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "typed",
+          "batches_per_preparation": 2,
+          "metal_open_context_ns": 1641418.0,
+          "metal_fresh_context_ns": 57519917.5,
+          "best_cpu": "cpu_packed_scan",
+          "best_cpu_ns": 138375.0,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "typed",
+          "batches_per_preparation": 4,
+          "metal_open_context_ns": 3213044.0,
+          "metal_fresh_context_ns": 59316063.0,
+          "best_cpu": "cpu_packed_scan",
+          "best_cpu_ns": 176785.17,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "typed",
+          "batches_per_preparation": 8,
+          "metal_open_context_ns": 6356296.0,
+          "metal_fresh_context_ns": 64064380.0,
+          "best_cpu": "cpu_packed_scan",
+          "best_cpu_ns": 254153.5,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "typed",
+          "batches_per_preparation": 16,
+          "metal_open_context_ns": 12642800.0,
+          "metal_fresh_context_ns": 69831210.5,
+          "best_cpu": "cpu_packed_scan",
+          "best_cpu_ns": 408466.17,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "typed",
+          "batches_per_preparation": 32,
+          "metal_open_context_ns": 25215808.0,
+          "metal_fresh_context_ns": 81216807.5,
+          "best_cpu": "cpu_packed_scan",
+          "best_cpu_ns": 716244.67,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "typed",
+          "batches_per_preparation": 64,
+          "metal_open_context_ns": 50361824.0,
+          "metal_fresh_context_ns": 107138823.5,
+          "best_cpu": "cpu_packed_scan",
+          "best_cpu_ns": 1331135.33,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "typed",
+          "batches_per_preparation": 128,
+          "metal_open_context_ns": 100653856.0,
+          "metal_fresh_context_ns": 156588854.0,
+          "best_cpu": "cpu_packed_scan",
+          "best_cpu_ns": 2561082.83,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "tagged",
+          "batches_per_preparation": 1,
+          "metal_open_context_ns": 1629396.5,
+          "metal_fresh_context_ns": 57519792.0,
+          "best_cpu": "cpu_tagged_scan",
+          "best_cpu_ns": 686458.5,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "tagged",
+          "batches_per_preparation": 2,
+          "metal_open_context_ns": 2408293.0,
+          "metal_fresh_context_ns": 58283709.0,
+          "best_cpu": "cpu_packed_scan",
+          "best_cpu_ns": 905173.17,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "tagged",
+          "batches_per_preparation": 4,
+          "metal_open_context_ns": 3979919.0,
+          "metal_fresh_context_ns": 60075313.5,
+          "best_cpu": "cpu_packed_scan",
+          "best_cpu_ns": 944035.0,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "tagged",
+          "batches_per_preparation": 8,
+          "metal_open_context_ns": 7123171.0,
+          "metal_fresh_context_ns": 64823068.0,
+          "best_cpu": "cpu_packed_scan",
+          "best_cpu_ns": 1020312.67,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "tagged",
+          "batches_per_preparation": 16,
+          "metal_open_context_ns": 13409675.0,
+          "metal_fresh_context_ns": 70601919.0,
+          "best_cpu": "cpu_packed_scan",
+          "best_cpu_ns": 1174179.33,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "tagged",
+          "batches_per_preparation": 32,
+          "metal_open_context_ns": 25982683.0,
+          "metal_fresh_context_ns": 81981953.5,
+          "best_cpu": "cpu_packed_scan",
+          "best_cpu_ns": 1481255.5,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "tagged",
+          "batches_per_preparation": 64,
+          "metal_open_context_ns": 51128699.0,
+          "metal_fresh_context_ns": 107903969.5,
+          "best_cpu": "cpu_packed_scan",
+          "best_cpu_ns": 2098010.17,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "tagged",
+          "batches_per_preparation": 128,
+          "metal_open_context_ns": 101420731.0,
+          "metal_fresh_context_ns": 157354937.5,
+          "best_cpu": "cpu_packed_scan",
+          "best_cpu_ns": 3321479.5,
+          "metal_open_context_paired_wins": 0
+        }
+      ]
+    },
+    {
+      "rows": 100000,
+      "nullable": true,
+      "thresholds": 8,
+      "valid_pairs": 68613,
+      "tagged_input_bytes": 6400000,
+      "packed_input_bytes": 1625008,
+      "samples_per_backend": 30,
+      "medians": {
+        "cpu_index": {
+          "tagged_pack_ns": 764166.5,
+          "typed_prepare_ns": 99500.0,
+          "index_build_ns": 9493624.5,
+          "prepared_bytes": 10429176.0,
+          "warm_batch_ns": 2041.0
+        },
+        "cpu_packed_scan": {
+          "tagged_pack_ns": 764166.5,
+          "typed_prepare_ns": 99500.0,
+          "index_build_ns": 0.0,
+          "prepared_bytes": 1097808.0,
+          "warm_batch_ns": 147451.33
+        },
+        "cpu_tagged_scan": {
+          "tagged_pack_ns": 0.0,
+          "typed_prepare_ns": 0.0,
+          "index_build_ns": 0.0,
+          "prepared_bytes": 0.0,
+          "warm_batch_ns": 5044041.0
+        },
+        "cpu_typed_scan": {
+          "tagged_pack_ns": 764166.5,
+          "typed_prepare_ns": 0.0,
+          "index_build_ns": 0.0,
+          "prepared_bytes": 0.0,
+          "warm_batch_ns": 705041.67
+        },
+        "metal": {
+          "tagged_pack_ns": 764166.5,
+          "typed_prepare_ns": 57792.0,
+          "index_build_ns": 0.0,
+          "prepared_bytes": 1663192.0,
+          "warm_batch_ns": 717250.0
+        }
+      },
+      "lifecycle": [
+        {
+          "input": "typed",
+          "batches_per_preparation": 1,
+          "metal_open_context_ns": 779292.5,
+          "metal_fresh_context_ns": 56704458.5,
+          "best_cpu": "cpu_packed_scan",
+          "best_cpu_ns": 247083.67,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "typed",
+          "batches_per_preparation": 2,
+          "metal_open_context_ns": 1497500.0,
+          "metal_fresh_context_ns": 57425896.5,
+          "best_cpu": "cpu_packed_scan",
+          "best_cpu_ns": 394701.67,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "typed",
+          "batches_per_preparation": 4,
+          "metal_open_context_ns": 2934727.5,
+          "metal_fresh_context_ns": 59318937.0,
+          "best_cpu": "cpu_packed_scan",
+          "best_cpu_ns": 689465.67,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "typed",
+          "batches_per_preparation": 8,
+          "metal_open_context_ns": 5805311.0,
+          "metal_fresh_context_ns": 64052437.0,
+          "best_cpu": "cpu_packed_scan",
+          "best_cpu_ns": 1279173.33,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "typed",
+          "batches_per_preparation": 16,
+          "metal_open_context_ns": 11525041.0,
+          "metal_fresh_context_ns": 70559663.0,
+          "best_cpu": "cpu_packed_scan",
+          "best_cpu_ns": 2458950.67,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "typed",
+          "batches_per_preparation": 32,
+          "metal_open_context_ns": 23001041.0,
+          "metal_fresh_context_ns": 79284646.5,
+          "best_cpu": "cpu_packed_scan",
+          "best_cpu_ns": 4818505.33,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "typed",
+          "batches_per_preparation": 64,
+          "metal_open_context_ns": 45953041.0,
+          "metal_fresh_context_ns": 102600646.5,
+          "best_cpu": "cpu_packed_scan",
+          "best_cpu_ns": 9536239.33,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "typed",
+          "batches_per_preparation": 128,
+          "metal_open_context_ns": 91857041.0,
+          "metal_fresh_context_ns": 149232646.5,
+          "best_cpu": "cpu_index",
+          "best_cpu_ns": 9871396.5,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "tagged",
+          "batches_per_preparation": 1,
+          "metal_open_context_ns": 1546584.0,
+          "metal_fresh_context_ns": 57468250.0,
+          "best_cpu": "cpu_packed_scan",
+          "best_cpu_ns": 1014076.0,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "tagged",
+          "batches_per_preparation": 2,
+          "metal_open_context_ns": 2262187.5,
+          "metal_fresh_context_ns": 58190833.5,
+          "best_cpu": "cpu_packed_scan",
+          "best_cpu_ns": 1160965.0,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "tagged",
+          "batches_per_preparation": 4,
+          "metal_open_context_ns": 3698311.0,
+          "metal_fresh_context_ns": 60090916.0,
+          "best_cpu": "cpu_packed_scan",
+          "best_cpu_ns": 1455027.67,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "tagged",
+          "batches_per_preparation": 8,
+          "metal_open_context_ns": 6567186.0,
+          "metal_fresh_context_ns": 64824416.0,
+          "best_cpu": "cpu_packed_scan",
+          "best_cpu_ns": 2044506.83,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "tagged",
+          "batches_per_preparation": 16,
+          "metal_open_context_ns": 12286518.0,
+          "metal_fresh_context_ns": 71322746.5,
+          "best_cpu": "cpu_packed_scan",
+          "best_cpu_ns": 3225033.5,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "tagged",
+          "batches_per_preparation": 32,
+          "metal_open_context_ns": 23762249.5,
+          "metal_fresh_context_ns": 80049583.5,
+          "best_cpu": "cpu_packed_scan",
+          "best_cpu_ns": 5584541.83,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "tagged",
+          "batches_per_preparation": 64,
+          "metal_open_context_ns": 46714249.5,
+          "metal_fresh_context_ns": 103365583.5,
+          "best_cpu": "cpu_packed_scan",
+          "best_cpu_ns": 10298135.67,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "tagged",
+          "batches_per_preparation": 128,
+          "metal_open_context_ns": 92618249.5,
+          "metal_fresh_context_ns": 149997583.5,
+          "best_cpu": "cpu_index",
+          "best_cpu_ns": 10637979.5,
+          "metal_open_context_paired_wins": 0
+        }
+      ]
+    },
+    {
+      "rows": 100000,
+      "nullable": true,
+      "thresholds": 32,
+      "valid_pairs": 68613,
+      "tagged_input_bytes": 6400000,
+      "packed_input_bytes": 1625008,
+      "samples_per_backend": 30,
+      "medians": {
+        "cpu_index": {
+          "tagged_pack_ns": 764166.5,
+          "typed_prepare_ns": 99500.0,
+          "index_build_ns": 9493624.5,
+          "prepared_bytes": 10429176.0,
+          "warm_batch_ns": 10128.27
+        },
+        "cpu_packed_scan": {
+          "tagged_pack_ns": 764166.5,
+          "typed_prepare_ns": 99500.0,
+          "index_build_ns": 0.0,
+          "prepared_bytes": 1097808.0,
+          "warm_batch_ns": 588159.67
+        },
+        "cpu_tagged_scan": {
+          "tagged_pack_ns": 0.0,
+          "typed_prepare_ns": 0.0,
+          "index_build_ns": 0.0,
+          "prepared_bytes": 0.0,
+          "warm_batch_ns": 20087729.5
+        },
+        "cpu_typed_scan": {
+          "tagged_pack_ns": 764166.5,
+          "typed_prepare_ns": 0.0,
+          "index_build_ns": 0.0,
+          "prepared_bytes": 0.0,
+          "warm_batch_ns": 2817166.67
+        },
+        "metal": {
+          "tagged_pack_ns": 764166.5,
+          "typed_prepare_ns": 57792.0,
+          "index_build_ns": 0.0,
+          "prepared_bytes": 1663192.0,
+          "warm_batch_ns": 937937.5
+        }
+      },
+      "lifecycle": [
+        {
+          "input": "typed",
+          "batches_per_preparation": 1,
+          "metal_open_context_ns": 1005230.0,
+          "metal_fresh_context_ns": 56944125.0,
+          "best_cpu": "cpu_packed_scan",
+          "best_cpu_ns": 688264.0,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "typed",
+          "batches_per_preparation": 2,
+          "metal_open_context_ns": 1942959.0,
+          "metal_fresh_context_ns": 57870271.0,
+          "best_cpu": "cpu_packed_scan",
+          "best_cpu_ns": 1276903.0,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "typed",
+          "batches_per_preparation": 4,
+          "metal_open_context_ns": 3811895.5,
+          "metal_fresh_context_ns": 59928813.0,
+          "best_cpu": "cpu_packed_scan",
+          "best_cpu_ns": 2454431.0,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "typed",
+          "batches_per_preparation": 8,
+          "metal_open_context_ns": 7563645.5,
+          "metal_fresh_context_ns": 65027770.0,
+          "best_cpu": "cpu_packed_scan",
+          "best_cpu_ns": 4809487.0,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "typed",
+          "batches_per_preparation": 16,
+          "metal_open_context_ns": 15067145.5,
+          "metal_fresh_context_ns": 75117817.0,
+          "best_cpu": "cpu_packed_scan",
+          "best_cpu_ns": 9518833.17,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "typed",
+          "batches_per_preparation": 32,
+          "metal_open_context_ns": 30074145.5,
+          "metal_fresh_context_ns": 89450504.5,
+          "best_cpu": "cpu_index",
+          "best_cpu_ns": 9923771.5,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "typed",
+          "batches_per_preparation": 64,
+          "metal_open_context_ns": 60088145.5,
+          "metal_fresh_context_ns": 119494488.5,
+          "best_cpu": "cpu_index",
+          "best_cpu_ns": 10252792.5,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "typed",
+          "batches_per_preparation": 128,
+          "metal_open_context_ns": 120116145.5,
+          "metal_fresh_context_ns": 179982166.0,
+          "best_cpu": "cpu_index",
+          "best_cpu_ns": 10904626.0,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "tagged",
+          "batches_per_preparation": 1,
+          "metal_open_context_ns": 1772063.0,
+          "metal_fresh_context_ns": 57704083.5,
+          "best_cpu": "cpu_packed_scan",
+          "best_cpu_ns": 1454340.33,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "tagged",
+          "batches_per_preparation": 2,
+          "metal_open_context_ns": 2709563.0,
+          "metal_fresh_context_ns": 58633166.0,
+          "best_cpu": "cpu_packed_scan",
+          "best_cpu_ns": 2042472.17,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "tagged",
+          "batches_per_preparation": 4,
+          "metal_open_context_ns": 4576480.0,
+          "metal_fresh_context_ns": 60688021.5,
+          "best_cpu": "cpu_packed_scan",
+          "best_cpu_ns": 3217583.33,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "tagged",
+          "batches_per_preparation": 8,
+          "metal_open_context_ns": 8325270.5,
+          "metal_fresh_context_ns": 65786770.5,
+          "best_cpu": "cpu_packed_scan",
+          "best_cpu_ns": 5569305.0,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "tagged",
+          "batches_per_preparation": 16,
+          "metal_open_context_ns": 15828770.5,
+          "metal_fresh_context_ns": 75881150.5,
+          "best_cpu": "cpu_packed_scan",
+          "best_cpu_ns": 10278667.17,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "tagged",
+          "batches_per_preparation": 32,
+          "metal_open_context_ns": 30835770.5,
+          "metal_fresh_context_ns": 90210067.0,
+          "best_cpu": "cpu_index",
+          "best_cpu_ns": 10685313.0,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "tagged",
+          "batches_per_preparation": 64,
+          "metal_open_context_ns": 60849770.5,
+          "metal_fresh_context_ns": 120254051.0,
+          "best_cpu": "cpu_index",
+          "best_cpu_ns": 11017896.5,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "tagged",
+          "batches_per_preparation": 128,
+          "metal_open_context_ns": 120877770.5,
+          "metal_fresh_context_ns": 180751375.0,
+          "best_cpu": "cpu_index",
+          "best_cpu_ns": 11667460.0,
+          "metal_open_context_paired_wins": 0
+        }
+      ]
+    },
+    {
+      "rows": 100000,
+      "nullable": true,
+      "thresholds": 128,
+      "valid_pairs": 68613,
+      "tagged_input_bytes": 6400000,
+      "packed_input_bytes": 1625008,
+      "samples_per_backend": 30,
+      "medians": {
+        "cpu_index": {
+          "tagged_pack_ns": 764166.5,
+          "typed_prepare_ns": 99500.0,
+          "index_build_ns": 9493624.5,
+          "prepared_bytes": 10429176.0,
+          "warm_batch_ns": 50451.83
+        },
+        "cpu_packed_scan": {
+          "tagged_pack_ns": 764166.5,
+          "typed_prepare_ns": 99500.0,
+          "index_build_ns": 0.0,
+          "prepared_bytes": 1097808.0,
+          "warm_batch_ns": 2349416.67
+        },
+        "cpu_tagged_scan": {
+          "tagged_pack_ns": 0.0,
+          "typed_prepare_ns": 0.0,
+          "index_build_ns": 0.0,
+          "prepared_bytes": 0.0,
+          "warm_batch_ns": 79543083.0
+        },
+        "cpu_typed_scan": {
+          "tagged_pack_ns": 764166.5,
+          "typed_prepare_ns": 0.0,
+          "index_build_ns": 0.0,
+          "prepared_bytes": 0.0,
+          "warm_batch_ns": 11272791.67
+        },
+        "metal": {
+          "tagged_pack_ns": 764166.5,
+          "typed_prepare_ns": 57792.0,
+          "index_build_ns": 0.0,
+          "prepared_bytes": 1663192.0,
+          "warm_batch_ns": 1750083.5
+        }
+      },
+      "lifecycle": [
+        {
+          "input": "typed",
+          "batches_per_preparation": 1,
+          "metal_open_context_ns": 1813250.0,
+          "metal_fresh_context_ns": 57743229.0,
+          "best_cpu": "cpu_packed_scan",
+          "best_cpu_ns": 2449201.67,
+          "metal_open_context_paired_wins": 30
+        },
+        {
+          "input": "typed",
+          "batches_per_preparation": 2,
+          "metal_open_context_ns": 3558729.5,
+          "metal_fresh_context_ns": 59491854.0,
+          "best_cpu": "cpu_packed_scan",
+          "best_cpu_ns": 4798909.5,
+          "metal_open_context_paired_wins": 30
+        },
+        {
+          "input": "typed",
+          "batches_per_preparation": 4,
+          "metal_open_context_ns": 7050167.5,
+          "metal_fresh_context_ns": 63055749.0,
+          "best_cpu": "cpu_packed_scan",
+          "best_cpu_ns": 9498631.5,
+          "metal_open_context_paired_wins": 30
+        },
+        {
+          "input": "typed",
+          "batches_per_preparation": 8,
+          "metal_open_context_ns": 14050501.5,
+          "metal_fresh_context_ns": 71431623.5,
+          "best_cpu": "cpu_index",
+          "best_cpu_ns": 10008697.88,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "typed",
+          "batches_per_preparation": 16,
+          "metal_open_context_ns": 28051169.5,
+          "metal_fresh_context_ns": 87596211.5,
+          "best_cpu": "cpu_index",
+          "best_cpu_ns": 10411249.75,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "typed",
+          "batches_per_preparation": 32,
+          "metal_open_context_ns": 56052505.5,
+          "metal_fresh_context_ns": 116750634.5,
+          "best_cpu": "cpu_index",
+          "best_cpu_ns": 11220187.0,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "typed",
+          "batches_per_preparation": 64,
+          "metal_open_context_ns": 112055177.5,
+          "metal_fresh_context_ns": 171279311.0,
+          "best_cpu": "cpu_index",
+          "best_cpu_ns": 12816229.0,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "typed",
+          "batches_per_preparation": 128,
+          "metal_open_context_ns": 224060521.5,
+          "metal_fresh_context_ns": 281728770.0,
+          "best_cpu": "cpu_index",
+          "best_cpu_ns": 16048479.0,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "tagged",
+          "batches_per_preparation": 1,
+          "metal_open_context_ns": 2581479.0,
+          "metal_fresh_context_ns": 58511750.0,
+          "best_cpu": "cpu_packed_scan",
+          "best_cpu_ns": 3216208.5,
+          "metal_open_context_paired_wins": 30
+        },
+        {
+          "input": "tagged",
+          "batches_per_preparation": 2,
+          "metal_open_context_ns": 4325625.5,
+          "metal_fresh_context_ns": 60260375.0,
+          "best_cpu": "cpu_packed_scan",
+          "best_cpu_ns": 5566992.67,
+          "metal_open_context_paired_wins": 30
+        },
+        {
+          "input": "tagged",
+          "batches_per_preparation": 4,
+          "metal_open_context_ns": 7821605.5,
+          "metal_fresh_context_ns": 63826374.0,
+          "best_cpu": "cpu_packed_scan",
+          "best_cpu_ns": 10265888.83,
+          "metal_open_context_paired_wins": 30
+        },
+        {
+          "input": "tagged",
+          "batches_per_preparation": 8,
+          "metal_open_context_ns": 14821939.5,
+          "metal_fresh_context_ns": 72197186.0,
+          "best_cpu": "cpu_index",
+          "best_cpu_ns": 10771730.0,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "tagged",
+          "batches_per_preparation": 16,
+          "metal_open_context_ns": 28822607.5,
+          "metal_fresh_context_ns": 88358878.0,
+          "best_cpu": "cpu_index",
+          "best_cpu_ns": 11176313.5,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "tagged",
+          "batches_per_preparation": 32,
+          "metal_open_context_ns": 56823943.5,
+          "metal_fresh_context_ns": 117512488.5,
+          "best_cpu": "cpu_index",
+          "best_cpu_ns": 11987063.0,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "tagged",
+          "batches_per_preparation": 64,
+          "metal_open_context_ns": 112826615.5,
+          "metal_fresh_context_ns": 172042394.5,
+          "best_cpu": "cpu_index",
+          "best_cpu_ns": 13582437.5,
+          "metal_open_context_paired_wins": 0
+        },
+        {
+          "input": "tagged",
+          "batches_per_preparation": 128,
+          "metal_open_context_ns": 224831959.5,
+          "metal_fresh_context_ns": 282496541.0,
+          "best_cpu": "cpu_index",
+          "best_cpu_ns": 16811187.5,
+          "metal_open_context_paired_wins": 0
+        }
+      ]
+    }
+  ]
+}

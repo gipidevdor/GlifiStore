@@ -1,0 +1,3 @@
+[1/3] Processing file /Users/gpicchiarelli/Documents/GlifiStore/src/platform/metal_bigint_count.mm.
+[2/3] Processing file /Users/gpicchiarelli/Documents/GlifiStore/benchmarks/bigint_count_cpu.cpp.
+[3/3] Processing file /Users/gpicchiarelli/Documents/GlifiStore/benchmarks/metal_bigint_count_batch.cpp.

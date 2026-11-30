@@ -1,0 +1,27 @@
+Apple Clang 21.0.0, arm64, C++23 -O3 -DNDEBUG.
+Selected Parser::run keyword comparison excerpt. The token kind and width guards
+precede the excerpt. CSEL folds scalar ASCII bytes; the SIMD operations fold four more.
+
+0000000000000290	ldr	x13, [x10, #0x8]
+0000000000000294	ldrb	w11, [x13, #0x4]
+0000000000000298	sub	w12, w11, #0x41
+000000000000029c	add	w14, w11, #0x20
+00000000000002a0	cmp	w12, #0x1a
+00000000000002a4	csel	w11, w14, w11, lo
+00000000000002a8	ldrb	w12, [x13, #0x5]
+00000000000002ac	sub	w14, w12, #0x41
+00000000000002b0	add	w15, w12, #0x20
+00000000000002b4	cmp	w14, #0x1a
+00000000000002b8	csel	w12, w15, w12, lo
+00000000000002bc	ldr	s0, [x13]
+00000000000002c0	movi.4h	v1, #0xbf
+00000000000002c4	uaddw.8h	v1, v1, v0
+00000000000002c8	bic.4h	v1, #0xff, lsl #8
+00000000000002cc	movi.4h	v2, #0x1a
+00000000000002d0	cmhi.4h	v1, v2, v1
+00000000000002d4	movi.4h	v2, #0x20
+00000000000002d8	and.8b	v1, v1, v2
+00000000000002dc	uaddw.8h	v0, v1, v0
+00000000000002e0	uzp1.8b	v0, v0, v0
+00000000000002e4	fmov	w13, s0
+00000000000002e8	mov	w14, #0x7263

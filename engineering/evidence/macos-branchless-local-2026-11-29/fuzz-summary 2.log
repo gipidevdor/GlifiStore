@@ -1,0 +1,18 @@
+Homebrew Clang 23.1.5, C++23 arm64, fatal ASan/UBSan.
+libFuzzer: -seed=475344 -runs=10000 -max_len=4096 -max_total_time=20 -timeout=2 -rss_limit_mb=512.
+
+sql_frontend
+INFO: Seed: 475344
+#10000	DONE   cov: 4709 ft: 11320 corp: 191/11857b lim: 97 exec/s: 10000 rss: 94Mb
+Done 10000 runs in 1 second(s)
+
+catalog_decoder
+INFO: Seed: 475344
+#10000	DONE   cov: 7565 ft: 15295 corp: 62/423b lim: 20 exec/s: 3333 rss: 90Mb
+Done 10000 runs in 3 second(s)
+
+snapshot_file
+INFO: Seed: 475344
+#3865	DONE   cov: 3189 ft: 6281 corp: 47/297b lim: 11 exec/s: 184 rss: 274Mb
+Done 3865 runs in 21 second(s)
+
