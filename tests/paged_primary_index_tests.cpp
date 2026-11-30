@@ -1,0 +1,474 @@
+#include "storage/paged/overflow.hpp"
+#include "storage/paged/primary_index.hpp"
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <iostream>
+#include <limits>
+#include <stdexcept>
+#include <string>
+#include <string_view>
+#include <type_traits>
+#include <vector>
+
+namespace {
+
+namespace paged = glifistore::storage::paged;
+using glifistore::Error;
+using glifistore::ErrorCode;
+using glifistore::Result;
+using glifistore::SqlType;
+using glifistore::Value;
+
+constexpr paged::PageRef kLeaf{301, 7};
+constexpr paged::PageRef kRight{302, 8};
+constexpr paged::PageRef kRoot{303, 9};
+constexpr paged::Identity kDatabase{67, 83};
+constexpr paged::PrimaryIndexBinding kBigint{0x0102030405060708ULL, 2, SqlType::bigint};
+
+void require(bool condition, std::string_view message) {
+    if (!condition) {
+        throw std::runtime_error(std::string(message));
+    }
+}
+
+template <typename T> T take(Result<T> result) {
+    if (!result) {
+        throw std::runtime_error(result.error().message);
+    }
+    return std::move(*result);
+}
+
+template <typename T> void rejects(const Result<T>& result, ErrorCode code, std::string_view message) {
+    require(!result && result.error().code == code, message);
+}
+
+template <typename T> void put(std::span<std::byte> bytes, std::size_t offset, T value) {
+    static_assert(std::is_unsigned_v<T>);
+    for (std::size_t index = 0; index < sizeof(T); ++index) {
+        bytes[offset + index] = static_cast<std::byte>(value % 256U);
+        value = static_cast<T>(value / 256U);
+    }
+}
+
+template <typename Edit>
+paged::PageImage edit_payload(const paged::PageImage& image, paged::PageRef ref, Edit edit) {
+    const auto header = take(paged::decode_page(image));
+    const auto payload = std::span(image).subspan(paged::kPageHeaderBytes, header.payload_size);
+    std::vector<std::byte> body(payload.begin(), payload.end());
+    edit(body);
+    return take(paged::encode_page(paged::PageKind::index, ref, kDatabase, body));
+}
+
+void bigint_wire_order() {
+    const Value minimum{std::numeric_limits<std::int64_t>::min()};
+    const Value minus_one{std::int64_t{-1}};
+    const Value zero{std::int64_t{0}};
+    const Value large{std::int64_t{256}};
+    const std::array entries{paged::PrimaryIndexEntry{minimum, 17}, paged::PrimaryIndexEntry{minus_one, 4},
+                             paged::PrimaryIndexEntry{zero, 9}, paged::PrimaryIndexEntry{large, 2}};
+    const auto image = take(paged::encode_primary_index_leaf(kLeaf, kDatabase, kBigint, entries));
+
+    std::array<std::byte, 104> oracle{};
+    put(oracle, 0, kBigint.table_id);
+    put(oracle, 8, kBigint.schema_version);
+    put(oracle, 16, std::uint16_t{4});
+    oracle[19] = std::byte{1};
+    put(oracle, 20, std::uint16_t{1});
+    const std::array bits{0x8000000000000000ULL, 0xffffffffffffffffULL, 0ULL, 0x100ULL};
+    for (std::size_t ordinal = 0; ordinal < entries.size(); ++ordinal) {
+        const auto slot = 24 + ordinal * 12;
+        const auto key = 72 + ordinal * 8;
+        put(oracle, slot, static_cast<std::uint16_t>(key));
+        put(oracle, slot + 2, std::uint16_t{8});
+        put(oracle, slot + 4, entries[ordinal].row_id);
+        put(oracle, key, bits[ordinal]);
+    }
+    require(image == take(paged::encode_page(paged::PageKind::index, kLeaf, kDatabase, oracle)),
+            "BIGINT node matches independent little-endian fixture");
+    const auto view = take(paged::PrimaryIndexView::open(image, kLeaf, kDatabase, kBigint));
+    require(view.size() == entries.size() && view.height() == 0 && !view.child(0) && !view.row_id(4),
+            "leaf exposes each bound ordinal and its role");
+    for (std::size_t ordinal = 0; ordinal < entries.size(); ++ordinal) {
+        require(take(paged::decode_primary_key(SqlType::bigint, view.key(ordinal).inline_bytes)) ==
+                        entries[ordinal].key.get() &&
+                    view.row_id(ordinal) == entries[ordinal].row_id &&
+                    take(view.locate(view.key(ordinal).inline_bytes)) == ordinal,
+                "leaf round trips signed identity and resolves each key");
+    }
+    require(take(paged::compare_primary_keys(SqlType::bigint, minimum, minus_one)) < 0 &&
+                take(paged::compare_primary_keys(SqlType::bigint, zero, large)) < 0,
+            "typed comparison is independent of little-endian byte order");
+
+    const std::array duplicate{paged::PrimaryIndexEntry{zero, 1}, paged::PrimaryIndexEntry{zero, 2}};
+    const std::array descending{paged::PrimaryIndexEntry{large, 1}, paged::PrimaryIndexEntry{zero, 2}};
+    rejects(paged::encode_primary_index_leaf(kLeaf, kDatabase, kBigint, duplicate), ErrorCode::constraint,
+            "duplicate leaf keys are constraint failures");
+    rejects(paged::encode_primary_index_leaf(kLeaf, kDatabase, kBigint, descending),
+            ErrorCode::invalid_argument, "descending leaf input is refused");
+    rejects(paged::primary_key_size(SqlType::bigint, Value{}), ErrorCode::invalid_argument,
+            "NULL is excluded from a primary index");
+    rejects(paged::compare_primary_keys(SqlType::bigint, zero, Value{0.0}), ErrorCode::invalid_argument,
+            "the index comparator has one admitted type");
+}
+
+void real_text_and_boolean() {
+    auto binding = kBigint;
+    binding.key_type = SqlType::real;
+    const Value negative{-50.5};
+    const Value minus_zero{-0.0};
+    const Value positive_zero{0.0};
+    const Value smallest{std::numeric_limits<double>::denorm_min()};
+    const std::array reals{paged::PrimaryIndexEntry{negative, 1}, paged::PrimaryIndexEntry{minus_zero, 2},
+                           paged::PrimaryIndexEntry{smallest, 3}};
+    const auto real_image = take(paged::encode_primary_index_leaf(kLeaf, kDatabase, binding, reals));
+    const auto real = take(paged::PrimaryIndexView::open(real_image, kLeaf, kDatabase, binding));
+    require(take(paged::decode_primary_key(SqlType::real, real.key(0).inline_bytes)) == negative &&
+                take(paged::decode_primary_key(SqlType::real, real.key(2).inline_bytes)) == smallest &&
+                std::ranges::all_of(real.key(1).inline_bytes,
+                                    [](std::byte byte) { return byte == std::byte{0}; }),
+            "finite REAL preserves binary64 values and canonicalizes signed zero");
+    require(take(paged::compare_primary_keys(SqlType::real, minus_zero, positive_zero)) == 0,
+            "both signed zero inputs compare equal");
+    const std::array real_duplicate{paged::PrimaryIndexEntry{minus_zero, 1},
+                                    paged::PrimaryIndexEntry{positive_zero, 2}};
+    rejects(paged::encode_primary_index_leaf(kLeaf, kDatabase, binding, real_duplicate),
+            ErrorCode::constraint, "REAL zeros contend for the same key");
+    rejects(paged::primary_key_size(SqlType::real, Value{std::numeric_limits<double>::infinity()}),
+            ErrorCode::invalid_argument, "infinite key is refused");
+    rejects(paged::primary_key_size(SqlType::real, Value{std::numeric_limits<double>::quiet_NaN()}),
+            ErrorCode::invalid_argument, "NaN key is refused");
+
+    auto bad_zero = edit_payload(real_image, kLeaf,
+                                 [](std::span<std::byte> body) { body[24 + 3 * 12 + 15] = std::byte{0x80}; });
+    rejects(paged::PrimaryIndexView::open(bad_zero, kLeaf, kDatabase, binding), ErrorCode::corruption,
+            "negative zero on disk is noncanonical despite correct checksums");
+
+    binding.key_type = SqlType::text;
+    const Value empty{std::string{}};
+    const Value prefix{std::string{"a"}};
+    const Value embedded{std::string{"a\0", 2}};
+    const Value high{std::string{"\x80"}};
+    const std::array text{paged::PrimaryIndexEntry{empty, 1}, paged::PrimaryIndexEntry{prefix, 2},
+                          paged::PrimaryIndexEntry{embedded, 3}, paged::PrimaryIndexEntry{high, 4}};
+    const auto text_image = take(paged::encode_primary_index_leaf(kLeaf, kDatabase, binding, text));
+    const auto view = take(paged::PrimaryIndexView::open(text_image, kLeaf, kDatabase, binding));
+    require(view.key(0).inline_bytes.empty() &&
+                take(paged::decode_primary_key(SqlType::text, view.key(2).inline_bytes)) == embedded &&
+                take(view.locate(view.key(3).inline_bytes)) == 3 &&
+                take(paged::compare_primary_keys(SqlType::text, prefix, embedded)) < 0 &&
+                take(paged::compare_primary_keys(SqlType::text, embedded, high)) < 0,
+            "TEXT uses full unsigned byte ordering with prefixes, NUL and non-ASCII bytes");
+
+    binding.key_type = SqlType::boolean;
+    const Value false_value{false};
+    const Value true_value{true};
+    const std::array bools{paged::PrimaryIndexEntry{false_value, 2}, paged::PrimaryIndexEntry{true_value, 1}};
+    const auto bool_image = take(paged::encode_primary_index_leaf(kLeaf, kDatabase, binding, bools));
+    const auto boolean = take(paged::PrimaryIndexView::open(bool_image, kLeaf, kDatabase, binding));
+    require(boolean.key(0).inline_bytes.front() == std::byte{0} &&
+                boolean.key(1).inline_bytes.front() == std::byte{1} &&
+                take(paged::decode_primary_key(SqlType::boolean, boolean.key(1).inline_bytes)) ==
+                    true_value &&
+                take(paged::compare_primary_keys(SqlType::boolean, false_value, true_value)) < 0,
+            "BOOLEAN bytes and SQL order agree");
+    const std::array bad_boolean{std::byte{2}};
+    rejects(boolean.locate(bad_boolean), ErrorCode::invalid_argument, "bad encoded probe is refused");
+    rejects(paged::decode_primary_key(SqlType::boolean, bad_boolean), ErrorCode::corruption,
+            "noncanonical stored BOOLEAN is corrupt");
+}
+
+void capacity_and_node_checks() {
+    constexpr paged::PrimaryIndexBinding binding{kBigint.table_id, kBigint.schema_version, SqlType::text};
+    const Value text_a{std::string(paged::kMaxInlinePrimaryKeyBytes, 'a')};
+    const Value text_b{std::string(paged::kMaxInlinePrimaryKeyBytes, 'b')};
+    const Value text_c{std::string(paged::kMaxInlinePrimaryKeyBytes, 'c')};
+    const Value text_d{std::string(paged::kMaxInlinePrimaryKeyBytes, 'd')};
+    const Value text_e{std::string(paged::kMaxInlinePrimaryKeyBytes, 'e')};
+    const Value oversized{std::string(paged::kMaxPrimaryKeyBytes + 1, 'f')};
+
+    const std::array children{
+        paged::PrimaryIndexChild{text_a, {101, 2}}, paged::PrimaryIndexChild{text_b, {102, 3}},
+        paged::PrimaryIndexChild{text_c, {103, 4}}, paged::PrimaryIndexChild{text_d, {104, 5}},
+        paged::PrimaryIndexChild{text_e, {105, 6}}};
+    const auto image = take(
+        paged::encode_primary_index_branch(kRoot, kDatabase, binding, 1, std::span(children).first<4>()));
+    const auto view = take(paged::PrimaryIndexView::open(image, kRoot, kDatabase, binding));
+    require(view.child(3) == children[3].page && !view.child(4) && !view.row_id(0) &&
+                view.key(3).inline_bytes.size() == 4054 &&
+                take(paged::decode_page(image)).payload_size == paged::kPagePayloadBytes,
+            "four maximum TEXT fences and incarnations fill the page");
+    rejects(paged::encode_primary_index_branch(kRoot, kDatabase, binding, 1, children), ErrorCode::limit,
+            "branch rejects excess encoded extent");
+    rejects(paged::primary_key_size(SqlType::text, oversized), ErrorCode::limit,
+            "oversize admission is observable independently from a page");
+    const std::array over_leaf{paged::PrimaryIndexEntry{oversized, 1}};
+    rejects(paged::encode_primary_index_leaf(kLeaf, kDatabase, binding, over_leaf), ErrorCode::limit,
+            "leaf reports oversize without truncation");
+
+    auto other = binding;
+    ++other.schema_version;
+    rejects(paged::PrimaryIndexView::open(image, kRoot, kDatabase, other), ErrorCode::corruption,
+            "wrong schema binding is refused");
+    rejects(paged::PrimaryIndexView::open(image, {kRoot.id, kRoot.birth - 1}, kDatabase, binding),
+            ErrorCode::corruption, "wrong reference birth is refused");
+    const auto wrong_version =
+        edit_payload(image, kRoot, [](std::span<std::byte> body) { put(body, 20, std::uint16_t{3}); });
+    rejects(paged::PrimaryIndexView::open(wrong_version, kRoot, kDatabase, binding), ErrorCode::corruption,
+            "an unknown comparator version is never interpreted");
+    const auto wrong_offset =
+        edit_payload(image, kRoot, [](std::span<std::byte> body) { put(body, 24, std::uint16_t{105}); });
+    rejects(paged::PrimaryIndexView::open(wrong_offset, kRoot, kDatabase, binding), ErrorCode::corruption,
+            "slot extents must start directly after the slots");
+    const auto future_child =
+        edit_payload(image, kRoot, [](std::span<std::byte> body) { put(body, 36, kRoot.birth + 1); });
+    rejects(paged::PrimaryIndexView::open(future_child, kRoot, kDatabase, binding), ErrorCode::corruption,
+            "future child birth is corruption");
+    const auto self_child =
+        edit_payload(image, kRoot, [](std::span<std::byte> body) { put(body, 28, kRoot.id); });
+    rejects(paged::PrimaryIndexView::open(self_child, kRoot, kDatabase, binding), ErrorCode::corruption,
+            "a self alias is corruption");
+}
+
+void full_width_text() {
+    constexpr paged::PrimaryIndexBinding binding{kBigint.table_id, kBigint.schema_version, SqlType::text, 7};
+    constexpr paged::PrimaryIndexOverflow left_owner{17, {1000, 6}};
+    constexpr paged::PrimaryIndexOverflow right_owner{29, {2000, 7}};
+    auto left_text = std::string(paged::kMaxPrimaryKeyBytes, 'x');
+    left_text.back() = '\0';
+    auto right_text = left_text;
+    right_text.back() = '\x80';
+    const Value left{std::move(left_text)};
+    const Value right{std::move(right_text)};
+    const Value inline_prefix{std::string{"x"}};
+    require(take(paged::primary_key_size(SqlType::text, left)) == 1'048'576 &&
+                take(paged::primary_index_key_extent(SqlType::text, left)) == 28 &&
+                take(paged::primary_index_key_extent(SqlType::text, inline_prefix)) == 1 &&
+                take(paged::compare_primary_keys(SqlType::text, left, right)) < 0,
+            "admission and packing agree for full-width borrowed keys");
+
+    struct FixturePage {
+        paged::PageRef ref;
+        paged::PageKind kind;
+        paged::PageImage image;
+    };
+
+    std::vector<FixturePage> pages;
+    auto add_overflow = [&](const Value& value, paged::PrimaryIndexOverflow placement) {
+        const auto text = std::span(std::get<std::string>(value));
+        const auto bytes = std::as_bytes(text);
+        const paged::OverflowOwner owner{binding.table_id, placement.row_id, binding.key_column,
+                                         bytes.size()};
+        std::vector<paged::PageRef> chunks;
+        for (std::size_t offset = 0; offset < bytes.size(); offset += paged::kOverflowChunkBytes) {
+            const auto part =
+                bytes.subspan(offset, std::min(paged::kOverflowChunkBytes, bytes.size() - offset));
+            const paged::PageRef ref{placement.index.id + chunks.size() + 1, placement.index.birth};
+            pages.push_back({ref, paged::PageKind::overflow_chunk,
+                             take(paged::encode_overflow_chunk(
+                                 ref, kDatabase, owner, static_cast<std::uint32_t>(chunks.size()), part))});
+            chunks.push_back(ref);
+        }
+        pages.push_back({placement.index, paged::PageKind::overflow_index,
+                         take(paged::encode_overflow_index(placement.index, kDatabase, owner, chunks))});
+        require(chunks.size() == 65, "1 MiB spans exactly 65 chunks");
+        return chunks.back();
+    };
+    static_cast<void>(add_overflow(left, left_owner));
+    const auto right_tail = add_overflow(right, right_owner);
+
+    const std::array left_entries{paged::PrimaryIndexEntry{left, left_owner.row_id, left_owner}};
+    const std::array right_entries{paged::PrimaryIndexEntry{right, right_owner.row_id, right_owner}};
+    const auto left_image = take(paged::encode_primary_index_leaf(kLeaf, kDatabase, binding, left_entries));
+    const auto right_image =
+        take(paged::encode_primary_index_leaf(kRight, kDatabase, binding, right_entries));
+    const std::array children{paged::PrimaryIndexChild{left, kLeaf, left_owner},
+                              paged::PrimaryIndexChild{right, kRight, right_owner}};
+    const auto root = take(paged::encode_primary_index_branch(kRoot, kDatabase, binding, 1, children));
+    pages.push_back({kLeaf, paged::PageKind::index, left_image});
+    pages.push_back({kRight, paged::PageKind::index, right_image});
+    pages.push_back({kRoot, paged::PageKind::index, root});
+
+    std::optional<paged::PageRef> missing;
+    std::size_t chunk_reads{};
+    const paged::PrimaryIndexPageReader reader = [&](paged::PageRef ref, paged::PageKind kind,
+                                                     std::span<std::byte> output) -> Result<void> {
+        const auto found = std::ranges::find(pages, ref, &FixturePage::ref);
+        if (missing == ref || found == pages.end() || found->kind != kind) {
+            return std::unexpected(Error{ErrorCode::io, "missing TEXT test page"});
+        }
+        chunk_reads += kind == paged::PageKind::overflow_chunk ? 1U : 0U;
+        std::ranges::copy(found->image, output.begin());
+        return {};
+    };
+
+    std::array<std::byte, 64> oracle{};
+    put(oracle, 0, binding.table_id);
+    put(oracle, 8, binding.schema_version);
+    put(oracle, 16, std::uint16_t{1});
+    oracle[19] = std::byte{3};
+    put(oracle, 20, std::uint16_t{2});
+    put(oracle, 22, std::uint16_t{7});
+    put(oracle, 24, std::uint16_t{36});
+    put(oracle, 26, std::uint16_t{65'535});
+    put(oracle, 28, left_owner.row_id);
+    put(oracle, 36, std::uint32_t{1'048'576});
+    put(oracle, 40, left_owner.row_id);
+    put(oracle, 48, left_owner.index.id);
+    put(oracle, 56, left_owner.index.birth);
+    require(left_image == take(paged::encode_page(paged::PageKind::index, kLeaf, kDatabase, oracle)),
+            "external slot has an independent canonical little-endian fixture");
+
+    const auto branch = take(paged::PrimaryIndexView::open(root, kRoot, kDatabase, binding, reader));
+    require(chunk_reads == 130, "branch order distinguishes keys only in the final chunk");
+    const auto decoded = branch.key(1);
+    require(decoded.external && decoded.external->owner == right_owner &&
+                take(paged::read_primary_index_key(decoded, kDatabase, binding, reader)) == right,
+            "branch reuses its row's overflow identity and reconstructs every stored byte");
+    const auto probe_bytes = std::as_bytes(std::span(std::get<std::string>(right)));
+    const paged::PrimaryIndexKeyView shared_prefix{probe_bytes.first(paged::kOverflowChunkBytes + 1)};
+    require(take(paged::compare_primary_index_keys(decoded, shared_prefix, kDatabase, binding, reader)) > 0,
+            "length decides after a streamed equal prefix crossing a chunk boundary");
+    const std::array early_difference{std::byte{'y'}};
+    const auto reads_before = chunk_reads;
+    require(take(paged::compare_primary_index_keys(decoded, {early_difference}, kDatabase, binding, reader)) <
+                    0 &&
+                chunk_reads == reads_before + 1,
+            "an early differing byte needs only the first chunk");
+    require(take(paged::lookup_primary_index(kRoot, kDatabase, binding, left, reader)) == left_owner.row_id &&
+                take(paged::lookup_primary_index(kRoot, kDatabase, binding, right, reader)) ==
+                    right_owner.row_id &&
+                !take(paged::lookup_primary_index(kRoot, kDatabase, binding, inline_prefix, reader)),
+            "typed lookup reaches each long key and reports a strict prefix as absent");
+
+    const std::array mixed{paged::PrimaryIndexEntry{inline_prefix, 4}, left_entries.front()};
+    const auto mixed_image = take(paged::encode_primary_index_leaf(kLeaf, kDatabase, binding, mixed));
+    const auto mixed_view =
+        take(paged::PrimaryIndexView::open(mixed_image, kLeaf, kDatabase, binding, reader));
+    require(!mixed_view.key(0).external && mixed_view.key(1).external,
+            "mixed leaf retains inline and external slot types");
+
+    auto wrong_binding = binding;
+    ++wrong_binding.key_column;
+    rejects(paged::PrimaryIndexView::open(root, kRoot, kDatabase, wrong_binding, reader),
+            ErrorCode::corruption, "an external node is bound to the schema's primary column");
+    rejects(paged::PrimaryIndexView::open(root, kRoot, kDatabase, binding), ErrorCode::invalid_argument,
+            "external ordering requires an admitted snapshot reader");
+    const std::array missing_placement{paged::PrimaryIndexEntry{left, left_owner.row_id}};
+    rejects(paged::encode_primary_index_leaf(kLeaf, kDatabase, binding, missing_placement),
+            ErrorCode::invalid_argument, "external placement is mandatory for a long key");
+    auto wrong_owner =
+        edit_payload(left_image, kLeaf, [](std::span<std::byte> body) { put(body, 40, std::uint64_t{91}); });
+    rejects(paged::PrimaryIndexView::open(wrong_owner, kLeaf, kDatabase, binding, reader),
+            ErrorCode::corruption, "leaf owner identity must match its row");
+    const auto short_external = edit_payload(left_image, kLeaf, [](std::span<std::byte> body) {
+        put(body, 36, static_cast<std::uint32_t>(paged::kMaxInlinePrimaryKeyBytes));
+    });
+    rejects(paged::PrimaryIndexView::open(short_external, kLeaf, kDatabase, binding, reader),
+            ErrorCode::corruption, "a key fitting inline cannot claim the external slot");
+    auto wrong_child_owner =
+        edit_payload(root, kRoot, [](std::span<std::byte> body) { put(body, 68, std::uint64_t{91}); });
+    rejects(paged::PrimaryIndexView::open(wrong_child_owner, kRoot, kDatabase, binding, reader),
+            ErrorCode::corruption, "branch streams check the overflow index's bound owner");
+    missing = right_tail;
+    rejects(paged::lookup_primary_index(kRoot, kDatabase, binding, right, reader), ErrorCode::io,
+            "a decisive missing tail fails instead of producing an absence or match");
+    rejects(paged::read_primary_index_key(decoded, kDatabase, binding, reader), ErrorCode::io,
+            "full verification reads the decisive tail");
+}
+
+void point_lookup() {
+    const Value minus_nine{std::int64_t{-9}};
+    const Value minus_four{std::int64_t{-4}};
+    const Value two{std::int64_t{2}};
+    const Value large{std::int64_t{300}};
+    const std::array left_entries{paged::PrimaryIndexEntry{minus_nine, 17},
+                                  paged::PrimaryIndexEntry{minus_four, 9}};
+    const std::array right_entries{paged::PrimaryIndexEntry{two, 4}, paged::PrimaryIndexEntry{large, 3}};
+    const auto left = take(paged::encode_primary_index_leaf(kLeaf, kDatabase, kBigint, left_entries));
+    const auto right = take(paged::encode_primary_index_leaf(kRight, kDatabase, kBigint, right_entries));
+    const std::array children{paged::PrimaryIndexChild{minus_nine, kLeaf},
+                              paged::PrimaryIndexChild{two, kRight}};
+    auto root = take(paged::encode_primary_index_branch(kRoot, kDatabase, kBigint, 1, children));
+    const paged::PageImage* left_page = &left;
+    std::size_t reads = 0;
+    auto read = [&](paged::PageRef ref, paged::PageKind kind, std::span<std::byte> output) -> Result<void> {
+        require(kind == paged::PageKind::index && output.size() == paged::kPageBytes,
+                "reader's expected role");
+        ++reads;
+        if (ref == kRoot) {
+            std::ranges::copy(root, output.begin());
+        } else if (ref == kLeaf) {
+            std::ranges::copy(*left_page, output.begin());
+        } else if (ref == kRight) {
+            std::ranges::copy(right, output.begin());
+        } else {
+            return std::unexpected(Error{ErrorCode::io, "missing test node"});
+        }
+        return {};
+    };
+    auto lookup = [&](const Value& key) {
+        return paged::lookup_primary_index(kRoot, kDatabase, kBigint, key, read);
+    };
+    require(take(lookup(minus_four)) == 9 && reads == 2, "left descent matches one row in two reads");
+    require(take(lookup(two)) == 4 && take(lookup(large)) == 3 && reads == 6,
+            "a separator and a far-side key route right");
+    require(!take(lookup(Value{std::int64_t{-10}})) && reads == 7, "root minimum can prove absence");
+    require(!take(lookup(Value{std::int64_t{-3}})) && reads == 9, "checked leaf can prove a key gap");
+    require(!take(paged::lookup_primary_index({}, kDatabase, kBigint, two, read)) && reads == 9,
+            "an empty index requires no I/O");
+
+    const std::array invalid_left{paged::PrimaryIndexEntry{minus_four, 17}};
+    const auto wrong_minimum =
+        take(paged::encode_primary_index_leaf(kLeaf, kDatabase, kBigint, invalid_left));
+    left_page = &wrong_minimum;
+    rejects(lookup(minus_four), ErrorCode::corruption, "selected lower fence must equal the child minimum");
+    const std::array overlapping{paged::PrimaryIndexEntry{minus_nine, 17}, paged::PrimaryIndexEntry{two, 18}};
+    const auto crosses_bound = take(paged::encode_primary_index_leaf(kLeaf, kDatabase, kBigint, overlapping));
+    left_page = &crosses_bound;
+    rejects(lookup(minus_nine), ErrorCode::corruption, "a child must stay below its sibling's minimum");
+    left_page = &left;
+
+    auto wrong_children = children;
+    wrong_children[1].page = {kRight.id, kRoot.birth};
+    root = take(paged::encode_primary_index_branch(kRoot, kDatabase, kBigint, 1, wrong_children));
+    rejects(lookup(two), ErrorCode::io, "the reader receives the exact incarnation and preserves failure");
+    root = take(paged::encode_primary_index_branch(kRoot, kDatabase, kBigint, 2, children));
+    rejects(lookup(minus_nine), ErrorCode::corruption, "level skipping is refused");
+
+    root = take(paged::encode_primary_index_branch(kRoot, kDatabase, kBigint, 1, children));
+    constexpr paged::PageRef ancestor{304, 10};
+    const std::array ancestor_children{paged::PrimaryIndexChild{minus_nine, kRoot},
+                                       paged::PrimaryIndexChild{large, {305, 10}}};
+    const auto ancestor_image =
+        take(paged::encode_primary_index_branch(ancestor, kDatabase, kBigint, 2, ancestor_children));
+    auto read_nested = [&](paged::PageRef ref, paged::PageKind kind,
+                           std::span<std::byte> output) -> Result<void> {
+        if (ref == ancestor) {
+            std::ranges::copy(ancestor_image, output.begin());
+            return {};
+        }
+        return read(ref, kind, output);
+    };
+    require(take(paged::lookup_primary_index(ancestor, kDatabase, kBigint, minus_nine, read_nested)) == 17,
+            "a further branch can narrow the inherited upper fence");
+    rejects(paged::lookup_primary_index(ancestor, kDatabase, kBigint, two, read_nested),
+            ErrorCode::corruption, "the last child of a branch must still honor its ancestor's upper fence");
+}
+
+} // namespace
+
+int main() {
+    try {
+        bigint_wire_order();
+        real_text_and_boolean();
+        capacity_and_node_checks();
+        full_width_text();
+        point_lookup();
+        std::cout << "paged primary index tests passed\n";
+    } catch (const std::exception& error) {
+        std::cerr << "paged primary index tests failed: " << error.what() << '\n';
+        return 1;
+    }
+}

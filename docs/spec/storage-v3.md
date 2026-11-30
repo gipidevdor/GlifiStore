@@ -15,7 +15,10 @@ codecs define the contents of the reachable objects. This is the proposed
 final paged format. Existing SQL files continue to use the v2 container until
 the v3 reader, writer, recovery and migration gates pass. The internal
 [v3 file foundation](models/v3-file-foundation.md) implements the canonical
-envelopes and the initial append-only write and replay profile.
+envelopes and append-only write and replay. The
+[durable reserve profile](models/v3-durable-reserved-credits.md) admits
+noncontiguous reuse of explicitly reserved addresses without changing those
+envelopes.
 
 ## Encoding and address admission
 

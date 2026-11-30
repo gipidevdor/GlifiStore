@@ -695,11 +695,11 @@ void wal_namespace_retry(const Scratch& scratch) {
                 success_trace.events[1].boundary == fault::Boundary::after &&
                 same(raw_snapshot(path), Snapshot{}),
             "successful directory request admits the exact generation-zero checkpoint");
-    std::cout << "V2 WAL namespace retry binds an existing sidecar before writable admission\n";
+    std::cout << "Legacy WAL namespace retry binds an existing sidecar before writable admission\n";
 }
 
 void exclusive_wal_open(const Scratch& scratch) {
-    current_case = "V2 exclusive WAL handle across aliases";
+    current_case = "Legacy exclusive WAL handle across aliases";
     const auto primary = scratch.path("primary-wal-owner");
     const auto alias = scratch.path("aliased-wal-owner");
     take(SnapshotFile::open(primary)).reset();
@@ -730,7 +730,7 @@ void exclusive_wal_open(const Scratch& scratch) {
                 std::filesystem::file_size(wal_path(primary)) == 0 &&
                 std::filesystem::file_size(wal_path(alias)) == 0,
             "the distinct main images and aliased WAL keep their exact bytes");
-    std::cout << "V2 WAL ownership admission preserves a shared empty sidecar\n";
+    std::cout << "Legacy WAL ownership admission preserves a shared empty sidecar\n";
 }
 
 void pager_namespace_retry(const Scratch& scratch) {

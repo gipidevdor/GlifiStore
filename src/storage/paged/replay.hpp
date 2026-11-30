@@ -1,0 +1,65 @@
+#pragma once
+
+#include "storage/paged/wire.hpp"
+
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <optional>
+#include <span>
+
+namespace glifistore::vfs::detail {
+class NativeFile;
+}
+
+namespace glifistore::storage::paged {
+
+enum class WalState { empty, incomplete, complete };
+
+struct WalFrameLocations {
+    std::array<std::uint64_t, kRootCreditLimit> reused_ids{};
+    std::size_t reused_count{};
+    std::array<std::uint64_t, kRootCreditLimit> reserve_ids{};
+    std::size_t reserve_count{};
+
+    [[nodiscard]] std::span<const std::uint64_t> reused() const noexcept {
+        return std::span(reused_ids).first(reused_count);
+    }
+
+    [[nodiscard]] std::span<const std::uint64_t> reserved() const noexcept {
+        return std::span(reserve_ids).first(reserve_count);
+    }
+};
+
+struct WalScan {
+    WalState state;
+    std::optional<WalHeader> header;
+    WalFrameLocations locations{};
+};
+
+// The serialized owner keeps the WAL unchanged throughout admission and replay.
+// Successful classification of a complete WAL checks every stored frame and its footer.
+[[nodiscard]] Result<WalScan> inspect_wal(const vfs::detail::NativeFile& wal, std::uint64_t wal_quota,
+                                          std::uint64_t file_quota);
+
+[[nodiscard]] Result<PageHeader> read_main_page(const vfs::detail::NativeFile& main, const Anchor& anchor,
+                                                PageRef ref, std::span<std::byte, kPageBytes> image);
+
+// The locations describe a checked ordered frame set for this header.
+// An empty result selects an unchanged old incarnation in the main file.
+[[nodiscard]] Result<std::optional<std::uint64_t>>
+wal_overlay_frame(const WalHeader& header, const WalFrameLocations& locations, PageRef ref);
+
+// The caller has admitted a complete and unchanged WAL and its locations.
+[[nodiscard]] Result<PageHeader> read_wal_overlay_page(const vfs::detail::NativeFile& main,
+                                                       const vfs::detail::NativeFile& wal,
+                                                       const WalHeader& header,
+                                                       const WalFrameLocations& locations, PageRef ref,
+                                                       std::span<std::byte, kPageBytes> image);
+
+// Caller verifies anchor, allocator and target-boundary binding and synchronizes WAL before applying.
+// This step writes data pages. The owner subsequently writes the publication anchors and retires WAL.
+[[nodiscard]] Result<void> apply_wal_frames(vfs::detail::NativeFile& main, const vfs::detail::NativeFile& wal,
+                                            const WalHeader& header);
+
+} // namespace glifistore::storage::paged

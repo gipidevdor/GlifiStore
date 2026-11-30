@@ -7,14 +7,13 @@
 
 The internal file owner runs the v3 open, read and WAL protocol independently
 of SQL. Its first write profile admits sorted contiguous new pages above the
-current high water. Old content pages stay immutable. Allocation-tree role
-payloads, retirement and reused addresses require their own next gate. Reject
-an otherwise valid commit or complete redo using those capabilities with
-`unsupported` before modifying either durable file. Clean admission can check a
-RootSet with allocator references and credits. Commit and complete redo reject
-active allocator roots, credits and reserve frames. Page-role payloads beyond
-RootSet are opaque to this layer and are checked here for envelope, extent,
-identity and expected kind. Page content validity belongs to the role codec.
+current high water. Old content pages stay immutable.
+[Durable reserved-page credits](v3-durable-reserved-credits.md) refine the
+empty-credit case to reserve fresh tail pages and consume previously
+reserved addresses. The commit and recovery owner rejects active reusable
+and retirement roots before writing. Page-role payloads beyond the RootSet
+and Reserve witnesses are checked here for envelope, extent, identity and
+expected kind. Page content validity belongs to the role codec.
 
 The owners, states and WAL transitions refine the final model. The caller
 serializes this file handle and keeps submitted images immutable through a
@@ -26,13 +25,10 @@ main payload or retains a frame list proportional to WAL length.
 
 ## Complete WAL admission and append-only addressing
 
-During complete WAL inspection, accumulate a scalar flag for any checked
-Reserve image. The flag does not reject a frame or bypass validation of later
-frames or the footer. Only after complete structural validation and the main
-anchor, extent and frame-count checks does the append-only owner use the flag
-to reject an unsupported profile. Corrupt data therefore still takes
-precedence over unsupported Reserve content. Inspection performs one
-sequential pass before reading the immediate roots.
+During complete WAL inspection, record the bounded old-frame and fresh
+Reserve addresses described by the [credit model](v3-durable-reserved-credits.md).
+The empty-credit case needs no addresses. Admission verifies every frame and
+the footer before checking the immediate roots or authorizing writes.
 
 Strict ordering and complete tail coverage imply that when the frame count
 equals the high-water increase, frame ordinal `id - base H - 1` names every
@@ -99,7 +95,7 @@ main/WAL bytes before and after every interrupted phase.
 | Event | Guard and outcome |
 | --- | --- |
 | Create | Reserve a new main and WAL namespace. Stage two valid empty anchors in an exclusively owned file in the same directory. The bounded staging basename derives from the database identity, so the final basename can use the space available for main and WAL. Synchronize the stage and install the new main by a no-replace operation while retaining its inode lock. Synchronize the directory and bind the empty WAL. A failure after installation is `indeterminate`; inspect the target before retry. Cleanup removes only staging names owned by the operation. |
-| Open | Open an existing main without creation and acquire its nonblocking exclusive lock. Decode both anchors and claim the existing WAL handle before inspecting it. A missing WAL is created and claimed during binding. An admitted clean or incomplete WAL requires two equal anchors and validation of the selected root boundary. An admitted complete WAL requires exact base or target anchors and valid base and target boundaries before replay. Validate append-only coverage before any apply. |
+| Open | Open an existing main without creation and acquire its nonblocking exclusive lock. Decode both anchors and claim the existing WAL handle before inspecting it. A missing WAL is created and claimed during binding. An admitted clean or incomplete WAL requires two equal anchors and validation of the selected root boundary. An admitted complete WAL requires exact base or target anchors and valid base and target boundaries before replay. Validate ordered tail coverage and reserve credit authorization before any apply. |
 | Read page | Require a healthy owner, in-generation bounds and a checked requested kind, identity and incarnation. Read one page into private scratch and copy to the caller only after successful validation. |
 | Commit | Require healthy ownership, exact successor descriptor and contiguous target images for the extension. Validate each complete page and the target boundary against a read-through overlay. Arm only after these checks and byte-quota admission. Use the existing WAL sync, apply, dual-anchor sync and WAL-retirement sequence. |
 | Returned armed error | Preserve the pair for reopen and poison the old owner. New reads and commits return `indeterminate` until reconciliation by a new owner. |

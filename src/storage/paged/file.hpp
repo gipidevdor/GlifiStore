@@ -1,19 +1,45 @@
 #pragma once
 
-#include "storage/v3/wire.hpp"
+#include "storage/paged/wire.hpp"
 
+#include <cstddef>
 #include <filesystem>
 #include <memory>
 #include <span>
 
-namespace glifistore::storage::v3 {
+namespace glifistore::storage::paged {
 
 struct Limits {
     std::uint64_t main_bytes = kMaxFileOffset;
     std::uint64_t wal_bytes = std::uint64_t{1} << 30;
+    std::size_t cache_frames = 64;
+    std::size_t cache_pins = 256;
 };
 
-/// Internal, exclusively open v3 owner. Callers serialize all operations on one handle.
+/// A move-only owner of one checked immutable page image. The borrowed view
+/// expires with the pin. Pins may outlive File and be released on other threads.
+class PagePin {
+  public:
+    PagePin(PagePin&&) noexcept = default;
+    PagePin& operator=(PagePin&& other) noexcept;
+    PagePin(const PagePin&) = delete;
+    PagePin& operator=(const PagePin&) = delete;
+    ~PagePin();
+
+    [[nodiscard]] std::span<const std::byte> bytes() const noexcept;
+
+  private:
+    friend class File;
+    struct Budget;
+
+    PagePin(std::shared_ptr<const PageImage> image, std::shared_ptr<Budget> budget) noexcept;
+    void release() noexcept;
+
+    std::shared_ptr<const PageImage> image_;
+    std::shared_ptr<Budget> budget_;
+};
+
+/// Internal, exclusively open paged owner. Callers serialize all operations on one handle.
 class File {
     struct Impl;
 
@@ -38,7 +64,10 @@ class File {
     [[nodiscard]] Result<RootSet> root_set() const;
     /// Copies one checked page. A rejected call leaves the destination untouched.
     [[nodiscard]] Result<void> read_page(PageRef ref, PageKind kind, std::span<std::byte> destination) const;
-    /// The initial writer admits contiguous new IDs above the current high water.
+    /// Pins an immutable page through the owner's bounded clean cache.
+    [[nodiscard]] Result<PagePin> pin_page(PageRef ref, PageKind kind);
+    /// Ordered images cover the complete new tail and can consume durable Reserve credits.
+    /// A consumed credit loses its old cache entry while outstanding pins retain their bytes.
     /// Submitted images must remain immutable until the synchronous call returns.
     [[nodiscard]] Result<void> commit(const Anchor& target, std::span<const PageImage> images);
 
@@ -46,4 +75,4 @@ class File {
     std::unique_ptr<Impl> impl_;
 };
 
-} // namespace glifistore::storage::v3
+} // namespace glifistore::storage::paged

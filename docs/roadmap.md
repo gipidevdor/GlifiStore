@@ -107,6 +107,17 @@ admits append-only commits and can reopen or replay them without loading the
 transitive page graph. Durable allocation and retirement enter at the paged
 ownership gate.
 
+[ADR 0030](adr/0030-v3-typed-pages-and-offline-publication.md) adds checked
+catalog names, schemas, table descriptors, typed rows, overflow and ordered
+keys, bounded page pins and epochs, allocation leaves and private reclamation
+plans. [ADR 0031](adr/0031-verify-and-install-v3-import.md) connects private
+source recovery to staged conversion, catalog-wide typed comparison and atomic
+installation. Schema and text overflow preserve the full admitted name and key
+extents. [ADR 0032](adr/0032-v3-durable-reserve-credits.md) admits noncontiguous
+reuse of durable reserved addresses through the existing WAL. The live cutover
+gate still requires SQL mutation integration and reclaiming retired content
+under its reader and recovery horizons.
+
 | Gate | Implementation order | Required witnesses |
 | --- | --- | --- |
 | V3 storage | Explicit superblock, page and WAL codecs, bounded replay, root-only open and checked page fault-in | Golden bytes and offset tests, exact old/target replay at each barrier, failed pre-arm preservation, bounded replay memory and lazy detection of damaged pages |

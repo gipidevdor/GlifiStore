@@ -1,0 +1,117 @@
+# V3 row pages and row directory
+
+- Status **[I]** private row codecs and bounded point traversal implemented.
+- Requirement `GFS-FINAL-PAGED-HTAP-001`
+- Authority [ADR 0024](../../adr/0024-final-paged-htap.md), [storage v3](../storage-v3.md) and [row identity](../final-htap-integration.md#row-identity-and-indexes)
+
+## State and outcomes
+
+`Q = {Input, Envelope, Body, RowView, DirectoryView, Rejected}`.
+Encode builds a private role body from complete immutable inputs, wraps it in an
+ordinary v3 envelope and returns one page image. Decode first checks that
+envelope and matches the expected role, database identity and incarnation. It
+then matches the expected table owner and, for row pages, the schema version.
+A checked body admits a read-only view over the caller's immutable page. The
+view and any returned record spans expire with the owner. Successful lookups
+return a copied directory entry, a copied child descriptor or a borrowed record
+span. An out-of-range slot, missing key or request for an inapplicable node shape
+returns an empty result from an admitted view.
+
+An invalid encode descriptor or input ordering returns `invalid_argument`.
+Requests whose inputs exceed a page extent return `limit`. Invalid expected
+identities and versions return `invalid_argument`. Invalid encoded envelope,
+identity, incarnation, owner, role, body extent or ordering returns `corruption`.
+The codecs construct no visible catalog state and perform no file I/O. They
+enforce local invariants. The consumer checks cross-page links as it traverses.
+
+All role fields are explicit little-endian integers. Offsets below are relative
+to the role body following the 64-byte v3 page header. The envelope declares
+the exact role length and checks its reserved bytes, padding and checksum.
+
+## Row role
+
+The body begins with `GVR3`, then a positive slot count (`u16`), a zero `u16`,
+the positive table ID (`u64`) and the positive schema version (`u64`). The
+24-byte header is followed by 20 bytes per slot, in one-based slot order.
+
+| Field | Bytes |
+| --- | ---: |
+| Positive RowId | 8 |
+| Positive logical row version | 8 |
+| Record offset within the role body | 2 |
+| Positive record length | 2 |
+
+Rows in a page have strictly increasing RowIds. Logical row versions are the
+generations that last changed their values and are at most the page birth.
+Records are tightly packed in slot order beginning immediately after the final
+slot. The last record ends at the exact body extent. Slot coordinates belong
+to one physical incarnation. Moving a row can preserve its logical identity
+and version while assigning another page and slot. The logical reader matches
+the directory witness to the row's table, RowId and version before decoding
+its [typed cell bytes](v3-row-values.md) using the retained schema.
+
+## Row-directory role
+
+The body begins with `GVD3`, a positive entry count (`u16`), a height (`u8`),
+a zero byte, and a positive table ID (`u64`). The 16-byte header is followed
+by exactly the declared entries. A null directory root in the table descriptor
+represents an empty tree. Height zero identifies a leaf. Heights 1 through 32 identify an internal
+node with at least two children.
+
+Leaf entries are 48 bytes and use strictly increasing positive RowIds.
+
+| Body entry offset | Bytes | Field |
+| ---: | ---: | --- |
+| 0 | 8 | RowId |
+| 8 | 8 | Positive logical version, at most the leaf birth |
+| 16 | 1 | Location tag |
+| 17 | 7 | Reserved zero |
+| 24 | 24 | Location fields |
+
+Tag 0 is a tombstone with 24 zero bytes. Tag 1 holds a row-page reference
+(`u64` ID and `u64` birth), a positive one-based slot (`u16`), and six zero
+bytes. Tag 2 holds a positive immutable segment identity (`u64`), an ordinal
+(`u64`, zero admitted), and eight zero bytes. The target page reference has
+positive ID and birth, a distinct physical ID from this directory page, and
+birth at most the containing page's birth. A row slot fits the maximum number
+of records in a page and the referenced incarnation is at least the logical
+row version. The checked reader enforces
+extent, page role and snapshot admission before following the reference.
+
+Branch entries are 24 bytes each. The positive inclusive minimum RowId (`u64`)
+is followed by a positive child page reference (`u64` ID and `u64` birth).
+Minimums strictly increase. Child IDs differ from the parent and their births
+are at most the parent birth. The branch routes a key to the greatest minimum
+at most that key. The consumer verifies the exact child minimum, the enclosing
+upper fence when present, the table witness and the height decrement before
+using the child. These bounds allow ordered search through one immutable
+root. Full graph checks can verify all links and owner compatibility.
+
+A lookup borrows a reader admitted for one snapshot and reuses one scratch
+page. A null root or a key below the root minimum returns a miss. Each visited
+edge must meet its exact minimum, exclusive upper fence when present, and
+expected height before the next route. The decreasing height bounds lookup
+to 33 reads. A reader error propagates without exposing partial state. Record
+resolution borrows caller scratch storage, checks the directory location,
+loads the expected page incarnation and schema, and returns a borrowed record
+only after comparing RowId and version. The reader may modify scratch storage
+before a checked rejection. The content of scratch has no visibility authority.
+
+## Invariants and refinement obligations
+
+Encoding checks body capacity before advancing any offset, with record and
+entry counts bounded by the 16,320-byte extent and slot fields representable
+in `u16`. Decoding checks extents before forming spans or reading entries. A
+body view refers to stable immutable page bytes, whose lifetime is kept by the
+calling page owner. The canonical definition admits an exact round trip for
+role bytes including reserved fields and binds physical incarnations to
+logical table and row witnesses. A complete migration additionally needs a
+SQL-visible catalog, overflow and index semantics, and committed ownership
+and allocation under the same root.
+
+The [native checks](../../../tests/paged_rows_tests.cpp) cover independent byte
+construction, round trips, limits, ordering and slot admission, tombstones,
+row and segment locations, branch fences and edge admission, identity and
+incarnation errors, and malformed role bodies inside correctly sealed
+envelopes. The point checks verify bounded reads for a two-level tree and
+failure propagation from the supplied reader.

@@ -1,0 +1,415 @@
+#include "storage/paged/row_values.hpp"
+
+#include "glifistore/core/codec.hpp"
+
+#include <algorithm>
+#include <array>
+#include <bit>
+#include <cmath>
+#include <cstring>
+#include <new>
+#include <utility>
+
+namespace glifistore::storage::paged {
+namespace {
+
+constexpr std::array kMagic{std::byte{'G'}, std::byte{'R'}, std::byte{'C'}, std::byte{'3'}};
+constexpr std::size_t kRecordPrefixBytes = 8;
+constexpr std::size_t kDescriptorBytes = 24;
+constexpr std::size_t kTextPrefixBytes = 4;
+static_assert(kMaxInlineRowValueStreamBytes + kRecordPrefixBytes == kMaxInlineRowBytes);
+
+enum class Tag : std::uint8_t { null, bigint, real, text, boolean, overflow };
+
+struct Descriptor {
+    std::uint64_t length;
+    PageRef ref;
+};
+
+template <core::UnsignedInteger T> T get(std::span<const std::byte> bytes, std::size_t offset) noexcept {
+    return core::read_le<T>(bytes.subspan(offset).first<sizeof(T)>());
+}
+
+template <core::UnsignedInteger T> void put(std::span<std::byte> bytes, T value) noexcept {
+    core::write_le(bytes.first<sizeof(T)>(), value);
+}
+
+bool valid_ref(PageRef ref) noexcept {
+    return ref.id > 0 && ref.id <= kMaxPageId && ref.birth > 0;
+}
+
+bool valid_child(PageRef child, PageRef parent) noexcept {
+    return valid_ref(child) && child.id != parent.id && child.birth <= parent.birth;
+}
+
+bool valid_schema(std::span<const Column> schema) noexcept {
+    return !schema.empty() && schema.size() <= kMaxRowValueColumns &&
+           std::ranges::all_of(schema, [](const Column& column) {
+               return column.type <= SqlType::boolean &&
+                      (column.max_length == 0 || column.type == SqlType::text) &&
+                      (!column.primary_key || !column.nullable);
+           });
+}
+
+bool valid_text(std::uint64_t size, const Column& column) noexcept {
+    return size <= kMaxRowValueTextBytes && (column.max_length == 0 || size <= column.max_length);
+}
+
+bool valid_value(const Value& value, const Column& column) noexcept {
+    if (std::holds_alternative<std::monostate>(value)) {
+        return column.nullable;
+    }
+    if (value.index() != static_cast<std::size_t>(column.type) + 1) {
+        return false;
+    }
+    if (const auto* real = std::get_if<double>(&value)) {
+        return std::isfinite(*real);
+    }
+    const auto* text = std::get_if<std::string>(&value);
+    return !text || valid_text(text->size(), column);
+}
+
+void put_descriptor(std::span<std::byte> bytes, const Descriptor& descriptor) noexcept {
+    put(bytes, descriptor.length);
+    put(bytes.subspan(8), descriptor.ref.id);
+    put(bytes.subspan(16), descriptor.ref.birth);
+}
+
+Descriptor get_descriptor(std::span<const std::byte> bytes) noexcept {
+    return {get<std::uint64_t>(bytes, 0), {get<std::uint64_t>(bytes, 8), get<std::uint64_t>(bytes, 16)}};
+}
+
+[[nodiscard]] Error invalid_cell() {
+    return {ErrorCode::corruption, "invalid paged row value for schema"};
+}
+
+[[nodiscard]] Error byte_limit() {
+    return {ErrorCode::limit, "paged row values exceed byte budget"};
+}
+
+class StreamCursor {
+  public:
+    explicit StreamCursor(std::span<const std::byte> bytes) noexcept : bytes_(bytes) {}
+
+    [[nodiscard]] std::size_t remaining() const noexcept {
+        return bytes_.size();
+    }
+
+    [[nodiscard]] std::span<const std::byte> take(std::size_t length) noexcept {
+        if (length > bytes_.size()) {
+            return {};
+        }
+        const auto part = bytes_.first(length);
+        bytes_ = bytes_.subspan(length);
+        return part;
+    }
+
+  private:
+    std::span<const std::byte> bytes_;
+};
+
+[[nodiscard]] Result<void> load_exact(const RowValueOverflowReader& reader, const Descriptor& descriptor,
+                                      OverflowOwner owner, std::span<std::byte> output) {
+    if (!reader) {
+        return std::unexpected(Error{ErrorCode::invalid_argument, "missing paged row overflow reader"});
+    }
+    owner.logical_bytes = descriptor.length;
+    return reader(descriptor.ref, owner, output);
+}
+
+[[nodiscard]] Result<Value> read_text(StreamCursor& cursor, Tag tag, const Column& column, PageRef row_page,
+                                      PageRef carrier, OverflowOwner owner, std::size_t& bytes_left,
+                                      const RowValueOverflowReader& reader) {
+    std::string result;
+    if (tag == Tag::text) {
+        const auto prefix = cursor.take(kTextPrefixBytes);
+        if (prefix.empty()) {
+            return std::unexpected(invalid_cell());
+        }
+        const auto length = get<std::uint32_t>(prefix, 0);
+        if (length > kInlineTextBytes || !valid_text(length, column) || length > cursor.remaining()) {
+            return std::unexpected(invalid_cell());
+        }
+        if (length > bytes_left) {
+            return std::unexpected(byte_limit());
+        }
+        const auto text = cursor.take(length);
+        result.resize_and_overwrite(length, [text](char* destination, std::size_t size) noexcept {
+            if (size != 0) {
+                std::memcpy(destination, text.data(), size);
+            }
+            return size;
+        });
+    } else {
+        const auto encoded = cursor.take(kDescriptorBytes);
+        if (encoded.empty()) {
+            return std::unexpected(invalid_cell());
+        }
+        const auto descriptor = get_descriptor(encoded);
+        if (descriptor.length <= kInlineTextBytes || !valid_text(descriptor.length, column) ||
+            descriptor.ref.id == row_page.id || !valid_child(descriptor.ref, carrier)) {
+            return std::unexpected(invalid_cell());
+        }
+        if (descriptor.length > bytes_left) {
+            return std::unexpected(byte_limit());
+        }
+        result.resize(static_cast<std::size_t>(descriptor.length));
+        auto loaded = load_exact(reader, descriptor, owner, std::as_writable_bytes(std::span(result)));
+        if (!loaded) {
+            return std::unexpected(std::move(loaded.error()));
+        }
+    }
+    bytes_left -= result.size();
+    return result;
+}
+
+[[nodiscard]] Result<Value> read_scalar(StreamCursor& cursor, Tag tag) {
+    switch (tag) {
+    case Tag::null:
+        return std::monostate{};
+    case Tag::bigint:
+    case Tag::real: {
+        const auto bytes = cursor.take(8);
+        if (bytes.empty()) {
+            break;
+        }
+        const auto bits = get<std::uint64_t>(bytes, 0);
+        if (tag == Tag::bigint) {
+            return std::bit_cast<std::int64_t>(bits);
+        }
+        const auto value = std::bit_cast<double>(bits);
+        if (std::isfinite(value)) {
+            return value;
+        }
+        break;
+    }
+    case Tag::boolean: {
+        const auto bytes = cursor.take(1);
+        if (!bytes.empty() && bytes.front() <= std::byte{1}) {
+            return bytes.front() == std::byte{1};
+        }
+        break;
+    }
+    case Tag::text:
+    case Tag::overflow:
+        break;
+    }
+    return std::unexpected(invalid_cell());
+}
+
+template <typename CheckOverflow>
+[[nodiscard]] Result<std::size_t> measure_stream(std::span<const Value> values,
+                                                 std::span<const Column> schema, std::size_t byte_budget,
+                                                 CheckOverflow&& check_overflow) {
+    std::size_t total = 0;
+    for (std::size_t index = 0; index < values.size(); ++index) {
+        const auto& value = values[index];
+        if (!valid_value(value, schema[index])) {
+            return std::unexpected(Error{ErrorCode::invalid_argument, "paged row value violates schema"});
+        }
+        std::size_t size = 1;
+        switch (static_cast<Tag>(value.index())) {
+        case Tag::null:
+            break;
+        case Tag::bigint:
+        case Tag::real:
+            size += 8;
+            break;
+        case Tag::boolean:
+            ++size;
+            break;
+        case Tag::text: {
+            const auto length = std::get<std::string>(value).size();
+            if (length <= kInlineTextBytes) {
+                size += kTextPrefixBytes + length;
+                break;
+            }
+            if (!check_overflow(index)) {
+                return std::unexpected(Error{ErrorCode::invalid_argument, "invalid paged row overflow plan"});
+            }
+            size += kDescriptorBytes;
+            break;
+        }
+        case Tag::overflow:
+            std::unreachable();
+        }
+        if (size > byte_budget - total) {
+            return std::unexpected(byte_limit());
+        }
+        total += size;
+    }
+    return total;
+}
+
+/// Stream shape and all references have already been checked by measure_stream.
+std::size_t put_value(std::span<std::byte> bytes, const Value& value,
+                      std::span<const RowValueOverflow>& refs) {
+    bytes.front() = static_cast<std::byte>(value.index());
+    const auto payload = bytes.subspan(1);
+    switch (static_cast<Tag>(value.index())) {
+    case Tag::null:
+        return 1;
+    case Tag::bigint:
+        put(payload, std::bit_cast<std::uint64_t>(std::get<std::int64_t>(value)));
+        return 9;
+    case Tag::real:
+        put(payload, std::bit_cast<std::uint64_t>(std::get<double>(value)));
+        return 9;
+    case Tag::boolean:
+        payload.front() = std::byte{std::get<bool>(value)};
+        return 2;
+    case Tag::text: {
+        const auto& text = std::get<std::string>(value);
+        if (text.size() > kInlineTextBytes) {
+            bytes.front() = static_cast<std::byte>(Tag::overflow);
+            put_descriptor(payload, {text.size(), refs.front().index});
+            refs = refs.subspan(1);
+            return 1 + kDescriptorBytes;
+        }
+        put(payload, static_cast<std::uint32_t>(text.size()));
+        std::ranges::copy(std::as_bytes(std::span(text)), payload.subspan(kTextPrefixBytes).begin());
+        return 1 + kTextPrefixBytes + text.size();
+    }
+    case Tag::overflow:
+        std::unreachable();
+    }
+    std::unreachable();
+}
+
+} // namespace
+
+[[nodiscard]] Result<std::size_t> measure_row_value_stream(std::span<const Value> values,
+                                                           std::span<const Column> schema,
+                                                           std::size_t byte_budget) try {
+    if (!valid_schema(schema) || values.size() != schema.size()) {
+        return std::unexpected(Error{ErrorCode::invalid_argument, "invalid paged row value descriptor"});
+    }
+    return measure_stream(values, schema, byte_budget, [](std::size_t) noexcept { return true; });
+} catch (const std::bad_alloc&) {
+
+    return std::unexpected(byte_limit());
+}
+
+[[nodiscard]] Result<EncodedRowValues> encode_row_values(std::span<const Value> values,
+                                                         std::span<const Column> schema, PageRef row_page,
+                                                         std::span<const RowValueOverflow> overflow,
+                                                         std::optional<PageRef> stream_index,
+                                                         std::size_t byte_budget) try {
+    if (!valid_ref(row_page) || !valid_schema(schema) || values.size() != schema.size() ||
+        overflow.size() > schema.size() || (stream_index && !valid_child(*stream_index, row_page))) {
+        return std::unexpected(Error{ErrorCode::invalid_argument, "invalid paged row value descriptor"});
+    }
+    const auto carrier = stream_index.value_or(row_page);
+    std::size_t used = 0;
+    const auto extent = measure_stream(values, schema, byte_budget, [&](std::size_t index) {
+        if (used == overflow.size() || overflow[used].column != index) {
+            return false;
+        }
+        const auto ref = overflow[used++].index;
+        return ref.id != row_page.id && valid_child(ref, carrier);
+    });
+    if (!extent) {
+        return std::unexpected(extent.error());
+    }
+    if (used != overflow.size()) {
+        return std::unexpected(Error{ErrorCode::invalid_argument, "unreferenced paged row overflow plan"});
+    }
+    const bool external = *extent > kMaxInlineRowValueStreamBytes;
+    if (external != stream_index.has_value()) {
+        return std::unexpected(Error{ErrorCode::invalid_argument, "invalid paged row record placement"});
+    }
+
+    EncodedRowValues result;
+    result.record.resize(kRecordPrefixBytes + (external ? kDescriptorBytes : *extent));
+    std::ranges::copy(kMagic, result.record.begin());
+    auto tail = std::span(result.record).subspan(kRecordPrefixBytes);
+    if (external) {
+        result.record[4] = std::byte{1};
+        put_descriptor(tail, {*extent, *stream_index});
+        result.external_stream.resize(*extent);
+        tail = result.external_stream;
+    }
+    for (const auto& value : values) {
+        const auto size = put_value(tail, value, overflow);
+        tail = tail.subspan(size);
+    }
+    return result;
+} catch (const std::bad_alloc&) {
+
+    return std::unexpected(byte_limit());
+}
+
+[[nodiscard]] Result<Row> decode_row_values(std::span<const std::byte> record, std::span<const Column> schema,
+                                            PageRef row_page, std::uint64_t table, std::uint64_t row,
+                                            std::size_t byte_budget,
+                                            const RowValueOverflowReader& reader) try {
+    if (!valid_ref(row_page) || table == 0 || row == 0 || !valid_schema(schema)) {
+        return std::unexpected(Error{ErrorCode::invalid_argument, "invalid paged row value witness"});
+    }
+    if (record.size() <= kRecordPrefixBytes || record.size() > kMaxInlineRowBytes ||
+        !std::ranges::equal(record.first(kMagic.size()), kMagic) || record[4] > std::byte{1} ||
+        std::ranges::any_of(record.subspan(5, 3), [](std::byte value) { return value != std::byte{0}; })) {
+        return std::unexpected(Error{ErrorCode::corruption, "invalid paged row value record"});
+    }
+    auto stream = record.subspan(kRecordPrefixBytes);
+    auto carrier = row_page;
+    std::vector<std::byte> owned_stream;
+    if (record[4] == std::byte{1}) {
+        if (stream.size() != kDescriptorBytes) {
+            return std::unexpected(invalid_cell());
+        }
+        const auto descriptor = get_descriptor(stream);
+        if (descriptor.length <= kMaxInlineRowValueStreamBytes ||
+            descriptor.length > kMaxRowValueStreamBytes || !valid_child(descriptor.ref, row_page)) {
+            return std::unexpected(invalid_cell());
+        }
+        if (descriptor.length > byte_budget) {
+            return std::unexpected(byte_limit());
+        }
+        const OverflowOwner owner{table, row, kRowValueStreamOwnerColumn, 0};
+        owned_stream.resize(static_cast<std::size_t>(descriptor.length));
+        auto loaded = load_exact(reader, descriptor, owner, owned_stream);
+        if (!loaded) {
+            return std::unexpected(std::move(loaded.error()));
+        }
+        carrier = descriptor.ref;
+        stream = owned_stream;
+    }
+    if (stream.size() > byte_budget) {
+        return std::unexpected(byte_limit());
+    }
+    auto bytes_left = byte_budget - stream.size();
+    StreamCursor cursor(stream);
+    Row result;
+    result.values.reserve(schema.size());
+    for (std::size_t index = 0; index < schema.size(); ++index) {
+        const auto encoded_tag = cursor.take(1);
+        if (encoded_tag.empty()) {
+            return std::unexpected(invalid_cell());
+        }
+        const auto tag = static_cast<Tag>(encoded_tag.front());
+        const auto& column = schema[index];
+        const bool text = tag == Tag::text || tag == Tag::overflow;
+        if ((tag == Tag::null && !column.nullable) || (text && column.type != SqlType::text) ||
+            (tag != Tag::null && !text &&
+             static_cast<std::size_t>(tag) != static_cast<std::size_t>(column.type) + 1)) {
+            return std::unexpected(invalid_cell());
+        }
+        const OverflowOwner owner{table, row, static_cast<std::uint32_t>(index), 0};
+        auto value = text ? read_text(cursor, tag, column, row_page, carrier, owner, bytes_left, reader)
+                          : read_scalar(cursor, tag);
+        if (!value) {
+            return std::unexpected(std::move(value.error()));
+        }
+        result.values.push_back(std::move(*value));
+    }
+    if (cursor.remaining() != 0) {
+        return std::unexpected(Error{ErrorCode::corruption, "trailing paged row value stream bytes"});
+    }
+    return result;
+} catch (const std::bad_alloc&) {
+
+    return std::unexpected(byte_limit());
+}
+
+} // namespace glifistore::storage::paged

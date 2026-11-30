@@ -195,4 +195,9 @@ class NativeFile {
     return platform::backend_install_new(staged, target);
 }
 
+[[nodiscard]] inline Result<std::filesystem::path>
+create_private_scratch(const std::filesystem::path& parent) {
+    return platform::create_private_scratch(parent);
+}
+
 } // namespace glifistore::vfs::detail

@@ -8,7 +8,7 @@
 #include <limits>
 #include <span>
 
-namespace glifistore::storage::v3 {
+namespace glifistore::storage::paged {
 
 inline constexpr std::size_t kPageBytes = 16384;
 inline constexpr std::size_t kPageHeaderBytes = 64;
@@ -124,4 +124,4 @@ struct WalFooter {
 [[nodiscard]] Result<WalFooterImage> encode_wal_footer(const WalFooter& footer);
 [[nodiscard]] Result<WalFooter> decode_wal_footer(std::span<const std::byte> bytes);
 
-} // namespace glifistore::storage::v3
+} // namespace glifistore::storage::paged

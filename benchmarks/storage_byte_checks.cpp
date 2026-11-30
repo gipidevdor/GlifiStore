@@ -3,8 +3,8 @@
 #include "glifistore/storage/snapshot_file.hpp"
 #include "storage/index/branch_page.hpp"
 #include "storage/index/leaf_page.hpp"
+#include "storage/paged/wire.hpp"
 #include "storage/snapshot_checksum.hpp"
-#include "storage/v3/wire.hpp"
 
 #include <algorithm>
 #include <array>
@@ -138,8 +138,8 @@ void index_pages() {
     });
 }
 
-using glifistore::storage::v3::kWalFrameBytes;
-using glifistore::storage::v3::WalHeaderImage;
+using glifistore::storage::paged::kWalFrameBytes;
+using glifistore::storage::paged::WalHeaderImage;
 
 struct WalCrcFixture {
     static constexpr std::size_t kHeaderVariants = 8;

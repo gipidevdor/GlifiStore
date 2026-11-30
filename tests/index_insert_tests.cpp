@@ -384,7 +384,7 @@ void verifies_snapshot_reader(const std::filesystem::path& directory) {
                 take(find_index_record(*snapshot, planned.root, planned.height, key, 2)) == 33 &&
                 !take(find_index_record(*snapshot, kRoot, 2, key, 2)) &&
                 take(find_index_record(*snapshot, kRoot, 2, existing_key, 2)) == 4,
-            "v2 image installation reopens both roots without changing the old tree or final extent");
+            "legacy image installation reopens both roots without changing the old tree or final extent");
     const auto retry = snapshot->commit_page_images(updates, 2);
     require(!retry && retry.error().code == ErrorCode::conflict,
             "the original plan's generation cannot be committed again");
@@ -398,7 +398,7 @@ int main() {
         verifies_cascading_split(scratch.path / "cascading.pages");
         verifies_fit_and_rejections(scratch.path / "fitting.pages");
         verifies_snapshot_reader(scratch.path);
-        std::cout << "B+Tree insertion, ancestor promotions, v2 planning, rejection and reopen passed\n";
+        std::cout << "B+Tree insertion, ancestor promotions, legacy planning, rejection and reopen passed\n";
         return 0;
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';

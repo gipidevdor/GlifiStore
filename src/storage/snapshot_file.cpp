@@ -591,7 +591,7 @@ SnapshotFile::~SnapshotFile() = default;
             const auto second = decode_header(second_bytes);
             if (!first && !second) {
                 return std::unexpected(
-                    error(ErrorCode::corruption, "no valid GlifiStore relational v2 superblock"));
+                    error(ErrorCode::corruption, "no valid GlifiStore snapshot superblock"));
             }
             if (first && second &&
                 (!same_identity(*first, *second) ||

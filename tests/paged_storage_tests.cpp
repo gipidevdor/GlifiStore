@@ -1,4 +1,4 @@
-#include "storage/v3/file.hpp"
+#include "storage/paged/file.hpp"
 
 #ifdef GLIFISTORE_VFS_FAULT_TESTING
 #include "vfs/fault_hook.hpp"
@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <array>
+#include <barrier>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -13,17 +14,19 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <optional>
 #include <span>
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <utility>
 #include <vector>
 
 namespace {
 
 using glifistore::ErrorCode;
-namespace v3 = glifistore::storage::v3;
+namespace paged = glifistore::storage::paged;
 
 constexpr std::size_t kPageBytes = 16384;
 constexpr std::size_t kDataStart = 2 * kPageBytes;
@@ -69,8 +72,8 @@ struct Scratch {
             throw std::runtime_error("set GLIFISTORE_TEST_DIRECTORY to a scratch directory");
         }
         const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
-        directory = root / ("storage-v3-" + std::to_string(stamp));
-        require(std::filesystem::create_directories(directory), "create unique v3 test directory");
+        directory = root / ("storage-paged-" + std::to_string(stamp));
+        require(std::filesystem::create_directories(directory), "create unique paged test directory");
     }
 
     ~Scratch() {
@@ -90,12 +93,12 @@ std::filesystem::path wal_path(std::filesystem::path path) {
 
 std::vector<std::byte> read_file(const std::filesystem::path& path) {
     const auto length = std::filesystem::file_size(path);
-    require(length <= 2 * 1024 * 1024, "v3 test files stay bounded");
+    require(length <= 2 * 1024 * 1024, "paged test files stay bounded");
     std::vector<std::byte> result(static_cast<std::size_t>(length));
     if (!result.empty()) {
         std::ifstream stream{path, std::ios::binary};
         stream.read(reinterpret_cast<char*>(result.data()), static_cast<std::streamsize>(result.size()));
-        require(stream.good(), "read complete v3 test file");
+        require(stream.good(), "read complete paged test file");
     }
     return result;
 }
@@ -106,7 +109,7 @@ void write_file(const std::filesystem::path& path, std::span<const std::byte> da
         stream.write(reinterpret_cast<const char*>(data.data()), static_cast<std::streamsize>(data.size()));
     }
     stream.close();
-    require(stream.good(), "write complete v3 test file");
+    require(stream.good(), "write complete paged test file");
 }
 
 void store(std::span<std::byte> bytes, std::size_t offset, std::uint64_t value, std::size_t width = 8) {
@@ -175,7 +178,7 @@ TestImage page(TestIdentity identity, std::uint16_t kind, std::uint64_t id, std:
 }
 
 TestImage root_set(TestIdentity identity, TestRoot root, std::uint64_t catalog, std::uint64_t birth,
-                   v3::PageRef reusable = {}) {
+                   paged::PageRef reusable = {}) {
     std::array<std::byte, 72> body{};
     store(body, 0, root.generation);
     store(body, 8, root.high_water);
@@ -271,11 +274,11 @@ struct RecoveryFixture {
     }
 };
 
-v3::Identity wire_identity(const TestIdentity& identity) {
+paged::Identity wire_identity(const TestIdentity& identity) {
     return {load(identity, 0), load(identity, 8)};
 }
 
-v3::Anchor wire_anchor(const RecoveryFixture& fixture, TestRoot root) {
+paged::Anchor wire_anchor(const RecoveryFixture& fixture, TestRoot root) {
     return {root.generation, root.high_water, wire_identity(fixture.identity), {root.root, root.generation}};
 }
 
@@ -286,12 +289,12 @@ void expect_pair(const std::filesystem::path& path, const std::vector<std::byte>
 }
 
 void expect_ready(const std::filesystem::path& path, const RecoveryFixture& fixture, TestRoot root,
-                  const std::vector<std::byte>& expected, v3::PageRef catalog = {}) {
-    auto file = take(v3::File::open(path));
+                  const std::vector<std::byte>& expected, paged::PageRef catalog = {}) {
+    auto file = take(paged::File::open(path));
     require(take(file->anchor()) == wire_anchor(fixture, root), "reopen selects the exact expected root");
     const auto set = take(file->root_set());
     if (catalog.is_null()) {
-        catalog = root.generation == fixture.base.generation ? v3::PageRef{2, 1} : v3::PageRef{5, 2};
+        catalog = root.generation == fixture.base.generation ? paged::PageRef{2, 1} : paged::PageRef{5, 2};
     }
     require(set.generation == root.generation && set.high_water == root.high_water && set.catalog == catalog,
             "reopen binds the matching catalog root");
@@ -303,7 +306,7 @@ void create_commit_and_lazy_fault_in(const Scratch& scratch, const RecoveryFixtu
     const auto path = scratch.path("create-commit");
     const TestRoot initial{0, 0, 0};
     {
-        const auto file = take(v3::File::create(path, wire_identity(fixture.identity)));
+        const auto file = take(paged::File::create(path, wire_identity(fixture.identity)));
         require(take(file->anchor()) == wire_anchor(fixture, initial), "create publishes generation zero");
         const auto empty = take(file->root_set());
         require(empty.generation == 0 && empty.high_water == 0 && empty.catalog.is_null(),
@@ -316,10 +319,11 @@ void create_commit_and_lazy_fault_in(const Scratch& scratch, const RecoveryFixtu
     expect_pair(path, fixture.base_main(), {});
 
     // Reject a second create without replacing the existing checkpoint or its WAL.
-    require(!v3::File::create(path, wire_identity(fixture.identity)), "create never replaces existing main");
+    require(!paged::File::create(path, wire_identity(fixture.identity)),
+            "create never replaces existing main");
     expect_pair(path, fixture.base_main(), {});
     {
-        const auto file = take(v3::File::open(path));
+        const auto file = take(paged::File::open(path));
         auto wrong_role = fixture.added;
         wrong_role[1] = page(fixture.identity, 7, 5, 2, std::array{std::byte{0x44}});
         const auto rejected = file->commit(wire_anchor(fixture, fixture.target), wrong_role);
@@ -333,17 +337,17 @@ void create_commit_and_lazy_fault_in(const Scratch& scratch, const RecoveryFixtu
     }
     expect_pair(path, fixture.base_main(), {});
     {
-        const auto file = take(v3::File::open(path));
+        const auto file = take(paged::File::open(path));
         success(file->commit(wire_anchor(fixture, fixture.target), fixture.added));
         TestImage output{};
-        success(file->read_page({3, 1}, v3::PageKind::row, output));
+        success(file->read_page({3, 1}, paged::PageKind::row, output));
         require(output == fixture.original[2], "new root retains access to an older admitted incarnation");
-        success(file->read_page({4, 2}, v3::PageKind::row, output));
+        success(file->read_page({4, 2}, paged::PageKind::row, output));
         require(output == fixture.added[0], "fault-in copies the exact new image");
-        const auto stale = file->read_page({4, 1}, v3::PageKind::row, output);
+        const auto stale = file->read_page({4, 1}, paged::PageKind::row, output);
         require(!stale && stale.error().code == ErrorCode::corruption && output == fixture.added[0],
                 "stale incarnation rejects without modifying destination bytes");
-        const auto wrong = file->read_page({4, 2}, v3::PageKind::catalog, output);
+        const auto wrong = file->read_page({4, 2}, paged::PageKind::catalog, output);
         require(!wrong && wrong.error().code == ErrorCode::corruption && output == fixture.added[0],
                 "wrong requested role rejects without modifying destination bytes");
     }
@@ -353,12 +357,12 @@ void create_commit_and_lazy_fault_in(const Scratch& scratch, const RecoveryFixtu
     corrupt[kDataStart + 3 * kPageBytes + kPageHeaderBytes] ^= std::byte{1};
     write_file(path, corrupt);
     {
-        const auto file = take(v3::File::open(path));
+        const auto file = take(paged::File::open(path));
         require(take(file->anchor()) == wire_anchor(fixture, fixture.target),
                 "root-only open succeeds even when an outside page is corrupt");
         TestImage output;
         output.fill(std::byte{0xc7});
-        const auto damaged = file->read_page({4, 2}, v3::PageKind::row, output);
+        const auto damaged = file->read_page({4, 2}, paged::PageKind::row, output);
         require(!damaged && damaged.error().code == ErrorCode::corruption &&
                     std::ranges::all_of(output, [](std::byte byte) { return byte == std::byte{0xc7}; }),
                 "lazy fault-in checks CRC and retains caller-owned bytes on error");
@@ -368,33 +372,106 @@ void create_commit_and_lazy_fault_in(const Scratch& scratch, const RecoveryFixtu
     auto corrupt_catalog = fixture.target_main();
     corrupt_catalog[kDataStart + 4 * kPageBytes + kPageHeaderBytes] ^= std::byte{1};
     write_file(path, corrupt_catalog);
-    const auto rejected = v3::File::open(path);
+    const auto rejected = paged::File::open(path);
     require(!rejected && rejected.error().code == ErrorCode::corruption,
             "the directly named catalog page is checked during open");
     expect_pair(path, corrupt_catalog, {});
+}
+
+void cached_page_pins(const Scratch& scratch, const RecoveryFixture& fixture) {
+    const auto path = scratch.path("bounded-clean-cache");
+    const auto original = fixture.base_main();
+    write_file(path, original);
+
+    const auto invalid = paged::File::open(path, {.cache_frames = 0});
+    require(!invalid && invalid.error().code == ErrorCode::invalid_argument && read_file(path) == original &&
+                !std::filesystem::exists(wal_path(path)),
+            "invalid cache configuration rejects before touching either file");
+
+    auto file = take(paged::File::open(path, {.cache_frames = 1, .cache_pins = 2}));
+    auto first = std::optional{take(file->pin_page({3, 1}, paged::PageKind::row))};
+    require(std::ranges::equal(first->bytes(), fixture.original[2]), "miss pins a complete checked image");
+    success(file->commit(wire_anchor(fixture, fixture.target), fixture.added));
+
+    const auto wrong = file->pin_page({3, 1}, paged::PageKind::catalog);
+    require(!wrong && wrong.error().code == ErrorCode::corruption, "hit checks the requested role");
+
+    auto duplicate = std::optional{take(file->pin_page({3, 1}, paged::PageKind::row))};
+    require(first->bytes().data() == duplicate->bytes().data(),
+            "the previous incarnation stays resident across an append commit");
+    const auto pin_limit = file->pin_page({3, 1}, paged::PageKind::row);
+    require(!pin_limit && pin_limit.error().code == ErrorCode::busy,
+            "a hit counts against the live pin limit");
+
+    std::barrier release_start(2);
+    std::jthread release_elsewhere([&release_start, pin = std::move(duplicate)]() mutable {
+        release_start.arrive_and_wait();
+        pin.reset();
+    });
+    release_start.arrive_and_wait();
+    {
+        const auto concurrent = file->pin_page({3, 1}, paged::PageKind::row);
+        require(concurrent ? concurrent->bytes().data() == first->bytes().data()
+                           : concurrent.error().code == ErrorCode::busy,
+                "admission during concurrent release pins the same image or observes exhaustion");
+    }
+    release_elsewhere.join();
+    require(duplicate->bytes().empty(), "moving a pin clears its borrowed view");
+
+    const auto pinned_frame = file->pin_page({4, 2}, paged::PageKind::row);
+    require(!pinned_frame && pinned_frame.error().code == ErrorCode::busy,
+            "a miss with a spare pin but all frames pinned returns busy");
+    {
+        const auto restored = take(file->pin_page({3, 1}, paged::PageKind::row));
+        require(restored.bytes().data() == first->bytes().data(),
+                "the pin released by the other thread returns admission to this owner");
+    }
+    first.reset();
+
+    const auto stale = file->pin_page({3, 2}, paged::PageKind::row);
+    require(!stale && stale.error().code == ErrorCode::corruption,
+            "a mismatched birth cannot use a cached ID");
+    {
+        const auto retry = take(file->pin_page({3, 1}, paged::PageKind::row));
+        require(std::ranges::equal(retry.bytes(), fixture.original[2]),
+                "failed staging leaves the old image usable");
+    }
+    auto next = take(file->pin_page({4, 2}, paged::PageKind::row));
+    auto same = take(file->pin_page({4, 2}, paged::PageKind::row));
+    require(next.bytes().data() == same.bytes().data(), "successful replacement becomes a cache hit");
+    next = std::move(same);
+    require(same.bytes().empty(), "move assignment leaves one live pin");
+    const auto evicted = file->pin_page({3, 1}, paged::PageKind::row);
+    require(!evicted && evicted.error().code == ErrorCode::busy,
+            "the replaced page misses while the new resident is pinned");
+
+    file.reset();
+    require(std::ranges::equal(next.bytes(), fixture.added[0]),
+            "pin retains validated bytes after File closes");
+    expect_pair(path, fixture.target_main(), {});
 }
 
 void namespace_and_exclusive_open(const Scratch& scratch, const RecoveryFixture& fixture) {
     const auto identity = wire_identity(fixture.identity);
     const auto base = fixture.base_main();
     const auto existing = scratch.path("existing-main-only");
-    const auto staged = existing.parent_path() / (".glifistore-v3-stage-" + std::to_string(identity.low) +
+    const auto staged = existing.parent_path() / (".glifistore-paged-stage-" + std::to_string(identity.low) +
                                                   "-" + std::to_string(identity.high));
     write_file(existing, base);
-    const auto conflict = v3::File::create(existing, identity);
+    const auto conflict = paged::File::create(existing, identity);
     require(!conflict && conflict.error().code == ErrorCode::conflict && read_file(existing) == base &&
                 !std::filesystem::exists(wal_path(existing)) && !std::filesystem::exists(staged),
             "no-replace install preserves the existing main and removes its own stage");
 
     const auto long_name = scratch.path(std::string(220, 'x'));
-    const auto long_file = take(v3::File::create(long_name, identity));
+    const auto long_file = take(paged::File::create(long_name, identity));
     require(take(long_file->anchor()).generation == 0 && !std::filesystem::exists(staged),
             "staging admits a long main basename whose WAL name fits");
 
     const auto reserved = scratch.path("reserved-stage");
     const std::vector sentinel{std::byte{0xab}, std::byte{0x32}};
     write_file(staged, sentinel);
-    const auto reserved_create = v3::File::create(reserved, identity);
+    const auto reserved_create = paged::File::create(reserved, identity);
     require(!reserved_create && reserved_create.error().code == ErrorCode::busy &&
                 read_file(staged) == sentinel && !std::filesystem::exists(reserved) &&
                 !std::filesystem::exists(wal_path(reserved)),
@@ -404,8 +481,8 @@ void namespace_and_exclusive_open(const Scratch& scratch, const RecoveryFixture&
     write_file(exclusive, base);
     write_file(wal_path(exclusive), {});
     {
-        const auto first = take(v3::File::open(exclusive));
-        const auto second = v3::File::open(exclusive);
+        const auto first = take(paged::File::open(exclusive));
+        const auto second = paged::File::open(exclusive);
         require(!second && second.error().code == ErrorCode::busy &&
                     take(first->anchor()) == wire_anchor(fixture, fixture.base),
                 "a second open reports busy while the first owner remains valid");
@@ -414,27 +491,27 @@ void namespace_and_exclusive_open(const Scratch& scratch, const RecoveryFixture&
 }
 
 void exclusive_wal_open(const Scratch& scratch) {
-    const auto first_path = scratch.path("primary-wal-owner-v3");
-    const auto second_path = scratch.path("aliased-wal-owner-v3");
-    auto first = take(v3::File::create(first_path, {31, 41}));
-    take(v3::File::create(second_path, {59, 26})).reset();
+    const auto first_path = scratch.path("primary-wal-owner-paged");
+    const auto second_path = scratch.path("aliased-wal-owner-paged");
+    auto first = take(paged::File::create(first_path, {31, 41}));
+    take(paged::File::create(second_path, {59, 26})).reset();
     const auto first_main = read_file(first_path);
     const auto second_main = read_file(second_path);
     require(std::filesystem::remove(wal_path(second_path)), "remove owned WAL fixture");
     std::filesystem::create_hard_link(wal_path(first_path), wal_path(second_path));
 
-    const auto contender = v3::File::open(second_path);
+    const auto contender = paged::File::open(second_path);
     require(!contender && contender.error().code == ErrorCode::busy,
             "a second main must not admit a WAL owned through an alias");
     expect_pair(first_path, first_main, {});
     expect_pair(second_path, second_main, {});
     first.reset();
-    const auto next = take(v3::File::open(second_path));
-    require(take(next->anchor()).identity == v3::Identity{59, 26},
+    const auto next = take(paged::File::open(second_path));
+    require(take(next->anchor()).identity == paged::Identity{59, 26},
             "released WAL is available to the contending owner");
     expect_pair(first_path, first_main, {});
     expect_pair(second_path, second_main, {});
-    std::cout << "V3 WAL ownership admission preserves a shared empty sidecar\n";
+    std::cout << "Paged WAL ownership admission preserves a shared empty sidecar\n";
 }
 
 void recover_prefix_and_replay(const Scratch& scratch, const RecoveryFixture& fixture) {
@@ -482,7 +559,7 @@ void recover_prefix_and_replay(const Scratch& scratch, const RecoveryFixture& fi
     expect_ready(already_applied, fixture, fixture.target, target);
 
     const auto retained_catalog = scratch.path("retained-catalog");
-    const auto catalog_ref = v3::PageRef{2, 1};
+    const auto catalog_ref = paged::PageRef{2, 1};
     auto replacement = fixture.added;
     replacement[2] = root_set(fixture.identity, fixture.target, catalog_ref.id, catalog_ref.birth);
     auto with_old_catalog = target;
@@ -521,9 +598,9 @@ void inspection_groups_preserve_order(const Scratch& scratch, const RecoveryFixt
     auto damaged_tail = archive;
     damaged_tail[kWalHeaderBytes + 8 * kFrameBytes + kFramePrefixBytes + kPageHeaderBytes] ^= std::byte{1};
     write_file(wal_path(path), damaged_tail);
-    const auto damaged = v3::File::open(path);
+    const auto damaged = paged::File::open(path);
     require(!damaged && damaged.error().code == ErrorCode::corruption &&
-                damaged.error().message == "invalid v3 WAL frame prefix or checksum",
+                damaged.error().message == "invalid paged WAL frame prefix or checksum",
             "a damaged final frame rejects before replay writes");
     expect_pair(path, base, damaged_tail);
 
@@ -531,9 +608,9 @@ void inspection_groups_preserve_order(const Scratch& scratch, const RecoveryFixt
     repeated[4] = repeated[3];
     const auto duplicate = redo(fixture.identity, fixture.base, target, repeated);
     write_file(wal_path(path), duplicate);
-    const auto unordered = v3::File::open(path);
+    const auto unordered = paged::File::open(path);
     require(!unordered && unordered.error().code == ErrorCode::corruption &&
-                unordered.error().message == "v3 WAL frames are not strictly ordered",
+                unordered.error().message == "paged WAL frames are not strictly ordered",
             "strict frame order crosses inspection group boundaries");
     expect_pair(path, base, duplicate);
 
@@ -541,17 +618,105 @@ void inspection_groups_preserve_order(const Scratch& scratch, const RecoveryFixt
     expect_ready(path, fixture, target, checkpoint(fixture.identity, target, all_pages), {11, 2});
 }
 
+TestImage credit_root(TestIdentity identity, TestRoot root, paged::PageRef catalog,
+                      std::span<const std::uint64_t> credits) {
+    paged::RootSet roots{.generation = root.generation, .high_water = root.high_water, .catalog = catalog};
+    roots.credit_count = credits.size();
+    std::ranges::copy(credits, roots.credits.begin());
+    return take(paged::encode_root_set(
+        {root.generation, root.high_water, wire_identity(identity), {root.root, root.generation}}, roots));
+}
+
+struct CreditFixture {
+    TestIdentity identity{std::byte{0x49}, std::byte{0x57}};
+    TestRoot base{1, 4, 4};
+    TestRoot target{2, 6, 6};
+    std::array<TestImage, 4> base_pages{
+        page(identity, 3, 1, 1, std::array{std::byte{0x81}}), page(identity, 2, 2, 1, {}),
+        page(identity, 2, 3, 1, {}), credit_root(identity, base, {1, 1}, std::array<std::uint64_t, 2>{2, 3})};
+    std::array<TestImage, 3> target_frames{
+        page(identity, 3, 2, 2, std::array{std::byte{0x75}}), page(identity, 2, 5, 2, {}),
+        credit_root(identity, target, {2, 2}, std::array<std::uint64_t, 2>{3, 5})};
+
+    [[nodiscard]] paged::Anchor as_anchor(TestRoot root) const {
+        return {root.generation, root.high_water, wire_identity(identity), {root.root, root.generation}};
+    }
+
+    [[nodiscard]] std::vector<std::byte> base_main() const {
+        return checkpoint(identity, base, base_pages);
+    }
+
+    [[nodiscard]] std::vector<std::byte> target_main() const {
+        return checkpoint(identity, target,
+                          std::array{base_pages[0], target_frames[0], base_pages[2], base_pages[3],
+                                     target_frames[1], target_frames[2]});
+    }
+};
+
+void durable_reserve_credits(const Scratch& scratch) {
+    const CreditFixture fixture;
+    const auto path = scratch.path("reserve-credit-lifecycle");
+    auto file = take(paged::File::create(path, wire_identity(fixture.identity)));
+    success(file->commit(fixture.as_anchor(fixture.base), fixture.base_pages));
+    expect_pair(path, fixture.base_main(), {});
+    auto reserve_pin = take(file->pin_page({2, 1}, paged::PageKind::reserve));
+
+    auto invalid = fixture.target_frames;
+    invalid[2] = credit_root(fixture.identity, fixture.target, {2, 2}, std::array<std::uint64_t, 1>{5});
+    require(!file->commit(fixture.as_anchor(fixture.target), invalid),
+            "an unconsumed credit cannot disappear");
+    expect_pair(path, fixture.base_main(), {});
+    invalid[2] = credit_root(fixture.identity, fixture.target, {2, 1}, std::array<std::uint64_t, 2>{3, 5});
+    require(!file->commit(fixture.as_anchor(fixture.target), invalid),
+            "stale credit birth cannot bind target");
+    expect_pair(path, fixture.base_main(), {});
+
+    success(file->commit(fixture.as_anchor(fixture.target), fixture.target_frames));
+    expect_pair(path, fixture.target_main(), {});
+    require(!file->pin_page({2, 1}, paged::PageKind::reserve) &&
+                std::ranges::equal(reserve_pin.bytes(), fixture.base_pages[1]),
+            "an older pin keeps its bytes while a stale ref cannot be reacquired");
+    const auto live = take(file->pin_page({2, 2}, paged::PageKind::catalog));
+    require(std::ranges::equal(live.bytes(), fixture.target_frames[0]), "reused page has exact new bytes");
+
+    file.reset();
+    file = take(paged::File::open(path));
+    require(take(file->anchor()) == fixture.as_anchor(fixture.target), "reopen exact reserved generation");
+    const TestRoot same_extent{3, 6, 3};
+    const std::array<TestImage, 1> next{
+        credit_root(fixture.identity, same_extent, {2, 2}, std::array<std::uint64_t, 1>{5})};
+    success(file->commit(fixture.as_anchor(same_extent), next));
+    const auto roots = take(file->root_set());
+    require(roots.credit_count == 1 && roots.credits[0] == 5 && roots.catalog == paged::PageRef{2, 2} &&
+                take(file->anchor()) == fixture.as_anchor(same_extent),
+            "a reserved address can become the target root without extending the file");
+    file.reset();
+    require(take(take(paged::File::open(path))->anchor()) == fixture.as_anchor(same_extent),
+            "reopen after a commit with no tail");
+
+    const auto corrupt = scratch.path("retained-reserve-corruption");
+    auto base = fixture.base_main();
+    base[kDataStart + 2 * kPageBytes + 44] ^= std::byte{1};
+    const auto wal = redo(fixture.identity, fixture.base, fixture.target, fixture.target_frames);
+    write_file(corrupt, base);
+    write_file(wal_path(corrupt), wal);
+    const auto rejected = paged::File::open(corrupt);
+    require(!rejected && rejected.error().code == ErrorCode::corruption,
+            "validate retained Reserve before I/O");
+    expect_pair(corrupt, base, wal);
+}
+
 void rejected_archives_preserve_files(const Scratch& scratch, const RecoveryFixture& fixture) {
     const auto base = fixture.base_main();
     const auto target = fixture.target_main();
     const auto complete = fixture.complete_wal();
     const auto reject = [&](std::string_view name, const std::vector<std::byte>& main,
-                            const std::vector<std::byte>& wal, v3::Limits limits = {},
+                            const std::vector<std::byte>& wal, paged::Limits limits = {},
                             ErrorCode code = ErrorCode::corruption) {
         const auto path = scratch.path(name);
         write_file(path, main);
         write_file(wal_path(path), wal);
-        const auto opened = v3::File::open(path, limits);
+        const auto opened = paged::File::open(path, limits);
         require(!opened && opened.error().code == code, name);
         expect_pair(path, main, wal);
     };
@@ -589,13 +754,12 @@ void rejected_archives_preserve_files(const Scratch& scratch, const RecoveryFixt
            ErrorCode::unsupported);
     const std::array reuse{page(fixture.identity, 7, 3, 2, {}), fixture.added[0], fixture.added[1],
                            fixture.added[2]};
-    reject("a valid frame at a reused address is deferred without rewriting its complete WAL", base,
-           redo(fixture.identity, fixture.base, fixture.target, reuse), {}, ErrorCode::unsupported);
+    reject("an old frame outside the base credit set is rejected before any write", base,
+           redo(fixture.identity, fixture.base, fixture.target, reuse));
 
     const std::array reserve{page(fixture.identity, 2, 4, 2, {}), fixture.added[1], fixture.added[2]};
     auto reserve_wal = redo(fixture.identity, fixture.base, fixture.target, reserve);
-    reject("a complete log with a Reserve frame is outside the append profile", base, reserve_wal, {},
-           ErrorCode::unsupported);
+    reject("a complete log cannot create an unlisted Reserve page", base, reserve_wal);
     auto reserve_footer = std::span{reserve_wal}.last(kFooterBytes);
     reserve_footer[24] ^= std::byte{1};
     store(reserve_footer, 28, 0, 4);
@@ -607,7 +771,7 @@ void rejected_archives_preserve_files(const Scratch& scratch, const RecoveryFixt
     reject("a broken peer with no complete WAL fails closed", invalid_peer, {});
     const auto missing_wal = scratch.path("invalid-peer-no-wal");
     write_file(missing_wal, invalid_peer);
-    const auto no_wal = v3::File::open(missing_wal);
+    const auto no_wal = paged::File::open(missing_wal);
     require(!no_wal && no_wal.error().code == ErrorCode::corruption &&
                 read_file(missing_wal) == invalid_peer && !std::filesystem::exists(wal_path(missing_wal)),
             "root rejection preserves main and leaves a missing WAL absent");
@@ -616,7 +780,7 @@ void rejected_archives_preserve_files(const Scratch& scratch, const RecoveryFixt
     std::ranges::copy(std::span(base).subspan(kPageBytes, kPageBytes), divergent.begin() + kPageBytes);
     reject("two individually valid but unequal roots need complete redo", divergent, {});
 
-    v3::Limits quota;
+    paged::Limits quota;
     quota.wal_bytes = complete.size() - 1;
     reject("an otherwise valid complete WAL above the recovery quota is deferred", base, complete, quota,
            ErrorCode::limit);
@@ -687,18 +851,18 @@ void interrupted_native_create(const RecoveryFixture& fixture) {
         fault::Observer observer{&injection, Injection::observe};
         const auto created = [&] {
             const fault::ObserverScope scope(observer);
-            return v3::File::create(path, wire_identity(fixture.identity));
+            return paged::File::create(path, wire_identity(fixture.identity));
         }();
         require(injection.fired && !created && created.error().code == ErrorCode::indeterminate,
                 "a directory failure after installing main leaves an indeterminate create");
         require(read_file(path) == main && std::filesystem::exists(log_path) == cut.wal,
                 "interrupted create preserves exact anchors and the observed WAL namespace");
-        const auto reopened = take(v3::File::open(path));
+        const auto reopened = take(paged::File::open(path));
         require(take(reopened->anchor()) == wire_anchor(fixture, initial),
                 "reopen binds the exact generation-zero anchor after interruption");
         expect_pair(path, main, {});
     }
-    std::cout << "V3 create directory retry passed at both namespace boundaries\n";
+    std::cout << "Paged create directory retry passed at both namespace boundaries\n";
 }
 
 void interrupted_native_commit(const Scratch& scratch, const RecoveryFixture& fixture) {
@@ -732,7 +896,8 @@ void interrupted_native_commit(const Scratch& scratch, const RecoveryFixture& fi
         const auto log_path = wal_path(path);
         write_file(path, base);
         write_file(log_path, {});
-        auto file = take(v3::File::open(path));
+        auto file = take(paged::File::open(path));
+        const auto pinned = take(file->pin_page({3, 1}, paged::PageKind::row));
         Injection injection{cut, cut.wal ? log_path : path};
         fault::Observer observer{&injection, Injection::observe};
         const auto interrupted = [&] {
@@ -747,10 +912,13 @@ void interrupted_native_commit(const Scratch& scratch, const RecoveryFixture& fi
         };
         auto output = fixture.original[0];
         require(poisoned(file->anchor()) && poisoned(file->root_set()) &&
-                    poisoned(file->read_page({3, 1}, v3::PageKind::row, output)) &&
-                    output == fixture.original[0] && poisoned(file->commit(target_anchor, fixture.added)),
+                    poisoned(file->read_page({3, 1}, paged::PageKind::row, output)) &&
+                    poisoned(file->pin_page({3, 1}, paged::PageKind::row)) && output == fixture.original[0] &&
+                    poisoned(file->commit(target_anchor, fixture.added)),
                 "indeterminate owner rejects reads and retries without modifying caller memory");
         file.reset();
+        require(std::ranges::equal(pinned.bytes(), fixture.original[2]),
+                "a preexisting pin retains bytes across an indeterminate commit and owner close");
         if (!cut.recovers_target) {
             const auto logged_bytes = static_cast<std::size_t>(cut.offset) + cut.prefix_bytes;
             const auto prefix = std::span(complete).first(logged_bytes);
@@ -766,7 +934,51 @@ void interrupted_native_commit(const Scratch& scratch, const RecoveryFixture& fi
             expect_ready(path, fixture, fixture.target, target);
         }
     }
-    std::cout << "V3 exact old or target recovery passed at " << cuts.size() << " native failure points\n";
+    std::cout << "Paged exact old or target recovery passed at " << cuts.size() << " native failure points\n";
+}
+
+void interrupted_reserve_consumption(const Scratch& scratch) {
+    using enum fault::Boundary;
+    using enum fault::Operation;
+    const CreditFixture fixture;
+    constexpr std::array<CutPoint, 4> cuts{{
+        {"credit-wal-footer", true, write, before, kWalHeaderBytes + 3 * kFrameBytes, 1, 19, false},
+        {"credit-reused-home-page", false, write, before, kDataStart + kPageBytes, 1, 103, true},
+        {"credit-peer-anchor", false, write, before, kPageBytes, 1, 51, true},
+        {"credit-both-anchors", false, sync, after, 0, 2, 0, true},
+    }};
+    const auto base = fixture.base_main();
+    const auto target = fixture.target_main();
+    const auto complete = redo(fixture.identity, fixture.base, fixture.target, fixture.target_frames);
+    for (const auto& cut : cuts) {
+        const auto path = scratch.path(cut.name);
+        const auto wal = wal_path(path);
+        write_file(path, base);
+        write_file(wal, {});
+        auto file = take(paged::File::open(path));
+        Injection injection{cut, cut.wal ? wal : path};
+        fault::Observer observer{&injection, Injection::observe};
+        {
+            const fault::ObserverScope scope(observer);
+            const auto outcome = file->commit(fixture.as_anchor(fixture.target), fixture.target_frames);
+            require(injection.fired && injection.wrote_prefix == (cut.prefix_bytes != 0) && !outcome &&
+                        outcome.error().code == ErrorCode::indeterminate,
+                    cut.name);
+        }
+        file.reset();
+        if (cut.recovers_target) {
+            require(read_file(wal) == complete, "a complete reuse WAL matches independent bytes");
+        } else {
+            const auto prefix = std::span(complete).first(cut.offset + cut.prefix_bytes);
+            require(std::ranges::equal(read_file(wal), prefix), "the pre-footer reuse WAL is incomplete");
+        }
+        const auto reopened = take(paged::File::open(path));
+        require(take(reopened->anchor()) ==
+                    fixture.as_anchor(cut.recovers_target ? fixture.target : fixture.base),
+                "recovery admits the exact expected reserve transition");
+        expect_pair(path, cut.recovers_target ? target : base, {});
+    }
+    std::cout << "Paged credit consumption recovery passed at " << cuts.size() << " native failure points\n";
 }
 #endif
 
@@ -777,16 +989,19 @@ int main() {
         const Scratch scratch;
         const RecoveryFixture fixture;
         create_commit_and_lazy_fault_in(scratch, fixture);
+        cached_page_pins(scratch, fixture);
         namespace_and_exclusive_open(scratch, fixture);
         exclusive_wal_open(scratch);
         recover_prefix_and_replay(scratch, fixture);
         inspection_groups_preserve_order(scratch, fixture);
         rejected_archives_preserve_files(scratch, fixture);
+        durable_reserve_credits(scratch);
 #ifdef GLIFISTORE_VFS_FAULT_TESTING
         interrupted_native_create(fixture);
         interrupted_native_commit(scratch, fixture);
+        interrupted_reserve_consumption(scratch);
 #endif
-        std::cout << "V3 create, append commit, root-only open, lazy checks, redo and rejection passed\n";
+        std::cout << "Paged create, append commit, root-only open, lazy checks, redo and rejection passed\n";
         return 0;
     } catch (const std::exception& failure) {
         std::cerr << failure.what() << '\n';

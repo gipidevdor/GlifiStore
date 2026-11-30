@@ -1,6 +1,7 @@
 #pragma once
 
 #include "platform/darwin_file.hpp"
+#include "platform/private_scratch.hpp"
 #include "platform/target.hpp"
 
 namespace glifistore::platform {

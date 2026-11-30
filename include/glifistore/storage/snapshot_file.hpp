@@ -19,6 +19,7 @@ class ParallelExecutor;
 
 namespace detail {
 struct DatabaseState;
+class LegacyImportSource;
 } // namespace detail
 } // namespace glifistore
 
@@ -48,7 +49,7 @@ struct SnapshotPatch {
 };
 
 /// Experimental single-owner file. Commit errors can be indeterminate; reopen to reconcile.
-/// Container v2 persists changed logical pages from a complete payload or a bounded fixed patch.
+/// Container legacy persists changed logical pages from a complete payload or a bounded fixed patch.
 class SnapshotFile {
     struct Impl;
 
@@ -89,6 +90,7 @@ class SnapshotFile {
   private:
     friend class ::glifistore::Database;
     friend struct ::glifistore::detail::DatabaseState;
+    friend class ::glifistore::detail::LegacyImportSource;
 
     struct ParallelPreparation {
         concurrency::ParallelExecutor* executor = nullptr;
@@ -100,7 +102,7 @@ class SnapshotFile {
             nullptr;
     };
 
-    /// Borrow only during Database::open while the freshly opened file is unpublished.
+    /// Borrow only during database admission or private legacy import before publication.
     [[nodiscard]] const Snapshot& opened_snapshot() const noexcept;
     /// The caller retains the file and executor owners until all preparation callbacks join.
     [[nodiscard]] Result<void> commit_owned_with_executor(Snapshot&& next, ParallelPreparation preparation);

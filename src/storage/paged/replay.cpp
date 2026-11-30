@@ -1,4 +1,4 @@
-#include "storage/v3/replay.hpp"
+#include "storage/paged/replay.hpp"
 
 #include "storage/snapshot_checksum.hpp"
 #include "vfs/native_file.hpp"
@@ -7,7 +7,7 @@
 #include <array>
 #include <utility>
 
-namespace glifistore::storage::v3 {
+namespace glifistore::storage::paged {
 namespace {
 
 using vfs::detail::NativeFile;
@@ -41,7 +41,7 @@ Result<WalScan> inspect_wal(const NativeFile& wal, std::uint64_t wal_quota, std:
     }
     if (*observed < kWalHeaderBytes) {
         if (*observed > wal_quota) {
-            return std::unexpected(Error{ErrorCode::limit, "v3 WAL exceeds recovery extent quota"});
+            return std::unexpected(Error{ErrorCode::limit, "paged WAL exceeds recovery extent quota"});
         }
         return WalScan{WalState::incomplete, std::nullopt};
     }
@@ -63,13 +63,13 @@ Result<WalScan> inspect_wal(const NativeFile& wal, std::uint64_t wal_quota, std:
         return std::unexpected(main_end.error());
     }
     if (*end > wal_quota || *main_end > file_quota) {
-        return std::unexpected(Error{ErrorCode::limit, "v3 WAL exceeds recovery extent quota"});
+        return std::unexpected(Error{ErrorCode::limit, "paged WAL exceeds recovery extent quota"});
     }
     if (*observed < *end) {
         return WalScan{WalState::incomplete, *header};
     }
     if (*observed != *end) {
-        return std::unexpected(Error{ErrorCode::corruption, "trailing bytes after v3 WAL footer"});
+        return std::unexpected(Error{ErrorCode::corruption, "trailing bytes after paged WAL footer"});
     }
 
     detail::StorageCrc32c ordered;
@@ -77,30 +77,47 @@ Result<WalScan> inspect_wal(const NativeFile& wal, std::uint64_t wal_quota, std:
     std::uint64_t previous = 0;
     auto covered_tail = header->base.high_water;
     bool found_root = false;
-    bool contains_reserve = false;
+    WalFrameLocations locations;
     const auto inspect_frame = [&](std::span<const std::byte, kWalFrameBytes> frame) -> Result<void> {
         auto page = decode_wal_frame(frame, header->target);
         if (!page) {
             return std::unexpected(std::move(page.error()));
         }
         if (page->ref.id <= previous) {
-            return std::unexpected(Error{ErrorCode::corruption, "v3 WAL frames are not strictly ordered"});
+            return std::unexpected(Error{ErrorCode::corruption, "paged WAL frames are not strictly ordered"});
         }
         previous = page->ref.id;
+        const auto reserve = page->kind == PageKind::reserve;
         if (page->ref.id > header->base.high_water) {
             if (page->ref.id != covered_tail + 1) {
-                return std::unexpected(Error{ErrorCode::corruption, "v3 WAL leaves a gap in the new extent"});
+                return std::unexpected(
+                    Error{ErrorCode::corruption, "paged WAL leaves a gap in the new extent"});
             }
             covered_tail = page->ref.id;
+            if (reserve) {
+                if (locations.reserve_count == locations.reserve_ids.size()) {
+                    return std::unexpected(
+                        Error{ErrorCode::corruption, "paged WAL has too many new credits"});
+                }
+                locations.reserve_ids[locations.reserve_count++] = page->ref.id;
+            }
+        } else {
+            if (reserve) {
+                return std::unexpected(
+                    Error{ErrorCode::corruption, "paged WAL can introduce credits only in the tail"});
+            }
+            if (locations.reused_count == locations.reused_ids.size()) {
+                return std::unexpected(Error{ErrorCode::corruption, "paged WAL consumes too many credits"});
+            }
+            locations.reused_ids[locations.reused_count++] = page->ref.id;
         }
         if (page->ref.id == header->target.root.id) {
             if (page->ref.birth != header->target.root.birth || page->kind != PageKind::root_set) {
                 return std::unexpected(
-                    Error{ErrorCode::corruption, "v3 WAL target frame is not its RootSet"});
+                    Error{ErrorCode::corruption, "paged WAL target frame is not its RootSet"});
             }
             found_root = true;
         }
-        contains_reserve |= page->kind == PageKind::reserve;
         ordered.update(frame);
         return {};
     };
@@ -136,7 +153,7 @@ Result<WalScan> inspect_wal(const NativeFile& wal, std::uint64_t wal_quota, std:
         ordinal += count;
     }
     if (covered_tail != header->target.high_water || !found_root) {
-        return std::unexpected(Error{ErrorCode::corruption, "v3 WAL lacks required target frames"});
+        return std::unexpected(Error{ErrorCode::corruption, "paged WAL lacks required target frames"});
     }
 
     WalFooterImage footer_bytes;
@@ -149,15 +166,16 @@ Result<WalScan> inspect_wal(const NativeFile& wal, std::uint64_t wal_quota, std:
     }
     if (footer->generation != header->target.generation || footer->frame_count != header->frame_count ||
         footer->ordered_crc != ordered.checksum()) {
-        return std::unexpected(Error{ErrorCode::corruption, "v3 WAL footer does not bind the transaction"});
+        return std::unexpected(
+            Error{ErrorCode::corruption, "paged WAL footer does not bind the transaction"});
     }
-    return WalScan{WalState::complete, *header, contains_reserve};
+    return WalScan{WalState::complete, *header, locations};
 }
 
 Result<PageHeader> read_main_page(const NativeFile& main, const Anchor& anchor, PageRef ref,
                                   std::span<std::byte, kPageBytes> image) {
     if (ref.id == 0 || ref.id > anchor.high_water || ref.birth == 0 || ref.birth > anchor.generation) {
-        return std::unexpected(Error{ErrorCode::corruption, "v3 reference is outside its committed root"});
+        return std::unexpected(Error{ErrorCode::corruption, "paged reference is outside its committed root"});
     }
     const auto offset = page_offset(ref.id);
     if (!offset) {
@@ -172,29 +190,61 @@ Result<PageHeader> read_main_page(const NativeFile& main, const Anchor& anchor, 
     }
     if (!matches(ref, *decoded, anchor)) {
         return std::unexpected(
-            Error{ErrorCode::corruption, "v3 page identity or birth differs from reference"});
+            Error{ErrorCode::corruption, "paged page identity or birth differs from reference"});
     }
     return decoded;
 }
 
-Result<PageHeader> read_append_overlay_page(const NativeFile& main, const NativeFile& wal,
-                                            const WalHeader& header, PageRef ref,
-                                            std::span<std::byte, kPageBytes> image) {
+Result<std::optional<std::uint64_t>> wal_overlay_frame(const WalHeader& header,
+                                                       const WalFrameLocations& locations, PageRef ref) {
     if (ref.id == 0 || ref.id > header.target.high_water || ref.birth == 0 ||
         ref.birth > header.target.generation) {
-        return std::unexpected(Error{ErrorCode::corruption, "v3 reference is outside the redo target"});
+        return std::unexpected(Error{ErrorCode::corruption, "paged reference is outside the redo target"});
     }
-    if (ref.id <= header.base.high_water) {
+    if (locations.reused_count > locations.reused_ids.size() || locations.reused_count > header.frame_count) {
+        return std::unexpected(Error{ErrorCode::corruption, "paged redo prefix exceeds framed extent"});
+    }
+
+    const auto target_born = ref.birth == header.target.generation;
+    if (ref.id > header.base.high_water) {
+        const auto tail_ordinal = ref.id - header.base.high_water - 1;
+        if (!target_born || tail_ordinal >= header.frame_count - locations.reused_count) {
+            return std::unexpected(
+                Error{ErrorCode::corruption, "paged tail reference has no matching frame"});
+        }
+        return locations.reused_count + tail_ordinal;
+    }
+
+    const auto reused = locations.reused();
+    const auto position = std::ranges::lower_bound(reused, ref.id);
+    const auto framed = position != reused.end() && *position == ref.id;
+    if (target_born != framed) {
+        return std::unexpected(
+            Error{ErrorCode::corruption, "paged redo reference has the wrong incarnation"});
+    }
+    if (!framed) {
+        return std::nullopt;
+    }
+    return static_cast<std::uint64_t>(position - reused.begin());
+}
+
+Result<PageHeader> read_wal_overlay_page(const NativeFile& main, const NativeFile& wal,
+                                         const WalHeader& header, const WalFrameLocations& locations,
+                                         PageRef ref, std::span<std::byte, kPageBytes> image) {
+    const auto ordinal = wal_overlay_frame(header, locations, ref);
+    if (!ordinal) {
+        return std::unexpected(ordinal.error());
+    }
+    if (!*ordinal) {
         return read_main_page(main, header.base, ref, image);
     }
-    const auto ordinal = ref.id - header.base.high_water - 1;
     WalFrameImage frame;
-    const auto page = read_frame(wal, header, ordinal, frame);
+    const auto page = read_frame(wal, header, **ordinal, frame);
     if (!page) {
         return std::unexpected(page.error());
     }
     if (!matches(ref, *page, header.target)) {
-        return std::unexpected(Error{ErrorCode::corruption, "v3 redo frame differs from reference"});
+        return std::unexpected(Error{ErrorCode::corruption, "paged redo frame differs from reference"});
     }
     std::ranges::copy(std::span{frame}.last<kPageBytes>(), image.begin());
     return page;
@@ -218,4 +268,4 @@ Result<void> apply_wal_frames(NativeFile& main, const NativeFile& wal, const Wal
     return {};
 }
 
-} // namespace glifistore::storage::v3
+} // namespace glifistore::storage::paged

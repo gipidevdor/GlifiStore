@@ -23,15 +23,59 @@
       "tests": [],
       "evidence": [],
       "verification_scope": "Planned witnesses cover canonical wire blocks, bounded streaming WAL recovery and lazy open, restart and reclamation schedules, typed ROW migration and index ranges, snapshot-safe column consolidation and bounded SQL execution.",
-      "residual_risk": "The internal append-only file profile has native results under GFS-V3-FILE-FOUNDATION-001. Page-role schemas, durable allocation and retirement, SQL cutover, above-RAM execution, macOS capacity measurements and physical durability qualification remain open. The executable SQL file baseline is v2."
+      "residual_risk": "The internal file, offline conversion and reserved-page profiles have local native results. Durable reclamation of retired content, integrated SQL mutation and catalog admission, above-RAM execution, capacity measurements and physical durability qualification remain open. The executable SQL file baseline is v2."
+    },
+    {
+      "id": "GFS-V3-OFFLINE-IMPORT-001",
+      "title": "Verified offline catalog conversion and durable table identities",
+      "status": "locally_verified",
+      "authority": ["docs/adr/0031-verify-and-install-v3-import.md", "docs/spec/models/v3-offline-import.md", "docs/spec/models/v3-catalog-reader.md", "docs/spec/models/v3-catalog-identity.md", "docs/spec/models/v3-catalog-name-tree.md", "docs/spec/models/v3_primary_index.md"],
+      "implementation": ["src/catalog/offline_catalog_import.cpp", "src/catalog/paged_catalog_reader.cpp", "src/catalog/paged_catalog_identity.cpp", "src/storage/paged/catalog_tree.cpp", "src/storage/paged/primary_index.cpp"],
+      "tests": ["tests/offline_import_tests.cpp", "tests/paged_catalog_reader_tests.cpp", "tests/paged_catalog_identity_tests.cpp", "tests/paged_catalog_tree_tests.cpp", "tests/paged_primary_index_tests.cpp"],
+      "evidence": ["GFS-EVID-PAGED-TRANSITION-20261130"],
+      "verification_scope": "Exact native staged conversion, complete typed comparison and atomic installation for checked legacy catalog variants. Covers a persisted 1 MiB table name and TEXT key, nonzero key ordinal, column base and delta rows, branch trees, wide records, table identity checkpoint and exhausted resource or interrupted publication paths.",
+      "residual_risk": "The converter and comparison are internal. Their ROW placement retains the requested storage mode. Live SQL dispatch, integrated indexed mutations, retired content reclamation and installed capacity qualification remain open."
+    },
+    {
+      "id": "GFS-V3-ROW-MUTATION-COW-001",
+      "title": "Checked row replacement with directory path copying",
+      "status": "locally_verified",
+      "authority": ["docs/adr/0024-final-paged-htap.md", "docs/spec/models/v3-row-update.md"],
+      "implementation": ["src/storage/paged/row_update.cpp", "src/storage/paged/row_update.hpp"],
+      "tests": ["tests/paged_row_update_tests.cpp"],
+      "evidence": ["GFS-EVID-PAGED-TRANSITION-20261130"],
+      "verification_scope": "Replace one stable typed RowId version through a retained two-level directory, publish its path copies and reopen the same successor. Exact old images, unchanged unrelated rows, stale logical versions, overlapping addresses and read failures have dedicated witnesses.",
+      "residual_risk": "The checked planner prepares a private tail path. Live SQL index updates, transaction integration and retirement of displaced content remain open."
+    },
+    {
+      "id": "GFS-V3-DURABLE-CREDITS-001",
+      "title": "Durable reserved-page credit transitions and incarnation-aware replay",
+      "status": "locally_verified",
+      "authority": ["docs/adr/0032-v3-durable-reserve-credits.md", "docs/spec/models/v3-durable-reserved-credits.md", "docs/spec/models/v3-allocation-leaves.md"],
+      "implementation": ["src/storage/paged/file.cpp", "src/storage/paged/replay.cpp"],
+      "tests": ["tests/paged_storage_tests.cpp", "tests/paged_wire_tests.cpp"],
+      "evidence": ["GFS-EVID-PAGED-TRANSITION-20261130"],
+      "verification_scope": "Native reserve issuance, retention, noncontiguous consumption and root replacement at a stable extent. Validate original preimages before arm and retained credits before recovery writes. Independent before and after archive bytes, stale reacquisition and four returned failure cuts cover the credit transition.",
+      "residual_risk": "The profile consumes durable reserves originating from fresh tail pages. Reclamation of retired content with physical pin and epoch closure remains open, as does physical durability qualification."
+    },
+    {
+      "id": "GFS-V3-CUTOVER-PREP-001",
+      "title": "Checked v3 typed pages, snapshot ownership and atomic staging publication",
+      "status": "locally_verified",
+      "authority": ["docs/adr/0030-v3-typed-pages-and-offline-publication.md", "docs/spec/models/v3-page-cache.md", "docs/spec/models/v3-root-epochs.md", "docs/spec/models/v3-allocation-leaves.md", "docs/spec/models/v3-table-descriptor.md", "docs/spec/models/v3-catalog-name-tree.md", "docs/spec/models/v3-schema-stream.md", "docs/spec/models/v3-row-pages.md", "docs/spec/models/v3-row-values.md", "docs/spec/models/v3_primary_index.md", "docs/spec/models/v3-overflow-leaf.md", "docs/spec/models/v2-import-source.md", "docs/spec/models/v3-import-publication.md"],
+      "implementation": ["src/storage/paged/file.cpp", "src/storage/paged/epochs.cpp", "src/storage/paged/allocation.cpp", "src/storage/paged/table_descriptor.cpp", "src/storage/paged/catalog_tree.cpp", "src/storage/paged/schema.cpp", "src/storage/paged/rows.cpp", "src/storage/paged/row_values.cpp", "src/storage/paged/primary_index.cpp", "src/storage/paged/overflow.cpp", "src/catalog/legacy_import_source.cpp", "src/storage/paged/import_publish.cpp"],
+      "tests": ["tests/paged_storage_tests.cpp", "tests/paged_epoch_tests.cpp", "tests/paged_allocation_tests.cpp", "tests/paged_table_descriptor_tests.cpp", "tests/paged_catalog_tree_tests.cpp", "tests/paged_schema_tests.cpp", "tests/paged_rows_tests.cpp", "tests/paged_row_values_tests.cpp", "tests/paged_primary_index_tests.cpp", "tests/paged_overflow_tests.cpp", "tests/offline_import_tests.cpp"],
+      "evidence": ["GFS-EVID-V3-TRANSITION-20261130"],
+      "verification_scope": "Native canonical byte and ownership checks, cache pin and epoch bounds, private claims and reclamation guards, budgeted schema and typed row/overflow reads, branch fences, and source recovery for legacy catalog versions. Two checked v2 row fixtures are staged with catalog, schema, directory and keys under one v3 root, verified through that root, installed and verified on reopen. Native fault cuts distinguish definite preinstall failure from indeterminate parent sync.",
+      "residual_risk": "This record covers the initial component stage. Full-extent names and keys, offline conversion and reserve-address reuse have separate evidence. SQL cutover, retired-content reclamation and physical durability qualification remain open."
     },
     {
       "id": "GFS-V3-FILE-FOUNDATION-001",
       "title": "V3 canonical file envelopes, root-only open and bounded append-only redo",
       "status": "locally_verified",
       "authority": ["docs/adr/0024-final-paged-htap.md", "docs/spec/storage-v3.md", "docs/spec/models/v3-file-foundation.md", "docs/spec/models/storage-foundation.md", "docs/adr/0027-exclusive-wal-handles.md"],
-      "implementation": ["src/storage/v3/wire.hpp", "src/storage/v3/wire.cpp", "src/storage/v3/replay.cpp", "src/storage/v3/file.cpp", "src/platform/snapshot_checksum.cpp", "src/vfs/native_file.hpp", "src/platform/darwin_file.hpp"],
-      "tests": ["tests/v3_wire_tests.cpp", "tests/v3_storage_tests.cpp", "tests/foundation_tests.cpp", "benchmarks/storage_byte_checks.cpp"],
+      "implementation": ["src/storage/paged/wire.hpp", "src/storage/paged/wire.cpp", "src/storage/paged/replay.cpp", "src/storage/paged/file.cpp", "src/platform/snapshot_checksum.cpp", "src/vfs/native_file.hpp", "src/platform/darwin_file.hpp"],
+      "tests": ["tests/paged_wire_tests.cpp", "tests/paged_storage_tests.cpp", "tests/foundation_tests.cpp", "benchmarks/storage_byte_checks.cpp"],
       "evidence": ["GFS-EVID-V3-FILE-FOUNDATION-20261130", "GFS-EVID-NATIVE-CODE-QUALITY-20261130", "GFS-EVID-NATIVE-REVIEW-ITERATION-20261130", "GFS-EVID-NATIVE-CRC32C-20261130", "GFS-EVID-NATIVE-DARWIN-AUDIT-20261130", "GFS-EVID-NATIVE-DEAD-CODE-20261130"],
       "verification_scope": "Independent canonical wire bytes and corruption checks, root-boundary admission and lazy page validation, pre-arm and namespace preservation, exclusive ownership, and exact old or target recovery after fifteen native commit errors. Two returned directory failures exercise v3 create and retry. The replay uses fixed buffers, direct append-frame addressing and validated Reserve detection during the existing scan. Native incremental CRC matches the portable reference on the exact WAL bytes. Tests also verify exclusive WAL inode ownership and ordered frame bytes when assembly occurs once after arm. The ordered v3 WAL checksum keeps the same byte stream and uses four CRC32C chains plus PMULL in complete groups on Apple arm64. Darwin inspection admits up to four contiguous frames per transfer. Native read failures, partial transfers, interruption and byte oracles verify the ordered result and bounded reads.",
       "residual_risk": "The writer appends contiguous pages only. Page-role payload semantics, allocation and reuse, retained snapshot ownership, migration and SQL dispatch remain open. Native fault injection is scoped to macOS arm64 and leaves physical durability qualification open."
@@ -631,7 +675,7 @@
       "id": "GFS-GATE-FOUNDATION",
       "title": "Verified integrated foundation, including transactional pager integration",
       "status": "open",
-      "requirements": ["GFS-INDEX-PAGES-001", "GFS-ARCH-001", "GFS-FOUNDATION-001", "GFS-SCALAR-001", "GFS-PAGER-001", "GFS-SQL-001", "GFS-GRAMMAR-001", "GFS-TX-001", "GFS-STORAGE-001", "GFS-HTAP-001", "GFS-CONC-PUB-001", "GFS-CONC-QUEUE-001", "GFS-PARALLEL-001", "GFS-MOVE-001", "GFS-CPP-POLICY-001", "GFS-ASSURE-001", "GFS-VERIFY-001", "GFS-MODEL-001", "GFS-PAGE-IMAGES-001", "GFS-RECORD-PAGES-001", "GFS-PAGED-BIGINT-ROWS-001", "GFS-DURABLE-PAGED-CATALOG-001", "GFS-PAGED-SPARSE-COMMIT-001", "GFS-V3-FILE-FOUNDATION-001", "GFS-FINAL-PAGED-HTAP-001"],
+      "requirements": ["GFS-INDEX-PAGES-001", "GFS-ARCH-001", "GFS-FOUNDATION-001", "GFS-SCALAR-001", "GFS-PAGER-001", "GFS-SQL-001", "GFS-GRAMMAR-001", "GFS-TX-001", "GFS-STORAGE-001", "GFS-HTAP-001", "GFS-CONC-PUB-001", "GFS-CONC-QUEUE-001", "GFS-PARALLEL-001", "GFS-MOVE-001", "GFS-CPP-POLICY-001", "GFS-ASSURE-001", "GFS-VERIFY-001", "GFS-MODEL-001", "GFS-PAGE-IMAGES-001", "GFS-RECORD-PAGES-001", "GFS-PAGED-BIGINT-ROWS-001", "GFS-DURABLE-PAGED-CATALOG-001", "GFS-PAGED-SPARSE-COMMIT-001", "GFS-V3-FILE-FOUNDATION-001", "GFS-V3-CUTOVER-PREP-001", "GFS-V3-OFFLINE-IMPORT-001", "GFS-V3-DURABLE-CREDITS-001", "GFS-V3-ROW-MUTATION-COW-001", "GFS-FINAL-PAGED-HTAP-001"],
       "evidence": []
     },
     {
@@ -645,7 +689,7 @@
       "id": "GFS-GATE-MACOS-COMPLETE",
       "title": "Complete functional relational HTAP product on macOS",
       "status": "open",
-      "requirements": ["GFS-INDEX-PAGES-001", "GFS-COLUMN-STATS-001", "GFS-MACOS-001", "GFS-PLATFORM-001", "GFS-OPT-001", "GFS-HTAP-001", "GFS-STORAGE-001", "GFS-TX-001", "GFS-SQLSTANDARD-001", "GFS-DETERMINISM-001", "GFS-CONC-PUB-001", "GFS-CONC-QUEUE-001", "GFS-PARALLEL-001", "GFS-MOVE-001", "GFS-REFERENCE-001", "GFS-PAGE-IMAGES-001", "GFS-RECORD-PAGES-001", "GFS-PAGED-BIGINT-ROWS-001", "GFS-DURABLE-PAGED-CATALOG-001", "GFS-PAGED-SPARSE-COMMIT-001", "GFS-V3-FILE-FOUNDATION-001", "GFS-FINAL-PAGED-HTAP-001", "GFS-COLUMN-BLOCK-001", "GFS-POINT-BATCH-001"],
+      "requirements": ["GFS-INDEX-PAGES-001", "GFS-COLUMN-STATS-001", "GFS-MACOS-001", "GFS-PLATFORM-001", "GFS-OPT-001", "GFS-HTAP-001", "GFS-STORAGE-001", "GFS-TX-001", "GFS-SQLSTANDARD-001", "GFS-DETERMINISM-001", "GFS-CONC-PUB-001", "GFS-CONC-QUEUE-001", "GFS-PARALLEL-001", "GFS-MOVE-001", "GFS-REFERENCE-001", "GFS-PAGE-IMAGES-001", "GFS-RECORD-PAGES-001", "GFS-PAGED-BIGINT-ROWS-001", "GFS-DURABLE-PAGED-CATALOG-001", "GFS-PAGED-SPARSE-COMMIT-001", "GFS-V3-FILE-FOUNDATION-001", "GFS-V3-CUTOVER-PREP-001", "GFS-V3-OFFLINE-IMPORT-001", "GFS-V3-DURABLE-CREDITS-001", "GFS-V3-ROW-MUTATION-COW-001", "GFS-FINAL-PAGED-HTAP-001", "GFS-COLUMN-BLOCK-001", "GFS-POINT-BATCH-001"],
       "evidence": []
     },
     {
@@ -658,6 +702,15 @@
   ],
   "evidence": [
     {
+      "id": "GFS-EVID-PAGED-TRANSITION-20261130",
+      "path": "engineering/evidence/paged-transition-local-2026-11-30/README.md",
+      "platform": "macOS 27.2.1 (26B131) arm64, Apple M4, APFS, Apple Clang 21.0.0, SDK 27.2, C++23",
+      "command": "Native sanitizer and concurrency suites, installed consumer, scoped analysis and direct storage witnesses",
+      "scope": "local",
+      "result": "passed",
+      "note": "The record binds the final version-neutral source names to the native typed conversion and durable reserve transition. Ordinary SQL admission remains on the existing snapshot path."
+    },
+    {
       "id": "GFS-EVID-NATIVE-DEAD-CODE-20261130",
       "path": "engineering/evidence/native-dead-code-local-2026-11-30/README.md",
       "platform": "macOS 27.2.1 (26B131) arm64, Apple M4, Apple Clang 21.0.0, SDK 27.2, C++23",
@@ -665,6 +718,15 @@
       "scope": "local",
       "result": "passed",
       "note": "The isolated checkout passed 65 ASan/UBSan tests, the installed consumer and three optional reference benchmark checks. The native test matrix covers the SQL, Darwin file, fault recovery and CMake admission paths."
+    },
+    {
+      "id": "GFS-EVID-V3-TRANSITION-20261130",
+      "path": "engineering/evidence/v3-transition-local-2026-11-30/README.md",
+      "platform": "macOS 27.2.1 (26B131) arm64, Apple M4, APFS, Apple Clang 21.0.0, SDK 27.2, C++23",
+      "command": "Isolated native verification profiles, role coverage and decoder fuzzing",
+      "scope": "local",
+      "result": "passed",
+      "note": "The retained record identifies the exact verified source and scopes the checked file, typed page and installation witnesses. Ordinary SQL admission remains v2."
     },
     {
       "id": "GFS-EVID-NATIVE-DEFAULT-PARALLEL-20261130",

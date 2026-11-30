@@ -120,7 +120,7 @@ void column_bounds_are_derived() {
             "decoder distinguishes BIGINT endpoints, all NULLs and ineligible columns");
     const auto reencoded = encode_catalog(*decoded);
     require(reencoded.has_value() && *reencoded == *payload,
-            "derived statistics do not change canonical v2 bytes");
+            "derived statistics do not change canonical legacy bytes");
 }
 
 void golden_catalog_bytes_and_segment_bounds() {

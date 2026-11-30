@@ -1,0 +1,183 @@
+#include "glifistore/core/codec.hpp"
+#include "storage/paged/row_values.hpp"
+
+#include <algorithm>
+#include <array>
+#include <bit>
+#include <cstddef>
+#include <cstdint>
+#include <iostream>
+#include <limits>
+#include <stdexcept>
+#include <string>
+#include <string_view>
+#include <utility>
+
+namespace {
+
+namespace paged = glifistore::storage::paged;
+using glifistore::Column;
+using glifistore::Error;
+using glifistore::ErrorCode;
+using glifistore::Result;
+using glifistore::SqlType;
+using glifistore::Value;
+
+constexpr paged::PageRef kRowPage{4, 3};
+constexpr std::uint64_t kTable = 2;
+constexpr std::uint64_t kRow = 70;
+
+void require(bool condition, std::string_view message) {
+    if (!condition) {
+        throw std::runtime_error(std::string(message));
+    }
+}
+
+template <typename T> T take(Result<T> result) {
+    require(result.has_value(), result ? "" : result.error().message);
+    return std::move(*result);
+}
+
+template <typename T> void rejects(const Result<T>& result, ErrorCode code, std::string_view message) {
+    require(!result && result.error().code == code, message);
+}
+
+void inline_cells() {
+    const std::array<Column, 5> columns{{{"id", SqlType::bigint, true, false},
+                                         {"real", SqlType::real},
+                                         {"text", SqlType::text, false, true, 3},
+                                         {"boolean", SqlType::boolean},
+                                         {"missing", SqlType::text}}};
+    std::array<Value, 5> values{{std::int64_t{-2}, -0.0, std::string("a\0\xff", 3), true, std::monostate{}}};
+    const auto encoded = take(paged::encode_row_values(values, columns, kRowPage, {}, std::nullopt, 29));
+    require(encoded.external_stream.empty(), "the full stream fits the row page");
+    const auto& record = encoded.record;
+    const std::array<unsigned char, 37> oracle{
+        'G', 'R', 'C', '3', 0, 0, 0,   0, 1, 0xfe, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 2, 0,
+        0,   0,   0,   0,   0, 0, 128, 3, 3, 0,    0,    0,    'a',  0,    0xff, 4,    1,    0};
+    require(std::ranges::equal(record, std::as_bytes(std::span(oracle))), "canonical typed row bytes");
+    const auto row = take(paged::decode_row_values(record, columns, kRowPage, kTable, kRow, 32, {}));
+    require(std::ranges::equal(row.values, values) &&
+                std::bit_cast<std::uint64_t>(std::get<double>(row.values[1])) == (std::uint64_t{1} << 63),
+            "exact typed values preserve signed zero and embedded bytes");
+    rejects(paged::decode_row_values(record, columns, kRowPage, kTable, kRow, 31, {}), ErrorCode::limit,
+            "budget includes owned inline text");
+    rejects(paged::encode_row_values(values, columns, kRowPage, {}, std::nullopt, 28), ErrorCode::limit,
+            "encode budget checked before allocating");
+    values[0] = std::monostate{};
+    rejects(paged::encode_row_values(values, columns, kRowPage, {}, std::nullopt, 29),
+            ErrorCode::invalid_argument, "primary column cannot contain NULL");
+    values[0] = std::int64_t{-2};
+    values[1] = std::numeric_limits<double>::infinity();
+    rejects(paged::encode_row_values(values, columns, kRowPage, {}, std::nullopt, 29),
+            ErrorCode::invalid_argument, "non-finite REAL rejected");
+    auto mutated = record;
+    for (const auto offset : {5U, 8U, 34U, 35U, 36U}) {
+        mutated[offset] = std::byte{0xff};
+        rejects(paged::decode_row_values(mutated, columns, kRowPage, kTable, kRow, 32, {}),
+                ErrorCode::corruption, "malformed records always rejected");
+        mutated[offset] = record[offset];
+    }
+    mutated.push_back(std::byte{});
+    rejects(paged::decode_row_values(mutated, columns, kRowPage, kTable, kRow, 40, {}), ErrorCode::corruption,
+            "reject trailing bytes");
+}
+
+void overflow_cells_and_stream() {
+    constexpr paged::Identity identity{8, 2};
+    constexpr paged::PageRef text_index{7, 3};
+    constexpr paged::PageRef stream_index{9, 3};
+    constexpr std::size_t column_count = 17;
+    constexpr std::size_t text_length = paged::kOverflowChunkBytes + 1;
+    std::vector<Column> columns(column_count, {"s", SqlType::text});
+    std::vector<Value> values(column_count, std::string(paged::kInlineTextBytes, 'i'));
+    values.back() = std::string(text_length, 'x');
+    const std::array<paged::RowValueOverflow, 1> references{
+        {{static_cast<std::uint32_t>(column_count - 1), text_index}}};
+    const auto encoded = take(paged::encode_row_values(values, columns, kRowPage, references, stream_index,
+                                                       paged::kMaxRowValueStreamBytes));
+    const auto& stream = encoded.external_stream;
+    const auto& record = encoded.record;
+    require(stream.size() > paged::kMaxInlineRowValueStreamBytes, "wide row stream requires overflow");
+    rejects(paged::encode_row_values(values, columns, kRowPage, references, std::nullopt, stream.size()),
+            ErrorCode::invalid_argument, "wide row does not fit inline");
+    rejects(paged::encode_row_values(values, columns, kRowPage, {}, stream_index, stream.size()),
+            ErrorCode::invalid_argument, "wide text needs an index");
+    rejects(paged::encode_row_values(values, columns, kRowPage, references,
+                                     paged::PageRef{stream_index.id, 2}, stream.size()),
+            ErrorCode::invalid_argument, "a text index cannot be newer than its containing stream");
+    rejects(paged::encode_row_values(values, columns, kRowPage, references, text_index, stream.size()),
+            ErrorCode::invalid_argument, "the stream and text indexes cannot alias");
+    auto older = references;
+    older[0].index.birth = 1;
+    require(paged::encode_row_values(values, columns, kRowPage, older, paged::PageRef{stream_index.id, 2},
+                                     stream.size())
+                .has_value(),
+            "a row may retain an earlier stream and a still earlier text index");
+
+    const paged::OverflowOwner text_owner{kTable, kRow, references[0].column, text_length};
+    const paged::OverflowOwner stream_owner{kTable, kRow, paged::kRowValueStreamOwnerColumn, stream.size()};
+    const std::array<paged::PageRef, 2> text_refs{{{5, 3}, {6, 3}}};
+    const std::array<paged::PageRef, 2> stream_refs{{{8, 3}, {10, 3}}};
+    const auto text_bytes = std::as_bytes(std::span(std::get<std::string>(values.back())));
+    const auto chunks = [&](const auto& refs, paged::PageRef index, paged::OverflowOwner owner,
+                            std::span<const std::byte> bytes) {
+        return std::array{take(paged::encode_overflow_index(index, identity, owner, refs)),
+                          take(paged::encode_overflow_chunk(refs[0], identity, owner, 0,
+                                                            bytes.first(paged::kOverflowChunkBytes))),
+                          take(paged::encode_overflow_chunk(refs[1], identity, owner, 1,
+                                                            bytes.subspan(paged::kOverflowChunkBytes)))};
+    };
+    const auto text_pages = chunks(text_refs, text_index, text_owner, text_bytes);
+    const auto stream_pages = chunks(stream_refs, stream_index, stream_owner, stream);
+    std::size_t reads = 0;
+    bool fail_text = false;
+    const auto reader = [&](paged::PageRef index, paged::OverflowOwner owner,
+                            std::span<std::byte> result) -> Result<void> {
+        ++reads;
+        const auto text = index == text_index;
+        if (text && fail_text) {
+            return std::unexpected(Error{ErrorCode::io, "injected text read failure"});
+        }
+        require((text && owner == text_owner) || (index == stream_index && owner == stream_owner),
+                "caller supplies exact row and column overflow witnesses");
+        const auto& pages = text ? text_pages : stream_pages;
+        const auto& refs = text ? text_refs : stream_refs;
+        auto view = take(paged::OverflowIndexView::open(pages[0], index, identity, owner));
+        require(result.size() == owner.logical_bytes, "direct transfer to exact private buffer");
+        return paged::read_overflow_into(
+            view, 0, result,
+            [&](paged::PageRef ref, paged::PageKind kind, std::span<std::byte> output) -> Result<void> {
+                require(kind == paged::PageKind::overflow_chunk && (ref == refs[0] || ref == refs[1]),
+                        "reader follows checked chunk references");
+                std::ranges::copy(pages[ref == refs[0] ? 1 : 2], output.begin());
+                return {};
+            });
+    };
+    const auto budget = stream.size() + 16 * paged::kInlineTextBytes + text_length;
+    const auto decoded =
+        take(paged::decode_row_values(record, columns, kRowPage, kTable, kRow, budget, reader));
+    require(decoded.values == values && reads == 2, "wide row returns all ordered values");
+    reads = 0;
+    rejects(paged::decode_row_values(record, columns, kRowPage, kTable, kRow, budget - 1, reader),
+            ErrorCode::limit, "overflow value is checked against budget before reading it");
+    require(reads == 1, "only the stream was read");
+    fail_text = true;
+    rejects(paged::decode_row_values(record, columns, kRowPage, kTable, kRow, budget, reader), ErrorCode::io,
+            "overflow failure propagated even after earlier cells decoded");
+    rejects(paged::decode_row_values(record, columns, kRowPage, kTable, kRow, budget, {}),
+            ErrorCode::invalid_argument, "wide record requires an admitted reader");
+}
+
+} // namespace
+
+int main() {
+    try {
+        inline_cells();
+        overflow_cells_and_stream();
+    } catch (const std::exception& error) {
+        std::cerr << error.what() << '\n';
+        return 1;
+    }
+    return 0;
+}

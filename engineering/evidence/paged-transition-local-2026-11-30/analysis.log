@@ -1,0 +1,24 @@
+[0/2] Re-checking globbed directories...
+[1/22] Checking mandatory pinned native formatting
+-- Checked 176 native source files with clang-format 21.1.8 (check)
+[2/22] Building CXX object CMakeFiles/glifistore_fault_engine.dir/src/storage/paged/row_update.cpp.o
+[3/22] Building CXX object CMakeFiles/glifistore_fault_engine.dir/src/storage/paged/schema.cpp.o
+[4/22] Building CXX object CMakeFiles/glifistore_fault_engine.dir/src/storage/paged/row_values.cpp.o
+[5/22] Building CXX object CMakeFiles/glifistore_fault_engine.dir/src/storage/paged/primary_index.cpp.o
+[6/22] Building CXX object CMakeFiles/glifistore_engine.dir/src/catalog/paged_catalog_reader.cpp.o
+[7/22] Linking CXX static library libglifistore_engine.a
+[8/22] Building CXX object CMakeFiles/glifistore_fault_engine.dir/src/catalog/paged_rows.cpp.o
+[9/22] Building CXX object CMakeFiles/glifistore_fault_engine.dir/src/catalog/paged_catalog.cpp.o
+[10/22] Building CXX object CMakeFiles/glifistore_fault_engine.dir/src/core/database.cpp.o
+[11/22] Building CXX object CMakeFiles/glifistore_fault_engine.dir/src/catalog/paged_row_replacements.cpp.o
+[12/22] Building CXX object CMakeFiles/glifistore_fault_engine.dir/src/catalog/paged_catalog_identity.cpp.o
+[13/22] Linking CXX executable glifistore
+[14/22] Linking CXX executable glifistore_storage_byte_checks_benchmark
+[15/22] Building CXX object CMakeFiles/glifistore_fault_engine.dir/src/catalog/catalog_codec.cpp.o
+[16/22] Building CXX object CMakeFiles/glifistore_fault_engine.dir/src/catalog/legacy_import_source.cpp.o
+[17/22] Generating verification/cpp23-policy.stamp
+C++23 scoped policy passed: 133 owned source files
+[18/22] Building CXX object CMakeFiles/glifistore_fault_engine.dir/src/catalog/paged_catalog_reader.cpp.o
+[19/22] Building CXX object CMakeFiles/glifistore_fault_engine.dir/src/catalog/offline_catalog_import.cpp.o
+[20/22] Building CXX object CMakeFiles/glifistore_fault_engine.dir/src/execution/executor.cpp.o
+[21/22] Linking CXX static library libglifistore_fault_engine.a

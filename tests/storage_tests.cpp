@@ -215,7 +215,7 @@ void round_trip_and_exclusive_lock(const Scratch& scratch) {
     database.reset();
     auto raw = read_file(path);
     require(load(raw, 40, 4) == 0xe3069283U, "CRC32C standard check vector");
-    // Construct the v2 root independently of the production width/offset codecs.
+    // Construct the legacy root independently of the production width/offset codecs.
     std::vector<std::byte> expected_header(static_cast<std::size_t>(kPageBytes));
     const auto main_magic = bytes("GLIFR002");
     std::copy(main_magic.begin(), main_magic.end(), expected_header.begin());
@@ -228,7 +228,7 @@ void round_trip_and_exclusive_lock(const Scratch& scratch) {
     std::copy(raw.begin() + 48, raw.begin() + 64, expected_header.begin() + 48);
     store(expected_header, 44, checksum(expected_header), 4);
     require(std::equal(expected_header.begin(), expected_header.end(), raw.begin()),
-            "root encoding stays byte-compatible with the independent v2 layout");
+            "root encoding stays byte-compatible with the independent legacy layout");
     require(std::equal(raw.begin(), raw.begin() + kPageBytes, raw.begin() + kPageBytes),
             "acknowledged superblocks mirror the same root");
     require(std::filesystem::file_size(wal_path(path)) == 0, "successful checkpoint clears WAL");
@@ -741,7 +741,7 @@ void page_images_match_full_payload(const Scratch& scratch) {
     file.reset();
     file = take(SnapshotFile::open(path));
     require(take(file->layout()).generation == 3 && take(file->read()).payload == target,
-            "same-extent result reopens through the existing v2 recovery authority");
+            "same-extent result reopens through the existing legacy recovery authority");
 }
 
 void reconstruct_before_replay_and_old_crc(const Scratch& scratch) {

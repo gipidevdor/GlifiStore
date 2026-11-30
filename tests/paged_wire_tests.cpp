@@ -1,5 +1,5 @@
 #include "glifistore/core/codec.hpp"
-#include "storage/v3/wire.hpp"
+#include "storage/paged/wire.hpp"
 
 #include <algorithm>
 #include <array>
@@ -14,16 +14,16 @@
 
 namespace {
 
-namespace v3 = glifistore::storage::v3;
+namespace paged = glifistore::storage::paged;
 namespace core = glifistore::core;
 using glifistore::ErrorCode;
 using glifistore::Result;
 
-constexpr v3::Identity kIdentity{0x0102030405060708ULL, 0x1112131415161718ULL};
-constexpr v3::Anchor kBase{8, 0x200, kIdentity, {0x100, 8}};
-constexpr v3::Anchor kTarget{9, 0x203, kIdentity, {0x102, 9}};
-constexpr v3::Anchor kEmpty{0, 0, kIdentity, {}};
-constexpr v3::RootSet kRoot{9, 0x203, {4, 8}, {5, 7}, {6, 6}, {8, 0x201, 0x202, 0x203}, 4};
+constexpr paged::Identity kIdentity{0x0102030405060708ULL, 0x1112131415161718ULL};
+constexpr paged::Anchor kBase{8, 0x200, kIdentity, {0x100, 8}};
+constexpr paged::Anchor kTarget{9, 0x203, kIdentity, {0x102, 9}};
+constexpr paged::Anchor kEmpty{0, 0, kIdentity, {}};
+constexpr paged::RootSet kRoot{9, 0x203, {4, 8}, {5, 7}, {6, 6}, {8, 0x201, 0x202, 0x203}, 4};
 
 void require(bool condition, std::string_view message) {
     if (!condition) {
@@ -57,29 +57,32 @@ void require_magic(std::span<const std::byte> bytes, std::string_view expected) 
 }
 
 void address_bounds() {
-    require(take(v3::page_offset(1)) == 32768 && take(v3::page_offset(2)) == 49152 &&
-                take(v3::main_extent(0)) == 32768,
+    require(take(paged::page_offset(1)) == 32768 && take(paged::page_offset(2)) == 49152 &&
+                take(paged::main_extent(0)) == 32768,
             "page IDs are one-based after two anchor pages");
-    require(take(v3::page_offset(v3::kMaxPageId)) + 16384 == take(v3::main_extent(v3::kMaxPageId)) &&
-                take(v3::main_extent(v3::kMaxPageId)) <= v3::kMaxFileOffset,
+    require(take(paged::page_offset(paged::kMaxPageId)) + 16384 ==
+                    take(paged::main_extent(paged::kMaxPageId)) &&
+                take(paged::main_extent(paged::kMaxPageId)) <= paged::kMaxFileOffset,
             "the highest page fits through its final byte");
-    error_is(v3::page_offset(0), ErrorCode::invalid_argument, "page zero is a null reference");
-    error_is(v3::page_offset(v3::kMaxPageId + 1), ErrorCode::limit, "next page exceeds signed offsets");
-    error_is(v3::main_extent(v3::kMaxPageId + 1), ErrorCode::limit, "excess main extent rejects");
-    require(take(v3::wal_frame_offset(0)) == 128 && take(v3::wal_frame_offset(1)) == 16536 &&
-                take(v3::wal_extent(1)) == 16568,
+    error_is(paged::page_offset(0), ErrorCode::invalid_argument, "page zero is a null reference");
+    error_is(paged::page_offset(paged::kMaxPageId + 1), ErrorCode::limit, "next page exceeds signed offsets");
+    error_is(paged::main_extent(paged::kMaxPageId + 1), ErrorCode::limit, "excess main extent rejects");
+    require(take(paged::wal_frame_offset(0)) == 128 && take(paged::wal_frame_offset(1)) == 16536 &&
+                take(paged::wal_extent(1)) == 16568,
             "frame and footer offsets are independent of native object sizes");
-    require(take(v3::wal_frame_offset(v3::kMaxWalFrames - 1)) + 16408 + 32 ==
-                    take(v3::wal_extent(v3::kMaxWalFrames)) &&
-                take(v3::wal_extent(v3::kMaxWalFrames)) <= v3::kMaxFileOffset,
+    require(take(paged::wal_frame_offset(paged::kMaxWalFrames - 1)) + 16408 + 32 ==
+                    take(paged::wal_extent(paged::kMaxWalFrames)) &&
+                take(paged::wal_extent(paged::kMaxWalFrames)) <= paged::kMaxFileOffset,
             "the final admitted frame leaves space for its footer");
-    error_is(v3::wal_extent(0), ErrorCode::invalid_argument, "a transaction requires frames");
-    error_is(v3::wal_frame_offset(v3::kMaxWalFrames), ErrorCode::limit, "reject the first excess frame");
-    error_is(v3::wal_extent(v3::kMaxWalFrames + 1), ErrorCode::limit, "reject the first excess WAL extent");
+    error_is(paged::wal_extent(0), ErrorCode::invalid_argument, "a transaction requires frames");
+    error_is(paged::wal_frame_offset(paged::kMaxWalFrames), ErrorCode::limit,
+             "reject the first excess frame");
+    error_is(paged::wal_extent(paged::kMaxWalFrames + 1), ErrorCode::limit,
+             "reject the first excess WAL extent");
 }
 
 void anchor_images() {
-    const auto bytes = take(v3::encode_anchor(kTarget));
+    const auto bytes = take(paged::encode_anchor(kTarget));
     require_magic(bytes, "GLIFR003");
     require(take(core::read_le<std::uint32_t>(bytes, 8)) == 3 &&
                 take(core::read_le<std::uint32_t>(bytes, 12)) == 16384 &&
@@ -90,37 +93,38 @@ void anchor_images() {
                 take(core::read_le<std::uint64_t>(bytes, 56)) == 9 &&
                 take(core::read_le<std::uint32_t>(bytes, 64)) == 0x61047148U,
             "anchor fields and independent golden checksum use the specified offsets");
-    require(take(v3::decode_anchor(bytes)) == kTarget &&
-                take(v3::decode_anchor(take(v3::encode_anchor(kEmpty)))) == kEmpty,
+    require(take(paged::decode_anchor(bytes)) == kTarget &&
+                take(paged::decode_anchor(take(paged::encode_anchor(kEmpty)))) == kEmpty,
             "positive and generation-zero anchor round trips");
-    error_is(v3::decode_anchor(std::span{bytes}.first(68)), ErrorCode::corruption,
+    error_is(paged::decode_anchor(std::span{bytes}.first(68)), ErrorCode::corruption,
              "a truncated full anchor rejects");
     auto invalid = kEmpty;
     invalid.high_water = 1;
-    error_is(v3::encode_anchor(invalid), ErrorCode::invalid_argument, "generation zero has no pages");
+    error_is(paged::encode_anchor(invalid), ErrorCode::invalid_argument, "generation zero has no pages");
     invalid = kTarget;
     invalid.root.birth = 8;
-    error_is(v3::encode_anchor(invalid), ErrorCode::invalid_argument, "root birth equals generation");
+    error_is(paged::encode_anchor(invalid), ErrorCode::invalid_argument, "root birth equals generation");
     auto changed = bytes;
     changed.back() = std::byte{1};
     repair_crc(changed, 64);
-    error_is(v3::decode_anchor(changed), ErrorCode::corruption, "checksummed nonzero anchor padding rejects");
+    error_is(paged::decode_anchor(changed), ErrorCode::corruption,
+             "checksummed nonzero anchor padding rejects");
     changed = bytes;
-    rewrite(changed, 24, v3::kMaxPageId + 1);
+    rewrite(changed, 24, paged::kMaxPageId + 1);
     repair_crc(changed, 64);
-    error_is(v3::decode_anchor(changed), ErrorCode::corruption, "checksummed oversized anchor rejects");
+    error_is(paged::decode_anchor(changed), ErrorCode::corruption, "checksummed oversized anchor rejects");
 }
 
 void page_and_root_images() {
-    const auto bytes = take(v3::encode_root_set(kTarget, kRoot));
+    const auto bytes = take(paged::encode_root_set(kTarget, kRoot));
     require_magic(bytes, "GSP3");
-    const auto header = take(v3::decode_page(bytes));
-    require(header == v3::PageHeader{v3::PageKind::root_set, kTarget.root, kIdentity, 104} &&
+    const auto header = take(paged::decode_page(bytes));
+    require(header == paged::PageHeader{paged::PageKind::root_set, kTarget.root, kIdentity, 104} &&
                 take(core::read_le<std::uint32_t>(bytes, 44)) == 0xd307f564U &&
                 take(core::read_le<std::uint16_t>(bytes, 128)) == 4 &&
                 take(core::read_le<std::uint64_t>(bytes, 160)) == 0x203,
             "RootSet body, page header and independent checksum match the wire layout");
-    const auto root = take(v3::decode_root_set(bytes, kTarget));
+    const auto root = take(paged::decode_root_set(bytes, kTarget));
     require(root.generation == kRoot.generation && root.high_water == kRoot.high_water &&
                 root.catalog == kRoot.catalog && root.reusable == kRoot.reusable &&
                 root.retirement == kRoot.retirement && root.credit_count == kRoot.credit_count &&
@@ -128,79 +132,79 @@ void page_and_root_images() {
             "RootSet round trip preserves checked descriptor values");
     auto invalid = kRoot;
     invalid.reusable.id = invalid.catalog.id;
-    error_is(v3::encode_root_set(kTarget, invalid), ErrorCode::invalid_argument,
+    error_is(paged::encode_root_set(kTarget, invalid), ErrorCode::invalid_argument,
              "physical root IDs are disjoint even if births differ");
     invalid = kRoot;
     invalid.credits[0] = invalid.retirement.id;
-    error_is(v3::encode_root_set(kTarget, invalid), ErrorCode::invalid_argument,
+    error_is(paged::encode_root_set(kTarget, invalid), ErrorCode::invalid_argument,
              "allocator credits cannot alias reachable roots");
     auto changed = bytes;
     rewrite(changed, 144, std::uint64_t{8});
     repair_crc(changed, 44);
-    error_is(v3::decode_root_set(changed, kTarget), ErrorCode::corruption,
+    error_is(paged::decode_root_set(changed, kTarget), ErrorCode::corruption,
              "checksummed duplicate credits reject");
     changed = bytes;
     rewrite(changed, 4, std::uint16_t{14});
     repair_crc(changed, 44);
-    error_is(v3::decode_page(changed), ErrorCode::corruption, "unassigned role rejects before use");
+    error_is(paged::decode_page(changed), ErrorCode::corruption, "unassigned role rejects before use");
     changed = bytes;
     rewrite(changed, 40, std::uint32_t{16321});
     repair_crc(changed, 44);
-    error_is(v3::decode_page(changed), ErrorCode::corruption,
+    error_is(paged::decode_page(changed), ErrorCode::corruption,
              "oversized body rejects without an out-of-bounds read");
     changed = bytes;
     changed.back() ^= std::byte{0xff};
     repair_crc(changed, 44);
-    error_is(v3::decode_page(changed), ErrorCode::corruption, "checksummed nonzero page padding rejects");
+    error_is(paged::decode_page(changed), ErrorCode::corruption, "checksummed nonzero page padding rejects");
     const std::array reserve_data{std::byte{0}};
-    error_is(v3::encode_page(v3::PageKind::reserve, {1, 9}, kIdentity, reserve_data),
+    error_is(paged::encode_page(paged::PageKind::reserve, {1, 9}, kIdentity, reserve_data),
              ErrorCode::invalid_argument, "a Reserve page has no payload");
 }
 
 void wal_images() {
-    constexpr v3::WalHeader descriptor{kBase, kTarget, 4};
-    const auto header = take(v3::encode_wal_header(descriptor));
+    constexpr paged::WalHeader descriptor{kBase, kTarget, 4};
+    const auto header = take(paged::encode_wal_header(descriptor));
     require_magic(header, "GLIFW003");
-    require(take(v3::decode_wal_header(header)) == descriptor &&
+    require(take(paged::decode_wal_header(header)) == descriptor &&
                 take(core::read_le<std::uint32_t>(header, 104)) == 0x348500eaU,
             "WAL header validates its complete independent golden vector");
-    const auto root = take(v3::encode_root_set(kTarget, kRoot));
-    const auto frame = take(v3::encode_wal_frame(root, kTarget));
+    const auto root = take(paged::encode_root_set(kTarget, kRoot));
+    const auto frame = take(paged::encode_wal_frame(root, kTarget));
     require(take(core::read_le<std::uint64_t>(frame, 0)) == 0x102 &&
                 take(core::read_le<std::uint64_t>(frame, 8)) == 9 &&
                 take(core::read_le<std::uint32_t>(frame, 16)) == 0x224a99ecU &&
-                take(v3::decode_wal_frame(frame, kTarget)) == take(v3::decode_page(root)),
+                take(paged::decode_wal_frame(frame, kTarget)) == take(paged::decode_page(root)),
             "frame ID, birth and CRC bind a full page image to the target");
     core::Crc32c ordered;
     ordered.update(header);
     ordered.update(frame);
     for (const std::uint64_t id : {0x201U, 0x202U, 0x203U}) {
-        const auto reserve = take(v3::encode_page(v3::PageKind::reserve, {id, 9}, kIdentity, {}));
-        ordered.update(take(v3::encode_wal_frame(reserve, kTarget)));
+        const auto reserve = take(paged::encode_page(paged::PageKind::reserve, {id, 9}, kIdentity, {}));
+        ordered.update(take(paged::encode_wal_frame(reserve, kTarget)));
     }
-    const v3::WalFooter footer{9, 4, ordered.checksum()};
-    const auto footer_bytes = take(v3::encode_wal_footer(footer));
+    const paged::WalFooter footer{9, 4, ordered.checksum()};
+    const auto footer_bytes = take(paged::encode_wal_footer(footer));
     require_magic(footer_bytes, "GLIFEND3");
-    require(ordered.checksum() == 0x87ddc451U && take(v3::decode_wal_footer(footer_bytes)) == footer &&
+    require(ordered.checksum() == 0x87ddc451U && take(paged::decode_wal_footer(footer_bytes)) == footer &&
                 take(core::read_le<std::uint32_t>(footer_bytes, 28)) == 0xc549f2a8U,
             "footer and ordered checksum match an independent header plus four frames golden vector");
     auto changed_header = header;
     rewrite(changed_header, 80, std::uint64_t{2});
     repair_crc(changed_header, 104);
-    error_is(v3::decode_wal_header(changed_header), ErrorCode::corruption,
+    error_is(paged::decode_wal_header(changed_header), ErrorCode::corruption,
              "frame count cannot cover fewer than all new page IDs");
     auto changed_frame = frame;
     rewrite(changed_frame, 0, std::uint64_t{0x103});
     repair_crc(changed_frame, 16);
-    error_is(v3::decode_wal_frame(changed_frame, kTarget), ErrorCode::corruption,
+    error_is(paged::decode_wal_frame(changed_frame, kTarget), ErrorCode::corruption,
              "checksummed frame prefix still has to match the page");
-    error_is(v3::decode_wal_frame(frame, kBase), ErrorCode::corruption,
+    error_is(paged::decode_wal_frame(frame, kBase), ErrorCode::corruption,
              "a wrong generation cannot apply the frame");
-    error_is(v3::decode_wal_frame(std::span{frame}.first(frame.size() - 1), kTarget), ErrorCode::corruption,
-             "a torn frame rejects");
+    error_is(paged::decode_wal_frame(std::span{frame}.first(frame.size() - 1), kTarget),
+             ErrorCode::corruption, "a torn frame rejects");
     auto changed_footer = footer_bytes;
     changed_footer[24] ^= std::byte{1};
-    error_is(v3::decode_wal_footer(changed_footer), ErrorCode::corruption,
+    error_is(paged::decode_wal_footer(changed_footer), ErrorCode::corruption,
              "footer CRC covers the ordered CRC field");
 }
 
@@ -212,7 +216,7 @@ int main() {
         anchor_images();
         page_and_root_images();
         wal_images();
-        std::cout << "v3 wire address, page, anchor, RootSet and WAL codec checks passed\n";
+        std::cout << "paged wire address, page, anchor, RootSet and WAL codec checks passed\n";
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
         return 1;

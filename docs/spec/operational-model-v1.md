@@ -123,7 +123,15 @@ source line, allocation failure or memory-model interleaving has been verified.
 | Typed inline record values and v2 BIGINT point access | [Typed records](models/typed-row-record.md), [indexed v2 rows](models/paged-bigint-rows.md); `src/catalog/catalog_codec.cpp`, `src/catalog/paged_rows.cpp` |
 | Durable bounded catalog root and current-snapshot point SELECT | [Paged catalog](models/durable-paged-catalog.md); `src/catalog/paged_catalog.cpp`, `src/core/database.cpp`, `src/execution/executor.cpp` |
 | Multiple record pages and sparse catalog publication | [Sparse paged commits](models/multipage-paged-commits.md); `src/catalog/paged_catalog.cpp`, `src/catalog/paged_row_replacements.cpp`, `src/core/database.cpp` |
-| Independent v3 root-only open, checked page reads and append-only WAL | [V3 file foundation](models/v3-file-foundation.md); `src/storage/v3/` |
+| Independent v3 root-only open, checked page reads and append-only WAL | [V3 file foundation](models/v3-file-foundation.md); `src/storage/paged/` |
+| V3 clean-page pins and immutable root epochs | [Page cache](models/v3-page-cache.md), [root epochs](models/v3-root-epochs.md) |
+| V3 allocation leaves and private allocation and reclamation planning | [Allocation leaves](models/v3-allocation-leaves.md) |
+| V3 table descriptors, catalog names, schemas and ordered keys | [Table descriptors](models/v3-table-descriptor.md), [name tree](models/v3-catalog-name-tree.md), [schemas](models/v3-schema-stream.md), [primary index](models/v3_primary_index.md) |
+| V3 typed rows and overflow reads | [Row roles](models/v3-row-pages.md), [typed values](models/v3-row-values.md), [overflow](models/v3-overflow-leaf.md) |
+| Offline source capture and atomic verified-stage publication | [Legacy source](models/v2-import-source.md), [v3 publication](models/v3-import-publication.md) |
+| Offline typed conversion and catalog comparison | [Offline conversion](models/v3-offline-import.md), [Catalog reader](models/v3-catalog-reader.md), [Catalog identity](models/v3-catalog-identity.md) |
+| Durable reserved page credits | [Credit transitions and redo](models/v3-durable-reserved-credits.md) |
+| Private checked row replacement and directory path copying | [Row replacement](models/v3-row-update.md) |
 | Bounded nullable BIGINT compression | [Column blocks](models/bigint-column-block.md); `src/storage/column/` |
 | Arena and PMR allocation | [Storage/foundation](models/storage-foundation.md); `src/memory/arena.cpp` |
 | Checked arithmetic, LE codec and CRC32C | [Storage/foundation](models/storage-foundation.md); `include/glifistore/core/codec.hpp` |

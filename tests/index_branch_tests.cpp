@@ -367,9 +367,9 @@ void reopened_pager_branch_routes_to_split_leaves() {
     }
 }
 
-void same_v2_owner_persists_index_and_typed_record_images() {
+void same_snapshot_owner_persists_index_and_typed_record_images() {
     const Scratch scratch;
-    const auto v2_path = scratch.directory / "records.gsdb";
+    const auto snapshot_path = scratch.directory / "records.gsdb";
     constexpr std::size_t kPageSize = kSnapshotPageBytes;
     constexpr PagedRowTree original_tree{1, 2, 1};
     const std::array<glifistore::Column, 4> schema{{{"id", SqlType::bigint, true, false},
@@ -427,7 +427,7 @@ void same_v2_owner_persists_index_and_typed_record_images() {
         take(insert_index_leaf(image(9), {key, broken[index]}));
     }
 
-    auto file = take(SnapshotFile::open(v2_path));
+    auto file = take(SnapshotFile::open(snapshot_path));
     take(file->commit(original, 1));
     const auto retained = take(find_paged_bigint_row(*file, original_tree, schema, 0));
     require(retained && std::ranges::equal(retained->values, first) &&
@@ -480,7 +480,7 @@ void same_v2_owner_persists_index_and_typed_record_images() {
     require(!repeat && repeat.error().code == ErrorCode::conflict,
             "the same WAL owner rejects a stale prepared generation");
     file.reset();
-    file = take(SnapshotFile::open(v2_path));
+    file = take(SnapshotFile::open(snapshot_path));
     const auto current = take(file->layout());
     require(current.generation == 2 && current.payload_bytes == original.size(),
             "typed records and index changes reopen under one generation");
@@ -637,7 +637,7 @@ int main() {
         fixed_key_routing_matches_unsigned_reference();
         split_matches_occupied_byte_reference();
         reopened_pager_branch_routes_to_split_leaves();
-        same_v2_owner_persists_index_and_typed_record_images();
+        same_snapshot_owner_persists_index_and_typed_record_images();
         sparse_row_replacements_match_complete_encoding();
         std::cout << "Index branch encoding, routing, split and leaf composition passed\n";
     } catch (const std::exception& error) {

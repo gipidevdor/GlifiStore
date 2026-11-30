@@ -29,7 +29,7 @@ struct PagedRowImage {
 
 struct PagedRowInsertPlan {
     PagedRowTree successor;
-    /// Owns full after-images sorted by one-based page ID for the v2 page writer.
+    /// Owns full after-images sorted by one-based page ID for the legacy page writer.
     std::vector<PagedRowImage> images;
 };
 
@@ -38,7 +38,7 @@ struct PagedRowInsertPlan {
 
 [[nodiscard]] Result<std::uint64_t> pack_paged_row_locator(storage::PageId page, std::uint16_t slot);
 
-/// Borrows an externally serialized v2 owner and its row schema and returns an owning row.
+/// Borrows an externally serialized legacy owner and its row schema and returns an owning row.
 [[nodiscard]] Result<std::optional<Row>> find_paged_bigint_row(const storage::SnapshotFile& file,
                                                                PagedRowTree tree,
                                                                std::span<const Column> columns,

@@ -1,4 +1,4 @@
-#include "storage/v3/wire.hpp"
+#include "storage/paged/wire.hpp"
 
 #include "glifistore/core/codec.hpp"
 #include "storage/snapshot_checksum.hpp"
@@ -7,7 +7,7 @@
 #include <string_view>
 #include <utility>
 
-namespace glifistore::storage::v3 {
+namespace glifistore::storage::paged {
 namespace {
 
 constexpr std::string_view kMainMagic = "GLIFR003";
@@ -135,41 +135,41 @@ void put_ref(std::span<std::byte, Extent> bytes, PageRef ref) noexcept {
 
 Result<std::uint64_t> page_offset(std::uint64_t id) {
     if (id == 0) {
-        return std::unexpected(Error{ErrorCode::invalid_argument, "invalid v3 page ID"});
+        return std::unexpected(Error{ErrorCode::invalid_argument, "invalid paged page ID"});
     }
     if (id > kMaxPageId) {
-        return std::unexpected(Error{ErrorCode::limit, "v3 page extent exceeds signed file offsets"});
+        return std::unexpected(Error{ErrorCode::limit, "paged page extent exceeds signed file offsets"});
     }
     return kDataOffset + (id - 1) * kPageBytes;
 }
 
 Result<std::uint64_t> main_extent(std::uint64_t high_water) {
     if (high_water > kMaxPageId) {
-        return std::unexpected(Error{ErrorCode::limit, "v3 main extent exceeds signed file offsets"});
+        return std::unexpected(Error{ErrorCode::limit, "paged main extent exceeds signed file offsets"});
     }
     return kDataOffset + high_water * kPageBytes;
 }
 
 Result<std::uint64_t> wal_extent(std::uint64_t frame_count) {
     if (frame_count == 0) {
-        return std::unexpected(Error{ErrorCode::invalid_argument, "a v3 WAL requires a frame"});
+        return std::unexpected(Error{ErrorCode::invalid_argument, "a paged WAL requires a frame"});
     }
     if (frame_count > kMaxWalFrames) {
-        return std::unexpected(Error{ErrorCode::limit, "v3 WAL extent exceeds signed file offsets"});
+        return std::unexpected(Error{ErrorCode::limit, "paged WAL extent exceeds signed file offsets"});
     }
     return kWalHeaderBytes + frame_count * kWalFrameBytes + kWalFooterBytes;
 }
 
 Result<std::uint64_t> wal_frame_offset(std::uint64_t ordinal) {
     if (ordinal >= kMaxWalFrames) {
-        return std::unexpected(Error{ErrorCode::limit, "v3 WAL frame exceeds signed file offsets"});
+        return std::unexpected(Error{ErrorCode::limit, "paged WAL frame exceeds signed file offsets"});
     }
     return kWalHeaderBytes + ordinal * kWalFrameBytes;
 }
 
 Result<PageImage> encode_anchor(const Anchor& anchor) {
     if (!valid_anchor(anchor)) {
-        return std::unexpected(Error{ErrorCode::invalid_argument, "invalid v3 anchor descriptor"});
+        return std::unexpected(Error{ErrorCode::invalid_argument, "invalid paged anchor descriptor"});
     }
     PageImage bytes{};
     const auto out = std::span{bytes};
@@ -187,7 +187,7 @@ Result<PageImage> encode_anchor(const Anchor& anchor) {
 
 Result<Anchor> decode_anchor(std::span<const std::byte> bytes) {
     if (bytes.size() != kPageBytes || !has_magic(bytes, kMainMagic)) {
-        return std::unexpected(Error{ErrorCode::corruption, "invalid v3 anchor extent or magic"});
+        return std::unexpected(Error{ErrorCode::corruption, "invalid paged anchor extent or magic"});
     }
     const auto in = bytes.first<kPageBytes>();
     const Anchor anchor{get<std::uint64_t, 16>(in),
@@ -197,7 +197,7 @@ Result<Anchor> decode_anchor(std::span<const std::byte> bytes) {
     if (get<std::uint32_t, 8>(in) != kFormatVersion || get<std::uint32_t, 12>(in) != kPageBytes ||
         !valid_anchor(anchor) || !detail::padding_is_zero(in.subspan<68>()) ||
         !checksum_valid(in, kAnchorCrcOffset)) {
-        return std::unexpected(Error{ErrorCode::corruption, "invalid v3 anchor descriptor"});
+        return std::unexpected(Error{ErrorCode::corruption, "invalid paged anchor descriptor"});
     }
     return anchor;
 }
@@ -205,10 +205,10 @@ Result<Anchor> decode_anchor(std::span<const std::byte> bytes) {
 Result<PageImage> encode_page(PageKind kind, PageRef ref, Identity identity,
                               std::span<const std::byte> payload) {
     if (payload.size() > kPagePayloadBytes) {
-        return std::unexpected(Error{ErrorCode::limit, "v3 page payload exceeds its extent"});
+        return std::unexpected(Error{ErrorCode::limit, "paged page payload exceeds its extent"});
     }
     if (!valid_page({kind, ref, identity, static_cast<std::uint32_t>(payload.size())})) {
-        return std::unexpected(Error{ErrorCode::invalid_argument, "invalid v3 page descriptor"});
+        return std::unexpected(Error{ErrorCode::invalid_argument, "invalid paged page descriptor"});
     }
     PageImage bytes{};
     const auto out = std::span{bytes};
@@ -225,7 +225,7 @@ Result<PageImage> encode_page(PageKind kind, PageRef ref, Identity identity,
 
 Result<PageHeader> decode_page(std::span<const std::byte> bytes) {
     if (bytes.size() != kPageBytes || !has_magic(bytes, kPageMagic)) {
-        return std::unexpected(Error{ErrorCode::corruption, "invalid v3 page extent or magic"});
+        return std::unexpected(Error{ErrorCode::corruption, "invalid paged page extent or magic"});
     }
     const auto in = bytes.first<kPageBytes>();
     const PageHeader page{static_cast<PageKind>(get<std::uint16_t, 4>(in)),
@@ -236,14 +236,14 @@ Result<PageHeader> decode_page(std::span<const std::byte> bytes) {
         !detail::padding_is_zero(in.subspan<48, 16>()) ||
         !detail::padding_is_zero(in.subspan(kPageHeaderBytes + page.payload_size)) ||
         !checksum_valid(in, kPageCrcOffset)) {
-        return std::unexpected(Error{ErrorCode::corruption, "invalid v3 page header or checksum"});
+        return std::unexpected(Error{ErrorCode::corruption, "invalid paged page header or checksum"});
     }
     return page;
 }
 
 Result<PageImage> encode_root_set(const Anchor& anchor, const RootSet& root) {
     if (!valid_root_set(anchor, root)) {
-        return std::unexpected(Error{ErrorCode::invalid_argument, "invalid v3 RootSet descriptor"});
+        return std::unexpected(Error{ErrorCode::invalid_argument, "invalid paged RootSet descriptor"});
     }
     std::array<std::byte, kMaxRootBodyBytes> body{};
     const auto out = std::span{body};
@@ -269,7 +269,7 @@ Result<RootSet> decode_root_set(std::span<const std::byte> bytes, const Anchor& 
     }
     if (page->kind != PageKind::root_set || page->ref != anchor.root || page->identity != anchor.identity ||
         page->payload_size < kRootBodyBytes) {
-        return std::unexpected(Error{ErrorCode::corruption, "v3 RootSet page does not match its anchor"});
+        return std::unexpected(Error{ErrorCode::corruption, "paged RootSet page does not match its anchor"});
     }
     const auto body = bytes.subspan(kPageHeaderBytes, page->payload_size);
     const auto fields = body.first<kRootBodyBytes>();
@@ -279,7 +279,7 @@ Result<RootSet> decode_root_set(std::span<const std::byte> bytes, const Anchor& 
     if (root.credit_count > kRootCreditLimit ||
         body.size() != kRootBodyBytes + root.credit_count * sizeof(std::uint64_t) ||
         !detail::padding_is_zero(fields.subspan<66>())) {
-        return std::unexpected(Error{ErrorCode::corruption, "invalid v3 RootSet body"});
+        return std::unexpected(Error{ErrorCode::corruption, "invalid paged RootSet body"});
     }
     auto credits = body.subspan(kRootBodyBytes);
     for (auto& credit : std::span{root.credits}.first(root.credit_count)) {
@@ -287,14 +287,14 @@ Result<RootSet> decode_root_set(std::span<const std::byte> bytes, const Anchor& 
         credits = credits.subspan(sizeof(credit));
     }
     if (!valid_root_set(anchor, root)) {
-        return std::unexpected(Error{ErrorCode::corruption, "invalid v3 RootSet references or credits"});
+        return std::unexpected(Error{ErrorCode::corruption, "invalid paged RootSet references or credits"});
     }
     return root;
 }
 
 Result<WalHeaderImage> encode_wal_header(const WalHeader& header) {
     if (!valid_wal_header(header)) {
-        return std::unexpected(Error{ErrorCode::invalid_argument, "invalid v3 WAL descriptor"});
+        return std::unexpected(Error{ErrorCode::invalid_argument, "invalid paged WAL descriptor"});
     }
     WalHeaderImage bytes{};
     const auto out = std::span{bytes};
@@ -316,7 +316,7 @@ Result<WalHeaderImage> encode_wal_header(const WalHeader& header) {
 
 Result<WalHeader> decode_wal_header(std::span<const std::byte> bytes) {
     if (bytes.size() != kWalHeaderBytes || !has_magic(bytes, kWalMagic)) {
-        return std::unexpected(Error{ErrorCode::corruption, "invalid v3 WAL header extent or magic"});
+        return std::unexpected(Error{ErrorCode::corruption, "invalid paged WAL header extent or magic"});
     }
     const auto in = bytes.first<kWalHeaderBytes>();
     const Identity identity{get<std::uint64_t, 88>(in), get<std::uint64_t, 96>(in)};
@@ -327,7 +327,7 @@ Result<WalHeader> decode_wal_header(std::span<const std::byte> bytes) {
     if (get<std::uint32_t, 8>(in) != kFormatVersion || get<std::uint32_t, 12>(in) != kPageBytes ||
         !valid_wal_header(header) || !detail::padding_is_zero(in.subspan<108>()) ||
         !checksum_valid(in, kWalHeaderCrcOffset)) {
-        return std::unexpected(Error{ErrorCode::corruption, "invalid v3 WAL descriptor"});
+        return std::unexpected(Error{ErrorCode::corruption, "invalid paged WAL descriptor"});
     }
     return header;
 }
@@ -338,7 +338,8 @@ Result<WalFrameImage> encode_wal_frame(std::span<const std::byte> image, const A
         return std::unexpected(page.error());
     }
     if (!frame_matches_target(*page, target)) {
-        return std::unexpected(Error{ErrorCode::invalid_argument, "v3 WAL image does not match the target"});
+        return std::unexpected(
+            Error{ErrorCode::invalid_argument, "paged WAL image does not match the target"});
     }
     return encode_prepared_wal_frame(image.first<kPageBytes>(), page->ref);
 }
@@ -356,11 +357,11 @@ WalFrameImage encode_prepared_wal_frame(std::span<const std::byte, kPageBytes> i
 
 Result<PageHeader> decode_wal_frame(std::span<const std::byte> bytes, const Anchor& target) {
     if (bytes.size() != kWalFrameBytes) {
-        return std::unexpected(Error{ErrorCode::corruption, "invalid v3 WAL frame extent"});
+        return std::unexpected(Error{ErrorCode::corruption, "invalid paged WAL frame extent"});
     }
     const auto in = bytes.first<kWalFrameBytes>();
     if (get<std::uint32_t, 20>(in) != 0 || !checksum_valid(in, kWalFrameCrcOffset)) {
-        return std::unexpected(Error{ErrorCode::corruption, "invalid v3 WAL frame prefix or checksum"});
+        return std::unexpected(Error{ErrorCode::corruption, "invalid paged WAL frame prefix or checksum"});
     }
     auto page = decode_page(in.subspan<kWalFramePrefixBytes>());
     if (!page) {
@@ -368,14 +369,14 @@ Result<PageHeader> decode_wal_frame(std::span<const std::byte> bytes, const Anch
     }
     if (get_ref<0>(in) != page->ref || !frame_matches_target(*page, target)) {
         return std::unexpected(
-            Error{ErrorCode::corruption, "v3 WAL frame does not match its after-image or target"});
+            Error{ErrorCode::corruption, "paged WAL frame does not match its after-image or target"});
     }
     return page;
 }
 
 Result<WalFooterImage> encode_wal_footer(const WalFooter& footer) {
     if (footer.generation == 0 || !valid_frame_count(footer.frame_count)) {
-        return std::unexpected(Error{ErrorCode::invalid_argument, "invalid v3 WAL footer"});
+        return std::unexpected(Error{ErrorCode::invalid_argument, "invalid paged WAL footer"});
     }
     WalFooterImage bytes{};
     const auto out = std::span{bytes};
@@ -389,15 +390,15 @@ Result<WalFooterImage> encode_wal_footer(const WalFooter& footer) {
 
 Result<WalFooter> decode_wal_footer(std::span<const std::byte> bytes) {
     if (bytes.size() != kWalFooterBytes || !has_magic(bytes, kFooterMagic)) {
-        return std::unexpected(Error{ErrorCode::corruption, "invalid v3 WAL footer extent or magic"});
+        return std::unexpected(Error{ErrorCode::corruption, "invalid paged WAL footer extent or magic"});
     }
     const auto in = bytes.first<kWalFooterBytes>();
     const WalFooter footer{get<std::uint64_t, 8>(in), get<std::uint64_t, 16>(in), get<std::uint32_t, 24>(in)};
     if (footer.generation == 0 || !valid_frame_count(footer.frame_count) ||
         !checksum_valid(in, kWalFooterCrcOffset)) {
-        return std::unexpected(Error{ErrorCode::corruption, "invalid v3 WAL footer"});
+        return std::unexpected(Error{ErrorCode::corruption, "invalid paged WAL footer"});
     }
     return footer;
 }
 
-} // namespace glifistore::storage::v3
+} // namespace glifistore::storage::paged
