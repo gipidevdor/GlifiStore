@@ -1,7 +1,8 @@
 # GitHub language statistics and documentation publication
 
-GitHub Pages publishes the current README and public C++ headers at
-<https://gipidevdor.github.io/GlifiStore/>. The design documents, specifications,
+GitHub Pages publishes the product site at
+<https://gipidevdor.github.io/GlifiStore/> and the current README and public C++
+headers under `/api/`. The design documents, specifications,
 roadmap and verification records are linked to their source revision on GitHub.
 They describe the relational HTAP prototype; the former key-value documentation
 and its evidence do not describe this implementation.
@@ -17,6 +18,11 @@ cmake -P scripts/build-pages.cmake
 The local preview is `build/pages/index.html`. The generator removes its previous
 output before rebuilding, so deleted public APIs cannot survive a later build.
 It does not build the database or establish that a documented API is correct.
+
+The generated API copy uses a plain-text `GlifiStore` heading. Doxygen also uses
+that heading as a navigation-tree label, so it must not inherit the README
+wordmark image. The source README keeps its wordmark; the generated title and
+sidebar use text. The navigation tree remains enabled.
 
 The `pages.yml` workflow builds on pushes to `main`, pull requests and manual
 dispatch. Only `main` can deploy, using the `github-pages` environment and Pages

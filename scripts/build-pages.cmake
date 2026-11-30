@@ -28,6 +28,8 @@ endif()
 # Resolve repository-relative README links against the exact published revision.
 # Design documents and evidence stay in GitHub, preserving their relative links.
 file(READ "${ROOT}/README.md" MAINPAGE)
+# Doxygen reuses the first H1 in navigation labels; an image here overlaps the tree.
+string(REGEX REPLACE "^[ \t\r\n]*#[ \t]+[^\r\n]*" "# GlifiStore" MAINPAGE "${MAINPAGE}")
 string(REGEX REPLACE "\\]\\(([A-Za-z0-9_.-][A-Za-z0-9_./-]*)\\)"
     "](${REPOSITORY}/blob/${SOURCE_REF}/\\1)" MAINPAGE "${MAINPAGE}")
 string(REPLACE "src=\"docs/assets/" "src=\"../assets/" MAINPAGE "${MAINPAGE}")
