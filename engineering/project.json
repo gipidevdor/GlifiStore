@@ -98,7 +98,7 @@
       "authority": ["docs/adr/0023-multipage-paged-commits.md", "docs/spec/models/multipage-paged-commits.md", "docs/spec/client-semantics-v1.md", "docs/spec/storage-v2.md"],
       "implementation": ["src/catalog/paged_catalog.cpp", "src/catalog/paged_row_replacements.cpp", "src/storage/record/row_record_page.cpp", "src/core/database.cpp", "CMakeLists.txt"],
       "tests": ["tests/catalog_tests.cpp", "tests/index_branch_tests.cpp", "tests/engine_tests.cpp", "tests/fault_tests.cpp"],
-      "evidence": ["GFS-EVID-PAGED-SPARSE-COMMIT-20261130"],
+      "evidence": ["GFS-EVID-PAGED-SPARSE-COMMIT-20261130", "GFS-EVID-REFERENCE-PAIRED-20261130"],
       "verification_scope": "Canonical multiple-page placement and exact leaf bindings, ordinary and three-page compatibility, sparse images equal to full encoding, root movement and pinned SQL visibility, exact native metadata and record page writes and deterministic old/target WAL recovery.",
       "residual_risk": "One leaf and up to eight record pages. Sparse admission requires stable primary keys, order, count, schema and encoded row extents. Structural sparse updates, multi-level durable roots, page reuse, lazy open and physical power-loss qualification remain open."
     },
@@ -208,7 +208,7 @@
       "authority": ["docs/spec/capacity-performance-targets.md", "docs/adr/0010-capacity-performance-target.md", "docs/roadmap.md"],
       "implementation": [],
       "tests": [],
-      "evidence": [],
+      "evidence": ["GFS-EVID-REFERENCE-PAIRED-20261130"],
       "residual_risk": "Current whole-catalog row/cell/text/snapshot limits remain below reference engine; paged ownership, overflow values, streaming execution and complete fair workload acceptance remain open."
     },
     {
@@ -229,7 +229,7 @@
       "authority": ["docs/spec/models/reference-comparison.md", "docs/development/reference-comparison.md"],
       "implementation": ["benchmarks/sqlite_comparison.cpp", "cmake/SQLiteComparison.cmake"],
       "tests": ["benchmarks/sqlite_comparison.cpp", "cmake/SQLiteComparison.cmake"],
-      "evidence": ["GFS-EVID-REFERENCE-20261129", "GFS-EVID-FIXED-POINT-20261129", "GFS-EVID-APPEND-SYNC-20261129", "GFS-EVID-ROW-BLOCKS-20261129"],
+      "evidence": ["GFS-EVID-REFERENCE-20261129", "GFS-EVID-FIXED-POINT-20261129", "GFS-EVID-APPEND-SYNC-20261129", "GFS-EVID-ROW-BLOCKS-20261129", "GFS-EVID-REFERENCE-PAIRED-20261130"],
       "verification_scope": "Paired memory/file integer oracles, invalid arguments, setup rejection, scratch ownership, installed-package isolation and optimized raw samples at 1000/10000 rows on one macOS host. The paired point workload separately times statement prepare, commit and reference engine checkpoint, and checks every row after reopen. The append and sync campaign compares the same tool before and after the changes, with bulk inserts and staged point commits on file and the memory insertion control.",
       "residual_risk": "Initial bounded bulk insert and aggregate latency cases only; no full SQL, capacity, memory, concurrency, tail-latency or physical durability equivalence is established."
     },
@@ -658,6 +658,15 @@
   ],
   "evidence": [
     {
+      "id": "GFS-EVID-REFERENCE-PAIRED-20261130",
+      "path": "engineering/evidence/native-reference-paired-local-2026-11-30/README.md",
+      "platform": "macOS 27.2.1 (26B131) arm64, Apple M4, APFS, Apple Clang 21.0.0, C++23",
+      "command": "Native Release paired bulk and point runs plus exact verification and paged-probe replay",
+      "scope": "local",
+      "result": "passed",
+      "note": "Source 0d7c5285f4c79ed12c1c2216e08e3dd48d54d3a6 produced 126 verified samples in seven fixtures. At 50000 rows the file aggregate was 1.550 vs 2.293 ms, bulk file insert 40.877 vs 27.966 ms, and point commit with checkpoint 14.980 vs 10.966 ms. The separately verified opt-in paged fixture covered 512 rows."
+    },
+    {
       "id": "GFS-EVID-NATIVE-CODE-QUALITY-20261130",
       "path": "engineering/evidence/native-code-quality-local-2026-11-30/README.md",
       "platform": "macOS 27.2.1 (26B131) arm64, Apple M4, Apple Clang 21.0.0, SDK 27.2, C++23",
@@ -709,7 +718,7 @@
       "command": "Matched native Release SELECT and column runs, paired Metal threshold modes and CPU controls, Debug ASan/UBSan, Metal API validation and installed consumer",
       "scope": "local",
       "result": "passed",
-      "note": "All measured outputs matched independent rows, masks or counts. Direct BIGINT pagination and grouped seven-bit partial selection improved their matched CPU fixtures. Four-threshold Metal reduced warm batch latency while cold setup and prebuilt CPU indexes favored CPU placement. All 52 native sanitizer tests passed."
+      "note": "All measured outputs matched independent rows, masks or counts. Direct BIGINT pagination and grouped seven-bit partial selection improved their matched CPU fixtures. Four-threshold Metal reduced warm batch latency while cold setup and prebuilt CPU indexes favored CPU placement. All 52 native sanitizer tests passed. Raw observations are archived at published e5c398e4c01c0708f2ace8dc78f9c85cf55521b8."
     },
     {
       "id": "GFS-EVID-METAL-FUSED-COUNT-20261130",

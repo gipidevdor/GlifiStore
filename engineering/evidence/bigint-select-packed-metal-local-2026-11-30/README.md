@@ -29,7 +29,7 @@ validity masking and a scalar tail. All 504 matched codec pairs produced the
 same digests. Partial-range medians for the tested 17-, 32-, 63- and 64-bit widths
 were within 0.5% of the reference. SQL page process-RSS medians differed by
 16 KiB. These fixtures time specific query or codec work on one machine.
-[SQL samples](sql-select.csv) · [Codec samples](column-block.csv)
+[SQL samples](https://github.com/gipidevdor/GlifiStore/blob/e5c398e4c01c0708f2ace8dc78f9c85cf55521b8/engineering/evidence/bigint-select-packed-metal-local-2026-11-30/sql-select.csv) · [Codec samples](https://github.com/gipidevdor/GlifiStore/blob/e5c398e4c01c0708f2ace8dc78f9c85cf55521b8/engineering/evidence/bigint-select-packed-metal-local-2026-11-30/column-block.csv)
 
 ## GPU count placement
 
@@ -54,7 +54,7 @@ and 51.2 µs. The measurements support use with an open context and short series
 of large independent threshold batches. SQL dispatch stays on the CPU. The
 four-threshold mode remains an explicit experiment while typed SQL batches,
 statement charging and ownership integration remain open.
-[Metal samples](metal-tiling.jsonl) · [Full summary](performance-summary.json)
+[Metal samples](https://github.com/gipidevdor/GlifiStore/blob/e5c398e4c01c0708f2ace8dc78f9c85cf55521b8/engineering/evidence/bigint-select-packed-metal-local-2026-11-30/metal-tiling.jsonl) · [Full summary](https://github.com/gipidevdor/GlifiStore/blob/e5c398e4c01c0708f2ace8dc78f9c85cf55521b8/engineering/evidence/bigint-select-packed-metal-local-2026-11-30/performance-summary.json)
 
 ## Reproduction
 
