@@ -29,7 +29,9 @@ class DarwinFile {
     DarwinFile() = default;
 
     ~DarwinFile() {
-        close();
+        if (descriptor_ >= 0) {
+            ::close(descriptor_);
+        }
     }
 
     DarwinFile(const DarwinFile&) = delete;
@@ -114,7 +116,7 @@ class DarwinFile {
         }
         if (::flock(descriptor_, LOCK_EX | LOCK_NB) != 0) {
             const int native_code = errno;
-            if (native_code == EWOULDBLOCK || native_code == EAGAIN) {
+            if (native_code == EWOULDBLOCK) {
                 return std::unexpected(Error{ErrorCode::busy, "database is already open"});
             }
             return std::unexpected(io_error("lock database", native_code));
@@ -220,13 +222,6 @@ class DarwinFile {
     }
 
   private:
-    void close() {
-        if (descriptor_ >= 0) {
-            ::close(descriptor_);
-            descriptor_ = -1;
-        }
-    }
-
     int descriptor_ = -1;
 };
 

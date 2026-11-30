@@ -1,0 +1,3 @@
+142-cd /Users/gpicchiarelli/Documents/GlifiStore/build && /Users/gpicchiarelli/Documents/GlifiStore/build/glifistore_cpp23_policy /Users/gpicchiarelli/Documents/GlifiStore && /opt/homebrew/bin/cmake -E touch /Users/gpicchiarelli/Documents/GlifiStore/build/verification/cpp23-policy.stamp
+143:src/catalog/legacy_import_source.cpp:6: platform-backend-include: private platform headers may be included only inside src/platform; the VFS may include its selector
+144-ninja: build stopped: subcommand failed.

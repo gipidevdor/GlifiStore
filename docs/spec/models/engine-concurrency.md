@@ -74,8 +74,8 @@ Orthogonal modes are:
 | Persistence | `Memory` or `File`, fixed by `open` | Exact path `:memory:` selects an independent memory database; other nonempty paths delegate to snapshot storage |
 | Requested participants | `0..16`, fixed by options | Zero is an initial selection policy, not a dynamic workload controller |
 | Resolved participants `w` | `1..16`, fixed after open | Zero resolves to `clamp(hardware_concurrency(), 1, 8)`; explicit `1..16` is retained |
-| Executor presence | Absent or owned executor | Created lazily for eligible consolidation, SELECT work or snapshot page discovery |
-| Optional batch schedules | Independent flags and positive thresholds, fixed by `open` | SELECT materialization and counts, catalog-wide scheduling, consolidation ranges and snapshot page discovery share one executor and transaction authority. |
+| Executor presence | Absent or owned executor | Created lazily for eligible consolidation, SELECT work or snapshot preparation |
+| Batch schedules | Independent flags and positive thresholds, fixed by `open` | SELECT materialization and counts, catalog-wide scheduling, consolidation ranges, snapshot page discovery and snapshot CRC32C share one executor and transaction authority. |
 
 The `.gsdb` suffix is a filename convention, not a state discriminator or a
 substitute for storage-format validation.
@@ -496,7 +496,7 @@ Creation starts in `Empty`. Transient private layout states are `Materializing`,
 | INSERT | Append checked rows to delta and validate the combined base and delta through borrowed rows before installing the candidate |
 | UPDATE | Detach affected [delta blocks](delta-row-ownership.md) for a row-only table or materialize a table with a base. Evaluate assignments against each original row and stage the coerced values before replacing its cells. Install the validated delta according to the [mutation ownership model](borrowed-select-input.md#private-mutation-input-i) |
 | DELETE | Borrow base and delta for predicate evaluation, copy surviving rows in order, then install the private row delta. A delta-only zero-match delete retains its existing row owner and write observation. |
-| SELECT | Borrow the checked base and delta through logical ordinals. Eligible opt-ins materialize rows or count matching cells across separate ranges. Returned values own storage. |
+| SELECT | Borrow the checked base and delta through logical ordinals. Eligible parallel schedules materialize rows or count matching cells across separate ranges. Returned values own storage. |
 | Consolidate with ROW intent or empty delta | Skip that table |
 | Consolidate eligible non-ROW table | Build a new private column segment from existing base rows followed by delta rows, then install it and clear delta |
 
@@ -512,7 +512,7 @@ Consolidation starts from a private copy of a pinned catalog. By default it
 uses a parallel batch for a table when `w > 1`, the table has multiple columns
 and it meets the configured combined row threshold, 256 by default. The
 [catalog-wide model](catalog-wide-consolidation.md) and [range model](parallel-consolidation-ranges.md)
-specify the additional opt-ins and their error outcomes. Eligible work lazily
+specify the separate schedules and their error outcomes. Eligible work lazily
 creates the executor. Executor admission `busy` falls back to serial because
 that outcome precedes every callback.
 

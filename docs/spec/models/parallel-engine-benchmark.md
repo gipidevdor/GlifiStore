@@ -16,8 +16,9 @@ owns worker lifetime and joins work before releasing borrowed call inputs.
 The two workloads are `select` and `consolidate`, each with reference and
 opt-in modes. Both modes set `max_workers = 4`. The SELECT comparison toggles
 `enable_parallel_queries` only. The consolidation comparison toggles
-`enable_catalog_wide_consolidation` only. Other engine configuration is shared
-by reference and opt-in runs.
+`enable_catalog_wide_consolidation` only. Both modes explicitly disable
+parallel count scans and range splitting to isolate these scheduling
+experiments. Other engine configuration is shared by the compared runs.
 
 ## Guarded transitions
 

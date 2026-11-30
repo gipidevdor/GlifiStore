@@ -10,13 +10,15 @@ Admitting, Running, Joining, Returned}` and `Q0 = {Unstarted}`. Data state
 includes the database owner, configured worker limit, joinable executor owner,
 batch admission state, borrowed inputs, output destinations and caller.
 
-Modes are serial, existing per-table parallel consolidation, optional batched
-consolidation across tables, optional parallel SELECT materialization, and
-optional parallel SELECT scans, consolidation ranges and snapshot page discovery.
+Modes are serial, per-table parallel consolidation, batched consolidation
+across tables, parallel SELECT materialization, parallel SELECT count scans,
+consolidation ranges, snapshot page discovery and snapshot CRC32C.
 The same `max_workers` value bounds every admitted batch, including its caller.
 Options and positive minimum-work thresholds are fixed on a successful open.
-The optional modes are disabled by default and require explicit selection by the
-application. Each threshold is measured in the documented unit of its operator.
+SELECT count scans, consolidation ranges and both snapshot modes are
+[enabled by default](default-parallel-admission.md). Catalog-wide scheduling
+and SELECT materialization require explicit selection. Each threshold is
+measured in the documented unit of its operator.
 Values above an operator's maximum workload prevent its admission.
 
 | State and guard | Transition and outcome |
@@ -29,14 +31,14 @@ Values above an operator's maximum workload prevent its admission.
 | Busy pool rejects batch | Receive `busy` before any callback begins. The operator may execute its serial path with the original inputs. |
 | Joined success or error | Consume completed outputs only on success. Release any private output on failure. No worker accesses these borrows after the call returns. |
 
-The pool is shared by SELECT, consolidation and snapshot page discovery. Pool
-initialization acquires the executor mutex. Snapshot discovery calls it from
+The pool is shared by SELECT, consolidation and snapshot preparation. Pool
+initialization acquires the executor mutex. Snapshot preparation calls it from
 under the commit mutex. Worker callbacks take neither mutex, and ordinary
 executor acquisition releases its lock before submission. A transaction retains its
 catalog and database owners through a synchronous SQL call. SELECT workers
 read immutable or thread-confined snapshot data. Consolidation workers own
-disjoint elements of a private candidate. Page discovery workers compare
-immutable payloads and store independent marks. The caller joins before using
+disjoint elements of a private candidate. Snapshot workers compare immutable
+payloads, store independent marks or calculate CRC32C partials. The caller joins before using
 any output, installing a segment, or starting native writes. The original
 writer authority determines the outcome of concurrent commits.
 

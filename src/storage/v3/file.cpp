@@ -21,10 +21,6 @@ using vfs::detail::NativeFile;
 using Anchors = std::array<std::optional<Anchor>, 2>;
 
 [[nodiscard]] Result<void> admit_owner(Limits limits) {
-    if (!vfs::detail::kDurableNewFileNames) {
-        return std::unexpected(
-            Error{ErrorCode::unsupported, "v3 requires durable no-replace file installation"});
-    }
     if (limits.main_bytes < kDataOffset || limits.main_bytes > kMaxFileOffset || limits.wal_bytes == 0 ||
         limits.wal_bytes > kMaxFileOffset) {
         return std::unexpected(Error{ErrorCode::invalid_argument, "invalid v3 file limits"});

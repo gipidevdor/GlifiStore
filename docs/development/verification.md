@@ -68,6 +68,12 @@ reopen oracles and qualification limits. Native process termination leaves the
 kernel cache running; synthetic no-space errors do not fill a filesystem.
 Production libraries contain no fault observer or observer TLS state.
 
+CTest runs the exhaustive v2 cut cases in two [isolated campaign partitions](../spec/models/fault-campaign-shards.md).
+Selecting `fault` also selects both fixtures before the supplemental witnesses.
+The no-argument fault executable runs the full sequential reference and reports
+the aggregate counters. Each campaign uses independent scratch files and one
+intentional cut child at a time.
+
 The separate [commit-cost experiment](commit-benchmark.md) is opt-in and uses
 optimized uninstrumented builds. Its samples are descriptive measurements of
 complete-snapshot costs, not release acceptance or a comparison with another engine.

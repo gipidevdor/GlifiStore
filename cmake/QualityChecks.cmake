@@ -54,7 +54,7 @@ if(BUILD_TESTING)
     get_property(native_tests DIRECTORY PROPERTY TESTS)
     set_tests_properties(${native_tests} PROPERTIES TIMEOUT 60)
     if(TEST fault)
-        set_tests_properties(fault PROPERTIES TIMEOUT 180)
+        set_tests_properties(fault ${fault_campaign_tests} PROPERTIES TIMEOUT 180)
     endif()
     add_custom_target(glifistore_quick_checks DEPENDS glifistore_darwin_scheduling_benchmark glifistore_quality_checks
         glifistore_sql_standard_baseline glifistore_assurance)
@@ -115,7 +115,7 @@ if(GLIFISTORE_COVERAGE)
         endif()
     endforeach()
     if(TEST fault)
-        set_property(TEST fault parallel_snapshot_pages APPEND PROPERTY ENVIRONMENT
+        set_property(TEST fault ${fault_campaign_tests} parallel_snapshot_pages APPEND PROPERTY ENVIRONMENT
             "LLVM_PROFILE_FILE=${profile_root}/glifistore_fault_tests/%p-%m.profraw")
     endif()
     foreach(suite IN ITEMS v3_wire v3_storage v3_fault)

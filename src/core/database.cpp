@@ -17,6 +17,7 @@
 #include <new>
 #include <optional>
 #include <span>
+#include <system_error>
 #include <thread>
 #include <utility>
 #include <variant>
@@ -506,25 +507,44 @@ detail::acquire_executor(detail::DatabaseState& database) {
 }
 
 [[nodiscard]] Result<void> detail::DatabaseState::commit_snapshot(storage::Snapshot&& next) {
-    concurrency::ParallelExecutor* workers = nullptr;
-    if (enable_parallel_snapshot_pages && max_workers > 1) {
-        const auto current_layout = file->layout();
-        if (current_layout) {
-            const auto shared_bytes = std::min(current_layout->payload_bytes, next.payload.size());
-            const auto shared_pages = shared_bytes / storage::kSnapshotPageBytes +
-                                      (shared_bytes % storage::kSnapshotPageBytes != 0 ? 1U : 0U);
-            if (shared_pages >= std::max(std::size_t{2}, parallel_thresholds.snapshot_min_shared_pages)) {
-                try {
-                    if (const auto acquired = acquire_executor(*this); acquired) {
-                        workers = *acquired;
-                    }
-                } catch (const std::bad_alloc&) {
-                    // Even constructing an executor error diagnostic can run out of memory.
+    storage::SnapshotFile::ParallelPreparation preparation;
+    if (max_workers > 1) {
+        const auto try_executor =
+            [](detail::DatabaseState& state) noexcept -> concurrency::ParallelExecutor* {
+            try {
+                if (const auto acquired = detail::acquire_executor(state); acquired) {
+                    return *acquired;
                 }
+            } catch (const std::bad_alloc&) {
+                // Constructing a scheduling diagnostic can exhaust memory.
+            } catch (const std::system_error&) {
+                // Optional admission can fail while obtaining the pool lock.
+            }
+            return nullptr;
+        };
+        const auto payload_bytes = next.payload.size();
+        preparation.checksum =
+            enable_parallel_snapshot_checksum &&
+            payload_bytes >= std::max(std::size_t{2}, parallel_thresholds.snapshot_checksum_min_bytes);
+        if (enable_parallel_snapshot_pages) {
+            if (const auto layout = file->layout(); layout) {
+                const auto shared_bytes = std::min(layout->payload_bytes, payload_bytes);
+                const auto shared_pages = shared_bytes / storage::kSnapshotPageBytes +
+                                          (shared_bytes % storage::kSnapshotPageBytes != 0 ? 1U : 0U);
+                preparation.compare_pages =
+                    shared_pages >= std::max(std::size_t{2}, parallel_thresholds.snapshot_min_shared_pages);
             }
         }
+        if (preparation.compare_pages || preparation.checksum) {
+            preparation.executor = try_executor(*this);
+        }
+        if (enable_parallel_wal_frames) {
+            preparation.minimum_wal_frames = parallel_thresholds.snapshot_wal_min_frames;
+            preparation.database = this;
+            preparation.try_executor = try_executor;
+        }
     }
-    return file->commit_owned_with_executor(std::move(next), workers);
+    return file->commit_owned_with_executor(std::move(next), preparation);
 }
 
 [[nodiscard]] Result<Database> Database::open(const std::filesystem::path& path) {
@@ -541,7 +561,9 @@ detail::acquire_executor(detail::DatabaseState& database) {
     const auto& thresholds = options.parallel_thresholds;
     if (thresholds.select_materialization_min_rows == 0 || thresholds.select_materialization_min_cells == 0 ||
         thresholds.select_scan_min_rows == 0 || thresholds.consolidation_min_rows == 0 ||
-        thresholds.catalog_consolidation_min_cells == 0 || thresholds.snapshot_min_shared_pages == 0) {
+        thresholds.catalog_consolidation_min_cells == 0 || thresholds.snapshot_min_shared_pages == 0 ||
+        thresholds.snapshot_checksum_min_bytes == 0 || thresholds.consolidation_range_min_rows == 0 ||
+        thresholds.select_projection_min_cells == 0 || thresholds.snapshot_wal_min_frames == 0) {
         return std::unexpected(Error{ErrorCode::invalid_argument, "parallel thresholds must be positive"});
     }
     auto state = std::make_shared<detail::DatabaseState>();
@@ -557,6 +579,8 @@ detail::acquire_executor(detail::DatabaseState& database) {
     state->enable_parallel_select_scans = options.enable_parallel_select_scans;
     state->enable_parallel_consolidation_ranges = options.enable_parallel_consolidation_ranges;
     state->enable_parallel_snapshot_pages = options.enable_parallel_snapshot_pages;
+    state->enable_parallel_snapshot_checksum = options.enable_parallel_snapshot_checksum;
+    state->enable_parallel_wal_frames = options.enable_parallel_wal_frames;
     state->parallel_thresholds = thresholds;
     auto catalog = std::make_shared<detail::CatalogState>();
     if (path != ":memory:") {
@@ -759,6 +783,9 @@ detail::acquire_executor(detail::DatabaseState& database) {
         }
         const auto range_cap = 1 + (database.max_workers - 1) / columns;
         const auto range_count = [&](const Plan& plan) {
+            if (plan.segment->row_count < database.parallel_thresholds.consolidation_range_min_rows) {
+                return std::size_t{1};
+            }
             return std::clamp(plan.segment->row_count / database.parallel_thresholds.consolidation_min_rows,
                               std::size_t{1}, range_cap);
         };

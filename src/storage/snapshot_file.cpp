@@ -11,6 +11,7 @@
 #include <cassert>
 #include <cstring>
 #include <limits>
+#include <memory>
 #include <new>
 #include <optional>
 #include <random>
@@ -31,6 +32,8 @@ constexpr std::size_t kMaxFixedPatchPages = 2 * kMaxFixedPatches;
 constexpr std::size_t kWalHeaderBytes = 128;
 constexpr std::size_t kFrameHeaderBytes = 16;
 constexpr std::size_t kFrameBytes = kFrameHeaderBytes + kPageBytes;
+constexpr std::size_t kWalFramesPerWindow = 64;
+constexpr std::size_t kMinimumParallelWalWindow = 8;
 constexpr std::size_t kReplayFramesPerRead = 4;
 constexpr std::size_t kWalFooterBytes = 32;
 constexpr std::uint64_t kMaxWalBytes = kWalHeaderBytes + kMaxPages * kFrameBytes + kWalFooterBytes;
@@ -241,12 +244,37 @@ struct PageImages {
     }
 };
 
-std::array<std::byte, kFrameBytes> encode_frame(std::uint64_t page, std::span<const std::byte> image) {
-    std::array<std::byte, kFrameBytes> bytes{};
+using WalFrame = std::array<std::byte, kFrameBytes>;
+
+void encode_frame(WalFrame& bytes, std::uint64_t page, std::span<const std::byte> image) noexcept {
+    auto frame = std::span{bytes};
+    std::ranges::fill(frame.first<kFrameHeaderBytes>(), std::byte{});
     put_le<std::uint64_t, 0>(bytes, page);
-    std::copy(image.begin(), image.end(), bytes.begin() + kFrameHeaderBytes);
+    auto payload = frame.last<kPageBytes>();
+    std::ranges::copy(image, payload.begin());
+    std::ranges::fill(payload.subspan(image.size()), std::byte{});
     put_le<std::uint32_t, 8>(bytes, storage_crc32c(bytes));
-    return bytes;
+}
+
+bool prepare_wal_window(concurrency::ParallelExecutor& executor, std::span<const std::uint64_t> pages,
+                        PageImages images, std::size_t first, std::span<WalFrame> frames) {
+    const glifistore::detail::WorkRanges ranges{frames.size(),
+                                                std::min(frames.size(), executor.worker_count())};
+    try {
+        return executor
+            .parallel_for(ranges.count,
+                          [&](std::size_t task) noexcept {
+                              const auto [begin, end] = ranges.range(task);
+                              for (auto index = begin; index < end; ++index) {
+                                  const auto page = pages[first + index];
+                                  encode_frame(frames[index], page, images.get(first + index, page));
+                              }
+                          })
+            .has_value();
+    } catch (const std::bad_alloc&) {
+        // The executor may exhaust memory while constructing an error diagnostic.
+        return false;
+    }
 }
 
 std::uint32_t replacement_crc_difference(std::span<const std::byte> before, std::span<const std::byte> after,
@@ -270,13 +298,14 @@ struct SnapshotFile::Impl {
     bool poisoned = false;
 
     [[nodiscard]] Result<void> admit_commit(std::size_t size, std::uint64_t next_generation) const;
-    [[nodiscard]] Result<void> commit_snapshot(Snapshot& next, concurrency::ParallelExecutor* executor);
+    [[nodiscard]] Result<void> commit_snapshot(Snapshot& next, ParallelPreparation preparation);
     [[nodiscard]] Result<void> commit_patches(std::span<const SnapshotPatch> patches,
                                               std::uint64_t next_generation);
     [[nodiscard]] Result<void> commit_after_images(std::span<const SnapshotPageUpdate> updates,
                                                    std::uint64_t next_generation);
     [[nodiscard]] Result<void> commit_pages(const Header& target, std::span<const std::uint64_t> pages,
-                                            PageImages images);
+                                            PageImages images,
+                                            concurrency::ParallelExecutor* frame_executor = nullptr);
 
     [[nodiscard]] Result<void> clear_wal() {
         if (auto resized = wal.resize(0); !resized) {
@@ -668,8 +697,18 @@ SnapshotFile::~SnapshotFile() = default;
 
 [[nodiscard]] Result<void> SnapshotFile::Impl::commit_pages(const Header& target,
                                                             std::span<const std::uint64_t> pages,
-                                                            PageImages images) {
+                                                            PageImages images,
+                                                            concurrency::ParallelExecutor* frame_executor) {
     try {
+        const auto capacity = std::min(pages.size(), kWalFramesPerWindow);
+        std::unique_ptr<WalFrame[]> scratch;
+        if (frame_executor) {
+            try {
+                scratch = std::make_unique_for_overwrite<WalFrame[]>(capacity);
+            } catch (const std::bad_alloc&) {
+                frame_executor = nullptr;
+            }
+        }
         WalDescriptor transaction{header, target, pages.size(), 0};
         const auto wal_header = encode_wal_header(transaction);
         transaction.header_crc = get_le<std::uint32_t, 80>(wal_header);
@@ -684,12 +723,29 @@ SnapshotFile::~SnapshotFile() = default;
                 return written;
             }
             std::uint64_t offset = kWalHeaderBytes;
-            for (std::size_t index = 0; index < pages.size(); ++index) {
-                const auto frame = encode_frame(pages[index], images.get(index, pages[index]));
-                if (auto written = wal.write(offset, frame); !written) {
-                    return written;
+            WalFrame serial_frame;
+            for (std::size_t first = 0; first < pages.size();) {
+                const auto count = frame_executor ? std::min(capacity, pages.size() - first) : 1;
+                const bool prepared = frame_executor && count >= kMinimumParallelWalWindow &&
+                                      prepare_wal_window(*frame_executor, pages, images, first,
+                                                         std::span{scratch.get(), count});
+                if (!prepared) {
+                    frame_executor = nullptr;
                 }
-                offset += kFrameBytes;
+                for (std::size_t index = 0; index < count; ++index) {
+                    const WalFrame* frame = &serial_frame;
+                    if (prepared) {
+                        frame = &scratch[index];
+                    } else {
+                        const auto page = pages[first + index];
+                        encode_frame(serial_frame, page, images.get(first + index, page));
+                    }
+                    if (auto written = wal.write(offset, *frame); !written) {
+                        return written;
+                    }
+                    offset += kFrameBytes;
+                }
+                first += count;
             }
             if (auto written = wal.write(offset, footer); !written) {
                 return written;
@@ -714,33 +770,62 @@ SnapshotFile::~SnapshotFile() = default;
 }
 
 [[nodiscard]] Result<void> SnapshotFile::Impl::commit_snapshot(Snapshot& next,
-                                                               concurrency::ParallelExecutor* executor) {
+                                                               ParallelPreparation preparation) {
     try {
+        const std::span<const std::byte> payload = next.payload;
+        const std::span<const std::byte> previous = snapshot.payload;
         std::vector<std::uint64_t> pages;
         const auto old_pages = page_count(header.length);
-        const auto new_pages = page_count(next.payload.size());
+        const auto new_pages = page_count(payload.size());
         const auto shared = std::min(old_pages, new_pages);
-        const auto changed = [&](std::uint64_t page) noexcept {
-            return !same_page_image(logical_page(next.payload, page), logical_page(snapshot.payload, page));
+        const auto changed = [payload, previous](std::uint64_t page) noexcept {
+            return !same_page_image(logical_page(payload, page), logical_page(previous, page));
         };
         std::array<std::uint8_t, kMaxPages> marks;
         bool compared = false;
-        if (executor) {
+        std::optional<std::uint32_t> payload_checksum;
+        if (auto* executor = preparation.executor;
+            executor && (preparation.compare_pages || preparation.checksum)) {
+            std::array<std::uint32_t, 16> partials;
+            const auto workers = executor->worker_count();
             const auto shared_pages = static_cast<std::size_t>(shared);
-            const glifistore::detail::WorkRanges ranges{shared_pages,
-                                                        std::min(shared_pages, executor->worker_count())};
+            const glifistore::detail::WorkRanges page_ranges{
+                shared_pages, preparation.compare_pages ? std::min(shared_pages, workers) : 0};
+            const glifistore::detail::WorkRanges byte_ranges{
+                payload.size(),
+                preparation.checksum ? std::min({payload.size(), workers, partials.size()}) : 0};
+            const auto prepare_range = [&](std::size_t task) noexcept {
+                if (task < page_ranges.count) {
+                    const auto range = page_ranges.range(task);
+                    for (auto page = range.begin; page < range.end; ++page) {
+                        marks[page] = changed(page);
+                    }
+                }
+                if (task < byte_ranges.count) {
+                    const auto range = byte_ranges.range(task);
+                    partials[task] = storage_crc32c(payload.subspan(range.begin, range.end - range.begin));
+                }
+            };
+            bool completed = false;
             try {
-                compared = executor
-                               ->parallel_for(ranges.count,
-                                              [&](std::size_t task) noexcept {
-                                                  const auto range = ranges.range(task);
-                                                  for (auto page = range.begin; page < range.end; ++page) {
-                                                      marks[page] = changed(page);
-                                                  }
-                                              })
-                               .has_value();
+                completed =
+                    executor->parallel_for(std::max(page_ranges.count, byte_ranges.count), prepare_range)
+                        .has_value();
             } catch (const std::bad_alloc&) {
-                // Serial discovery can proceed if the executor cannot report an error.
+                // Serial preparation can proceed if the executor cannot report an error.
+            }
+            if (completed) {
+                compared = page_ranges.count != 0;
+                if (byte_ranges.count != 0) {
+                    std::uint32_t folded = 0;
+                    // For complemented Castagnoli CRCs, C(A || B) = Z(|B|, C(A)) XOR C(B).
+                    for (std::size_t task = 0; task < byte_ranges.count; ++task) {
+                        const auto range = byte_ranges.range(task);
+                        folded = detail::storage_crc32c_advance_zeroes(folded, range.end - range.begin) ^
+                                 partials[task];
+                    }
+                    payload_checksum = folded;
+                }
             }
         }
         for (std::uint64_t page = 0; page < shared; ++page) {
@@ -752,9 +837,18 @@ SnapshotFile::~SnapshotFile() = default;
         for (auto page = shared; page < new_pages; ++page) {
             pages.push_back(page);
         }
-        const Header target{next.generation, next.payload.size(), storage_crc32c(next.payload),
+        const Header target{next.generation, payload.size(),
+                            payload_checksum ? *payload_checksum : storage_crc32c(payload),
                             header.identity_low, header.identity_high};
-        if (auto committed = commit_pages(target, pages, {next.payload, {}}); !committed) {
+        concurrency::ParallelExecutor* frame_executor = nullptr;
+        if (preparation.minimum_wal_frames != 0 &&
+            pages.size() >= std::max(preparation.minimum_wal_frames, kMinimumParallelWalWindow)) {
+            frame_executor = preparation.executor;
+            if (!frame_executor && preparation.database && preparation.try_executor) {
+                frame_executor = preparation.try_executor(*preparation.database);
+            }
+        }
+        if (auto committed = commit_pages(target, pages, {payload, {}}, frame_executor); !committed) {
             return committed;
         }
         snapshot = std::move(next);
@@ -901,19 +995,19 @@ SnapshotFile::Impl::commit_after_images(std::span<const SnapshotPageUpdate> upda
     } catch (const std::bad_alloc&) {
         return std::unexpected(error(ErrorCode::limit, "insufficient memory during snapshot commit"));
     }
-    return impl_->commit_snapshot(next, nullptr);
+    return impl_->commit_snapshot(next, {});
 }
 
 [[nodiscard]] Result<void> SnapshotFile::commit_owned(Snapshot&& next) {
-    return commit_owned_with_executor(std::move(next), nullptr);
+    return commit_owned_with_executor(std::move(next), {});
 }
 
 [[nodiscard]] Result<void> SnapshotFile::commit_owned_with_executor(Snapshot&& next,
-                                                                    concurrency::ParallelExecutor* executor) {
+                                                                    ParallelPreparation preparation) {
     if (auto admitted = impl_->admit_commit(next.payload.size(), next.generation); !admitted) {
         return admitted;
     }
-    return impl_->commit_snapshot(next, executor);
+    return impl_->commit_snapshot(next, preparation);
 }
 
 [[nodiscard]] Result<void> SnapshotFile::commit_fixed(std::span<const SnapshotPatch> patches,

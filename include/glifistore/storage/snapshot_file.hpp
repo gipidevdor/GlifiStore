@@ -19,7 +19,7 @@ class ParallelExecutor;
 
 namespace detail {
 struct DatabaseState;
-}
+} // namespace detail
 } // namespace glifistore
 
 namespace glifistore::storage {
@@ -90,11 +90,20 @@ class SnapshotFile {
     friend class ::glifistore::Database;
     friend struct ::glifistore::detail::DatabaseState;
 
+    struct ParallelPreparation {
+        concurrency::ParallelExecutor* executor = nullptr;
+        bool compare_pages = false;
+        bool checksum = false;
+        std::size_t minimum_wal_frames = 0;
+        ::glifistore::detail::DatabaseState* database = nullptr;
+        concurrency::ParallelExecutor* (*try_executor)(::glifistore::detail::DatabaseState&) noexcept =
+            nullptr;
+    };
+
     /// Borrow only during Database::open while the freshly opened file is unpublished.
     [[nodiscard]] const Snapshot& opened_snapshot() const noexcept;
-    /// The caller retains the file and executor owners until all comparison callbacks join.
-    [[nodiscard]] Result<void> commit_owned_with_executor(Snapshot&& next,
-                                                          concurrency::ParallelExecutor* executor);
+    /// The caller retains the file and executor owners until all preparation callbacks join.
+    [[nodiscard]] Result<void> commit_owned_with_executor(Snapshot&& next, ParallelPreparation preparation);
 
     std::unique_ptr<Impl> impl_;
 };

@@ -190,8 +190,6 @@ class NativeFile {
     return {};
 }
 
-inline constexpr bool kDurableNewFileNames = platform::kDurableNewFileNames;
-
 [[nodiscard]] inline Result<void> install_new(const std::filesystem::path& staged,
                                               const std::filesystem::path& target) {
     return platform::backend_install_new(staged, target);

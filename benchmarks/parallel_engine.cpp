@@ -123,6 +123,8 @@ char label_character(std::size_t index) {
     options.max_workers = kWorkers;
     options.enable_parallel_queries = workload.query && enabled;
     options.enable_catalog_wide_consolidation = !workload.query && enabled;
+    options.enable_parallel_select_scans = false;
+    options.enable_parallel_consolidation_ranges = false;
     auto database = Database::open(":memory:", options);
     if (!database) {
         return database;

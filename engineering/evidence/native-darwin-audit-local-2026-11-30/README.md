@@ -47,7 +47,7 @@ These shapes won all nine matched pairs for each width. The sparse
 256-row controls improved by about 4.6× in paired medians. Short controls,
 existing optimized widths and the exact signed-value oracle use the same
 probe. The benchmark times standalone checked-block selection.
-[Paired observations](split-selection-paired.csv) · [Assembly](split-selection-assembly.txt) ·
+[Paired observations](https://github.com/gipidevdor/GlifiStore/blob/af0d1fec6478f5060110a758b9dbb62a63622e45/engineering/evidence/native-darwin-audit-local-2026-11-30/split-selection-paired.csv) · [Assembly](split-selection-assembly.txt) ·
 [Reproduction](split-selection-reproduction.txt)
 
 ## SQL and public value admission
@@ -56,7 +56,7 @@ The Pratt parser admits an infix token by kind and canonical operator before
 creating owning text. A 256 KiB nonoperator after a 127-unary prefix retains
 its exact diagnostic and falls from 2,025 to 78 µs. A valid 128-row INSERT
 parse falls from 107.65 to 101.41 µs. Compact SELECT and TEXT controls are
-near parity. [Parser observations](sql-pratt-paired.csv) · [Reproduction](sql-pratt-reproduction.txt)
+near parity. [Parser observations](https://github.com/gipidevdor/GlifiStore/blob/af0d1fec6478f5060110a758b9dbb62a63622e45/engineering/evidence/native-darwin-audit-local-2026-11-30/sql-pratt-paired.csv) · [Reproduction](sql-pratt-reproduction.txt)
 
 An oversized sparse INSERT now reaches the cell budget check before
 materializing a row vector for each VALUES tuple. The regression exercises
@@ -69,7 +69,7 @@ prior private writes. [INSERT witness](sql-insert-shape-sanitizers.log) ·
 DECIMAL parsing checks the coefficient ceiling before the multiply and add.
 The long valid control falls from 32.50 to 30.51 ns
 with eight favorable pairs. The overflow control's paired ratio is 0.982×.
-[Paired observations](core-decimal-paired.csv) · [Reproduction](core-decimal-reproduction.txt)
+[Paired observations](https://github.com/gipidevdor/GlifiStore/blob/af0d1fec6478f5060110a758b9dbb62a63622e45/engineering/evidence/native-darwin-audit-local-2026-11-30/core-decimal-paired.csv) · [Reproduction](core-decimal-reproduction.txt)
 
 ## Integrated verification
 

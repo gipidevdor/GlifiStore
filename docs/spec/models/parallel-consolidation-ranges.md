@@ -13,20 +13,22 @@ remains a nonempty delta on a `COLUMN` or `HYBRID` table. A capture with no
 eligible table completes without a candidate or commit.
 
 Per-table and catalog-wide scheduling select the scope of each batch. Range
-splitting is an independent opt-in within either scope. A worker count of one
+splitting is enabled by default within either scope. A worker count of one
 uses the serial per-table schedule. Without range splitting, each admitted job
 owns a complete output column. The per-table row admission threshold and the
 catalog-wide cell admission threshold are positive database options. Catalog
 wide scheduling still requires the total eligible cell count to reach its
-threshold before it can build a parallel batch.
+threshold before it can build a parallel batch. A split also requires the
+table to reach `consolidation_range_min_rows`. This separate threshold
+defaults to 32,768 total rows and preserves the whole-column admission guard.
 
 ## Guarded transitions
 
 | From | Guard and action | Outcome and successor |
 | --- | --- | --- |
 | `Capture` | Pin a snapshot, prepare a private catalog and record the existing dependencies when eligible work exists. | `Plan`, no-op `Complete`, or existing capture/preparation failure. |
-| `Plan` | Validate each eligible table's combined row count and prepare its destination segment. Check the eligible cell count in catalog-wide mode. | `PrepareRanges` for an opted-in parallel schedule or `Transform` for whole-column jobs. |
-| `PrepareRanges` | For a column with `R` rows, `C` total columns in the planned batch, `W` workers and minimum grain `G`, choose `max(1, min(R / G, ceil(W / C)))` ranges per column. When a split is possible, acquire the executor, partition the split columns into contiguous balanced ranges, resize their outputs and prepare independent range-local BIGINT summaries before dispatch. | `Transform`, or `Rejected` on preparation failure. Executor startup `busy` or `limit` selects the whole-column builder on the caller before resizing any outputs. |
+| `Plan` | Validate each eligible table's combined row count and prepare its destination segment. Check the eligible cell count in catalog-wide mode. | `PrepareRanges` for an enabled parallel schedule or `Transform` for whole-column jobs. |
+| `PrepareRanges` | For a column with `R` rows, `C` total columns in the planned batch, `W` workers and minimum grain `G`, use one range below the minimum total row threshold. Otherwise choose `max(1, min(R / G, ceil(W / C)))` ranges per column. When a split is possible, acquire the executor, partition the split columns into contiguous balanced ranges, resize their outputs and prepare independent range-local BIGINT summaries before dispatch. | `Transform`, or `Rejected` on preparation failure. Executor startup `busy` or `limit` selects the whole-column builder on the caller before resizing any outputs. |
 | `Transform` | Whole-column jobs use the column builder. Each split-column job reads its source rows and assigns only its destination range, accumulating only its own optional summary. Batch admission `busy` precedes callbacks. The caller can clear the resized split outputs and run the whole-column builders serially. | `Join` after completion, or `Rejected` with the admitted batch or startup failure. |
 | `Join` | Reduce completed range summaries into their column summaries in range order. All writes and borrowed accesses have quiesced. | `Install`, or discard the private result on failure. |
 | `Install` | Move each completed segment to its private destination table and clear that table's delta. Per-table mode repeats preparation as needed. | `Publish` when every plan succeeded. |

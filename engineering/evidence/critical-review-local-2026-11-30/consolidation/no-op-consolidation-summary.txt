@@ -1,3 +1,0 @@
-empty: 80.401 -> 47.227 ns/op; 1.747x median paired
-row_and_base: 466.663 -> 48.592 ns/op; 9.827x median paired
-wide_schema: 351918.783 -> 47.363 ns/op; 7534.261x median paired

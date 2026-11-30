@@ -81,6 +81,10 @@ pages, owned input retention after rejected commit, raw and SQL recovery fault
 cuts, and reopened generation and payload. The native backend uses the page
 view synchronously, while the fault observer records operation metadata.
 
+Eligible full engine commits use [bounded parallel frame preparation](parallel-wal-frame-preparation.md).
+The preparation model preserves the same page IDs, frame bytes and checked
+native call sequence described here.
+
 ### Fixed-width patches [I]
 
 Fixed patch input is a third preparation mode for the same serialized owner.

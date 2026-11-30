@@ -6,7 +6,6 @@
 namespace glifistore::platform {
 
 using NativeFileBackend = detail::DarwinFile;
-inline constexpr bool kDurableNewFileNames = true;
 
 [[nodiscard]] inline Result<void> backend_sync_parent(const std::filesystem::path& path) {
     return detail::darwin_sync_parent(path);

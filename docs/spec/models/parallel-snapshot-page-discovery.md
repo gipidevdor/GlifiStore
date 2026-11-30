@@ -1,6 +1,6 @@
 # Parallel v2 snapshot page discovery
 
-- Status [I] implemented opt-in full-snapshot page discovery
+- Status [I] enabled by default for eligible full-snapshot page discovery
 - Requirements GFS-PARALLEL-001 and GFS-STORAGE-001
 - Authorities [engine worker admission](parallel-engine-admission.md), [incremental page WAL](incremental-page-wal.md), [bounded executor](../concurrency-v1.md), and [snapshot fault model](../snapshot-fault-model-v1.md)
 - Implementation [engine admission](../../../src/core/database.cpp) and [full snapshot commit](../../../src/storage/snapshot_file.cpp)
@@ -13,8 +13,8 @@ initial predicate requires a healthy, exclusively accessed file owner, an admitt
 successor generation, and both logical payloads bounded by the v2 extent limit.
 Data includes the two payload borrows, their page counts, the worker limit and
 threshold for the owning database, and private comparison results. The modes
-are serial discovery and opt-in bounded parallel discovery. The
-`enable_parallel_snapshot_pages` flag defaults to false. The default
+are serial discovery and bounded parallel discovery. The
+`enable_parallel_snapshot_pages` flag defaults to true. The default
 `snapshot_min_shared_pages` threshold is 256. Standalone snapshot calls use
 serial discovery.
 
@@ -40,7 +40,7 @@ serial fallback.
 | `Acquiring` | With an available executor, submit a bounded batch of nonempty contiguous ranges partitioning `[0, shared)`. | `Comparing` |
 | `Comparing` | For each assigned page, compare its old and new logical image using the same zero-padding rule as the serial path. Record whether the images differ. | `Joining` |
 | `Joining` | On success, wait for the executor's completion acknowledgements before reading the marks. On a returned batch error, discard marks and use the serial comparison after quiescence. Admission `busy` has run no callback. | `Collecting` |
-| `Collecting` | Gather differing shared page ordinals in increasing order and append the new tail pages in increasing order. Prepare the existing serial CRC and commit descriptor. | `Prepared` |
+| `Collecting` | Gather differing shared page ordinals in increasing order and append the new tail pages in increasing order. Use the serial CRC or the exact joined checksum and prepare the commit descriptor. | `Prepared` |
 | `Collecting` | If allocating the ordered page list fails, return `limit` under the existing pre-arm mapping. The cached snapshot and files retain their admitted state. | `Rejected` |
 | `Prepared` | Hand the ordered pages and immutable payload to the existing commit sequence. File mutation, cache installation, native I/O errors and recovery follow the v2 model. | Existing v2 commit transitions |
 
@@ -71,9 +71,10 @@ serial fallback.
 The refinement maps each worker mark to the pure serial image comparison at its
 ordinal. The ordered gather removes scheduling from the page list seen by the v2
 protocol. The `parallel_snapshot_pages` witness in [fault_tests.cpp](../../../tests/fault_tests.cpp)
-compares serial and opt-in behavior for uneven partitions, a short final page,
+compares serial and parallel behavior for uneven partitions, a short final page,
 growth, shrink, sparse changes and new zero pages. It injects failures around
 WAL preparation, sync and checkpoint writes and compares the ordered native
 events, raw bytes and reopen results. Independent executor tests check the
-overlapping-batch contract used by serial fallback. A performance claim or
-automatic activation requires native serial-equivalence and timing evidence.
+overlapping-batch contract used by serial fallback. [Default admission](default-parallel-admission.md)
+governs the selection of eligible operations. [Snapshot CRC32C](parallel-snapshot-checksum.md) shares this batch when
+both operators qualify. Its byte ranges are independent of page ordinals.

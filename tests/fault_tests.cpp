@@ -1,3 +1,4 @@
+#include "core/state.hpp"
 #include "glifistore/core/codec.hpp"
 #include "glifistore/database.hpp"
 #include "glifistore/storage/page_file.hpp"
@@ -16,6 +17,8 @@
 #include <iostream>
 #include <limits>
 #include <memory>
+#include <mutex>
+#include <optional>
 #include <span>
 #include <spawn.h>
 #include <stdexcept>
@@ -23,6 +26,7 @@
 #include <string_view>
 #include <sys/types.h>
 #include <sys/wait.h>
+#include <unistd.h>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -129,8 +133,8 @@ struct Scratch {
         require(configured || home, "configure test scratch location");
         const auto root = configured ? std::filesystem::path(configured)
                                      : std::filesystem::path(home) / ".cache/glifistore-tests";
-        directory =
-            root / ("faults-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+        directory = root / ("faults-" + std::to_string(::getpid()) + "-" +
+                            std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
         require(std::filesystem::create_directories(directory), "create unique scratch directory");
     }
 
@@ -330,6 +334,20 @@ struct Counters {
     std::size_t prefixes = 0;
 };
 
+struct CampaignPartition {
+    std::optional<std::size_t> index;
+    std::size_t next_case = 0;
+
+    bool includes_next() noexcept {
+        const auto ordinal = next_case++;
+        return !index || ordinal % 2 == *index;
+    }
+
+    std::size_t assigned_cases() const noexcept {
+        return index ? next_case / 2 + (*index < next_case % 2) : next_case;
+    }
+};
+
 std::vector<std::size_t> prefixes(const Record& event) {
     if (event.operation != fault::Operation::write || event.boundary != fault::Boundary::before ||
         event.requested == 0) {
@@ -376,10 +394,13 @@ void stop_child(const std::filesystem::path& executable, std::string_view mode,
 }
 
 void commit_campaign(const std::filesystem::path& executable, const Scratch& scratch,
-                     const Scenario& scenario, Counters& counts) {
+                     const Scenario& scenario, CampaignPartition& partition, Counters& counts) {
     const auto path = scratch.path("case");
     for (std::size_t ordinal = 0; ordinal < scenario.trace.count; ++ordinal) {
         for (const auto action : {Action::io, Action::no_space, Action::stop}) {
+            if (!partition.includes_next()) {
+                continue;
+            }
             current_case = scenario.name + " commit ordinal=" + std::to_string(ordinal) +
                            " action=" + std::to_string(static_cast<unsigned>(action));
             copy_pair(scenario.seed, path);
@@ -397,6 +418,9 @@ void commit_campaign(const std::filesystem::path& executable, const Scratch& scr
         }
         for (const auto prefix : prefixes(scenario.trace.events[ordinal])) {
             for (const auto action : {Action::prefix_io, Action::prefix_stop}) {
+                if (!partition.includes_next()) {
+                    continue;
+                }
                 current_case = scenario.name + " prefix ordinal=" + std::to_string(ordinal) +
                                " bytes=" + std::to_string(prefix);
                 copy_pair(scenario.seed, path);
@@ -860,7 +884,7 @@ void corrupt_framed_main_byte(const std::filesystem::path& path, const Scenario&
 }
 
 void recovery_campaign(const std::filesystem::path& executable, const Scratch& scratch,
-                       const Scenario& scenario, Counters& counts) {
+                       const Scenario& scenario, CampaignPartition& partition, Counters& counts) {
     std::array<std::size_t, 3> targets{kNoTarget, kNoTarget, kNoTarget};
     for (std::size_t ordinal = 0; ordinal < scenario.trace.count; ++ordinal) {
         const auto& event = scenario.trace.events[ordinal];
@@ -904,6 +928,9 @@ void recovery_campaign(const std::filesystem::path& executable, const Scratch& s
         std::cout << "recovery image=" << kind << " boundary events=" << baseline.count << '\n';
         for (std::size_t ordinal = 0; ordinal < baseline.count; ++ordinal) {
             for (const auto action : {Action::io, Action::stop}) {
+                if (!partition.includes_next()) {
+                    continue;
+                }
                 current_case =
                     "recovery image=" + std::to_string(kind) + " ordinal=" + std::to_string(ordinal);
                 copy_pair(seed, path);
@@ -921,6 +948,9 @@ void recovery_campaign(const std::filesystem::path& executable, const Scratch& s
             }
             for (const auto prefix : prefixes(baseline.events[ordinal])) {
                 for (const auto action : {Action::prefix_io, Action::prefix_stop}) {
+                    if (!partition.includes_next()) {
+                        continue;
+                    }
                     current_case = "recovery image=" + std::to_string(kind) +
                                    " prefix ordinal=" + std::to_string(ordinal) +
                                    " bytes=" + std::to_string(prefix);
@@ -1463,36 +1493,41 @@ void sql_write_budget(const Scratch& scratch) {
     remove_pair(path);
 }
 
-void parallel_snapshot_page_discovery(const Scratch& scratch) {
+void parallel_snapshot_preparation(const Scratch& scratch) {
     using glifistore::Database;
     using glifistore::DatabaseOptions;
+    using glifistore::core::crc32c;
+    using glifistore::core::read_le;
 
-    current_case = "parallel full-snapshot page discovery";
+    current_case = "parallel full-snapshot preparation";
     const auto seed = scratch.path("parallel-pages-seed");
     const auto serial_path = scratch.path("parallel-pages-serial");
     const auto parallel_path = scratch.path("parallel-pages-worker");
-    const std::string initial(6 * kPageBytes + 37, 'x');
-    {
-        auto database = take(Database::open(seed));
-        take(database.execute("CREATE TABLE entries (id BIGINT PRIMARY KEY, label TEXT)"));
-        take(database.execute("INSERT INTO entries VALUES (1, ?)", initial));
+    std::string initial(6 * kPageBytes + 37, '\0');
+    for (std::size_t index = 0; index < initial.size(); ++index) {
+        initial[index] = static_cast<char>((index * 17 + 13) % 251);
     }
-    const auto old = raw_snapshot(seed);
-    require(old.payload.size() > 6 * kPageBytes && old.payload.size() < 7 * kPageBytes,
-            "seven shared pages have an uneven partition and a short last page");
-    DatabaseOptions parallel{3};
-    parallel.enable_parallel_snapshot_pages = true;
+    std::fill(initial.end() - 16, initial.end(), 'x');
+    constexpr DatabaseOptions serial_options{.max_workers = 1};
+    DatabaseOptions parallel{.max_workers = 3};
+    parallel.parallel_thresholds.snapshot_checksum_min_bytes = 2 * kPageBytes;
     parallel.parallel_thresholds.snapshot_min_shared_pages = 2;
+    auto checksum_only = parallel;
+    checksum_only.enable_parallel_snapshot_pages = false;
 
     const auto run = [](const std::filesystem::path& path, DatabaseOptions options, std::string_view text,
-                        Trace& trace) {
-        current_case = "parallel page discovery commit for " + path.filename().string() + " at extent " +
+                        Trace& trace, bool first_commit = false) {
+        current_case = "parallel snapshot commit for " + path.filename().string() + " at extent " +
                        std::to_string(text.size()) + " and cut " + std::to_string(trace.target);
         auto database = take(Database::open(path, options));
         auto transaction = take(database.begin_transaction());
-        require(take(transaction.execute("UPDATE entries SET label = ? WHERE id = 1", text)).affected_rows ==
-                    1,
-                "text update uses the full snapshot path");
+        if (first_commit) {
+            take(transaction.execute("CREATE TABLE entries (id BIGINT PRIMARY KEY, label TEXT)"));
+        }
+        const auto affected = take(transaction.execute(
+            first_commit ? "INSERT INTO entries VALUES (1, ?)" : "UPDATE entries SET label = ? WHERE id = 1",
+            text));
+        require(affected.affected_rows == 1, "binary text mutation uses the full snapshot path");
         glifistore::Result<void> result;
         fault::Observer observer{&trace, Trace::observe};
         {
@@ -1523,6 +1558,17 @@ void parallel_snapshot_page_discovery(const Scratch& scratch) {
         require(disk_bytes(wal_path(serial_path)) == disk_bytes(wal_path(parallel_path)),
                 "both WAL files match byte for byte");
     };
+    const auto verify_checkpoint_crc = [&](const std::filesystem::path& path, const Snapshot& expected) {
+        const auto bytes = disk_bytes(path);
+        const auto crc = crc32c(expected.payload);
+        for (const auto offset : {std::uint64_t{0}, kPageBytes}) {
+            const auto root = std::span(bytes).subspan(static_cast<std::size_t>(offset));
+            require(take(read_le<std::uint64_t>(root, 16)) == expected.generation &&
+                        take(read_le<std::uint64_t>(root, 32)) == expected.payload.size() &&
+                        take(read_le<std::uint32_t>(root, 40)) == crc,
+                    "both snapshot roots store the exact portable CRC32C of the logical bytes");
+        }
+    };
     const auto verify_ordinals = [&](const Trace& trace, std::span<const std::uint64_t> expected) {
         std::vector<std::uint64_t> pages;
         for (const auto& event : records(trace)) {
@@ -1537,40 +1583,56 @@ void parallel_snapshot_page_discovery(const Scratch& scratch) {
                 "ordered WAL has exactly one frame per changed page");
     };
 
+    take(SnapshotFile::open(seed)).reset();
     copy_pair(seed, serial_path);
     copy_pair(seed, parallel_path);
+    Trace first;
+    Trace first_parallel;
+    run(serial_path, serial_options, initial, first, true);
+    run(parallel_path, checksum_only, initial, first_parallel, true);
+    verify_modes(first, first_parallel);
+    verify_ordinals(first_parallel, std::array<std::uint64_t, 7>{0, 1, 2, 3, 4, 5, 6});
+    const auto old = raw_snapshot(serial_path);
+    require(old.generation == 1 && old.payload.size() > 6 * kPageBytes && old.payload.size() < 7 * kPageBytes,
+            "first full snapshot has seven pages and a short tail");
+    verify_checkpoint_crc(parallel_path, old);
+    copy_pair(serial_path, seed);
+
     auto label = initial;
-    label[2 * kPageBytes] = 'y';
+    label[2 * kPageBytes] = label[2 * kPageBytes] == 'Y' ? 'Z' : 'Y';
     label.resize(7 * kPageBytes + 31, '\0');
+    const auto grown_label = label;
     Trace grow;
     Trace grow_parallel;
-    run(serial_path, {}, label, grow);
+    run(serial_path, serial_options, label, grow);
     run(parallel_path, parallel, label, grow_parallel);
     verify_modes(grow, grow_parallel);
     verify_ordinals(grow_parallel, std::array<std::uint64_t, 3>{0, 2, 7});
-    current_case = "parallel page discovery reopen after growth";
+    current_case = "parallel snapshot reopen after growth";
     const auto grown = raw_snapshot(serial_path);
+    verify_checkpoint_crc(parallel_path, grown);
     static_cast<void>(verify_raw(parallel_path, old, grown, Expected::next));
 
     for (const auto removed : {std::size_t{0}, std::size_t{16}}) {
         label.resize(initial.size() - removed);
         Trace serial;
         Trace workers;
-        run(serial_path, {}, label, serial);
-        run(parallel_path, parallel, label, workers);
+        auto options = parallel;
+        // Keep a discovery-only case alongside the combined-worker cases.
+        options.enable_parallel_snapshot_checksum = removed != 0;
+        run(serial_path, serial_options, label, serial);
+        run(parallel_path, options, label, workers);
         verify_modes(serial, workers);
         if (removed == 0) {
             verify_ordinals(workers, std::array<std::uint64_t, 1>{0});
         } else {
             verify_ordinals(workers, std::array<std::uint64_t, 2>{0, 6});
         }
-        current_case = "parallel page discovery reopen after shrink by " + std::to_string(removed);
-        static_cast<void>(verify_raw(parallel_path, old, raw_snapshot(serial_path), Expected::next));
+        current_case = "parallel snapshot reopen after shrink by " + std::to_string(removed);
+        const auto shrunk = raw_snapshot(serial_path);
+        verify_checkpoint_crc(parallel_path, shrunk);
+        static_cast<void>(verify_raw(parallel_path, old, shrunk, Expected::next));
     }
-
-    label = initial;
-    label[2 * kPageBytes] = 'y';
-    label.resize(7 * kPageBytes + 31, '\0');
 
     struct Cut {
         bool wal;
@@ -1602,17 +1664,209 @@ void parallel_snapshot_page_discovery(const Scratch& scratch) {
         serial.action = cut.action;
         serial.prefix = 67;
         Trace workers = serial;
-        run(serial_path, {}, label, serial);
-        run(parallel_path, parallel, label, workers);
+        run(serial_path, serial_options, grown_label, serial);
+        run(parallel_path, parallel, grown_label, workers);
         verify_modes(serial, workers);
-        current_case = "serial page discovery reopen after cut " + std::to_string(serial.target);
+        const auto wal = disk_bytes(wal_path(parallel_path));
+        require(take(read_le<std::uint32_t>(wal, 52)) == crc32c(grown.payload),
+                "the WAL target stores the exact portable CRC32C even when commit is interrupted");
+        current_case = "serial snapshot reopen after cut " + std::to_string(serial.target);
         static_cast<void>(verify_raw(serial_path, old, grown, cut.recovered));
-        current_case = "parallel page discovery reopen after cut " + std::to_string(serial.target);
+        current_case = "parallel snapshot reopen after cut " + std::to_string(serial.target);
         static_cast<void>(verify_raw(parallel_path, old, grown, cut.recovered));
     }
     remove_pair(seed);
     remove_pair(serial_path);
     remove_pair(parallel_path);
+
+    constexpr std::size_t threshold = 2 * kPageBytes;
+    current_case = "parallel snapshot checksum with one participant";
+    const auto single_path = scratch.path("single-worker-checksum");
+    {
+        glifistore::detail::DatabaseState database;
+        database.file = take(SnapshotFile::open(single_path));
+        database.max_workers = 1;
+        database.enable_parallel_snapshot_checksum = true;
+        database.parallel_thresholds.snapshot_checksum_min_bytes = threshold;
+        const Snapshot expected{1, payload(threshold + 11, 19)};
+        auto target = expected;
+        const std::lock_guard lock(database.commit_mutex);
+        success(database.commit_snapshot(std::move(target)));
+        require(!database.executor, "a single participant writes the checksum without creating a pool");
+        verify_checkpoint_crc(single_path, expected);
+    }
+    remove_pair(single_path);
+
+    current_case = "parallel snapshot checksum threshold and busy fallback";
+    const auto admission_path = scratch.path("parallel-checksum-admission");
+    {
+        glifistore::detail::DatabaseState database;
+        database.file = take(SnapshotFile::open(admission_path));
+        database.max_workers = 3;
+        database.enable_parallel_snapshot_checksum = true;
+        database.parallel_thresholds.snapshot_checksum_min_bytes = threshold;
+        const std::lock_guard lock(database.commit_mutex);
+
+        success(database.commit_snapshot(Snapshot{1, payload(threshold - 1, 13)}));
+        require(!database.executor, "a payload one byte below the checksum threshold leaves the pool absent");
+        success(database.commit_snapshot(Snapshot{2, payload(threshold, 29)}));
+        require(database.executor && database.executor->worker_count() == 3,
+                "the exact checksum threshold admits all configured participants");
+
+        const Snapshot expected{3, payload(threshold + 11, 37)};
+        auto target = expected;
+        glifistore::Result<void> committed;
+        // A caller-only batch holds admission. The recursive commit must compute the CRC serially.
+        success(database.executor->parallel_for(
+            1, [&](std::size_t) { committed = database.commit_snapshot(std::move(target)); }));
+        success(std::move(committed));
+        verify_checkpoint_crc(admission_path, expected);
+    }
+    remove_pair(admission_path);
+
+    current_case = "parallel WAL bytes across frame windows";
+    constexpr std::size_t first_window_frames = 64;
+    constexpr std::size_t frame_count = first_window_frames + 9;
+    const Snapshot dense_target{1, payload((frame_count - 1) * kPageBytes + 31, 59)};
+    const auto busy_path = scratch.path("parallel-wal-occupied");
+    take(SnapshotFile::open(seed)).reset();
+    const auto interrupted = [&](const std::filesystem::path& path, std::size_t cut, bool workers,
+                                 bool busy = false) {
+        copy_pair(seed, path);
+        glifistore::detail::DatabaseState database;
+        database.file = take(SnapshotFile::open(path));
+        database.max_workers = 3;
+        database.enable_parallel_wal_frames = workers;
+        database.parallel_thresholds.snapshot_wal_min_frames = frame_count;
+        auto next = dense_target;
+        Trace trace;
+        trace.target = cut;
+        trace.action = Action::io;
+        const auto commit = [&] {
+            // Count native requests and the synchronization cut without retaining every after event.
+            fault::Observer observer{&trace, [](void* context, const fault::Event& event) noexcept {
+                                         if (event.boundary == fault::Boundary::before ||
+                                             event.operation == fault::Operation::sync) {
+                                             return Trace::observe(context, event);
+                                         }
+                                         return fault::Decision{};
+                                     }};
+            const fault::ObserverScope scope(observer);
+            const auto result = database.commit_snapshot(std::move(next));
+            require(trace.fired && !trace.overflow && !result &&
+                        result.error().code == ErrorCode::indeterminate,
+                    "interrupted frame windows retain the native failure outcome");
+        };
+        const std::lock_guard lock(database.commit_mutex);
+        if (busy) {
+            auto* pool = take(glifistore::detail::acquire_executor(database));
+            success(pool->parallel_for(1, [&](std::size_t) { commit(); }));
+        } else {
+            commit();
+        }
+        require(static_cast<bool>(database.executor) == workers,
+                "the actual changed-frame threshold controls lazy pool creation");
+        return trace;
+    };
+
+    for (const bool complete : {false, true}) {
+        const auto cut = complete ? frame_count + 4 : first_window_frames + 2;
+        const auto serial = interrupted(serial_path, cut, false);
+        const auto workers = interrupted(parallel_path, cut, true);
+        verify_modes(serial, workers);
+        require(disk_bytes(serial_path) == disk_bytes(seed) &&
+                    std::ranges::all_of(records(workers), &Record::wal),
+                "the frame windows perform no main-file I/O before the cut");
+        const auto wal = disk_bytes(wal_path(parallel_path));
+        const auto written_frames = complete ? frame_count : first_window_frames;
+        require(wal.size() ==
+                    kWalHeaderBytes + written_frames * kWalFrameBytes + (complete ? kWalFooterBytes : 0),
+                "the cut leaves exactly the expected WAL byte extent");
+        for (std::size_t ordinal = 0; ordinal < written_frames; ++ordinal) {
+            const auto offset = static_cast<std::size_t>(kWalHeaderBytes + ordinal * kWalFrameBytes);
+            const auto frame = std::span{wal}.subspan(offset, kWalFrameBytes);
+            require(take(read_le<std::uint64_t>(frame, 0)) == ordinal &&
+                        take(read_le<std::uint32_t>(frame, 8)) ==
+                            take(glifistore::core::crc32c_zeroed(frame, 8, 4)),
+                    "each retained frame has the original ordinal and exact portable CRC32C");
+        }
+        if (complete) {
+            const auto occupied = interrupted(busy_path, cut, true, true);
+            require(std::ranges::equal(records(serial), records(occupied)) &&
+                        disk_bytes(wal_path(busy_path)) == wal,
+                    "busy frame preparation falls back to the exact serial writes");
+            static_cast<void>(verify_raw(busy_path, {}, dense_target, Expected::next));
+            remove_pair(busy_path);
+        }
+        const auto recovered = complete ? Expected::next : Expected::old;
+        static_cast<void>(verify_raw(serial_path, {}, dense_target, recovered));
+        static_cast<void>(verify_raw(parallel_path, {}, dense_target, recovered));
+    }
+
+    current_case = "parallel WAL admission for a sparse update";
+    {
+        glifistore::detail::DatabaseState database;
+        database.file = take(SnapshotFile::open(parallel_path));
+        database.max_workers = 3;
+        database.enable_parallel_wal_frames = true;
+        database.parallel_thresholds.snapshot_wal_min_frames = frame_count;
+        auto expected = dense_target;
+        ++expected.generation;
+        expected.payload.front() ^= std::byte{1};
+        auto next = expected;
+        const std::lock_guard lock(database.commit_mutex);
+        success(database.commit_snapshot(std::move(next)));
+        require(!database.executor && same(take(database.file->read()), expected),
+                "the large payload's single changed frame keeps the pool absent");
+    }
+    remove_pair(seed);
+    remove_pair(serial_path);
+    remove_pair(parallel_path);
+}
+
+void run_cut_campaigns(const std::filesystem::path& executable, const Scratch& scratch,
+                       CampaignPartition partition) {
+    Counters counts;
+    const auto large = raw_scenario(scratch, "large", false);
+    if (partition.index != std::size_t{1}) {
+        current_case = "raw commit generation preflight";
+        auto file = take(SnapshotFile::open(large.seed));
+        Trace trace;
+        fault::Observer observer{&trace, Trace::observe};
+        {
+            const fault::ObserverScope scope(observer);
+            const auto rejected = file->commit(large.next.payload, 4);
+            require(!rejected && rejected.error().code == ErrorCode::conflict,
+                    "known preflight rejection has its own error class");
+        }
+        require(trace.count == 0 && same(take(file->read()), large.old),
+                "preflight generation rejection leaves snapshot healthy without VFS mutation");
+    }
+    commit_campaign(executable, scratch, large, partition, counts);
+    commit_campaign(executable, scratch, raw_scenario(scratch, "empty", true), partition, counts);
+    commit_campaign(executable, scratch, database_scenario(scratch), partition, counts);
+    recovery_campaign(executable, scratch, large, partition, counts);
+    current_case = "fault campaign totals";
+    require(partition.assigned_cases() != 0 && counts.returned + counts.stopped == partition.assigned_cases(),
+            "completed case totals match the campaign assignment");
+    std::cout << "Fault campaign passed: returned_errors=" << counts.returned
+              << ", process_cuts=" << counts.stopped << ", sampled_prefix_cases=" << counts.prefixes
+              << "; native process interruption only, not physical power loss\n";
+}
+
+void run_fault_witnesses(const std::filesystem::path& executable, const Scratch& scratch) {
+    fixed_width_point_recovery(scratch);
+    point_batch_recovery(scratch);
+    wal_namespace_retry(scratch);
+    exclusive_wal_open(scratch);
+    pager_namespace_retry(scratch);
+    degraded_root_cuts(scratch);
+    raw_write_budgets(scratch);
+    same_extent_page_images_faults(executable, scratch);
+    paged_catalog_publication_faults(executable, scratch);
+    sparse_paged_catalog_publication_faults(executable, scratch);
+    sql_write_budget(scratch);
+    parallel_snapshot_preparation(scratch);
 }
 
 int child_main(int argc, char** argv) {
@@ -1646,46 +1900,27 @@ int main(int argc, char** argv) {
             return child_main(argc, argv);
         }
         if (argc == 2 && std::string_view(argv[1]) == "--parallel-snapshot-pages") {
-            parallel_snapshot_page_discovery(Scratch{});
+            parallel_snapshot_preparation(Scratch{});
             return 0;
         }
-        require(argc == 1, "unexpected arguments");
+        const bool full = argc == 1;
+        const bool witnesses = argc == 2 && std::string_view(argv[1]) == "--witnesses";
+        CampaignPartition partition;
+        if (!full && !witnesses) {
+            require(argc == 3 && std::string_view(argv[1]) == "--campaign-shard",
+                    "expected --campaign-shard 0 or 1, or --witnesses");
+            const std::string_view index(argv[2]);
+            require(index == "0" || index == "1", "campaign shard index must be 0 or 1");
+            partition.index = static_cast<std::size_t>(index.front() - '0');
+        }
         const auto executable = std::filesystem::canonical(argv[0]);
         const Scratch scratch;
-        Counters counts;
-        auto large = raw_scenario(scratch, "large", false);
-        {
-            auto file = take(SnapshotFile::open(large.seed));
-            Trace trace;
-            fault::Observer observer{&trace, Trace::observe};
-            {
-                const fault::ObserverScope scope(observer);
-                const auto rejected = file->commit(large.next.payload, 4);
-                require(!rejected && rejected.error().code == ErrorCode::conflict,
-                        "known preflight rejection has its own error class");
-            }
-            require(trace.count == 0 && same(take(file->read()), large.old),
-                    "preflight generation rejection leaves snapshot healthy without VFS mutation");
+        if (!witnesses) {
+            run_cut_campaigns(executable, scratch, partition);
         }
-        commit_campaign(executable, scratch, large, counts);
-        commit_campaign(executable, scratch, raw_scenario(scratch, "empty", true), counts);
-        commit_campaign(executable, scratch, database_scenario(scratch), counts);
-        fixed_width_point_recovery(scratch);
-        point_batch_recovery(scratch);
-        wal_namespace_retry(scratch);
-        exclusive_wal_open(scratch);
-        pager_namespace_retry(scratch);
-        degraded_root_cuts(scratch);
-        recovery_campaign(executable, scratch, large, counts);
-        raw_write_budgets(scratch);
-        same_extent_page_images_faults(executable, scratch);
-        paged_catalog_publication_faults(executable, scratch);
-        sparse_paged_catalog_publication_faults(executable, scratch);
-        sql_write_budget(scratch);
-        parallel_snapshot_page_discovery(scratch);
-        std::cout << "Fault campaign passed: returned_errors=" << counts.returned
-                  << ", process_cuts=" << counts.stopped << ", sampled_prefix_cases=" << counts.prefixes
-                  << "; native process interruption only, not physical power loss\n";
+        if (full || witnesses) {
+            run_fault_witnesses(executable, scratch);
+        }
         return 0;
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';

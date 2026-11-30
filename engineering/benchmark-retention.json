@@ -4,22 +4,15 @@
   "ordering": "Newest accepted campaign publication first; directory modification times are not authoritative",
   "campaigns": [
     {
-      "evidence_id": "GFS-EVID-CRITICAL-REVIEW-20261130",
-      "directory": "engineering/evidence",
-      "accepted_source_manifest": "native-darwin-audit-local-2026-11-30/CAMPAIGN_SOURCE_SHA256SUMS",
+      "evidence_id": "GFS-EVID-NATIVE-DEFAULT-PARALLEL-20261130",
+      "directory": "engineering/evidence/native-default-parallel-local-2026-11-30",
+      "accepted_source_manifest": "SOURCE_SHA256SUMS",
       "results": [
-        "critical-review-local-2026-11-30/consolidation/no-op-consolidation-paired.csv",
-        "critical-review-local-2026-11-30/consolidation/no-op-consolidation-summary.txt",
-        "critical-review-local-2026-11-30/reopen/catalog-reopen-paired.csv",
-        "critical-review-local-2026-11-30/reopen/catalog-reopen-summary.txt",
-        "native-darwin-audit-local-2026-11-30/split-selection-paired.csv",
-        "native-darwin-audit-local-2026-11-30/sql-pratt-paired.csv",
-        "native-darwin-audit-local-2026-11-30/sql-pratt-summary.log",
-        "native-darwin-audit-local-2026-11-30/core-decimal-paired.csv",
-        "native-darwin-audit-local-2026-11-30/v3-inspection-paired.csv",
-        "native-darwin-audit-local-2026-11-30/v3-inspection-summary.txt"
+        "default-parallel-paired.csv",
+        "default-parallel-summary.txt",
+        "fault-shard-timing.csv"
       ],
-      "accepted_source": "sha256:529ce65de1a80ef1ddf5716d38c59b3896abe7e1e18575cb5a655ba2ff1b9332"
+      "accepted_source": "sha256:90c1b86ad1656753812d786a8a7d0d6ea35ba870d40843042bff8dbb27649895"
     },
     {
       "evidence_id": "GFS-EVID-REFERENCE-RECHECK-20261130",

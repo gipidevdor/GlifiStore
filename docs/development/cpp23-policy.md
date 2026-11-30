@@ -124,13 +124,11 @@ CTest still executes the checker explicitly; an incremental stamp is not evidenc
 that source content was reviewed or that a verification tool is qualified.
 
 Owned targets use strict compiler diagnostics, including conversion, shadowing,
-old-style-cast and unused-result diagnostics where supported. Warnings are
-errors. On the selected MSVC configuration, `/WX` and `/we4834` enforce its
-supported diagnostics. These options are private to owned targets; downstream
-applications choose their own diagnostics. A configure-time negative compilation
-probe checks that ignoring `Database::open` fails, alongside the positive C++23
-and public API probe. This demonstrates enforcement for the exercised compiler
-and API, not for arbitrary downstream source.
+old-style-cast and unused-result diagnostics. Warnings are errors. These options
+are private to owned targets, and downstream applications choose their own
+diagnostics. At configure time, the negative compilation probe checks that
+ignoring `Database::open` fails. The positive probe checks the C++23 contract
+and public API for the configured compiler.
 
 The C++23 executable `glifistore_cpp23_policy` supplements those compiler checks:
 

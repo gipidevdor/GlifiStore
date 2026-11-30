@@ -90,15 +90,17 @@ source line, allocation failure or memory-model interleaving has been verified.
 | SPSC ownership channel | [Engine/concurrency](models/engine-concurrency.md); `include/glifistore/concurrency/spsc_queue.hpp` |
 | Bounded parallel executor | [Engine/concurrency](models/engine-concurrency.md); `src/concurrency/parallel_executor.cpp` |
 | Engine worker admission | [Parallel engine admission](models/parallel-engine-admission.md); `src/core/database.cpp` |
+| Batch defaults and serial controls | [Default parallel admission](models/default-parallel-admission.md); `include/glifistore/database.hpp` |
 | Opt-in SELECT materialization | [Parallel SELECT input](models/parallel-select-materialization.md); `src/execution/executor.cpp` |
-| Opt-in SELECT counts | [Parallel SELECT scans](models/parallel-select-scans.md); `src/execution/executor.cpp` |
+| Parallel SELECT counts | [Parallel SELECT scans](models/parallel-select-scans.md); `src/execution/executor.cpp` |
+| Parallel SELECT projection, predicate marking and grouped counts | [Parallel SELECT output](models/parallel-select-output.md); `src/execution/executor.cpp` |
 | Default borrowed SELECT input and aggregate groups | [Borrowed SELECT input](models/borrowed-select-input.md); `src/execution/executor.cpp` |
 | Immutable BIGINT segment bounds and conservative WHERE pruning | [Column statistics](models/column-statistics-pruning.md); `src/core/state.hpp`, `src/execution/executor.cpp` |
 | Borrowed SQL expression operands | [Borrowed operands](models/borrowed-expression-operands.md); `src/execution/executor.cpp` |
 | Count-only catalog validation | [Catalog count validation](models/catalog-count-validation.md); `src/catalog/catalog_codec.cpp`, `src/core/database.cpp` |
 | Reuse of validated catalog extent | [Catalog size reuse](models/catalog-size-reuse.md); `src/catalog/catalog_codec.cpp`, `src/core/database.cpp` |
 | Opt-in catalog-wide consolidation | [Catalog-wide consolidation](models/catalog-wide-consolidation.md); `src/core/database.cpp` |
-| Opt-in consolidation ranges | [Parallel consolidation ranges](models/parallel-consolidation-ranges.md); `src/core/database.cpp` |
+| Parallel consolidation ranges | [Parallel consolidation ranges](models/parallel-consolidation-ranges.md); `src/core/database.cpp` |
 | Native file/VFS and platform modes | [Storage/foundation](models/storage-foundation.md); `src/vfs/native_file.hpp` |
 | Native target admission and static platform adapters | [Platform boundary](models/platform-boundary.md); `cmake/Platform.cmake`, `src/platform/` |
 | Isolated snapshot interruption observation and oracles | [Fault model](snapshot-fault-model-v1.md); `src/vfs/fault_hook.hpp`, `tests/fault_tests.cpp` |
@@ -106,7 +108,10 @@ source line, allocation failure or memory-model interleaving has been verified.
 | Parallel engine experiment | [Parallel engine benchmark](models/parallel-engine-benchmark.md); `benchmarks/parallel_engine.cpp` |
 | Native SQL latency and process peak RSS | [RSS benchmark](models/select-rss-benchmark.md); `benchmarks/select_rss.cpp` |
 | Snapshot container, WAL and recovery | [Incremental page WAL](models/incremental-page-wal.md); `src/storage/snapshot_file.cpp` |
-| Opt-in snapshot page discovery | [Parallel snapshot page discovery](models/parallel-snapshot-page-discovery.md); `src/storage/snapshot_file.cpp` |
+| Parallel snapshot page discovery | [Parallel snapshot page discovery](models/parallel-snapshot-page-discovery.md); `src/storage/snapshot_file.cpp` |
+| Parallel snapshot CRC32C | [Parallel snapshot checksum](models/parallel-snapshot-checksum.md); `src/storage/snapshot_file.cpp` |
+| Parallel WAL frame preparation | [WAL frame preparation](models/parallel-wal-frame-preparation.md); `src/storage/snapshot_file.cpp` |
+| Process-isolated fault campaign partitions | [Fault campaign scheduling](models/fault-campaign-shards.md); `tests/fault_tests.cpp` |
 | Fixed-width SQL point batches | [Point batches](models/fixed-width-point-batches.md); `src/core/database.cpp` |
 | Cached v2 page access, same-extent updates and point lookup | [Page commit model](models/same-extent-page-commit.md) |
 | Independent pager | [Storage/foundation](models/storage-foundation.md); `src/storage/pager/page_file.cpp` |
@@ -178,7 +183,7 @@ Composition must preserve the following obligations:
 | OM-02 | In file mode, a returned successful write commit follows the persistence API's successful boundary | Database → snapshot file; memory mode has no file-durability claim, and physical power-loss durability remains unqualified |
 | OM-03 | A failed SQL statement preserves the previous transaction-visible candidate | Database evaluation owns a separate candidate; direct private executor helpers do not independently promise transactional rollback |
 | OM-04 | Every concurrent access follows the declared owner/order/lifetime protocol | SPSC endpoints, hazards and executor acknowledgements; misuse is not dynamically detected in general |
-| OM-05 | A synchronous parallel call returns after its borrowed batch/callback is quiescent | SELECT, consolidation, snapshot page discovery and source policy checking share this executor contract. Cancellation is cooperative. |
+| OM-05 | A synchronous parallel call returns after its borrowed batch/callback is quiescent | SELECT, consolidation, snapshot preparation and source policy checking share this executor contract. Cancellation is cooperative. |
 | OM-06 | Indeterminate persistence is distinct from retryable rejection | File poison → database health; surviving handles and earlier snapshots have separate lifetime states |
 | OM-07 | Limits and rejected modes preserve the enclosing operation's semantics | A busy batch falls back before callbacks. Other allowed serial fallbacks are specified for each operator and preserve its logical inputs. |
 | OM-08 | Verification profile success requires its requested controls actually execute | Nonempty test selections, supported generator/toolchain, fresh coverage data and bounded fuzz runs |

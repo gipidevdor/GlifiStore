@@ -1,6 +1,7 @@
 #include "glifistore/concurrency/parallel_executor.hpp"
 #include "glifistore/database.hpp"
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <barrier>
@@ -381,9 +382,12 @@ void catalog_wide_consolidation() {
     using glifistore::DatabaseOptions;
     auto serial = take(Database::open(
         ":memory:", DatabaseOptions{.max_workers = 1, .enable_catalog_wide_consolidation = true}));
-    auto per_table = take(Database::open(":memory:", DatabaseOptions{.max_workers = 4}));
-    auto catalog_wide = take(Database::open(
-        ":memory:", DatabaseOptions{.max_workers = 4, .enable_catalog_wide_consolidation = true}));
+    auto per_table = take(Database::open(
+        ":memory:", DatabaseOptions{.max_workers = 4, .enable_parallel_consolidation_ranges = false}));
+    auto catalog_wide =
+        take(Database::open(":memory:", DatabaseOptions{.max_workers = 4,
+                                                        .enable_catalog_wide_consolidation = true,
+                                                        .enable_parallel_consolidation_ranges = false}));
     const std::array<Database*, 3> databases{&serial, &per_table, &catalog_wide};
     for (auto* database : databases) {
         take(database->execute("CREATE TABLE samples (id BIGINT PRIMARY KEY) STORAGE COLUMN"));
@@ -485,20 +489,16 @@ void row_range_consolidation() {
     const Scratch scratch(root / ("parallel-ranges-" + std::to_string(tick)));
     const auto path = scratch.directory / "ranges.gsdb";
 
-    constexpr ParallelThresholds thresholds{.consolidation_min_rows = 128,
-                                            .catalog_consolidation_min_cells = 256};
-    auto serial =
-        take(Database::open(":memory:", DatabaseOptions{.max_workers = 1,
-                                                        .enable_parallel_consolidation_ranges = true,
-                                                        .parallel_thresholds = thresholds}));
-    auto per_table =
-        take(Database::open(":memory:", DatabaseOptions{.max_workers = 2,
-                                                        .enable_parallel_consolidation_ranges = true,
-                                                        .parallel_thresholds = thresholds}));
-    const DatabaseOptions catalog_options{.max_workers = 16,
-                                          .enable_catalog_wide_consolidation = true,
-                                          .enable_parallel_consolidation_ranges = true,
-                                          .parallel_thresholds = thresholds};
+    ParallelThresholds thresholds;
+    thresholds.consolidation_min_rows = 128;
+    thresholds.catalog_consolidation_min_cells = 256;
+    thresholds.consolidation_range_min_rows = 256;
+    auto serial = take(
+        Database::open(":memory:", DatabaseOptions{.max_workers = 1, .parallel_thresholds = thresholds}));
+    auto per_table = take(
+        Database::open(":memory:", DatabaseOptions{.max_workers = 2, .parallel_thresholds = thresholds}));
+    const DatabaseOptions catalog_options{
+        .max_workers = 16, .enable_catalog_wide_consolidation = true, .parallel_thresholds = thresholds};
 
     constexpr std::array checks{std::string_view{"SELECT n FROM tall"},
                                 std::string_view{"SELECT n FROM tall WHERE n IS NULL"},
@@ -563,6 +563,42 @@ void row_range_consolidation() {
     }
 }
 
+void default_range_consolidation() {
+    using glifistore::Database;
+    using glifistore::DatabaseOptions;
+
+    constexpr auto options = DatabaseOptions{};
+    static_assert(options.enable_parallel_consolidation_ranges && options.enable_parallel_select_scans);
+    constexpr auto rows = std::max(options.parallel_thresholds.consolidation_range_min_rows,
+                                   options.parallel_thresholds.select_scan_min_rows);
+    constexpr std::size_t batch_rows = 1024;
+    auto database = take(Database::open(":memory:"));
+    take(database.execute("CREATE TABLE tall (n BIGINT) STORAGE COLUMN"));
+    auto writer = take(database.begin_transaction());
+    for (std::size_t first = 0; first < rows; first += batch_rows) {
+        const auto count = std::min(batch_rows, rows - first);
+        std::string insert = "INSERT INTO tall VALUES ";
+        for (std::size_t index = 0; index < count; ++index) {
+            if (index != 0) {
+                insert += ", ";
+            }
+            const auto ordinal = first + index;
+            insert += ordinal % 2 == 0 ? "(NULL)" : "(" + std::to_string(ordinal) + ')';
+        }
+        require(take(writer.execute(insert)).affected_rows == count, "insert a bounded tall-table batch");
+    }
+    success(writer.commit());
+
+    auto pinned = take(database.begin_transaction());
+    success(database.consolidate());
+    require_same_rows(take(pinned.query("SELECT n FROM tall")), take(database.query("SELECT n FROM tall")));
+    const auto counts = take(database.query("SELECT COUNT(n), COUNT(*) FROM tall"));
+    require(counts.rows.size() == 1 && counts.rows.front().values.size() == 2 &&
+                take(counts.rows.front().get<std::int64_t>(0)).get() == static_cast<std::int64_t>(rows / 2) &&
+                take(counts.rows.front().get<std::int64_t>(1)).get() == static_cast<std::int64_t>(rows),
+            "default range consolidation and count scans preserve the exact integer results");
+}
+
 } // namespace
 
 int main() {
@@ -577,6 +613,7 @@ int main() {
         exceptions_quiesce_and_executor_reuses();
         catalog_wide_consolidation();
         row_range_consolidation();
+        default_range_consolidation();
         std::cout << "parallel executor tests passed\n";
         return 0;
     } catch (const std::exception& error) {

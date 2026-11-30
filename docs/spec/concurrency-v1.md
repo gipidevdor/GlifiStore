@@ -159,8 +159,8 @@ hardware count is advisory; it supplies no wall-clock or dedicated-core guarante
 The existing `Database::open(path)` retains default options.
 
 The database creates one executor lazily behind a separate initialization mutex.
-It shares that executor between explicit consolidation, opt-in SELECT batches
-and opt-in snapshot page discovery. Batch admission uses a single atomic flag attempt. A busy
+It shares that executor between explicit consolidation, SELECT batches
+and snapshot preparation. Batch admission uses a single atomic flag attempt. A busy
 result arrives before any callback begins, allowing the caller to continue
 serially. Simultaneous callers and other database handles can still consume
 CPU outside that batch's worker bound. Per-worker SPSC channels carry borrowed
@@ -211,7 +211,7 @@ The default admits one eligible table at a time. The optional
 `enable_catalog_wide_consolidation` batches columns from all eligible tables
 and joins every job before installing the segments. The caller commits once.
 See the [catalog-wide consolidation model](models/catalog-wide-consolidation.md).
-The optional `enable_parallel_consolidation_ranges` fills disjoint row ranges
+The default-enabled `enable_parallel_consolidation_ranges` fills disjoint row ranges
 of tall columns when there are fewer columns than available participants. See
 the [consolidation range model](models/parallel-consolidation-ranges.md).
 
@@ -223,12 +223,21 @@ the joined result. Pool startup `busy` or `limit` permits direct borrowing. A
 parallel preparation or callback failure discards the private result.
 See the [SELECT materialization model](models/parallel-select-materialization.md).
 
-Optional `enable_parallel_select_scans` runs exact integer counts over borrowed
-rows for eligible SELECTs. The caller preserves SQL work accounting and joins
-all subtotals before projection. Optional `enable_parallel_snapshot_pages`
+`enable_parallel_select_scans` prepares eligible fixed-width result rows,
+BIGINT predicate masks and exact count subtotals over borrowed rows. The caller
+preserves SQL work accounting and consumes results after joining. See the
+[SELECT output model](models/parallel-select-output.md). `enable_parallel_snapshot_pages`
 compares read-only page images before a full commit and joins before gathering
 changed pages or performing native I/O. See the [SELECT scan model](models/parallel-select-scans.md)
 and [snapshot page discovery model](models/parallel-snapshot-page-discovery.md).
+`enable_parallel_snapshot_checksum` computes an exact ordered CRC32C
+from independent byte ranges. Both snapshot operations share a batch when
+eligible. `enable_parallel_wal_frames` encodes ordered frame windows and joins
+workers before the caller writes each frame. See the
+[WAL frame model](models/parallel-wal-frame-preparation.md).
+These SQL and snapshot schedules are
+[enabled by default](models/default-parallel-admission.md). See the
+[snapshot checksum batch model](models/parallel-snapshot-checksum.md).
 
 ## Verification and remaining work
 

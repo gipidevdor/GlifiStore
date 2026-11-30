@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <bit>
 #include <chrono>
 #include <cstdint>
 #include <cstdlib>
@@ -646,8 +647,10 @@ void borrowed_delete_input() {
 void parallel_select_materialization(const Scratch& scratch) {
     using namespace glifistore;
     constexpr std::int64_t base_rows = 1031;
-    constexpr DatabaseOptions options{
-        .max_workers = 4, .enable_parallel_queries = true, .enable_catalog_wide_consolidation = true};
+    constexpr DatabaseOptions options{.max_workers = 4,
+                                      .enable_parallel_queries = true,
+                                      .enable_catalog_wide_consolidation = true,
+                                      .enable_parallel_select_scans = false};
     const auto path = scratch.directory / "parallel-engine.gsdb";
     auto serial = take(Database::open(":memory:", DatabaseOptions{.max_workers = 1}));
     std::optional<Database> opened(take(Database::open(path, options)));
@@ -821,7 +824,7 @@ void borrowed_expression_operands() {
             "projected TEXT remains owned after inputs and the database are destroyed");
 }
 
-void contiguous_column_count_budget(glifistore::DatabaseOptions options = {}) {
+void contiguous_column_count_budget(glifistore::DatabaseOptions options) {
     using namespace glifistore;
     auto database = take(Database::open(":memory:", options));
     take(database.execute("CREATE TABLE counted (n BIGINT) STORAGE HYBRID"));
@@ -1081,8 +1084,9 @@ void filtered_bigint_count() {
     };
 
     for (const bool workers : {false, true}) {
-        auto db = take(Database::open(":memory:",
-                                      DatabaseOptions{.max_workers = 2, .enable_parallel_queries = workers}));
+        auto db = take(Database::open(":memory:", DatabaseOptions{.max_workers = 2,
+                                                                  .enable_parallel_queries = workers,
+                                                                  .enable_parallel_select_scans = false}));
         take(db.execute("CREATE TABLE candidates (k BIGINT, n BIGINT) STORAGE HYBRID"));
         const auto empty = take(db.query("SELECT COUNT(*) FROM candidates WHERE n >= 0"));
         require(empty.rows.front().values == std::vector<Value>{std::int64_t{0}},
@@ -1102,20 +1106,27 @@ void filtered_bigint_count() {
 
 void parallel_select_counts() {
     using namespace glifistore;
+    constexpr DatabaseOptions defaults;
+    static_assert(defaults.enable_parallel_select_scans && defaults.enable_parallel_consolidation_ranges &&
+                  defaults.enable_parallel_snapshot_pages && defaults.enable_parallel_snapshot_checksum &&
+                  defaults.enable_parallel_wal_frames);
     DatabaseOptions parallel{.max_workers = 16, .enable_parallel_queries = true};
-    parallel.enable_parallel_select_scans = true;
     parallel.parallel_thresholds.select_scan_min_rows = 5;
     auto one_worker = parallel;
     one_worker.max_workers = 1;
     auto below_threshold = parallel;
     below_threshold.parallel_thresholds.select_scan_min_rows = 512;
-    constexpr std::array<std::size_t ParallelThresholds::*, 6> threshold_fields{
+    constexpr std::array<std::size_t ParallelThresholds::*, 10> threshold_fields{
         &ParallelThresholds::select_materialization_min_rows,
         &ParallelThresholds::select_materialization_min_cells,
         &ParallelThresholds::select_scan_min_rows,
         &ParallelThresholds::consolidation_min_rows,
         &ParallelThresholds::catalog_consolidation_min_cells,
-        &ParallelThresholds::snapshot_min_shared_pages};
+        &ParallelThresholds::snapshot_min_shared_pages,
+        &ParallelThresholds::snapshot_checksum_min_bytes,
+        &ParallelThresholds::consolidation_range_min_rows,
+        &ParallelThresholds::select_projection_min_cells,
+        &ParallelThresholds::snapshot_wal_min_frames};
     for (const auto field : threshold_fields) {
         auto invalid = parallel;
         invalid.parallel_thresholds.*field = 0;
@@ -1182,6 +1193,87 @@ void parallel_select_counts() {
     auto budget = below_threshold;
     budget.max_workers = 4;
     contiguous_column_count_budget(budget);
+}
+
+void parallel_select_outputs() {
+    using namespace glifistore;
+    DatabaseOptions workers{.max_workers = 4};
+    workers.parallel_thresholds.select_scan_min_rows = 64;
+    workers.parallel_thresholds.select_projection_min_cells = 64;
+    auto serial = take(Database::open(":memory:", DatabaseOptions{.max_workers = 1}));
+    auto parallel = take(Database::open(":memory:", workers));
+    const auto insert = [](Database& db, std::size_t begin, std::size_t end) {
+        std::string statement = "INSERT INTO outputs VALUES ";
+        for (auto id = begin; id < end; ++id) {
+            if (id != begin) {
+                statement += ',';
+            }
+            statement += '(' + std::to_string(id) + ',' + (id % 3 == 0 ? "1," : "0,") +
+                         (id % 7 == 0 ? "NULL," : std::to_string(id) + ',') +
+                         (id % 2 == 0 ? "-0.0,TRUE," : "0.0,FALSE,") + (id % 5 == 0 ? "NULL)" : "'text')");
+        }
+        require(take(db.execute(statement)).affected_rows == end - begin, "SELECT fixture inserted");
+    };
+    for (auto* db : {&serial, &parallel}) {
+        take(db->execute("CREATE TABLE outputs (id BIGINT, g BIGINT, n BIGINT, d DOUBLE, b BOOLEAN, "
+                         "label TEXT) STORAGE HYBRID"));
+        insert(*db, 0, 253);
+        success(db->consolidate());
+        insert(*db, 253, 271);
+    }
+    const auto same_result = [](const QueryResult& reference, const QueryResult& actual) {
+        require(reference.columns == actual.columns && reference.rows.size() == actual.rows.size(),
+                "serial and parallel SELECT shapes agree");
+        for (std::size_t index = 0; index < reference.rows.size(); ++index) {
+            const auto& expected = reference.rows[index].values;
+            const auto& values = actual.rows[index].values;
+            require(expected == values, "serial and parallel SELECT values and encounter order agree");
+            for (std::size_t column = 0; column < expected.size(); ++column) {
+                if (const auto* real = std::get_if<double>(&expected[column])) {
+                    require(std::bit_cast<std::uint64_t>(*real) ==
+                                std::bit_cast<std::uint64_t>(std::get<double>(values[column])),
+                            "parallel SELECT preserves every DOUBLE bit, including signed zero");
+                }
+            }
+        }
+    };
+    const std::string_view projection = "SELECT id AS original, n, d, b, id AS repeated FROM outputs "
+                                        "OFFSET 241 ROWS FETCH NEXT 24 ROWS ONLY";
+    const std::string_view grouped =
+        "SELECT g, COUNT(n), COUNT(label), COUNT(*), SUM(d) FROM outputs GROUP BY g ORDER BY g";
+    for (auto sql :
+         {projection, grouped, std::string_view{"SELECT id FROM outputs WHERE n IS NULL ORDER BY id DESC"},
+          std::string_view{"SELECT id, label FROM outputs WHERE n >= 112"},
+          std::string_view{"SELECT id FROM outputs WHERE n > 254"},
+          std::string_view{"SELECT 100 / (id - 269) FROM outputs WHERE n >= 0 "
+                           "OFFSET 4 ROWS FETCH NEXT 64 ROWS ONLY"},
+          std::string_view{"SELECT id FROM outputs OFFSET 9223372036854775807 ROWS"}}) {
+        same_result(take(serial.query(sql)), take(parallel.query(sql)));
+    }
+    const std::array<Value, 1> limit{std::int64_t{113}};
+    const auto reversed = "SELECT id, d FROM outputs WHERE ? <= n";
+    same_result(take(serial.query(reversed, limit)), take(parallel.query(reversed, limit)));
+
+    const auto ordered_error = "SELECT 100 / (id - 269) AS score FROM outputs WHERE n >= 0 "
+                               "ORDER BY score FETCH FIRST ROW ONLY";
+    const auto expected_error = serial.query(ordered_error);
+    const auto actual_error = parallel.query(ordered_error);
+    require(!expected_error && !actual_error && expected_error.error().code == actual_error.error().code &&
+                expected_error.error().message == actual_error.error().message &&
+                expected_error.error().offset == actual_error.error().offset &&
+                actual_error.error().message == "invalid BIGINT division",
+            "ordered projection errors outside FETCH still have the same diagnostic");
+
+    const auto reference = take(serial.query(projection));
+    require(reference.rows.size() == 24 &&
+                std::bit_cast<std::uint64_t>(std::get<double>(reference.rows[1].values[2])) ==
+                    std::bit_cast<std::uint64_t>(-0.0),
+            "the projected window crosses base and delta and includes signed negative zero");
+    Result<QueryResult> other;
+    std::jthread reader([&] { other = parallel.query(grouped); });
+    same_result(reference, take(parallel.query(projection)));
+    reader.join();
+    same_result(take(serial.query(grouped)), take(std::move(other)));
 }
 
 void filtered_bigint_select_windows() {
@@ -1328,12 +1420,13 @@ int main() {
         parallel_select_materialization(scratch);
         result_value_ownership();
         borrowed_expression_operands();
-        contiguous_column_count_budget();
+        contiguous_column_count_budget({.enable_parallel_select_scans = false});
         parallel_consolidation();
         column_statistics_pruning(scratch);
         pruned_where_work_budget();
         filtered_bigint_count();
         parallel_select_counts();
+        parallel_select_outputs();
         filtered_bigint_select_windows();
         text_predicate_comparison_budget();
         mutation_staging_bounds();

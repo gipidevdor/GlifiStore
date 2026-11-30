@@ -131,10 +131,14 @@ template <Parameter... Args> [[nodiscard]] Result<std::vector<Value>> parameters
 struct ParallelThresholds {
     std::size_t select_materialization_min_rows = 256;
     std::size_t select_materialization_min_cells = 4096;
-    std::size_t select_scan_min_rows = 8192;
+    std::size_t select_scan_min_rows = 32768;
     std::size_t consolidation_min_rows = 256;
     std::size_t catalog_consolidation_min_cells = 512;
     std::size_t snapshot_min_shared_pages = 256;
+    std::size_t snapshot_checksum_min_bytes = 4 * 1024 * 1024;
+    std::size_t consolidation_range_min_rows = 32768;
+    std::size_t select_projection_min_cells = 65536;
+    std::size_t snapshot_wal_min_frames = 256;
 };
 
 struct DatabaseOptions {
@@ -147,14 +151,18 @@ struct DatabaseOptions {
     /// Prefer paged persistence for an eligible small ROW table in a file database.
     /// Reopening an existing paged catalog retains its preference for that owner.
     bool enable_paged_bigint_rows = false;
-    /// Opt in to parallel scans for eligible SELECT COUNT queries.
-    bool enable_parallel_select_scans = false;
-    /// Opt in to splitting tall columns into row ranges during explicit consolidation.
-    bool enable_parallel_consolidation_ranges = false;
-    /// Opt in to comparing shared pages in parallel before a full snapshot commit.
-    bool enable_parallel_snapshot_pages = false;
+    /// Parallel projections, bound predicates and exact counts for eligible SELECT queries.
+    bool enable_parallel_select_scans = true;
+    /// Split tall columns into row ranges during explicit consolidation.
+    bool enable_parallel_consolidation_ranges = true;
+    /// Compare eligible shared pages in parallel before a full snapshot commit.
+    bool enable_parallel_snapshot_pages = true;
     /// Positive workload cutoffs fixed for the lifetime of the database owner.
     ParallelThresholds parallel_thresholds{};
+    /// Exact parallel CRC32C on eligible full snapshot commits.
+    bool enable_parallel_snapshot_checksum = true;
+    /// Prepare frames in parallel for eligible full-snapshot WAL writes.
+    bool enable_parallel_wal_frames = true;
 };
 
 /// A thread-confined transaction pins its read snapshot. Destruction rolls back private writes.

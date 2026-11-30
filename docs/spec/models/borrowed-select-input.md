@@ -105,7 +105,7 @@ steps per member and reads the bound column directly for a plain `COUNT(column)`
 over a nonempty contiguous group. Other aggregates and other `COUNT` expressions
 continue visiting and charging their members individually.
 
-When opted in, the [parallel SELECT scan](parallel-select-scans.md) computes
+For eligible work, the [parallel SELECT scan](parallel-select-scans.md) computes
 eligible counts on this same borrowed input. The caller charges the same
 per-expression work before starting a scan and consumes the joined total.
 

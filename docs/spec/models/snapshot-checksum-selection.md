@@ -68,6 +68,9 @@ same-extent, reopen and fault tests use exact persisted bytes as oracles.
 Measure suffix advancement separately from file synchronization.
 [Native parity and paired measurements](../../../engineering/evidence/native-crc32c-local-2026-11-30/crc-shift-reproduction.txt)
 
+The [snapshot checksum batch](parallel-snapshot-checksum.md) also uses
+the linear advance to combine CRC32C values across successive byte ranges.
+
 ## Independent hardware lanes [I]
 
 On the little-endian macOS arm64 native path with both CRC and the

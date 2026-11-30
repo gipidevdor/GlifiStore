@@ -26,7 +26,7 @@ Only the target translation unit differs between arms of each experiment.
 | Consolidation with no eligible table, one ROW table with 10,000 columns | 351.919 µs | 47.363 ns |
 
 All timed consolidation calls had zero eligible tables.
-[No-op results](consolidation/no-op-consolidation-paired.csv) · [Summary](consolidation/no-op-consolidation-summary.txt) · [Reproduction](consolidation/no-op-consolidation-reproduction.txt)
+[No-op results](https://github.com/gipidevdor/GlifiStore/blob/af0d1fec6478f5060110a758b9dbb62a63622e45/engineering/evidence/critical-review-local-2026-11-30/consolidation/no-op-consolidation-paired.csv) · [Summary](https://github.com/gipidevdor/GlifiStore/blob/af0d1fec6478f5060110a758b9dbb62a63622e45/engineering/evidence/critical-review-local-2026-11-30/consolidation/no-op-consolidation-summary.txt) · [Reproduction](consolidation/no-op-consolidation-reproduction.txt)
 
 The reopen probe uses 24 MiB v2 files containing 48 distinct TEXT primary keys.
 It checks every returned byte and ensures the input file is unchanged.
@@ -38,7 +38,7 @@ It checks every returned byte and ensures the input file is unchanged.
 
 These are per-shape medians across eight alternating pairs. The process peak
 includes the encoded and decoded catalog bytes that v2 still retains.
-[Reopen results](reopen/catalog-reopen-paired.csv) · [Summary](reopen/catalog-reopen-summary.txt) · [Reproduction](reopen/catalog-reopen-reproduction.txt)
+[Reopen results](https://github.com/gipidevdor/GlifiStore/blob/af0d1fec6478f5060110a758b9dbb62a63622e45/engineering/evidence/critical-review-local-2026-11-30/reopen/catalog-reopen-paired.csv) · [Summary](https://github.com/gipidevdor/GlifiStore/blob/af0d1fec6478f5060110a758b9dbb62a63622e45/engineering/evidence/critical-review-local-2026-11-30/reopen/catalog-reopen-summary.txt) · [Reproduction](reopen/catalog-reopen-reproduction.txt)
 
 ## Verification
 

@@ -53,7 +53,7 @@ size and outcome. Within a pair, match by sample ordinal. Report the
 median of the paired baseline-to-candidate ratios along with both raw
 medians, range and wins. The series uses freshly written files in the
 local filesystem cache. The durable mode includes the real native fences.
-See the [raw observations](v3-inspection-paired.csv), [summary](v3-inspection-summary.txt)
+See the [raw observations](https://github.com/gipidevdor/GlifiStore/blob/af0d1fec6478f5060110a758b9dbb62a63622e45/engineering/evidence/native-darwin-audit-local-2026-11-30/v3-inspection-paired.csv), [summary](https://github.com/gipidevdor/GlifiStore/blob/af0d1fec6478f5060110a758b9dbb62a63622e45/engineering/evidence/native-darwin-audit-local-2026-11-30/v3-inspection-summary.txt)
 and [timing source](v3-inspection-timing.cpp).
 
 | Frames | Late rejection, paired median | Late rejection wins | Durable open, paired median |

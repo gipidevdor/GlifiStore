@@ -1,6 +1,0 @@
-mixed_select: 2.068 -> 2.052 us, 1.032x, 6/8 wins
-bulk_insert: 107.646 -> 101.414 us, 1.048x, 8/8 wins
-short_text: 0.737 -> 0.743 us, 0.983x, 3/8 wins
-long_text: 5.440 -> 5.379 us, 1.009x, 6/8 wins
-doubled_text: 17.827 -> 17.887 us, 0.998x, 3/8 wins
-nonoperator: 2025.065 -> 77.973 us, 25.982x, 8/8 wins

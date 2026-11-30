@@ -1,7 +1,0 @@
-frames mode pairs baseline_median_us candidate_median_us paired_speedup_median wins ratio_min ratio_max
-5 late-reject 24 90.146 91.354 1.010 14 0.647 1.096
-5 durable 24 15525.146 15499.792 1.000 12 0.830 1.288
-257 late-reject 24 1658.354 1444.499 1.109 20 0.889 1.362
-257 durable 24 20453.000 20499.208 0.995 10 0.859 1.187
-1025 late-reject 24 5518.271 5899.000 1.083 14 0.899 1.209
-1025 durable 24 33259.084 34108.584 0.988 8 0.844 1.308
