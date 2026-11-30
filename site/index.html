@@ -3,10 +3,10 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="description" content="An embedded data engine. Designed for Apple. GlifiStore brings SQL, transactions and analytical work into your application with a C++23 core.">
+  <meta name="description" content="GlifiStore is an embedded database prototype for macOS, written in C++23. SQL, snapshot transactions and experimental row and column storage.">
   <meta name="theme-color" content="#f5f6f8">
-  <meta property="og:title" content="GlifiStore — Closer to your app.">
-  <meta property="og:description" content="An embedded data engine. Designed for Apple. Native macOS. C++23. In development.">
+  <meta property="og:title" content="GlifiStore — Embedded database for macOS">
+  <meta property="og:description" content="Embedded database prototype for native macOS. C++23, SQL and snapshot transactions.">
   <meta property="og:image" content="https://gipidevdor.github.io/GlifiStore/assets/one-gesture-hero.png">
   <meta property="og:image:width" content="1536">
   <meta property="og:image:height" content="1024">
@@ -14,7 +14,7 @@
   <meta name="twitter:card" content="summary_large_image">
   <meta property="og:type" content="website">
   <meta property="og:url" content="https://gipidevdor.github.io/GlifiStore/">
-  <title>GlifiStore — Closer to your app.</title>
+  <title>GlifiStore — Embedded database for macOS</title>
   <link rel="icon" href="assets/glifistore-mark.svg" type="image/svg+xml">
   <link rel="stylesheet" href="site.css">
 </head>
@@ -27,50 +27,44 @@
   <main id="main">
     <section class="hero wrap" aria-labelledby="hero-title">
       <div class="hero-copy">
-        <p class="eyebrow">An embedded data engine</p>
-        <h1 id="hero-title">Closer to<br><span>your app.</span></h1>
-        <p class="hero-description">Designed for Apple.<br>Built to live inside what you build.</p>
-        <div class="actions"><a class="button" href="#start">Explore the engine</a><a class="text-link" href="api/">Read the API</a></div>
+        <p class="eyebrow">C++23 · Native macOS</p>
+        <h1 id="hero-title">GlifiStore</h1>
+        <p class="hero-description">Embedded database for macOS.</p>
+        <div class="actions"><a class="button" href="api/">Documentation</a><a class="text-link" href="https://github.com/gipidevdor/GlifiStore">Source</a></div>
       </div>
       <figure class="hero-form">
         <img src="assets/one-gesture-hero.png" alt="A continuous cobalt frame holds three translucent planes on one shared foundation." width="1536" height="1024" fetchpriority="high">
-        <figcaption>One gesture. One foundation.</figcaption>
       </figure>
       <p class="status"><span class="status-dot" aria-hidden="true"></span>Architectural prototype <span class="status-divider">/</span> Native macOS today</p>
     </section>
 
-    <section class="intro wrap section" aria-labelledby="intro-title">
-      <p class="eyebrow">Less distance. More possibility.</p>
-      <h2 id="intro-title">Your data.<br>Part of your app.</h2>
-      <div class="intro-copy"><p>SQL, transactions and analytical work, close to the code that needs them. GlifiStore runs in your process, with a C++23 core and a deliberate focus on Apple.</p><p>One catalog. One transaction authority. An explicit file format. A shared foundation for what comes next.</p></div>
-    </section>
 
     <section class="foundation section" aria-labelledby="foundation-title">
       <div class="wrap">
-        <div class="section-heading"><p class="eyebrow">A considered architecture</p><h2 id="foundation-title">Rows. Columns.<br>One consistent view.</h2><p>Recent changes and consolidated data meet in the same snapshot.</p></div>
+        <div class="section-heading"><p class="eyebrow">Architecture</p><h2 id="foundation-title">Rows and columns.</h2><p>Recent writes and manually consolidated data share snapshot visibility.</p></div>
         <div class="architecture" role="img" aria-label="Row data and column data share one catalog and one commit authority.">
-          <div class="structure structure-rows"><div class="row-lines" aria-hidden="true"><i></i><i></i><i></i><i></i></div><p>Row data</p><span>Changes, close at hand.</span></div>
+          <div class="structure structure-rows"><div class="row-lines" aria-hidden="true"><i></i><i></i><i></i><i></i></div><p>Row data</p><span>Recent writes.</span></div>
           <div class="architecture-center"><span class="connecting-line left" aria-hidden="true"></span><img src="assets/glifistore-mark.svg" width="52" height="52" alt=""><strong>One catalog.</strong><span>One commit authority.</span><span class="connecting-line right" aria-hidden="true"></span></div>
-          <div class="structure structure-columns"><div class="column-lines" aria-hidden="true"><i></i><i></i><i></i><i></i></div><p>Column data</p><span>Consolidated for reads.</span></div>
+          <div class="structure structure-columns"><div class="column-lines" aria-hidden="true"><i></i><i></i><i></i><i></i></div><p>Column data</p><span>Manual consolidation.</span></div>
         </div>
-        <p class="architecture-note">Today: snapshot transactions and manual consolidation. Ahead: general page-backed execution, record-level concurrency and automatic placement. <a href="https://github.com/gipidevdor/GlifiStore/blob/main/docs/roadmap.md">Follow the roadmap</a></p>
+        <p class="architecture-note">The current prototype supports snapshot transactions and manual consolidation. General page-backed execution, record-level concurrency and automatic placement remain planned. <a href="https://github.com/gipidevdor/GlifiStore/blob/main/docs/roadmap.md">Roadmap</a></p>
       </div>
     </section>
 
     <section class="native section" aria-labelledby="native-title">
-      <div class="wrap native-layout"><div class="native-heading"><p class="eyebrow">Made for its environment</p><h2 id="native-title">Built around<br>the Mac.</h2><p>Focus gives every decision a clear direction.</p></div>
+      <div class="wrap native-layout"><div class="native-heading"><p class="eyebrow">Native implementation</p><h2 id="native-title">C++23 and Darwin.</h2><p>Native macOS is the currently admitted build target.</p></div>
         <div class="native-details">
-          <div class="native-item"><div><h3>A C++23 core.</h3><p>SQL, catalog and transactions share explicit ownership, checked results and a single engine.</p></div></div>
-          <div class="native-item"><div><h3>A native boundary.</h3><p>Darwin file ownership and full file synchronization stay close to the system. One private layer keeps the engine coherent.</p></div></div>
-          <div class="native-item"><div><h3>Measured progress.</h3><p>Native CPU kernels and opt-in Metal experiments are checked against exact results. Complete-workload measurements guide what becomes a default.</p></div></div>
-          <a class="light-link" href="https://github.com/gipidevdor/GlifiStore/blob/main/docs/development/macos-optimization.md">Explore the engineering</a>
+          <div class="native-item"><div><h3>C++23 core</h3><p>The SQL frontend, catalog and transactions use explicit ownership and checked operation results.</p></div></div>
+          <div class="native-item"><div><h3>macOS storage</h3><p>A private Darwin layer provides file ownership, positional I/O and required full file synchronization.</p></div></div>
+          <div class="native-item"><div><h3>Verification</h3><p>Native CPU kernels and opt-in Metal experiments are checked against exact results. Measurements and remaining limits are recorded with the source.</p></div></div>
+          <a class="light-link" href="https://github.com/gipidevdor/GlifiStore/blob/main/docs/development/macos-optimization.md">Implementation notes</a>
         </div>
       </div>
     </section>
 
     <section class="start section wrap" id="start" aria-labelledby="start-title">
-      <div class="start-heading"><p class="eyebrow">A familiar place to begin</p><h2 id="start-title">Start with<br>a table.</h2><p>Use the supported SQL subset through the C++ API or the local command-line tool.</p><a class="text-link" href="https://github.com/gipidevdor/GlifiStore/blob/main/docs/spec/client-semantics-v1.md">See the current contract</a></div>
-      <div class="code-panel"><div class="code-caption"><span>A small SQL example</span></div><pre><code><span class="sql-keyword">CREATE TABLE</span> readings (
+      <div class="start-heading"><p class="eyebrow">Usage</p><h2 id="start-title">SQL and C++.</h2><p>Use the supported SQL subset through the C++ API or the local command-line tool.</p><a class="text-link" href="https://github.com/gipidevdor/GlifiStore/blob/main/docs/spec/client-semantics-v1.md">Supported SQL and API</a></div>
+      <div class="code-panel"><div class="code-caption"><span>SQL example</span></div><pre><code><span class="sql-keyword">CREATE TABLE</span> readings (
     id      BIGINT PRIMARY KEY,
     amount  BIGINT
 );
@@ -81,13 +75,13 @@
 <span class="sql-keyword">SELECT</span> COUNT(*) AS n,
        SUM(amount) AS total
 <span class="sql-keyword">FROM</span> readings;</code></pre><p class="code-result"><span>n = 2</span><span>total = 100</span></p></div>
-      <div class="build"><p class="eyebrow">Build on your Mac</p><pre><code>cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug
+      <div class="build"><p class="eyebrow">Build</p><pre><code>cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug
 cmake --build build --parallel 3
 ctest --test-dir build --output-on-failure</code></pre><p>CMake 3.25+, a C++23 toolchain and the pinned formatter. <a href="https://github.com/gipidevdor/GlifiStore/blob/main/docs/development/building.md">Setup and build guide</a></p></div>
     </section>
 
-    <section class="closing wrap section" aria-labelledby="closing-title"><p class="eyebrow">Built in the open</p><h2 id="closing-title">A foundation.<br>Taking shape.</h2><p>Native macOS is supported today. The complete HTAP engine, further Apple platforms and Swift packaging remain ahead.</p><div class="actions"><a class="button" href="api/">Read the documentation</a><a class="text-link" href="https://github.com/gipidevdor/GlifiStore">Explore the source</a></div><a class="status-link" href="https://github.com/gipidevdor/GlifiStore/blob/main/docs/status.md">Verification status and open milestones</a></section>
+    <section class="closing wrap section" aria-labelledby="closing-title"><p class="eyebrow">Development</p><h2 id="closing-title">Project status</h2><p>GlifiStore is an architectural prototype. Native macOS is admitted today; the complete HTAP engine, further Apple targets and Swift packaging remain open work.</p><div class="actions"><a class="button" href="api/">Documentation</a><a class="text-link" href="https://github.com/gipidevdor/GlifiStore">Source</a></div><a class="status-link" href="https://github.com/gipidevdor/GlifiStore/blob/main/docs/status.md">Verification status and open milestones</a></section>
   </main>
-  <footer class="footer wrap"><a class="identity" href="./"><img src="assets/glifistore-mark.svg" width="25" height="25" alt=""><span>GlifiStore</span></a><p>An independent project. Designed for Apple.</p><div><a href="https://github.com/gipidevdor/GlifiStore/blob/main/LICENSE">BSD 3-Clause</a><a href="https://github.com/gipidevdor/GlifiStore/blob/main/CONTRIBUTING.md">Contribute</a><a href="assets/GlifiStore-Icon-Composer.zip" download>Icon Composer files</a><a href="@SOURCE_URL@" aria-label="Source revision used for this website">Revision</a></div></footer>
+  <footer class="footer wrap"><a class="identity" href="./"><img src="assets/glifistore-mark.svg" width="25" height="25" alt=""><span>GlifiStore</span></a><p>Open source · BSD 3-Clause</p><div><a href="https://github.com/gipidevdor/GlifiStore/blob/main/LICENSE">BSD 3-Clause</a><a href="https://github.com/gipidevdor/GlifiStore/blob/main/CONTRIBUTING.md">Contribute</a><a href="assets/GlifiStore-Icon-Composer.zip" download>Icon Composer files</a><a href="@SOURCE_URL@" aria-label="Source revision used for this website">Revision</a></div></footer>
 </body>
 </html>

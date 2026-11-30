@@ -1,28 +1,22 @@
-<div align="center">
+# <img src="docs/assets/glifistore-wordmark.svg" width="280" alt="GlifiStore">
 
-<img src="docs/assets/glifistore-wordmark.svg" width="220" alt="GlifiStore">
+Embedded relational database for macOS, implemented in C++23.
 
-# Closer to your app.
+[Documentation](https://gipidevdor.github.io/GlifiStore/api/) · [Build guide](docs/development/building.md) · [Architecture](docs/architecture.md) · [Verification status](docs/status.md)
 
-An embedded data engine. Designed for Apple.
+<p align="center">
+<img src="docs/assets/one-gesture-hero.png" width="520" alt="A continuous frame with three inner planes: the GlifiStore visual identity.">
+</p>
 
-**Apple-only · C++23 · Native macOS**
+GlifiStore provides a bounded SQL subset, snapshot transactions and manual
+consolidation under one catalog and transaction authority. The implementation
+uses a private Darwin layer and a checked, versioned binary format.
 
-[Explore GlifiStore](https://gipidevdor.github.io/GlifiStore/) · [C++ API](https://gipidevdor.github.io/GlifiStore/api/) · [Source and architecture](docs/architecture.md)
+**Architectural prototype.** Native macOS is the current build target. Complete
+HTAP functionality, other Apple platforms and Swift packaging remain open work.
+See the [current behavior and limits](docs/spec/client-semantics-v1.md).
 
-<img src="docs/assets/one-gesture-hero.png" width="1040" alt="A continuous cobalt frame holds three translucent planes on one shared foundation.">
-
-</div>
-
-GlifiStore brings SQL, transactions and analytical work into your application.
-One process. One catalog. One transaction authority. A C++23 engine with a native
-Darwin boundary and an explicit, checked file format.
-
-**An architectural prototype, taking shape.** Native macOS is admitted today.
-The complete HTAP engine, wider Apple-platform support and Swift packaging remain
-open milestones. [See what is implemented and verified](docs/status.md).
-
-## One consistent view.
+## Transactions and storage
 
 The target architecture brings recent row changes and consolidated column data
 into the same snapshot. The current prototype supports snapshot transactions and
@@ -45,7 +39,7 @@ Use the supported SQL subset through the C++ API or local CLI. The
 [API and transaction contract](docs/spec/client-semantics-v1.md) records exact
 semantics, ownership and current limits.
 
-## Built around the Mac.
+## Native macOS
 
 Native file ownership, full file synchronization and selected CPU kernels live
 behind a private Darwin boundary. The engine stays in C++23. Native optimization
@@ -58,7 +52,7 @@ admission and verification before support is claimed.
 [Apple-only decision](docs/adr/0029-apple-only-product.md) ·
 [Native optimization](docs/development/macos-optimization.md) · [Roadmap](docs/roadmap.md)
 
-## Start on your Mac.
+## Build
 
 Use CMake 3.25+, a C++23 toolchain with `std::expected`, and the pinned formatter.
 The [build guide](docs/development/building.md) covers setup, sanitizers,
@@ -73,7 +67,7 @@ ctest --test-dir build --output-on-failure
 [Installed C++ example](examples/quickstart/) ·
 [Verification profiles](docs/development/verification.md) · [Documentation index](docs/README.md)
 
-## Built in the open.
+## Verification and contributions
 
 Requirements link to implementation, tests, evidence and remaining risks. The
 [engineering process](docs/assurance.md) is inspired by DO-178C; GlifiStore is not

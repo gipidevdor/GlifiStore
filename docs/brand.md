@@ -1,18 +1,18 @@
-# One gesture. One foundation.
+# GlifiStore identity
 
-GlifiStore is an independent Apple-only data engine. The identity brings multiple forms of data together in one continuous gesture.
+GlifiStore is an Apple-only embedded database prototype. The visual identity uses a continuous frame and separate inner planes.
 The open enclosure suggests a G and the fold of a book without drawing a literal
 library. Three inner planes remain distinct while sharing one foundation.
 
 ## Identity and voice
 
-The name is **GlifiStore**, with a capital G and S. The primary line is
-**Closer to your app.** The supporting line is **An embedded data engine.
-Designed for Apple.** The ambition is to become a natural foundation for data in
-Apple applications. That is a product direction, not a claim of adoption or
-standard status.
+The name is **GlifiStore**, with a capital G and S. Use the factual descriptor
+**Embedded database for macOS.** Current public copy identifies native macOS,
+C++23 and the architectural-prototype status. Keep product ambitions in the
+roadmap, with their acceptance criteria, rather than in promotional headlines.
 
-Use short, concrete sentences and enough space for them to breathe. Explain what
+Use short, concrete sentences. Prefer feature names and technical descriptions to
+slogans, repeated pitches or aspirational language. Explain what
 exists before describing the direction. Keep performance claims tied to measured
 workloads. Identify the architectural-prototype status visibly and calmly.
 Avoid superlatives, invented usage figures, endorsements and implied platform
@@ -37,7 +37,8 @@ hero; the flat identity retains simple fills.
 - [Social composition](assets/glifistore-social.svg): 1200 × 630 vector source.
 - [One Gesture hero](assets/one-gesture-hero.png): dimensional concept image.
 
-Use the dimensional scene as a focal image with generous surrounding space.
+Use the dimensional scene as a secondary illustration, sized below the main text
+hierarchy and surrounded by clear space.
 Preserve the cobalt gesture, translucent planes, clear opening and quiet cool
 background. The separate row/column visual explains the target architecture and
 is labelled with current and planned scope.
@@ -65,7 +66,7 @@ legibility to make an identity treatment smaller.
 Prefer editorial sections, clear type hierarchy and purposeful diagrams over
 repeated feature cards. Use responsive images and real text. Links keep visible
 keyboard focus; image alternatives describe the scene rather than repeating the
-marketing headline. Honor reduced-motion preferences. Required product facts
+product name. Honor reduced-motion preferences. Required product facts
 and prototype status remain visible without hover, animation or JavaScript.
 
 The native icon source is maintained separately from the flat identity. Preserve
