@@ -4,6 +4,18 @@
   "ordering": "Newest accepted campaign publication first; directory modification times are not authoritative",
   "campaigns": [
     {
+      "evidence_id": "GFS-EVID-BIGINT-SELECT-PACKED-METAL-20261130",
+      "directory": "engineering/evidence/bigint-select-packed-metal-local-2026-11-30",
+      "accepted_source_manifest": "SOURCE_SHA256SUMS",
+      "results": [
+        "sql-select.csv",
+        "column-block.csv",
+        "metal-tiling.jsonl",
+        "performance-summary.json"
+      ],
+      "accepted_source": "sha256:1a501f0af6c99cea07854c6717efb9dbee51611fe056247c93acbcf0a9d77a8d"
+    },
+    {
       "evidence_id": "GFS-EVID-METAL-FUSED-COUNT-20261130",
       "directory": "engineering/evidence/metal-fused-count-local-2026-11-30",
       "accepted_source_manifest": "SOURCE_SHA256SUMS",
@@ -12,21 +24,6 @@
         "performance-summary.json"
       ],
       "accepted_source": "sha256:767484daa22bc26219522d82af55a51a910db5e2c3348132720d74be16baa71e"
-    },
-    {
-      "evidence_id": "GFS-EVID-POINT-REOPEN-BUFFER-CODEC-20261130",
-      "directory": "engineering/evidence/native-point-reopen-cache-codec-2026-11-30",
-      "accepted_source": "58858db0a04d61c5ad1d5fb9ca9e5a92276058d8",
-      "results": [
-        "buffer-observations.csv",
-        "column-observations.csv",
-        "column-process-rss.csv",
-        "point-observations.csv",
-        "process-rss.csv",
-        "reopen-late-disorder-observations.csv",
-        "reopen-ordered-observations.csv",
-        "performance-summary.json"
-      ]
     }
   ]
 }

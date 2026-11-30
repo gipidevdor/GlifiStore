@@ -1,6 +1,6 @@
 # Immutable BIGINT column bounds and base pruning
 
-- Requirements: GFS-COLUMN-STATS-001, GFS-HTAP-001, GFS-PERF-RSS-001, GFS-MODEL-001
+- Requirements: GFS-COLUMN-STATS-001, GFS-HTAP-001, GFS-PERF-RSS-001, GFS-PERF-BIGINT-SELECT-001, GFS-MODEL-001
 - Status: implemented following prior review
 - Composition: [consolidation](catalog-wide-consolidation.md), [borrowed SELECT](borrowed-select-input.md), [client semantics](../client-semantics-v1.md), [catalog bounds](catalog-codec-bounds.md)
 
@@ -71,6 +71,48 @@ Predicate eligibility and range rejection take constant additional work once
 the column has been resolved. A surviving base segment still needs the normal
 row scan. Exclusion uses a constant amount of query state and delegates the
 remaining rows to the existing execution schedule.
+
+## Direct BIGINT predicate for ordinary SELECT [I]
+
+Implemented after review, this refinement composes with the [borrowed and materialized SELECT
+input](borrowed-select-input.md) and the [filtered count](filtered-bigint-count.md)
+leaf binder. Its scope is SELECT without GROUP BY or aggregate projections.
+The states are `Bound`, `InputReady`, `Visit`, `Emit`, `Done` and `Rejected`,
+with `Q0={Bound}`. Data includes the chosen row view, its checked logical
+extent, the next row ordinal, remaining work, a candidate BIGINT leaf predicate,
+and the existing owning result and window. The modes are the ordinary
+evaluator and the bound BIGINT predicate. Both borrow their inputs only for the
+duration of the synchronous call.
+
+| Transition | Guard, action and outcome |
+| --- | --- |
+| `Bound → Done` | Complete the existing binding and validation. A zero fetch returns before choosing input or reading cells. |
+| `Bound → InputReady` | Choose borrowed or optional private materialized input as before. Resolve the ordinary predicate after its full type and parameter binding. The direct mode requires an eligible complete leaf under the existing binder. Other shapes use the ordinary evaluator. |
+| `InputReady → Visit` | Start with the existing whole-base exclusion rules and logical charge. A borrowed eligible base may be skipped only when its bounds prove rejection for all its rows. Retain original ordinals. |
+| `Visit → Visit/Emit` | In direct mode, charge the predicate's full two or three logical steps for the current ordinal before reading its value. Resolve the bound column in base, delta or materialized input. A signed comparison accepts only matching non-NULL BIGINTs. A NULL test accepts by tag. A comparison with a NULL constant yields no match. Only TRUE proceeds to `Emit`. |
+| `Emit → Visit/Done` | Run the existing offset, projection, result-limit and result-ownership behavior. Streaming fetch can stop traversal after the last requested emission. Ordered results traverse all eligible rows before the existing sort and slice. |
+| Active state → `Rejected` | Preserve binding, input, statement-work and projection failure order. No later row is charged before the current row's potential projection error or streaming termination. Release all private output. |
+
+The current row ordinal and charged work map to the corresponding state of the
+ordinary evaluator. Whole-base exclusion keeps its existing reference proof.
+For each visited row the admitted predicate has no fallible expression work
+after binding apart from budget consumption. If there is insufficient work
+for all leaf steps, both modes reject before a projection or another row can
+be visited. The difference in the private discarded counter is unobservable.
+Signed comparisons check the variant alternative before accessing the payload
+and use no subtraction or floating representation. Comparison ordering,
+reversed operands and NULL behavior are identical to the evaluator.
+
+The bound mode adds constant temporary state and no allocation or concurrent
+work. Query projections, delta order, allocation and sorting stay in their
+existing phases. Compound, arithmetic and type-incompatible predicates retain
+the ordinary evaluator. SELECT result limits and visibility remain authoritative.
+Witnesses compare equivalent ordinary queries for direct and reversed operators,
+NULL tests and constants, signed extremes, mixed and excluded base rows, ordered
+and early fetch windows, limit outcomes, and projection failures. A matched
+native campaign compared the same parsed SELECT queries and fixtures through
+both executors before accepting direct evaluation as the default.
+[Native results](../../../engineering/evidence/bigint-select-packed-metal-local-2026-11-30/README.md)
 
 ## Verification and remaining obligations
 

@@ -9,6 +9,7 @@ GlifiStore is an architectural prototype. Certification: none. DAL: unassigned.
 
 | ID | Requirement | Status |
 | --- | --- | --- |
+| GFS-PERF-BIGINT-SELECT-001 | Bound BIGINT leaf filtering for ordinary SELECT | locally_verified |
 | GFS-PERF-METAL-COUNT-001 | Exact prepared BIGINT filter and count experiment on Metal | locally_verified |
 | GFS-PERF-BRANCHLESS-001 | Measured frontend, filtered count, native byte checks and experimental Metal ordering | locally_verified |
 | GFS-MACOS-KERNELS-001 | Measured NEON lexer and contiguous COUNT, with a bounded Metal filter experiment | locally_verified |
@@ -75,6 +76,7 @@ GlifiStore is an architectural prototype. Certification: none. DAL: unassigned.
 
 ## Evidence
 
+- **GFS-EVID-BIGINT-SELECT-PACKED-METAL-20261130** passed on macOS 27.2.1 (26B131) arm64, Apple M4, Apple Clang 21.0.0, SDK 27.2, C++23; [record](../engineering/evidence/bigint-select-packed-metal-local-2026-11-30/README.md).
 - **GFS-EVID-METAL-FUSED-COUNT-20261130** passed on macOS 27.2.1 (26B131) arm64; Apple M4; Apple Clang 21.0.0; macOS SDK 27.2; C++23; [record](../engineering/evidence/metal-fused-count-local-2026-11-30/README.md).
 - **GFS-EVID-MACOS-BRANCHLESS-20261129** passed on macOS 27.2.1 (26B131) arm64; Apple M4; Apple Clang 21.0.0; macOS SDK 27.2; C++23; [record](../engineering/evidence/macos-branchless-local-2026-11-29/README.md).
 - **GFS-EVID-MACOS-KERNELS-20261129** passed on macOS 27.2.1 (26B131) arm64; Apple M4; Apple Clang 21.0.0; macOS SDK 27.2; C++23; [record](../engineering/evidence/macos-kernels-local-2026-11-29/README.md).

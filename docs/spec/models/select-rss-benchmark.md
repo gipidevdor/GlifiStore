@@ -82,6 +82,24 @@ The result line contains `workload,base_rows,delta_rows,columns,result_count,ela
 with no header. The launcher collects maximum RSS from standard error. Use the
 same probe and native build flags for both builds when forming paired samples.
 
+## Pages with irregular BIGINT and NULL predicates
+
+The `page_bigint_mixed` and `page_bigint_null` modes use the existing SELECT
+fixture with the deterministic irregular BIGINT amount and validity pattern.
+Both project `id` and `label` and return up to 64 rows. The former visits the
+nonnegative amounts and skips the first 7,000 matches. The latter visits NULL
+amounts and skips the first 2,000 matches. Both require a full page from the
+bounded fixture.
+
+The existing states, timing boundaries and failure outcomes apply. After
+timing, enumerate the same logical row ordinals in fixture order, using the
+generator's unsigned bits and validity rule to determine eligible ordinals
+independently of SQL evaluation. Discard exactly the declared number of
+eligible ordinals and check each emitted BIGINT and its complete TEXT or NULL
+projection. Compare the same probe on reference and candidate native builds,
+with alternating order and one sample per process. The existing monotone
+`page` workload and aggregate modes supply comparison controls.
+
 ## Additional borrowed-text and catalog workloads
 
 This amendment defines the additional measurement paths before implementation.

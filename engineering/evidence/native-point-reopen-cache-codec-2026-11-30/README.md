@@ -33,7 +33,7 @@ probe went from 11.34 to 11.39 MiB. Buffer pool peak RSS medians were both
 The process observations include each fixture's setup and verification
 boundaries. The narrow buffer controls and dense seven-bit partial filter
 show measured costs alongside gains in other geometries. These are
-bounded observations on one machine. [Timing summary](performance-summary.json) · [Whole-process RSS](process-rss.csv) · [Codec process RSS](column-process-rss.csv)
+bounded observations on one machine. [Timing summary](https://github.com/gipidevdor/GlifiStore/blob/b802ba5fecbdbd35bd77bfdcd02190633d0a4785/engineering/evidence/native-point-reopen-cache-codec-2026-11-30/performance-summary.json) · [Whole-process RSS](https://github.com/gipidevdor/GlifiStore/blob/b802ba5fecbdbd35bd77bfdcd02190633d0a4785/engineering/evidence/native-point-reopen-cache-codec-2026-11-30/process-rss.csv) · [Codec process RSS](https://github.com/gipidevdor/GlifiStore/blob/b802ba5fecbdbd35bd77bfdcd02190633d0a4785/engineering/evidence/native-point-reopen-cache-codec-2026-11-30/column-process-rss.csv)
 
 ## Reproduce the matched probes
 
@@ -59,20 +59,20 @@ for seven fresh-process pairs and alternate variant order.
   Run `batch-first FILE` or `single-first FILE` with alternating mode order.
   The first transaction of each kind is a warmup. Eight subsequent observations
   per mode time begin plus statements and durable commit separately. The
-  process checks every value after reopen. [Point probe](point-batch.cpp) · [Point measurements](point-observations.csv)
+  process checks every value after reopen. [Point probe](point-batch.cpp) · [Point measurements](https://github.com/gipidevdor/GlifiStore/blob/b802ba5fecbdbd35bd77bfdcd02190633d0a4785/engineering/evidence/native-point-reopen-cache-codec-2026-11-30/point-observations.csv)
 - For reopen, use `seed FILE ordered` and `seed FILE late-disorder`. Check every
   row using `verify FILE` outside the timed processes. Time `measure FILE 7`
   on each same fixture. The median is drawn from process medians. The OS page
-  cache can retain data from previous opens. [Reopen probe](catalog_reopen_probe.cpp) · [Ordered](reopen-ordered-observations.csv) · [Late disorder](reopen-late-disorder-observations.csv)
+  cache can retain data from previous opens. [Reopen probe](catalog_reopen_probe.cpp) · [Ordered](https://github.com/gipidevdor/GlifiStore/blob/b802ba5fecbdbd35bd77bfdcd02190633d0a4785/engineering/evidence/native-point-reopen-cache-codec-2026-11-30/reopen-ordered-observations.csv) · [Late disorder](https://github.com/gipidevdor/GlifiStore/blob/b802ba5fecbdbd35bd77bfdcd02190633d0a4785/engineering/evidence/native-point-reopen-cache-codec-2026-11-30/reopen-late-disorder-observations.csv)
 - For buffer metadata, use `seed FILE` then `run FILE`. Each run checks the
   digest or exact error counts. The buffer result is the median of per-process
-  mean operation times. [Buffer probe](../../../benchmarks/buffer_index.cpp) · [Buffer measurements](buffer-observations.csv)
+  mean operation times. [Buffer probe](../../../benchmarks/buffer_index.cpp) · [Buffer measurements](https://github.com/gipidevdor/GlifiStore/blob/b802ba5fecbdbd35bd77bfdcd02190633d0a4785/engineering/evidence/native-point-reopen-cache-codec-2026-11-30/buffer-observations.csv)
 - For the column microprobe, compile its source with the matching revision's
   `src/storage/column/bigint_column_block.cpp` and the same flags, with
   `-I"$source/include" -I"$source/src"`. Run with no arguments for five
   fresh-process pairs in alternating order. All 280 paired case digests
   match across revisions. Results report the median of per-process means.
-  [Column probe](column_block_probe.cpp) · [Column measurements](column-observations.csv)
+  [Column probe](column_block_probe.cpp) · [Column measurements](https://github.com/gipidevdor/GlifiStore/blob/b802ba5fecbdbd35bd77bfdcd02190633d0a4785/engineering/evidence/native-point-reopen-cache-codec-2026-11-30/column-observations.csv)
 
 Use `/usr/bin/time -l` for each timed process. The recorded point and reopen
 results use process medians before computing the cross-process median.

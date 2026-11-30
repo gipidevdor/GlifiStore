@@ -224,6 +224,33 @@ void unaligned_exact_extent_at_word_boundaries() {
     }
 }
 
+void grouped_seven_bit_selection() {
+    constexpr std::int64_t base = -59;
+    constexpr std::array boundaries{kMin,      base - 1,   base,       base + 1,   base + 37,
+                                    base + 99, base + 126, base + 127, base + 128, kMax};
+    for (const auto rows : {7U, 8U, 9U, 15U, 16U, 17U, 63U, 64U, 65U, 127U, 128U, 129U, 255U, 256U}) {
+        std::array<std::int64_t, kBigintColumnBlockRows> values{};
+        BigintBlockSelection validity{};
+        for (std::size_t row = 0; row < rows; ++row) {
+            values[row] = base + static_cast<std::int64_t>((row * 43) % 128);
+            if (row % 3 != 2) {
+                validity[row / 64] |= std::uint64_t{1} << (row % 64);
+            }
+        }
+        values[1] = base + 127;
+        const auto input = std::span{values}.first(rows);
+        const auto words = std::span<const std::uint64_t>{validity}.first((rows + 63) / 64);
+        for (const auto bits : {std::span<const std::uint64_t>{}, words}) {
+            const auto encoded = take(encode_bigint_column_block({input, bits}));
+            require(encoded[6] == std::byte{7}, "grouped range fixture has a seven-bit delta width");
+            const auto storage = std::make_unique_for_overwrite<std::byte[]>(encoded.size() + 1);
+            const std::span shifted{storage.get() + 1, encoded.size()};
+            std::ranges::copy(encoded, shifted.begin());
+            compare_scalar(take(BigintColumnBlockView::open(shifted)), input, bits, boundaries);
+        }
+    }
+}
+
 void malformed_block_rejection() {
     for (std::size_t length = 0; length < kGolden.size(); ++length) {
         expect_error(BigintColumnBlockView::open(std::span{kGolden}.first(length)), ErrorCode::corruption,
@@ -275,6 +302,7 @@ int main() {
         all_widths_and_bitmap_word_boundaries();
         maximum_block_and_admission();
         unaligned_exact_extent_at_word_boundaries();
+        grouped_seven_bit_selection();
         malformed_block_rejection();
         std::cout << "BIGINT column blocks passed canonical bytes, 65 widths, nullable range and corruption "
                      "checks\n";

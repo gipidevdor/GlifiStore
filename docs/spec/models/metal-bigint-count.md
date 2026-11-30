@@ -50,12 +50,14 @@ use, movement and destruction of each owner. Neither call retains views.
 
 ## Safety, bounds and progress
 
-- Each first-dispatch group covers one contiguous tile of at most 1,024 rows
-  and one threshold. Its 128 threads partition row offsets into disjoint
-  stride classes. A thread tests bounds before reading a row or bitmap word.
-  SIMD-group sums are combined in threadgroup storage. Both pipelines admit a
-  thread execution width of 32 and at least 128 threads per threadgroup.
-- The group leader writes one partial into the private working buffer.
+- In the default mode, each first-dispatch group covers one contiguous tile
+  of at most 1,024 rows and one threshold. Its 128 threads partition row offsets
+  into disjoint stride classes. A thread tests bounds before reading a row or
+  bitmap word. SIMD-group sums are combined in threadgroup storage. Both
+  pipelines admit a thread execution width of 32 and at least 128 threads per
+  threadgroup.
+- The group leader writes one partial per logical threshold into the private
+  working buffer.
   The encoder barrier orders all partial writes before the second dispatch.
   Each second-dispatch group reduces at most 98 initialized partials into a
   single result. Replacing prepared data or changing `q` does not require
@@ -131,3 +133,44 @@ Driver failure injection, performance on additional device families, and SQL
 publication or resource-policy integration remain separate obligations.
 
 [Metal buffer arguments](https://developer.apple.com/documentation/metal/mtlcomputecommandencoder) · [Metal synchronization](https://developer.apple.com/documentation/metal/resource-synchronization)
+
+## Four-threshold tiles
+
+- Status: [I] private opt-in experiment implemented after model review
+
+The opening operation selects one of two first-dispatch modes. The default
+uses one threshold per threadgroup. The explicit four-threshold mode shares
+each row's value and validity loads among four independent comparisons in a
+threadgroup. Both modes use the existing row tiles, partial layout, buffer
+barrier and second dispatch. The mode is fixed for the owner's lifetime and
+moves with the owner. SQL placement and result delivery remain outside the
+experiment.
+
+| From / guard | Event and effects | Outcome and next state |
+| --- | --- | --- |
+| `opening`, outside the two admitted mode values | Reject the mode before opening native resources | `invalid_argument`, no owner |
+| `opening`, with an admitted mode | Create its first-dispatch pipeline and the existing finalization pipeline. Validate execution width and threadgroup capacity for both. | The existing opening outcomes and resource ownership apply. Successful opening fixes the mode and enters `ready`. |
+| `prepared` in four-threshold mode, with nonempty admitted extents | Round the transient threshold pairs up to a multiple of four, initialize the padding, and dispatch one threadgroup per row tile and four adjacent threshold indices. Encode the existing barrier and finalization of exactly `q` logical result indices. | `encoded` or the existing command/encoder failure outcome. |
+| Empty extents, rejected input, completion, move or destruction | Use the existing transitions. | The existing outcomes and preservation guarantees apply. |
+
+Each row assigned to a thread contributes independently to four unsigned
+accumulators. The first pass reduces the four sums componentwise within each
+SIMD group, synchronizes the SIMD-group totals in threadgroup storage, and
+reduces them componentwise to one total per threshold. The leader writes
+`partials[(4 * group_y + component) * tiles + group_x]` only for indices less
+than `q`. The four-threshold groups partition the logical threshold indices;
+each logical partial is written once, and finalization never reads a padded
+index. Row guards and the bitmap extent remain those of the single-threshold
+mode. Each component is at most the tile's row count, and a final result is at
+most `n`. Because the maximum threshold count is a multiple of four, padding
+does not increase the maximum bound of 12.8 million comparisons of predicate
+pairs or the reserved numerical buffer capacity. Both modes submit two
+dispatches and perform one terminal wait under the same completion contract.
+
+Run both modes against the independent CPU predicate, including batch sizes
+1, 2, 3, 4, 5, 127 and 128 to exercise padding and reuse after short and long
+batches. Preserve the existing row, validity, strict ties, bounds and ownership
+cases. Compare the two GPU modes on matching prepared inputs and changing
+thresholds, rotate execution order, and verify each vector before accepting
+the timed sample. Account for opening, preparation, command encoding, wait
+and readback, and keep the CPU comparisons for lifecycle placement.

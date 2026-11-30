@@ -725,8 +725,9 @@ std::size_t count_matching_rows(const InputRows& input, std::size_t column, bool
     return count;
 }
 
-std::size_t count_filtered_bigints(const InputRows& input, const BoundBigintWhere& where,
-                                   bool include_base) noexcept {
+template <typename Scan, typename NoMatch>
+    requires std::invocable<Scan&, bool (*)(const Value&) noexcept> && std::invocable<NoMatch&>
+decltype(auto) with_bigint_matcher(const BoundBigintWhere& where, Scan&& scan, NoMatch&& no_match) {
     switch (where.match) {
     case BigintMatch::equal:
     case BigintMatch::unequal:
@@ -735,7 +736,7 @@ std::size_t count_filtered_bigints(const InputRows& input, const BoundBigintWher
     case BigintMatch::greater:
     case BigintMatch::at_least: {
         const unsigned accepted = std::to_underlying(where.match);
-        return count_matching_rows(input, where.column, include_base, [&](const Value& cell) noexcept {
+        return scan([&](const Value& cell) noexcept {
             const auto* integer = std::get_if<std::int64_t>(&cell);
             if (!integer) {
                 return false;
@@ -747,17 +748,23 @@ std::size_t count_filtered_bigints(const InputRows& input, const BoundBigintWher
         });
     }
     case BigintMatch::is_null:
-        return count_matching_rows(input, where.column, include_base, [](const Value& cell) noexcept {
-            return std::holds_alternative<std::monostate>(cell);
-        });
+        return scan([](const Value& cell) noexcept { return std::holds_alternative<std::monostate>(cell); });
     case BigintMatch::present:
-        return count_matching_rows(input, where.column, include_base, [](const Value& cell) noexcept {
-            return !std::holds_alternative<std::monostate>(cell);
-        });
+        return scan([](const Value& cell) noexcept { return !std::holds_alternative<std::monostate>(cell); });
     case BigintMatch::never:
-        return 0;
+        return no_match();
     }
     std::unreachable();
+}
+
+std::size_t count_filtered_bigints(const InputRows& input, const BoundBigintWhere& where,
+                                   bool include_base) noexcept {
+    return with_bigint_matcher(
+        where,
+        [&]<std::predicate<const Value&> Matches>(const Matches& matches) noexcept {
+            return count_matching_rows(input, where.column, include_base, matches);
+        },
+        []() noexcept { return std::size_t{0}; });
 }
 
 void validate_rows(const Table& table, const InputRows& rows) {
@@ -1064,13 +1071,14 @@ QueryResult select(const sql::Select& statement, const Table& table, std::span<c
         throw ExecutionFailure{row_count.error()};
     }
     using Kind = sql::Expression::Kind;
+    const bool ordinary_rows = !aggregates && group_indices.empty();
     const auto& first_projection = *projections.front();
     const bool filtered_count = statement.where && group_indices.empty() && projections.size() == 1 &&
                                 first_projection.kind == Kind::call && first_projection.name == "count" &&
                                 first_projection.children[0]->kind == Kind::star;
     const auto* base_bounds =
         !workers && table.base && !table.base->bigint_bounds.empty() ? &table.base->bigint_bounds : nullptr;
-    const auto bigint_where = filtered_count || base_bounds
+    const auto bigint_where = (ordinary_rows && statement.where) || filtered_count || base_bounds
                                   ? bind_bigint_where(table, statement.where, parameters, bindings)
                                   : std::nullopt;
     std::size_t first_row = 0;
@@ -1108,15 +1116,37 @@ QueryResult select(const sql::Select& statement, const Table& table, std::span<c
             --*remaining;
         }
     };
-    if (!aggregates && group_indices.empty()) {
-        for (std::size_t row = first_row; row < *row_count; ++row) {
-            const Evaluation evaluation{&table, &input, parameters, nullptr, &work_budget, row, bindings};
-            if (selected(statement.where, evaluation)) {
-                append(evaluation);
-                if (remaining == std::uint64_t{0}) {
-                    break;
+    if (ordinary_rows) {
+        const auto scan = [&]<std::predicate<const Evaluation&> Matches>(const Matches& matches) {
+            for (std::size_t row = first_row; row < *row_count; ++row) {
+                const Evaluation evaluation{&table, &input, parameters, nullptr, &work_budget, row, bindings};
+                if (matches(evaluation)) {
+                    append(evaluation);
+                    if (remaining == std::uint64_t{0}) {
+                        break;
+                    }
                 }
             }
+        };
+        if (bigint_where) {
+            const auto charge = bigint_where->work();
+            const auto column = bigint_where->column;
+            with_bigint_matcher(
+                *bigint_where,
+                [&]<std::predicate<const Value&> Matches>(const Matches& matches) {
+                    scan([&](const Evaluation& evaluation) {
+                        consume_work(work_budget, charge);
+                        return matches(input.value(evaluation.row, column));
+                    });
+                },
+                [&] {
+                    scan([&](const Evaluation&) {
+                        consume_work(work_budget, charge);
+                        return false;
+                    });
+                });
+        } else {
+            scan([&](const Evaluation& evaluation) { return selected(statement.where, evaluation); });
         }
     } else if (filtered_count && bigint_where) {
         const auto predicate_work = core::checked_multiply(*row_count - first_row, bigint_where->work());

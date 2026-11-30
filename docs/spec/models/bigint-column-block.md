@@ -93,7 +93,9 @@ admission order and canonical bytes govern this refinement.
   assemble only that available suffix into the low word. Remove the initial
   bit offset. Only when the admitted row crosses the low word, read the
   ninth byte and shift it into the vacated high bits. Crossing entails a
-  nonzero bit offset and guarantees an in-bounds ninth byte. Mask to the
+  nonzero bit offset and guarantees an in-bounds ninth byte. The shift uses
+  the low six bits of its distance, equal to the full distance in this
+  admitted case. Mask to the
   row width. Width 0 consumes no bytes; width 64 admits the whole word.
 - Range admission continues to reject reversed or disjoint bounds before
   scanning. If the admitted interval covers the exact minimum and maximum
@@ -115,6 +117,44 @@ admission order and canonical bytes govern this refinement.
 - Refinement compares scalar results and diagnostics at every bit width,
   offset and bitmap boundary. Matched native measurements must show a
   benefit on a declared bounded workload before default admission.
+
+## Grouped seven-bit partial selection
+
+Status [I] implemented after prior review. The existing checked view, grouping-independent
+encoding, and scalar selection define the reference transition and outcomes.
+
+| State and event | Guard and action | Outcome |
+| --- | --- | --- |
+| `Checked`, grouped selection | The admitted bounds partially overlap the valid delta range and the width is seven. Peel every complete group of eight consecutive rows from its exact seven-byte little-endian extent. Compare the unpacked deltas and preserve validity. Resume the reference row loop for fewer than eight remaining rows. | The same four ordinal mask words as the reference for an identical checked view and bounds. |
+
+Rank admission already gives `0 <= lower_delta <= greatest_delta <= 127` when
+this branch is entered. The upper bound can be saturated at 127. Every group
+starts at an integral byte and mask position. The group reads exactly seven
+bytes and does not inspect a following byte or the inactive tail. A mask
+insertion shift is a multiple of eight in the range 0 through 56. In nullable
+mode, use the single already-checked validity byte covering the group.
+
+The portable grouped kernel inserts a zero above each seven-bit packed delta
+to form eight byte lanes. Apply a high-bit sentinel in each unsigned lane
+before subtraction. The lower-bound difference is `128 + delta - lower` and
+the upper-bound difference is `128 + upper - delta`. Each is between 1 and
+255, so there is no borrow between lanes and its high bit indicates the
+corresponding inclusive comparison. Intersect the high bits and compact them
+in ordinal order into an eight-bit mask. For multiplication-based compaction,
+the product positions for different lane and weight pairs are distinct
+before unsigned truncation, and only the matching lane and weight pairs
+contribute to bits 56 through 63.
+
+Preserve the admission order, all other widths, unused bits, owner lifetime,
+and the encoded bytes. There is no allocation, mutation, new failure, or
+persistent state. Compare independent per-row signed masks on dense and
+nullable exact extents before, on and after an eight-row boundary, including
+an unaligned block, reversed bounds, bounds below the base, equal bounds, and
+an upper bound above the greatest seven-bit delta. Reuse the paired native
+codec probe and compare exact fixture digests. The grouped path enters the
+default after retaining the measured benefit for the declared seven-bit
+partial-selection workload.
+[Native results](../../../engineering/evidence/bigint-select-packed-metal-local-2026-11-30/README.md)
 
 ## Refinement witnesses
 

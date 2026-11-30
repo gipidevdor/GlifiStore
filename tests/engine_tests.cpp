@@ -802,11 +802,21 @@ void filtered_bigint_count() {
                         ordinary.rows.front().values == std::vector<Value>{expected} &&
                         ordinary.rows.front().values == reference.rows.front().values,
                     clause);
+            const auto projected_prefix = "SELECT k, n FROM candidates WHERE ";
+            const auto direct = take(db.query(projected_prefix + std::string(clause), parameters));
+            const auto interpreted =
+                take(db.query(projected_prefix + ("(" + std::string(clause) + ") OR FALSE"), parameters));
+            require(direct.columns == interpreted.columns &&
+                        direct.rows.size() == static_cast<std::size_t>(expected) &&
+                        std::ranges::equal(direct.rows, interpreted.rows, {}, &Row::values, &Row::values),
+                    clause);
         }
         const std::array<Value, 1> null{std::monostate{}};
         const auto null_parameter = take(db.query(prefix + "? <= n", null));
         require(null_parameter.rows.front().values == std::vector<Value>{std::int64_t{0}},
                 "NULL comparison contributes no matches");
+        require(take(db.query("SELECT k, n FROM candidates WHERE ? <= n", null)).rows.empty(),
+                "NULL comparison produces no ordinary SELECT rows");
         require(take(db.query(prefix + "n > 0 OFFSET 1 ROW")).rows.empty() &&
                     take(db.query(prefix + "n > 0 FETCH FIRST 0 ROWS ONLY")).rows.empty(),
                 "the optimized aggregate still applies the existing row window");
@@ -836,6 +846,36 @@ void filtered_bigint_count() {
     }
 }
 
+void filtered_bigint_select_windows() {
+    using namespace glifistore;
+    auto db = take(Database::open(":memory:", DatabaseOptions{.max_workers = 1}));
+    take(db.execute("CREATE TABLE candidates (id BIGINT, n BIGINT, divisor BIGINT) STORAGE HYBRID"));
+    take(db.execute("INSERT INTO candidates VALUES (1, -1, 0), (2, NULL, 0), (3, 0, 2)"));
+    success(db.consolidate());
+    take(db.execute("INSERT INTO candidates VALUES (4, 1, 0), (5, 2, 4)"));
+
+    const auto first =
+        take(db.query("SELECT 12 / divisor FROM candidates WHERE n >= 0 FETCH FIRST ROW ONLY"));
+    require(first.rows.size() == 1 && first.rows.front().values == std::vector<Value>{std::int64_t{6}},
+            "FILTER FETCH stops before evaluating a later projection with an error");
+    const auto offset = take(db.query("SELECT 12 / divisor FROM candidates WHERE n > 0 "
+                                      "OFFSET 1 ROW FETCH FIRST ROW ONLY"));
+    require(offset.rows.size() == 1 && offset.rows.front().values == std::vector<Value>{std::int64_t{3}},
+            "OFFSET discards the first matching row without evaluating its projection");
+    const auto ordered = db.query("SELECT id, 12 / divisor FROM candidates WHERE n >= 0 "
+                                  "ORDER BY id FETCH FIRST ROW ONLY");
+    require(!ordered && ordered.error().message == "invalid BIGINT division",
+            "an ordered SELECT evaluates all matching projections before its result slice");
+    const auto sorted = take(db.query("SELECT id FROM candidates WHERE n IS NOT NULL "
+                                      "ORDER BY id DESC OFFSET 1 ROW FETCH FIRST 2 ROWS ONLY"));
+    require(sorted.rows.size() == 2 && sorted.rows[0].values == std::vector<Value>{std::int64_t{4}} &&
+                sorted.rows[1].values == std::vector<Value>{std::int64_t{3}},
+            "direct NULL-test filtering preserves ordered slice results");
+    require(take(db.query("SELECT 12 / divisor FROM candidates WHERE n IS NULL FETCH FIRST 0 ROWS ONLY"))
+                .rows.empty(),
+            "zero FETCH returns before evaluating projection and predicate values");
+}
+
 } // namespace
 
 int main() {
@@ -856,6 +896,7 @@ int main() {
         column_statistics_pruning(scratch);
         pruned_where_work_budget();
         filtered_bigint_count();
+        filtered_bigint_select_windows();
         std::cout << "engine tests passed\n";
         return 0;
     } catch (const std::exception& error) {

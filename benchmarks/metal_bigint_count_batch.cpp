@@ -13,6 +13,7 @@
 #include <exception>
 #include <iostream>
 #include <limits>
+#include <optional>
 #include <random>
 #include <span>
 #include <stdexcept>
@@ -34,6 +35,7 @@ using glifistore::platform::BigintCountThreshold;
 using glifistore::platform::kMaxMetalBigintCountRows;
 using glifistore::platform::kMaxMetalBigintCountThresholds;
 using glifistore::platform::MetalBigintCount;
+using glifistore::platform::MetalBigintCountTiling;
 using Clock = std::chrono::steady_clock;
 using Nanoseconds = std::chrono::nanoseconds;
 static_assert(Clock::is_steady);
@@ -45,9 +47,14 @@ constexpr std::array<std::size_t, 4> kThresholdCounts{1, 8, 32, kMaxMetalBigintC
 constexpr std::size_t kWarmUp = 5;
 constexpr std::size_t kSamples = 10;
 
-enum class Backend { tagged_scan, typed_scan, packed_scan, index, metal };
+enum class Backend { tagged_scan, typed_scan, packed_scan, index, metal, metal_grouped };
 constexpr std::array kBackends{Backend::tagged_scan, Backend::typed_scan, Backend::packed_scan,
                                Backend::index, Backend::metal};
+// Opposite positions balance which GPU route runs first as the order rotates.
+constexpr std::array kComparisonBackends{Backend::metal,         Backend::tagged_scan, Backend::typed_scan,
+                                         Backend::metal_grouped, Backend::packed_scan, Backend::index};
+
+enum class MetalComparison { off, single_first, grouped_first };
 
 std::string_view backend_name(Backend backend) {
     switch (backend) {
@@ -61,6 +68,8 @@ std::string_view backend_name(Backend backend) {
         return "cpu_index";
     case Backend::metal:
         return "metal";
+    case Backend::metal_grouped:
+        return "metal_four_thresholds";
     }
 }
 
@@ -207,8 +216,10 @@ void report(Backend backend, Timing timing, Preparation preparation, std::size_t
               << ",\"prepared_bytes\":" << preparation.prepared_bytes << "}\n";
 }
 
-void measure_fixture(MetalBigintCount& native, std::size_t rows, bool nullable) {
+void measure_fixture(MetalBigintCount& native, MetalBigintCount* grouped, std::size_t rows, bool nullable) {
     const auto fixture = make_fixture(rows, nullable);
+    const auto backends =
+        grouped ? std::span<const Backend>{kComparisonBackends} : std::span<const Backend>{kBackends};
     std::mt19937_64 threshold_generator{kThresholdSeed};
     std::array<std::uint32_t, kMaxMetalBigintCountThresholds> expected{};
     std::array<std::uint32_t, kMaxMetalBigintCountThresholds> counts{};
@@ -222,10 +233,20 @@ void measure_fixture(MetalBigintCount& native, std::size_t rows, bool nullable) 
         const auto packed_bytes = left.bytes() + right.bytes();
 
         Nanoseconds metal_time{};
-        auto prepare_metal = [&] {
+        Nanoseconds grouped_time{};
+        auto prepare_timed = [&](MetalBigintCount& context) {
             const auto start = Clock::now();
-            take(native.prepare(left.view(), right.view()));
-            metal_time = since(start);
+            take(context.prepare(left.view(), right.view()));
+            return since(start);
+        };
+        auto prepare_metal = [&] {
+            if (grouped && sample % 2 == 0) {
+                grouped_time = prepare_timed(*grouped);
+            }
+            metal_time = prepare_timed(native);
+            if (grouped && sample % 2 != 0) {
+                grouped_time = prepare_timed(*grouped);
+            }
         };
         if (sample % 2 == 0) {
             prepare_metal();
@@ -244,8 +265,8 @@ void measure_fixture(MetalBigintCount& native, std::size_t rows, bool nullable) 
             const auto query_count = kThresholdCounts[(sample + scenario) % kThresholdCounts.size()];
             const auto queries = std::span{thresholds}.first(query_count);
             const auto output = std::span{counts}.first(query_count);
-            for (std::size_t slot = 0; slot < kBackends.size(); ++slot) {
-                const auto backend = kBackends[(sample + slot) % kBackends.size()];
+            for (std::size_t slot = 0; slot < backends.size(); ++slot) {
+                const auto backend = backends[(sample + slot) % backends.size()];
                 std::ranges::fill(output, std::numeric_limits<std::uint32_t>::max());
                 Timing timing{};
                 Preparation preparation{};
@@ -270,6 +291,10 @@ void measure_fixture(MetalBigintCount& native, std::size_t rows, bool nullable) 
                     timing = measure(1, [&] { take(native.count(queries, output)); });
                     preparation = {pack_time, metal_time, {}, native.storage_bytes()};
                     break;
+                case Backend::metal_grouped:
+                    timing = measure(1, [&] { take(grouped->count(queries, output)); });
+                    preparation = {pack_time, grouped_time, {}, grouped->storage_bytes()};
+                    break;
                 }
                 if (!std::ranges::equal(output, std::span{expected}.first(query_count))) {
                     throw std::runtime_error("BIGINT fused count mismatch for " +
@@ -284,22 +309,47 @@ void measure_fixture(MetalBigintCount& native, std::size_t rows, bool nullable) 
     }
 }
 
-void run() {
+MetalBigintCount open_timed(MetalBigintCountTiling tiling) {
     const auto start = Clock::now();
-    auto native = take(MetalBigintCount::open());
+    auto native = take(MetalBigintCount::open(tiling));
     const auto setup = since(start);
-    std::cout << "{\"operation\":\"setup\",\"backend\":\"metal\",\"elapsed_ns\":" << setup.count() << "}\n";
+    const auto backend =
+        tiling == MetalBigintCountTiling::single_threshold ? Backend::metal : Backend::metal_grouped;
+    std::cout << "{\"operation\":\"setup\",\"backend\":\"" << backend_name(backend)
+              << "\",\"elapsed_ns\":" << setup.count() << "}\n";
+    return native;
+}
+
+void run(MetalComparison compare) {
+    std::optional<MetalBigintCount> grouped;
+    if (compare == MetalComparison::grouped_first) {
+        grouped.emplace(open_timed(MetalBigintCountTiling::four_thresholds));
+    }
+    auto native = open_timed(MetalBigintCountTiling::single_threshold);
+    if (compare == MetalComparison::single_first) {
+        grouped.emplace(open_timed(MetalBigintCountTiling::four_thresholds));
+    }
     for (const auto rows : {std::size_t{1'024}, std::size_t{32'768}, kMaxMetalBigintCountRows}) {
-        measure_fixture(native, rows, false);
-        measure_fixture(native, rows, true);
+        measure_fixture(native, grouped ? &*grouped : nullptr, rows, false);
+        measure_fixture(native, grouped ? &*grouped : nullptr, rows, true);
     }
 }
 
 } // namespace
 
-int main() {
+int main(int argc, char* argv[]) {
     try {
-        run();
+        if (argc == 1) {
+            run(MetalComparison::off);
+        } else if (argc == 2 && std::string_view{argv[1]} == "--compare-tiling") {
+            run(MetalComparison::single_first);
+        } else if (argc == 2 && std::string_view{argv[1]} == "--compare-tiling=grouped-first") {
+            run(MetalComparison::grouped_first);
+        } else {
+            std::cerr
+                << "usage: glifistore_metal_bigint_count_benchmark [--compare-tiling[=grouped-first]]\n";
+            return 2;
+        }
         return 0;
     } catch (const std::exception& failure) {
         std::cerr << failure.what() << '\n';

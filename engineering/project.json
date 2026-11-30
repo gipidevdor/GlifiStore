@@ -15,14 +15,25 @@
   },
   "requirements": [
     {
+      "id": "GFS-PERF-BIGINT-SELECT-001",
+      "title": "Bound BIGINT leaf filtering for ordinary SELECT",
+      "status": "locally_verified",
+      "authority": ["docs/spec/models/column-statistics-pruning.md", "docs/spec/models/select-rss-benchmark.md", "docs/development/macos-optimization.md"],
+      "implementation": ["src/execution/executor.cpp"],
+      "tests": ["tests/engine_tests.cpp", "benchmarks/select_rss.cpp"],
+      "evidence": ["GFS-EVID-BIGINT-SELECT-PACKED-METAL-20261130"],
+      "verification_scope": "Direct versus interpreted projections across signed operators, reversed operands, NULLs, borrowed and materialized input, ordered windows, streaming FETCH and projection error order. Matched native page workloads retain full result checks and process peak memory.",
+      "residual_risk": "The direct path covers complete BIGINT leaf predicates. Compound predicates and typed vector scans remain separate work. Performance evidence is limited to native Apple M4 fixtures."
+    },
+    {
       "id": "GFS-PERF-METAL-COUNT-001",
       "title": "Exact prepared BIGINT filter and count experiment on Metal",
       "status": "locally_verified",
       "authority": ["docs/spec/models/metal-bigint-count.md", "docs/development/macos-optimization.md", "docs/adr/0007-macos-first-platform-boundary.md"],
       "implementation": ["src/platform/metal_bigint_count.hpp", "src/platform/metal_bigint_count.mm", "CMakeLists.txt"],
       "tests": ["tests/metal_bigint_count_tests.cpp", "benchmarks/metal_bigint_count_batch.cpp", "benchmarks/bigint_count_cpu.cpp"],
-      "evidence": ["GFS-EVID-METAL-FUSED-COUNT-20261130"],
-      "verification_scope": "Independent NULL validity, signed extrema, strict ties, tile tails, bounded extents, preserved output on checked rejection and prepared ownership were exercised on Apple M4. A paired native campaign verifies exact counts across five routes and separates first-use, preparation, warm context and reuse costs.",
+      "evidence": ["GFS-EVID-METAL-FUSED-COUNT-20261130", "GFS-EVID-BIGINT-SELECT-PACKED-METAL-20261130"],
+      "verification_scope": "Independent NULL validity, signed extrema, strict ties, row and threshold tile tails, bounded extents, preserved output on checked rejection and prepared ownership were exercised on Apple M4. Native paired campaigns verify exact counts for both GPU modes and four CPU routes, separating first-use, preparation, warm context and reuse costs.",
       "residual_risk": "The experiment is outside SQL dispatch and covers one native device and fixture family. Device failure injection, statement batching, typed snapshot projection, admission thresholds and end-to-end SQL publication remain open."
     },
     {
@@ -86,9 +97,9 @@
       "status": "locally_verified",
       "authority": ["docs/roadmap.md", "docs/spec/models/bigint-column-block.md"],
       "implementation": ["src/storage/column/bigint_column_block.cpp", "src/storage/column/bigint_column_block.hpp"],
-      "tests": ["tests/column_block_tests.cpp"],
-      "evidence": ["GFS-EVID-PAGED-COMPONENTS-20261129", "GFS-EVID-POINT-REOPEN-BUFFER-CODEC-20261130"],
-      "verification_scope": "Reference encoding across all widths, signed extremes, NULL handling, scalar inclusive selection and malformed-block rejection.",
+      "tests": ["tests/column_block_tests.cpp", "engineering/evidence/native-point-reopen-cache-codec-2026-11-30/column_block_probe.cpp"],
+      "evidence": ["GFS-EVID-PAGED-COMPONENTS-20261129", "GFS-EVID-POINT-REOPEN-BUFFER-CODEC-20261130", "GFS-EVID-BIGINT-SELECT-PACKED-METAL-20261130"],
+      "verification_scope": "Reference encoding across all widths, signed extremes, NULL handling, scalar and grouped seven-bit inclusive selection and malformed-block rejection. Grouped selection passed exact-extent and tail witnesses and paired range benchmarks.",
       "residual_risk": "The codec is an independent component. SQL segment persistence, vector execution and engine-shaped performance evidence remain open."
     },
     {
@@ -591,6 +602,15 @@
     }
   ],
   "evidence": [
+    {
+      "id": "GFS-EVID-BIGINT-SELECT-PACKED-METAL-20261130",
+      "path": "engineering/evidence/bigint-select-packed-metal-local-2026-11-30/README.md",
+      "platform": "macOS 27.2.1 (26B131) arm64, Apple M4, Apple Clang 21.0.0, SDK 27.2, C++23",
+      "command": "Matched native Release SELECT and column runs, paired Metal threshold modes and CPU controls, Debug ASan/UBSan, Metal API validation and installed consumer",
+      "scope": "local",
+      "result": "passed",
+      "note": "All measured outputs matched independent rows, masks or counts. Direct BIGINT pagination and grouped seven-bit partial selection improved their matched CPU fixtures. Four-threshold Metal reduced warm batch latency while cold setup and prebuilt CPU indexes favored CPU placement. All 52 native sanitizer tests passed."
+    },
     {
       "id": "GFS-EVID-METAL-FUSED-COUNT-20261130",
       "path": "engineering/evidence/metal-fused-count-local-2026-11-30/README.md",

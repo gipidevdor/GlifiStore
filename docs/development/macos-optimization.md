@@ -7,8 +7,8 @@ Use the same catalog and file codecs on every build.
 | Placement | Optimization and admission |
 | --- | --- |
 | Lexer and parser | NEON scans quoted bytes. The parser compares borrowed keyword and symbol spellings with an ASCII fold and copies quote-free interiors as a single string. Scan lengths, escapes, token offsets and diagnostics remain explicit. |
-| Simple SQL scans and aggregates | Bind fixed column and operator choices outside hot loops. Complete `COUNT(column)` reduces NULL tags. Global `COUNT(*)` over a supported BIGINT leaf predicate reduces matches directly. Compound predicates retain ordered evaluation, and materializing scans still require an ordered output selection. |
-| Column layout, arithmetic and projections | Typed contiguous columns and validity bits are candidates for wider NEON comparisons, masks and projections. Tagged `Value` cells require safe alternative access or packing. Check integer overflow and NULLs and establish floating-point order before replacing a numeric reduction. |
+| Simple SQL scans and aggregates | Bind fixed column and operator choices outside hot loops. Ordinary SELECT with a supported BIGINT leaf charges the predicate per visited row and uses the bound column directly. Global `COUNT(*)` reduces matches, and complete `COUNT(column)` reduces NULL tags. Compound predicates retain ordered evaluation. |
+| Column layout, arithmetic and projections | Checked seven-bit BIGINT blocks compare eight packed deltas in one unsigned word, with exact validity and tail handling. Typed contiguous columns and validity bits are candidates for wider NEON comparisons, masks and projections. Tagged `Value` cells require safe alternative access or packing. Check integer overflow and NULLs and establish floating-point order before replacing a numeric reduction. |
 | Grouping and `ORDER BY` | Measure typed ordinals, radix, and bounded sorting before moving result rows. Keep key direction, NULL placement, ties, comparator work and result window in the SQL model. The Metal ordering experiment isolates the ordinal stage. |
 | Catalog and transactions | Profile fixed-width encoding, allocation and snapshot copy costs separately from file synchronization. Integrate new typed batches under the common catalog and visibility rules. Compare aggregate memory traffic as well as per-row compute. |
 | Snapshot, WAL, pager and index pages | Use the same CRC32C adapter for wire checksums, NEON for contiguous reserved padding and bit scans for pager allocation maps. Keep codec bounds, rejection and replay ordering at the existing validation boundaries. Tree lookup involves dependent page and key choices. Measure page residency before substituting lookup arithmetic. |
@@ -89,6 +89,14 @@ On Apple M4, a warm Metal context benefits a few large 128-pair batches before
 CPU index construction amortizes. Small batches, fresh contexts and a prebuilt
 CPU index favored the CPU in the measured cases. [Fused count results](../../engineering/evidence/metal-fused-count-local-2026-11-30/README.md)
 
+The follow-up measures bound BIGINT filtering on paginated SELECT, grouped
+seven-bit partial ranges in the standalone codec, and a four-threshold Metal
+mode. The Metal mode reuses each row's loads across four threshold pairs. At
+100,000 rows it reduced warm GPU latency for 32- and 128-pair batches in both
+measured distributions. Context opening and indexed CPU reuse still determine
+placement. The mode is explicit in the private experiment.
+[BIGINT follow-up](../../engineering/evidence/bigint-select-packed-metal-local-2026-11-30/README.md)
+
 Build the experiments on a native Mac.
 
 ```sh
@@ -104,8 +112,12 @@ ctest --test-dir build -R '^metal_bigint_(filter|order|count)$' --output-on-fail
 build/glifistore_sql_quote_benchmark
 build/glifistore_sql_parse_benchmark long_text
 build/glifistore_select_rss_benchmark count_bigint_mixed
+build/glifistore_select_rss_benchmark page_bigint_mixed
+build/glifistore_select_rss_benchmark page_bigint_null
 build/glifistore_storage_byte_checks_benchmark "${TMPDIR:-/tmp}"
 build/glifistore_metal_bigint_benchmark
 build/glifistore_metal_bigint_order_benchmark
 build/glifistore_metal_bigint_count_benchmark
+build/glifistore_metal_bigint_count_benchmark --compare-tiling
+build/glifistore_metal_bigint_count_benchmark --compare-tiling=grouped-first
 ```

@@ -18,13 +18,16 @@ struct BigintCountThreshold {
     std::int64_t right_min;
 };
 
+enum class MetalBigintCountTiling { single_threshold, four_thresholds };
+
 class MetalBigintCount {
   public:
     MetalBigintCount(MetalBigintCount&&) noexcept;
     MetalBigintCount& operator=(MetalBigintCount&&) noexcept;
     ~MetalBigintCount();
 
-    [[nodiscard]] static Result<MetalBigintCount> open();
+    [[nodiscard]] static Result<MetalBigintCount>
+    open(MetalBigintCountTiling tiling = MetalBigintCountTiling::single_threshold);
 
     [[nodiscard]] std::size_t storage_bytes() const noexcept;
 

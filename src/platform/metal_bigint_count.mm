@@ -19,6 +19,7 @@ namespace {
 constexpr std::uint32_t kThreads = 128;
 constexpr std::uint32_t kSimdWidth = 32;
 constexpr std::uint32_t kTileRows = 8 * kThreads;
+constexpr std::uint32_t kGroupedThresholds = 4;
 constexpr std::size_t kBitsPerWord = 64;
 constexpr auto kBitmapWords = (kMaxMetalBigintCountRows + kBitsPerWord - 1) / kBitsPerWord;
 constexpr auto kMaxTiles = (kMaxMetalBigintCountRows + kTileRows - 1) / kTileRows;
@@ -35,6 +36,7 @@ static_assert(kThreads % kSimdWidth == 0 && kThreads / kSimdWidth <= kSimdWidth)
 static_assert(kMaxTiles <= kThreads);
 static_assert(kMaxMetalBigintCountRows <= std::numeric_limits<std::uint32_t>::max() - kTileRows);
 static_assert(kMaxTiles * kMaxMetalBigintCountThresholds <= std::numeric_limits<std::uint32_t>::max());
+static_assert(kMaxMetalBigintCountThresholds % kGroupedThresholds == 0);
 static_assert(kThresholdWords * sizeof(std::int64_t) < 4096);
 static_assert(kStorageBytes < 2 * 1024 * 1024);
 
@@ -54,6 +56,7 @@ uint sum_threads(uint value, threadgroup uint* totals, uint simd_group, uint sim
     return 0u;
 }
 
+#if THRESHOLDS_PER_GROUP == 1
 kernel void count_tiles(device const long* left [[buffer(0)]],
                         device const long* right [[buffer(1)]],
                         device const ulong* validity [[buffer(2)]],
@@ -83,6 +86,59 @@ kernel void count_tiles(device const long* left [[buffer(0)]],
         partials[group.y * tiles + group.x] = count;
     }
 }
+#else
+uint4 sum_simd_components(uint4 value) {
+    return uint4(simd_sum(value.x), simd_sum(value.y), simd_sum(value.z), simd_sum(value.w));
+}
+
+kernel void count_tiles_grouped(device const long* left [[buffer(0)]],
+                                device const long* right [[buffer(1)]],
+                                device const ulong* validity [[buffer(2)]],
+                                constant long* thresholds [[buffer(3)]],
+                                constant uint& rows [[buffer(4)]],
+                                constant uint& has_validity [[buffer(5)]],
+                                constant uint& tiles [[buffer(6)]],
+                                device uint* partials [[buffer(7)]],
+                                constant uint& threshold_count [[buffer(9)]],
+                                uint2 group [[threadgroup_position_in_grid]],
+                                uint lane [[thread_index_in_threadgroup]],
+                                uint simd_group [[simdgroup_index_in_threadgroup]],
+                                uint simd_lane [[thread_index_in_simdgroup]]) {
+    const uint first_threshold = group.y * THRESHOLDS_PER_GROUP;
+    constant long* bounds = thresholds + 2 * first_threshold;
+    const long4 left_min(bounds[0], bounds[2], bounds[4], bounds[6]);
+    const long4 right_min(bounds[1], bounds[3], bounds[5], bounds[7]);
+    const uint start = group.x * TILE_ROWS;
+    const uint end = min(start + TILE_ROWS, rows);
+    uint4 matches(0u);
+    for (uint row = start + lane; row < end; row += THREADS_PER_GROUP) {
+        const bool valid = has_validity == 0 || ((validity[row / 64] >> (row % 64)) & 1ul) != 0;
+        const long left_value = left[row];
+        const long right_value = right[row];
+        matches += uint4(valid) & uint4(long4(left_value) > left_min) &
+                   uint4(long4(right_value) > right_min);
+    }
+
+    threadgroup uint4 totals[THREADS_PER_GROUP / SIMD_WIDTH];
+    const uint4 partial = sum_simd_components(matches);
+    if (simd_lane == 0) {
+        totals[simd_group] = partial;
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    if (simd_group == 0) {
+        const uint4 count = sum_simd_components(
+            simd_lane < THREADS_PER_GROUP / SIMD_WIDTH ? totals[simd_lane] : uint4(0u));
+        if (simd_lane == 0) {
+            for (uint component = 0; component < THRESHOLDS_PER_GROUP; ++component) {
+                const uint threshold = first_threshold + component;
+                if (threshold < threshold_count) {
+                    partials[threshold * tiles + group.x] = count[component];
+                }
+            }
+        }
+    }
+}
+#endif
 
 kernel void finalize_counts(constant uint& tiles [[buffer(6)]],
                             device const uint* partials [[buffer(7)]],
@@ -120,6 +176,7 @@ struct MetalBigintCount::State {
     id<MTLBuffer> partials;
     id<MTLBuffer> results;
     std::optional<std::uint32_t> rows;
+    std::uint32_t thresholds_per_group = 1;
     std::uint32_t has_validity = 0;
 };
 
@@ -132,7 +189,13 @@ std::size_t MetalBigintCount::storage_bytes() const noexcept {
     return state_ ? kStorageBytes : 0;
 }
 
-[[nodiscard]] Result<MetalBigintCount> MetalBigintCount::open() {
+[[nodiscard]] Result<MetalBigintCount> MetalBigintCount::open(MetalBigintCountTiling tiling) {
+    if (tiling != MetalBigintCountTiling::single_threshold &&
+        tiling != MetalBigintCountTiling::four_thresholds) {
+        return std::unexpected(Error{ErrorCode::invalid_argument, "unknown Metal BIGINT count tiling"});
+    }
+    const bool grouped = tiling == MetalBigintCountTiling::four_thresholds;
+    const auto thresholds_per_group = grouped ? kGroupedThresholds : std::uint32_t{1};
     @autoreleasepool {
         if (@available(macOS 11.0, *)) {
             id<MTLDevice> device = MTLCreateSystemDefaultDevice();
@@ -150,13 +213,15 @@ std::size_t MetalBigintCount::storage_bytes() const noexcept {
                 @"THREADS_PER_GROUP" : @(kThreads),
                 @"SIMD_WIDTH" : @(kSimdWidth),
                 @"TILE_ROWS" : @(kTileRows),
+                @"THRESHOLDS_PER_GROUP" : @(thresholds_per_group),
             };
             NSError* error = nil;
             id<MTLLibrary> library = [device newLibraryWithSource:source options:options error:&error];
             if (!library) {
                 return std::unexpected(native_error("compile Metal BIGINT count kernels", error));
             }
-            id<MTLFunction> tiles_kernel = [library newFunctionWithName:@"count_tiles"];
+            id<MTLFunction> tiles_kernel =
+                [library newFunctionWithName:grouped ? @"count_tiles_grouped" : @"count_tiles"];
             id<MTLFunction> finalize_kernel = [library newFunctionWithName:@"finalize_counts"];
             if (!tiles_kernel || !finalize_kernel) {
                 return std::unexpected(Error{ErrorCode::execution, "find Metal BIGINT count kernels"});
@@ -186,6 +251,7 @@ std::size_t MetalBigintCount::storage_bytes() const noexcept {
                 auto& state = *owner.state_;
                 state.count_tiles = tiles;
                 state.finalize_counts = finalize;
+                state.thresholds_per_group = thresholds_per_group;
                 state.queue = [device newCommandQueue];
                 state.left = [device newBufferWithLength:kValueBytes options:MTLResourceStorageModeShared];
                 state.right = [device newBufferWithLength:kValueBytes options:MTLResourceStorageModeShared];
@@ -264,11 +330,18 @@ std::size_t MetalBigintCount::storage_bytes() const noexcept {
         return {};
     }
 
+    const auto threshold_count = static_cast<std::uint32_t>(thresholds.size());
+    const auto threshold_groups =
+        (threshold_count + state.thresholds_per_group - 1) / state.thresholds_per_group;
+    const auto padded_threshold_count = threshold_groups * state.thresholds_per_group;
     std::array<std::int64_t, kThresholdWords> bounds;
     for (std::size_t index = 0; index < thresholds.size(); ++index) {
         bounds[2 * index] = thresholds[index].left_min;
         bounds[2 * index + 1] = thresholds[index].right_min;
     }
+    std::ranges::fill(
+        std::span{bounds}.subspan(2 * threshold_count, 2 * (padded_threshold_count - threshold_count)),
+        std::int64_t{0});
     const auto tiles = (rows + kTileRows - 1) / kTileRows;
 
     @autoreleasepool {
@@ -281,13 +354,16 @@ std::size_t MetalBigintCount::storage_bytes() const noexcept {
         [encoder setBuffer:state.left offset:0 atIndex:0];
         [encoder setBuffer:state.right offset:0 atIndex:1];
         [encoder setBuffer:state.validity offset:0 atIndex:2];
-        [encoder setBytes:bounds.data() length:2 * thresholds.size() * sizeof(std::int64_t) atIndex:3];
+        [encoder setBytes:bounds.data() length:2 * padded_threshold_count * sizeof(std::int64_t) atIndex:3];
         [encoder setBytes:&rows length:sizeof(rows) atIndex:4];
         [encoder setBytes:&state.has_validity length:sizeof(state.has_validity) atIndex:5];
         [encoder setBytes:&tiles length:sizeof(tiles) atIndex:6];
         [encoder setBuffer:state.partials offset:0 atIndex:7];
+        if (state.thresholds_per_group == kGroupedThresholds) {
+            [encoder setBytes:&threshold_count length:sizeof(threshold_count) atIndex:9];
+        }
         const auto group = MTLSizeMake(kThreads, 1, 1);
-        [encoder dispatchThreadgroups:MTLSizeMake(tiles, thresholds.size(), 1) threadsPerThreadgroup:group];
+        [encoder dispatchThreadgroups:MTLSizeMake(tiles, threshold_groups, 1) threadsPerThreadgroup:group];
         [encoder memoryBarrierWithScope:MTLBarrierScopeBuffers];
         [encoder setComputePipelineState:state.finalize_counts];
         [encoder setBuffer:state.results offset:0 atIndex:8];

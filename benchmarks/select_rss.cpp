@@ -42,6 +42,8 @@ constexpr std::size_t kDeltaRows = 17;
 constexpr std::size_t kColumns = 8;
 constexpr std::size_t kFilterStart = 16384;
 constexpr std::size_t kPageOffset = 31;
+constexpr std::size_t kMixedPageOffset = 7000;
+constexpr std::size_t kNullPageOffset = 2000;
 constexpr std::size_t kPageRows = 64;
 constexpr std::size_t kLabelBytes = 32;
 constexpr std::size_t kBodyBytes = 256;
@@ -83,6 +85,15 @@ std::uint64_t mixed_amount_bits(std::size_t index) noexcept {
     bits = (bits ^ (bits >> 30)) * 0xbf58476d1ce4e5b9ULL;
     bits = (bits ^ (bits >> 27)) * 0x94d049bb133111ebULL;
     return bits ^ (bits >> 31);
+}
+
+bool nonnegative_mixed_amount(std::size_t index) noexcept {
+    const auto bits = mixed_amount_bits(index);
+    return bits % 8 != 0 && bits >> 63 == 0;
+}
+
+bool null_mixed_amount(std::size_t index) noexcept {
+    return mixed_amount_bits(index) % 8 == 0;
 }
 
 std::array<Value, kColumns> select_values(std::size_t index, bool nullable_body, bool mix_amount) {
@@ -181,8 +192,7 @@ bool matches_count_text(const QueryResult& result) {
 bool matches_count_bigint_mixed(const QueryResult& result) {
     std::size_t count = 0;
     for (std::size_t row = 0; row < kBaseRows + kDeltaRows; ++row) {
-        const auto bits = mixed_amount_bits(row);
-        count += bits % 8 != 0 && bits >> 63 == 0;
+        count += nonnegative_mixed_amount(row);
     }
     return matches_count_value(result, count);
 }
@@ -190,7 +200,7 @@ bool matches_count_bigint_mixed(const QueryResult& result) {
 bool matches_count_bigint_null(const QueryResult& result) {
     std::size_t count = 0;
     for (std::size_t row = 0; row < kBaseRows + kDeltaRows; ++row) {
-        count += mixed_amount_bits(row) % 8 == 0;
+        count += null_mixed_amount(row);
     }
     return matches_count_value(result, count);
 }
@@ -214,14 +224,22 @@ bool matches_aggregate(const QueryResult& result) {
     return values.size() == 2 && values[0] == Value(count) && values[1] == Value(sum);
 }
 
-bool matches_page(const QueryResult& result) {
+bool matches_filtered_page(const QueryResult& result, std::size_t offset,
+                           std::predicate<std::size_t> auto matches) {
     constexpr std::array<std::string_view, 2> columns{"id", "label"};
     if (!matches_shape(result, columns, kPageRows)) {
         return false;
     }
-    for (std::size_t index = 0; index < kPageRows; ++index) {
-        const auto id = kFilterStart + kPageOffset + index;
-        const auto& values = result.rows[index].values;
+    std::size_t returned = 0;
+    for (std::size_t id = 0; id < kBaseRows + kDeltaRows && returned < kPageRows; ++id) {
+        if (!matches(id)) {
+            continue;
+        }
+        if (offset != 0) {
+            --offset;
+            continue;
+        }
+        const auto& values = result.rows[returned++].values;
         if (values.size() != 2 || values[0] != Value(identifier(id))) {
             return false;
         }
@@ -231,12 +249,25 @@ bool matches_page(const QueryResult& result) {
             return false;
         }
     }
-    return true;
+    return returned == kPageRows;
+}
+
+bool matches_page(const QueryResult& result) {
+    return matches_filtered_page(result, kPageOffset, [](auto id) { return id >= kFilterStart; });
+}
+
+bool matches_mixed_page(const QueryResult& result) {
+    return matches_filtered_page(result, kMixedPageOffset, nonnegative_mixed_amount);
+}
+
+bool matches_null_page(const QueryResult& result) {
+    return matches_filtered_page(result, kNullPageOffset, null_mixed_amount);
 }
 
 [[nodiscard]] Result<Sample> measure_select(std::string_view workload) {
     const bool nullable_body = workload == "text_filter" || workload == "count_text";
-    const bool mix_amount = workload == "count_bigint_mixed" || workload == "count_bigint_null";
+    const bool mix_amount = workload == "count_bigint_mixed" || workload == "count_bigint_null" ||
+                            workload == "page_bigint_mixed" || workload == "page_bigint_null";
     const auto catalog = select_fixture(nullable_body, mix_amount);
     if (workload == "fixture") {
         const auto& table = catalog.tables.at("samples");
@@ -281,6 +312,15 @@ bool matches_page(const QueryResult& result) {
     } else if (workload == "count_bigint_dense") {
         query = "SELECT COUNT(*) AS n FROM samples WHERE id >= 0";
         matches_result = &matches_count;
+        bound_values = {};
+    } else if (workload == "page_bigint_mixed") {
+        query = "SELECT id, label FROM samples WHERE amount >= 0 OFFSET 7000 ROWS FETCH FIRST 64 ROWS ONLY";
+        matches_result = &matches_mixed_page;
+        bound_values = {};
+    } else if (workload == "page_bigint_null") {
+        query =
+            "SELECT id, label FROM samples WHERE amount IS NULL OFFSET 2000 ROWS FETCH FIRST 64 ROWS ONLY";
+        matches_result = &matches_null_page;
         bound_values = {};
     }
     const auto statement = glifistore::sql::parse(query);
@@ -515,7 +555,7 @@ template <std::same_as<CatalogState> State>
 int main(int argc, char** argv) {
     try {
         const std::string_view workload = argc == 2 ? argv[1] : "";
-        constexpr std::array<std::string_view, 11> workloads{"count",
+        constexpr std::array<std::string_view, 13> workloads{"count",
                                                              "aggregate",
                                                              "page",
                                                              "fixture",
@@ -525,10 +565,13 @@ int main(int argc, char** argv) {
                                                              "encode",
                                                              "count_bigint_mixed",
                                                              "count_bigint_null",
-                                                             "count_bigint_dense"};
+                                                             "count_bigint_dense",
+                                                             "page_bigint_mixed",
+                                                             "page_bigint_null"};
         if (std::ranges::find(workloads, workload) == workloads.end()) {
             std::cerr << "expected count, aggregate, page, fixture, memory_update, text_filter, count_text, "
-                         "encode, count_bigint_mixed, count_bigint_null or count_bigint_dense\n";
+                         "encode, count_bigint_mixed, count_bigint_null, count_bigint_dense, "
+                         "page_bigint_mixed or page_bigint_null\n";
             return 2;
         }
         const auto sample = measure(workload);

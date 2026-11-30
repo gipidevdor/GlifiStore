@@ -24,6 +24,7 @@ using glifistore::platform::BigintCountThreshold;
 using glifistore::platform::kMaxMetalBigintCountRows;
 using glifistore::platform::kMaxMetalBigintCountThresholds;
 using glifistore::platform::MetalBigintCount;
+using glifistore::platform::MetalBigintCountTiling;
 using Bigints = ColumnVector<const std::int64_t>;
 
 constexpr auto kMin = std::numeric_limits<std::int64_t>::min();
@@ -144,6 +145,9 @@ void verify_native_equivalence(MetalBigintCount& native) {
                 const Bigints b{right, right_bitmap};
                 require_success(native.prepare(a, b));
                 verify_counts(native, a, b, kThresholds);
+                for (const std::size_t width : {1U, 2U, 3U, 4U, 5U}) {
+                    verify_counts(native, a, b, std::span(kThresholds).first(width));
+                }
                 verify_counts(native, a, b, std::span(kThresholds).subspan(2, 1));
             }
         }
@@ -153,6 +157,9 @@ void verify_native_equivalence(MetalBigintCount& native) {
             for (auto& threshold : batch) {
                 threshold = {std::bit_cast<std::int64_t>(bits()), std::bit_cast<std::int64_t>(bits())};
             }
+            verify_counts(native, {left, left_validity}, {right, right_validity}, batch);
+            verify_counts(native, {left, left_validity}, {right, right_validity},
+                          std::span(batch).last(batch.size() - 1));
             verify_counts(native, {left, left_validity}, {right, right_validity}, batch);
         }
     }
@@ -194,21 +201,27 @@ void verify_owned_batch_and_movement(MetalBigintCount& native) {
 
 int main() {
     try {
-        auto native = MetalBigintCount::open();
-        if (!native) {
-            if (native.error().code == ErrorCode::unsupported) {
-                std::cout << native.error().message << '\n';
-                return 77;
+        const auto invalid = MetalBigintCount::open(static_cast<MetalBigintCountTiling>(-1));
+        require(!invalid && invalid.error().code == ErrorCode::invalid_argument,
+                "opening must reject an unknown tiling mode");
+        for (const auto tiling :
+             {MetalBigintCountTiling::single_threshold, MetalBigintCountTiling::four_thresholds}) {
+            auto native = tiling == MetalBigintCountTiling::single_threshold ? MetalBigintCount::open()
+                                                                             : MetalBigintCount::open(tiling);
+            if (!native) {
+                if (native.error().code == ErrorCode::unsupported) {
+                    std::cout << native.error().message << '\n';
+                    return 77;
+                }
+                throw std::runtime_error(native.error().message);
             }
-            std::cerr << native.error().message << '\n';
-            return 1;
+            require(native->storage_bytes() > 0 && native->storage_bytes() < 2 * 1024 * 1024,
+                    "Metal numerical buffers must remain bounded");
+            verify_transition_guards(*native);
+            verify_native_equivalence(*native);
+            verify_owned_batch_and_movement(*native);
         }
-        require(native->storage_bytes() > 0 && native->storage_bytes() < 2 * 1024 * 1024,
-                "Metal numerical buffers must remain bounded");
-        verify_transition_guards(*native);
-        verify_native_equivalence(*native);
-        verify_owned_batch_and_movement(*native);
-        std::cout << "Metal prepared BIGINT exact count and ownership checks passed\n";
+        std::cout << "Metal one- and four-threshold BIGINT exact count and ownership checks passed\n";
         return 0;
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';

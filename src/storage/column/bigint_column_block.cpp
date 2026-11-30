@@ -18,6 +18,9 @@ constexpr std::size_t kWidthOffset = 6;
 constexpr std::size_t kModeOffset = 7;
 constexpr std::size_t kBaseOffset = 8;
 constexpr std::uint64_t kSignBit = std::uint64_t{1} << 63;
+constexpr std::size_t kSevenBitGroupRows = 8;
+constexpr std::size_t kSevenBitGroupBytes = 7;
+constexpr std::uint64_t kByteLaneOnes = 0x0101'0101'0101'0101;
 
 static_assert(kBigintColumnBlockRows <= std::numeric_limits<std::uint16_t>::max());
 
@@ -69,9 +72,35 @@ std::uint64_t read_delta(std::span<const std::byte> packed, std::size_t row, uns
     auto value = read_word_prefix(bytes) >> shift;
     if (width > 64U - shift) {
         // The admitted row crosses the word, so its ninth byte exists and shift is nonzero.
-        value |= static_cast<std::uint64_t>(std::to_integer<unsigned>(bytes[8])) << (64U - shift);
+        const auto high_shift = (64U - shift) % 64U;
+        value |= static_cast<std::uint64_t>(std::to_integer<unsigned>(bytes[8])) << high_shift;
     }
     return value & (std::numeric_limits<std::uint64_t>::max() >> (64U - width));
+}
+
+std::uint64_t select_seven_bit_group(std::span<const std::byte, kSevenBitGroupBytes> bytes,
+                                     std::uint64_t lower_lanes, std::uint64_t upper_lanes) noexcept {
+    const auto low = core::read_le<std::uint32_t>(bytes.first<4>());
+    const auto middle = core::read_le<std::uint16_t>(bytes.subspan<4, 2>());
+    const auto high = std::to_integer<std::uint64_t>(bytes[6]);
+    const auto packed = low | (static_cast<std::uint64_t>(middle) << 32) | (high << 48);
+
+    // Move the upper half of each 8-, 4-, then 2-lane group to its byte positions.
+    const auto spread = [](std::uint64_t value, std::uint64_t mask, unsigned shift) noexcept {
+        return (value & ~mask) | ((value & mask) << shift);
+    };
+    const auto halves = spread(packed, 0x00ff'ffff'f000'0000, 4);
+    const auto quarters = spread(halves, 0x0fff'c000'0fff'c000, 2);
+    const auto lanes = spread(quarters, 0x3f80'3f80'3f80'3f80, 1);
+
+    constexpr std::uint64_t high_bits = 0x8080'8080'8080'8080;
+    // Each byte subtracts without borrowing from the next byte.
+    const auto at_least_lower = (lanes | high_bits) - lower_lanes;
+    const auto at_most_upper = (upper_lanes | high_bits) - lanes;
+    const auto matches = at_least_lower & at_most_upper & high_bits;
+    // Each lane contributes one distinct bit to the high byte of the product.
+    constexpr std::uint64_t compact_high_bits = 0x0002'0408'1020'4081;
+    return (matches * compact_high_bits) >> 56;
 }
 
 void write_delta(std::span<std::byte> packed, std::size_t row, unsigned width, std::uint64_t value) noexcept {
@@ -253,7 +282,21 @@ BigintBlockSelection BigintColumnBlockView::select_inclusive(std::int64_t lower,
         }
         return selection;
     }
-    for (std::size_t row = 0; row < rows_; ++row) {
+    std::size_t row = 0;
+    if (width_ == 7) {
+        const auto lower_lanes = lower_delta * kByteLaneOnes;
+        const auto upper_lanes = std::min(upper_delta, std::uint64_t{127}) * kByteLaneOnes;
+        for (; rows_ - row >= kSevenBitGroupRows; row += kSevenBitGroupRows) {
+            const auto group = row / kSevenBitGroupRows;
+            const auto bytes = deltas_.subspan(group * kSevenBitGroupBytes).first<kSevenBitGroupBytes>();
+            auto matches = select_seven_bit_group(bytes, lower_lanes, upper_lanes);
+            if (!validity_.empty()) {
+                matches &= std::to_integer<unsigned>(validity_[group]);
+            }
+            selection[row / 64] |= matches << (row % 64);
+        }
+    }
+    for (; row < rows_; ++row) {
         if (block_present(validity_, row)) {
             const auto delta = read_delta(deltas_, row, width_);
             const auto selected = static_cast<std::uint64_t>(lower_delta <= delta && delta <= upper_delta);
