@@ -84,5 +84,5 @@ NULL and text ownership, filters, grouping, paging, and retained old snapshots.
 Cover the public SELECT entry points, a small serial-only branch and concurrency
 with a writer or a second reader. Exercise the shared executor's explicit busy
 and cancellation witnesses. Formal refinement, runtime fault matrices, performance
-measurements across platform and workload families, and default activation remain
+measurements across admitted Apple CPUs and workload families, and default activation remain
 separate obligations.

@@ -36,3 +36,8 @@ engineering/evidence/page-wal-v2-local-2026-11-29/coverage/coverage-*.txt -white
 engineering/evidence/page-wal-v2-local-2026-11-29/coverage/environment.log -whitespace
 engineering/evidence/page-wal-v2-local-2026-11-29/tested-source.patch -whitespace
 engineering/evidence/page-wal-v2-local-2026-11-29/fuzz-corpus/** -text -diff
+
+# Product presentation and editable design deliverables.
+site/** linguist-documentation
+design/** linguist-documentation
+*.mm linguist-language=C++

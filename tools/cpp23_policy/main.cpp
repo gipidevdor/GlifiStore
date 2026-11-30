@@ -873,7 +873,7 @@ void self_test() {
     const auto selector = inspect("src/vfs/native_file.hpp",
                                   "#include \"platform/./native_file.hpp\"\nfile.read();", false, {});
     require(selector && selector->empty(), "common VFS may include its normalized platform selector");
-    const auto adapter = inspect("src/platform/posix_file.hpp",
+    const auto adapter = inspect("src/platform/darwin_file.hpp",
                                  "#include <unistd.h>\n#ifdef __APPLE__\nfsync(fd);\n#endif\n", false, {});
     require(adapter && adapter->empty(),
             "native operations and detection remain admitted inside platform adapters");
@@ -900,8 +900,8 @@ void self_test() {
         std::string_view{"#include <../include/sys/mman.h>"},
         std::string_view{"# /**/ include /**/ <unistd.h> /* trailing comment */"},
         std::string_view{"#include \"platform/native_file.hpp\""},
-        std::string_view{"#include \"platform/detail/../posix_file.hpp\""},
-        std::string_view{"#include \"../platform/windows_file.hpp\""},
+        std::string_view{"#include \"platform/detail/../darwin_file.hpp\""},
+        std::string_view{"#include \"../platform/darwin_file.hpp\""},
         std::string_view{R"(#include "..\platform\target.hpp")"},
         std::string_view{"#include HEADER_NAME"},
         std::string_view{"#if defined(_WIN32)\n#endif"},
@@ -920,7 +920,7 @@ void self_test() {
                 "spelled native dependency must be rejected outside the platform directory");
     }
     const auto leaked_backend =
-        inspect("src/vfs/native_file.hpp", "#include \"platform/windows_file.hpp\"", false, {});
+        inspect("src/vfs/native_file.hpp", "#include \"platform/darwin_file.hpp\"", false, {});
     require(leaked_backend && !leaked_backend->empty(),
             "VFS selector permission does not admit backend leakage");
     const auto leaked_descriptor =

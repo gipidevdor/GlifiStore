@@ -38,7 +38,9 @@ verification limits before depending on a behavior or database format.
 - [ADR 0004: models before behavioural implementation](adr/0004-operational-models.md)
 - [ADR 0005: isolated snapshot fault injection](adr/0005-snapshot-fault-injection.md)
 - [ADR 0006 on buffer-pool replacement order](adr/0006-buffer-pool-replacement-order.md)
-- [ADR 0007: optimize macOS first and preserve portability](adr/0007-macos-first-platform-boundary.md)
+- [ADR 0029: Apple-only C++23 product](adr/0029-apple-only-product.md) and
+  [native target admission](spec/models/apple-only-admission.md).
+- [ADR 0007: historical platform-boundary decision](adr/0007-macos-first-platform-boundary.md).
 - [ADR 0008: incremental fixed-page redo persistence](adr/0008-incremental-page-wal.md)
 - [ADR 0009: macOS full synchronization request](adr/0009-macos-full-sync.md)
 - [ADR 0012: admit only the current snapshot format](adr/0012-current-snapshot-format-only.md)

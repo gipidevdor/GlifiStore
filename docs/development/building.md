@@ -6,28 +6,29 @@ acceptance or durability guarantees. See [verification status](../status.md).
 
 ## Requirements
 
+- A Mac running macOS with the selected compiler/SDK available.
 - CMake 3.25 or later.
 - A C++23 compiler and standard library with `std::expected`.
 - A native build tool supported by CMake, such as Make or Ninja.
 - The exact clang-format version in [`.clang-format-version`](../../.clang-format-version)
   for contribution checks; see [code style](code-style.md).
 
-No external runtime library is required beyond the C++ runtime and operating
-system APIs. macOS is the first complete functional target; passing a build on
-another system does not close its native verification campaign.
+No external runtime library is required beyond the C++ runtime and Apple system
+APIs. GlifiStore is Apple-only. Native macOS is the currently admitted OS;
+non-Apple builds reject at configuration and compiler-target guards.
 
 ## Native targets and optimization policy
 
-Current profiling and optimization prioritize macOS. Retained native execution
-evidence is from macOS arm64; macOS x86_64, Linux and Windows need their own
-campaigns. ARM64/x86_64 are instruction sets, distinct from operating systems.
-CMake reports the selected target OS/backend and checks agreement with the
-compiler target. Admitted systems are macOS (`Darwin`), Linux and Windows; other
-Apple OS families and other targets reject explicitly.
+Retained native execution evidence is from macOS arm64; Intel macOS needs its own
+campaign. ARM64/x86_64 are instruction sets, distinct from operating systems.
+CMake reports macOS (`Darwin`) and its single Darwin file backend, then checks
+agreement with the real compiler/SDK target. Other Apple OS families, simulators
+and Catalyst reject until their explicit host-tool and runtime contracts exist.
 
-The private VFS boundary selects one owning backend statically: shared POSIX code
-for macOS/Linux or the experimental Windows path. SQL, transactions and persisted
-bytes remain common. See [ADR 0007](../adr/0007-macos-first-platform-boundary.md).
+The private VFS owns one Darwin backend by value. SQL, transactions and checked
+persisted bytes retain one common C++23 contract. See
+[ADR 0029](../adr/0029-apple-only-product.md) and the
+[Apple-only admission model](../spec/models/apple-only-admission.md).
 
 Native builds are currently required because the grammar compiler and auditor
 execute during the build. CMake cross-compiling configurations reject until a
@@ -71,8 +72,8 @@ reuse `build/` and limit build parallelism to three jobs. Reconfigure before
 switching presets, and do not run different presets concurrently in that tree.
 Build and test preset names do not reconfigure the tree automatically.
 
-To use AddressSanitizer and UndefinedBehaviorSanitizer on macOS or Linux with a
-compatible Clang/GCC compiler and sanitizer runtime:
+To use AddressSanitizer and UndefinedBehaviorSanitizer on macOS with a
+compatible compiler and sanitizer runtime:
 
 ```sh
 cmake --preset sanitizers
@@ -84,7 +85,7 @@ The sanitizer preset is unavailable on other host systems. Its presence is not a
 claim that every compiler/runtime combination supports both sanitizers.
 
 Use the separate ThreadSanitizer configuration for a race-detection campaign on a
-compatible macOS/Linux compiler and runtime:
+compatible macOS compiler and runtime:
 
 ```sh
 cmake --preset tsan

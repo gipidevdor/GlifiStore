@@ -1,0 +1,59 @@
+-- Install into smoke workspace
+-- Installing: /private/tmp/glifistore-apple-only.KZAnpo/build/install-smoke-dac57a72bfed/prefix/lib/libglifistore_foundation.a
+-- Installing: /private/tmp/glifistore-apple-only.KZAnpo/build/install-smoke-dac57a72bfed/prefix/lib/libglifistore_grammar.a
+-- Installing: /private/tmp/glifistore-apple-only.KZAnpo/build/install-smoke-dac57a72bfed/prefix/lib/libglifistore_storage.a
+-- Installing: /private/tmp/glifistore-apple-only.KZAnpo/build/install-smoke-dac57a72bfed/prefix/lib/libglifistore_engine.a
+-- Installing: /private/tmp/glifistore-apple-only.KZAnpo/build/install-smoke-dac57a72bfed/prefix/bin/glifistore
+-- Installing: /private/tmp/glifistore-apple-only.KZAnpo/build/install-smoke-dac57a72bfed/prefix/include
+-- Installing: /private/tmp/glifistore-apple-only.KZAnpo/build/install-smoke-dac57a72bfed/prefix/include/glifistore
+-- Installing: /private/tmp/glifistore-apple-only.KZAnpo/build/install-smoke-dac57a72bfed/prefix/include/glifistore/core
+-- Installing: /private/tmp/glifistore-apple-only.KZAnpo/build/install-smoke-dac57a72bfed/prefix/include/glifistore/core/codec.hpp
+-- Installing: /private/tmp/glifistore-apple-only.KZAnpo/build/install-smoke-dac57a72bfed/prefix/include/glifistore/memory
+-- Installing: /private/tmp/glifistore-apple-only.KZAnpo/build/install-smoke-dac57a72bfed/prefix/include/glifistore/memory/arena.hpp
+-- Installing: /private/tmp/glifistore-apple-only.KZAnpo/build/install-smoke-dac57a72bfed/prefix/include/glifistore/vector.hpp
+-- Installing: /private/tmp/glifistore-apple-only.KZAnpo/build/install-smoke-dac57a72bfed/prefix/include/glifistore/database.hpp
+-- Installing: /private/tmp/glifistore-apple-only.KZAnpo/build/install-smoke-dac57a72bfed/prefix/include/glifistore/storage
+-- Installing: /private/tmp/glifistore-apple-only.KZAnpo/build/install-smoke-dac57a72bfed/prefix/include/glifistore/storage/page_file.hpp
+-- Installing: /private/tmp/glifistore-apple-only.KZAnpo/build/install-smoke-dac57a72bfed/prefix/include/glifistore/storage/buffer_pool.hpp
+-- Installing: /private/tmp/glifistore-apple-only.KZAnpo/build/install-smoke-dac57a72bfed/prefix/include/glifistore/storage/snapshot_file.hpp
+-- Installing: /private/tmp/glifistore-apple-only.KZAnpo/build/install-smoke-dac57a72bfed/prefix/include/glifistore/error.hpp
+-- Installing: /private/tmp/glifistore-apple-only.KZAnpo/build/install-smoke-dac57a72bfed/prefix/include/glifistore/concurrency
+-- Installing: /private/tmp/glifistore-apple-only.KZAnpo/build/install-smoke-dac57a72bfed/prefix/include/glifistore/concurrency/spsc_queue.hpp
+-- Installing: /private/tmp/glifistore-apple-only.KZAnpo/build/install-smoke-dac57a72bfed/prefix/include/glifistore/concurrency/immutable_publication.hpp
+-- Installing: /private/tmp/glifistore-apple-only.KZAnpo/build/install-smoke-dac57a72bfed/prefix/include/glifistore/concurrency/parallel_executor.hpp
+-- Installing: /private/tmp/glifistore-apple-only.KZAnpo/build/install-smoke-dac57a72bfed/prefix/include/glifistore/types.hpp
+-- Installing: /private/tmp/glifistore-apple-only.KZAnpo/build/install-smoke-dac57a72bfed/prefix/include/glifistore/scalars.hpp
+-- Installing: /private/tmp/glifistore-apple-only.KZAnpo/build/install-smoke-dac57a72bfed/prefix/include/glifistore/sql
+-- Installing: /private/tmp/glifistore-apple-only.KZAnpo/build/install-smoke-dac57a72bfed/prefix/include/glifistore/sql/parser.hpp
+-- Installing: /private/tmp/glifistore-apple-only.KZAnpo/build/install-smoke-dac57a72bfed/prefix/include/glifistore/sql/lexer.hpp
+-- Installing: /private/tmp/glifistore-apple-only.KZAnpo/build/install-smoke-dac57a72bfed/prefix/include/glifistore/sql/ast.hpp
+-- Installing: /private/tmp/glifistore-apple-only.KZAnpo/build/install-smoke-dac57a72bfed/prefix/lib/cmake/GlifiStore/GlifiStoreTargets.cmake
+-- Installing: /private/tmp/glifistore-apple-only.KZAnpo/build/install-smoke-dac57a72bfed/prefix/lib/cmake/GlifiStore/GlifiStoreTargets-debug.cmake
+-- Installing: /private/tmp/glifistore-apple-only.KZAnpo/build/install-smoke-dac57a72bfed/prefix/lib/cmake/GlifiStore/GlifiStoreConfig.cmake
+-- Installing: /private/tmp/glifistore-apple-only.KZAnpo/build/install-smoke-dac57a72bfed/prefix/lib/cmake/GlifiStore/GlifiStoreConfigVersion.cmake
+-- Installed package rejected six unsupported OS targets and a cross-build
+-- Configure standalone installed-package consumer
+-- The CXX compiler identification is AppleClang 21.0.0.21000401
+-- Detecting CXX compiler ABI info
+-- Detecting CXX compiler ABI info - done
+-- Check for working CXX compiler: /usr/bin/c++ - skipped
+-- Detecting CXX compile features
+-- Detecting CXX compile features - done
+-- Performing Test CMAKE_HAVE_LIBC_PTHREAD
+-- Performing Test CMAKE_HAVE_LIBC_PTHREAD - Success
+-- Found Threads: TRUE
+-- Configuring done (0.5s)
+-- Generating done (0.0s)
+-- Build files have been written to: /private/tmp/glifistore-apple-only.KZAnpo/build/install-smoke-dac57a72bfed/consumer
+-- Build standalone consumer
+[1/2] Building CXX object CMakeFiles/glifistore_quickstart.dir/main.cpp.o
+[2/2] Linking CXX executable glifistore_quickstart
+-- Run standalone consumer
+Test project /private/tmp/glifistore-apple-only.KZAnpo/build/install-smoke-dac57a72bfed/consumer
+    Start 1: quickstart
+1/1 Test #1: quickstart .......................   Passed    0.30 sec
+
+100% tests passed out of 1
+
+Total Test time (real) =   0.30 sec
+-- Installed-package smoke test passed; temporary workspace removed

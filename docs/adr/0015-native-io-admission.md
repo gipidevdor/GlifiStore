@@ -6,7 +6,13 @@
 - Prior model: [Native I/O admission](../spec/models/native-io-admission.md)
 - Refines: [Platform boundary](0007-macos-first-platform-boundary.md)
 
-## Context and decision
+The original decision below covered the then-retained experimental non-Apple
+sources. [ADR 0029](0029-apple-only-product.md) removes those paths and supersedes
+their future qualification direction. The checked ownership, path, offset and
+error-capture contract continues for the single Darwin backend under the
+[current native I/O model](../spec/models/native-io-admission.md).
+
+## Original context and decision
 
 The native backends currently rely on callers to supply offsets and extents that
 fit `off_t` or `LONGLONG`. A repeated `open` can replace an already owned handle.
@@ -54,11 +60,11 @@ or establish main/WAL identity. Those remain separate contracts.
 
 Native maximum offsets are representability limits rather than supported database
 capacity. The storage layer continues to enforce its much smaller format bounds.
-Windows source guards require native Windows verification before qualification;
-macOS tests cannot establish Windows syscall behavior. Full sync and physical
-durability remain governed by their existing separate contracts.
+The former non-Apple source guards and their unqualified behavior remain part of
+the original decision history, not the current support scope. Full sync and
+physical durability retain their separate contracts.
 
 [Local verification](../../engineering/evidence/native-io-admission-2026-11-29/README.md)
 records standalone ordinary/instrumented boundary tests and unchanged synthetic
-macOS sync control flow. Integrated recovery and native Windows qualification
-are separate obligations.
+macOS sync control flow. Integrated recovery and additional Apple target
+admission are separate obligations.

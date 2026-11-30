@@ -90,7 +90,7 @@ Directory binding adds the distinct `sync_parent` before/after operation at
 the same private VFS boundary. Its path names the file whose parent is bound.
 It permits only complete requests or a returned/abrupt failure, without
 prefix effects. These boundaries do not automatically enumerate the internal
-POSIX/Windows transfer-loop retries, `EINTR`, every short transfer or close.
+Darwin transfer-loop retries, `EINTR`, every short transfer or close.
 Empty writes transfer no bytes: a cut there is a control-flow
 termination point, not evidence of an actual zero-byte native transfer failure.
 

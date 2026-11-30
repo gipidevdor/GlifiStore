@@ -29,7 +29,7 @@ int glifistore_test_fsync(int descriptor);
 
 #define fcntl glifistore_test_fcntl
 #define fsync glifistore_test_fsync
-#include "platform/posix_file.hpp"
+#include "platform/darwin_file.hpp"
 #undef fsync
 #undef fcntl
 
@@ -114,7 +114,7 @@ void verify_script(std::size_t full_calls, std::size_t ordinary_calls) {
 }
 
 void full_request_contract(const std::filesystem::path& path) {
-    glifistore::platform::detail::PosixFile file;
+    glifistore::platform::detail::DarwinFile file;
     const auto opened = file.open(path);
     require(opened && *opened, "create native sync fixture");
 
@@ -157,7 +157,7 @@ void full_request_contract(const std::filesystem::path& path) {
 void directory_contract(const std::filesystem::path& path) {
     const std::array outcomes{Outcome{Request::file_sync, -1, EINTR}, Outcome{Request::file_sync, 0, 0}};
     script = Script{outcomes};
-    const auto result = glifistore::platform::detail::posix_sync_parent(path);
+    const auto result = glifistore::platform::detail::darwin_sync_parent(path);
     require(result.has_value(), "directory synchronization retains fsync and EINTR retry");
     verify_script(0, 2);
     require(::fcntl(script.descriptor, F_GETFD) == -1 && errno == EBADF,
@@ -165,7 +165,7 @@ void directory_contract(const std::filesystem::path& path) {
 
     const std::array failure{Outcome{Request::file_sync, -1, EIO}};
     script = Script{failure};
-    const auto failed = glifistore::platform::detail::posix_sync_parent(path);
+    const auto failed = glifistore::platform::detail::darwin_sync_parent(path);
     require(!failed && failed.error().code == glifistore::ErrorCode::io &&
                 failed.error().message.starts_with("synchronize database directory: "),
             "directory sync failure remains a checked contextual I/O error");

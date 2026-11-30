@@ -136,6 +136,19 @@ glifistore_native(glifistore_assurance)
 add_executable(glifistore_cpp23_policy tools/cpp23_policy/main.cpp)
 glifistore_native(glifistore_cpp23_policy)
 
+# Native scheduler experiment; ordinary test builds run only its bounded self-test.
+if(BUILD_TESTING OR GLIFISTORE_BENCHMARKS)
+    add_executable(glifistore_darwin_scheduling_benchmark
+        benchmarks/darwin_scheduling.cpp src/platform/dispatch_batch.cpp)
+    target_include_directories(glifistore_darwin_scheduling_benchmark PRIVATE "${PROJECT_SOURCE_DIR}/src")
+    target_link_libraries(glifistore_darwin_scheduling_benchmark PRIVATE glifistore_foundation)
+    glifistore_native(glifistore_darwin_scheduling_benchmark)
+    if(BUILD_TESTING)
+        add_test(NAME darwin_scheduling COMMAND glifistore_darwin_scheduling_benchmark --self-test)
+        set_tests_properties(darwin_scheduling PROPERTIES LABELS "quick;tooling;concurrency" TIMEOUT 30)
+    endif()
+endif()
+
 if(GLIFISTORE_BENCHMARKS)
     add_executable(glifistore_column_delta_selection_benchmark EXCLUDE_FROM_ALL benchmarks/column_delta_selection.cpp)
     target_include_directories(glifistore_column_delta_selection_benchmark PRIVATE "${PROJECT_SOURCE_DIR}/src")
@@ -241,6 +254,7 @@ if(BUILD_TESTING)
     add_test(NAME cpp23_policy_self_test COMMAND glifistore_cpp23_policy --self-test)
     add_test(NAME cpp23_policy_repository COMMAND glifistore_cpp23_policy "${PROJECT_SOURCE_DIR}")
     add_test(NAME platform_configuration COMMAND "${CMAKE_COMMAND}" "-DROOT=${PROJECT_SOURCE_DIR}"
+        "-DCXX_COMPILER=${CMAKE_CXX_COMPILER}" "-DOSX_SYSROOT=${CMAKE_OSX_SYSROOT}"
         -P "${PROJECT_SOURCE_DIR}/cmake/CheckPlatformAdmission.cmake")
 
     # Never link this executable to the ordinary Storage/Engine libraries: NativeFile

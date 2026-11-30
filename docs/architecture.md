@@ -39,29 +39,29 @@ The internal [v3 file foundation](spec/models/v3-file-foundation.md) implements
 the canonical envelopes, root-only open, checked page reads and an append-only
 WAL profile. The SQL engine continues to open v2 files.
 
-## Platform boundary and macOS priority
+## Apple-only platform boundary
 
-macOS is the current functional, profiling and optimization priority. Local
-execution evidence is from macOS arm64; it does not qualify macOS x86_64, Linux,
-Windows or every filesystem/device on a Mac. Operating system and instruction set
-are separate axes. The engine, SQL semantics, transaction authority and `.gsdb`/WAL
-codecs remain shared portable C++23.
+GlifiStore targets Apple platforms exclusively, with native macOS as the current
+admitted OS. Local execution evidence is from macOS arm64; it does not qualify
+Intel macOS or every filesystem/device on a Mac. Operating system and instruction
+set remain separate axes. SQL, transaction authority and checked `.gsdb`/WAL codecs
+remain C++23 with one semantic and wire contract.
 
-[ADR 0007](adr/0007-macos-first-platform-boundary.md) and the
-[platform model](spec/models/platform-boundary.md) define the native boundary.
-Production native headers, OS detection, owning file backends and
-ISA-specific kernels belong under `src/platform/`. A common private VFS facade owns
-the selected backend by value. Selection is static: macOS/Linux use the POSIX path and Windows has its
-existing experimental native path. No virtual OS dispatch or per-operation
-allocation is introduced for selection. Extraction preserves current system calls,
-error classes and synchronization order; it does not qualify durability or add a
-macOS performance improvement merely by moving code.
+[ADR 0029](adr/0029-apple-only-product.md), the
+[platform model](spec/models/platform-boundary.md) and the
+[Apple-only admission model](spec/models/apple-only-admission.md) define the boundary.
+Production native headers, OS detection, Darwin file ownership and ISA-specific
+kernels belong under `src/platform/`. A common private VFS facade owns the single
+Darwin backend by value, without virtual OS dispatch or per-operation selection
+allocation. Native specialization must preserve errors, ownership, synchronization
+order and recovery outcomes.
 
-CMake admits target macOS, Linux and Windows explicitly and checks compiler/target
-agreement. Other Apple OS families are not treated as macOS. Native builds are
-required until host grammar/audit tools and any target runner have a reviewed
-bootstrap contract. Cross-compilation is rejected; architecture/SDK configuration
-alone does not qualify cross-architecture or universal execution.
+CMake rejects non-Apple targets and checks compiler/SDK agreement for macOS.
+Other Apple OS families, simulators and Catalyst are not silently treated as macOS.
+Native builds are required until host grammar/audit tools and any target runner
+have a reviewed bootstrap contract. Cross-compilation is rejected;
+architecture/SDK settings alone do not qualify universal or cross-architecture
+execution. Swift and XCFramework distribution require their own integration scope.
 
 Default flags do not use `-march=native`, pin a particular Apple processor or enable
 fast-math. Architecture, SDK and deployment settings are explicit CMake/toolchain
@@ -219,8 +219,8 @@ choice, not a substitute for a cost model or profiling.
 
 ## Scope and references to study
 
-macOS, Linux and Windows are target operating systems. ARM64 and x86_64 are
-instruction sets; each OS/ISA combination requires its own native evidence.
+macOS is the admitted operating system. ARM64 and x86_64 are instruction sets;
+each admitted Apple OS/ISA combination requires its own native evidence.
 An admitted CMake configuration is not platform qualification. Avoid external
 runtime libraries; compiler/runtime and OS facilities remain necessary. API stability, CLI packaging
 and SQL compatibility are later milestones.
@@ -241,7 +241,7 @@ and equivalence tests before performance comparisons. There is no blanket promis
 that the newest published algorithm is appropriate or faster for this engine.
 
 The first complete functional milestone targets **macOS**, with optimization work
-concentrated on the measured macOS baseline. Native qualification of Linux, Windows
-and additional macOS architectures remains deferred until their campaigns exist.
-A macOS foundation test run does not establish complete HTAP functionality or
-future port equivalence.
+concentrated on measured Apple workloads. Non-Apple ports are outside product scope;
+additional Apple OS and ISA support requires explicit admission and native evidence.
+A foundation test run does not establish complete HTAP functionality or universal
+performance superiority.

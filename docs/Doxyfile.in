@@ -1,7 +1,7 @@
-# Configured by scripts/build-pages.cmake. Publish only current public headers.
+# Configured by scripts/build-pages.cmake. Publish current public headers under the API path.
 PROJECT_NAME           = GlifiStore
-PROJECT_BRIEF          = "C++23 embedded relational HTAP database · Architectural prototype"
-OUTPUT_DIRECTORY       = "@PAGES_OUTPUT@"
+PROJECT_BRIEF          = "Apple-native data engine · C++23 · Architectural prototype"
+OUTPUT_DIRECTORY       = "@PAGES_API_OUTPUT@"
 INPUT                  = "@PAGES_MAINPAGE@" "@ROOT@/include"
 USE_MDFILE_AS_MAINPAGE  = "@PAGES_MAINPAGE@"
 FILE_PATTERNS          = *.hpp *.md

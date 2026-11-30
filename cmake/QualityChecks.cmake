@@ -56,7 +56,7 @@ if(BUILD_TESTING)
     if(TEST fault)
         set_tests_properties(fault PROPERTIES TIMEOUT 180)
     endif()
-    add_custom_target(glifistore_quick_checks DEPENDS glifistore_quality_checks
+    add_custom_target(glifistore_quick_checks DEPENDS glifistore_darwin_scheduling_benchmark glifistore_quality_checks
         glifistore_sql_standard_baseline glifistore_assurance)
     foreach(suite IN ITEMS foundation scalar sql storage page buffer_index index_branch index_insert row_record column_block engine catalog concurrency publication parallel vfs)
         add_dependencies(glifistore_quick_checks glifistore_${suite}_tests)
@@ -67,7 +67,7 @@ if(BUILD_TESTING)
     if(TARGET glifistore_macos_sync_tests)
         add_dependencies(glifistore_quick_checks glifistore_macos_sync_tests)
     endif()
-    add_custom_target(glifistore_race_checks DEPENDS glifistore_engine_tests glifistore_catalog_tests
+    add_custom_target(glifistore_race_checks DEPENDS glifistore_darwin_scheduling_benchmark glifistore_engine_tests glifistore_catalog_tests
         glifistore_concurrency_tests glifistore_publication_tests glifistore_parallel_tests
         glifistore_cpp23_policy_check)
 endif()
@@ -135,6 +135,8 @@ if(GLIFISTORE_COVERAGE)
         APPEND PROPERTY ENVIRONMENT "LLVM_PROFILE_FILE=${profile_root}/glifistore_grammar_compiler/%p-%m.profraw")
     set_property(TEST iso_grammar_auditor iso_grammar_reproducibility
         APPEND PROPERTY ENVIRONMENT "LLVM_PROFILE_FILE=${profile_root}/glifistore_sql_grammar_audit/%p-%m.profraw")
+    set_property(TEST darwin_scheduling APPEND PROPERTY ENVIRONMENT
+        "LLVM_PROFILE_FILE=${profile_root}/glifistore_darwin_scheduling_benchmark/%p-%m.profraw")
     set_property(TEST assurance_parser assurance_metadata APPEND PROPERTY ENVIRONMENT
         "LLVM_PROFILE_FILE=${profile_root}/glifistore_assurance/%p-%m.profraw")
     set_property(TEST cpp23_policy_self_test cpp23_policy_repository APPEND PROPERTY ENVIRONMENT

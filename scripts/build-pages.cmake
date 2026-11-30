@@ -4,6 +4,7 @@ include("${ROOT}/scripts/check-documentation.cmake")
 find_program(DOXYGEN NAMES doxygen REQUIRED)
 set(PAGES_WORK "${ROOT}/build/pages-work")
 set(PAGES_OUTPUT "${ROOT}/build/pages")
+set(PAGES_API_OUTPUT "${PAGES_OUTPUT}/api")
 set(PAGES_MAINPAGE "${PAGES_WORK}/README.md")
 set(REPOSITORY "https://github.com/gipidevdor/GlifiStore")
 
@@ -19,23 +20,32 @@ else()
     set(SOURCE_NOTE "Local documentation preview. Repository links point to main; this preview may include uncommitted changes.")
 endif()
 
+set(SOURCE_URL "${REPOSITORY}/tree/${SOURCE_REF}")
+if(NOT EXISTS "${ROOT}/site/index.html" OR NOT EXISTS "${ROOT}/site/site.css")
+    message(FATAL_ERROR "The branded site sources are missing")
+endif()
+
 # Resolve repository-relative README links against the exact published revision.
 # Design documents and evidence stay in GitHub, preserving their relative links.
 file(READ "${ROOT}/README.md" MAINPAGE)
 string(REGEX REPLACE "\\]\\(([A-Za-z0-9_.-][A-Za-z0-9_./-]*)\\)"
     "](${REPOSITORY}/blob/${SOURCE_REF}/\\1)" MAINPAGE "${MAINPAGE}")
+string(REPLACE "src=\"docs/assets/" "src=\"../assets/" MAINPAGE "${MAINPAGE}")
 string(APPEND MAINPAGE "\n\n---\n\n${SOURCE_NOTE}\n")
 
 # Remove the old output so deleted APIs cannot survive a subsequent build.
 file(REMOVE_RECURSE "${PAGES_OUTPUT}" "${PAGES_WORK}")
-file(MAKE_DIRECTORY "${PAGES_WORK}")
+file(MAKE_DIRECTORY "${PAGES_WORK}" "${PAGES_API_OUTPUT}")
 file(WRITE "${PAGES_MAINPAGE}" "${MAINPAGE}")
 configure_file("${ROOT}/docs/Doxyfile.in" "${PAGES_WORK}/Doxyfile" @ONLY)
 execute_process(COMMAND "${DOXYGEN}" --version COMMAND_ERROR_IS_FATAL ANY)
 execute_process(COMMAND "${DOXYGEN}" "${PAGES_WORK}/Doxyfile"
     WORKING_DIRECTORY "${ROOT}" COMMAND_ERROR_IS_FATAL ANY)
-if(NOT EXISTS "${PAGES_OUTPUT}/index.html")
-    message(FATAL_ERROR "Doxygen did not generate the Pages entry point")
+if(NOT EXISTS "${PAGES_API_OUTPUT}/index.html")
+    message(FATAL_ERROR "Doxygen did not generate the API entry point")
 endif()
+configure_file("${ROOT}/site/index.html" "${PAGES_OUTPUT}/index.html" @ONLY)
+configure_file("${ROOT}/site/site.css" "${PAGES_OUTPUT}/site.css" COPYONLY)
+file(COPY "${ROOT}/docs/assets/" DESTINATION "${PAGES_OUTPUT}/assets")
 file(WRITE "${PAGES_OUTPUT}/.nojekyll" "")
-message(STATUS "Current README and public C++ API generated in ${PAGES_OUTPUT}")
+message(STATUS "Apple product site and public C++ API generated in ${PAGES_OUTPUT}")

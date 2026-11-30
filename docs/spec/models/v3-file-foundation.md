@@ -79,9 +79,8 @@ main/WAL bytes before and after every interrupted phase.
 | Commit | Require healthy ownership, exact successor descriptor and contiguous target images for the extension. Validate each complete page and the target boundary against a read-through overlay. Arm only after these checks and byte-quota admission. Use the existing WAL sync, apply, dual-anchor sync and WAL-retirement sequence. |
 | Returned armed error | Preserve the pair for reopen and poison the old owner. New reads and commits return `indeterminate` until reconciliation by a new owner. |
 
-The POSIX backend provides no-replace installation and directory sync. The
-first writable profile rejects a backend that lacks either capability before
-using it. Native tests establish software-fault outcomes and leave physical
+The Darwin backend provides no-replace installation and directory sync. The
+first writable profile checks both capabilities before using them. Native tests establish software-fault outcomes and leave physical
 persistence qualification open. SQL still uses the existing v2 owner while
 the v3 catalog, allocator and migration gates are implemented.
 

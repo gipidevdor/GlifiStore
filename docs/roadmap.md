@@ -20,8 +20,8 @@ are acceptance work across the phases, not substitutes for conformance.
 | 06 Columns | Immutable segments, compression, statistics, vector scans | Scalar/vector equivalence, null/overflow tests and pruning correctness |
 | 07 HTAP | Unified delta/column visibility and background consolidation | No duplicate/lost rows, pinned old snapshots, crash during consolidation |
 | 08 Optimizer | Cost model, joins, aggregates, storage choice and parallelism | Result equivalence, plan regressions, bounded resource use |
-| 09 Optimization | macOS-first profiling, cache locality, measured kernels and future SIMD dispatch | Native macOS measurements, reference/fallback equivalence, ISA matrices and fair external-engine comparisons |
-| 10 Distribution | Stable C++ API, CLI, compatibility and platform packaging | Consumer builds, upgrade/reopen matrix and release gates |
+| 09 Optimization | Apple-native profiling, cache locality, measured kernels and future SIMD dispatch | Native macOS measurements, reference/fallback equivalence, ISA matrices and fair external-engine comparisons |
+| 10 Distribution | Stable C++ API, CLI, compatibility and Apple packaging | Consumer builds, upgrade/reopen matrix and release gates |
 
 The executable baseline integrates parts of Foundation, SQL and Transactions.
 Table-level conflict detection, catalog metadata copying and snapshot serialization
@@ -56,19 +56,21 @@ introduce the v3 working-set owner before generalizing paged SQL mutations.
 No Python/Rust/C bindings are planned in this C++23-only baseline. A later request
 for additional language interfaces would need an explicit scope decision.
 
-## Platform order and optimization admission
+## Apple-only product and optimization admission
 
-Prioritize functional correctness and measured optimization on macOS. Current
-local execution evidence is macOS arm64. Keep the portable engine and one
-persistence protocol behind the [platform boundary](spec/models/platform-boundary.md)
-while the native implementations evolve. Linux, Windows and macOS x86_64 each
-require a later native campaign; source/configuration availability is not a port
-qualification. ARM64 is an instruction set, not an operating system.
+Build an Apple-only product, with native macOS as the admitted OS under
+[ADR 0029](adr/0029-apple-only-product.md). Non-Apple ports are outside scope.
+Current local execution evidence is macOS arm64; Intel macOS requires a separate
+native campaign. Keep one C++23 semantic contract and persistence protocol behind
+the [Darwin boundary](spec/models/platform-boundary.md). Other Apple OS families,
+simulators and Catalyst require SDK, storage and lifecycle admission before support
+is claimed. ARM64 is an instruction set, not an operating system.
 
-Native builds are the current build contract. Cross-compilation remains rejected
-until host grammar/audit bootstrap and target execution are modelled and verified.
+Native builds remain the current build contract. Cross-compilation and XCFramework
+production require reviewed host grammar/audit bootstrap and target execution.
 Explicit SDK/architecture settings and universal compilation do not close those
-execution or qualification obligations.
+execution or qualification obligations. A Swift-friendly facade is a separate
+integration milestone from database throughput.
 
 An optimized default must preserve reference results, NULL/overflow/error behavior
 and the `.gsdb`/WAL representation, then show a measured benefit on the declared
@@ -139,6 +141,7 @@ layouts and snapshot-safe consolidation are stable.
 
 The first complete functional milestone is the complete relational HTAP product on
 macOS, as described in the target architecture. This baseline does not mark it complete.
-Other OS/ISA native campaigns follow the macOS acceptance priority. Algorithm
+Additional Apple OS/ISA admission and native campaigns follow the macOS acceptance
+priority. Non-Apple ports are outside scope. Algorithm
 choices must use explicit invariants, bounded resource/complexity analysis and
 measured tradeoffs; a claim to use all newest techniques is not an acceptance test.

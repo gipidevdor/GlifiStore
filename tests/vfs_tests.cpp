@@ -32,18 +32,11 @@ static_assert(!std::is_copy_constructible_v<platform::NativeFileBackend> &&
 static_assert(sizeof(NativeFile) == sizeof(platform::NativeFileBackend));
 static_assert(alignof(NativeFile) == alignof(platform::NativeFileBackend));
 #endif
-static_assert((platform::kOperatingSystem == platform::OperatingSystem::windows) ==
-              (platform::kBackendFamily == platform::BackendFamily::windows));
-static_assert((platform::kOperatingSystem == platform::OperatingSystem::macos) ==
-              (platform::kFileSync == platform::SyncPrimitive::full_fsync));
-static_assert((platform::kOperatingSystem == platform::OperatingSystem::linux) ==
-              (platform::kFileSync == platform::SyncPrimitive::fsync));
-static_assert((platform::kOperatingSystem == platform::OperatingSystem::windows) ==
-              (platform::kFileSync == platform::SyncPrimitive::flush_file_buffers));
-static_assert((platform::kBackendFamily == platform::BackendFamily::posix) ==
-              (platform::kDirectorySync == platform::DirectorySync::fsync));
-static_assert((platform::kBackendFamily == platform::BackendFamily::posix) ==
-              (platform::kOffsetIo == platform::OffsetIo::positional));
+static_assert(platform::kOperatingSystem == platform::OperatingSystem::macos);
+static_assert(platform::kBackendFamily == platform::BackendFamily::darwin);
+static_assert(platform::kFileSync == platform::SyncPrimitive::full_fsync);
+static_assert(platform::kDirectorySync == platform::DirectorySync::fsync);
+static_assert(platform::kOffsetIo == platform::OffsetIo::positional);
 
 void require(bool condition, std::string_view message) {
     if (!condition) {
@@ -70,11 +63,9 @@ struct Scratch {
     Scratch() {
         const char* configured = std::getenv("GLIFISTORE_TEST_DIRECTORY");
         const char* home = std::getenv("HOME");
-        const char* local = std::getenv("LOCALAPPDATA");
-        require(configured || home || local, "configure a test scratch directory");
+        require(configured || home, "configure a native Mac test scratch directory");
         const auto root = configured ? std::filesystem::path(configured)
-                          : home     ? std::filesystem::path(home) / ".cache/glifistore-tests"
-                                     : std::filesystem::path(local) / "GlifiStore/tests";
+                                     : std::filesystem::path(home) / ".cache/glifistore-tests";
         directory =
             root / ("vfs-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
         require(std::filesystem::create_directories(directory), "create unique VFS scratch");
@@ -155,11 +146,8 @@ void failed_open(const std::filesystem::path& root) {
     NativeFile file;
     const auto opened = file.open(root / "missing-parent" / "file.dat");
     require(!opened && opened.error().code == ErrorCode::io, "missing parent returns the native I/O class");
-    if constexpr (platform::kDirectorySync == platform::DirectorySync::fsync) {
-        const auto synced = glifistore::vfs::detail::sync_parent(root / "missing-parent" / "file.dat");
-        require(!synced && synced.error().code == ErrorCode::io,
-                "missing directory cannot report sync success");
-    }
+    const auto synced = glifistore::vfs::detail::sync_parent(root / "missing-parent" / "file.dat");
+    require(!synced && synced.error().code == ErrorCode::io, "missing directory cannot report sync success");
 }
 
 void admission_and_owner_preservation(const std::filesystem::path& root) {

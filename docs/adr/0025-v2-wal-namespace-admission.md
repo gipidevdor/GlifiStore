@@ -17,8 +17,9 @@ existing pre-apply WAL file synchronization for complete replay. A failed
 binding returns the native error before recovery writes. The next open owns
 the retry. Commits retain the bound WAL name throughout the owner lifetime.
 
-This adds one parent request per reopening on POSIX and preserves the v2 wire
-bytes, commit barriers and sidecar name. The Windows backend still has no
-qualified directory request. Focused injected errors and exact file witnesses
+This adds one parent request per reopening on Darwin and preserves the v2 wire
+bytes, commit barriers and sidecar name. [ADR 0029](0029-apple-only-product.md)
+removes the former non-Apple backend and its directory-sync capability limit.
+Focused injected errors and exact file witnesses
 exercise binding on open and replay. Physical persistence of the directory
 entry remains a qualification obligation.

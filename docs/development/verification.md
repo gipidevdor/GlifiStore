@@ -60,7 +60,7 @@ provides additional campaigns, not a substitute for the relevant local checks.
 
 ## Extended campaigns
 
-On POSIX platforms the full native suite includes `fault`, built against a
+On macOS the full native suite includes `fault`, built against a
 private instrumented VFS/engine variant. The quick and race selections exclude
 this process-cut matrix. Its [prior fault model](../spec/snapshot-fault-model-v1.md)
 defines logical write/resize/sync boundaries, sampled write prefixes, exact
@@ -157,7 +157,7 @@ and future native specializations follow the [platform model](../spec/models/pla
 run the common VFS owner/transfer tests, native admission checks, exact snapshot
 oracles and relevant fault campaign on the selected target. Compare specialized
 kernels with the portable reference before retaining a performance result.
-Linux/Windows source selection, a cross-architecture configuration or a passing
+A cross-architecture configuration or a passing
 lexical dependency guard do not establish execution or durability qualification.
 
 Record the source revision/working-tree hashes, OS, compiler, SDK and tool versions,

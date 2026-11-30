@@ -2,16 +2,16 @@
 
 - Status: implemented, with bounded native equivalence and performance evidence
 - Requirements: GFS-STORAGE-001, GFS-PLATFORM-001, GFS-PAGE-WAL-001
-- Authorities: [container v2](../storage-v2.md), [ADR 0007](../../adr/0007-macos-first-platform-boundary.md)
+- Authorities: [container v2](../storage-v2.md), [ADR 0029](../../adr/0029-apple-only-product.md)
 - Reference: portable `core::Crc32c` in `include/glifistore/core/codec.hpp`
 
 The private checksum adapter borrows immutable bytes from its caller for one
 synchronous invocation. It owns a 32-bit Castagnoli remainder and a cursor
-bounded by the input extent. The portable mode applies on every target except
-little-endian macOS arm64 compilation targets that advertise the CRC instruction
+bounded by the input extent. The reference mode applies on admitted Apple builds
+other than little-endian macOS arm64 targets advertising the CRC instruction
 feature. That compilation guard admits the native mode per translation unit. An
 admitted macOS arm64 target that omits the feature still uses the portable mode.
-The public incremental checksum remains available on every target.
+The public incremental checksum remains available on every admitted Apple target.
 
 | Transition | Guard, action and outcome |
 | --- | --- |

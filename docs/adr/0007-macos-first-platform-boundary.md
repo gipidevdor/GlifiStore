@@ -1,11 +1,18 @@
 # ADR 0007: Optimize macOS first, preserve an explicit platform boundary
 
-- Status: accepted; static adapters and bounded local macOS arm64 verification implemented
+- Status: historical; non-Apple admission and future-port direction superseded by ADR 0029
 - Date: 2026-11-29
 - Requirements: GFS-PLATFORM-001, GFS-MACOS-001, GFS-STORAGE-001, GFS-CPP-POLICY-001
 - Prior model: [Platform boundary](../spec/models/platform-boundary.md)
 
-## Context
+[ADR 0029](0029-apple-only-product.md) makes the product Apple-only and removes
+the experimental non-Apple backends. The decision below records the earlier
+source-extraction context and its original evidence scope; its port-admission and
+future-port alternatives are no longer current support policy. Native ownership,
+semantic boundaries and unchanged-format obligations continue under the
+[Apple-only model](../spec/models/apple-only-admission.md).
+
+## Historical context
 
 The current native campaigns run on macOS arm64. macOS is the first complete
 functional product target. Development and profiling should concentrate on that
@@ -17,7 +24,7 @@ The VFS previously interleaved Windows and POSIX implementations in the same
 header. SQL, catalog, snapshots and persisted bytes must not become coupled to
 platform APIs as optimization work grows.
 
-## Decision
+## Original decision
 
 Keep the relational engine, transaction authority and `.gsdb`/WAL codecs portable
 C++23. Isolate OS detection, native headers, native resource owners and future

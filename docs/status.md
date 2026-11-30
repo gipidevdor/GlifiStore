@@ -32,7 +32,7 @@ GlifiStore is an architectural prototype. Certification: none. DAL: unassigned.
 | GFS-PAGE-WAL-001 | Changed-page redo persistence with fixed logical addresses | locally_verified |
 | GFS-MACOS-SYNC-001 | Required macOS full file synchronization request without weaker fallback | locally_verified |
 | GFS-FILE-FUZZ-001 | Bounded complete main/WAL file-pair fuzzing | locally_verified |
-| GFS-PLATFORM-001 | macOS-first optimization with statically selected native adapters | locally_verified |
+| GFS-PLATFORM-001 | Apple-only product with native macOS admission and one Darwin backend | locally_verified |
 | GFS-FAULT-001 | Bounded native VFS commit and recovery interruption campaign | locally_verified |
 | GFS-BENCH-COMMIT-001 | Bounded measured complete-snapshot commit cost | locally_verified |
 | GFS-MODEL-001 | Source-derived component models and prior specification obligations | implemented |
@@ -53,7 +53,7 @@ GlifiStore is an architectural prototype. Certification: none. DAL: unassigned.
 | GFS-PARALLEL-001 | Bounded C++23 executor shared by SELECT and consolidation | locally_verified |
 | GFS-MOVE-001 | Const snapshot reads and explicit private-data ownership transfer | locally_verified |
 | GFS-PERF-RSS-001 | Borrowed SELECT and payload-free catalog validation with measured peak RSS | locally_verified |
-| GFS-OPT-001 | Measured optimizer, indexes and portable SIMD execution | planned |
+| GFS-OPT-001 | Measured Apple-native optimizer, indexes and SIMD execution | planned |
 | GFS-MACOS-001 | Complete functional relational HTAP product on macOS | planned |
 | GFS-REPO-001 | Contributor guidance and reproducible installed-package verification | locally_verified |
 | GFS-SQLSTANDARD-001 | SQL:2023 Core and explicitly selected optional conformance | planned |

@@ -18,7 +18,7 @@ them down or running a finite test campaign.
 `Q={Owned,Requesting,Completed,Failed}`; `Q0={Owned}`. `D` contains a live externally
 serialized native owner, its descriptor, pending earlier file effects, the
 selected request, native return value/`errno`, and any logical fault-observer
-state. `Modes={macos_full_file,linux_file,windows_file,posix_directory}` is
+state. `Modes={macos_full_file,darwin_directory}` is
 orthogonal to device, filesystem and processor. `Sigma` consists of the logical
 sync call and returned native outcomes. `Out={ok,err(io)}` at this boundary;
 the surrounding storage protocol determines whether `io` becomes `indeterminate`.
@@ -29,8 +29,7 @@ the surrounding storage protocol determines whether `io` becomes `indeterminate`
 | Requesting -> Requesting | Native failure with `errno==EINTR`: repeat the same full request on the same descriptor. No success is published and no weaker operation is selected. Repeating the request must not introduce a new file-data mutation. |
 | Requesting -> Completed -> Owned | Native return is not `-1`: return `ok`. The abstract completed operation includes the selected request; it does not assert qualified physical persistence. |
 | Requesting -> Failed -> Owned | Native return is `-1` and `errno!=EINTR`: return `err(io)` naming the full synchronization operation. Existing data/metadata effects may already have occurred; no rollback is inferred. |
-| Owned -> Requesting -> Owned, other file modes | Linux retains its existing `fsync`/`EINTR` loop and Windows its existing checked `FlushFileBuffers` request. No macOS macro or call leaks outside the private platform backend. |
-| Stateless directory request | POSIX opens the containing directory, calls `fsync` with its existing `EINTR` retry, closes the descriptor and preserves a checked failure. This distinct request does not inherit full-file-flush or physical directory durability claims. |
+| Stateless directory request | Darwin opens the containing directory, calls `fsync` with its existing `EINTR` retry, closes the descriptor and preserves a checked failure. This distinct request does not inherit full-file-flush or physical directory durability claims. |
 
 The full sync loop has the existing native I/O retry policy: OS calls may block,
 and an indefinite stream of interruptions does not imply a bounded completion
@@ -42,7 +41,8 @@ the descriptor alive and does not close, reuse or operate on it concurrently.
 **[I]** identifies implemented behavior and exercised predicates at the accepted
 source revision; it is not a universal invariant/refinement proof. **[P]** marks
 remaining proof or qualification obligations. Native execution evidence below
-is macOS-specific; retaining Linux/Windows code is not native qualification.
+is macOS-specific. The current [Apple-only admission](apple-only-admission.md)
+removes the historical non-Apple source paths.
 
 - **MACSYNC-1 [I]:** on macOS, file sync can return `ok` only after a successful
   `F_FULLFSYNC` request; unsupported/failed requests never fall back to `fsync`,
@@ -51,8 +51,8 @@ is macOS-specific; retaining Linux/Windows code is not native qualification.
   live descriptor ownership. Every other native failure maps to `io`; failure
   does not imply that no earlier effect reached the OS or storage device.
 - **MACSYNC-3 [I]:** compiled descriptors identify the selected operation:
-  macOS=`full_fsync`, Linux=`fsync`, Windows=`flush_file_buffers`;
-  POSIX directory sync remains `fsync`. Descriptors are not serialized.
+  macOS file sync is `full_fsync`; Darwin directory sync remains the separate
+  `fsync` operation. Descriptors are not serialized.
 - **MACSYNC-4 [I]:** this sync refinement preserves the selected `.gsdb`/WAL
   encoding, commit/recovery call order and common logical before/after observer
   boundaries. An `after` event is

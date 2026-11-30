@@ -55,6 +55,33 @@ endif()
 list(GET INSTALLED_CONFIGS 0 INSTALLED_CONFIG)
 get_filename_component(INSTALLED_PACKAGE_DIR "${INSTALLED_CONFIG}" DIRECTORY)
 
+# Reject unsupported consumers before imported targets or dependencies are used.
+# Script-mode package lookup isolates the product guard from unrelated toolchains.
+set(REJECT_PROBE "${WORK_DIR}/reject-platform.cmake")
+file(WRITE "${REJECT_PROBE}" "find_package(GlifiStore CONFIG REQUIRED)\n")
+foreach(REJECTED_TARGET IN ITEMS Linux Windows iOS tvOS watchOS visionOS)
+    execute_process(COMMAND "${CMAKE_COMMAND}"
+        "-DGlifiStore_DIR=${INSTALLED_PACKAGE_DIR}"
+        "-DCMAKE_SYSTEM_NAME=${REJECTED_TARGET}" -DCMAKE_CROSSCOMPILING=FALSE
+        -P "${REJECT_PROBE}"
+        RESULT_VARIABLE REJECT_STATUS OUTPUT_VARIABLE REJECT_OUTPUT ERROR_VARIABLE REJECT_ERROR
+        TIMEOUT 10)
+    if(REJECT_STATUS STREQUAL "0" OR
+            NOT "${REJECT_OUTPUT}${REJECT_ERROR}" MATCHES "GlifiStore is Apple-only")
+        message(FATAL_ERROR "Installed package did not reject ${REJECTED_TARGET} at its platform guard: ${REJECT_STATUS}\n${REJECT_OUTPUT}${REJECT_ERROR}")
+    endif()
+endforeach()
+execute_process(COMMAND "${CMAKE_COMMAND}"
+    "-DGlifiStore_DIR=${INSTALLED_PACKAGE_DIR}"
+    -DCMAKE_SYSTEM_NAME=Darwin -DCMAKE_CROSSCOMPILING=TRUE -P "${REJECT_PROBE}"
+    RESULT_VARIABLE REJECT_STATUS OUTPUT_VARIABLE REJECT_OUTPUT ERROR_VARIABLE REJECT_ERROR
+    TIMEOUT 10)
+if(REJECT_STATUS STREQUAL "0" OR
+        NOT "${REJECT_OUTPUT}${REJECT_ERROR}" MATCHES "GlifiStore is Apple-only")
+    message(FATAL_ERROR "Installed package did not reject a cross-build at its platform guard: ${REJECT_STATUS}\n${REJECT_OUTPUT}${REJECT_ERROR}")
+endif()
+message(STATUS "Installed package rejected six unsupported OS targets and a cross-build")
+
 set(CONSUMER_OPTIONS
     -G "${SOURCE_CMAKE_GENERATOR}"
     "-DCMAKE_CXX_COMPILER=${SOURCE_CMAKE_CXX_COMPILER}"
@@ -75,6 +102,22 @@ endif()
 if(SOURCE_CMAKE_GENERATOR_TOOLSET)
     list(APPEND CONSUMER_OPTIONS -T "${SOURCE_CMAKE_GENERATOR_TOOLSET}")
 endif()
+# Prove a wrong Apple SDK family cannot pass package discovery with a Darwin label.
+set(SDK_PROBE "${WORK_DIR}/sdk-probe")
+file(MAKE_DIRECTORY "${SDK_PROBE}")
+file(WRITE "${SDK_PROBE}/TargetConditionals.h"
+    "#define TARGET_OS_OSX 0\n#define TARGET_OS_IPHONE 1\n#define TARGET_OS_MACCATALYST 0\n#define TARGET_OS_SIMULATOR 0\n")
+file(WRITE "${SDK_PROBE}/CMakeLists.txt"
+    "cmake_minimum_required(VERSION 3.25)\nproject(RejectedSdk LANGUAGES CXX)\nfind_package(GlifiStore CONFIG REQUIRED)\n")
+execute_process(COMMAND "${CMAKE_COMMAND}" -S "${SDK_PROBE}" -B "${SDK_PROBE}/build"
+    ${CONSUMER_OPTIONS} "-DCMAKE_REQUIRED_INCLUDES=${SDK_PROBE}"
+    RESULT_VARIABLE SDK_STATUS OUTPUT_VARIABLE SDK_OUTPUT ERROR_VARIABLE SDK_ERROR TIMEOUT 60)
+if(SDK_STATUS STREQUAL "0" OR
+        NOT "${SDK_OUTPUT}${SDK_ERROR}" MATCHES "compiler/SDK must target native macOS")
+    message(FATAL_ERROR "Installed package did not reject a mismatched Apple SDK at its compiler guard: ${SDK_STATUS}\n${SDK_OUTPUT}${SDK_ERROR}")
+endif()
+message(STATUS "Installed package rejected a synthetic non-macOS Apple SDK family")
+
 run_step("Configure standalone installed-package consumer" "${CMAKE_COMMAND}"
     -S "${ROOT}/examples/quickstart" -B "${WORK_DIR}/consumer" ${CONSUMER_OPTIONS})
 run_step("Build standalone consumer" "${CMAKE_COMMAND}" --build "${WORK_DIR}/consumer"

@@ -1,0 +1,14 @@
+[0/2] Re-checking globbed directories...
+[1/2] Re-running CMake...
+-- GlifiStore target: macos; architecture(s): arm64; VFS: darwin; Apple-only product; native macOS admission
+-- Performing Test GLIFISTORE_COMPILER_TARGET_MATCHES
+-- Performing Test GLIFISTORE_COMPILER_TARGET_MATCHES - Success
+-- SQLite test-only reference disabled; GlifiStore SQL logic tests remain enabled
+-- Configuring done (0.8s)
+-- Generating done (0.5s)
+-- Build files have been written to: /private/tmp/glifistore-apple-only.KZAnpo/build
+[0/4] Re-checking globbed directories...
+[1/6] Checking mandatory pinned native formatting
+-- Checked 122 native source files with clang-format 21.1.8 (check)
+[2/6] Building CXX object CMakeFiles/glifistore_assurance.dir/tools/assurance/main.cpp.o
+[3/6] Linking CXX executable glifistore_assurance

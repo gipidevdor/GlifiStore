@@ -23,7 +23,8 @@ under every power-loss scenario.
 
 ## Decision
 
-On the already admitted macOS target, `PosixFile::sync()` calls
+On the admitted macOS target, the Darwin owner
+(`DarwinFile::sync()`, historically named `PosixFile::sync()`) calls
 `fcntl(descriptor, F_FULLFSYNC)` directly. Retry a returned `EINTR`; any other
 native failure returns `ErrorCode::io` with operation context. There is no
 fallback to `fsync`, `F_BARRIERFSYNC` or success. If the SDK does not declare the
@@ -31,10 +32,10 @@ required command, compilation fails rather than silently selecting a weaker
 primitive. A successful call satisfies this selected native-request contract;
 device honesty and physical durability remain qualification obligations.
 
-Linux retains its existing `fsync` path and Windows retains its existing
-`FlushFileBuffers` path. The private compiled descriptor identifies macOS file
-sync as `full_fsync`, distinct from the other native operations. This descriptor
-is not part of the persisted format or the public ABI.
+The original decision retained non-Apple file operations. Those source paths
+were later removed by [ADR 0029](0029-apple-only-product.md). The current private
+compiled descriptor identifies macOS file sync as `full_fsync`; it is not part
+of the persisted format or the public ABI.
 
 Parent-directory synchronization remains a separate `fsync` request, with its
 existing checked error and `EINTR` behavior. It requests persistence of directory

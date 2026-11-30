@@ -63,7 +63,7 @@ Test witnesses pause at four boundaries:
 Control uses atomic handshakes with explicit release/acquire/SC sequencing, no
 sleep-based ordering. Scope cleanup releases parked threads before joining on a
 test failure. The schedule names do not imply instruction-level scheduling or
-native pointer-provenance/weak-memory qualification on all platforms.
+native pointer-provenance/weak-memory qualification on admitted Apple targets.
 
 ## Worker exception and borrowed-context lifetime
 

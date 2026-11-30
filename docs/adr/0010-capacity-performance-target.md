@@ -6,7 +6,7 @@
   capacity and performance stretch targets
 - Requirements: GFS-REFERENCE-001, GFS-REFERENCE-BENCH-001, GFS-MACOS-001, GFS-OPT-001
 - Related: ADR 0002 SQL:2023 semantics, ADR 0004 prior operational models,
-  ADR 0007 macOS-first portable boundaries
+  ADR 0029 Apple-only product boundaries
 
 ## Context
 

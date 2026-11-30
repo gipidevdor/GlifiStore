@@ -20,8 +20,8 @@ Versioning and release review are described in the
 
 - Opt-in parallel SELECT input materialization and catalog-wide consolidation
   on one shared bounded executor, with native reference measurements.
-- A macOS-first platform policy, static owning VFS adapters, compiler/target
-  admission checks and a bounded source rule for native dependencies.
+- Apple-only product admission, a single owning Darwin VFS backend, explicit
+  rejection of non-Apple builds and a bounded source rule for native dependencies.
 - Isolated native VFS fault tests for snapshot commits and interrupted recovery,
   with exact old/new generation and payload oracles and SQL integration checks.
 - An opt-in C++23 commit-cost experiment for raw snapshots, staged transaction

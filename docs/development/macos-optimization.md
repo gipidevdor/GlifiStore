@@ -1,8 +1,12 @@
 # macOS optimization
 
-Keep native instructions and SDK types under `src/platform/`. Bind SQL semantics,
+GlifiStore is Apple-only, with native macOS as the currently admitted OS under
+[ADR 0029](../adr/0029-apple-only-product.md). Keep native instructions and SDK
+types under `src/platform/`. Bind SQL semantics,
 row visibility, the statement work budget, and error ordering in portable code.
-Use the same catalog and file codecs on every build.
+Use one catalog and file codec contract across admitted Apple builds. Native APIs
+are selected by complete-workload measurements, with exact result and recovery
+checks; their existence alone is not a reason to change a default.
 
 | Placement | Optimization and admission |
 | --- | --- |

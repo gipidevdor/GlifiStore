@@ -251,8 +251,8 @@ replay or retirement writes. A failure returns the native I/O error and no
 owner, retaining main bytes and any visible sidecar for a retry to bind.
 The complete replay still synchronizes the validated WAL file before its
 main writes. Healthy commits retain the already bound pathname and add no
-directory requests. The experimental Windows path retains its existing
-capability limit.
+directory requests. The admitted Darwin backend supplies this directory request;
+non-Apple implementations are outside the current product scope.
 
 Admission witnesses deny the first sidecar directory request and observe
 the created empty entry, then deny the retry against that same name and

@@ -2,6 +2,7 @@
 
 #include "glifistore/error.hpp"
 #include "platform/io_admission.hpp"
+#include "platform/target.hpp"
 
 #include <algorithm>
 #include <cerrno>
@@ -23,18 +24,18 @@ inline Error io_error(std::string_view operation, int native_code) {
     return native_io_error(operation, "errno ", native_code);
 }
 
-class PosixFile {
+class DarwinFile {
   public:
-    PosixFile() = default;
+    DarwinFile() = default;
 
-    ~PosixFile() {
+    ~DarwinFile() {
         close();
     }
 
-    PosixFile(const PosixFile&) = delete;
-    PosixFile& operator=(const PosixFile&) = delete;
-    PosixFile(PosixFile&&) = delete;
-    PosixFile& operator=(PosixFile&&) = delete;
+    DarwinFile(const DarwinFile&) = delete;
+    DarwinFile& operator=(const DarwinFile&) = delete;
+    DarwinFile(DarwinFile&&) = delete;
+    DarwinFile& operator=(DarwinFile&&) = delete;
 
     [[nodiscard]] static constexpr std::uint64_t maximum_offset() noexcept {
         return native_offset_limit<off_t>();
@@ -207,7 +208,6 @@ class PosixFile {
         if (auto admitted = admit_owned(); !admitted) {
             return admitted;
         }
-#if defined(__APPLE__)
         // F_FULLFSYNC includes fsync before requesting the device-cache flush.
         // Failure must not select a weaker request; see ADR 0009.
         while (::fcntl(descriptor_, F_FULLFSYNC) == -1) {
@@ -216,14 +216,6 @@ class PosixFile {
                 return std::unexpected(io_error("fully synchronize database file", native_code));
             }
         }
-#else
-        while (::fsync(descriptor_) != 0) {
-            const int native_code = errno;
-            if (native_code != EINTR) {
-                return std::unexpected(io_error("synchronize database file", native_code));
-            }
-        }
-#endif
         return {};
     }
 
@@ -238,8 +230,8 @@ class PosixFile {
     int descriptor_ = -1;
 };
 
-[[nodiscard]] inline Result<void> posix_install_new(const std::filesystem::path& staged,
-                                                    const std::filesystem::path& target) {
+[[nodiscard]] inline Result<void> darwin_install_new(const std::filesystem::path& staged,
+                                                     const std::filesystem::path& target) {
     if (auto admitted = admit_native_path(staged); !admitted) {
         return admitted;
     }
@@ -256,7 +248,7 @@ class PosixFile {
     return {};
 }
 
-[[nodiscard]] inline Result<void> posix_sync_parent(const std::filesystem::path& path) {
+[[nodiscard]] inline Result<void> darwin_sync_parent(const std::filesystem::path& path) {
     if (auto admitted = admit_native_path(path); !admitted) {
         return admitted;
     }

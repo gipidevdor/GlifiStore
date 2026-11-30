@@ -34,46 +34,45 @@ representation invariants are admitted only after their corresponding guards.
 ## Native file and VFS
 
 **[I] Sources:** [NativeFile facade and sync_parent](../../../src/vfs/native_file.hpp),
-[POSIX owner](../../../src/platform/posix_file.hpp),
-[Windows owner](../../../src/platform/windows_file.hpp). The
-[platform refinement](platform-boundary.md) specifies static target admission
-and ownership composition; macOS and Linux select the same POSIX backend.
+[Darwin owner](../../../src/platform/darwin_file.hpp). The
+[platform refinement](platform-boundary.md) and [Apple-only admission](apple-only-admission.md)
+specify the single native macOS backend and its ownership composition.
 
 `Q = {Unopened, Opening, Owned, Locking, Operating, Releasing, Dead}`.
 `Q0 = {Unopened}`. `D` contains the native descriptor/handle, path, operation
 offset/span and partial-transfer count, together with the environment's bytes,
-locks and OS outcomes. Modes are `backend in {POSIX, Windows}` and
+locks and OS outcomes. Modes are `backend=Darwin` and
 `ownership in {unlocked, exclusively_locked}`. The code does not store the latter
 mode as a separate field; it records the successful lock acquisition abstractly.
 
 | Event and source state | Guard / action | Outcome and target |
 | --- | --- | --- |
-| `open(path)` from `Unopened` | Calling discipline: one open attempt on a fresh owner. POSIX first attempts exclusive creation, then opens an existing file on `EEXIST`; Windows uses `OPEN_ALWAYS`. | New/existing file gives `ok(true/false) -> Owned`; native failure gives `err(io) -> Unopened`. A created file can remain after a later factory failure. |
+| `open(path)` from `Unopened` | Calling discipline: one open attempt on a fresh owner. Darwin first attempts exclusive creation, then opens an existing file on `EEXIST`. | New/existing file gives `ok(true/false) -> Owned`; native failure gives `err(io) -> Unopened`. A created file can remain after a later factory failure. |
 | `lock()` from `Owned` | Try the nonblocking exclusive native lock. | Success sets the abstract lock mode; contention returns `err(busy)`; another native failure returns `err(io)`. The owned handle remains. |
-| `size()` from `Owned` | Query the OS; POSIX additionally rejects a negative file size. | `ok(size)`; `err(io)` or POSIX `err(corruption)`; no local ownership change. |
-| `read(offset, span)` from `Owned` | Caller provides live writable storage and representable offset/range. Repeated transfers advance `completed`; POSIX `EINTR` retries. | Full completion gives `ok`; zero transfer before completion gives `err(corruption)`; native failure gives `err(io)`. A failed read may have filled a prefix of the span. |
-| `write(offset, span)` from `Owned` | Caller provides live readable storage and representable offset/range. Repeated transfers advance `completed`; POSIX `EINTR` retries. | Full completion gives `ok`; zero transfer gives `err(io)`; another native failure gives `err(io)`. Failure may follow a written prefix. |
-| `resize(n)` / `sync()` from `Owned` | Request native resize / synchronization; macOS requests `F_FULLFSYNC`, Linux requests `fsync`, each with `EINTR` retry. | `ok` or `err(io)`; this class has no poison bit. Failure does not imply that no disk/OS state changed. |
+| `size()` from `Owned` | Query the OS; reject a negative native file size. | `ok(size)`; `err(io)` or `err(corruption)`; no local ownership change. |
+| `read(offset, span)` from `Owned` | Caller provides live writable storage and representable offset/range. Repeated transfers advance `completed`; `EINTR` retries. | Full completion gives `ok`; zero transfer before completion gives `err(corruption)`; native failure gives `err(io)`. A failed read may have filled a prefix of the span. |
+| `write(offset, span)` from `Owned` | Caller provides live readable storage and representable offset/range. Repeated transfers advance `completed`; `EINTR` retries. | Full completion gives `ok`; zero transfer gives `err(io)`; another native failure gives `err(io)`. Failure may follow a written prefix. |
+| `resize(n)` / `sync()` from `Owned` | Request native resize / synchronization; file sync requests `F_FULLFSYNC` with `EINTR` retry. | `ok` or `err(io)`; this class has no poison bit. Failure does not imply that no disk/OS state changed. |
 | Destruction | Attempt close, set the stored descriptor/handle to its invalid value, release the C++ owner. | `Dead`; native close errors are not reported by the destructor. |
 
-An empty read or write completes its loop without a native transfer. Reopening an
-already owned `NativeFile` is not guarded by the implementation and is outside
-the ownership protocol. Offset addition and conversion to the native offset type
-are not checked here; admitted upper-layer ranges are a precondition. Windows
-uses a shared file-position operation followed by transfer, so callers must not
-infer POSIX `pread`/`pwrite` concurrency semantics for that mode.
+An admitted empty read or write completes its loop without a native transfer.
+Reopening an already owned `NativeFile` returns `invalid_argument` and preserves
+the original resource. Operations requiring a handle reject unopened ownership
+with `closed`. Offset addition and conversion to the native offset type
+are admitted by the [native I/O guards](native-io-admission.md) before
+`pread`/`pwrite`; arbitrary caller-provided pointers must still name live spans.
 
-`sync_parent(path)` is a stateless operation relative to this owner. POSIX opens
+`sync_parent(path)` is a stateless operation relative to this owner. Darwin opens
 the containing directory, attempts `fsync`, retries `EINTR`, closes it and returns
-`ok` or `err(io)`. The Windows branch returns `ok` without establishing a directory
-entry durability guarantee.
+`ok` or `err(io)`. Native success alone does not qualify directory-entry durability
+under every device or power-loss condition.
 
 - **MOD-VFS-01 [I]:** an admitted owned handle has one C++ close authority; copy
   ownership is disabled. A successful native lock is retained until handle release.
 - **MOD-VFS-02 [I]:** transfer progress satisfies `0 <= completed <= span.size()`;
   success means the requested transfer loop completed, not power-loss durability.
 - **MOD-VFS-03 [P]:** qualify offset representability, handle/close failures,
-  platform locking and synchronization semantics, including macOS physical
+  Darwin locking and synchronization semantics, including macOS physical
   durability. Native syscall success alone does not discharge these obligations.
 
 ## SnapshotFile, main file and WAL

@@ -150,7 +150,7 @@ its own reviewed transition and compatibility evidence.
 ## Native operators
 
 The CPU owns binding, visibility, publication, integer and floating arithmetic
-semantics and error decisions across all platforms. Portable scalar operators
+semantics and error decisions across admitted Apple targets. Portable scalar operators
 supply an independently checked reference. Apple arm64 NEON kernels can scan
 admitted typed vectors and bitmaps, including exact tail masks, inside the
 [platform boundary](models/platform-boundary.md). Native predicates and

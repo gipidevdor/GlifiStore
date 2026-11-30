@@ -5,7 +5,8 @@
     {
       "name": "debug",
       "displayName": "Debug development build",
-      "description": "Use the local compiler and generator; reuse the build directory.",
+      "description": "Native macOS C++23 development; reuse the build directory.",
+      "condition": { "type": "equals", "lhs": "${hostSystemName}", "rhs": "Darwin" },
       "binaryDir": "${sourceDir}/build",
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Debug",
@@ -27,7 +28,7 @@
       "condition": {
         "type": "inList",
         "string": "${hostSystemName}",
-        "list": ["Darwin", "Linux"]
+        "list": ["Darwin"]
       },
       "cacheVariables": { "GLIFISTORE_SANITIZERS": true }
     },
@@ -39,7 +40,7 @@
       "condition": {
         "type": "inList",
         "string": "${hostSystemName}",
-        "list": ["Darwin", "Linux"]
+        "list": ["Darwin"]
       },
       "cacheVariables": { "GLIFISTORE_THREAD_SANITIZER": true }
     },
