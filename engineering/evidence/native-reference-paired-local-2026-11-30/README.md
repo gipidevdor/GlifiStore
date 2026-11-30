@@ -10,7 +10,9 @@ The standard fixtures use the published comparator and default v2 catalog.
 The separate 512-row fixture uses experimental v2 paged BIGINT storage.
 Its adapter checks the actual catalog magic before and after the timed UPDATE.
 File samples verify values after closing and reopening both databases.
-[Comparison contract](../../../docs/development/reference-comparison.md) · [Raw JSON Lines](comparison.jsonl) · [Validated summary](performance-summary.json)
+[Comparison contract](../../../docs/development/reference-comparison.md) · [Raw JSON Lines](https://github.com/gipidevdor/GlifiStore/blob/1f7968ffb8094be8cede1e7c5733d68aa57165f8/engineering/evidence/native-reference-paired-local-2026-11-30/comparison.jsonl) · [Validated summary](https://github.com/gipidevdor/GlifiStore/blob/1f7968ffb8094be8cede1e7c5733d68aa57165f8/engineering/evidence/native-reference-paired-local-2026-11-30/performance-summary.json)
+
+The two measured result files remain in the immutable publication linked above.
 
 ## Medians on the default path
 

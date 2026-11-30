@@ -159,7 +159,7 @@ object does not expose a retry transition that clears poison.
 [pager contract](../pager-foundation.md). This pager is independent of the SQL
 snapshot/WAL backend; mutable page writes are not transaction-WAL protected.
 
-`Q = {Opening, Ready, Reading, WritingRecord, PublishingMap, Poisoned, NoHandle, Destroyed}`;
+`Q = {Opening, BindingNamespace, Ready, Reading, WritingRecord, PublishingMap, Poisoned, NoHandle, Destroyed}`;
 `Q0 = {Opening}`.
 `D = (generation, bitmap, allocated_count, records, native_history)`.
 Modes fix `page_bytes in {4096,8192,16384,32768}` and `1 <= max_pages <= 65536`;
@@ -168,9 +168,18 @@ precede fixed-position records; page identifiers are in `1..max_pages`. Calls,
 including those from different buffer pools sharing the file, require external
 serialization.
 
+Opening proceeds through `Opening`, checked file admission and
+`BindingNamespace` before `Ready`. In the existing-file mode, an admitted map
+does not certify that the directory entry was synchronized by the earlier
+owner. [ADR 0026](../../adr/0026-pager-directory-admission.md) requires the
+directory request in both creation and reopen modes. Failure gives no handle.
+After a failed existing-file attempt the map bytes remain as read, and retry
+can proceed after validating them again. No allocation or page write is exposed
+until `Ready`.
+
 | Event | Guard / actions | Outcome and stable state |
 | --- | --- | --- |
-| `open(path,p,max)` | Validate arguments, open and lock the native file. A new file gets two zero-allocation metadata copies and synchronization; an existing file validates size, metadata checksums/bitmap/popcount/reserved fields, chooses the higher valid generation, requires matching geometry and checks the last allocated extent exists. | `ok(owner) -> Ready`; invalid settings: `invalid_argument`; invalid encoding/extents: `corruption`; native errors propagate; caught allocation failure: `limit`. Records are not all checksum-validated at open. |
+| `open(path,p,max)` | Validate arguments, open and lock the native file. A new file gets two zero-allocation metadata copies and synchronization; an existing file validates size, metadata checksums/bitmap/popcount/reserved fields, chooses the higher valid generation, requires matching geometry and checks the last allocated extent exists. Request directory synchronization on either admitted path. | `ok(owner) -> Ready`; invalid settings: `invalid_argument`; invalid encoding/extents: `corruption`; native errors propagate; caught allocation failure: `limit`. Records are not all checksum-validated at open. |
 | `allocate()` | Require healthy state, free capacity and nonexhausted generation. Select the lowest free identifier, prepare the next bitmap, write a zeroed record, synchronize data, then write/synchronize both next-generation metadata copies. Adopt metadata only after both copies succeed. | `ok(id) -> Ready`; preflight exhaustion: `limit`; prepared allocation failure: `limit` unless already poisoned. A reported record/map I/O failure gives `indeterminate -> Poisoned`. |
 | `deallocate(id)` | Require allocated id and nonexhausted generation. Caller must first invalidate every cached copy. Clear its bitmap bit, update count/generation, publish/synchronize both metadata copies. | `ok -> Ready`; invalid id: `invalid_argument`; generation exhaustion: `limit`; I/O publication failure: `indeterminate -> Poisoned`. Record bytes are not erased and file length is not reduced. |
 | `read(id)` | Require allocated id. Read and validate record header/id/length/checksum/reserved fields, then payload and its CRC. | `ok(owned_bytes) -> Ready`; allocation failure: `limit`; invalid id: `invalid_argument`. Native read failure or corruption sets poison but returns that first `io`/`corruption` error. |

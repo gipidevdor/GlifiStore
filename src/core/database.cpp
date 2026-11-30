@@ -23,6 +23,23 @@
 namespace glifistore {
 namespace {
 
+[[nodiscard]] Result<std::shared_ptr<const detail::CatalogState>> pin_catalog(detail::DatabaseState* state) {
+    if (!state) {
+        return std::unexpected(Error{ErrorCode::closed, "database was moved"});
+    }
+    if (state->poisoned.load(std::memory_order_acquire)) {
+        return std::unexpected(Error{ErrorCode::indeterminate, "database requires close and reopen"});
+    }
+    auto snapshot = state->current.snapshot();
+    if (!snapshot) {
+        return snapshot;
+    }
+    if (state->poisoned.load(std::memory_order_acquire)) {
+        return std::unexpected(Error{ErrorCode::indeterminate, "database requires close and reopen"});
+    }
+    return snapshot;
+}
+
 void terminate(detail::TransactionState& transaction) {
     transaction.active = false;
     transaction.working.reset();
@@ -396,21 +413,34 @@ constexpr std::size_t kMaximumPointEdits = 16;
     return result;
 }
 
+[[nodiscard]] Result<sql::Statement> prepare_statement(const detail::DatabaseState& database,
+                                                       std::string_view input, bool read_only) {
+    if (database.poisoned.load(std::memory_order_acquire)) {
+        return std::unexpected(Error{ErrorCode::indeterminate, "database requires close and reopen"});
+    }
+    auto statement = sql::parse(input);
+    if (statement && read_only && !std::holds_alternative<sql::Select>(*statement)) {
+        return std::unexpected(Error{ErrorCode::invalid_argument, "query requires SELECT"});
+    }
+    return statement;
+}
+
+[[nodiscard]] Result<QueryResult> read_catalog(detail::DatabaseState& database,
+                                               const detail::CatalogState& visible, const sql::Select& select,
+                                               std::span<const Value> parameters, bool published) {
+    auto* workers = database.enable_parallel_queries ? &database : nullptr;
+    auto* paged_source = published && visible.paged_root ? &database : nullptr;
+    return detail::run_select(visible, select, parameters, workers, paged_source);
+}
+
 [[nodiscard]] Result<QueryResult> evaluate(detail::TransactionState* transaction, std::string_view input,
                                            std::span<const Value> parameters, bool read_only) {
     if (!transaction || !transaction->active) {
         return std::unexpected(Error{ErrorCode::closed, "transaction is inactive"});
     }
-    if (transaction->database->poisoned.load(std::memory_order_acquire)) {
-        return std::unexpected(Error{ErrorCode::indeterminate, "database requires close and reopen"});
-    }
-    auto statement = sql::parse(input);
+    auto statement = prepare_statement(*transaction->database, input, read_only);
     if (!statement) {
-        return std::unexpected(statement.error());
-    }
-    const bool selection = std::holds_alternative<sql::Select>(*statement);
-    if (read_only && !selection) {
-        return std::unexpected(Error{ErrorCode::invalid_argument, "query requires SELECT"});
+        return std::unexpected(std::move(statement.error()));
     }
     const auto& table =
         std::visit([](const auto& parsed) -> const std::string& { return parsed.table; }, *statement);
@@ -418,13 +448,8 @@ constexpr std::size_t kMaximumPointEdits = 16;
         return std::unexpected(std::move(observed.error()));
     }
     const auto& visible = transaction->working ? *transaction->working->catalog : *transaction->snapshot;
-    if (selection) {
-        auto* workers =
-            transaction->database->enable_parallel_queries ? transaction->database.get() : nullptr;
-        auto* paged_source =
-            transaction->working || !visible.paged_root ? nullptr : transaction->database.get();
-        return detail::run_select(visible, std::get<sql::Select>(*statement), parameters, workers,
-                                  paged_source);
+    if (const auto* select = std::get_if<sql::Select>(&*statement)) {
+        return read_catalog(*transaction->database, visible, *select, parameters, !transaction->working);
     }
     if (const auto* insert = std::get_if<sql::Insert>(&*statement)) {
         auto appended = append_to_working(*transaction, *insert, parameters);
@@ -529,20 +554,11 @@ detail::acquire_executor(detail::DatabaseState& database) {
 }
 
 [[nodiscard]] Result<Transaction> Database::begin_transaction() const {
-    if (!state_) {
-        return std::unexpected(Error{ErrorCode::closed, "database was moved"});
+    auto snapshot = pin_catalog(state_.get());
+    if (!snapshot) {
+        return std::unexpected(std::move(snapshot.error()));
     }
     auto transaction = std::make_unique<detail::TransactionState>();
-    if (state_->poisoned.load(std::memory_order_acquire)) {
-        return std::unexpected(Error{ErrorCode::indeterminate, "database requires close and reopen"});
-    }
-    auto snapshot = state_->current.snapshot();
-    if (!snapshot) {
-        return std::unexpected(snapshot.error());
-    }
-    if (state_->poisoned.load(std::memory_order_acquire)) {
-        return std::unexpected(Error{ErrorCode::indeterminate, "database requires close and reopen"});
-    }
     transaction->database = state_;
     transaction->snapshot = std::move(*snapshot);
     return Transaction(std::move(transaction));
@@ -567,11 +583,15 @@ detail::acquire_executor(detail::DatabaseState& database) {
 
 [[nodiscard]] Result<QueryResult> Database::query(std::string_view input,
                                                   std::span<const Value> parameters) const {
-    auto transaction = begin_transaction();
-    if (!transaction) {
-        return std::unexpected(transaction.error());
+    auto snapshot = pin_catalog(state_.get());
+    if (!snapshot) {
+        return std::unexpected(std::move(snapshot.error()));
     }
-    return transaction->query(input, parameters);
+    auto statement = prepare_statement(*state_, input, true);
+    if (!statement) {
+        return std::unexpected(std::move(statement.error()));
+    }
+    return read_catalog(*state_, **snapshot, std::get<sql::Select>(*statement), parameters, true);
 }
 
 [[nodiscard]] Result<void> Database::consolidate() const {

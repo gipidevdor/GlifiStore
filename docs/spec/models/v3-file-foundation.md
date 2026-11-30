@@ -2,7 +2,7 @@
 
 - Status [I] implemented internal append-only file profile
 - Requirement GFS-V3-FILE-FOUNDATION-001
-- Authorities [v3 wire contract](../storage-v3.md), [final operational model](final-paged-htap.md), [ADR 0024](../../adr/0024-final-paged-htap.md)
+- Authorities [v3 wire contract](../storage-v3.md), [final operational model](final-paged-htap.md), [ADR 0024](../../adr/0024-final-paged-htap.md), [ADR 0027](../../adr/0027-exclusive-wal-handles.md)
 - Local witnesses [v3 file foundation](../../../engineering/evidence/v3-file-foundation-local-2026-11-30/README.md), [native code quality](../../../engineering/evidence/native-code-quality-local-2026-11-30/README.md)
 
 The internal file owner runs the v3 open, read and WAL protocol independently
@@ -55,10 +55,26 @@ The ordered checksum uses the [incremental storage CRC](storage-foundation.md#in
 in both the writer and the scanner. The accumulator consumes the same header
 and frame bytes on every target.
 
+## Frame preparation and ownership
+
+Before arm, decode and validate each immutable submitted image in one scan. Check
+its contiguous ordinal, birth and identity against the admitted target.
+Check the target boundary through validated reads and admit the WAL extent
+before writing. These guards establish the exact frame count and each
+after-image's prefix reference.
+After arm, assemble each complete frame from that image and proved reference,
+compute its unchanged per-frame CRC, and feed the assembled bytes to the
+ordered CRC immediately before writing. Compute the footer from that state
+after the last frame. No image or frame list is retained. The independent
+checked frame encoder and decoder retain malformed-image validation for
+callers without preparation proof. The installation pass still reads and
+validates the synchronized WAL from its file. Fault witnesses compare exact
+main/WAL bytes before and after every interrupted phase.
+
 | Event | Guard and outcome |
 | --- | --- |
 | Create | Reserve a new main and WAL namespace. Stage two valid empty anchors in an exclusively owned file in the same directory. The bounded staging basename derives from the database identity, so the final basename can use the space available for main and WAL. Synchronize the stage and install the new main by a no-replace operation while retaining its inode lock. Synchronize the directory and bind the empty WAL. A failure after installation is `indeterminate`; inspect the target before retry. Cleanup removes only staging names owned by the operation. |
-| Open | Open an existing main without creation and acquire its exclusive lock. Decode both anchors and classify the existing WAL before creating a missing WAL. An admitted clean or incomplete WAL requires two equal anchors and validation of the selected root boundary. An admitted complete WAL requires exact base or target anchors and valid base and target boundaries before replay. Validate append-only coverage before any apply. |
+| Open | Open an existing main without creation and acquire its nonblocking exclusive lock. Decode both anchors and claim the existing WAL handle before inspecting it. A missing WAL is created and claimed during binding. An admitted clean or incomplete WAL requires two equal anchors and validation of the selected root boundary. An admitted complete WAL requires exact base or target anchors and valid base and target boundaries before replay. Validate append-only coverage before any apply. |
 | Read page | Require a healthy owner, in-generation bounds and a checked requested kind, identity and incarnation. Read one page into private scratch and copy to the caller only after successful validation. |
 | Commit | Require healthy ownership, exact successor descriptor and contiguous target images for the extension. Validate each complete page and the target boundary against a read-through overlay. Arm only after these checks and byte-quota admission. Use the existing WAL sync, apply, dual-anchor sync and WAL-retirement sequence. |
 | Returned armed error | Preserve the pair for reopen and poison the old owner. New reads and commits return `indeterminate` until reconciliation by a new owner. |
@@ -68,3 +84,7 @@ first writable profile rejects a backend that lacks either capability before
 using it. Native tests establish software-fault outcomes and leave physical
 persistence qualification open. SQL still uses the existing v2 owner while
 the v3 catalog, allocator and migration gates are implemented.
+
+Sidecar contention returns `busy` before WAL inspection or mutation. A
+failed v3 create after main installation keeps the existing `indeterminate`
+outcome. Retain both native claims until the admitted owner closes.

@@ -311,7 +311,8 @@ void measure_fixture(MetalBigintCount& native, MetalBigintCount* grouped, std::s
 
 MetalBigintCount open_timed(MetalBigintCountTiling tiling) {
     const auto start = Clock::now();
-    auto native = take(MetalBigintCount::open(tiling));
+    auto native =
+        take(MetalBigintCount::open(tiling, glifistore::platform::MetalBigintCountPlacement::gpu_only));
     const auto setup = since(start);
     const auto backend =
         tiling == MetalBigintCountTiling::single_threshold ? Backend::metal : Backend::metal_grouped;

@@ -1,0 +1,28 @@
+Native Apple M4 arm64, macOS 27.2.1 (26B131), SDK 27.2, Apple Clang 21.0.0.
+Both routes use the same optimized pre-iteration engine, storage, grammar and
+foundation archives. The explicit database object precedes the archives so its
+entry points are selected for each route. Both variants use C++23 Release with
+standard architecture flags. The reference database files are identical to
+commit 0d7c5285f4c79ed12c1c2216e08e3dd48d54d3a6.
+
+From the checkout root, put core_evidence at the absolute evidence directory.
+Use a native Release CMake build as core_build and build glifistore_engine.
+The checkout under comparison provides src/core/database.cpp and current headers.
+
+core_scratch=$(mktemp -d /private/tmp/glifistore-core-compare.XXXXXXXX)
+mkdir -p "$core_scratch/reference/include/glifistore"
+git show 0d7c5285f4c79ed12c1c2216e08e3dd48d54d3a6:include/glifistore/database.hpp > "$core_scratch/reference/include/glifistore/database.hpp"
+git show 0d7c5285f4c79ed12c1c2216e08e3dd48d54d3a6:src/core/database.cpp > "$core_scratch/database-reference.cpp"
+flags=(-std=c++23 -O3 -DNDEBUG -Wall -Wextra -Wpedantic -Werror -Wconversion -Wshadow -Wold-style-cast -Werror=unused-result -Iinclude -Isrc -I"$core_build/generated")
+libraries=("$core_build"/libglifistore_{engine,storage,grammar,foundation}.a)
+c++ -I"$core_scratch/reference/include" "${flags[@]}" "$core_scratch/database-reference.cpp" "$core_evidence/core-read-probe.cpp" "${libraries[@]}" -o "$core_scratch/reference-probe"
+c++ "${flags[@]}" src/core/database.cpp "$core_evidence/core-read-probe.cpp" "${libraries[@]}" -o "$core_scratch/selected-probe"
+
+Run eight fresh process pairs and alternate the first route each pair. Both
+executables run both modes after 64 warm calls. Build the retained table and
+oversized TEXT argument before timing. Query mode executes 16,384 parameterized
+SELECT calls against a two-row in-memory table with exact column, row and value
+checks. TEXT mode executes 4,096 attempts that reject a borrowed 1 MiB + 1 byte
+string, checking the exact error. The raw time is total nanoseconds for each
+checked loop. For each fixture and route divide by calls, then compare the two
+routes in each pair. The timings describe these specific public API workloads.

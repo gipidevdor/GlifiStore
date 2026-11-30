@@ -340,9 +340,15 @@ Result<WalFrameImage> encode_wal_frame(std::span<const std::byte> image, const A
     if (!frame_matches_target(*page, target)) {
         return std::unexpected(Error{ErrorCode::invalid_argument, "v3 WAL image does not match the target"});
     }
-    WalFrameImage bytes{};
+    return encode_prepared_wal_frame(image.first<kPageBytes>(), page->ref);
+}
+
+WalFrameImage encode_prepared_wal_frame(std::span<const std::byte, kPageBytes> image, PageRef ref) noexcept {
+    WalFrameImage bytes;
     const auto out = std::span{bytes};
-    put_ref<0>(out, page->ref);
+    put_ref<0>(out, ref);
+    std::ranges::fill(out.subspan<kWalFrameCrcOffset, kWalFramePrefixBytes - kWalFrameCrcOffset>(),
+                      std::byte{});
     std::ranges::copy(image, out.subspan<kWalFramePrefixBytes>().begin());
     put<std::uint32_t, kWalFrameCrcOffset>(out, detail::storage_crc32c(out));
     return bytes;

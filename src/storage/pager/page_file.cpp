@@ -280,9 +280,6 @@ PageFile::open(const std::filesystem::path& path, std::uint32_t page_bytes, std:
             if (auto synced = impl->file.sync(); !synced) {
                 return std::unexpected(synced.error());
             }
-            if (auto synced = vfs::detail::sync_parent(path); !synced) {
-                return std::unexpected(synced.error());
-            }
         } else {
             auto size = impl->file.size();
             if (!size) {
@@ -324,6 +321,9 @@ PageFile::open(const std::filesystem::path& path, std::uint32_t page_bytes, std:
                         failure(ErrorCode::corruption, "allocated page extent is truncated"));
                 }
             }
+        }
+        if (auto synced = vfs::detail::sync_parent(path); !synced) {
+            return std::unexpected(synced.error());
         }
         return std::make_shared<PageFile>(ConstructionToken{}, std::move(impl));
     } catch (const std::bad_alloc&) {

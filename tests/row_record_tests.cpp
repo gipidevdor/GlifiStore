@@ -72,7 +72,7 @@ void golden_bytes_and_corruption() {
                 "an appended record leaves the old payload at its original address");
     }
 
-    for (const auto offset : {0U, 5U, 7U, 8U, 10U, 12U, 14U, 16U}) {
+    for (const auto offset : {0U, 5U, 7U, 8U, 10U, 12U, 14U, 16U, 31U, 32U, 79U, 80U, 4090U}) {
         auto damaged = expected;
         damaged[offset] = std::byte{0xff};
         const auto rejected_bytes = damaged;

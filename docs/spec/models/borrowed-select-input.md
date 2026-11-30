@@ -21,9 +21,8 @@ The logical row order is every base ordinal followed by every delta ordinal.
 A view resolves `(row, column)` to `base.columns[column][row]` within the base,
 otherwise to the corresponding delta row after subtracting the base count.
 In materialized mode the joined rows form the same sequence and use a row-only
-view. UPDATE and DELETE borrow cells from a row-only view while evaluating one
-statement. Each UPDATE completes simultaneous assignment evaluation before
-writing cells.
+view. UPDATE can use a row-only view while evaluating simultaneous assignments.
+DELETE can evaluate its predicate against the retained base and delta directly.
 
 ## Guarded transitions
 
@@ -34,7 +33,7 @@ writing cells.
 | `ChooseInput`, eligible opt-in batch can start | Reuse the existing parallel materializer and wait for all callbacks. On success view the joined row vector. Propagate the documented non-admission errors. |
 | `ChooseInput`, startup returns `busy` or `limit`, or batch admission returns `busy` before callbacks | Use the direct view. Busy batch admission may transiently allocate private row descriptors before the attempt. No cell copies are required for fallback. |
 | `Scan`, ordinary SELECT | Visit logical ordinals in order, evaluate WHERE, advance OFFSET only for selected rows, then emit or stop after the last unordered FETCH row. |
-| `Scan → Group` | Evaluate WHERE in ordinal order. Grouped queries compare borrowed key cells in GROUP BY column order and store member ordinals. Preserve the first selected ordinal as the representative of equivalent keys. |
+| `Scan → Group` | Evaluate WHERE in ordinal order. Grouped queries charge then compare borrowed key cells in GROUP BY column order and store member ordinals. Preserve the first selected ordinal as the representative of equivalent keys. |
 | `Scan → Group`, aggregate without GROUP BY | Keep the single aggregate bucket, including for empty input. Key comparison has zero columns and never accesses a representative cell. |
 | `Group → Emit` | Iterate groups in the same lexicographic Value order as owned vector keys. Evaluate aggregate members in input order. An empty aggregate bucket has no current row. |
 | `Emit → Sort → Done` | Retain existing owning projection, result bounds, ORDER BY comparison/work accounting and slice behavior. Return no borrowed cells. |
@@ -55,11 +54,11 @@ writing cells.
   group node metadata and the bound column list. Evaluated values and final
   rows still own data at the established expression and result boundaries.
   Grouping and ORDER BY can still retain data proportional to cardinality.
-- **BSI-04:** directly borrowing the cells changes neither SQL work charges,
-  expression visitation and error order, NULL behavior, aggregate reduction
-  order, ordering rules, nor output ownership. Standard allocation outcomes
-  can differ when the eliminated allocations would otherwise fail. Resource
-  errors from accepted parallel batches still cross the existing join boundary.
+- **BSI-04:** borrowing preserves checked evaluation order, work charges under
+  the same resource policy, NULL behavior, aggregate reduction order, ordering
+  rules and output ownership. Eliminated allocations can change resource
+  outcomes. Resource errors from accepted parallel batches still cross the
+  existing join boundary.
 
 Refinement maps each borrowed slot to the equivalent value in a hypothetical
 base-then-delta materialization. For grouping it also maps each representative
@@ -119,7 +118,7 @@ an exclusive candidate by copying the transaction's visible catalog. That copy
 shares immutable base segments and [delta blocks](delta-row-ownership.md). It remains
 unpublished through execution and count-only validation. Direct internal calls
 must supply an exclusive mutable catalog and follow FE-EXEC-4's private failure
-contract. SELECT and DELETE keep their existing transition rules.
+contract. The DELETE refinement below defines its separate scan and install steps.
 
 | Transition | Guard, effect and outcome |
 | --- | --- |
@@ -141,6 +140,56 @@ parameter-count check and existing catalog-wide validation precede installation.
 
 Refinement compares logical visit order, work charges, typed values, selected
 rows, affected counts, and accepted layouts against the owning materialization.
+
+## GROUP BY comparison work [I]
+
+The existing GROUP BY comparison now uses the statement work budget with the
+same charge as ORDER BY. Every visited key examines two stable cells. Charge
+one unit for the key and one additional unit per complete 64 bytes of the
+shorter value when both cells contain TEXT. An insufficient balance rejects
+before comparing that key or appending the current ordinal. A comparison of
+the empty key used by a global aggregate has zero charge. Evaluation and
+grouping share the 10,000,000-unit budget throughout the statement.
+
+The ordering of successful comparisons depends only on typed value contents.
+The counter is private and does not change their order or equality. A rejected
+comparison or allocation discards the private map, groups and output before
+returning. Lookup order and accounting depend on the standard library's
+balanced-tree implementation, as ordering work depends on its sort.
+
+Verify an admitted query and a grouped TEXT fixture where the work spent on
+keys pushes an otherwise admitted set of aggregates over budget. Compare
+accepted rows, NULL grouping, first representatives and member order with the
+existing scalar semantics. Preserve lookup errors before evaluation and zero
+FETCH after binding.
+
+## Borrowed DELETE input [I]
+
+DELETE enters `Bound` after its existing predicate and parameter binding. It
+holds one unpublished catalog candidate and uses a stable `InputRows` borrow
+of base followed by delta. Its row scan visits and charges WHERE once per
+ordinal in the same order as eager materialization. Before the first selected
+row, advance over the retained prefix without owning any cells. When the scan
+finds a deletion, prepare local survivor rows in their original order. Copy
+cells only for survivors and append them to a private delta. Complete all
+borrowed reads before installing that delta and releasing the base.
+
+If a delta-only input has no selection, return zero affected rows with its
+already admitted delta owner. A retained base still follows the existing
+successful DELETE layout transition and installs survivors as a row delta,
+including when no row is selected. With a retained base and no deletion, use
+the existing materializer to stage and append every survivor in one batch.
+The empty survivor set needs no row allocation. An evaluation or allocation
+failure discards local survivors and
+leaves the candidate's old inputs intact. Public write-set registration,
+parameter-count checks, count-only catalog validation and publication remain
+under the same transaction authority. A delta-only no-op still observes and
+writes its table for conflict validation.
+
+Refinement compares valid results and affected counts, base and delta order,
+private failure after an earlier match, snapshot readers, and final layout
+with eager materialization. Retain matched measurements for empty, partial
+and full deletion on the same stable input before promoting a faster default.
 The public failure outcome must retain the exact prior working catalog and
 published snapshot even after failure on a later row or final key validation.
 Allocation failures can differ when an eliminated copy would have failed.

@@ -19,6 +19,8 @@
 #include <iostream>
 #include <limits>
 #include <numeric>
+#include <optional>
+#include <ranges>
 #include <span>
 #include <stdexcept>
 #include <string>
@@ -145,6 +147,63 @@ void routes_against_linear_reference() {
             require(view.child_for(key_for(probe)) == expected, "binary branch route matches linear oracle");
         }
     }
+}
+
+void fixed_key_routing_matches_unsigned_reference() {
+    using glifistore::storage::detail::IndexKey;
+    constexpr auto high_bit = std::uint64_t{1} << 63U;
+    constexpr auto maximum = std::numeric_limits<std::uint64_t>::max();
+    constexpr std::array values{
+        std::uint64_t{0}, std::uint64_t{0xff}, std::uint64_t{0x100}, high_bit - 1, high_bit, high_bit + 1,
+        maximum};
+    const auto big_endian = [](std::uint64_t value) {
+        std::array<std::byte, 8> key{};
+        for (auto& byte : key | std::views::reverse) {
+            byte = static_cast<std::byte>(value & 0xffU);
+            value >>= 8;
+        }
+        return key;
+    };
+    const auto before = [](IndexKey a, IndexKey b) {
+        return std::ranges::lexicographical_compare(a, b, {}, std::to_integer<unsigned>,
+                                                    std::to_integer<unsigned>);
+    };
+    std::array<std::array<std::byte, 8>, values.size()> keys;
+    std::array<BranchSeparator, values.size()> separators;
+    std::array<std::byte, 4097> leaf_storage{};
+    std::array<std::byte, 4097> branch_storage{};
+    auto leaf_page = std::span{leaf_storage}.subspan(1);
+    auto branch_page = std::span{branch_storage}.subspan(1);
+    take(initialize_index_leaf(leaf_page));
+    for (std::size_t index = 0; index < keys.size(); ++index) {
+        keys[index] = big_endian(values[index]);
+        separators[index] = {keys[index], index + 2};
+        take(insert_index_leaf(leaf_page, {keys[index], index + 2}));
+    }
+    take(build_index_branch(branch_page, 1, separators));
+    const auto leaf = take(IndexLeafView::open(leaf_page));
+    const auto branch = take(IndexBranchView::open(branch_page));
+    const auto verify = [&](IndexKey probe) {
+        const auto lower = std::ranges::count_if(keys, [&](IndexKey key) { return before(key, probe); });
+        const auto upper = std::ranges::count_if(keys, [&](IndexKey key) { return !before(probe, key); });
+        require(leaf.lower_bound(probe) == static_cast<std::size_t>(lower) &&
+                    branch.child_for(probe) == static_cast<PageId>(upper + 1),
+                "leaf and branch agree with unsigned linear comparison");
+        const auto expected =
+            lower == upper ? std::optional<PageId>{} : std::optional<PageId>{static_cast<PageId>(lower + 2)};
+        require(leaf.find(probe) == expected, "leaf preserves equality and proper-prefix semantics");
+    };
+    for (const auto probe :
+         {std::uint64_t{0}, std::uint64_t{1}, std::uint64_t{0xfe}, std::uint64_t{0xff}, std::uint64_t{0x100},
+          std::uint64_t{0x101}, high_bit - 2, high_bit - 1, high_bit, high_bit + 1, high_bit + 2, maximum}) {
+        const auto key = big_endian(probe);
+        verify(key);
+        verify(std::span{key}.first(7));
+    }
+    verify({});
+    std::array<std::byte, 9> above_maximum;
+    above_maximum.fill(std::byte{0xff});
+    verify(above_maximum);
 }
 
 void split_matches_occupied_byte_reference() {
@@ -575,6 +634,7 @@ int main() {
     try {
         canonical_bytes_and_corruption();
         routes_against_linear_reference();
+        fixed_key_routing_matches_unsigned_reference();
         split_matches_occupied_byte_reference();
         reopened_pager_branch_routes_to_split_leaves();
         same_v2_owner_persists_index_and_typed_record_images();

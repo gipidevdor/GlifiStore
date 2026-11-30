@@ -44,16 +44,23 @@ std::string lower(std::string_view value) {
 std::string unquote(std::string_view input) {
     const auto body = input.substr(1, input.size() - 2);
     const char quote = input.front();
-    if (body.find(quote) == std::string_view::npos) {
+    const auto first_quote = body.find(quote);
+    if (first_quote == std::string_view::npos) {
         return std::string(body);
     }
+    // The lexer only returns a complete quoted token when interior delimiters are paired.
+    const auto delimiters = static_cast<std::size_t>(std::ranges::count(body.substr(first_quote), quote));
     std::string result;
-    for (std::size_t index = 0; index < body.size(); ++index) {
-        result += body[index];
-        if (body[index] == quote && index + 1 < body.size() && body[index + 1] == quote) {
-            ++index;
-        }
-    }
+    result.resize_and_overwrite(body.size() - delimiters / 2,
+                                [body, quote](char* output, std::size_t) noexcept {
+                                    std::size_t written = 0;
+                                    for (std::size_t index = 0; index < body.size();) {
+                                        const char byte = body[index];
+                                        output[written++] = byte;
+                                        index += 1 + static_cast<std::size_t>(byte == quote);
+                                    }
+                                    return written;
+                                });
     return result;
 }
 

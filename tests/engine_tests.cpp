@@ -570,6 +570,79 @@ void select_ordering_budget() {
             "failed ordered query discards only its own scratch results");
 }
 
+void grouping_comparison_budget() {
+    using namespace glifistore;
+    auto database = take(Database::open(":memory:"));
+    take(database.execute("CREATE TABLE grouped_work (label TEXT) STORAGE HYBRID"));
+    constexpr std::size_t kBatch = 1250;
+    std::vector<Value> parameters(kBatch, std::string(1024, 'a'));
+    std::string insert = "INSERT INTO grouped_work VALUES (?)";
+    for (std::size_t row = 1; row < kBatch; ++row) {
+        insert += ", (?)";
+    }
+    take(database.execute(insert, std::span<const Value>{parameters}));
+    success(database.consolidate());
+    take(database.execute(insert, std::span<const Value>{parameters}));
+
+    std::string projection = "SELECT COUNT(*)";
+    constexpr std::size_t kProjections = 3990;
+    for (std::size_t column = 1; column < kProjections; ++column) {
+        projection += ", COUNT(*)";
+    }
+    // Aggregate work leaves 21,010 units. Even one 17-unit TEXT key comparison
+    // per row after the first would exceed that balance.
+    const auto plain = take(database.query(projection + " FROM grouped_work"));
+    require(plain.rows.size() == 1 && plain.rows.front().values.size() == kProjections &&
+                std::ranges::all_of(plain.rows.front().values,
+                                    [](const Value& value) { return value == Value{std::int64_t{2500}}; }),
+            "ungrouped aggregate fits the statement work budget");
+    const auto exhausted = database.query(projection + " FROM grouped_work GROUP BY label");
+    require(!exhausted && exhausted.error().code == ErrorCode::limit &&
+                exhausted.error().message == "statement exceeds 10 million execution steps",
+            "grouped TEXT key work draws from the aggregate work budget");
+    const auto admitted = take(database.query("SELECT COUNT(*) FROM grouped_work GROUP BY label"));
+    require(admitted.rows.size() == 1 && admitted.rows[0].values == std::vector<Value>{std::int64_t{2500}},
+            "a later grouped query sees the same base and delta after work rejection");
+}
+
+void borrowed_delete_input() {
+    using namespace glifistore;
+    auto database = take(Database::open(":memory:"));
+    take(
+        database.execute("CREATE TABLE remove_items (id BIGINT PRIMARY KEY, divisor BIGINT) STORAGE HYBRID"));
+    take(database.execute("INSERT INTO remove_items VALUES (1, 1), (2, 0)"));
+    success(database.consolidate());
+    take(database.execute("INSERT INTO remove_items VALUES (3, 2), (4, 3)"));
+
+    auto pinned = take(database.begin_transaction());
+    auto writer = take(database.begin_transaction());
+    const auto late_error = writer.execute("DELETE FROM remove_items WHERE id = 1 OR 1 / divisor > 1");
+    require(!late_error && late_error.error().message == "invalid BIGINT division",
+            "DELETE reports a later predicate error after an earlier match");
+    const auto prior = take(writer.query("SELECT id FROM remove_items"));
+    require(prior.rows.size() == 4, "failed DELETE leaves the complete private base and delta visible");
+    const auto removed = take(writer.execute("DELETE FROM remove_items WHERE id = 1 OR id = 3"));
+    require(removed.affected_rows == 2, "DELETE removes matches from both base and delta");
+    const auto survivors = take(writer.query("SELECT id FROM remove_items"));
+    require(survivors.rows.size() == 2 && survivors.rows[0].values == std::vector<Value>{std::int64_t{2}} &&
+                survivors.rows[1].values == std::vector<Value>{std::int64_t{4}},
+            "DELETE retains surviving base and delta rows in logical input order");
+    success(writer.commit());
+    require(take(pinned.query("SELECT id FROM remove_items")).rows.size() == prior.rows.size(),
+            "the pinned snapshot retains rows removed by later publication");
+
+    auto no_op = take(database.begin_transaction());
+    require(take(no_op.execute("DELETE FROM remove_items WHERE id < 0")).affected_rows == 0,
+            "delta-only DELETE with no matches reports zero affected rows");
+    take(database.execute("UPDATE remove_items SET divisor = 5 WHERE id = 2"));
+    const auto conflict = no_op.commit();
+    require(!conflict && conflict.error().code == ErrorCode::conflict,
+            "no-match DELETE retains its write conflict observation");
+    require(take(database.execute("DELETE FROM remove_items")).affected_rows == 2 &&
+                take(database.query("SELECT id FROM remove_items")).rows.empty(),
+            "DELETE of all rows publishes an empty table");
+}
+
 void parallel_select_materialization(const Scratch& scratch) {
     using namespace glifistore;
     constexpr std::int64_t base_rows = 1031;
@@ -1069,6 +1142,8 @@ int main() {
         select_result_windows();
         select_ordering(scratch);
         select_ordering_budget();
+        grouping_comparison_budget();
+        borrowed_delete_input();
         parallel_select_materialization(scratch);
         result_value_ownership();
         borrowed_expression_operands();

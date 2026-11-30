@@ -3,7 +3,8 @@
 Status: implemented experimental wire contract, with bounded local evidence.
 [ADR 0008](../adr/0008-incremental-page-wal.md),
 [ADR 0012](../adr/0012-current-snapshot-format-only.md),
-[ADR 0025](../adr/0025-v2-wal-namespace-admission.md) and the
+[ADR 0025](../adr/0025-v2-wal-namespace-admission.md),
+[ADR 0027](../adr/0027-exclusive-wal-handles.md) and the
 [operational model](models/incremental-page-wal.md) define the ordering,
 states and error outcomes. This is an experimental container, not the final HTAP
 layout or a qualified durability claim. The catalog payload codec is separately

@@ -1,0 +1,12 @@
+Apple M4 arm64, Apple Clang 21, fatal AddressSanitizer and UndefinedBehaviorSanitizer
+V2 prior owner alias probe, expected rejection of prior behavior
+prior owner admitted the WAL held by the first main
+V2 selected owner alias probe
+revised owner returns busy and permits retry after release
+V3 prior owner with the new fixture, expected failure
+a second main must not admit a WAL owned through an alias
+V3 selected owner with the alias fixture and native fault campaign
+V3 WAL ownership admission preserves a shared empty sidecar
+V3 create directory retry passed at both namespace boundaries
+V3 exact old or target recovery passed at 15 native failure points
+V3 create, append commit, root-only open, lazy checks, redo and rejection passed

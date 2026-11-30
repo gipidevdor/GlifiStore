@@ -133,6 +133,36 @@ void wide_select_bindings(const glifistore::Database& database) {
             "unknown quoted wide column is rejected before row evaluation");
 }
 
+void wide_order_bindings(const glifistore::Database& database) {
+    const auto reference = take(database.query("SELECT * FROM wide ORDER BY c9999 DESC"));
+    std::string ordered = "SELECT * FROM wide ORDER BY c9999 DESC, c9999 ASC";
+    for (std::size_t column = 0; column < 1024; ++column) {
+        ordered += ", c" + std::to_string(column);
+    }
+    const auto indexed = take(database.query(ordered));
+    require(indexed.columns == reference.columns && indexed.rows.size() == 2 && reference.rows.size() == 2 &&
+                indexed.rows[0].values == reference.rows[0].values &&
+                indexed.rows[1].values == reference.rows[1].values,
+            "wide ORDER BY preserves written order, repeated keys and all projected values");
+
+    std::string projected = "SELECT c0 AS duplicate, c9999 AS duplicate";
+    std::string tail;
+    for (std::size_t column = 1; column < 1024; ++column) {
+        projected += ", c" + std::to_string(column);
+        tail += ", c1";
+    }
+    projected += " FROM wide ORDER BY ";
+    tail += " FETCH FIRST 0 ROWS ONLY";
+    const auto missing = database.query(projected + "absent, duplicate" + tail);
+    require(!missing && missing.error().code == glifistore::ErrorCode::invalid_argument &&
+                missing.error().message == "ORDER BY key is not a projected column name or alias: absent",
+            "wide ORDER BY reports the first missing key before a later ambiguity");
+    const auto ambiguous = database.query(projected + "duplicate, absent" + tail);
+    require(!ambiguous && ambiguous.error().code == glifistore::ErrorCode::invalid_argument &&
+                ambiguous.error().message == "ambiguous ORDER BY key: duplicate",
+            "wide ORDER BY reports the first ambiguity before a later missing key");
+}
+
 void projection_shape_boundary(const glifistore::Database& database) {
     using namespace glifistore;
     std::string oversized = "SELECT *";
@@ -195,6 +225,7 @@ void sql_capacity_and_reopen(const Scratch& scratch) {
                 "individual columns bind across the full schema width");
         check_sparse_rows(take(database.query("SELECT * FROM wide")));
         wide_select_bindings(database);
+        wide_order_bindings(database);
         projection_shape_boundary(database);
 
         std::string ordered = "SELECT c0 FROM wide ORDER BY c0";

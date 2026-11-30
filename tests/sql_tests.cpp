@@ -293,6 +293,28 @@ void test_parser_token_text() {
             "parser rejects empty quoted identifiers at their token offset");
 }
 
+void test_doubled_delimiter_unescaping() {
+    for (const std::size_t spacing : {1U, 2U, 17U, 1024U}) {
+        std::string sql = "INSERT INTO bytes VALUES ('";
+        std::string expected;
+        for (std::size_t index = 0; index < 4097; ++index) {
+            if (index % spacing == 0) {
+                sql += "''";
+                expected += '\'';
+            } else {
+                const auto byte = index % 2 == 0 ? '\0' : static_cast<char>(0xff);
+                sql += byte;
+                expected += byte;
+            }
+        }
+        sql += "')";
+        const auto decoded = parse(sql);
+        const auto& cell = std::get<glifistore::sql::Insert>(decoded).rows.front().front();
+        require(std::get<std::string>(cell->literal) == expected,
+                "dense and sparse delimiter pairs preserve every unescaped byte");
+    }
+}
+
 void test_generated_parser() {
     constexpr std::array<std::string_view, 4> valid = {"select", "*", "from", "identifier"};
     constexpr std::array<std::string_view, 5> invalid = {"select", "*", "from", "identifier", "identifier"};
@@ -327,6 +349,7 @@ int main() {
         test_result_windows();
         test_order_by();
         test_parser_token_text();
+        test_doubled_delimiter_unescaping();
         test_generated_parser();
         std::cout << "SQL lexer, Pratt AST and generated grammar tests passed\n";
         return 0;

@@ -7,6 +7,7 @@
 #include <array>
 #include <bit>
 #include <cstring>
+#include <functional>
 #include <limits>
 #include <new>
 #include <optional>
@@ -21,6 +22,7 @@ constexpr std::uint32_t kSimdWidth = 32;
 constexpr std::uint32_t kTileRows = 8 * kThreads;
 constexpr std::uint32_t kGroupedThresholds = 4;
 constexpr std::size_t kBitsPerWord = 64;
+constexpr auto kFullBitmapWord = std::numeric_limits<std::uint64_t>::max();
 constexpr auto kBitmapWords = (kMaxMetalBigintCountRows + kBitsPerWord - 1) / kBitsPerWord;
 constexpr auto kMaxTiles = (kMaxMetalBigintCountRows + kTileRows - 1) / kTileRows;
 constexpr auto kPartialBytes = kMaxTiles * kMaxMetalBigintCountThresholds * sizeof(std::uint32_t);
@@ -65,6 +67,7 @@ kernel void count_tiles(device const long* left [[buffer(0)]],
                         constant uint& has_validity [[buffer(5)]],
                         constant uint& tiles [[buffer(6)]],
                         device uint* partials [[buffer(7)]],
+                        device uint* results [[buffer(8)]],
                         uint2 group [[threadgroup_position_in_grid]],
                         uint lane [[thread_index_in_threadgroup]],
                         uint simd_group [[simdgroup_index_in_threadgroup]],
@@ -83,7 +86,8 @@ kernel void count_tiles(device const long* left [[buffer(0)]],
     threadgroup uint totals[THREADS_PER_GROUP / SIMD_WIDTH];
     const uint count = sum_threads(matches, totals, simd_group, simd_lane);
     if (lane == 0) {
-        partials[group.y * tiles + group.x] = count;
+        device uint* output = tiles == 1 ? results : partials;
+        output[group.y * tiles + group.x] = count;
     }
 }
 #else
@@ -99,6 +103,7 @@ kernel void count_tiles_grouped(device const long* left [[buffer(0)]],
                                 constant uint& has_validity [[buffer(5)]],
                                 constant uint& tiles [[buffer(6)]],
                                 device uint* partials [[buffer(7)]],
+                                device uint* results [[buffer(8)]],
                                 constant uint& threshold_count [[buffer(9)]],
                                 uint2 group [[threadgroup_position_in_grid]],
                                 uint lane [[thread_index_in_threadgroup]],
@@ -129,10 +134,11 @@ kernel void count_tiles_grouped(device const long* left [[buffer(0)]],
         const uint4 count = sum_simd_components(
             simd_lane < THREADS_PER_GROUP / SIMD_WIDTH ? totals[simd_lane] : uint4(0u));
         if (simd_lane == 0) {
+            device uint* output = tiles == 1 ? results : partials;
             for (uint component = 0; component < THRESHOLDS_PER_GROUP; ++component) {
                 const uint threshold = first_threshold + component;
                 if (threshold < threshold_count) {
-                    partials[threshold * tiles + group.x] = count[component];
+                    output[threshold * tiles + group.x] = count[component];
                 }
             }
         }
@@ -164,6 +170,71 @@ Error native_error(const char* operation, NSError* error) {
     return {ErrorCode::execution, std::move(message)};
 }
 
+[[nodiscard]] std::size_t combine_validity(std::span<const std::uint64_t> left,
+                                           std::span<const std::uint64_t> right,
+                                           std::span<std::uint64_t> combined, std::size_t rows) noexcept {
+    if (left.empty() || right.empty()) {
+        std::ranges::copy(left.empty() ? right : left, combined.begin());
+    } else {
+        std::ranges::transform(left, right, combined.begin(), std::bit_and<>{});
+    }
+    if (const auto tail = rows % kBitsPerWord; tail != 0) {
+        combined.back() &= kFullBitmapWord >> (kBitsPerWord - tail);
+    }
+    std::size_t valid_rows = 0;
+    for (const auto word : combined) {
+        valid_rows += static_cast<std::size_t>(std::popcount(word));
+    }
+    return valid_rows;
+}
+
+void compact_columns(std::span<const std::int64_t> left, std::span<const std::int64_t> right,
+                     std::span<const std::uint64_t> validity, std::byte* left_output,
+                     std::byte* right_output) noexcept {
+    for (std::size_t index = 0; index < validity.size(); ++index) {
+        auto word = validity[index];
+        const auto start = index * kBitsPerWord;
+        while (word != 0) {
+            const auto row = start + static_cast<std::size_t>(std::countr_zero(word));
+            std::memcpy(left_output, &left[row], sizeof(std::int64_t));
+            std::memcpy(right_output, &right[row], sizeof(std::int64_t));
+            left_output += sizeof(std::int64_t);
+            right_output += sizeof(std::int64_t);
+            word &= word - 1;
+        }
+    }
+}
+
+[[nodiscard]] std::uint32_t count_prepared_pair(const std::byte* left, const std::byte* right,
+                                                const std::byte* validity, std::size_t rows,
+                                                BigintCountThreshold threshold) noexcept {
+    const auto match = [=](std::size_t row) {
+        const auto offset = row * sizeof(std::int64_t);
+        std::int64_t a = 0;
+        std::int64_t b = 0;
+        std::memcpy(&a, left + offset, sizeof(a));
+        std::memcpy(&b, right + offset, sizeof(b));
+        return static_cast<std::uint32_t>(a > threshold.left_min) &
+               static_cast<std::uint32_t>(b > threshold.right_min);
+    };
+    std::uint32_t count = 0;
+    if (!validity) {
+        for (std::size_t row = 0; row < rows; ++row) {
+            count += match(row);
+        }
+        return count;
+    }
+    for (std::size_t start = 0; start < rows; start += kBitsPerWord) {
+        std::uint64_t word = 0;
+        std::memcpy(&word, validity + (start / kBitsPerWord) * sizeof(word), sizeof(word));
+        while (word != 0) {
+            count += match(start + static_cast<std::size_t>(std::countr_zero(word)));
+            word &= word - 1;
+        }
+    }
+    return count;
+}
+
 } // namespace
 
 struct MetalBigintCount::State {
@@ -176,6 +247,7 @@ struct MetalBigintCount::State {
     id<MTLBuffer> partials;
     id<MTLBuffer> results;
     std::optional<std::uint32_t> rows;
+    MetalBigintCountPlacement placement = MetalBigintCountPlacement::automatic;
     std::uint32_t thresholds_per_group = 1;
     std::uint32_t has_validity = 0;
 };
@@ -190,9 +262,18 @@ std::size_t MetalBigintCount::storage_bytes() const noexcept {
 }
 
 [[nodiscard]] Result<MetalBigintCount> MetalBigintCount::open(MetalBigintCountTiling tiling) {
+    return open(tiling, MetalBigintCountPlacement::automatic);
+}
+
+[[nodiscard]] Result<MetalBigintCount> MetalBigintCount::open(MetalBigintCountTiling tiling,
+                                                              MetalBigintCountPlacement placement) {
     if (tiling != MetalBigintCountTiling::single_threshold &&
         tiling != MetalBigintCountTiling::four_thresholds) {
         return std::unexpected(Error{ErrorCode::invalid_argument, "unknown Metal BIGINT count tiling"});
+    }
+    if (placement != MetalBigintCountPlacement::automatic &&
+        placement != MetalBigintCountPlacement::gpu_only) {
+        return std::unexpected(Error{ErrorCode::invalid_argument, "unknown Metal BIGINT count placement"});
     }
     const bool grouped = tiling == MetalBigintCountTiling::four_thresholds;
     const auto thresholds_per_group = grouped ? kGroupedThresholds : std::uint32_t{1};
@@ -251,6 +332,7 @@ std::size_t MetalBigintCount::storage_bytes() const noexcept {
                 auto& state = *owner.state_;
                 state.count_tiles = tiles;
                 state.finalize_counts = finalize;
+                state.placement = placement;
                 state.thresholds_per_group = thresholds_per_group;
                 state.queue = [device newCommandQueue];
                 state.left = [device newBufferWithLength:kValueBytes options:MTLResourceStorageModeShared];
@@ -292,23 +374,26 @@ std::size_t MetalBigintCount::storage_bytes() const noexcept {
     }
 
     auto& state = *state_;
+    state.has_validity = 0;
+    if (!left.validity.empty() || !right.validity.empty()) {
+        std::array<std::uint64_t, kBitmapWords> combined;
+        const auto validity = std::span{combined}.first(words);
+        const auto valid_rows = combine_validity(left.validity, right.validity, validity, rows);
+        if (valid_rows <= rows / 3) {
+            compact_columns(left.values, right.values, validity, static_cast<std::byte*>(state.left.contents),
+                            static_cast<std::byte*>(state.right.contents));
+            state.rows = static_cast<std::uint32_t>(valid_rows);
+            return {};
+        }
+        if (valid_rows < rows) {
+            std::memcpy(state.validity.contents, validity.data(), validity.size_bytes());
+            state.has_validity = 1;
+        }
+    }
     if (rows != 0) {
         std::memcpy(state.left.contents, left.values.data(), left.values.size_bytes());
         std::memcpy(state.right.contents, right.values.data(), right.values.size_bytes());
     }
-    if (!left.validity.empty() && !right.validity.empty()) {
-        std::array<std::uint64_t, kBitmapWords> combined;
-        for (std::size_t index = 0; index < words; ++index) {
-            combined[index] = left.validity[index] & right.validity[index];
-        }
-        std::memcpy(state.validity.contents, combined.data(), words * sizeof(std::uint64_t));
-    } else {
-        const auto validity = left.validity.empty() ? right.validity : left.validity;
-        if (!validity.empty()) {
-            std::memcpy(state.validity.contents, validity.data(), validity.size_bytes());
-        }
-    }
-    state.has_validity = !left.validity.empty() || !right.validity.empty();
     state.rows = static_cast<std::uint32_t>(rows);
     return {};
 }
@@ -327,6 +412,14 @@ std::size_t MetalBigintCount::storage_bytes() const noexcept {
     const auto rows = *state.rows;
     if (rows == 0 || thresholds.empty()) {
         std::ranges::fill(results, std::uint32_t{0});
+        return {};
+    }
+    if (thresholds.size() == 1 && state.placement == MetalBigintCountPlacement::automatic) {
+        const auto* validity =
+            state.has_validity ? static_cast<const std::byte*>(state.validity.contents) : nullptr;
+        results.front() = count_prepared_pair(static_cast<const std::byte*>(state.left.contents),
+                                              static_cast<const std::byte*>(state.right.contents), validity,
+                                              rows, thresholds.front());
         return {};
     }
 
@@ -359,15 +452,17 @@ std::size_t MetalBigintCount::storage_bytes() const noexcept {
         [encoder setBytes:&state.has_validity length:sizeof(state.has_validity) atIndex:5];
         [encoder setBytes:&tiles length:sizeof(tiles) atIndex:6];
         [encoder setBuffer:state.partials offset:0 atIndex:7];
+        [encoder setBuffer:state.results offset:0 atIndex:8];
         if (state.thresholds_per_group == kGroupedThresholds) {
             [encoder setBytes:&threshold_count length:sizeof(threshold_count) atIndex:9];
         }
         const auto group = MTLSizeMake(kThreads, 1, 1);
         [encoder dispatchThreadgroups:MTLSizeMake(tiles, threshold_groups, 1) threadsPerThreadgroup:group];
-        [encoder memoryBarrierWithScope:MTLBarrierScopeBuffers];
-        [encoder setComputePipelineState:state.finalize_counts];
-        [encoder setBuffer:state.results offset:0 atIndex:8];
-        [encoder dispatchThreadgroups:MTLSizeMake(thresholds.size(), 1, 1) threadsPerThreadgroup:group];
+        if (tiles > 1) {
+            [encoder memoryBarrierWithScope:MTLBarrierScopeBuffers];
+            [encoder setComputePipelineState:state.finalize_counts];
+            [encoder dispatchThreadgroups:MTLSizeMake(thresholds.size(), 1, 1) threadsPerThreadgroup:group];
+        }
         [encoder endEncoding];
         [command commit];
         [command waitUntilCompleted];

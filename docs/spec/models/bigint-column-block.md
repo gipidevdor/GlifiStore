@@ -156,6 +156,38 @@ default after retaining the measured benefit for the declared seven-bit
 partial-selection workload.
 [Native results](../../../engineering/evidence/bigint-select-packed-metal-local-2026-11-30/README.md)
 
+## Partial selection of byte-aligned deltas
+
+Status [I] implemented refinement for 8-, 16-, 32- and 64-bit deltas. The
+reference is selection from a checked block using exact unsigned deltas
+and its validity bitmap.
+
+| State and event | Guard and action | Outcome |
+| --- | --- | --- |
+| `Checked`, byte-aligned partial selection | The closed bounds partially overlap the checked block range. Admit one-byte deltas at any block length and 2-, 4- or 8-byte deltas at 16 rows or more. Saturate the upper bound at the greatest present delta before narrowing. A little-endian macOS ARM64 build with NEON can use the specialized path. | The same four ordinal mask words as the scalar reference. |
+| `Selecting`, complete vector | At least 16 bytes remain in the current group of at most 64 rows. Load exactly 16 byte-addressed bytes, compare unsigned lanes with both inclusive bounds and convert true lanes into distinct ordinal bits. | Append only the bits corresponding to those rows. |
+| `Selecting`, word completion | A partial vector is handled by fixed-width little-endian reads within its exact extent. Intersect the comparison word with the matching validity bytes when present. | NULL and padding lanes remain unselected. |
+
+Byte-aligned partial selection is read-only and allocates no memory. The
+caller keeps the checked view live and immutable. Every mask insertion and
+lane read lies within the active word and the encoded payload. Dense validity
+means every present ordinal is eligible. Width, rank checks, full-range and
+empty-range decisions, and canonical validation remain in the checked view.
+Short blocks with wider deltas and other targets follow the existing scalar path. The NEON mode
+uses unsigned comparison masks and power-of-two lane
+weights followed by reductions, with no row-dependent control branch in a
+complete vector. Both produce the same bytes as the existing selection mask.
+
+Default admission requires independent signed-value oracles with unaligned
+exact-size buffers, signed extremes, upper saturation, NULLs and word/vector
+tails, plus paired native Release measurements across the routed widths.
+[Native results](../../../engineering/evidence/macos-neon-branchless-local-2026-11-30/README.md)
+
+With fewer than 16 one-byte deltas, the same path uses byte reads and
+combines both comparisons into the ordinal mask before applying validity.
+Paired native measurements cover the dense, nullable and sparse shapes.
+[Short block results](../../../engineering/evidence/native-review-iteration-local-2026-11-30/README.md)
+
 ## Refinement witnesses
 
 - Exact byte golden for a mixed signed/NULL block and canonical re-encoding.

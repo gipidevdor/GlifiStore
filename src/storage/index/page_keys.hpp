@@ -1,8 +1,13 @@
 #pragma once
 
+#include "glifistore/core/codec.hpp"
+
 #include <algorithm>
+#include <bit>
 #include <compare>
+#include <concepts>
 #include <cstddef>
+#include <cstdint>
 #include <functional>
 #include <span>
 
@@ -22,7 +27,34 @@ inline constexpr std::size_t kMaxIndexPageBytes = 32768;
 }
 
 [[nodiscard]] constexpr std::strong_ordering compare_index_keys(IndexKey left, IndexKey right) noexcept {
+    if (left.size() == sizeof(std::uint64_t) && right.size() == sizeof(std::uint64_t)) {
+        const auto left_value =
+            std::byteswap(core::read_le<std::uint64_t>(left.first<sizeof(std::uint64_t)>()));
+        const auto right_value =
+            std::byteswap(core::read_le<std::uint64_t>(right.first<sizeof(std::uint64_t)>()));
+        return left_value <=> right_value;
+    }
+    if (left.size() == sizeof(std::uint16_t) && right.size() == sizeof(std::uint16_t)) {
+        const auto left_value =
+            std::byteswap(core::read_le<std::uint16_t>(left.first<sizeof(std::uint16_t)>()));
+        const auto right_value =
+            std::byteswap(core::read_le<std::uint16_t>(right.first<sizeof(std::uint16_t)>()));
+        return left_value <=> right_value;
+    }
     return std::lexicographical_compare_three_way(left.begin(), left.end(), right.begin(), right.end());
+}
+
+template <std::predicate<std::size_t> Before>
+[[nodiscard]] constexpr std::size_t partition_ordinal(std::size_t count, Before before) {
+    std::size_t first = 0;
+    while (count != 0) {
+        const auto half = count / 2;
+        const auto middle = first + half;
+        const auto discard_prefix = before(middle);
+        first = discard_prefix ? middle + 1 : first;
+        count = discard_prefix ? count - half - 1 : half;
+    }
+    return first;
 }
 
 [[nodiscard]] inline bool index_page_spans_overlap(IndexKey left, IndexKey right) noexcept {

@@ -1,6 +1,7 @@
 #include "storage/column/bigint_column_block.hpp"
 
 #include "glifistore/core/codec.hpp"
+#include "storage/column/byte_delta_selection.hpp"
 
 #include <algorithm>
 #include <array>
@@ -281,6 +282,16 @@ BigintBlockSelection BigintColumnBlockView::select_inclusive(std::int64_t lower,
             }
         }
         return selection;
+    }
+    if ((rows_ >= 16 || width_ == 8) && width_ >= 8 && std::has_single_bit(width_)) {
+        auto selected =
+            select_byte_deltas(deltas_, width_ / 8, lower_delta, std::min(upper_delta, greatest_delta_));
+        if (selected) {
+            for (std::size_t byte = 0; byte < validity_.size(); byte += sizeof(std::uint64_t)) {
+                (*selected)[byte / sizeof(std::uint64_t)] &= read_word_prefix(validity_.subspan(byte));
+            }
+            return *selected;
+        }
     }
     std::size_t row = 0;
     if (width_ == 7) {

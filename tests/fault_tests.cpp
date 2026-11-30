@@ -1,5 +1,6 @@
 #include "glifistore/core/codec.hpp"
 #include "glifistore/database.hpp"
+#include "glifistore/storage/page_file.hpp"
 #include "glifistore/storage/snapshot_file.hpp"
 #include "vfs/fault_hook.hpp"
 #include "vfs/native_file.hpp"
@@ -669,6 +670,92 @@ void wal_namespace_retry(const Scratch& scratch) {
                 same(raw_snapshot(path), Snapshot{}),
             "successful directory request admits the exact generation-zero checkpoint");
     std::cout << "V2 WAL namespace retry binds an existing sidecar before writable admission\n";
+}
+
+void exclusive_wal_open(const Scratch& scratch) {
+    current_case = "V2 exclusive WAL handle across aliases";
+    const auto primary = scratch.path("primary-wal-owner");
+    const auto alias = scratch.path("aliased-wal-owner");
+    take(SnapshotFile::open(primary)).reset();
+    take(SnapshotFile::open(alias)).reset();
+    const auto first_left = read_root(primary, 0);
+    const auto first_right = read_root(primary, 1);
+    const auto alias_left = read_root(alias, 0);
+    const auto alias_right = read_root(alias, 1);
+    require(std::filesystem::remove(wal_path(alias)), "remove owned WAL fixture");
+    std::filesystem::create_hard_link(wal_path(primary), wal_path(alias));
+    auto first = take(SnapshotFile::open(primary));
+    Trace trace;
+    fault::Observer observer{&trace, Trace::observe};
+    {
+        const fault::ObserverScope scope(observer);
+        const auto next = SnapshotFile::open(alias);
+        require(!next && next.error().code == ErrorCode::busy,
+                "different main cannot admit a WAL owned through an alias");
+    }
+    require(trace.count == 0 && same(take(first->read()), Snapshot{}),
+            "the contender leaves before binding or mutating either file");
+    first.reset();
+    require(same(raw_snapshot(alias), Snapshot{}), "released WAL admits the second main");
+    require(read_root(primary, 0) == first_left && read_root(primary, 1) == first_right &&
+                read_root(alias, 0) == alias_left && read_root(alias, 1) == alias_right &&
+                std::filesystem::file_size(primary) == kDataOffset &&
+                std::filesystem::file_size(alias) == kDataOffset &&
+                std::filesystem::file_size(wal_path(primary)) == 0 &&
+                std::filesystem::file_size(wal_path(alias)) == 0,
+            "the distinct main images and aliased WAL keep their exact bytes");
+    std::cout << "V2 WAL ownership admission preserves a shared empty sidecar\n";
+}
+
+void pager_namespace_retry(const Scratch& scratch) {
+    using glifistore::storage::PageFile;
+    current_case = "Foundation pager namespace binding after interrupted creation";
+    const auto path = scratch.path("pager-namespace-retry");
+    const auto open = [&](Trace& trace) {
+        fault::Observer observer{&trace, Trace::observe};
+        const fault::ObserverScope scope(observer);
+        return PageFile::open(path, 4096, 8);
+    };
+    const auto require_directory_boundary = [](const Trace& trace, std::size_t ordinal) {
+        require(!trace.overflow && trace.count == ordinal + 1 && trace.fired &&
+                    trace.events[ordinal].operation == fault::Operation::sync_parent &&
+                    trace.events[ordinal].boundary == fault::Boundary::before,
+                "injected error occurs at the checked parent directory request");
+    };
+
+    Trace initial;
+    initial.target = 6;
+    initial.action = Action::io;
+    const auto create = open(initial);
+    require(!create && create.error().code == ErrorCode::io,
+            "failed directory request yields no newly created pager owner");
+    require_directory_boundary(initial, initial.target);
+    require(initial.events[5].operation == fault::Operation::sync &&
+                initial.events[5].boundary == fault::Boundary::after &&
+                std::filesystem::file_size(path) == kDataOffset,
+            "allocation maps remain visible after the completed file sync");
+    const auto left = read_root(path, 0);
+    const auto right = read_root(path, 1);
+    require(left == right, "both initial allocation maps are exact peers");
+
+    Trace retry;
+    retry.target = 0;
+    retry.action = Action::io;
+    const auto existing = open(retry);
+    require(!existing && existing.error().code == ErrorCode::io,
+            "retry against a visible valid pager still needs directory binding");
+    require_directory_boundary(retry, retry.target);
+    require(read_root(path, 0) == left && read_root(path, 1) == right &&
+                std::filesystem::file_size(path) == kDataOffset,
+            "retry does not modify either allocation map");
+
+    Trace admitted;
+    auto pager = take(open(admitted));
+    require(admitted.count == 2 && admitted.events[1].operation == fault::Operation::sync_parent &&
+                admitted.events[1].boundary == fault::Boundary::after && pager->page_count() == 0,
+            "successful binding admits the original empty pager");
+    require(take(pager->allocate()) == 1, "allocation can proceed after successful binding");
+    std::cout << "Foundation pager directory retry rejects both injected I/O failures before admission\n";
 }
 
 std::size_t first_root_write(const Trace& trace) {
@@ -1428,6 +1515,8 @@ int main(int argc, char** argv) {
         fixed_width_point_recovery(scratch);
         point_batch_recovery(scratch);
         wal_namespace_retry(scratch);
+        exclusive_wal_open(scratch);
+        pager_namespace_retry(scratch);
         degraded_root_cuts(scratch);
         recovery_campaign(executable, scratch, large, counts);
         raw_write_budgets(scratch);

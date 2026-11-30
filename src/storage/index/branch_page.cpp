@@ -152,16 +152,8 @@ BranchSeparator IndexBranchView::operator[](std::size_t index) const noexcept {
 }
 
 PageId IndexBranchView::child_for(IndexKey key) const noexcept {
-    std::size_t first = 0;
-    std::size_t last = count_;
-    while (first < last) {
-        const auto middle = first + (last - first) / 2;
-        if (compare_index_keys(key, (*this)[middle].key) < 0) {
-            last = middle;
-        } else {
-            first = middle + 1;
-        }
-    }
+    const auto first = partition_ordinal(
+        count_, [&](std::size_t ordinal) { return compare_index_keys((*this)[ordinal].key, key) <= 0; });
     return first == 0 ? leftmost_ : (*this)[first - 1].right_child;
 }
 

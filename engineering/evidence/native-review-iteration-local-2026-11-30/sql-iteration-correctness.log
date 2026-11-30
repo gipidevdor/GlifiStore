@@ -1,0 +1,6 @@
+Apple M4 macOS 27.2.1, Apple Clang 21.0.0, strict C++23, fatal ASan/UBSan.
+Both binaries link common engine, storage, grammar and foundation archives and select the executor object directly.
+Reference executor with the new GROUP BY regression, expected failure:
+grouped TEXT key work draws from the aggregate work budget
+Selected executor with all existing and new engine tests:
+engine tests passed

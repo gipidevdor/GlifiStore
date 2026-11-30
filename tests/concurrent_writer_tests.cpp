@@ -168,6 +168,98 @@ void integral_parameter_domains() {
     }
 }
 
+void text_parameter_domains() {
+    using namespace glifistore;
+
+    struct TextWithOtherConversions {
+        std::string_view text;
+
+        operator std::string_view() const noexcept {
+            return text;
+        }
+
+        operator std::string() const {
+            return "owning conversion";
+        }
+
+        operator bool() const {
+            throw std::runtime_error("TEXT parameter called the Boolean conversion");
+        }
+    };
+
+    auto database = take(Database::open(":memory:"));
+    take(database.execute("CREATE TABLE text_arguments (id BIGINT PRIMARY KEY, value TEXT)"));
+    constexpr auto insert = "INSERT INTO text_arguments VALUES (?, ?)";
+    constexpr std::string_view embedded{"v\0w", 3};
+    take(database.execute(insert, 1, TextWithOtherConversions{embedded}));
+    const std::string borrowed{"caller-owned"};
+    auto transaction = take(database.begin_transaction());
+    take(transaction.execute(insert, 2, borrowed));
+    take(transaction.execute(insert, 3, TextWithOtherConversions{"transaction view"}));
+    take(transaction.execute(insert, 4, static_cast<const char*>(nullptr)));
+    take(transaction.execute(insert, 5, "literal"));
+    constexpr std::size_t kMaxTextBytes = 1024 * 1024;
+    std::string oversized(kMaxTextBytes + 1, 'x');
+    rejects(transaction.execute(insert, 6, oversized), ErrorCode::limit,
+            "oversized string lvalue rejects before binding");
+    rejects(transaction.execute(insert, 6, std::move(oversized)), ErrorCode::limit,
+            "oversized string rvalue rejects before binding");
+    require(oversized.size() == kMaxTextBytes + 1, "rejection preserves the offered string owner");
+    rejects(transaction.execute(insert, 6, oversized.c_str()), ErrorCode::limit,
+            "oversized C string rejects by the bounded scan");
+    require(scalar(transaction, "SELECT COUNT(*) FROM text_arguments") == 5 &&
+                scalar(database, "SELECT COUNT(*) FROM text_arguments") == 1,
+            "failed text binding preserves staged rows and isolation");
+    take(transaction.execute(insert, 6, std::string(kMaxTextBytes, 'x')));
+    success(transaction.commit());
+
+    const auto rows = take(database.query("SELECT id, value FROM text_arguments ORDER BY id"));
+    require(rows.rows.size() == 6 && take(rows.rows[0].get<std::string>(1)).get() == embedded &&
+                take(rows.rows[1].get<std::string>(1)).get() == borrowed &&
+                take(rows.rows[2].get<std::string>(1)).get() == "transaction view" &&
+                std::holds_alternative<std::monostate>(rows.rows[3].values[1]) &&
+                take(rows.rows[4].get<std::string>(1)).get() == "literal" &&
+                take(rows.rows[5].get<std::string>(1)).get() ==
+                    std::string_view{oversized}.substr(0, kMaxTextBytes),
+            "typed text, C strings and boundary-size owners round-trip exactly");
+}
+
+void one_shot_read_admission(const Scratch& scratch) {
+    using namespace glifistore;
+    const auto path = scratch.directory / "one-shot-reads.gsdb";
+    {
+        auto database = take(Database::open(path, DatabaseOptions{.enable_paged_bigint_rows = true}));
+        take(database.execute("CREATE TABLE entries (id BIGINT PRIMARY KEY, value BIGINT) STORAGE ROW"));
+        take(database.execute("INSERT INTO entries VALUES (1, 10), (2, 20)"));
+    }
+    auto database = take(Database::open(path));
+    auto reader = take(database.begin_transaction());
+    constexpr auto select = "SELECT value FROM entries WHERE id = ?";
+    const std::array<Value, 1> id{std::int64_t{1}};
+    const auto owned = take(database.query(select, id));
+    const auto pinned = take(reader.query(select, id));
+    require(owned.columns == pinned.columns && owned.rows.size() == 1 && pinned.rows.size() == 1 &&
+                owned.rows[0].values == pinned.rows[0].values && owned.affected_rows == pinned.affected_rows,
+            "one-shot and explicit query share the reopened paged SELECT result");
+    for (const auto sql : {"SELECT", "DELETE FROM entries", "SELECT value FROM missing"}) {
+        const auto direct = database.query(sql);
+        const auto explicit_read = reader.query(sql);
+        require(!direct && !explicit_read && direct.error().code == explicit_read.error().code &&
+                    direct.error().offset == explicit_read.error().offset &&
+                    direct.error().message == explicit_read.error().message,
+                "one-shot syntax, statement kind and binding diagnostics match explicit reads");
+    }
+    take(database.execute("UPDATE entries SET value = 11 WHERE id = 1"));
+    require(take(take(database.query(select, id)).rows[0].get<std::int64_t>(0)).get() == 11 &&
+                take(take(reader.query(select, id)).rows[0].get<std::int64_t>(0)).get() == 10 &&
+                take(owned.rows[0].get<std::int64_t>(0)).get() == 10,
+            "one-shot reads return an owning result and explicit reads retain their prior snapshot");
+    auto moved = std::move(database);
+    rejects(database.query("SELECT"), ErrorCode::closed, "moved one-shot handle rejects before parsing");
+    require(scalar(moved, "SELECT COUNT(*) FROM entries") == 2, "moved owner still admits reads");
+    success(reader.commit());
+}
+
 void fixed_width_point_commits(const Scratch& scratch) {
     using namespace glifistore;
     const auto path = scratch.directory / "fixed-width-point.gsdb";
@@ -628,6 +720,8 @@ int main() {
         validated_appends_with_base();
         same_table_and_dependency_conflicts();
         integral_parameter_domains();
+        text_parameter_domains();
+        one_shot_read_admission(scratch);
         absent_observations_and_creation();
         failed_statements_and_observation_bound();
         merged_catalog_admission();

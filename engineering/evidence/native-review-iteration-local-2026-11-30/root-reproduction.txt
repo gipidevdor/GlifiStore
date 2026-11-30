@@ -1,0 +1,36 @@
+Run from the GlifiStore source root with review_evidence set to the absolute
+path of this evidence directory and review_scratch set to a new private
+temporary directory. Use native Apple Clang in Release.
+
+Compile and run the Metal placement probe.
+
+c++ -std=c++23 -O3 -DNDEBUG -fobjc-arc -Iinclude -Isrc \
+    "$review_evidence/metal-placement-probe.cpp" src/platform/metal_bigint_count.mm \
+    -framework Metal -framework Foundation -o "$review_scratch/count-placement"
+for trial in 1 2 3 4; do
+    order=gpu-first
+    if [ $((trial % 2)) -eq 0 ]; then order=automatic-first; fi
+    "$review_scratch/count-placement" "$order" > "$review_scratch/metal-$trial.csv"
+done
+
+For the short-column comparison, create an exact reference source in a scratch
+mirror, expand the probe row counts, and compile the same probe with each source.
+
+mkdir -p "$review_scratch/reference/src/storage/column"
+cp src/storage/column/bigint_column_block.cpp "$review_scratch/reference/src/storage/column/"
+(cd "$review_scratch/reference" && git apply "$review_evidence/column-short-reference.patch")
+sed 's/{5U, 17U, 67U, 256U}/{2U, 5U, 8U, 15U, 16U, 17U, 67U, 256U}/' \
+    benchmarks/column_delta_selection.cpp > "$review_scratch/column-probe.cpp"
+c++ -std=c++23 -O3 -DNDEBUG -Iinclude -Isrc "$review_scratch/column-probe.cpp" \
+    "$review_scratch/reference/src/storage/column/bigint_column_block.cpp" \
+    src/platform/byte_delta_selection.cpp -o "$review_scratch/column-before"
+c++ -std=c++23 -O3 -DNDEBUG -Iinclude -Isrc "$review_scratch/column-probe.cpp" \
+    src/storage/column/bigint_column_block.cpp src/platform/byte_delta_selection.cpp \
+    -o "$review_scratch/column-after"
+
+Run eight fresh pairs, alternating order. Each input encodes the exact declared
+width and checks signed scalar masks for eight varying ranges. Divide elapsed
+nanoseconds by iterations and pair by width, row count and validity mode.
+For Metal, each timed row checks all counts. Compare warm time divided by
+warm_calls and preparation plus first use, paired by process, tiling, shape,
+row count, query count and sample.

@@ -193,28 +193,21 @@ IndexLeafEntry IndexLeafView::operator[](std::size_t index) const noexcept {
 }
 
 std::size_t IndexLeafView::lower_bound(IndexKey key) const noexcept {
-    std::size_t first = 0;
-    std::size_t last = size();
-    while (first < last) {
-        const auto middle = first + (last - first) / 2;
-        if (compare_index_keys((*this)[middle].key, key) < 0) {
-            first = middle + 1;
-        } else {
-            last = middle;
-        }
-    }
-    return first;
+    return partition_ordinal(
+        size(), [&](std::size_t ordinal) { return compare_index_keys((*this)[ordinal].key, key) < 0; });
 }
 
 std::optional<std::uint64_t> IndexLeafView::find(IndexKey key) const noexcept {
     const auto index = lower_bound(key);
-    if (index < size()) {
-        const auto entry = (*this)[index];
-        if (compare_index_keys(entry.key, key) == 0) {
-            return entry.record_id;
-        }
+    if (index == size()) {
+        return std::nullopt;
     }
-    return std::nullopt;
+    const auto entry = (*this)[index];
+    auto record = std::optional{entry.record_id};
+    if (compare_index_keys(entry.key, key) != 0) {
+        record.reset();
+    }
+    return record;
 }
 
 Result<void> initialize_index_leaf(std::span<std::byte> page, PageId next_page) {

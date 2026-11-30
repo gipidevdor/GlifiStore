@@ -179,6 +179,14 @@ synchronous call. `Binding` and rejection leave the transaction's existing
 private writes and observations intact. Native regressions must instantiate both
 public adapters and check values around the signed and unsigned BIGINT bounds.
 
+TEXT bindings refine the same `Binding` transition. The scalar adapter gives a
+value implicitly convertible to `string_view` the TEXT interpretation, even when
+the value has another implicit scalar conversion. Actual character pointers and
+arrays keep the bounded C-string scan, including the null-pointer case. An owned
+string rvalue may transfer its buffer after size admission. A string lvalue or
+text view checks the byte limit before copying and preserves embedded zero bytes.
+Verify both public adapters with overlapping conversions and exact boundary input.
+
 ### Commit transitions and ordering
 
 Commit has transient phases `Checking`, `Encoding`, `Preparing`, `Persisting`
@@ -223,9 +231,23 @@ exchange. It is incorrect to collapse both into a single asserted physical
 durability instant. Read-only commit has no write-publication event.
 
 `Database::execute` composes begin, statement and commit, returning success only
-after commit succeeds. `Database::query` composes begin and SELECT; its temporary
-transaction is released after producing the owning result. Those compositions
-do not introduce a second commit authority.
+after commit succeeds. `Database::query` takes the single-statement read path
+through the same snapshot admission and SELECT implementation. The committed
+catalog owner and database handle remain live until SELECT finishes. A one-shot
+read has no later writer dependency, so it carries the pin directly.
+
+| One-shot read phase | Admission and outcome |
+| --- | --- |
+| `Pin` | Check a live handle, acquire the committed snapshot between the two health checks and propagate the existing `closed`, `busy` or `indeterminate` outcome. |
+| `Prepare` | With the pin retained, apply the operation health check, parse SQL and admit only SELECT. Parse failure keeps its syntax outcome and another statement kind yields `invalid_argument`. |
+| `Read` | Borrow the pinned catalog, parameters and optional workers through synchronous evaluation. A current published paged root is eligible under the existing serialized source guard. |
+| `Complete` | Return the owning result or the existing evaluation error and release the pin. |
+
+Explicit transaction queries still observe their table before evaluation so a
+later writer commit can validate it. Verify equality of owning results and
+diagnostics with explicit SELECT, pinned reader visibility during publication
+and current-root paging after reopen. Matched native measurements compare
+repeated one-shot reads of the same data.
 
 ## 4. Immutable publication and prepared tokens [I]
 
@@ -446,7 +468,7 @@ Creation starts in `Empty`. Transient private layout states are `Materializing`,
 | CREATE | Install checked schema/intent with empty base and delta |
 | INSERT | Append checked rows to delta and validate the combined base and delta through borrowed rows before installing the candidate |
 | UPDATE | Detach affected [delta blocks](delta-row-ownership.md) for a row-only table or materialize a table with a base. Evaluate assignments against each original row and stage the coerced values before replacing its cells. Install the validated delta according to the [mutation ownership model](borrowed-select-input.md#private-mutation-input-i) |
-| DELETE | Materialize, retain unselected rows, then replace base/delta by the retained row delta |
+| DELETE | Borrow base and delta for predicate evaluation, copy surviving rows in order, then install the private row delta. A delta-only zero-match delete retains its existing row owner and write observation. |
 | SELECT | Borrow the checked base and delta through logical ordinals. Explicit eligible parallel mode can materialize local rows. Returned values own storage. |
 | Consolidate with ROW intent or empty delta | Skip that table |
 | Consolidate eligible non-ROW table | Build a new private column segment from existing base rows followed by delta rows, then install it and clear delta |

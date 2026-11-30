@@ -61,6 +61,10 @@ bounded to 1 MiB; null C string pointers and `nullptr` bind SQL NULL. C string
 arguments must designate valid null-terminated storage accessible through the
 bounded scan. A binding error leaves the statement unapplied.
 
+For a typed argument convertible to `std::string_view`, the variadic adapter
+uses that view as TEXT. String lvalues are checked before copying and string
+rvalues can transfer their storage after checking the byte limit.
+
 ## Snapshots and commits
 
 A transaction pins the committed generation present when it begins. Its own changes
@@ -176,9 +180,9 @@ query with positive FETCH evaluates and bounds all candidate projections before
 applying OFFSET and FETCH. The candidate caps are 100,000 rows, 1,000,000 cells and
 64 MiB of accounted result bytes. Table widths, expanded SELECT projections and
 ORDER BY admit up to 10,000 columns/keys. The parser admits up to 8,192 expression
-nodes and 128 levels in each expression tree. Each examined
-key draws from the existing 10-million-unit statement work budget. TEXT keys
-also charge for potential shared-prefix comparisons. Without ORDER BY, skipped
+nodes and 128 levels in each expression tree. Each grouping and ordering key
+examined during comparison draws from the existing 10-million-unit statement
+work budget. TEXT keys also charge for potential shared-prefix comparisons. Without ORDER BY, skipped
 projections and the unvisited plain-SELECT suffix are not evaluated. See the
 [ordering model](models/select-ordering.md) and
 [paging model](models/frontend-tooling.md#select-result-window-contract-i).

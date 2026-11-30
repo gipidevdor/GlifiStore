@@ -24,6 +24,7 @@ using glifistore::platform::BigintCountThreshold;
 using glifistore::platform::kMaxMetalBigintCountRows;
 using glifistore::platform::kMaxMetalBigintCountThresholds;
 using glifistore::platform::MetalBigintCount;
+using glifistore::platform::MetalBigintCountPlacement;
 using glifistore::platform::MetalBigintCountTiling;
 using Bigints = ColumnVector<const std::int64_t>;
 
@@ -165,6 +166,49 @@ void verify_native_equivalence(MetalBigintCount& native) {
     }
 }
 
+void verify_compacted_tile_boundaries(MetalBigintCount& native) {
+    constexpr std::size_t rows = 3601;
+    constexpr std::size_t words = (rows + 63) / 64;
+    std::array<std::int64_t, rows> left{};
+    std::array<std::int64_t, rows> right{};
+    for (std::size_t row = 0; row < rows; ++row) {
+        left[row] = static_cast<std::int64_t>(row % 7) - 3;
+        right[row] = static_cast<std::int64_t>(row % 13) - 6;
+    }
+    for (const std::size_t jointly_valid : {0U, 1023U, 1024U, 1025U, 1200U, 1201U, 3601U}) {
+        std::array<std::uint64_t, words> left_bits{};
+        std::array<std::uint64_t, words> right_bits{};
+        left_bits.back() = kAllBits << (rows % 64);
+        right_bits.back() = left_bits.back();
+        for (std::size_t row = 0; row < rows; ++row) {
+            const auto rank = (row * 17) % rows;
+            const auto bit = std::uint64_t{1} << (row % 64);
+            if (rank < jointly_valid || rank % 2 == 0) {
+                left_bits[row / 64] |= bit;
+            }
+            if (rank < jointly_valid || rank % 2 != 0) {
+                right_bits[row / 64] |= bit;
+            }
+        }
+        const Bigints a{left, left_bits};
+        const Bigints b{right, right_bits};
+        require_success(native.prepare(a, b));
+        verify_counts(native, a, b, kThresholds);
+        verify_counts(native, a, b, std::span(kThresholds).subspan(2, 1));
+    }
+}
+
+void verify_gpu_only_single_pair(MetalBigintCountTiling tiling) {
+    auto native = MetalBigintCount::open(tiling, MetalBigintCountPlacement::gpu_only);
+    require(native.has_value(), "GPU-only control opens on the admitted device");
+    const std::array values{kMin, std::int64_t{-1}, std::int64_t{0}, std::int64_t{1}, kMax};
+    const std::array bitmap{kAllBits ^ std::uint64_t{0b10010}};
+    require_success(native->prepare({values, bitmap}, {values, {}}));
+    for (const auto& bounds : kThresholds) {
+        verify_counts(*native, {values, bitmap}, {values, {}}, std::span{&bounds, std::size_t{1}});
+    }
+}
+
 void verify_owned_batch_and_movement(MetalBigintCount& native) {
     {
         std::array<std::int64_t, 3> left{10, 11, 12};
@@ -204,6 +248,10 @@ int main() {
         const auto invalid = MetalBigintCount::open(static_cast<MetalBigintCountTiling>(-1));
         require(!invalid && invalid.error().code == ErrorCode::invalid_argument,
                 "opening must reject an unknown tiling mode");
+        const auto invalid_placement = MetalBigintCount::open(MetalBigintCountTiling::single_threshold,
+                                                              static_cast<MetalBigintCountPlacement>(-1));
+        require(!invalid_placement && invalid_placement.error().code == ErrorCode::invalid_argument,
+                "opening must reject an unknown placement mode");
         for (const auto tiling :
              {MetalBigintCountTiling::single_threshold, MetalBigintCountTiling::four_thresholds}) {
             auto native = tiling == MetalBigintCountTiling::single_threshold ? MetalBigintCount::open()
@@ -219,7 +267,9 @@ int main() {
                     "Metal numerical buffers must remain bounded");
             verify_transition_guards(*native);
             verify_native_equivalence(*native);
+            verify_compacted_tile_boundaries(*native);
             verify_owned_batch_and_movement(*native);
+            verify_gpu_only_single_pair(tiling);
         }
         std::cout << "Metal one- and four-threshold BIGINT exact count and ownership checks passed\n";
         return 0;

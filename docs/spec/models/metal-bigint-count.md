@@ -28,8 +28,8 @@ budget enforcement, and query dispatch are outside this boundary.
 ## State and transitions
 
 `M=(Q,D,Σ,→,Q0,Inv,Out)` has `Q={opening, ready, prepared, encoded, submitted,
-inactive, closed}` and `Q0={opening}`. The mode is explicit opt-in Metal on
-macOS. Data includes the native pipelines, queue and buffers, optional active
+inactive, closed}` and `Q0={opening}`. Opening an experimental context on macOS
+fixes its tiling and placement modes. Data includes the native pipelines, queue and buffers, optional active
 row count and bitmap flag, and temporary per-call arguments. One owner holds
 the native resources. Input views live through `prepare`, and threshold and
 result views live through `count` with disjoint referents. Callers serialize
@@ -40,7 +40,7 @@ use, movement and destruction of each owner. Neither call retains views.
 | `opening` with macOS 11 or later, unified Apple family 7 or later, and admitted pipeline limits | Compile Metal Shading Language 2.3 kernels, create queue and pipelines, allocate buffers for maximum work | Deliver owner in `ready` with no active batch. Device or pipeline shape outside admission yields `unsupported`. Startup resource or native failures release the acquired resources and return the corresponding error. |
 | `ready` or `prepared`, valid equal extents `0 <= n <= 100,000` | `prepare` copies the available rows and intersects the supplied validity information | `ok`; enter `prepared`, including the empty batch. |
 | `ready` or `prepared`, invalid prepare shape | Check limits, column lengths and bitmap extents before any native writes | `limit` or `invalid_argument`; retain the previous state and active batch. |
-| `prepared`, matching result extent and `0 <= q <= 128` | `count` builds temporary copied threshold words. For empty rows or thresholds, write the defined empty sum without submitting native work. Otherwise encode the two reduction dispatches with a buffer barrier. | `ok` in `prepared` for the empty cases, or enter `encoded`. Failed command or encoder creation returns `execution` with the prepared batch and caller output intact. |
+| `prepared`, matching result extent and `0 <= q <= 128` | Complete empty work on the host. For automatic placement with one pair, scan the prepared shared bytes. Otherwise copy threshold words and encode direct one-tile completion or the two reduction dispatches with a buffer barrier. | `ok` in `prepared` after host completion, or enter `encoded`. Failed command or encoder creation returns `execution` with the prepared batch and caller output intact. |
 | `encoded` | Commit one command buffer | Enter `submitted`. |
 | `submitted`, successful completion | Wait for completion, then copy exactly `q` counts from the shared result buffer | `ok`; reenter `prepared`. |
 | `submitted`, failed completion | Wait concludes with a native error. Caller results and prepared buffers remain available for the next operation. | `execution`; reenter `prepared` without writing caller output. |
@@ -56,7 +56,7 @@ use, movement and destruction of each owner. Neither call retains views.
   bitmap word. SIMD-group sums are combined in threadgroup storage. Both
   pipelines admit a thread execution width of 32 and at least 128 threads per
   threadgroup.
-- The group leader writes one partial per logical threshold into the private
+- For multi-tile work, the group leader writes one partial per logical threshold into the private
   working buffer.
   The encoder barrier orders all partial writes before the second dispatch.
   Each second-dispatch group reduces at most 98 initialized partials into a
@@ -141,8 +141,8 @@ publication or resource-policy integration remain separate obligations.
 The opening operation selects one of two first-dispatch modes. The default
 uses one threshold per threadgroup. The explicit four-threshold mode shares
 each row's value and validity loads among four independent comparisons in a
-threadgroup. Both modes use the existing row tiles, partial layout, buffer
-barrier and second dispatch. The mode is fixed for the owner's lifetime and
+threadgroup. Both modes use the existing row tiles, and multi-tile work uses
+the same partial layout, buffer barrier and second dispatch. The mode is fixed for the owner's lifetime and
 moves with the owner. SQL placement and result delivery remain outside the
 experiment.
 
@@ -150,21 +150,22 @@ experiment.
 | --- | --- | --- |
 | `opening`, outside the two admitted mode values | Reject the mode before opening native resources | `invalid_argument`, no owner |
 | `opening`, with an admitted mode | Create its first-dispatch pipeline and the existing finalization pipeline. Validate execution width and threadgroup capacity for both. | The existing opening outcomes and resource ownership apply. Successful opening fixes the mode and enters `ready`. |
-| `prepared` in four-threshold mode, with nonempty admitted extents | Round the transient threshold pairs up to a multiple of four, initialize the padding, and dispatch one threadgroup per row tile and four adjacent threshold indices. Encode the existing barrier and finalization of exactly `q` logical result indices. | `encoded` or the existing command/encoder failure outcome. |
+| `prepared` in four-threshold mode, with nonempty admitted extents | Round the transient threshold pairs up to a multiple of four, initialize the padding, and dispatch one threadgroup per row tile and four adjacent threshold indices. Write exactly `q` logical result indices through direct one-tile completion or the existing barrier and finalization. | `encoded` or the existing command/encoder failure outcome. |
 | Empty extents, rejected input, completion, move or destruction | Use the existing transitions. | The existing outcomes and preservation guarantees apply. |
 
 Each row assigned to a thread contributes independently to four unsigned
 accumulators. The first pass reduces the four sums componentwise within each
 SIMD group, synchronizes the SIMD-group totals in threadgroup storage, and
 reduces them componentwise to one total per threshold. The leader writes
-`partials[(4 * group_y + component) * tiles + group_x]` only for indices less
+`partials[(4 * group_y + component) * tiles + group_x]` for multi-tile work,
+or the corresponding final result for a single tile, only for indices less
 than `q`. The four-threshold groups partition the logical threshold indices;
-each logical partial is written once, and finalization never reads a padded
+each logical result or partial is written once, and finalization never reads a padded
 index. Row guards and the bitmap extent remain those of the single-threshold
 mode. Each component is at most the tile's row count, and a final result is at
 most `n`. Because the maximum threshold count is a multiple of four, padding
 does not increase the maximum bound of 12.8 million comparisons of predicate
-pairs or the reserved numerical buffer capacity. Both modes submit two
+pairs or the reserved numerical buffer capacity. Both modes submit one or two
 dispatches and perform one terminal wait under the same completion contract.
 
 Run both modes against the independent CPU predicate, including batch sizes
@@ -174,3 +175,79 @@ cases. Compare the two GPU modes on matching prepared inputs and changing
 thresholds, rotate execution order, and verify each vector before accepting
 the timed sample. Account for opening, preparation, command encoding, wait
 and readback, and keep the CPU comparisons for lifecycle placement.
+
+## Prepared validity and one-tile completion
+
+- Status [I] private refinement after review and native equivalence tests
+
+`prepare` validates the complete input shape before writing native buffers.
+For supplied bitmaps it computes their logical intersection and masks unused
+bits of the final word. Let `v` be the number of jointly valid rows. A
+successful preparation selects one of the following owned representations.
+
+| Guard | Prepared data |
+| --- | --- |
+| No bitmaps or `v = n` | Copy both columns as dense values with no active bitmap. |
+| `v <= floor(n/3)` with `v < n` | Copy exactly the jointly valid pairs in source order. Enumerate set bits within each masked word and advance the output ordinal for each copied pair. Bind the resulting dense length `v` with no active bitmap. |
+| `floor(n/3) < v < n` | Copy both original columns and the masked intersection bitmap. Bind length `n` and the active bitmap. |
+
+The compacted representation preserves same-row pairing and contains precisely
+the rows the predicate can count. The identity holds for all admitted signed
+thresholds and every tiling. Padding bits never cause value reads. The dense,
+compacted, and bitmap routes share the same fixed numerical buffers. A checked
+rejection reaches no writes, preserves the previous preparation, and retains
+the existing error and output transitions. A preparation with no jointly valid
+rows reaches the existing synchronous zero-result path.
+
+When the prepared length occupies one row tile, the first dispatch writes each
+logical group result directly to the final count buffer. Its groups partition
+the threshold indices and no partial participates in a cross-tile sum. CPU
+readback follows the same successful command completion check. Prepared lengths
+occupying more than one row tile keep the two ordered dispatches and buffer
+barrier. Empty requests retain the existing zero-dispatch behavior. This
+refinement changes neither the maximum number of comparisons nor buffer
+capacity, threshold ordering, or the outcome of a rejected operation.
+
+The native comparison checks exact outputs over dense, sparse, and nearly
+dense input, including malformed extents, unused tail bits, all-invalid input,
+and compacted lengths immediately below and above the tile boundary. Report
+prepared-input latency and preparation plus first invocation, with cold
+opening identified separately.
+
+On the Apple M4 fixture with approximately one quarter jointly valid rows,
+compaction saved time on large prepared threshold batches and reduced
+preparation plus first invocation for 128 pairs. One grouped threshold paid a
+preparation penalty on that fixture. The private prepared path is most useful
+with reusable input or large threshold batches. SQL placement requires its
+own admission and workload evidence.
+
+## Prepared placement for a single threshold pair
+
+- Status [I] private refinement reviewed before implementation
+
+A context fixes an automatic or GPU-only placement mode at opening. Both
+modes use the same preparation rules and numerical buffers. Opening rejects
+an unknown mode before creating native resources. The GPU-only mode retains
+the same dispatches for comparison with the native CPU route.
+
+| Prepared guard | Event and outcome |
+| --- | --- |
+| Invalid threshold count or result extent | Reject before touching caller output or reading prepared data. |
+| Zero prepared rows or empty threshold list | Complete with the existing zero-count operation. |
+| Automatic mode with one threshold pair and nonzero rows | Read the existing shared values and active validity, count strict signed matches and write one result. No GPU submission, allocation or retained view. |
+| Other admitted nonempty work | Use the existing single- or two-dispatch path and completion rule. |
+
+The host scan runs synchronously under the existing serialized owner
+contract. On dense and compacted preparation it combines the two strict
+comparisons per row as integer masks. With an active bitmap it iterates each
+set bit in the already masked jointly valid words. Values and words are
+loaded from the native byte storage with exact-width copies. Each logical
+row contributes at most once. The count fits 32 bits under the existing row
+bound. Rejected input preserves the prior state and output as before.
+
+Verify exact counts for both modes, strict ties, extrema, bitmap padding and
+re-preparation. Compare warm and preparation-plus-first time in native paired
+runs over shared data shapes, while keeping startup separate. Automatic
+placement is scoped to this private prepared API and needs a native benefit
+before promotion. Batches with multiple threshold pairs retain Metal placement.
+[Paired placement results](../../../engineering/evidence/native-review-iteration-local-2026-11-30/README.md)

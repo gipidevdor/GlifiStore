@@ -40,6 +40,12 @@ valid, settings must agree; equal generations must contain identical bytes. The
 highest valid generation is selected and allocated extents must fit in the file.
 One invalid slot can be tolerated. No checksum bypass or salvage mode exists.
 
+After the metadata is admitted, both creation and reopen require the native
+parent directory request before returning an owner. Reopening neither updates
+the maps nor requires a page write. A failed request returns the native error
+and leaves valid existing maps available for checked retry.
+[ADR 0026](../adr/0026-pager-directory-admission.md)
+
 An allocated record begins at
 `32768 + (page_id - 1) * (32 + page_payload_bytes)`. Its 32-byte header is:
 

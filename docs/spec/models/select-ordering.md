@@ -63,6 +63,26 @@ only bound indices from owning result rows, and `order_and_slice` applies the
 window after sorting. The [local campaign](../../../engineering/evidence/roadmap-increment-2026-11-29/README.md)
 records source correspondence and bounded witnesses. Formal refinement remains open.
 
+### Wide name resolution
+
+Shapes with fewer than 256 projected names or 32 requested keys resolve keys
+by linear search. Other shapes prepare a local vector of projection ordinals ordered by their
+borrowed names. The `bind` state then resolves each requested key in written
+order by finding the first equal sorted name. The next sorted entry detects
+ambiguity. A missing or duplicate name raises the same error at the same
+requested key as linear resolution. Repeated sort specifications for a unique
+name retain their full directions and sequence. Empty synthetic names remain
+ineligible under parser-produced nonempty key names.
+
+The name index retains no data beyond `bind_sort_keys`. Text lifetime is
+provided by the same AST and catalog owners as the linear route. Bounds of
+10,000 names and keys constrain the temporary ordinal count and apply before
+lookup. For many keys the indexed route performs `O(P log P + K log P)` name
+comparisons for `P` projected names and `K` requested keys. The refinement
+preserves evaluation and sort work accounting. Verification compares the
+lookups, first missing or ambiguous errors, and ordered results with the linear
+route and measures small and wide shapes before selecting the crossover.
+
 ## Progress and limits
 
 Candidate results use the existing 100,000-row, 1,000,000-cell and 64 MiB

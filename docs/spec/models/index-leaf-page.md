@@ -93,6 +93,28 @@ by two maximum-size pages. There is no wait, background operation, retry or
 native I/O in the component. Result error diagnostics can allocate. These
 failures occur before Applying. The caller owns publication and any recovery.
 
+### Ordered key comparison and binary routing refinement
+
+In state `Checked`, the routing interval starts with the complete admitted
+directory. Each step probes an in-range middle ordinal and partitions the
+interval. The leaf discards entries whose keys are strictly below the probe.
+The branch discards entries whose keys are at or below the probe and selects
+the child on the left of the resulting separator ordinal. Equal separators
+therefore continue to select their right child. Moving the interval bounds
+through conditional selection preserves these comparisons and the terminating
+empty interval. The choice depends only on the compare result. Exact leaf
+lookup checks its resulting ordinal before loading the cell, then keeps the
+record id engaged only when the keys compare equal.
+
+For two keys of the same width of two or eight bytes, unsigned big-endian
+integer comparison gives the same relation as unsigned lexicographic byte
+order. The conversion reads exactly those bytes, requires no
+alignment and inspects no bytes past either borrowed key. Other sizes keep
+the general comparison, including empty arguments, mixed lengths and proper
+prefixes. This changes neither the page encoding nor the permitted input
+spans. Compare admission and routing with an independent ordering oracle
+and with the previous implementation on retained checked views.
+
 Native tests cover all admitted geometries, truncation and malformed
 metadata, strict unsigned ordering, reference-model insertion and erasure,
 empty-source split rejection, maximum-width separators, variable-byte split

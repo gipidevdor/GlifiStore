@@ -108,6 +108,20 @@ edges, malformed arities or concurrent external mutation are not all converted
 into checked syntax errors. No parser/AST equivalence proof follows from the
 presence of the grammar artifact.
 
+### Doubled-delimiter decoding
+
+Quote decoding consumes only views from complete lexer-admitted quote tokens.
+The initial quote scan splits a directly copyable no-escape mode from an
+escaped mode with paired interior delimiters. Escaped mode may count delimiters
+first to allocate the exact decoded extent. It then copies the current byte and
+advances the input cursor by one plus the delimiter equality. The lexer
+invariant ensures two bytes exist whenever the skip is two. Input and output
+cursors exhaust their admitted extents together. Embedded NUL, high bytes and
+the other delimiter are preserved as bytes. The parser still owns the result
+and rejects an empty quoted identifier in the same state. Tests compare these
+paths against a reference expansion over dense and sparse escapes. Native
+measurement covers escaping and the unchanged no-escape cases.
+
 `ParseFailure` is an internal control mechanism. `parse` catches that type;
 `bad_alloc` and unrelated exceptions are not caught by this boundary. Evidence:
 [SQL](../../../tests/sql_tests.cpp), [catalog](../../../tests/catalog_tests.cpp),
@@ -234,7 +248,7 @@ with bounds from [`state.hpp`](../../../src/core/state.hpp).
 | `validate_parameters -> bind` | Validate supplied values, table/column references and context-specific expressions; an internal failure enters rejected. |
 | `bind -> choose_input` | Projection count/context and GROUP BY rules are valid. Default SELECT borrows the base segment and delta in logical row order. An eligible explicit parallel copy may produce local owning rows. |
 | `choose_input -> scan <-> evaluate` | Visit rows; absent WHERE selects all, otherwise only BOOLEAN true selects. NULL/false do not select. |
-| `scan -> group -> emit` | Group selected ordinals using borrowed key cells, then evaluate projections per group. An unfiltered global aggregate borrows the whole logical row range. An empty global aggregate still has one group. |
+| `scan -> group -> emit` | Charge grouping key comparisons against the same statement budget, group selected ordinals using borrowed key cells, then evaluate projections per group. An unfiltered global aggregate borrows the whole logical row range. An empty global aggregate still has one group. |
 | `scan -> stage_assignment -> scan` | UPDATE computes all assigned values from the original row, then nonthrowingly moves the prepared values into that private row. |
 | `scan -> validate_rows -> accepted` | INSERT/UPDATE check row width, constraints, primary-key uniqueness and row/cell bounds before returning. |
 | `scan -> accepted` | DELETE installs its retained unselected private rows and returns the affected count. |
@@ -258,9 +272,10 @@ The evaluator retains computed temporaries only for their consumer. See the
 `evaluate` entries and aggregate row iterations consume it, rejecting before
 work exceeds the budget. COUNT(*) charges its member count at once. The
 [contiguous column count](contiguous-column-count.md) charges two units per
-member at once. Binding, copying/materialization and all row-scan
-overhead are not individually charged. This is not a CPU-instruction, complete
-operation-count or wall-clock upper bound.
+member at once. GROUP BY and ORDER BY charge each examined key plus a
+conservative TEXT comparison allowance before comparison. Binding,
+copying/materialization and general row-scan overhead are outside the
+accounting model. The counter bounds logical work units.
 **FE-EXEC-3.** Result limits are 100,000 rows, 1,000,000 cells, 10,000 projections and
 64 MiB of the executor's byte-accounting measure, not total heap consumption.
 The [projection shape guard](sql-shape-admission.md) counts star expansion before

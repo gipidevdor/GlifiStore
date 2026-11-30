@@ -13,6 +13,7 @@
 #include <map>
 #include <mutex>
 #include <new>
+#include <numeric>
 #include <optional>
 #include <set>
 #include <span>
@@ -855,34 +856,60 @@ std::vector<BoundSortKey> bind_sort_keys(std::span<const sql::SortKey> keys,
     if (keys.size() > kMaxColumns) {
         fail("ORDER BY key count exceeds limit", ErrorCode::limit);
     }
-    std::vector<BoundSortKey> bound;
-    bound.reserve(keys.size());
-    for (const auto& key : keys) {
-        const auto first = std::ranges::find(projected_names, key.name);
-        if (first == projected_names.end()) {
-            fail("ORDER BY key is not a projected column name or alias: " + key.name);
+    constexpr std::size_t kMinIndexedNames = 256;
+    constexpr std::size_t kMinIndexedKeys = 32;
+    const auto bind = [&]<std::invocable<std::string_view> Lookup>(Lookup lookup) {
+        std::vector<BoundSortKey> bound;
+        bound.reserve(keys.size());
+        for (const auto& key : keys) {
+            const auto [index, ambiguous] = lookup(key.name);
+            if (index == projected_names.size()) {
+                fail("ORDER BY key is not a projected column name or alias: " + key.name);
+            }
+            if (ambiguous) {
+                fail("ambiguous ORDER BY key: " + key.name);
+            }
+            bound.push_back({index, key.descending, key.nulls_first});
         }
-        if (std::find(first + 1, projected_names.end(), key.name) != projected_names.end()) {
-            fail("ambiguous ORDER BY key: " + key.name);
-        }
-        bound.push_back(
-            {static_cast<std::size_t>(first - projected_names.begin()), key.descending, key.nulls_first});
+        return bound;
+    };
+    if (projected_names.size() < kMinIndexedNames || keys.size() < kMinIndexedKeys) {
+        return bind([&](std::string_view name) -> std::pair<std::size_t, bool> {
+            const auto first = std::ranges::find(projected_names, name);
+            if (first == projected_names.end()) {
+                return {projected_names.size(), false};
+            }
+            return {static_cast<std::size_t>(first - projected_names.begin()),
+                    std::find(first + 1, projected_names.end(), name) != projected_names.end()};
+        });
     }
-    return bound;
+    const auto name_at = [projected_names](std::size_t ordinal) { return projected_names[ordinal]; };
+    std::vector<std::size_t> sorted_names(projected_names.size());
+    std::iota(sorted_names.begin(), sorted_names.end(), std::size_t{0});
+    std::ranges::sort(sorted_names, {}, name_at);
+    return bind([&](std::string_view name) -> std::pair<std::size_t, bool> {
+        const auto first = std::ranges::lower_bound(sorted_names, name, {}, name_at);
+        if (first == sorted_names.end() || name_at(*first) != name) {
+            return {projected_names.size(), false};
+        }
+        return {*first, first + 1 != sorted_names.end() && name_at(*(first + 1)) == name};
+    });
+}
+
+void charge_key_comparison(std::size_t& work_budget, const std::string* left, const std::string* right) {
+    constexpr std::size_t kTextBytesPerWorkUnit = 64;
+    const auto text_units = left && right ? std::min(left->size(), right->size()) / kTextBytesPerWorkUnit : 0;
+    consume_work(work_budget, 1 + text_units);
 }
 
 bool ordered_before(const Row& left_row, const Row& right_row, std::span<const BoundSortKey> keys,
                     std::size_t& work_budget) {
-    constexpr std::size_t kTextBytesPerWorkUnit = 64;
     for (const auto& key : keys) {
         const auto& left = left_row.values[key.index];
         const auto& right = right_row.values[key.index];
         const auto* left_text = std::get_if<std::string>(&left);
         const auto* right_text = std::get_if<std::string>(&right);
-        const auto text_units = left_text && right_text
-                                    ? std::min(left_text->size(), right_text->size()) / kTextBytesPerWorkUnit
-                                    : 0;
-        consume_work(work_budget, 1 + text_units);
+        charge_key_comparison(work_budget, left_text, right_text);
         const bool left_null = std::holds_alternative<std::monostate>(left);
         const bool right_null = std::holds_alternative<std::monostate>(right);
         if (left_null != right_null) {
@@ -1250,6 +1277,8 @@ QueryResult select(const sql::Select& statement, const Table& table, std::span<c
             for (const auto column : group_indices) {
                 const auto& first = input.value(left, column);
                 const auto& second = input.value(right, column);
+                charge_key_comparison(work_budget, std::get_if<std::string>(&first),
+                                      std::get_if<std::string>(&second));
                 const auto order = first <=> second;
                 if (order != 0) {
                     return order < 0;
@@ -1419,17 +1448,50 @@ QueryResult erase(const sql::Delete& statement, Table& table, std::span<const Va
                   std::size_t& parameter_count) {
     std::size_t work_budget = 10000000;
     bind_predicate(statement.where, table, parameters, parameter_count);
-    auto rows = materialize(table);
-    const InputRows input{nullptr, rows};
+    const InputRows input{table.base.get(), table.delta};
+    const auto base_rows = input.base_size();
+    const auto row_count = core::checked_add(base_rows, input.delta_size());
+    if (!row_count) {
+        throw ExecutionFailure{row_count.error()};
+    }
+    const auto matches = [&](std::size_t ordinal) {
+        return selected(statement.where,
+                        Evaluation{&table, &input, parameters, nullptr, &work_budget, ordinal});
+    };
+    std::size_t first_deleted = 0;
+    while (first_deleted < *row_count && !matches(first_deleted)) {
+        ++first_deleted;
+    }
     QueryResult result;
+    if (first_deleted == *row_count) {
+        if (input.base) {
+            auto retained = DeltaRows{materialize(table)};
+            table.base.reset();
+            table.delta = std::move(retained);
+        }
+        return result;
+    }
+
     DeltaRows remaining;
-    remaining.reserve(rows.size());
-    for (std::size_t ordinal = 0; ordinal < rows.size(); ++ordinal) {
-        if (selected(statement.where,
-                     Evaluation{&table, &input, parameters, nullptr, &work_budget, ordinal})) {
+    remaining.reserve(first_deleted);
+    const auto append_survivor = [&](std::size_t ordinal) {
+        if (ordinal < base_rows) {
+            Row row;
+            copy_base_row(row, *input.base, ordinal);
+            remaining.push_back(std::move(row));
+        } else {
+            remaining.push_back(input.delta_row(ordinal - base_rows));
+        }
+    };
+    for (std::size_t ordinal = 0; ordinal < first_deleted; ++ordinal) {
+        append_survivor(ordinal);
+    }
+    result.affected_rows = 1;
+    for (std::size_t ordinal = first_deleted + 1; ordinal < *row_count; ++ordinal) {
+        if (matches(ordinal)) {
             ++result.affected_rows;
         } else {
-            remaining.push_back(std::move(rows[ordinal]));
+            append_survivor(ordinal);
         }
     }
     table.base.reset();

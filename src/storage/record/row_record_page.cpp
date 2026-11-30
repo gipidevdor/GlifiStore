@@ -1,6 +1,7 @@
 #include "storage/record/row_record_page.hpp"
 
 #include "glifistore/core/codec.hpp"
+#include "storage/snapshot_checksum.hpp"
 
 #include <algorithm>
 #include <array>
@@ -95,9 +96,7 @@ void write_slot(std::span<std::byte> page, std::size_t slot, RecordExtent record
         }
         cursor += record.length;
     }
-    if (cursor != page.size() ||
-        !std::ranges::all_of(page.subspan(directory_end, layout.free_bytes()),
-                             [](std::byte byte) noexcept { return byte == std::byte{}; })) {
+    if (cursor != page.size() || !padding_is_zero(page.subspan(directory_end, layout.free_bytes()))) {
         return std::unexpected(Error{ErrorCode::corruption, "noncanonical row-record packing"});
     }
     return layout;

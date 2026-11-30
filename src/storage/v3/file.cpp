@@ -126,6 +126,9 @@ bool append_only(const RootSet& roots) noexcept {
         if (!*opened) {
             return std::unexpected(Error{ErrorCode::conflict, "v3 WAL appeared during open"});
         }
+        if (auto locked = wal.lock(); !locked) {
+            return locked;
+        }
     }
     if (auto synced = wal.sync(); !synced) {
         return synced;
@@ -342,6 +345,11 @@ Result<std::unique_ptr<File>> File::open(const std::filesystem::path& path, Limi
         if (!wal_open) {
             return std::unexpected(wal_open.error());
         }
+        if (*wal_open) {
+            if (auto locked = state.wal.lock(); !locked) {
+                return std::unexpected(std::move(locked.error()));
+            }
+        }
         const auto scan = *wal_open ? inspect_wal(state.wal, limits.wal_bytes, limits.main_bytes)
                                     : Result<WalScan>{WalScan{WalState::empty, std::nullopt}};
         if (!scan) {
@@ -452,8 +460,6 @@ Result<void> File::commit(const Anchor& target, std::span<const PageImage> image
         return std::unexpected(anchor_bytes.error());
     }
 
-    detail::StorageCrc32c ordered_crc;
-    ordered_crc.update(*log_header);
     for (std::size_t index = 0; index < images.size(); ++index) {
         const auto page = decode_page(images[index]);
         if (!page || page->ref != PageRef{base.high_water + index + 1, target.generation} ||
@@ -464,15 +470,6 @@ Result<void> File::commit(const Anchor& target, std::span<const PageImage> image
             return std::unexpected(
                 Error{ErrorCode::unsupported, "v3 reserve frames are outside this profile"});
         }
-        const auto frame = encode_wal_frame(images[index], target);
-        if (!frame) {
-            return std::unexpected(frame.error());
-        }
-        ordered_crc.update(*frame);
-    }
-    const auto footer = encode_wal_footer({target.generation, header.frame_count, ordered_crc.checksum()});
-    if (!footer) {
-        return std::unexpected(footer.error());
     }
     const auto roots =
         read_boundary(target, [&](PageRef ref, std::span<std::byte, kPageBytes> bytes) -> Result<PageHeader> {
@@ -505,17 +502,24 @@ Result<void> File::commit(const Anchor& target, std::span<const PageImage> image
     if (auto written = state.wal.write(0, *log_header); !written) {
         return indeterminate(std::move(written.error()));
     }
+    detail::StorageCrc32c ordered_crc;
+    ordered_crc.update(*log_header);
+    std::uint64_t offset = kWalHeaderBytes;
     for (std::size_t index = 0; index < images.size(); ++index) {
-        const auto frame = encode_wal_frame(images[index], target);
-        const auto offset = wal_frame_offset(index);
-        if (!frame || !offset) {
-            return indeterminate(Error{ErrorCode::corruption, "admitted v3 WAL frame changed"});
-        }
-        if (auto written = state.wal.write(*offset, *frame); !written) {
+        const auto frame =
+            encode_prepared_wal_frame(images[index], {base.high_water + index + 1, target.generation});
+        ordered_crc.update(frame);
+        if (auto written = state.wal.write(offset, frame); !written) {
             return indeterminate(std::move(written.error()));
         }
+        // The admitted WAL extent bounds every frame and the final footer offset.
+        offset += kWalFrameBytes;
     }
-    if (auto written = state.wal.write(*log_extent - kWalFooterBytes, *footer); !written) {
+    const auto footer = encode_wal_footer({target.generation, header.frame_count, ordered_crc.checksum()});
+    if (!footer) {
+        return indeterminate(footer.error());
+    }
+    if (auto written = state.wal.write(offset, *footer); !written) {
         return indeterminate(std::move(written.error()));
     }
     if (auto synced = state.wal.sync(); !synced) {

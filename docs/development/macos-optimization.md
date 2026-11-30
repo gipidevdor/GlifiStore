@@ -8,10 +8,10 @@ Use the same catalog and file codecs on every build.
 | --- | --- |
 | Lexer and parser | NEON scans quoted bytes. The parser compares borrowed keyword and symbol spellings with an ASCII fold and copies quote-free interiors as a single string. Scan lengths, escapes, token offsets and diagnostics remain explicit. |
 | Simple SQL scans and aggregates | Bind fixed column and operator choices outside hot loops. Ordinary SELECT with a supported BIGINT leaf charges the predicate per visited row and uses the bound column directly. Global `COUNT(*)` reduces matches, and complete `COUNT(column)` reduces NULL tags. Compound predicates retain ordered evaluation. |
-| Column layout, arithmetic and projections | Checked seven-bit BIGINT blocks compare eight packed deltas in one unsigned word, with exact validity and tail handling. Typed contiguous columns and validity bits are candidates for wider NEON comparisons, masks and projections. Tagged `Value` cells require safe alternative access or packing. Check integer overflow and NULLs and establish floating-point order before replacing a numeric reduction. |
+| Column layout, arithmetic and projections | Checked seven-bit BIGINT blocks compare eight packed deltas in one unsigned word. On macOS ARM64, partial ranges over byte-aligned deltas use fixed-width ordinal masks. Complete vectors use NEON, and the one-byte path also admits short blocks. Tagged `Value` cells require safe alternative access or packing. Check integer overflow and NULLs and establish floating-point order before replacing a numeric reduction. |
 | Grouping and `ORDER BY` | Measure typed ordinals, radix, and bounded sorting before moving result rows. Keep key direction, NULL placement, ties, comparator work and result window in the SQL model. The Metal ordering experiment isolates the ordinal stage. |
 | Catalog and transactions | Profile fixed-width encoding, allocation and snapshot copy costs separately from file synchronization. Integrate new typed batches under the common catalog and visibility rules. Compare aggregate memory traffic as well as per-row compute. |
-| Snapshot, WAL, pager and index pages | Use the same CRC32C adapter for wire checksums, NEON for contiguous reserved padding and bit scans for pager allocation maps. Keep codec bounds, rejection and replay ordering at the existing validation boundaries. Tree lookup involves dependent page and key choices. Measure page residency before substituting lookup arithmetic. |
+| Snapshot, WAL, pager and index pages | Use the same CRC32C adapter for wire checksums, NEON for contiguous reserved padding and bit scans for pager allocation maps. Retained index views use conditional selection for binary routing and normalize fixed 2- and 8-byte keys for unsigned lexicographic comparison. Measure page residency independently from lookup arithmetic. |
 | Native file and buffer management | Separate CPU checks from APFS transfer, file sync and lock waits. Large sequential I/O and read-ahead require paged workloads, thresholds and native measurements. Keep the VFS faults, ordering and durability contracts in the I/O path. |
 | Worker and publication paths | Measure queue, ownership and scheduling overhead per batch, alongside actual query latency. Preserve resource bounds, lifetime and publication ordering. |
 | Metal compute | Use the opt-in filter, ordering and fused-count experiments for GPU placement. Evaluate reusable typed inputs, expensive independent work and compact outputs. Include packing, command encoding, wait and readback in the comparison. |
@@ -105,6 +105,20 @@ covers checksum computation. With that change and one fewer full WAL scan,
 the measured v3 open with 1,024 frames fell from 114.1 to 47.6 ms.
 [Ordered checksum and publication measurements](../../engineering/evidence/native-code-quality-local-2026-11-30/README.md)
 
+The current Apple M4 comparison includes NEON packed ranges, conditional index
+routing, record-page padding, branchless doubled-quote decoding and wide
+`ORDER BY` binding. The Metal probe shows when jointly valid compaction and
+single-tile completion repay their setup costs. Use the reported preparation,
+warm and first-call results for placement and the instruction witnesses for
+claims about conditional selection. [Native NEON, branchless and Metal results](../../engineering/evidence/macos-neon-branchless-local-2026-11-30/README.md)
+
+Automatic placement in the prepared Metal count experiment uses the existing
+shared bytes for one CPU threshold pair. The GPU comparison mode keeps its
+dispatches. On Apple M4, this reduced preparation plus the first grouped call
+from 323 to 79 µs for the 100,000-row, 25%-valid fixture with an open context.
+The short one-byte filter and single-pass v3 frame assembly also have exact
+paired measurements. [Native review iteration](../../engineering/evidence/native-review-iteration-local-2026-11-30/README.md)
+
 Build the experiments on a native Mac.
 
 ```sh
@@ -113,6 +127,7 @@ cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
 cmake --build build --target glifistore_sql_quote_benchmark \
   glifistore_sql_parse_benchmark glifistore_select_rss_benchmark \
   glifistore_storage_byte_checks_benchmark glifistore_metal_bigint_benchmark \
+  glifistore_column_delta_selection_benchmark \
   glifistore_metal_bigint_order_benchmark glifistore_metal_bigint_count_benchmark \
   glifistore_metal_bigint_filter_tests glifistore_metal_bigint_order_tests \
   glifistore_metal_bigint_count_tests
@@ -123,6 +138,7 @@ build/glifistore_select_rss_benchmark count_bigint_mixed
 build/glifistore_select_rss_benchmark page_bigint_mixed
 build/glifistore_select_rss_benchmark page_bigint_null
 build/glifistore_storage_byte_checks_benchmark "${TMPDIR:-/tmp}"
+build/glifistore_column_delta_selection_benchmark
 build/glifistore_metal_bigint_benchmark
 build/glifistore_metal_bigint_order_benchmark
 build/glifistore_metal_bigint_count_benchmark

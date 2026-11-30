@@ -1,0 +1,21 @@
+Native Apple M4 arm64, Apple Clang 21.0.0, macOS 27.2.1 (26B131) and SDK 27.2.
+From the repository root, set evidence to the absolute path of this evidence directory.
+
+scratch=$(mktemp -d /private/tmp/glifistore-v3-commit.XXXXXXXX)
+mkdir "$scratch/test-data"
+base=0d7c5285f4c79ed12c1c2216e08e3dd48d54d3a6
+git show "$base:src/storage/v3/file.cpp" > "$scratch/baseline-file.cpp"
+git show "$base:src/storage/v3/wire.cpp" > "$scratch/baseline-wire.cpp"
+flags=(-std=c++23 -O3 -DNDEBUG -Wall -Wextra -Wpedantic -Werror -Wconversion -Wshadow -Wold-style-cast -Werror=unused-result -Iinclude -Isrc)
+common=("$evidence/storage-v3-commit-probe.cpp" src/storage/v3/replay.cpp src/platform/snapshot_checksum.cpp)
+c++ "${flags[@]}" "${common[@]}" "$scratch/baseline-file.cpp" "$scratch/baseline-wire.cpp" -o "$scratch/probe-baseline"
+c++ "${flags[@]}" "${common[@]}" src/storage/v3/file.cpp src/storage/v3/wire.cpp -o "$scratch/probe-selected"
+
+Warm each variant once. Run eight fresh process pairs, alternating which
+variant runs first. Every invocation processes the 128- and 1024-frame
+fixtures in that order. Pass the absolute scratch test-data path as the only
+argument. Each printed line contains frame count and complete commit elapsed
+nanoseconds. The measured region includes WAL and main transfers and syncs.
+Preparation of the sorted image vector and opening the initial database are
+outside the measured region. Each sample verifies the exact acknowledged and
+reopened anchors, main extent, full page bytes and retired WAL.

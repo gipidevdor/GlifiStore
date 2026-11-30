@@ -110,7 +110,7 @@ set(paged_row_storage_sources
     src/storage/index/tree_lookup.cpp src/storage/index/tree_insert.cpp
     src/storage/record/row_record_page.cpp)
 set(v3_storage_sources src/storage/v3/wire.cpp src/storage/v3/replay.cpp src/storage/v3/file.cpp)
-add_library(glifistore_storage src/platform/snapshot_checksum.cpp src/storage/snapshot_file.cpp
+add_library(glifistore_storage src/platform/snapshot_checksum.cpp src/platform/byte_delta_selection.cpp src/storage/snapshot_file.cpp
     ${paged_row_storage_sources} ${v3_storage_sources} src/storage/column/bigint_column_block.cpp)
 add_library(GlifiStore::Storage ALIAS glifistore_storage)
 target_link_libraries(glifistore_storage PUBLIC glifistore_foundation Threads::Threads)
@@ -137,6 +137,10 @@ add_executable(glifistore_cpp23_policy tools/cpp23_policy/main.cpp)
 glifistore_native(glifistore_cpp23_policy)
 
 if(GLIFISTORE_BENCHMARKS)
+    add_executable(glifistore_column_delta_selection_benchmark EXCLUDE_FROM_ALL benchmarks/column_delta_selection.cpp)
+    target_include_directories(glifistore_column_delta_selection_benchmark PRIVATE "${PROJECT_SOURCE_DIR}/src")
+    target_link_libraries(glifistore_column_delta_selection_benchmark PRIVATE glifistore_storage)
+    glifistore_native(glifistore_column_delta_selection_benchmark)
     add_executable(glifistore_buffer_index_benchmark EXCLUDE_FROM_ALL benchmarks/buffer_index.cpp)
     target_link_libraries(glifistore_buffer_index_benchmark PRIVATE glifistore_storage)
     glifistore_native(glifistore_buffer_index_benchmark)

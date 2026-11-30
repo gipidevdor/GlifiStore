@@ -19,6 +19,7 @@ struct BigintCountThreshold {
 };
 
 enum class MetalBigintCountTiling { single_threshold, four_thresholds };
+enum class MetalBigintCountPlacement { automatic, gpu_only };
 
 class MetalBigintCount {
   public:
@@ -28,6 +29,8 @@ class MetalBigintCount {
 
     [[nodiscard]] static Result<MetalBigintCount>
     open(MetalBigintCountTiling tiling = MetalBigintCountTiling::single_threshold);
+    [[nodiscard]] static Result<MetalBigintCount> open(MetalBigintCountTiling tiling,
+                                                       MetalBigintCountPlacement placement);
 
     [[nodiscard]] std::size_t storage_bytes() const noexcept;
 

@@ -7,7 +7,8 @@
   [ADR 0014](../../adr/0014-owned-snapshot-input.md),
   [ADR 0016](../../adr/0016-fixed-width-v2-point-update.md),
   [ADR 0017](../../adr/0017-v2-main-sync-coalescing.md),
-  [ADR 0025](../../adr/0025-v2-wal-namespace-admission.md)
+  [ADR 0025](../../adr/0025-v2-wal-namespace-admission.md),
+  [ADR 0027](../../adr/0027-exclusive-wal-handles.md)
 - Representation: [container v2](../storage-v2.md)
 - Composition: [operational models](../operational-model-v1.md),
   [native VFS](storage-foundation.md#native-file-and-vfs),
@@ -138,6 +139,14 @@ root guards, including for an empty file or bytes from another format. Factory
 failure returns no owner. Rejection at the existing main admission guard preserves
 main and WAL bytes and leaves a previously absent sidecar absent. A failure
 during creation or subsequent recovery may leave external effects.
+
+An admitted main file holds a nonblocking exclusive native handle lock.
+After opening or creating the WAL, its handle must also obtain that lock
+before namespace binding, size inspection, cleanup or recovery. A sidecar
+alias to an already owned native file returns `busy` with no new writable
+owner. Failed admission releases the provisional main and WAL handles. A
+healthy owner retains both locks until destruction. The ordinary directory
+and identity guards still govern reopening an unowned WAL.
 
 ## Descriptors and bounds
 

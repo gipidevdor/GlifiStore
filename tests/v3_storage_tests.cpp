@@ -413,6 +413,30 @@ void namespace_and_exclusive_open(const Scratch& scratch, const RecoveryFixture&
     expect_pair(exclusive, base, {});
 }
 
+void exclusive_wal_open(const Scratch& scratch) {
+    const auto first_path = scratch.path("primary-wal-owner-v3");
+    const auto second_path = scratch.path("aliased-wal-owner-v3");
+    auto first = take(v3::File::create(first_path, {31, 41}));
+    take(v3::File::create(second_path, {59, 26})).reset();
+    const auto first_main = read_file(first_path);
+    const auto second_main = read_file(second_path);
+    require(std::filesystem::remove(wal_path(second_path)), "remove owned WAL fixture");
+    std::filesystem::create_hard_link(wal_path(first_path), wal_path(second_path));
+
+    const auto contender = v3::File::open(second_path);
+    require(!contender && contender.error().code == ErrorCode::busy,
+            "a second main must not admit a WAL owned through an alias");
+    expect_pair(first_path, first_main, {});
+    expect_pair(second_path, second_main, {});
+    first.reset();
+    const auto next = take(v3::File::open(second_path));
+    require(take(next->anchor()).identity == v3::Identity{59, 26},
+            "released WAL is available to the contending owner");
+    expect_pair(first_path, first_main, {});
+    expect_pair(second_path, second_main, {});
+    std::cout << "V3 WAL ownership admission preserves a shared empty sidecar\n";
+}
+
 void recover_prefix_and_replay(const Scratch& scratch, const RecoveryFixture& fixture) {
     const auto base = fixture.base_main();
     const auto target = fixture.target_main();
@@ -715,6 +739,7 @@ int main() {
         const RecoveryFixture fixture;
         create_commit_and_lazy_fault_in(scratch, fixture);
         namespace_and_exclusive_open(scratch, fixture);
+        exclusive_wal_open(scratch);
         recover_prefix_and_replay(scratch, fixture);
         rejected_archives_preserve_files(scratch, fixture);
 #ifdef GLIFISTORE_VFS_FAULT_TESTING

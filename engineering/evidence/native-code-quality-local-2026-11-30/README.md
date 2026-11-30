@@ -27,7 +27,7 @@ Each sample processes 1,024 frames and compares every checksum against its
 reference value. The selected route won all 63 pairs. Disassembly shows
 `crc32cx` and `crc32cb`. These timings cover the ordered checksum computation.
 The fixtures do not transfer pages or synchronize files.
-[Paired observations](ordered-wal-crc.csv) · [Summary](performance-summary.json) · [Disassembly](crc-assembly.log)
+[Paired observations](https://github.com/gipidevdor/GlifiStore/blob/0d7c5285f4c79ed12c1c2216e08e3dd48d54d3a6/engineering/evidence/native-code-quality-local-2026-11-30/ordered-wal-crc.csv) · [Summary](https://github.com/gipidevdor/GlifiStore/blob/0d7c5285f4c79ed12c1c2216e08e3dd48d54d3a6/engineering/evidence/native-code-quality-local-2026-11-30/performance-summary.json) · [Disassembly](crc-assembly.log)
 
 ## Publication
 
@@ -36,7 +36,7 @@ native probe ran nine fresh paired processes per route. Each process timed
 400,000 prepare-and-publish cycles, verified the final generation and checked
 that no retired nodes remained. The median fell from 292.5 to 192.9 ns per
 cycle. All nine pairs favored the optimized route. The probe has a single
-publisher and no concurrent readers. [Paired observations](publication.csv) · [Probe](publication-probe.cpp)
+publisher and no concurrent readers. [Paired observations](https://github.com/gipidevdor/GlifiStore/blob/0d7c5285f4c79ed12c1c2216e08e3dd48d54d3a6/engineering/evidence/native-code-quality-local-2026-11-30/publication.csv) · [Probe](publication-probe.cpp)
 
 ## SQL shape diagnostics
 
@@ -54,7 +54,7 @@ checked all 20,000 cells of the admitted projection or the exact error of a
 from 226.7 to 25.6 ms and the process peak from 133,660,672 to 61,718,528 bytes.
 The rejected query moved from 546.7 to 0.397 ms. These observations include
 sanitizer overhead. Peak memory includes fixture preparation.
-[Diagnostic observations and build procedure](sql-shape-native.log) · [Probe](sql-shape-probe.cpp)
+[Diagnostic observations and build procedure](https://github.com/gipidevdor/GlifiStore/blob/0d7c5285f4c79ed12c1c2216e08e3dd48d54d3a6/engineering/evidence/native-code-quality-local-2026-11-30/sql-shape-native.log) · [Probe](sql-shape-probe.cpp)
 
 ## Storage and parameter regressions
 
@@ -72,7 +72,7 @@ includes recovery transfers and synchronization.
 
 The final route won all nine alternating-order pairs for each size. These
 fixtures time the v3 file owner independently of SQL. All 36 runs reproduced
-the exact target bytes. [Paired observations](recovery-paired.csv) · [Probe](recovery-probe.cpp) · [Build and baseline reconstruction](recovery-build-commands.txt)
+the exact target bytes. [Paired observations](https://github.com/gipidevdor/GlifiStore/blob/0d7c5285f4c79ed12c1c2216e08e3dd48d54d3a6/engineering/evidence/native-code-quality-local-2026-11-30/recovery-paired.csv) · [Probe](recovery-probe.cpp) · [Build and baseline reconstruction](recovery-build-commands.txt)
 
 The v2 file owner now binds the WAL parent directory before replay or writable
 admission, including on retry against an existing empty sidecar. Returned

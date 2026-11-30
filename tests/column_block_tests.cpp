@@ -174,8 +174,8 @@ void maximum_block_and_admission() {
 
 void unaligned_exact_extent_at_word_boundaries() {
     constexpr auto sign_bit = std::uint64_t{1} << 63;
-    constexpr std::array counts{2U,  3U,   4U,   5U,   6U,   7U,   8U,   9U,   63U, 64U,
-                                65U, 127U, 128U, 129U, 191U, 192U, 193U, 255U, 256U};
+    constexpr std::array counts{2U,  3U,  4U,  5U,  6U,   7U,   8U,   9U,   15U,  16U,  17U,  31U, 32U,
+                                33U, 63U, 64U, 65U, 127U, 128U, 129U, 191U, 192U, 193U, 255U, 256U};
     for (unsigned width = 0; width <= 64; ++width) {
         const auto mask = std::numeric_limits<std::uint64_t>::max() >> (width == 0 ? 0 : 64 - width);
         for (const auto count : counts) {
@@ -218,6 +218,10 @@ void unaligned_exact_extent_at_word_boundaries() {
                 if (width == 1) {
                     require(view.select_inclusive(kMin, kMin) == zeroes,
                             "single-bit complement preserves NULLs and padding at exact extent");
+                }
+                if (width == 8 || width == 16 || width == 32 || width == 64) {
+                    const std::array boundaries{kMin, kMin + 1, values[1] - 1, values[1], kMax};
+                    compare_scalar(view, input, bits, boundaries);
                 }
             }
         }

@@ -573,6 +573,9 @@ SnapshotFile::~SnapshotFile() = default;
         if (!wal_created) {
             return std::unexpected(wal_created.error());
         }
+        if (auto locked = impl->wal.lock(); !locked) {
+            return std::unexpected(std::move(locked.error()));
+        }
         if (*wal_created) {
             if (auto synced = impl->wal.sync(); !synced) {
                 return std::unexpected(synced.error());

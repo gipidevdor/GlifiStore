@@ -22,15 +22,21 @@ namespace detail {
 struct DatabaseState;
 struct TransactionState;
 
+inline constexpr std::size_t kMaxTextParameterBytes = 1024 * 1024;
+
 [[nodiscard]] inline Result<Value> parameter(Value value) {
     return value;
 }
 
-[[nodiscard]] inline Result<Value> parameter(std::string_view value) {
-    if (value.size() > 1024 * 1024) {
+template <typename T>
+    requires std::convertible_to<T, std::string_view> && (!std::same_as<std::decay_t<T>, char*>) &&
+             (!std::same_as<std::decay_t<T>, const char*>)
+[[nodiscard]] Result<Value> parameter(T&& value) {
+    const auto text = static_cast<std::string_view>(std::forward<T>(value));
+    if (text.size() > kMaxTextParameterBytes) {
         return std::unexpected(Error{ErrorCode::limit, "text parameter exceeds 1 MiB"});
     }
-    return Value(std::string(value));
+    return Value(std::string(text));
 }
 
 [[nodiscard]] inline Result<Value> parameter(const char* value) {
@@ -38,14 +44,14 @@ struct TransactionState;
         return Value{};
     }
     std::size_t bytes = 0;
-    while (bytes <= 1024 * 1024 && value[bytes] != '\0') {
+    while (bytes <= kMaxTextParameterBytes && value[bytes] != '\0') {
         ++bytes;
     }
     return parameter(std::string_view(value, bytes));
 }
 
-[[nodiscard]] inline Result<Value> parameter(std::string value) {
-    if (value.size() > 1024 * 1024) {
+[[nodiscard]] inline Result<Value> parameter(std::string&& value) {
+    if (value.size() > kMaxTextParameterBytes) {
         return std::unexpected(Error{ErrorCode::limit, "text parameter exceeds 1 MiB"});
     }
     return Value(std::move(value));
@@ -103,14 +109,14 @@ template <Parameter... Args> [[nodiscard]] Result<std::vector<Value>> parameters
         }
         auto value = parameter(std::forward<decltype(argument)>(argument));
         if (!value) {
-            error = value.error();
+            error = std::move(value.error());
             return;
         }
         result.push_back(std::move(*value));
     };
     (append(std::forward<Args>(args)), ...);
     if (error) {
-        return std::unexpected(*error);
+        return std::unexpected(std::move(*error));
     }
     return result;
 }
@@ -145,7 +151,7 @@ class Transaction {
     [[nodiscard]] Result<QueryResult> execute(std::string_view sql, Args&&... args) {
         auto parameters = detail::parameters(std::forward<Args>(args)...);
         if (!parameters) {
-            return std::unexpected(parameters.error());
+            return std::unexpected(std::move(parameters.error()));
         }
         return execute(sql, std::span<const Value>(*parameters));
     }
@@ -180,7 +186,7 @@ class Database {
     [[nodiscard]] Result<QueryResult> execute(std::string_view sql, Args&&... args) const {
         auto parameters = detail::parameters(std::forward<Args>(args)...);
         if (!parameters) {
-            return std::unexpected(parameters.error());
+            return std::unexpected(std::move(parameters.error()));
         }
         return execute(sql, std::span<const Value>(*parameters));
     }

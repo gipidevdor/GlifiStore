@@ -88,6 +88,14 @@ interruption and durability across writes are outside this model.
 
 ## Refinement and evidence
 
+Once the slot directory and packed record suffix are admitted, validation
+checks exactly the intervening free extent with the shared storage
+zero-padding adapter. The selected backend may reduce full vector groups
+before testing their accumulated value. Each in-range byte contributes to
+the result, short tails stay within the free extent, and empty ranges
+succeed. Any nonzero byte returns the existing corruption outcome. This
+check does not inspect record bytes or start a mutation.
+
 Native checks cover exact byte goldens, malformed directory and packing,
 1,200 deterministic insert/replace/erase operations with an independent
 ordinal oracle, all four page sizes, capacity exhaustion, full-page alias

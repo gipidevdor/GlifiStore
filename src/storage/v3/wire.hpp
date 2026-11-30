@@ -117,6 +117,9 @@ struct WalFooter {
 [[nodiscard]] Result<WalHeaderImage> encode_wal_header(const WalHeader& header);
 [[nodiscard]] Result<WalHeader> decode_wal_header(std::span<const std::byte> bytes);
 [[nodiscard]] Result<WalFrameImage> encode_wal_frame(std::span<const std::byte> image, const Anchor& target);
+/// The synchronous writer already validated this immutable image and its target reference.
+[[nodiscard]] WalFrameImage encode_prepared_wal_frame(std::span<const std::byte, kPageBytes> image,
+                                                      PageRef ref) noexcept;
 [[nodiscard]] Result<PageHeader> decode_wal_frame(std::span<const std::byte> bytes, const Anchor& target);
 [[nodiscard]] Result<WalFooterImage> encode_wal_footer(const WalFooter& footer);
 [[nodiscard]] Result<WalFooter> decode_wal_footer(std::span<const std::byte> bytes);

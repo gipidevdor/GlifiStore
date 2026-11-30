@@ -222,13 +222,14 @@ distinct from the deterministic old/target outcomes of a valid interruption.
 Native process cuts and injected returned errors require their own campaign.
 Physical persistence qualification remains separate.
 
-If the WAL is absent, a writable owner creates it exclusively, synchronizes
-the file and its parent directory, and binds that handle before allowing any
-commit to arm. If an earlier open left an empty name, verify the same binding
-and synchronize its directory entry before arming. A failure denies writable
-admission and leaves main unchanged. Keep this WAL name and file throughout
-the owner lifetime. Ordinary retirement truncates it to zero and synchronizes
-it under the existing handle.
+An existing WAL obtains a nonblocking exclusive handle lock before inspection.
+If the WAL is absent, a writable owner creates and locks it exclusively,
+synchronizes the file and its parent directory, and binds that handle before
+allowing any commit to arm. If an earlier open left an empty name, verify the
+same binding and synchronize its directory entry before arming. A failure
+denies writable admission and leaves main unchanged. Keep this WAL name and
+both native locks throughout the owner lifetime. Ordinary retirement truncates
+it to zero and synchronizes it under the existing handle. [ADR 0027](../adr/0027-exclusive-wal-handles.md)
 
 ## Compatibility and cutover
 
