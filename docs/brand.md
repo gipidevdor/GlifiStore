@@ -1,6 +1,6 @@
 # GlifiStore identity
 
-GlifiStore is an Apple-only embedded database prototype. The visual identity uses a continuous frame and separate inner planes.
+GlifiStore is an Apple-only embedded database prototype. The dimensional hero and native icon use a continuous frame and separate inner planes.
 The open enclosure suggests a G and the fold of a book without drawing a literal
 library. Three inner planes remain distinct while sharing one foundation.
 
@@ -20,20 +20,26 @@ support. The project does not use Apple logos or imply Apple affiliation.
 
 ## Mark and image
 
-One continuous cobalt frame encloses three clear inner planes. The frame carries
+In the dimensional artwork, one continuous cobalt frame encloses three clear inner planes. The frame carries
 the GlifiStore initial and an open-book suggestion in one form. The inner planes
 express different data representations; their shared base expresses one catalog
 and one transaction authority. This is a conceptual identity, not a diagram of
 physical file layout.
 
-The native icon and flat identity share the same frame and plane geometry.
-At small sizes, keep the opening clear and the planes separated. Do not add
-literal book spines, miniature SQL, database cylinders, or another enclosing
-app-icon shape to the mark. Dimensional material belongs in the native icon and
-hero; the flat identity retains simple fills.
+The flat mark used beside the name is a monochrome G with one uniform stroke,
+a wide counter and squared terminals. It has no internal planes, shading or
+app-icon enclosure. Align its optical height with the name and leave clear space
+between symbol and lettering. Check the mark at 16, 24 and 32 pixels. The embedded wordmark follows its document color scheme; fixed light site
+surfaces use the graphite glyph. An explicit light-on-dark source is also available.
+
+The native icon and hero retain their dimensional frame and planes. The initial
+and open contour connect them to the flat mark; their geometry is deliberately
+different. Do not miniaturize the dimensional artwork inside the wordmark.
 
 - [Mark](assets/glifistore-mark.svg): compact vector for navigation and source use.
-- [Wordmark](assets/glifistore-wordmark.svg): mark and name, with system typography.
+- [Wordmark](assets/glifistore-wordmark.svg): graphite mark and name on light surfaces.
+- [Dark wordmark](assets/glifistore-wordmark-dark.svg): light mark and name on dark surfaces.
+- [Favicon](assets/glifistore-favicon.svg): monochrome glyph with system-theme contrast.
 - [Social composition](assets/glifistore-social.svg): 1200 × 630 vector source.
 - [One Gesture hero](assets/one-gesture-hero.png): dimensional concept image.
 
@@ -47,9 +53,9 @@ is labelled with current and planned scope.
 
 | Role | Value | Use |
 | --- | --- | --- |
-| Graphite | `#17191c` | Primary type and dark surfaces |
+| Graphite | `#17191c` | Primary type, flat mark and dark surfaces |
 | Cool white | `#f5f6f8` | Main page and social background |
-| Cobalt | `#1459e5` | The continuous gesture and the single accent color |
+| Cobalt | `#1459e5` | Dimensional hero and native app icon |
 | Secondary text | `#6f7174` | Supporting copy on light surfaces |
 | Rule | `#d8dce2` | Quiet structural dividers |
 

@@ -1,4 +1,4 @@
-# <img src="docs/assets/glifistore-wordmark.svg" width="280" alt="GlifiStore">
+# <img src="docs/assets/glifistore-wordmark.svg?v=flat-g" width="280" alt="GlifiStore">
 
 Embedded relational database for macOS, implemented in C++23.
 
