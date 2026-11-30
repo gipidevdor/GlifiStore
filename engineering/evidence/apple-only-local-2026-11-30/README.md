@@ -44,7 +44,7 @@ scheduler winner. They support measuring work granularity before changing defaul
 Raw exploratory observations are archived in the implementation revision, rather
 than becoming another accepted benchmark campaign in the active checkout. The
 current two-campaign registry remains authoritative for accepted raw performance
-results. See the later immutable archive link when this record is finalized.
+results. [Immutable exploratory observations](https://github.com/gipidevdor/GlifiStore/blob/1a423a0f35f94c75dbdcbbe9fcac914173e08547/engineering/evidence/apple-only-local-2026-11-30/scheduling-exploratory.csv).
 
 ## Limits
 
@@ -52,3 +52,18 @@ Native local Apple-silicon evidence only. No new release or assurance gate is cl
 No physical-power-loss, exhaustive allocation/error/interleaving or platform-wide
 performance qualification follows. Historical evidence retains its original source
 identity. Source manifests identify the exact tested bytes after integration.
+
+## Integration and presentation
+
+Integrated onto ac31675, preserving the concurrent native SQL/storage work. The
+source manifest seals the delivered code and presentation bytes. The conceptual
+hero uses the original One Gesture artwork; the layered icon project was decoded
+and exported by Apple ictool 27.2 (143) into seven 1024px appearances and three
+32px previews. SVG source, native document, ZIP, checksums and exact verification
+records are under design/icon-composer. Interactive editing was unavailable while
+the Mac was locked; native decoder/export and visual preview checks completed.
+
+The static product page was inspected in the browser at its ordinary viewport
+and a 390px mobile layout, with loaded hero/mark assets and no horizontal document
+overflow. Keyboard focus, reduced motion, image alternatives and local/API/download
+links were checked. The public API remains generated from current C++ headers.

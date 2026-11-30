@@ -47,5 +47,7 @@ endif()
 configure_file("${ROOT}/site/index.html" "${PAGES_OUTPUT}/index.html" @ONLY)
 configure_file("${ROOT}/site/site.css" "${PAGES_OUTPUT}/site.css" COPYONLY)
 file(COPY "${ROOT}/docs/assets/" DESTINATION "${PAGES_OUTPUT}/assets")
+file(COPY "${ROOT}/design/icon-composer/GlifiStore-Icon-Composer.zip"
+    DESTINATION "${PAGES_OUTPUT}/assets")
 file(WRITE "${PAGES_OUTPUT}/.nojekyll" "")
 message(STATUS "Apple product site and public C++ API generated in ${PAGES_OUTPUT}")
