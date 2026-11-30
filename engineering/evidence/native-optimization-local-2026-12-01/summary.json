@@ -1,0 +1,670 @@
+{
+  "isolated_process_rss": {
+    "file-100000": {
+      "baseline": {
+        "rss_bytes": {
+          "max": 13746176,
+          "median": 13713408,
+          "min": 13664256,
+          "n": 9
+        }
+      },
+      "candidate": {
+        "rss_bytes": {
+          "max": 13729792,
+          "median": 13713408,
+          "min": 13664256,
+          "n": 9
+        }
+      }
+    },
+    "file-50000": {
+      "baseline": {
+        "rss_bytes": {
+          "max": 8323072,
+          "median": 8290304,
+          "min": 8224768,
+          "n": 9
+        }
+      },
+      "candidate": {
+        "rss_bytes": {
+          "max": 8323072,
+          "median": 8290304,
+          "min": 8224768,
+          "n": 9
+        }
+      }
+    },
+    "memory-100000": {
+      "baseline": {
+        "rss_bytes": {
+          "max": 11714560,
+          "median": 11681792,
+          "min": 11649024,
+          "n": 9
+        }
+      },
+      "candidate": {
+        "rss_bytes": {
+          "max": 11730944,
+          "median": 11681792,
+          "min": 11649024,
+          "n": 9
+        }
+      }
+    },
+    "memory-50000": {
+      "baseline": {
+        "rss_bytes": {
+          "max": 7208960,
+          "median": 7159808,
+          "min": 7110656,
+          "n": 9
+        }
+      },
+      "candidate": {
+        "rss_bytes": {
+          "max": 7192576,
+          "median": 7176192,
+          "min": 7143424,
+          "n": 9
+        }
+      }
+    }
+  },
+  "sql": {
+    "append-control-memory-100000": {
+      "candidate": {
+        "glifistore": {
+          "aggregate_ns": {
+            "max": 97417,
+            "median": 83625,
+            "min": 72333,
+            "n": 27
+          },
+          "bulk_insert_ns": {
+            "max": 24221167,
+            "median": 22797333,
+            "min": 20784875,
+            "n": 27
+          }
+        },
+        "sqlite": {
+          "aggregate_ns": {
+            "max": 4703208,
+            "median": 4461333,
+            "min": 4331291,
+            "n": 27
+          },
+          "bulk_insert_ns": {
+            "max": 27399000,
+            "median": 26831958,
+            "min": 26521125,
+            "n": 27
+          }
+        }
+      },
+      "control": {
+        "glifistore": {
+          "aggregate_ns": {
+            "max": 115667,
+            "median": 93083,
+            "min": 80708,
+            "n": 27
+          },
+          "bulk_insert_ns": {
+            "max": 34440708,
+            "median": 30696208,
+            "min": 29816292,
+            "n": 27
+          }
+        },
+        "sqlite": {
+          "aggregate_ns": {
+            "max": 4648916,
+            "median": 4560958,
+            "min": 4430333,
+            "n": 27
+          },
+          "bulk_insert_ns": {
+            "max": 27995708,
+            "median": 27022291,
+            "min": 26598708,
+            "n": 27
+          }
+        }
+      }
+    },
+    "bulk-file-100000": {
+      "baseline": {
+        "glifistore": {
+          "aggregate_ns": {
+            "max": 133292,
+            "median": 88000,
+            "min": 79416,
+            "n": 27
+          },
+          "bulk_insert_ns": {
+            "max": 71002125,
+            "median": 67919708,
+            "min": 64949375,
+            "n": 27
+          }
+        },
+        "sqlite": {
+          "aggregate_ns": {
+            "max": 4719667,
+            "median": 4520250,
+            "min": 4426167,
+            "n": 27
+          },
+          "bulk_insert_ns": {
+            "max": 47064625,
+            "median": 46879125,
+            "min": 44996958,
+            "n": 27
+          }
+        }
+      },
+      "candidate": {
+        "glifistore": {
+          "aggregate_ns": {
+            "max": 138875,
+            "median": 92041,
+            "min": 77125,
+            "n": 27
+          },
+          "bulk_insert_ns": {
+            "max": 41931333,
+            "median": 39938083,
+            "min": 38757750,
+            "n": 27
+          }
+        },
+        "sqlite": {
+          "aggregate_ns": {
+            "max": 4700917,
+            "median": 4536958,
+            "min": 4402416,
+            "n": 27
+          },
+          "bulk_insert_ns": {
+            "max": 49988000,
+            "median": 46845458,
+            "min": 43107916,
+            "n": 27
+          }
+        }
+      }
+    },
+    "bulk-file-50000": {
+      "baseline": {
+        "glifistore": {
+          "aggregate_ns": {
+            "max": 68250,
+            "median": 44333,
+            "min": 40792,
+            "n": 27
+          },
+          "bulk_insert_ns": {
+            "max": 44871250,
+            "median": 40940542,
+            "min": 40876125,
+            "n": 27
+          }
+        },
+        "sqlite": {
+          "aggregate_ns": {
+            "max": 2341666,
+            "median": 2273833,
+            "min": 2223000,
+            "n": 27
+          },
+          "bulk_insert_ns": {
+            "max": 34860125,
+            "median": 28924791,
+            "min": 26907833,
+            "n": 27
+          }
+        }
+      },
+      "candidate": {
+        "glifistore": {
+          "aggregate_ns": {
+            "max": 62333,
+            "median": 44916,
+            "min": 40459,
+            "n": 27
+          },
+          "bulk_insert_ns": {
+            "max": 27940083,
+            "median": 26935334,
+            "min": 25880083,
+            "n": 27
+          }
+        },
+        "sqlite": {
+          "aggregate_ns": {
+            "max": 2321958,
+            "median": 2263208,
+            "min": 2216959,
+            "n": 27
+          },
+          "bulk_insert_ns": {
+            "max": 29987375,
+            "median": 28920917,
+            "min": 26920833,
+            "n": 27
+          }
+        }
+      }
+    },
+    "bulk-memory-1000": {
+      "baseline": {
+        "glifistore": {
+          "aggregate_ns": {
+            "max": 17875,
+            "median": 4541,
+            "min": 3417,
+            "n": 27
+          },
+          "bulk_insert_ns": {
+            "max": 580583,
+            "median": 496667,
+            "min": 490500,
+            "n": 27
+          }
+        },
+        "sqlite": {
+          "aggregate_ns": {
+            "max": 69417,
+            "median": 51083,
+            "min": 49208,
+            "n": 27
+          },
+          "bulk_insert_ns": {
+            "max": 323834,
+            "median": 268916,
+            "min": 262791,
+            "n": 27
+          }
+        }
+      },
+      "candidate": {
+        "glifistore": {
+          "aggregate_ns": {
+            "max": 24917,
+            "median": 4042,
+            "min": 2917,
+            "n": 27
+          },
+          "bulk_insert_ns": {
+            "max": 440084,
+            "median": 242167,
+            "min": 222208,
+            "n": 27
+          }
+        },
+        "sqlite": {
+          "aggregate_ns": {
+            "max": 86291,
+            "median": 52416,
+            "min": 47583,
+            "n": 27
+          },
+          "bulk_insert_ns": {
+            "max": 404250,
+            "median": 271875,
+            "min": 256375,
+            "n": 27
+          }
+        }
+      }
+    },
+    "bulk-memory-100000": {
+      "baseline": {
+        "glifistore": {
+          "aggregate_ns": {
+            "max": 110542,
+            "median": 84584,
+            "min": 72041,
+            "n": 27
+          },
+          "bulk_insert_ns": {
+            "max": 51155959,
+            "median": 47819834,
+            "min": 47249958,
+            "n": 27
+          }
+        },
+        "sqlite": {
+          "aggregate_ns": {
+            "max": 4635041,
+            "median": 4501000,
+            "min": 4413375,
+            "n": 27
+          },
+          "bulk_insert_ns": {
+            "max": 27859625,
+            "median": 26859333,
+            "min": 26097292,
+            "n": 27
+          }
+        }
+      },
+      "candidate": {
+        "glifistore": {
+          "aggregate_ns": {
+            "max": 104500,
+            "median": 86334,
+            "min": 73916,
+            "n": 27
+          },
+          "bulk_insert_ns": {
+            "max": 22047250,
+            "median": 21218125,
+            "min": 20609125,
+            "n": 27
+          }
+        },
+        "sqlite": {
+          "aggregate_ns": {
+            "max": 4576958,
+            "median": 4499875,
+            "min": 4314375,
+            "n": 27
+          },
+          "bulk_insert_ns": {
+            "max": 27864458,
+            "median": 26553917,
+            "min": 25999042,
+            "n": 27
+          }
+        }
+      }
+    },
+    "bulk-memory-50000": {
+      "baseline": {
+        "glifistore": {
+          "aggregate_ns": {
+            "max": 57416,
+            "median": 42584,
+            "min": 38459,
+            "n": 27
+          },
+          "bulk_insert_ns": {
+            "max": 24470584,
+            "median": 23985416,
+            "min": 23456167,
+            "n": 27
+          }
+        },
+        "sqlite": {
+          "aggregate_ns": {
+            "max": 2360417,
+            "median": 2227166,
+            "min": 2168834,
+            "n": 27
+          },
+          "bulk_insert_ns": {
+            "max": 13736958,
+            "median": 13208292,
+            "min": 13006833,
+            "n": 27
+          }
+        }
+      },
+      "candidate": {
+        "glifistore": {
+          "aggregate_ns": {
+            "max": 57833,
+            "median": 43667,
+            "min": 38250,
+            "n": 27
+          },
+          "bulk_insert_ns": {
+            "max": 10826167,
+            "median": 10344417,
+            "min": 10133833,
+            "n": 27
+          }
+        },
+        "sqlite": {
+          "aggregate_ns": {
+            "max": 2305750,
+            "median": 2210042,
+            "min": 2162791,
+            "n": 27
+          },
+          "bulk_insert_ns": {
+            "max": 13527000,
+            "median": 13071292,
+            "min": 12944875,
+            "n": 27
+          }
+        }
+      }
+    },
+    "point-file-50000": {
+      "baseline": {
+        "glifistore": {
+          "point_commit_and_checkpoint_ns": {
+            "max": 16075542,
+            "median": 14997687.5,
+            "min": 14837000,
+            "n": 18
+          },
+          "point_commit_ns": {
+            "max": 16075542,
+            "median": 14997687.5,
+            "min": 14837000,
+            "n": 18
+          },
+          "point_prepare_ns": {
+            "max": 17250,
+            "median": 8666.5,
+            "min": 5292,
+            "n": 18
+          },
+          "point_total_ns": {
+            "max": 16082333,
+            "median": 15006645.5,
+            "min": 14846625,
+            "n": 18
+          }
+        },
+        "sqlite": {
+          "point_commit_and_checkpoint_ns": {
+            "max": 11286375,
+            "median": 11039937.5,
+            "min": 11000917,
+            "n": 18
+          },
+          "point_commit_ns": {
+            "max": 7970625,
+            "median": 7931458.5,
+            "min": 7897792,
+            "n": 18
+          },
+          "point_prepare_ns": {
+            "max": 16875,
+            "median": 8708.5,
+            "min": 7041,
+            "n": 18
+          },
+          "point_total_ns": {
+            "max": 11297125,
+            "median": 11051770.0,
+            "min": 11010834,
+            "n": 18
+          }
+        }
+      },
+      "candidate": {
+        "glifistore": {
+          "point_commit_and_checkpoint_ns": {
+            "max": 15026417,
+            "median": 14991208.5,
+            "min": 13923375,
+            "n": 18
+          },
+          "point_commit_ns": {
+            "max": 15026417,
+            "median": 14991208.5,
+            "min": 13923375,
+            "n": 18
+          },
+          "point_prepare_ns": {
+            "max": 13667,
+            "median": 8041.5,
+            "min": 4792,
+            "n": 18
+          },
+          "point_total_ns": {
+            "max": 15032958,
+            "median": 15001979.5,
+            "min": 13933542,
+            "n": 18
+          }
+        },
+        "sqlite": {
+          "point_commit_and_checkpoint_ns": {
+            "max": 16001332,
+            "median": 11054291.5,
+            "min": 10837250,
+            "n": 18
+          },
+          "point_commit_ns": {
+            "max": 8014709,
+            "median": 7942208.5,
+            "min": 7765000,
+            "n": 18
+          },
+          "point_prepare_ns": {
+            "max": 12917,
+            "median": 9666.5,
+            "min": 7667,
+            "n": 18
+          },
+          "point_total_ns": {
+            "max": 16009624,
+            "median": 11063354.0,
+            "min": 10847666,
+            "n": 18
+          }
+        }
+      }
+    },
+    "point-memory-50000": {
+      "baseline": {
+        "glifistore": {
+          "point_commit_and_checkpoint_ns": {
+            "max": 3000,
+            "median": 1083,
+            "min": 958,
+            "n": 27
+          },
+          "point_commit_ns": {
+            "max": 3000,
+            "median": 1083,
+            "min": 958,
+            "n": 27
+          },
+          "point_prepare_ns": {
+            "max": 12292,
+            "median": 3875,
+            "min": 2166,
+            "n": 27
+          },
+          "point_total_ns": {
+            "max": 13292,
+            "median": 5000,
+            "min": 3166,
+            "n": 27
+          }
+        },
+        "sqlite": {
+          "point_commit_and_checkpoint_ns": {
+            "max": 958,
+            "median": 709,
+            "min": 625,
+            "n": 27
+          },
+          "point_commit_ns": {
+            "max": 958,
+            "median": 709,
+            "min": 625,
+            "n": 27
+          },
+          "point_prepare_ns": {
+            "max": 8708,
+            "median": 3416,
+            "min": 2875,
+            "n": 27
+          },
+          "point_total_ns": {
+            "max": 9666,
+            "median": 4084,
+            "min": 3541,
+            "n": 27
+          }
+        }
+      },
+      "candidate": {
+        "glifistore": {
+          "point_commit_and_checkpoint_ns": {
+            "max": 3250,
+            "median": 1084,
+            "min": 916,
+            "n": 27
+          },
+          "point_commit_ns": {
+            "max": 3250,
+            "median": 1084,
+            "min": 916,
+            "n": 27
+          },
+          "point_prepare_ns": {
+            "max": 12291,
+            "median": 4583,
+            "min": 2375,
+            "n": 27
+          },
+          "point_total_ns": {
+            "max": 13750,
+            "median": 5749,
+            "min": 3291,
+            "n": 27
+          }
+        },
+        "sqlite": {
+          "point_commit_and_checkpoint_ns": {
+            "max": 1167,
+            "median": 709,
+            "min": 666,
+            "n": 27
+          },
+          "point_commit_ns": {
+            "max": 1167,
+            "median": 709,
+            "min": 666,
+            "n": 27
+          },
+          "point_prepare_ns": {
+            "max": 9417,
+            "median": 4209,
+            "min": 3000,
+            "n": 27
+          },
+          "point_total_ns": {
+            "max": 10584,
+            "median": 4917,
+            "min": 3666,
+            "n": 27
+          }
+        }
+      }
+    }
+  }
+}

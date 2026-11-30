@@ -1,0 +1,9 @@
+Nine alternating process pairs per phase and workload. Median ns per operation.
+tokens update         263.06     114.32 -56.54%
+parse  update         739.19     596.98 -19.24%
+tokens predicates     922.96     325.85 -64.69%
+parse  predicates    3009.12    2425.41 -19.40%
+tokens comments       350.50     144.64 -58.73%
+parse  comments       852.33     628.76 -26.23%
+tokens batch        32585.67    4988.22 -84.69%
+parse  batch        54016.93   26100.26 -51.68%

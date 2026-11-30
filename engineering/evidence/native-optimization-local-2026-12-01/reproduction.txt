@@ -1,0 +1,23 @@
+Use a scratch checkout rooted at 4b20a3be1ef261df8da2787de67ec0ed3a6a5626.
+Build the baseline first, then select 4d6d87b5a8ca034d0adf60ba7dffb28e202d13b3
+in that scratch checkout and verify SOURCE_SHA256SUMS. Use
+native Ninja, the installed pinned CLANG_FORMAT and the same reference
+headers/library. Configure again after selecting the candidate.
+
+cmake -S SOURCE -B BUILD -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_EXPORT_COMPILE_COMMANDS=ON -DGLIFISTORE_SQLITE_REFERENCE=ON -DGLIFISTORE_SQLITE_COMPARISON=ON -DSQLite3_INCLUDE_DIR=/opt/homebrew/opt/sqlite/include -DSQLite3_LIBRARY=/opt/homebrew/opt/sqlite/lib/libsqlite3.dylib
+cmake --build BUILD --target glifistore_sqlite_comparison --parallel 6
+
+Save the baseline comparison executable, four GlifiStore static archives
+and compile database before selecting the candidate. After rebuilding,
+compile the control and both isolated process RSS adapters. Use an existing
+empty APFS scratch directory and fresh output paths. Execute phases serially.
+
+python3 build-append-control.py BUILD CONTROL
+python3 build-adapter.py BUILD single-backend.cpp BASELINE_RSS --archives BASELINE_ARCHIVES
+python3 build-adapter.py BUILD single-backend.cpp CANDIDATE_RSS
+python3 run.py BASELINE_COMPARATOR CONTROL/append-control BUILD/glifistore_sqlite_comparison SCRATCH raw
+python3 run-rss.py BASELINE_RSS CANDIDATE_RSS SCRATCH > rss.jsonl
+python3 summarize.py > summary.json
+
+The checked standalone measurements have reproduction files in lexer,
+crc and column. The lexer runner takes SOURCE as its first argument.

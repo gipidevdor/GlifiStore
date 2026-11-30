@@ -85,6 +85,7 @@ GlifiStore is an architectural prototype. Certification: none. DAL: unassigned.
 
 ## Evidence
 
+- **GFS-EVID-NATIVE-OPTIMIZATION-20261201** passed on macOS 27.2.1 (26B131) arm64, Apple M4, APFS, Apple Clang 21.0.0, C++23; [record](../engineering/evidence/native-optimization-local-2026-12-01/README.md).
 - **GFS-EVID-DELTA-DIRECTORY-20261130** passed on macOS 27.2.1 (26B131) arm64, Apple M4, Apple Clang 21.0.0, SDK 27.2, C++23; [record](../engineering/evidence/native-delta-directory-local-2026-11-30/README.md).
 - **GFS-EVID-SNAPSHOT-FOOTPRINT-20261130** passed on macOS 27.2.1 (26B131) arm64, Apple M4, Apple Clang 21.0.0, SDK 27.2, C++23; [record](../engineering/evidence/native-snapshot-footprint-local-2026-11-30/README.md).
 - **GFS-EVID-MEMORY-POINT-UPDATE-20261130** passed on macOS 27.2.1 (26B131) arm64, Apple M4, Apple Clang 21.0.0, SDK 27.2, C++23; [record](../engineering/evidence/memory-point-update-local-2026-11-30/README.md).

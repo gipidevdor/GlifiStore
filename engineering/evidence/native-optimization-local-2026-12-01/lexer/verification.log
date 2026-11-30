@@ -1,0 +1,4 @@
+optimized: 151107 equivalent inputs, both lexer modes
+asan-ubsan: 151107 equivalent inputs, both lexer modes
+optimized native SQL suite: SQL lexer, Pratt AST and generated grammar tests passed
+Removed 1756 KiB in build outputs.

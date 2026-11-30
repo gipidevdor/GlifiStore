@@ -1,0 +1,34 @@
+Nullable BIGINT block validation on Apple arm64
+Baseline 4b20a3be1ef261df8da2787de67ec0ed3a6a5626
+Candidate source hashes at measurement
+e67855f63601342369be00e03e87a20696c1ddbc076346f7c4bb2a77ef906a0d  src/storage/column/bigint_column_block.cpp
+89c19fd9869373ffb41c8a183cc2b7bfec80caeceb42e42726432c6674e6b00d  src/platform/byte_delta_selection.cpp
+c7a6f15450592a38afb22d91cc775afb0069ac329ab14defa26ba2ee0c1f6dc0  engineering/evidence/native-audit-cycle-local-2026-11-30/column-dense-probe.cpp
+ProductName:		macOS
+ProductVersion:		27.2.1
+BuildVersion:		26B131
+Apple clang version 21.0.0 (clang-2100.4.1.1)
+Target: arm64-apple-darwin27.2.0
+Thread model: posix
+InstalledDir: /Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin
+
+From a repository root and separate scratch directory:
+
+probe=engineering/evidence/native-audit-cycle-local-2026-11-30/column-dense-probe.cpp
+column=src/storage/column/bigint_column_block.cpp
+native=src/platform/byte_delta_selection.cpp
+git show "4b20a3b:$column" > "$scratch/column-baseline.cpp"
+for variant in baseline candidate; do
+  if [ "$variant" = baseline ]; then source_file="$scratch/column-baseline.cpp"; else source_file="$column"; fi
+  /usr/bin/clang++ -std=c++23 -O3 -DNDEBUG -Wall -Wextra -Wpedantic -Wconversion -Wshadow \
+    -Wold-style-cast -Werror -Iinclude -Isrc "$probe" "$source_file" "$native" -o "$scratch/$variant"
+done
+
+Run seven pairs with /usr/bin/time -l, alternating baseline-first and
+candidate-first. Each timed interval measures 4096 calls on a 3-, 17- or
+256-row dense or nullable block. The probe verifies every signed result
+against its input fixture and emits a canonical-byte digest placed outside
+the timed operation. Compare both digests and sample sums for the same
+case across all pairs. The process RSS records include executable startup,
+fixture generation and timed calls. No accelerator placement claims are
+supported by this portable codec microbenchmark.
