@@ -2,16 +2,21 @@
 
 Status: implemented experimental wire contract, with bounded local evidence.
 [ADR 0008](../adr/0008-incremental-page-wal.md),
-[ADR 0012](../adr/0012-current-snapshot-format-only.md) and the
+[ADR 0012](../adr/0012-current-snapshot-format-only.md),
+[ADR 0025](../adr/0025-v2-wal-namespace-admission.md) and the
 [operational model](models/incremental-page-wal.md) define the ordering,
 states and error outcomes. This is an experimental container, not the final HTAP
 layout or a qualified durability claim. The catalog payload codec is separately
-versioned. Names remain `database.gsdb` and `database.gsdb.wal`.
+versioned. The bounded [paged catalog](models/multipage-paged-commits.md) uses the
+v2 complete and same-extent commit paths. Names remain `database.gsdb` and
+`database.gsdb.wal`.
 
 The [original v2 campaign](../../engineering/evidence/page-wal-v2-local-2026-11-29/README.md)
 retains source `54b5bbdc78adc8ba04bdbf7135ca17991240a1f7`, tests and declared limits.
 The [current admission campaign](../../engineering/evidence/current-wal-only-local-2026-11-29/README.md)
 covers the change in ADR 0012.
+The first complete product targets [v3](storage-v3.md). V2 remains the executable
+baseline and the input protocol for the proposed offline importer.
 **[I]** describes the implemented codec/protocol; **[P]** universal refinement and
 physical durability qualification remain open.
 
@@ -36,6 +41,9 @@ Existing main admission requires an in-bounds physical extent and at least one
 valid v2 root. An existing main outside those bounds or without a valid v2 root
 returns `corruption` before reaching the WAL. This preserves main and existing WAL
 bytes and leaves a missing WAL absent. Only a newly created main is initialized.
+Opening the sidecar binds its parent directory before any replay writes or a
+usable owner is returned on a backend with the directory synchronization
+capability. This also covers a sidecar left present by an earlier failed open.
 
 ## Main file
 

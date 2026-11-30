@@ -1,3 +1,4 @@
+#include "catalog/paged_rows.hpp"
 #include "core/state.hpp"
 #include "glifistore/core/codec.hpp"
 
@@ -10,6 +11,7 @@
 #include <functional>
 #include <limits>
 #include <map>
+#include <mutex>
 #include <new>
 #include <optional>
 #include <set>
@@ -979,59 +981,109 @@ void copy_base_row(Row& row, const ColumnSegment& base, std::size_t index) {
     }
 }
 
+struct PagedSelectSource {
+    const CatalogState& catalog;
+    DatabaseState& database;
+};
+
+// An outer absence declines the route; a successful inner absence is a checked index miss.
+[[nodiscard]] std::optional<Result<std::optional<Row>>>
+try_paged_point(const PagedSelectSource& source, const Table& table, std::int64_t key) {
+    if (!source.catalog.paged_root || source.catalog.tables.size() != 1) {
+        return std::nullopt;
+    }
+    const std::unique_lock lock(source.database.commit_mutex, std::try_to_lock);
+    if (!lock || !source.database.file ||
+        source.database.current.current_for_writer().get() != &source.catalog ||
+        source.database.poisoned.load(std::memory_order_acquire)) {
+        return std::nullopt;
+    }
+    // Materialize the checked row while the file is serialized. No file/cache view escapes the lock.
+    return find_paged_bigint_row(*source.database.file,
+                                 {*source.catalog.paged_root, 1, source.catalog.generation}, table.columns,
+                                 key);
+}
+
 QueryResult select(const sql::Select& statement, const Table& table, std::span<const Value> parameters,
-                   std::size_t& parameter_count, DatabaseState* workers = nullptr) {
+                   std::size_t& parameter_count, DatabaseState* workers = nullptr,
+                   std::optional<PagedSelectSource> paged = std::nullopt) {
+    using Kind = sql::Expression::Kind;
+    std::size_t projection_count = 0;
+    bool oversized = false;
+    bool has_explicit_projection = false;
+    for (std::size_t index = 0; index < statement.projections.size(); ++index) {
+        const bool star = statement.projections[index]->kind == Kind::star;
+        if (star && !statement.aliases[index].empty()) {
+            fail("SELECT * cannot have an alias");
+        }
+        has_explicit_projection = has_explicit_projection || !star;
+        const auto width = star ? table.columns.size() : 1;
+        if (width <= kMaxColumns - projection_count) {
+            projection_count += width;
+        } else {
+            oversized = true;
+        }
+    }
+    if (oversized || projection_count == 0) {
+        fail("projection count exceeds limit", ErrorCode::limit);
+    }
+
     std::size_t work_budget = 10000000;
     // The retained table owns the names until all synchronous binding/evaluation contexts end.
     // Keep previously admitted narrow queries on their existing lookup/allocation path.
     ColumnBindings wide_columns;
     const ColumnBindings* bindings = nullptr;
-    if (table.columns.size() > 256) {
+    if (table.columns.size() > 256 &&
+        (has_explicit_projection || statement.where || !statement.group_by.empty())) {
         for (std::size_t column = 0; column < table.columns.size(); ++column) {
             wide_columns.emplace(table.columns[column].name, column);
         }
         bindings = &wide_columns;
     }
+
+    struct Projection {
+        const sql::Expr* expression = nullptr;
+        std::size_t column = 0;
+    };
+
     QueryResult result;
-    std::vector<sql::Expr> projections;
+    std::vector<Projection> projections;
+    projections.reserve(projection_count);
+    result.columns.reserve(projection_count);
     std::vector<std::string_view> projected_names;
     const bool streaming = statement.order_by.empty();
+    if (!streaming) {
+        projected_names.reserve(projection_count);
+    }
     for (std::size_t index = 0; index < statement.projections.size(); ++index) {
-        if (statement.projections[index]->kind == sql::Expression::Kind::star) {
-            if (!statement.aliases[index].empty()) {
-                fail("SELECT * cannot have an alias");
-            }
-            for (const auto& column : table.columns) {
-                auto expression = std::make_shared<sql::Expression>();
-                expression->kind = sql::Expression::Kind::column;
-                expression->name = column.name;
-                projections.push_back(std::move(expression));
-                result.columns.push_back(column.name);
+        const auto& expression = statement.projections[index];
+        if (expression->kind == Kind::star) {
+            for (std::size_t column = 0; column < table.columns.size(); ++column) {
+                const auto& name = table.columns[column].name;
+                projections.push_back({nullptr, column});
+                result.columns.push_back(name);
                 if (!streaming) {
-                    projected_names.push_back(column.name);
+                    projected_names.push_back(name);
                 }
             }
         } else {
-            const auto& expression = statement.projections[index];
             const auto& alias = statement.aliases[index];
-            projections.push_back(expression);
+            projections.push_back({&expression});
             result.columns.push_back(alias.empty() ? projection_name(expression) : alias);
             if (!streaming) {
-                projected_names.push_back(alias.empty() && expression->kind == sql::Expression::Kind::column
-                                              ? expression->name
-                                              : alias);
+                projected_names.push_back(alias.empty() && expression->kind == Kind::column ? expression->name
+                                                                                            : alias);
             }
         }
     }
-    if (projections.empty() || projections.size() > kMaxColumns) {
-        fail("projection count exceeds limit", ErrorCode::limit);
-    }
-    for (const auto& projection : projections) {
-        static_cast<void>(
-            bind_expression(projection, &table, parameters, parameter_count, true, false, 0, bindings));
+    for (const auto& projection : statement.projections) {
+        if (projection->kind != Kind::star) {
+            static_cast<void>(
+                bind_expression(projection, &table, parameters, parameter_count, true, false, 0, bindings));
+        }
     }
     bind_predicate(statement.where, table, parameters, parameter_count, bindings);
-    const bool aggregates = std::ranges::any_of(projections, contains_aggregate);
+    const bool aggregates = std::ranges::any_of(statement.projections, contains_aggregate);
     std::set<std::string> group_columns;
     std::vector<std::size_t> group_indices;
     for (const auto& column : statement.group_by) {
@@ -1042,7 +1094,11 @@ QueryResult select(const sql::Select& statement, const Table& table, std::span<c
     }
     if (aggregates || !group_indices.empty()) {
         for (const auto& projection : projections) {
-            grouped_columns(projection, group_columns);
+            if (projection.expression) {
+                grouped_columns(*projection.expression, group_columns);
+            } else if (!group_columns.contains(table.columns[projection.column].name)) {
+                fail("non-aggregate projection must reference only GROUP BY columns");
+            }
         }
     }
     const auto sort_keys = bind_sort_keys(statement.order_by, projected_names);
@@ -1070,9 +1126,8 @@ QueryResult select(const sql::Select& statement, const Table& table, std::span<c
     if (!row_count) {
         throw ExecutionFailure{row_count.error()};
     }
-    using Kind = sql::Expression::Kind;
     const bool ordinary_rows = !aggregates && group_indices.empty();
-    const auto& first_projection = *projections.front();
+    const auto& first_projection = *statement.projections.front();
     const bool filtered_count = statement.where && group_indices.empty() && projections.size() == 1 &&
                                 first_projection.kind == Kind::call && first_projection.name == "count" &&
                                 first_projection.children[0]->kind == Kind::star;
@@ -1102,7 +1157,13 @@ QueryResult select(const sql::Select& statement, const Table& table, std::span<c
         Row row;
         row.values.reserve(projections.size());
         for (const auto& projection : projections) {
-            auto value = evaluate(projection, evaluation);
+            auto value = [&]() -> Value {
+                if (projection.expression) {
+                    return evaluate(*projection.expression, evaluation);
+                }
+                consume_work(evaluation);
+                return evaluation.rows->value(evaluation.row, projection.column);
+            }();
             const auto* text = std::get_if<std::string>(&value);
             const auto bytes = text ? text->size() + 5 : 9;
             if (bytes > kMaxSnapshotBytes - result_bytes) {
@@ -1117,6 +1178,29 @@ QueryResult select(const sql::Select& statement, const Table& table, std::span<c
         }
     };
     if (ordinary_rows) {
+        if (paged && table.storage == StorageMode::row && !table.base && bigint_where &&
+            bigint_where->match == BigintMatch::equal && table.columns[bigint_where->column].primary_key &&
+            streaming && !statement.offset && !statement.fetch && parameter_count == parameters.size() &&
+            std::ranges::all_of(statement.projections, [](const auto& projection) {
+                return projection->kind == Kind::star || projection->kind == Kind::column;
+            })) {
+            auto point = try_paged_point(*paged, table, bigint_where->key);
+            if (point) {
+                if (!*point) {
+                    throw ExecutionFailure{std::move(point->error())};
+                }
+                const auto predicate_work = core::checked_multiply(*row_count, bigint_where->work());
+                if (!predicate_work) {
+                    throw ExecutionFailure{predicate_work.error()};
+                }
+                consume_work(work_budget, *predicate_work);
+                if (const auto& row = **point) {
+                    const InputRows indexed{nullptr, std::span{&*row, 1}};
+                    append(Evaluation{&table, &indexed, parameters, nullptr, &work_budget, 0, bindings});
+                }
+                return result;
+            }
+        }
         const auto scan = [&]<std::predicate<const Evaluation&> Matches>(const Matches& matches) {
             for (std::size_t row = first_row; row < *row_count; ++row) {
                 const Evaluation evaluation{&table, &input, parameters, nullptr, &work_budget, row, bindings};
@@ -1369,14 +1453,17 @@ std::vector<Row> materialize(const Table& table) {
 }
 
 [[nodiscard]] Result<QueryResult> run_select(const CatalogState& state, const sql::Select& statement,
-                                             std::span<const Value> parameters, DatabaseState* workers) {
+                                             std::span<const Value> parameters, DatabaseState* workers,
+                                             DatabaseState* paged_source) {
     try {
         for (const auto& parameter : parameters) {
             validate_value(parameter);
         }
         std::size_t parameter_count = 0;
-        auto result =
-            select(statement, find_table(state, statement.table), parameters, parameter_count, workers);
+        const auto paged =
+            paged_source ? std::optional{PagedSelectSource{state, *paged_source}} : std::nullopt;
+        auto result = select(statement, find_table(state, statement.table), parameters, parameter_count,
+                             workers, paged);
         if (parameter_count != parameters.size()) {
             fail("SQL parameter count mismatch");
         }

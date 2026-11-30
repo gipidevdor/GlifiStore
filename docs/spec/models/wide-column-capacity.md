@@ -39,7 +39,7 @@ input, token, expression-node, recursion and execution-work guards remain active
 | `parsed -> candidate`, CREATE execution | Require a nonempty schema with width at most `Cmax`, unique names and existing primary-key/storage rules. Preserve unrelated catalog entries and previous successful transaction statements on checked rejection. |
 | `candidate -> validated` | Apply the unchanged complete catalog validation, including global cells and encoded extent. A 10,000-column table can contain at most 100 rows when it alone uses the global cell allowance; byte limits or other tables may reduce that bound. |
 | `validated -> committed` | Follow the existing single authority and commit protocol. This capacity change adds no I/O operation, synchronization order or publication boundary. |
-| `input`, SELECT binding | Existing engine guards admit at most `Cmax` projections after expanding `*`, and at most `Cmax` ORDER BY keys. Parser expression-node limits still apply to explicitly spelled expressions; a 10,000-expression SELECT or INSERT need not be accepted. |
+| `input`, SELECT binding | Count at most `Cmax` projections before expanding `*` into schema ordinals under the [shape model](sql-shape-admission.md). Admit at most `Cmax` ORDER BY keys. Parser expression-node limits still apply to explicitly spelled expressions. |
 | `input`, encode/decode | Use the same GSCAT001 fields and explicit little-endian byte layout. Schema admission now permits at most `Cmax` columns. Preserve remaining span, tag, type, row, cell, key and extent checks. An oversized stored schema follows the existing `corruption` rejection. |
 | `committed -> reopened` | Reopen through the existing active snapshot container and decode the same wide schema and values. Old narrow schemas remain accepted. |
 | Checked rejection | Discard private parse/candidate/output state, preserve the previously visible catalog and report the existing error class. Allocation failure handling remains within the existing API contract; no additional no-throw guarantee is introduced. |
@@ -71,18 +71,18 @@ new accepted subset needs the dedicated boundary and reopen witnesses below.
 
 ## Wide SELECT column lookup: prior contract
 
-For a SELECT on more than 256 table columns, the caller first builds one private
-`ColumnBindings` ordered map from a borrowed `string_view` of each schema name to
-its column ordinal. The retained table/catalog owns every referenced string for
-the entire query; the map, parsed expressions, optional expanded star expressions
-and all `Evaluation` contexts remain inside that synchronous call. The map is
+For a SELECT on more than 256 table columns with an explicit projection, WHERE
+or GROUP BY, the caller builds one private `ColumnBindings` ordered map from a
+borrowed `string_view` of each schema name to its column ordinal. The retained
+table/catalog owns every referenced string for the entire query. The map, parsed
+expressions, star ordinals and all `Evaluation` contexts remain inside that call. The map is
 never stored in an AST, table, transaction, persisted bytes or worker callback.
 The table schema stays unchanged while this map exists. Its only use is exact
 name-to-ordinal resolution on the caller thread after any input-copy batch joins.
 
 Extend SELECT states with `prepare_names -> bind -> evaluate -> discard_names`.
-`prepare_names` is entered only when `table.columns.size() > 256`; other SELECTs
-retain the existing linear name-resolution path and allocate no map nodes.
+`prepare_names` is entered only for the width and clauses stated above. Other
+SELECTs use linear resolution when a schema name is needed and allocate no map nodes.
 Map construction admits at most 10,000 entries. In `bind`, every column expression
 and GROUP BY name uses the map to obtain the same first matching ordinal as the
 reference schema scan, or emits the same unknown-column error. During `evaluate`,

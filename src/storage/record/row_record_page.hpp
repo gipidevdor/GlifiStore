@@ -24,12 +24,17 @@ class RowRecordPageView {
 
     [[nodiscard]] std::optional<std::span<const std::byte>> find(RecordSlotId slot) const noexcept;
 
+    /// Reports whether the checked layout can hold a fresh slot and nonempty record of this size.
+    [[nodiscard]] bool can_insert_record(std::size_t record_bytes) const noexcept;
+
   private:
-    RowRecordPageView(std::span<const std::byte> page, std::size_t slot_count) noexcept
-        : page_(page), slot_count_(slot_count) {}
+    RowRecordPageView(std::span<const std::byte> page, std::size_t slot_count,
+                      std::size_t free_bytes) noexcept
+        : page_(page), slot_count_(slot_count), free_bytes_(free_bytes) {}
 
     std::span<const std::byte> page_;
     std::size_t slot_count_;
+    std::size_t free_bytes_;
 };
 
 /// Initialize a fresh page lifetime after all prior references have been retired.

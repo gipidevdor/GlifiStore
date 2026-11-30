@@ -41,6 +41,10 @@ A release may describe a narrower tested envelope precisely. An unqualified
 capacity-parity claim requires reviewing both the default profile and
 applicable configurable ceilings, not selecting only the easier reference.
 
+The [final paged design](storage-v3.md) specifies a signed-offset wire ceiling,
+bounded open and streaming redo. The [integration gates](../roadmap.md#final-integration-gates)
+require independent evidence for the declared logical, host and measured limits.
+
 ## Capacity acceptance
 
 Capacity acceptance requires all of the following for the declared envelope:

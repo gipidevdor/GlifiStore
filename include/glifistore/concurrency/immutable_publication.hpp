@@ -177,6 +177,9 @@ template <typename T, std::size_t MaxReaders = 128, std::size_t MaxAttempts = 16
 
   private:
     void collect() noexcept {
+        if (retired_count_ == 0) {
+            return;
+        }
         std::array<Node*, MaxReaders> protected_nodes{};
         for (std::size_t index = 0; index < MaxReaders; ++index) {
             protected_nodes[index] = hazards_[index].pointer.load(std::memory_order_seq_cst);

@@ -80,6 +80,19 @@ consteval std::array<std::uint32_t, 256> make_crc32c_table() {
 
 inline constexpr auto kCrc32cTable = make_crc32c_table();
 
+[[nodiscard]] constexpr std::uint32_t crc32c_step(std::uint32_t state, std::uint8_t byte) noexcept {
+    const auto index = static_cast<std::uint8_t>(state ^ byte);
+    return kCrc32cTable[index] ^ (state >> 8);
+}
+
+[[nodiscard]] constexpr std::uint32_t crc32c_update(std::uint32_t state,
+                                                    std::span<const std::byte> bytes) noexcept {
+    for (const auto byte : bytes) {
+        state = crc32c_step(state, std::to_integer<std::uint8_t>(byte));
+    }
+    return state;
+}
+
 } // namespace detail
 
 /// Incremental portable Castagnoli checksum; checksum() does not finalize or reset the state.
@@ -87,14 +100,12 @@ inline constexpr auto kCrc32cTable = make_crc32c_table();
 class Crc32c {
   public:
     constexpr void update(std::span<const std::byte> bytes) noexcept {
-        for (const auto byte : bytes) {
-            update_byte(std::to_integer<std::uint8_t>(byte));
-        }
+        state_ = detail::crc32c_update(state_, bytes);
     }
 
     constexpr void update_zeroes(std::size_t count) noexcept {
         for (std::size_t index = 0; index < count; ++index) {
-            update_byte(0);
+            state_ = detail::crc32c_step(state_, 0);
         }
     }
 
@@ -103,11 +114,6 @@ class Crc32c {
     }
 
   private:
-    constexpr void update_byte(std::uint8_t byte) noexcept {
-        const auto index = static_cast<std::uint8_t>((state_ ^ byte) & 0xffU);
-        state_ = detail::kCrc32cTable[index] ^ (state_ >> 8);
-    }
-
     std::uint32_t state_ = ~std::uint32_t{0};
 };
 

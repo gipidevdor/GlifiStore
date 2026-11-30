@@ -1,4 +1,6 @@
+#include "glifistore/core/codec.hpp"
 #include "glifistore/database.hpp"
+#include "glifistore/storage/snapshot_file.hpp"
 
 #include <algorithm>
 #include <array>
@@ -164,6 +166,183 @@ void persistence(const Scratch& scratch) {
     auto reopened = take(Database::open(released_path));
     require(!completed->query("SELECT * FROM absent"),
             "committed handle is inactive and releases file owner");
+}
+
+void durable_paged_point_queries(const Scratch& scratch) {
+    using namespace glifistore;
+    const auto path = scratch.directory / "paged-point-queries.gsdb";
+    const auto expect_layout = [&](std::byte version) {
+        auto file = take(storage::SnapshotFile::open(path));
+        const auto snapshot = take(file->read());
+        require(snapshot.payload.size() >= 8 && snapshot.payload[7] == version,
+                "the catalog payload identifies its ordinary or paged representation");
+        if (version == std::byte{'2'}) {
+            require(snapshot.payload.size() == 3 * storage::kSnapshotPageBytes,
+                    "the opted-in file stores a catalog, row page and point index in one snapshot");
+        }
+    };
+    const auto expect_point = [](auto& reader, std::int64_t key, std::int64_t value) {
+        const std::array<Value, 1> parameter{key};
+        const auto result = take(reader.query("SELECT n AS amount FROM page_items WHERE id = ?", parameter));
+        require(result.columns == std::vector<std::string>{"amount"} && result.rows.size() == 1 &&
+                    result.rows.front().values == std::vector<Value>{value},
+                "a point query preserves the selected value and column alias");
+    };
+
+    {
+        auto database = take(Database::open(path));
+        take(database.execute(
+            "CREATE TABLE page_items (id BIGINT PRIMARY KEY, n BIGINT NOT NULL) STORAGE ROW"));
+        take(database.execute("INSERT INTO page_items VALUES (-1, 11), (0, 20), (256, 30)"));
+        expect_point(database, 0, 20);
+    }
+    expect_layout(std::byte{'1'});
+    {
+        auto database = take(Database::open(path, DatabaseOptions{.enable_paged_bigint_rows = true}));
+        expect_point(database, 0, 20);
+        take(database.execute("UPDATE page_items SET n = 21 WHERE id = 0"));
+        expect_point(database, 0, 21);
+
+        const auto reversed = take(database.execute("SELECT * FROM page_items WHERE ? = id", -1));
+        require(reversed.columns == std::vector<std::string>{"id", "n"} && reversed.rows.size() == 1 &&
+                    reversed.rows.front().values == std::vector<Value>{std::int64_t{-1}, std::int64_t{11}},
+                "a reversed BIGINT key comparison preserves expanded star and signed values");
+        const std::array<Value, 1> null{std::monostate{}};
+        require(take(database.query("SELECT n FROM page_items WHERE id = 12")).rows.empty() &&
+                    take(database.query("SELECT n FROM page_items WHERE id = ?", null)).rows.empty(),
+                "absent index keys and NULL comparisons produce no rows");
+
+        const auto fallback = take(database.query("SELECT n + 5 AS computed FROM page_items WHERE id = 0"));
+        const auto range = take(database.query("SELECT COUNT(*) FROM page_items WHERE id >= 0"));
+        require(fallback.rows.size() == 1 &&
+                    fallback.rows.front().values == std::vector<Value>{std::int64_t{26}} &&
+                    range.rows.size() == 1 &&
+                    range.rows.front().values == std::vector<Value>{std::int64_t{2}} &&
+                    take(database.query("SELECT n FROM page_items WHERE id = 0 ORDER BY n OFFSET 1 ROW"))
+                        .rows.empty() &&
+                    take(database.query("SELECT n FROM page_items WHERE id = 0 FETCH FIRST 0 ROWS ONLY"))
+                        .rows.empty(),
+                "computed projections, aggregates, order and windows retain their existing evaluation");
+        const auto missing_column = database.query("SELECT missing FROM page_items WHERE id = 12");
+        const auto missing_parameter = database.query("SELECT n FROM page_items WHERE id = ?");
+        const std::array<Value, 1> extra{std::int64_t{1}};
+        const auto extra_parameter = database.query("SELECT n FROM page_items WHERE id = 0", extra);
+        require(!missing_column && missing_column.error().message == "unknown column: missing" &&
+                    !missing_parameter && missing_parameter.error().message == "missing SQL parameter" &&
+                    !extra_parameter && extra_parameter.error().message == "SQL parameter count mismatch",
+                "ordinary binding and parameter diagnostics remain visible in the presence of a paged root");
+
+        auto pinned = take(database.begin_transaction());
+        auto writer = take(database.begin_transaction());
+        take(writer.execute("UPDATE page_items SET n = 22 WHERE id = 0"));
+        take(writer.execute("INSERT INTO page_items VALUES (12, 120)"));
+        expect_point(writer, 0, 22);
+        expect_point(writer, 12, 120);
+        expect_point(database, 0, 21);
+        require(take(database.query("SELECT n FROM page_items WHERE id = 12")).rows.empty(),
+                "uncommitted rows remain invisible outside their writer");
+        success(writer.commit());
+        expect_point(database, 0, 22);
+        expect_point(database, 12, 120);
+        expect_point(pinned, 0, 21);
+        require(take(pinned.query("SELECT n FROM page_items WHERE id = 12")).rows.empty(),
+                "an older snapshot retains the point result and absence at its pinned generation");
+        const auto duplicate = database.execute("INSERT INTO page_items VALUES (12, 1)");
+        require(!duplicate && duplicate.error().code == ErrorCode::constraint,
+                "duplicate key rejection remains atomic after publishing a paged generation");
+        expect_point(database, 12, 120);
+    }
+    expect_layout(std::byte{'2'});
+    {
+        auto reopened = take(Database::open(path));
+        expect_point(reopened, 0, 22);
+        expect_point(reopened, 12, 120);
+        take(reopened.execute("UPDATE page_items SET n = 23 WHERE id = 0"));
+        expect_point(reopened, 0, 23);
+    }
+    expect_layout(std::byte{'2'});
+    {
+        auto reopened = take(Database::open(path));
+        auto pinned = take(reopened.begin_transaction());
+        take(reopened.execute("CREATE TABLE companion (id BIGINT PRIMARY KEY) STORAGE ROW"));
+        take(reopened.execute("UPDATE page_items SET n = 24 WHERE id = 0"));
+        expect_point(reopened, 0, 24);
+        expect_point(pinned, 0, 23);
+    }
+    expect_layout(std::byte{'1'});
+    auto ordinary = take(Database::open(path));
+    expect_point(ordinary, 0, 24);
+    require(take(ordinary.query("SELECT id FROM companion")).rows.empty(),
+            "an ineligible new catalog reopens with both tables and ordinary row storage");
+}
+
+void multipage_catalog_point_queries(const Scratch& scratch) {
+    using namespace glifistore;
+    const auto path = scratch.directory / "multipage-point-queries.gsdb";
+    constexpr std::size_t record_bytes = 8 * 1024;
+    constexpr std::array<std::int64_t, 4> keys{-1, 256, 0, 512};
+    const auto label = [](std::size_t row) {
+        return std::string(record_bytes, static_cast<char>('a' + row));
+    };
+    const auto check_point = [&](auto& reader, std::size_t row, std::int64_t amount) {
+        const std::array<Value, 1> key{keys[row]};
+        const auto result = take(reader.query("SELECT id, amount, label FROM entries WHERE id = ?", key));
+        require(result.rows.size() == 1 &&
+                    result.rows.front().values == std::vector<Value>{keys[row], amount, label(row)},
+                "the point index returns the full typed row across record pages");
+    };
+    const auto check_layout = [&](std::uint32_t pages) {
+        auto file = take(storage::SnapshotFile::open(path));
+        const auto raw = take(file->read());
+        const auto bytes = std::span(raw.payload);
+        constexpr std::string_view magic = "GSCAT003";
+        require(bytes.size() == (pages + 2) * storage::kSnapshotPageBytes &&
+                    std::ranges::equal(bytes.first(magic.size()), std::as_bytes(std::span(magic))) &&
+                    take(core::read_le<std::uint32_t>(bytes, 36)) == pages &&
+                    take(core::read_le<std::uint64_t>(bytes, 24)) == pages + 2,
+                "the persisted leaf follows exactly the admitted record pages");
+        return raw.generation;
+    };
+
+    {
+        auto database = take(Database::open(path, DatabaseOptions{.enable_paged_bigint_rows = true}));
+        take(database.execute("CREATE TABLE entries (id BIGINT PRIMARY KEY, amount BIGINT NOT NULL, "
+                              "label TEXT NOT NULL) STORAGE ROW"));
+        auto writer = take(database.begin_transaction());
+        for (std::size_t row = 0; row < 3; ++row) {
+            take(writer.execute("INSERT INTO entries VALUES (?, ?, ?)", keys[row], 10, label(row)));
+        }
+        success(writer.commit());
+    }
+    const auto original_generation = check_layout(3);
+    {
+        auto database = take(Database::open(path));
+        auto pinned = take(database.begin_transaction());
+        auto writer = take(database.begin_transaction());
+        take(writer.execute("UPDATE entries SET amount = 91 WHERE id = ?", keys[0]));
+        take(writer.execute("UPDATE entries SET amount = 93 WHERE id = ?", keys[2]));
+        check_point(writer, 0, 91);
+        check_point(writer, 2, 93);
+        check_point(database, 0, 10);
+        success(writer.commit());
+        check_point(database, 0, 91);
+        check_point(database, 1, 10);
+        check_point(database, 2, 93);
+        check_point(pinned, 0, 10);
+        check_point(pinned, 2, 10);
+
+        take(database.execute("INSERT INTO entries VALUES (?, ?, ?)", keys[3], 94, label(3)));
+        check_point(database, 3, 94);
+        require(take(pinned.query("SELECT amount FROM entries WHERE id = 512")).rows.empty(),
+                "an earlier snapshot stays fixed across both page updates and index root relocation");
+    }
+    require(check_layout(4) == original_generation + 2,
+            "a sparse batch and a growing insert each publish one generation");
+    auto reopened = take(Database::open(path));
+    check_point(reopened, 0, 91);
+    check_point(reopened, 1, 10);
+    check_point(reopened, 2, 93);
+    check_point(reopened, 3, 94);
 }
 
 void concurrent_snapshots() {
@@ -883,6 +1062,8 @@ int main() {
         Scratch scratch;
         relational_and_transactions();
         persistence(scratch);
+        durable_paged_point_queries(scratch);
+        multipage_catalog_point_queries(scratch);
         concurrent_snapshots();
         parameter_contract();
         select_result_windows();

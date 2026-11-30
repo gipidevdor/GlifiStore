@@ -1,0 +1,70 @@
+# V3 file foundation profile
+
+- Status [I] implemented internal append-only file profile
+- Requirement GFS-V3-FILE-FOUNDATION-001
+- Authorities [v3 wire contract](../storage-v3.md), [final operational model](final-paged-htap.md), [ADR 0024](../../adr/0024-final-paged-htap.md)
+- Local witnesses [v3 file foundation](../../../engineering/evidence/v3-file-foundation-local-2026-11-30/README.md), [native code quality](../../../engineering/evidence/native-code-quality-local-2026-11-30/README.md)
+
+The internal file owner runs the v3 open, read and WAL protocol independently
+of SQL. Its first write profile admits sorted contiguous new pages above the
+current high water. Old content pages stay immutable. Allocation-tree role
+payloads, retirement and reused addresses require their own next gate. Reject
+an otherwise valid commit or complete redo using those capabilities with
+`unsupported` before modifying either durable file. Clean admission can check a
+RootSet with allocator references and credits. Commit and complete redo reject
+active allocator roots, credits and reserve frames. Page-role payloads beyond
+RootSet are opaque to this layer and are checked here for envelope, extent,
+identity and expected kind. Page content validity belongs to the role codec.
+
+The owners, states and WAL transitions refine the final model. The caller
+serializes this file handle and keeps submitted images immutable through a
+synchronous commit. There are positive physical byte quotas for main and WAL.
+The writer borrows a sorted array of complete after-images and uses fixed
+scratch page buffers. Recovery streams the ordered WAL, then reads framed
+pages on demand by offset with bounded scratch. Neither path loads an entire
+main payload or retains a frame list proportional to WAL length.
+
+## Complete WAL admission and append-only addressing
+
+During complete WAL inspection, accumulate a scalar flag for any checked
+Reserve image. The flag does not reject a frame or bypass validation of later
+frames or the footer. Only after complete structural validation and the main
+anchor, extent and frame-count checks does the append-only owner use the flag
+to reject an unsupported profile. Corrupt data therefore still takes
+precedence over unsupported Reserve content. Inspection performs one
+sequential pass before reading the immediate roots.
+
+Strict ordering and complete tail coverage imply that when the frame count
+equals the high-water increase, frame ordinal `id - base H - 1` names every
+new ID. An immediate target reference in that tail reads the proved ordinal,
+checks the entire frame again and validates the requested incarnation. A
+reference at or below `base H` reads an unchanged base page. This step needs
+one read per referenced page and no per-frame index. The apply pass still
+re-reads and verifies each frame before writing it and uses the same synchronization
+and anchor ordering. The owner holds exclusive access to the file pair
+throughout inspection, overlay reads and apply.
+
+The refinement checks the full ordered footer with a valid but unsupported
+Reserve frame, a malformed archive with the same Reserve frame, and a valid
+target root placed within the WAL sequence. Witnesses compare main and WAL
+bytes with independent fixtures and continue to exercise the native failure
+matrix. Runtime bounds follow from the fixed buffers and the number of
+checked reads per frame and root reference.
+
+The ordered checksum uses the [incremental storage CRC](storage-foundation.md#incremental-storage-crc-for-ordered-redo)
+in both the writer and the scanner. The accumulator consumes the same header
+and frame bytes on every target.
+
+| Event | Guard and outcome |
+| --- | --- |
+| Create | Reserve a new main and WAL namespace. Stage two valid empty anchors in an exclusively owned file in the same directory. The bounded staging basename derives from the database identity, so the final basename can use the space available for main and WAL. Synchronize the stage and install the new main by a no-replace operation while retaining its inode lock. Synchronize the directory and bind the empty WAL. A failure after installation is `indeterminate`; inspect the target before retry. Cleanup removes only staging names owned by the operation. |
+| Open | Open an existing main without creation and acquire its exclusive lock. Decode both anchors and classify the existing WAL before creating a missing WAL. An admitted clean or incomplete WAL requires two equal anchors and validation of the selected root boundary. An admitted complete WAL requires exact base or target anchors and valid base and target boundaries before replay. Validate append-only coverage before any apply. |
+| Read page | Require a healthy owner, in-generation bounds and a checked requested kind, identity and incarnation. Read one page into private scratch and copy to the caller only after successful validation. |
+| Commit | Require healthy ownership, exact successor descriptor and contiguous target images for the extension. Validate each complete page and the target boundary against a read-through overlay. Arm only after these checks and byte-quota admission. Use the existing WAL sync, apply, dual-anchor sync and WAL-retirement sequence. |
+| Returned armed error | Preserve the pair for reopen and poison the old owner. New reads and commits return `indeterminate` until reconciliation by a new owner. |
+
+The POSIX backend provides no-replace installation and directory sync. The
+first writable profile rejects a backend that lacks either capability before
+using it. Native tests establish software-fault outcomes and leave physical
+persistence qualification open. SQL still uses the existing v2 owner while
+the v3 catalog, allocator and migration gates are implemented.

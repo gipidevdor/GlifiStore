@@ -85,6 +85,22 @@ class WindowsFile {
         return native_code != ERROR_ALREADY_EXISTS;
     }
 
+    [[nodiscard]] Result<bool> open_existing(const std::filesystem::path& path) {
+        if (auto admitted = admit_open(path); !admitted) {
+            return std::unexpected(std::move(admitted.error()));
+        }
+        handle_ = CreateFileW(path.c_str(), GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                              nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (is_open()) {
+            return true;
+        }
+        const DWORD native_code = GetLastError();
+        if (native_code == ERROR_FILE_NOT_FOUND || native_code == ERROR_PATH_NOT_FOUND) {
+            return false;
+        }
+        return std::unexpected(io_error("open existing database file", native_code));
+    }
+
     [[nodiscard]] Result<void> lock() {
         if (auto admitted = admit_owned(); !admitted) {
             return admitted;

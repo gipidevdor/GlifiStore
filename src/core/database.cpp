@@ -1,5 +1,7 @@
 #include "glifistore/database.hpp"
 
+#include "catalog/paged_catalog.hpp"
+#include "catalog/paged_row_replacements.hpp"
 #include "core/state.hpp"
 #include "glifistore/core/codec.hpp"
 #include "glifistore/sql/parser.hpp"
@@ -210,12 +212,36 @@ constexpr std::size_t kMaximumPointEdits = 16;
         metadata.revisions[index].first->revision = merged->generation;
     }
     std::vector<std::byte> encoded;
+    std::vector<detail::PagedRowImage> paged_images;
+    std::optional<std::uint64_t> paged_root;
     if (database.file && points.empty()) {
-        auto payload = detail::encode_indexed_catalog(*merged, validated_extent);
-        if (!payload) {
-            return std::unexpected(std::move(payload.error()));
+        if (database.enable_paged_bigint_rows && unchanged && current->paged_root) {
+            auto sparse = detail::plan_paged_row_replacements(*database.file, *current, *merged);
+            if (!sparse) {
+                return std::unexpected(std::move(sparse.error()));
+            }
+            if (*sparse) {
+                paged_images = std::move(**sparse);
+                paged_root = current->paged_root;
+            }
         }
-        encoded = std::move(*payload);
+        if (database.enable_paged_bigint_rows && !paged_root) {
+            auto paged = detail::encode_paged_catalog(*merged);
+            if (!paged) {
+                return std::unexpected(std::move(paged.error()));
+            }
+            if (*paged) {
+                paged_root = (*paged)->root;
+                encoded = std::move((*paged)->payload);
+            }
+        }
+        if (!paged_root) {
+            auto payload = detail::encode_indexed_catalog(*merged, validated_extent);
+            if (!payload) {
+                return std::unexpected(std::move(payload.error()));
+            }
+            encoded = std::move(*payload);
+        }
     } else if (!database.file && !validated_extent) {
         auto valid = detail::validate_catalog(*merged);
         if (!valid) {
@@ -233,6 +259,14 @@ constexpr std::size_t kMaximumPointEdits = 16;
     }
     if (database.file) {
         const auto committed = [&]() -> Result<void> {
+            if (!paged_images.empty()) {
+                std::array<storage::SnapshotPageUpdate, detail::kMaxPagedRowReplacementImages> updates{};
+                const auto batch = std::span{updates}.first(paged_images.size());
+                std::ranges::transform(paged_images, batch.begin(), [](const detail::PagedRowImage& image) {
+                    return storage::SnapshotPageUpdate{image.id - 1, image.bytes};
+                });
+                return database.file->commit_page_images(batch, merged->generation);
+            }
             if (points.empty()) {
                 return database.file->commit_owned(storage::Snapshot{merged->generation, std::move(encoded)});
             }
@@ -245,6 +279,10 @@ constexpr std::size_t kMaximumPointEdits = 16;
             }
             return std::unexpected(committed.error());
         }
+    }
+    merged->paged_root = paged_root;
+    if (paged_root) {
+        merged->tables.begin()->second.fixed_point_layout.reset();
     }
     metadata.armed = false;
     database.current.publish(std::move(*prepared));
@@ -310,7 +348,8 @@ constexpr std::size_t kMaximumPointEdits = 16;
                                                              const detail::CatalogState& visible,
                                                              const sql::Update& update,
                                                              std::span<const Value> parameters) {
-    if (!transaction.database->file || (transaction.working && transaction.working->point_updates.empty())) {
+    if (!transaction.database->file || transaction.database->enable_paged_bigint_rows ||
+        (transaction.working && transaction.working->point_updates.empty())) {
         return std::nullopt;
     }
     const auto found = visible.tables.find(update.table);
@@ -382,7 +421,10 @@ constexpr std::size_t kMaximumPointEdits = 16;
     if (selection) {
         auto* workers =
             transaction->database->enable_parallel_queries ? transaction->database.get() : nullptr;
-        return detail::run_select(visible, std::get<sql::Select>(*statement), parameters, workers);
+        auto* paged_source =
+            transaction->working || !visible.paged_root ? nullptr : transaction->database.get();
+        return detail::run_select(visible, std::get<sql::Select>(*statement), parameters, workers,
+                                  paged_source);
     }
     if (const auto* insert = std::get_if<sql::Insert>(&*statement)) {
         auto appended = append_to_working(*transaction, *insert, parameters);
@@ -462,7 +504,9 @@ detail::acquire_executor(detail::DatabaseState& database) {
             return std::unexpected(file.error());
         }
         if (const auto& snapshot = (*file)->opened_snapshot(); !snapshot.payload.empty()) {
-            auto decoded = detail::decode_catalog(snapshot.payload);
+            auto decoded = detail::is_paged_catalog(snapshot.payload)
+                               ? detail::decode_paged_catalog(snapshot.payload)
+                               : detail::decode_catalog(snapshot.payload);
             if (!decoded) {
                 return std::unexpected(decoded.error());
             }
@@ -473,6 +517,7 @@ detail::acquire_executor(detail::DatabaseState& database) {
         } else if (snapshot.generation != 0) {
             return std::unexpected(Error{ErrorCode::corruption, "missing catalog payload"});
         }
+        state->enable_paged_bigint_rows = options.enable_paged_bigint_rows || catalog->paged_root.has_value();
         state->file = std::move(*file);
     }
     auto prepared = concurrency::ImmutablePublication<detail::CatalogState>::prepare(std::move(catalog));

@@ -112,6 +112,10 @@ source line, allocation failure or memory-model interleaving has been verified.
 | Slotted index leaves, branch pages and bounded tree lookup | [Leaf model](models/index-leaf-page.md), [branch and lookup model](models/index-branch-page.md); `src/storage/index/` |
 | Private recursive index insertion | [Insert planning](models/index-insert-planning.md); `src/storage/index/tree_insert.cpp` |
 | Row record slots and compaction | [Row records](models/row-record-page.md); `src/storage/record/` |
+| Typed inline record values and v2 BIGINT point access | [Typed records](models/typed-row-record.md), [indexed v2 rows](models/paged-bigint-rows.md); `src/catalog/catalog_codec.cpp`, `src/catalog/paged_rows.cpp` |
+| Durable bounded catalog root and current-snapshot point SELECT | [Paged catalog](models/durable-paged-catalog.md); `src/catalog/paged_catalog.cpp`, `src/core/database.cpp`, `src/execution/executor.cpp` |
+| Multiple record pages and sparse catalog publication | [Sparse paged commits](models/multipage-paged-commits.md); `src/catalog/paged_catalog.cpp`, `src/catalog/paged_row_replacements.cpp`, `src/core/database.cpp` |
+| Independent v3 root-only open, checked page reads and append-only WAL | [V3 file foundation](models/v3-file-foundation.md); `src/storage/v3/` |
 | Bounded nullable BIGINT compression | [Column blocks](models/bigint-column-block.md); `src/storage/column/` |
 | Arena and PMR allocation | [Storage/foundation](models/storage-foundation.md); `src/memory/arena.cpp` |
 | Checked arithmetic, LE codec and CRC32C | [Storage/foundation](models/storage-foundation.md); `include/glifistore/core/codec.hpp` |
@@ -191,8 +195,9 @@ behaviour; they do not prescribe an unreviewed physical algorithm.
 
 | Planned component | Proposed abstract states / modes | Obligation before implementation |
 | --- | --- | --- |
+| Final paged HTAP | [V3 root, cache, allocator and recovery](models/final-paged-htap.md) with [bounded SQL execution](final-htap-integration.md) | Implement the [wire contract](storage-v3.md) and pass the [integration gates](../roadmap.md#final-integration-gates) in order |
 | Separate binder/planner/cost optimizer | unbound → bound → logical → optimized → physical → validated; rejected terminal outcome | Preserve types, NULL/error semantics and cardinality; define statistics freshness and deterministic tie policy |
-| B+Tree, hash and ART indexes | absent → building → validated → available → retiring → reclaimed; failed build discarded | Define structural invariants, update visibility, split/resize failure, snapshot-safe lookup and recovery with the one transaction authority |
+| B+Tree indexes | absent → building → validated → available → retiring → reclaimed; failed build discarded | Refine typed SQL order, branch/leaf invariants, split/merge failure and snapshot-safe ranges under the same transaction authority. Hash and ART need a separate decision |
 | Per-record MVCC / GC | private → committed → superseded-retained → reclaimable → reclaimed; aborted private version | Define visibility predicate, conflict protocol, minimum-live-snapshot rule and proof that no required version is reclaimed |
 | Integrated paged WAL/checkpoint/recovery | prepared → logged → commit-record durable → installed → checkpointed; recovery/reconciliation branches | Specify every crash cut, flush ordering, replay idempotence and acknowledgement boundary; independent pager tests do not establish this integration |
 | Background consolidation | captured → transforming → validated → commit-attempt → published/discarded/reconciliation | Preserve snapshot visibility, row identity, resource bounds and exactly one visible version across both stores |

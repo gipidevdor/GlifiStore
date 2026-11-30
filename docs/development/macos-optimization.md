@@ -97,6 +97,14 @@ measured distributions. Context opening and indexed CPU reuse still determine
 placement. The mode is explicit in the private experiment.
 [BIGINT follow-up](../../engineering/evidence/bigint-select-packed-metal-local-2026-11-30/README.md)
 
+The v3 ordered WAL checksum uses native CRC32C on the admitted Apple arm64
+builds. The private accumulator feeds the exact header and frame bytes without
+copying them. On Apple M4 the selected route took about one twentieth of the
+portable route's checksum time over the tested record streams. The result
+covers checksum computation. With that change and one fewer full WAL scan,
+the measured v3 open with 1,024 frames fell from 114.1 to 47.6 ms.
+[Ordered checksum and publication measurements](../../engineering/evidence/native-code-quality-local-2026-11-30/README.md)
+
 Build the experiments on a native Mac.
 
 ```sh

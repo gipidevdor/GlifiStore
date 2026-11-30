@@ -137,6 +137,13 @@ void storage_checksum_contract() {
             require(storage::detail::storage_crc32c(bytes) == reference_crc32c(bytes),
                     "selected storage CRC matches independent reference at every word alignment");
             for (const auto zero_offset : {std::size_t{0}, length / 2, length}) {
+                storage::detail::StorageCrc32c incremental;
+                incremental.update(bytes.first(zero_offset));
+                require(incremental.checksum() == reference_crc32c(bytes.first(zero_offset)),
+                        "selected storage CRC returns the exact unfinalized prefix checksum");
+                incremental.update(bytes.subspan(zero_offset));
+                require(incremental.checksum() == reference_crc32c(bytes),
+                        "selected storage CRC preserves state across updates and checkpoint reads");
                 const auto available = length - zero_offset;
                 for (const auto count : {std::min(std::size_t{4}, available), available}) {
                     auto masked = input;

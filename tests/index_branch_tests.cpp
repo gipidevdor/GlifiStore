@@ -1,15 +1,19 @@
+#include "catalog/paged_row_replacements.hpp"
+#include "catalog/paged_rows.hpp"
+#include "catalog/row_record_codec.hpp"
 #include "glifistore/storage/buffer_pool.hpp"
 #include "glifistore/storage/snapshot_file.hpp"
 #include "storage/index/branch_page.hpp"
 #include "storage/index/leaf_page.hpp"
-#include "storage/index/tree_insert.hpp"
 #include "storage/index/tree_lookup.hpp"
 #include "storage/record/row_record_page.hpp"
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <chrono>
 #include <cstddef>
+#include <cstdint>
 #include <cstdlib>
 #include <filesystem>
 #include <iostream>
@@ -21,11 +25,20 @@
 #include <string_view>
 #include <type_traits>
 #include <utility>
+#include <variant>
 #include <vector>
 
 namespace {
 
 using glifistore::ErrorCode;
+using glifistore::SqlType;
+using glifistore::Value;
+using glifistore::detail::encode_row_record;
+using glifistore::detail::find_paged_bigint_row;
+using glifistore::detail::pack_paged_row_locator;
+using glifistore::detail::paged_bigint_key;
+using glifistore::detail::PagedRowTree;
+using glifistore::detail::plan_paged_bigint_insert;
 using glifistore::storage::BufferPool;
 using glifistore::storage::kSnapshotPageBytes;
 using glifistore::storage::PageFile;
@@ -34,6 +47,7 @@ using glifistore::storage::SnapshotFile;
 using glifistore::storage::SnapshotPageUpdate;
 using glifistore::storage::detail::BranchSeparator;
 using glifistore::storage::detail::build_index_branch;
+using glifistore::storage::detail::erase_row_record;
 using glifistore::storage::detail::find_index_record;
 using glifistore::storage::detail::IndexBranchView;
 using glifistore::storage::detail::IndexLeafView;
@@ -42,8 +56,6 @@ using glifistore::storage::detail::initialize_row_record_page;
 using glifistore::storage::detail::insert_index_leaf;
 using glifistore::storage::detail::insert_row_record;
 using glifistore::storage::detail::insert_split_index_leaf;
-using glifistore::storage::detail::plan_index_insert;
-using glifistore::storage::detail::RowRecordPageView;
 using glifistore::storage::detail::split_index_branch;
 
 void require(bool condition, std::string_view message) {
@@ -296,85 +308,265 @@ void reopened_pager_branch_routes_to_split_leaves() {
     }
 }
 
-void same_v2_owner_persists_index_and_record_images() {
+void same_v2_owner_persists_index_and_typed_record_images() {
     const Scratch scratch;
-    const auto index_path = scratch.directory / "index-planning.pages";
     const auto v2_path = scratch.directory / "records.gsdb";
     constexpr std::size_t kPageSize = kSnapshotPageBytes;
-    std::vector<std::byte> original(7 * kPageSize + 1);
+    constexpr PagedRowTree original_tree{1, 2, 1};
+    const std::array<glifistore::Column, 4> schema{{{"id", SqlType::bigint, true, false},
+                                                    {"label", SqlType::text},
+                                                    {"score", SqlType::real},
+                                                    {"active", SqlType::boolean}}};
+    const std::array<Value, 4> first{std::int64_t{0}, std::string("first\0row", 9), 1.5, true};
+    const std::array<Value, 4> right{std::int64_t{-1}, std::string("right row"), std::monostate{}, false};
+    const std::array<Value, 4> inserted{std::int64_t{256}, std::string("new row"), -20.0, std::monostate{}};
+    std::vector<std::byte> original(9 * kPageSize + 1);
     const auto image = [&](std::size_t id) {
         return std::span(original).subspan((id - 1) * kPageSize, kPageSize);
     };
-    take(initialize_index_leaf(image(2)));
-    take(initialize_index_leaf(image(3)));
-    take(initialize_row_record_page(image(4)));
-    const auto first_key = key_for(3);
-    const auto right_key = key_for(9);
-    const auto inserted_key = key_for(6);
-    const auto first_slot = take(insert_row_record(image(4), first_key));
-    const auto right_slot = take(insert_row_record(image(4), right_key));
-    take(insert_index_leaf(image(2), {first_key, first_slot}));
-    take(insert_index_leaf(image(3), {right_key, right_slot}));
+    for (const auto page : {2U, 3U, 9U}) {
+        take(initialize_index_leaf(image(page)));
+    }
+    for (const auto page : {4U, 5U}) {
+        take(initialize_row_record_page(image(page)));
+    }
+    const auto first_key = paged_bigint_key(0);
+    const auto right_key = paged_bigint_key(-1);
+    require(first_key == std::array<std::byte, 8>{} && right_key.front() == std::byte{0xff} &&
+                right_key.back() == std::byte{0xff} && paged_bigint_key(256)[1] == std::byte{1},
+            "BIGINT point tokens have explicit little-endian bytes");
+    const auto first_bytes = take(encode_row_record(first, schema, kPageSize));
+    const auto right_bytes = take(encode_row_record(right, schema, kPageSize));
+    const auto first_slot = take(insert_row_record(image(4), first_bytes));
+    const auto right_slot = take(insert_row_record(image(5), right_bytes));
+    const auto first_locator = take(pack_paged_row_locator(4, first_slot));
+    const auto right_locator = take(pack_paged_row_locator(5, right_slot));
+    require(first_locator == (std::uint64_t{4} << 16U) + first_slot,
+            "record locator combines the one-based page and positive slot");
+    require(!pack_paged_row_locator(0, 1) && !pack_paged_row_locator(1, 0) &&
+                !pack_paged_row_locator(std::uint64_t{1} << 48U, 1),
+            "record locator rejects nonrepresentable or zero coordinates");
+    take(insert_index_leaf(image(2), {first_key, first_locator}));
+    take(insert_index_leaf(image(3), {right_key, right_locator}));
     const std::array separators{BranchSeparator{right_key, 3}};
     take(build_index_branch(image(1), 2, separators));
-    take(build_index_branch(image(7), 8, {}));
-
-    auto planning_file = take(PageFile::open(index_path, kPageSize, 6));
-    for (PageId id = 1; id <= 6; ++id) {
-        require(take(planning_file->allocate()) == id, "prepare known index page identifiers");
-        if (id <= 3) {
-            take(planning_file->write(id, image(id)));
-        }
+    take(build_index_branch(image(8), 10, {}));
+    const auto retired = take(insert_row_record(image(4), first_bytes));
+    require(take(erase_row_record(image(4), retired)), "prepare a retired record slot");
+    auto malformed_record = first_bytes;
+    malformed_record.push_back(std::byte{});
+    const auto malformed_slot = take(insert_row_record(image(4), malformed_record));
+    const std::array broken{std::uint64_t{1},
+                            std::uint64_t{4} << 16U,
+                            take(pack_paged_row_locator(10, 1)),
+                            take(pack_paged_row_locator(2, 1)),
+                            take(pack_paged_row_locator(4, retired)),
+                            first_locator,
+                            take(pack_paged_row_locator(4, malformed_slot))};
+    for (std::size_t index = 0; index < broken.size(); ++index) {
+        const auto key = paged_bigint_key(static_cast<std::int64_t>(index) + 1);
+        take(insert_index_leaf(image(9), {key, broken[index]}));
     }
-    auto pool = take(BufferPool::create(planning_file, 1));
-    const std::array<PageId, 2> reserved{5, 6};
 
     auto file = take(SnapshotFile::open(v2_path));
     take(file->commit(original, 1));
-    require(take(find_index_record(*file, 1, 2, first_key, 1)) == first_slot &&
-                !take(find_index_record(*file, 1, 2, inserted_key, 1)),
-            "existing index paths use one v2 generation");
-    std::array<std::byte, kPageSize> records;
-    take(file->read_page(3, 1, records));
-    const auto inserted_slot = take(insert_row_record(records, inserted_key));
-    const auto plan = take(plan_index_insert(*pool, 1, 2, {inserted_key, inserted_slot}, reserved));
-    require(plan.root == 6 && plan.height == 2 && plan.images.size() == 2,
-            "private copied leaf and branch consume the two reserved images");
+    const auto retained = take(find_paged_bigint_row(*file, original_tree, schema, 0));
+    require(retained && std::ranges::equal(retained->values, first) &&
+                !take(find_paged_bigint_row(*file, original_tree, schema, 256)),
+            "the original generation yields an owned row and the new key is absent");
+    auto invalid_schema = schema;
+    invalid_schema[0].type = SqlType::real;
+    const auto wrong_primary = find_paged_bigint_row(*file, original_tree, invalid_schema, 0);
+    require(!wrong_primary && wrong_primary.error().code == ErrorCode::invalid_argument,
+            "a point index requires a BIGINT primary column");
+    for (std::size_t index = 0; index < broken.size(); ++index) {
+        const auto key = static_cast<std::int64_t>(index) + 1;
+        const auto invalid = find_paged_bigint_row(*file, {9, 1, 1}, schema, key);
+        require(!invalid && invalid.error().code == ErrorCode::corruption,
+                "bad, retired, foreign-key and malformed records reject reached locators");
+    }
+    const std::array<PageId, 2> reserved{7, 6};
+    const auto duplicate = plan_paged_bigint_insert(*file, original_tree, schema, first, 5, reserved);
+    const auto aliased =
+        plan_paged_bigint_insert(*file, original_tree, schema, inserted, 5, std::array<PageId, 3>{7, 6, 5});
+    const auto partial_record =
+        plan_paged_bigint_insert(*file, original_tree, schema, inserted, 10, reserved);
+    auto oversized = inserted;
+    oversized[1] = std::string(kPageSize, 'a');
+    const auto over_limit = plan_paged_bigint_insert(*file, original_tree, schema, oversized, 5, reserved);
+    // A valid codec extent can still be larger than the free record-page space.
+    oversized[1] = std::string(kPageSize - 32, 'a');
+    const auto no_space = plan_paged_bigint_insert(*file, original_tree, schema, oversized, 5, reserved);
+    require(!duplicate && duplicate.error().code == ErrorCode::constraint && !aliased &&
+                aliased.error().code == ErrorCode::invalid_argument && !partial_record &&
+                partial_record.error().code == ErrorCode::invalid_argument && !over_limit &&
+                over_limit.error().code == ErrorCode::limit && !no_space &&
+                no_space.error().code == ErrorCode::limit,
+            "duplicate keys, reservations and record extent fail during private preparation");
 
-    const std::array after_images{SnapshotPageUpdate{3, records},
-                                  SnapshotPageUpdate{plan.images[0].id - 1, plan.images[0].bytes},
-                                  SnapshotPageUpdate{plan.images[1].id - 1, plan.images[1].bytes}};
-    take(file->commit_page_images(after_images, 2));
+    const auto plan = take(plan_paged_bigint_insert(*file, original_tree, schema, inserted, 5, reserved));
+    require(plan.successor.root == 6 && plan.successor.height == 2 && plan.successor.generation == 2 &&
+                plan.images.size() == 3 && plan.images[0].id == 5 && plan.images[1].id == 6 &&
+                plan.images[2].id == 7,
+            "the prepared row and path images are ordered by their logical installation address");
+    const auto unchanged = take(file->read());
+    require(unchanged.generation == 1 && unchanged.payload == original,
+            "all preparation leaves the current generation and every source byte unchanged");
+    std::vector<SnapshotPageUpdate> after_images;
+    for (const auto& candidate : plan.images) {
+        after_images.push_back({candidate.id - 1, candidate.bytes});
+    }
+    take(file->commit_page_images(after_images, plan.successor.generation));
+    const auto repeat = file->commit_page_images(after_images, plan.successor.generation);
+    require(!repeat && repeat.error().code == ErrorCode::conflict,
+            "the same WAL owner rejects a stale prepared generation");
     file.reset();
     file = take(SnapshotFile::open(v2_path));
     const auto current = take(file->layout());
     require(current.generation == 2 && current.payload_bytes == original.size(),
-            "index and record changes reopen under the same v2 root generation");
-    for (PageId root : {PageId{1}, plan.root}) {
-        require(take(find_index_record(*file, root, 2, first_key, 2)) == first_slot &&
-                    take(find_index_record(*file, root, 2, right_key, 2)) == right_slot,
-                "both roots retain old point entries under the current v2 generation");
+            "typed records and index changes reopen under one generation");
+    for (const auto& candidate : plan.images) {
+        std::ranges::copy(candidate.bytes, image(static_cast<std::size_t>(candidate.id)).begin());
     }
-    require(!take(find_index_record(*file, 1, 2, inserted_key, 2)) &&
-                take(find_index_record(*file, plan.root, 2, inserted_key, 2)) == inserted_slot,
-            "only the newly prepared root reaches the inserted record");
-    take(file->read_page(3, 2, records));
-    const auto rows = take(RowRecordPageView::open(records));
-    const auto inserted = rows.find(inserted_slot);
-    require(inserted && std::ranges::equal(*inserted, inserted_key),
-            "returned slot borrows exact record bytes");
-    const auto first = rows.find(first_slot);
-    const auto right = rows.find(right_slot);
-    require(first && right && std::ranges::equal(*first, first_key) && std::ranges::equal(*right, right_key),
-            "existing record slots still name the original data");
+    require(take(file->read()).payload == original,
+            "the reopened payload consists of exactly the three planned replacements and original bytes");
+    for (const auto root :
+         {PagedRowTree{original_tree.root, original_tree.height, current.generation}, plan.successor}) {
+        const auto left_row = take(find_paged_bigint_row(*file, root, schema, 0));
+        const auto right_row = take(find_paged_bigint_row(*file, root, schema, -1));
+        require(left_row && right_row && std::ranges::equal(left_row->values, first) &&
+                    std::ranges::equal(right_row->values, right),
+                "both roots retain the original typed values across record pages");
+    }
+    const auto new_row = take(find_paged_bigint_row(*file, plan.successor, schema, 256));
+    require(new_row && std::ranges::equal(new_row->values, inserted) &&
+                !take(find_paged_bigint_row(*file, {1, 2, 2}, schema, 256)),
+            "only the prepared root reaches the inserted typed row");
 
-    const auto stale = find_index_record(*file, 1, 2, first_key, 1);
-    const auto partial_root = find_index_record(*file, 8, 1, first_key, 2);
-    const auto partial_child = find_index_record(*file, 7, 2, first_key, 2);
-    require(!stale && stale.error().code == ErrorCode::conflict && !partial_root &&
+    const auto stale = find_paged_bigint_row(*file, original_tree, schema, 0);
+    const auto stale_plan = plan_paged_bigint_insert(*file, original_tree, schema, inserted, 5, reserved);
+    const auto partial_root = find_paged_bigint_row(*file, {10, 1, 2}, schema, 0);
+    const auto partial_child = find_paged_bigint_row(*file, {8, 2, 2}, schema, 0);
+    require(!stale && stale.error().code == ErrorCode::conflict && !stale_plan &&
+                stale_plan.error().code == ErrorCode::conflict && !partial_root &&
                 partial_root.error().code == ErrorCode::invalid_argument && !partial_child &&
                 partial_child.error().code == ErrorCode::corruption,
             "stale generations and incomplete page bounds reject before navigation");
+    file.reset();
+    require(std::ranges::equal(retained->values, first) && std::ranges::equal(new_row->values, inserted),
+            "returned rows and TEXT survive page scratch and file owners");
+}
+
+void sparse_row_replacements_match_complete_encoding() {
+    using namespace glifistore;
+    using namespace glifistore::detail;
+    const Scratch scratch;
+    for (const bool multipage : {false, true}) {
+        CatalogState opened;
+        opened.generation = 1;
+        auto& table = opened.tables["items"];
+        table.storage = StorageMode::row;
+        table.columns = {{"id", SqlType::bigint, true, false},
+                         {"label", SqlType::text, false, false},
+                         {"score", SqlType::real, false, false},
+                         {"active", SqlType::boolean, false, false}};
+        const std::size_t rows = multipage ? 6 : 20;
+        const std::size_t text_size = multipage ? 6000 : 100;
+        for (std::size_t ordinal = 0; ordinal < rows; ++ordinal) {
+            table.delta.push_back(
+                Row{{static_cast<std::int64_t>(ordinal), std::string(text_size, 'a'), 0.0, false}});
+        }
+        const auto encoded = take(encode_paged_catalog(opened));
+        require(encoded && encoded->root == (multipage ? 5U : 3U), "fixture writes both paged geometries");
+        const auto current = take(decode_paged_catalog(encoded->payload));
+        const auto path = scratch.directory / (multipage ? "sparse-large.gsdb" : "sparse-small.gsdb");
+        auto file = take(SnapshotFile::open(path));
+        take(file->commit(encoded->payload, current.generation));
+
+        auto target = current;
+        target.generation = 2;
+        const auto no_op = take(plan_paged_row_replacements(*file, current, target));
+        require(no_op && no_op->size() == 1 && no_op->front().id == 1,
+                "a no-op advances only the metadata image");
+
+        auto& edited = target.tables.at("items").delta;
+        edited.mutable_at(0).values[3] = true;
+        edited.mutable_at(1).values[1] = std::string(text_size, 'b');
+        edited.mutable_at(4).values[2] = -0.0;
+        const auto plan = take(plan_paged_row_replacements(*file, current, target));
+        require(plan && plan->size() == (multipage ? 3U : 2U) && (*plan)[0].id == 1 && (*plan)[1].id == 2 &&
+                    (!multipage || (*plan)[2].id == 4),
+                "sparse preparation copies each touched record page once and excludes the leaf");
+
+        auto resized = target;
+        resized.tables.at("items").delta.mutable_at(0).values[1] = std::string(text_size + 1, 'b');
+        auto renamed = target;
+        renamed.tables.at("items").columns[1].name = "other";
+        auto rekeyed = target;
+        rekeyed.tables.at("items").delta.mutable_at(0).values[0] = std::int64_t{-1};
+        auto grown = target;
+        const auto& original_row = target.tables.at("items").delta[0];
+        auto appended = original_row;
+        appended.values[0] = static_cast<std::int64_t>(rows);
+        grown.tables.at("items").delta.push_back(std::move(appended));
+        require(!take(plan_paged_row_replacements(*file, current, resized)) &&
+                    !take(plan_paged_row_replacements(*file, current, renamed)) &&
+                    !take(plan_paged_row_replacements(*file, current, rekeyed)) &&
+                    !take(plan_paged_row_replacements(*file, current, grown)),
+                "row extent, schema, point identity and cardinality changes request full preparation");
+        if (!multipage) {
+            auto many = target;
+            auto& changed_rows = many.tables.at("items").delta;
+            for (std::size_t ordinal = 0; ordinal < rows; ++ordinal) {
+                changed_rows.mutable_at(ordinal).values[3] = true;
+            }
+            require(!take(plan_paged_row_replacements(*file, current, many)),
+                    "a replacement batch larger than the admitted row bound falls back");
+        }
+
+        auto wrong_generation = target;
+        wrong_generation.generation = 3;
+        const auto conflict = plan_paged_row_replacements(*file, current, wrong_generation);
+        require(!conflict && conflict.error().code == ErrorCode::conflict,
+                "a sparse plan admits only the immediate generation successor");
+        require(take(file->read()).payload == encoded->payload, "preparation does not publish its images");
+
+        auto applied = encoded->payload;
+        std::vector<SnapshotPageUpdate> updates;
+        for (const auto& image : *plan) {
+            const auto index = image.id - 1;
+            const auto offset = static_cast<std::size_t>(index) * kSnapshotPageBytes;
+            std::ranges::copy(image.bytes, std::span(applied).subspan(offset).begin());
+            updates.push_back({index, image.bytes});
+        }
+        const auto rebuilt = take(encode_paged_catalog(target));
+        require(rebuilt && applied == rebuilt->payload && rebuilt->root == encoded->root,
+                "the sparse after-images reproduce complete canonical encoding byte for byte");
+        take(file->commit_page_images(updates, target.generation));
+        file.reset();
+        file = take(SnapshotFile::open(path));
+        const auto committed = take(file->read());
+        require(committed.generation == target.generation && committed.payload == applied,
+                "same-extent WAL persists exactly those row replacements across reopen");
+        const auto decoded = take(decode_paged_catalog(committed.payload));
+        const auto score = std::get<double>(decoded.tables.at("items").delta[4].values[2]);
+        require(std::bit_cast<std::uint64_t>(score) == (std::uint64_t{1} << 63U),
+                "signed zero reaches the canonical record bytes");
+
+        auto broken = encoded->payload;
+        const auto leaf = std::span(broken).last(kSnapshotPageBytes);
+        const auto missing = paged_bigint_key(0);
+        const auto foreign = paged_bigint_key(-1);
+        require(take(storage::detail::erase_index_leaf(leaf, missing)), "prepare a missing live point key");
+        take(insert_index_leaf(leaf, {foreign, take(pack_paged_row_locator(2, 1))}));
+        auto bad_file = take(SnapshotFile::open(
+            scratch.directory / (multipage ? "bad-sparse-large.gsdb" : "bad-sparse-small.gsdb")));
+        take(bad_file->commit(broken, current.generation));
+        const auto invalid = plan_paged_row_replacements(*bad_file, current, target);
+        require(!invalid && invalid.error().code == ErrorCode::corruption &&
+                    take(bad_file->read()).payload == broken,
+                "a missing live key rejects private preparation even when leaf cardinality agrees");
+    }
 }
 
 } // namespace
@@ -385,7 +577,8 @@ int main() {
         routes_against_linear_reference();
         split_matches_occupied_byte_reference();
         reopened_pager_branch_routes_to_split_leaves();
-        same_v2_owner_persists_index_and_record_images();
+        same_v2_owner_persists_index_and_typed_record_images();
+        sparse_row_replacements_match_complete_encoding();
         std::cout << "Index branch encoding, routing, split and leaf composition passed\n";
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';

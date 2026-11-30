@@ -27,6 +27,11 @@ admitted output enters `Applying`, which consists of nonthrowing bounded byte
 operations. Rejection preserves the input state and every byte. The caller
 never observes a partly applied page through this component.
 
+A checked view can ask whether a nonempty record of a given length would
+fit the current free range with one additional slot. The query uses the
+same capacity condition as insertion and retains `Checked`. Its result
+applies only while the borrowed image remains unchanged.
+
 ## Stable representation
 
 | Offset | Width | Field |

@@ -1,0 +1,13 @@
+[1/7] Processing file /Users/gpicchiarelli/Documents/GlifiStore/src/parser/parser.cpp.
+[2/7] (1/2) Processing file /Users/gpicchiarelli/Documents/GlifiStore/src/execution/executor.cpp.
+[2/7] (2/2) Processing file /Users/gpicchiarelli/Documents/GlifiStore/src/execution/executor.cpp.
+[3/7] (1/2) Processing file /Users/gpicchiarelli/Documents/GlifiStore/src/core/database.cpp.
+[3/7] (2/2) Processing file /Users/gpicchiarelli/Documents/GlifiStore/src/core/database.cpp.
+[4/7] (1/2) Processing file /Users/gpicchiarelli/Documents/GlifiStore/src/platform/snapshot_checksum.cpp.
+[4/7] (2/2) Processing file /Users/gpicchiarelli/Documents/GlifiStore/src/platform/snapshot_checksum.cpp.
+[5/7] (1/2) Processing file /Users/gpicchiarelli/Documents/GlifiStore/src/storage/snapshot_file.cpp.
+[5/7] (2/2) Processing file /Users/gpicchiarelli/Documents/GlifiStore/src/storage/snapshot_file.cpp.
+[6/7] (1/2) Processing file /Users/gpicchiarelli/Documents/GlifiStore/src/storage/v3/file.cpp.
+[6/7] (2/2) Processing file /Users/gpicchiarelli/Documents/GlifiStore/src/storage/v3/file.cpp.
+[7/7] (1/2) Processing file /Users/gpicchiarelli/Documents/GlifiStore/src/storage/v3/replay.cpp.
+[7/7] (2/2) Processing file /Users/gpicchiarelli/Documents/GlifiStore/src/storage/v3/replay.cpp.

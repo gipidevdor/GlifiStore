@@ -27,6 +27,15 @@ class NativeFile {
     NativeFile& operator=(NativeFile&&) = delete;
 
     [[nodiscard]] Result<bool> open(const std::filesystem::path& path) {
+        return open_path(path, false);
+    }
+
+    [[nodiscard]] Result<bool> open_existing(const std::filesystem::path& path) {
+        return open_path(path, true);
+    }
+
+  private:
+    [[nodiscard]] Result<bool> open_path(const std::filesystem::path& path, bool existing_only) {
 #ifdef GLIFISTORE_VFS_FAULT_TESTING
         if (auto admitted = backend_.admit_open(path); !admitted) {
             return std::unexpected(std::move(admitted.error()));
@@ -38,15 +47,16 @@ class NativeFile {
             return std::unexpected(Error{ErrorCode::limit, "insufficient memory for observed native path"});
         }
 #endif
-        auto opened = backend_.open(path);
+        auto opened = existing_only ? backend_.open_existing(path) : backend_.open(path);
 #ifdef GLIFISTORE_VFS_FAULT_TESTING
-        if (opened) {
+        if (opened && (!existing_only || *opened)) {
             observed_path_ = std::move(observed);
         }
 #endif
         return opened;
     }
 
+  public:
     [[nodiscard]] Result<void> lock() {
         return backend_.lock();
     }
@@ -155,7 +165,36 @@ class NativeFile {
 };
 
 [[nodiscard]] inline Result<void> sync_parent(const std::filesystem::path& path) {
-    return platform::backend_sync_parent(path);
+#ifdef GLIFISTORE_VFS_FAULT_TESTING
+    if (auto admitted = platform::detail::admit_native_path(path); !admitted) {
+        return admitted;
+    }
+    const auto before =
+        testing::observe({testing::Operation::sync_parent, testing::Boundary::before, path, 0, 0, 0});
+    if (before.effect != testing::Effect::proceed) {
+        assert(before.effect != testing::Effect::write_prefix);
+        return std::unexpected(testing::injected_error(before.effect));
+    }
+#endif
+    if (auto synced = platform::backend_sync_parent(path); !synced) {
+        return synced;
+    }
+#ifdef GLIFISTORE_VFS_FAULT_TESTING
+    const auto after =
+        testing::observe({testing::Operation::sync_parent, testing::Boundary::after, path, 0, 0, 0});
+    if (after.effect != testing::Effect::proceed) {
+        assert(after.effect != testing::Effect::write_prefix);
+        return std::unexpected(testing::injected_error(after.effect));
+    }
+#endif
+    return {};
+}
+
+inline constexpr bool kDurableNewFileNames = platform::kDurableNewFileNames;
+
+[[nodiscard]] inline Result<void> install_new(const std::filesystem::path& staged,
+                                              const std::filesystem::path& target) {
+    return platform::backend_install_new(staged, target);
 }
 
 } // namespace glifistore::vfs::detail

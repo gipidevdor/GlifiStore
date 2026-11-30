@@ -100,6 +100,8 @@ struct Table {
 struct CatalogState {
     std::uint64_t generation = 0;
     std::map<std::string, Table> tables;
+    // Usable only with the file owner and generation of this published catalog.
+    std::optional<std::uint64_t> paged_root{};
 };
 
 struct DatabaseState {
@@ -110,6 +112,7 @@ struct DatabaseState {
     std::size_t max_workers = 1;
     bool enable_parallel_queries = false;
     bool enable_catalog_wide_consolidation = false;
+    bool enable_paged_bigint_rows = false;
     std::mutex executor_mutex;
     std::unique_ptr<concurrency::ParallelExecutor> executor;
 };
@@ -154,6 +157,7 @@ prepare_catalog_append(const Table& table, const sql::Insert& statement, std::sp
 prepare_fixed_point(const Table& table, const sql::Update& statement, std::span<const Value> parameters);
 [[nodiscard]] Result<QueryResult> run_select(const CatalogState& state, const sql::Select& statement,
                                              std::span<const Value> parameters,
-                                             DatabaseState* workers = nullptr);
+                                             DatabaseState* workers = nullptr,
+                                             DatabaseState* paged_source = nullptr);
 
 } // namespace glifistore::detail

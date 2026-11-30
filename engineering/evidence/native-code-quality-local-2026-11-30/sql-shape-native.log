@@ -1,0 +1,47 @@
+Native Apple M4 Debug C++23, Apple Clang 21.0.0, with ASan/UBSan fatal. One worker.
+Paired fresh-process diagnostic of SELECT shape. Same baseline archives and flags. Candidate substitutes only the new executor object.
+10000 BIGINT columns and 2 sparse rows. star checks all names, 4 typed endpoints and 19996 NULLs for each repetition. reject expands 32 stars and checks exact limit code and message.
+Timing covers query execution only. Resident bytes are process-wide maximum including fixture setup and sanitizer allocations.
+Order per shape: baseline, candidate, candidate, baseline, baseline, candidate.
+route=base
+case=star iterations=16 ns_per_query=225362046 exact_oracle=pass
+           133660672  maximum resident set size
+route=candidate
+case=star iterations=16 ns_per_query=25568471 exact_oracle=pass
+            61718528  maximum resident set size
+route=candidate
+case=star iterations=16 ns_per_query=25879984 exact_oracle=pass
+            61734912  maximum resident set size
+route=base
+case=star iterations=16 ns_per_query=226707591 exact_oracle=pass
+           133660672  maximum resident set size
+route=base
+case=star iterations=16 ns_per_query=233199098 exact_oracle=pass
+           133627904  maximum resident set size
+route=candidate
+case=star iterations=16 ns_per_query=25608362 exact_oracle=pass
+            61718528  maximum resident set size
+route=base
+case=reject iterations=1 ns_per_query=546975417 exact_oracle=pass
+           156844032  maximum resident set size
+route=candidate
+case=reject iterations=1 ns_per_query=439542 exact_oracle=pass
+            41189376  maximum resident set size
+route=candidate
+case=reject iterations=1 ns_per_query=397291 exact_oracle=pass
+            41205760  maximum resident set size
+route=base
+case=reject iterations=1 ns_per_query=542524000 exact_oracle=pass
+           156860416  maximum resident set size
+route=base
+case=reject iterations=1 ns_per_query=546701583 exact_oracle=pass
+           156844032  maximum resident set size
+route=candidate
+case=reject iterations=1 ns_per_query=388833 exact_oracle=pass
+            41205760  maximum resident set size
+
+Reproduction settings:
+- CMake native Debug baseline with C++23, macOS arm64, and GLIFISTORE_SANITIZERS=ON.
+- Probe and replacement executor object compiled with -g -std=c++23 -arch arm64 -Wall -Wextra -Wpedantic -Werror -Wconversion -Wshadow -Wold-style-cast -Werror=unused-result -fsanitize=address,undefined -fno-omit-frame-pointer and generated/src/include search paths.
+- Baseline probe links the original native libglifistore_engine.a, libglifistore_storage.a, libglifistore_grammar.a and libglifistore_foundation.a in that order. Candidate links the replacement src/execution/executor.cpp object before those same original archives. Both use the original parser.
+- Run each process under ASAN_OPTIONS=halt_on_error=1 UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 /usr/bin/time -l with a single positional argument: star or reject.

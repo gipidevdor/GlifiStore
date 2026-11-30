@@ -112,6 +112,26 @@ void test_statement_boundaries() {
             "zero-copy lexer offsets failed");
 }
 
+void test_expression_tree_height() {
+    std::string expression = "1";
+    for (std::size_t term = 1; term < 128; ++term) {
+        expression += " + 1";
+    }
+    const auto admitted = parse("SELECT " + expression + " FROM t");
+    auto node = std::get<glifistore::sql::Select>(admitted).projections.front();
+    std::size_t levels = 1;
+    while (node->kind == glifistore::sql::Expression::Kind::binary) {
+        node = node->children.front();
+        ++levels;
+    }
+    require(levels == 128, "parser admits exactly 128 left-associated expression levels");
+    rejects("SELECT " + expression + " + 1 FROM t", glifistore::ErrorCode::limit);
+    rejects("SELECT 1 + (" + expression + ") FROM t", glifistore::ErrorCode::limit);
+    rejects("SELECT - (" + expression + ") FROM t", glifistore::ErrorCode::limit);
+    rejects("SELECT SUM(" + expression + ") FROM t", glifistore::ErrorCode::limit);
+    rejects("SELECT " + expression + " IS NULL FROM t", glifistore::ErrorCode::limit);
+}
+
 void test_quote_scan() {
     using glifistore::platform::find_sql_quote;
     using glifistore::platform::find_sql_quote_scalar;
@@ -301,6 +321,7 @@ int main() {
         test_schema();
         test_expressions();
         test_statement_boundaries();
+        test_expression_tree_height();
         test_quote_scan();
         test_quoted_tokens();
         test_result_windows();

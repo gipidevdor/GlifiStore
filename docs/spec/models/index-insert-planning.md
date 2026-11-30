@@ -85,3 +85,36 @@ negative cases for duplicates, insufficient reservations, invalid identifiers,
 malformed paths and buffer exhaustion. These witnesses leave SQL maintenance,
 durable root publication, version-aware scans, structural deletion, retirement,
 WAL recovery of page-tree changes and physical power-loss qualification open.
+
+## Planning from a v2 snapshot generation [I]
+
+This refinement adds a reader mode to the same private planner. The caller
+owns the live SnapshotFile, key, root and exclusive reservations, and
+serializes operations on the file for the duration of the call. Snapshot
+mode reads through the existing validated payload cache. Its index page geometry
+is 16 KiB. Reservation disjointness beyond visited pages, root stability
+and point-only visibility retain the original preconditions.
+
+| State and event | Guard and transition |
+| --- | --- |
+| `Unadmitted`, start | Describe the live snapshot and require the supplied generation before interpreting page IDs. A poisoned owner returns `indeterminate`. A mismatch returns `conflict`. Check every reserved ID against the number of full 16 KiB payload pages. An unusable reservation gives `invalid_argument`. |
+| `Descending` or `Ascending`, read page | Translate positive index page `p` to logical snapshot page `p - 1` after checking that it fits entirely in the admitted extent. A root outside the extent gives `invalid_argument`. An invalid followed child gives `corruption` under the shared planner. Read one page through the generation-checked cache into one private scratch image. Consume its view before reusing that image. |
+| `Prepared`, return or discard | Return the shared planner's owned images and root without changing the file, cache, reservations or original tree. An error discards private state. No page image borrows the scratch or input key. |
+
+The final partial payload page is excluded from both reads and reservations.
+The planner makes no writes or allocation of file pages and maintains the
+same path-cycle, key-bound, ordering, split and owner-preservation contracts
+as the buffer-pinned mode. Bounded scratch is one page in addition to the
+existing private planning state. The operation has no retry or publication
+transition. A caller that subsequently installs the images through the same
+v2 owner must target the next generation after the planned one and sort the
+borrowed image descriptors for the existing WAL writer. An intervening
+commit makes that target stale. Neither this mode nor the image list owns
+durable catalog metadata.
+
+Verify a direct plan against the buffer-pinned plan for identical page bytes,
+reservations and insertion. Exercise unchanged source generation and pages
+after success and rejection, stale generation, partial and out-of-extent
+reservations, invalid roots and children, duplicate keys, and ordered
+same-extent installation followed by reopen and point lookup through both
+roots. The two reader modes share one planning implementation.

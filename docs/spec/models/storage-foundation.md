@@ -342,6 +342,25 @@ equivalence, empty/end/overflow range cases and every supported integer width.
 Existing storage format/recovery cases must continue to read and emit compatible
 bytes. These witnesses do not establish hardware acceleration or physical durability.
 
+### Incremental storage CRC for ordered redo
+
+The private storage accumulator refines the same `Accumulating` state and
+initial and final XOR. Each update borrows one live byte span and advances the
+remainder for its exact length. Empty updates preserve the state. Intermediate
+checksums are reads and leave the accumulator available for later updates. The
+caller owns the accumulator and serializes mutation. There is no allocation or
+retained borrowed storage. The v3 writer and scanner feed the complete stored
+header followed by each complete frame in order. The footer is outside this
+checksum domain. This preserves previously written WAL bytes and error outcomes.
+
+Compile-time selection follows the existing storage CRC32C adapter. A
+little-endian macOS arm64 build with the compiler CRC feature consumes complete 64-bit
+chunks and byte tails. The portable mode uses the same byte transition table as
+the reference accumulator. Both modes must match an independent oracle over
+prefix checkpoints, unaligned spans, arbitrary splits, and real v3 WAL records.
+Native timing compares the selected and portable incremental checksum over the
+same ordered record bytes and reports elapsed checksum time separately from I/O.
+
 ## Immutable scalar values
 
 **[I] Sources:** [scalar APIs](../../../include/glifistore/scalars.hpp),

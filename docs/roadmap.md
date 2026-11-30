@@ -25,8 +25,9 @@ are acceptance work across the phases, not substitutes for conformance.
 
 The executable baseline integrates parts of Foundation, SQL and Transactions.
 Table-level conflict detection, catalog metadata copying and snapshot serialization
-still impose scaling limits. Paged SQL records, transactional indexes, record-level MVCC,
-compression, a cost optimizer, query SIMD and AUTO policy remain open.
+still impose scaling limits. It includes a bounded opt-in paged row path. General
+paged ownership, transactional indexes, record-level MVCC, compression, a cost
+optimizer, query SIMD and AUTO policy remain open.
 
 ## Completed implementation steps
 
@@ -34,20 +35,23 @@ compression, a cost optimizer, query SIMD and AUTO policy remain open.
 | --- | --- | --- |
 | 02 Storage | Canonical [slotted leaf pages](spec/models/index-leaf-page.md) with lookup, insertion, erasure, split and adjacent redistribution or merge | Record encoding and a tree update authority for parent changes and page retirement |
 | 02 Storage | [Internal branch pages](spec/models/index-branch-page.md) with lower-fence routing, deterministic split promotion and bounded lookup from a root using one buffer pin | Transactional root publication with the existing WAL and SQL catalog |
-| 02 Storage | [Row-record slots](spec/models/row-record-page.md) with borrowed access, stable identifiers and in-page compaction | SQL row encoding, overflow values and address lifetime through page retirement |
-| 02 Storage | [Copy-on-write index insertion](spec/models/index-insert-planning.md) prepares recursive splits and root growth with caller-reserved pages | Transactional root publication, recursive deletion and version-aware range scans |
+| 02 Storage | [Row-record slots](spec/models/row-record-page.md) with stable identifiers and [canonical typed SQL values](spec/models/typed-row-record.md) | Overflow values and address lifetime through page retirement |
+| 02 Storage | [Copy-on-write index insertion](spec/models/index-insert-planning.md) prepares recursive splits and root growth from Foundation or one v2 generation | Transactional root publication, recursive deletion and version-aware range scans |
 | 04 Transactions | [Same-extent v2 page batches](spec/models/same-extent-page-commit.md) reuse the existing WAL and support generation-checked index lookup | Page allocation and catalog root ownership in the SQL path |
+| 04 Transactions | [Typed BIGINT point rows](spec/models/paged-bigint-rows.md) compose an index path and a record page under one existing v2 commit | Durable catalog root placement and SQL snapshot routing |
+| 04 Transactions | The opt-in [paged catalog](spec/models/durable-paged-catalog.md) persists a bounded BIGINT root and serves current-snapshot point SELECT | Generalized paged tables and lazy reopen |
+| 04 Transactions | [Multiple record pages and sparse commits](spec/models/multipage-paged-commits.md) preserve one WAL and a single index leaf, and stage full images only for metadata and affected record pages on eligible edits | Multi-level index roots, page reuse and sparse insert, delete and variable-size mutations |
 | 03 SQL frontend | [Structural IR](spec/models/official-grammar-ir.md) import from the pinned SQL/Foundation grammar with provenance and byte-reproducible output | Semantic lowering, reviewed corrigendum mapping and generation equivalence |
 | 06 Columns | Immutable [BIGINT bounds and null presence](spec/models/column-statistics-pruning.md) with conservative whole-base pruning on the borrowed SELECT path | Multi-segment pruning, compression and scalar/vector equivalence |
 | 06 Columns | [Nullable BIGINT block codec](spec/models/bigint-column-block.md) with packed deltas, exact ranges and grouped seven-bit partial selection | Compressed SQL segment integration and engine-shaped measurements |
 | 09 Optimization | [Fixed-width point batches](spec/models/fixed-width-point-batches.md), [ordered key validation](spec/models/catalog-ordered-bigint-keys.md), [indexed buffer metadata](spec/models/buffer-pool-index.md) and faster checked BIGINT block reads | Wider SQL admission, page-backed catalog ownership and compressed segment execution |
 | 09 Optimization | [NEON quoted-token scanning, bound BIGINT SELECT filtering and portable contiguous COUNT](development/macos-optimization.md), with opt-in Metal filter, ordering and batched-count experiments | Typed vector inputs and engine-shaped measurements for analytical kernels |
 
-Index and record pages compose with the independent Foundation pager. A
-component fixture reopens both index and record images under one v2 commit.
-The SQL engine still reads through the v2 catalog snapshot.
-[Paged component verification](../engineering/evidence/paged-components-local-2026-11-29/README.md) The steps above leave the full
-phase acceptance criteria and release gates open. [Native verification and measurements](../engineering/evidence/roadmap-index-grammar-columns-2026-11-29/README.md)
+The opt-in path persists up to eight record pages for one ROW table and can
+route point SELECT through the current root. A sparse replacement stages the
+metadata and changed record pages while retaining the leaf. The final gates below
+introduce the v3 working-set owner before generalizing paged SQL mutations.
+[Native multi-page verification](../engineering/evidence/multipage-paged-commits-local-2026-11-30/README.md)
 
 No Python/Rust/C bindings are planned in this C++23-only baseline. A later request
 for additional language interfaces would need an explicit scope decision.
@@ -89,20 +93,25 @@ It does not remove the global cell, row, text or complete-catalog byte ceilings;
 the reference profile's configurable 32,767-column ceiling remains a separate
 target.
 
-Progress beyond the current complete-catalog design requires the following order:
+### Final integration gates
 
-1. Integrate paged catalog/record ownership and indexes with the one transaction
-   and WAL authority. SQL must access a working set without decoding the entire
-   database; database size must become independent of process RAM.
-2. Add overflow/chunked values and checked streaming reads/writes, with explicit
-   value and row bounds, cancellation and transaction lifetime contracts.
-3. Add bounded result iteration, external sorting/aggregation and spill ownership
-   so query size is independent of an owning result vector's size.
-4. Replace whole-catalog copying/validation/serialization with affected-record/page
-   work while preserving statement atomicity, snapshot visibility and recovery.
-5. Qualify progressively larger native workloads and failures. Use byte/offset
-   boundary models and bounded synthetic fixtures; do not allocate theoretical
-   reference maxima on a developer workstation.
+[ADR 0024](adr/0024-final-paged-htap.md) fixes the final architecture. Each gate
+refines that design and needs implementation, native verification and retained
+evidence before promotion. The v2 experiments remain the executable baseline
+until cutover.
+
+The internal [v3 storage foundation](spec/models/v3-file-foundation.md) now
+admits append-only commits and can reopen or replay them without loading the
+transitive page graph. Durable allocation and retirement enter at the paged
+ownership gate.
+
+| Gate | Implementation order | Required witnesses |
+| --- | --- | --- |
+| V3 storage | Explicit superblock, page and WAL codecs, bounded replay, root-only open and checked page fault-in | Golden bytes and offset tests, exact old/target replay at each barrier, failed pre-arm preservation, bounded replay memory and lazy detection of damaged pages |
+| Paged ownership | Immutable root acquisition, allocator and retirement ledger, bounded clean-page cache and private write plans | Begin/publish/reuse schedules, old incarnations rejected after reuse, retired pages kept while pinned, pinned-cache and disk/quota rejection, bounded allocator closure |
+| ROW and cutover | Paged SQL catalog and indexed CRUD, variable-size and overflow records, multi-level point/range indexes, explicit v2 importer and live v3 admission | Exact typed equality with ordinary and paged v2 sources, ordered range oracle and split/merge, pinned and private visibility, atomic import/no-clobber failure, files larger than the declared RAM budget |
+| HTAP and execution | Pull-based typed batches, bounded spills and result ownership, durable column segments and atomic hybrid consolidation | SQL values, ordering and errors against the scalar oracle, above-budget spill and cancellation cases, exactly one visible copy through update/delete/consolidation, old snapshots and WAL cuts |
+| Native acceptance | Add reviewed conflict refinements, measured CPU and GPU operator choices, capacity and release qualification | Native target and filesystem matrix, backend value/error parity, paired end-to-end comparisons and retained resource bounds for every declared workload |
 
 ## Performance experiments
 
@@ -120,10 +129,11 @@ Reject comparisons that trade durability, isolation or correctness for throughpu
 
 ## Format experiments
 
-Compare 4, 8, 16 and 32 KiB pages across point reads, ingestion, scans, dirty working
-sets and recovery. WAL integration into the main file is deferred until it offers a
-measured benefit and a reviewed authority/recovery protocol. AUTO physical changes
-remain deferred until manual layouts and snapshot-safe consolidation are stable.
+V3 uses 16 KiB pages. Compare 4, 8, 16 and 32 KiB in isolated experiments on
+point reads, ingestion, scans, dirty working sets and recovery. Any later wire
+geometry change needs a separate decision and migration evidence. The first
+product uses a separate WAL. AUTO physical changes remain deferred until manual
+layouts and snapshot-safe consolidation are stable.
 
 ## First complete milestone
 

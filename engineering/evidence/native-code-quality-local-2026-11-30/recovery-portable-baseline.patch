@@ -1,0 +1,168 @@
+diff --git a/src/storage/v3/file.cpp b/src/storage/v3/file.cpp
+index 7c76eba..e9418ef 100644
+--- a/src/storage/v3/file.cpp
++++ b/src/storage/v3/file.cpp
+@@ -3 +3 @@
+-#include "storage/snapshot_checksum.hpp"
++#include "glifistore/core/codec.hpp"
+@@ -171 +171 @@ struct File::Impl {
+-    [[nodiscard]] Result<void> recover(const Anchors& anchors, const WalHeader& header, bool contains_reserve,
++    [[nodiscard]] Result<void> recover(const Anchors& anchors, const WalHeader& header,
+@@ -189,3 +189,11 @@ struct File::Impl {
+-        if (contains_reserve) {
+-            return std::unexpected(
+-                Error{ErrorCode::unsupported, "v3 reserve frames are outside this profile"});
++        const auto admitted = visit_wal_frames(
++            wal, header, nullptr,
++            [](void*, const PageHeader& page, std::span<const std::byte, kPageBytes>) -> Result<void> {
++                if (page.kind == PageKind::reserve) {
++                    return std::unexpected(
++                        Error{ErrorCode::unsupported, "v3 reserve frames are outside this profile"});
++                }
++                return {};
++            });
++        if (!admitted) {
++            return std::unexpected(admitted.error());
+@@ -199 +207 @@ struct File::Impl {
+-                return read_append_overlay_page(main, wal, header, ref, bytes);
++                return read_overlay_page(main, wal, header, ref, bytes);
+@@ -351,3 +359 @@ Result<std::unique_ptr<File>> File::open(const std::filesystem::path& path, Limi
+-            if (auto recovered =
+-                    state.recover(*anchors, *scan->header, scan->contains_reserve, *extent, wal_path);
+-                !recovered) {
++            if (auto recovered = state.recover(*anchors, *scan->header, *extent, wal_path); !recovered) {
+@@ -455 +461 @@ Result<void> File::commit(const Anchor& target, std::span<const PageImage> image
+-    detail::StorageCrc32c ordered_crc;
++    core::Crc32c ordered_crc;
+diff --git a/src/storage/v3/replay.cpp b/src/storage/v3/replay.cpp
+index eaf08d5..ff1e36a 100644
+--- a/src/storage/v3/replay.cpp
++++ b/src/storage/v3/replay.cpp
+@@ -3 +3 @@
+-#include "storage/snapshot_checksum.hpp"
++#include "glifistore/core/codec.hpp"
+@@ -6,0 +7 @@
++#include <array>
+@@ -73 +74 @@ Result<WalScan> inspect_wal(const NativeFile& wal, std::uint64_t wal_quota, std:
+-    detail::StorageCrc32c ordered;
++    core::Crc32c ordered;
+@@ -79 +79,0 @@ Result<WalScan> inspect_wal(const NativeFile& wal, std::uint64_t wal_quota, std:
+-    bool contains_reserve = false;
+@@ -102 +101,0 @@ Result<WalScan> inspect_wal(const NativeFile& wal, std::uint64_t wal_quota, std:
+-        contains_reserve |= page->kind == PageKind::reserve;
+@@ -121 +120,19 @@ Result<WalScan> inspect_wal(const NativeFile& wal, std::uint64_t wal_quota, std:
+-    return WalScan{WalState::complete, *header, contains_reserve};
++    return WalScan{WalState::complete, *header};
++}
++
++Result<void> visit_wal_frames(const NativeFile& wal, const WalHeader& header, void* context,
++                              WalFrameVisitor visitor) {
++    if (!visitor) {
++        return std::unexpected(Error{ErrorCode::invalid_argument, "v3 WAL frame visitor is missing"});
++    }
++    WalFrameImage frame;
++    for (std::uint64_t ordinal = 0; ordinal < header.frame_count; ++ordinal) {
++        const auto decoded = read_frame(wal, header, ordinal, frame);
++        if (!decoded) {
++            return std::unexpected(decoded.error());
++        }
++        if (auto visited = visitor(context, *decoded, std::span{frame}.last<kPageBytes>()); !visited) {
++            return visited;
++        }
++    }
++    return {};
+@@ -147,3 +164,2 @@ Result<PageHeader> read_main_page(const NativeFile& main, const Anchor& anchor,
+-Result<PageHeader> read_append_overlay_page(const NativeFile& main, const NativeFile& wal,
+-                                            const WalHeader& header, PageRef ref,
+-                                            std::span<std::byte, kPageBytes> image) {
++Result<PageHeader> read_overlay_page(const NativeFile& main, const NativeFile& wal, const WalHeader& header,
++                                     PageRef ref, std::span<std::byte, kPageBytes> image) {
+@@ -154,11 +170,29 @@ Result<PageHeader> read_append_overlay_page(const NativeFile& main, const Native
+-    if (ref.id <= header.base.high_water) {
+-        return read_main_page(main, header.base, ref, image);
+-    }
+-    const auto ordinal = ref.id - header.base.high_water - 1;
+-    WalFrameImage frame;
+-    const auto page = read_frame(wal, header, ordinal, frame);
+-    if (!page) {
+-        return std::unexpected(page.error());
+-    }
+-    if (!matches(ref, *page, header.target)) {
+-        return std::unexpected(Error{ErrorCode::corruption, "v3 redo frame differs from reference"});
++    std::uint64_t first = 0;
++    auto last = header.frame_count;
++    while (first < last) {
++        const auto middle = first + (last - first) / 2;
++        const auto offset = wal_frame_offset(middle);
++        if (!offset) {
++            return std::unexpected(offset.error());
++        }
++        std::array<std::byte, sizeof(std::uint64_t)> id;
++        if (auto read = wal.read(*offset, id); !read) {
++            return std::unexpected(std::move(read.error()));
++        }
++        const auto stored = core::read_le<std::uint64_t>(id);
++        if (stored < ref.id) {
++            first = middle + 1;
++        } else if (stored > ref.id) {
++            last = middle;
++        } else {
++            WalFrameImage frame;
++            const auto page = read_frame(wal, header, middle, frame);
++            if (!page) {
++                return std::unexpected(page.error());
++            }
++            if (!matches(ref, *page, header.target)) {
++                return std::unexpected(Error{ErrorCode::corruption, "v3 redo frame differs from reference"});
++            }
++            std::ranges::copy(std::span{frame}.last<kPageBytes>(), image.begin());
++            return page;
++        }
+@@ -166,2 +200 @@ Result<PageHeader> read_append_overlay_page(const NativeFile& main, const Native
+-    std::ranges::copy(std::span{frame}.last<kPageBytes>(), image.begin());
+-    return page;
++    return read_main_page(main, header.base, ref, image);
+@@ -171,7 +204,3 @@ Result<void> apply_wal_frames(NativeFile& main, const NativeFile& wal, const Wal
+-    WalFrameImage frame;
+-    for (std::uint64_t ordinal = 0; ordinal < header.frame_count; ++ordinal) {
+-        const auto page = read_frame(wal, header, ordinal, frame);
+-        if (!page) {
+-            return std::unexpected(page.error());
+-        }
+-        const auto offset = page_offset(page->ref.id);
++    const auto write = [](void* context, const PageHeader& page,
++                          std::span<const std::byte, kPageBytes> image) -> Result<void> {
++        const auto offset = page_offset(page.ref.id);
+@@ -181,5 +210,3 @@ Result<void> apply_wal_frames(NativeFile& main, const NativeFile& wal, const Wal
+-        if (auto written = main.write(*offset, std::span{frame}.last<kPageBytes>()); !written) {
+-            return written;
+-        }
+-    }
+-    return {};
++        return static_cast<NativeFile*>(context)->write(*offset, image);
++    };
++    return visit_wal_frames(wal, header, &main, write);
+diff --git a/src/storage/v3/replay.hpp b/src/storage/v3/replay.hpp
+index f5bcaf3..e601bf3 100644
+--- a/src/storage/v3/replay.hpp
++++ b/src/storage/v3/replay.hpp
+@@ -21 +20,0 @@ struct WalScan {
+-    bool contains_reserve = false;
+@@ -28,0 +28,6 @@ struct WalScan {
++using WalFrameVisitor = Result<void> (*)(void*, const PageHeader&, std::span<const std::byte, kPageBytes>);
++
++// Visit independently checked frames after admitting a complete WAL. The image borrow ends with the callback.
++[[nodiscard]] Result<void> visit_wal_frames(const vfs::detail::NativeFile& wal, const WalHeader& header,
++                                            void* context, WalFrameVisitor visitor);
++
+@@ -32,5 +37,5 @@ struct WalScan {
+-// The caller has admitted a complete WAL with frames only for the contiguous new tail.
+-[[nodiscard]] Result<PageHeader> read_append_overlay_page(const vfs::detail::NativeFile& main,
+-                                                          const vfs::detail::NativeFile& wal,
+-                                                          const WalHeader& header, PageRef ref,
+-                                                          std::span<std::byte, kPageBytes> image);
++// Resolve a checked target reference from the admitted WAL or an unchanged base page.
++[[nodiscard]] Result<PageHeader> read_overlay_page(const vfs::detail::NativeFile& main,
++                                                   const vfs::detail::NativeFile& wal,
++                                                   const WalHeader& header, PageRef ref,
++                                                   std::span<std::byte, kPageBytes> image);

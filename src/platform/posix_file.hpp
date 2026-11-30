@@ -92,6 +92,21 @@ class PosixFile {
         return false;
     }
 
+    [[nodiscard]] Result<bool> open_existing(const std::filesystem::path& path) {
+        if (auto admitted = admit_open(path); !admitted) {
+            return std::unexpected(std::move(admitted.error()));
+        }
+        descriptor_ = ::open(path.c_str(), O_RDWR | O_CLOEXEC | O_NOFOLLOW);
+        if (descriptor_ >= 0) {
+            return true;
+        }
+        const int native_code = errno;
+        if (native_code == ENOENT) {
+            return false;
+        }
+        return std::unexpected(io_error("open existing database file", native_code));
+    }
+
     [[nodiscard]] Result<void> lock() {
         if (auto admitted = admit_owned(); !admitted) {
             return admitted;
@@ -222,6 +237,24 @@ class PosixFile {
 
     int descriptor_ = -1;
 };
+
+[[nodiscard]] inline Result<void> posix_install_new(const std::filesystem::path& staged,
+                                                    const std::filesystem::path& target) {
+    if (auto admitted = admit_native_path(staged); !admitted) {
+        return admitted;
+    }
+    if (auto admitted = admit_native_path(target); !admitted) {
+        return admitted;
+    }
+    if (::link(staged.c_str(), target.c_str()) != 0) {
+        const int native_code = errno;
+        if (native_code == EEXIST) {
+            return std::unexpected(Error{ErrorCode::conflict, "database destination already exists"});
+        }
+        return std::unexpected(io_error("install new database file", native_code));
+    }
+    return {};
+}
 
 [[nodiscard]] inline Result<void> posix_sync_parent(const std::filesystem::path& path) {
     if (auto admitted = admit_native_path(path); !admitted) {

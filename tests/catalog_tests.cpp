@@ -1,7 +1,12 @@
+#include "catalog/paged_catalog.hpp"
+#include "catalog/paged_rows.hpp"
+#include "catalog/row_record_codec.hpp"
 #include "core/state.hpp"
 #include "glifistore/core/codec.hpp"
 #include "glifistore/database.hpp"
 #include "glifistore/sql/parser.hpp"
+#include "storage/index/leaf_page.hpp"
+#include "storage/record/row_record_page.hpp"
 
 #include <algorithm>
 #include <array>
@@ -293,6 +298,221 @@ template <typename T> T take(glifistore::Result<T> result) {
     return std::move(*result);
 }
 
+void durable_paged_catalog_codec() {
+    using namespace glifistore;
+    using namespace glifistore::detail;
+    constexpr auto page_bytes = storage::kSnapshotPageBytes;
+
+    CatalogState original;
+    original.generation = 42;
+    auto& table = original.tables["records"];
+    table.storage = StorageMode::row;
+    table.columns = {{"label", SqlType::text},
+                     {"id", SqlType::bigint, true, false},
+                     {"score", SqlType::real},
+                     {"enabled", SqlType::boolean}};
+    const Row first{{std::string("A\0B", 3), std::int64_t{-1}, -0.0, true}};
+    const Row second{{std::monostate{}, std::int64_t{7}, 1.5, std::monostate{}}};
+    table.delta.push_back(first);
+    table.delta.push_back(second);
+    const auto encoded = take(encode_paged_catalog(original));
+    require(encoded && is_paged_catalog(encoded->payload) && encoded->root == 3 &&
+                encoded->payload.size() == 3 * page_bytes,
+            "one ROW catalog uses exactly three full pages");
+    const auto input = std::span<const std::byte>{encoded->payload};
+    constexpr std::array magic{std::byte{'G'}, std::byte{'S'}, std::byte{'C'}, std::byte{'A'},
+                               std::byte{'T'}, std::byte{'0'}, std::byte{'0'}, std::byte{'2'}};
+    const auto schema_size = core::read_le<std::uint32_t>(input.subspan<16, 4>());
+    require(std::ranges::equal(input.first<8>(), magic) &&
+                core::read_le<std::uint64_t>(input.subspan<8, 8>()) == 42 &&
+                core::read_le<std::uint32_t>(input.subspan<20, 4>()) == 2 &&
+                core::read_le<std::uint64_t>(input.subspan<24, 8>()) == 3 &&
+                core::read_le<std::uint32_t>(input.subspan<32, 4>()) == 1 &&
+                core::read_le<std::uint32_t>(input.subspan<36, 4>()) == 0 && schema_size <= page_bytes - 40,
+            "paged header has the explicit wire fields");
+    const auto schema = take(decode_catalog(input.subspan(40, schema_size)));
+    require(schema.generation == 42 && schema.tables.size() == 1 && schema.tables.at("records").delta.empty(),
+            "embedded ordinary schema contains no row copy");
+
+    const auto decoded = take(decode_paged_catalog(input));
+    const auto& decoded_table = decoded.tables.at("records");
+    require(decoded.generation == 42 && decoded.paged_root == 3 && !decoded_table.fixed_point_layout &&
+                decoded_table.delta.size() == 2 && decoded_table.delta[0].values == first.values &&
+                decoded_table.delta[1].values == second.values &&
+                std::bit_cast<std::uint64_t>(std::get<double>(decoded_table.delta[0].values[2])) ==
+                    (std::uint64_t{1} << 63),
+            "decode restores the owning rows in slot order and the durable root");
+    const auto rebuilt = take(encode_paged_catalog(decoded));
+    require(rebuilt && rebuilt->root == encoded->root && rebuilt->payload == encoded->payload,
+            "paged catalog bytes round-trip canonically");
+    require(!is_paged_catalog(take(encode_catalog(original))) && is_paged_catalog(input.first<8>()),
+            "dispatch distinguishes ordinary and damaged paged payloads");
+
+    const auto corrupt = [](std::span<const std::byte> bytes) {
+        const auto result = decode_paged_catalog(bytes);
+        require(!result && result.error().code == ErrorCode::corruption, "malformed paged catalog admitted");
+    };
+    corrupt(input.first(input.size() - 1));
+    auto malformed = encoded->payload;
+    malformed.push_back(std::byte{});
+    corrupt(malformed);
+    const std::array offsets{std::size_t{8},  std::size_t{16}, std::size_t{20},
+                             std::size_t{24}, std::size_t{32}, std::size_t{36},
+                             page_bytes - 1,  page_bytes,      2 * page_bytes};
+    for (const auto offset : offsets) {
+        malformed = encoded->payload;
+        malformed[offset] ^= std::byte{1};
+        corrupt(malformed);
+    }
+
+    malformed = encoded->payload;
+    auto records = std::span{malformed}.subspan(page_bytes, page_bytes);
+    require(take(storage::detail::erase_row_record(records, 1)), "prepare a canonical page with a dead slot");
+    corrupt(malformed);
+    malformed = encoded->payload;
+    auto leaf = std::span{malformed}.last(page_bytes);
+    const auto first_key = paged_bigint_key(-1);
+    const auto second_key = paged_bigint_key(7);
+    require(storage::detail::initialize_index_leaf(leaf).has_value() &&
+                storage::detail::insert_index_leaf(leaf, {first_key, take(pack_paged_row_locator(2, 2))})
+                    .has_value() &&
+                storage::detail::insert_index_leaf(leaf, {second_key, take(pack_paged_row_locator(2, 1))})
+                    .has_value(),
+            "prepare a canonical leaf with mismatched bindings");
+    corrupt(malformed);
+
+    auto multiple_tables = original;
+    multiple_tables.tables.emplace("other", table);
+    require(!take(encode_paged_catalog(multiple_tables)), "multiple tables choose the ordinary format");
+    auto bulky = original;
+    bulky.tables.at("records").delta.mutable_at(0).values[0] = std::string(page_bytes, 'x');
+    require(!take(encode_paged_catalog(bulky)) && encode_catalog(bulky),
+            "an oversized inline record stays representable in the ordinary format");
+    auto wide_metadata = original;
+    wide_metadata.tables.at("records").columns[0].name = std::string(page_bytes, 'a');
+    require(!take(encode_paged_catalog(wide_metadata)) && encode_catalog(wide_metadata),
+            "oversized metadata stays representable in the ordinary format");
+
+    auto duplicate = original;
+    duplicate.tables.at("records").delta.push_back(first);
+    const auto invalid = encode_paged_catalog(duplicate);
+    require(!invalid && invalid.error().code == ErrorCode::corruption,
+            "duplicate key retains catalog diagnostics");
+
+    auto advanced = encoded->payload;
+    const auto header = std::span{advanced}.first<page_bytes>();
+    require(advance_paged_catalog_generation(header, 42, 43, encoded->root).has_value(),
+            "advance the metadata in a single-page catalog");
+    original.generation = 43;
+    const auto next = take(encode_paged_catalog(original));
+    require(next && next->payload == advanced, "advancing both legacy generation fields matches a rebuild");
+}
+
+void multipage_paged_catalog_codec() {
+    using namespace glifistore;
+    using namespace glifistore::detail;
+    constexpr auto page_bytes = storage::kSnapshotPageBytes;
+
+    CatalogState state;
+    state.generation = 17;
+    auto& table = state.tables["records"];
+    table.storage = StorageMode::row;
+    table.columns = {{"id", SqlType::bigint, true, false}, {"text", SqlType::text}};
+    const std::array<std::int64_t, 3> keys{256, -1, 7};
+    for (const auto key : keys) {
+        table.delta.push_back(Row{{key, std::string(page_bytes / 2, key == -1 ? 'x' : 'y')}});
+    }
+
+    const auto encoded = take(encode_paged_catalog(state));
+    require(encoded && encoded->payload[7] == std::byte{'3'} && encoded->root == 5 &&
+                encoded->payload.size() == 5 * page_bytes && is_paged_catalog(encoded->payload),
+            "three large records place the root after all record pages");
+    const auto payload = std::span<const std::byte>{encoded->payload};
+    require(core::read_le<std::uint64_t>(payload.subspan<24, 8>()) == 5 &&
+                core::read_le<std::uint32_t>(payload.subspan<36, 4>()) == 3,
+            "the catalog descriptor binds an exact extent and root");
+    const auto leaf = take(storage::detail::IndexLeafView::open(payload.last<page_bytes>()));
+    const auto decoded = take(decode_paged_catalog(payload));
+    require(decoded.paged_root == 5 && decoded.tables.at("records").delta.size() == keys.size(),
+            "restore the relocated root and all decoded rows");
+    for (std::size_t index = 0; index < keys.size(); ++index) {
+        require(leaf.find(paged_bigint_key(keys[index])) == take(pack_paged_row_locator(index + 2, 1)) &&
+                    decoded.tables.at("records").delta[index].values == table.delta[index].values,
+                "preserve insertion order and the exact page-local locator");
+    }
+    const auto rebuilt = take(encode_paged_catalog(decoded));
+    require(rebuilt && rebuilt->payload == encoded->payload, "multipage bytes round-trip canonically");
+
+    const auto corrupt = [](std::span<const std::byte> bytes) {
+        const auto result = decode_paged_catalog(bytes);
+        require(!result && result.error().code == ErrorCode::corruption,
+                "malformed multipage catalog admitted");
+    };
+    corrupt(payload.first(payload.size() - page_bytes));
+    auto damaged = encoded->payload;
+    core::write_le<std::uint64_t>(std::span{damaged}.subspan<24, 8>(), 4);
+    corrupt(damaged);
+    damaged = encoded->payload;
+    core::write_le<std::uint32_t>(std::span{damaged}.subspan<36, 4>(), 9);
+    corrupt(damaged);
+    damaged = encoded->payload;
+    require(
+        storage::detail::initialize_row_record_page(std::span{damaged}.subspan(2 * page_bytes, page_bytes))
+            .has_value(),
+        "prepare a valid but empty intermediate record page");
+    corrupt(damaged);
+    damaged = encoded->payload;
+    const Row short_row{{keys[1], std::string{"short"}}};
+    const auto shortened = take(encode_row_record(short_row.values, table.columns, page_bytes));
+    require(take(storage::detail::replace_row_record(std::span{damaged}.subspan(2 * page_bytes, page_bytes),
+                                                     1, shortened)),
+            "prepare a valid record that belongs on the preceding page");
+    corrupt(damaged);
+
+    auto advanced = encoded->payload;
+    const auto header = std::span{advanced}.first<page_bytes>();
+    require(!advance_paged_catalog_generation(header, 16, 17, encoded->root) &&
+                !advance_paged_catalog_generation(header, 17, 19, encoded->root) &&
+                !advance_paged_catalog_generation(header, 17, 18, encoded->root - 1) &&
+                advanced == encoded->payload,
+            "stale generation, skipped generation and wrong root leave private metadata intact");
+    advanced[48] ^= std::byte{1};
+    const auto malformed_header = advanced;
+    require(!advance_paged_catalog_generation(header, 17, 18, encoded->root) && advanced == malformed_header,
+            "a malformed nested generation leaves private metadata intact");
+    std::ranges::copy(encoded->payload, advanced.begin());
+    require(advance_paged_catalog_generation(header, 17, 18, encoded->root).has_value(),
+            "advance both generations without changing the payload layout");
+    state.generation = 18;
+    const auto next = take(encode_paged_catalog(state));
+    require(next && next->payload == advanced, "multipage generation patch matches a rebuild byte for byte");
+
+    for (std::size_t index = keys.size(); index < kMaxPagedCatalogRecordPages; ++index) {
+        table.delta.push_back(
+            Row{{100 + static_cast<std::int64_t>(index), std::string(page_bytes / 2, 'z')}});
+    }
+    const auto maximum_pages = take(encode_paged_catalog(state));
+    require(maximum_pages && maximum_pages->root == kMaxPagedCatalogRecordPages + 2 &&
+                take(decode_paged_catalog(maximum_pages->payload)).tables.at("records").delta.size() ==
+                    kMaxPagedCatalogRecordPages,
+            "the maximum record page count remains readable");
+    table.delta.push_back(Row{{std::int64_t{1000}, std::string(page_bytes / 2, 'z')}});
+    require(!take(encode_paged_catalog(state)) && encode_catalog(state),
+            "record page overflow falls back to ordinary encoding");
+
+    table.delta.clear();
+    for (std::int64_t key = 0; key < 512; ++key) {
+        table.delta.push_back(Row{{key, std::monostate{}}});
+    }
+    const auto maximum_rows = take(encode_paged_catalog(state));
+    require(maximum_rows && maximum_rows->root == 3 && maximum_rows->payload[7] == std::byte{'3'} &&
+                take(decode_paged_catalog(maximum_rows->payload)).tables.at("records").delta.size() == 512,
+            "the new version also admits its extended row count in a single record page");
+    table.delta.push_back(Row{{std::int64_t{512}, std::monostate{}}});
+    require(!take(encode_paged_catalog(state)) && encode_catalog(state),
+            "row count overflow falls back to ordinary encoding");
+}
+
 template <typename T>
 concept ReadableRowValue = requires(const glifistore::Row& row) { row.get<T>(0); };
 
@@ -334,6 +554,117 @@ void typed_row_access() {
                 text_as_null.error().code == ErrorCode::invalid_argument,
             "type mismatch and SQL NULL require exact typed access");
     require(row.values == before, "typed access and expected errors leave the row unchanged");
+}
+
+void typed_inline_row_record() {
+    using namespace glifistore;
+    using namespace glifistore::detail;
+    const std::array columns{
+        Column{"minimum", SqlType::bigint, true, false},
+        Column{"maximum", SqlType::bigint},
+        Column{"signed_zero", SqlType::real},
+        Column{"bytes", SqlType::text, false, true, 3},
+        Column{"empty", SqlType::text},
+        Column{"enabled", SqlType::boolean},
+        Column{"disabled", SqlType::boolean},
+        Column{"missing", SqlType::bigint},
+    };
+    const std::vector<Value> values{std::numeric_limits<std::int64_t>::min(),
+                                    std::numeric_limits<std::int64_t>::max(),
+                                    -0.0,
+                                    std::string("A\0\xff", 3),
+                                    std::string{},
+                                    true,
+                                    false,
+                                    std::monostate{}};
+    constexpr std::uint8_t fixture[]{
+        1, 0,    0,    0,    0,    0,    0,    0,    0x80, // Minimum BIGINT.
+        1, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x7f, // Maximum BIGINT.
+        2, 0,    0,    0,    0,    0,    0,    0,    0x80, // Negative DOUBLE zero.
+        3, 3,    0,    0,    0,    'A',  0,    0xff,       // TEXT with zero and high bytes.
+        3, 0,    0,    0,    0,                            // Empty TEXT.
+        4, 1,                                              // TRUE.
+        4, 0,                                              // FALSE.
+        0,                                                 // NULL.
+    };
+    const auto bytes = std::as_bytes(std::span{fixture});
+    auto encoded = take(encode_row_record(values, columns, bytes.size()));
+    require(std::ranges::equal(encoded, bytes), "typed row encoding matches its independent golden bytes");
+    const auto decoded = take(decode_row_record(encoded, columns));
+    require(decoded.values == values &&
+                std::bit_cast<std::uint64_t>(take(decoded.get<double>(2)).get()) == (std::uint64_t{1} << 63),
+            "typed row round trip preserves values and DOUBLE sign bits");
+
+    CatalogState catalog;
+    auto& table = catalog.tables["records"];
+    table.storage = StorageMode::row;
+    table.columns.assign(columns.begin(), columns.end());
+    table.delta.push_back(Row{values});
+    const auto payload = take(encode_catalog(catalog));
+    require(std::ranges::equal(std::span{payload}.last(bytes.size()), encoded),
+            "the row bytes match the actual GSCAT001 delta suffix");
+
+    const auto require_error = [](const auto& result, ErrorCode code, std::string_view message) {
+        require(!result && result.error().code == code, message);
+    };
+    for (std::size_t size = 0; size < bytes.size(); ++size) {
+        require_error(decode_row_record(bytes.first(size), columns), ErrorCode::corruption,
+                      "every strict prefix of an inline row is rejected");
+    }
+    auto malformed = encoded;
+    malformed.push_back(std::byte{});
+    require_error(decode_row_record(malformed, columns), ErrorCode::corruption, "trailing bytes rejected");
+    malformed = encoded;
+    malformed.front() = std::byte{0x7f};
+    require_error(decode_row_record(malformed, columns), ErrorCode::corruption, "unknown cell tag rejected");
+    malformed = encoded;
+    malformed[malformed.size() - 2] = std::byte{2};
+    require_error(decode_row_record(malformed, columns), ErrorCode::corruption,
+                  "inline BOOLEAN must be canonical");
+    malformed = encoded;
+    // The third cell begins after two nine-byte BIGINT cells.
+    malformed[25] = std::byte{0xf0};
+    malformed[26] = std::byte{0x7f};
+    require_error(decode_row_record(malformed, columns), ErrorCode::corruption,
+                  "inline DOUBLE must be finite");
+
+    auto invalid_values = values;
+    invalid_values.front() = std::monostate{};
+    require_error(encode_row_record(invalid_values, columns, bytes.size()), ErrorCode::corruption,
+                  "the typed encoder rejects a NULL key");
+    invalid_values.front() = false;
+    require_error(encode_row_record(invalid_values, columns, bytes.size()), ErrorCode::corruption,
+                  "the typed encoder rejects a mismatched value alternative");
+    auto invalid_columns = columns;
+    invalid_columns[3].max_length = 2;
+    require_error(encode_row_record(values, invalid_columns, bytes.size()), ErrorCode::corruption,
+                  "the typed encoder checks the declared TEXT size");
+    require_error(decode_row_record(bytes, invalid_columns), ErrorCode::corruption,
+                  "the typed decoder checks the declared TEXT size");
+    invalid_columns[3].type = static_cast<SqlType>(255);
+    require_error(decode_row_record(bytes, invalid_columns), ErrorCode::invalid_argument,
+                  "invalid schema types reject before minimum-width indexing");
+    require_error(encode_row_record(std::span{values}.first(1), columns, bytes.size()),
+                  ErrorCode::invalid_argument, "invalid positional row width is rejected");
+    require_error(encode_row_record(values, columns, bytes.size() - 1), ErrorCode::limit,
+                  "an exact inline allowance is enforced before emission");
+    require_error(encode_row_record(values, columns, kMaxEncodedRowRecordBytes + 1),
+                  ErrorCode::invalid_argument, "the requested allowance must fit the codec ceiling");
+
+    constexpr std::size_t text_overhead = 5;
+    const std::array large_columns{Column{"body", SqlType::text}};
+    const std::array<Value, 1> large_values{std::string(kMaxEncodedRowRecordBytes - text_overhead, 'z')};
+    auto large = take(encode_row_record(large_values, large_columns, kMaxEncodedRowRecordBytes));
+    require(large.size() == kMaxEncodedRowRecordBytes &&
+                take(decode_row_record(large, large_columns)).values.front() == large_values.front(),
+            "codec ceiling admits an exact extent");
+    large.push_back(std::byte{});
+    require_error(decode_row_record(large, large_columns), ErrorCode::corruption,
+                  "decode rejects an extent above the hard ceiling");
+
+    std::ranges::fill(encoded, std::byte{});
+    require(take(decoded.get<std::string>(3)).get() == std::string("A\0\xff", 3),
+            "a decoded row owns its TEXT independently of the source bytes");
 }
 
 void execution_semantics() {
@@ -798,6 +1129,9 @@ int main() {
         malformed_state();
         count_only_validation();
         typed_row_access();
+        typed_inline_row_record();
+        durable_paged_catalog_codec();
+        multipage_paged_catalog_codec();
         execution_semantics();
         bounded_aggregation();
         parameter_binding();

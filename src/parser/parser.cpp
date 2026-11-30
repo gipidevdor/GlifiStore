@@ -22,6 +22,12 @@ struct ParseFailure {
 
 constexpr std::array<std::string_view, 11> kContextualSelectKeywords{
     "offset", "rows", "fetch", "first", "next", "only", "order", "asc", "desc", "nulls", "last"};
+constexpr std::size_t kMaxExpressionDepth = 128;
+
+struct ParsedExpression {
+    Expr tree;
+    std::size_t height = 1;
+};
 
 constexpr char ascii_lower(char character) noexcept {
     return character >= 'A' && character <= 'Z' ? static_cast<char>(character - 'A' + 'a') : character;
@@ -306,7 +312,7 @@ class Parser {
                               current().text.find_first_of(".eE") != std::string_view::npos)) {
             fail("row count must be a nonnegative BIGINT literal or '?' parameter");
         }
-        return prefix();
+        return prefix().tree;
     }
 
     void row_unit() {
@@ -370,8 +376,25 @@ class Parser {
         return 0;
     }
 
-    Expr expression(int minimum_power = 1) {
-        if (++expression_depth_ > 128) {
+    std::size_t parent_height(std::size_t child_height) const {
+        if (child_height >= kMaxExpressionDepth) {
+            fail("SQL expression nesting exceeds 128", ErrorCode::limit);
+        }
+        return child_height + 1;
+    }
+
+    ParsedExpression with_child(Expr parent, ParsedExpression child) {
+        const auto height = parent_height(child.height);
+        parent->children.push_back(std::move(child.tree));
+        return {std::move(parent), height};
+    }
+
+    Expr expression() {
+        return expression(1).tree;
+    }
+
+    ParsedExpression expression(int minimum_power) {
+        if (++expression_depth_ > kMaxExpressionDepth) {
             fail("SQL expression nesting exceeds 128", ErrorCode::limit);
         }
         auto left = prefix();
@@ -383,25 +406,28 @@ class Parser {
             }
             ++cursor_;
             auto combined = node(Expression::Kind::binary, operation);
-            combined->children.push_back(std::move(left));
+            ParsedExpression right;
             if (operation == "is") {
                 if (take("not")) {
                     combined->name = "is not";
                 }
                 expect("null");
-                combined->children.push_back(node(Expression::Kind::literal));
+                right.tree = node(Expression::Kind::literal);
             } else {
-                combined->children.push_back(expression(power + 1));
+                right = expression(power + 1);
             }
-            left = std::move(combined);
+            const auto height = parent_height(std::max(left.height, right.height));
+            combined->children.push_back(std::move(left.tree));
+            combined->children.push_back(std::move(right.tree));
+            left = {std::move(combined), height};
         }
         --expression_depth_;
         return left;
     }
 
-    Expr prefix() {
+    ParsedExpression prefix() {
         if (take("(")) {
-            auto result = expression();
+            auto result = expression(1);
             expect(")");
             return result;
         }
@@ -410,22 +436,21 @@ class Parser {
             cursor_ += 2;
             auto result = node(Expression::Kind::literal);
             result->literal = std::numeric_limits<std::int64_t>::min();
-            return result;
+            return {std::move(result)};
         }
         if (matches("+") || matches("-") || matches("not")) {
             auto operation = lower(current().text);
             ++cursor_;
             auto result = node(Expression::Kind::unary, operation);
-            result->children.push_back(expression(operation == "not" ? 3 : 6));
-            return result;
+            return with_child(std::move(result), expression(operation == "not" ? 3 : 6));
         }
         if (take("?")) {
             auto result = node(Expression::Kind::parameter);
             result->parameter_index = parameter_count_++;
-            return result;
+            return {std::move(result)};
         }
         if (take("null")) {
-            return node(Expression::Kind::literal);
+            return {node(Expression::Kind::literal)};
         }
         if (matches("true") || matches("false")) {
             const bool value = take("true");
@@ -434,13 +459,13 @@ class Parser {
             }
             auto result = node(Expression::Kind::literal);
             result->literal = value;
-            return result;
+            return {std::move(result)};
         }
         if (current().kind == TokenKind::string) {
             auto result = node(Expression::Kind::literal);
             result->literal = unquote(current().text);
             ++cursor_;
-            return result;
+            return {std::move(result)};
         }
         if (current().kind == TokenKind::number) {
             auto result = node(Expression::Kind::literal);
@@ -464,22 +489,19 @@ class Parser {
                 result->literal = value;
             }
             ++cursor_;
-            return result;
+            return {std::move(result)};
         }
         if (matches("sum") || matches("count")) {
             auto result = node(Expression::Kind::call, lower(current().text));
             ++cursor_;
             expect("(");
-            if (take("*")) {
-                result->children.push_back(node(Expression::Kind::star));
-            } else {
-                result->children.push_back(expression());
-            }
+            auto child = take("*") ? ParsedExpression{node(Expression::Kind::star)} : expression(1);
+            auto call = with_child(std::move(result), std::move(child));
             expect(")");
-            return result;
+            return call;
         }
         if (current().kind == TokenKind::identifier || current().kind == TokenKind::quoted_identifier) {
-            return node(Expression::Kind::column, identifier());
+            return {node(Expression::Kind::column, identifier())};
         }
         fail("expected SQL expression");
     }

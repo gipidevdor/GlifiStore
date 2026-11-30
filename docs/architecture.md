@@ -30,6 +30,15 @@ on SQL. Engine combines the parser, catalog, transactions and storage contracts.
 The baseline is deliberately smaller than the diagram: it does not yet contain a
 cost-based optimizer, generalized relational algebra, all SQL types or all indexes.
 
+[ADR 0024](adr/0024-final-paged-htap.md) selects the architecture for the first
+complete product. The target contracts cover the [v3 wire format](spec/storage-v3.md),
+[publication, recovery and retirement](spec/models/final-paged-htap.md), and
+[SQL, HTAP and migration](spec/final-htap-integration.md). Implementation and native
+acceptance follow the [final integration gates](roadmap.md#final-integration-gates).
+The internal [v3 file foundation](spec/models/v3-file-foundation.md) implements
+the canonical envelopes, root-only open, checked page reads and an append-only
+WAL profile. The SQL engine continues to open v2 files.
+
 ## Platform boundary and macOS priority
 
 macOS is the current functional, profiling and optimization priority. Local
@@ -68,10 +77,11 @@ systems, compilers or standard libraries is not implied.
 
 ## Hybrid storage target
 
-Committed data is represented by immutable column segments plus a transactionally
-visible row delta. An update creates a new version; it does not mutate an immutable
-segment. A delete has a versioned tombstone. Every logical row has one identity
-across delta, segments, indexes and consolidation.
+The target combines immutable column segments and a transactionally visible
+row delta. Each table owns a versioned row directory. Its stable row IDs resolve
+to one record, segment position or tombstone in the visible generation. Indexes
+use those IDs. A logical update creates a new visible version, and consolidation
+preserves the row identity while changing its location.
 
 A scan must resolve visibility at one snapshot and emit each visible row once.
 Consolidation publishes a new physical generation atomically and retains older
@@ -101,12 +111,12 @@ workload statistics, policy stability, migration and snapshot safety are impleme
 
 ## Persistence
 
-The target main file contains redundant superblocks, catalog, allocation map,
-B+Tree pages, delta pages and immutable column segments. WAL remains a separate
-file in the first version. Persistent page, transaction and record identifiers are
-64 bit; integers are explicitly little-endian; checksums use CRC32C. The initial
-page-size candidate is 16 KiB. The design must compare 4, 8, 16 and 32 KiB before
-freezing the long-term physical layout.
+V3 fixes 16 KiB pages and a separate redo WAL. Two superblocks bind the
+committed generation to a bundle of catalog and allocator roots. Checked
+references pair page IDs with the birth generation. Individual CRC32C page
+checks support root-only open and bounded fault-in. Copy-on-write preserves
+the pages of pinned readers, and a retirement floor governs their reuse.
+Integers use explicit little-endian codecs. [V3 storage](spec/storage-v3.md)
 
 The current experimental container uses fixed logical pages and a redo WAL of
 changed after-images, as specified in [storage v2](spec/storage-v2.md) and
@@ -120,6 +130,13 @@ The independent [Foundation pager and buffer pool](spec/pager-foundation.md) pro
 bounded page allocation, checksums, pins and explicit flushing for isolated tests.
 Their mutable page format is not the SQL engine's persistence backend; integration
 with transactional WAL and the final page layout remains open.
+The [typed row component](spec/models/paged-bigint-rows.md) prepares BIGINT
+point-index and record updates from one v2 generation. An opt-in file owner
+can persist one bounded ROW table with multiple record pages and one index root.
+Same-length edits with stable keys submit metadata and affected record image
+updates through the same v2 writer. Ordinary point SELECT can follow the current
+root. The existing immutable catalog supplies older and private views.
+[ADR 0023](adr/0023-multipage-paged-commits.md)
 No struct layout, host endianness or C++ allocator state is serialized.
 
 ## Transactions
@@ -141,10 +158,9 @@ tables. Native atomic metadata, shared-owner lifetime, blocking worker coordinat
 and storage I/O have separate progress contracts. Per-worker SPSC channels
 transfer borrowed batch jobs. Persistence retains its serialized authority.
 
-SELECT reads a const pinned catalog instead of copying the full catalog. Private
-working catalogs share const publication ownership prepared before commit I/O;
-published values remain immutable. These changes preserve the experimental format
-while [ADR 0010](adr/0013-concurrent-table-writers.md) changes conflict admission to
+The baseline SELECT reads a const pinned catalog. Private working catalogs
+share const publication ownership prepared before commit I/O, and published
+values remain immutable. [ADR 0013](adr/0013-concurrent-table-writers.md) changes conflict admission to
 table dependencies. WAL writes and publication remain ordered by one commit
 authority. Performance benefits remain benchmark hypotheses.
 
@@ -187,11 +203,14 @@ representations; they must not silently become approximate doubles or untyped te
 
 ## Execution and optimization target
 
-The vector execution target uses typed batches, validity bitmaps and selection
-vectors with a portable scalar reference. The current column segments still store
-tagged `Value` objects. The lexer can use compile-time NEON selection because it
-already sees contiguous bytes. Additional ISA dispatch and typed SQL vector
-operators require their own contracts and measurements.
+The [execution target](spec/final-htap-integration.md) uses a bounded pull
+executor with typed batches, validity bitmaps and selection vectors. A portable
+scalar path supplies the semantic reference. Oversized values use pinned chunk
+readers, and sort and aggregation can spill within a per-query budget. The
+existing owning result API collects a complete result within its bounds.
+NEON and Metal are candidates for checked typed work under the platform and
+native measurement gates. The current column segments store tagged `Value`
+objects; the lexer already uses compile-time NEON on contiguous bytes.
 
 The cost optimizer will require cardinalities and statistics for predicate and
 projection pushdown, constant folding, join order, segment pruning, index choice

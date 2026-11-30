@@ -1,7 +1,10 @@
+#include "glifistore/core/codec.hpp"
 #include "glifistore/storage/page_file.hpp"
 #include "glifistore/storage/snapshot_file.hpp"
 #include "storage/index/branch_page.hpp"
 #include "storage/index/leaf_page.hpp"
+#include "storage/snapshot_checksum.hpp"
+#include "storage/v3/wire.hpp"
 
 #include <algorithm>
 #include <array>
@@ -11,6 +14,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <iostream>
+#include <span>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -134,12 +138,87 @@ void index_pages() {
     });
 }
 
+using glifistore::storage::v3::kWalFrameBytes;
+using glifistore::storage::v3::WalHeaderImage;
+
+struct WalCrcFixture {
+    static constexpr std::size_t kHeaderVariants = 8;
+    std::array<WalHeaderImage, kHeaderVariants> headers{};
+    std::vector<std::byte> frames;
+    std::array<std::uint32_t, kHeaderVariants> expected{};
+
+    explicit WalCrcFixture(std::size_t frame_count) : frames(1 + frame_count * kWalFrameBytes) {
+        std::uint64_t generator = 0x4753444243524333ULL;
+        const auto fill = [&generator](std::span<std::byte> bytes) {
+            for (auto& byte : bytes) {
+                generator ^= generator << 13;
+                generator ^= generator >> 7;
+                generator ^= generator << 17;
+                byte = static_cast<std::byte>(generator & 0xffU);
+            }
+        };
+        fill(frames);
+        for (std::size_t index = 0; index < headers.size(); ++index) {
+            fill(headers[index]);
+            glifistore::core::Crc32c reference;
+            reference.update(headers[index]);
+            reference.update(content());
+            expected[index] = reference.checksum();
+        }
+    }
+
+    [[nodiscard]] std::span<const std::byte> content() const noexcept {
+        return std::span{frames}.subspan(1);
+    }
+};
+
+template <typename Checksum>
+void measure_wal_crc(std::string_view route, const WalCrcFixture& fixture, std::size_t sample,
+                     std::size_t iterations) {
+    const auto frames = fixture.content();
+    measure(route, frames.size() / kWalFrameBytes, iterations,
+            [&, header = sample % fixture.headers.size()]() mutable {
+                Checksum checksum;
+                checksum.update(fixture.headers[header]);
+                for (std::size_t offset = 0; offset < frames.size(); offset += kWalFrameBytes) {
+                    checksum.update(frames.subspan(offset, kWalFrameBytes));
+                }
+                require(checksum.checksum() == fixture.expected[header]);
+                header = (header + 1) % fixture.headers.size();
+            });
+}
+
+void wal_crc() {
+    using glifistore::core::Crc32c;
+    using glifistore::storage::detail::StorageCrc32c;
+    constexpr std::size_t kFramesPerSample = 1024;
+    std::cout << "route,frames,iterations,elapsed_ns\n";
+    for (const std::size_t frame_count : {1U, 32U, 256U}) {
+        const WalCrcFixture fixture(frame_count);
+        const auto iterations = kFramesPerSample / frame_count;
+        for (std::size_t sample = 0; sample < 7; ++sample) {
+            if (sample % 2 == 0) {
+                measure_wal_crc<Crc32c>("portable", fixture, sample, iterations);
+                measure_wal_crc<StorageCrc32c>("selected", fixture, sample, iterations);
+            } else {
+                measure_wal_crc<StorageCrc32c>("selected", fixture, sample, iterations);
+                measure_wal_crc<Crc32c>("portable", fixture, sample, iterations);
+            }
+        }
+    }
+}
+
 } // namespace
 
 int main(int argc, char* argv[]) {
     try {
+        if (argc == 2 && std::string_view{argv[1]} == "--wal-crc") {
+            wal_crc();
+            return 0;
+        }
         if (argc != 2) {
-            std::cerr << "usage: glifistore_storage_byte_checks_benchmark EXISTING_SCRATCH_PARENT\n";
+            std::cerr
+                << "usage: glifistore_storage_byte_checks_benchmark EXISTING_SCRATCH_PARENT|--wal-crc\n";
             return 1;
         }
         const Scratch scratch{argv[1]};

@@ -133,6 +133,42 @@ void wide_select_bindings(const glifistore::Database& database) {
             "unknown quoted wide column is rejected before row evaluation");
 }
 
+void projection_shape_boundary(const glifistore::Database& database) {
+    using namespace glifistore;
+    std::string oversized = "SELECT *";
+    for (std::size_t star = 1; star < 256; ++star) {
+        oversized += ", *";
+    }
+    const auto expanded = database.query(oversized + " FROM wide FETCH FIRST 0 ROWS ONLY");
+    require(!expanded && expanded.error().code == ErrorCode::limit &&
+                expanded.error().message == "projection count exceeds limit",
+            "projection admission rejects an expansion of 2.56 million columns before evaluation");
+    const auto aliased = database.query("SELECT *, *, * AS bad FROM wide");
+    require(!aliased && aliased.error().code == ErrorCode::invalid_argument &&
+                aliased.error().message == "SELECT * cannot have an alias",
+            "an alias on a later star still takes precedence over the width limit");
+
+    const auto mixed = take(database.query("SELECT *, 2 AS marker, * FROM narrow ORDER BY marker"));
+    require(mixed.columns == std::vector<std::string>{"id", "label", "marker", "id", "label"} &&
+                mixed.rows.size() == 1 &&
+                mixed.rows.front().values == std::vector<Value>{std::int64_t{1}, std::string{"unchanged"},
+                                                                std::int64_t{2}, std::int64_t{1},
+                                                                std::string{"unchanged"}},
+            "direct and explicit projections preserve order, ownership and alias binding");
+    const auto ambiguous = database.query("SELECT *, label AS id FROM narrow ORDER BY id");
+    require(!ambiguous && ambiguous.error().message == "ambiguous ORDER BY key: id",
+            "star names still participate in ORDER BY ambiguity");
+    const auto group = take(database.query("SELECT *, COUNT(*) AS n FROM narrow GROUP BY id, label"));
+    require(group.rows.size() == 1 &&
+                group.rows.front().values ==
+                    std::vector<Value>{std::int64_t{1}, std::string{"unchanged"}, std::int64_t{1}},
+            "star values are read from the group's representative row");
+    const auto ungrouped = database.query("SELECT *, COUNT(*) FROM narrow GROUP BY id");
+    require(!ungrouped && ungrouped.error().code == ErrorCode::invalid_argument &&
+                ungrouped.error().message == "non-aggregate projection must reference only GROUP BY columns",
+            "a star still requires every expanded column in the group context");
+}
+
 void sql_capacity_and_reopen(const Scratch& scratch) {
     using namespace glifistore;
     const auto path = scratch.directory / "wide.gsdb";
@@ -159,6 +195,7 @@ void sql_capacity_and_reopen(const Scratch& scratch) {
                 "individual columns bind across the full schema width");
         check_sparse_rows(take(database.query("SELECT * FROM wide")));
         wide_select_bindings(database);
+        projection_shape_boundary(database);
 
         std::string ordered = "SELECT c0 FROM wide ORDER BY c0";
         for (std::size_t key = 1; key < kColumnBoundary; ++key) {

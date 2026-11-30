@@ -9,6 +9,7 @@
 #include <exception>
 #include <filesystem>
 #include <iostream>
+#include <limits>
 #include <optional>
 #include <source_location>
 #include <stdexcept>
@@ -131,6 +132,40 @@ void same_table_and_dependency_conflicts() {
     take(database.execute("UPDATE right_table SET value = 0"));
     take(stale.execute("UPDATE left_table SET value = 6 WHERE id = 1"));
     rejects(stale.commit(), ErrorCode::conflict, "change-and-revert retains a revision conflict");
+}
+
+void integral_parameter_domains() {
+    using namespace glifistore;
+    auto database = take(Database::open(":memory:"));
+    take(database.execute("CREATE TABLE integral_parameters (n BIGINT PRIMARY KEY, flag BOOLEAN)"));
+    constexpr auto insert = "INSERT INTO integral_parameters VALUES (?, ?)";
+    constexpr auto minimum = std::numeric_limits<std::int64_t>::min();
+    constexpr auto maximum = std::numeric_limits<std::int64_t>::max();
+    take(database.execute(insert, u8'a', true));
+    take(database.execute(insert, u'b', false));
+    take(database.execute(insert, U'c', true));
+    take(database.execute(insert, L'd', false));
+    take(database.execute(insert, 'e', true));
+    take(database.execute(insert, minimum, false));
+
+    auto transaction = take(database.begin_transaction());
+    const auto unsigned_bound = static_cast<std::uint64_t>(maximum);
+    take(transaction.execute(insert, unsigned_bound, true));
+    take(transaction.execute(insert, u'f', false));
+    rejects(transaction.execute(insert, unsigned_bound + 1, false), ErrorCode::invalid_argument,
+            "first out-of-range unsigned parameter rejects before applying the statement");
+    require(scalar(transaction, "SELECT COUNT(*) FROM integral_parameters") == 8 &&
+                scalar(database, "SELECT COUNT(*) FROM integral_parameters") == 6,
+            "parameter rejection preserves preceding private writes and their isolation");
+    success(transaction.commit());
+    const auto rows = take(database.query("SELECT n, flag FROM integral_parameters ORDER BY n"));
+    const std::array expected{minimum,           std::int64_t{97},  std::int64_t{98},  std::int64_t{99},
+                              std::int64_t{100}, std::int64_t{101}, std::int64_t{102}, maximum};
+    for (std::size_t index = 0; index < expected.size(); ++index) {
+        require(take(rows.rows.at(index).get<std::int64_t>(0)).get() == expected[index] &&
+                    take(rows.rows[index].get<bool>(1)).get() == (index % 2 != 0),
+                "numeric character arguments remain BIGINT and bool remains BOOLEAN");
+    }
 }
 
 void fixed_width_point_commits(const Scratch& scratch) {
@@ -592,6 +627,7 @@ int main() {
         validated_appends_reopen_and_merge(scratch);
         validated_appends_with_base();
         same_table_and_dependency_conflicts();
+        integral_parameter_domains();
         absent_observations_and_creation();
         failed_statements_and_observation_bound();
         merged_catalog_admission();

@@ -4,10 +4,17 @@
 #include "storage/index/leaf_page.hpp"
 
 #include <cstddef>
+#include <cstdint>
 #include <span>
 #include <vector>
 
+namespace glifistore::storage {
+class SnapshotFile;
+}
+
 namespace glifistore::storage::detail {
+
+inline constexpr std::size_t kMaxIndexInsertImages = 33;
 
 struct IndexPageImage {
     PageId id;
@@ -26,5 +33,12 @@ struct IndexInsertPlan {
 [[nodiscard]] Result<IndexInsertPlan> plan_index_insert(BufferPool& pool, PageId root, std::size_t height,
                                                         IndexLeafEntry entry,
                                                         std::span<const PageId> reserved_ids);
+
+/// Borrows one externally serialized snapshot generation. Index page 1 is logical page 0.
+/// Reads and reservations are confined to complete payload pages. The caller owns publication.
+[[nodiscard]] Result<IndexInsertPlan> plan_index_insert(const SnapshotFile& file, PageId root,
+                                                        std::size_t height, IndexLeafEntry entry,
+                                                        std::span<const PageId> reserved_ids,
+                                                        std::uint64_t generation);
 
 } // namespace glifistore::storage::detail

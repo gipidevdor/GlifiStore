@@ -1,3 +1,4 @@
+#include "catalog/row_record_codec.hpp"
 #include "core/state.hpp"
 #include "glifistore/core/codec.hpp"
 
@@ -11,6 +12,7 @@
 #include <functional>
 #include <limits>
 #include <memory>
+#include <new>
 #include <optional>
 #include <set>
 #include <span>
@@ -234,13 +236,22 @@ std::optional<std::size_t> check_schema(const Table& table) {
 }
 
 std::size_t minimum_row_bytes(std::span<const Column> columns) {
-    // Called only after check_schema validates every type index and the column count.
+    // Schema admission has bounded the column count and validated each type index.
     constexpr std::array<std::size_t, 4> minimum_non_null_bytes{9, 9, 5, 2};
     std::size_t bytes = 0;
     for (const auto& column : columns) {
         bytes += column.nullable ? 1 : minimum_non_null_bytes[static_cast<std::size_t>(column.type)];
     }
     return bytes;
+}
+
+bool valid_row_record_schema(std::span<const Column> columns) noexcept {
+    return !columns.empty() && columns.size() <= kMaxColumns &&
+           std::ranges::all_of(columns, [](const Column& column) noexcept {
+               return static_cast<std::uint8_t>(column.type) <= static_cast<std::uint8_t>(SqlType::boolean) &&
+                      (column.type == SqlType::text || column.max_length == 0) &&
+                      !(column.primary_key && column.nullable);
+           });
 }
 
 void account_cells(std::size_t rows, std::size_t columns, std::size_t& total_cells) {
@@ -463,6 +474,62 @@ encode_indexed_catalog(CatalogState& state, std::optional<std::size_t> capacity_
         return writer.size();
     } catch (const CodecFailure& failure) {
         return std::unexpected(failure.error);
+    }
+}
+
+[[nodiscard]] Result<std::vector<std::byte>>
+encode_row_record(std::span<const Value> values, std::span<const Column> columns, std::size_t max_bytes) {
+    if (!valid_row_record_schema(columns) || values.size() != columns.size() ||
+        max_bytes > kMaxEncodedRowRecordBytes) {
+        return std::unexpected(Error{ErrorCode::invalid_argument, "invalid row-record schema or extent"});
+    }
+    try {
+        Writer<false> counted;
+        for (std::size_t index = 0; index < values.size(); ++index) {
+            check_value(values[index], columns[index]);
+            counted.value(values[index]);
+            if (counted.size() > max_bytes) {
+                return std::unexpected(Error{ErrorCode::limit, "row record exceeds its byte allowance"});
+            }
+        }
+        Writer<true> writer;
+        writer.reserve(counted.size());
+        for (const auto& value : values) {
+            writer.value(value);
+        }
+        return writer.take();
+    } catch (CodecFailure& failure) {
+        return std::unexpected(std::move(failure.error));
+    } catch (const std::bad_alloc&) {
+        return std::unexpected(Error{ErrorCode::limit, "cannot allocate row record"});
+    }
+}
+
+[[nodiscard]] Result<Row> decode_row_record(std::span<const std::byte> encoded,
+                                            std::span<const Column> columns) {
+    if (!valid_row_record_schema(columns)) {
+        return std::unexpected(Error{ErrorCode::invalid_argument, "invalid row-record schema"});
+    }
+    if (encoded.size() < minimum_row_bytes(columns) || encoded.size() > kMaxEncodedRowRecordBytes) {
+        return std::unexpected(Error{ErrorCode::corruption, "invalid encoded row-record extent"});
+    }
+    try {
+        Reader reader(encoded);
+        Row row;
+        row.values.reserve(columns.size());
+        for (const auto& column : columns) {
+            auto value = reader.value();
+            check_value(value, column);
+            row.values.push_back(std::move(value));
+        }
+        if (reader.remaining() != 0) {
+            return std::unexpected(Error{ErrorCode::corruption, "trailing row-record bytes"});
+        }
+        return row;
+    } catch (CodecFailure& failure) {
+        return std::unexpected(std::move(failure.error));
+    } catch (const std::bad_alloc&) {
+        return std::unexpected(Error{ErrorCode::limit, "cannot allocate decoded row"});
     }
 }
 

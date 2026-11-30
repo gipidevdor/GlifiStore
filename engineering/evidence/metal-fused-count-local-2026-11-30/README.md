@@ -42,7 +42,7 @@ in 55.8 µs for all-valid and 50.5 µs for nullable input. Its preparation costs
 were about 16.5 and 9.6 ms, respectively. Requested Metal numerical buffers
 occupied 1,663,192 bytes. The CPU index retained 15,200,000 and 10,429,176
 logical bytes for those fixtures. Counts exclude allocator, object, driver and
-transient storage overhead. [Raw observations](counts.jsonl) · [Complete summary](performance-summary.json)
+transient storage overhead. [Raw observations](https://github.com/gipidevdor/GlifiStore/blob/e5c398e4c01c0708f2ace8dc78f9c85cf55521b8/engineering/evidence/metal-fused-count-local-2026-11-30/counts.jsonl) · [Complete summary](https://github.com/gipidevdor/GlifiStore/blob/e5c398e4c01c0708f2ace8dc78f9c85cf55521b8/engineering/evidence/metal-fused-count-local-2026-11-30/performance-summary.json)
 
 The use case witnessed here is a short series of large predicate batches with
 an open context and no prebuilt CPU index. Single thresholds and sustained

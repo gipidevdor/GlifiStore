@@ -86,11 +86,10 @@ outside full-page extent gives `invalid_argument`; an invalid child gives
 Poison or generation conflict rejects before navigation. The cache is
 read-only throughout and destination keys/records do not escape as borrows.
 
-A bounded native fixture stores row-record and index pages as an opaque
-v2 payload. It passes a Foundation-prepared insertion plan's images and
-row-page bytes to the same-extent writer, then validates the new root
-through v2 after reopen. It holds root/height in the fixture rather than
-introducing durable root metadata. Verify both the old and new paths
-against the new generation in the same file and reject stale-generation
-lookups. The caller still owns reserved page IDs and the authority to
-publish, retain or retire roots.
+A bounded native fixture stores typed row-record and index pages in the
+same v2 payload. It prepares the replacement index path and record page
+directly from that generation, submits the combined images to the
+same-extent writer and validates both root paths after reopen. The fixture
+supplies root and height and exercises stale-generation rejection. The
+caller owns reserved page IDs and the authority to publish, retain or retire
+roots. [Typed row and index composition](paged-bigint-rows.md)

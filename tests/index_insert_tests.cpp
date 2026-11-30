@@ -1,7 +1,9 @@
+#include "glifistore/storage/snapshot_file.hpp"
 #include "storage/index/branch_page.hpp"
 #include "storage/index/tree_insert.hpp"
 #include "storage/index/tree_lookup.hpp"
 
+#include <algorithm>
 #include <array>
 #include <chrono>
 #include <cstddef>
@@ -23,13 +25,17 @@ namespace {
 using glifistore::ErrorCode;
 using glifistore::Result;
 using glifistore::storage::BufferPool;
+using glifistore::storage::kSnapshotPageBytes;
 using glifistore::storage::PageFile;
 using glifistore::storage::PageId;
+using glifistore::storage::SnapshotFile;
+using glifistore::storage::SnapshotPageUpdate;
 using glifistore::storage::detail::BranchSeparator;
 using glifistore::storage::detail::build_index_branch;
 using glifistore::storage::detail::find_index_record;
 using glifistore::storage::detail::IndexBranchView;
 using glifistore::storage::detail::IndexInsertPlan;
+using glifistore::storage::detail::IndexLeafEntry;
 using glifistore::storage::detail::IndexLeafView;
 using glifistore::storage::detail::initialize_index_leaf;
 using glifistore::storage::detail::insert_index_leaf;
@@ -296,6 +302,94 @@ void verifies_fit_and_rejections(const std::filesystem::path& path) {
             "installing the fitted branch leaves old root valid");
 }
 
+void verifies_snapshot_reader(const std::filesystem::path& directory) {
+    constexpr PageId kPartialPage = 7;
+    constexpr PageId kRoot = 1;
+    constexpr PageId kLeaf = 2;
+    constexpr PageId kDangling = 3;
+    const auto snapshot_path = directory / "direct-index.gsdb";
+    std::vector<std::byte> original(6 * kSnapshotPageBytes + 1);
+    original.back() = std::byte{0x5a};
+    const auto image = [&](PageId id) {
+        return std::span(original).subspan((id - 1) * kSnapshotPageBytes, kSnapshotPageBytes);
+    };
+    take(build_index_branch(image(kRoot), kLeaf, {}));
+    take(build_index_branch(image(kDangling), kPartialPage, {}));
+    take(initialize_index_leaf(image(kLeaf)));
+    const auto snapshot_key = [](unsigned value) {
+        std::array<std::byte, max_index_key_bytes(kSnapshotPageBytes)> key{};
+        key.front() = static_cast<std::byte>(value);
+        return key;
+    };
+    for (unsigned value : {2U, 4U, 6U, 8U}) {
+        const auto key = snapshot_key(value);
+        take(insert_index_leaf(image(kLeaf), {key, value}));
+    }
+
+    auto snapshot = take(SnapshotFile::open(snapshot_path));
+    take(snapshot->commit(original, 1));
+    constexpr std::array<PageId, 3> reserved{5, 4, 6};
+    const auto key = snapshot_key(3);
+    const auto existing_key = snapshot_key(4);
+    const IndexLeafEntry entry{key, 33};
+    const auto planned = take(plan_index_insert(*snapshot, kRoot, 2, entry, reserved, 1));
+
+    auto paged = take(PageFile::open(directory / "direct-reference.pages", kSnapshotPageBytes, 6));
+    for (PageId id = 1; id <= 6; ++id) {
+        require(take(paged->allocate()) == id, "reference uses the same index page identifiers");
+        take(paged->write(id, image(id)));
+    }
+    auto pool = take(BufferPool::create(paged, 1));
+    const auto reference = take(plan_index_insert(*pool, kRoot, 2, entry, reserved));
+    require(planned.height == reference.height && planned.root == reference.root &&
+                planned.root == reserved.back() && planned.images.size() == reserved.size(),
+            "direct and pinned planner form the same replacement root after a leaf split");
+    require(std::ranges::equal(planned.images, reference.images,
+                               [](const auto& left, const auto& right) {
+                                   return left.id == right.id && left.bytes == right.bytes;
+                               }),
+            "direct and pinned planners produce the same ordered images byte for byte");
+
+    expect_error(plan_index_insert(*snapshot, 0, 0, entry, {}, 0), ErrorCode::conflict,
+                 "stale snapshot generation rejects before interpreting page identifiers");
+    expect_error(plan_index_insert(*snapshot, kPartialPage, 1, entry, reserved, 1),
+                 ErrorCode::invalid_argument, "partial final page is not an index root");
+    expect_error(plan_index_insert(*snapshot, kDangling, 2, entry, reserved, 1), ErrorCode::corruption,
+                 "branch cannot follow a child into the partial final page");
+    expect_error(plan_index_insert(*snapshot, kRoot, 2, entry, std::array{kPartialPage}, 1),
+                 ErrorCode::invalid_argument, "partial final page is not a usable reservation");
+    expect_error(plan_index_insert(*snapshot, kRoot, 2, entry, std::array<PageId, 1>{8}, 1),
+                 ErrorCode::invalid_argument, "reservations must belong to the full snapshot extent");
+    expect_error(plan_index_insert(*snapshot, kRoot, 2, entry, std::array{kLeaf}, 1),
+                 ErrorCode::invalid_argument, "a direct plan cannot overwrite a live child");
+    expect_error(plan_index_insert(*snapshot, kRoot, 17, entry, reserved, 1), ErrorCode::invalid_argument,
+                 "the direct planner retains the height bound");
+    expect_error(plan_index_insert(*snapshot, kRoot, 2, {existing_key, 99}, reserved, 1),
+                 ErrorCode::constraint, "duplicate keys retain their error under direct planning");
+    const auto unchanged = take(snapshot->read());
+    require(unchanged.generation == 1 && unchanged.payload == original &&
+                !take(find_index_record(*snapshot, kRoot, 2, key, 1)),
+            "planning preserves the original generation, bytes and visible root");
+
+    std::array<SnapshotPageUpdate, reserved.size()> updates{};
+    std::ranges::transform(planned.images, updates.begin(),
+                           [](const auto& page) { return SnapshotPageUpdate{page.id - 1, page.bytes}; });
+    std::ranges::sort(updates, {}, &SnapshotPageUpdate::index);
+    take(snapshot->commit_page_images(updates, 2));
+    snapshot.reset();
+    snapshot = take(SnapshotFile::open(snapshot_path));
+    const auto committed = take(snapshot->read());
+    require(committed.generation == 2 && committed.payload.size() == original.size() &&
+                committed.payload.back() == original.back() &&
+                take(find_index_record(*snapshot, planned.root, planned.height, key, 2)) == 33 &&
+                !take(find_index_record(*snapshot, kRoot, 2, key, 2)) &&
+                take(find_index_record(*snapshot, kRoot, 2, existing_key, 2)) == 4,
+            "v2 image installation reopens both roots without changing the old tree or final extent");
+    const auto retry = snapshot->commit_page_images(updates, 2);
+    require(!retry && retry.error().code == ErrorCode::conflict,
+            "the original plan's generation cannot be committed again");
+}
+
 } // namespace
 
 int main() {
@@ -303,7 +397,8 @@ int main() {
         const ScratchDirectory scratch;
         verifies_cascading_split(scratch.path / "cascading.pages");
         verifies_fit_and_rejections(scratch.path / "fitting.pages");
-        std::cout << "B+Tree insertion planning, two ancestor promotions, rejection and reopen passed\n";
+        verifies_snapshot_reader(scratch.path);
+        std::cout << "B+Tree insertion, ancestor promotions, v2 planning, rejection and reopen passed\n";
         return 0;
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';

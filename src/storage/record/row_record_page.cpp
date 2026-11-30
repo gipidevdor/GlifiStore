@@ -36,6 +36,10 @@ struct PageLayout {
     }
 };
 
+[[nodiscard]] bool record_fits(std::size_t free_bytes, std::size_t record_bytes) noexcept {
+    return record_bytes != 0 && free_bytes >= kSlotBytes && record_bytes <= free_bytes - kSlotBytes;
+}
+
 bool valid_geometry(std::size_t size) noexcept {
     return size >= 4096 && size <= kMaximumPageBytes && std::has_single_bit(size);
 }
@@ -148,7 +152,11 @@ Result<RowRecordPageView> RowRecordPageView::open(std::span<const std::byte> pag
     if (!layout) {
         return std::unexpected(std::move(layout.error()));
     }
-    return RowRecordPageView{page, layout->slot_count};
+    return RowRecordPageView{page, layout->slot_count, layout->free_bytes()};
+}
+
+bool RowRecordPageView::can_insert_record(std::size_t record_bytes) const noexcept {
+    return record_fits(free_bytes_, record_bytes);
 }
 
 std::optional<std::span<const std::byte>> RowRecordPageView::find(RecordSlotId slot) const noexcept {
@@ -177,8 +185,7 @@ Result<RecordSlotId> insert_row_record(std::span<std::byte> page, std::span<cons
     if (!valid_record(page, record)) {
         return std::unexpected(Error{ErrorCode::invalid_argument, "empty or aliased row record"});
     }
-    const auto free_bytes = layout->free_bytes();
-    if (free_bytes < kSlotBytes || record.size() > free_bytes - kSlotBytes) {
+    if (!record_fits(layout->free_bytes(), record.size())) {
         return std::unexpected(Error{ErrorCode::limit, "row-record page is full"});
     }
 

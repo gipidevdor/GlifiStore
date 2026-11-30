@@ -577,9 +577,10 @@ SnapshotFile::~SnapshotFile() = default;
             if (auto synced = impl->wal.sync(); !synced) {
                 return std::unexpected(synced.error());
             }
-            if (auto synced = sync_parent(wal_path); !synced) {
-                return std::unexpected(synced.error());
-            }
+        }
+        // An existing entry can have been left visible by an interrupted creation.
+        if (auto synced = sync_parent(wal_path); !synced) {
+            return std::unexpected(synced.error());
         }
         if (auto recovered = impl->recover(); !recovered) {
             return std::unexpected(recovered.error());

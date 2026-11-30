@@ -1,3 +1,4 @@
+#include "glifistore/core/codec.hpp"
 #include "glifistore/database.hpp"
 #include "glifistore/storage/snapshot_file.hpp"
 #include "vfs/fault_hook.hpp"
@@ -42,6 +43,7 @@ constexpr std::uint64_t kDataOffset = 2 * kPageBytes;
 constexpr std::uint64_t kWalHeaderBytes = 128;
 constexpr std::uint64_t kWalFrameBytes = 16400;
 constexpr std::uint64_t kWalFooterBytes = 32;
+constexpr std::int64_t kSparseLastAmount = 0x0123'4567'89ab'cdef;
 std::string current_case;
 
 void require(bool condition, std::string_view message) {
@@ -207,10 +209,21 @@ glifistore::Transaction prepare_database_commit(glifistore::Database& database) 
     return transaction;
 }
 
+glifistore::Transaction prepare_sparse_paged_commit(glifistore::Database& database) {
+    auto transaction = take(database.begin_transaction());
+    const auto first = take(transaction.execute("UPDATE entries SET amount = 91 WHERE id = 1"));
+    const auto last =
+        take(transaction.execute("UPDATE entries SET amount = ? WHERE id = 3", kSparseLastAmount));
+    require(first.affected_rows == 1 && last.affected_rows == 1,
+            "each staged sparse update has one target row");
+    return transaction;
+}
+
 struct Scenario {
     std::string name;
     std::filesystem::path seed;
     bool database = false;
+    bool sparse_paged = false;
     Snapshot old;
     Snapshot next;
     Values old_rows;
@@ -241,7 +254,8 @@ void run_commit(const std::filesystem::path& path, const Scenario& scenario, Tra
         }
     } else {
         auto database = take(glifistore::Database::open(path));
-        auto transaction = prepare_database_commit(database);
+        auto transaction =
+            scenario.sparse_paged ? prepare_sparse_paged_commit(database) : prepare_database_commit(database);
         glifistore::Result<void> result;
         {
             const fault::ObserverScope scope(observer);
@@ -615,6 +629,48 @@ std::array<std::byte, kPageBytes> read_root(const std::filesystem::path& path, s
     return bytes;
 }
 
+void wal_namespace_retry(const Scratch& scratch) {
+    current_case = "WAL namespace binding after interrupted sidecar creation";
+    const auto path = scratch.path("wal-namespace-retry");
+    const auto wal = wal_path(path);
+    take(SnapshotFile::open(path)).reset();
+    const auto left = read_root(path, 0);
+    const auto right = read_root(path, 1);
+    require(std::filesystem::remove(wal), "remove the owned empty fixture WAL");
+
+    Trace initial;
+    initial.target = 2;
+    initial.action = Action::io;
+    run_recovery(path, initial);
+    require(initial.count == 3 && initial.events[1].wal &&
+                initial.events[1].operation == fault::Operation::sync &&
+                initial.events[1].boundary == fault::Boundary::after && initial.events[2].wal &&
+                initial.events[2].operation == fault::Operation::sync_parent &&
+                initial.events[2].boundary == fault::Boundary::before && std::filesystem::file_size(wal) == 0,
+            "a newly created empty WAL remains visible when its directory request fails");
+
+    Trace retry;
+    retry.target = 0;
+    retry.action = Action::io;
+    run_recovery(path, retry);
+    require(retry.count == 1 && retry.events[0].wal &&
+                retry.events[0].operation == fault::Operation::sync_parent &&
+                retry.events[0].boundary == fault::Boundary::before,
+            "retry against the existing WAL still requires namespace binding before any write");
+    require(read_root(path, 0) == left && read_root(path, 1) == right &&
+                std::filesystem::file_size(path) == kDataOffset && std::filesystem::file_size(wal) == 0,
+            "failed binding keeps both file contents unchanged");
+
+    Trace success_trace;
+    run_recovery(path, success_trace);
+    require(success_trace.count == 2 && success_trace.events[1].wal &&
+                success_trace.events[1].operation == fault::Operation::sync_parent &&
+                success_trace.events[1].boundary == fault::Boundary::after &&
+                same(raw_snapshot(path), Snapshot{}),
+            "successful directory request admits the exact generation-zero checkpoint");
+    std::cout << "V2 WAL namespace retry binds an existing sidecar before writable admission\n";
+}
+
 std::size_t first_root_write(const Trace& trace) {
     const auto events = std::span(trace.events).first(trace.count);
     const auto first = std::ranges::find_if(events, [](const Record& event) {
@@ -668,18 +724,21 @@ void degraded_root_cuts(const Scratch& scratch) {
         copy_pair(interrupted, replay);
         Trace recovery_baseline;
         run_recovery(replay, recovery_baseline);
-        const auto& first = recovery_baseline.events.front();
-        require(recovery_baseline.count > 0 && first.wal && first.operation == fault::Operation::sync &&
-                    first.boundary == fault::Boundary::before,
-                "recovery syncs the validated WAL before main mutation");
+        const auto& bound = recovery_baseline.events[1];
+        const auto& wal_sync = recovery_baseline.events[2];
+        require(
+            recovery_baseline.count > 2 && bound.wal && bound.operation == fault::Operation::sync_parent &&
+                bound.boundary == fault::Boundary::after && wal_sync.wal &&
+                wal_sync.operation == fault::Operation::sync && wal_sync.boundary == fault::Boundary::before,
+            "recovery binds the namespace and syncs the validated WAL before main mutation");
         static_cast<void>(verify_raw(replay, scenario.old, scenario.next, Expected::next));
 
         Trace sync_cut;
-        sync_cut.target = 0;
+        sync_cut.target = 2;
         sync_cut.action = Action::io;
         copy_pair(interrupted, replay);
         run_recovery(replay, sync_cut);
-        require(sync_cut.count == 1 && read_root(replay, 0) == anchor,
+        require(sync_cut.count == 3 && read_root(replay, 0) == anchor,
                 "failed replay WAL sync occurs before any main mutation");
         static_cast<void>(verify_raw(replay, scenario.old, scenario.next, Expected::next));
 
@@ -997,6 +1056,236 @@ void same_extent_page_images_faults(const std::filesystem::path& executable, con
                  "one returned partial write and one partial-write process cut\n";
 }
 
+void paged_catalog_publication_faults(const std::filesystem::path& executable, const Scratch& scratch) {
+    using glifistore::Database;
+    using glifistore::DatabaseOptions;
+    current_case = "durable paged catalog";
+    Scenario scenario;
+    scenario.seed = scratch.path("paged-catalog-seed");
+    scenario.database = true;
+    scenario.old_rows = {{std::int64_t{1}, std::int64_t{10}, std::string("old")},
+                         {std::int64_t{2}, std::int64_t{20}, std::string("steady")}};
+    scenario.next_rows = {{std::int64_t{1}, std::int64_t{99}, std::string("new")},
+                          {std::int64_t{2}, std::int64_t{20}, std::string("steady")},
+                          {std::int64_t{3}, std::int64_t{30}, std::string("added")}};
+    {
+        auto database =
+            take(Database::open(scenario.seed, DatabaseOptions{.enable_paged_bigint_rows = true}));
+        take(database.execute("CREATE TABLE entries (id BIGINT PRIMARY KEY, amount BIGINT, label TEXT) "
+                              "STORAGE ROW"));
+        take(database.execute("INSERT INTO entries VALUES (1, 10, 'old'), (2, 20, 'steady')"));
+    }
+    scenario.old = raw_snapshot(scenario.seed);
+    const auto path = scratch.path("paged-catalog-case");
+    copy_pair(scenario.seed, path);
+    run_commit(path, scenario, scenario.trace);
+    scenario.next = raw_snapshot(path);
+
+    constexpr std::string_view magic = "GSCAT002";
+    const auto paged = [&](const Snapshot& snapshot) {
+        return snapshot.payload.size() == 3 * kPageBytes &&
+               std::ranges::equal(std::span(snapshot.payload).first(magic.size()),
+                                  std::as_bytes(std::span(magic)));
+    };
+    require(paged(scenario.old) && paged(scenario.next) &&
+                scenario.next.generation == scenario.old.generation + 1,
+            "reopening without options keeps durable paged writes in one new generation");
+
+    const auto verify_recovery = [&](Expected expected) {
+        verify_scenario(path, scenario, expected);
+        auto database = take(Database::open(path));
+        constexpr std::string_view point_query = "SELECT id, amount, label FROM entries WHERE id = ?";
+        const std::array<glifistore::Value, 1> first_key{std::int64_t{1}};
+        const std::array<glifistore::Value, 1> inserted_key{std::int64_t{3}};
+        const auto first = take(database.query(point_query, first_key));
+        const auto inserted = take(database.query(point_query, inserted_key));
+        const auto& rows = expected == Expected::old ? scenario.old_rows : scenario.next_rows;
+        require(first.rows.size() == 1 && first.rows.front().values == rows.front(),
+                "recovered point lookup follows the matching record generation");
+        require(expected == Expected::old
+                    ? inserted.rows.empty()
+                    : inserted.rows.size() == 1 && inserted.rows.front().values == rows.back(),
+                "recovered point lookup sees the added key exactly on the new side");
+    };
+    verify_recovery(Expected::next);
+    const auto events = std::span(scenario.trace.events).first(scenario.trace.count);
+    const auto footer = std::ranges::find_if(events, [](const Record& event) {
+        return event.wal && event.operation == fault::Operation::write &&
+               event.boundary == fault::Boundary::before && event.requested == kWalFooterBytes;
+    });
+    const auto wal_synced = std::ranges::find_if(events, [](const Record& event) {
+        return event.wal && event.operation == fault::Operation::sync &&
+               event.boundary == fault::Boundary::after;
+    });
+    const auto first_apply = std::ranges::find_if(events, [](const Record& event) {
+        return !event.wal && event.operation == fault::Operation::write &&
+               event.boundary == fault::Boundary::before && event.offset >= kDataOffset;
+    });
+    require(footer != events.end() && wal_synced != events.end() && first_apply != events.end() &&
+                footer < wal_synced && wal_synced < first_apply && first_apply->offset == kDataOffset,
+            "the paged writer syncs the complete WAL before applying the catalog root page");
+    const auto footer_ordinal = static_cast<std::size_t>(footer - events.begin());
+    const auto apply_ordinal = static_cast<std::size_t>(first_apply - events.begin());
+
+    copy_pair(scenario.seed, path);
+    stop_child(executable, "commit", path, "database", footer_ordinal, Action::stop, 0);
+    verify_recovery(Expected::old);
+
+    constexpr std::size_t kPartialCatalogBytes = 29;
+    copy_pair(scenario.seed, path);
+    stop_child(executable, "commit", path, "database", apply_ordinal, Action::prefix_stop,
+               kPartialCatalogBytes);
+    verify_recovery(Expected::next);
+
+    copy_pair(scenario.seed, path);
+    Trace returned;
+    returned.target = apply_ordinal;
+    returned.action = Action::prefix_io;
+    returned.prefix = kPartialCatalogBytes;
+    run_commit(path, scenario, returned);
+    verify_recovery(Expected::next);
+    std::cout << "Durable paged catalog passed: old at pre-footer cut, exact target after torn apply, "
+                 "SQL point results and returned failure poison\n";
+}
+
+void sparse_paged_catalog_publication_faults(const std::filesystem::path& executable,
+                                             const Scratch& scratch) {
+    using glifistore::Database;
+    using glifistore::DatabaseOptions;
+    using glifistore::Value;
+    using glifistore::core::read_le;
+    using glifistore::core::write_le;
+    current_case = "sparse multipage catalog";
+    Scenario scenario;
+    scenario.seed = scratch.path("sparse-paged-seed");
+    scenario.database = true;
+    scenario.sparse_paged = true;
+    {
+        auto database =
+            take(Database::open(scenario.seed, DatabaseOptions{.enable_paged_bigint_rows = true}));
+        take(database.execute("CREATE TABLE entries (id BIGINT PRIMARY KEY, amount BIGINT NOT NULL, "
+                              "label TEXT NOT NULL) STORAGE ROW"));
+        auto writer = take(database.begin_transaction());
+        // The encoding and slot overhead make any two 8 KiB TEXT records exceed one record page.
+        for (std::int64_t key = 1; key <= 3; ++key) {
+            const std::string label(8 * 1024, static_cast<char>('a' + key));
+            take(writer.execute("INSERT INTO entries VALUES (?, ?, ?)", key, 10 * key, label));
+            scenario.old_rows.push_back({key, key * 10, label});
+        }
+        success(writer.commit());
+    }
+
+    scenario.old = raw_snapshot(scenario.seed);
+    const auto old_bytes = std::span(scenario.old.payload);
+    constexpr std::string_view magic = "GSCAT003";
+    require(old_bytes.size() == 5 * kPageBytes &&
+                std::ranges::equal(old_bytes.first(magic.size()), std::as_bytes(std::span(magic))) &&
+                take(read_le<std::uint64_t>(old_bytes, 24)) == 5 &&
+                take(read_le<std::uint32_t>(old_bytes, 36)) == 3,
+            "three records occupy separate pages and the fifth page is the index root");
+    scenario.next = scenario.old;
+    ++scenario.next.generation;
+    const auto next_bytes = std::span(scenario.next.payload);
+    // The two generation fields are the catalog header and the nested schema header.
+    for (const auto offset : {8U, 48U}) {
+        require(take(read_le<std::uint64_t>(old_bytes, offset)) == scenario.old.generation,
+                "the seed generations match their defined byte locations");
+        success(write_le(next_bytes, offset, scenario.next.generation));
+    }
+    const auto replace_amount = [&](std::size_t page_index, std::uint64_t key, std::uint64_t amount) {
+        const auto page = next_bytes.subspan(page_index * kPageBytes, kPageBytes);
+        constexpr std::array tag{std::byte{'G'}, std::byte{'S'}, std::byte{'R'}, std::byte{'1'}};
+        require(std::ranges::equal(page.first(tag.size()), tag) && take(read_le<std::uint16_t>(page, 4)) == 1,
+                "each edited record page contains exactly one slot");
+        const auto slot_offset = take(read_le<std::uint16_t>(page, 8));
+        const auto slot_size = take(read_le<std::uint16_t>(page, 10));
+        require(slot_offset <= page.size() && slot_size >= 18 && slot_size <= page.size() - slot_offset,
+                "the independently located row lies inside the page");
+        const auto row = page.subspan(slot_offset, slot_size);
+        require(row[0] == std::byte{1} && row[9] == std::byte{1} &&
+                    take(read_le<std::uint64_t>(row, 1)) == key &&
+                    take(read_le<std::uint64_t>(row, 10)) == 10 * key,
+                "the slot holds the original key and BIGINT value at their typed offsets");
+        success(write_le(row, 10, amount));
+        // A prefix reaches the changed BIGINT but stops inside its eight bytes.
+        return static_cast<std::size_t>(slot_offset) + 14;
+    };
+    replace_amount(1, 1, 91);
+    const auto last_prefix = replace_amount(3, 3, static_cast<std::uint64_t>(kSparseLastAmount));
+    scenario.next_rows = scenario.old_rows;
+    scenario.next_rows[0][1] = std::int64_t{91};
+    scenario.next_rows[2][1] = kSparseLastAmount;
+
+    const auto path = scratch.path("sparse-paged-case");
+    copy_pair(scenario.seed, path);
+    const auto main_size = std::filesystem::file_size(path);
+    run_commit(path, scenario, scenario.trace);
+    const auto budget = write_budget(scenario.trace);
+    const auto events = std::span(scenario.trace.events).first(scenario.trace.count);
+    const std::array expected_pages{kDataOffset, kDataOffset + kPageBytes, kDataOffset + 3 * kPageBytes};
+    std::vector<std::uint64_t> changed_pages;
+    for (const auto& event : events) {
+        if (!event.wal && event.operation == fault::Operation::write &&
+            event.boundary == fault::Boundary::before && event.offset >= kDataOffset) {
+            changed_pages.push_back(event.offset);
+        }
+    }
+    require(std::ranges::equal(changed_pages, expected_pages) && budget.main_data_bytes == 3 * kPageBytes &&
+                budget.wal_bytes == kWalHeaderBytes + 3 * kWalFrameBytes + kWalFooterBytes,
+            "one WAL batch writes only metadata and the two separated record pages");
+    verify_common_budget(path, main_size, budget);
+
+    const auto verify_recovery = [&](Expected expected) {
+        verify_scenario(path, scenario, expected);
+        const auto database = take(Database::open(path));
+        const auto& rows = expected == Expected::old ? scenario.old_rows : scenario.next_rows;
+        for (const auto& row : rows) {
+            const std::array<Value, 1> key{row.front()};
+            const auto result =
+                take(database.query("SELECT id, amount, label FROM entries WHERE id = ?", key));
+            require(result.rows.size() == 1 && result.rows.front().values == row,
+                    "each record is visible through the recovered index at the expected generation");
+        }
+    };
+    verify_recovery(Expected::next);
+
+    const auto footer = std::ranges::find_if(events, [](const Record& event) {
+        return event.wal && event.operation == fault::Operation::write &&
+               event.boundary == fault::Boundary::before && event.requested == kWalFooterBytes;
+    });
+    const auto synced = std::ranges::find_if(events, [](const Record& event) {
+        return event.wal && event.operation == fault::Operation::sync &&
+               event.boundary == fault::Boundary::after;
+    });
+    const auto last_apply = std::ranges::find_if(events, [&](const Record& event) {
+        return !event.wal && event.operation == fault::Operation::write &&
+               event.boundary == fault::Boundary::before && event.offset == expected_pages.back();
+    });
+    require(footer != events.end() && synced != events.end() && last_apply != events.end() &&
+                footer < synced && synced < last_apply,
+            "the last changed record page is applied after the complete WAL is synced");
+    const auto footer_ordinal = static_cast<std::size_t>(footer - events.begin());
+    const auto apply_ordinal = static_cast<std::size_t>(last_apply - events.begin());
+
+    copy_pair(scenario.seed, path);
+    stop_child(executable, "commit", path, "sparse-paged", footer_ordinal, Action::stop, 0);
+    verify_recovery(Expected::old);
+
+    copy_pair(scenario.seed, path);
+    stop_child(executable, "commit", path, "sparse-paged", apply_ordinal, Action::prefix_stop, last_prefix);
+    verify_recovery(Expected::next);
+
+    copy_pair(scenario.seed, path);
+    Trace returned;
+    returned.target = apply_ordinal;
+    returned.action = Action::prefix_io;
+    returned.prefix = last_prefix;
+    run_commit(path, scenario, returned);
+    verify_recovery(Expected::next);
+    std::cout << "Sparse paged catalog passed: three frames, exact old before footer, exact target after "
+                 "torn record apply and returned I/O\n";
+}
+
 constexpr std::size_t kBudgetRows = 128;
 constexpr std::size_t kBudgetTextBytes = 4 * 1024 * 1024;
 constexpr std::size_t kBudgetRowTextBytes = kBudgetTextBytes / kBudgetRows;
@@ -1098,7 +1387,8 @@ int child_main(int argc, char** argv) {
         run_page_images(path, trace);
     } else {
         Scenario scenario;
-        scenario.database = std::string_view(argv[4]) == "database";
+        scenario.sparse_paged = std::string_view(argv[4]) == "sparse-paged";
+        scenario.database = std::string_view(argv[4]) == "database" || scenario.sparse_paged;
         scenario.next = {2, std::string_view(argv[4]) == "empty" ? std::vector<std::byte>{}
                                                                  : payload(40 * 1024, 107)};
         run_commit(path, scenario, trace);
@@ -1137,10 +1427,13 @@ int main(int argc, char** argv) {
         commit_campaign(executable, scratch, database_scenario(scratch), counts);
         fixed_width_point_recovery(scratch);
         point_batch_recovery(scratch);
+        wal_namespace_retry(scratch);
         degraded_root_cuts(scratch);
         recovery_campaign(executable, scratch, large, counts);
         raw_write_budgets(scratch);
         same_extent_page_images_faults(executable, scratch);
+        paged_catalog_publication_faults(executable, scratch);
+        sparse_paged_catalog_publication_faults(executable, scratch);
         sql_write_budget(scratch);
         std::cout << "Fault campaign passed: returned_errors=" << counts.returned
                   << ", process_cuts=" << counts.stopped << ", sampled_prefix_cases=" << counts.prefixes

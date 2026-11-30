@@ -90,9 +90,10 @@ Authority: [`Parser`/`parse`](../../../src/parser/parser.cpp),
 precedence is `OR < AND < comparisons/IS < +/- < */`; unary arithmetic uses a
 higher threshold and `NOT` uses the comparison threshold. This specifies this
 parser, not all SQL:2023 precedence/semantic requirements.
-**FE-PARSE-2.** Parser node construction rejects the 8,193rd expression node;
-expression recursion rejects depth 129. CREATE parsing and execution admit at most
-10,000 columns under the [wide-column model](wide-column-capacity.md).
+**FE-PARSE-2.** Parser node construction rejects the 8,193rd expression node.
+Parser recursion and constructed expression trees each admit at most 128 levels
+under the [shape admission model](sql-shape-admission.md). CREATE parsing and
+execution admit at most 10,000 columns under the [wide-column model](wide-column-capacity.md).
 An exceptional exit need not restore private parser counters: the parser is
 discarded rather than resumed.
 **FE-AST-1.** Parser-produced names and literal values own their storage; they do
@@ -262,6 +263,8 @@ overhead are not individually charged. This is not a CPU-instruction, complete
 operation-count or wall-clock upper bound.
 **FE-EXEC-3.** Result limits are 100,000 rows, 1,000,000 cells, 10,000 projections and
 64 MiB of the executor's byte-accounting measure, not total heap consumption.
+The [projection shape guard](sql-shape-admission.md) counts star expansion before
+allocating expanded projection or result metadata.
 SUM skips NULL; an empty SUM is NULL and COUNT is zero. BOOLEAN AND/OR implement
 the source's three-valued result rules but evaluate both operands; a caller may
 not assume short-circuit suppression of the other operand's error. Integer

@@ -60,14 +60,25 @@ struct TransactionState;
 }
 
 template <std::signed_integral T> [[nodiscard]] Result<Value> parameter(T value) {
+    using Bigint = std::numeric_limits<std::int64_t>;
+    if constexpr (std::numeric_limits<T>::digits > Bigint::digits) {
+        if (value < static_cast<T>(Bigint::min()) || value > static_cast<T>(Bigint::max())) {
+            return std::unexpected(
+                Error{ErrorCode::invalid_argument, "signed parameter exceeds BIGINT range"});
+        }
+    }
     return Value(static_cast<std::int64_t>(value));
 }
 
 template <std::unsigned_integral T>
     requires(!std::same_as<T, bool>)
 [[nodiscard]] Result<Value> parameter(T value) {
-    if (std::cmp_greater(value, std::numeric_limits<std::int64_t>::max())) {
-        return std::unexpected(Error{ErrorCode::invalid_argument, "unsigned parameter exceeds BIGINT range"});
+    using Bigint = std::numeric_limits<std::int64_t>;
+    if constexpr (std::numeric_limits<T>::digits > Bigint::digits) {
+        if (value > static_cast<T>(Bigint::max())) {
+            return std::unexpected(
+                Error{ErrorCode::invalid_argument, "unsigned parameter exceeds BIGINT range"});
+        }
     }
     return Value(static_cast<std::int64_t>(value));
 }
@@ -112,6 +123,9 @@ struct DatabaseOptions {
     bool enable_parallel_queries = false;
     /// Opt in to one batch spanning eligible tables during explicit consolidation.
     bool enable_catalog_wide_consolidation = false;
+    /// Prefer paged persistence for an eligible small ROW table in a file database.
+    /// Reopening an existing paged catalog retains its preference for that owner.
+    bool enable_paged_bigint_rows = false;
 };
 
 /// A thread-confined transaction pins its read snapshot. Destruction rolls back private writes.

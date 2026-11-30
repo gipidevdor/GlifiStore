@@ -11,6 +11,8 @@
   recognition rule recorded below.
 - Amendment: [ADR 0017](0017-v2-main-sync-coalescing.md) supersedes the
   original main publication ordering.
+- Amendment: [ADR 0025](0025-v2-wal-namespace-admission.md) binds the WAL
+  namespace on every open.
 - Verified source: `54b5bbdc78adc8ba04bdbf7135ca17991240a1f7`
 - Evidence: [page-WAL v2 local campaign](../../engineering/evidence/page-wal-v2-local-2026-11-29/README.md)
 

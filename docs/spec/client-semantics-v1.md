@@ -100,6 +100,19 @@ with the indeterminate outcome contract. Already running operations are not forc
 cancelled. Open rejects targets without lock-free native publication/health metadata;
 shared ownership, allocation and complete query operations have no lock-free promise.
 
+## Paged file option
+
+Set `DatabaseOptions::enable_paged_bigint_rows` when opening a file to prefer
+the bounded paged catalog. It admits one nonempty ROW table with one BIGINT
+primary key and up to 512 rows across at most eight record pages. Rows that
+fit the original three-page layout keep that encoding. Same-length row
+replacements with stable keys can update only metadata and touched record
+pages. Tables outside the paged bounds use ordinary encoding and the existing
+SQL limits.
+Opening a paged file retains the preference for that owner. The reader
+accepts ordinary and paged files with either option setting. Earlier readers
+reject unsupported catalog versions. [Paged catalog contract](models/multipage-paged-commits.md)
+
 ## Parallel engine options
 
 `Database::open(path, DatabaseOptions)` accepts `max_workers`, counting the caller.
@@ -162,8 +175,8 @@ returns one aggregate result while counting every row in its group. An ordered
 query with positive FETCH evaluates and bounds all candidate projections before
 applying OFFSET and FETCH. The candidate caps are 100,000 rows, 1,000,000 cells and
 64 MiB of accounted result bytes. Table widths, expanded SELECT projections and
-ORDER BY admit up to 10,000 columns/keys; explicitly written expressions remain
-subject to the separate 8,192-node parser bound. Each examined
+ORDER BY admit up to 10,000 columns/keys. The parser admits up to 8,192 expression
+nodes and 128 levels in each expression tree. Each examined
 key draws from the existing 10-million-unit statement work budget. TEXT keys
 also charge for potential shared-prefix comparisons. Without ORDER BY, skipped
 projections and the unvisited plain-SELECT suffix are not evaluated. See the

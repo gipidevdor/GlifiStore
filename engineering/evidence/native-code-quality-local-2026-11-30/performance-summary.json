@@ -1,0 +1,64 @@
+{
+  "ordered_crc": {
+    "platform": "Apple M4 / macOS 27.2.1 (26B131) / arm64",
+    "configuration": "Release, native Apple Clang 21, C++23",
+    "processes": 3,
+    "paired_samples_per_shape": 21,
+    "observations": 126,
+    "scopes": [
+      {
+        "frames": 1,
+        "median_ns_per_checksum": {
+          "portable": 59270.7,
+          "selected": 2954.8
+        },
+        "median_paired_speedup": 20.06,
+        "selected_wins": 21
+      },
+      {
+        "frames": 32,
+        "median_ns_per_checksum": {
+          "portable": 1885964.8,
+          "selected": 94498.7
+        },
+        "median_paired_speedup": 19.95,
+        "selected_wins": 21
+      },
+      {
+        "frames": 256,
+        "median_ns_per_checksum": {
+          "portable": 15094729.0,
+          "selected": 756177.0
+        },
+        "median_paired_speedup": 19.96,
+        "selected_wins": 21
+      }
+    ]
+  },
+  "recovery": [
+    {
+      "frames": 128,
+      "pairs": 9,
+      "reference_median_us": 28080,
+      "optimized_median_us": 17437,
+      "median_paired_reduction_percent": 33.61,
+      "optimized_wins": 9
+    },
+    {
+      "frames": 1024,
+      "pairs": 9,
+      "reference_median_us": 114089,
+      "optimized_median_us": 47626,
+      "median_paired_reduction_percent": 57.99,
+      "optimized_wins": 9
+    }
+  ],
+  "publication": {
+    "pairs": 9,
+    "iterations_per_process": 400000,
+    "before_median_ns": 292.514,
+    "after_median_ns": 192.932,
+    "median_paired_speedup": 1.5075,
+    "optimized_wins": 9
+  }
+}

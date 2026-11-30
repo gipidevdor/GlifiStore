@@ -86,9 +86,12 @@ operations. Prefix selection targets a write's baseline `before` ordinal. Its
 additional `partial` event is part of that one selected fault action, not a second
 armed fault or a baseline event to be matched by ordinal in another case.
 
-These boundaries do not automatically enumerate the internal POSIX/Windows
-transfer-loop retries, `EINTR`, every possible short transfer, close or directory
-synchronization. Empty writes transfer no bytes: a cut there is a control-flow
+Directory binding adds the distinct `sync_parent` before/after operation at
+the same private VFS boundary. Its path names the file whose parent is bound.
+It permits only complete requests or a returned/abrupt failure, without
+prefix effects. These boundaries do not automatically enumerate the internal
+POSIX/Windows transfer-loop retries, `EINTR`, every short transfer or close.
+Empty writes transfer no bytes: a cut there is a control-flow
 termination point, not evidence of an actual zero-byte native transfer failure.
 
 | Observer state | Event / guard | Effect and successor |

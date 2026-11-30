@@ -103,19 +103,25 @@ target_include_directories(glifistore_grammar PRIVATE "${GENERATED_INCLUDE}" "${
 set_target_properties(glifistore_grammar PROPERTIES EXPORT_NAME Grammar)
 glifistore_native(glifistore_grammar)
 
-add_library(glifistore_storage src/platform/snapshot_checksum.cpp src/storage/snapshot_file.cpp
+set(paged_row_storage_sources
     src/storage/pager/page_file.cpp
     src/storage/buffer/buffer_pool.cpp
     src/storage/index/leaf_page.cpp src/storage/index/branch_page.cpp
     src/storage/index/tree_lookup.cpp src/storage/index/tree_insert.cpp
-    src/storage/record/row_record_page.cpp src/storage/column/bigint_column_block.cpp)
+    src/storage/record/row_record_page.cpp)
+set(v3_storage_sources src/storage/v3/wire.cpp src/storage/v3/replay.cpp src/storage/v3/file.cpp)
+add_library(glifistore_storage src/platform/snapshot_checksum.cpp src/storage/snapshot_file.cpp
+    ${paged_row_storage_sources} ${v3_storage_sources} src/storage/column/bigint_column_block.cpp)
 add_library(GlifiStore::Storage ALIAS glifistore_storage)
 target_link_libraries(glifistore_storage PUBLIC glifistore_foundation Threads::Threads)
 target_include_directories(glifistore_storage PRIVATE "${PROJECT_SOURCE_DIR}/src")
 set_target_properties(glifistore_storage PROPERTIES EXPORT_NAME Storage)
 glifistore_native(glifistore_storage)
 
-add_library(glifistore_engine src/core/database.cpp src/catalog/catalog_codec.cpp src/execution/executor.cpp)
+set(engine_catalog_sources src/core/database.cpp src/catalog/catalog_codec.cpp
+    src/catalog/paged_catalog.cpp src/catalog/paged_rows.cpp
+    src/catalog/paged_row_replacements.cpp src/execution/executor.cpp)
+add_library(glifistore_engine ${engine_catalog_sources})
 add_library(GlifiStore::Engine ALIAS glifistore_engine)
 target_link_libraries(glifistore_engine PUBLIC glifistore_storage glifistore_grammar)
 target_include_directories(glifistore_engine PRIVATE "${PROJECT_SOURCE_DIR}/src")
@@ -202,6 +208,18 @@ if(BUILD_TESTING)
     foreach(suite IN ITEMS index_insert row_record column_block)
         target_include_directories(glifistore_${suite}_tests PRIVATE "${PROJECT_SOURCE_DIR}/src")
     endforeach()
+    set(v3_test_suites v3_wire)
+    if(UNIX)
+        list(APPEND v3_test_suites v3_storage)
+    endif()
+    foreach(suite IN LISTS v3_test_suites)
+        add_executable(glifistore_${suite}_tests tests/${suite}_tests.cpp)
+        target_include_directories(glifistore_${suite}_tests PRIVATE "${PROJECT_SOURCE_DIR}/src")
+        target_link_libraries(glifistore_${suite}_tests PRIVATE glifistore_storage)
+        glifistore_native(glifistore_${suite}_tests)
+        add_test(NAME ${suite} COMMAND glifistore_${suite}_tests)
+        set_tests_properties(${suite} PROPERTIES LABELS "quick;storage")
+    endforeach()
     add_test(NAME grammar_analysis COMMAND glifistore_grammar_compiler --self-test)
     add_test(NAME grammar_check COMMAND glifistore_grammar_compiler --check "${PROJECT_SOURCE_DIR}/grammar/sql.ebnf")
     add_test(NAME grammar_generation_reproducibility COMMAND "${CMAKE_COMMAND}"
@@ -226,11 +244,10 @@ if(BUILD_TESTING)
     if(UNIX OR GLIFISTORE_FUZZING)
         add_library(glifistore_fault_engine STATIC EXCLUDE_FROM_ALL
             src/platform/snapshot_checksum.cpp src/storage/snapshot_file.cpp
-            src/core/database.cpp src/catalog/catalog_codec.cpp
-            src/execution/executor.cpp)
+            ${paged_row_storage_sources} ${v3_storage_sources} ${engine_catalog_sources})
         target_compile_definitions(glifistore_fault_engine PRIVATE GLIFISTORE_VFS_FAULT_TESTING=1)
         target_include_directories(glifistore_fault_engine PRIVATE "${PROJECT_SOURCE_DIR}/src")
-        target_link_libraries(glifistore_fault_engine PUBLIC glifistore_grammar)
+        target_link_libraries(glifistore_fault_engine PUBLIC glifistore_grammar Threads::Threads)
         glifistore_native(glifistore_fault_engine)
     endif()
     if(UNIX)
@@ -241,6 +258,13 @@ if(BUILD_TESTING)
         glifistore_native(glifistore_fault_tests)
         add_test(NAME fault COMMAND glifistore_fault_tests)
         set_tests_properties(fault PROPERTIES LABELS "fault;storage" TIMEOUT 180)
+        add_executable(glifistore_v3_fault_tests tests/v3_storage_tests.cpp)
+        target_compile_definitions(glifistore_v3_fault_tests PRIVATE GLIFISTORE_VFS_FAULT_TESTING=1)
+        target_include_directories(glifistore_v3_fault_tests PRIVATE "${PROJECT_SOURCE_DIR}/src")
+        target_link_libraries(glifistore_v3_fault_tests PRIVATE glifistore_fault_engine)
+        glifistore_native(glifistore_v3_fault_tests)
+        add_test(NAME v3_fault COMMAND glifistore_v3_fault_tests)
+        set_tests_properties(v3_fault PROPERTIES LABELS "fault;storage")
     endif()
     if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
         add_executable(glifistore_macos_sync_tests tests/macos_sync_tests.cpp)

@@ -6,7 +6,8 @@
   [ADR 0012](../../adr/0012-current-snapshot-format-only.md),
   [ADR 0014](../../adr/0014-owned-snapshot-input.md),
   [ADR 0016](../../adr/0016-fixed-width-v2-point-update.md),
-  [ADR 0017](../../adr/0017-v2-main-sync-coalescing.md)
+  [ADR 0017](../../adr/0017-v2-main-sync-coalescing.md),
+  [ADR 0025](../../adr/0025-v2-wal-namespace-admission.md)
 - Representation: [container v2](../storage-v2.md)
 - Composition: [operational models](../operational-model-v1.md),
   [native VFS](storage-foundation.md#native-file-and-vfs),
@@ -193,10 +194,32 @@ damaged anchors or physical power loss.
 
 ### Complete lifecycle
 
+After main admission, each new owner enters `BindingWal` before
+classification. On a native backend with directory synchronization, opening
+an existing sidecar establishes presence only. Its creating attempt may have
+returned before the directory request succeeded. A new sidecar is synchronized
+through its file handle first. In both cases a successful parent directory
+request is required in this owner before classification and before any
+replay or retirement writes. A failure returns the native I/O error and no
+owner, retaining main bytes and any visible sidecar for a retry to bind.
+The complete replay still synchronizes the validated WAL file before its
+main writes. Healthy commits retain the already bound pathname and add no
+directory requests. The experimental Windows path retains its existing
+capability limit.
+
+Admission witnesses deny the first sidecar directory request and observe
+the created empty entry, then deny the retry against that same name and
+verify no file mutation or owner escape. Recovery traces place the directory
+request before the complete-WAL synchronization and all replay mutations.
+These transitions verify native request ordering and retain the physical
+durability qualification boundary.
+
 | Transition | Guard, effects and visible outcome |
 | --- | --- |
-| unopened -> classifying | Open and exclusively lock main. On new main, write both empty v2 roots with synchronization/creation-directory handling. On existing main, validate physical bounds and decode both v2 root slots. Select the highest valid root; two valid roots must agree on identity and equal-generation descriptors. A single valid root admits an invalid peer. The WAL may be opened only after a new main has initialized or an existing main passes admission. |
+| unopened -> binding_wal | Open and exclusively lock main. On new main, write both empty v2 roots with synchronization/creation-directory handling. On existing main, validate physical bounds and decode both v2 root slots. Select the highest valid root; two valid roots must agree on identity and equal-generation descriptors. A single valid root admits an invalid peer. The WAL may be opened only after a new main has initialized or an existing main passes admission. |
 | unopened -> rejected | Existing main has invalid size, no valid v2 root, or two valid but conflicting roots. Return `corruption` before opening the WAL and preserve both files. Earlier native path, lock, size and read errors retain their visible outcomes. |
+| binding_wal -> classifying | Open the sidecar. Synchronize it if newly created. Request parent directory synchronization regardless of whether the name existed. Advance only on success. |
+| binding_wal -> rejected | Return the native binding error before recovery writes, without an owner. An empty name created during this open can remain visible. |
 | classifying -> healthy | Classify the WAL before checking the selected root's payload. With empty/incomplete WAL, validate selected logical payload extent, complete CRC and final padding; then retire incomplete bytes if needed. Cache this snapshot. |
 | classifying -> reconstructing | A complete WAL validates in full and binds the database identity. Selected root exactly matches its base or target descriptor. Do not require the selected old payload CRC or extent before overlay. Allocate bounded target and overlay all validated after-images on unchanged main bytes. |
 | reconstructing -> syncing_replay_wal -> replaying | Every required new page is framed, all unframed target bytes exist in main, target final padding is canonical and complete target CRC matches. The predicted extent after all framed writes is page aligned. Sync the complete validated WAL before any main writes. |

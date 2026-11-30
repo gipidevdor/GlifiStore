@@ -1,0 +1,730 @@
+#include "storage/v3/file.hpp"
+
+#ifdef GLIFISTORE_VFS_FAULT_TESTING
+#include "vfs/fault_hook.hpp"
+#endif
+
+#include <algorithm>
+#include <array>
+#include <chrono>
+#include <cstddef>
+#include <cstdint>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <span>
+#include <stdexcept>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+namespace {
+
+using glifistore::ErrorCode;
+namespace v3 = glifistore::storage::v3;
+
+constexpr std::size_t kPageBytes = 16384;
+constexpr std::size_t kDataStart = 2 * kPageBytes;
+constexpr std::size_t kPageHeaderBytes = 64;
+constexpr std::size_t kWalHeaderBytes = 128;
+constexpr std::size_t kFramePrefixBytes = 24;
+constexpr std::size_t kFrameBytes = kFramePrefixBytes + kPageBytes;
+constexpr std::size_t kFooterBytes = 32;
+using TestImage = std::array<std::byte, kPageBytes>;
+using TestIdentity = std::array<std::byte, 16>;
+
+void require(bool condition, std::string_view message) {
+    if (!condition) {
+        throw std::runtime_error(std::string(message));
+    }
+}
+
+template <typename T> T take(glifistore::Result<T> result) {
+    if (!result) {
+        throw std::runtime_error(result.error().message);
+    }
+    return std::move(*result);
+}
+
+void success(glifistore::Result<void> result) {
+    if (!result) {
+        throw std::runtime_error(result.error().message);
+    }
+}
+
+struct Scratch {
+    std::filesystem::path directory;
+
+    Scratch() {
+        std::filesystem::path root;
+        if (const char* configured = std::getenv("GLIFISTORE_TEST_DIRECTORY")) {
+            root = configured;
+        } else if (const char* home = std::getenv("HOME")) {
+            root = std::filesystem::path{home} / ".cache" / "glifistore-tests";
+        } else if (const char* local = std::getenv("LOCALAPPDATA")) {
+            root = std::filesystem::path{local} / "GlifiStore" / "tests";
+        } else {
+            throw std::runtime_error("set GLIFISTORE_TEST_DIRECTORY to a scratch directory");
+        }
+        const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
+        directory = root / ("storage-v3-" + std::to_string(stamp));
+        require(std::filesystem::create_directories(directory), "create unique v3 test directory");
+    }
+
+    ~Scratch() {
+        std::error_code ignored;
+        std::filesystem::remove_all(directory, ignored);
+    }
+
+    std::filesystem::path path(std::string_view name) const {
+        return directory / (std::string(name) + ".gsdb");
+    }
+};
+
+std::filesystem::path wal_path(std::filesystem::path path) {
+    path += ".wal";
+    return path;
+}
+
+std::vector<std::byte> read_file(const std::filesystem::path& path) {
+    const auto length = std::filesystem::file_size(path);
+    require(length <= 2 * 1024 * 1024, "v3 test files stay bounded");
+    std::vector<std::byte> result(static_cast<std::size_t>(length));
+    if (!result.empty()) {
+        std::ifstream stream{path, std::ios::binary};
+        stream.read(reinterpret_cast<char*>(result.data()), static_cast<std::streamsize>(result.size()));
+        require(stream.good(), "read complete v3 test file");
+    }
+    return result;
+}
+
+void write_file(const std::filesystem::path& path, std::span<const std::byte> data) {
+    std::ofstream stream{path, std::ios::binary | std::ios::trunc};
+    if (!data.empty()) {
+        stream.write(reinterpret_cast<const char*>(data.data()), static_cast<std::streamsize>(data.size()));
+    }
+    stream.close();
+    require(stream.good(), "write complete v3 test file");
+}
+
+void store(std::span<std::byte> bytes, std::size_t offset, std::uint64_t value, std::size_t width = 8) {
+    for (auto& byte : bytes.subspan(offset, width)) {
+        byte = static_cast<std::byte>(value & 0xffU);
+        value >>= 8;
+    }
+}
+
+std::uint64_t load(std::span<const std::byte> bytes, std::size_t offset, std::size_t width = 8) {
+    std::uint64_t value = 0;
+    for (std::size_t index = 0; index < width; ++index) {
+        value |= static_cast<std::uint64_t>(std::to_integer<unsigned char>(bytes[offset + index]))
+                 << (8 * index);
+    }
+    return value;
+}
+
+void store_text(std::span<std::byte> bytes, std::string_view text) {
+    std::ranges::transform(text, bytes.begin(), [](char value) { return static_cast<std::byte>(value); });
+}
+
+std::uint32_t checksum(std::span<const std::byte> bytes) {
+    std::uint32_t value = ~std::uint32_t{0};
+    for (const auto byte : bytes) {
+        value ^= std::to_integer<std::uint8_t>(byte);
+        for (unsigned bit = 0; bit != 8; ++bit) {
+            value = (value >> 1) ^ ((value & 1U) != 0 ? 0x82f63b78U : 0U);
+        }
+    }
+    return ~value;
+}
+
+struct TestRoot {
+    std::uint64_t generation;
+    std::uint64_t high_water;
+    std::uint64_t root;
+};
+
+TestImage anchor(TestIdentity identity, TestRoot root) {
+    TestImage image{};
+    store_text(image, "GLIFR003");
+    store(image, 8, 3, 4);
+    store(image, 12, kPageBytes, 4);
+    store(image, 16, root.generation);
+    store(image, 24, root.high_water);
+    std::ranges::copy(identity, image.begin() + 32);
+    store(image, 48, root.root);
+    store(image, 56, root.generation);
+    store(image, 64, checksum(image), 4);
+    return image;
+}
+
+TestImage page(TestIdentity identity, std::uint16_t kind, std::uint64_t id, std::uint64_t birth,
+               std::span<const std::byte> payload) {
+    TestImage image{};
+    store_text(image, "GSP3");
+    store(image, 4, kind, 2);
+    store(image, 8, id);
+    store(image, 16, birth);
+    std::ranges::copy(identity, image.begin() + 24);
+    store(image, 40, payload.size(), 4);
+    std::ranges::copy(payload, image.begin() + kPageHeaderBytes);
+    store(image, 44, checksum(image), 4);
+    return image;
+}
+
+TestImage root_set(TestIdentity identity, TestRoot root, std::uint64_t catalog, std::uint64_t birth,
+                   v3::PageRef reusable = {}) {
+    std::array<std::byte, 72> body{};
+    store(body, 0, root.generation);
+    store(body, 8, root.high_water);
+    store(body, 16, catalog);
+    store(body, 24, birth);
+    store(body, 32, reusable.id);
+    store(body, 40, reusable.birth);
+    return page(identity, 1, root.root, root.generation, body);
+}
+
+std::vector<std::byte> checkpoint(TestIdentity identity, TestRoot root, std::span<const TestImage> pages) {
+    require(root.high_water == pages.size(), "checkpoint oracle has an image for each page");
+    std::vector<std::byte> bytes(kDataStart + pages.size() * kPageBytes);
+    const auto root_bytes = anchor(identity, root);
+    std::ranges::copy(root_bytes, bytes.begin());
+    std::ranges::copy(root_bytes, std::span(bytes).subspan(kPageBytes).begin());
+    for (std::size_t offset = 0; offset < pages.size(); ++offset) {
+        std::ranges::copy(pages[offset], std::span(bytes).subspan(kDataStart + offset * kPageBytes).begin());
+    }
+    return bytes;
+}
+
+void seal_footer(std::span<std::byte> bytes) {
+    auto footer = bytes.last(kFooterBytes);
+    store(footer, 24, checksum(bytes.first(bytes.size() - footer.size())), 4);
+    store(footer, 28, 0, 4);
+    store(footer, 28, checksum(footer), 4);
+}
+
+std::vector<std::byte> redo(TestIdentity identity, TestRoot base, TestRoot target,
+                            std::span<const TestImage> pages) {
+    std::vector<std::byte> bytes(kWalHeaderBytes + pages.size() * kFrameBytes + kFooterBytes);
+    auto header = std::span(bytes).first(kWalHeaderBytes);
+    store_text(header, "GLIFW003");
+    store(header, 8, 3, 4);
+    store(header, 12, kPageBytes, 4);
+    store(header, 16, base.generation);
+    store(header, 24, target.generation);
+    store(header, 32, base.high_water);
+    store(header, 40, target.high_water);
+    store(header, 48, base.root);
+    store(header, 56, base.generation);
+    store(header, 64, target.root);
+    store(header, 72, target.generation);
+    store(header, 80, pages.size());
+    std::ranges::copy(identity, header.begin() + 88);
+    store(header, 104, checksum(header), 4);
+    for (std::size_t index = 0; index < pages.size(); ++index) {
+        auto frame = std::span(bytes).subspan(kWalHeaderBytes + index * kFrameBytes, kFrameBytes);
+        store(frame, 0, load(pages[index], 8));
+        store(frame, 8, load(pages[index], 16));
+        std::ranges::copy(pages[index], frame.begin() + kFramePrefixBytes);
+        store(frame, 16, checksum(frame), 4);
+    }
+    auto footer = std::span(bytes).last(kFooterBytes);
+    store_text(footer, "GLIFEND3");
+    store(footer, 8, target.generation);
+    store(footer, 16, pages.size());
+    seal_footer(bytes);
+    return bytes;
+}
+
+struct RecoveryFixture {
+    TestIdentity identity{std::byte{0x11}, std::byte{0xa5}};
+    TestRoot base{1, 3, 1};
+    TestRoot target{2, 6, 6};
+    std::array<TestImage, 3> original{
+        root_set(identity, base, 2, 1),
+        page(identity, 3, 2, 1, std::array{std::byte{0x11}}),
+        page(identity, 7, 3, 1, std::array{std::byte{0x22}}),
+    };
+    std::array<TestImage, 3> added{
+        page(identity, 7, 4, 2, std::array{std::byte{0x33}}),
+        page(identity, 3, 5, 2, std::array{std::byte{0x44}}),
+        root_set(identity, target, 5, 2),
+    };
+
+    std::vector<std::byte> base_main() const {
+        return checkpoint(identity, base, original);
+    }
+
+    std::vector<std::byte> target_main() const {
+        const std::array all{original[0], original[1], original[2], added[0], added[1], added[2]};
+        return checkpoint(identity, target, all);
+    }
+
+    std::vector<std::byte> complete_wal() const {
+        return redo(identity, base, target, added);
+    }
+
+    std::array<TestImage, 3> append_with_allocator() const {
+        return {page(identity, 4, 4, 2, {}), added[1], root_set(identity, target, 5, 2, {4, 2})};
+    }
+};
+
+v3::Identity wire_identity(const TestIdentity& identity) {
+    return {load(identity, 0), load(identity, 8)};
+}
+
+v3::Anchor wire_anchor(const RecoveryFixture& fixture, TestRoot root) {
+    return {root.generation, root.high_water, wire_identity(fixture.identity), {root.root, root.generation}};
+}
+
+void expect_pair(const std::filesystem::path& path, const std::vector<std::byte>& main,
+                 const std::vector<std::byte>& wal) {
+    require(read_file(path) == main && read_file(wal_path(path)) == wal,
+            "main and WAL bytes match the independent oracle");
+}
+
+void expect_ready(const std::filesystem::path& path, const RecoveryFixture& fixture, TestRoot root,
+                  const std::vector<std::byte>& expected, v3::PageRef catalog = {}) {
+    auto file = take(v3::File::open(path));
+    require(take(file->anchor()) == wire_anchor(fixture, root), "reopen selects the exact expected root");
+    const auto set = take(file->root_set());
+    if (catalog.is_null()) {
+        catalog = root.generation == fixture.base.generation ? v3::PageRef{2, 1} : v3::PageRef{5, 2};
+    }
+    require(set.generation == root.generation && set.high_water == root.high_water && set.catalog == catalog,
+            "reopen binds the matching catalog root");
+    file.reset();
+    expect_pair(path, expected, {});
+}
+
+void create_commit_and_lazy_fault_in(const Scratch& scratch, const RecoveryFixture& fixture) {
+    const auto path = scratch.path("create-commit");
+    const TestRoot initial{0, 0, 0};
+    {
+        const auto file = take(v3::File::create(path, wire_identity(fixture.identity)));
+        require(take(file->anchor()) == wire_anchor(fixture, initial), "create publishes generation zero");
+        const auto empty = take(file->root_set());
+        require(empty.generation == 0 && empty.high_water == 0 && empty.catalog.is_null(),
+                "generation zero has a synthetic empty root set");
+        expect_pair(path, checkpoint(fixture.identity, initial, {}), {});
+        success(file->commit(wire_anchor(fixture, fixture.base), fixture.original));
+        require(take(file->anchor()) == wire_anchor(fixture, fixture.base),
+                "acknowledged commit publishes the new root");
+    }
+    expect_pair(path, fixture.base_main(), {});
+
+    // Reject a second create without replacing the existing checkpoint or its WAL.
+    require(!v3::File::create(path, wire_identity(fixture.identity)), "create never replaces existing main");
+    expect_pair(path, fixture.base_main(), {});
+    {
+        const auto file = take(v3::File::open(path));
+        auto wrong_role = fixture.added;
+        wrong_role[1] = page(fixture.identity, 7, 5, 2, std::array{std::byte{0x44}});
+        const auto rejected = file->commit(wire_anchor(fixture, fixture.target), wrong_role);
+        require(!rejected, "a target catalog page with the wrong role rejects before WAL arm");
+        const auto allocation =
+            file->commit(wire_anchor(fixture, fixture.target), fixture.append_with_allocator());
+        require(!allocation && allocation.error().code == ErrorCode::unsupported,
+                "a valid allocator role is deferred before WAL arm");
+        require(take(file->anchor()) == wire_anchor(fixture, fixture.base),
+                "pre-arm rejection keeps the published generation");
+    }
+    expect_pair(path, fixture.base_main(), {});
+    {
+        const auto file = take(v3::File::open(path));
+        success(file->commit(wire_anchor(fixture, fixture.target), fixture.added));
+        TestImage output{};
+        success(file->read_page({3, 1}, v3::PageKind::row, output));
+        require(output == fixture.original[2], "new root retains access to an older admitted incarnation");
+        success(file->read_page({4, 2}, v3::PageKind::row, output));
+        require(output == fixture.added[0], "fault-in copies the exact new image");
+        const auto stale = file->read_page({4, 1}, v3::PageKind::row, output);
+        require(!stale && stale.error().code == ErrorCode::corruption && output == fixture.added[0],
+                "stale incarnation rejects without modifying destination bytes");
+        const auto wrong = file->read_page({4, 2}, v3::PageKind::catalog, output);
+        require(!wrong && wrong.error().code == ErrorCode::corruption && output == fixture.added[0],
+                "wrong requested role rejects without modifying destination bytes");
+    }
+    expect_pair(path, fixture.target_main(), {});
+
+    auto corrupt = fixture.target_main();
+    corrupt[kDataStart + 3 * kPageBytes + kPageHeaderBytes] ^= std::byte{1};
+    write_file(path, corrupt);
+    {
+        const auto file = take(v3::File::open(path));
+        require(take(file->anchor()) == wire_anchor(fixture, fixture.target),
+                "root-only open succeeds even when an outside page is corrupt");
+        TestImage output;
+        output.fill(std::byte{0xc7});
+        const auto damaged = file->read_page({4, 2}, v3::PageKind::row, output);
+        require(!damaged && damaged.error().code == ErrorCode::corruption &&
+                    std::ranges::all_of(output, [](std::byte byte) { return byte == std::byte{0xc7}; }),
+                "lazy fault-in checks CRC and retains caller-owned bytes on error");
+    }
+    expect_pair(path, corrupt, {});
+
+    auto corrupt_catalog = fixture.target_main();
+    corrupt_catalog[kDataStart + 4 * kPageBytes + kPageHeaderBytes] ^= std::byte{1};
+    write_file(path, corrupt_catalog);
+    const auto rejected = v3::File::open(path);
+    require(!rejected && rejected.error().code == ErrorCode::corruption,
+            "the directly named catalog page is checked during open");
+    expect_pair(path, corrupt_catalog, {});
+}
+
+void namespace_and_exclusive_open(const Scratch& scratch, const RecoveryFixture& fixture) {
+    const auto identity = wire_identity(fixture.identity);
+    const auto base = fixture.base_main();
+    const auto existing = scratch.path("existing-main-only");
+    const auto staged = existing.parent_path() / (".glifistore-v3-stage-" + std::to_string(identity.low) +
+                                                  "-" + std::to_string(identity.high));
+    write_file(existing, base);
+    const auto conflict = v3::File::create(existing, identity);
+    require(!conflict && conflict.error().code == ErrorCode::conflict && read_file(existing) == base &&
+                !std::filesystem::exists(wal_path(existing)) && !std::filesystem::exists(staged),
+            "no-replace install preserves the existing main and removes its own stage");
+
+    const auto long_name = scratch.path(std::string(220, 'x'));
+    const auto long_file = take(v3::File::create(long_name, identity));
+    require(take(long_file->anchor()).generation == 0 && !std::filesystem::exists(staged),
+            "staging admits a long main basename whose WAL name fits");
+
+    const auto reserved = scratch.path("reserved-stage");
+    const std::vector sentinel{std::byte{0xab}, std::byte{0x32}};
+    write_file(staged, sentinel);
+    const auto reserved_create = v3::File::create(reserved, identity);
+    require(!reserved_create && reserved_create.error().code == ErrorCode::busy &&
+                read_file(staged) == sentinel && !std::filesystem::exists(reserved) &&
+                !std::filesystem::exists(wal_path(reserved)),
+            "create leaves another owner's staging file untouched");
+
+    const auto exclusive = scratch.path("exclusive-open");
+    write_file(exclusive, base);
+    write_file(wal_path(exclusive), {});
+    {
+        const auto first = take(v3::File::open(exclusive));
+        const auto second = v3::File::open(exclusive);
+        require(!second && second.error().code == ErrorCode::busy &&
+                    take(first->anchor()) == wire_anchor(fixture, fixture.base),
+                "a second open reports busy while the first owner remains valid");
+    }
+    expect_pair(exclusive, base, {});
+}
+
+void recover_prefix_and_replay(const Scratch& scratch, const RecoveryFixture& fixture) {
+    const auto base = fixture.base_main();
+    const auto target = fixture.target_main();
+    const auto wal = fixture.complete_wal();
+    const auto pre_footer = scratch.path("pre-footer");
+    write_file(pre_footer, base);
+    write_file(wal_path(pre_footer), std::span(wal).first(wal.size() - kFooterBytes));
+    expect_ready(pre_footer, fixture, fixture.base, base);
+
+    const auto short_header = scratch.path("short-header");
+    write_file(short_header, base);
+    write_file(wal_path(short_header), std::span(wal).first(79));
+    expect_ready(short_header, fixture, fixture.base, base);
+
+    const auto torn_data = scratch.path("torn-data");
+    // Keep both base anchors while only the first data-page prefix reached main.
+    const auto prefix = std::span(target).first(base.size() + 23);
+    auto torn_main = std::vector(prefix.begin(), prefix.end());
+    std::ranges::copy(std::span(base).first(kDataStart), torn_main.begin());
+    write_file(torn_data, torn_main);
+    write_file(wal_path(torn_data), wal);
+    expect_ready(torn_data, fixture, fixture.target, target);
+
+    const auto torn_anchor = scratch.path("torn-anchor");
+    auto half_anchor = target;
+    std::ranges::copy(std::span(base).subspan(51, kDataStart - 51), half_anchor.begin() + 51);
+    write_file(torn_anchor, half_anchor);
+    write_file(wal_path(torn_anchor), wal);
+    expect_ready(torn_anchor, fixture, fixture.target, target);
+
+    const auto one_target = scratch.path("one-target-anchor");
+    auto partial_second = target;
+    std::ranges::copy(std::span(base).subspan(kPageBytes + 51, kPageBytes - 51),
+                      partial_second.begin() + kPageBytes + 51);
+    write_file(one_target, partial_second);
+    write_file(wal_path(one_target), wal);
+    expect_ready(one_target, fixture, fixture.target, target);
+
+    const auto already_applied = scratch.path("already-applied");
+    write_file(already_applied, target);
+    write_file(wal_path(already_applied), wal);
+    expect_ready(already_applied, fixture, fixture.target, target);
+    expect_ready(already_applied, fixture, fixture.target, target);
+
+    const auto retained_catalog = scratch.path("retained-catalog");
+    const auto catalog_ref = v3::PageRef{2, 1};
+    auto replacement = fixture.added;
+    replacement[2] = root_set(fixture.identity, fixture.target, catalog_ref.id, catalog_ref.birth);
+    auto with_old_catalog = target;
+    std::ranges::copy(replacement[2], with_old_catalog.end() - static_cast<std::ptrdiff_t>(kPageBytes));
+    write_file(retained_catalog, base);
+    write_file(wal_path(retained_catalog), redo(fixture.identity, fixture.base, fixture.target, replacement));
+    expect_ready(retained_catalog, fixture, fixture.target, with_old_catalog, catalog_ref);
+
+    const auto middle_root = scratch.path("middle-root");
+    const TestRoot middle{2, 6, 5};
+    const std::array middle_frames{fixture.added[0], root_set(fixture.identity, middle, 6, 2),
+                                   page(fixture.identity, 3, 6, 2, std::array{std::byte{0x55}})};
+    const std::array middle_pages{fixture.original[0], fixture.original[1], fixture.original[2],
+                                  middle_frames[0],    middle_frames[1],    middle_frames[2]};
+    write_file(middle_root, base);
+    write_file(wal_path(middle_root), redo(fixture.identity, fixture.base, middle, middle_frames));
+    expect_ready(middle_root, fixture, middle, checkpoint(fixture.identity, middle, middle_pages), {6, 2});
+}
+
+void rejected_archives_preserve_files(const Scratch& scratch, const RecoveryFixture& fixture) {
+    const auto base = fixture.base_main();
+    const auto target = fixture.target_main();
+    const auto complete = fixture.complete_wal();
+    const auto reject = [&](std::string_view name, const std::vector<std::byte>& main,
+                            const std::vector<std::byte>& wal, v3::Limits limits = {},
+                            ErrorCode code = ErrorCode::corruption) {
+        const auto path = scratch.path(name);
+        write_file(path, main);
+        write_file(wal_path(path), wal);
+        const auto opened = v3::File::open(path, limits);
+        require(!opened && opened.error().code == code, name);
+        expect_pair(path, main, wal);
+    };
+
+    auto broken_image = complete;
+    broken_image[kWalHeaderBytes + kFramePrefixBytes + kPageHeaderBytes] ^= std::byte{1};
+    auto first_frame = std::span(broken_image).subspan(kWalHeaderBytes, kFrameBytes);
+    store(first_frame, 16, 0, 4);
+    store(first_frame, 16, checksum(first_frame), 4);
+    seal_footer(broken_image);
+    reject("replay verifies the image CRC inside a valid frame", base, broken_image);
+
+    auto wrong_ordered_crc = complete;
+    auto footer = std::span(wrong_ordered_crc).last(kFooterBytes);
+    footer[24] ^= std::byte{1};
+    store(footer, 28, 0, 4);
+    store(footer, 28, checksum(footer), 4);
+    reject("replay verifies the whole ordered checksum even with a valid footer", base, wrong_ordered_crc);
+
+    const std::array unordered{fixture.added[1], fixture.added[0], fixture.added[2]};
+    reject("unordered frames reject with every checksum valid", base,
+           redo(fixture.identity, fixture.base, fixture.target, unordered));
+
+    const std::array hole{fixture.added[0], root_set(fixture.identity, fixture.target, 2, 1)};
+    reject("missing an intervening new page rejects", base,
+           redo(fixture.identity, fixture.base, fixture.target, hole));
+
+    auto wrong_role = fixture.added;
+    wrong_role[2] = root_set(fixture.identity, fixture.target, 4, 2);
+    reject("a complete log's target boundary is validated through its overlay", base,
+           redo(fixture.identity, fixture.base, fixture.target, wrong_role));
+
+    reject("a valid allocator role is deferred without rewriting its complete WAL", base,
+           redo(fixture.identity, fixture.base, fixture.target, fixture.append_with_allocator()), {},
+           ErrorCode::unsupported);
+    const std::array reuse{page(fixture.identity, 7, 3, 2, {}), fixture.added[0], fixture.added[1],
+                           fixture.added[2]};
+    reject("a valid frame at a reused address is deferred without rewriting its complete WAL", base,
+           redo(fixture.identity, fixture.base, fixture.target, reuse), {}, ErrorCode::unsupported);
+
+    const std::array reserve{page(fixture.identity, 2, 4, 2, {}), fixture.added[1], fixture.added[2]};
+    auto reserve_wal = redo(fixture.identity, fixture.base, fixture.target, reserve);
+    reject("a complete log with a Reserve frame is outside the append profile", base, reserve_wal, {},
+           ErrorCode::unsupported);
+    auto reserve_footer = std::span{reserve_wal}.last(kFooterBytes);
+    reserve_footer[24] ^= std::byte{1};
+    store(reserve_footer, 28, 0, 4);
+    store(reserve_footer, 28, checksum(reserve_footer), 4);
+    reject("Reserve detection cannot bypass validation of the ordered checksum", base, reserve_wal);
+
+    auto invalid_peer = base;
+    invalid_peer[kPageBytes + 64] ^= std::byte{1};
+    reject("a broken peer with no complete WAL fails closed", invalid_peer, {});
+    const auto missing_wal = scratch.path("invalid-peer-no-wal");
+    write_file(missing_wal, invalid_peer);
+    const auto no_wal = v3::File::open(missing_wal);
+    require(!no_wal && no_wal.error().code == ErrorCode::corruption &&
+                read_file(missing_wal) == invalid_peer && !std::filesystem::exists(wal_path(missing_wal)),
+            "root rejection preserves main and leaves a missing WAL absent");
+
+    auto divergent = target;
+    std::ranges::copy(std::span(base).subspan(kPageBytes, kPageBytes), divergent.begin() + kPageBytes);
+    reject("two individually valid but unequal roots need complete redo", divergent, {});
+
+    v3::Limits quota;
+    quota.wal_bytes = complete.size() - 1;
+    reject("an otherwise valid complete WAL above the recovery quota is deferred", base, complete, quota,
+           ErrorCode::limit);
+    quota.wal_bytes = 1;
+    const auto short_header = std::span{complete}.first(79);
+    reject("a short WAL above the recovery quota is preserved", base,
+           {short_header.begin(), short_header.end()}, quota, ErrorCode::limit);
+}
+
+#ifdef GLIFISTORE_VFS_FAULT_TESTING
+namespace fault = glifistore::vfs::detail::testing;
+
+struct CutPoint {
+    std::string_view name;
+    bool wal;
+    fault::Operation operation;
+    fault::Boundary boundary;
+    std::uint64_t offset;
+    std::size_t occurrence;
+    std::size_t prefix_bytes;
+    bool recovers_target;
+};
+
+struct Injection {
+    const CutPoint& cut;
+    const std::filesystem::path& path;
+    std::size_t remaining = cut.occurrence;
+    bool fired = false;
+    bool wrote_prefix = false;
+
+    static fault::Decision observe(void* context, const fault::Event& event) noexcept {
+        auto& injection = *static_cast<Injection*>(context);
+        const auto& cut = injection.cut;
+        if (event.path != injection.path || event.operation != cut.operation || event.offset != cut.offset) {
+            return {};
+        }
+        if (injection.fired) {
+            if (event.boundary == fault::Boundary::partial && event.completed == cut.prefix_bytes) {
+                injection.wrote_prefix = true;
+            }
+            return {};
+        }
+        if (event.boundary != cut.boundary || --injection.remaining != 0) {
+            return {};
+        }
+        injection.fired = true;
+        if (cut.prefix_bytes != 0) {
+            return {fault::Effect::write_prefix, cut.prefix_bytes};
+        }
+        return {fault::Effect::fail_io, 0};
+    }
+};
+
+void interrupted_native_create(const RecoveryFixture& fixture) {
+    using enum fault::Boundary;
+    using enum fault::Operation;
+    const Scratch scratch;
+    constexpr std::array<CutPoint, 2> cuts{{
+        {"create-main-directory", false, sync_parent, before, 0, 1, 0, false},
+        {"create-wal-directory", true, sync_parent, before, 0, 1, 0, false},
+    }};
+    const TestRoot initial{0, 0, 0};
+    const auto main = checkpoint(fixture.identity, initial, {});
+    for (const auto& cut : cuts) {
+        const auto path = scratch.path(cut.name);
+        const auto log_path = wal_path(path);
+        Injection injection{cut, cut.wal ? log_path : path};
+        fault::Observer observer{&injection, Injection::observe};
+        const auto created = [&] {
+            const fault::ObserverScope scope(observer);
+            return v3::File::create(path, wire_identity(fixture.identity));
+        }();
+        require(injection.fired && !created && created.error().code == ErrorCode::indeterminate,
+                "a directory failure after installing main leaves an indeterminate create");
+        require(read_file(path) == main && std::filesystem::exists(log_path) == cut.wal,
+                "interrupted create preserves exact anchors and the observed WAL namespace");
+        const auto reopened = take(v3::File::open(path));
+        require(take(reopened->anchor()) == wire_anchor(fixture, initial),
+                "reopen binds the exact generation-zero anchor after interruption");
+        expect_pair(path, main, {});
+    }
+    std::cout << "V3 create directory retry passed at both namespace boundaries\n";
+}
+
+void interrupted_native_commit(const Scratch& scratch, const RecoveryFixture& fixture) {
+    using enum fault::Boundary;
+    using enum fault::Operation;
+    constexpr auto footer_offset = kWalHeaderBytes + 3 * kFrameBytes;
+    constexpr auto first_data_offset = kDataStart + 3 * kPageBytes;
+    constexpr std::array<CutPoint, 15> cuts{{
+        {"arm", true, resize, before, 0, 1, 0, false},
+        {"wal-header", true, write, before, 0, 1, 79, false},
+        {"wal-frame", true, write, before, kWalHeaderBytes, 1, 105, false},
+        {"wal-footer", true, write, before, footer_offset, 1, 19, false},
+        {"wal-sync-before", true, sync, before, 0, 1, 0, true},
+        {"wal-sync-after", true, sync, after, 0, 1, 0, true},
+        {"main-page", false, write, before, first_data_offset, 1, 101, true},
+        {"first-anchor", false, write, before, 0, 1, 51, true},
+        {"first-anchor-sync", false, sync, after, 0, 1, 0, true},
+        {"peer-anchor", false, write, before, kPageBytes, 1, 51, true},
+        {"peer-anchor-sync", false, sync, after, 0, 2, 0, true},
+        {"retire-before", true, resize, before, 0, 2, 0, true},
+        {"retire-after", true, resize, after, 0, 2, 0, true},
+        {"retire-sync-before", true, sync, before, 0, 2, 0, true},
+        {"retire-sync-after", true, sync, after, 0, 2, 0, true},
+    }};
+    const auto base = fixture.base_main();
+    const auto target = fixture.target_main();
+    const auto complete = fixture.complete_wal();
+    const auto target_anchor = wire_anchor(fixture, fixture.target);
+    for (const auto& cut : cuts) {
+        const auto path = scratch.path(cut.name);
+        const auto log_path = wal_path(path);
+        write_file(path, base);
+        write_file(log_path, {});
+        auto file = take(v3::File::open(path));
+        Injection injection{cut, cut.wal ? log_path : path};
+        fault::Observer observer{&injection, Injection::observe};
+        const auto interrupted = [&] {
+            const fault::ObserverScope scope(observer);
+            return file->commit(target_anchor, fixture.added);
+        }();
+        require(injection.fired && injection.wrote_prefix == (cut.prefix_bytes != 0) && !interrupted &&
+                    interrupted.error().code == ErrorCode::indeterminate,
+                cut.name);
+        const auto poisoned = []<typename T>(const glifistore::Result<T>& result) {
+            return !result && result.error().code == ErrorCode::indeterminate;
+        };
+        auto output = fixture.original[0];
+        require(poisoned(file->anchor()) && poisoned(file->root_set()) &&
+                    poisoned(file->read_page({3, 1}, v3::PageKind::row, output)) &&
+                    output == fixture.original[0] && poisoned(file->commit(target_anchor, fixture.added)),
+                "indeterminate owner rejects reads and retries without modifying caller memory");
+        file.reset();
+        if (!cut.recovers_target) {
+            const auto logged_bytes = static_cast<std::size_t>(cut.offset) + cut.prefix_bytes;
+            const auto prefix = std::span(complete).first(logged_bytes);
+            require(read_file(path) == base && std::ranges::equal(read_file(log_path), prefix),
+                    "incomplete WAL matches its independent ordered prefix with exact base main");
+            expect_ready(path, fixture, fixture.base, base);
+        } else {
+            const bool retired =
+                cut.wal && cut.occurrence == 2 &&
+                (cut.operation == sync || (cut.operation == resize && cut.boundary == after));
+            require(read_file(log_path) == (retired ? std::vector<std::byte>{} : complete),
+                    "armed WAL matches the independent complete archive or has been retired");
+            expect_ready(path, fixture, fixture.target, target);
+        }
+    }
+    std::cout << "V3 exact old or target recovery passed at " << cuts.size() << " native failure points\n";
+}
+#endif
+
+} // namespace
+
+int main() {
+    try {
+        const Scratch scratch;
+        const RecoveryFixture fixture;
+        create_commit_and_lazy_fault_in(scratch, fixture);
+        namespace_and_exclusive_open(scratch, fixture);
+        recover_prefix_and_replay(scratch, fixture);
+        rejected_archives_preserve_files(scratch, fixture);
+#ifdef GLIFISTORE_VFS_FAULT_TESTING
+        interrupted_native_create(fixture);
+        interrupted_native_commit(scratch, fixture);
+#endif
+        std::cout << "V3 create, append commit, root-only open, lazy checks, redo and rejection passed\n";
+        return 0;
+    } catch (const std::exception& failure) {
+        std::cerr << failure.what() << '\n';
+        return 1;
+    }
+}

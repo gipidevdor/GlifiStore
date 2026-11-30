@@ -9,11 +9,16 @@ GlifiStore is an architectural prototype. Certification: none. DAL: unassigned.
 
 | ID | Requirement | Status |
 | --- | --- | --- |
+| GFS-FINAL-PAGED-HTAP-001 | Final v3 paged catalog, snapshot ownership and bounded HTAP execution | planned |
+| GFS-V3-FILE-FOUNDATION-001 | V3 canonical file envelopes, root-only open and bounded append-only redo | locally_verified |
 | GFS-PERF-BIGINT-SELECT-001 | Bound BIGINT leaf filtering for ordinary SELECT | locally_verified |
 | GFS-PERF-METAL-COUNT-001 | Exact prepared BIGINT filter and count experiment on Metal | locally_verified |
 | GFS-PERF-BRANCHLESS-001 | Measured frontend, filtered count, native byte checks and experimental Metal ordering | locally_verified |
 | GFS-MACOS-KERNELS-001 | Measured NEON lexer and contiguous COUNT, with a bounded Metal filter experiment | locally_verified |
 | GFS-POINT-BATCH-001 | Coalesced fixed-width SQL point batches with exact v2 replay | locally_verified |
+| GFS-PAGED-SPARSE-COMMIT-001 | Multiple v2 record pages and bounded sparse catalog replacement | locally_verified |
+| GFS-DURABLE-PAGED-CATALOG-001 | Durable bounded BIGINT index root with current-snapshot point SELECT | locally_verified |
+| GFS-PAGED-BIGINT-ROWS-001 | Typed BIGINT point records and index planning under one v2 generation | locally_verified |
 | GFS-PAGE-IMAGES-001 | Generation-checked v2 pages and sparse same-extent commit | locally_verified |
 | GFS-RECORD-PAGES-001 | Canonical row-record pages with stable local slots | locally_verified |
 | GFS-COLUMN-BLOCK-001 | Canonical bounded nullable BIGINT block compression | locally_verified |
@@ -76,6 +81,11 @@ GlifiStore is an architectural prototype. Certification: none. DAL: unassigned.
 
 ## Evidence
 
+- **GFS-EVID-NATIVE-CODE-QUALITY-20261130** passed on macOS 27.2.1 (26B131) arm64, Apple M4, Apple Clang 21.0.0, SDK 27.2, C++23; [record](../engineering/evidence/native-code-quality-local-2026-11-30/README.md).
+- **GFS-EVID-V3-FILE-FOUNDATION-20261130** passed on macOS 27.2.1 (26B131) arm64, Apple M4, Apple Clang 21.0.0, SDK 27.2, C++23; [record](../engineering/evidence/v3-file-foundation-local-2026-11-30/README.md).
+- **GFS-EVID-PAGED-SPARSE-COMMIT-20261130** passed on macOS 27.2.1 (26B131) arm64, Apple M4, Apple Clang 21.0.0, SDK 27.2, C++23; [record](../engineering/evidence/multipage-paged-commits-local-2026-11-30/README.md).
+- **GFS-EVID-DURABLE-PAGED-CATALOG-20261130** passed on macOS 27.2.1 (26B131) arm64, Apple M4, Apple Clang 21.0.0, SDK 27.2, C++23; [record](../engineering/evidence/durable-paged-catalog-local-2026-11-30/README.md).
+- **GFS-EVID-PAGED-BIGINT-ROWS-20261130** passed on macOS 27.2.1 (26B131) arm64, Apple M4, Apple Clang 21.0.0, SDK 27.2, C++23; [record](../engineering/evidence/paged-bigint-rows-local-2026-11-30/README.md).
 - **GFS-EVID-BIGINT-SELECT-PACKED-METAL-20261130** passed on macOS 27.2.1 (26B131) arm64, Apple M4, Apple Clang 21.0.0, SDK 27.2, C++23; [record](../engineering/evidence/bigint-select-packed-metal-local-2026-11-30/README.md).
 - **GFS-EVID-METAL-FUSED-COUNT-20261130** passed on macOS 27.2.1 (26B131) arm64; Apple M4; Apple Clang 21.0.0; macOS SDK 27.2; C++23; [record](../engineering/evidence/metal-fused-count-local-2026-11-30/README.md).
 - **GFS-EVID-MACOS-BRANCHLESS-20261129** passed on macOS 27.2.1 (26B131) arm64; Apple M4; Apple Clang 21.0.0; macOS SDK 27.2; C++23; [record](../engineering/evidence/macos-branchless-local-2026-11-29/README.md).

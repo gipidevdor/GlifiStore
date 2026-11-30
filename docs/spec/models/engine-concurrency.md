@@ -167,6 +167,18 @@ universal error-priority rule across different overloads. Internal statement
 candidates can be partially modified and then discarded; the atomicity property
 concerns the installed transaction state, not every temporary object.
 
+The scalar adapter begins in `Binding` with a private vector and borrowed call
+arguments. For an integral argument other than `bool`, signedness and the number
+of value bits determine whether its entire type range fits BIGINT. Compare in
+the argument type only when a bound can be exceeded, then narrow the admitted
+value. This includes numeric character types admitted by `std::integral`. An
+out-of-range argument yields `invalid_argument` and discards the private vector
+before executing the statement. A `bool` keeps the BOOLEAN alternative. In
+`Bound`, the span-taking operation borrows the completed vector through its
+synchronous call. `Binding` and rejection leave the transaction's existing
+private writes and observations intact. Native regressions must instantiate both
+public adapters and check values around the signed and unsigned BIGINT bounds.
+
 ### Commit transitions and ordering
 
 Commit has transient phases `Checking`, `Encoding`, `Preparing`, `Persisting`
@@ -241,6 +253,11 @@ At public publisher-operation boundaries, `O` owns `P`, and at most `R` retired
 nodes remain; the internal retirement array has `R + 1` positions to accommodate
 the new retirement before collection. The `P` exchange temporarily precedes the
 owning-pointer transfer, while the prepared token still keeps the new node alive.
+Collection over empty `Ret` is a no-op. The serialized publisher can skip reading
+hazards in that case because there is no candidate to reclaim. A nonempty set
+still requires the same sequentially consistent scan, including after every
+exchange that retires a previous node. Verification exercises empty collection
+before exchange and protected retired nodes during successive publications.
 
 An acquisition has transient control states
 `Claiming -> Protecting -> Validating -> Copying -> Releasing`, with bounded retry

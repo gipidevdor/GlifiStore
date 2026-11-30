@@ -1,11 +1,14 @@
 #include "storage/index/tree_insert.hpp"
 
+#include "glifistore/storage/snapshot_file.hpp"
 #include "storage/index/branch_page.hpp"
 
 #include <algorithm>
 #include <array>
 #include <cassert>
+#include <concepts>
 #include <cstring>
+#include <limits>
 #include <new>
 #include <utility>
 
@@ -13,7 +16,7 @@ namespace glifistore::storage::detail {
 namespace {
 
 constexpr std::size_t kMaximumHeight = 16;
-constexpr std::size_t kMaximumImages = 2 * kMaximumHeight + 1;
+static_assert(kMaxIndexInsertImages == 2 * kMaximumHeight + 1);
 
 struct Replacement {
     PageId left = 0;
@@ -175,21 +178,25 @@ append_image(IndexInsertPlan& plan, std::span<const PageId> reserved_ids, std::s
     return {};
 }
 
-} // namespace
-
-Result<IndexInsertPlan> plan_index_insert(BufferPool& pool, PageId root, std::size_t height,
-                                          IndexLeafEntry entry, std::span<const PageId> reserved_ids) {
+template <typename ReadPage>
+    requires requires(ReadPage& read_page, PageId id) {
+        { read_page(id)->bytes() } -> std::same_as<IndexKey>;
+        { read_page(id).error() } -> std::same_as<Error&&>;
+    }
+[[nodiscard]] Result<IndexInsertPlan> plan_insert(PageId root, std::size_t height, IndexLeafEntry entry,
+                                                  std::span<const PageId> reserved_ids,
+                                                  PageId highest_reservation, ReadPage&& read_page) {
     try {
-        if (root == 0 || height == 0 || height > kMaximumHeight || reserved_ids.size() > kMaximumImages ||
-            entry.key.empty() || entry.record_id == 0) {
+        if (root == 0 || height == 0 || height > kMaximumHeight ||
+            reserved_ids.size() > kMaxIndexInsertImages || entry.key.empty() || entry.record_id == 0) {
             return std::unexpected(Error{ErrorCode::invalid_argument, "invalid index insertion arguments"});
         }
-        std::array<PageId, kMaximumImages> scratch{};
+        std::array<PageId, kMaxIndexInsertImages> scratch{};
         auto sorted = std::span{scratch}.first(reserved_ids.size());
         std::ranges::copy(reserved_ids, sorted.begin());
         std::ranges::sort(sorted);
-        if ((!sorted.empty() && sorted.front() == 0) || std::ranges::binary_search(sorted, root) ||
-            std::ranges::adjacent_find(sorted) != sorted.end()) {
+        if ((!sorted.empty() && (sorted.front() == 0 || sorted.back() > highest_reservation)) ||
+            std::ranges::binary_search(sorted, root) || std::ranges::adjacent_find(sorted) != sorted.end()) {
             return std::unexpected(Error{ErrorCode::invalid_argument, "invalid index page reservations"});
         }
 
@@ -204,15 +211,15 @@ Result<IndexInsertPlan> plan_index_insert(BufferPool& pool, PageId root, std::si
             if (std::ranges::find(ancestors, current) != ancestors.end()) {
                 return std::unexpected(Error{ErrorCode::corruption, "index insertion found a path cycle"});
             }
-            auto pin = pool.pin(current);
-            if (!pin) {
-                if (depth != 0 && pin.error().code == ErrorCode::invalid_argument) {
+            auto page = read_page(current);
+            if (!page) {
+                if (depth != 0 && page.error().code == ErrorCode::invalid_argument) {
                     return std::unexpected(
                         Error{ErrorCode::corruption, "index branch references an invalid child"});
                 }
-                return std::unexpected(std::move(pin.error()));
+                return std::unexpected(std::move(page.error()));
             }
-            const auto bytes = pin->bytes();
+            const auto bytes = page->bytes();
             if (depth == 0) {
                 page_bytes = bytes.size();
                 if (!index_page_extent(page_bytes)) {
@@ -242,15 +249,15 @@ Result<IndexInsertPlan> plan_index_insert(BufferPool& pool, PageId root, std::si
         }
 
         for (std::size_t depth = height - 1; depth > 0; --depth) {
-            auto pin = pool.pin(path[depth - 1]);
-            if (!pin) {
-                if (depth > 1 && pin.error().code == ErrorCode::invalid_argument) {
+            auto page = read_page(path[depth - 1]);
+            if (!page) {
+                if (depth > 1 && page.error().code == ErrorCode::invalid_argument) {
                     return std::unexpected(
                         Error{ErrorCode::corruption, "index parent is no longer readable"});
                 }
-                return std::unexpected(std::move(pin.error()));
+                return std::unexpected(std::move(page.error()));
             }
-            auto parent = prepare_parent(pin->bytes(), path[depth], reserved_ids, plan, replacement);
+            auto parent = prepare_parent(page->bytes(), path[depth], reserved_ids, plan, replacement);
             if (!parent) {
                 return std::unexpected(std::move(parent.error()));
             }
@@ -277,6 +284,50 @@ Result<IndexInsertPlan> plan_index_insert(BufferPool& pool, PageId root, std::si
     } catch (const std::bad_alloc&) {
         return std::unexpected(Error{ErrorCode::limit, "insufficient memory for index insertion plan"});
     }
+}
+
+struct SnapshotIndexPage {
+    IndexKey image;
+
+    [[nodiscard]] IndexKey bytes() const noexcept {
+        return image;
+    }
+};
+
+} // namespace
+
+Result<IndexInsertPlan> plan_index_insert(BufferPool& pool, PageId root, std::size_t height,
+                                          IndexLeafEntry entry, std::span<const PageId> reserved_ids) {
+    return plan_insert(root, height, entry, reserved_ids, std::numeric_limits<PageId>::max(),
+                       [&](PageId id) { return pool.pin(id); });
+}
+
+Result<IndexInsertPlan> plan_index_insert(const SnapshotFile& file, PageId root, std::size_t height,
+                                          IndexLeafEntry entry, std::span<const PageId> reserved_ids,
+                                          std::uint64_t generation) {
+    auto layout = file.layout();
+    if (!layout) {
+        return std::unexpected(std::move(layout.error()));
+    }
+    if (layout->generation != generation) {
+        return std::unexpected(
+            Error{ErrorCode::conflict, "snapshot generation changed before index insertion planning"});
+    }
+
+    const auto full_pages = layout->payload_bytes / kSnapshotPageBytes;
+    std::array<std::byte, kSnapshotPageBytes> scratch;
+    return plan_insert(root, height, entry, reserved_ids, full_pages,
+                       [&](PageId id) -> Result<SnapshotIndexPage> {
+                           if (id == 0 || id > full_pages) {
+                               return std::unexpected(Error{ErrorCode::invalid_argument,
+                                                            "index page exceeds full snapshot extent"});
+                           }
+                           if (auto read = file.read_page(id - 1, generation, scratch); !read) {
+                               return std::unexpected(std::move(read.error()));
+                           }
+                           // The planner consumes this view before the next read overwrites scratch.
+                           return SnapshotIndexPage{scratch};
+                       });
 }
 
 } // namespace glifistore::storage::detail

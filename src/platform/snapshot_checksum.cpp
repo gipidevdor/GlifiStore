@@ -47,8 +47,8 @@ namespace {
 
 } // namespace
 
-[[nodiscard]] std::uint32_t storage_crc32c(std::span<const std::byte> bytes) noexcept {
-    return ~update_snapshot_crc(~std::uint32_t{0}, bytes);
+void StorageCrc32c::update(std::span<const std::byte> bytes) noexcept {
+    state_ = update_snapshot_crc(state_, bytes);
 }
 
 [[nodiscard]] Result<std::uint32_t> storage_crc32c_zeroed(std::span<const std::byte> bytes,
@@ -61,8 +61,8 @@ namespace {
     return ~update_snapshot_crc(state, bytes.subspan(offset + count));
 }
 #else
-[[nodiscard]] std::uint32_t storage_crc32c(std::span<const std::byte> bytes) noexcept {
-    return core::crc32c(bytes);
+void StorageCrc32c::update(std::span<const std::byte> bytes) noexcept {
+    state_ = core::detail::crc32c_update(state_, bytes);
 }
 
 [[nodiscard]] Result<std::uint32_t> storage_crc32c_zeroed(std::span<const std::byte> bytes,
@@ -70,6 +70,12 @@ namespace {
     return core::crc32c_zeroed(bytes, offset, count);
 }
 #endif
+
+[[nodiscard]] std::uint32_t storage_crc32c(std::span<const std::byte> bytes) noexcept {
+    StorageCrc32c crc;
+    crc.update(bytes);
+    return crc.checksum();
+}
 
 [[nodiscard]] bool padding_is_zero(std::span<const std::byte> bytes) noexcept {
 #if defined(__APPLE__) && defined(__aarch64__) && defined(__ARM_NEON)
