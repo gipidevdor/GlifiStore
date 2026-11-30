@@ -1,9 +1,0 @@
-(512, 'ordered') 295.77→1.29 µs, 238.678× paired, 24/24 wins
-(512, 'random') 251.69→258.13 µs, 0.958× paired, 9/24 wins
-(512, 'late_inversion') 246.23→249.65 µs, 0.991× paired, 11/24 wins
-(8192, 'ordered') 476.79→16.56 µs, 28.916× paired, 24/24 wins
-(8192, 'random') 372.81→377.60 µs, 1.004× paired, 15/24 wins
-(8192, 'late_inversion') 378.56→373.94 µs, 1.008× paired, 17/24 wins
-(100000, 'ordered') 2682.58→195.33 µs, 13.710× paired, 24/24 wins
-(100000, 'random') 2675.79→2678.79 µs, 1.000× paired, 11/24 wins
-(100000, 'late_inversion') 2679.44→2676.04 µs, 1.001× paired, 14/24 wins

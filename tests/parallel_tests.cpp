@@ -82,6 +82,37 @@ void bounds_and_serial_path() {
     require(maximum->worker_count() == 16, "maximum admitted worker count");
 }
 
+void caller_only_faults_and_admission() {
+    constexpr std::array configurations{std::pair<std::size_t, std::size_t>{1, 8},
+                                        std::pair<std::size_t, std::size_t>{4, 1}};
+    const auto caller = std::this_thread::get_id();
+    for (const auto& [workers, count] : configurations) {
+        auto executor = take(ParallelExecutor::create(workers));
+        const auto failed_index = count / 2;
+        std::size_t visits = 0;
+        bool invalid_dispatch = false;
+        bool recursive_busy = true;
+        const auto failed = executor->parallel_for(count, [&](std::size_t index) {
+            invalid_dispatch |= std::this_thread::get_id() != caller || index != visits;
+            ++visits;
+            const auto recursive = executor->parallel_for(0);
+            recursive_busy &= !recursive && recursive.error().code == ErrorCode::busy;
+            if (index == failed_index) {
+                throw std::bad_alloc{};
+            }
+        });
+        require(!failed && failed.error().code == ErrorCode::limit && visits == failed_index + 1,
+                "caller-only allocation failure stops before the next index");
+        require(!invalid_dispatch && recursive_busy, "caller-only dispatch holds the admission gate");
+        const auto other_failure = executor->parallel_for(count, [](std::size_t) { throw 7; });
+        require(!other_failure && other_failure.error().code == ErrorCode::execution,
+                "caller-only nonstandard exception maps to execution");
+        visits = 0;
+        success(executor->parallel_for(count, [&](std::size_t) { ++visits; }));
+        require(visits == count, "caller-only dispatch remains reusable after failure");
+    }
+}
+
 void concurrent_overlap_and_exactly_once() {
     auto executor = take(ParallelExecutor::create(2));
     std::barrier rendezvous(2);
@@ -430,6 +461,7 @@ void catalog_wide_consolidation() {
 int main() {
     try {
         bounds_and_serial_path();
+        caller_only_faults_and_admission();
         concurrent_overlap_and_exactly_once();
         move_only_callable_and_repeated_batches();
         borrowed_callable_forms();

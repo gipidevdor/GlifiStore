@@ -1,0 +1,32 @@
+Packed range selection, Apple M4 arm64, macOS 27.2.1, Apple Clang 21.0.0.
+Compile the same probe and two versions of the checked block and platform
+translation units with native Release C++23 from the repository root.
+
+scratch=$(mktemp -d "${TMPDIR:-/tmp}/glifistore-packed-probe.XXXXXX")
+evidence=engineering/evidence/native-crc32c-local-2026-11-30
+probe="$evidence/subbyte-selection-probe.cpp"
+cp src/storage/column/bigint_column_block.cpp "$scratch/block-reference.cpp"
+patch -R -s "$scratch/block-reference.cpp" < "$evidence/subbyte-selection-reference.patch"
+git show 2d50b3124a359ba39245f769c74b802f7ef91624:src/platform/byte_delta_selection.cpp > "$scratch/platform-reference.cpp"
+xcrun clang++ -std=c++23 -O3 -DNDEBUG -Wall -Wextra -Werror -Iinclude -Isrc "$probe" \
+  "$scratch/block-reference.cpp" "$scratch/platform-reference.cpp" -o "$scratch/baseline"
+xcrun clang++ -std=c++23 -O3 -DNDEBUG -Wall -Wextra -Werror -Iinclude -Isrc "$probe" \
+  src/storage/column/bigint_column_block.cpp src/platform/byte_delta_selection.cpp -o "$scratch/candidate"
+
+Run 11 pairs, baseline first for odd pairs and candidate first for even pairs.
+Each binary emits 72 cases. Prepend the pair and variant to every observation.
+The same unaligned exact block and eight partial ranges are used for each
+width, row count and validity shape. Before timing, check each result against
+an independent signed-row mask. Each timed observation must match that exact
+digest. The run times 16,384 calls to checked-view selection and digest
+accumulation. Encoding, opening the view and building the independent oracle
+are outside the timer. Divide elapsed_ns by iterations for latency per call.
+
+To inspect the candidate instructions:
+
+xcrun clang++ -std=c++23 -O3 -DNDEBUG -Iinclude -Isrc -S \
+  src/platform/byte_delta_selection.cpp -o "$scratch/packed.s"
+
+The select_subbyte_deltas symbol contains TBL, UZP1/UZP2 and SLI for inputs
+that cover complete vectors. Byte extraction and a bounded unsigned interval
+comparison cover the remaining rows.

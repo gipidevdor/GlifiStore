@@ -155,7 +155,8 @@ cmake -DBUILD_DIR=build -P scripts/verify-install.cmake
 ```
 
 This installs the existing build into a generated directory inside that build
-tree, configures the standalone [quickstart](../../examples/quickstart/main.cpp)
+tree and launches the installed `glifistore --help`. It then configures the
+standalone [quickstart](../../examples/quickstart/main.cpp)
 with `find_package(GlifiStore CONFIG REQUIRED)`, links `GlifiStore::Engine`, and
 runs its CTest check. The example creates two in-memory invoices, commits a
 transaction, and verifies the aggregate result. It checks each database error
@@ -187,6 +188,11 @@ and your application. Sanitizer builds also require the corresponding sanitizer
 runtime when linking and running the consumer. The package currently exports
 `GlifiStore::Foundation`, `GlifiStore::Grammar`, `GlifiStore::Storage` and
 `GlifiStore::Engine`.
+
+With `-DBUILD_SHARED_LIBS=ON`, relative installation
+directories keep the installed CLI and shared libraries usable after changing
+the installation prefix. Keep the executable and library layout together when
+moving the installed files.
 
 The public entry point is `<glifistore/database.hpp>`. See the
 [API and transaction contract](../spec/client-semantics-v1.md) before depending

@@ -1,0 +1,77 @@
+Apple M4, arm64, Apple Clang 21.0.0 (clang-2100.4.1.1), C++23.
+The focused native and forced scalar whitespace routes both completed
+the SQL lexer, Pratt AST and generated grammar tests with fatal ASan/UBSan.
+The forced route undefines __ARM_NEON for the new scanner translation unit.
+
+The following commands ran from the repository root with an owned scratch
+directory as the first argument.
+
+#!/bin/sh
+set -eu
+lexer_tmp=$1
+mkdir -p "$lexer_tmp/generated/glifistore/sql"
+xcrun clang++ -std=c++23 -O0 tools/grammar_compiler/main.cpp -o "$lexer_tmp/grammar"
+"$lexer_tmp/grammar" grammar/sql.ebnf "$lexer_tmp/generated/glifistore/sql/generated_grammar.hpp"
+
+for lexer_source in tests/sql_tests.cpp src/parser/parser.cpp src/types/scalars.cpp src/lexer/lexer.cpp src/platform/sql_quote_scan.cpp; do
+  lexer_object="$lexer_tmp/$(basename "$lexer_source" .cpp).o"
+  xcrun clang++ -std=c++23 -O0 -g -fsanitize=address,undefined -fno-sanitize-recover=all \
+    -fprofile-instr-generate -fcoverage-mapping -Wall -Wextra -Wpedantic -Werror -Wconversion \
+    -Wshadow -Wold-style-cast -Werror=unused-result -Iinclude -Isrc -I"$lexer_tmp/generated" \
+    -c "$lexer_source" -o "$lexer_object"
+done
+for lexer_variant in neon scalar; do
+  set --
+  if [ "$lexer_variant" = scalar ]; then
+    set -- -U__ARM_NEON
+  fi
+  xcrun clang++ -std=c++23 -O0 -g -fsanitize=address,undefined -fno-sanitize-recover=all \
+    -fprofile-instr-generate -fcoverage-mapping -Wall -Wextra -Wpedantic -Werror -Wconversion \
+    -Wshadow -Wold-style-cast -Werror=unused-result -Iinclude -Isrc "$@" \
+    -c src/platform/sql_space_scan.cpp -o "$lexer_tmp/space-$lexer_variant.o"
+  xcrun clang++ -fsanitize=address,undefined -fprofile-instr-generate "$lexer_tmp/sql_tests.o" \
+    "$lexer_tmp/parser.o" "$lexer_tmp/scalars.o" "$lexer_tmp/lexer.o" \
+    "$lexer_tmp/sql_quote_scan.o" "$lexer_tmp/space-$lexer_variant.o" -o "$lexer_tmp/test-$lexer_variant"
+  printf '%s\n' "$lexer_variant whitespace route"
+  LLVM_PROFILE_FILE="$lexer_tmp/space-$lexer_variant.profraw" ASAN_OPTIONS=halt_on_error=1 \
+    UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 "$lexer_tmp/test-$lexer_variant"
+done
+xcrun llvm-profdata merge -sparse "$lexer_tmp/space-neon.profraw" -o "$lexer_tmp/space-neon.profdata"
+xcrun llvm-cov show "$lexer_tmp/test-neon" -instr-profile="$lexer_tmp/space-neon.profdata" \
+  -show-branches=count src/platform/sql_space_scan.cpp src/lexer/lexer.cpp > "$lexer_tmp/coverage.txt"
+
+Observed results
+neon whitespace route
+SQL lexer, Pratt AST and generated grammar tests passed
+scalar whitespace route
+SQL lexer, Pratt AST and generated grammar tests passed
+
+Selected branch counts from llvm-cov show -show-branches=count.
+src/platform/sql_space_scan.cpp
+  |  Branch (22:12): [True: 133k, False: 2.46k]
+  |  Branch (29:13): [True: 64.0k, False: 69.8k]
+  |  Branch (34:12): [True: 17.2k, False: 2.43k]
+  |  Branch (36:13): [True: 12.6k, False: 4.55k]
+  |  Branch (36:29): [True: 16, False: 12.6k]
+  |  Branch (36:44): [True: 16, False: 12.6k]
+src/lexer/lexer.cpp
+  |  Branch (29:13): [True: 1, False: 136k]
+  |  Branch (29:13): [True: 0, False: 1.28k]
+  |  Branch (33:13): [True: 2.54k, False: 134k]
+  |  Branch (33:29): [True: 2, False: 134k]
+  |  Branch (33:13): [True: 513, False: 771]
+  |  Branch (33:29): [True: 1, False: 770]
+  |  Branch (35:17): [True: 2.09k, False: 457]
+  |  Branch (35:76): [True: 3, False: 2.09k]
+  |  Branch (35:17): [True: 250, False: 264]
+  |  Branch (35:76): [True: 2, False: 248]
+  |  |  Branch (29:13): [True: 1, False: 136k]
+  |  |  Branch (33:13): [True: 2.54k, False: 134k]
+  |  |  Branch (33:29): [True: 2, False: 134k]
+  |  |  Branch (35:17): [True: 2.09k, False: 457]
+  |  |  Branch (35:76): [True: 3, False: 2.09k]
+  |  |  Branch (29:13): [True: 0, False: 1.28k]
+  |  |  Branch (33:13): [True: 513, False: 771]
+  |  |  Branch (33:29): [True: 1, False: 770]
+  |  |  Branch (35:17): [True: 250, False: 264]
+  |  |  Branch (35:76): [True: 2, False: 248]

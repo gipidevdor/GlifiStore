@@ -41,6 +41,12 @@ std::string lower(std::string_view value) {
     return result;
 }
 
+bool is_minimum_bigint_magnitude(std::string_view number) noexcept {
+    constexpr std::string_view kMagnitude = "9223372036854775808";
+    // A numeric token may carry extra leading zeroes, but no other prefix or suffix.
+    return number.ends_with(kMagnitude) && number.find_first_not_of('0') == number.size() - kMagnitude.size();
+}
+
 std::string unquote(std::string_view input) {
     const auto body = input.substr(1, input.size() - 2);
     const char quote = input.front();
@@ -442,7 +448,7 @@ class Parser {
             return result;
         }
         if (matches("-") && cursor_ + 1 < tokens_.size() && tokens_[cursor_ + 1].kind == TokenKind::number &&
-            tokens_[cursor_ + 1].text == "9223372036854775808") {
+            is_minimum_bigint_magnitude(tokens_[cursor_ + 1].text)) {
             cursor_ += 2;
             auto result = node(Expression::Kind::literal);
             result->literal = std::numeric_limits<std::int64_t>::min();

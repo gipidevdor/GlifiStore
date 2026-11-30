@@ -1,0 +1,52 @@
+Apple M4, arm64, macOS 27.2.1 (26B131), macOS SDK 27.2.
+Apple Clang 21.0.0 (clang-2100.4.1.1), optimized native C++23.
+Darwin feature flags FEAT_CRC32=1 and FEAT_PMULL=1.
+The compiler's default Apple arm64 target advertises CRC32, AES and NEON.
+
+From the checkout:
+
+scratch=$(mktemp -d "${TMPDIR:-/tmp}/glifistore-crc-folded.XXXXXX")
+evidence=engineering/evidence/native-crc32c-local-2026-11-30
+probe="$evidence/crc32c-folded-probe.cpp"
+source=src/platform/snapshot_checksum.cpp
+git show "180e62413b86a2754a49817a29eef4d0b6f12c94:$source" > "$scratch/serial.cpp"
+xcrun clang++ -O3 -DNDEBUG -std=c++23 -Wall -Wextra -Werror -I include -I src \
+  "$probe" "$scratch/serial.cpp" -o "$scratch/baseline"
+xcrun clang++ -O3 -DNDEBUG -std=c++23 -Wall -Wextra -Werror -I include -I src \
+  "$probe" "$source" -o "$scratch/final"
+xcrun clang++ -O3 -DNDEBUG -std=c++23 -I include -I src -S "$source" -o "$scratch/final.s"
+(cd "$scratch" && python3 "$OLDPWD/$evidence/crc32c-folded-pair.py") > "$scratch/paired.csv"
+
+The baseline uses the existing Apple ARM CRC32CX serial chain and byte tails.
+The selected implementation uses four interleaved CRC32CX chains, PMULL,
+one CRC32CX reduction per group, and native CRC32CW/H/B tails. The assembly
+witness also shows Clang combining the products with a native EOR3.
+
+The probe fills 8 MiB + 16 bytes with fixed-seed pseudorandom data and compares
+each computed checksum to the portable Castagnoli recurrence. Each pair uses
+64 identical combinations of data, size and API. Direct calls use offsets 0
+and 3. Masked calls use base alignment offset 3 and the listed field offsets
+with four logical zero bytes. The ordered fixture uses a 128-byte v3 header and
+128 separate v3 frame updates of 16,408 bytes each at base alignment offset 3.
+Only checksum work is timed. The checks include the expected result before each
+timed interval and the sum of all timed checksums. The runner compares number of
+calls and exact CRC32C for each configuration across the hardware variants.
+
+Eleven matched process pairs alternate baseline/selected order with warm in-loop
+iterations. Compare elapsed_ns per call within each pair. The table shows
+medians for offset-3 input, and the number of faster paired measurements.
+
+Case                                 Baseline      Selected   Median ratio   Wins
+Direct, 256 B                         26.858 ns     15.845 ns      1.699x      11/11
+Direct, 1,024 B                      163.355 ns     61.801 ns      2.638x      11/11
+Direct, 16,384 B                       2.924 us      0.997 us      2.933x      11/11
+4B mask, v2 WAL frame 16,400 B         2.939 us      0.999 us      2.939x      11/11
+4B mask, v3 WAL frame 16,408 B         2.938 us      1.002 us      2.936x      11/11
+Ordered, 128 v3 WAL frames           378.970 us    130.286 us      2.913x      11/11
+Direct, 8 MiB                          1.517 ms      0.528 ms      2.896x      11/11
+Direct, 128 B                         10.543 ns     12.475 ns      0.808x       0/11
+4B mask, 32 B footer                   7.184 ns      9.595 ns      0.751x       0/11
+
+The per-call overhead of admitting the folded groups is visible in the controls
+for very short buffers. Native header, frame, page and data lengths are reported
+independently. These are CRC measurements on this Apple M4.

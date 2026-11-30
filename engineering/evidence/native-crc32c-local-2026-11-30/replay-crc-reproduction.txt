@@ -1,0 +1,44 @@
+Paired v2 replay on Apple M4 arm64, macOS 27.2.1, Apple Clang 21.0.0, SDK 27.2.
+Only the checksum backend differs between the two replay binaries. The same
+compiled v2 reader with batched WAL transfers, same shift object, same bounded
+probe and same byte fixtures link into both executables.
+
+From the repository root:
+
+scratch=$(mktemp -d "${TMPDIR:-/tmp}/glifistore-crc-replay.XXXXXX")
+mkdir -p "$scratch/data"
+baseline=180e62413b86a2754a49817a29eef4d0b6f12c94
+probe=engineering/evidence/native-audit-cycle-local-2026-11-30/replay-dense-probe.cpp
+git show "$baseline:src/platform/snapshot_checksum.cpp" > "$scratch/old-crc.cpp"
+cp tests/storage_tests.cpp "$scratch/fixture.hpp"
+
+xcrun clang++ -std=c++23 -O3 -DNDEBUG -Wall -Wextra -Werror -Iinclude -Isrc -I"$scratch" \
+  -c "$probe" -o "$scratch/probe.o"
+xcrun clang++ -std=c++23 -O3 -DNDEBUG -Wall -Wextra -Werror -Iinclude -Isrc \
+  -c src/storage/snapshot_file.cpp -o "$scratch/snapshot.o"
+xcrun clang++ -std=c++23 -O3 -DNDEBUG -Wall -Wextra -Werror -Iinclude -Isrc \
+  -c src/platform/crc32c_shift.cpp -o "$scratch/shift.o"
+xcrun clang++ -std=c++23 -O3 -DNDEBUG -Wall -Wextra -Werror -Iinclude -Isrc \
+  -c "$scratch/old-crc.cpp" -o "$scratch/crc-baseline.o"
+xcrun clang++ -std=c++23 -O3 -DNDEBUG -Wall -Wextra -Werror -Iinclude -Isrc \
+  -c src/platform/snapshot_checksum.cpp -o "$scratch/crc-selected.o"
+for variant in baseline selected; do
+  xcrun clang++ "$scratch/probe.o" "$scratch/snapshot.o" "$scratch/shift.o" \
+    "$scratch/crc-$variant.o" -o "$scratch/replay-$variant"
+done
+"$scratch/replay-baseline" setup "$scratch/data"
+printf '%s\n' variant,run,frames,scenario,sample,ns
+index=0
+for variant in baseline selected selected baseline baseline selected selected baseline \
+               baseline selected selected baseline baseline selected selected baseline; do
+  "$scratch/replay-$variant" run "$scratch/data" "$variant" "$index"
+  index=$((index + 1))
+done
+
+For each frame count and operation, pair observations by floor(run / 2)
+and sample index. Timings cover SnapshotFile::open. Fixture creation, precise
+restore, and outcome checking are outside the timed interval. The complete
+case checks all payload bytes, generation and empty WAL after synchronization.
+The invalid case verifies corruption at the last frame before replay writes
+and byte-identical main file, with the original WAL extent. One warm-up
+sample for each operation and process is discarded.

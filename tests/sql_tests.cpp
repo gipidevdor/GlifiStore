@@ -2,6 +2,7 @@
 #include "glifistore/sql/lexer.hpp"
 #include "glifistore/sql/parser.hpp"
 #include "lexer/sql_quote_scan.hpp"
+#include "lexer/sql_space_scan.hpp"
 #include "lexer/tokenize.hpp"
 
 #include <algorithm>
@@ -96,6 +97,26 @@ void test_expressions() {
     rejects("SELECT id FROM a ORDER id");
 }
 
+void test_bigint_literal_boundaries() {
+    using Kind = glifistore::sql::Expression::Kind;
+    const auto statement = parse("INSERT INTO t VALUES (-0009223372036854775808, "
+                                 "- /* sign */ 09223372036854775808, 09223372036854775807, "
+                                 "-09223372036854775808.0, -09223372036854775808e0)");
+    const auto& values = std::get<glifistore::sql::Insert>(statement).rows.front();
+    require(std::get<std::int64_t>(values[0]->literal) == std::numeric_limits<std::int64_t>::min() &&
+                std::get<std::int64_t>(values[1]->literal) == std::numeric_limits<std::int64_t>::min() &&
+                std::get<std::int64_t>(values[2]->literal) == std::numeric_limits<std::int64_t>::max(),
+            "leading decimal zeroes preserve the exact BIGINT bounds");
+    require(values[3]->kind == Kind::unary && values[4]->kind == Kind::unary &&
+                std::holds_alternative<double>(values[3]->children.front()->literal) &&
+                std::holds_alternative<double>(values[4]->children.front()->literal),
+            "decimal point and exponent preserve DOUBLE parsing");
+    rejects("INSERT INTO t VALUES (09223372036854775808)");
+    rejects("INSERT INTO t VALUES (+09223372036854775808)");
+    rejects("INSERT INTO t VALUES (-09223372036854775809)");
+    rejects("INSERT INTO t VALUES (-19223372036854775808)");
+}
+
 void test_statement_boundaries() {
     const auto updated = parse("UPDATE a SET x=x+1, y=? WHERE id=2");
     require(std::get<glifistore::sql::Update>(updated).assignments.size() == 2, "UPDATE failed");
@@ -167,6 +188,78 @@ void test_quote_scan() {
             }
         }
     }
+}
+
+void test_ascii_whitespace_scan() {
+    using glifistore::platform::sql_ascii_space_prefix;
+    constexpr std::string_view kWhitespace = " \t\n\v\f\r";
+    constexpr std::size_t kWidth = 16;
+    constexpr std::size_t kLength = 3 * kWidth + 7;
+    require(sql_ascii_space_prefix({}) == 0, "empty whitespace scan");
+    for (std::size_t alignment = 0; alignment < kWidth; ++alignment) {
+        auto bytes = std::make_unique_for_overwrite<char[]>(alignment + kLength);
+        auto* begin = bytes.get() + alignment;
+        const std::string_view input(begin, kLength);
+        for (std::size_t offset = 0; offset < kLength; ++offset) {
+            begin[offset] = kWhitespace[offset % kWhitespace.size()];
+        }
+        for (std::size_t tail = 0; tail <= kLength; ++tail) {
+            require(sql_ascii_space_prefix(input.substr(kLength - tail)) == tail,
+                    "whitespace scan consumes exact-end tails");
+        }
+        for (std::size_t lane = 0; lane < kWidth; ++lane) {
+            const auto offset = kWidth + lane;
+            const auto saved = begin[offset];
+            for (unsigned byte = 0; byte <= std::numeric_limits<std::uint8_t>::max(); ++byte) {
+                begin[offset] = static_cast<char>(byte);
+                const auto expected =
+                    kWhitespace.find(begin[offset]) == std::string_view::npos ? offset : kLength;
+                require(sql_ascii_space_prefix(input) == expected,
+                        "every byte agrees with the ASCII whitespace class in every lane");
+            }
+            begin[offset] = saved;
+        }
+        for (const char stop : {'\0', '@'}) {
+            begin[kLength - 1] = stop;
+            require(sql_ascii_space_prefix(input) == kLength - 1,
+                    "the last byte can terminate the scalar remainder");
+        }
+    }
+
+    using glifistore::sql::tokenize;
+    using glifistore::sql::TokenKind;
+    std::string sql = "SELECT\n  ";
+    for (std::size_t run = 0; run < 12; ++run) {
+        sql += kWhitespace;
+    }
+    const auto offset = sql.size();
+    sql += "id";
+    sql.append(48, ' ');
+    for (const auto tokenize_route : {tokenize, glifistore::sql::detail::tokenize_scalar_quotes}) {
+        const auto tokens = tokenize_route(sql);
+        require(tokens && tokens->size() == 3 && tokens->at(1).kind == TokenKind::identifier &&
+                    tokens->at(1).text == "id" && tokens->at(1).text.data() == sql.data() + offset &&
+                    tokens->at(1).offset == offset && tokens->back().kind == TokenKind::end &&
+                    tokens->back().offset == sql.size(),
+                "mixed whitespace preserves tokens, borrow and end offset");
+    }
+    sql[offset] = '\0';
+    const auto invalid = tokenize(sql);
+    require(!invalid && invalid.error().code == glifistore::ErrorCode::syntax &&
+                invalid.error().offset == offset,
+            "a nonwhitespace byte after a long prefix retains its diagnostic offset");
+
+    constexpr std::size_t kTokenCap = 65'536;
+    std::string capped(kTokenCap, '?');
+    {
+        const auto full = tokenize(capped);
+        require(full && full->size() == kTokenCap + 1, "token limit admits an exact final token");
+    }
+    capped.append(64, ' ');
+    const auto rejected = tokenize(capped);
+    require(!rejected && rejected.error().code == glifistore::ErrorCode::limit &&
+                rejected.error().offset == kTokenCap,
+            "the token cap precedes scanning whitespace after the last admitted token");
 }
 
 void test_quoted_tokens() {
@@ -349,9 +442,11 @@ int main() {
     try {
         test_schema();
         test_expressions();
+        test_bigint_literal_boundaries();
         test_statement_boundaries();
         test_expression_tree_height();
         test_quote_scan();
+        test_ascii_whitespace_scan();
         test_quoted_tokens();
         test_result_windows();
         test_order_by();

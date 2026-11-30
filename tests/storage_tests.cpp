@@ -282,6 +282,39 @@ void complete_wal_recovery_and_idempotence(const Scratch& scratch) {
     require(std::filesystem::file_size(wal_path(path)) == 0, "recovery retires WAL after checkpoint");
 }
 
+void complete_wal_recovery_checks_all_batches(const Scratch& scratch) {
+    const auto path = scratch.path("replay-many-frames");
+    take(SnapshotFile::open(path)).reset();
+    const auto main = read_file(path);
+    std::vector<std::byte> payload(10 * kPageBytes + 33);
+    for (std::size_t offset = 0; offset < payload.size(); ++offset) {
+        payload[offset] = static_cast<std::byte>((offset / 97) % 251);
+    }
+    const auto archive = make_wal(main, 1, payload);
+    const auto check_rejection = [&](const std::vector<std::byte>& wal) {
+        write_file(wal_path(path), wal);
+        const auto opened = SnapshotFile::open(path);
+        require(!opened && opened.error().code == ErrorCode::corruption && read_file(path) == main &&
+                    read_file(wal_path(path)) == wal,
+                "replay rejects the invalid frame without installing an earlier batch");
+    };
+
+    auto invalid = archive;
+    store(invalid, kWalHeaderBytes + 4 * kFrameBytes, 3);
+    reseal_frame(invalid, 4);
+    check_rejection(invalid);
+    invalid = archive;
+    invalid[kWalHeaderBytes + 11 * kFrameBytes - 1] = std::byte{1};
+    reseal_frame(invalid, 10);
+    check_rejection(invalid);
+
+    write_file(wal_path(path), archive);
+    const auto opened = take(SnapshotFile::open(path));
+    const auto snapshot = take(opened->read());
+    require(snapshot.generation == 1 && snapshot.payload == payload && read_file(wal_path(path)).empty(),
+            "replay installs all full batches and the short final batch");
+}
+
 void incomplete_wal_is_uncommitted(const Scratch& scratch) {
     const auto path = scratch.path("incomplete");
     take(SnapshotFile::open(path)).reset();
@@ -932,6 +965,7 @@ int main() {
         round_trip_and_exclusive_lock(scratch);
         redundant_superblock_and_payload_corruption(scratch);
         complete_wal_recovery_and_idempotence(scratch);
+        complete_wal_recovery_checks_all_batches(scratch);
         incomplete_wal_is_uncommitted(scratch);
         damaged_complete_wal_fails_closed(scratch);
         foreign_or_divergent_wal_fails_closed(scratch);

@@ -12,4 +12,11 @@ namespace glifistore::storage::detail {
                                                                      std::uint64_t lower,
                                                                      std::uint64_t upper) noexcept;
 
+// The checked caller supplies the exact packed extent of up to 256 2- or 4-bit
+// deltas, with lower <= upper and both bounds representable as deltas.
+[[nodiscard]] std::optional<BigintBlockSelection> select_subbyte_deltas(std::span<const std::byte> bytes,
+                                                                        std::size_t rows, unsigned width_bits,
+                                                                        std::uint8_t lower,
+                                                                        std::uint8_t upper) noexcept;
+
 } // namespace glifistore::storage::detail

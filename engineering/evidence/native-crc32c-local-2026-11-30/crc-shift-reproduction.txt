@@ -1,0 +1,48 @@
+Castagnoli zero-byte suffix advance on Apple M4 arm64, macOS 27.2.1 (26B131)
+Apple Clang 21.0.0 (clang-2100.4.1.1), optimized native C++23
+
+The reference preserves the previous v2 matrix recurrence and extends its
+table through all size_t bits for the full-width parity cases. The native
+route calls storage_crc32c_advance_zeroes from the production platform TU.
+Use the sources identified in this campaign's source manifest.
+
+From the repository root, build and run the paired probe.
+
+scratch=$(mktemp -d "${TMPDIR:-/tmp}/glifistore-crc-shift.XXXXXX")
+probe=engineering/evidence/native-crc32c-local-2026-11-30/crc-shift-probe.cpp
+xcrun clang++ -std=c++23 -O3 -DNDEBUG -Wall -Wextra -Werror -Iinclude -Isrc \
+  "$probe" src/platform/crc32c_shift.cpp -o "$scratch/crc-shift-paired"
+"$scratch/crc-shift-paired" > "$scratch/crc-shift-paired.csv"
+
+The fixed generator seed is 420. Each timed fixture contains 4096 random
+reflected states and lengths. Lengths cover 0 to 64 MiB, 16 KiB
+multiples through 64 MiB, and short counts from zero through 127. The loop
+executes each fixture 32 times per timed sample. Six paired observations
+alternate reference-first and native-first. Each exact result is checked
+before timing and digests must match across samples. The untimed check
+includes 4096 random full-width counts and four initial states at SIZE_MAX.
+
+Fixture                      Matrix median   CRC + PMULL median   Median paired
+Arbitrary through 64 MiB       1932.406 ns            26.349 ns          73.25x
+16 KiB aligned                  882.370 ns            10.257 ns          85.98x
+Short through 127 bytes         496.808 ns             4.163 ns         119.02x
+
+Each fixture had a lower measured time in all six native observations.
+These measurements time only advancement of an existing checksum state.
+The timing excludes page checksums, WAL writes and synchronization.
+
+To exercise the table path on the native arm64 host, compile without the
+CRC and polynomial instruction feature macros and run the untimed checks.
+
+xcrun clang++ -std=c++23 -O1 -g -Wall -Wextra -Werror -Iinclude -Isrc \
+  -fsanitize=address,undefined -fno-sanitize-recover=all \
+  -U__ARM_FEATURE_AES -U__ARM_FEATURE_CRC32 "$probe" src/platform/crc32c_shift.cpp \
+  -o "$scratch/crc-shift-fallback-sanitized"
+"$scratch/crc-shift-fallback-sanitized" verify
+
+Observed result
+4096 full-width random counts and four maximum-count states matched the scalar matrix
+
+To inspect the hardware route, disassemble crc-shift-paired with xcrun llvm-objdump -d.
+The advance symbol contains PMULL followed by CRC32CX, plus CRC32CB/H/W
+and conditional selects for the short suffix bits.

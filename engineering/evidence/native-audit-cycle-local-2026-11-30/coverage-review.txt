@@ -1,0 +1,32 @@
+Apple llvm-cov mapped the 59-test native campaign to 36 separate reports.
+The optional comparison driver produced exactly three raw profiles under its
+own executable. The unassigned directory held zero profiles.
+
+Checked source with llvm-cov show --show-branches=count. The counts
+refer to the named executable only:
+
+glifistore_sql_tests, src/parser/parser.cpp
+  Literal suffix match: 4 true, 3 false. Zero-prefix guard: 3 true, 1 false.
+  Fixture covers exact and equivalent minimum spellings, nonzero prefix,
+  out-of-range integers, and floating suffixes.
+
+glifistore_column_block_tests, src/storage/column/bigint_column_block.cpp
+  One-bit overflow branch taken once. Its headroom and bits guards were
+  each evaluated both ways. Byte-aligned overflow branch taken once for
+  each of four lane widths. Each found the first overflow after 65 rows
+  without an overflowing delta. The inner loop's false exit is infeasible
+  after the checked maximum exceeds headroom over the same immutable lanes.
+  Dense opening caught five overflowing blocks, five missing-base blocks and
+  five nonminimal-width blocks. 163 dense blocks completed that route.
+  The general and nullable modes, exact-width LE writer and extent guards
+  were also exercised across full and partial lane groups.
+
+glifistore_storage_tests, src/storage/snapshot_file.cpp
+  Valid full and short batches, out-of-order and CRC failure fixtures.
+  The standalone ASan/UBSan read-fault probe and its separate coverage
+  excerpt exercise successful and failed bulk/single reads and validate
+  no file mutation before successful reopen.
+
+Caller-only dispatch and exception cases have separate branch observations in
+executor-coverage.log. A full race campaign covers the borrowed worker route.
+The isolated counts are neither aggregated nor a hardware branch-miss measure.

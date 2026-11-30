@@ -109,6 +109,15 @@ covers checksum computation. With that change and one fewer full WAL scan,
 the measured v3 open with 1,024 frames fell from 114.1 to 47.6 ms.
 [Ordered checksum and publication measurements](../../engineering/evidence/native-code-quality-local-2026-11-30/README.md)
 
+For complete groups of 1,024 or 256 bytes, the Apple arm64 checksum adapter
+now issues four independent chains of `CRC32CX` and combines their remainders
+with `PMULL`. Narrow CRC instructions consume the final bytes and the logical
+zeroes in checked checksum fields. The v2 fixed-patch path also advances its
+CRC difference by the unchanged suffix length with polynomial multiplication,
+without scanning the suffix. The comparison uses the previous serial hardware
+kernel and reports checksum time separately from storage synchronization.
+[Native CRC32C measurements](../../engineering/evidence/native-crc32c-local-2026-11-30/README.md)
+
 The current Apple M4 comparison includes NEON packed ranges, conditional index
 routing, record-page padding, branchless doubled-quote decoding and wide
 `ORDER BY` binding. The Metal probe shows when jointly valid compaction and
@@ -128,6 +137,20 @@ with the identity permutation after validating every key. Its GPU-only mode
 preserves the comparison route. On Apple M4 the 100,000-row ordered fixture
 fell from 2.68 to 0.195 ms. `Decimal` comparison also uses an exact integer
 path in scalar and mixed-scale cases. [Follow-up measurements](../../engineering/evidence/native-review-followup-local-2026-11-30/README.md)
+
+Dense BIGINT blocks write fixed-width little-endian lanes and reduce
+canonical bounds once per block. Apple Clang emits NEON reductions for the
+8-, 16- and 32-bit lanes. The paired measurements cover block encoding and
+validation, including short and nullable controls. The same campaign measures
+direct caller-only executor dispatch and four-frame WAL reads. WAL validation
+is timed separately from durable replay. [Native code audit cycle](../../engineering/evidence/native-audit-cycle-local-2026-11-30/README.md)
+
+The SQL lexer scans admitted 16-byte whitespace groups with NEON before
+classifying the next byte. Packed two- and four-bit BIGINT ranges use NEON
+nibble lookup and fixed-width scalar tails. Measurements cover complete
+tokenization, exact ordinal masks, and control workloads. The same hardware
+review checks pager bit counts, fixed-width index keys and both GPU and
+end-to-end Metal latency. [Paired hardware measurements](../../engineering/evidence/native-crc32c-local-2026-11-30/hardware-expansion.md)
 
 Build the experiments on a native Mac.
 

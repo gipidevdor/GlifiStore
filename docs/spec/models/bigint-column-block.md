@@ -112,8 +112,8 @@ admission order and canonical bytes govern this refinement.
 - No new allocations, ownership, mutable state or unchecked reads enter
   validation, random access or filtering. A full-size word load cannot
   extend past the input, even when the borrowed block terminates at its last
-  logical byte or starts at an unaligned address. Encoding retains the
-  existing bytewise writer.
+  logical byte or starts at an unaligned address. General packed encoding
+  retains the bytewise writer.
 - Refinement compares scalar results and diagnostics at every bit width,
   offset and bitmap boundary. Matched native measurements must show a
   benefit on a declared bounded workload before default admission.
@@ -187,6 +187,63 @@ With fewer than 16 one-byte deltas, the same path uses byte reads and
 combines both comparisons into the ordinal mask before applying validity.
 Paired native measurements cover the dense, nullable and sparse shapes.
 [Short block results](../../../engineering/evidence/native-review-iteration-local-2026-11-30/README.md)
+
+## Dense delta encoding and validation
+
+Status [I] implemented refinement of the existing dense mode. The scalar
+encoder and row-ordered validator define the reference outcomes.
+
+| State and event | Guard and action | Outcome |
+| --- | --- | --- |
+| `Emit`, dense payload | Planning chose dense mode and width 8, 16, 32 or 64. Subtract the planned base and write each delta as an unsigned little-endian lane of exactly that width. Width zero has an empty payload. | The same canonical bytes and owner as the reference. |
+| `Unchecked`, dense validation | Header, exact extent and padding pass. Width zero has an implicit zero delta at every admitted row. At width one, count the set bits in the packed words, including the already zeroed padding. For widths 8, 16, 32 and 64, reduce the minimum and maximum of the exact little-endian lanes. | The same base witness and greatest delta as the reference if the maximum fits. |
+| `Unchecked`, dense overflow | The greatest delta exceeds the admitted unsigned rank headroom. At width one, the first nonzero packed word identifies the first set ordinal by its trailing zeros. At a byte-aligned width, walk the same lanes in ordinal order to identify the first overflowing delta. | The reference corruption diagnostic and ordinal, before the canonicality checks. |
+
+Lane size is positive and the checked payload contains exactly one lane
+per row. Planning bounds each subtraction before narrowing to the chosen
+width. The dense validator needs a minimum of zero for the base witness
+and the maximum for both headroom and minimal width. A one-bit bitmap
+has a base witness exactly when there are fewer set bits than rows. The
+greatest delta is one exactly when at least one bit is set. It never forms an
+overflowing sum. Explicit all-valid input bitmaps can use the dense emitter
+after planning. Nullable and other widths continue with the row-ordered
+reference paths, including the first NULL-payload error. No new owner,
+allocation, alignment requirement or external API enters the refinement.
+
+Compare exact bytes to the independent per-bit encoder and values to the
+signed scalar oracle. Exercise all routed widths with unaligned exact
+extents, different headroom, absent base witnesses and competing overflows.
+Paired native results record exact canonical bytes and separate dense and
+nullable workloads. [Native results](../../../engineering/evidence/native-audit-cycle-local-2026-11-30/README.md)
+
+## Selection from packed two- and four-bit deltas
+
+Status [I] implemented refinement of checked partial selection on little-endian
+macOS arm64 with NEON. The scalar row comparison defines the reference result.
+
+| State and event | Guard and action | Outcome |
+| --- | --- | --- |
+| `Checked`, packed selection | Bounds partially overlap the block and its delta width is two or four bits. Saturate the upper delta bound at the greatest present delta before narrowing. | Exactly the reference selection bits. Other targets continue through the existing scalar selection. |
+| `Selecting`, complete vector | Each 16-byte load supplies 64 two-bit deltas or 32 four-bit deltas in the current selection word. Lookup the mask for each low and high nibble, then pack the masks in byte and bit order. | The matching ordinal bits for the complete vector. |
+| `Selecting`, finish | Read the containing byte only for each remaining row, extract its exact fixed-width field and compare it. Intersect each mask word with the matching validity bits when present. | The original four-word result with inactive tail bits zero. |
+
+The nibble table maps each possible nibble to the inclusive comparison for
+its one four-bit delta or two two-bit deltas in lower-to-higher bit order.
+The unsigned byte difference from the lower bound is within the admitted
+interval width precisely for matching values. A difference below the
+lower bound wraps above the interval width. Nibble masks therefore fit
+in at most two bits. Consecutive groups occupy distinct output positions
+under even/odd rearrangement and shift-insert. Each full word uses exactly
+16 or 32 input bytes and each full validity word uses eight. Ordinal counts,
+not the number of padding bits in the last byte, limit the tail. The existing
+block owner, validated extents, empty-range and full-range routes govern the
+operation. The refinement introduces no allocation, mutation or new outcome.
+
+Verify every valid interval for both widths with signed values, dense and
+nullable fixtures, unaligned exact extents and boundaries around complete
+mask words. Retain matched native Release timings for the routed shapes
+and short scalar controls before default admission.
+[Native results](../../../engineering/evidence/native-crc32c-local-2026-11-30/hardware-expansion.md)
 
 ## Refinement witnesses
 

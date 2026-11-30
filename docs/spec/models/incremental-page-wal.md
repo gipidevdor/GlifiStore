@@ -193,6 +193,21 @@ truncation, while a matching incomplete header and a short prefix retire.
 ## Contiguous reconstruction reads
 
 In `reconstructing`, validate and overlay the sorted after-images first.
+The owner may read up to four contiguous frames per logical VFS transfer.
+Each batch is a private fixed buffer of at most 65,600 bytes; its occupied
+prefix derives from the admitted remaining frame count. After a successful
+batch read, consume its full frames in order using the existing
+per-frame checks. Keep the last validated ordinal across batch boundaries.
+The candidate retains only the checked logical payload and page ordinals.
+The final short batch never includes footer bytes. An empty frame list
+performs no frame read. For a failed multi-frame transfer, inspect at most
+four single-frame reads in the original order to preserve the first failing
+read or malformed-frame outcome. A failed single-frame transfer returns
+directly. If all single-frame reads validate after a failed batch, keep the
+original native error. Each of these failures discards the private
+candidate, including every earlier batch, without applying or retiring the
+WAL. No failed batch may proceed to another batch or to WAL synchronization.
+
 The gaps between framed ordinals partition the unchanged target pages. For
 each nonempty gap, its exclusive end must fit the base page count and the
 observed main extent. Then read its logical bytes directly into its disjoint
@@ -208,6 +223,13 @@ padding suffix is read. Each nonempty gap needs one logical transfer in the
 VFS; there is no frame bitmap or page-sized copy for that gap. Tests compare
 exact visible bytes for separated gaps and a partial final page, and verify
 that bad unframed padding fails without touching the WAL or main file.
+Refinement also requires exact reconstruction across a full and short batch,
+rejection of duplicate ordinals across a batch boundary, and preservation of
+both files when a later frame fails after earlier frames were validated.
+Native paired observations distinguish sparse and dense replay and record
+whether synchronization is in the timed interval. The local read-fault
+witness exercises the bounded error-precedence path and clean reopen.
+[Reproduction](../../../engineering/evidence/native-audit-cycle-local-2026-11-30/dense-recovery-reproduction.txt)
 
 ## Guarded transitions
 

@@ -39,7 +39,7 @@ Authority: [`tokenize`](../../../src/lexer/lexer.cpp) and the
 | --- | --- |
 | `start -> rejected` | Input exceeds 1 MiB; return `limit`. |
 | `start -> scan` | Input admitted; initialize cursor and token collection. |
-| `scan -> scan` | Whitespace: advance cursor. Its classification uses `std::isspace(unsigned char)`. |
+| `scan -> scan` | Advance past a classified whitespace byte. The lexer recognizes ASCII space directly and uses `std::isspace(unsigned char)` for other leading bytes. On an admitted suffix, consume its [ASCII whitespace prefix](sql-whitespace-scan.md). |
 | `scan -> identifier/number/quoted` | Recognized start byte; retain token-start offset. Numeric phase distinguishes integer/fraction/exponent; quoted mode distinguishes single/double quote. |
 | `scan -> line_comment/block_comment -> scan` | Skip `--` through newline/EOF, or the first matching `*/`; unterminated block comment rejects. Nested-comment semantics are not implemented. |
 | `identifier/number/quoted -> emit -> scan` | Complete token; append a view into input. Doubled matching quotes are consumed together. A missing exponent digit or closing quote rejects. |
@@ -118,6 +118,19 @@ The default nullable state can still be narrowed by `PRIMARY KEY`, and
 `NOT NULL` can accompany `PRIMARY KEY` in either order. Duplicate clauses
 retain their checked syntax errors. The resulting AST can therefore never
 record a primary key with `nullable=true` or mask an explicit nullable clause.
+
+### Minimum BIGINT magnitude [I]
+
+In `prefix`, a minus token followed by a number token admits a signed boundary
+mode when the number consists of zero or more leading `0` digits followed by
+`9223372036854775808`. This guarded transition consumes the two tokens and
+constructs one owning literal node with `INT64_MIN`. The parser identifies the
+magnitude from the decimal bytes without converting it to a signed integer or
+negating an out-of-range value. The ordinary unary and numeric transitions
+handle every other spelling. An unsigned integer above `INT64_MAX` still rejects
+with the normal syntax diagnostic, and a decimal point or exponent still takes
+the DOUBLE path. Scalar prefix tests cover equivalent signed spellings, adjacent
+out-of-range values and decimal or exponent markers.
 
 ### Doubled-delimiter decoding
 
@@ -584,6 +597,10 @@ directory must remain empty. Merge only profiles belonging to the same executabl
 do not merge the counters of different `main` functions or binary-specific inline
 mappings merely because their symbol names match. Bound the entire campaign to
 1..4,096 profiles and at most 128 MiB, with strict merge failure handling.
+When the optional SQL comparison is enabled, register its executable before the
+coverage inventory and route all three comparison tests to that executable's
+profile directory. The report covers linked production sources under the existing
+source filter. The experiment driver and external engine stay outside the report.
 
 **TL-COV-3 [I].** Produce
 separate JSON/text reports for each executed binary, restricted to mapped owned
@@ -651,11 +668,33 @@ is not a cryptographic authentication of that installed executable.
 
 Supporting process contracts: the [formatter](../../../scripts/format.cmake)
 selects/version-checks its tool, inventories current native files, then writes or
-checks each file and rejects a failed invocation. The
-[installed consumer helper](../../../scripts/verify-install.cmake) validates build
-ownership, installs into a fresh smoke subtree, configures/builds/tests the
-consumer and removes that subtree only on success; failed workspaces remain for
-diagnosis. These are staged process checks, not database commit protocols.
+checks each file and rejects a failed invocation.
+
+### TL-PKG: installed package and CLI smoke [I]
+
+Authority: [install targets](../../../CMakeLists.txt),
+[smoke helper](../../../scripts/verify-install.cmake) and
+[independent consumer](../../../examples/quickstart/CMakeLists.txt).
+Modes are static and macOS shared. Smoke states are
+`identify_build → stage_install → start_cli → configure_consumer → build_consumer
+→ run_consumer → remove_stage → accepted`. A failed stage returns failure and
+retains its named workspace for diagnosis. Build ownership is checked before
+installation. The CLI starts from its staged installed location.
+
+With relative executable and library install directories, prefix substitution
+preserves the relative location of the shared libraries. In macOS shared mode,
+the installed CLI uses a loader-relative search path from the executable
+directory to the library directory. Each shared library can resolve siblings
+through its own loader-relative search path. Explicit absolute
+install directories use the configured absolute library directory for the CLI.
+Static builds require no added runtime search paths. Existing user-specified
+install search paths remain available, and CMake's native loader settings apply.
+
+The smoke check starts the staged CLI with `--help` to exercise the loader
+before it runs database operations. It then finds the staged package, configures
+the independent C++23 consumer, links it to the exported engine and runs its
+query check. The shared regression is an install with a nested executable
+directory and a custom library directory, launched from an overridden prefix.
 
 ## Proposed frontend/planner refinements [P]
 

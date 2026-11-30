@@ -81,6 +81,9 @@ GlifiStore is an architectural prototype. Certification: none. DAL: unassigned.
 
 ## Evidence
 
+- **GFS-EVID-HARDWARE-EXPANSION-20261130** passed on macOS 27.2.1 (26B131) arm64, Apple M4, Apple Clang 21.0.0, SDK 27.2, C++23; [record](../engineering/evidence/native-crc32c-local-2026-11-30/hardware-expansion.md).
+- **GFS-EVID-NATIVE-CRC32C-20261130** passed on macOS 27.2.1 (26B131) arm64, Apple M4, Apple Clang 21.0.0, SDK 27.2, C++23; [record](../engineering/evidence/native-crc32c-local-2026-11-30/README.md).
+- **GFS-EVID-NATIVE-AUDIT-CYCLE-20261130** passed on macOS 27.2.1 (26B131) arm64, Apple M4, Apple Clang 21.0.0, SDK 27.2, C++23; [record](../engineering/evidence/native-audit-cycle-local-2026-11-30/README.md).
 - **GFS-EVID-APPLE-ONLY-20261130** passed on Native macOS arm64; Apple M4; C++23; ASan/UBSan and separate TSan; Apple ictool 27.2 (143); [record](../engineering/evidence/apple-only-local-2026-11-30/README.md).
 - **GFS-EVID-REFERENCE-PAIRED-20261130** passed on macOS 27.2.1 (26B131) arm64, Apple M4, APFS, Apple Clang 21.0.0, C++23; [record](../engineering/evidence/native-reference-paired-local-2026-11-30/README.md).
 - **GFS-EVID-NATIVE-REVIEW-FOLLOWUP-20261130** passed on macOS 27.2.1 (26B131) arm64, Apple M4, Apple Clang 21.0.0, SDK 27.2, C++23; [record](../engineering/evidence/native-review-followup-local-2026-11-30/README.md).

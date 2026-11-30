@@ -392,7 +392,7 @@ Admission checks have the following order; the first applicable outcome wins:
 | Admitted caller observes protocol poison | `err(closed)`; gate released on exit |
 | `count == 0` | `ok()` without callable invocation; gate released |
 | Nonzero count and null invocation target | `err(invalid_argument)`; gate released |
-| Otherwise | `Idle -> Admitted`; create and dispatch the borrowed batch |
+| Otherwise | `Idle -> Admitted`; select caller-only or shared dispatch |
 
 The admission test/set is acquire; its successful false-to-true observation
 selects the sole batch owner. RAII release-clears the flag on exit. It protects
@@ -407,6 +407,23 @@ are checked. Callable state is borrowed synchronously, never copied, moved into
 the pool or retained after return. All objects referenced by a callback must
 outlive completion of the batch; const invocation alone supplies no race proof.
 
+### Caller-only dispatch
+
+After the admission and callable guards, compute `b = min(count - 1, w - 1)`.
+When `b = 0`, `Admitted` enters `RunningSerial` with the same borrowed context and
+a caller-local cursor initialized to zero. A successful invocation advances the
+cursor by one. At `count`, return success and release admission. If an invocation
+throws, its unwind completes on the caller, no later index starts, and the same
+callback failure classification returns `limit` for `bad_alloc` or `execution`
+otherwise. Admission remains held during every callback, including on recursive
+attempts. No worker receives or acknowledges a job in this mode, and no shared
+index or cancellation state is needed. The worker count, index bound, callback
+ownership, and executor reuse after callback failure follow the shared contract.
+
+The implementation must exercise `b = 0` with one worker and several indices,
+and with several workers and one index. Verify successful coverage, recursive
+admission, exception outcomes and reuse before adopting the caller-only path.
+
 ### Worker and batch transitions
 
 Worker control is `OwnedUnstarted -> Waiting -> Executing -> Acknowledging -> Waiting`,
@@ -418,7 +435,7 @@ A batch has phases `Posting`, `Running`, `Cancelling`, `Joining`, `Returning`.
 Its data are `count`, borrowed callback context/trampoline, atomic next index,
 cancellation flag, single-winner exception capture and posted-worker set.
 
-1. Select `b = min(count - 1, w - 1)` background workers; reset their done flags
+1. Select the `b > 0` background workers; reset their done flags
    before posting one borrowed batch job each. No worker is woken until posting
    finishes. A channel failure cancels the batch and poisons the executor.
 2. Wake every successfully posted worker using release-store/notify on its ready

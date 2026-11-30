@@ -16,7 +16,7 @@ atomicity. The old parser and executor each failed their new regression.
 On the Release equality fixture, the median fell from 495.35 to 281.22 µs.
 All eight paired comparisons favored the selected route and verified exact
 rows. Strict greater-than also improved. The BIGINT control was near parity.
-[Paired observations](sql-text-compare.csv) · [Comparison setup](sql-text-compare-reproduction.txt)
+[Paired observations](https://github.com/gipidevdor/GlifiStore/blob/ac316758f50e7bb3bc3b54e9846788d423d28d26/engineering/evidence/native-review-followup-local-2026-11-30/sql-text-compare.csv) · [Summary](https://github.com/gipidevdor/GlifiStore/blob/ac316758f50e7bb3bc3b54e9846788d423d28d26/engineering/evidence/native-review-followup-local-2026-11-30/sql-text-compare-summary.txt) · [Comparison setup](sql-text-compare-reproduction.txt)
 
 The variadic API maps a throwing allowed TEXT conversion to `execution`, or
 `limit` for `std::bad_alloc`. Rejection leaves public and private statement
@@ -25,7 +25,7 @@ directly and uses quotient and remainder for different scales. The independent
 oracle covers all scales, signed bounds and ties. The equal-scale median fell
 from 11.20 to 1.46 ns and the mixed-scale median from 10.44 to 3.75 ns. All
 eight paired comparisons per shape favored the selected route.
-[Core witnesses](core-audit-regressions.log) · [Paired observations](decimal-order-paired.csv) · [Instructions](decimal-order-assembly.log)
+[Core witnesses](core-audit-regressions.log) · [Paired observations](https://github.com/gipidevdor/GlifiStore/blob/ac316758f50e7bb3bc3b54e9846788d423d28d26/engineering/evidence/native-review-followup-local-2026-11-30/decimal-order-paired.csv) · [Instructions](decimal-order-assembly.log)
 
 ## V2 recovery
 
@@ -40,7 +40,7 @@ The paired Release probe recovers two changed pages from a sealed redo log,
 verifies the complete target and checks retirement. The 16 MiB fixture went
 from 21.371 to 21.213 ms with a 1.030× median paired ratio over 16 pairs. The
 4 MiB case was near parity by paired ratio. Times include synchronization.
-[Paired observations](v2-reopen-paired.csv) · [Summary](v2-reopen-summary.txt)
+[Paired observations](https://github.com/gipidevdor/GlifiStore/blob/ac316758f50e7bb3bc3b54e9846788d423d28d26/engineering/evidence/native-review-followup-local-2026-11-30/v2-reopen-paired.csv) · [Summary](https://github.com/gipidevdor/GlifiStore/blob/ac316758f50e7bb3bc3b54e9846788d423d28d26/engineering/evidence/native-review-followup-local-2026-11-30/v2-reopen-summary.txt)
 
 ## Prepared native ordering
 
@@ -56,7 +56,7 @@ At 100,000 already ordered rows, the median was 2.683 ms for GPU-only and
 last-inverted controls at that size were near parity. The 512-row random
 control recorded a small median increase, from 252 to 258 µs. These times cover
 the private experimental ordinal path with already open contexts.
-[Paired observations](metal-ordered-paired.csv) · [Summary](metal-ordered-summary.txt) · [Build and reproduction](native-reproduction.txt)
+[Paired observations](https://github.com/gipidevdor/GlifiStore/blob/ac316758f50e7bb3bc3b54e9846788d423d28d26/engineering/evidence/native-review-followup-local-2026-11-30/metal-ordered-paired.csv) · [Summary](https://github.com/gipidevdor/GlifiStore/blob/ac316758f50e7bb3bc3b54e9846788d423d28d26/engineering/evidence/native-review-followup-local-2026-11-30/metal-ordered-summary.txt) · [Build and reproduction](native-reproduction.txt)
 
 ## Publication verification
 
@@ -67,4 +67,4 @@ reconstruction that rejects an incorrect CRC before syncing. On this 16 MiB
 fixture, median durable replay moved from 23.377 to 22.512 ms. Median rejected
 reconstruction moved from 6.334 to 6.217 ms. Physical power-loss qualification
 remains open.
-[Native tests](publication-verification.log) · [ThreadSanitizer](thread-sanitizer.log) · [Additional replay observations](replay-paired.csv) · [Summary](replay-summary.txt) · [Additional replay reproduction](native-probe-reproduction.txt)
+[Native tests](publication-verification.log) · [ThreadSanitizer](thread-sanitizer.log) · [Additional replay observations](https://github.com/gipidevdor/GlifiStore/blob/ac316758f50e7bb3bc3b54e9846788d423d28d26/engineering/evidence/native-review-followup-local-2026-11-30/replay-paired.csv) · [Summary](https://github.com/gipidevdor/GlifiStore/blob/ac316758f50e7bb3bc3b54e9846788d423d28d26/engineering/evidence/native-review-followup-local-2026-11-30/replay-summary.txt) · [Additional replay reproduction](native-probe-reproduction.txt)

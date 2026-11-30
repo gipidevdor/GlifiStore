@@ -6,7 +6,6 @@
 
 #include <algorithm>
 #include <array>
-#include <bit>
 #include <cassert>
 #include <cstring>
 #include <limits>
@@ -30,6 +29,7 @@ constexpr std::size_t kMaxFixedPatchPages = 2 * kMaxFixedPatches;
 constexpr std::size_t kWalHeaderBytes = 128;
 constexpr std::size_t kFrameHeaderBytes = 16;
 constexpr std::size_t kFrameBytes = kFrameHeaderBytes + kPageBytes;
+constexpr std::size_t kReplayFramesPerRead = 4;
 constexpr std::size_t kWalFooterBytes = 32;
 constexpr std::uint64_t kMaxWalBytes = kWalHeaderBytes + kMaxPages * kFrameBytes + kWalFooterBytes;
 constexpr std::array<char, 8> kMainMagic = {'G', 'L', 'I', 'F', 'R', '0', '0', '2'};
@@ -247,49 +247,12 @@ std::array<std::byte, kFrameBytes> encode_frame(std::uint64_t page, std::span<co
     return bytes;
 }
 
-using CrcTransform = std::array<std::uint32_t, std::numeric_limits<std::uint32_t>::digits>;
-
-constexpr std::uint32_t apply_crc_transform(const CrcTransform& transform, std::uint32_t value) noexcept {
-    std::uint32_t result = 0;
-    for (std::size_t bit = 0; value != 0; ++bit, value >>= 1) {
-        if ((value & 1U) != 0) {
-            result ^= transform[bit];
-        }
-    }
-    return result;
-}
-
-consteval auto make_crc_zero_byte_powers() {
-    std::array<CrcTransform, static_cast<std::size_t>(std::bit_width(kMaxPayloadBytes))> powers{};
-    for (std::size_t bit = 0; bit < powers.front().size(); ++bit) {
-        auto value = std::uint32_t{1} << bit;
-        for (unsigned step = 0; step < 8; ++step) {
-            value = (value >> 1) ^ ((value & 1U) != 0 ? 0x82f63b78U : 0U);
-        }
-        powers.front()[bit] = value;
-    }
-    for (std::size_t exponent = 1; exponent < powers.size(); ++exponent) {
-        const auto& previous = powers[exponent - 1];
-        for (std::size_t bit = 0; bit < previous.size(); ++bit) {
-            powers[exponent][bit] = apply_crc_transform(previous, previous[bit]);
-        }
-    }
-    return powers;
-}
-
-constexpr auto kCrcZeroBytePowers = make_crc_zero_byte_powers();
-
 std::uint32_t replacement_crc_difference(std::span<const std::byte> before, std::span<const std::byte> after,
                                          std::size_t suffix_bytes) noexcept {
     // Equal widths cancel the initial state and final complement. Advance the difference only.
     assert(before.size() == after.size());
-    auto difference = storage_crc32c(before) ^ storage_crc32c(after);
-    for (std::size_t bit = 0; suffix_bytes != 0; ++bit, suffix_bytes >>= 1) {
-        if ((suffix_bytes & 1U) != 0) {
-            difference = apply_crc_transform(kCrcZeroBytePowers[bit], difference);
-        }
-    }
-    return difference;
+    return detail::storage_crc32c_advance_zeroes(storage_crc32c(before) ^ storage_crc32c(after),
+                                                 suffix_bytes);
 }
 
 } // namespace
@@ -437,26 +400,45 @@ struct SnapshotFile::Impl {
         std::vector<std::uint64_t> pages;
         pages.reserve(static_cast<std::size_t>(transaction.frame_count));
         const auto target_pages = page_count(transaction.target.length);
-        for (std::uint64_t index = 0; index != transaction.frame_count; ++index) {
-            std::array<std::byte, kFrameBytes> frame{};
-            if (auto read = wal.read(kWalHeaderBytes + index * kFrameBytes, frame); !read) {
-                return read;
+        std::array<std::byte, kReplayFramesPerRead * kFrameBytes> frame_storage;
+        for (std::uint64_t index = 0; index < transaction.frame_count;) {
+            const auto count = static_cast<std::size_t>(
+                std::min<std::uint64_t>(kReplayFramesPerRead, transaction.frame_count - index));
+            const auto batch = std::span{frame_storage}.first(count * kFrameBytes);
+            const auto offset = kWalHeaderBytes + index * kFrameBytes;
+            auto batch_read = wal.read(offset, batch);
+            if (!batch_read && count == 1) {
+                return batch_read;
             }
-            const auto page = get_le<std::uint64_t, 0>(frame);
-            if (page >= target_pages || (!pages.empty() && page <= pages.back()) ||
-                get_le<std::uint32_t, 12>(frame) != 0 || !checksum_valid(frame, 8)) {
-                return std::unexpected(error(ErrorCode::corruption, "invalid or unordered WAL page frame"));
+            for (std::size_t position = 0; position < batch.size(); position += kFrameBytes) {
+                const auto frame = batch.subspan(position).first<kFrameBytes>();
+                // Preserve sequential error precedence when the bulk transfer cannot complete.
+                if (!batch_read) {
+                    if (auto read = wal.read(offset + position, frame); !read) {
+                        return read;
+                    }
+                }
+                const auto page = core::read_le<std::uint64_t>(frame.first<8>());
+                if (page >= target_pages || (!pages.empty() && page <= pages.back()) ||
+                    core::read_le<std::uint32_t>(frame.subspan<12, 4>()) != 0 || !checksum_valid(frame, 8)) {
+                    return std::unexpected(
+                        error(ErrorCode::corruption, "invalid or unordered WAL page frame"));
+                }
+                const auto payload_offset = static_cast<std::size_t>(page * kPageBytes);
+                const auto length =
+                    std::min(static_cast<std::size_t>(kPageBytes), candidate.payload.size() - payload_offset);
+                const auto image = frame.subspan<kFrameHeaderBytes>();
+                if (!padding_is_zero(image.subspan(length))) {
+                    return std::unexpected(error(ErrorCode::corruption, "WAL page padding is nonzero"));
+                }
+                std::copy_n(image.begin(), length,
+                            candidate.payload.begin() + static_cast<std::ptrdiff_t>(payload_offset));
+                pages.push_back(page);
             }
-            const auto offset = static_cast<std::size_t>(page * kPageBytes);
-            const auto length =
-                std::min(static_cast<std::size_t>(kPageBytes), candidate.payload.size() - offset);
-            const auto image = std::span{frame}.subspan(kFrameHeaderBytes);
-            if (!padding_is_zero(image.subspan(length))) {
-                return std::unexpected(error(ErrorCode::corruption, "WAL page padding is nonzero"));
+            if (!batch_read) {
+                return batch_read;
             }
-            std::copy_n(image.begin(), length,
-                        candidate.payload.begin() + static_cast<std::ptrdiff_t>(offset));
-            pages.push_back(page);
+            index += count;
         }
         const auto main_bytes = main.size();
         if (!main_bytes) {

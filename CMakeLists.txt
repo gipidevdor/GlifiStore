@@ -95,7 +95,8 @@ add_custom_command(OUTPUT "${GENERATED_GRAMMAR}"
     COMMAND glifistore_grammar_compiler "${PROJECT_SOURCE_DIR}/grammar/sql.ebnf" "${GENERATED_GRAMMAR}"
     DEPENDS glifistore_grammar_compiler grammar/sql.ebnf
     VERBATIM)
-add_library(glifistore_grammar src/lexer/lexer.cpp src/platform/sql_quote_scan.cpp src/parser/parser.cpp
+add_library(glifistore_grammar src/lexer/lexer.cpp src/platform/sql_quote_scan.cpp
+    src/platform/sql_space_scan.cpp src/parser/parser.cpp
     "${GENERATED_GRAMMAR}")
 add_library(GlifiStore::Grammar ALIAS glifistore_grammar)
 target_link_libraries(glifistore_grammar PUBLIC glifistore_foundation)
@@ -110,7 +111,8 @@ set(paged_row_storage_sources
     src/storage/index/tree_lookup.cpp src/storage/index/tree_insert.cpp
     src/storage/record/row_record_page.cpp)
 set(v3_storage_sources src/storage/v3/wire.cpp src/storage/v3/replay.cpp src/storage/v3/file.cpp)
-add_library(glifistore_storage src/platform/snapshot_checksum.cpp src/platform/byte_delta_selection.cpp src/storage/snapshot_file.cpp
+set(storage_checksum_sources src/platform/snapshot_checksum.cpp src/platform/crc32c_shift.cpp)
+add_library(glifistore_storage ${storage_checksum_sources} src/platform/byte_delta_selection.cpp src/storage/snapshot_file.cpp
     ${paged_row_storage_sources} ${v3_storage_sources} src/storage/column/bigint_column_block.cpp)
 add_library(GlifiStore::Storage ALIAS glifistore_storage)
 target_link_libraries(glifistore_storage PUBLIC glifistore_foundation Threads::Threads)
@@ -261,7 +263,7 @@ if(BUILD_TESTING)
     # has a different private test definition, so mixing variants would violate ODR.
     if(UNIX OR GLIFISTORE_FUZZING)
         add_library(glifistore_fault_engine STATIC EXCLUDE_FROM_ALL
-            src/platform/snapshot_checksum.cpp src/storage/snapshot_file.cpp
+            ${storage_checksum_sources} src/storage/snapshot_file.cpp
             ${paged_row_storage_sources} ${v3_storage_sources} ${engine_catalog_sources})
         target_compile_definitions(glifistore_fault_engine PRIVATE GLIFISTORE_VFS_FAULT_TESTING=1)
         target_include_directories(glifistore_fault_engine PRIVATE "${PROJECT_SOURCE_DIR}/src")
@@ -295,6 +297,7 @@ endif()
 
 include(cmake/CapacityChecks.cmake)
 include(cmake/SqlLogicTests.cmake)
+include(cmake/SQLiteComparison.cmake)
 include(cmake/QualityChecks.cmake)
 if(TARGET glifistore_quick_checks)
     add_dependencies(glifistore_quick_checks glifistore_capacity_tests glifistore_sql_logic_checks)
@@ -313,7 +316,19 @@ if(BUILD_TESTING)
     endif()
 endif()
 
-install(TARGETS glifistore_foundation glifistore_grammar glifistore_storage glifistore_engine
+set(installed_libraries glifistore_foundation glifistore_grammar glifistore_storage glifistore_engine)
+if(BUILD_SHARED_LIBS)
+    set(cli_install_rpath "${CMAKE_INSTALL_FULL_LIBDIR}")
+    if(NOT IS_ABSOLUTE "${CMAKE_INSTALL_BINDIR}" AND NOT IS_ABSOLUTE "${CMAKE_INSTALL_LIBDIR}")
+        cmake_path(RELATIVE_PATH CMAKE_INSTALL_FULL_LIBDIR
+            BASE_DIRECTORY "${CMAKE_INSTALL_FULL_BINDIR}" OUTPUT_VARIABLE cli_relative_libdir)
+        set(cli_install_rpath "@loader_path/${cli_relative_libdir}")
+    endif()
+    set_property(TARGET glifistore APPEND PROPERTY INSTALL_RPATH "${cli_install_rpath}")
+    set_property(TARGET ${installed_libraries} APPEND PROPERTY INSTALL_RPATH "@loader_path")
+endif()
+
+install(TARGETS ${installed_libraries}
     EXPORT GlifiStoreTargets ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
     LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR} RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
 install(TARGETS glifistore RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
@@ -326,5 +341,4 @@ write_basic_package_version_file("${PROJECT_BINARY_DIR}/GlifiStoreConfigVersion.
 install(FILES "${PROJECT_BINARY_DIR}/GlifiStoreConfig.cmake" "${PROJECT_BINARY_DIR}/GlifiStoreConfigVersion.cmake"
     DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/GlifiStore)
 
-include(cmake/SQLiteComparison.cmake)
 include(cmake/FormattingTests.cmake)

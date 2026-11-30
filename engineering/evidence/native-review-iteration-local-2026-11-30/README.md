@@ -6,8 +6,8 @@ results, bytes or error codes were checked for each comparison.
 [Source hashes](SOURCE_SHA256SUMS) · [Frozen source](https://github.com/gipidevdor/GlifiStore/tree/0b6a659c9614f51eff57c95730cad2f5909dad1f)
 
 The [follow-up](../native-review-followup-local-2026-11-30/README.md) retains additional scopes with its own
-source manifest and paired observations. The original scopes below keep
-their source identity and original samples.
+source manifest and paired observations. The original scopes below retain their source identity. The paired samples
+are archived in the frozen revision linked alongside each historical result.
 
 ## Storage authority and v3 commit
 
@@ -28,7 +28,7 @@ and retirement after every sample.
 | 128 | 21.059 ms | 19.520 ms | 1.079× |
 | 1,024 | 70.995 ms | 60.488 ms | 1.174× |
 
-[Paired observations](storage-v3-commit.csv) · [Build and reproduction](storage-v3-commit-reproduction.txt)
+[Paired observations](https://github.com/gipidevdor/GlifiStore/blob/ac316758f50e7bb3bc3b54e9846788d423d28d26/engineering/evidence/native-review-iteration-local-2026-11-30/storage-v3-commit.csv) · [Build and reproduction](storage-v3-commit-reproduction.txt)
 
 ## SQL and public reads
 
@@ -53,7 +53,7 @@ late-error atomicity and transaction dependency behavior.
 
 The comparison times statements on isolated transaction views. The probe
 verifies affected rows and surviving values and rolls back outside timing.
-[Paired observations](sql-delete-paired.csv) · [Build and reproduction](sql-delete-reproduction.txt)
+[Paired observations](https://github.com/gipidevdor/GlifiStore/blob/ac316758f50e7bb3bc3b54e9846788d423d28d26/engineering/evidence/native-review-iteration-local-2026-11-30/sql-delete-paired.csv) · [Build and reproduction](sql-delete-reproduction.txt)
 
 `Database::query` pins the current catalog directly and returns an owning
 result. Explicit transactions retain the dependencies required for commit.
@@ -62,7 +62,7 @@ eight comparisons favoring the direct route. TEXT adapters prioritize the
 admitted string view for convertible inputs and enforce the 1 MiB limit
 before copying or transferring an individual argument. The probe's oversized
 borrowed argument fell from 24.20 µs to 70.79 ns per checked rejection.
-[Paired observations](core-read-paired.csv) · [Build and reproduction](core-read-reproduction.txt)
+[Paired observations](https://github.com/gipidevdor/GlifiStore/blob/ac316758f50e7bb3bc3b54e9846788d423d28d26/engineering/evidence/native-review-iteration-local-2026-11-30/core-read-paired.csv) · [Build and reproduction](core-read-reproduction.txt)
 
 ## Prepared Metal and short BIGINT blocks
 
@@ -82,7 +82,7 @@ order. Opening costs are outside the timing interval.
 All one-pair cases favored automatic placement. The eight-pair controls
 exercise the same GPU dispatch in both contexts and report variation across
 the contexts. SQL dispatch remains a separate admission milestone.
-[Paired observations](metal-single-pair.csv) · [Summary](metal-summary.txt) · [Probe](metal-placement-probe.cpp) · [Instructions](metal-placement-assembly.log)
+[Paired observations](https://github.com/gipidevdor/GlifiStore/blob/ac316758f50e7bb3bc3b54e9846788d423d28d26/engineering/evidence/native-review-iteration-local-2026-11-30/metal-single-pair.csv) · [Summary](https://github.com/gipidevdor/GlifiStore/blob/ac316758f50e7bb3bc3b54e9846788d423d28d26/engineering/evidence/native-review-iteration-local-2026-11-30/metal-summary.txt) · [Probe](metal-placement-probe.cpp) · [Instructions](metal-placement-assembly.log)
 
 Partial selection now admits short one-byte deltas to the fixed-width
 comparison path. The dense five-row median fell from 28.29 to 13.50 ns, the
@@ -90,7 +90,7 @@ nullable median from 21.56 to 15.39 ns and the mostly NULL median from 19.41
 to 15.37 ns. The wider short blocks use the general path. All fixtures
 check signed masks and their timed digests. At 17 rows and one-byte deltas,
 nullable controls add about 0.5 ns in the measured sample.
-[Paired observations](column-short-paired.csv) · [Build and reproduction](root-reproduction.txt)
+[Paired observations](https://github.com/gipidevdor/GlifiStore/blob/ac316758f50e7bb3bc3b54e9846788d423d28d26/engineering/evidence/native-review-iteration-local-2026-11-30/column-short-paired.csv) · [Build and reproduction](root-reproduction.txt)
 
 ## Verification
 

@@ -24,8 +24,7 @@ void require(bool condition, std::string_view message) {
     }
 }
 
-std::uint32_t reference_crc32c(std::span<const std::byte> input) {
-    std::uint32_t remainder = 0xffffffffU;
+std::uint32_t reference_crc32c_update(std::uint32_t remainder, std::span<const std::byte> input) {
     for (const auto byte : input) {
         remainder ^= std::to_integer<std::uint8_t>(byte);
         for (unsigned bit = 0; bit < 8; ++bit) {
@@ -36,7 +35,48 @@ std::uint32_t reference_crc32c(std::span<const std::byte> input) {
             }
         }
     }
-    return ~remainder;
+    return remainder;
+}
+
+std::uint32_t reference_crc32c(std::span<const std::byte> input) {
+    return ~reference_crc32c_update(0xffffffffU, input);
+}
+
+std::uint32_t reference_crc32c_advance_zeroes(std::uint32_t state, std::size_t count) {
+    // Columns describe the image of each input bit after one zero byte.
+    constexpr std::array zero{std::byte{}};
+    using Columns = std::array<std::uint32_t, std::numeric_limits<std::uint32_t>::digits>;
+    Columns power;
+    for (std::size_t bit = 0; bit < power.size(); ++bit) {
+        power[bit] = reference_crc32c_update(std::uint32_t{1} << bit, zero);
+    }
+    const auto apply = [](const Columns& columns, std::uint32_t value) {
+        std::uint32_t result = 0;
+        for (std::size_t bit = 0; bit < columns.size(); ++bit) {
+            if ((value & (std::uint32_t{1} << bit)) != 0) {
+                result ^= columns[bit];
+            }
+        }
+        return result;
+    };
+    for (; count != 0; count >>= 1) {
+        if ((count & 1U) != 0) {
+            state = apply(power, state);
+        }
+        Columns squared;
+        std::ranges::transform(power, squared.begin(), [&](auto column) { return apply(power, column); });
+        power = squared;
+    }
+    return state;
+}
+
+void fill_crc_input(std::span<std::byte> input, std::uint64_t& state) {
+    for (auto& byte : input) {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        byte = static_cast<std::byte>(state & 0xffU);
+    }
 }
 
 template <glifistore::core::UnsignedInteger T> void fixed_le_contract() {
@@ -78,12 +118,7 @@ void crc_contracts() {
     std::array<std::byte, 256> input{};
     std::uint64_t state = 0x4753444243524331ULL;
     for (std::size_t length = 0; length <= input.size(); ++length) {
-        for (auto& byte : input) {
-            state ^= state << 13;
-            state ^= state >> 7;
-            state ^= state << 17;
-            byte = static_cast<std::byte>(state & 0xffU);
-        }
+        fill_crc_input(input, state);
         const auto original = input;
         const auto view = std::span<const std::byte>(input).first(length);
         const auto expected = reference_crc32c(view);
@@ -168,6 +203,77 @@ void storage_checksum_contract() {
             "selected storage CRC propagates the reference error on invalid length");
 }
 
+void storage_checksum_bulk_contract() {
+    using glifistore::storage::detail::storage_crc32c;
+    using glifistore::storage::detail::storage_crc32c_zeroed;
+    using glifistore::storage::detail::StorageCrc32c;
+
+    // Cover bulk group boundaries, page and frame extents, and repeated groups.
+    constexpr auto boundaries =
+        std::to_array<std::size_t>({256, 1024, 2048, 4096, 8192, 16384, 16400, 16408, 65536});
+    constexpr auto alignments = std::to_array<std::size_t>({0, 1, 7});
+    std::uint64_t state = 0x228455ab620bd71dULL;
+    for (const auto boundary : boundaries) {
+        for (const auto length : {boundary - 1, boundary, boundary + 1, boundary + 7}) {
+            for (const auto offset : alignments) {
+                // Every span ends at its allocation boundary in sanitizer builds.
+                const auto allocation = std::make_unique_for_overwrite<std::byte[]>(length + offset);
+                const auto writable = std::span{allocation.get() + offset, length};
+                fill_crc_input(writable, state);
+                const auto bytes = std::span<const std::byte>{writable};
+                const auto original = std::vector<std::byte>(bytes.begin(), bytes.end());
+                const auto expected = reference_crc32c(original);
+                require(storage_crc32c(bytes) == expected, "bulk storage CRC matches the bitwise oracle");
+
+                const auto prefix = std::size_t{17} + offset;
+                const auto middle = length / 2;
+                StorageCrc32c incremental;
+                incremental.update(bytes.first(prefix));
+                require(incremental.checksum() == reference_crc32c(bytes.first(prefix)),
+                        "reading a checkpoint preserves the incoming remainder");
+                incremental.update(bytes.subspan(prefix, middle - prefix));
+                incremental.update(bytes.subspan(middle));
+                require(incremental.checksum() == expected,
+                        "bulk updates extend a noninitial remainder in stream order");
+
+                // The four-byte field straddles the halfway boundary.
+                const auto zero_start = middle - 2;
+                auto masked = original;
+                std::ranges::fill(std::span{masked}.subspan(zero_start, sizeof(std::uint32_t)), std::byte{0});
+                require(storage_crc32c_zeroed(bytes, zero_start, sizeof(std::uint32_t)) ==
+                            reference_crc32c(masked),
+                        "bulk CRC resumes after a zeroed field at the correct remainder");
+                require(std::ranges::equal(bytes, original), "bulk CRC leaves its input immutable");
+            }
+        }
+    }
+}
+
+void storage_checksum_advance_contract() {
+    using glifistore::storage::detail::storage_crc32c_advance_zeroes;
+    constexpr std::array<std::byte, 4097> zeroes{};
+    constexpr auto highest_bit = std::size_t{1} << (std::numeric_limits<std::size_t>::digits - 1);
+    constexpr auto largest = std::numeric_limits<std::size_t>::max();
+    constexpr auto counts =
+        std::to_array<std::size_t>({0, 1, 7, 8, 9, 127, 128, 129, 4095, 4096, 4097, 16383, 16384, 16385,
+                                    64 * 1024 * 1024, highest_bit, largest - 1, largest});
+    for (const std::uint32_t initial : {0U, 1U, 0x80000000U, 0x91ace78fU, 0xffffffffU}) {
+        for (const auto count : counts) {
+            const auto expected = reference_crc32c_advance_zeroes(initial, count);
+            if (count <= zeroes.size()) {
+                require(expected == reference_crc32c_update(initial, std::span{zeroes}.first(count)),
+                        "large-count oracle agrees with bytewise zero advancement");
+            }
+            require(storage_crc32c_advance_zeroes(initial, count) == expected,
+                    "storage CRC advances the raw state for the whole zero count");
+            const auto first = count / 3;
+            require(storage_crc32c_advance_zeroes(storage_crc32c_advance_zeroes(initial, first),
+                                                  count - first) == expected,
+                    "successive zero advances compose without dropping count bits");
+        }
+    }
+}
+
 void storage_padding_contract() {
     using glifistore::storage::detail::padding_is_zero;
     require(padding_is_zero({}), "empty padding is canonical");
@@ -197,6 +303,8 @@ int main() {
         fixed_le_contract<std::uint64_t>();
         crc_contracts();
         storage_checksum_contract();
+        storage_checksum_bulk_contract();
+        storage_checksum_advance_contract();
         storage_padding_contract();
         std::array<std::byte, 8> bytes{};
         require(core::write_le<std::uint64_t>(bytes, 0, 0x0102030405060708ULL).has_value(), "write LE");

@@ -1,0 +1,53 @@
+Apple Clang 21.0.0, native Apple M4 arm64, C++23, -O3 -DNDEBUG.
+
+Excerpt of update_snapshot_crc after native assembly emission.
+
+LBB1_2:                                 ; =>This Inner Loop Header: Depth=1
+	ldp	x8, x9, [x1]
+	ldp	x10, x11, [x1, #256]
+	crc32cx	w8, w0, x8
+	crc32cx	w10, wzr, x10
+	ldr	x12, [x1, #512]
+	crc32cx	w12, wzr, x12
+	ldr	x13, [x1, #768]
+	crc32cx	w13, wzr, x13
+	crc32cx	w8, w8, x9
+	crc32cx	w9, w10, x11
+	ldr	x10, [x1, #520]
+	crc32cx	w10, w12, x10
+	crc32cx	w9, w9, x15
+	fmov	d3, x8
+	ldr	x8, [x1, #760]
+	crc32cx	w8, w10, x8
+	ldr	x10, [x1, #1016]
+	fmov	d4, x9
+	pmull.1q	v3, v3, v0
+	pmull.1q	v4, v4, v1
+	fmov	d5, x8
+	pmull.1q	v5, v5, v2
+	eor3.16b	v3, v4, v3, v5
+	crc32cx	w8, w11, x12
+	fmov	x9, d3
+	crc32cx	w8, w8, x10
+	crc32cx	w9, wzr, x9
+	eor	w0, w9, w8
+	sub	x2, x2, #1024
+	add	x1, x1, #1024
+	tbnz	w2, #1, LBB1_14
+LBB1_10:
+	cbz	x2, LBB1_12
+LBB1_11:
+	ldrb	w8, [x1]
+	crc32cb	w0, w0, w8
+LBB1_12:
+	ret
+LBB1_13:
+	ldr	w9, [x1], #4
+	crc32cw	w0, w0, w9
+	mov	x2, x8
+	tbz	w2, #1, LBB1_10
+LBB1_14:
+	ldrh	w8, [x1], #2
+	crc32ch	w0, w0, w8
+	sub	x2, x2, #2
+	cbnz	x2, LBB1_11

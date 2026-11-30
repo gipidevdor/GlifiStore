@@ -46,6 +46,13 @@ endfunction()
 run_step("Install into smoke workspace" "${CMAKE_COMMAND}" --install "${BUILD_DIR}"
     --config "${CONFIG}" --prefix "${WORK_DIR}/prefix")
 
+file(GLOB_RECURSE INSTALLED_CLI LIST_DIRECTORIES false "${WORK_DIR}/prefix/glifistore")
+list(LENGTH INSTALLED_CLI CLI_COUNT)
+if(NOT CLI_COUNT EQUAL 1)
+    message(FATAL_ERROR "Expected one installed glifistore executable. Retained workspace: ${WORK_DIR}")
+endif()
+run_step("Start installed CLI" "${INSTALLED_CLI}" --help)
+
 file(GLOB_RECURSE INSTALLED_CONFIGS LIST_DIRECTORIES false
     "${WORK_DIR}/prefix/*GlifiStoreConfig.cmake")
 list(LENGTH INSTALLED_CONFIGS CONFIG_COUNT)

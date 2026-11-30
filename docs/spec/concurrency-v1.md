@@ -184,6 +184,11 @@ context through a static invocation trampoline without copying, moving or alloca
 callable storage. Move-only captures are supported; an rvalue callable lives through
 the enclosing full expression, and all worker accesses finish before return.
 
+An admitted nonempty batch with one configured participant or one index runs on
+the caller with a private index cursor. It posts no worker jobs and stops at the
+first callback exception before starting another index. The same admission and
+exception handling apply in both dispatch modes.
+
 The first captured callback exception requests cancellation. Callbacks that have
 not yet observed cancellation can still begin; all running callbacks finish before
 the failure is returned. After quiescence, `std::bad_alloc` maps to `limit` and other
@@ -201,7 +206,7 @@ are not declared nonthrowing. Complete translation of allocation exceptions at e
 remains unverified; the Result contract is not an exception-free implementation claim.
 
 Consolidation assigns independent column outputs. Each job copies values from
-the immutable base and moves values from its column of private delta rows.
+its column of the stable base and delta rows.
 The default admits one eligible table at a time. The optional
 `enable_catalog_wide_consolidation` batches columns from all eligible tables
 and joins every job before installing the segments. The caller commits once.

@@ -3,6 +3,7 @@
 #include "glifistore/core/codec.hpp"
 
 #include <algorithm>
+#include <array>
 #include <utility>
 
 #if defined(__APPLE__) && defined(__aarch64__) && defined(__ARM_NEON) && defined(__AARCH64EL__)
@@ -75,6 +76,74 @@ template <core::UnsignedInteger T>
     return selection;
 }
 
+template <int Bits> [[nodiscard]] uint8x8_t pack_pairs(uint8x8_t low, uint8x8_t high) noexcept {
+    return vsli_n_u8(vuzp1_u8(low, high), vuzp2_u8(low, high), Bits);
+}
+
+template <unsigned Width>
+    requires(Width == 2 || Width == 4)
+[[nodiscard]] uint8x16_t nibble_matches(std::uint8_t lower, std::uint8_t upper) noexcept {
+    constexpr std::array<std::uint8_t, 16> deltas{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15};
+    const auto nibbles = vld1q_u8(deltas.data());
+    const auto start = vdupq_n_u8(lower);
+    const auto length = vdupq_n_u8(static_cast<std::uint8_t>(upper - lower));
+    const auto in_range = [&](uint8x16_t values) noexcept {
+        return vcleq_u8(vsubq_u8(values, start), length);
+    };
+    if constexpr (Width == 2) {
+        const auto first = vandq_u8(in_range(vandq_u8(nibbles, vdupq_n_u8(3))), vdupq_n_u8(1));
+        const auto second = vandq_u8(in_range(vshrq_n_u8(nibbles, 2)), vdupq_n_u8(2));
+        return vorrq_u8(first, second);
+    } else {
+        return vandq_u8(in_range(nibbles), vdupq_n_u8(1));
+    }
+}
+
+template <unsigned Width>
+    requires(Width == 2 || Width == 4)
+[[nodiscard]] std::uint64_t select_subbyte_vector(uint8x16_t bytes, uint8x16_t table) noexcept {
+    const auto lower = vqtbl1q_u8(table, vandq_u8(bytes, vdupq_n_u8(15)));
+    const auto upper = vqtbl1q_u8(table, vshrq_n_u8(bytes, 4));
+    const auto matches = vorrq_u8(lower, vshlq_n_u8(upper, 4 / Width));
+    const auto pairs = pack_pairs<8 / Width>(vget_low_u8(matches), vget_high_u8(matches));
+    if constexpr (Width == 2) {
+        return vget_lane_u64(vreinterpret_u64_u8(pairs), 0);
+    } else {
+        const auto packed = pack_pairs<4>(pairs, pairs);
+        return vget_lane_u32(vreinterpret_u32_u8(packed), 0);
+    }
+}
+
+template <unsigned Width>
+    requires(Width == 2 || Width == 4)
+[[nodiscard]] BigintBlockSelection select_packed_words(std::span<const std::byte> bytes, std::size_t rows,
+                                                       std::uint8_t lower, std::uint8_t upper) noexcept {
+    constexpr std::size_t kDeltasPerByte = 8 / Width;
+    constexpr std::size_t kVectorRows = 16 * kDeltasPerByte;
+    constexpr auto kDeltaMask = (1U << Width) - 1;
+    const auto table = nibble_matches<Width>(lower, upper);
+    const auto length = static_cast<unsigned>(upper - lower);
+    BigintBlockSelection selection{};
+    for (std::size_t word = 0; rows != 0; ++word) {
+        const auto word_rows = std::min(rows, std::size_t{64});
+        std::size_t row = 0;
+        std::uint64_t flags = 0;
+        for (; word_rows - row >= kVectorRows; row += kVectorRows) {
+            const auto* data = reinterpret_cast<const unsigned char*>(bytes.data() + row / kDeltasPerByte);
+            flags |= select_subbyte_vector<Width>(vld1q_u8(data), table) << row;
+        }
+        for (; row < word_rows; ++row) {
+            const auto byte = std::to_integer<unsigned>(bytes[row / kDeltasPerByte]);
+            const auto delta = (byte >> ((row % kDeltasPerByte) * Width)) & kDeltaMask;
+            flags |= static_cast<std::uint64_t>(delta - lower <= length) << row;
+        }
+        selection[word] = flags;
+        bytes = bytes.subspan((word_rows + kDeltasPerByte - 1) / kDeltasPerByte);
+        rows -= word_rows;
+    }
+    return selection;
+}
+
 } // namespace
 
 std::optional<BigintBlockSelection> select_byte_deltas(std::span<const std::byte> bytes, unsigned width_bytes,
@@ -91,9 +160,21 @@ std::optional<BigintBlockSelection> select_byte_deltas(std::span<const std::byte
     }
     std::unreachable();
 }
+
+std::optional<BigintBlockSelection> select_subbyte_deltas(std::span<const std::byte> bytes, std::size_t rows,
+                                                          unsigned width_bits, std::uint8_t lower,
+                                                          std::uint8_t upper) noexcept {
+    return width_bits == 2 ? select_packed_words<2>(bytes, rows, lower, upper)
+                           : select_packed_words<4>(bytes, rows, lower, upper);
+}
 #else
 std::optional<BigintBlockSelection> select_byte_deltas(std::span<const std::byte>, unsigned, std::uint64_t,
                                                        std::uint64_t) noexcept {
+    return std::nullopt;
+}
+
+std::optional<BigintBlockSelection> select_subbyte_deltas(std::span<const std::byte>, std::size_t, unsigned,
+                                                          std::uint8_t, std::uint8_t) noexcept {
     return std::nullopt;
 }
 #endif

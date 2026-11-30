@@ -19,16 +19,70 @@ namespace glifistore::storage::detail {
 #if defined(__APPLE__) && defined(__aarch64__) && defined(__ARM_FEATURE_CRC32) && defined(__AARCH64EL__)
 namespace {
 
+template <core::UnsignedInteger Word> [[nodiscard]] inline Word read_word(const std::byte* ptr) noexcept {
+    Word word = 0;
+    std::memcpy(&word, ptr, sizeof(word));
+    return word;
+}
+
+#if defined(__ARM_FEATURE_AES) && defined(__ARM_NEON)
+constexpr std::size_t kLargeLaneBytes = 256;
+constexpr std::size_t kSmallLaneBytes = 64;
+
+[[nodiscard]] consteval std::uint32_t fold_factor(std::size_t suffix_bytes) noexcept {
+    std::uint32_t state = 1;
+    for (std::size_t i = sizeof(std::uint64_t); i < suffix_bytes; ++i) {
+        state = core::detail::crc32c_step(state, 0);
+    }
+    return state;
+}
+
+template <std::size_t LaneBytes>
+[[nodiscard]] inline std::uint32_t crc_group(std::uint32_t first, const std::byte* data) noexcept {
+    static_assert(LaneBytes >= sizeof(std::uint64_t) && LaneBytes % sizeof(std::uint64_t) == 0);
+    std::uint32_t second = 0;
+    std::uint32_t third = 0;
+    std::uint32_t fourth = 0;
+    for (std::size_t offset = 0; offset < LaneBytes; offset += sizeof(std::uint64_t)) {
+        first = __crc32cd(first, read_word<std::uint64_t>(data + offset));
+        second = __crc32cd(second, read_word<std::uint64_t>(data + LaneBytes + offset));
+        third = __crc32cd(third, read_word<std::uint64_t>(data + 2 * LaneBytes + offset));
+        fourth = __crc32cd(fourth, read_word<std::uint64_t>(data + 3 * LaneBytes + offset));
+    }
+    // Reduce once after shifting the three preceding raw remainders over the later lanes.
+    const auto folded = vmull_p64(first, fold_factor(3 * LaneBytes)) ^
+                        vmull_p64(second, fold_factor(2 * LaneBytes)) ^
+                        vmull_p64(third, fold_factor(LaneBytes));
+    return __crc32cd(0, static_cast<std::uint64_t>(folded)) ^ fourth;
+}
+#endif
+
 [[nodiscard]] inline std::uint32_t update_snapshot_crc(std::uint32_t state,
                                                        std::span<const std::byte> bytes) noexcept {
-    while (bytes.size() >= sizeof(std::uint64_t)) {
-        std::uint64_t word = 0;
-        std::memcpy(&word, bytes.data(), sizeof(word));
-        state = __crc32cd(state, word);
-        bytes = bytes.subspan(sizeof(word));
+#if defined(__ARM_FEATURE_AES) && defined(__ARM_NEON)
+    while (bytes.size() >= 4 * kLargeLaneBytes) {
+        state = crc_group<kLargeLaneBytes>(state, bytes.data());
+        bytes = bytes.subspan(4 * kLargeLaneBytes);
     }
-    for (const auto byte : bytes) {
-        state = __crc32cb(state, std::to_integer<std::uint8_t>(byte));
+    while (bytes.size() >= 4 * kSmallLaneBytes) {
+        state = crc_group<kSmallLaneBytes>(state, bytes.data());
+        bytes = bytes.subspan(4 * kSmallLaneBytes);
+    }
+#endif
+    while (bytes.size() >= sizeof(std::uint64_t)) {
+        state = __crc32cd(state, read_word<std::uint64_t>(bytes.data()));
+        bytes = bytes.subspan(sizeof(std::uint64_t));
+    }
+    if ((bytes.size() & 4U) != 0) {
+        state = __crc32cw(state, read_word<std::uint32_t>(bytes.data()));
+        bytes = bytes.subspan(sizeof(std::uint32_t));
+    }
+    if ((bytes.size() & 2U) != 0) {
+        state = __crc32ch(state, read_word<std::uint16_t>(bytes.data()));
+        bytes = bytes.subspan(sizeof(std::uint16_t));
+    }
+    if (!bytes.empty()) {
+        state = __crc32cb(state, std::to_integer<std::uint8_t>(bytes.front()));
     }
     return state;
 }
@@ -39,7 +93,13 @@ namespace {
         state = __crc32cd(state, 0);
         count -= sizeof(std::uint64_t);
     }
-    for (std::size_t index = 0; index < count; ++index) {
+    if ((count & 4U) != 0) {
+        state = __crc32cw(state, 0);
+    }
+    if ((count & 2U) != 0) {
+        state = __crc32ch(state, 0);
+    }
+    if ((count & 1U) != 0) {
         state = __crc32cb(state, 0);
     }
     return state;

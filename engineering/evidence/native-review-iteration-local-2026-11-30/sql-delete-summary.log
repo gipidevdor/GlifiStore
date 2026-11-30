@@ -1,6 +1,0 @@
-row none 679.02 -> 175.77 us, paired 3.94x, 8/8 wins
-row half 678.43 -> 423.41 us, paired 1.59x, 8/8 wins
-row all 528.87 -> 0.66 us, paired 785.97x, 8/8 wins
-mixed none 668.91 -> 637.23 us, paired 1.05x, 6/8 wins
-mixed half 680.39 -> 408.98 us, paired 1.65x, 8/8 wins
-mixed all 506.17 -> 0.54 us, paired 931.31x, 8/8 wins

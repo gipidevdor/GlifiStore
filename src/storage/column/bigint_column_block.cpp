@@ -116,6 +116,76 @@ void write_delta(std::span<std::byte> packed, std::size_t row, unsigned width, s
     }
 }
 
+template <typename Visit>
+    requires requires(Visit visit) {
+        { visit.template operator()<std::uint8_t>() } noexcept;
+        { visit.template operator()<std::uint16_t>() } noexcept;
+        { visit.template operator()<std::uint32_t>() } noexcept;
+        { visit.template operator()<std::uint64_t>() } noexcept;
+    }
+bool visit_byte_delta_width(unsigned width, Visit visit) noexcept {
+    switch (width) {
+    case 8:
+        visit.template operator()<std::uint8_t>();
+        return true;
+    case 16:
+        visit.template operator()<std::uint16_t>();
+        return true;
+    case 32:
+        visit.template operator()<std::uint32_t>();
+        return true;
+    case 64:
+        visit.template operator()<std::uint64_t>();
+        return true;
+    default:
+        return false;
+    }
+}
+
+template <core::UnsignedInteger T>
+T read_dense_delta(std::span<const std::byte> packed, std::size_t row) noexcept {
+    return core::read_le<T>(packed.subspan(row * sizeof(T)).template first<sizeof(T)>());
+}
+
+struct DenseDeltaSummary {
+    bool has_base;
+    std::uint64_t greatest;
+    std::size_t overflow_row;
+};
+
+DenseDeltaSummary summarize_dense_bits(std::span<const std::byte> packed, std::size_t rows,
+                                       std::uint64_t headroom) noexcept {
+    std::size_t ones = 0;
+    for (std::size_t byte = 0; byte < packed.size(); byte += sizeof(std::uint64_t)) {
+        const auto bits = read_word_prefix(packed.subspan(byte));
+        if (headroom == 0 && bits != 0) {
+            return {false, 1, byte * 8 + static_cast<std::size_t>(std::countr_zero(bits))};
+        }
+        ones += static_cast<std::size_t>(std::popcount(bits));
+    }
+    return {ones < rows, static_cast<std::uint64_t>(ones != 0), rows};
+}
+
+template <core::UnsignedInteger T>
+DenseDeltaSummary summarize_dense(std::span<const std::byte> packed, std::size_t rows,
+                                  std::uint64_t headroom) noexcept {
+    auto least = std::numeric_limits<T>::max();
+    T greatest = 0;
+    for (std::size_t row = 0; row < rows; ++row) {
+        const auto delta = read_dense_delta<T>(packed, row);
+        least = std::min(least, delta);
+        greatest = std::max(greatest, delta);
+    }
+    if (greatest > headroom) {
+        for (std::size_t row = 0; row < rows; ++row) {
+            if (read_dense_delta<T>(packed, row) > headroom) {
+                return {least == 0, greatest, row};
+            }
+        }
+    }
+    return {least == 0, greatest, rows};
+}
+
 } // namespace
 
 Result<std::vector<std::byte>> encode_bigint_column_block(ColumnVector<const std::int64_t> input) {
@@ -161,6 +231,15 @@ Result<std::vector<std::byte>> encode_bigint_column_block(ColumnVector<const std
         core::write_le<std::uint64_t>(output.subspan<kBaseOffset, sizeof(std::uint64_t)>(), base);
         auto validity = output.subspan(kHeaderBytes, bitmap_bytes);
         auto packed = output.subspan(kHeaderBytes + bitmap_bytes);
+        if (validity.empty() &&
+            (width == 0 || visit_byte_delta_width(width, [&]<core::UnsignedInteger T> noexcept {
+                 for (std::size_t row = 0; row < rows; ++row) {
+                     core::write_le<T>(packed.subspan(row * sizeof(T)).template first<sizeof(T)>(),
+                                       static_cast<T>(rank(input.values[row]) - base));
+                 }
+             }))) {
+            return result;
+        }
         for (std::size_t row = 0; row < rows; ++row) {
             if (input_present(input.validity, row)) {
                 if (!validity.empty()) {
@@ -206,6 +285,26 @@ Result<BigintColumnBlockView> BigintColumnBlockView::open(std::span<const std::b
         return std::unexpected(Error{ErrorCode::corruption, "nonzero BIGINT column block padding"});
     }
 
+    const auto headroom = std::numeric_limits<std::uint64_t>::max() - base;
+    if (mode == 0) {
+        DenseDeltaSummary summary{true, 0, rows};
+        if (width == 1) {
+            summary = summarize_dense_bits(deltas, rows, headroom);
+        }
+        if (width <= 1 || visit_byte_delta_width(width, [&]<core::UnsignedInteger T> noexcept {
+                summary = summarize_dense<T>(deltas, rows, headroom);
+            })) {
+            if (summary.overflow_row != rows) {
+                return std::unexpected(
+                    Error{ErrorCode::corruption, "BIGINT column delta overflows", summary.overflow_row});
+            }
+            if (!summary.has_base || static_cast<unsigned>(std::bit_width(summary.greatest)) != width) {
+                return std::unexpected(Error{ErrorCode::corruption, "noncanonical BIGINT column block"});
+            }
+            return BigintColumnBlockView{validity, deltas, rows, width, base, summary.greatest};
+        }
+    }
+
     bool has_base = false;
     std::size_t present_count = 0;
     std::uint64_t greatest_delta = 0;
@@ -218,7 +317,7 @@ Result<BigintColumnBlockView> BigintColumnBlockView::open(std::span<const std::b
             }
             continue;
         }
-        if (delta > std::numeric_limits<std::uint64_t>::max() - base) {
+        if (delta > headroom) {
             return std::unexpected(Error{ErrorCode::corruption, "BIGINT column delta overflows", row});
         }
         ++present_count;
@@ -305,6 +404,16 @@ BigintBlockSelection BigintColumnBlockView::select_inclusive(std::int64_t lower,
                 matches &= std::to_integer<unsigned>(validity_[group]);
             }
             selection[row / 64] |= matches << (row % 64);
+        }
+    } else if (width_ == 2 || width_ == 4) {
+        auto selected =
+            select_subbyte_deltas(deltas_, rows_, width_, static_cast<std::uint8_t>(lower_delta),
+                                  static_cast<std::uint8_t>(std::min(upper_delta, greatest_delta_)));
+        if (selected) {
+            for (std::size_t byte = 0; byte < validity_.size(); byte += sizeof(std::uint64_t)) {
+                (*selected)[byte / sizeof(std::uint64_t)] &= read_word_prefix(validity_.subspan(byte));
+            }
+            return *selected;
         }
     }
     for (; row < rows_; ++row) {

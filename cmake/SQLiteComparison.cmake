@@ -68,4 +68,9 @@ if(BUILD_TESTING)
         --rows 129 --samples 1 --mode file --directory "${PROJECT_BINARY_DIR}" --workload point-update)
     set_tests_properties(sqlite_comparison_smoke sqlite_point_update_memory sqlite_point_update_file
         PROPERTIES LABELS "tooling;comparison" TIMEOUT 60)
+    if(GLIFISTORE_COVERAGE)
+        set_property(TEST sqlite_comparison_smoke sqlite_point_update_memory sqlite_point_update_file
+            APPEND PROPERTY ENVIRONMENT
+            "LLVM_PROFILE_FILE=${PROJECT_BINARY_DIR}/verification/coverage/raw/glifistore_sqlite_comparison/%p-%m.profraw")
+    endif()
 endif()

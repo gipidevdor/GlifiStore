@@ -200,39 +200,46 @@ ParallelExecutor::~ParallelExecutor() = default;
     if (invoke == nullptr) {
         return std::unexpected(Error{ErrorCode::invalid_argument, "parallel batch requires a callable"});
     }
-    Batch batch(count, context, invoke);
     const auto background_count = std::min(count - 1, impl_->workers.size());
-    std::size_t posted = 0;
-    for (; posted < background_count; ++posted) {
-        auto& worker = *impl_->workers[posted];
-        worker.done.store(false, std::memory_order_relaxed);
-        BatchJob job(&batch);
-        if (!worker.channel.try_push(std::move(job))) {
-            // No worker is notified until every admission succeeds, so cancellation runs no callbacks.
-            batch.cancelled.store(true, std::memory_order_release);
-            impl_->poisoned = true;
-            break;
+    try {
+        if (background_count == 0) {
+            for (std::size_t index = 0; index < count; ++index) {
+                invoke(context, index);
+            }
+            return {};
         }
-    }
-    for (std::size_t index = 0; index < posted; ++index) {
-        impl_->workers[index]->wake();
-    }
-    execute(batch);
-    for (std::size_t index = 0; index < posted; ++index) {
-        impl_->workers[index]->wait_done();
-        if (impl_->workers[index]->protocol_failed.load(std::memory_order_relaxed)) {
-            impl_->poisoned = true;
+
+        Batch batch(count, context, invoke);
+        std::size_t posted = 0;
+        for (; posted < background_count; ++posted) {
+            auto& worker = *impl_->workers[posted];
+            worker.done.store(false, std::memory_order_relaxed);
+            BatchJob job(&batch);
+            if (!worker.channel.try_push(std::move(job))) {
+                // No worker is notified until posting ends, so cancellation runs no callbacks.
+                batch.cancelled.store(true, std::memory_order_release);
+                impl_->poisoned = true;
+                break;
+            }
         }
-    }
-    // Acquiring all acknowledgements makes every callback and the sole exception writer quiescent.
-    if (batch.exception) {
-        try {
+        for (std::size_t index = 0; index < posted; ++index) {
+            impl_->workers[index]->wake();
+        }
+        execute(batch);
+        for (std::size_t index = 0; index < posted; ++index) {
+            impl_->workers[index]->wait_done();
+            if (impl_->workers[index]->protocol_failed.load(std::memory_order_relaxed)) {
+                impl_->poisoned = true;
+            }
+        }
+        // Acquiring all acknowledgements makes every callback and the sole exception writer quiescent.
+        if (batch.exception) {
             std::rethrow_exception(batch.exception);
-        } catch (const std::bad_alloc&) {
-            return std::unexpected(Error{ErrorCode::limit, "parallel callback exhausted memory"});
-        } catch (...) {
-            return std::unexpected(Error{ErrorCode::execution, "parallel callback failed"});
         }
+    } catch (const std::bad_alloc&) {
+        return std::unexpected(Error{ErrorCode::limit, "parallel callback exhausted memory"});
+    } catch (...) {
+        return std::unexpected(Error{ErrorCode::execution, "parallel callback failed"});
     }
     if (impl_->poisoned) {
         return std::unexpected(

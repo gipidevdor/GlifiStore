@@ -1,0 +1,14 @@
+Homebrew LLVM version 23.1.5
+  Optimized build.
+Scoped static analysis completed including both storage variants.
+Configured clang-tidy invocations: 47
+[0/2] Re-checking globbed directories...
+[1/8] Checking mandatory pinned native formatting
+-- Checked 129 native source files with clang-format 21.1.8 (check)
+[2/8] Building CXX object CMakeFiles/glifistore_storage.dir/src/platform/crc32c_shift.cpp.o
+[3/8] Building CXX object CMakeFiles/glifistore_fault_engine.dir/src/platform/crc32c_shift.cpp.o
+[4/8] Linking CXX static library libglifistore_storage.a
+[5/8] Linking CXX static library libglifistore_fault_engine.a
+[6/8] Linking CXX executable glifistore
+[7/8] Generating verification/cpp23-policy.stamp
+C++23 scoped policy passed: 99 owned source files

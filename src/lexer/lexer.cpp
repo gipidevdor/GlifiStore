@@ -1,4 +1,5 @@
 #include "lexer/sql_quote_scan.hpp"
+#include "lexer/sql_space_scan.hpp"
 #include "lexer/tokenize.hpp"
 
 #include <cctype>
@@ -29,8 +30,11 @@ template <bool kAccelerateQuotes>
             return std::unexpected(Error{ErrorCode::limit, "SQL exceeds token limit", cursor});
         }
         const char value = input[cursor];
-        if (std::isspace(static_cast<unsigned char>(value)) != 0) {
+        if (value == ' ' || std::isspace(static_cast<unsigned char>(value)) != 0) {
             ++cursor;
+            if (input.size() - cursor >= platform::kSqlSpaceVectorBytes && input[cursor] == ' ') {
+                cursor += platform::sql_ascii_space_prefix(input.substr(cursor));
+            }
             continue;
         }
         if (input.substr(cursor, 2) == "--") {
