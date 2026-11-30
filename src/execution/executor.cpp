@@ -1,8 +1,10 @@
 #include "catalog/paged_rows.hpp"
+#include "concurrency/work_ranges.hpp"
 #include "core/state.hpp"
 #include "glifistore/core/codec.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cassert>
 #include <cmath>
 #include <concepts>
@@ -102,6 +104,9 @@ const Table& find_table(const CatalogState& state, const std::string& name) {
 }
 
 void validate_value(const Value& value) {
+    if (value.valueless_by_exception()) {
+        fail("SQL value has no active alternative");
+    }
     if (const auto* text = std::get_if<std::string>(&value); text && text->size() > kMaxTextBytes) {
         fail("text exceeds 1 MiB limit", ErrorCode::limit);
     }
@@ -330,6 +335,7 @@ constexpr auto kNoRow = std::numeric_limits<std::size_t>::max();
 struct GroupRows {
     std::span<const std::size_t> members;
     std::size_t count;
+    DatabaseState* scan_workers = nullptr;
 
     [[nodiscard]] std::size_t row(std::size_t position) const noexcept {
         return members.empty() ? position : members[position];
@@ -423,6 +429,68 @@ Value evaluate(const sql::Expr& expression, const Evaluation& context) {
     return evaluate_node(node, context, 0);
 }
 
+template <typename Matches>
+    requires std::is_nothrow_invocable_r_v<bool, const Matches&, const Value&>
+std::size_t count_matching_rows(const InputRows& input, std::size_t column, WorkRange rows,
+                                const Matches& matches) noexcept {
+    const auto base_rows = input.base_size();
+    const auto base_end = std::min(rows.end, base_rows);
+    std::size_t count = 0;
+    if (rows.begin < base_end) {
+        const auto cells = std::span(input.base->columns[column]).subspan(rows.begin, base_end - rows.begin);
+        for (const auto& cell : cells) {
+            count += matches(cell);
+        }
+    }
+    const auto begin = std::max(rows.begin, base_rows) - base_rows;
+    const auto end = std::max(rows.end, base_rows) - base_rows;
+    if (input.delta) {
+        for (auto row = begin; row < end; ++row) {
+            count += matches((*input.delta)[row].values[column]);
+        }
+    } else {
+        for (const auto& row : input.materialized.subspan(begin, end - begin)) {
+            count += matches(row.values[column]);
+        }
+    }
+    return count;
+}
+
+template <typename Matches>
+    requires std::is_nothrow_invocable_r_v<bool, const Matches&, const Value&>
+std::size_t count_column(const InputRows& input, std::size_t column, WorkRange rows, DatabaseState* workers,
+                         const Matches& matches) {
+    constexpr std::size_t kTasksPerWorker = 4;
+    constexpr std::size_t kMaximumTasks = 64;
+    const auto scan = [&](WorkRange range) noexcept {
+        return count_matching_rows(input, column, range, matches);
+    };
+    const auto size = rows.end - rows.begin;
+    if (workers && workers->max_workers > 1 && size > 1 &&
+        size >= workers->parallel_thresholds.select_scan_min_rows) {
+        auto executor = acquire_executor(*workers);
+        if (executor) {
+            const WorkRanges ranges{
+                size, std::min({size, kMaximumTasks, kTasksPerWorker * (*executor)->worker_count()})};
+            std::array<std::size_t, kMaximumTasks> partials{};
+            auto completed = (*executor)->parallel_for(ranges.count, [&](std::size_t index) noexcept {
+                const auto [begin, end] = ranges.range(index);
+                partials[index] = scan({rows.begin + begin, rows.begin + end});
+            });
+            if (completed) {
+                const auto results = std::span(partials).first(ranges.count);
+                return std::accumulate(results.begin(), results.end(), std::size_t{0});
+            }
+            if (completed.error().code != ErrorCode::busy) {
+                throw ExecutionFailure{std::move(completed.error())};
+            }
+        } else if (executor.error().code != ErrorCode::busy && executor.error().code != ErrorCode::limit) {
+            throw ExecutionFailure{std::move(executor.error())};
+        }
+    }
+    return scan(rows);
+}
+
 std::int64_t count_contiguous_column(const sql::Expression& operand, const Evaluation& context) {
     constexpr std::size_t kWorkPerRow = 2;
     static_assert(kMaxRows <= std::numeric_limits<std::size_t>::max() / kWorkPerRow);
@@ -431,27 +499,11 @@ std::int64_t count_contiguous_column(const sql::Expression& operand, const Evalu
         consume_work(*context.work_budget, context.group->count * kWorkPerRow);
     }
     const auto column = find_column(*context.table, operand.name, context.column_bindings);
-    const auto& input = *context.rows;
-    // Choose the storage source outside each loop and add the NULL test as a value.
     const auto present = [](const Value& value) noexcept {
         return !std::holds_alternative<std::monostate>(value);
     };
-    std::int64_t count = 0;
-    if (input.base) {
-        for (const auto& value : std::span(input.base->columns[column]).first(input.base_size())) {
-            count += present(value);
-        }
-    }
-    if (input.delta) {
-        for (const auto& row : input.delta->view()) {
-            count += present(row.values[column]);
-        }
-    } else {
-        for (const auto& row : input.materialized) {
-            count += present(row.values[column]);
-        }
-    }
-    return count;
+    return static_cast<std::int64_t>(
+        count_column(*context.rows, column, {0, context.group->count}, context.group->scan_workers, present));
 }
 
 Value evaluate_node(const sql::Expression& node, const Evaluation& context, std::size_t depth) {
@@ -722,29 +774,6 @@ bool excludes_base(const BigintColumnBounds& bounds, const BoundBigintWhere& whe
     std::unreachable();
 }
 
-template <typename Matches>
-    requires std::predicate<Matches&, const Value&> &&
-             std::is_nothrow_invocable_r_v<bool, Matches&, const Value&>
-std::size_t count_matching_rows(const InputRows& input, std::size_t column, bool include_base,
-                                Matches matches) noexcept {
-    std::size_t count = 0;
-    if (include_base && input.base) {
-        for (const auto& cell : std::span(input.base->columns[column]).first(input.base_size())) {
-            count += matches(cell);
-        }
-    }
-    if (input.delta) {
-        for (const auto& row : input.delta->view()) {
-            count += matches(row.values[column]);
-        }
-    } else {
-        for (const auto& row : input.materialized) {
-            count += matches(row.values[column]);
-        }
-    }
-    return count;
-}
-
 template <typename Scan, typename NoMatch>
     requires std::invocable<Scan&, bool (*)(const Value&) noexcept> && std::invocable<NoMatch&>
 decltype(auto) with_bigint_matcher(const BoundBigintWhere& where, Scan&& scan, NoMatch&& no_match) {
@@ -777,13 +806,10 @@ decltype(auto) with_bigint_matcher(const BoundBigintWhere& where, Scan&& scan, N
     std::unreachable();
 }
 
-std::size_t count_filtered_bigints(const InputRows& input, const BoundBigintWhere& where,
-                                   bool include_base) noexcept {
+std::size_t count_filtered_bigints(const InputRows& input, const BoundBigintWhere& where, WorkRange rows,
+                                   DatabaseState* workers) {
     return with_bigint_matcher(
-        where,
-        [&]<std::predicate<const Value&> Matches>(const Matches& matches) noexcept {
-            return count_matching_rows(input, where.column, include_base, matches);
-        },
+        where, [&](const auto& matches) { return count_column(input, where.column, rows, workers, matches); },
         []() noexcept { return std::size_t{0}; });
 }
 
@@ -967,23 +993,25 @@ void copy_base_row(Row& row, const ColumnSegment& base, std::size_t index) {
 
 [[nodiscard]] Result<std::optional<std::vector<Row>>> materialize_select(const Table& table,
                                                                          DatabaseState& workers) {
-    constexpr std::size_t kMinimumBaseRows = 256;
-    constexpr std::size_t kMinimumBaseCells = 4096;
     constexpr std::size_t kTasksPerWorker = 4;
     const auto& base = *table.base;
-    if (workers.max_workers <= 1 || base.row_count < kMinimumBaseRows) {
+    const auto& thresholds = workers.parallel_thresholds;
+    if (workers.max_workers <= 1 || base.row_count < thresholds.select_materialization_min_rows) {
         return std::nullopt;
     }
     const auto cells = core::checked_multiply(base.row_count, base.columns.size());
     if (!cells) {
         return std::unexpected(cells.error());
     }
-    if (*cells < kMinimumBaseCells) {
+    if (*cells < thresholds.select_materialization_min_cells) {
         return std::nullopt;
     }
     const auto row_count = core::checked_add(base.row_count, table.delta.size());
     if (!row_count) {
         return std::unexpected(row_count.error());
+    }
+    if (*row_count < 2) {
+        return std::nullopt;
     }
     auto acquired = acquire_executor(workers);
     if (!acquired) {
@@ -995,13 +1023,10 @@ void copy_base_row(Row& row, const ColumnSegment& base, std::size_t index) {
     auto& executor = **acquired;
     try {
         std::vector<Row> rows(*row_count);
-        const auto tasks = kTasksPerWorker * executor.worker_count();
-        const auto rows_per_task = rows.size() / tasks;
-        const auto larger_tasks = rows.size() % tasks;
+        const WorkRanges ranges{rows.size(),
+                                std::min(rows.size(), kTasksPerWorker * executor.worker_count())};
         const auto fill_block = [&](std::size_t task) {
-            // Distribute remainder rows to the first tasks. Every endpoint is within rows.size().
-            const auto begin = task * rows_per_task + std::min(task, larger_tasks);
-            const auto end = begin + rows_per_task + (task < larger_tasks ? 1U : 0U);
+            const auto [begin, end] = ranges.range(task);
             for (auto index = begin; index < end; ++index) {
                 if (index < base.row_count) {
                     copy_base_row(rows[index], base, index);
@@ -1010,7 +1035,7 @@ void copy_base_row(Row& row, const ColumnSegment& base, std::size_t index) {
                 }
             }
         };
-        auto copied = executor.parallel_for(tasks, fill_block);
+        auto copied = executor.parallel_for(ranges.count, fill_block);
         if (!copied) {
             // Busy arrives before callbacks, so the caller can borrow the original input.
             if (copied.error().code == ErrorCode::busy) {
@@ -1048,8 +1073,9 @@ try_paged_point(const PagedSelectSource& source, const Table& table, std::int64_
 }
 
 QueryResult select(const sql::Select& statement, const Table& table, std::span<const Value> parameters,
-                   std::size_t& parameter_count, DatabaseState* workers = nullptr,
-                   std::optional<PagedSelectSource> paged = std::nullopt) {
+                   std::size_t& parameter_count, DatabaseState* materialization_workers = nullptr,
+                   std::optional<PagedSelectSource> paged = std::nullopt,
+                   DatabaseState* scan_workers = nullptr) {
     using Kind = sql::Expression::Kind;
     std::size_t projection_count = 0;
     bool oversized = false;
@@ -1153,10 +1179,30 @@ QueryResult select(const sql::Select& statement, const Table& table, std::span<c
     if (remaining == std::uint64_t{0}) {
         return result;
     }
+    const bool ordinary_rows = !aggregates && group_indices.empty();
+    const auto& first_projection = *statement.projections.front();
+    const bool filtered_count = statement.where && group_indices.empty() && projections.size() == 1 &&
+                                first_projection.kind == Kind::call && first_projection.name == "count" &&
+                                first_projection.children[0]->kind == Kind::star;
+    const bool direct_counts = scan_workers && aggregates && !statement.where && group_indices.empty() &&
+                               std::ranges::all_of(statement.projections, [](const auto& projection) {
+                                   if (projection->kind != Kind::call || projection->name != "count") {
+                                       return false;
+                                   }
+                                   const auto kind = projection->children[0]->kind;
+                                   return kind == Kind::column || kind == Kind::star;
+                               });
+    const bool materialize = materialization_workers && !direct_counts;
+    const bool has_bounds = table.base && !table.base->bigint_bounds.empty();
+    const auto bigint_where =
+        (ordinary_rows && statement.where) || filtered_count || (!materialize && has_bounds)
+            ? bind_bigint_where(table, statement.where, parameters, bindings)
+            : std::nullopt;
+    const bool materialize_input = materialize && !(scan_workers && filtered_count && bigint_where);
     std::vector<Row> materialized;
     InputRows input{table.base.get(), table.delta};
-    if (table.base && workers) {
-        auto copied = materialize_select(table, *workers);
+    if (table.base && materialize_input) {
+        auto copied = materialize_select(table, *materialization_workers);
         if (!copied) {
             throw ExecutionFailure{std::move(copied.error())};
         }
@@ -1169,18 +1215,9 @@ QueryResult select(const sql::Select& statement, const Table& table, std::span<c
     if (!row_count) {
         throw ExecutionFailure{row_count.error()};
     }
-    const bool ordinary_rows = !aggregates && group_indices.empty();
-    const auto& first_projection = *statement.projections.front();
-    const bool filtered_count = statement.where && group_indices.empty() && projections.size() == 1 &&
-                                first_projection.kind == Kind::call && first_projection.name == "count" &&
-                                first_projection.children[0]->kind == Kind::star;
-    const auto* base_bounds =
-        !workers && table.base && !table.base->bigint_bounds.empty() ? &table.base->bigint_bounds : nullptr;
-    const auto bigint_where = (ordinary_rows && statement.where) || filtered_count || base_bounds
-                                  ? bind_bigint_where(table, statement.where, parameters, bindings)
-                                  : std::nullopt;
     std::size_t first_row = 0;
-    if (base_bounds && bigint_where && excludes_base((*base_bounds)[bigint_where->column], *bigint_where)) {
+    if (!materialize_input && has_bounds && bigint_where &&
+        excludes_base(table.base->bigint_bounds[bigint_where->column], *bigint_where)) {
         first_row = input.base_size();
         const auto omitted_work = core::checked_multiply(first_row, bigint_where->work());
         if (!omitted_work) {
@@ -1282,10 +1319,11 @@ QueryResult select(const sql::Select& statement, const Table& table, std::span<c
         }
         consume_work(work_budget, *predicate_work);
         // This exact COUNT(*) projection consumes cardinality without visiting member ordinals.
-        const GroupRows group{{}, count_filtered_bigints(input, *bigint_where, first_row == 0)};
+        const GroupRows group{
+            {}, count_filtered_bigints(input, *bigint_where, {first_row, *row_count}, scan_workers)};
         append(Evaluation{&table, &input, parameters, &group, &work_budget, kNoRow, bindings});
     } else if (group_indices.empty() && !statement.where) {
-        const GroupRows group{{}, *row_count};
+        const GroupRows group{{}, *row_count, direct_counts ? scan_workers : nullptr};
         append(Evaluation{&table, &input, parameters, &group, &work_budget, *row_count == 0 ? kNoRow : 0,
                           bindings});
     } else {
@@ -1380,8 +1418,13 @@ void evaluate_insert_rows(const sql::Insert& statement, const Table& table, std:
         }
     }
     const auto previous_rows = table.delta.size() + (table.base ? table.base->row_count : 0);
-    if (statement.rows.size() > kMaxRows - previous_rows) {
+    if (previous_rows > kMaxRows || statement.rows.size() > kMaxRows - previous_rows) {
         fail("table exceeds row limit", ErrorCode::limit);
+    }
+    // The admitted schema has positive width, including for a sparse INSERT.
+    const auto cell_row_limit = kMaxCells / table.columns.size();
+    if (previous_rows > cell_row_limit || statement.rows.size() > cell_row_limit - previous_rows) {
+        fail("table exceeds row or cell limit", ErrorCode::limit);
     }
     for (const auto& source : statement.rows) {
         if (source.size() != indices.size()) {
@@ -1428,6 +1471,7 @@ QueryResult update(const sql::Update& statement, Table& table, std::span<const V
     const bool has_base = static_cast<bool>(table.base);
     auto materialized = has_base ? materialize(table) : std::vector<Row>{};
     QueryResult result;
+    auto replacement_text_budget = kMaxSnapshotBytes;
     {
         const auto input = has_base ? InputRows{nullptr, materialized} : InputRows{nullptr, table.delta};
         std::vector<Value> prepared;
@@ -1442,8 +1486,16 @@ QueryResult update(const sql::Update& statement, Table& table, std::span<const V
             // Own every RHS value before detaching the selected block or changing any cell.
             prepared.clear();
             for (std::size_t index = 0; index < indices.size(); ++index) {
-                prepared.push_back(coerce(evaluate(statement.assignments[index].value, context),
-                                          table.columns[indices[index]]));
+                auto value = coerce(evaluate(statement.assignments[index].value, context),
+                                    table.columns[indices[index]]);
+                if (const auto* text = std::get_if<std::string>(&value)) {
+                    // This target cell retains these bytes until final catalog validation.
+                    if (text->size() > replacement_text_budget) {
+                        fail("catalog snapshot exceeds 64 MiB limit", ErrorCode::limit);
+                    }
+                    replacement_text_budget -= text->size();
+                }
+                prepared.push_back(std::move(value));
             }
             auto& row = has_base ? materialized[ordinal] : table.delta.mutable_at(ordinal);
             for (std::size_t index = 0; index < indices.size(); ++index) {
@@ -1531,8 +1583,9 @@ std::vector<Row> materialize(const Table& table) {
 }
 
 [[nodiscard]] Result<QueryResult> run_select(const CatalogState& state, const sql::Select& statement,
-                                             std::span<const Value> parameters, DatabaseState* workers,
-                                             DatabaseState* paged_source) {
+                                             std::span<const Value> parameters,
+                                             DatabaseState* materialization_workers,
+                                             DatabaseState* paged_source, DatabaseState* scan_workers) {
     try {
         for (const auto& parameter : parameters) {
             validate_value(parameter);
@@ -1541,7 +1594,7 @@ std::vector<Row> materialize(const Table& table) {
         const auto paged =
             paged_source ? std::optional{PagedSelectSource{state, *paged_source}} : std::nullopt;
         auto result = select(statement, find_table(state, statement.table), parameters, parameter_count,
-                             workers, paged);
+                             materialization_workers, paged, scan_workers);
         if (parameter_count != parameters.size()) {
             fail("SQL parameter count mismatch");
         }

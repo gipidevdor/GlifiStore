@@ -12,6 +12,7 @@ namespace glifistore {
 namespace {
 
 constexpr std::uint64_t kMaximumCoefficient = 999999999999999999;
+static_assert(kMaximumCoefficient % 10 == 9);
 constexpr auto kDecimalPowers = [] {
     std::array<std::int64_t, 19> powers{};
     powers.front() = 1;
@@ -105,7 +106,7 @@ Decimal::Decimal(std::int64_t coefficient, std::uint8_t scale) : coefficient_(co
             return std::unexpected(Error{ErrorCode::invalid_argument, "invalid DECIMAL character", offset});
         }
         const auto digit = static_cast<std::uint64_t>(value - '0');
-        if (coefficient > (kMaximumCoefficient - digit) / 10) {
+        if (coefficient > kMaximumCoefficient / 10) {
             return std::unexpected(Error{ErrorCode::limit, "DECIMAL exceeds 18 coefficient digits"});
         }
         coefficient = coefficient * 10 + digit;

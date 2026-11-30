@@ -126,3 +126,8 @@ across backend order and cannot establish each backend's independent peak. Small
 sample counts support descriptive observations, not confidence intervals, p95,
 steady-state throughput, all workloads, arbitrary database sizes or release gates.
 Its capacity targets remain planned until their separate acceptance evidence exists.
+
+The latest native rerun repeats the seven published fixtures, including the
+experimental paged point update, on the identified Apple M4 source revision.
+The record includes phase medians, raw paired observations and exact build
+commands. [Native comparison rerun](../../engineering/evidence/native-reference-recheck-local-2026-11-30/README.md)

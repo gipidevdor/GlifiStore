@@ -245,6 +245,33 @@ mask words. Retain matched native Release timings for the routed shapes
 and short scalar controls before default admission.
 [Native results](../../../engineering/evidence/native-crc32c-local-2026-11-30/hardware-expansion.md)
 
+## Selection from packed three-, five- and six-bit deltas
+
+Status [I] implemented refinement of checked partial selection on little-endian
+macOS arm64 with NEON. Empty and full results and the signed-to-delta bound
+checks precede admission. The admitted small unsigned interval defines the
+same reference selection as the scalar row comparison.
+
+| State and event | Guard and action | Outcome |
+| --- | --- | --- |
+| `Checked`, split-byte selection | A partial range, at least sixteen rows and width three, five or six admit the specialized kernel. Clamp the upper bound to the greatest checked delta. | Bounds are representable as byte values. Shorter blocks and other targets continue through scalar selection. |
+| `Selecting`, complete group | At least sixteen rows remain. Read the exact six-, ten- or twelve-byte extent into the low byte lanes of a zero-filled register. Gather the two byte lanes for each field using fixed index patterns, shift them in opposite directions and mask to the width. Compare unsigned delta lanes and compact match bits into the output word. | One sixteen-bit mask in logical order, with no row-dependent branch. |
+| `Selecting`, tail | Decode only the containing byte, plus the following byte when the admitted field crosses the boundary. Compare the exact field and insert only its ordinal bit. Mask every output word with validity when present. | The original four-word result and cleared inactive tail bits. |
+
+Group starts occur at byte boundaries and at multiples of sixteen ordinals,
+so no complete sixteen-bit mask crosses a result word. Lane `i` starts
+at bit `i * width`. Its low byte is shifted right by that bit offset
+modulo eight. Its next byte is shifted left by the complementary distance.
+The low-width mask leaves precisely the two pieces of the field. The
+unused next byte after the final group field is zero-filled. A tail field
+crosses only when the exact checked input includes its following byte.
+No new ownership, memory mutation, allocation or outcome enters the path.
+
+Verify every valid interval under signed rank mapping with dense and nullable
+fixtures. Check vector and ordinal-word boundaries, unaligned exact ends and
+other-width controls. Retain matched native Release timings before admission.
+[Native results](../../../engineering/evidence/native-darwin-audit-local-2026-11-30/README.md)
+
 ## Refinement witnesses
 
 - Exact byte golden for a mixed signed/NULL block and canonical re-encoding.

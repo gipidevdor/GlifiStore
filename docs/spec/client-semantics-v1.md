@@ -28,6 +28,13 @@ indeterminate outcomes. A conflict means the optimistic write snapshot cannot be
 committed. An indeterminate persistence error requires reopen/reconciliation; retry
 must not assume the first commit rolled back.
 
+A mutation may return `limit` as soon as the remaining statement cannot fit the
+admitted catalog. An INSERT checks its target cell count after column and row
+admission and before allocating its VALUES rows. An UPDATE checks the bytes of
+retained TEXT replacements in evaluation order and stops when those bytes alone
+exceed the snapshot limit. Rejection preserves preceding successful statements.
+[Mutation staging model](models/borrowed-select-input.md#private-mutation-staging-bounds-i)
+
 A database file has a single live owning handle/process through the storage lock.
 Applications needing concurrent work share one open database and use distinct
 transactions. Transactions themselves are thread-confined unless documented otherwise.
@@ -64,6 +71,10 @@ bounded scan. A binding error leaves the statement unapplied.
 For a typed argument convertible to `std::string_view`, the variadic adapter
 uses that view as TEXT. String lvalues are checked before copying and string
 rvalues can transfer their storage after checking the byte limit.
+
+SQL parameter validation returns `invalid_argument` if a caller-supplied
+`Value` has no active alternative after an exception. An active `monostate`
+represents SQL NULL.
 Allocation failure during variadic binding returns `limit`. Another exception
 from a user conversion returns `execution` before the statement runs. Earlier
 arguments passed by move can already have transferred their storage.
@@ -127,8 +138,8 @@ The default zero selects at most eight participants from the reported hardware
 concurrency, with a minimum of one; one is serial, and explicit bounds two through
 sixteen are accepted. A greater value returns `invalid_argument`.
 
-Explicit consolidation builds independent columns. Two options, both disabled
-by default, extend the same lazy per-database executor to other work:
+Explicit consolidation builds independent columns. The following options are
+disabled by default and use the same lazy per-database executor:
 
 - `enable_parallel_queries` copies ranges of consolidated SELECT input into
   owned rows. The caller evaluates predicates, aggregates, ordering and paging
@@ -136,6 +147,26 @@ by default, extend the same lazy per-database executor to other work:
 - `enable_catalog_wide_consolidation` runs eligible `(table, column)` tasks in
   one explicit consolidation batch, including tasks from one-column tables.
   One commit publishes the finished candidate catalog.
+- `enable_parallel_select_scans` counts matches for a bound BIGINT comparison
+  or NULL test in `COUNT(*)`, and counts present values for direct ungrouped,
+  unfiltered `COUNT(column)` projections. These scans borrow their original rows.
+- `enable_parallel_consolidation_ranges` splits tall columns into disjoint row
+  ranges when there are spare worker slots, including on one-column tables.
+- `enable_parallel_snapshot_pages` compares old and new logical pages before
+  a full file commit. The caller collects changed pages in ascending order and
+  performs the existing persistence sequence.
+
+`parallel_thresholds` accepts positive minimum workload sizes at open. Zero
+returns `invalid_argument`.
+
+| Field | Default | Unit |
+| --- | ---: | --- |
+| `select_materialization_min_rows` | 256 | Rows in the consolidated base |
+| `select_materialization_min_cells` | 4,096 | Cells in the consolidated base |
+| `select_scan_min_rows` | 8,192 | Rows requiring comparison or a NULL test |
+| `consolidation_min_rows` | 256 | Rows for per-table consolidation, or rows per job when splitting a column |
+| `catalog_consolidation_min_cells` | 512 | Cells across eligible tables |
+| `snapshot_min_shared_pages` | 256 | Logical pages shared by the old and new extents |
 
 Set `max_workers = 1` to use serial execution. A busy pool admits no callbacks
 for the rejected batch, and that operation continues on its caller thread.
@@ -146,8 +177,9 @@ admission, ownership and failure contracts.
 ```cpp
 const glifistore::DatabaseOptions options{
     .max_workers = 4,
-    .enable_parallel_queries = true,
-    .enable_catalog_wide_consolidation = true,
+    .enable_parallel_select_scans = true,
+    .enable_parallel_consolidation_ranges = true,
+    .parallel_thresholds = {.select_scan_min_rows = 16384},
 };
 auto database = glifistore::Database::open(":memory:", options);
 ```

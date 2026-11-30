@@ -74,8 +74,8 @@ Orthogonal modes are:
 | Persistence | `Memory` or `File`, fixed by `open` | Exact path `:memory:` selects an independent memory database; other nonempty paths delegate to snapshot storage |
 | Requested participants | `0..16`, fixed by options | Zero is an initial selection policy, not a dynamic workload controller |
 | Resolved participants `w` | `1..16`, fixed after open | Zero resolves to `clamp(hardware_concurrency(), 1, 8)`; explicit `1..16` is retained |
-| Executor presence | Absent or owned executor | Created lazily for eligible consolidation or opt-in SELECT input materialization |
-| Optional batch schedules | Two independent flags, fixed by `open` | Enable SELECT materialization or catalog-wide explicit consolidation. Both use the single executor and retain the existing transaction authority. |
+| Executor presence | Absent or owned executor | Created lazily for eligible consolidation, SELECT work or snapshot page discovery |
+| Optional batch schedules | Independent flags and positive thresholds, fixed by `open` | SELECT materialization and counts, catalog-wide scheduling, consolidation ranges and snapshot page discovery share one executor and transaction authority. |
 
 The `.gsdb` suffix is a filename convention, not a state discriminator or a
 substitute for storage-format validation.
@@ -84,7 +84,7 @@ substitute for storage-format validation.
 
 | Source/event | Guard | Action and output | Destination |
 | --- | --- | --- | --- |
-| `Opening / open` | Empty path or requested participants greater than 16 | Return `err(invalid_argument)`; no handle | `NoHandle` |
+| `Opening / open` | Empty path, requested participants greater than 16, or a zero parallel threshold | Return `err(invalid_argument)` and no handle | `NoHandle` |
 | `Opening / native capability check` | Publication or health metadata atomics fail the required native lock-free check | Return `err(unsupported)` | `NoHandle` |
 | `Opening / load` | File mode | Open/read storage, decode nonempty catalog and match catalog/storage generations; propagate storage/decode error, or `corruption` for a mismatch/missing nonzero-generation payload | Continue initialization, or `NoHandle` |
 | `Opening / initial publication` | Valid initial catalog and checked prepared node | Publish the initial catalog, retain authority and return `ok(Database)` | `Bound`, authority `Healthy` |
@@ -496,7 +496,7 @@ Creation starts in `Empty`. Transient private layout states are `Materializing`,
 | INSERT | Append checked rows to delta and validate the combined base and delta through borrowed rows before installing the candidate |
 | UPDATE | Detach affected [delta blocks](delta-row-ownership.md) for a row-only table or materialize a table with a base. Evaluate assignments against each original row and stage the coerced values before replacing its cells. Install the validated delta according to the [mutation ownership model](borrowed-select-input.md#private-mutation-input-i) |
 | DELETE | Borrow base and delta for predicate evaluation, copy surviving rows in order, then install the private row delta. A delta-only zero-match delete retains its existing row owner and write observation. |
-| SELECT | Borrow the checked base and delta through logical ordinals. Explicit eligible parallel mode can materialize local rows. Returned values own storage. |
+| SELECT | Borrow the checked base and delta through logical ordinals. Eligible opt-ins materialize rows or count matching cells across separate ranges. Returned values own storage. |
 | Consolidate with ROW intent or empty delta | Skip that table |
 | Consolidate eligible non-ROW table | Build a new private column segment from existing base rows followed by delta rows, then install it and clear delta |
 
@@ -508,12 +508,13 @@ are non-null and unique over base plus delta. Persisted/validated real values mu
 be finite. These are acceptance conditions, not assumptions about arbitrary
 user-constructed `Value`, `Row` or internal structs before validation.
 
-Consolidation starts from a private copy of a pinned catalog. The default schedule
-uses a parallel batch for a table when `w > 1`, the table has multiple columns and
-it has at least 256 combined rows. The [catalog-wide model](catalog-wide-consolidation.md)
-covers the opt-in shared batch. Eligible work lazily creates the executor, and
-factory errors propagate. Executor admission `busy` falls back to serial because
-that outcome precedes every callback. A closed executor returns `closed`.
+Consolidation starts from a private copy of a pinned catalog. By default it
+uses a parallel batch for a table when `w > 1`, the table has multiple columns
+and it meets the configured combined row threshold, 256 by default. The
+[catalog-wide model](catalog-wide-consolidation.md) and [range model](parallel-consolidation-ranges.md)
+specify the additional opt-ins and their error outcomes. Eligible work lazily
+creates the executor. Executor admission `busy` falls back to serial because
+that outcome precedes every callback.
 
 Each column job copies its base values and the corresponding immutable delta
 values into its own output. Shapes remain stable through the join.
@@ -548,6 +549,14 @@ string or bool. It has a finite alternative tag and a data domain, not a protoco
 state machine requiring an error result for every observation. SQL type validation
 occurs at the accepting component boundary; constructing a public variant by
 itself does not enforce catalog validity.
+
+A caller can leave the public variant without an active alternative after a
+throwing alternative construction. Parameter validation rejects this state with
+`invalid_argument` at the argument's existing validation point. Caller ownership,
+SQL parsing order and transaction observation are as specified in section 3.
+The rejection installs no statement candidate. SQL NULL continues to be the
+active `monostate` alternative. Native verification compares direct and explicit
+SQL calls and confirms the rejection preserves preceding private changes.
 
 `Row` owns its vector of Values. A `QueryResult` owns column names, rows and its
 affected-row count, independently of transaction/database/source-text lifetime.

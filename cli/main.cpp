@@ -1,13 +1,17 @@
 #include "glifistore/database.hpp"
 
+#include <array>
+#include <charconv>
 #include <cstddef>
 #include <cstdio>
 #include <exception>
 #include <iostream>
 #include <limits>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <type_traits>
 #include <utility>
 #include <variant>
@@ -83,6 +87,15 @@ void print(const glifistore::Value& value) {
                 std::cout << "NULL";
             } else if constexpr (std::is_same_v<T, bool>) {
                 std::cout << (item ? "TRUE" : "FALSE");
+            } else if constexpr (std::is_same_v<T, double>) {
+                // Room for the round-trip digits, signs, radix point and exponent of a DOUBLE.
+                std::array<char, std::numeric_limits<double>::max_digits10 + 16> text;
+                const auto [end, error] =
+                    std::to_chars(text.data(), text.data() + text.size(), item, std::chars_format::general);
+                if (error != std::errc{}) {
+                    throw std::runtime_error("could not format DOUBLE output");
+                }
+                std::cout.write(text.data(), end - text.data());
             } else {
                 std::cout << item;
             }

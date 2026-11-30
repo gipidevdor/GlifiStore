@@ -32,6 +32,16 @@ void decimals() {
     require(maximum.coefficient() == 999999999999999999 && maximum.scale() == 0, "18-digit coefficient");
     require(take(Decimal::parse("-999999999999999999")).coefficient() == -999999999999999999,
             "negative coefficient");
+    for (std::int64_t digit = 0; digit < 10; ++digit) {
+        constexpr std::int64_t kCoefficientAtPrefixLimit = 999999999999999990;
+        const auto suffix = static_cast<char>('0' + digit);
+        const auto value = take(Decimal::parse(std::string{"99999999999999999."} + suffix));
+        require(value.coefficient() == kCoefficientAtPrefixLimit + digit && value.scale() == 1,
+                "every last digit is admitted at the maximum coefficient prefix");
+        const auto exceeded = Decimal::parse(std::string{"999999999999999999."} + suffix);
+        require(!exceeded && exceeded.error().code == glifistore::ErrorCode::limit,
+                "every last digit is rejected above the coefficient prefix limit");
+    }
     require(take(Decimal::parse("0.000000000000000001")).scale() == 18, "18-digit fraction");
     require(take(Decimal::parse("001.20")).to_string() == "1.20", "scale preservation");
     require(take(Decimal::parse("-0.000")).to_string() == "0.000", "signed zero canonicalization");

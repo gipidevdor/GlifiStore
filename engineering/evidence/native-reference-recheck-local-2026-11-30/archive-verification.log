@@ -1,0 +1,6 @@
+Verified 101 source and configuration paths against measured 6b60cf52dea28c5f0b128440863ba8fa62e6517a.
+Archived matching benchmark artifacts at immutable 6b60cf52dea28c5f0b128440863ba8fa62e6517a:
+166846 bytes 3eb671bed22187b782b2b8146a5ee54f944983764fab670160f963844c189fed engineering/evidence/native-audit-cycle-local-2026-11-30/column-dense-paired.csv
+23972 bytes d2c474593a1460fff49f4a888f3559896961186ef8cae99a875de1c5d19d510d engineering/evidence/native-audit-cycle-local-2026-11-30/dense-recovery-paired.csv
+1210 bytes 05fcb5c017c3b84ea63d183c6d658661d147b36707c43667428219870d3382a3 engineering/evidence/native-audit-cycle-local-2026-11-30/dense-recovery-summary.txt
+3635 bytes 8ce25055332783b75351ed678136ebeb61775b650a1767831343f735ccf2b93b engineering/evidence/native-audit-cycle-local-2026-11-30/parallel-serial-paired.csv

@@ -25,7 +25,7 @@ All dense cases in the table favored the selected route in 11 pairs.
 With mostly NULL values, the 17-row four-bit control added 3.54 ns and
 the 256-row control fell from 223.82 to 21.54 ns. Seven- and eight-bit
 controls also ran. The scope is filtering a checked standalone column block.
-[Paired observations](subbyte-selection-paired.csv) · [Reproduction](subbyte-selection-reproduction.txt) ·
+[Paired observations](https://github.com/gipidevdor/GlifiStore/blob/6b60cf52dea28c5f0b128440863ba8fa62e6517a/engineering/evidence/native-crc32c-local-2026-11-30/subbyte-selection-paired.csv) · [Reproduction](subbyte-selection-reproduction.txt) ·
 [Assembly](subbyte-selection-assembly.txt)
 
 ## SQL tokenization
@@ -42,7 +42,7 @@ and exact kind, byte-offset and spelling verification.
 | Statement with a 4 KiB space run | 4.317 µs | 0.542 µs |
 
 All three won every matched pair. The compact and point-statement controls
-were near parity. [Paired observations](lexer-whitespace-paired.csv) ·
+were near parity. [Paired observations](https://github.com/gipidevdor/GlifiStore/blob/6b60cf52dea28c5f0b128440863ba8fa62e6517a/engineering/evidence/native-crc32c-local-2026-11-30/lexer-whitespace-paired.csv) ·
 [Reproduction and assembly](lexer-whitespace-reproduction.txt)
 
 ## Hardware selection controls

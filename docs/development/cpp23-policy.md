@@ -137,6 +137,7 @@ The C++23 executable `glifistore_cpp23_policy` supplements those compiler checks
 ```sh
 build/glifistore_cpp23_policy --self-test
 build/glifistore_cpp23_policy "$PWD"
+build/glifistore_cpp23_policy --jobs 4 "$PWD"
 ctest --test-dir build --output-on-failure --no-tests=error --timeout 60
 scripts/dev.sh format
 scripts/dev.sh format-check
@@ -147,6 +148,10 @@ under `include/`, `src/`, `tools/`, `cli/`, `examples/` and `benchmarks/`. It ex
 build trees, dependencies and tests. Each source is bounded to 8 MiB and the
 inventory to 10,000 files. Paths and diagnostics are sorted; there is no network
 access, download, timestamp or external analyzer dependency.
+
+`--jobs N` selects one through four participants including the caller. Workers
+inspect independent source files, and the caller reports results in the same
+order as a serial check. The default and the CMake gate each use one participant.
 
 Its comment/string-aware token scan enforces this precise subset:
 

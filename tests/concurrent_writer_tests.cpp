@@ -262,6 +262,53 @@ void parameter_conversion_failures() {
             "only the successful statement reaches publication");
 }
 
+void valueless_parameter_admission() {
+    using namespace glifistore;
+
+    struct FailingText {
+        operator std::string() const {
+            throw std::runtime_error("intentional variant construction failure");
+        }
+    };
+
+    std::array<Value, 1> parameters{true};
+    try {
+        parameters.front().emplace<std::string>(FailingText{});
+    } catch (const std::runtime_error&) {
+    }
+    require(parameters.front().valueless_by_exception(), "the native fixture has no active alternative");
+
+    auto database = take(Database::open(":memory:"));
+    take(database.execute("CREATE TABLE untyped_arguments (id BIGINT, value TEXT)"));
+    take(database.execute("INSERT INTO untyped_arguments VALUES (1, 'published')"));
+    constexpr auto select = "SELECT ? FROM untyped_arguments";
+    for (const auto& result :
+         {database.query(select, parameters), database.execute(select, parameters.front())}) {
+        rejects(result, ErrorCode::invalid_argument, "public read rejects an untyped parameter");
+        require(result.error().message == "SQL value has no active alternative",
+                "the validation boundary supplies the checked diagnostic");
+    }
+    rejects(database.query("SELECT", parameters), ErrorCode::syntax,
+            "syntactically invalid SQL is rejected before parameter validation");
+
+    auto transaction = take(database.begin_transaction());
+    take(transaction.execute("INSERT INTO untyped_arguments VALUES (2, 'private')"));
+    rejects(transaction.query(select, parameters), ErrorCode::invalid_argument,
+            "explicit reads use the same value validation");
+    rejects(transaction.execute("INSERT INTO untyped_arguments VALUES (3, ?)", parameters),
+            ErrorCode::invalid_argument, "the typed append continuation also rejects an untyped parameter");
+    require(scalar(transaction, "SELECT COUNT(*) FROM untyped_arguments") == 2 &&
+                scalar(database, "SELECT COUNT(*) FROM untyped_arguments") == 1,
+            "a rejected read or write preserves earlier private changes");
+    success(transaction.commit());
+    require(parameters.front().valueless_by_exception(), "validation preserves the borrowed parameter");
+    const std::array<Value, 1> sql_null{std::monostate{}};
+    const auto result = take(database.query(select, sql_null));
+    require(result.rows.size() == 2 && std::holds_alternative<std::monostate>(result.rows[0].values[0]) &&
+                std::holds_alternative<std::monostate>(result.rows[1].values[0]),
+            "an active NULL alternative is successful on both rows");
+}
+
 void one_shot_read_admission(const Scratch& scratch) {
     using namespace glifistore;
     const auto path = scratch.directory / "one-shot-reads.gsdb";
@@ -663,6 +710,37 @@ void consolidation_dependencies() {
     success(creator.commit());
 }
 
+void no_op_consolidation(const Scratch& scratch) {
+    using namespace glifistore;
+    for (const bool catalog_wide : {false, true}) {
+        const auto path = scratch.directory / (catalog_wide ? "compact-wide.gsdb" : "compact-table.gsdb");
+        {
+            auto database = take(Database::open(
+                path, DatabaseOptions{.max_workers = 4, .enable_catalog_wide_consolidation = catalog_wide}));
+            take(database.execute("CREATE TABLE retained_rows (value BIGINT) STORAGE ROW"));
+            take(database.execute("INSERT INTO retained_rows VALUES (10)"));
+            success(database.consolidate());
+            take(database.execute("CREATE TABLE retained_columns (value BIGINT) STORAGE COLUMN"));
+            take(database.execute("INSERT INTO retained_columns VALUES (20)"));
+            success(database.consolidate());
+
+            auto reader = take(database.begin_transaction());
+            auto writer = take(database.begin_transaction());
+            take(writer.execute("UPDATE retained_rows SET value = 11"));
+            success(database.consolidate());
+            success(writer.commit());
+            success(database.consolidate());
+            require(scalar(reader, "SELECT value FROM retained_rows") == 10 &&
+                        scalar(database, "SELECT value FROM retained_rows") == 11 &&
+                        scalar(database, "SELECT value FROM retained_columns") == 20,
+                    "no-op consolidation retains pinned rows, the pending write and the column base");
+        }
+        auto file = take(storage::SnapshotFile::open(path));
+        require(take(file->layout()).generation == 6,
+                "only four setup statements, the real consolidation and the row update publish");
+    }
+}
+
 void threaded_disjoint_writers(const std::filesystem::path& path) {
     using namespace glifistore;
     constexpr std::size_t workers = 4;
@@ -760,12 +838,14 @@ int main() {
         integral_parameter_domains();
         text_parameter_domains();
         parameter_conversion_failures();
+        valueless_parameter_admission();
         one_shot_read_admission(scratch);
         absent_observations_and_creation();
         failed_statements_and_observation_bound();
         merged_catalog_admission();
         revisions_are_not_persisted();
         consolidation_dependencies();
+        no_op_consolidation(scratch);
         threaded_disjoint_writers(":memory:");
         threaded_disjoint_writers(scratch.directory / "threaded.gsdb");
         file_reopen_and_terminal_ownership(scratch);

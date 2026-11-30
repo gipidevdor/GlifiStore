@@ -69,6 +69,29 @@ admitted wide-schema domain.
 The old accepted input subset retains value semantics and canonical bytes; the
 new accepted subset needs the dedicated boundary and reopen witnesses below.
 
+## INSERT shape before value ownership [I]
+
+In both the ordinary insert path and preparation of a bounded append, existing
+parameter value checks and target-column resolution precede row ownership.
+Check the submitted row count against the per-table row bound. For positive
+schema width `C`, divide the cell budget by `C`. Check the previous row count
+against that quotient before subtracting it and admitting the submitted rows.
+Every omitted column still counts one NULL slot. A planned append that
+declines this shape reaches the ordinary path and the same check.
+
+An over-budget table now reports the existing `limit` outcome before VALUES
+row-shape checks, expression evaluation or materialization. Unknown or repeated
+target columns retain their earlier errors. An admitted shape preserves VALUES
+order, expression diagnostics, constraints and ownership. Later whole-catalog
+validation continues to account for the cells of other tables and the encoded
+extent. Neither the per-table nor global ceiling changes.
+
+Witness a sparse statement whose full width exceeds the limit, including an
+expression error in its first source row and a working transaction on which
+append declines. Verify that an admitted expression still reports its own
+error and that the transaction can submit a corrected insert and commit.
+Use a bounded existing table and exercise the limit through statement shape.
+
 ## Wide SELECT column lookup: prior contract
 
 For a SELECT on more than 256 table columns with an explicit projection, WHERE

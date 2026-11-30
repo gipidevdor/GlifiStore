@@ -824,6 +824,10 @@ void select_worker_admission() {
     require(equal_result(take(run_select(source, selection, {}, &workers))) && workers.executor &&
                 workers.executor->worker_count() == workers.max_workers,
             "eligible SELECT must create the bounded pool and preserve base and delta rows");
+    workers.parallel_thresholds.select_scan_min_rows = 5;
+    const auto count = take(sql::parse("SELECT COUNT(id), COUNT(name) FROM sample"));
+    const auto& count_selection = std::get<sql::Select>(count);
+    const auto count_reference = take(run_select(source, count_selection, {}));
 
     auto* const executor = workers.executor.get();
     std::latch entered{1};
@@ -844,10 +848,15 @@ void select_worker_admission() {
     entered.wait();
     require(callback_started, "fixture must occupy the executor before the test query");
     const auto fallback = run_select(source, selection, {}, &workers);
+    const auto count_fallback = run_select(source, count_selection, {}, nullptr, nullptr, &workers);
     occupying.request_stop();
     occupying.join();
     require(occupying_result && fallback && equal_result(*fallback) && workers.executor.get() == executor,
             "busy fallback must preserve the exact result and reuse the same pool");
+    require(
+        count_fallback && count_fallback->columns == count_reference.columns &&
+            std::ranges::equal(count_fallback->rows, count_reference.rows, {}, &Row::values, &Row::values),
+        "busy count scan must preserve serial results");
 }
 
 void narrow_updates() {
@@ -967,6 +976,62 @@ void fixed_point_catalog_coordinates() {
     require(!state.tables.at("point_values").fixed_point_layout &&
                 !take(detail::decode_catalog(unsorted)).tables.at("point_values").fixed_point_layout,
             "ordinary encode and decode reject an unsorted layout only for point preparation");
+}
+
+void borrowed_text_catalog_keys() {
+    using namespace glifistore;
+    using namespace glifistore::detail;
+
+    constexpr std::size_t base_rows = 3;
+    constexpr auto delta_rows = 2 * DeltaRows::kRowsPerBlock + 3;
+    const auto key = [](std::size_t ordinal) {
+        std::string text(257, 'x');
+        text[1] = '\0';
+        text[2] = static_cast<char>(ordinal);
+        return text;
+    };
+
+    CatalogState original;
+    auto& table = original.tables["keyed_text"];
+    table.storage = StorageMode::hybrid;
+    table.columns = {{"key", SqlType::text, true, false, 0}, {"flag", SqlType::boolean, false, false, 0}};
+    auto base = std::make_shared<ColumnSegment>();
+    base->row_count = base_rows;
+    base->columns = {{std::string{}, key(1), key(2)}, {false, false, false}};
+    table.base = std::move(base);
+    for (std::size_t ordinal = base_rows; ordinal < base_rows + delta_rows; ++ordinal) {
+        table.delta.push_back(Row{{key(ordinal), true}});
+    }
+
+    const auto encoded = take(encode_catalog(original));
+    const auto decoded = take(decode_catalog(encoded));
+    require(take(encode_catalog(decoded)) == encoded &&
+                std::ranges::equal(materialize(table), materialize(decoded.tables.at("keyed_text")), {},
+                                   &Row::values, &Row::values),
+            "decoded TEXT keys retain their owning bytes across multiple delta blocks");
+
+    auto malformed = encoded;
+    malformed.back() = std::byte{2};
+    const auto malformed_flag = decode_catalog(malformed);
+    require(!malformed_flag && malformed_flag.error().message == "invalid persisted BOOLEAN",
+            "the final malformed flag rejects a catalog with distinct keys");
+
+    const auto duplicate = [&](std::size_t previous, std::size_t repeated) {
+        auto bytes = malformed;
+        const auto repeated_text = key(repeated);
+        const auto replaced = std::ranges::search(bytes, std::as_bytes(std::span(repeated_text)));
+        require(!replaced.empty(), "fixture includes the exact repeated key envelope");
+        const auto previous_text = key(previous);
+        std::ranges::copy(std::as_bytes(std::span(previous_text)), replaced.begin());
+        const auto rejected = decode_catalog(bytes);
+        require(!rejected && rejected.error().code == ErrorCode::corruption &&
+                    rejected.error().message == "duplicate persisted PRIMARY KEY",
+                "TEXT duplicate detection precedes a later malformed cell");
+    };
+    const auto last = base_rows + delta_rows - 1;
+    duplicate(1, 2);
+    duplicate(1, last);
+    duplicate(base_rows, last);
 }
 
 void ordered_bigint_catalog_keys() {
@@ -1140,6 +1205,7 @@ int main() {
         narrow_updates();
         working_extent_publication();
         fixed_point_catalog_coordinates();
+        borrowed_text_catalog_keys();
         ordered_bigint_catalog_keys();
         shared_delta_row_blocks();
         std::cout << "catalog codec layout, truncation and constraint tests passed\n";

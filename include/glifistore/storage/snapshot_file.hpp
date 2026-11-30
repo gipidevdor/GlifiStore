@@ -12,7 +12,15 @@
 
 namespace glifistore {
 class Database;
+
+namespace concurrency {
+class ParallelExecutor;
 }
+
+namespace detail {
+struct DatabaseState;
+}
+} // namespace glifistore
 
 namespace glifistore::storage {
 
@@ -80,9 +88,13 @@ class SnapshotFile {
 
   private:
     friend class ::glifistore::Database;
+    friend struct ::glifistore::detail::DatabaseState;
 
     /// Borrow only during Database::open while the freshly opened file is unpublished.
     [[nodiscard]] const Snapshot& opened_snapshot() const noexcept;
+    /// The caller retains the file and executor owners until all comparison callbacks join.
+    [[nodiscard]] Result<void> commit_owned_with_executor(Snapshot&& next,
+                                                          concurrency::ParallelExecutor* executor);
 
     std::unique_ptr<Impl> impl_;
 };

@@ -1,0 +1,379 @@
+{
+  "format_version": 1,
+  "source_revision": "6b60cf52dea28c5f0b128440863ba8fa62e6517a",
+  "prior_source_revision": "0d7c5285f4c79ed12c1c2216e08e3dd48d54d3a6",
+  "platform": "Apple M4, arm64, macOS 27.2.1 (26B131), APFS",
+  "build_configuration": "Release",
+  "compiler_optimization": "-O3 -DNDEBUG",
+  "reference_engine_version": "3.54.1",
+  "raw_file": "comparison.jsonl",
+  "raw_sha256": "30db1119378f7892b4068df64fa0bdf44e01da457315aba615e5de2c2dd3126b",
+  "verified_engine_samples": 126,
+  "verified_metric_summaries": 19,
+  "paired_samples_per_fixture": 9,
+  "scope": {
+    "comparison": "Descriptive results on seven bounded fixtures on one host.",
+    "commit": "Compare point_commit_and_checkpoint on file. It includes the reference checkpoint and the GlifiStore commit retirement.",
+    "paged": "One separate 512-row fixture verified the experimental paged payload before and after the timed update. The other six fixtures use default v2.",
+    "reopen": "Correctness verified separately after file reopen, outside the measured operations.",
+    "physical_durability_equivalence_established": false,
+    "performance_target_assessment": "not_evaluated"
+  },
+  "fixtures": [
+    {
+      "fixture": "bulk-file-50000",
+      "rows": 50000,
+      "mode": "file",
+      "workload": "bulk_aggregate",
+      "glifistore_storage": "default_v2",
+      "samples_per_engine": 9,
+      "metrics": {
+        "bulk_insert": {
+          "glifistore_ns": {
+            "min": 39944916,
+            "median": 42009625,
+            "max": 47925625
+          },
+          "reference_ns": {
+            "min": 26020459,
+            "median": 28916250,
+            "max": 35881667
+          },
+          "reference_over_glifistore_median_ratio": 0.688324401848,
+          "prior_reference_over_glifistore_median_ratio": 0.684134199343,
+          "equivalent_phase_boundaries": true
+        },
+        "aggregate": {
+          "glifistore_ns": {
+            "min": 1518584,
+            "median": 1557667,
+            "max": 1694125
+          },
+          "reference_ns": {
+            "min": 2270459,
+            "median": 2312084,
+            "max": 2403792
+          },
+          "reference_over_glifistore_median_ratio": 1.48432495521,
+          "prior_reference_over_glifistore_median_ratio": 1.47939492554,
+          "equivalent_phase_boundaries": true
+        }
+      }
+    },
+    {
+      "fixture": "bulk-memory-50000",
+      "rows": 50000,
+      "mode": "memory",
+      "workload": "bulk_aggregate",
+      "glifistore_storage": "default_v2",
+      "samples_per_engine": 9,
+      "metrics": {
+        "bulk_insert": {
+          "glifistore_ns": {
+            "min": 24093583,
+            "median": 24592625,
+            "max": 25336125
+          },
+          "reference_ns": {
+            "min": 13314750,
+            "median": 13563084,
+            "max": 13818250
+          },
+          "reference_over_glifistore_median_ratio": 0.551510219019,
+          "prior_reference_over_glifistore_median_ratio": 0.552900432986,
+          "equivalent_phase_boundaries": true
+        },
+        "aggregate": {
+          "glifistore_ns": {
+            "min": 1522166,
+            "median": 1611042,
+            "max": 1634875
+          },
+          "reference_ns": {
+            "min": 2269958,
+            "median": 2340083,
+            "max": 2426458
+          },
+          "reference_over_glifistore_median_ratio": 1.45252761877,
+          "prior_reference_over_glifistore_median_ratio": 1.46462453771,
+          "equivalent_phase_boundaries": true
+        }
+      }
+    },
+    {
+      "fixture": "point-file-512",
+      "rows": 512,
+      "mode": "file",
+      "workload": "point_update",
+      "glifistore_storage": "default_v2",
+      "samples_per_engine": 9,
+      "metrics": {
+        "point_prepare": {
+          "glifistore_ns": {
+            "min": 8875,
+            "median": 32250,
+            "max": 65000
+          },
+          "reference_ns": {
+            "min": 11458,
+            "median": 51083,
+            "max": 76375
+          },
+          "reference_over_glifistore_median_ratio": 1.58396899225,
+          "prior_reference_over_glifistore_median_ratio": 1.20767952741,
+          "equivalent_phase_boundaries": true
+        },
+        "point_commit": {
+          "glifistore_ns": {
+            "min": 13976041,
+            "median": 15946500,
+            "max": 16018458
+          },
+          "reference_ns": {
+            "min": 6704250,
+            "median": 7696250,
+            "max": 11922625
+          },
+          "reference_over_glifistore_median_ratio": null,
+          "prior_reference_over_glifistore_median_ratio": null,
+          "equivalent_phase_boundaries": false
+        },
+        "point_commit_and_checkpoint": {
+          "glifistore_ns": {
+            "min": 13976041,
+            "median": 15946500,
+            "max": 16018458
+          },
+          "reference_ns": {
+            "min": 9904707,
+            "median": 10941791,
+            "max": 20976500
+          },
+          "reference_over_glifistore_median_ratio": 0.686156272536,
+          "prior_reference_over_glifistore_median_ratio": 0.694468446267,
+          "equivalent_phase_boundaries": true
+        }
+      }
+    },
+    {
+      "fixture": "point-file-1000",
+      "rows": 1000,
+      "mode": "file",
+      "workload": "point_update",
+      "glifistore_storage": "default_v2",
+      "samples_per_engine": 9,
+      "metrics": {
+        "point_prepare": {
+          "glifistore_ns": {
+            "min": 28375,
+            "median": 36500,
+            "max": 62083
+          },
+          "reference_ns": {
+            "min": 31209,
+            "median": 46292,
+            "max": 81708
+          },
+          "reference_over_glifistore_median_ratio": 1.2682739726,
+          "prior_reference_over_glifistore_median_ratio": 1.34,
+          "equivalent_phase_boundaries": true
+        },
+        "point_commit": {
+          "glifistore_ns": {
+            "min": 14844583,
+            "median": 14980709,
+            "max": 14992167
+          },
+          "reference_ns": {
+            "min": 7733959,
+            "median": 7773208,
+            "max": 8720625
+          },
+          "reference_over_glifistore_median_ratio": null,
+          "prior_reference_over_glifistore_median_ratio": null,
+          "equivalent_phase_boundaries": false
+        },
+        "point_commit_and_checkpoint": {
+          "glifistore_ns": {
+            "min": 14844583,
+            "median": 14980709,
+            "max": 14992167
+          },
+          "reference_ns": {
+            "min": 10926083,
+            "median": 10986083,
+            "max": 11919084
+          },
+          "reference_over_glifistore_median_ratio": 0.733348668611,
+          "prior_reference_over_glifistore_median_ratio": 0.736749529002,
+          "equivalent_phase_boundaries": true
+        }
+      }
+    },
+    {
+      "fixture": "point-file-50000",
+      "rows": 50000,
+      "mode": "file",
+      "workload": "point_update",
+      "glifistore_storage": "default_v2",
+      "samples_per_engine": 9,
+      "metrics": {
+        "point_prepare": {
+          "glifistore_ns": {
+            "min": 27583,
+            "median": 35792,
+            "max": 97875
+          },
+          "reference_ns": {
+            "min": 10833,
+            "median": 13583,
+            "max": 34209
+          },
+          "reference_over_glifistore_median_ratio": 0.379498211891,
+          "prior_reference_over_glifistore_median_ratio": 0.869566962315,
+          "equivalent_phase_boundaries": true
+        },
+        "point_commit": {
+          "glifistore_ns": {
+            "min": 14015750,
+            "median": 14901083,
+            "max": 16178708
+          },
+          "reference_ns": {
+            "min": 6818708,
+            "median": 7828916,
+            "max": 8819792
+          },
+          "reference_over_glifistore_median_ratio": null,
+          "prior_reference_over_glifistore_median_ratio": null,
+          "equivalent_phase_boundaries": false
+        },
+        "point_commit_and_checkpoint": {
+          "glifistore_ns": {
+            "min": 14015750,
+            "median": 14901083,
+            "max": 16178708
+          },
+          "reference_ns": {
+            "min": 9949792,
+            "median": 11019416,
+            "max": 14913875
+          },
+          "reference_over_glifistore_median_ratio": 0.739504370253,
+          "prior_reference_over_glifistore_median_ratio": 0.732077904158,
+          "equivalent_phase_boundaries": true
+        }
+      }
+    },
+    {
+      "fixture": "point-file-100000",
+      "rows": 100000,
+      "mode": "file",
+      "workload": "point_update",
+      "glifistore_storage": "default_v2",
+      "samples_per_engine": 9,
+      "metrics": {
+        "point_prepare": {
+          "glifistore_ns": {
+            "min": 32042,
+            "median": 46125,
+            "max": 129084
+          },
+          "reference_ns": {
+            "min": 12084,
+            "median": 23083,
+            "max": 36542
+          },
+          "reference_over_glifistore_median_ratio": 0.500444444444,
+          "prior_reference_over_glifistore_median_ratio": 0.484474576271,
+          "equivalent_phase_boundaries": true
+        },
+        "point_commit": {
+          "glifistore_ns": {
+            "min": 14855709,
+            "median": 15010208,
+            "max": 21058333
+          },
+          "reference_ns": {
+            "min": 7771833,
+            "median": 7886708,
+            "max": 10969291
+          },
+          "reference_over_glifistore_median_ratio": null,
+          "prior_reference_over_glifistore_median_ratio": null,
+          "equivalent_phase_boundaries": false
+        },
+        "point_commit_and_checkpoint": {
+          "glifistore_ns": {
+            "min": 14855709,
+            "median": 15010208,
+            "max": 21058333
+          },
+          "reference_ns": {
+            "min": 10938041,
+            "median": 11042375,
+            "max": 19256000
+          },
+          "reference_over_glifistore_median_ratio": 0.735657693751,
+          "prior_reference_over_glifistore_median_ratio": 0.737050218322,
+          "equivalent_phase_boundaries": true
+        }
+      }
+    },
+    {
+      "fixture": "paged-point-file-512",
+      "rows": 512,
+      "mode": "file",
+      "workload": "point_update",
+      "glifistore_storage": "experimental_paged_v2",
+      "samples_per_engine": 9,
+      "metrics": {
+        "point_prepare": {
+          "glifistore_ns": {
+            "min": 118958,
+            "median": 147708,
+            "max": 275250
+          },
+          "reference_ns": {
+            "min": 12375,
+            "median": 29875,
+            "max": 46417
+          },
+          "reference_over_glifistore_median_ratio": 0.202257156011,
+          "prior_reference_over_glifistore_median_ratio": 0.0978554735829,
+          "equivalent_phase_boundaries": true
+        },
+        "point_commit": {
+          "glifistore_ns": {
+            "min": 12882125,
+            "median": 14798375,
+            "max": 15691500
+          },
+          "reference_ns": {
+            "min": 6773458,
+            "median": 7791334,
+            "max": 7836959
+          },
+          "reference_over_glifistore_median_ratio": null,
+          "prior_reference_over_glifistore_median_ratio": null,
+          "equivalent_phase_boundaries": false
+        },
+        "point_commit_and_checkpoint": {
+          "glifistore_ns": {
+            "min": 12882125,
+            "median": 14798375,
+            "max": 15691500
+          },
+          "reference_ns": {
+            "min": 9873166,
+            "median": 10976750,
+            "max": 14929959
+          },
+          "reference_over_glifistore_median_ratio": 0.741753739853,
+          "prior_reference_over_glifistore_median_ratio": 0.797335901359,
+          "equivalent_phase_boundaries": true
+        }
+      }
+    }
+  ]
+}

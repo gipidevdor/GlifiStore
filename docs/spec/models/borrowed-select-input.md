@@ -105,6 +105,10 @@ steps per member and reads the bound column directly for a plain `COUNT(column)`
 over a nonempty contiguous group. Other aggregates and other `COUNT` expressions
 continue visiting and charging their members individually.
 
+When opted in, the [parallel SELECT scan](parallel-select-scans.md) computes
+eligible counts on this same borrowed input. The caller charges the same
+per-expression work before starting a scan and consumes the joined total.
+
 `GroupRows` borrows a membership span or represents a contiguous extent.
 `select` supplies the extent for the single unfiltered global group and spans
 for other groups. `evaluate` resolves one ordinal at a time for an aggregate
@@ -140,6 +144,38 @@ parameter-count check and existing catalog-wide validation precede installation.
 
 Refinement compares logical visit order, work charges, typed values, selected
 rows, affected counts, and accepted layouts against the owning materialization.
+
+### Private mutation staging bounds [I]
+
+This refinement uses the existing private statement candidate and the same
+ownership, memory/file modes and synchronous execution as the enclosing model.
+The admitted catalog bounds existing row and cell geometry and has a positive
+width for every table. The SQL parser supplies an owning statement and the
+executor borrows its values and caller parameters for the call.
+
+| State and guard | Transition and outcome |
+| --- | --- |
+| `Bound`, INSERT column names resolved and the existing per-table row check passed | Compare submitted rows with the remaining per-table cell allowance divided by schema width. Every inserted row retains one cell per schema column, including unspecified NULLs. A batch that would exceed 1,000,000 cells returns `limit` before allocating or evaluating a row. Otherwise enter the existing row evaluation and validation states. |
+| `Scan`, UPDATE has evaluated and coerced a selected assignment | Keep a private counter of the raw TEXT bytes retained by assignments to the current and earlier rows. If adding a TEXT value would exceed 64 MiB, return `limit` before installing it and before any further assignment or row. Otherwise account for the value and complete normal row staging. |
+| `Validate`, accepted geometry and staging | Apply existing schema, key, catalog byte and catalog-wide cell checks before installing a working catalog. |
+| `Rejected` | Discard the candidate and any borrowed views. Earlier successful statements, published rows and file bytes retain their existing visibility and lifetime. |
+
+The UPDATE lower bound excludes stored cells outside the assignments and
+the encoded overhead of all values. Each selected row is visited once and
+duplicate assignments are rejected during binding, so a counted TEXT value
+cannot be overwritten later by the statement. A replacement value is owned
+before it is counted, with at most one extra admitted TEXT value above the
+accounted bound. This counter does not bound total process memory or already
+admitted snapshot ownership. Tests compare successful and rejected mutation
+results, including a too-wide INSERT with a later VALUES error, a prior
+assignment error before TEXT exhaustion, and a later evaluation error after
+exhaustion. The known dimension error follows column and row admission and
+precedes VALUES evaluation. UPDATE retains expression and coercion order
+through the first provable resource rejection. The whole-catalog guards keep
+their existing authority. No additional persistence or synchronization is
+introduced. Trace these checked statement outcomes to `GFS-SQL-001` and
+`GFS-TX-001` with native engine evidence for `src/execution/executor.cpp` and
+`tests/engine_tests.cpp`. Total concurrent memory admission stays open.
 
 ## GROUP BY comparison work [I]
 

@@ -128,6 +128,15 @@ template <Parameter... Args> [[nodiscard]] Result<std::vector<Value>> parameters
 }
 } // namespace detail
 
+struct ParallelThresholds {
+    std::size_t select_materialization_min_rows = 256;
+    std::size_t select_materialization_min_cells = 4096;
+    std::size_t select_scan_min_rows = 8192;
+    std::size_t consolidation_min_rows = 256;
+    std::size_t catalog_consolidation_min_cells = 512;
+    std::size_t snapshot_min_shared_pages = 256;
+};
+
 struct DatabaseOptions {
     /// Total participants in an engine batch including the caller. 0 chooses at most 8, 1 is serial, maximum 16.
     std::size_t max_workers = 0;
@@ -138,6 +147,14 @@ struct DatabaseOptions {
     /// Prefer paged persistence for an eligible small ROW table in a file database.
     /// Reopening an existing paged catalog retains its preference for that owner.
     bool enable_paged_bigint_rows = false;
+    /// Opt in to parallel scans for eligible SELECT COUNT queries.
+    bool enable_parallel_select_scans = false;
+    /// Opt in to splitting tall columns into row ranges during explicit consolidation.
+    bool enable_parallel_consolidation_ranges = false;
+    /// Opt in to comparing shared pages in parallel before a full snapshot commit.
+    bool enable_parallel_snapshot_pages = false;
+    /// Positive workload cutoffs fixed for the lifetime of the database owner.
+    ParallelThresholds parallel_thresholds{};
 };
 
 /// A thread-confined transaction pins its read snapshot. Destruction rolls back private writes.

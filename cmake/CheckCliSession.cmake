@@ -70,6 +70,11 @@ check_session(oversized_line "${insert}${over_padding}\n${insert}${over_padding}
     1 "3\t60\n" "^input line exceeds 1 MiB limit\ninput line exceeds 1 MiB limit\ninput line exceeds 1 MiB limit\n$")
 check_session(reopen "\r\n${query}" 0 "3\t60\n" "^$")
 
+check_session(roundtrip_double [=[CREATE TABLE real_output (id BIGINT PRIMARY KEY, value DOUBLE);
+INSERT INTO real_output VALUES (1, 1.0000000000000002), (2, 1.0000000000000004), (3, -0.0), (4, 0.1);
+SELECT id, value FROM real_output ORDER BY id;
+]=] 0 "1\t1.0000000000000002\n2\t1.0000000000000004\n3\t-0\n4\t0.1\n" "^$")
+
 execute_process(COMMAND "${CLI}" --help RESULT_VARIABLE status OUTPUT_VARIABLE output
     ERROR_VARIABLE diagnostics TIMEOUT 15)
 if(NOT status STREQUAL "0" OR NOT output MATCHES "\\.begin, \\.commit, \\.rollback" OR NOT diagnostics STREQUAL "")

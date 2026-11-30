@@ -3,6 +3,7 @@
 #include "core/delta_rows.hpp"
 #include "glifistore/concurrency/immutable_publication.hpp"
 #include "glifistore/concurrency/parallel_executor.hpp"
+#include "glifistore/database.hpp"
 #include "glifistore/sql/ast.hpp"
 #include "glifistore/storage/snapshot_file.hpp"
 #include "glifistore/types.hpp"
@@ -113,8 +114,15 @@ struct DatabaseState {
     bool enable_parallel_queries = false;
     bool enable_catalog_wide_consolidation = false;
     bool enable_paged_bigint_rows = false;
+    bool enable_parallel_select_scans = false;
+    bool enable_parallel_consolidation_ranges = false;
+    bool enable_parallel_snapshot_pages = false;
+    ParallelThresholds parallel_thresholds{};
     std::mutex executor_mutex;
     std::unique_ptr<concurrency::ParallelExecutor> executor;
+
+    /// Commits a full snapshot while the caller owns commit_mutex and retains this state.
+    [[nodiscard]] Result<void> commit_snapshot(storage::Snapshot&& next);
 };
 
 struct TransactionState {
@@ -157,7 +165,8 @@ prepare_catalog_append(const Table& table, const sql::Insert& statement, std::sp
 prepare_fixed_point(const Table& table, const sql::Update& statement, std::span<const Value> parameters);
 [[nodiscard]] Result<QueryResult> run_select(const CatalogState& state, const sql::Select& statement,
                                              std::span<const Value> parameters,
-                                             DatabaseState* workers = nullptr,
-                                             DatabaseState* paged_source = nullptr);
+                                             DatabaseState* materialization_workers = nullptr,
+                                             DatabaseState* paged_source = nullptr,
+                                             DatabaseState* scan_workers = nullptr);
 
 } // namespace glifistore::detail

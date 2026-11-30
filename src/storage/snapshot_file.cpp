@@ -1,5 +1,7 @@
 #include "glifistore/storage/snapshot_file.hpp"
 
+#include "concurrency/work_ranges.hpp"
+#include "glifistore/concurrency/parallel_executor.hpp"
 #include "glifistore/core/codec.hpp"
 #include "storage/snapshot_checksum.hpp"
 #include "vfs/native_file.hpp"
@@ -193,14 +195,14 @@ std::array<std::byte, kWalFooterBytes> encode_footer(const WalDescriptor& wal) {
     return bytes;
 }
 
-std::span<const std::byte> logical_page(std::span<const std::byte> payload, std::uint64_t page) {
+std::span<const std::byte> logical_page(std::span<const std::byte> payload, std::uint64_t page) noexcept {
     // Page IDs are admitted against the page count of this bounded payload.
     const auto offset = static_cast<std::size_t>(page * kPageBytes);
     const auto length = std::min(static_cast<std::size_t>(kPageBytes), payload.size() - offset);
     return payload.subspan(offset, length);
 }
 
-bool same_page_image(std::span<const std::byte> left, std::span<const std::byte> right) {
+bool same_page_image(std::span<const std::byte> left, std::span<const std::byte> right) noexcept {
     // Both spans name logical pages, so their shared prefix contains at least one byte.
     const auto shared = std::min(left.size(), right.size());
     return std::memcmp(left.data(), right.data(), shared) == 0 &&
@@ -268,7 +270,7 @@ struct SnapshotFile::Impl {
     bool poisoned = false;
 
     [[nodiscard]] Result<void> admit_commit(std::size_t size, std::uint64_t next_generation) const;
-    [[nodiscard]] Result<void> commit_snapshot(Snapshot& next);
+    [[nodiscard]] Result<void> commit_snapshot(Snapshot& next, concurrency::ParallelExecutor* executor);
     [[nodiscard]] Result<void> commit_patches(std::span<const SnapshotPatch> patches,
                                               std::uint64_t next_generation);
     [[nodiscard]] Result<void> commit_after_images(std::span<const SnapshotPageUpdate> updates,
@@ -711,16 +713,44 @@ SnapshotFile::~SnapshotFile() = default;
     }
 }
 
-[[nodiscard]] Result<void> SnapshotFile::Impl::commit_snapshot(Snapshot& next) {
+[[nodiscard]] Result<void> SnapshotFile::Impl::commit_snapshot(Snapshot& next,
+                                                               concurrency::ParallelExecutor* executor) {
     try {
         std::vector<std::uint64_t> pages;
         const auto old_pages = page_count(header.length);
         const auto new_pages = page_count(next.payload.size());
-        for (std::uint64_t page = 0; page != new_pages; ++page) {
-            if (page >= old_pages ||
-                !same_page_image(logical_page(next.payload, page), logical_page(snapshot.payload, page))) {
+        const auto shared = std::min(old_pages, new_pages);
+        const auto changed = [&](std::uint64_t page) noexcept {
+            return !same_page_image(logical_page(next.payload, page), logical_page(snapshot.payload, page));
+        };
+        std::array<std::uint8_t, kMaxPages> marks;
+        bool compared = false;
+        if (executor) {
+            const auto shared_pages = static_cast<std::size_t>(shared);
+            const glifistore::detail::WorkRanges ranges{shared_pages,
+                                                        std::min(shared_pages, executor->worker_count())};
+            try {
+                compared = executor
+                               ->parallel_for(ranges.count,
+                                              [&](std::size_t task) noexcept {
+                                                  const auto range = ranges.range(task);
+                                                  for (auto page = range.begin; page < range.end; ++page) {
+                                                      marks[page] = changed(page);
+                                                  }
+                                              })
+                               .has_value();
+            } catch (const std::bad_alloc&) {
+                // Serial discovery can proceed if the executor cannot report an error.
+            }
+        }
+        for (std::uint64_t page = 0; page < shared; ++page) {
+            // Successful completion guarantees that every compared mark was written.
+            if (compared ? marks[page] != 0 : changed(page)) {
                 pages.push_back(page);
             }
+        }
+        for (auto page = shared; page < new_pages; ++page) {
+            pages.push_back(page);
         }
         const Header target{next.generation, next.payload.size(), storage_crc32c(next.payload),
                             header.identity_low, header.identity_high};
@@ -871,14 +901,19 @@ SnapshotFile::Impl::commit_after_images(std::span<const SnapshotPageUpdate> upda
     } catch (const std::bad_alloc&) {
         return std::unexpected(error(ErrorCode::limit, "insufficient memory during snapshot commit"));
     }
-    return impl_->commit_snapshot(next);
+    return impl_->commit_snapshot(next, nullptr);
 }
 
 [[nodiscard]] Result<void> SnapshotFile::commit_owned(Snapshot&& next) {
+    return commit_owned_with_executor(std::move(next), nullptr);
+}
+
+[[nodiscard]] Result<void> SnapshotFile::commit_owned_with_executor(Snapshot&& next,
+                                                                    concurrency::ParallelExecutor* executor) {
     if (auto admitted = impl_->admit_commit(next.payload.size(), next.generation); !admitted) {
         return admitted;
     }
-    return impl_->commit_snapshot(next);
+    return impl_->commit_snapshot(next, executor);
 }
 
 [[nodiscard]] Result<void> SnapshotFile::commit_fixed(std::span<const SnapshotPatch> patches,

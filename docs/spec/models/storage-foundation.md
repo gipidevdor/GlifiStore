@@ -392,6 +392,12 @@ other independent scalar copies or owning strings previously returned by formatt
 | `Date(d)`: proleptic Gregorian day in years 0001..9999. Default day is the Unix epoch. | `from_days` rejects range overflow with `limit`; `parse` requires valid `YYYY-MM-DD`, otherwise `invalid_argument`. Formatting emits that date. No timezone or locale is applied. |
 | `Timestamp(u)`: UTC microseconds from 0001-01-01T00:00:00 through 9999-12-31T23:59:59.999999. Default is the Unix epoch. | `from_microseconds` rejects range overflow with `limit`. Parsing requires valid date/time, `T` or space separator, optional 1..6 fractional digits and optional uppercase `Z`; absent zone means UTC. Invalid syntax/time is `invalid_argument`; leap second `60`, `24:00` and numeric zone offsets are not accepted. Formatting emits `T`, trailing `Z` and six fractional digits when the fraction is nonzero. |
 
+The DECIMAL digit transition validates the digit before accumulation. Its
+coefficient ceiling is `10 * floor(ceiling / 10) + 9`. For every admitted digit
+the previous coefficient must be at most `floor(ceiling / 10)`. This guard
+preserves the overflow result and its precedence before the scale check.
+Review with exact last-digit boundary cases and matched native parser workloads.
+
 - **MOD-SCALAR-01 [I]:** scalar data remains in its admitted domain after public
   construction; accessors/comparisons do not mutate it. Parsing is a constrained
   scalar API, not proof of all SQL:2023 lexical or semantic requirements.

@@ -109,6 +109,37 @@ void memory_capacity_boundary() {
             "failed memory CREATE exposes no partial schema");
 }
 
+void wide_insert_shape_boundary() {
+    using namespace glifistore;
+    auto database = take(Database::open(":memory:", DatabaseOptions{.max_workers = 1}));
+    take(database.execute(schema("bounded_insert", kColumnBoundary)));
+    constexpr std::string_view kTarget = "INSERT INTO bounded_insert (c0) VALUES (1 / 0)";
+    std::string oversized{kTarget};
+    for (std::size_t row = 1; row < detail::kMaxCells / kColumnBoundary + 1; ++row) {
+        oversized += ", (0)";
+    }
+    const auto check_shape = [](const Result<QueryResult>& result) {
+        require(!result && result.error().code == ErrorCode::limit &&
+                    result.error().message == "table exceeds row or cell limit",
+                "wide INSERT checks owned slots before evaluating any VALUES expression");
+    };
+    check_shape(database.execute(oversized));
+
+    auto transaction = take(database.begin_transaction());
+    take(transaction.execute("INSERT INTO bounded_insert (c0) VALUES (1)"));
+    check_shape(transaction.execute(oversized));
+    const auto admitted = transaction.execute(kTarget);
+    require(!admitted && admitted.error().code == ErrorCode::invalid_argument &&
+                admitted.error().message == "invalid BIGINT division",
+            "admitted row shape retains ordinary VALUES evaluation errors");
+    take(transaction.execute("INSERT INTO bounded_insert (c0) VALUES (2)"));
+    success(transaction.commit());
+    const auto rows = take(database.query("SELECT c0 FROM bounded_insert ORDER BY c0"));
+    require(rows.rows.size() == 2 && take(rows.rows[0].get<std::int64_t>(0)).get() == 1 &&
+                take(rows.rows[1].get<std::int64_t>(0)).get() == 2,
+            "corrected INSERT commits after rejected shape without losing earlier private work");
+}
+
 void wide_select_bindings(const glifistore::Database& database) {
     const auto filtered = take(database.query("SELECT SUM(c9999), COUNT(*) FROM wide WHERE c0 > 10"));
     require(filtered.rows.size() == 1 && take(filtered.rows[0].get<std::int64_t>(0)).get() == 99 &&
@@ -296,6 +327,7 @@ int main() {
     try {
         const Scratch scratch;
         memory_capacity_boundary();
+        wide_insert_shape_boundary();
         catalog_capacity_roundtrip();
         sql_capacity_and_reopen(scratch);
         std::cout << "Wide-column capacity tests passed (10000 columns; unchanged cell/byte budgets)\n";

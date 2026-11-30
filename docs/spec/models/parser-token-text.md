@@ -39,3 +39,29 @@ bad tokens, selected diagnostics and text ownership. Compare native Release
 complete parses with the former per-probe string construction and character
 append loops, including escape-heavy input. Inspect the code generated for the
 byte comparison before making a branchless machine-code claim.
+
+## Pratt infix token classification [I]
+
+At `infix`, the parser borrows the lexer token at its current cursor. Symbols
+can denote comparison or arithmetic operators. Unquoted identifier tokens can
+denote `OR`, `AND` or `IS` under the ASCII keyword comparison. Other tokens
+and nonoperators yield zero binding power and retain the cursor for the caller.
+Known operators return their spelling and unchanged binding power. Keyword
+spellings use the canonical lowercase literals, while recognized symbols use
+their exact spelling.
+
+Classifying a token does not change it, allocate, or examine a long spelling
+after a fixed-length check rejects it. A known operator whose power meets the
+current minimum advances the cursor, copies its name into the owning AST and
+continues the established Pratt transition. `IS NOT NULL` retains its dedicated
+node spelling and right-hand literal. Recursion, node limits and parameter
+numbering stay in their existing phases. If the enclosing construct rejects a
+nonoperator token, its diagnostic still refers to the same token offset.
+
+Identifier admission matches the token kind before folding an unquoted name.
+Mixed-case and quoted names retain their established owning representations.
+Validate the recognized operators and mixed-case precedence against the exact
+AST. Use a deep expression with a long following nonoperator to exercise
+rejection after repeated infix checks. Compare complete native parses of valid
+and rejected statements against the owning-token classifier before promoting
+the refinement.

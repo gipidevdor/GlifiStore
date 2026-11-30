@@ -38,7 +38,7 @@ below use 256 dense rows.
 
 At three dense rows the one-bit validation measured 10.16 → 13.15 ns.
 Nullable cases remain on the existing validation route. The measurements
-cover the standalone block codec. [Observations](column-dense-paired.csv) ·
+cover the standalone block codec. [Observations](https://github.com/gipidevdor/GlifiStore/blob/6b60cf52dea28c5f0b128440863ba8fa62e6517a/engineering/evidence/native-audit-cycle-local-2026-11-30/column-dense-paired.csv) ·
 [Probe](column-dense-probe.cpp) · [Reproduction and assembly](column-dense-reproduction.txt)
 
 ## Caller-only executor
@@ -49,7 +49,7 @@ executor for both an ordinary exception and an allocation exception. The
 4096-item caller-only batch took 13.824 → 5.951 µs with a median paired
 speedup of 2.326×. One index with four configured workers took
 10.813 → 6.685 ns. The shared 4096-item control had a paired ratio of 0.999×.
-[Observations](parallel-serial-paired.csv) · [Probe](parallel-serial-probe.cpp) ·
+[Observations](https://github.com/gipidevdor/GlifiStore/blob/6b60cf52dea28c5f0b128440863ba8fa62e6517a/engineering/evidence/native-audit-cycle-local-2026-11-30/parallel-serial-paired.csv) · [Probe](parallel-serial-probe.cpp) ·
 [Reproduction](parallel-serial-reproduction.txt) · [TSan](concurrency-tsan.log)
 
 ## V2 WAL replay
@@ -65,8 +65,8 @@ file preservation on checksum or read failure.
 The deliberately late checksum rejection median fell from 1.413 to
 1.184 ms at 257 frames and from 6.355 to 5.523 ms at 1,025 frames.
 The valid durable fixtures had overlapping distributions, with no
-established end-to-end durability-latency improvement. [Observations](dense-recovery-paired.csv) ·
-[Summary](dense-recovery-summary.txt) · [Reproduction](dense-recovery-reproduction.txt) ·
+established end-to-end durability-latency improvement. [Observations](https://github.com/gipidevdor/GlifiStore/blob/6b60cf52dea28c5f0b128440863ba8fa62e6517a/engineering/evidence/native-audit-cycle-local-2026-11-30/dense-recovery-paired.csv) ·
+[Summary](https://github.com/gipidevdor/GlifiStore/blob/6b60cf52dea28c5f0b128440863ba8fa62e6517a/engineering/evidence/native-audit-cycle-local-2026-11-30/dense-recovery-summary.txt) · [Reproduction](dense-recovery-reproduction.txt) ·
 [Native read-fault witness](replay-read-fault.log)
 
 ## Integrated verification

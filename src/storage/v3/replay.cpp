@@ -4,12 +4,14 @@
 #include "vfs/native_file.hpp"
 
 #include <algorithm>
+#include <array>
 #include <utility>
 
 namespace glifistore::storage::v3 {
 namespace {
 
 using vfs::detail::NativeFile;
+constexpr std::size_t kFramesPerInspectionRead = 4;
 
 [[nodiscard]] Result<PageHeader> read_frame(const NativeFile& wal, const WalHeader& header,
                                             std::uint64_t ordinal, WalFrameImage& frame) {
@@ -72,15 +74,14 @@ Result<WalScan> inspect_wal(const NativeFile& wal, std::uint64_t wal_quota, std:
 
     detail::StorageCrc32c ordered;
     ordered.update(header_bytes);
-    WalFrameImage frame;
     std::uint64_t previous = 0;
     auto covered_tail = header->base.high_water;
     bool found_root = false;
     bool contains_reserve = false;
-    for (std::uint64_t ordinal = 0; ordinal < header->frame_count; ++ordinal) {
-        const auto page = read_frame(wal, *header, ordinal, frame);
+    const auto inspect_frame = [&](std::span<const std::byte, kWalFrameBytes> frame) -> Result<void> {
+        auto page = decode_wal_frame(frame, header->target);
         if (!page) {
-            return std::unexpected(page.error());
+            return std::unexpected(std::move(page.error()));
         }
         if (page->ref.id <= previous) {
             return std::unexpected(Error{ErrorCode::corruption, "v3 WAL frames are not strictly ordered"});
@@ -101,6 +102,38 @@ Result<WalScan> inspect_wal(const NativeFile& wal, std::uint64_t wal_quota, std:
         }
         contains_reserve |= page->kind == PageKind::reserve;
         ordered.update(frame);
+        return {};
+    };
+
+    std::array<std::byte, kFramesPerInspectionRead * kWalFrameBytes> bytes;
+    for (std::uint64_t ordinal = 0; ordinal < header->frame_count;) {
+        const auto count = static_cast<std::size_t>(
+            std::min<std::uint64_t>(kFramesPerInspectionRead, header->frame_count - ordinal));
+        const auto offset = wal_frame_offset(ordinal);
+        if (!offset) {
+            return std::unexpected(std::move(offset.error()));
+        }
+        const auto batch = std::span{bytes}.first(count * kWalFrameBytes);
+        auto read_batch = wal.read(*offset, batch);
+        if (!read_batch && count == 1) {
+            return std::unexpected(std::move(read_batch.error()));
+        }
+        for (std::size_t position = 0; position < batch.size(); position += kWalFrameBytes) {
+            const auto frame = batch.subspan(position).first<kWalFrameBytes>();
+            // Recover the original error order if a bulk read failed in a later frame.
+            if (!read_batch) {
+                if (auto read = wal.read(*offset + position, frame); !read) {
+                    return std::unexpected(std::move(read.error()));
+                }
+            }
+            if (auto inspected = inspect_frame(frame); !inspected) {
+                return std::unexpected(std::move(inspected.error()));
+            }
+        }
+        if (!read_batch) {
+            return std::unexpected(std::move(read_batch.error()));
+        }
+        ordinal += count;
     }
     if (covered_tail != header->target.high_water || !found_root) {
         return std::unexpected(Error{ErrorCode::corruption, "v3 WAL lacks required target frames"});

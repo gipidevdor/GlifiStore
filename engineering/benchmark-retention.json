@@ -4,30 +4,32 @@
   "ordering": "Newest accepted campaign publication first; directory modification times are not authoritative",
   "campaigns": [
     {
-      "evidence_id": "GFS-EVID-NATIVE-CRC32C-20261130",
-      "directory": "engineering/evidence/native-crc32c-local-2026-11-30",
-      "accepted_source_manifest": "SOURCE_SHA256SUMS",
+      "evidence_id": "GFS-EVID-CRITICAL-REVIEW-20261130",
+      "directory": "engineering/evidence",
+      "accepted_source_manifest": "native-darwin-audit-local-2026-11-30/CAMPAIGN_SOURCE_SHA256SUMS",
       "results": [
-        "crc32c-folded-paired.csv",
-        "crc-shift-paired.csv",
-        "replay-crc-paired.csv",
-        "replay-crc-summary.txt",
-        "subbyte-selection-paired.csv",
-        "lexer-whitespace-paired.csv"
+        "critical-review-local-2026-11-30/consolidation/no-op-consolidation-paired.csv",
+        "critical-review-local-2026-11-30/consolidation/no-op-consolidation-summary.txt",
+        "critical-review-local-2026-11-30/reopen/catalog-reopen-paired.csv",
+        "critical-review-local-2026-11-30/reopen/catalog-reopen-summary.txt",
+        "native-darwin-audit-local-2026-11-30/split-selection-paired.csv",
+        "native-darwin-audit-local-2026-11-30/sql-pratt-paired.csv",
+        "native-darwin-audit-local-2026-11-30/sql-pratt-summary.log",
+        "native-darwin-audit-local-2026-11-30/core-decimal-paired.csv",
+        "native-darwin-audit-local-2026-11-30/v3-inspection-paired.csv",
+        "native-darwin-audit-local-2026-11-30/v3-inspection-summary.txt"
       ],
-      "accepted_source": "sha256:4ef90a9374fcbd64ca18c6e56ad52de0243925d8598f64305d7786dec99ddfa6"
+      "accepted_source": "sha256:529ce65de1a80ef1ddf5716d38c59b3896abe7e1e18575cb5a655ba2ff1b9332"
     },
     {
-      "evidence_id": "GFS-EVID-NATIVE-AUDIT-CYCLE-20261130",
-      "directory": "engineering/evidence/native-audit-cycle-local-2026-11-30",
+      "evidence_id": "GFS-EVID-REFERENCE-RECHECK-20261130",
+      "directory": "engineering/evidence/native-reference-recheck-local-2026-11-30",
       "accepted_source_manifest": "SOURCE_SHA256SUMS",
       "results": [
-        "column-dense-paired.csv",
-        "dense-recovery-paired.csv",
-        "dense-recovery-summary.txt",
-        "parallel-serial-paired.csv"
+        "comparison.jsonl",
+        "performance-summary.json"
       ],
-      "accepted_source": "sha256:7708b85c233042153b2b19b9d94d81ee48dc52851834ad9320a56d2bbfc0e8a8"
+      "accepted_source": "sha256:f2067761765dc257b20ad53a9cb452734b23aaf112688f35cf236c76602e0acb"
     }
   ]
 }

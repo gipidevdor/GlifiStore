@@ -8,6 +8,7 @@
 
 #if defined(__APPLE__) && defined(__aarch64__) && defined(__ARM_NEON) && defined(__AARCH64EL__)
 #include <arm_neon.h>
+#include <cstring>
 #endif
 
 namespace glifistore::storage::detail {
@@ -144,6 +145,60 @@ template <unsigned Width>
     return selection;
 }
 
+struct SplitByteLanes {
+    std::array<std::uint8_t, kSplitDeltaVectorRows> byte;
+    std::array<std::int8_t, kSplitDeltaVectorRows> right;
+    std::array<std::int8_t, kSplitDeltaVectorRows> left;
+};
+
+consteval SplitByteLanes split_byte_lanes(unsigned width) noexcept {
+    SplitByteLanes plan{};
+    for (std::size_t row = 0; row < kSplitDeltaVectorRows; ++row) {
+        const auto start = row * width;
+        const auto shift = static_cast<std::int8_t>(start % 8);
+        plan.byte[row] = static_cast<std::uint8_t>(start / 8);
+        plan.right[row] = static_cast<std::int8_t>(-shift);
+        plan.left[row] = static_cast<std::int8_t>(8 - shift);
+    }
+    return plan;
+}
+
+template <unsigned Width>
+    requires(Width == 3 || Width == 5 || Width == 6)
+[[nodiscard]] BigintBlockSelection select_split_words(std::span<const std::byte> bytes, std::size_t rows,
+                                                      std::uint8_t lower, std::uint8_t upper) noexcept {
+    constexpr auto plan = split_byte_lanes(Width);
+    constexpr auto kDeltaMask = (1U << Width) - 1;
+    constexpr std::size_t kGroupBytes = kSplitDeltaVectorRows * Width / 8;
+    const auto index = vld1q_u8(plan.byte.data());
+    const auto next = vaddq_u8(index, vdupq_n_u8(1));
+    const auto right = vld1q_s8(plan.right.data());
+    const auto left = vld1q_s8(plan.left.data());
+    const auto mask = vdupq_n_u8(kDeltaMask);
+    BigintBlockSelection selection{};
+    std::size_t row = 0;
+    for (; rows - row >= kSplitDeltaVectorRows; row += kSplitDeltaVectorRows) {
+        uint8x16_t packed{};
+        std::memcpy(&packed, bytes.data() + row * Width / 8, kGroupBytes);
+        const auto low = vshlq_u8(vqtbl1q_u8(packed, index), right);
+        const auto high = vshlq_u8(vqtbl1q_u8(packed, next), left);
+        const auto deltas = vandq_u8(vorrq_u8(low, high), mask);
+        selection[row / 64] |= select_vector(deltas, lower, upper) << (row % 64);
+    }
+    const auto extent = static_cast<unsigned>(upper - lower);
+    for (; row < rows; ++row) {
+        const auto start = row * Width;
+        const auto shift = start % 8;
+        auto value = std::to_integer<unsigned>(bytes[start / 8]);
+        if (Width > 8 - shift) {
+            value |= std::to_integer<unsigned>(bytes[start / 8 + 1]) << 8;
+        }
+        const auto delta = (value >> shift) & kDeltaMask;
+        selection[row / 64] |= static_cast<std::uint64_t>(delta - lower <= extent) << (row % 64);
+    }
+    return selection;
+}
+
 } // namespace
 
 std::optional<BigintBlockSelection> select_byte_deltas(std::span<const std::byte> bytes, unsigned width_bytes,
@@ -167,6 +222,21 @@ std::optional<BigintBlockSelection> select_subbyte_deltas(std::span<const std::b
     return width_bits == 2 ? select_packed_words<2>(bytes, rows, lower, upper)
                            : select_packed_words<4>(bytes, rows, lower, upper);
 }
+
+std::optional<BigintBlockSelection> select_split_byte_deltas(std::span<const std::byte> bytes,
+                                                             std::size_t rows, unsigned width,
+                                                             std::uint8_t lower,
+                                                             std::uint8_t upper) noexcept {
+    switch (width) {
+    case 3:
+        return select_split_words<3>(bytes, rows, lower, upper);
+    case 5:
+        return select_split_words<5>(bytes, rows, lower, upper);
+    case 6:
+        return select_split_words<6>(bytes, rows, lower, upper);
+    }
+    std::unreachable();
+}
 #else
 std::optional<BigintBlockSelection> select_byte_deltas(std::span<const std::byte>, unsigned, std::uint64_t,
                                                        std::uint64_t) noexcept {
@@ -175,6 +245,11 @@ std::optional<BigintBlockSelection> select_byte_deltas(std::span<const std::byte
 
 std::optional<BigintBlockSelection> select_subbyte_deltas(std::span<const std::byte>, std::size_t, unsigned,
                                                           std::uint8_t, std::uint8_t) noexcept {
+    return std::nullopt;
+}
+
+std::optional<BigintBlockSelection> select_split_byte_deltas(std::span<const std::byte>, std::size_t,
+                                                             unsigned, std::uint8_t, std::uint8_t) noexcept {
     return std::nullopt;
 }
 #endif

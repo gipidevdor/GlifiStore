@@ -4,9 +4,12 @@
 #include <array>
 #include <atomic>
 #include <barrier>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 #include <exception>
+#include <filesystem>
 #include <functional>
 #include <iostream>
 #include <memory>
@@ -14,6 +17,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <thread>
 #include <utility>
 
@@ -52,6 +56,15 @@ template <typename T> T take(glifistore::Result<T> result) {
 void success(glifistore::Result<void> result) {
     if (!result) {
         throw std::runtime_error(result.error().message);
+    }
+}
+
+void require_same_rows(const glifistore::QueryResult& left, const glifistore::QueryResult& right) {
+    require(left.columns == right.columns && left.rows.size() == right.rows.size(),
+            "consolidation schedules agree on the result shape");
+    for (std::size_t index = 0; index < left.rows.size(); ++index) {
+        require(left.rows[index].values == right.rows[index].values,
+                "consolidation schedules agree on cells and row order");
     }
 }
 
@@ -426,15 +439,6 @@ void catalog_wide_consolidation() {
                 (other || other.error().code == ErrorCode::conflict),
             "catalog-wide consolidation admits success or a losing generation conflict");
 
-    const auto equivalent = [](const glifistore::QueryResult& left, const glifistore::QueryResult& right) {
-        require(left.columns == right.columns && left.rows.size() == right.rows.size(),
-                "all consolidation schedules agree on the result shape");
-        for (std::size_t index = 0; index < left.rows.size(); ++index) {
-            require(left.rows[index].values == right.rows[index].values,
-                    "all consolidation schedules produce the same rows");
-        }
-    };
-
     struct Expected {
         std::string_view query;
         std::size_t pinned_count;
@@ -448,12 +452,115 @@ void catalog_wide_consolidation() {
     for (const auto& [query, pinned_count, current_count] : checks) {
         auto reference = take(serial.query(query));
         require(reference.rows.size() == current_count, "newly committed rows appear before snapshot check");
-        equivalent(reference, take(per_table.query(query)));
-        equivalent(reference, take(catalog_wide.query(query)));
+        require_same_rows(reference, take(per_table.query(query)));
+        require_same_rows(reference, take(catalog_wide.query(query)));
         reference.rows.resize(pinned_count);
-        equivalent(reference, take(pinned.query(query)));
+        require_same_rows(reference, take(pinned.query(query)));
     }
     success(catalog_wide.consolidate());
+}
+
+void row_range_consolidation() {
+    using glifistore::Database;
+    using glifistore::DatabaseOptions;
+    using glifistore::ParallelThresholds;
+
+    struct Scratch {
+        std::filesystem::path directory;
+
+        explicit Scratch(std::filesystem::path path) : directory(std::move(path)) {
+            require(std::filesystem::create_directories(directory),
+                    "create range consolidation scratch directory");
+        }
+
+        ~Scratch() {
+            std::error_code ignored;
+            std::filesystem::remove_all(directory, ignored);
+        }
+    };
+
+    const auto* configured = std::getenv("GLIFISTORE_TEST_DIRECTORY");
+    const auto root = configured ? std::filesystem::path(configured) : std::filesystem::temp_directory_path();
+    const auto tick = std::chrono::steady_clock::now().time_since_epoch().count();
+    const Scratch scratch(root / ("parallel-ranges-" + std::to_string(tick)));
+    const auto path = scratch.directory / "ranges.gsdb";
+
+    constexpr ParallelThresholds thresholds{.consolidation_min_rows = 128,
+                                            .catalog_consolidation_min_cells = 256};
+    auto serial =
+        take(Database::open(":memory:", DatabaseOptions{.max_workers = 1,
+                                                        .enable_parallel_consolidation_ranges = true,
+                                                        .parallel_thresholds = thresholds}));
+    auto per_table =
+        take(Database::open(":memory:", DatabaseOptions{.max_workers = 2,
+                                                        .enable_parallel_consolidation_ranges = true,
+                                                        .parallel_thresholds = thresholds}));
+    const DatabaseOptions catalog_options{.max_workers = 16,
+                                          .enable_catalog_wide_consolidation = true,
+                                          .enable_parallel_consolidation_ranges = true,
+                                          .parallel_thresholds = thresholds};
+
+    constexpr std::array checks{std::string_view{"SELECT n FROM tall"},
+                                std::string_view{"SELECT n FROM tall WHERE n IS NULL"},
+                                std::string_view{"SELECT n FROM tall WHERE n < -100"},
+                                std::string_view{"SELECT n FROM tall WHERE n > 9000"},
+                                std::string_view{"SELECT * FROM mixed"},
+                                std::string_view{"SELECT label FROM mixed WHERE n = 1017"}};
+    std::string initial = "INSERT INTO tall VALUES (NULL)";
+    for (std::size_t index = 1; index < 255; ++index) {
+        initial += index < 128 ? ", (NULL)" : ", (" + std::to_string(index) + ')';
+    }
+    std::string more = "INSERT INTO tall VALUES (256)";
+    for (std::size_t index = 257; index < 512; ++index) {
+        more += ", (" + std::to_string(index) + ')';
+    }
+    more += ", (9001)";
+    std::string mixed = "INSERT INTO mixed VALUES (1000, 'long text in the first range')";
+    for (std::size_t index = 1; index < 517; ++index) {
+        mixed += ", (" + std::to_string(1000 + index) +
+                 (index % 7 == 0 ? ", NULL)" : ", 'long text number " + std::to_string(index) + "')");
+    }
+
+    {
+        auto catalog = take(Database::open(path, catalog_options));
+        const std::array<Database*, 3> databases{&serial, &per_table, &catalog};
+        for (auto* database : databases) {
+            take(database->execute("CREATE TABLE tall (n BIGINT) STORAGE COLUMN"));
+            take(database->execute(initial));
+            success(database->consolidate());
+            require(take(database->query(checks[0])).rows.size() == 255, "column below the split boundary");
+            take(database->execute("INSERT INTO tall VALUES (-915)"));
+            success(database->consolidate());
+            const auto nulls = take(database->query(checks[1]));
+            const auto minimum = take(database->query(checks[2]));
+            require(nulls.rows.size() == 128 && minimum.rows.size() == 1 &&
+                        take(minimum.rows.front().get<std::int64_t>(0)).get() == -915,
+                    "two ranges preserve an all-NULL range and a trailing minimum");
+        }
+        const auto pinned_rows = take(serial.query(checks[0]));
+        auto pinned_per_table = take(per_table.begin_transaction());
+        auto pinned_catalog = take(catalog.begin_transaction());
+        for (auto* database : databases) {
+            take(database->execute(more));
+            take(database->execute("CREATE TABLE mixed (n BIGINT, label TEXT) STORAGE HYBRID"));
+            take(database->execute(mixed));
+            success(database->consolidate());
+        }
+        for (auto query : checks) {
+            const auto expected = take(serial.query(query));
+            require_same_rows(expected, take(per_table.query(query)));
+            require_same_rows(expected, take(catalog.query(query)));
+        }
+        const auto maximum = take(catalog.query(checks[3]));
+        require(maximum.rows.size() == 1 && take(maximum.rows.front().get<std::int64_t>(0)).get() == 9001,
+                "range reduction retains a maximum in the last delta range");
+        require_same_rows(pinned_rows, take(pinned_per_table.query(checks[0])));
+        require_same_rows(pinned_rows, take(pinned_catalog.query(checks[0])));
+    }
+    auto reopened = take(Database::open(path, catalog_options));
+    for (auto query : checks) {
+        require_same_rows(take(serial.query(query)), take(reopened.query(query)));
+    }
 }
 
 } // namespace
@@ -469,6 +576,7 @@ int main() {
         controlled_exception_and_borrowed_context_lifetime();
         exceptions_quiesce_and_executor_reuses();
         catalog_wide_consolidation();
+        row_range_consolidation();
         std::cout << "parallel executor tests passed\n";
         return 0;
     } catch (const std::exception& error) {

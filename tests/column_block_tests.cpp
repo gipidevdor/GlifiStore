@@ -261,14 +261,14 @@ void grouped_seven_bit_selection() {
 
 void packed_subbyte_selection() {
     constexpr std::int64_t kBase = -19;
-    for (const auto width : {2U, 4U}) {
+    for (const auto width : {2U, 3U, 4U, 5U, 6U}) {
         const auto maximum = (std::uint64_t{1} << width) - 1;
         std::vector<std::int64_t> boundaries;
         for (auto bound = kBase - 1; bound <= kBase + static_cast<std::int64_t>(maximum) + 1; ++bound) {
             boundaries.push_back(bound);
         }
-        for (const auto rows :
-             {2U, 3U, 17U, 31U, 32U, 33U, 63U, 64U, 65U, 127U, 128U, 129U, 191U, 192U, 193U, 255U, 256U}) {
+        for (const auto rows : {2U, 3U, 15U, 16U, 17U, 31U, 32U, 33U, 63U, 64U, 65U, 127U, 128U, 129U, 191U,
+                                192U, 193U, 255U, 256U}) {
             std::array<std::int64_t, kBigintColumnBlockRows> values{};
             BigintBlockSelection validity{};
             for (std::size_t row = 0; row < rows; ++row) {

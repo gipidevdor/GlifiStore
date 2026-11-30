@@ -70,6 +70,9 @@ if(BUILD_TESTING)
     add_custom_target(glifistore_race_checks DEPENDS glifistore_darwin_scheduling_benchmark glifistore_engine_tests glifistore_catalog_tests
         glifistore_concurrency_tests glifistore_publication_tests glifistore_parallel_tests
         glifistore_cpp23_policy_check)
+    if(TEST parallel_snapshot_pages)
+        add_dependencies(glifistore_race_checks glifistore_fault_tests)
+    endif()
 endif()
 
 if(GLIFISTORE_FUZZING)
@@ -112,7 +115,7 @@ if(GLIFISTORE_COVERAGE)
         endif()
     endforeach()
     if(TEST fault)
-        set_property(TEST fault APPEND PROPERTY ENVIRONMENT
+        set_property(TEST fault parallel_snapshot_pages APPEND PROPERTY ENVIRONMENT
             "LLVM_PROFILE_FILE=${profile_root}/glifistore_fault_tests/%p-%m.profraw")
     endif()
     foreach(suite IN ITEMS v3_wire v3_storage v3_fault)

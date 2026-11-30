@@ -2,6 +2,7 @@
 
 #include "catalog/paged_catalog.hpp"
 #include "catalog/paged_row_replacements.hpp"
+#include "concurrency/work_ranges.hpp"
 #include "core/state.hpp"
 #include "glifistore/core/codec.hpp"
 #include "glifistore/sql/parser.hpp"
@@ -15,6 +16,7 @@
 #include <mutex>
 #include <new>
 #include <optional>
+#include <span>
 #include <thread>
 #include <utility>
 #include <variant>
@@ -285,7 +287,7 @@ constexpr std::size_t kMaximumPointEdits = 16;
                 return database.file->commit_page_images(batch, merged->generation);
             }
             if (points.empty()) {
-                return database.file->commit_owned(storage::Snapshot{merged->generation, std::move(encoded)});
+                return database.commit_snapshot(storage::Snapshot{merged->generation, std::move(encoded)});
             }
             return commit_points(*database.file, current->generation, merged->generation, points);
         }();
@@ -428,9 +430,11 @@ constexpr std::size_t kMaximumPointEdits = 16;
 [[nodiscard]] Result<QueryResult> read_catalog(detail::DatabaseState& database,
                                                const detail::CatalogState& visible, const sql::Select& select,
                                                std::span<const Value> parameters, bool published) {
-    auto* workers = database.enable_parallel_queries ? &database : nullptr;
+    auto* materialization_workers = database.enable_parallel_queries ? &database : nullptr;
+    auto* scan_workers = database.enable_parallel_select_scans ? &database : nullptr;
     auto* paged_source = published && visible.paged_root ? &database : nullptr;
-    return detail::run_select(visible, select, parameters, workers, paged_source);
+    return detail::run_select(visible, select, parameters, materialization_workers, paged_source,
+                              scan_workers);
 }
 
 [[nodiscard]] Result<QueryResult> evaluate(detail::TransactionState* transaction, std::string_view input,
@@ -501,6 +505,28 @@ detail::acquire_executor(detail::DatabaseState& database) {
     return database.executor.get();
 }
 
+[[nodiscard]] Result<void> detail::DatabaseState::commit_snapshot(storage::Snapshot&& next) {
+    concurrency::ParallelExecutor* workers = nullptr;
+    if (enable_parallel_snapshot_pages && max_workers > 1) {
+        const auto current_layout = file->layout();
+        if (current_layout) {
+            const auto shared_bytes = std::min(current_layout->payload_bytes, next.payload.size());
+            const auto shared_pages = shared_bytes / storage::kSnapshotPageBytes +
+                                      (shared_bytes % storage::kSnapshotPageBytes != 0 ? 1U : 0U);
+            if (shared_pages >= std::max(std::size_t{2}, parallel_thresholds.snapshot_min_shared_pages)) {
+                try {
+                    if (const auto acquired = acquire_executor(*this); acquired) {
+                        workers = *acquired;
+                    }
+                } catch (const std::bad_alloc&) {
+                    // Even constructing an executor error diagnostic can run out of memory.
+                }
+            }
+        }
+    }
+    return file->commit_owned_with_executor(std::move(next), workers);
+}
+
 [[nodiscard]] Result<Database> Database::open(const std::filesystem::path& path) {
     return open(path, DatabaseOptions{});
 }
@@ -512,6 +538,12 @@ detail::acquire_executor(detail::DatabaseState& database) {
     if (options.max_workers > 16) {
         return std::unexpected(Error{ErrorCode::invalid_argument, "max_workers must be between 0 and 16"});
     }
+    const auto& thresholds = options.parallel_thresholds;
+    if (thresholds.select_materialization_min_rows == 0 || thresholds.select_materialization_min_cells == 0 ||
+        thresholds.select_scan_min_rows == 0 || thresholds.consolidation_min_rows == 0 ||
+        thresholds.catalog_consolidation_min_cells == 0 || thresholds.snapshot_min_shared_pages == 0) {
+        return std::unexpected(Error{ErrorCode::invalid_argument, "parallel thresholds must be positive"});
+    }
     auto state = std::make_shared<detail::DatabaseState>();
     if (!state->current.metadata_is_lock_free() || !state->poisoned.is_lock_free()) {
         return std::unexpected(
@@ -522,6 +554,10 @@ detail::acquire_executor(detail::DatabaseState& database) {
                              : options.max_workers;
     state->enable_parallel_queries = options.enable_parallel_queries;
     state->enable_catalog_wide_consolidation = options.enable_catalog_wide_consolidation;
+    state->enable_parallel_select_scans = options.enable_parallel_select_scans;
+    state->enable_parallel_consolidation_ranges = options.enable_parallel_consolidation_ranges;
+    state->enable_parallel_snapshot_pages = options.enable_parallel_snapshot_pages;
+    state->parallel_thresholds = thresholds;
     auto catalog = std::make_shared<detail::CatalogState>();
     if (path != ":memory:") {
         auto file = storage::SnapshotFile::open(path);
@@ -638,6 +674,36 @@ detail::acquire_executor(detail::DatabaseState& database) {
             }
         }
 
+        void build_range(std::size_t column, detail::WorkRange range,
+                         detail::BigintColumnBounds& summary) const {
+            auto& output = segment->columns[column];
+            const auto collect_bounds = segment->build_bounds(column, table.columns[column].type) != nullptr;
+            const auto copy_cell = [&](std::size_t index, const Value& value) {
+                output[index] = value;
+                if (collect_bounds) {
+                    summary.include(value);
+                }
+            };
+            const auto base_rows = table.base ? table.base->row_count : 0;
+            const auto base_end = std::min(range.end, base_rows);
+            for (std::size_t index = range.begin; index < base_end; ++index) {
+                copy_cell(index, table.base->columns[column][index]);
+            }
+            for (std::size_t index = std::max(range.begin, base_rows); index < range.end; ++index) {
+                copy_cell(index, table.delta[index - base_rows].values[column]);
+            }
+        }
+
+        void merge_range_bounds(std::size_t column, const detail::BigintColumnBounds& summary) const {
+            if (auto* bounds = segment->build_bounds(column, table.columns[column].type)) {
+                if (summary.has_value) {
+                    bounds->include(summary.minimum);
+                    bounds->include(summary.maximum);
+                }
+                bounds->has_null |= summary.has_null;
+            }
+        }
+
         void install() {
             table.base = std::move(segment);
             table.delta.clear();
@@ -651,6 +717,13 @@ detail::acquire_executor(detail::DatabaseState& database) {
 
     auto& context = *transaction->state_;
     auto& database = *context.database;
+    const auto eligible = [](const detail::Table& table) {
+        return table.storage != StorageMode::row && !table.delta.empty();
+    };
+    if (std::ranges::none_of(context.snapshot->tables,
+                             [&](const auto& entry) { return eligible(entry.second); })) {
+        return {};
+    }
     auto& working = context.working.emplace(detail::TransactionState::WorkingCatalog{
         std::make_shared<detail::CatalogState>(*context.snapshot), std::nullopt});
     for (const auto& [name, table] : working.catalog->tables) {
@@ -659,9 +732,6 @@ detail::acquire_executor(detail::DatabaseState& database) {
         }
         context.written_tables.insert(name);
     }
-    const auto eligible = [](const detail::Table& table) {
-        return table.storage != StorageMode::row && !table.delta.empty();
-    };
     const auto run = [&database] [[nodiscard]] (std::size_t count, bool parallel,
                                                 const auto& callback) -> Result<void> {
         if (parallel) {
@@ -680,9 +750,92 @@ detail::acquire_executor(detail::DatabaseState& database) {
         }
         return {};
     };
+    // True means the opted-in schedule completed, including an executor fallback.
+    const auto run_ranges = [&database] [[nodiscard]] (std::span<Plan> plans,
+                                                       std::size_t columns) -> Result<bool> {
+        if (!database.enable_parallel_consolidation_ranges || columns == 0 ||
+            columns >= database.max_workers) {
+            return false;
+        }
+        const auto range_cap = 1 + (database.max_workers - 1) / columns;
+        const auto range_count = [&](const Plan& plan) {
+            return std::clamp(plan.segment->row_count / database.parallel_thresholds.consolidation_min_rows,
+                              std::size_t{1}, range_cap);
+        };
+        if (std::ranges::none_of(plans, [&](const Plan& plan) { return range_count(plan) > 1; })) {
+            return false;
+        }
+
+        const auto build_on_caller = [&](bool ranges_prepared) {
+            for (const auto& plan : plans) {
+                const bool reset = ranges_prepared && range_count(plan) > 1;
+                for (std::size_t column = 0; column < plan.table.columns.size(); ++column) {
+                    if (reset) {
+                        plan.segment->columns[column].clear();
+                    }
+                    plan.build_column(column);
+                }
+            }
+        };
+        struct RangeJob {
+            const Plan& plan;
+            std::size_t column;
+            std::optional<detail::WorkRange> range{};
+            detail::BigintColumnBounds summary{};
+        };
+
+        try {
+            const auto executor = detail::acquire_executor(database);
+            if (!executor) {
+                if (executor.error().code != ErrorCode::busy && executor.error().code != ErrorCode::limit) {
+                    return std::unexpected(executor.error());
+                }
+                build_on_caller(false);
+                return true;
+            }
+            std::vector<RangeJob> jobs;
+            jobs.reserve(columns * range_cap);
+            for (const auto& plan : plans) {
+                const detail::WorkRanges ranges{plan.segment->row_count, range_count(plan)};
+                for (std::size_t column = 0; column < plan.table.columns.size(); ++column) {
+                    if (ranges.count == 1) {
+                        jobs.push_back({plan, column});
+                        continue;
+                    }
+                    plan.segment->columns[column].resize(plan.segment->row_count);
+                    for (std::size_t index = 0; index < ranges.count; ++index) {
+                        jobs.push_back({plan, column, ranges.range(index)});
+                    }
+                }
+            }
+            auto completed = (*executor)->parallel_for(jobs.size(), [&](std::size_t index) {
+                auto& job = jobs[index];
+                if (job.range) {
+                    job.plan.build_range(job.column, *job.range, job.summary);
+                } else {
+                    job.plan.build_column(job.column);
+                }
+            });
+            if (!completed) {
+                if (completed.error().code != ErrorCode::busy) {
+                    return std::unexpected(std::move(completed.error()));
+                }
+                // Admission precedes every callback. Prepared columns contain only default values.
+                build_on_caller(true);
+                return true;
+            }
+            for (const auto& job : jobs) {
+                if (job.range) {
+                    job.plan.merge_range_bounds(job.column, job.summary);
+                }
+            }
+            return true;
+        } catch (const std::bad_alloc&) {
+            return std::unexpected(Error{ErrorCode::limit, "insufficient memory for consolidation ranges"});
+        }
+    };
 
     if (database.enable_catalog_wide_consolidation && database.max_workers > 1) {
-        constexpr std::size_t kMinimumParallelCells = 512;
         std::vector<Plan> plans;
         std::vector<ColumnJob> jobs;
         std::size_t cell_count = 0;
@@ -708,16 +861,19 @@ detail::acquire_executor(detail::DatabaseState& database) {
             }
             plans.push_back(std::move(*plan));
         }
-        if (plans.empty()) {
-            return {};
+        const bool enough_cells = cell_count >= database.parallel_thresholds.catalog_consolidation_min_cells;
+        auto ranged = enough_cells ? run_ranges(plans, jobs.size()) : Result<bool>{false};
+        if (!ranged) {
+            return std::unexpected(std::move(ranged.error()));
         }
-        const auto completed =
-            run(jobs.size(), jobs.size() > 1 && cell_count >= kMinimumParallelCells, [&](std::size_t index) {
+        if (!*ranged) {
+            auto completed = run(jobs.size(), jobs.size() > 1 && enough_cells, [&](std::size_t index) {
                 const auto& job = jobs[index];
                 plans[job.plan].build_column(job.column);
             });
-        if (!completed) {
-            return std::unexpected(completed.error());
+            if (!completed) {
+                return std::unexpected(std::move(completed.error()));
+            }
         }
         for (auto& plan : plans) {
             plan.install();
@@ -725,7 +881,6 @@ detail::acquire_executor(detail::DatabaseState& database) {
         return transaction->commit();
     }
 
-    bool changed = false;
     for (auto& [name, table] : working.catalog->tables) {
         if (!eligible(table)) {
             continue;
@@ -734,18 +889,21 @@ detail::acquire_executor(detail::DatabaseState& database) {
         if (!plan) {
             return std::unexpected(std::move(plan.error()));
         }
-        const bool parallel =
-            database.max_workers > 1 && table.columns.size() > 1 && plan->segment->row_count >= 256;
-        const auto completed =
-            run(table.columns.size(), parallel, [&](std::size_t column) { plan->build_column(column); });
-        if (!completed) {
-            return std::unexpected(completed.error());
+        auto ranged = run_ranges(std::span(&*plan, 1), table.columns.size());
+        if (!ranged) {
+            return std::unexpected(std::move(ranged.error()));
+        }
+        if (!*ranged) {
+            const bool parallel =
+                database.max_workers > 1 && table.columns.size() > 1 &&
+                plan->segment->row_count >= database.parallel_thresholds.consolidation_min_rows;
+            auto completed =
+                run(table.columns.size(), parallel, [&](std::size_t column) { plan->build_column(column); });
+            if (!completed) {
+                return std::unexpected(std::move(completed.error()));
+            }
         }
         plan->install();
-        changed = true;
-    }
-    if (!changed) {
-        return {};
     }
     return transaction->commit();
 }

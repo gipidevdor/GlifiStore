@@ -160,6 +160,41 @@ void test_expression_tree_height() {
     rejects("SELECT " + expression + " IS NULL FROM t", glifistore::ErrorCode::limit);
 }
 
+void test_infix_token_admission() {
+    using glifistore::ErrorCode;
+    using glifistore::sql::Expression;
+    using glifistore::sql::Select;
+    for (const std::string_view operation : {"=", "!=", "<>", "<", "<=", ">", ">=", "+", "-", "*", "/"}) {
+        const auto statement = parse("SELECT id " + std::string(operation) + " ? FROM t");
+        const auto& expression = *std::get<Select>(statement).projections.front();
+        require(expression.kind == Expression::Kind::binary && expression.name == operation &&
+                    expression.children[0]->name == "id" &&
+                    expression.children[1]->kind == Expression::Kind::parameter &&
+                    expression.children[1]->parameter_index == 0,
+                "symbolic infix operator owns its exact spelling and operands");
+    }
+    const auto quoted = parse("SELECT \"Or\" FROM t WhErE \"Or\" iS nOt nUlL AnD id > 0 oR id = 1");
+    const auto& selection = std::get<Select>(quoted);
+    require(selection.projections.front()->name == "Or" && selection.where->name == "or" &&
+                selection.where->children.front()->name == "and" &&
+                selection.where->children.front()->children.front()->name == "is not",
+            "mixed-case keyword operators retain canonical spelling, precedence and quoted names");
+
+    std::string prefix = "INSERT INTO t VALUES (";
+    prefix.append(127, '+');
+    prefix += "1 ";
+    for (const char quote : {'\'', '"'}) {
+        const auto result = glifistore::sql::parse(prefix + quote + std::string(64 * 1024, 'x') + quote);
+        require(!result && result.error().code == ErrorCode::syntax &&
+                    result.error().offset == prefix.size() && result.error().message == "expected ')'",
+                "a long nonoperator retains its exact diagnostic after every Pratt return");
+    }
+    const auto unquoted = glifistore::sql::parse(prefix + std::string(64 * 1024, 'x'));
+    require(!unquoted && unquoted.error().code == ErrorCode::syntax &&
+                unquoted.error().offset == prefix.size() && unquoted.error().message == "expected ')'",
+            "a long unquoted nonoperator also leaves Pratt at the same token");
+}
+
 void test_quote_scan() {
     using glifistore::platform::find_sql_quote;
     using glifistore::platform::find_sql_quote_scalar;
@@ -445,6 +480,7 @@ int main() {
         test_bigint_literal_boundaries();
         test_statement_boundaries();
         test_expression_tree_height();
+        test_infix_token_admission();
         test_quote_scan();
         test_ascii_whitespace_scan();
         test_quoted_tokens();

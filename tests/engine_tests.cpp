@@ -821,9 +821,9 @@ void borrowed_expression_operands() {
             "projected TEXT remains owned after inputs and the database are destroyed");
 }
 
-void contiguous_column_count_budget() {
+void contiguous_column_count_budget(glifistore::DatabaseOptions options = {}) {
     using namespace glifistore;
-    auto database = take(Database::open(":memory:"));
+    auto database = take(Database::open(":memory:", options));
     take(database.execute("CREATE TABLE counted (n BIGINT) STORAGE HYBRID"));
     const auto count = [&] {
         const auto result = take(database.query("SELECT COUNT(n) FROM counted"));
@@ -852,10 +852,12 @@ void contiguous_column_count_budget() {
                                     [](const Value& value) { return value == Value{std::int64_t{1560}}; }),
             "contiguous COUNT preserves NULL handling and the exact aggregate work limit");
 
-    const auto exhausted = database.query(projection + ", 0, COUNT(n) FROM counted");
+    const auto exhausted = database.query(projection + (options.enable_parallel_select_scans
+                                                            ? ", COUNT(n), COUNT(*) FROM counted"
+                                                            : ", 0, COUNT(n) FROM counted"));
     require(!exhausted && exhausted.error().code == ErrorCode::limit &&
                 exhausted.error().message == "statement exceeds 10 million execution steps",
-            "contiguous COUNT rejects a budget one unit short");
+            "contiguous COUNT reports when the remaining budget cannot cover the next projection");
 }
 
 void parallel_consolidation() {
@@ -1098,6 +1100,90 @@ void filtered_bigint_count() {
     }
 }
 
+void parallel_select_counts() {
+    using namespace glifistore;
+    DatabaseOptions parallel{.max_workers = 16, .enable_parallel_queries = true};
+    parallel.enable_parallel_select_scans = true;
+    parallel.parallel_thresholds.select_scan_min_rows = 5;
+    auto one_worker = parallel;
+    one_worker.max_workers = 1;
+    auto below_threshold = parallel;
+    below_threshold.parallel_thresholds.select_scan_min_rows = 512;
+    constexpr std::array<std::size_t ParallelThresholds::*, 6> threshold_fields{
+        &ParallelThresholds::select_materialization_min_rows,
+        &ParallelThresholds::select_materialization_min_cells,
+        &ParallelThresholds::select_scan_min_rows,
+        &ParallelThresholds::consolidation_min_rows,
+        &ParallelThresholds::catalog_consolidation_min_cells,
+        &ParallelThresholds::snapshot_min_shared_pages};
+    for (const auto field : threshold_fields) {
+        auto invalid = parallel;
+        invalid.parallel_thresholds.*field = 0;
+        const auto rejected = Database::open(":memory:", invalid);
+        require(!rejected && rejected.error().code == ErrorCode::invalid_argument &&
+                    rejected.error().message == "parallel thresholds must be positive",
+                "every parallel threshold must be positive");
+    }
+
+    const auto expect = [](const QueryResult& result, const std::vector<Value>& values,
+                           std::string_view message) {
+        require(result.rows.size() == 1 && result.rows.front().values == values, message);
+    };
+    constexpr auto count_columns = "SELECT COUNT(n), COUNT(label), COUNT(*) FROM scan_counts";
+    constexpr auto count_tail = "SELECT COUNT(*) AS matches FROM scan_counts WHERE ? <= n ORDER BY matches";
+    constexpr auto count_nulls = "SELECT COUNT(*) FROM scan_counts WHERE n IS NULL";
+    const std::array<Value, 1> threshold{std::int64_t{1000}};
+
+    std::string insert = "INSERT INTO scan_counts VALUES ";
+    for (std::size_t row = 0; row < 259; ++row) {
+        if (row != 0) {
+            insert += ',';
+        }
+        insert += '(' + std::to_string(row) + ',' + (row % 4 == 0 ? "NULL" : std::to_string(row)) + ',' +
+                  (row % 3 == 0 ? "'present'" : "NULL") + ')';
+    }
+    const std::vector<Value> base_counts{std::int64_t{194}, std::int64_t{87}, std::int64_t{259}};
+    const std::vector<Value> mixed_counts{std::int64_t{199}, std::int64_t{91}, std::int64_t{266}};
+
+    for (const auto& options : {parallel, one_worker, below_threshold}) {
+        auto database = take(Database::open(":memory:", options));
+        take(database.execute("CREATE TABLE scan_counts (id BIGINT, n BIGINT, label TEXT) STORAGE HYBRID"));
+        expect(take(database.query(count_columns)), {std::int64_t{0}, std::int64_t{0}, std::int64_t{0}},
+               "empty input yields one row of zero counts");
+        take(database.execute(insert));
+        expect(take(database.query(count_columns)), base_counts, "counts cover a row-only delta");
+        expect(take(database.query(count_nulls)), {std::int64_t{65}},
+               "NULL predicate covers a row-only delta");
+        success(database.consolidate());
+        expect(take(database.query(count_columns)), base_counts, "counts cover an uneven column base");
+
+        auto pinned = take(database.begin_transaction());
+        take(database.execute("INSERT INTO scan_counts VALUES (259, NULL, 'first'), (260, 1000, NULL), "
+                              "(261, 2000, 'third'), (262, 2000, 'fourth'), (263, -1, NULL), "
+                              "(264, NULL, NULL), (265, 3000, 'last')"));
+        expect(take(database.execute(count_columns)), mixed_counts,
+               "counts through execute cover nullable BIGINT and TEXT across base and delta");
+        expect(take(database.query(count_tail, threshold)), {std::int64_t{4}},
+               "a bound predicate counts only the delta when column bounds exclude the base");
+        expect(take(pinned.query(count_tail, threshold)), {std::int64_t{0}},
+               "a pinned count keeps the old base and delta");
+        expect(take(pinned.execute(count_columns)), base_counts,
+               "transaction execute counts the old snapshot");
+
+        Result<QueryResult> concurrent;
+        std::jthread reader([&] { concurrent = database.query(count_nulls); });
+        auto current = database.query(count_columns);
+        reader.join();
+        expect(take(std::move(concurrent)), {std::int64_t{67}},
+               "concurrent NULL scan includes base and delta");
+        expect(take(std::move(current)), mixed_counts, "concurrent column counts preserve mixed input");
+    }
+
+    auto budget = below_threshold;
+    budget.max_workers = 4;
+    contiguous_column_count_budget(budget);
+}
+
 void filtered_bigint_select_windows() {
     using namespace glifistore;
     auto db = take(Database::open(":memory:", DatabaseOptions{.max_workers = 1}));
@@ -1164,6 +1250,65 @@ void text_predicate_comparison_budget() {
             "NULL comparisons produce no matching rows");
 }
 
+void mutation_staging_bounds() {
+    using namespace glifistore;
+    auto db = take(Database::open(":memory:", DatabaseOptions{.max_workers = 1}));
+
+    constexpr std::size_t wide_columns = 1024;
+    constexpr std::size_t wide_row_limit = 1'000'000 / wide_columns;
+    std::string schema = "CREATE TABLE wide_write (id BIGINT PRIMARY KEY";
+    for (std::size_t column = 1; column < wide_columns; ++column) {
+        schema += ", c" + std::to_string(column) + " BIGINT";
+    }
+    schema += ") STORAGE ROW";
+    take(db.execute(schema));
+    auto writer = take(db.begin_transaction());
+    require(take(writer.execute("INSERT INTO wide_write (id) VALUES (0)")).affected_rows == 1,
+            "admitted sparse INSERT retains one cell per schema column");
+    std::string oversized = "INSERT INTO wide_write (id) VALUES (1)";
+    for (std::size_t row = 2; row < wide_row_limit; ++row) {
+        oversized += ", (" + std::to_string(row) + ")";
+    }
+    oversized += ", (?)";
+    const auto rejected_insert = writer.execute(oversized);
+    require(!rejected_insert && rejected_insert.error().code == ErrorCode::limit &&
+                rejected_insert.error().message == "table exceeds row or cell limit",
+            "unavoidable INSERT cell excess precedes evaluation of the missing parameter");
+    const auto retained = take(writer.query("SELECT id FROM wide_write"));
+    require(retained.rows.size() == 1 &&
+                retained.rows.front().values == std::vector<Value>{std::int64_t{0}} &&
+                take(db.query("SELECT id FROM wide_write")).rows.empty(),
+            "rejected sparse INSERT preserves earlier private rows and published visibility");
+    success(writer.commit());
+
+    take(db.execute("CREATE TABLE text_write (id BIGINT PRIMARY KEY, body TEXT, score BIGINT) STORAGE ROW"));
+    constexpr std::size_t text_rows = 66; // Exhaust 64 MiB before reaching the final row.
+    std::string insert = "INSERT INTO text_write (id) VALUES (0)";
+    for (std::size_t row = 1; row < text_rows; ++row) {
+        insert += ", (" + std::to_string(row) + ")";
+    }
+    take(db.execute(insert));
+    writer = take(db.begin_transaction());
+    const std::string payload(1024 * 1024, 'x');
+    require(take(writer.execute("UPDATE text_write SET body = ? WHERE id = 0", payload)).affected_rows == 1,
+            "selected 1 MiB replacement fits the catalog allowance");
+    const auto earlier_error = writer.execute("UPDATE text_write SET body = ?, score = 1 / id", payload);
+    require(!earlier_error && earlier_error.error().message == "invalid BIGINT division",
+            "assignment evaluation errors retain precedence before TEXT exhaustion");
+    const auto rejected_update =
+        writer.execute("UPDATE text_write SET body = ?, score = 1 / (65 - id)", payload);
+    require(!rejected_update && rejected_update.error().code == ErrorCode::limit &&
+                rejected_update.error().message == "catalog snapshot exceeds 64 MiB limit",
+            "retained TEXT bytes prove an UPDATE will exceed the catalog bound before its last row");
+    const auto changed = take(writer.query("SELECT id, body, score FROM text_write WHERE body IS NOT NULL"));
+    require(changed.rows.size() == 1 && take(changed.rows.front().get<std::int64_t>(0)).get() == 0 &&
+                take(changed.rows.front().get<std::string>(1)).get() == payload &&
+                std::holds_alternative<std::monostate>(changed.rows.front().values[2]) &&
+                take(db.query("SELECT id FROM text_write WHERE body IS NOT NULL")).rows.empty(),
+            "rejected TEXT UPDATE preserves the exact earlier private row and published snapshot");
+    success(writer.commit());
+}
+
 } // namespace
 
 int main() {
@@ -1188,8 +1333,10 @@ int main() {
         column_statistics_pruning(scratch);
         pruned_where_work_budget();
         filtered_bigint_count();
+        parallel_select_counts();
         filtered_bigint_select_windows();
         text_predicate_comparison_budget();
+        mutation_staging_bounds();
         std::cout << "engine tests passed\n";
         return 0;
     } catch (const std::exception& error) {

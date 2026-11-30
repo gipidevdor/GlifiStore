@@ -1,0 +1,79 @@
+Native macOS Release C++23. Run from the repository root under Bash.
+The selected checkout is the archival reference plus the supplied frozen
+critical-review patch. Verify the source identities before compiling.
+
+    repo="$PWD"
+    evidence="$repo/engineering/evidence/critical-review-local-2026-11-30/reopen"
+    baseline=6a4de7fd1b1cd8e6fb3f57aad0b1517dfb8766ca
+    scratch="$(mktemp -d)"
+    mkdir "$scratch/source"
+    git archive "$baseline" | tar -xf - -C "$scratch/source"
+    cd "$scratch/source"
+    git apply --binary "$evidence/../critical-source.patch"
+    shasum -a 256 -c "$evidence/SOURCE_SHA256SUMS"
+    export CLANG_FORMAT="$repo/.tools/venv/bin/clang-format"
+    sdk="$(xcrun --show-sdk-path)"
+    cmake -S . -B "$scratch/build" -G Ninja -DCMAKE_CXX_COMPILER=/usr/bin/clang++ \
+        -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF -DGLIFISTORE_BENCHMARKS=OFF \
+        -DGLIFISTORE_SQLITE_COMPARISON=OFF -DGLIFISTORE_EXPERIMENTAL_METAL=OFF \
+        -DGLIFISTORE_SANITIZERS=OFF
+    cmake --build "$scratch/build" --target glifistore --parallel 3
+    git -C "$repo" show "${baseline}:src/catalog/catalog_codec.cpp" \
+        > "$scratch/reference-catalog-codec.cpp"
+    shasum -a 256 "$scratch/reference-catalog-codec.cpp" src/catalog/catalog_codec.cpp
+    /usr/bin/clang++ -isysroot "$sdk" -std=c++23 -O3 -DNDEBUG -Wall -Wextra -Wpedantic \
+        -Werror -Wconversion -Wshadow -Wold-style-cast -Iinclude -Isrc \
+        -c "$scratch/reference-catalog-codec.cpp" -o "$scratch/reference-catalog-codec.o"
+    /usr/bin/clang++ -isysroot "$sdk" -std=c++23 -O3 -DNDEBUG -Wall -Wextra -Wpedantic \
+        -Werror -Wconversion -Wshadow -Wold-style-cast -Iinclude -Isrc \
+        -c "$evidence/catalog-reopen-probe.cpp" -o "$scratch/probe.o"
+    for route in reference selected; do
+        prefix=()
+        if test "$route" = reference; then prefix=("$scratch/reference-catalog-codec.o"); fi
+        /usr/bin/clang++ -isysroot "$sdk" "$scratch/probe.o" "${prefix[@]}" \
+            "$scratch/build/libglifistore_engine.a" "$scratch/build/libglifistore_storage.a" \
+            "$scratch/build/libglifistore_grammar.a" "$scratch/build/libglifistore_foundation.a" \
+            -o "$scratch/$route"
+    done
+    cd "$scratch"
+    ./selected setup mixed mixed.gsdb
+    ./selected setup delta delta.gsdb
+    shasum -a 256 mixed.gsdb delta.gsdb > fixtures-before.sha
+
+The reference object precedes the static archives and resolves the original
+catalog codec exports. Both binaries otherwise link the same archives. The
+reference codec SHA-256 is 410ac3214f708e5b302f5469d48fd1ec0b53032f88f1c88b31253802cc2c157c.
+The selected codec SHA-256 is 1e0407048affcf9fcc4be15ed0438312c6bdfd4067abd551fd867189f3f41c2b.
+
+Run the following loop under Bash in the fixture directory. Redirect its
+standard output to catalog-reopen-paired.csv using the same sample schema.
+
+    set -euo pipefail
+    for fixture in mixed delta; do
+        ./reference measure "$fixture.gsdb" > /dev/null
+        ./selected measure "$fixture.gsdb" > /dev/null
+    done
+    printf 'shape,pair,first,route,reopen_ns,peak_rss_bytes\n'
+    for pair in {1..8}; do
+        if ((pair % 2)); then
+            fixtures=(mixed delta)
+        else
+            fixtures=(delta mixed)
+        fi
+        for fixture in "${fixtures[@]}"; do
+            if [[ ( $((pair % 2)) == 1 && "$fixture" == mixed ) ||
+                  ( $((pair % 2)) == 0 && "$fixture" == delta ) ]]; then
+                routes=(reference selected)
+            else
+                routes=(selected reference)
+            fi
+            for route in "${routes[@]}"; do
+                value=$(./"$route" measure "$fixture.gsdb")
+                printf '%s,%s,%s,%s,%s\n' "$fixture" "$pair" "${routes[0]}" "$route" "$value"
+            done
+        done
+    done
+
+Check `shasum -a 256 -c fixtures-before.sha` after measurement. Compute
+separate per-shape, per-arm medians of RSS divided by 1,048,576 and latency
+divided by 1,000,000. Match samples on shape and pair for paired comparisons.

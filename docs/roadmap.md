@@ -69,8 +69,8 @@ is claimed. ARM64 is an instruction set, not an operating system.
 Native builds remain the current build contract. Cross-compilation and XCFramework
 production require reviewed host grammar/audit bootstrap and target execution.
 Explicit SDK/architecture settings and universal compilation do not close those
-execution or qualification obligations. A Swift-friendly facade is a separate
-integration milestone from database throughput.
+execution or qualification obligations. See the separate
+[Swift integration proposal](#swift-and-apple-distribution).
 
 An optimized default must preserve reference results, NULL/overflow/error behavior
 and the `.gsdb`/WAL representation, then show a measured benefit on the declared
@@ -115,6 +115,87 @@ ownership gate.
 | HTAP and execution | Pull-based typed batches, bounded spills and result ownership, durable column segments and atomic hybrid consolidation | SQL values, ordering and errors against the scalar oracle, above-budget spill and cancellation cases, exactly one visible copy through update/delete/consolidation, old snapshots and WAL cuts |
 | Native acceptance | Add reviewed conflict refinements, measured CPU and GPU operator choices, capacity and release qualification | Native target and filesystem matrix, backend value/error parity, paired end-to-end comparisons and retained resource bounds for every declared workload |
 
+## Apple-native HTAP design proposals
+
+**Status [P]**. Target an embedded C++23 engine for Apple applications that
+combine low-latency transactions, large local analytical queries and on-device
+search in one database. Prioritize native macOS on Apple silicon under
+[ADR 0029](adr/0029-apple-only-product.md). Preserve the shared catalog, commit
+authority and `.gsdb`/WAL protocol defined in the
+[paged HTAP integration contract](spec/final-htap-integration.md). Before
+implementation, document and review each proposal's detailed model under the
+[operational-model process](spec/operational-model-v1.md) and link its requirements
+to the planned acceptance evidence. Changes to persistence, snapshot, commit or
+recovery contracts require an ADR.
+
+### Apple Silicon query acceleration
+
+Build on [existing native kernels and opt-in Metal experiments](development/macos-optimization.md).
+Design cost-based placement over bounded typed batches. Evaluate ARM NEON for
+vector filters, Accelerate for eligible numeric operators and Metal for large
+column scans, aggregations and joins. Evaluate shared CPU/GPU buffers on unified
+memory, including the cases where layout conversion or staging still copies data.
+Require scalar CPU fallback and equivalence for SQL results, NULLs, ordering and
+errors. Measure first use and steady state end to end on declared hardware and
+datasets, including million-row queries, setup, packing, synchronization and peak
+memory, before selecting an accelerated default.
+
+### Swift and Apple distribution
+
+Design a first-party XCFramework and idiomatic Swift facade over the C++23 engine
+for self-contained application distribution using Apple system frameworks.
+Evaluate `async`/`await`, actor isolation and a SwiftData-style `@Table` macro.
+Specify transaction confinement, cancellation and Swift error mapping against
+the [native client contract](spec/client-semantics-v1.md). Evaluate copy-free
+`Data` and `Span` access where ownership, immutability and lifetime permit it.
+Validate with native macOS consumer builds and concurrent use. iOS slices
+require separate SDK, host-tool, storage and lifecycle admission under ADR 0029.
+
+### Historical SQL and retained snapshots
+
+Design durable version retention over paged MVCC so system-versioned tables can
+support `SELECT * FROM readings FOR SYSTEM_TIME AS OF <point in time>` under the
+[SQL:2023 baseline](spec/sql-conformance.md). Define how a query time maps to a
+committed view of data and schema, how retention and storage quotas interact with
+active snapshot pins, and what an expired query returns. Evaluate APFS `clonefile`
+as an optional copy-on-write optimization for physical snapshot copies and measure
+its storage and latency costs. Require isolation and recovery evidence across
+consolidation, reclamation and reopen. Historical reads can support audits,
+reproducible debugging and application-level undo/redo.
+
+### Integrated vector and full-text search
+
+Design a native `VECTOR` type with explicit dimensions and distance semantics, and
+integrated full-text search with defined tokenization and ranking. Start with an
+exact vector search reference and evaluate HNSW and IVF for approximate search,
+with candidate distance kernels in Accelerate (vDSP or BNNS) or Metal. Design
+index updates, visibility and recovery within the common commit protocol. Measure
+recall against exact search alongside latency and resource use, and verify
+snapshot-consistent results through updates, deletes and reopen. Target local
+semantic search and retrieval-augmented generation within the application bundle.
+
+### Rich SQL values and borrowed binary data
+
+Extend the [initial scalar subset](spec/client-semantics-v1.md#sql-subset) with
+complete semantics for `DOUBLE PRECISION` and UTF-8 text with versioned collations,
+and design `TIMESTAMP WITH TIME ZONE`, binary JSON (a proposed `JSONB` form) and
+large `BLOB` values. Specify numeric edge cases, time and offset semantics, SQL
+extension boundaries and checked inline and overflow encodings. Evaluate `mmap`
+and immutable, snapshot-owned BLOB and binary JSON views where byte lifetimes
+permit borrowing. Verify bounds, corruption handling, round trips, comparison
+and index consistency, and borrow lifetimes across reclamation.
+
+### Adaptive consolidation and query telemetry
+
+Preserve manual consolidation and design an opt-in adaptive background mode for
+hybrid tables. Evaluate delta size and age as triggers under explicit budgets,
+with backpressure and macOS utility QoS (`QOS_CLASS_UTILITY`). Govern cancellation
+and retries by the same snapshot-safe consolidation and WAL publication contract.
+Design `EXPLAIN ANALYZE` counters that distinguish rows and bytes read from the
+recent row delta and consolidated columns, alongside operator timing. Verify
+counter accuracy and overhead, visibility and recovery across consolidation,
+and foreground latency and jitter under contention for audio and graphics workloads.
+
 ## Performance experiments
 
 Use the [paired comparison harness](development/reference-comparison.md) for an initial
@@ -126,7 +207,7 @@ or all durability contracts. A result for one case cannot establish general pari
 Report compiler, build flags, CPU, memory limits, filesystem, dataset, SQL, indexes,
 concurrency, isolation and synchronization policy. Keep memory and file modes and
 instrumented and optimized builds separate. Retain raw samples and uncertainty.
-Use DuckDB as an additional analytic reference when the analytic feature set exists.
+Use a second external engine for analytical comparisons once the required SQL is available.
 Reject comparisons that trade durability, isolation or correctness for throughput.
 
 ## Format experiments

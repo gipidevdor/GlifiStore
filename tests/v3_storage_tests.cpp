@@ -502,6 +502,45 @@ void recover_prefix_and_replay(const Scratch& scratch, const RecoveryFixture& fi
     expect_ready(middle_root, fixture, middle, checkpoint(fixture.identity, middle, middle_pages), {6, 2});
 }
 
+void inspection_groups_preserve_order(const Scratch& scratch, const RecoveryFixture& fixture) {
+    constexpr TestRoot target{2, 12, 12};
+    std::array<TestImage, 9> added{};
+    for (std::size_t index = 0; index + 2 < added.size(); ++index) {
+        added[index] = page(fixture.identity, 7, fixture.base.high_water + index + 1, target.generation,
+                            std::array{static_cast<std::byte>(index)});
+    }
+    added[7] = page(fixture.identity, 3, 11, target.generation, {});
+    added[8] = root_set(fixture.identity, target, 11, target.generation);
+    auto all_pages = std::vector<TestImage>(fixture.original.begin(), fixture.original.end());
+    all_pages.insert(all_pages.end(), added.begin(), added.end());
+    const auto base = fixture.base_main();
+    const auto archive = redo(fixture.identity, fixture.base, target, added);
+    const auto path = scratch.path("grouped-inspection");
+
+    write_file(path, base);
+    auto damaged_tail = archive;
+    damaged_tail[kWalHeaderBytes + 8 * kFrameBytes + kFramePrefixBytes + kPageHeaderBytes] ^= std::byte{1};
+    write_file(wal_path(path), damaged_tail);
+    const auto damaged = v3::File::open(path);
+    require(!damaged && damaged.error().code == ErrorCode::corruption &&
+                damaged.error().message == "invalid v3 WAL frame prefix or checksum",
+            "a damaged final frame rejects before replay writes");
+    expect_pair(path, base, damaged_tail);
+
+    auto repeated = added;
+    repeated[4] = repeated[3];
+    const auto duplicate = redo(fixture.identity, fixture.base, target, repeated);
+    write_file(wal_path(path), duplicate);
+    const auto unordered = v3::File::open(path);
+    require(!unordered && unordered.error().code == ErrorCode::corruption &&
+                unordered.error().message == "v3 WAL frames are not strictly ordered",
+            "strict frame order crosses inspection group boundaries");
+    expect_pair(path, base, duplicate);
+
+    write_file(wal_path(path), archive);
+    expect_ready(path, fixture, target, checkpoint(fixture.identity, target, all_pages), {11, 2});
+}
+
 void rejected_archives_preserve_files(const Scratch& scratch, const RecoveryFixture& fixture) {
     const auto base = fixture.base_main();
     const auto target = fixture.target_main();
@@ -741,6 +780,7 @@ int main() {
         namespace_and_exclusive_open(scratch, fixture);
         exclusive_wal_open(scratch);
         recover_prefix_and_replay(scratch, fixture);
+        inspection_groups_preserve_order(scratch, fixture);
         rejected_archives_preserve_files(scratch, fixture);
 #ifdef GLIFISTORE_VFS_FAULT_TESTING
         interrupted_native_create(fixture);

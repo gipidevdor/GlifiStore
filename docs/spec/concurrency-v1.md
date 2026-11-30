@@ -159,8 +159,8 @@ hardware count is advisory; it supplies no wall-clock or dedicated-core guarante
 The existing `Database::open(path)` retains default options.
 
 The database creates one executor lazily behind a separate initialization mutex.
-It shares that executor between explicit consolidation and opt-in SELECT
-materialization. Batch admission uses a single atomic flag attempt. A busy
+It shares that executor between explicit consolidation, opt-in SELECT batches
+and opt-in snapshot page discovery. Batch admission uses a single atomic flag attempt. A busy
 result arrives before any callback begins, allowing the caller to continue
 serially. Simultaneous callers and other database handles can still consume
 CPU outside that batch's worker bound. Per-worker SPSC channels carry borrowed
@@ -211,14 +211,24 @@ The default admits one eligible table at a time. The optional
 `enable_catalog_wide_consolidation` batches columns from all eligible tables
 and joins every job before installing the segments. The caller commits once.
 See the [catalog-wide consolidation model](models/catalog-wide-consolidation.md).
+The optional `enable_parallel_consolidation_ranges` fills disjoint row ranges
+of tall columns when there are fewer columns than available participants. See
+the [consolidation range model](models/parallel-consolidation-ranges.md).
 
 Optional `enable_parallel_queries` partitions the materialized input into row
-ranges. It admits a consolidated base with at least 256 rows and 4,096 cells
-and uses up to four tasks per participant, capped at 64. Each task fills only
+ranges. The default cutoffs are 256 base rows and 4,096 base cells. An eligible
+base uses up to four tasks per participant, capped at 64. Each task fills only
 its own rows, keeping base then delta order. The caller runs SQL evaluation on
 the joined result. Pool startup `busy` or `limit` permits direct borrowing. A
 parallel preparation or callback failure discards the private result.
 See the [SELECT materialization model](models/parallel-select-materialization.md).
+
+Optional `enable_parallel_select_scans` runs exact integer counts over borrowed
+rows for eligible SELECTs. The caller preserves SQL work accounting and joins
+all subtotals before projection. Optional `enable_parallel_snapshot_pages`
+compares read-only page images before a full commit and joins before gathering
+changed pages or performing native I/O. See the [SELECT scan model](models/parallel-select-scans.md)
+and [snapshot page discovery model](models/parallel-snapshot-page-discovery.md).
 
 ## Verification and remaining work
 

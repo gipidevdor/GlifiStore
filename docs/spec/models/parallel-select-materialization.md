@@ -28,9 +28,9 @@ input and starts that work after synchronous completion.
 
 Modes are borrowed base and delta input and an explicitly enabled worker path.
 `DatabaseOptions::enable_parallel_queries` is
-false by default. A worker path also requires `max_workers > 1`, at least 256
-base rows, and at least 4,096 base cells. Those cutoffs bound admission for this
-experiment. The single per-database executor is shared with consolidation under
+false by default. A worker path also requires `max_workers > 1`, at least two
+input rows, and the configured base row and cell cutoffs, which default to 256
+and 4,096. The single per-database executor is shared under
 its established pool-owner mutex and single-batch admission. The mutex protects
 discovery and allocation of the pool, with no wait for a batch under that lock.
 

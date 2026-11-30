@@ -72,6 +72,8 @@ struct Record {
     bool wal;
     std::uint64_t offset;
     std::uint64_t requested;
+
+    bool operator==(const Record&) const = default;
 };
 
 enum class Action { record, io, no_space, stop, prefix_io, prefix_stop };
@@ -1461,6 +1463,158 @@ void sql_write_budget(const Scratch& scratch) {
     remove_pair(path);
 }
 
+void parallel_snapshot_page_discovery(const Scratch& scratch) {
+    using glifistore::Database;
+    using glifistore::DatabaseOptions;
+
+    current_case = "parallel full-snapshot page discovery";
+    const auto seed = scratch.path("parallel-pages-seed");
+    const auto serial_path = scratch.path("parallel-pages-serial");
+    const auto parallel_path = scratch.path("parallel-pages-worker");
+    const std::string initial(6 * kPageBytes + 37, 'x');
+    {
+        auto database = take(Database::open(seed));
+        take(database.execute("CREATE TABLE entries (id BIGINT PRIMARY KEY, label TEXT)"));
+        take(database.execute("INSERT INTO entries VALUES (1, ?)", initial));
+    }
+    const auto old = raw_snapshot(seed);
+    require(old.payload.size() > 6 * kPageBytes && old.payload.size() < 7 * kPageBytes,
+            "seven shared pages have an uneven partition and a short last page");
+    DatabaseOptions parallel{3};
+    parallel.enable_parallel_snapshot_pages = true;
+    parallel.parallel_thresholds.snapshot_min_shared_pages = 2;
+
+    const auto run = [](const std::filesystem::path& path, DatabaseOptions options, std::string_view text,
+                        Trace& trace) {
+        current_case = "parallel page discovery commit for " + path.filename().string() + " at extent " +
+                       std::to_string(text.size()) + " and cut " + std::to_string(trace.target);
+        auto database = take(Database::open(path, options));
+        auto transaction = take(database.begin_transaction());
+        require(take(transaction.execute("UPDATE entries SET label = ? WHERE id = 1", text)).affected_rows ==
+                    1,
+                "text update uses the full snapshot path");
+        glifistore::Result<void> result;
+        fault::Observer observer{&trace, Trace::observe};
+        {
+            const fault::ObserverScope scope(observer);
+            result = transaction.commit();
+        }
+        require(!trace.overflow, "full commit trace is bounded");
+        if (trace.action == Action::record) {
+            success(std::move(result));
+        } else {
+            require(trace.fired && !result && result.error().code == ErrorCode::indeterminate,
+                    "matching I/O cut returns indeterminate");
+        }
+    };
+    const auto records = [](const Trace& trace) { return std::span{trace.events}.first(trace.count); };
+    const auto disk_bytes = [](const std::filesystem::path& path) {
+        glifistore::vfs::detail::NativeFile file;
+        require(take(file.open_existing(path)), "open committed bytes for comparison");
+        const auto size = take(file.size());
+        require(size < 2 * 1024 * 1024, "comparison file stays below 2 MiB");
+        std::vector<std::byte> bytes(static_cast<std::size_t>(size));
+        success(file.read(0, bytes));
+        return bytes;
+    };
+    const auto verify_modes = [&](const Trace& serial, const Trace& workers) {
+        require(std::ranges::equal(records(serial), records(workers)), "native commit events match");
+        require(disk_bytes(serial_path) == disk_bytes(parallel_path), "both main files match byte for byte");
+        require(disk_bytes(wal_path(serial_path)) == disk_bytes(wal_path(parallel_path)),
+                "both WAL files match byte for byte");
+    };
+    const auto verify_ordinals = [&](const Trace& trace, std::span<const std::uint64_t> expected) {
+        std::vector<std::uint64_t> pages;
+        for (const auto& event : records(trace)) {
+            if (!event.wal && event.operation == fault::Operation::write &&
+                event.boundary == fault::Boundary::before && event.offset >= kDataOffset) {
+                pages.push_back((event.offset - kDataOffset) / kPageBytes);
+            }
+        }
+        require(std::ranges::equal(pages, expected), "changed pages are written once in ordinal order");
+        require(write_budget(trace).wal_bytes ==
+                    kWalHeaderBytes + pages.size() * kWalFrameBytes + kWalFooterBytes,
+                "ordered WAL has exactly one frame per changed page");
+    };
+
+    copy_pair(seed, serial_path);
+    copy_pair(seed, parallel_path);
+    auto label = initial;
+    label[2 * kPageBytes] = 'y';
+    label.resize(7 * kPageBytes + 31, '\0');
+    Trace grow;
+    Trace grow_parallel;
+    run(serial_path, {}, label, grow);
+    run(parallel_path, parallel, label, grow_parallel);
+    verify_modes(grow, grow_parallel);
+    verify_ordinals(grow_parallel, std::array<std::uint64_t, 3>{0, 2, 7});
+    current_case = "parallel page discovery reopen after growth";
+    const auto grown = raw_snapshot(serial_path);
+    static_cast<void>(verify_raw(parallel_path, old, grown, Expected::next));
+
+    for (const auto removed : {std::size_t{0}, std::size_t{16}}) {
+        label.resize(initial.size() - removed);
+        Trace serial;
+        Trace workers;
+        run(serial_path, {}, label, serial);
+        run(parallel_path, parallel, label, workers);
+        verify_modes(serial, workers);
+        if (removed == 0) {
+            verify_ordinals(workers, std::array<std::uint64_t, 1>{0});
+        } else {
+            verify_ordinals(workers, std::array<std::uint64_t, 2>{0, 6});
+        }
+        current_case = "parallel page discovery reopen after shrink by " + std::to_string(removed);
+        static_cast<void>(verify_raw(parallel_path, old, raw_snapshot(serial_path), Expected::next));
+    }
+
+    label = initial;
+    label[2 * kPageBytes] = 'y';
+    label.resize(7 * kPageBytes + 31, '\0');
+
+    struct Cut {
+        bool wal;
+        fault::Operation operation;
+        fault::Boundary boundary;
+        std::uint64_t offset;
+        Action action;
+        Expected recovered;
+    };
+
+    const std::array cuts{
+        Cut{true, fault::Operation::write, fault::Boundary::before, kWalHeaderBytes, Action::io,
+            Expected::old},
+        Cut{true, fault::Operation::sync, fault::Boundary::after, 0, Action::io, Expected::next},
+        Cut{false, fault::Operation::write, fault::Boundary::before, kDataOffset, Action::prefix_io,
+            Expected::next},
+    };
+    for (const auto& cut : cuts) {
+        const auto events = records(grow);
+        const auto target = std::ranges::find_if(events, [&](const Record& event) {
+            return event.wal == cut.wal && event.operation == cut.operation &&
+                   event.boundary == cut.boundary && event.offset == cut.offset;
+        });
+        require(target != events.end(), "baseline contains the intended I/O cut");
+        copy_pair(seed, serial_path);
+        copy_pair(seed, parallel_path);
+        Trace serial;
+        serial.target = static_cast<std::size_t>(target - events.begin());
+        serial.action = cut.action;
+        serial.prefix = 67;
+        Trace workers = serial;
+        run(serial_path, {}, label, serial);
+        run(parallel_path, parallel, label, workers);
+        verify_modes(serial, workers);
+        current_case = "serial page discovery reopen after cut " + std::to_string(serial.target);
+        static_cast<void>(verify_raw(serial_path, old, grown, cut.recovered));
+        current_case = "parallel page discovery reopen after cut " + std::to_string(serial.target);
+        static_cast<void>(verify_raw(parallel_path, old, grown, cut.recovered));
+    }
+    remove_pair(seed);
+    remove_pair(serial_path);
+    remove_pair(parallel_path);
+}
+
 int child_main(int argc, char** argv) {
     require(argc == 8, "child argument count");
     Trace trace;
@@ -1490,6 +1644,10 @@ int main(int argc, char** argv) {
     try {
         if (argc > 1 && std::string_view(argv[1]) == "--child") {
             return child_main(argc, argv);
+        }
+        if (argc == 2 && std::string_view(argv[1]) == "--parallel-snapshot-pages") {
+            parallel_snapshot_page_discovery(Scratch{});
+            return 0;
         }
         require(argc == 1, "unexpected arguments");
         const auto executable = std::filesystem::canonical(argv[0]);
@@ -1524,6 +1682,7 @@ int main(int argc, char** argv) {
         paged_catalog_publication_faults(executable, scratch);
         sparse_paged_catalog_publication_faults(executable, scratch);
         sql_write_budget(scratch);
+        parallel_snapshot_page_discovery(scratch);
         std::cout << "Fault campaign passed: returned_errors=" << counts.returned
                   << ", process_cuts=" << counts.stopped << ", sampled_prefix_cases=" << counts.prefixes
                   << "; native process interruption only, not physical power loss\n";

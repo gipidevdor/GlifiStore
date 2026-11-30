@@ -1,0 +1,63 @@
+[
+  {
+    "directory": "/private/tmp/glifistore-reference.uCiasX/release",
+    "arguments": [
+      "/usr/bin/c++",
+      "-DGLIFISTORE_SQLCMP_ASAN=0",
+      "-DGLIFISTORE_SQLCMP_CMAKE=\"4.5.0\"",
+      "-DGLIFISTORE_SQLCMP_COMPILER=\"AppleClang 21.0.0.21000401\"",
+      "-DGLIFISTORE_SQLCMP_CONFIG=\"Release\"",
+      "-DGLIFISTORE_SQLCMP_CONFIG_FLAGS_HEX=\"2d4f33202d444e4445425547\"",
+      "-DGLIFISTORE_SQLCMP_COVERAGE=0",
+      "-DGLIFISTORE_SQLCMP_DIRTY=\"false\"",
+      "-DGLIFISTORE_SQLCMP_FLAGS_HEX=\"\"",
+      "-DGLIFISTORE_SQLCMP_FUZZING=0",
+      "-DGLIFISTORE_SQLCMP_PROCESSOR=\"arm64\"",
+      "-DGLIFISTORE_SQLCMP_REVISION=\"6b60cf52dea28c5f0b128440863ba8fa62e6517a\"",
+      "-DGLIFISTORE_SQLCMP_SYSTEM=\"Darwin\"",
+      "-DGLIFISTORE_SQLCMP_TSAN=0",
+      "-I/Users/gpicchiarelli/Documents/GlifiStore/src",
+      "-I/Users/gpicchiarelli/Documents/GlifiStore/include",
+      "-isystem",
+      "/opt/homebrew/opt/sqlite/include",
+      "-O3",
+      "-DNDEBUG",
+      "-std=c++23",
+      "-arch",
+      "arm64",
+      "-Wall",
+      "-Wextra",
+      "-Wpedantic",
+      "-Werror",
+      "-Wconversion",
+      "-Wshadow",
+      "-Wold-style-cast",
+      "-Werror=unused-result",
+      "-o",
+      "/private/tmp/glifistore-paged-compare.n8K6H3/paged-comparison.o",
+      "-c",
+      "/private/tmp/glifistore-paged-compare.n8K6H3/paged-comparison.cpp"
+    ],
+    "file": "/private/tmp/glifistore-paged-compare.n8K6H3/paged-comparison.cpp"
+  },
+  {
+    "directory": "/private/tmp/glifistore-reference.uCiasX/release",
+    "arguments": [
+      "/usr/bin/c++",
+      "-O3",
+      "-DNDEBUG",
+      "-arch",
+      "arm64",
+      "-Wl,-search_paths_first",
+      "-Wl,-headerpad_max_install_names",
+      "/private/tmp/glifistore-paged-compare.n8K6H3/paged-comparison.o",
+      "-o",
+      "/private/tmp/glifistore-paged-compare.n8K6H3/paged-comparison",
+      "libglifistore_engine.a",
+      "/opt/homebrew/opt/sqlite/lib/libsqlite3.dylib",
+      "libglifistore_storage.a",
+      "libglifistore_grammar.a",
+      "libglifistore_foundation.a"
+    ]
+  }
+]

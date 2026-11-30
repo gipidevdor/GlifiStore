@@ -1,0 +1,9 @@
+ASan/UBSan, normal V3 storage test
+V3 WAL ownership admission preserves a shared empty sidecar
+V3 create, append commit, root-only open, lazy checks, redo and rejection passed
+
+ASan/UBSan, V3 storage with native fault hooks
+V3 WAL ownership admission preserves a shared empty sidecar
+V3 create directory retry passed at both namespace boundaries
+V3 exact old or target recovery passed at 15 native failure points
+V3 create, append commit, root-only open, lazy checks, redo and rejection passed

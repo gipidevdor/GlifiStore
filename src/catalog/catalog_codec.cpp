@@ -275,18 +275,14 @@ struct KeyEqual {
     }
 };
 
-template <bool Borrow> class PrimaryKeys {
-    using Set = std::conditional_t<Borrow, std::unordered_set<BorrowedKey, KeyHash, KeyEqual>,
-                                   std::unordered_set<Value>>;
-
+class PrimaryKeys {
   public:
     PrimaryKeys(const Table& table, std::optional<std::size_t> primary)
         : ordered_column_(primary && table.columns[*primary].type == SqlType::bigint ? primary
                                                                                      : std::nullopt) {}
 
-    // The current cell has passed schema admission. Its earlier keys are already in the catalog
-    // or, while decoding the base, in the column under construction.
-    void check(const Value& value, const Table& table, std::span<const Value> decoding_base = {}) {
+    // The current cell has passed schema admission. All admitted cells retain stable owners.
+    void check(const Value& value, const Table& table) {
         if (ordered_column_) {
             const auto key = std::get<std::int64_t>(value);
             if (!last_ || key > *last_) {
@@ -297,7 +293,7 @@ template <bool Borrow> class PrimaryKeys {
             if (key == *last_) {
                 fail("duplicate persisted PRIMARY KEY");
             }
-            replay(table, decoding_base);
+            replay(table);
             ordered_column_.reset();
         }
         if (!keys_.insert(value).second) {
@@ -310,9 +306,10 @@ template <bool Borrow> class PrimaryKeys {
     }
 
   private:
-    void replay(const Table& table, std::span<const Value> decoding_base) {
+    void replay(const Table& table) {
         const auto column = *ordered_column_;
-        const auto base = table.base ? std::span<const Value>(table.base->columns[column]) : decoding_base;
+        const auto base =
+            table.base ? std::span<const Value>(table.base->columns[column]) : std::span<const Value>{};
         const auto base_prefix = std::min(base.size(), prefix_size_);
         for (const auto& value : base.first(base_prefix)) {
             keys_.insert(value);
@@ -322,7 +319,7 @@ template <bool Borrow> class PrimaryKeys {
         }
     }
 
-    Set keys_;
+    std::unordered_set<BorrowedKey, KeyHash, KeyEqual> keys_;
     std::optional<std::size_t> ordered_column_;
     std::optional<std::int64_t> last_;
     std::size_t prefix_size_ = 0;
@@ -342,6 +339,77 @@ std::optional<FixedPointLayout> point_layout(const Table& table, std::optional<s
         return std::nullopt;
     }
     return FixedPointLayout{row_begin, *stride, *primary};
+}
+
+void decode_table_rows(Reader& reader, Table& table, std::optional<std::size_t> primary,
+                       std::size_t& total_cells) {
+    const auto row_bytes = minimum_row_bytes(table.columns);
+    if (row_bytes == 0) {
+        fail("invalid minimum catalog row width");
+    }
+    // The private table and current row outlive every reference in the key set.
+    Row record;
+    PrimaryKeys keys(table, primary);
+    const auto base_rows = reader.integer(8);
+    if (base_rows > kMaxRows || (base_rows != 0 && table.storage == StorageMode::row)) {
+        fail("invalid base column segment size");
+    }
+    account_cells(static_cast<std::size_t>(base_rows), table.columns.size(), total_cells);
+    constexpr std::size_t delta_count_bytes = 8;
+    if (base_rows != 0) {
+        if (reader.remaining() < delta_count_bytes ||
+            base_rows > (reader.remaining() - delta_count_bytes) / row_bytes) {
+            fail("truncated base column segment");
+        }
+        auto segment = std::make_shared<ColumnSegment>();
+        segment->row_count = static_cast<std::size_t>(base_rows);
+        segment->columns.resize(table.columns.size());
+        segment->prepare_bounds(table.columns);
+        table.base = segment;
+        for (std::size_t column = 0; column < table.columns.size(); ++column) {
+            auto& cells = segment->columns[column];
+            cells.reserve(static_cast<std::size_t>(base_rows));
+            auto* bounds = segment->build_bounds(column, table.columns[column].type);
+            for (std::size_t row = 0; row < base_rows; ++row) {
+                auto value = reader.value();
+                check_value(value, table.columns[column]);
+                cells.push_back(std::move(value));
+                if (primary && *primary == column) {
+                    keys.check(cells.back(), table);
+                }
+                if (bounds) {
+                    bounds->include(cells.back());
+                }
+            }
+        }
+    }
+    const auto delta_rows = reader.integer(delta_count_bytes);
+    if (delta_rows > kMaxRows - base_rows) {
+        fail("invalid delta record count");
+    }
+    account_cells(static_cast<std::size_t>(delta_rows), table.columns.size(), total_cells);
+    if (delta_rows > reader.remaining() / row_bytes) {
+        fail("truncated delta records");
+    }
+    const auto row_begin = reader.position();
+    table.delta.reserve(static_cast<std::size_t>(delta_rows));
+    for (std::size_t row = 0; row < delta_rows; ++row) {
+        record.values.clear();
+        record.values.reserve(table.columns.size());
+        for (std::size_t column = 0; column < table.columns.size(); ++column) {
+            auto value = reader.value();
+            check_value(value, table.columns[column]);
+            record.values.push_back(std::move(value));
+            if (primary && *primary == column) {
+                keys.check(record.values.back(), table);
+            }
+        }
+        // Append prepares all allocations before transferring the cell vector into its stable block.
+        table.delta.append(std::span{&record, 1});
+    }
+    if (keys.ordered()) {
+        table.fixed_point_layout = point_layout(table, primary, row_begin);
+    }
 }
 
 template <bool Emit>
@@ -378,7 +446,7 @@ template <bool Emit>
                 writer.integer(column.max_length, 4);
             }
             // Any fallback membership borrows from the stable catalog for this traversal.
-            PrimaryKeys<true> keys(table, primary);
+            PrimaryKeys keys(table, primary);
             writer.integer(base_rows, 8);
             if (table.base) {
                 for (std::size_t column_index = 0; column_index < table.columns.size(); ++column_index) {
@@ -572,70 +640,7 @@ encode_row_record(std::span<const Value> values, std::span<const Column> columns
                 column.max_length = static_cast<std::uint32_t>(reader.integer(4));
                 table.columns.push_back(std::move(column));
             }
-            const auto primary = check_schema(table);
-            const auto row_bytes = minimum_row_bytes(table.columns);
-            if (row_bytes == 0) {
-                fail("invalid minimum catalog row width");
-            }
-            PrimaryKeys<false> keys(table, primary);
-            const auto base_rows = reader.integer(8);
-            if (base_rows > kMaxRows || (base_rows != 0 && table.storage == StorageMode::row)) {
-                fail("invalid base column segment size");
-            }
-            account_cells(static_cast<std::size_t>(base_rows), table.columns.size(), total_cells);
-            constexpr std::size_t delta_count_bytes = 8;
-            if (base_rows != 0) {
-                if (reader.remaining() < delta_count_bytes ||
-                    base_rows > (reader.remaining() - delta_count_bytes) / row_bytes) {
-                    fail("truncated base column segment");
-                }
-                auto segment = std::make_shared<ColumnSegment>();
-                segment->row_count = static_cast<std::size_t>(base_rows);
-                segment->columns.resize(table.columns.size());
-                segment->prepare_bounds(table.columns);
-                for (std::size_t column = 0; column < table.columns.size(); ++column) {
-                    segment->columns[column].reserve(static_cast<std::size_t>(base_rows));
-                    auto* bounds = segment->build_bounds(column, table.columns[column].type);
-                    for (std::size_t row = 0; row < base_rows; ++row) {
-                        auto value = reader.value();
-                        check_value(value, table.columns[column]);
-                        if (primary && *primary == column) {
-                            keys.check(value, table, segment->columns[column]);
-                        }
-                        if (bounds) {
-                            bounds->include(value);
-                        }
-                        segment->columns[column].push_back(std::move(value));
-                    }
-                }
-                table.base = std::move(segment);
-            }
-            const auto delta_rows = reader.integer(delta_count_bytes);
-            if (delta_rows > kMaxRows - base_rows) {
-                fail("invalid delta record count");
-            }
-            account_cells(static_cast<std::size_t>(delta_rows), table.columns.size(), total_cells);
-            if (delta_rows > reader.remaining() / row_bytes) {
-                fail("truncated delta records");
-            }
-            const auto row_begin = reader.position();
-            table.delta.reserve(static_cast<std::size_t>(delta_rows));
-            for (std::size_t row = 0; row < delta_rows; ++row) {
-                Row record;
-                record.values.reserve(table.columns.size());
-                for (std::size_t column = 0; column < table.columns.size(); ++column) {
-                    auto value = reader.value();
-                    check_value(value, table.columns[column]);
-                    if (primary && *primary == column) {
-                        keys.check(value, table);
-                    }
-                    record.values.push_back(std::move(value));
-                }
-                table.delta.push_back(std::move(record));
-            }
-            if (keys.ordered()) {
-                table.fixed_point_layout = point_layout(table, primary, row_begin);
-            }
+            decode_table_rows(reader, table, check_schema(table), total_cells);
             if (!state.tables.emplace(std::move(name), std::move(table)).second) {
                 fail("duplicate persisted table name");
             }

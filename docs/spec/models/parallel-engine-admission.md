@@ -11,14 +11,17 @@ includes the database owner, configured worker limit, joinable executor owner,
 batch admission state, borrowed inputs, output destinations and caller.
 
 Modes are serial, existing per-table parallel consolidation, optional batched
-consolidation across tables, and optional parallel SELECT materialization.
+consolidation across tables, optional parallel SELECT materialization, and
+optional parallel SELECT scans, consolidation ranges and snapshot page discovery.
 The same `max_workers` value bounds every admitted batch, including its caller.
-Options are fixed on a successful open. The optional modes are initially disabled
-and require explicit selection by the application.
+Options and positive minimum-work thresholds are fixed on a successful open.
+The optional modes are disabled by default and require explicit selection by the
+application. Each threshold is measured in the documented unit of its operator.
+Values above an operator's maximum workload prevent its admission.
 
 | State and guard | Transition and outcome |
 | --- | --- |
-| Open in any mode | Validate the worker limit using the existing rules. Start with no executor and retain the selected flags in the database owner. |
+| Open in any mode | Validate the worker limit using the existing rules and reject zero thresholds. Start with no executor and retain the selected flags and thresholds in the database owner. |
 | Serial or below an operator threshold | Run the existing serial operator without creating a pool. |
 | Eligible operation, no executor | Under the executor initialization mutex, create at most one pool. Installation succeeds once. On failure there is no newly installed pool and the operation handles the checked resource outcome according to its own model. |
 | Eligible operation, executor exists | Borrow the stable pool while retaining the database owner. Release the initialization mutex before attempting a batch. |
@@ -26,13 +29,16 @@ and require explicit selection by the application.
 | Busy pool rejects batch | Receive `busy` before any callback begins. The operator may execute its serial path with the original inputs. |
 | Joined success or error | Consume completed outputs only on success. Release any private output on failure. No worker accesses these borrows after the call returns. |
 
-The pool is shared by SELECT and consolidation. Initializing it neither acquires
-the commit mutex nor changes a database generation. A transaction retains its
+The pool is shared by SELECT, consolidation and snapshot page discovery. Pool
+initialization acquires the executor mutex. Snapshot discovery calls it from
+under the commit mutex. Worker callbacks take neither mutex, and ordinary
+executor acquisition releases its lock before submission. A transaction retains its
 catalog and database owners through a synchronous SQL call. SELECT workers
-read immutable or thread-confined snapshot data. Consolidation workers consume
-disjoint elements of a private candidate. Only the caller may enter publication
-after joining all work. The original writer authority determines the outcome
-of concurrent commits.
+read immutable or thread-confined snapshot data. Consolidation workers own
+disjoint elements of a private candidate. Page discovery workers compare
+immutable payloads and store independent marks. The caller joins before using
+any output, installing a segment, or starting native writes. The original
+writer authority determines the outcome of concurrent commits.
 
 The worker limit applies to one admitted batch per database. Other caller
 threads can run serial fallbacks at the same time. Multiple databases can each
@@ -48,7 +54,7 @@ authority. Witnesses should cover serial and eligible admission, unchanged SQL
 results and errors, concurrent callers, and deterministic busy fallback. A
 passing witness does not discharge general C++ memory-model or liveness proofs.
 
-`detail::acquire_executor` implements the initialization transition. SELECT
-materialization and `Database::consolidate` use the returned pool only while
-their transaction owns the database. The [native campaign](../../../engineering/evidence/parallel-engine-local-2026-11-29/README.md)
-records the bounded witnesses and workload measurements.
+`detail::acquire_executor` implements the initialization transition. SELECT,
+`Database::consolidate`, and full file commits use the returned pool while
+retaining the database. The [earlier native campaign](../../../engineering/evidence/parallel-engine-local-2026-11-29/README.md)
+records bounded witnesses and measurements for the original schedules.

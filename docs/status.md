@@ -50,7 +50,7 @@ GlifiStore is an architectural prototype. Certification: none. DAL: unassigned.
 | GFS-CPP-POLICY-001 | Mandatory C++23 source rules and scoped deterministic policy checks | locally_verified |
 | GFS-CONC-PUB-001 | Bounded immutable publication with native atomic metadata and shared snapshot lifetime | locally_verified |
 | GFS-CONC-QUEUE-001 | Bounded single-producer/single-consumer move-only ownership transfer | locally_verified |
-| GFS-PARALLEL-001 | Bounded C++23 executor shared by SELECT and consolidation | locally_verified |
+| GFS-PARALLEL-001 | Bounded C++23 executor for SELECT, consolidation and snapshot page discovery | locally_verified |
 | GFS-MOVE-001 | Const snapshot reads and explicit private-data ownership transfer | locally_verified |
 | GFS-PERF-RSS-001 | Borrowed SELECT and payload-free catalog validation with measured peak RSS | locally_verified |
 | GFS-OPT-001 | Measured Apple-native optimizer, indexes and SIMD execution | planned |
@@ -81,6 +81,10 @@ GlifiStore is an architectural prototype. Certification: none. DAL: unassigned.
 
 ## Evidence
 
+- **GFS-EVID-PARALLEL-LOOP-REVIEW-20261130** passed on macOS 27.2.1 (26B131) arm64, Apple M4, Apple Clang 21.0.0, SDK 27.2, C++23; [record](../engineering/evidence/parallel-loop-review-local-2026-11-30/README.md).
+- **GFS-EVID-NATIVE-DARWIN-AUDIT-20261130** passed on macOS 27.2.1 (26B131) arm64, Apple M4, APFS, Apple Clang 21.0.0, SDK 27.2, C++23; [record](../engineering/evidence/native-darwin-audit-local-2026-11-30/README.md).
+- **GFS-EVID-CRITICAL-REVIEW-20261130** passed on macOS 27.2.1 (26B131) arm64, Apple M4, SDK 27.2, C++23; [record](../engineering/evidence/critical-review-local-2026-11-30/README.md).
+- **GFS-EVID-REFERENCE-RECHECK-20261130** passed on macOS 27.2.1 (26B131) arm64, Apple M4, APFS, Apple Clang 21.0.0, C++23; [record](../engineering/evidence/native-reference-recheck-local-2026-11-30/README.md).
 - **GFS-EVID-HARDWARE-EXPANSION-20261130** passed on macOS 27.2.1 (26B131) arm64, Apple M4, Apple Clang 21.0.0, SDK 27.2, C++23; [record](../engineering/evidence/native-crc32c-local-2026-11-30/hardware-expansion.md).
 - **GFS-EVID-NATIVE-CRC32C-20261130** passed on macOS 27.2.1 (26B131) arm64, Apple M4, Apple Clang 21.0.0, SDK 27.2, C++23; [record](../engineering/evidence/native-crc32c-local-2026-11-30/README.md).
 - **GFS-EVID-NATIVE-AUDIT-CYCLE-20261130** passed on macOS 27.2.1 (26B131) arm64, Apple M4, Apple Clang 21.0.0, SDK 27.2, C++23; [record](../engineering/evidence/native-audit-cycle-local-2026-11-30/README.md).

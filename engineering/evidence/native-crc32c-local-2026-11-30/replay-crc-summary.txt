@@ -1,8 +1,0 @@
-Exact paired v2 WAL replay with only the checksum backend varied.
-frames,scenario,count,baseline_median_ms,selected_median_ms,median_paired_ratio,selected_wins
-2,complete,32,15.591166,15.675959,1.0122,18
-2,invalid,96,0.088500,0.079917,1.0962,93
-257,complete,32,22.192396,21.188521,1.0483,24
-257,invalid,96,1.203188,0.679750,1.7547,96
-1025,complete,32,36.092083,32.340979,1.1199,26
-1025,invalid,96,5.682499,3.653334,1.5764,96

@@ -1,5 +1,8 @@
+#include "glifistore/concurrency/parallel_executor.hpp"
+
 #include <algorithm>
 #include <array>
+#include <charconv>
 #include <cstddef>
 #include <exception>
 #include <expected>
@@ -8,6 +11,7 @@
 #include <iostream>
 #include <iterator>
 #include <map>
+#include <memory>
 #include <span>
 #include <stdexcept>
 #include <string>
@@ -20,8 +24,10 @@
 namespace {
 
 template <typename T> using Result = std::expected<T, std::string>;
+using glifistore::concurrency::ParallelExecutor;
 constexpr std::size_t kMaximumFileBytes = 8 * 1024 * 1024;
 constexpr std::size_t kMaximumFiles = 10000;
+constexpr std::size_t kMaximumJobs = 4;
 
 enum class TokenKind { source, include_operand };
 
@@ -738,6 +744,20 @@ void inspect_contracts(std::string_view path, const std::map<std::string_view, s
     return source;
 }
 
+[[nodiscard]] Result<std::vector<Diagnostic>> inspect_file(const std::filesystem::path& root,
+                                                           const std::string& path) {
+    auto source = read_file(root / path);
+    if (!source) {
+        return std::unexpected(std::move(source.error()));
+    }
+    const bool public_header = path.starts_with("include/glifistore/");
+    auto result = inspect(path, *source, public_header, kContracts);
+    if (!result) {
+        return std::unexpected(path + ": " + result.error());
+    }
+    return result;
+}
+
 bool cpp_file(const std::filesystem::path& path) {
     constexpr std::array extensions{
         std::string_view{".hpp"}, std::string_view{".cpp"}, std::string_view{".h"}, std::string_view{".cc"},
@@ -937,27 +957,45 @@ void self_test() {
     std::cout << "C++23 policy self-tests passed\n";
 }
 
-int check(const std::filesystem::path& root) {
+int check(const std::filesystem::path& root, std::size_t jobs) {
     const auto paths = source_paths(root);
     if (!paths) {
         std::cerr << paths.error() << '\n';
         return 2;
     }
+    std::unique_ptr<ParallelExecutor> executor;
+    if (jobs > 1 && paths->size() > 1) {
+        auto created = ParallelExecutor::create(jobs);
+        if (created) {
+            executor = std::move(*created);
+        }
+    }
     std::vector<Diagnostic> diagnostics;
-    for (const auto& path : *paths) {
-        const auto source = read_file(root / path);
-        if (!source) {
-            std::cerr << source.error() << '\n';
-            return 2;
+    for (std::size_t first = 0; first < paths->size();) {
+        const auto count = executor ? std::min(jobs, paths->size() - first) : 1;
+        std::array<Result<std::vector<Diagnostic>>, kMaximumJobs> outcomes;
+        if (count > 1) {
+            const auto checked =
+                executor->parallel_for(count, [&root, &paths, &outcomes, first](std::size_t index) {
+                    outcomes[index] = inspect_file(root, (*paths)[first + index]);
+                });
+            if (!checked) {
+                // The joined batch emitted nothing. Release its outcomes before retrying on the caller.
+                executor.reset();
+                continue;
+            }
+        } else {
+            outcomes.front() = inspect_file(root, (*paths)[first]);
         }
-        const bool public_header = path.starts_with("include/glifistore/");
-        auto result = inspect(path, *source, public_header, kContracts);
-        if (!result) {
-            std::cerr << path << ": " << result.error() << '\n';
-            return 2;
+        for (auto& result : std::span(outcomes).first(count)) {
+            if (!result) {
+                std::cerr << result.error() << '\n';
+                return 2;
+            }
+            diagnostics.insert(diagnostics.end(), std::make_move_iterator(result->begin()),
+                               std::make_move_iterator(result->end()));
         }
-        diagnostics.insert(diagnostics.end(), std::make_move_iterator(result->begin()),
-                           std::make_move_iterator(result->end()));
+        first += count;
     }
     for (const auto& contract : kContracts) {
         if (!std::ranges::binary_search(*paths, contract.path)) {
@@ -988,10 +1026,19 @@ int main(int argc, char** argv) {
             self_test();
             return 0;
         }
-        if (argc == 2) {
-            return check(std::filesystem::path(argv[1]));
+        if (argc == 2 && std::string_view(argv[1]) != "--jobs") {
+            return check(std::filesystem::path(argv[1]), 1);
         }
-        std::cerr << "usage: glifistore_cpp23_policy <repository-root> | --self-test\n";
+        if (argc == 4 && std::string_view(argv[1]) == "--jobs") {
+            const std::string_view argument(argv[2]);
+            std::size_t jobs = 0;
+            const auto* end = argument.data() + argument.size();
+            const auto parsed = std::from_chars(argument.data(), end, jobs);
+            if (parsed.ec == std::errc{} && parsed.ptr == end && jobs >= 1 && jobs <= kMaximumJobs) {
+                return check(std::filesystem::path(argv[3]), jobs);
+            }
+        }
+        std::cerr << "usage: glifistore_cpp23_policy [--jobs N] <repository-root> | --self-test\n";
         return 2;
     } catch (const std::exception& error) {
         std::cerr << "C++23 policy tool failure: " << error.what() << '\n';

@@ -152,6 +152,12 @@ tokenization, exact ordinal masks, and control workloads. The same hardware
 review checks pager bit counts, fixed-width index keys and both GPU and
 end-to-end Metal latency. [Paired hardware measurements](../../engineering/evidence/native-crc32c-local-2026-11-30/hardware-expansion.md)
 
+Three-, five- and six-bit BIGINT ranges use fixed NEON table and shift
+patterns to reconstruct sixteen lanes from exact six-, ten- or twelve-byte
+groups. Darwin v3 inspection reads up to four contiguous frames per
+`pread`. Measurements distinguish fewer transfers, late validation and
+durable replay with native file synchronization. [Darwin review and timings](../../engineering/evidence/native-darwin-audit-local-2026-11-30/README.md)
+
 Build the experiments on a native Mac.
 
 ```sh

@@ -48,10 +48,17 @@ and checks its stream state before returning 0.
   CR and the stream terminator. Draining may wait for more input, but it does not
   retain the remainder of an oversized line. There are no background workers or
   shell-owned disk writes.
+- Finite DOUBLE output uses a locale-independent decimal spelling that parses
+  back to the same DOUBLE, including the sign of zero. Convert into bounded
+  temporary storage before sending the cell to stdout. A conversion failure
+  ends the session through the checked error path. BIGINT, TEXT, BOOLEAN,
+  NULL and tab/newline separators retain their existing representation.
 - Process checks should exercise autocommit and explicit writes, visibility of
   pending writes, statement errors followed by commit, explicit rollback, EOF
   and `.quit` cleanup, invalid command modes, CRLF, exact and oversized limits,
-  and reopen through a separate invocation. The checks observe process status,
+  and reopen through a separate invocation. Check DOUBLE values that the old
+  six-significant-digit stream format rendered identically, plus negative zero.
+  The checks observe process status,
   output and the committed database through the same CLI entry point. External
   stream endpoint delivery, OS signals and injected allocation faults remain
   outside those checks.

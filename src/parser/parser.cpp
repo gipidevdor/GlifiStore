@@ -29,6 +29,11 @@ struct ParsedExpression {
     std::size_t height = 1;
 };
 
+struct InfixOperation {
+    std::string_view name;
+    int power = 0;
+};
+
 constexpr char ascii_lower(char character) noexcept {
     return character >= 'A' && character <= 'Z' ? static_cast<char>(character - 'A' + 'a') : character;
 }
@@ -141,10 +146,12 @@ class Parser {
             ++cursor_;
             return name;
         }
-        const auto name = lower(current().text);
-        if (current().kind != TokenKind::identifier ||
-            (generated::is_reserved_keyword(name) &&
-             std::ranges::find(kContextualSelectKeywords, name) == kContextualSelectKeywords.end())) {
+        if (current().kind != TokenKind::identifier) {
+            fail("expected identifier");
+        }
+        auto name = lower(current().text);
+        if (generated::is_reserved_keyword(name) &&
+            std::ranges::find(kContextualSelectKeywords, name) == kContextualSelectKeywords.end()) {
             fail("expected identifier");
         }
         ++cursor_;
@@ -372,24 +379,35 @@ class Parser {
         return value;
     }
 
-    static int binding_power(std::string_view operation) {
-        if (operation == "or") {
-            return 1;
+    InfixOperation infix() const {
+        const auto& token = current();
+        if (token.kind == TokenKind::identifier) {
+            if (matches("or")) {
+                return {"or", 1};
+            }
+            if (matches("and")) {
+                return {"and", 2};
+            }
+            if (matches("is")) {
+                return {"is", 3};
+            }
+            return {};
         }
-        if (operation == "and") {
-            return 2;
+        if (token.kind != TokenKind::symbol) {
+            return {};
         }
+        const auto operation = token.text;
         if (operation == "=" || operation == "!=" || operation == "<>" || operation == "<" ||
-            operation == "<=" || operation == ">" || operation == ">=" || operation == "is") {
-            return 3;
+            operation == "<=" || operation == ">" || operation == ">=") {
+            return {operation, 3};
         }
         if (operation == "+" || operation == "-") {
-            return 4;
+            return {operation, 4};
         }
         if (operation == "*" || operation == "/") {
-            return 5;
+            return {operation, 5};
         }
-        return 0;
+        return {};
     }
 
     std::size_t parent_height(std::size_t child_height) const {
@@ -415,22 +433,21 @@ class Parser {
         }
         auto left = prefix();
         while (true) {
-            const auto operation = lower(current().text);
-            const int power = current().kind == TokenKind::quoted_identifier ? 0 : binding_power(operation);
-            if (power < minimum_power) {
+            const auto operation = infix();
+            if (operation.power < minimum_power) {
                 break;
             }
             ++cursor_;
-            auto combined = node(Expression::Kind::binary, operation);
+            auto combined = node(Expression::Kind::binary, std::string{operation.name});
             ParsedExpression right;
-            if (operation == "is") {
+            if (operation.name == "is") {
                 if (take("not")) {
                     combined->name = "is not";
                 }
                 expect("null");
                 right.tree = node(Expression::Kind::literal);
             } else {
-                right = expression(power + 1);
+                right = expression(operation.power + 1);
             }
             const auto height = parent_height(std::max(left.height, right.height));
             combined->children.push_back(std::move(left.tree));

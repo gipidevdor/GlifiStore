@@ -29,7 +29,7 @@ shows the compiler combining the carryless products with `EOR3`.
 
 These shapes favored the new path in all 11 pairs. The probe checks every
 observation against the portable CRC32C oracle. Some short direct buffers
-cost about 1–2.4 ns more per call. [Paired observations](crc32c-folded-paired.csv) ·
+cost about 1–2.4 ns more per call. [Paired observations](https://github.com/gipidevdor/GlifiStore/blob/6b60cf52dea28c5f0b128440863ba8fa62e6517a/engineering/evidence/native-crc32c-local-2026-11-30/crc32c-folded-paired.csv) ·
 [Probe](crc32c-folded-probe.cpp) · [Reproduction](crc32c-folded-reproduction.txt)
 
 ## Fixed-patch checksum maintenance
@@ -39,7 +39,7 @@ the unchanged suffix using `PMULL` and `CRC32CX`. The suffix itself is
 never read. For page-aligned suffix lengths, advancing the difference took
 882.370 → 10.257 ns. Arbitrary lengths up to 64 MiB took 1,932.406 →
 26.349 ns. These timings cover the arithmetic in isolation.
-[Paired observations](crc-shift-paired.csv) · [Reproduction](crc-shift-reproduction.txt)
+[Paired observations](https://github.com/gipidevdor/GlifiStore/blob/6b60cf52dea28c5f0b128440863ba8fa62e6517a/engineering/evidence/native-crc32c-local-2026-11-30/crc-shift-paired.csv) · [Reproduction](crc-shift-reproduction.txt)
 
 ## V2 replay
 
@@ -51,7 +51,7 @@ pairs per size favored the candidate and verified the expected corruption
 and preservation of the main file. At 1,025 valid frames the durable
 replay medians were 36.092 → 32.341 ms, with 26 faster pairs out of 32.
 The two-frame durable control measured 15.591 → 15.676 ms.
-[Paired observations](replay-crc-paired.csv) · [Summary](replay-crc-summary.txt) ·
+[Paired observations](https://github.com/gipidevdor/GlifiStore/blob/6b60cf52dea28c5f0b128440863ba8fa62e6517a/engineering/evidence/native-crc32c-local-2026-11-30/replay-crc-paired.csv) · [Summary](https://github.com/gipidevdor/GlifiStore/blob/6b60cf52dea28c5f0b128440863ba8fa62e6517a/engineering/evidence/native-crc32c-local-2026-11-30/replay-crc-summary.txt) ·
 [Reproduction](replay-crc-reproduction.txt)
 
 ## Equivalence and verification

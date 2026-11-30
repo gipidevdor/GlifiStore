@@ -55,6 +55,31 @@ The ordered checksum uses the [incremental storage CRC](storage-foundation.md#in
 in both the writer and the scanner. The accumulator consumes the same header
 and frame bytes on every target.
 
+### Bounded inspection transfers
+
+The inspection pass can read up to four contiguous frames per logical VFS
+transfer. A fixed scratch buffer bounds each request at 65,632 bytes. The
+validated frame count and WAL extent bound all offsets. The final group
+reads only its frame bytes, including when it contains a single frame.
+Decode each frame in ordinal order, carrying the covered extent, last ID,
+role flags and ordered checksum across groups. Check the footer after
+the last group. Successful admission consumes exactly the same bytes,
+leaves both files intact and produces the same scan result.
+
+On a failed multi-frame read, inspect individual frames in original
+order. The first failed or malformed frame supplies the error. If every
+individual read succeeds and every frame is valid, return the original
+group error. A failed one-frame read returns directly. No failure can
+skip to footer checks, apply data or retire the WAL. The immediate
+boundary checks, apply pass and synchronization order use their existing
+transitions. The owner continues to hold exclusive access throughout.
+
+Compare streamed outcomes with independent fixtures across a full group
+and short tail. Check duplicate and damaged frames after the first group
+and preserve main and WAL bytes on rejection. Native read-fault probes
+must exercise both failed-group outcomes. Matched native measurements
+distinguish a late rejection from replay through synchronization.
+
 ## Frame preparation and ownership
 
 Before arm, decode and validate each immutable submitted image in one scan. Check
