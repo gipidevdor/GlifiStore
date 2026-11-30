@@ -292,8 +292,7 @@ bool prepare_wal_checksums(concurrency::ParallelExecutor& executor, std::span<co
 std::uint32_t replacement_crc_difference(std::span<const std::byte> before, std::span<const std::byte> after,
                                          std::size_t suffix_bytes) noexcept {
     // Equal widths cancel the initial state and final complement. Advance the difference only.
-    assert(before.size() == after.size());
-    return detail::storage_crc32c_advance_zeroes(storage_crc32c(before) ^ storage_crc32c(after),
+    return detail::storage_crc32c_advance_zeroes(detail::storage_crc32c_difference(before, after),
                                                  suffix_bytes);
 }
 

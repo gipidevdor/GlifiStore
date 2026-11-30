@@ -86,3 +86,37 @@ transition changes borrow lifetimes or adds hidden parser modes. Allocation
 failure follows the existing frontend allocation boundary. Verify both
 lexer modes and compare complete short and long statement costs through the
 same native parser and SQL entry points.
+
+## Guarded lexer punctuation dispatch [I]
+
+After whitespace handling, the lexer examines the current byte and remaining
+extent before choosing how to handle punctuation. A dash followed by a dash
+enters the existing line comment scanner. A slash followed by a star enters
+the existing block comment scanner. The next-byte read is guarded by the
+remaining extent and occurs only for a possible comment opener. The comment
+scanners retain cursor progress, diagnostic offsets and handling at the end of
+input.
+
+After comment, word, quote and number handling, a possible comparison
+operator admits a two-byte symbol only if both bytes form an existing pair
+and the second byte is in range. Otherwise the existing one-byte punctuation
+alphabet either emits one symbol or rejects the current byte with the existing
+syntax result. The opening dot of a leading-fraction number remains a number
+transition. A standalone exclamation mark remains invalid.
+
+The dispatch borrows the same input bytes, retains the checked bounds and
+allocates no additional storage. Verify exact token kind, text and offset for
+each accepted input. Compare code, text and offset for each error against the
+previous lexer, including byte and token limits and inputs ending at every
+punctuation boundary. Use native matched full parses and tokenization before
+changing the default.
+
+The matched tokenizer witness compares both modes with the pinned previous
+lexer. It covers every pair of input bytes both alone and after the same
+nontrivia prefix, deterministic punctuation-heavy cases, and the token and
+input byte limits. Each checked stream retains its token capacity and exact
+borrowed slice. Native Release and AddressSanitizer/UndefinedBehaviorSanitizer
+runs passed. The native SQL lexer, Pratt AST and generated grammar suite
+passed with the same candidate. The process-paired frontend probe times
+complete tokenization and parsing on short point updates, comparison
+predicates, trivia and bounded INSERT batches.

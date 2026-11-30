@@ -234,6 +234,51 @@ void native_bigint_delta(const Scratch& scratch) {
             "native SUM reports prefix overflow before a compensating value");
 }
 
+void staged_native_bigint_batch(const Scratch& scratch) {
+    using namespace glifistore;
+    const auto path = scratch.directory / "native-bigint-batch.gsdb";
+    constexpr std::string_view tail = "SELECT a, b FROM batch WHERE a >= 62 ORDER BY a";
+    const auto verify_tail = [&](auto& owner) {
+        const auto result = take(owner.query(tail));
+        require(result.rows.size() == 6, "only successful integer appends installed rows");
+        for (std::size_t index = 0; index < result.rows.size(); ++index) {
+            const auto key = static_cast<std::int64_t>(index) + 62;
+            require(result.rows[index].values == std::vector<Value>{key, -key},
+                    "native batch preserves schema order across a block boundary");
+        }
+    };
+    {
+        auto database = take(Database::open(path));
+        take(database.execute("CREATE TABLE batch (a BIGINT NOT NULL, b BIGINT NOT NULL) STORAGE ROW"));
+        std::string seed = "INSERT INTO batch VALUES (0, 0)";
+        for (int index = 1; index < 62; ++index) {
+            seed += ",(" + std::to_string(index) + "," + std::to_string(-index) + ")";
+        }
+        take(database.execute(seed));
+        auto pinned = take(database.begin_transaction());
+        auto writer = take(database.begin_transaction());
+        take(writer.execute("INSERT INTO batch VALUES (62, -62)"));
+        require(
+            take(writer.execute("INSERT INTO batch VALUES (?, ?), (?, ?), (?, ?)", 63, -63, 64, -64, 65, -65))
+                    .affected_rows == 3,
+            "fully positional BIGINT parameters extend the working delta");
+        const auto bad_value = writer.execute("INSERT INTO batch VALUES (?, ?), (?, ?)", 999, 1, 999, "bad");
+        const auto extra = writer.execute("INSERT INTO batch VALUES (?, ?)", 999, 1, 0);
+        const auto missing = writer.execute("INSERT INTO batch VALUES (?, ?)", 999);
+        require(!bad_value && bad_value.error().code == ErrorCode::constraint && !extra &&
+                    extra.error().message == "SQL parameter count mismatch" && !missing &&
+                    missing.error().message == "missing SQL parameter",
+                "integer batch fallback preserves diagnostics and late rejection");
+        take(writer.execute("INSERT INTO batch (b, a) VALUES (?, ?)", -66, 66));
+        take(writer.execute("INSERT INTO batch VALUES (? + 1, ?)", 66, -67));
+        verify_tail(writer);
+        success(writer.commit());
+        require(take(pinned.query(tail)).rows.empty(), "retained snapshot excludes appended integer cells");
+    }
+    auto reopened = take(Database::open(path));
+    verify_tail(reopened);
+}
+
 void dense_native_bigint_sum() {
     using namespace glifistore;
     auto database = take(Database::open(":memory:", DatabaseOptions{.max_workers = 1}));
@@ -1752,6 +1797,7 @@ int main() {
         relational_and_transactions();
         persistence(scratch);
         native_bigint_delta(scratch);
+        staged_native_bigint_batch(scratch);
         dense_native_bigint_sum();
         durable_paged_point_queries(scratch);
         multipage_catalog_point_queries(scratch);

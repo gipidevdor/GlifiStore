@@ -2089,9 +2089,42 @@ prepare_memory_point(const Table& table, const sql::Update& statement,
     return std::unexpected(Error{ErrorCode::limit, "insufficient memory to prepare point UPDATE"});
 }
 
-[[nodiscard]] Result<std::optional<std::vector<Row>>>
-prepare_catalog_append(const Table& table, const sql::Insert& statement, std::span<const Value> parameters,
-                       bool ordered_prefix) {
+namespace {
+
+std::optional<std::vector<std::int64_t>>
+prepare_bigint_append(const sql::Insert& statement, std::span<const Value> parameters, std::size_t width) {
+    // The checked geometry bounds the multiplication and each leaf charges one step.
+    static_assert(kMaxCells <= 10000000);
+    if (!statement.columns.empty() || statement.rows.empty() ||
+        parameters.size() != statement.rows.size() * width ||
+        !std::ranges::all_of(statement.rows, [width](const auto& row) { return row.size() == width; })) {
+        return std::nullopt;
+    }
+    std::vector<std::int64_t> cells;
+    cells.reserve(parameters.size());
+    for (const auto& row : statement.rows) {
+        for (const auto& expression : row) {
+            const auto index = cells.size();
+            if (!expression || expression->kind != sql::Expression::Kind::parameter ||
+                expression->parameter_index != index) {
+                return std::nullopt;
+            }
+            const auto* integer = std::get_if<std::int64_t>(&parameters[index]);
+            if (!integer) {
+                return std::nullopt;
+            }
+            cells.push_back(*integer);
+        }
+    }
+    return cells;
+}
+
+} // namespace
+
+[[nodiscard]] Result<std::optional<AppendBatch>> prepare_catalog_append(const Table& table,
+                                                                        const sql::Insert& statement,
+                                                                        std::span<const Value> parameters,
+                                                                        bool ordered_prefix) {
     const auto primary = std::ranges::find(table.columns, true, &Column::primary_key);
     const bool keyed = primary != table.columns.end();
     if (table.columns.empty() || (keyed && (table.base || primary->type != SqlType::bigint))) {
@@ -2102,6 +2135,11 @@ prepare_catalog_append(const Table& table, const sql::Insert& statement, std::sp
     const auto row_limit = std::min(kMaxRows, kMaxCells / table.columns.size());
     if (previous_rows > row_limit || statement.rows.size() > row_limit - previous_rows) {
         return std::nullopt;
+    }
+    if (!keyed && table.delta.stores_bigints()) {
+        if (auto cells = prepare_bigint_append(statement, parameters, table.columns.size())) {
+            return AppendBatch{std::move(*cells)};
+        }
     }
 
     const auto key_index = static_cast<std::size_t>(primary - table.columns.begin());
@@ -2139,7 +2177,7 @@ prepare_catalog_append(const Table& table, const sql::Insert& statement, std::sp
         if (parameter_count != parameters.size()) {
             fail("SQL parameter count mismatch");
         }
-        return rows;
+        return AppendBatch{std::move(rows)};
     } catch (const ExecutionFailure& failure) {
         return std::unexpected(failure.error);
     }

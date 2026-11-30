@@ -130,10 +130,12 @@ void all_widths_and_bitmap_word_boundaries() {
             const auto payload_start = std::size_t{16} + (bitmap.empty() ? 0 : (values.size() + 7) / 8);
             const auto bit_count = values.size() * width;
             std::vector<std::byte> reference((bit_count + 7) / 8);
+            std::array<std::byte, 9> reference_validity{};
             for (std::size_t row = 0; row < values.size(); ++row) {
                 if (!valid(bitmap, row)) {
                     continue;
                 }
+                reference_validity[row / 8] |= static_cast<std::byte>(1U << (row % 8));
                 const auto delta = static_cast<std::uint64_t>(values[row]) - static_cast<std::uint64_t>(kMin);
                 for (unsigned bit = 0; bit < width; ++bit) {
                     if (((delta >> bit) & 1U) != 0) {
@@ -144,6 +146,15 @@ void all_widths_and_bitmap_word_boundaries() {
             }
             require(std::ranges::equal(std::span{encoded}.subspan(payload_start), reference),
                     "every packed bit matches independent per-bit encoder");
+            if (bitmap.empty()) {
+                constexpr std::array all_present{std::numeric_limits<std::uint64_t>::max(),
+                                                 std::uint64_t{0b111}};
+                require(take(encode_bigint_column_block({values, all_present})) == encoded,
+                        "explicit all-valid input preserves the dense bytes at every width");
+            } else {
+                require(std::ranges::equal(std::span{encoded}.subspan(16, 9), reference_validity),
+                        "nullable validity bytes match independent ordinal bits");
+            }
 
             const std::array boundaries{kMin, kMin + 1, maximum, std::int64_t{0}, kMax};
             compare_scalar(take(BigintColumnBlockView::open(encoded)), values, bitmap, boundaries);
@@ -371,6 +382,44 @@ void dense_validation_preserves_error_ordinals() {
     }
 }
 
+void nullable_validation_preserves_error_ordinals() {
+    std::array<std::int64_t, 130> values;
+    values.fill(kMin);
+    values[65] = kMin + 1;
+    values[129] = kMin + 1;
+    constexpr auto all = std::numeric_limits<std::uint64_t>::max();
+    constexpr std::array validity{all >> 1, all, std::uint64_t{0b10}};
+    const auto encoded = take(encode_bigint_column_block({values, validity}));
+    require(encoded[6] == std::byte{1}, "competing nullable errors use width one");
+    const auto fail_at = [](std::span<const std::byte> bytes, std::size_t row, std::string_view message) {
+        const auto result = BigintColumnBlockView::open(bytes);
+        expect_error(result, ErrorCode::corruption, "invalid nullable delta is rejected");
+        require(result.error().offset == row && result.error().message == message,
+                "nullable validation preserves the earliest corruption diagnosis");
+    };
+    auto corrupt = encoded;
+    auto deltas = std::span{corrupt}.subspan(16 + 17);
+    deltas.back() |= std::byte{1};
+    fail_at(corrupt, 128, "nonzero BIGINT column delta for NULL");
+    std::ranges::fill(std::span{corrupt}.subspan(8, 8), std::byte{0xff});
+    fail_at(corrupt, 65, "BIGINT column delta overflows");
+    deltas[7] |= std::byte{0x80};
+    fail_at(corrupt, 63, "nonzero BIGINT column delta for NULL");
+
+    corrupt = encoded;
+    std::ranges::fill(std::span{corrupt}.subspan(16, 16), std::byte{0xff});
+    corrupt[32] = std::byte{0x03};
+    fail_at(corrupt, 0, "noncanonical BIGINT column block");
+
+    constexpr std::array<std::uint64_t, 3> absent{};
+    auto all_null = take(encode_bigint_column_block({values, absent}));
+    const auto view = take(BigintColumnBlockView::open(all_null));
+    require(!take(view.value_at(129)) && view.select_inclusive(kMin, kMax) == BigintBlockSelection{},
+            "multiword all-NULL block has no valid ordinals");
+    all_null[8] = std::byte{1};
+    fail_at(all_null, 0, "noncanonical BIGINT column block");
+}
+
 } // namespace
 
 int main() {
@@ -383,6 +432,7 @@ int main() {
         packed_subbyte_selection();
         malformed_block_rejection();
         dense_validation_preserves_error_ordinals();
+        nullable_validation_preserves_error_ordinals();
         std::cout << "BIGINT column blocks passed canonical bytes, 65 widths, nullable range and corruption "
                      "checks\n";
     } catch (const std::exception& error) {

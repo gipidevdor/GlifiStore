@@ -112,6 +112,7 @@ source line, allocation failure or memory-model interleaving has been verified.
 | Snapshot container, WAL and recovery | [Incremental page WAL](models/incremental-page-wal.md); `src/storage/snapshot_file.cpp` |
 | Parallel snapshot page discovery | [Parallel snapshot page discovery](models/parallel-snapshot-page-discovery.md); `src/storage/snapshot_file.cpp` |
 | Parallel snapshot CRC32C | [Parallel snapshot checksum](models/parallel-snapshot-checksum.md); `src/storage/snapshot_file.cpp` |
+| Same-extent XOR checksum preparation | [Fused CRC32C difference](models/snapshot-crc-difference.md); `src/platform/snapshot_checksum.cpp`, `src/storage/snapshot_file.cpp` |
 | Parallel WAL frame preparation | [WAL frame preparation](models/parallel-wal-frame-preparation.md); `src/storage/snapshot_file.cpp` |
 | Process-isolated fault campaign partitions | [Fault campaign scheduling](models/fault-campaign-shards.md); `tests/fault_tests.cpp` |
 | Fixed-width SQL point batches | [Point batches](models/fixed-width-point-batches.md); `src/core/database.cpp` |

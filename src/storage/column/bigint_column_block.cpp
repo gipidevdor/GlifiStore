@@ -308,21 +308,40 @@ Result<BigintColumnBlockView> BigintColumnBlockView::open(std::span<const std::b
     bool has_base = false;
     std::size_t present_count = 0;
     std::uint64_t greatest_delta = 0;
-    for (std::size_t row = 0; row < rows; ++row) {
-        const auto delta = read_delta(deltas, row, width);
-        if (!block_present(validity, row)) {
-            if (delta != 0) {
+    if (mode == 1 && width <= 1 && rows >= 64) {
+        for (std::size_t byte = 0; byte < validity.size(); byte += sizeof(std::uint64_t)) {
+            const auto present = read_word_prefix(validity.subspan(byte));
+            const auto bits = width == 0 ? 0 : read_word_prefix(deltas.subspan(byte));
+            const auto invalid = headroom == 0 ? bits : bits & ~present;
+            if (invalid != 0) {
+                const auto bit = static_cast<unsigned>(std::countr_zero(invalid));
+                const bool null = (present & (std::uint64_t{1} << bit)) == 0;
                 return std::unexpected(
-                    Error{ErrorCode::corruption, "nonzero BIGINT column delta for NULL", row});
+                    Error{ErrorCode::corruption,
+                          null ? "nonzero BIGINT column delta for NULL" : "BIGINT column delta overflows",
+                          byte * 8 + bit});
             }
-            continue;
+            present_count += static_cast<std::size_t>(std::popcount(present));
+            has_base = has_base || (present & ~bits) != 0;
+            greatest_delta |= static_cast<std::uint64_t>(bits != 0);
         }
-        if (delta > headroom) {
-            return std::unexpected(Error{ErrorCode::corruption, "BIGINT column delta overflows", row});
+    } else {
+        for (std::size_t row = 0; row < rows; ++row) {
+            const auto delta = read_delta(deltas, row, width);
+            if (!block_present(validity, row)) {
+                if (delta != 0) {
+                    return std::unexpected(
+                        Error{ErrorCode::corruption, "nonzero BIGINT column delta for NULL", row});
+                }
+                continue;
+            }
+            if (delta > headroom) {
+                return std::unexpected(Error{ErrorCode::corruption, "BIGINT column delta overflows", row});
+            }
+            ++present_count;
+            has_base = has_base || delta == 0;
+            greatest_delta = std::max(greatest_delta, delta);
         }
-        ++present_count;
-        has_base = has_base || delta == 0;
-        greatest_delta = std::max(greatest_delta, delta);
     }
     if ((mode == 1 && present_count == rows) || (present_count == 0 ? base != 0 : !has_base) ||
         static_cast<unsigned>(std::bit_width(greatest_delta)) != width) {

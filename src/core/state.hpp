@@ -169,11 +169,14 @@ encode_indexed_catalog(CatalogState& state, std::optional<std::size_t> capacity_
 [[nodiscard]] Result<CatalogState> decode_catalog(std::span<const std::byte> payload);
 [[nodiscard]] Result<QueryResult> run_statement(CatalogState& state, const sql::Statement& statement,
                                                 std::span<const Value> parameters);
-/// Prepare detached rows for a validated working table. An empty optional requests ordinary execution.
+using AppendBatch = std::variant<std::vector<Row>, std::vector<std::int64_t>>;
+
+/// Prepare detached cells for a validated working table. An empty optional requests ordinary execution.
 /// ordered_prefix proves ascending keys for this table's current delta.
-[[nodiscard]] Result<std::optional<std::vector<Row>>>
-prepare_catalog_append(const Table& table, const sql::Insert& statement, std::span<const Value> parameters,
-                       bool ordered_prefix);
+[[nodiscard]] Result<std::optional<AppendBatch>> prepare_catalog_append(const Table& table,
+                                                                        const sql::Insert& statement,
+                                                                        std::span<const Value> parameters,
+                                                                        bool ordered_prefix);
 [[nodiscard]] Result<std::optional<FixedPointMutation>>
 prepare_fixed_point(const Table& table, const sql::Update& statement, std::span<const Value> parameters);
 [[nodiscard]] Result<QueryResult> run_select(const CatalogState& state, const sql::Select& statement,

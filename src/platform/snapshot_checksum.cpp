@@ -4,6 +4,7 @@
 #include "platform/target.hpp"
 
 #include <algorithm>
+#include <cassert>
 
 #if defined(__APPLE__) && defined(__aarch64__) && defined(__ARM_FEATURE_CRC32) && defined(__AARCH64EL__)
 #include <arm_acle.h>
@@ -25,6 +26,16 @@ template <core::UnsignedInteger Word> [[nodiscard]] inline Word read_word(const 
     return word;
 }
 
+template <bool Difference, core::UnsignedInteger Word>
+[[nodiscard]] inline Word crc_word(const std::byte* bytes, const std::byte* other,
+                                   std::size_t offset = 0) noexcept {
+    const auto word = read_word<Word>(bytes + offset);
+    if constexpr (Difference) {
+        return static_cast<Word>(word ^ read_word<Word>(other + offset));
+    }
+    return word;
+}
+
 #if defined(__ARM_FEATURE_AES) && defined(__ARM_NEON)
 constexpr std::size_t kLargeLaneBytes = 256;
 constexpr std::size_t kSmallLaneBytes = 64;
@@ -37,17 +48,18 @@ constexpr std::size_t kSmallLaneBytes = 64;
     return state;
 }
 
-template <std::size_t LaneBytes>
-[[nodiscard]] inline std::uint32_t crc_group(std::uint32_t first, const std::byte* data) noexcept {
+template <bool Difference, std::size_t LaneBytes>
+[[nodiscard]] inline std::uint32_t crc_group(std::uint32_t first, const std::byte* data,
+                                             const std::byte* other) noexcept {
     static_assert(LaneBytes >= sizeof(std::uint64_t) && LaneBytes % sizeof(std::uint64_t) == 0);
     std::uint32_t second = 0;
     std::uint32_t third = 0;
     std::uint32_t fourth = 0;
     for (std::size_t offset = 0; offset < LaneBytes; offset += sizeof(std::uint64_t)) {
-        first = __crc32cd(first, read_word<std::uint64_t>(data + offset));
-        second = __crc32cd(second, read_word<std::uint64_t>(data + LaneBytes + offset));
-        third = __crc32cd(third, read_word<std::uint64_t>(data + 2 * LaneBytes + offset));
-        fourth = __crc32cd(fourth, read_word<std::uint64_t>(data + 3 * LaneBytes + offset));
+        first = __crc32cd(first, crc_word<Difference, std::uint64_t>(data, other, offset));
+        second = __crc32cd(second, crc_word<Difference, std::uint64_t>(data, other, LaneBytes + offset));
+        third = __crc32cd(third, crc_word<Difference, std::uint64_t>(data, other, 2 * LaneBytes + offset));
+        fourth = __crc32cd(fourth, crc_word<Difference, std::uint64_t>(data, other, 3 * LaneBytes + offset));
     }
     // Reduce once after shifting the three preceding raw remainders over the later lanes.
     const auto folded = vmull_p64(first, fold_factor(3 * LaneBytes)) ^
@@ -57,32 +69,39 @@ template <std::size_t LaneBytes>
 }
 #endif
 
-[[nodiscard]] inline std::uint32_t update_snapshot_crc(std::uint32_t state,
-                                                       std::span<const std::byte> bytes) noexcept {
+template <bool Difference = false>
+[[nodiscard]] inline std::uint32_t update_snapshot_crc(std::uint32_t state, std::span<const std::byte> bytes,
+                                                       std::span<const std::byte> other = {}) noexcept {
+    const auto advance = [&](std::size_t count) {
+        bytes = bytes.subspan(count);
+        if constexpr (Difference) {
+            other = other.subspan(count);
+        }
+    };
 #if defined(__ARM_FEATURE_AES) && defined(__ARM_NEON)
     while (bytes.size() >= 4 * kLargeLaneBytes) {
-        state = crc_group<kLargeLaneBytes>(state, bytes.data());
-        bytes = bytes.subspan(4 * kLargeLaneBytes);
+        state = crc_group<Difference, kLargeLaneBytes>(state, bytes.data(), other.data());
+        advance(4 * kLargeLaneBytes);
     }
     while (bytes.size() >= 4 * kSmallLaneBytes) {
-        state = crc_group<kSmallLaneBytes>(state, bytes.data());
-        bytes = bytes.subspan(4 * kSmallLaneBytes);
+        state = crc_group<Difference, kSmallLaneBytes>(state, bytes.data(), other.data());
+        advance(4 * kSmallLaneBytes);
     }
 #endif
     while (bytes.size() >= sizeof(std::uint64_t)) {
-        state = __crc32cd(state, read_word<std::uint64_t>(bytes.data()));
-        bytes = bytes.subspan(sizeof(std::uint64_t));
+        state = __crc32cd(state, crc_word<Difference, std::uint64_t>(bytes.data(), other.data()));
+        advance(sizeof(std::uint64_t));
     }
     if ((bytes.size() & 4U) != 0) {
-        state = __crc32cw(state, read_word<std::uint32_t>(bytes.data()));
-        bytes = bytes.subspan(sizeof(std::uint32_t));
+        state = __crc32cw(state, crc_word<Difference, std::uint32_t>(bytes.data(), other.data()));
+        advance(sizeof(std::uint32_t));
     }
     if ((bytes.size() & 2U) != 0) {
-        state = __crc32ch(state, read_word<std::uint16_t>(bytes.data()));
-        bytes = bytes.subspan(sizeof(std::uint16_t));
+        state = __crc32ch(state, crc_word<Difference, std::uint16_t>(bytes.data(), other.data()));
+        advance(sizeof(std::uint16_t));
     }
     if (!bytes.empty()) {
-        state = __crc32cb(state, std::to_integer<std::uint8_t>(bytes.front()));
+        state = __crc32cb(state, crc_word<Difference, std::uint8_t>(bytes.data(), other.data()));
     }
     return state;
 }
@@ -135,6 +154,21 @@ void StorageCrc32c::update(std::span<const std::byte> bytes) noexcept {
     StorageCrc32c crc;
     crc.update(bytes);
     return crc.checksum();
+}
+
+[[nodiscard]] std::uint32_t storage_crc32c_difference(std::span<const std::byte> before,
+                                                      std::span<const std::byte> after) noexcept {
+    assert(before.size() == after.size());
+#if defined(__APPLE__) && defined(__aarch64__) && defined(__ARM_FEATURE_CRC32) && defined(__AARCH64EL__)
+    return update_snapshot_crc<true>(0, before, after);
+#else
+    std::uint32_t state = 0;
+    for (std::size_t index = 0; index < before.size(); ++index) {
+        const auto difference = std::to_integer<std::uint8_t>(before[index] ^ after[index]);
+        state = core::detail::crc32c_step(state, difference);
+    }
+    return state;
+#endif
 }
 
 [[nodiscard]] bool padding_is_zero(std::span<const std::byte> bytes) noexcept {

@@ -367,7 +367,9 @@ constexpr std::size_t kMaximumPointEdits = 16;
     if (!*staged) {
         return std::nullopt;
     }
-    auto& rows = **staged;
+    auto& batch = **staged;
+    const auto row_count = insert.rows.size();
+    const auto* native_cells = std::get_if<std::vector<std::int64_t>>(&batch);
 
     // The complete prior validation bounds every factor and their sum.
     std::size_t cells = 0;
@@ -375,17 +377,27 @@ constexpr std::size_t kMaximumPointEdits = 16;
         const auto base_rows = existing.base ? existing.base->row_count : 0;
         cells += (base_rows + existing.delta.size()) * existing.columns.size();
     }
-    if (rows.size() > (detail::kMaxCells - cells) / table.columns.size()) {
+    if (row_count > (detail::kMaxCells - cells) / table.columns.size()) {
         return std::nullopt;
     }
-    const auto extent = detail::measure_catalog_append(rows, *working.validated_extent);
+    static_assert(detail::kMaxCells <=
+                  std::numeric_limits<std::size_t>::max() / detail::kCatalogBigintCellBytes);
+    const auto extent =
+        native_cells
+            ? replace_catalog_bytes(*working.validated_extent, 0,
+                                    native_cells->size() * detail::kCatalogBigintCellBytes)
+            : detail::measure_catalog_append(std::get<std::vector<Row>>(batch), *working.validated_extent);
     if (!extent) {
         return std::nullopt;
     }
 
     const auto [entry, inserted] = transaction.written_tables.insert(found->first);
     try {
-        table.delta.append(rows);
+        if (native_cells) {
+            table.delta.append_bigints(*native_cells, table.columns.size());
+        } else {
+            table.delta.append(std::get<std::vector<Row>>(batch));
+        }
     } catch (...) {
         if (inserted) {
             transaction.written_tables.erase(entry);
@@ -401,7 +413,7 @@ constexpr std::size_t kMaximumPointEdits = 16;
     working.append_order_table = &table;
     working.memory_point_only = false;
     QueryResult result;
-    result.affected_rows = rows.size();
+    result.affected_rows = row_count;
     return result;
 }
 

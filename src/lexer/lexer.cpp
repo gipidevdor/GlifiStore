@@ -19,6 +19,36 @@ bool digit(char value) {
     return value >= '0' && value <= '9';
 }
 
+std::size_t symbol_bytes(std::string_view input, std::size_t cursor) noexcept {
+    const char first = input[cursor];
+    switch (first) {
+    case '<':
+    case '>':
+    case '!':
+        if (input.size() - cursor > 1) {
+            const char second = input[cursor + 1];
+            if (second == '=' || (first == '<' && second == '>')) {
+                return 2;
+            }
+        }
+        return first == '!' ? 0 : 1;
+    case '(':
+    case ')':
+    case ',':
+    case ';':
+    case '?':
+    case '+':
+    case '-':
+    case '*':
+    case '/':
+    case '=':
+    case '.':
+        return 1;
+    default:
+        return 0;
+    }
+}
+
 template <bool kAccelerateQuotes>
 [[nodiscard]] Result<std::vector<Token>> tokenize_impl(std::string_view input) {
     if (input.size() > kMaxSqlBytes) {
@@ -38,12 +68,12 @@ template <bool kAccelerateQuotes>
             }
             continue;
         }
-        if (input.substr(cursor, 2) == "--") {
+        if (value == '-' && input.size() - cursor > 1 && input[cursor + 1] == '-') {
             const auto newline = input.find('\n', cursor + 2);
             cursor = newline == std::string_view::npos ? input.size() : newline + 1;
             continue;
         }
-        if (input.substr(cursor, 2) == "/*") {
+        if (value == '/' && input.size() - cursor > 1 && input[cursor + 1] == '*') {
             const auto end = input.find("*/", cursor + 2);
             if (end == std::string_view::npos) {
                 return std::unexpected(Error{ErrorCode::syntax, "unterminated SQL comment", cursor});
@@ -125,14 +155,11 @@ template <bool kAccelerateQuotes>
             }
             tokens.push_back({TokenKind::number, input.substr(start, cursor - start), start});
         } else {
-            const auto pair = input.substr(cursor, 2);
-            if (pair == "<=" || pair == ">=" || pair == "<>" || pair == "!=") {
-                cursor += 2;
-            } else if (std::string_view("(),;?+-*/=<>.").find(value) != std::string_view::npos) {
-                ++cursor;
-            } else {
+            const auto bytes = symbol_bytes(input, cursor);
+            if (bytes == 0) {
                 return std::unexpected(Error{ErrorCode::syntax, "invalid SQL character", cursor});
             }
+            cursor += bytes;
             tokens.push_back({TokenKind::symbol, input.substr(start, cursor - start), start});
         }
     }
