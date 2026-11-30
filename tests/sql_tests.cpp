@@ -1,11 +1,15 @@
 #include "glifistore/sql/generated_grammar.hpp"
 #include "glifistore/sql/lexer.hpp"
 #include "glifistore/sql/parser.hpp"
+#include "lexer/sql_quote_scan.hpp"
+#include "lexer/tokenize.hpp"
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <iostream>
 #include <limits>
+#include <memory>
 #include <span>
 #include <stdexcept>
 #include <string>
@@ -108,6 +112,81 @@ void test_statement_boundaries() {
             "zero-copy lexer offsets failed");
 }
 
+void test_quote_scan() {
+    using glifistore::platform::find_sql_quote;
+    using glifistore::platform::find_sql_quote_scalar;
+    constexpr std::size_t kBlockBytes = 16;
+    for (const char quote : {'\'', '"'}) {
+        const char other_quote = quote == '\'' ? '"' : '\'';
+        require(find_sql_quote({}, quote) == 0, "empty quote scan");
+        for (std::size_t alignment = 0; alignment < kBlockBytes; ++alignment) {
+            for (std::size_t length = 1; length <= 9 * kBlockBytes; ++length) {
+                // The range ends at the allocation boundary for sanitizer builds.
+                auto bytes = std::make_unique<char[]>(alignment + length);
+                auto* begin = bytes.get() + alignment;
+                std::fill_n(begin, length, other_quote);
+                const std::string_view input(begin, length);
+                require(find_sql_quote(input, quote) == length &&
+                            find_sql_quote_scalar(input, quote) == length,
+                        "absent quote scan");
+                begin[length - 1] = quote;
+                for (std::size_t first = 0; first < length; ++first) {
+                    begin[first] = quote;
+                    require(find_sql_quote(input, quote) == first &&
+                                find_sql_quote_scalar(input, quote) == first,
+                            "first quote across alignment, lane and tail");
+                    begin[first] = other_quote;
+                }
+            }
+        }
+    }
+}
+
+void test_quoted_tokens() {
+    using glifistore::sql::tokenize;
+    using glifistore::sql::TokenKind;
+    using glifistore::sql::detail::tokenize_scalar_quotes;
+    constexpr std::string_view prefix = "SELECT ";
+    constexpr std::string_view suffix = " FROM t";
+    for (const char quote : {'\'', '"'}) {
+        const auto kind = quote == '\'' ? TokenKind::string : TokenKind::quoted_identifier;
+        for (std::size_t length = 0; length < 64; ++length) {
+            std::string quoted(1, quote);
+            quoted.append(length, 'x');
+            quoted.append(4, quote);
+            quoted += "\xc3\xa8";
+            quoted.push_back('\0');
+            quoted.append(length, 'y');
+            quoted.push_back(quote);
+            const auto input = std::string(prefix) + quoted + std::string(suffix);
+            const auto tokens = tokenize(input);
+            const auto reference = tokenize_scalar_quotes(input);
+            require(tokens && reference && tokens->size() == reference->size(), "quote tokenization");
+            require(std::ranges::equal(
+                        *tokens, *reference,
+                        [](const glifistore::sql::Token& left, const glifistore::sql::Token& right) {
+                            return left.kind == right.kind && left.text == right.text &&
+                                   left.offset == right.offset;
+                        }),
+                    "selected and reference quote tokens agree");
+            const auto& token = tokens->at(1);
+            require(token.kind == kind && token.offset == prefix.size() && token.text == quoted &&
+                        token.text.data() == input.data() + prefix.size(),
+                    "quote token type, offset and original bytes");
+
+            const auto unclosed = std::string_view(input).substr(0, prefix.size() + quoted.size() - 1);
+            const auto unterminated = tokenize(unclosed);
+            const auto reference_error = tokenize_scalar_quotes(unclosed);
+            require(!unterminated && unterminated.error().code == glifistore::ErrorCode::syntax &&
+                        unterminated.error().offset == prefix.size() && !reference_error &&
+                        reference_error.error().code == unterminated.error().code &&
+                        reference_error.error().offset == unterminated.error().offset &&
+                        reference_error.error().message == unterminated.error().message,
+                    "unterminated quote retains syntax error and opening offset");
+        }
+    }
+}
+
 void test_result_windows() {
     const auto statement =
         parse("SELECT ? FROM t WHERE id > ? GROUP BY id OFFSET ? ROWS FETCH NEXT ? ROW ONLY;");
@@ -166,6 +245,34 @@ void test_order_by() {
     }
 }
 
+void test_parser_token_text() {
+    const auto mixed = parse("SeLeCt MiXeD As Name, \"A\"\"b\" FrOm ReCoRds WhErE NoT FlAg");
+    const auto& select = std::get<glifistore::sql::Select>(mixed);
+    require(select.table == "records" && select.aliases.front() == "name" &&
+                select.projections[0]->name == "mixed" && select.projections[1]->name == "A\"b" &&
+                select.where->name == "not" && select.where->children.front()->name == "flag",
+            "parser retains lowercase keywords and identifiers and exact quoted identifier text");
+
+    auto expected = std::string(65536, '\x7f');
+    expected[19] = '\0';
+    expected[407] = '\xc3';
+    expected[408] = '\xa9';
+    const auto owned = [&] {
+        const auto sql = "INSERT INTO records VALUES ('" + expected + "', '', '''')";
+        return parse(sql);
+    }();
+    const auto& cells = std::get<glifistore::sql::Insert>(owned).rows.front();
+    require(std::get<std::string>(cells[0]->literal) == expected &&
+                std::get<std::string>(cells[1]->literal).empty() &&
+                std::get<std::string>(cells[2]->literal) == "'",
+            "parser owns exact bytes after bulk copies and doubled delimiters");
+    const auto empty_quoted_identifier = glifistore::sql::parse("SELECT \"\" FROM t");
+    require(!empty_quoted_identifier &&
+                empty_quoted_identifier.error().code == glifistore::ErrorCode::syntax &&
+                empty_quoted_identifier.error().offset == 7,
+            "parser rejects empty quoted identifiers at their token offset");
+}
+
 void test_generated_parser() {
     constexpr std::array<std::string_view, 4> valid = {"select", "*", "from", "identifier"};
     constexpr std::array<std::string_view, 5> invalid = {"select", "*", "from", "identifier", "identifier"};
@@ -194,8 +301,11 @@ int main() {
         test_schema();
         test_expressions();
         test_statement_boundaries();
+        test_quote_scan();
+        test_quoted_tokens();
         test_result_windows();
         test_order_by();
+        test_parser_token_text();
         test_generated_parser();
         std::cout << "SQL lexer, Pratt AST and generated grammar tests passed\n";
         return 0;

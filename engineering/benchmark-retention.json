@@ -4,6 +4,16 @@
   "ordering": "Newest accepted campaign publication first; directory modification times are not authoritative",
   "campaigns": [
     {
+      "evidence_id": "GFS-EVID-METAL-FUSED-COUNT-20261130",
+      "directory": "engineering/evidence/metal-fused-count-local-2026-11-30",
+      "accepted_source_manifest": "SOURCE_SHA256SUMS",
+      "results": [
+        "counts.jsonl",
+        "performance-summary.json"
+      ],
+      "accepted_source": "sha256:767484daa22bc26219522d82af55a51a910db5e2c3348132720d74be16baa71e"
+    },
+    {
       "evidence_id": "GFS-EVID-POINT-REOPEN-BUFFER-CODEC-20261130",
       "directory": "engineering/evidence/native-point-reopen-cache-codec-2026-11-30",
       "accepted_source": "58858db0a04d61c5ad1d5fb9ca9e5a92276058d8",
@@ -15,16 +25,6 @@
         "process-rss.csv",
         "reopen-late-disorder-observations.csv",
         "reopen-ordered-observations.csv",
-        "performance-summary.json"
-      ]
-    },
-    {
-      "evidence_id": "GFS-EVID-INDEX-GRAMMAR-COLUMNS-20261129",
-      "directory": "engineering/evidence/roadmap-index-grammar-columns-2026-11-29",
-      "accepted_source": "b6e1b544136147368a31b9029519d250132fcfff",
-      "results": [
-        "raw-observations.csv",
-        "process-rss.csv",
         "performance-summary.json"
       ]
     }

@@ -1,0 +1,32 @@
+Apple clang version 21.0.0 (clang-2100.4.1.1)
+Target: arm64-apple-darwin27.2.0
+Thread model: posix
+InstalledDir: /Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin
+
+Independent CPU validation passed with -std=c++23 -O1 -g -arch arm64
+and -fsanitize=address,undefined, fatal sanitizer options and project warning flags.
+7,680 exact query cases per CPU mode across 60 shape and bitmap fixtures.
+Input sizes: 0, 1, 31, 32, 63, 64, 65, 1023, 1024, 1025, 99991 and 100000.
+Validity cases: all valid, left-only bitmap, right-only bitmap, both, and no
+jointly valid rows. Random bitmap tail bits, signed extrema and duplicate
+thresholds were included. Each output was compared with a scalar nullable
+conjunction over unmodified input. Shape and limit rejection and output
+preservation were checked.
+
+Release CPU implementation compiled with -std=c++23 -O3 -DNDEBUG -arch arm64.
+Disassembly from otool -tvV identifies signed NEON comparisons, mask
+intersection and vector accumulation in both dense loop instantiations.
+
+compact direct:
+0000000000001394	cmgt.2d	v7, v7, v0
+00000000000013f8	and.16b	v6, v6, v19
+0000000000001434	addv.4s	s2, v2
+
+borrowed all-valid:
+0000000000000414	cmgt.2d	v7, v7, v0
+0000000000000478	and.16b	v6, v6, v19
+00000000000004b4	addv.4s	s2, v2
+
+6f750dfd2c3fb870fdecc9696d763dbe62be7c863637616eb67f1f75fe4be01b  benchmarks/bigint_count_cpu.cpp
+9696ffcb9ccbf20d853ea894cce22d05c946a7cc8d7bee7104b1e1972bb24a2f  benchmarks/bigint_count_cpu.hpp
+c5e47658e5261ed667551dfbfc0cd8dba3502d9460e923c08165181718eef2cb  src/platform/metal_bigint_count.hpp

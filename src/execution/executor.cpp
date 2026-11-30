@@ -2,6 +2,7 @@
 #include "glifistore/core/codec.hpp"
 
 #include <algorithm>
+#include <cassert>
 #include <cmath>
 #include <concepts>
 #include <cstddef>
@@ -32,6 +33,7 @@ struct ExecutionFailure {
 }
 
 enum class Type { null, integer, real, text, boolean };
+constexpr std::size_t kMaxExpressionDepth = 128;
 
 Type value_type(const Value& value) {
     return static_cast<Type>(value.index());
@@ -133,7 +135,7 @@ Value coerce(Value value, const Column& column) {
 Type bind_expression(const sql::Expr& expression, const Table* table, std::span<const Value> parameters,
                      std::size_t& parameter_count, bool aggregates, bool inside_aggregate = false,
                      std::size_t depth = 0, const ColumnBindings* bindings = nullptr) {
-    if (!expression || depth >= 128) {
+    if (!expression || depth >= kMaxExpressionDepth) {
         fail("expression nesting exceeds 128", ErrorCode::limit);
     }
     const auto& node = *expression;
@@ -313,6 +315,7 @@ struct InputRows {
     [[nodiscard]] const Value& value(std::size_t row, std::size_t column) const noexcept {
         const auto base_rows = base_size();
         if (row < base_rows) {
+            assert(base != nullptr);
             return base->columns[column][row];
         }
         return delta_row(row - base_rows).values[column];
@@ -356,7 +359,7 @@ void consume_work(const Evaluation& context) {
 const sql::Expression& checked_expression(const sql::Expr& expression, const Evaluation& context,
                                           std::size_t depth) {
     consume_work(context);
-    if (depth >= 128) {
+    if (depth >= kMaxExpressionDepth) {
         fail("expression nesting exceeds 128", ErrorCode::limit);
     }
     return *expression;
@@ -400,18 +403,55 @@ Value evaluate(const sql::Expr& expression, const Evaluation& context) {
     return evaluate_node(node, context, 0);
 }
 
+std::int64_t count_contiguous_column(const sql::Expression& operand, const Evaluation& context) {
+    constexpr std::size_t kWorkPerRow = 2;
+    static_assert(kMaxRows <= std::numeric_limits<std::size_t>::max() / kWorkPerRow);
+    static_assert(std::in_range<std::int64_t>(kMaxRows));
+    if (context.work_budget) {
+        consume_work(*context.work_budget, context.group->count * kWorkPerRow);
+    }
+    const auto column = find_column(*context.table, operand.name, context.column_bindings);
+    const auto& input = *context.rows;
+    // Choose the storage source outside each loop and add the NULL test as a value.
+    const auto present = [](const Value& value) noexcept {
+        return !std::holds_alternative<std::monostate>(value);
+    };
+    std::int64_t count = 0;
+    if (input.base) {
+        for (const auto& value : std::span(input.base->columns[column]).first(input.base_size())) {
+            count += present(value);
+        }
+    }
+    if (input.delta) {
+        for (const auto& row : input.delta->view()) {
+            count += present(row.values[column]);
+        }
+    } else {
+        for (const auto& row : input.materialized) {
+            count += present(row.values[column]);
+        }
+    }
+    return count;
+}
+
 Value evaluate_node(const sql::Expression& node, const Evaluation& context, std::size_t depth) {
     using Kind = sql::Expression::Kind;
     if (node.kind == Kind::call) {
         if (!context.group) {
             fail("aggregate has no group context");
         }
-        if (node.children[0]->kind == Kind::star) {
+        const auto& operand = *node.children[0];
+        if (operand.kind == Kind::star) {
             static_assert(std::in_range<std::int64_t>(kMaxRows));
             if (context.work_budget) {
                 consume_work(*context.work_budget, context.group->count);
             }
             return static_cast<std::int64_t>(context.group->count);
+        }
+        if (node.name == "count" && operand.kind == Kind::column && context.group->members.empty() &&
+            context.group->count != 0 && context.group->count <= kMaxRows &&
+            depth < kMaxExpressionDepth - 1) {
+            return count_contiguous_column(operand, context);
         }
         std::int64_t count = 0;
         Value total;
@@ -547,15 +587,62 @@ bool selected(const sql::Expr& predicate, const Evaluation& context) {
     return std::holds_alternative<bool>(value) && std::get<bool>(value);
 }
 
-// The caller has already bound the predicate and validated parameters.
-[[nodiscard]] std::size_t excluded_base_where_work(const Table& table, const sql::Expr& predicate,
-                                                   std::span<const Value> parameters,
-                                                   const ColumnBindings* bindings) {
+constexpr unsigned kLessOrder = 1;
+constexpr unsigned kEqualOrder = 2;
+constexpr unsigned kGreaterOrder = 4;
+
+enum class BigintMatch : unsigned {
+    equal = kEqualOrder,
+    unequal = kLessOrder | kGreaterOrder,
+    less = kLessOrder,
+    at_most = kLessOrder | kEqualOrder,
+    greater = kGreaterOrder,
+    at_least = kGreaterOrder | kEqualOrder,
+    is_null = 8,
+    present,
+    never,
+};
+
+struct BoundBigintWhere {
+    std::size_t column;
+    BigintMatch match;
+    std::int64_t key = 0;
+
+    [[nodiscard]] std::size_t work() const noexcept {
+        return match == BigintMatch::is_null || match == BigintMatch::present ? 2 : 3;
+    }
+};
+
+std::optional<BigintMatch> bind_bigint_comparison(std::string_view operation, bool reversed) noexcept {
+    if (operation == "=") {
+        return BigintMatch::equal;
+    }
+    if (operation == "<>" || operation == "!=") {
+        return BigintMatch::unequal;
+    }
+    if (operation == "<") {
+        return reversed ? BigintMatch::greater : BigintMatch::less;
+    }
+    if (operation == "<=") {
+        return reversed ? BigintMatch::at_least : BigintMatch::at_most;
+    }
+    if (operation == ">") {
+        return reversed ? BigintMatch::less : BigintMatch::greater;
+    }
+    if (operation == ">=") {
+        return reversed ? BigintMatch::at_most : BigintMatch::at_least;
+    }
+    return std::nullopt;
+}
+
+// Ordinary predicate binding has already verified every operand and parameter.
+[[nodiscard]] std::optional<BoundBigintWhere> bind_bigint_where(const Table& table,
+                                                                const sql::Expr& predicate,
+                                                                std::span<const Value> parameters,
+                                                                const ColumnBindings* bindings) {
     using Kind = sql::Expression::Kind;
-    constexpr std::size_t kComparisonWork = 3;
-    constexpr std::size_t kNullTestWork = 2;
-    if (!table.base || table.base->bigint_bounds.empty() || !predicate || predicate->kind != Kind::binary) {
-        return 0;
+    if (!predicate || predicate->kind != Kind::binary) {
+        return std::nullopt;
     }
     const auto& left = *predicate->children[0];
     const auto& right = *predicate->children[1];
@@ -563,58 +650,114 @@ bool selected(const sql::Expr& predicate, const Evaluation& context) {
     const auto& column = reversed ? right : left;
     const auto& constant = reversed ? left : right;
     if (column.kind != Kind::column || (constant.kind != Kind::literal && constant.kind != Kind::parameter)) {
-        return 0;
+        return std::nullopt;
     }
     const auto index = find_column(table, column.name, bindings);
     if (table.columns[index].type != SqlType::bigint) {
-        return 0;
+        return std::nullopt;
     }
-    const auto& bounds = table.base->bigint_bounds[index];
     const auto& value =
         constant.kind == Kind::literal ? constant.literal : parameters[constant.parameter_index];
     const bool is_null = std::holds_alternative<std::monostate>(value);
-    std::string_view operation = predicate->name;
     if (!reversed && constant.kind == Kind::literal && is_null) {
-        if (operation == "is") {
-            return bounds.has_null ? 0 : kNullTestWork;
+        if (predicate->name == "is") {
+            return BoundBigintWhere{index, BigintMatch::is_null};
         }
-        if (operation == "is not") {
-            return bounds.has_value ? 0 : kNullTestWork;
-        }
-    }
-    const auto* integer = std::get_if<std::int64_t>(&value);
-    if (!integer && !is_null) {
-        return 0;
-    }
-    if (reversed) {
-        if (operation == "<") {
-            operation = ">";
-        } else if (operation == "<=") {
-            operation = ">=";
-        } else if (operation == ">") {
-            operation = "<";
-        } else if (operation == ">=") {
-            operation = "<=";
+        if (predicate->name == "is not") {
+            return BoundBigintWhere{index, BigintMatch::present};
         }
     }
-    const auto key = integer ? *integer : 0;
-    bool impossible = false;
-    if (operation == "=") {
-        impossible = key < bounds.minimum || key > bounds.maximum;
-    } else if (operation == "<>" || operation == "!=") {
-        impossible = key == bounds.minimum && key == bounds.maximum;
-    } else if (operation == "<") {
-        impossible = key <= bounds.minimum;
-    } else if (operation == "<=") {
-        impossible = key < bounds.minimum;
-    } else if (operation == ">") {
-        impossible = key >= bounds.maximum;
-    } else if (operation == ">=") {
-        impossible = key > bounds.maximum;
+    if (const auto operation = bind_bigint_comparison(predicate->name, reversed)) {
+        if (is_null) {
+            return BoundBigintWhere{index, BigintMatch::never};
+        }
+        if (const auto* integer = std::get_if<std::int64_t>(&value)) {
+            return BoundBigintWhere{index, *operation, *integer};
+        }
+    }
+    return std::nullopt;
+}
+
+bool excludes_base(const BigintColumnBounds& bounds, const BoundBigintWhere& where) noexcept {
+    switch (where.match) {
+    case BigintMatch::is_null:
+        return !bounds.has_null;
+    case BigintMatch::present:
+        return !bounds.has_value;
+    case BigintMatch::never:
+        return true;
+    case BigintMatch::equal:
+        return !bounds.has_value || where.key < bounds.minimum || where.key > bounds.maximum;
+    case BigintMatch::unequal:
+        return !bounds.has_value || (where.key == bounds.minimum && where.key == bounds.maximum);
+    case BigintMatch::less:
+        return !bounds.has_value || where.key <= bounds.minimum;
+    case BigintMatch::at_most:
+        return !bounds.has_value || where.key < bounds.minimum;
+    case BigintMatch::greater:
+        return !bounds.has_value || where.key >= bounds.maximum;
+    case BigintMatch::at_least:
+        return !bounds.has_value || where.key > bounds.maximum;
+    }
+    std::unreachable();
+}
+
+template <typename Matches>
+    requires std::predicate<Matches&, const Value&> &&
+             std::is_nothrow_invocable_r_v<bool, Matches&, const Value&>
+std::size_t count_matching_rows(const InputRows& input, std::size_t column, bool include_base,
+                                Matches matches) noexcept {
+    std::size_t count = 0;
+    if (include_base && input.base) {
+        for (const auto& cell : std::span(input.base->columns[column]).first(input.base_size())) {
+            count += matches(cell);
+        }
+    }
+    if (input.delta) {
+        for (const auto& row : input.delta->view()) {
+            count += matches(row.values[column]);
+        }
     } else {
+        for (const auto& row : input.materialized) {
+            count += matches(row.values[column]);
+        }
+    }
+    return count;
+}
+
+std::size_t count_filtered_bigints(const InputRows& input, const BoundBigintWhere& where,
+                                   bool include_base) noexcept {
+    switch (where.match) {
+    case BigintMatch::equal:
+    case BigintMatch::unequal:
+    case BigintMatch::less:
+    case BigintMatch::at_most:
+    case BigintMatch::greater:
+    case BigintMatch::at_least: {
+        const unsigned accepted = std::to_underlying(where.match);
+        return count_matching_rows(input, where.column, include_base, [&](const Value& cell) noexcept {
+            const auto* integer = std::get_if<std::int64_t>(&cell);
+            if (!integer) {
+                return false;
+            }
+            const auto order = *integer < where.key    ? kLessOrder
+                               : *integer == where.key ? kEqualOrder
+                                                       : kGreaterOrder;
+            return (accepted & order) != 0;
+        });
+    }
+    case BigintMatch::is_null:
+        return count_matching_rows(input, where.column, include_base, [](const Value& cell) noexcept {
+            return std::holds_alternative<std::monostate>(cell);
+        });
+    case BigintMatch::present:
+        return count_matching_rows(input, where.column, include_base, [](const Value& cell) noexcept {
+            return !std::holds_alternative<std::monostate>(cell);
+        });
+    case BigintMatch::never:
         return 0;
     }
-    return is_null || !bounds.has_value || impossible ? kComparisonWork : 0;
+    std::unreachable();
 }
 
 void validate_rows(const Table& table, const InputRows& rows) {
@@ -920,17 +1063,24 @@ QueryResult select(const sql::Select& statement, const Table& table, std::span<c
     if (!row_count) {
         throw ExecutionFailure{row_count.error()};
     }
+    using Kind = sql::Expression::Kind;
+    const auto& first_projection = *projections.front();
+    const bool filtered_count = statement.where && group_indices.empty() && projections.size() == 1 &&
+                                first_projection.kind == Kind::call && first_projection.name == "count" &&
+                                first_projection.children[0]->kind == Kind::star;
+    const auto* base_bounds =
+        !workers && table.base && !table.base->bigint_bounds.empty() ? &table.base->bigint_bounds : nullptr;
+    const auto bigint_where = filtered_count || base_bounds
+                                  ? bind_bigint_where(table, statement.where, parameters, bindings)
+                                  : std::nullopt;
     std::size_t first_row = 0;
-    if (!workers) {
-        const auto work = excluded_base_where_work(table, statement.where, parameters, bindings);
-        if (work != 0) {
-            first_row = input.base_size();
-            const auto omitted_work = core::checked_multiply(first_row, work);
-            if (!omitted_work) {
-                throw ExecutionFailure{omitted_work.error()};
-            }
-            consume_work(work_budget, *omitted_work);
+    if (base_bounds && bigint_where && excludes_base((*base_bounds)[bigint_where->column], *bigint_where)) {
+        first_row = input.base_size();
+        const auto omitted_work = core::checked_multiply(first_row, bigint_where->work());
+        if (!omitted_work) {
+            throw ExecutionFailure{omitted_work.error()};
         }
+        consume_work(work_budget, *omitted_work);
     }
     std::size_t result_bytes = 0;
     auto append = [&](const Evaluation& evaluation) {
@@ -968,6 +1118,15 @@ QueryResult select(const sql::Select& statement, const Table& table, std::span<c
                 }
             }
         }
+    } else if (filtered_count && bigint_where) {
+        const auto predicate_work = core::checked_multiply(*row_count - first_row, bigint_where->work());
+        if (!predicate_work) {
+            throw ExecutionFailure{predicate_work.error()};
+        }
+        consume_work(work_budget, *predicate_work);
+        // This exact COUNT(*) projection consumes cardinality without visiting member ordinals.
+        const GroupRows group{{}, count_filtered_bigints(input, *bigint_where, first_row == 0)};
+        append(Evaluation{&table, &input, parameters, &group, &work_budget, kNoRow, bindings});
     } else if (group_indices.empty() && !statement.where) {
         const GroupRows group{{}, *row_count};
         append(Evaluation{&table, &input, parameters, &group, &work_budget, *row_count == 0 ? kNoRow : 0,

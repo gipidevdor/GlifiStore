@@ -69,7 +69,7 @@ observations span setup, persistence, reopen, consolidation and both evaluators.
 Their median peak RSS was 12.984 MiB before and 12.969 MiB after, with overlapping
 ranges. Per-query memory use remains unmeasured. The observed win applies to a
 predicate excluding an entire resident base segment. Construction and file reopen
-were slower in this fixture. [Raw measurements](raw-observations.csv) · [Summary](performance-summary.json) · [Process RSS](process-rss.csv) · [Probe source](probe.cpp)
+were slower in this fixture. [Raw measurements](https://github.com/gipidevdor/GlifiStore/blob/cb147ad466df95deb53ef36e8ab38bc8205ce82f/engineering/evidence/roadmap-index-grammar-columns-2026-11-29/raw-observations.csv) · [Summary](https://github.com/gipidevdor/GlifiStore/blob/cb147ad466df95deb53ef36e8ab38bc8205ce82f/engineering/evidence/roadmap-index-grammar-columns-2026-11-29/performance-summary.json) · [Process RSS](https://github.com/gipidevdor/GlifiStore/blob/cb147ad466df95deb53ef36e8ab38bc8205ce82f/engineering/evidence/roadmap-index-grammar-columns-2026-11-29/process-rss.csv) · [Probe source](probe.cpp)
 
 ## Integrated verification
 

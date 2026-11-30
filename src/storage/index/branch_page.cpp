@@ -1,6 +1,7 @@
 #include "storage/index/branch_page.hpp"
 
 #include "glifistore/core/codec.hpp"
+#include "storage/snapshot_checksum.hpp"
 
 #include <algorithm>
 #include <array>
@@ -128,8 +129,7 @@ Result<IndexBranchView> IndexBranchView::open(std::span<const std::byte> page) {
         cursor += key_length;
         preceding = key;
     }
-    if (cursor != page.size() || !std::ranges::all_of(page.subspan(directory_end, start - directory_end),
-                                                      [](std::byte byte) { return byte == std::byte{}; })) {
+    if (cursor != page.size() || !padding_is_zero(page.subspan(directory_end, start - directory_end))) {
         return std::unexpected(Error{ErrorCode::corruption, "noncanonical index branch packing"});
     }
     return IndexBranchView{page, count, leftmost};

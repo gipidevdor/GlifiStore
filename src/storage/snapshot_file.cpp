@@ -40,7 +40,8 @@ Error error(ErrorCode code, std::string message) {
     return Error{code, std::move(message)};
 }
 
-using detail::snapshot_crc32c;
+using detail::padding_is_zero;
+using detail::storage_crc32c;
 using vfs::detail::NativeFile;
 using vfs::detail::sync_parent;
 
@@ -77,12 +78,8 @@ bool has_magic(const std::array<std::byte, Size>& bytes, const std::array<char, 
 
 bool checksum_valid(std::span<const std::byte> bytes, std::size_t checksum_offset) {
     const auto stored = core::read_le<std::uint32_t>(bytes, checksum_offset);
-    const auto calculated = detail::snapshot_crc32c_zeroed(bytes, checksum_offset, sizeof(std::uint32_t));
+    const auto calculated = detail::storage_crc32c_zeroed(bytes, checksum_offset, sizeof(std::uint32_t));
     return stored && calculated && *stored == *calculated;
-}
-
-bool zeroes(std::span<const std::byte> bytes) {
-    return std::all_of(bytes.begin(), bytes.end(), [](std::byte byte) { return byte == std::byte{}; });
 }
 
 std::uint64_t page_count(std::uint64_t length) {
@@ -115,14 +112,14 @@ std::array<std::byte, kPageBytes> encode_header(const Header& header) {
     put_le<std::uint32_t, 40>(bytes, header.payload_crc);
     put_le<std::uint64_t, 48>(bytes, header.identity_low);
     put_le<std::uint64_t, 56>(bytes, header.identity_high);
-    put_le<std::uint32_t, 44>(bytes, snapshot_crc32c(bytes));
+    put_le<std::uint32_t, 44>(bytes, storage_crc32c(bytes));
     return bytes;
 }
 
 std::optional<Header> decode_header(const std::array<std::byte, kPageBytes>& bytes) {
     if (!has_magic(bytes, kMainMagic) || get_le<std::uint32_t, 8>(bytes) != 2 ||
         get_le<std::uint32_t, 12>(bytes) != kPageBytes || get_le<std::uint64_t, 24>(bytes) != kDataOffset ||
-        !checksum_valid(bytes, 44) || !zeroes(std::span{bytes}.subspan(64))) {
+        !checksum_valid(bytes, 44) || !padding_is_zero(std::span{bytes}.subspan(64))) {
         return std::nullopt;
     }
     Header header{get_le<std::uint64_t, 16>(bytes), get_le<std::uint64_t, 32>(bytes),
@@ -161,14 +158,14 @@ std::array<std::byte, kWalHeaderBytes> encode_wal_header(const WalDescriptor& wa
     put_le<std::uint64_t, 56>(bytes, wal.frame_count);
     put_le<std::uint64_t, 64>(bytes, wal.base.identity_low);
     put_le<std::uint64_t, 72>(bytes, wal.base.identity_high);
-    put_le<std::uint32_t, 80>(bytes, snapshot_crc32c(bytes));
+    put_le<std::uint32_t, 80>(bytes, storage_crc32c(bytes));
     return bytes;
 }
 
 std::optional<WalDescriptor> decode_wal_header(const std::array<std::byte, kWalHeaderBytes>& bytes) {
     if (!has_magic(bytes, kWalMagic) || get_le<std::uint32_t, 8>(bytes) != 2 ||
         get_le<std::uint32_t, 12>(bytes) != kPageBytes || !checksum_valid(bytes, 80) ||
-        !zeroes(std::span{bytes}.subspan(84))) {
+        !padding_is_zero(std::span{bytes}.subspan(84))) {
         return std::nullopt;
     }
     const auto low = get_le<std::uint64_t, 64>(bytes);
@@ -192,7 +189,7 @@ std::array<std::byte, kWalFooterBytes> encode_footer(const WalDescriptor& wal) {
     put_le<std::uint64_t, 8>(bytes, wal.target.generation);
     put_le<std::uint64_t, 16>(bytes, wal.frame_count);
     put_le<std::uint32_t, 24>(bytes, wal.header_crc);
-    put_le<std::uint32_t, 28>(bytes, snapshot_crc32c(bytes));
+    put_le<std::uint32_t, 28>(bytes, storage_crc32c(bytes));
     return bytes;
 }
 
@@ -206,8 +203,9 @@ std::span<const std::byte> logical_page(std::span<const std::byte> payload, std:
 bool same_page_image(std::span<const std::byte> left, std::span<const std::byte> right) {
     // Both spans name logical pages, so their shared prefix contains at least one byte.
     const auto shared = std::min(left.size(), right.size());
-    return std::memcmp(left.data(), right.data(), shared) == 0 && zeroes(left.subspan(shared)) &&
-           zeroes(right.subspan(shared));
+    return std::memcmp(left.data(), right.data(), shared) == 0 &&
+           (left.size() == right.size() ||
+            padding_is_zero(left.size() == shared ? right.subspan(shared) : left.subspan(shared)));
 }
 
 using PageImage = std::array<std::byte, kPageBytes>;
@@ -228,7 +226,7 @@ std::array<std::byte, kFrameBytes> encode_frame(std::uint64_t page, std::span<co
     std::array<std::byte, kFrameBytes> bytes{};
     put_le<std::uint64_t, 0>(bytes, page);
     std::copy(image.begin(), image.end(), bytes.begin() + kFrameHeaderBytes);
-    put_le<std::uint32_t, 8>(bytes, snapshot_crc32c(bytes));
+    put_le<std::uint32_t, 8>(bytes, storage_crc32c(bytes));
     return bytes;
 }
 
@@ -268,7 +266,7 @@ std::uint32_t replacement_crc_difference(std::span<const std::byte> before, std:
                                          std::size_t suffix_bytes) noexcept {
     // Equal widths cancel the initial state and final complement. Advance the difference only.
     assert(before.size() == after.size());
-    auto difference = snapshot_crc32c(before) ^ snapshot_crc32c(after);
+    auto difference = storage_crc32c(before) ^ storage_crc32c(after);
     for (std::size_t bit = 0; suffix_bytes != 0; ++bit, suffix_bytes >>= 1) {
         if ((suffix_bytes & 1U) != 0) {
             difference = apply_crc_transform(kCrcZeroBytePowers[bit], difference);
@@ -318,7 +316,7 @@ struct SnapshotFile::Impl {
         if (auto read = main.read(kDataOffset, candidate.payload); !read) {
             return read;
         }
-        if (snapshot_crc32c(candidate.payload) != header.payload_crc) {
+        if (storage_crc32c(candidate.payload) != header.payload_crc) {
             return std::unexpected(error(ErrorCode::corruption, "checkpoint payload checksum mismatch"));
         }
         if (header.length % kPageBytes != 0) {
@@ -327,7 +325,8 @@ struct SnapshotFile::Impl {
                 !read) {
                 return read;
             }
-            if (!zeroes(std::span{last}.subspan(static_cast<std::size_t>(header.length % kPageBytes)))) {
+            if (!padding_is_zero(
+                    std::span{last}.subspan(static_cast<std::size_t>(header.length % kPageBytes)))) {
                 return std::unexpected(error(ErrorCode::corruption, "checkpoint page padding is nonzero"));
             }
         }
@@ -439,7 +438,7 @@ struct SnapshotFile::Impl {
             const auto length =
                 std::min(static_cast<std::size_t>(kPageBytes), candidate.payload.size() - offset);
             const auto image = std::span{frame}.subspan(kFrameHeaderBytes);
-            if (!zeroes(image.subspan(length))) {
+            if (!padding_is_zero(image.subspan(length))) {
                 return std::unexpected(error(ErrorCode::corruption, "WAL page padding is nonzero"));
             }
             std::copy_n(image.begin(), length,
@@ -471,14 +470,14 @@ struct SnapshotFile::Impl {
             }
             const auto offset = static_cast<std::size_t>(page * kPageBytes);
             const auto length = std::min(image.size(), candidate.payload.size() - offset);
-            if (!zeroes(std::span{image}.subspan(length))) {
+            if (!padding_is_zero(std::span{image}.subspan(length))) {
                 return std::unexpected(
                     error(ErrorCode::corruption, "unframed target page padding is nonzero"));
             }
             std::copy_n(image.begin(), length,
                         candidate.payload.begin() + static_cast<std::ptrdiff_t>(offset));
         }
-        if (snapshot_crc32c(candidate.payload) != transaction.target.payload_crc) {
+        if (storage_crc32c(candidate.payload) != transaction.target.payload_crc) {
             return std::unexpected(
                 error(ErrorCode::corruption, "reconstructed WAL payload checksum mismatch"));
         }
@@ -712,7 +711,7 @@ SnapshotFile::~SnapshotFile() = default;
                 pages.push_back(page);
             }
         }
-        const Header target{next.generation, next.payload.size(), snapshot_crc32c(next.payload),
+        const Header target{next.generation, next.payload.size(), storage_crc32c(next.payload),
                             header.identity_low, header.identity_high};
         if (auto committed = commit_pages(target, pages, {next.payload, {}}); !committed) {
             return committed;
@@ -807,7 +806,7 @@ SnapshotFile::Impl::commit_after_images(std::span<const SnapshotPageUpdate> upda
                 error(ErrorCode::invalid_argument, "invalid or unordered snapshot page image"));
         }
         const auto logical_bytes = logical_page(payload, update.index).size();
-        if (!zeroes(update.bytes.subspan(logical_bytes))) {
+        if (!padding_is_zero(update.bytes.subspan(logical_bytes))) {
             return std::unexpected(
                 error(ErrorCode::invalid_argument, "snapshot page image has nonzero padding"));
         }

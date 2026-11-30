@@ -100,8 +100,11 @@ charges exactly the group cardinality at that same aggregate expression and
 returns that cardinality. If the remaining budget is insufficient, it returns
 the same `limit` error before any subsequent expression can run. The difference
 in the private counter after this discarded result is unobservable. The
-existing admitted table row bound fits BIGINT. Other aggregates and COUNT of
-an expression continue visiting and charging their members individually.
+existing admitted table row bound fits BIGINT. The
+[contiguous column count](contiguous-column-count.md) refinement charges two
+steps per member and reads the bound column directly for a plain `COUNT(column)`
+over a nonempty contiguous group. Other aggregates and other `COUNT` expressions
+continue visiting and charging their members individually.
 
 `GroupRows` borrows a membership span or represents a contiguous extent.
 `select` supplies the extent for the single unfiltered global group and spans

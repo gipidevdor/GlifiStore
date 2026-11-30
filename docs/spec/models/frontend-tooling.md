@@ -255,8 +255,9 @@ The evaluator retains computed temporaries only for their consumer. See the
 [borrowed operand model](borrowed-expression-operands.md).
 **FE-EXEC-2.** The work counter starts at 10,000,000 for SELECT/INSERT/UPDATE/DELETE;
 `evaluate` entries and aggregate row iterations consume it, rejecting before
-work exceeds the budget. COUNT(*) charges its member count at once. Binding,
-copying/materialization and all row-scan
+work exceeds the budget. COUNT(*) charges its member count at once. The
+[contiguous column count](contiguous-column-count.md) charges two units per
+member at once. Binding, copying/materialization and all row-scan
 overhead are not individually charged. This is not a CPU-instruction, complete
 operation-count or wall-clock upper bound.
 **FE-EXEC-3.** Result limits are 100,000 rows, 1,000,000 cells, 10,000 projections and

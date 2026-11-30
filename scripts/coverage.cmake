@@ -206,6 +206,7 @@ endforeach()
 # test, generated or dependency code as production coverage.
 file(GLOB_RECURSE PRODUCTION_SOURCES LIST_DIRECTORIES false
     "${ROOT}/include/*.hpp" "${ROOT}/include/*.h" "${ROOT}/src/*.cpp" "${ROOT}/src/*.hpp"
+    "${ROOT}/src/platform/*.mm"
     "${ROOT}/tools/*.cpp" "${ROOT}/tools/*.hpp" "${ROOT}/cli/*.cpp" "${ROOT}/cli/*.hpp")
 list(SORT PRODUCTION_SOURCES)
 list(LENGTH PRODUCTION_SOURCES SOURCE_COUNT)

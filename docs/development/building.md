@@ -41,8 +41,9 @@ the toolchain or untracked user presets. Values must match the intended supporte
 target and available SDK; the project does not choose a minimum deployment OS or
 processor model from the developer's machine. Defaults add no `-march=native`,
 fixed Apple CPU or fast-math tuning. Portable-reference equivalence and retained
-native performance evidence are required before enabling an optimized default;
-hardware-accelerated CRC, SIMD and CPU feature dispatch remain planned.
+native performance evidence are required before enabling an optimized default.
+See the [macOS optimization guide](macos-optimization.md) for the macOS arm64
+paths and options for building the local Metal and CPU benchmarks.
 
 Configuration checks the official SQL grammar bytes against `grammar/iso/manifest.json`
 without downloading anything. The build runs the C++23 grammar auditor and verifies

@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <iostream>
 #include <limits>
+#include <memory>
 #include <memory_resource>
 #include <new>
 #include <span>
@@ -122,7 +123,7 @@ void crc_contracts() {
     }
 }
 
-void snapshot_checksum_contract() {
+void storage_checksum_contract() {
     using namespace glifistore;
     std::array<std::byte, 80> input{};
     for (std::size_t index = 0; index < input.size(); ++index) {
@@ -133,31 +134,50 @@ void snapshot_checksum_contract() {
         const auto suffix = std::span<const std::byte>{input}.subspan(offset);
         for (std::size_t length = 0; length <= suffix.size(); ++length) {
             const auto bytes = suffix.first(length);
-            require(storage::detail::snapshot_crc32c(bytes) == reference_crc32c(bytes),
-                    "selected snapshot CRC matches independent reference at every word alignment");
+            require(storage::detail::storage_crc32c(bytes) == reference_crc32c(bytes),
+                    "selected storage CRC matches independent reference at every word alignment");
             for (const auto zero_offset : {std::size_t{0}, length / 2, length}) {
                 const auto available = length - zero_offset;
                 for (const auto count : {std::min(std::size_t{4}, available), available}) {
                     auto masked = input;
                     auto masked_bytes = std::span{masked}.subspan(offset, length);
                     std::ranges::fill(masked_bytes.subspan(zero_offset, count), std::byte{});
-                    require(storage::detail::snapshot_crc32c_zeroed(bytes, zero_offset, count) ==
+                    require(storage::detail::storage_crc32c_zeroed(bytes, zero_offset, count) ==
                                 reference_crc32c(masked_bytes),
-                            "selected zeroed snapshot CRC matches independently masked bytes");
+                            "selected zeroed storage CRC matches independently masked bytes");
                 }
             }
         }
     }
-    require(input == original, "selected snapshot CRC leaves its input immutable");
+    require(input == original, "selected storage CRC leaves its input immutable");
     const auto maximum = std::numeric_limits<std::size_t>::max();
-    const auto invalid_offset = storage::detail::snapshot_crc32c_zeroed(input, maximum, 0);
-    const auto invalid_count = storage::detail::snapshot_crc32c_zeroed(input, 1, maximum);
+    const auto invalid_offset = storage::detail::storage_crc32c_zeroed(input, maximum, 0);
+    const auto invalid_count = storage::detail::storage_crc32c_zeroed(input, 1, maximum);
     require(!invalid_offset && invalid_offset.error().code == ErrorCode::invalid_argument &&
                 invalid_offset.error().offset == maximum,
-            "selected snapshot CRC propagates the reference error on invalid offset");
+            "selected storage CRC propagates the reference error on invalid offset");
     require(!invalid_count && invalid_count.error().code == ErrorCode::invalid_argument &&
                 invalid_count.error().offset == 1,
-            "selected snapshot CRC propagates the reference error on invalid length");
+            "selected storage CRC propagates the reference error on invalid length");
+}
+
+void storage_padding_contract() {
+    using glifistore::storage::detail::padding_is_zero;
+    require(padding_is_zero({}), "empty padding is canonical");
+    for (std::size_t offset = 0; offset < 16; ++offset) {
+        for (std::size_t length = 1; length <= 129; ++length) {
+            // The tested suffix ends at the allocation boundary in sanitizer builds.
+            auto bytes = std::make_unique<std::byte[]>(offset + length);
+            std::ranges::fill(std::span{bytes.get(), offset}, std::byte{255});
+            const auto padding = std::span{bytes.get() + offset, length};
+            require(padding_is_zero(padding), "zero padding ignores bytes before the span");
+            for (auto& byte : padding) {
+                byte = std::byte{0x80};
+                require(!padding_is_zero(padding), "a nonzero bit in any padding byte is rejected");
+                byte = std::byte{};
+            }
+        }
+    }
 }
 } // namespace
 
@@ -169,7 +189,8 @@ int main() {
         fixed_le_contract<std::uint32_t>();
         fixed_le_contract<std::uint64_t>();
         crc_contracts();
-        snapshot_checksum_contract();
+        storage_checksum_contract();
+        storage_padding_contract();
         std::array<std::byte, 8> bytes{};
         require(core::write_le<std::uint64_t>(bytes, 0, 0x0102030405060708ULL).has_value(), "write LE");
         require(bytes[0] == std::byte{8} && bytes[7] == std::byte{1}, "LE exact bytes");

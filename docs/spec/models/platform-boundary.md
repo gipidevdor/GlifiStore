@@ -72,11 +72,23 @@ allocation expression. Nonliteral include operands in the portable core reject
 as uninspectable dependencies. Macro aliasing, transitive SDK dependencies, unknown APIs
 and complete semantic portability remain review obligations.
 
+The experimental Metal bridge adds a source-inventory refinement to PLAT-4.
+The formatter and source guard scan Objective-C++ bridge translation units.
+An Objective-C++ production unit outside `src/platform/` or a literal Metal
+framework inclusion (`#include` or `#import`) from portable core is rejected.
+The standard C++ interface exposed to the experimental tools carries only
+portable value and ownership types. An ordinary build does not enable the
+bridge language or link the framework. The optional native build enables ARC
+in the bridge, and its device-admission and resource transitions are defined
+in the Metal filter model.
+
 ## Optimization modes and admission obligations
 
-The current mode is `macos_reference`: native macOS VFS plus portable C++23 engine
-and scalar checksum/execution paths. `measured_macos_specialization` and
-`future_native_port` are proposed modes, not implemented accelerators or ports.
+The portable reference remains available for native specializations. The
+macOS arm64 [snapshot checksum](snapshot-checksum-selection.md) and [SQL
+quoted-token](sql-quote-scan.md) adapters select their instruction paths at
+compile time. The [Metal filter](metal-bigint-filter.md) is a separate opt-in
+experiment over packed inputs.
 An optimization has to preserve public semantics and the wire representation.
 Choose explicit bounds, workload and error behavior before code; compare with the
 reference before selecting it by default. A generalization adds/reviews an adapter
@@ -84,9 +96,9 @@ and target admission without forking SQL, catalog, WAL or persisted page formats
 
 The [macOS sync refinement](macos-sync.md) supersedes this model's earlier
 `fsync` file baseline. Current qualification priority is macOS, with existing local evidence on arm64.
-macOS x86_64, Linux and Windows require their own native campaigns. CPU feature
-detection, accelerated CRC/SIMD, stronger macOS sync, platform durability,
-exhaustive syscall failures and qualified cross-platform equivalence remain open.
+macOS x86_64, Linux and Windows require their own native campaigns. General
+runtime CPU feature dispatch, platform durability, exhaustive syscall failures
+and qualified cross-platform equivalence remain open.
 
 ## Verification plan
 

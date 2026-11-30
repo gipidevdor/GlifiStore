@@ -23,21 +23,28 @@ struct ParseFailure {
 constexpr std::array<std::string_view, 11> kContextualSelectKeywords{
     "offset", "rows", "fetch", "first", "next", "only", "order", "asc", "desc", "nulls", "last"};
 
+constexpr char ascii_lower(char character) noexcept {
+    return character >= 'A' && character <= 'Z' ? static_cast<char>(character - 'A' + 'a') : character;
+}
+
 std::string lower(std::string_view value) {
     std::string result(value);
     for (auto& character : result) {
-        if (character >= 'A' && character <= 'Z') {
-            character = static_cast<char>(character - 'A' + 'a');
-        }
+        character = ascii_lower(character);
     }
     return result;
 }
 
 std::string unquote(std::string_view input) {
+    const auto body = input.substr(1, input.size() - 2);
+    const char quote = input.front();
+    if (body.find(quote) == std::string_view::npos) {
+        return std::string(body);
+    }
     std::string result;
-    for (std::size_t index = 1; index + 1 < input.size(); ++index) {
-        result += input[index];
-        if (input[index] == input.front() && index + 2 < input.size() && input[index + 1] == input.front()) {
+    for (std::size_t index = 0; index < body.size(); ++index) {
+        result += body[index];
+        if (body[index] == quote && index + 1 < body.size() && body[index + 1] == quote) {
             ++index;
         }
     }
@@ -80,7 +87,16 @@ class Parser {
     }
 
     bool matches(std::string_view text) const {
-        return current().kind != TokenKind::quoted_identifier && lower(current().text) == text;
+        const auto& token = current();
+        if (token.kind == TokenKind::quoted_identifier || token.text.size() != text.size()) {
+            return false;
+        }
+        unsigned difference = 0;
+        for (std::size_t index = 0; index < text.size(); ++index) {
+            difference |= static_cast<unsigned>(static_cast<unsigned char>(ascii_lower(token.text[index]))) ^
+                          static_cast<unsigned char>(text[index]);
+        }
+        return difference == 0;
     }
 
     bool take(std::string_view text) {

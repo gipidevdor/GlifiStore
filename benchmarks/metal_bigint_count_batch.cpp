@@ -1,0 +1,308 @@
+#include "bigint_count_cpu.hpp"
+#include "glifistore/error.hpp"
+#include "glifistore/types.hpp"
+#include "glifistore/vector.hpp"
+#include "platform/metal_bigint_count.hpp"
+
+#include <algorithm>
+#include <array>
+#include <bit>
+#include <chrono>
+#include <cstddef>
+#include <cstdint>
+#include <exception>
+#include <iostream>
+#include <limits>
+#include <random>
+#include <span>
+#include <stdexcept>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <variant>
+#include <vector>
+
+namespace {
+
+using glifistore::ColumnVector;
+using glifistore::Result;
+using glifistore::Value;
+using glifistore::benchmarks::BigintCountRows;
+using glifistore::benchmarks::count_borrowed_bigints;
+using glifistore::benchmarks::IndexedBigintCounts;
+using glifistore::platform::BigintCountThreshold;
+using glifistore::platform::kMaxMetalBigintCountRows;
+using glifistore::platform::kMaxMetalBigintCountThresholds;
+using glifistore::platform::MetalBigintCount;
+using Clock = std::chrono::steady_clock;
+using Nanoseconds = std::chrono::nanoseconds;
+static_assert(Clock::is_steady);
+
+constexpr std::size_t kSeed = 82'415;
+constexpr std::size_t kThresholdSeed = 40'987;
+constexpr std::size_t kBitmapWordBits = 64;
+constexpr std::array<std::size_t, 4> kThresholdCounts{1, 8, 32, kMaxMetalBigintCountThresholds};
+constexpr std::size_t kWarmUp = 5;
+constexpr std::size_t kSamples = 10;
+
+enum class Backend { tagged_scan, typed_scan, packed_scan, index, metal };
+constexpr std::array kBackends{Backend::tagged_scan, Backend::typed_scan, Backend::packed_scan,
+                               Backend::index, Backend::metal};
+
+std::string_view backend_name(Backend backend) {
+    switch (backend) {
+    case Backend::tagged_scan:
+        return "cpu_tagged_scan";
+    case Backend::typed_scan:
+        return "cpu_typed_scan";
+    case Backend::packed_scan:
+        return "cpu_packed_scan";
+    case Backend::index:
+        return "cpu_index";
+    case Backend::metal:
+        return "metal";
+    }
+}
+
+template <typename T> T take(Result<T> result) {
+    if (!result) {
+        throw std::runtime_error(result.error().message);
+    }
+    return *std::move(result);
+}
+
+Nanoseconds since(Clock::time_point start) noexcept {
+    return std::chrono::duration_cast<Nanoseconds>(Clock::now() - start);
+}
+
+struct Fixture {
+    std::vector<Value> left;
+    std::vector<Value> right;
+};
+
+std::int64_t signed_key(std::mt19937_64& generator) {
+    return std::bit_cast<std::int64_t>(static_cast<std::uint64_t>(generator()));
+}
+
+Fixture make_fixture(std::size_t rows, bool nullable) {
+    Fixture fixture{std::vector<Value>(rows), std::vector<Value>(rows)};
+    std::mt19937_64 generator{kSeed};
+    for (std::size_t row = 0; row < rows; ++row) {
+        const auto left = signed_key(generator);
+        const auto right = signed_key(generator);
+        if (!nullable || generator() % 7 != 0) {
+            fixture.left[row] = nullable && row % 3 == 0 ? left % 127 : left;
+        }
+        if (!nullable || generator() % 5 != 0) {
+            fixture.right[row] = nullable && row % 3 == 0 ? left % 127 : right;
+        }
+    }
+
+    constexpr auto minimum = std::numeric_limits<std::int64_t>::min();
+    constexpr auto maximum = std::numeric_limits<std::int64_t>::max();
+    fixture.left[0] = minimum;
+    fixture.right[0] = maximum;
+    fixture.left[1] = maximum;
+    fixture.right[1] = minimum;
+    return fixture;
+}
+
+std::array<BigintCountThreshold, kMaxMetalBigintCountThresholds> make_thresholds(std::mt19937_64& generator,
+                                                                                 bool nullable) {
+    std::array<BigintCountThreshold, kMaxMetalBigintCountThresholds> thresholds{};
+    thresholds[0] = {signed_key(generator) / 2, signed_key(generator) / 2};
+    for (std::size_t index = 1; index < thresholds.size(); ++index) {
+        const auto left = signed_key(generator);
+        const auto right = signed_key(generator);
+        if (nullable && index % 4 == 0) {
+            thresholds[index] = {left % 127, right % 127};
+        } else {
+            thresholds[index] = {left, right};
+        }
+    }
+    constexpr auto minimum = std::numeric_limits<std::int64_t>::min();
+    constexpr auto maximum = std::numeric_limits<std::int64_t>::max();
+    thresholds[thresholds.size() - 3] = {minimum, minimum};
+    thresholds[thresholds.size() - 2] = {maximum, minimum};
+    thresholds.back() = {minimum, maximum};
+    return thresholds;
+}
+
+struct PackedColumn {
+    std::vector<std::int64_t> values;
+    std::vector<std::uint64_t> validity;
+
+    ColumnVector<const std::int64_t> view() const noexcept {
+        return {values, validity};
+    }
+
+    std::size_t bytes() const noexcept {
+        return values.size() * sizeof(std::int64_t) + validity.size() * sizeof(std::uint64_t);
+    }
+};
+
+PackedColumn pack_tagged(std::span<const Value> source, bool nullable) {
+    PackedColumn column;
+    column.values.reserve(source.size());
+    if (nullable) {
+        column.validity.resize(source.size() / kBitmapWordBits + (source.size() % kBitmapWordBits != 0));
+    }
+    for (std::size_t row = 0; row < source.size(); ++row) {
+        const auto* value = std::get_if<std::int64_t>(&source[row]);
+        column.values.push_back(value ? *value : 0);
+        if (nullable) {
+            column.validity[row / kBitmapWordBits] |= static_cast<std::uint64_t>(value != nullptr)
+                                                      << (row % kBitmapWordBits);
+        }
+    }
+    return column;
+}
+
+void count_tagged(const Fixture& fixture, std::span<const BigintCountThreshold> thresholds,
+                  std::span<std::uint32_t> counts) noexcept {
+    for (std::size_t query = 0; query < thresholds.size(); ++query) {
+        const auto [left_min, right_min] = thresholds[query];
+        std::uint32_t total = 0;
+        for (std::size_t row = 0; row < fixture.left.size(); ++row) {
+            const auto* left = std::get_if<std::int64_t>(&fixture.left[row]);
+            const auto* right = std::get_if<std::int64_t>(&fixture.right[row]);
+            total += left && right && *left > left_min && *right > right_min;
+        }
+        counts[query] = total;
+    }
+}
+
+struct Timing {
+    Nanoseconds count;
+    std::size_t calls;
+};
+
+template <typename Operation> Timing measure(std::size_t calls, Operation&& operation) {
+    const auto start = Clock::now();
+    for (std::size_t call = 0; call < calls; ++call) {
+        operation();
+    }
+    return {since(start), calls};
+}
+
+struct Preparation {
+    Nanoseconds tagged_pack;
+    Nanoseconds typed_prepare;
+    Nanoseconds index_build;
+    std::size_t prepared_bytes;
+};
+
+void report(Backend backend, Timing timing, Preparation preparation, std::size_t rows,
+            std::size_t valid_pairs, bool nullable, std::size_t query_count, std::size_t sample,
+            std::size_t packed_bytes) {
+    std::cout << "{\"operation\":\"count\",\"backend\":\"" << backend_name(backend) << "\",\"rows\":" << rows
+              << ",\"valid_pairs\":" << valid_pairs << ",\"nullable\":" << (nullable ? "true" : "false")
+              << ",\"thresholds\":" << query_count << ",\"sample\":" << sample
+              << ",\"calls\":" << timing.calls << ",\"elapsed_ns\":" << timing.count.count()
+              << ",\"tagged_pack_ns\":" << preparation.tagged_pack.count()
+              << ",\"typed_prepare_ns\":" << preparation.typed_prepare.count()
+              << ",\"index_build_ns\":" << preparation.index_build.count()
+              << ",\"tagged_input_bytes\":" << rows * 2 * sizeof(Value)
+              << ",\"packed_input_bytes\":" << packed_bytes
+              << ",\"prepared_bytes\":" << preparation.prepared_bytes << "}\n";
+}
+
+void measure_fixture(MetalBigintCount& native, std::size_t rows, bool nullable) {
+    const auto fixture = make_fixture(rows, nullable);
+    std::mt19937_64 threshold_generator{kThresholdSeed};
+    std::array<std::uint32_t, kMaxMetalBigintCountThresholds> expected{};
+    std::array<std::uint32_t, kMaxMetalBigintCountThresholds> counts{};
+    for (std::size_t sample = 0; sample < kWarmUp + kSamples; ++sample) {
+        const auto thresholds = make_thresholds(threshold_generator, nullable);
+        count_tagged(fixture, thresholds, expected);
+        const auto pack_start = Clock::now();
+        const auto left = pack_tagged(fixture.left, nullable);
+        const auto right = pack_tagged(fixture.right, nullable);
+        const auto pack_time = since(pack_start);
+        const auto packed_bytes = left.bytes() + right.bytes();
+
+        Nanoseconds metal_time{};
+        auto prepare_metal = [&] {
+            const auto start = Clock::now();
+            take(native.prepare(left.view(), right.view()));
+            metal_time = since(start);
+        };
+        if (sample % 2 == 0) {
+            prepare_metal();
+        }
+        const auto scan_start = Clock::now();
+        const auto scan = take(BigintCountRows::prepare(left.view(), right.view()));
+        const auto scan_time = since(scan_start);
+        const auto index_start = Clock::now();
+        const auto index = take(IndexedBigintCounts::prepare(scan));
+        const auto index_time = since(index_start);
+        if (sample % 2 != 0) {
+            prepare_metal();
+        }
+
+        for (std::size_t scenario = 0; scenario < kThresholdCounts.size(); ++scenario) {
+            const auto query_count = kThresholdCounts[(sample + scenario) % kThresholdCounts.size()];
+            const auto queries = std::span{thresholds}.first(query_count);
+            const auto output = std::span{counts}.first(query_count);
+            for (std::size_t slot = 0; slot < kBackends.size(); ++slot) {
+                const auto backend = kBackends[(sample + slot) % kBackends.size()];
+                std::ranges::fill(output, std::numeric_limits<std::uint32_t>::max());
+                Timing timing{};
+                Preparation preparation{};
+                switch (backend) {
+                case Backend::tagged_scan:
+                    timing = measure(1, [&] { count_tagged(fixture, queries, output); });
+                    break;
+                case Backend::typed_scan:
+                    timing = measure(
+                        3, [&] { take(count_borrowed_bigints(left.view(), right.view(), queries, output)); });
+                    preparation = {pack_time, {}, {}, 0};
+                    break;
+                case Backend::packed_scan:
+                    timing = measure(3, [&] { take(scan.count(queries, output)); });
+                    preparation = {pack_time, scan_time, {}, scan.storage_bytes()};
+                    break;
+                case Backend::index:
+                    timing = measure(32, [&] { take(index.count(queries, output)); });
+                    preparation = {pack_time, scan_time, index_time, index.storage_bytes()};
+                    break;
+                case Backend::metal:
+                    timing = measure(1, [&] { take(native.count(queries, output)); });
+                    preparation = {pack_time, metal_time, {}, native.storage_bytes()};
+                    break;
+                }
+                if (!std::ranges::equal(output, std::span{expected}.first(query_count))) {
+                    throw std::runtime_error("BIGINT fused count mismatch for " +
+                                             std::string(backend_name(backend)));
+                }
+                if (sample >= kWarmUp) {
+                    report(backend, timing, preparation, rows, scan.size(), nullable, query_count,
+                           sample - kWarmUp, packed_bytes);
+                }
+            }
+        }
+    }
+}
+
+void run() {
+    const auto start = Clock::now();
+    auto native = take(MetalBigintCount::open());
+    const auto setup = since(start);
+    std::cout << "{\"operation\":\"setup\",\"backend\":\"metal\",\"elapsed_ns\":" << setup.count() << "}\n";
+    for (const auto rows : {std::size_t{1'024}, std::size_t{32'768}, kMaxMetalBigintCountRows}) {
+        measure_fixture(native, rows, false);
+        measure_fixture(native, rows, true);
+    }
+}
+
+} // namespace
+
+int main() {
+    try {
+        run();
+        return 0;
+    } catch (const std::exception& failure) {
+        std::cerr << failure.what() << '\n';
+        return 1;
+    }
+}

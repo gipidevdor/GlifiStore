@@ -1,3 +1,4 @@
+#include "glifistore/core/codec.hpp"
 #include "glifistore/storage/buffer_pool.hpp"
 #include "glifistore/storage/page_file.hpp"
 #include "storage/index/leaf_page.hpp"
@@ -140,6 +141,75 @@ void pager_sizes_allocation_and_reopen(const Scratch& scratch) {
     }
     require(!PageFile::open(scratch.path("bad-size"), 1024, 1), "unsupported page size rejected");
     require(!PageFile::open(scratch.path("bad-limit"), 4096, 65537), "unbounded allocation map rejected");
+}
+
+void pager_bitmap_selection_and_wire(const Scratch& scratch) {
+    using namespace glifistore;
+    constexpr std::uint32_t page_bytes = 4096;
+    constexpr std::size_t metadata_bytes = 16384;
+    constexpr std::size_t header_bytes = 32;
+    constexpr storage::PageId limit = 17;
+    constexpr std::size_t last_offset = 2 * metadata_bytes + (limit - 1) * (page_bytes + header_bytes);
+    const auto path = scratch.path("partial-bitmap-byte");
+    auto file = take(PageFile::open(path, page_bytes, limit));
+    file.reset();
+    file = take(PageFile::open(path, page_bytes, limit));
+    require(file->page_count() == 0, "empty bitmap has no allocated extent");
+    for (storage::PageId id = 1; id <= limit; ++id) {
+        require(take(file->allocate()) == id, "allocation selects the first free bit from a dense prefix");
+    }
+    success(file->deallocate(9));
+    success(file->deallocate(15));
+    require(take(file->allocate()) == 9, "allocation finds the lowest of two holes in a bitmap byte");
+
+    std::array<std::byte, page_bytes> payload{};
+    payload.front() = std::byte{0x91};
+    payload.back() = std::byte{0xfc};
+    success(file->write(limit, payload));
+    success(file->sync());
+    file.reset();
+    file = take(PageFile::open(path, page_bytes, limit));
+    require(file->page_count() == limit - 1 && std::ranges::equal(take(file->read(limit)), payload),
+            "a set bit in the last partial byte survives sparse reopen");
+    file.reset();
+
+    std::array<std::byte, metadata_bytes> root{};
+    std::array<std::byte, header_bytes> header{};
+    {
+        std::ifstream stream{path, std::ios::binary};
+        stream.read(reinterpret_cast<char*>(root.data()), static_cast<std::streamsize>(root.size()));
+        stream.seekg(static_cast<std::streamoff>(last_offset));
+        stream.read(reinterpret_cast<char*>(header.data()), static_cast<std::streamsize>(header.size()));
+        require(stream.good(), "read the native-written metadata and record header");
+    }
+    require(take(core::read_le<std::uint32_t>(root, 44)) == take(core::crc32c_zeroed(root, 44, 4)),
+            "stored pager root checksum agrees with the portable reference");
+    require(take(core::read_le<std::uint32_t>(header, 20)) == core::crc32c(payload) &&
+                take(core::read_le<std::uint32_t>(header, 24)) == take(core::crc32c_zeroed(header, 24, 4)),
+            "stored record header and payload checksums agree with the portable reference");
+
+    auto noncanonical = root;
+    noncanonical.back() = std::byte{1};
+    success(core::write_le<std::uint32_t>(noncanonical, 44, take(core::crc32c_zeroed(noncanonical, 44, 4))));
+    const auto write_roots = [&](const auto& bytes) {
+        std::fstream stream{path, std::ios::binary | std::ios::in | std::ios::out};
+        for (unsigned slot = 0; slot < 2; ++slot) {
+            stream.write(reinterpret_cast<const char*>(bytes.data()),
+                         static_cast<std::streamsize>(bytes.size()));
+        }
+        require(stream.good(), "write the focused pager metadata fixture");
+    };
+    write_roots(noncanonical);
+    const auto bad_padding = PageFile::open(path, page_bytes, limit);
+    require(!bad_padding && bad_padding.error().code == ErrorCode::corruption,
+            "a correct checksum cannot admit nonzero pager padding");
+    write_roots(root);
+
+    std::filesystem::resize_file(path, last_offset + header_bytes + page_bytes - 1);
+    const auto truncated = PageFile::open(path, page_bytes, limit);
+    require(!truncated && truncated.error().code == ErrorCode::corruption &&
+                truncated.error().message == "allocated page extent is truncated",
+            "reopen checks the highest set bit across a partial byte and a hole");
 }
 
 void pool_pins_eviction_flush_and_lifetime(const Scratch& scratch) {
@@ -573,6 +643,7 @@ int main() {
     try {
         const Scratch scratch;
         pager_sizes_allocation_and_reopen(scratch);
+        pager_bitmap_selection_and_wire(scratch);
         pool_pins_eviction_flush_and_lifetime(scratch);
         rejected_miss_preserves_dirty_victim(scratch);
         corrupt_staged_read_preserves_disk_victim(scratch);

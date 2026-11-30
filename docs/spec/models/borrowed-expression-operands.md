@@ -54,6 +54,6 @@ workloads still return the same answers and report any measured regression.
 `checked_expression` performs the common work and depth guards. `borrow_leaf`
 supplies the stable reference. `evaluate_operand` lends the borrowed value or
 stores a computed result in local scratch, and `evaluate` returns an owning
-result to its callers. Each aggregate member consumes its ordinary member step
-before the operand prologue. The existing work-cap and ordering witnesses still
-apply because each recursive visit runs exactly one prologue.
+result to its callers. The general aggregate evaluator consumes a member step
+before the operand prologue. The [contiguous column count](contiguous-column-count.md)
+refinement charges both steps together for every row of its admitted group.

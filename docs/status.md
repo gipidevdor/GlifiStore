@@ -9,6 +9,9 @@ GlifiStore is an architectural prototype. Certification: none. DAL: unassigned.
 
 | ID | Requirement | Status |
 | --- | --- | --- |
+| GFS-PERF-METAL-COUNT-001 | Exact prepared BIGINT filter and count experiment on Metal | locally_verified |
+| GFS-PERF-BRANCHLESS-001 | Measured frontend, filtered count, native byte checks and experimental Metal ordering | locally_verified |
+| GFS-MACOS-KERNELS-001 | Measured NEON lexer and contiguous COUNT, with a bounded Metal filter experiment | locally_verified |
 | GFS-POINT-BATCH-001 | Coalesced fixed-width SQL point batches with exact v2 replay | locally_verified |
 | GFS-PAGE-IMAGES-001 | Generation-checked v2 pages and sparse same-extent commit | locally_verified |
 | GFS-RECORD-PAGES-001 | Canonical row-record pages with stable local slots | locally_verified |
@@ -72,6 +75,9 @@ GlifiStore is an architectural prototype. Certification: none. DAL: unassigned.
 
 ## Evidence
 
+- **GFS-EVID-METAL-FUSED-COUNT-20261130** passed on macOS 27.2.1 (26B131) arm64; Apple M4; Apple Clang 21.0.0; macOS SDK 27.2; C++23; [record](../engineering/evidence/metal-fused-count-local-2026-11-30/README.md).
+- **GFS-EVID-MACOS-BRANCHLESS-20261129** passed on macOS 27.2.1 (26B131) arm64; Apple M4; Apple Clang 21.0.0; macOS SDK 27.2; C++23; [record](../engineering/evidence/macos-branchless-local-2026-11-29/README.md).
+- **GFS-EVID-MACOS-KERNELS-20261129** passed on macOS 27.2.1 (26B131) arm64; Apple M4; Apple Clang 21.0.0; macOS SDK 27.2; C++23; [record](../engineering/evidence/macos-kernels-local-2026-11-29/README.md).
 - **GFS-EVID-POINT-REOPEN-BUFFER-CODEC-20261130** passed on macOS 27.2.1 (26B131) arm64, Apple M4, APFS, Apple Clang 21.0.0, C++23; [record](../engineering/evidence/native-point-reopen-cache-codec-2026-11-30/README.md).
 - **GFS-EVID-PAGED-COMPONENTS-20261129** passed on macOS 27.2.1 (26B131) arm64, Apple M4, APFS, Apple Clang 21.0.0, C++23; [record](../engineering/evidence/paged-components-local-2026-11-29/README.md).
 - **GFS-EVID-NATIVE-FORMAT-20261129** passed on macOS 27.2.1 arm64; Apple Clang 21.0.0; C++23; CMake 4.5.0; Ninja; clang-format 21.1.8; [record](../engineering/evidence/native-formatting-local-2026-11-29/README.md).

@@ -312,7 +312,7 @@ void damaged_complete_wal_fails_closed(const Scratch& scratch) {
     require(!result && result.error().code == ErrorCode::corruption,
             "committed WAL payload checksum is checked");
     wal = original;
-    wal.back() = std::byte{1};
+    wal.back() ^= std::byte{1};
     write_file(wal_path(path), wal);
     result = SnapshotFile::open(path);
     require(!result && result.error().code == ErrorCode::corruption,

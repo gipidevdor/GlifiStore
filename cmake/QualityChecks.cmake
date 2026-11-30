@@ -16,7 +16,7 @@ glifistore_native(glifistore_header_checks)
 # The generated inventory also invalidates the stamp when a source is removed/renamed.
 set(policy_patterns)
 foreach(directory IN ITEMS include src tools cli examples benchmarks)
-    foreach(extension IN ITEMS h hpp hxx cpp cc cxx)
+    foreach(extension IN ITEMS h hpp hxx cpp cc cxx mm)
         list(APPEND policy_patterns "${PROJECT_SOURCE_DIR}/${directory}/*.${extension}")
     endforeach()
 endforeach()
@@ -116,6 +116,12 @@ if(GLIFISTORE_COVERAGE)
         set_property(TEST macos_sync APPEND PROPERTY ENVIRONMENT
             "LLVM_PROFILE_FILE=${profile_root}/glifistore_macos_sync_tests/%p-%m.profraw")
     endif()
+    foreach(kernel IN ITEMS metal_bigint_filter metal_bigint_order metal_bigint_count)
+        if(TEST ${kernel})
+            set_property(TEST ${kernel} APPEND PROPERTY ENVIRONMENT
+                "LLVM_PROFILE_FILE=${profile_root}/glifistore_${kernel}_tests/%p-%m.profraw")
+        endif()
+    endforeach()
     set_property(TEST grammar_analysis grammar_check grammar_generation_reproducibility
         APPEND PROPERTY ENVIRONMENT "LLVM_PROFILE_FILE=${profile_root}/glifistore_grammar_compiler/%p-%m.profraw")
     set_property(TEST iso_grammar_auditor iso_grammar_reproducibility

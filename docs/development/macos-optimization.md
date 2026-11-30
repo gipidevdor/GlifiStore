@@ -1,0 +1,111 @@
+# macOS optimization
+
+Keep native instructions and SDK types under `src/platform/`. Bind SQL semantics,
+row visibility, the statement work budget, and error ordering in portable code.
+Use the same catalog and file codecs on every build.
+
+| Placement | Optimization and admission |
+| --- | --- |
+| Lexer and parser | NEON scans quoted bytes. The parser compares borrowed keyword and symbol spellings with an ASCII fold and copies quote-free interiors as a single string. Scan lengths, escapes, token offsets and diagnostics remain explicit. |
+| Simple SQL scans and aggregates | Bind fixed column and operator choices outside hot loops. Complete `COUNT(column)` reduces NULL tags. Global `COUNT(*)` over a supported BIGINT leaf predicate reduces matches directly. Compound predicates retain ordered evaluation, and materializing scans still require an ordered output selection. |
+| Column layout, arithmetic and projections | Typed contiguous columns and validity bits are candidates for wider NEON comparisons, masks and projections. Tagged `Value` cells require safe alternative access or packing. Check integer overflow and NULLs and establish floating-point order before replacing a numeric reduction. |
+| Grouping and `ORDER BY` | Measure typed ordinals, radix, and bounded sorting before moving result rows. Keep key direction, NULL placement, ties, comparator work and result window in the SQL model. The Metal ordering experiment isolates the ordinal stage. |
+| Catalog and transactions | Profile fixed-width encoding, allocation and snapshot copy costs separately from file synchronization. Integrate new typed batches under the common catalog and visibility rules. Compare aggregate memory traffic as well as per-row compute. |
+| Snapshot, WAL, pager and index pages | Use the same CRC32C adapter for wire checksums, NEON for contiguous reserved padding and bit scans for pager allocation maps. Keep codec bounds, rejection and replay ordering at the existing validation boundaries. Tree lookup involves dependent page and key choices. Measure page residency before substituting lookup arithmetic. |
+| Native file and buffer management | Separate CPU checks from APFS transfer, file sync and lock waits. Large sequential I/O and read-ahead require paged workloads, thresholds and native measurements. Keep the VFS faults, ordering and durability contracts in the I/O path. |
+| Worker and publication paths | Measure queue, ownership and scheduling overhead per batch, alongside actual query latency. Preserve resource bounds, lifetime and publication ordering. |
+| Metal compute | Use the opt-in filter, ordering and fused-count experiments for GPU placement. Evaluate reusable typed inputs, expensive independent work and compact outputs. Include packing, command encoding, wait and readback in the comparison. |
+
+## Branchless execution and prediction
+
+The CPU predicts the direction of conditional branches to keep its pipeline
+busy. SQL selectivity and NULL patterns vary by data, so per-row hints would
+encode a distribution the engine cannot assume. Hoist the mode, bindings and
+fixed checks when the query shape supplies that information. A branchless
+comparison expresses per-item selection or accumulation as data. On Apple
+silicon this can compile to `csel`, masks or NEON compares, while the loop
+still has a control branch. Inspect the generated code and measure sparse,
+dense and irregular input before choosing a default. Retain measured latency
+separately from branch-misprediction evidence. Use the Instruments
+CPU Counters instrument to attribute hardware stalls when the host exposes
+the counters. Profile-guided optimization is a separate build experiment that
+needs representative training data and independent validation workloads.
+[Apple CPU bottleneck guide](https://developer.apple.com/documentation/xcode/addressing-cpu-bottlenecks)
+[Clang profile-guided optimization](https://clang.llvm.org/docs/UsersManual.html#profile-guided-optimization)
+
+Apple silicon exposes further ISA capabilities such as SME on selected chips.
+Admission alone supplies no benefit for the current operator mix. A matrix
+extension belongs behind a typed numeric kernel and an exact operations
+contract when a measured workload needs it. [Apple silicon CPU guide](https://developer.apple.com/documentation/apple-silicon/cpu-optimization-guide)
+
+## Metal placement
+
+Single-row operations, one-pass predicates at current table sizes, lexer scans
+and serialized WAL work fit the CPU and VFS. Candidate GPU inputs are pinned,
+read-only, typed batches from immutable snapshots. Reusing a batch across
+operators can amortize preparation and one completion wait. The fused count
+experiment evaluates multiple independent conjunctions over two typed BIGINT
+columns and reads back one count per threshold pair. Ordering has a measurable
+GPU kernel but must also beat a typed CPU implementation with the same order
+and compatible SQL work accounting. A GPU result can reach SQL only after
+the owning snapshot, error, fallback and resource-lifetime contracts are
+verified. [Apple unified-memory guidance](https://developer.apple.com/videos/play/tech-talks/10580/) ·
+[Apple CPU and GPU synchronization](https://developer.apple.com/documentation/metal/synchronizing-cpu-and-gpu-work)
+
+## Bounded measurements
+
+The quote benchmark compares complete tokenizer calls on checked fixtures. It
+alternates reference and selected order, warms each path, and checks the kinds,
+offsets, and source text against an expected token sequence. Short literals,
+long runs, and doubled delimiters expose crossover and escape costs. Record the
+actual compiled backend separately from measured latency.
+
+The Metal benchmark uses deterministic packed inputs up to 100,000 rows. It
+checks every warm selection mask against a scalar mask, requires successful
+GPU dispatch and records setup separately. Warm latency includes copying,
+submission, waiting and copying the result. The comparison deliberately starts
+after packing and excludes the construction of SQL results. Reusable staging
+buffers are bounded by the experiment's maximum capacity. The Metal library is
+built only when explicitly enabled and its shader is compiled at runtime from
+built-in source. The BIGINT buffers use Metal Shading Language 2.3, available
+from macOS 11. [Apple Metal compute guide](https://developer.apple.com/documentation/metal/performing-calculations-on-a-gpu)
+
+The local Apple M4 campaign includes the workloads, raw measurements and
+correctness checks. [Native result record](../../engineering/evidence/macos-kernels-local-2026-11-29/README.md)
+
+The branchless follow-up includes the parser, filtered COUNT, storage and
+Metal ordering comparisons, with assembly witnesses and CPU controls.
+[Branchless and Metal ordering results](../../engineering/evidence/macos-branchless-local-2026-11-29/README.md)
+
+The fused-count benchmark separates context setup, packing tagged values,
+preparing typed input, building a CPU index, and warm count batches. Compare
+CPU tagged and typed scans, a compacted CPU scan, the prepared CPU index and
+Metal on the same predicates. Each reported result is checked against the exact
+CPU count. The operation preserves the order of threshold pairs, and the largest
+batch returns 512 bytes of counts. Separate first-use costs from costs for reusing
+the prepared data. [Fused count model](../spec/models/metal-bigint-count.md)
+
+On Apple M4, a warm Metal context benefits a few large 128-pair batches before
+CPU index construction amortizes. Small batches, fresh contexts and a prebuilt
+CPU index favored the CPU in the measured cases. [Fused count results](../../engineering/evidence/metal-fused-count-local-2026-11-30/README.md)
+
+Build the experiments on a native Mac.
+
+```sh
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
+  -DGLIFISTORE_BENCHMARKS=ON -DGLIFISTORE_EXPERIMENTAL_METAL=ON
+cmake --build build --target glifistore_sql_quote_benchmark \
+  glifistore_sql_parse_benchmark glifistore_select_rss_benchmark \
+  glifistore_storage_byte_checks_benchmark glifistore_metal_bigint_benchmark \
+  glifistore_metal_bigint_order_benchmark glifistore_metal_bigint_count_benchmark \
+  glifistore_metal_bigint_filter_tests glifistore_metal_bigint_order_tests \
+  glifistore_metal_bigint_count_tests
+ctest --test-dir build -R '^metal_bigint_(filter|order|count)$' --output-on-failure
+build/glifistore_sql_quote_benchmark
+build/glifistore_sql_parse_benchmark long_text
+build/glifistore_select_rss_benchmark count_bigint_mixed
+build/glifistore_storage_byte_checks_benchmark "${TMPDIR:-/tmp}"
+build/glifistore_metal_bigint_benchmark
+build/glifistore_metal_bigint_order_benchmark
+build/glifistore_metal_bigint_count_benchmark
+```

@@ -3,9 +3,15 @@
 #include "glifistore/core/codec.hpp"
 #include "platform/target.hpp"
 
+#include <algorithm>
+
 #if defined(__APPLE__) && defined(__aarch64__) && defined(__ARM_FEATURE_CRC32) && defined(__AARCH64EL__)
 #include <arm_acle.h>
 #include <cstring>
+#endif
+
+#if defined(__APPLE__) && defined(__aarch64__) && defined(__ARM_NEON)
+#include <arm_neon.h>
 #endif
 
 namespace glifistore::storage::detail {
@@ -41,12 +47,12 @@ namespace {
 
 } // namespace
 
-[[nodiscard]] std::uint32_t snapshot_crc32c(std::span<const std::byte> bytes) noexcept {
+[[nodiscard]] std::uint32_t storage_crc32c(std::span<const std::byte> bytes) noexcept {
     return ~update_snapshot_crc(~std::uint32_t{0}, bytes);
 }
 
-[[nodiscard]] Result<std::uint32_t> snapshot_crc32c_zeroed(std::span<const std::byte> bytes,
-                                                           std::size_t offset, std::size_t count) {
+[[nodiscard]] Result<std::uint32_t> storage_crc32c_zeroed(std::span<const std::byte> bytes,
+                                                          std::size_t offset, std::size_t count) {
     if (offset > bytes.size() || count > bytes.size() - offset) {
         return core::crc32c_zeroed(bytes, offset, count);
     }
@@ -55,14 +61,38 @@ namespace {
     return ~update_snapshot_crc(state, bytes.subspan(offset + count));
 }
 #else
-[[nodiscard]] std::uint32_t snapshot_crc32c(std::span<const std::byte> bytes) noexcept {
+[[nodiscard]] std::uint32_t storage_crc32c(std::span<const std::byte> bytes) noexcept {
     return core::crc32c(bytes);
 }
 
-[[nodiscard]] Result<std::uint32_t> snapshot_crc32c_zeroed(std::span<const std::byte> bytes,
-                                                           std::size_t offset, std::size_t count) {
+[[nodiscard]] Result<std::uint32_t> storage_crc32c_zeroed(std::span<const std::byte> bytes,
+                                                          std::size_t offset, std::size_t count) {
     return core::crc32c_zeroed(bytes, offset, count);
 }
 #endif
+
+[[nodiscard]] bool padding_is_zero(std::span<const std::byte> bytes) noexcept {
+#if defined(__APPLE__) && defined(__aarch64__) && defined(__ARM_NEON)
+    constexpr std::size_t kVectorBytes = 16;
+    constexpr auto kBlockBytes = 4 * kVectorBytes;
+    while (bytes.size() >= kBlockBytes) {
+        const auto* chunk = reinterpret_cast<const unsigned char*>(bytes.data());
+        const auto lower = vorrq_u8(vld1q_u8(chunk), vld1q_u8(chunk + kVectorBytes));
+        const auto upper = vorrq_u8(vld1q_u8(chunk + 2 * kVectorBytes), vld1q_u8(chunk + 3 * kVectorBytes));
+        if (vmaxvq_u8(vorrq_u8(lower, upper)) != 0) {
+            return false;
+        }
+        bytes = bytes.subspan(kBlockBytes);
+    }
+    while (bytes.size() >= kVectorBytes) {
+        const auto* chunk = reinterpret_cast<const unsigned char*>(bytes.data());
+        if (vmaxvq_u8(vld1q_u8(chunk)) != 0) {
+            return false;
+        }
+        bytes = bytes.subspan(kVectorBytes);
+    }
+#endif
+    return std::ranges::all_of(bytes, [](std::byte byte) { return byte == std::byte{}; });
+}
 
 } // namespace glifistore::storage::detail

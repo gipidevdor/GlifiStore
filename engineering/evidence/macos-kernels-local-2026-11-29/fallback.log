@@ -1,0 +1,2 @@
+Apple Clang 21.0.0; native arm64; C++23 Release; scanner rebuilt with -U__ARM_NEON
+SQL lexer, Pratt AST and generated grammar tests passed

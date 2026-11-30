@@ -174,7 +174,7 @@ bool continued_line(std::string_view source, std::size_t begin, std::size_t end)
                 ++end;
             }
             const auto name = source.substr(directive, end - directive);
-            if (name == "include" || name == "include_next") {
+            if (name == "include" || name == "include_next" || name == "import") {
                 if (continued_line(source, offset, finish)) {
                     return failure("continued include directives are forbidden by source policy");
                 }
@@ -496,7 +496,8 @@ bool native_header(std::string_view header) {
                                   std::string_view{"asm/"},        std::string_view{"asm-generic/"},
                                   std::string_view{"dispatch/"},   std::string_view{"libkern/"},
                                   std::string_view{"os/"},         std::string_view{"corefoundation/"},
-                                  std::string_view{"foundation/"}, std::string_view{"security/"}};
+                                  std::string_view{"foundation/"}, std::string_view{"security/"},
+                                  std::string_view{"metal/"}};
     for (const auto prefix : prefixes) {
         if (header.starts_with(prefix) || header.find('/' + std::string(prefix)) != std::string_view::npos) {
             return true;
@@ -600,6 +601,7 @@ bool native_api(std::string_view token) {
                                std::string_view{"__crc32ch"},
                                std::string_view{"__crc32cw"},
                                std::string_view{"__crc32cd"},
+                               std::string_view{"MTLCreateSystemDefaultDevice"},
                                std::string_view{"vld1q_u8"},
                                std::string_view{"vst1q_u8"},
                                std::string_view{"vaddq_u32"},
@@ -618,6 +620,10 @@ void inspect_platform(std::string_view path, std::span<const Token> tokens,
     const bool portable_core = source_path.starts_with("include/") || source_path.starts_with("src/");
     if (!portable_core || source_path.starts_with("src/platform/")) {
         return;
+    }
+    if (source_path.ends_with(".mm")) {
+        diagnostics.push_back({std::string(path), 1, "platform-native-source",
+                               "Objective-C++ production sources must remain inside src/platform"});
     }
     for (const auto& token : tokens) {
         if (token.kind == TokenKind::include_operand) {
@@ -733,9 +739,9 @@ void inspect_contracts(std::string_view path, const std::map<std::string_view, s
 }
 
 bool cpp_file(const std::filesystem::path& path) {
-    constexpr std::array extensions{std::string_view{".hpp"}, std::string_view{".cpp"},
-                                    std::string_view{".h"},   std::string_view{".cc"},
-                                    std::string_view{".cxx"}, std::string_view{".hxx"}};
+    constexpr std::array extensions{
+        std::string_view{".hpp"}, std::string_view{".cpp"}, std::string_view{".h"}, std::string_view{".cc"},
+        std::string_view{".cxx"}, std::string_view{".hxx"}, std::string_view{".mm"}};
     return std::ranges::find(extensions, path.extension().generic_string()) != extensions.end();
 }
 
@@ -871,6 +877,10 @@ void self_test() {
                                  "#include <unistd.h>\n#ifdef __APPLE__\nfsync(fd);\n#endif\n", false, {});
     require(adapter && adapter->empty(),
             "native operations and detection remain admitted inside platform adapters");
+    const auto metal_adapter = inspect("src/platform/fixture.mm", "#import <Metal/Metal.h>\n", false, {});
+    require(metal_adapter && metal_adapter->empty(), "the native Metal bridge is admitted in the platform");
+    const auto leaked_bridge = inspect("src/core/fixture.mm", "", false, {});
+    require(leaked_bridge && !leaked_bridge->empty(), "Objective-C++ bridge source stays in the platform");
     constexpr std::array platform_rejected{
         std::string_view{"#include <windows.h>"},
         std::string_view{"#include <Windows.h>"},
@@ -881,6 +891,9 @@ void self_test() {
         std::string_view{"#include <TargetConditionals.h>"},
         std::string_view{"#include <arm_neon.h>"},
         std::string_view{"#include <arm_acle.h>"},
+        std::string_view{"#include <Metal/Metal.h>"},
+        std::string_view{"#import <Metal/Metal.h>"},
+        std::string_view{"MTLCreateSystemDefaultDevice();"},
         std::string_view{"#include <immintrin.h>"},
         std::string_view{"#include <pmmintrin.h>"},
         std::string_view{"#include <xmmintrin.h>"},

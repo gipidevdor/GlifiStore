@@ -40,7 +40,7 @@ codecs remain shared portable C++23.
 
 [ADR 0007](adr/0007-macos-first-platform-boundary.md) and the
 [platform model](spec/models/platform-boundary.md) define the native boundary.
-Production native headers, OS detection, owning file backends and future
+Production native headers, OS detection, owning file backends and
 ISA-specific kernels belong under `src/platform/`. A common private VFS facade owns
 the selected backend by value. Selection is static: macOS/Linux use the POSIX path and Windows has its
 existing experimental native path. No virtual OS dispatch or per-operation
@@ -56,9 +56,12 @@ alone does not qualify cross-architecture or universal execution.
 
 Default flags do not use `-march=native`, pin a particular Apple processor or enable
 fast-math. Architecture, SDK and deployment settings are explicit CMake/toolchain
-inputs. Future hardware-accelerated CRC, SIMD and CPU feature dispatch require portable
-reference equivalence, defined error/floating-point behavior and retained native
-measurements before becoming defaults. Optimization must preserve the common wire
+inputs. The snapshot CRC32C and SQL quoted-token scanners have macOS arm64
+implementations with portable reference paths. The [macOS optimization guide](development/macos-optimization.md)
+describes these paths, the portable `COUNT(column)` specialization and the opt-in
+Metal experiment. Additional optimized defaults require portable-reference
+equivalence, defined error and floating-point behavior, and retained native
+measurements. Optimization must preserve the common wire
 format and public semantics; a port must not create an OS-specific format or
 serialize a native ABI layout. Binary C++ ABI compatibility across operating
 systems, compilers or standard libraries is not implied.
@@ -184,10 +187,11 @@ representations; they must not silently become approximate doubles or untyped te
 
 ## Execution and optimization target
 
-Operators process vectors with validity bitmaps and selection vectors, retaining a
-portable scalar path. Runtime CPU dispatch will select AVX2, AVX-512 where useful,
-NEON and SVE where supported. C++23 does not provide standard `std::simd`; the
-project needs its own intrinsic abstraction before advertising SIMD support.
+The vector execution target uses typed batches, validity bitmaps and selection
+vectors with a portable scalar reference. The current column segments still store
+tagged `Value` objects. The lexer can use compile-time NEON selection because it
+already sees contiguous bytes. Additional ISA dispatch and typed SQL vector
+operators require their own contracts and measurements.
 
 The cost optimizer will require cardinalities and statistics for predicate and
 projection pushdown, constant folding, join order, segment pruning, index choice

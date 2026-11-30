@@ -1,11 +1,13 @@
 #include "glifistore/storage/page_file.hpp"
 
 #include "glifistore/core/codec.hpp"
+#include "storage/snapshot_checksum.hpp"
 #include "vfs/native_file.hpp"
 
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <cassert>
 #include <limits>
 #include <new>
 #include <optional>
@@ -22,10 +24,6 @@ constexpr std::uint64_t kMaxPages = 65536;
 
 Error failure(ErrorCode code, std::string message) {
     return Error{code, std::move(message)};
-}
-
-std::uint32_t checksum(std::span<const std::byte> bytes) {
-    return core::crc32c(bytes);
 }
 
 void store(std::span<std::byte> bytes, std::size_t offset, std::uint64_t value, std::size_t width = 8) {
@@ -57,12 +55,10 @@ bool has_magic(std::span<const std::byte> bytes, std::string_view text) {
     return true;
 }
 
-bool valid_checksum(std::span<std::byte> bytes, std::size_t offset) {
-    const auto saved = load(bytes, offset, 4);
-    store(bytes, offset, 0, 4);
-    const auto actual = checksum(bytes);
-    store(bytes, offset, saved, 4);
-    return saved == actual;
+bool valid_checksum(std::span<const std::byte> bytes, std::size_t offset) {
+    const auto stored = core::read_le<std::uint32_t>(bytes, offset);
+    const auto actual = detail::storage_crc32c_zeroed(bytes, offset, sizeof(std::uint32_t));
+    return stored && actual && *stored == *actual;
 }
 
 bool valid_page_bytes(std::uint32_t bytes) {
@@ -87,6 +83,27 @@ struct Metadata {
         const auto mask = static_cast<std::byte>(1U << ((id - 1) % 8));
         byte = allocated_value ? byte | mask : byte & ~mask;
     }
+
+    [[nodiscard]] PageId first_free() const noexcept {
+        const auto byte =
+            std::ranges::find_if(bitmap, [](std::byte value) { return value != std::byte{255}; });
+        // The allocation guard admits only bitmaps with at least one valid free id.
+        assert(byte != bitmap.end());
+        const auto byte_index = static_cast<std::size_t>(byte - bitmap.begin());
+        const auto bit = static_cast<unsigned>(std::countr_zero(std::to_integer<std::uint8_t>(~*byte)));
+        return byte_index * 8 + bit + 1;
+    }
+
+    [[nodiscard]] PageId last_allocated() const noexcept {
+        for (std::size_t remaining = bitmap.size(); remaining != 0; --remaining) {
+            const auto byte = std::to_integer<std::uint8_t>(bitmap[remaining - 1]);
+            if (byte != 0) {
+                const auto bits = static_cast<unsigned>(std::bit_width(byte));
+                return (remaining - 1) * 8 + bits;
+            }
+        }
+        return 0;
+    }
 };
 
 std::array<std::byte, kMetadataBytes> encode(const Metadata& metadata) {
@@ -100,11 +117,11 @@ std::array<std::byte, kMetadataBytes> encode(const Metadata& metadata) {
     store(bytes, 32, metadata.allocated);
     store(bytes, 40, metadata.bitmap.size(), 4);
     std::copy(metadata.bitmap.begin(), metadata.bitmap.end(), bytes.begin() + 64);
-    store(bytes, 44, checksum(bytes), 4);
+    store(bytes, 44, detail::storage_crc32c(bytes), 4);
     return bytes;
 }
 
-std::optional<Metadata> decode(std::span<std::byte> bytes) {
+std::optional<Metadata> decode(std::span<const std::byte> bytes) {
     if (!has_magic(bytes, "GLIFP001") || load(bytes, 8, 4) != 1 || load(bytes, 12, 4) != kMetadataBytes ||
         !valid_checksum(bytes, 44) || load(bytes, 48) != 0 || load(bytes, 56) != 0) {
         return {};
@@ -114,8 +131,7 @@ std::optional<Metadata> decode(std::span<std::byte> bytes) {
     const auto bitmap_bytes = load(bytes, 40, 4);
     if (!valid_page_bytes(page_bytes) || max_pages == 0 || max_pages > kMaxPages ||
         bitmap_bytes != (max_pages + 7) / 8 ||
-        !std::all_of(bytes.begin() + static_cast<std::ptrdiff_t>(64 + bitmap_bytes), bytes.end(),
-                     [](std::byte byte) { return byte == std::byte{}; })) {
+        !detail::padding_is_zero(bytes.subspan(64 + static_cast<std::size_t>(bitmap_bytes)))) {
         return {};
     }
     Metadata metadata{page_bytes, max_pages, load(bytes, 24), load(bytes, 32), {}};
@@ -207,7 +223,7 @@ struct PageFile::Impl {
             poisoned = true;
             return read;
         }
-        if (checksum(destination) != expected_crc) {
+        if (detail::storage_crc32c(destination) != expected_crc) {
             poisoned = true;
             return std::unexpected(failure(ErrorCode::corruption, "page payload checksum mismatch"));
         }
@@ -219,8 +235,8 @@ struct PageFile::Impl {
         magic(header, "GLIFD001");
         store(header, 8, id);
         store(header, 16, payload.size(), 4);
-        store(header, 20, checksum(payload), 4);
-        store(header, 24, checksum(header), 4);
+        store(header, 20, detail::storage_crc32c(payload), 4);
+        store(header, 24, detail::storage_crc32c(header), 4);
         const auto offset = record_offset(metadata, id);
         if (auto written = file.write(offset, header); !written) {
             return poison(written.error());
@@ -301,14 +317,11 @@ PageFile::open(const std::filesystem::path& path, std::uint32_t page_bytes, std:
                 return std::unexpected(
                     failure(ErrorCode::invalid_argument, "requested page settings differ from file"));
             }
-            for (PageId id = max_pages; id != 0; --id) {
-                if (impl->metadata.contains(id)) {
-                    const auto end = record_offset(impl->metadata, id) + kRecordHeaderBytes + page_bytes;
-                    if (end > *size) {
-                        return std::unexpected(
-                            failure(ErrorCode::corruption, "allocated page extent is truncated"));
-                    }
-                    break;
+            if (const auto id = impl->metadata.last_allocated(); id != 0) {
+                const auto end = record_offset(impl->metadata, id) + kRecordHeaderBytes + page_bytes;
+                if (end > *size) {
+                    return std::unexpected(
+                        failure(ErrorCode::corruption, "allocated page extent is truncated"));
                 }
             }
         }
@@ -327,10 +340,7 @@ PageFile::open(const std::filesystem::path& path, std::uint32_t page_bytes, std:
         return std::unexpected(failure(ErrorCode::limit, "page allocation limit or generation exhausted"));
     }
     try {
-        PageId id = 1;
-        while (impl_->metadata.contains(id)) {
-            ++id;
-        }
+        const auto id = impl_->metadata.first_free();
         auto next = impl_->metadata;
         next.set(id, true);
         ++next.allocated;

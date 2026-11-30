@@ -1,4 +1,5 @@
-#include "glifistore/sql/lexer.hpp"
+#include "lexer/sql_quote_scan.hpp"
+#include "lexer/tokenize.hpp"
 
 #include <cctype>
 #include <string>
@@ -15,9 +16,9 @@ bool identifier_start(char value) {
 bool digit(char value) {
     return value >= '0' && value <= '9';
 }
-} // namespace
 
-[[nodiscard]] Result<std::vector<Token>> tokenize(std::string_view input) {
+template <bool kAccelerateQuotes>
+[[nodiscard]] Result<std::vector<Token>> tokenize_impl(std::string_view input) {
     if (input.size() > kMaxSqlBytes) {
         return std::unexpected(Error{ErrorCode::limit, "SQL exceeds 1 MiB limit"});
     }
@@ -54,13 +55,35 @@ bool digit(char value) {
             ++cursor;
             bool closed = false;
             while (cursor < input.size()) {
-                if (input[cursor++] == value) {
-                    if (cursor < input.size() && input[cursor] == value) {
+                if constexpr (kAccelerateQuotes) {
+                    constexpr std::size_t kScalarPrefixBytes = 4;
+                    constexpr std::size_t kMinimumAcceleratedRemainder = kScalarPrefixBytes + 16;
+                    const auto remaining = input.size() - cursor;
+                    if (remaining >= kMinimumAcceleratedRemainder) {
+                        // Keep close quotes and doubled delimiters on the scalar path.
+                        const std::string_view prefix(input.data() + cursor, kScalarPrefixBytes);
+                        const auto offset = platform::find_sql_quote_scalar(prefix, value);
+                        cursor += offset;
+                        if (offset == kScalarPrefixBytes) {
+                            cursor += platform::find_sql_quote(input.substr(cursor), value);
+                            if (cursor == input.size()) {
+                                break;
+                            }
+                        }
+                    } else if (input[cursor] != value) {
                         ++cursor;
-                    } else {
-                        closed = true;
-                        break;
+                        continue;
                     }
+                } else if (input[cursor] != value) {
+                    ++cursor;
+                    continue;
+                }
+                ++cursor;
+                if (cursor < input.size() && input[cursor] == value) {
+                    ++cursor;
+                } else {
+                    closed = true;
+                    break;
                 }
             }
             if (!closed) {
@@ -106,6 +129,15 @@ bool digit(char value) {
     }
     tokens.push_back({TokenKind::end, {}, input.size()});
     return tokens;
+}
+} // namespace
+
+[[nodiscard]] Result<std::vector<Token>> tokenize(std::string_view input) {
+    return tokenize_impl<true>(input);
+}
+
+[[nodiscard]] Result<std::vector<Token>> detail::tokenize_scalar_quotes(std::string_view input) {
+    return tokenize_impl<false>(input);
 }
 
 } // namespace glifistore::sql

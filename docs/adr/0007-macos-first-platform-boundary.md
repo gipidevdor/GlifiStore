@@ -49,8 +49,9 @@ add `-march=native`, pin a local Apple CPU, enable fast-math, select a deploymen
 target from the developer's machine or tune persistent page sizes to OS pages.
 Use CMake's explicit architecture/SDK/deployment settings. Future accelerated
 kernels require a portable reference, feature-safe selection, equivalence tests
-and retained native measurements before becoming a default. SIMD and CPU dispatch
-remain planned; this decision does not implement them or claim a speedup.
+and retained native measurements before becoming a default. The current scoped
+implementations and evidence are listed in the
+[macOS optimization guide](../development/macos-optimization.md).
 
 A bounded source-policy check over `include/` and `src/` rejects known OS/ISA
 headers, target macros and native API names outside the platform directory.

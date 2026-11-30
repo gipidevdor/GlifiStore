@@ -12,6 +12,8 @@ Use ISO C++23, with language extensions disabled, and CMake 3.25 or later. The
 compiler and standard library must support `std::expected`; a configuration
 probe compiles the actual public API. Own implementation and test programs are
 C++23. CMake and the development shell wrapper orchestrate those programs.
+The opt-in macOS Metal bridge uses Objective-C++ with C++23 and ARC inside
+`src/platform/` to call the SDK. Its callers and test programs use C++23.
 
 Recoverable engine and public API failures must use `[[nodiscard]] Result<T>`, which is
 exactly `std::expected<T, glifistore::Error>`. Return `std::unexpected(Error{...})`

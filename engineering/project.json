@@ -15,6 +15,39 @@
   },
   "requirements": [
     {
+      "id": "GFS-PERF-METAL-COUNT-001",
+      "title": "Exact prepared BIGINT filter and count experiment on Metal",
+      "status": "locally_verified",
+      "authority": ["docs/spec/models/metal-bigint-count.md", "docs/development/macos-optimization.md", "docs/adr/0007-macos-first-platform-boundary.md"],
+      "implementation": ["src/platform/metal_bigint_count.hpp", "src/platform/metal_bigint_count.mm", "CMakeLists.txt"],
+      "tests": ["tests/metal_bigint_count_tests.cpp", "benchmarks/metal_bigint_count_batch.cpp", "benchmarks/bigint_count_cpu.cpp"],
+      "evidence": ["GFS-EVID-METAL-FUSED-COUNT-20261130"],
+      "verification_scope": "Independent NULL validity, signed extrema, strict ties, tile tails, bounded extents, preserved output on checked rejection and prepared ownership were exercised on Apple M4. A paired native campaign verifies exact counts across five routes and separates first-use, preparation, warm context and reuse costs.",
+      "residual_risk": "The experiment is outside SQL dispatch and covers one native device and fixture family. Device failure injection, statement batching, typed snapshot projection, admission thresholds and end-to-end SQL publication remain open."
+    },
+    {
+      "id": "GFS-PERF-BRANCHLESS-001",
+      "title": "Measured frontend, filtered count, native byte checks and experimental Metal ordering",
+      "status": "locally_verified",
+      "authority": ["docs/development/macos-optimization.md", "docs/spec/models/parser-token-text.md", "docs/spec/models/filtered-bigint-count.md", "docs/spec/models/storage-byte-checks.md", "docs/spec/models/metal-bigint-order.md"],
+      "implementation": ["src/parser/parser.cpp", "src/execution/executor.cpp", "src/storage/pager/page_file.cpp", "src/storage/snapshot_file.cpp", "src/storage/index/leaf_page.cpp", "src/storage/index/branch_page.cpp", "src/platform/snapshot_checksum.cpp", "src/platform/metal_bigint_order.mm", "CMakeLists.txt"],
+      "tests": ["tests/sql_tests.cpp", "tests/engine_tests.cpp", "tests/foundation_tests.cpp", "tests/page_tests.cpp", "tests/metal_bigint_order_tests.cpp", "benchmarks/sql_parse.cpp", "benchmarks/select_rss.cpp", "benchmarks/storage_byte_checks.cpp", "benchmarks/metal_bigint_order.cpp"],
+      "evidence": ["GFS-EVID-MACOS-BRANCHLESS-20261129"],
+      "verification_scope": "Native signed and NULL predicate parity, exact statement work accounting, parser text and offsets, storage byte equivalence and checked corruption, and native Metal permutation parity with comparison and radix CPU references. Retained paired timings and scoped disassembly characterize the Apple M4 paths.",
+      "residual_risk": "Current evidence covers bounded fixtures on Apple M4. General packed SQL execution, system-wide performance, GPU driver fault injection, and Metal integration with SQL comparator work accounting remain open."
+    },
+    {
+      "id": "GFS-MACOS-KERNELS-001",
+      "title": "Measured NEON lexer and contiguous COUNT, with a bounded Metal filter experiment",
+      "status": "locally_verified",
+      "authority": ["docs/adr/0007-macos-first-platform-boundary.md", "docs/development/macos-optimization.md", "docs/spec/models/sql-quote-scan.md", "docs/spec/models/contiguous-column-count.md", "docs/spec/models/metal-bigint-filter.md"],
+      "implementation": ["CMakeLists.txt", "src/lexer/lexer.cpp", "src/lexer/sql_quote_scan.hpp", "src/platform/sql_quote_scan.cpp", "src/execution/executor.cpp", "src/platform/metal_bigint_filter.hpp", "src/platform/metal_bigint_filter.mm", "tools/cpp23_policy/main.cpp"],
+      "tests": ["tests/sql_tests.cpp", "tests/engine_tests.cpp", "tests/metal_bigint_filter_tests.cpp", "benchmarks/sql_quote.cpp", "benchmarks/select_rss.cpp", "benchmarks/metal_bigint_filter.cpp", "tools/cpp23_policy/main.cpp"],
+      "evidence": ["GFS-EVID-MACOS-KERNELS-20261129"],
+      "verification_scope": "Native Apple M4 equivalence, exact SQL token and work-budget results, actual GPU mask comparisons, matched Release timings and scoped process-level Instruments branch counters.",
+      "residual_risk": "Native timings cover specified Apple M4 fixtures. Linux, Windows and other Mac targets need independent execution evidence. Metal driver fault injection, typed SQL batches and GPU dispatch in SQL remain open."
+    },
+    {
       "id": "GFS-POINT-BATCH-001",
       "title": "Coalesced fixed-width SQL point batches with exact v2 replay",
       "status": "locally_verified",
@@ -558,6 +591,33 @@
     }
   ],
   "evidence": [
+    {
+      "id": "GFS-EVID-METAL-FUSED-COUNT-20261130",
+      "path": "engineering/evidence/metal-fused-count-local-2026-11-30/README.md",
+      "platform": "macOS 27.2.1 (26B131) arm64; Apple M4; Apple Clang 21.0.0; macOS SDK 27.2; C++23",
+      "command": "Three fresh native Release processes across five counted routes, native Metal equivalence tests, Debug ASan/UBSan, installed-package consumer and scoped source review",
+      "scope": "local",
+      "result": "passed",
+      "note": "All 3600 recorded batches matched exact tagged counts. With Metal already open, a typed 100000-row batch with 128 threshold pairs passed the fastest unindexed CPU path for both tested distributions. CPU paths led for fresh contexts and sustained reuse with a prepared CPU index."
+    },
+    {
+      "id": "GFS-EVID-MACOS-BRANCHLESS-20261129",
+      "path": "engineering/evidence/macos-branchless-local-2026-11-29/README.md",
+      "platform": "macOS 27.2.1 (26B131) arm64; Apple M4; Apple Clang 21.0.0; macOS SDK 27.2; C++23",
+      "command": "Paired Release parser, filtered COUNT, storage byte check and Metal ordering workloads; native sanitizer and source verification",
+      "scope": "local",
+      "result": "passed",
+      "note": "The selected CPU paths matched the measured reference contracts. Metal exact ordering crossed CPU comparison for large batches and remained slower than CPU radix on the all-valid 100000-row fixture. Mixed 100000-row medians were effectively tied."
+    },
+    {
+      "id": "GFS-EVID-MACOS-KERNELS-20261129",
+      "path": "engineering/evidence/macos-kernels-local-2026-11-29/README.md",
+      "platform": "macOS 27.2.1 (26B131) arm64; Apple M4; Apple Clang 21.0.0; macOS SDK 27.2; C++23",
+      "command": "Paired native Release lexer, COUNT and Metal experiments; Instruments CPU Counters; Debug ASan/UBSan and installed consumer",
+      "scope": "local",
+      "result": "passed",
+      "note": "The selected quote scan and COUNT matched the scalar reference. The GPU matched the CPU mask on packed inputs and remained slower than the CPU up to the 100000-row bound."
+    },
     {
       "id": "GFS-EVID-POINT-REOPEN-BUFFER-CODEC-20261130",
       "path": "engineering/evidence/native-point-reopen-cache-codec-2026-11-30/README.md",

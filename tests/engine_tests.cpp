@@ -569,6 +569,43 @@ void borrowed_expression_operands() {
             "projected TEXT remains owned after inputs and the database are destroyed");
 }
 
+void contiguous_column_count_budget() {
+    using namespace glifistore;
+    auto database = take(Database::open(":memory:"));
+    take(database.execute("CREATE TABLE counted (n BIGINT) STORAGE HYBRID"));
+    const auto count = [&] {
+        const auto result = take(database.query("SELECT COUNT(n) FROM counted"));
+        return take(result.rows.front().get<std::int64_t>(0)).get();
+    };
+    require(count() == 0, "COUNT over an empty group returns zero");
+    std::string insert = "INSERT INTO counted VALUES (NULL)";
+    for (std::size_t row = 1; row < 781; ++row) {
+        insert += ", (1)";
+    }
+    take(database.execute(insert));
+    require(count() == 780, "contiguous COUNT handles a delta-only column");
+    success(database.consolidate());
+    require(count() == 780, "contiguous COUNT handles a consolidated column");
+    take(database.execute(insert));
+
+    std::string projection = "SELECT COUNT(n)";
+    for (std::size_t column = 1; column < 3199; ++column) {
+        projection += ", COUNT(n)";
+    }
+    // Each COUNT has one expression step plus two steps per member. The last
+    // of 3,200 projections consumes the final unit of the 10-million-step budget.
+    const auto exact = take(database.query(projection + ", COUNT(n) FROM counted"));
+    require(exact.rows.size() == 1 && exact.rows.front().values.size() == 3200 &&
+                std::ranges::all_of(exact.rows.front().values,
+                                    [](const Value& value) { return value == Value{std::int64_t{1560}}; }),
+            "contiguous COUNT preserves NULL handling and the exact aggregate work limit");
+
+    const auto exhausted = database.query(projection + ", 0, COUNT(n) FROM counted");
+    require(!exhausted && exhausted.error().code == ErrorCode::limit &&
+                exhausted.error().message == "statement exceeds 10 million execution steps",
+            "contiguous COUNT rejects a budget one unit short");
+}
+
 void parallel_consolidation() {
     using namespace glifistore;
     require(!Database::open(":memory:", DatabaseOptions{17}), "worker limit is explicit");
@@ -731,6 +768,74 @@ void pruned_where_work_budget() {
             "virtual base scan consumes the ordinary WHERE work budget");
 }
 
+void filtered_bigint_count() {
+    using namespace glifistore;
+    const auto verify = [](Database& db) {
+        constexpr std::array<std::pair<std::string_view, std::int64_t>, 16> cases{{
+            {"n = ?", 1},
+            {"? = n", 1},
+            {"n != ?", 1537},
+            {"? <> n", 1537},
+            {"n < ?", 1024},
+            {"? > n", 1024},
+            {"n <= ?", 1025},
+            {"? >= n", 1025},
+            {"n > ?", 513},
+            {"? < n", 513},
+            {"n >= ?", 514},
+            {"? <= n", 514},
+            {"n = -9223372036854775808", 512},
+            {"n = 9223372036854775807", 1},
+            {"n IS NULL", 513},
+            {"n IS NOT NULL", 1538},
+        }};
+        const std::array<Value, 1> zero{std::int64_t{0}};
+        const std::string prefix = "SELECT COUNT(*) AS matches FROM candidates WHERE ";
+        for (const auto& [clause, expected] : cases) {
+            const auto parameters = clause.find('?') == std::string_view::npos ? std::span<const Value>{}
+                                                                               : std::span<const Value>{zero};
+            const auto ordinary =
+                take(db.query(prefix + std::string(clause) + " ORDER BY matches", parameters));
+            const auto reference =
+                take(db.query(prefix + "(" + std::string(clause) + ") OR FALSE", parameters));
+            require(ordinary.rows.size() == 1 && reference.rows.size() == 1 &&
+                        ordinary.rows.front().values == std::vector<Value>{expected} &&
+                        ordinary.rows.front().values == reference.rows.front().values,
+                    clause);
+        }
+        const std::array<Value, 1> null{std::monostate{}};
+        const auto null_parameter = take(db.query(prefix + "? <= n", null));
+        require(null_parameter.rows.front().values == std::vector<Value>{std::int64_t{0}},
+                "NULL comparison contributes no matches");
+        require(take(db.query(prefix + "n > 0 OFFSET 1 ROW")).rows.empty() &&
+                    take(db.query(prefix + "n > 0 FETCH FIRST 0 ROWS ONLY")).rows.empty(),
+                "the optimized aggregate still applies the existing row window");
+        const auto incompatible = db.query(prefix + "n = 'text' FETCH FIRST 0 ROWS ONLY");
+        require(!incompatible &&
+                    incompatible.error().message == "comparison requires compatible operand types",
+                "binding errors still precede zero FETCH");
+    };
+
+    for (const bool workers : {false, true}) {
+        auto db = take(Database::open(":memory:",
+                                      DatabaseOptions{.max_workers = 2, .enable_parallel_queries = workers}));
+        take(db.execute("CREATE TABLE candidates (k BIGINT, n BIGINT) STORAGE HYBRID"));
+        const auto empty = take(db.query("SELECT COUNT(*) FROM candidates WHERE n >= 0"));
+        require(empty.rows.front().values == std::vector<Value>{std::int64_t{0}},
+                "a filtered count over empty input still yields one zero");
+        constexpr std::string_view block = "(0, -9223372036854775808), (0, -1), (1, 1), (1, NULL)";
+        std::string insert = "INSERT INTO candidates VALUES " + std::string(block);
+        for (std::size_t repetition = 1; repetition < 512; ++repetition) {
+            insert += ", ";
+            insert += block;
+        }
+        take(db.execute(insert));
+        success(db.consolidate());
+        take(db.execute("INSERT INTO candidates VALUES (2, 9223372036854775807), (2, 0), (2, NULL)"));
+        verify(db);
+    }
+}
+
 } // namespace
 
 int main() {
@@ -746,9 +851,11 @@ int main() {
         parallel_select_materialization(scratch);
         result_value_ownership();
         borrowed_expression_operands();
+        contiguous_column_count_budget();
         parallel_consolidation();
         column_statistics_pruning(scratch);
         pruned_where_work_budget();
+        filtered_bigint_count();
         std::cout << "engine tests passed\n";
         return 0;
     } catch (const std::exception& error) {

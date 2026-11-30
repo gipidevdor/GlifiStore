@@ -1,6 +1,7 @@
 #include "storage/index/leaf_page.hpp"
 
 #include "glifistore/core/codec.hpp"
+#include "storage/snapshot_checksum.hpp"
 
 #include <algorithm>
 #include <array>
@@ -154,8 +155,7 @@ Result<IndexLeafView> IndexLeafView::open(IndexKey page) {
     if (slots_end > start || start > page.size()) {
         return std::unexpected(Error{ErrorCode::corruption, "invalid index leaf extent"});
     }
-    if (!std::ranges::all_of(page.subspan(slots_end, start - slots_end),
-                             [](std::byte byte) { return byte == std::byte{}; })) {
+    if (!padding_is_zero(page.subspan(slots_end, start - slots_end))) {
         return std::unexpected(Error{ErrorCode::corruption, "nonzero index leaf free space", slots_end});
     }
 

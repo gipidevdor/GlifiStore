@@ -77,9 +77,20 @@ bool body_present(std::size_t index) {
     return index % kBodyNullStride != 0;
 }
 
-std::array<Value, kColumns> select_values(std::size_t index, bool nullable_body) {
+std::uint64_t mixed_amount_bits(std::size_t index) noexcept {
+    // Deterministic modulo-2^64 mixing gives both signs and irregular NULL tags.
+    auto bits = (static_cast<std::uint64_t>(index) + 1) * 0x9e3779b97f4a7c15ULL;
+    bits = (bits ^ (bits >> 30)) * 0xbf58476d1ce4e5b9ULL;
+    bits = (bits ^ (bits >> 27)) * 0x94d049bb133111ebULL;
+    return bits ^ (bits >> 31);
+}
+
+std::array<Value, kColumns> select_values(std::size_t index, bool nullable_body, bool mix_amount) {
+    const auto bits = mix_amount ? mixed_amount_bits(index) : 0;
+    const auto cell = mix_amount ? (bits % 8 == 0 ? Value{} : Value(std::bit_cast<std::int64_t>(bits)))
+                                 : (index % 5 == 0 ? Value{} : Value(amount(index)));
     return {identifier(index),
-            index % 5 == 0 ? Value{} : Value(amount(index)),
+            cell,
             index % 3 != 0,
             index % 7 == 0 ? Value{} : Value(std::string(kLabelBytes, letter(index))),
             nullable_body && !body_present(index) ? Value{} : Value(std::string(kBodyBytes, letter(index))),
@@ -88,7 +99,7 @@ std::array<Value, kColumns> select_values(std::size_t index, bool nullable_body)
             index % 2 == 0};
 }
 
-CatalogState select_fixture(bool nullable_body = false) {
+CatalogState select_fixture(bool nullable_body = false, bool mix_amount = false) {
     Table table;
     table.storage = StorageMode::hybrid;
     table.columns = {{"id", SqlType::bigint, true, false},
@@ -106,7 +117,7 @@ CatalogState select_fixture(bool nullable_body = false) {
         column.reserve(kBaseRows);
     }
     for (std::size_t index = 0; index < kBaseRows; ++index) {
-        auto values = select_values(index, nullable_body);
+        auto values = select_values(index, nullable_body, mix_amount);
         for (std::size_t column = 0; column < values.size(); ++column) {
             segment->columns[column].push_back(std::move(values[column]));
         }
@@ -114,7 +125,7 @@ CatalogState select_fixture(bool nullable_body = false) {
     table.base = std::move(segment);
     table.delta.reserve(kDeltaRows);
     for (std::size_t index = kBaseRows; index < kBaseRows + kDeltaRows; ++index) {
-        auto values = select_values(index, nullable_body);
+        auto values = select_values(index, nullable_body, mix_amount);
         Row row;
         row.values.reserve(values.size());
         for (auto& value : values) {
@@ -167,6 +178,23 @@ bool matches_count_text(const QueryResult& result) {
     return matches_count_value(result, rows - nulls);
 }
 
+bool matches_count_bigint_mixed(const QueryResult& result) {
+    std::size_t count = 0;
+    for (std::size_t row = 0; row < kBaseRows + kDeltaRows; ++row) {
+        const auto bits = mixed_amount_bits(row);
+        count += bits % 8 != 0 && bits >> 63 == 0;
+    }
+    return matches_count_value(result, count);
+}
+
+bool matches_count_bigint_null(const QueryResult& result) {
+    std::size_t count = 0;
+    for (std::size_t row = 0; row < kBaseRows + kDeltaRows; ++row) {
+        count += mixed_amount_bits(row) % 8 == 0;
+    }
+    return matches_count_value(result, count);
+}
+
 bool matches_aggregate(const QueryResult& result) {
     constexpr std::array<std::string_view, 2> columns{"matches", "total"};
     if (!matches_shape(result, columns, 1)) {
@@ -208,7 +236,8 @@ bool matches_page(const QueryResult& result) {
 
 [[nodiscard]] Result<Sample> measure_select(std::string_view workload) {
     const bool nullable_body = workload == "text_filter" || workload == "count_text";
-    const auto catalog = select_fixture(nullable_body);
+    const bool mix_amount = workload == "count_bigint_mixed" || workload == "count_bigint_null";
+    const auto catalog = select_fixture(nullable_body, mix_amount);
     if (workload == "fixture") {
         const auto& table = catalog.tables.at("samples");
         if (!table.base || table.columns.size() != kColumns || table.base->row_count != kBaseRows ||
@@ -240,6 +269,18 @@ bool matches_page(const QueryResult& result) {
     } else if (workload == "count_text") {
         query = "SELECT COUNT(body) AS n FROM samples";
         matches_result = &matches_count_text;
+        bound_values = {};
+    } else if (workload == "count_bigint_mixed") {
+        query = "SELECT COUNT(*) AS n FROM samples WHERE amount >= 0";
+        matches_result = &matches_count_bigint_mixed;
+        bound_values = {};
+    } else if (workload == "count_bigint_null") {
+        query = "SELECT COUNT(*) AS n FROM samples WHERE amount IS NULL";
+        matches_result = &matches_count_bigint_null;
+        bound_values = {};
+    } else if (workload == "count_bigint_dense") {
+        query = "SELECT COUNT(*) AS n FROM samples WHERE id >= 0";
+        matches_result = &matches_count;
         bound_values = {};
     }
     const auto statement = glifistore::sql::parse(query);
@@ -474,11 +515,20 @@ template <std::same_as<CatalogState> State>
 int main(int argc, char** argv) {
     try {
         const std::string_view workload = argc == 2 ? argv[1] : "";
-        constexpr std::array<std::string_view, 8> workloads{
-            "count", "aggregate", "page", "fixture", "memory_update", "text_filter", "count_text", "encode"};
+        constexpr std::array<std::string_view, 11> workloads{"count",
+                                                             "aggregate",
+                                                             "page",
+                                                             "fixture",
+                                                             "memory_update",
+                                                             "text_filter",
+                                                             "count_text",
+                                                             "encode",
+                                                             "count_bigint_mixed",
+                                                             "count_bigint_null",
+                                                             "count_bigint_dense"};
         if (std::ranges::find(workloads, workload) == workloads.end()) {
-            std::cerr << "expected count, aggregate, page, fixture, memory_update, text_filter, count_text "
-                         "or encode\n";
+            std::cerr << "expected count, aggregate, page, fixture, memory_update, text_filter, count_text, "
+                         "encode, count_bigint_mixed, count_bigint_null or count_bigint_dense\n";
             return 2;
         }
         const auto sample = measure(workload);
