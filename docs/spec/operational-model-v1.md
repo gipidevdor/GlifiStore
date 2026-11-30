@@ -85,6 +85,8 @@ source line, allocation failure or memory-model interleaving has been verified.
 | Table dependency validation and disjoint writer merge | [Concurrent table writers](models/concurrent-table-writers.md); `src/core/database.cpp`, `src/core/state.hpp` |
 | Owned SLT runner and optional external test reference | [SQL logic verification](models/sql-logic-tests.md); `tools/sqllogictest/main.cpp`, `tests/sql_logic/` |
 | Catalog, tables, delta/base and explicit consolidation | [Engine/concurrency](models/engine-concurrency.md); `src/core/state.hpp` |
+| Delta row directory and visible ordinal ownership | [Copy-on-write delta directory](models/delta-row-directory.md); `src/core/delta_rows.hpp` |
+| Immutable column definitions shared across catalog generations | [Shared table columns](models/shared-table-columns.md); `src/core/table_columns.hpp` |
 | Result rows and borrowed typed access | [Engine/concurrency](models/engine-concurrency.md); `include/glifistore/types.hpp` |
 | Immutable publication and prepared ownership | [Engine/concurrency](models/engine-concurrency.md); `include/glifistore/concurrency/immutable_publication.hpp` |
 | SPSC ownership channel | [Engine/concurrency](models/engine-concurrency.md); `include/glifistore/concurrency/spsc_queue.hpp` |
@@ -113,6 +115,9 @@ source line, allocation failure or memory-model interleaving has been verified.
 | Parallel WAL frame preparation | [WAL frame preparation](models/parallel-wal-frame-preparation.md); `src/storage/snapshot_file.cpp` |
 | Process-isolated fault campaign partitions | [Fault campaign scheduling](models/fault-campaign-shards.md); `tests/fault_tests.cpp` |
 | Fixed-width SQL point batches | [Point batches](models/fixed-width-point-batches.md); `src/core/database.cpp` |
+| In-memory primary-key lookup and ordinal ownership | [Memory primary-key lookup](models/memory-primary-key-lookup.md) · `src/core/memory_primary_key.cpp`, `src/catalog/catalog_codec.cpp` |
+| In-memory SQL point UPDATE binding, work and preparation | [Memory point UPDATE](models/memory-point-update.md) · `src/execution/executor.cpp` |
+| In-memory point staging, extent rebase and publication | [Memory point transactions](models/memory-point-update-transactions.md) · [ADR 0033](../adr/0033-memory-primary-key-update.md) · `src/core/database.cpp` |
 | Cached v2 page access, same-extent updates and point lookup | [Page commit model](models/same-extent-page-commit.md) |
 | Independent pager | [Storage/foundation](models/storage-foundation.md); `src/storage/pager/page_file.cpp` |
 | Buffer pool index and exact replacement | [Indexed buffer pool](models/buffer-pool-index.md); `src/storage/buffer/buffer_pool.cpp` |

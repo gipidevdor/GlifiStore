@@ -549,23 +549,26 @@ void sparse_row_replacements_match_complete_encoding() {
                 "a no-op advances only the metadata image");
 
         auto& edited = target.tables.at("items").delta;
-        edited.mutable_at(0).values[3] = true;
-        edited.mutable_at(1).values[1] = std::string(text_size, 'b');
-        edited.mutable_at(4).values[2] = -0.0;
+        edited.mutable_at(0)[3] = true;
+        edited.mutable_at(1)[1] = std::string(text_size, 'b');
+        edited.mutable_at(4)[2] = -0.0;
         const auto plan = take(plan_paged_row_replacements(*file, current, target));
         require(plan && plan->size() == (multipage ? 3U : 2U) && (*plan)[0].id == 1 && (*plan)[1].id == 2 &&
                     (!multipage || (*plan)[2].id == 4),
                 "sparse preparation copies each touched record page once and excludes the leaf");
 
         auto resized = target;
-        resized.tables.at("items").delta.mutable_at(0).values[1] = std::string(text_size + 1, 'b');
+        resized.tables.at("items").delta.mutable_at(0)[1] = std::string(text_size + 1, 'b');
         auto renamed = target;
-        renamed.tables.at("items").columns[1].name = "other";
+        auto& schema = renamed.tables.at("items").columns;
+        auto replacement_columns = std::vector<Column>(schema.begin(), schema.end());
+        replacement_columns[1].name = "other";
+        schema = std::move(replacement_columns);
         auto rekeyed = target;
-        rekeyed.tables.at("items").delta.mutable_at(0).values[0] = std::int64_t{-1};
+        rekeyed.tables.at("items").delta.mutable_at(0)[0] = std::int64_t{-1};
         auto grown = target;
-        const auto& original_row = target.tables.at("items").delta[0];
-        auto appended = original_row;
+        const auto original_row = target.tables.at("items").delta[0];
+        Row appended{std::vector<Value>(original_row.begin(), original_row.end())};
         appended.values[0] = static_cast<std::int64_t>(rows);
         grown.tables.at("items").delta.push_back(std::move(appended));
         require(!take(plan_paged_row_replacements(*file, current, resized)) &&
@@ -577,7 +580,7 @@ void sparse_row_replacements_match_complete_encoding() {
             auto many = target;
             auto& changed_rows = many.tables.at("items").delta;
             for (std::size_t ordinal = 0; ordinal < rows; ++ordinal) {
-                changed_rows.mutable_at(ordinal).values[3] = true;
+                changed_rows.mutable_at(ordinal)[3] = true;
             }
             require(!take(plan_paged_row_replacements(*file, current, many)),
                     "a replacement batch larger than the admitted row bound falls back");
@@ -608,7 +611,7 @@ void sparse_row_replacements_match_complete_encoding() {
         require(committed.generation == target.generation && committed.payload == applied,
                 "same-extent WAL persists exactly those row replacements across reopen");
         const auto decoded = take(decode_paged_catalog(committed.payload));
-        const auto score = std::get<double>(decoded.tables.at("items").delta[4].values[2]);
+        const auto score = std::get<double>(decoded.tables.at("items").delta[4][2]);
         require(std::bit_cast<std::uint64_t>(score) == (std::uint64_t{1} << 63U),
                 "signed zero reaches the canonical record bytes");
 

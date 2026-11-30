@@ -232,8 +232,8 @@ changed pages or performing native I/O. See the [SELECT scan model](models/paral
 and [snapshot page discovery model](models/parallel-snapshot-page-discovery.md).
 `enable_parallel_snapshot_checksum` computes an exact ordered CRC32C
 from independent byte ranges. Both snapshot operations share a batch when
-eligible. `enable_parallel_wal_frames` encodes ordered frame windows and joins
-workers before the caller writes each frame. See the
+eligible. `enable_parallel_wal_frames` computes the CRC32C of ordered frame
+windows and joins workers before the caller encodes and writes each frame. See the
 [WAL frame model](models/parallel-wal-frame-preparation.md).
 These SQL and snapshot schedules are
 [enabled by default](models/default-parallel-admission.md). See the

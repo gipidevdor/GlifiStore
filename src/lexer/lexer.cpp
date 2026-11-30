@@ -9,6 +9,7 @@ namespace glifistore::sql {
 namespace {
 constexpr std::size_t kMaxSqlBytes = 1024 * 1024;
 constexpr std::size_t kMaxTokens = 65536;
+constexpr std::size_t kShortTokenCapacity = 16;
 
 bool identifier_start(char value) {
     return (value >= 'a' && value <= 'z') || (value >= 'A' && value <= 'Z') || value == '_';
@@ -53,6 +54,10 @@ template <bool kAccelerateQuotes>
         const auto start = cursor;
         if (identifier_start(value)) {
             while (++cursor < input.size() && (identifier_start(input[cursor]) || digit(input[cursor]))) {
+            }
+            const auto suffix_bytes = input.size() - cursor;
+            if (tokens.empty() && suffix_bytes >= 16 && suffix_bytes <= 128) {
+                tokens.reserve(kShortTokenCapacity);
             }
             tokens.push_back({TokenKind::identifier, input.substr(start, cursor - start), start});
         } else if (value == '\'' || value == '"') {

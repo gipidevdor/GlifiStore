@@ -3,7 +3,9 @@
 #include "catalog/paged_catalog.hpp"
 #include "catalog/paged_row_replacements.hpp"
 #include "concurrency/work_ranges.hpp"
+#include "core/memory_primary_key.hpp"
 #include "core/state.hpp"
+#include "execution/memory_point_update.hpp"
 #include "glifistore/core/codec.hpp"
 #include "glifistore/sql/parser.hpp"
 
@@ -19,6 +21,7 @@
 #include <span>
 #include <system_error>
 #include <thread>
+#include <type_traits>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -79,12 +82,12 @@ void terminate(detail::TransactionState& transaction) {
 }
 
 struct CommitMetadataGuard {
-    explicit CommitMetadataGuard(std::shared_ptr<detail::CatalogState> candidate)
-        : catalog(std::move(candidate)), generation(catalog->generation) {}
+    explicit CommitMetadataGuard(detail::CatalogState& candidate)
+        : catalog(candidate), generation(catalog.generation) {}
 
     ~CommitMetadataGuard() noexcept {
         if (armed) {
-            catalog->generation = generation;
+            catalog.generation = generation;
             for (std::size_t index = 0; index < count; ++index) {
                 revisions[index].first->revision = revisions[index].second;
             }
@@ -94,8 +97,8 @@ struct CommitMetadataGuard {
     CommitMetadataGuard(const CommitMetadataGuard&) = delete;
     CommitMetadataGuard& operator=(const CommitMetadataGuard&) = delete;
 
-    // Retain ownership even when an indeterminate commit terminates its transaction.
-    std::shared_ptr<detail::CatalogState> catalog;
+    // The local merged owner outlives the guard even if the transaction terminates.
+    detail::CatalogState& catalog;
     std::uint64_t generation;
     std::array<std::pair<detail::Table*, std::uint64_t>, detail::kMaxTables> revisions{};
     std::size_t count = 0;
@@ -178,6 +181,18 @@ constexpr std::size_t kMaximumPointEdits = 16;
     return file.commit_page_images(updates, target_generation);
 }
 
+[[nodiscard]] Result<std::size_t> replace_catalog_bytes(std::size_t extent, std::size_t removed,
+                                                        std::size_t added) {
+    if (extent > detail::kMaxSnapshotBytes || removed > extent) {
+        return std::unexpected(Error{ErrorCode::execution, "invalid memory catalog extent proof"});
+    }
+    const auto retained = extent - removed;
+    if (added > detail::kMaxSnapshotBytes - retained) {
+        return std::unexpected(Error{ErrorCode::limit, "catalog snapshot exceeds 64 MiB limit"});
+    }
+    return retained + added;
+}
+
 [[nodiscard]] Result<void> publish(detail::TransactionState& transaction) {
     const auto owner = transaction.database;
     auto& database = *owner;
@@ -195,17 +210,32 @@ constexpr std::size_t kMaximumPointEdits = 16;
             Error{ErrorCode::indeterminate, "database requires close and reopen after I/O failure"});
     }
     const auto& current = database.current.current_for_writer();
-    if (!dependencies_match(transaction, *current)) {
+    const bool unchanged = current == transaction.snapshot;
+    if (!unchanged && !dependencies_match(transaction, *current)) {
         terminate(transaction);
         return std::unexpected(Error{ErrorCode::conflict, "observed table changed; transaction rolled back"});
     }
     if (current->generation == std::numeric_limits<std::uint64_t>::max()) {
         return std::unexpected(Error{ErrorCode::limit, "generation exhausted"});
     }
-    const bool unchanged = current->generation == transaction.snapshot->generation;
     auto& working = *transaction.working;
     auto merged = unchanged ? working.catalog : std::make_shared<detail::CatalogState>(*current);
-    const auto validated_extent = unchanged ? working.validated_extent : std::nullopt;
+    auto validated_extent = unchanged ? working.validated_extent : std::nullopt;
+    if (!database.file && !unchanged && working.memory_point_only) {
+        const auto base = transaction.snapshot->memory_catalog_extent;
+        const auto target = working.validated_extent;
+        const auto latest = current->memory_catalog_extent;
+        if (!base || !target || !latest) {
+            return std::unexpected(Error{ErrorCode::execution, "missing memory catalog extent proof"});
+        }
+        // The observed revisions matched. Each replaced table changes only its value bytes.
+        const auto shared = std::min(*base, *target);
+        const auto rebased = replace_catalog_bytes(*latest, *base - shared, *target - shared);
+        if (!rebased) {
+            return std::unexpected(rebased.error());
+        }
+        validated_extent = *rebased;
+    }
     const auto points = unchanged ? std::span<const detail::FixedPointMutation>{working.point_updates}
                                   : std::span<const detail::FixedPointMutation>{};
     if (!unchanged) {
@@ -218,7 +248,7 @@ constexpr std::size_t kMaximumPointEdits = 16;
         }
     }
     // Populate bounded restoration metadata before mutating the reused private catalog.
-    CommitMetadataGuard metadata(merged);
+    CommitMetadataGuard metadata(*merged);
     for (const auto& name : transaction.written_tables) {
         const auto table = merged->tables.find(name);
         if (table == merged->tables.end() || metadata.count == metadata.revisions.size()) {
@@ -262,13 +292,16 @@ constexpr std::size_t kMaximumPointEdits = 16;
             }
             encoded = std::move(*payload);
         }
-    } else if (!database.file && !validated_extent) {
-        auto valid = detail::validate_catalog(*merged);
-        if (!valid) {
-            return std::unexpected(std::move(valid.error()));
-        }
-        if (unchanged) {
-            working.validated_extent = *valid;
+    } else if (!database.file) {
+        if (!validated_extent) {
+            auto valid = detail::validate_catalog(*merged);
+            if (!valid) {
+                return std::unexpected(std::move(valid.error()));
+            }
+            validated_extent = *valid;
+            if (unchanged) {
+                working.validated_extent = *valid;
+            }
         }
     }
     // Prepare all publication storage before crossing the persistence boundary. The merged
@@ -276,6 +309,9 @@ constexpr std::size_t kMaximumPointEdits = 16;
     auto prepared = concurrency::ImmutablePublication<detail::CatalogState>::prepare(merged);
     if (!prepared) {
         return std::unexpected(prepared.error());
+    }
+    if (!database.file) {
+        merged->memory_catalog_extent = *validated_extent;
     }
     if (database.file) {
         const auto committed = [&]() -> Result<void> {
@@ -322,8 +358,9 @@ constexpr std::size_t kMaximumPointEdits = 16;
         return std::nullopt;
     }
     auto& table = found->second;
-    auto staged =
-        detail::prepare_catalog_append(table, insert, parameters, working.append_order_table == &table);
+    const bool ordered_prefix =
+        working.append_order_table == &table || detail::has_ordered_memory_primary_key(table);
+    auto staged = detail::prepare_catalog_append(table, insert, parameters, ordered_prefix);
     if (!staged) {
         return std::unexpected(std::move(staged.error()));
     }
@@ -356,9 +393,13 @@ constexpr std::size_t kMaximumPointEdits = 16;
         throw;
     }
     table.fixed_point_layout.reset();
+    if (!transaction.database->file) {
+        detail::record_ordered_memory_primary_key(table);
+    }
     working.validated_extent = *extent;
     working.point_updates.clear();
     working.append_order_table = &table;
+    working.memory_point_only = false;
     QueryResult result;
     result.affected_rows = rows.size();
     return result;
@@ -402,7 +443,7 @@ constexpr std::size_t kMaximumPointEdits = 16;
     auto& delta = candidate->tables.find(found->first)->second.delta;
     const auto [entry, inserted] = transaction.written_tables.insert(found->first);
     try {
-        std::get<std::int64_t>(delta.mutable_at(point.row).values[point.column]) = point.after;
+        std::get<std::int64_t>(delta.mutable_at(point.row)[point.column]) = point.after;
     } catch (...) {
         if (inserted) {
             transaction.written_tables.erase(entry);
@@ -414,6 +455,57 @@ constexpr std::size_t kMaximumPointEdits = 16;
     QueryResult result;
     result.affected_rows = 1;
     return result;
+}
+
+[[nodiscard]] Result<std::optional<QueryResult>> stage_memory_point(detail::TransactionState& transaction,
+                                                                    const detail::CatalogState& visible,
+                                                                    const sql::Update& update,
+                                                                    std::span<const Value> parameters) try {
+    const auto extent =
+        transaction.working ? transaction.working->validated_extent : visible.memory_catalog_extent;
+    const auto found = visible.tables.find(update.table);
+    if (!extent || found == visible.tables.end()) {
+        return std::nullopt;
+    }
+    auto prepared = detail::prepare_memory_point(found->second, update, parameters);
+    if (!prepared) {
+        return std::unexpected(std::move(prepared.error()));
+    }
+    if (!*prepared) {
+        return std::nullopt;
+    }
+    auto& edit = **prepared;
+    const auto next_extent = replace_catalog_bytes(*extent, edit.replaced_bytes, edit.replacement_bytes);
+    if (!next_extent) {
+        return std::unexpected(next_extent.error());
+    }
+
+    const bool point_only = !transaction.working || transaction.working->memory_point_only;
+    auto candidate =
+        transaction.working ? transaction.working->catalog : std::make_shared<detail::CatalogState>(visible);
+    const auto [entry, inserted] = transaction.written_tables.insert(found->first);
+    try {
+        if (edit.row) {
+            const auto cells = candidate->tables.find(found->first)->second.delta.mutable_at(*edit.row);
+            static_assert(std::is_nothrow_move_assignable_v<Value>);
+            for (auto& replacement : edit.edits()) {
+                cells[replacement.column] = std::move(replacement.value);
+            }
+        }
+    } catch (...) {
+        if (inserted) {
+            transaction.written_tables.erase(entry);
+        }
+        throw;
+    }
+    transaction.working.emplace(detail::TransactionState::WorkingCatalog{
+        .catalog = std::move(candidate), .validated_extent = *next_extent, .memory_point_only = point_only});
+    QueryResult result;
+    result.affected_rows = edit.row.has_value() ? 1 : 0;
+    return result;
+} catch (const std::bad_alloc&) {
+
+    return std::unexpected(Error{ErrorCode::limit, "insufficient memory to stage point update"});
 }
 
 [[nodiscard]] Result<sql::Statement> prepare_statement(const detail::DatabaseState& database,
@@ -466,7 +558,9 @@ constexpr std::size_t kMaximumPointEdits = 16;
         }
     }
     if (const auto* update = std::get_if<sql::Update>(&*statement)) {
-        auto staged = stage_point(*transaction, visible, *update, parameters);
+        auto staged = transaction->database->file
+                          ? stage_point(*transaction, visible, *update, parameters)
+                          : stage_memory_point(*transaction, visible, *update, parameters);
         if (!staged) {
             return std::unexpected(std::move(staged.error()));
         }
@@ -481,7 +575,8 @@ constexpr std::size_t kMaximumPointEdits = 16;
     if (!result) {
         return result;
     }
-    auto valid = detail::validate_catalog(*candidate);
+    auto valid = transaction->database->file ? detail::validate_catalog(*candidate)
+                                             : detail::validate_memory_catalog(*candidate, table);
     if (!valid) {
         return std::unexpected(std::move(valid.error()));
     }
@@ -604,6 +699,12 @@ detail::acquire_executor(detail::DatabaseState& database) {
         }
         state->enable_paged_bigint_rows = options.enable_paged_bigint_rows || catalog->paged_root.has_value();
         state->file = std::move(*file);
+    } else {
+        const auto extent = detail::validate_catalog(*catalog);
+        if (!extent) {
+            return std::unexpected(extent.error());
+        }
+        catalog->memory_catalog_extent = *extent;
     }
     auto prepared = concurrency::ImmutablePublication<detail::CatalogState>::prepare(std::move(catalog));
     if (!prepared) {
@@ -693,8 +794,9 @@ detail::acquire_executor(detail::DatabaseState& database) {
                 }
             }
             // Each job writes its own column while sharing immutable source rows.
-            for (const auto& row : table.delta.view()) {
-                copy_cell(row.values[column]);
+            Value scratch;
+            for (std::size_t row = 0; row < table.delta.size(); ++row) {
+                copy_cell(table.delta.read_cell(row, column, scratch));
             }
         }
 
@@ -713,8 +815,9 @@ detail::acquire_executor(detail::DatabaseState& database) {
             for (std::size_t index = range.begin; index < base_end; ++index) {
                 copy_cell(index, table.base->columns[column][index]);
             }
+            Value scratch;
             for (std::size_t index = std::max(range.begin, base_rows); index < range.end; ++index) {
-                copy_cell(index, table.delta[index - base_rows].values[column]);
+                copy_cell(index, table.delta.read_cell(index - base_rows, column, scratch));
             }
         }
 
@@ -731,6 +834,7 @@ detail::acquire_executor(detail::DatabaseState& database) {
         void install() {
             table.base = std::move(segment);
             table.delta.clear();
+            table.memory_primary_key.reset();
         }
     };
 

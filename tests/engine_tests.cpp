@@ -10,6 +10,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <filesystem>
+#include <initializer_list>
 #include <iostream>
 #include <limits>
 #include <memory>
@@ -167,6 +168,139 @@ void persistence(const Scratch& scratch) {
     auto reopened = take(Database::open(released_path));
     require(!completed->query("SELECT * FROM absent"),
             "committed handle is inactive and releases file owner");
+}
+
+void native_bigint_delta(const Scratch& scratch) {
+    using namespace glifistore;
+    const auto path = scratch.directory / "native-bigint-delta.gsdb";
+    const auto expect = [](const QueryResult& result,
+                           std::initializer_list<std::initializer_list<std::int64_t>> expected,
+                           std::string_view message) {
+        require(result.rows.size() == expected.size(), message);
+        std::size_t row_index = 0;
+        for (const auto& values : expected) {
+            const auto& row = result.rows[row_index++];
+            require(row.values.size() == values.size(), message);
+            std::size_t column = 0;
+            for (const auto value : values) {
+                require(take(row.get<std::int64_t>(column++)).get() == value, message);
+            }
+        }
+    };
+    constexpr std::string_view ordered = "SELECT a, b FROM native_rows ORDER BY a, b DESC";
+    constexpr std::string_view grouped =
+        "SELECT a, b, COUNT(*) FROM native_rows WHERE a < b GROUP BY a, b ORDER BY a, b DESC";
+    {
+        auto database = take(Database::open(path));
+        take(database.execute(
+            "CREATE TABLE native_rows (a BIGINT NOT NULL, b BIGINT NOT NULL) STORAGE HYBRID"));
+        take(database.execute("INSERT INTO native_rows VALUES (1, 9), (1, 4), (2, 3), (8, 1)"));
+        auto pinned = take(database.begin_transaction());
+        require(take(database.execute("UPDATE native_rows SET a = b, b = a WHERE a < b AND b > 4"))
+                        .affected_rows == 1,
+                "a comparison evaluates both BIGINT operands and selects one update");
+        expect(take(database.query(ordered)), {{1, 4}, {2, 3}, {8, 1}, {9, 1}},
+               "simultaneous assignment uses the old values of both columns");
+        require(take(database.execute("DELETE FROM native_rows WHERE a > b")).affected_rows == 2,
+                "delete compares both BIGINT operands");
+        take(database.execute("INSERT INTO native_rows VALUES (1, 4), (3, 2)"));
+        success(database.consolidate());
+        take(database.execute("INSERT INTO native_rows VALUES (1, 4), (1, 5), (2, 3), (4, 7)"));
+        expect(take(database.query(grouped)), {{1, 5, 1}, {1, 4, 3}, {2, 3, 2}, {4, 7, 1}},
+               "two-column groups merge base and delta rows in the selected order");
+        expect(take(pinned.query(ordered)), {{1, 9}, {1, 4}, {2, 3}, {8, 1}},
+               "pinned readers see the original native rows after mutation and consolidation");
+    }
+    auto reopened = take(Database::open(path));
+    expect(take(reopened.query(grouped)), {{1, 5, 1}, {1, 4, 3}, {2, 3, 2}, {4, 7, 1}},
+           "reopened base and delta preserve exact grouped values and order");
+    require(take(reopened.execute("UPDATE native_rows SET a = b, b = a WHERE a = 4")).affected_rows == 1,
+            "updating the reopened mixed representation succeeds");
+    expect(take(reopened.query("SELECT a, b FROM native_rows WHERE a > b ORDER BY a, b")), {{3, 2}, {7, 4}},
+           "an update of mixed storage preserves exact integer values");
+    require(take(reopened.execute("DELETE FROM native_rows")).affected_rows == 8,
+            "deleting all rows leaves an empty delta");
+    constexpr std::string_view sum = "SELECT SUM(a) FROM native_rows";
+    const auto empty = take(reopened.query(sum));
+    require(empty.rows.size() == 1 && empty.rows.front().values == std::vector<Value>{std::monostate{}},
+            "SUM of an empty native delta is NULL");
+    take(reopened.execute("INSERT INTO native_rows VALUES (9223372036854775807, -1)"));
+    expect(take(reopened.query(ordered)), {{std::numeric_limits<std::int64_t>::max(), -1}},
+           "the emptied delta accepts new native rows");
+    take(reopened.execute("INSERT INTO native_rows VALUES (1, 0), (-1, 0)"));
+    const auto overflowing = reopened.query(sum);
+    require(!overflowing && overflowing.error().code == ErrorCode::invalid_argument &&
+                overflowing.error().message == "BIGINT overflow",
+            "native SUM reports prefix overflow before a compensating value");
+}
+
+void dense_native_bigint_sum() {
+    using namespace glifistore;
+    auto database = take(Database::open(":memory:", DatabaseOptions{.max_workers = 1}));
+    take(database.execute("CREATE TABLE dense_one (a BIGINT NOT NULL) STORAGE ROW"));
+    take(database.execute("CREATE TABLE dense_two (a BIGINT NOT NULL, b BIGINT NOT NULL) STORAGE ROW"));
+    std::string insert_one = "INSERT INTO dense_one VALUES ";
+    std::string insert_two = "INSERT INTO dense_two VALUES ";
+    // Two full 64-row windows and a three-row tail with different expected sums in the two columns.
+    for (std::int64_t row = 0; row < 131; ++row) {
+        if (row != 0) {
+            insert_one += ", ";
+            insert_two += ", ";
+        }
+        const auto a = std::to_string(row % 7 - 3);
+        const auto b = std::to_string(2 * (row % 5) - 4);
+        insert_one += "(" + a + ")";
+        insert_two += "(" + a + ", " + b + ")";
+    }
+    take(database.execute(insert_one));
+    take(database.execute(insert_two));
+    const auto expect = [&](const std::string& sql, const std::vector<Value>& expected) {
+        for (const auto suffix : {"", " WHERE TRUE"}) {
+            const auto result = take(database.query(sql + suffix));
+            require(result.rows.size() == 1 && result.rows.front().values == expected,
+                    "dense and ordinal-list BIGINT sums match the exact expected values");
+        }
+    };
+    expect("SELECT SUM(a) FROM dense_one", {std::int64_t{-5}});
+    expect("SELECT SUM(a), SUM(b) FROM dense_two", {std::int64_t{-5}, std::int64_t{-4}});
+
+    constexpr auto upper = std::numeric_limits<std::int64_t>::max();
+    constexpr auto lower = std::numeric_limits<std::int64_t>::min();
+    const std::array<Value, 6> boundaries{upper, lower + 4, std::int64_t{5}, std::int64_t{1}, -upper, upper};
+    take(database.execute("INSERT INTO dense_two VALUES (?, ?), (?, ?), (?, ?)",
+                          std::span<const Value>{boundaries}));
+    expect("SELECT SUM(a), SUM(b) FROM dense_two", {std::int64_t{0}, std::int64_t{0}});
+    take(database.execute("UPDATE dense_two SET a = 6, b = -1 WHERE a = 5 AND b = 1"));
+    for (const auto sql : {"SELECT SUM(a) FROM dense_two", "SELECT SUM(b) FROM dense_two"}) {
+        for (const auto suffix : {"", " WHERE TRUE"}) {
+            const auto result = database.query(std::string(sql) + suffix);
+            require(!result && result.error().code == ErrorCode::invalid_argument &&
+                        result.error().message == "BIGINT overflow",
+                    "dense and ordinal-list SUM report signed prefix overflow before compensation");
+        }
+    }
+
+    take(database.execute("CREATE TABLE dense_budget (n BIGINT NOT NULL, edge BIGINT NOT NULL) STORAGE ROW"));
+    std::string budget_rows = "INSERT INTO dense_budget VALUES (0, 9223372036854775807), (0, 1), (0, -1)";
+    for (std::size_t row = 3; row < 1252; ++row) {
+        budget_rows += ", (0, 0)";
+    }
+    take(database.execute(budget_rows));
+    std::string preceding = "SELECT SUM(n)";
+    for (std::size_t projection = 1; projection < 3992; ++projection) {
+        preceding += ", SUM(n)";
+    }
+    // The 3992 preceding sums cost 2505 units each, leaving 39 after the final call's own charge.
+    for (const auto final_sum : {", SUM(n)", ", SUM(n + 0)"}) {
+        const auto limit = database.query(preceding + final_sum + " FROM dense_budget");
+        require(!limit && limit.error().code == ErrorCode::limit &&
+                    limit.error().message == "statement exceeds 10 million execution steps",
+                "budget fallback preserves the execution-step diagnostic");
+    }
+    const auto overflow = database.query(preceding + ", SUM(edge) FROM dense_budget");
+    require(!overflow && overflow.error().code == ErrorCode::invalid_argument &&
+                overflow.error().message == "BIGINT overflow",
+            "budget fallback reports an admitted prefix overflow before exhausting work");
 }
 
 void durable_paged_point_queries(const Scratch& scratch) {
@@ -824,6 +958,215 @@ void borrowed_expression_operands() {
             "projected TEXT remains owned after inputs and the database are destroyed");
 }
 
+void memory_primary_key_updates() {
+    using namespace glifistore;
+    auto db = take(Database::open(":memory:"));
+    take(db.execute("CREATE TABLE ordered_points (id BIGINT PRIMARY KEY, score BIGINT NOT NULL, "
+                    "peer BIGINT NOT NULL) STORAGE HYBRID"));
+    take(db.execute("INSERT INTO ordered_points VALUES (10, 3, 7), (20, 5, 11), (30, 9, 13)"));
+    take(db.execute("CREATE TABLE unordered_points (id BIGINT PRIMARY KEY, score BIGINT)"));
+    take(db.execute("INSERT INTO unordered_points VALUES (30, 3), (10, 5), (20, 9)"));
+
+    auto old = take(db.begin_transaction());
+    auto ordered = take(db.begin_transaction());
+    auto unordered = take(db.begin_transaction());
+    const auto exact_row = [](auto& connection, std::int64_t key) {
+        const std::array parameters{Value{key}};
+        const auto result =
+            take(connection.query("SELECT score, peer FROM ordered_points WHERE id = ?", parameters));
+        require(result.rows.size() == 1, "primary key identifies exactly one row");
+        return result.rows.front().values;
+    };
+
+    const auto assigned = take(ordered.execute(
+        "UPDATE ordered_points SET score = peer + ? * (score - 1), peer = score * ? + 2 WHERE ? = id", 2, 4,
+        10));
+    require(assigned.affected_rows == 1 &&
+                exact_row(ordered, 10) == std::vector<Value>{std::int64_t{11}, std::int64_t{14}},
+            "both nested assignments read the original matched row");
+    require(
+        take(ordered.execute("UPDATE ordered_points SET score = score + 1 WHERE id = ?", 10)).affected_rows ==
+                1 &&
+            exact_row(ordered, 10) == std::vector<Value>{std::int64_t{12}, std::int64_t{14}} &&
+            exact_row(db, 10) == std::vector<Value>{std::int64_t{3}, std::int64_t{7}},
+        "repeated point updates observe private writes only in their transaction");
+    const auto failed =
+        ordered.execute("UPDATE ordered_points SET score = peer, peer = 1 / (id - id) WHERE id = 10");
+    require(!failed && failed.error().message == "invalid BIGINT division" &&
+                exact_row(ordered, 10) == std::vector<Value>{std::int64_t{12}, std::int64_t{14}},
+            "a later assignment error preserves the prior private row");
+    const auto missing = ordered.execute("UPDATE ordered_points SET score = ? WHERE id = 999");
+    const auto unbound = ordered.execute("UPDATE ordered_points SET score = absent WHERE id = 999");
+    const auto duplicate = ordered.execute("UPDATE ordered_points SET score = 1, score = 2 WHERE id = 999");
+    const auto incompatible = ordered.execute("UPDATE ordered_points SET score = absent WHERE id = 'text'");
+    const auto excess = ordered.execute("UPDATE ordered_points SET score = 1 WHERE id = 999", 1);
+    require(!missing && missing.error().message == "missing SQL parameter" && !unbound &&
+                unbound.error().message == "unknown column: absent" && !duplicate &&
+                duplicate.error().message == "duplicate UPDATE assignment" && !incompatible &&
+                incompatible.error().message == "comparison requires compatible operand types" && !excess &&
+                excess.error().message == "SQL parameter count mismatch" &&
+                take(ordered.execute("UPDATE ordered_points SET score = 1 / (id - id) WHERE id = 999"))
+                        .affected_rows == 0 &&
+                take(ordered.execute("UPDATE ordered_points SET score = 1 WHERE id = NULL")).affected_rows ==
+                    0,
+            "point misses preserve SQL binding, parameter checks and conditional evaluation");
+
+    require(take(unordered.execute("UPDATE unordered_points SET score = score * 3 WHERE id = ?", 10))
+                        .affected_rows == 1 &&
+                take(unordered.execute("UPDATE unordered_points SET score = score + 20 WHERE id > 10"))
+                        .affected_rows == 2,
+            "nonordered keys and predicates with several matches update the intended rows");
+    success(unordered.commit());
+    success(ordered.commit());
+    const auto unordered_rows = take(db.query("SELECT id, score FROM unordered_points ORDER BY id"));
+    require(unordered_rows.rows.size() == 3 &&
+                unordered_rows.rows[0].values == std::vector<Value>{std::int64_t{10}, std::int64_t{15}} &&
+                unordered_rows.rows[1].values == std::vector<Value>{std::int64_t{20}, std::int64_t{29}} &&
+                unordered_rows.rows[2].values == std::vector<Value>{std::int64_t{30}, std::int64_t{23}} &&
+                exact_row(db, 10) == std::vector<Value>{std::int64_t{12}, std::int64_t{14}} &&
+                exact_row(old, 10) == std::vector<Value>{std::int64_t{3}, std::int64_t{7}},
+            "disjoint writers merge and the pinned snapshot retains its values");
+    const auto duplicate_key = db.execute("UPDATE ordered_points SET id = 20 WHERE id = 10");
+    require(
+        !duplicate_key && duplicate_key.error().code == ErrorCode::constraint &&
+            take(db.execute("UPDATE ordered_points SET id = 25 WHERE id = 10")).affected_rows == 1 &&
+            take(db.execute("UPDATE ordered_points SET score = score + 100 WHERE id = 25")).affected_rows ==
+                1 &&
+            take(db.query("SELECT id FROM ordered_points WHERE id = 10")).rows.empty(),
+        "key-changing updates enforce uniqueness and subsequent lookups follow the changed key");
+    success(db.consolidate());
+    require(exact_row(db, 25) == std::vector<Value>{std::int64_t{112}, std::int64_t{14}} &&
+                take(db.execute("UPDATE ordered_points SET score = score + 2 WHERE id = 20")).affected_rows ==
+                    1 &&
+                take(db.query("SELECT SUM(score), COUNT(*) FROM ordered_points")).rows.front().values ==
+                    std::vector<Value>{std::int64_t{128}, std::int64_t{3}} &&
+                exact_row(old, 10) == std::vector<Value>{std::int64_t{3}, std::int64_t{7}},
+            "column consolidation and subsequent updates preserve exact query results and old snapshots");
+
+    take(db.execute("CREATE TABLE text_points (id TEXT PRIMARY KEY, score BIGINT)"));
+    const std::string binary_key{"a\0b", 3};
+    const std::array text_probe{Value{binary_key}};
+    take(db.execute("INSERT INTO text_points VALUES (?, 1), ('a', 2)", binary_key));
+    require(
+        take(db.execute("UPDATE text_points SET score = score + 5 WHERE id = ?", binary_key)).affected_rows ==
+                1 &&
+            take(db.query("SELECT score FROM text_points WHERE id = ?", text_probe)).rows.front().values ==
+                std::vector<Value>{std::int64_t{6}} &&
+            take(db.query("SELECT score FROM text_points WHERE id = 'a'")).rows.front().values ==
+                std::vector<Value>{std::int64_t{2}},
+        "TEXT primary keys compare every byte");
+
+    take(db.execute("CREATE TABLE real_points (id DOUBLE PRIMARY KEY, score BIGINT)"));
+    take(db.execute("INSERT INTO real_points VALUES (0.0, 1), (9007199254740992.0, 2)"));
+    require(
+        take(db.execute("UPDATE real_points SET score = 3 WHERE id = ?", -0.0)).affected_rows == 1 &&
+            take(db.execute("UPDATE real_points SET score = 4 WHERE id = ?", std::int64_t{9007199254740993}))
+                    .affected_rows == 0 &&
+            take(db.execute("UPDATE real_points SET score = 5 WHERE id = ?", std::int64_t{9007199254740992}))
+                    .affected_rows == 1 &&
+            take(db.query("SELECT SUM(score) FROM real_points")).rows.front().values ==
+                std::vector<Value>{std::int64_t{8}},
+        "REAL equality admits both zeros and preserves exact comparison with BIGINT");
+}
+
+void dense_memory_primary_keys() {
+    using namespace glifistore;
+    constexpr auto smallest = std::numeric_limits<std::int64_t>::min();
+    constexpr auto largest = std::numeric_limits<std::int64_t>::max();
+    for (const auto first : {smallest, std::int64_t{-1}, largest - 2}) {
+        auto db = take(Database::open(":memory:"));
+        take(db.execute("CREATE TABLE entries (id BIGINT PRIMARY KEY, n BIGINT) STORAGE ROW"));
+        take(db.execute("INSERT INTO entries VALUES (?, 0), (?, 0), (?, 0)", first, first + 1, first + 2));
+        auto old = take(db.begin_transaction());
+        auto write = take(db.begin_transaction());
+        constexpr std::string_view update = "UPDATE entries SET n = ? WHERE id = ?";
+        require(take(write.execute(update, 7, first + 2)).affected_rows == 1,
+                "dense key resolves the final row at both signed bounds and across zero");
+        const auto missing = first == largest - 2 ? smallest : largest;
+        require(take(write.execute(update, 11, missing)).affected_rows == 0,
+                "a far key does not wrap into the dense row range");
+        if (first == -1) {
+            take(write.execute("INSERT INTO entries VALUES (4, 0)"));
+            require(take(write.execute(update, 13, 2)).affected_rows == 0 &&
+                        take(write.execute(update, 17, 4)).affected_rows == 1,
+                    "an ordered append with a gap replaces the dense key witness");
+        }
+        success(write.commit());
+        const std::array<Value, 1> key{first + 2};
+        const auto last = take(db.query("SELECT n FROM entries WHERE id = ?", key));
+        const auto retained = take(old.query("SELECT n FROM entries WHERE id = ?", key));
+        require(take(last.rows.front().get<std::int64_t>(0)) == 7 &&
+                    take(retained.rows.front().get<std::int64_t>(0)) == 0,
+                "point publication separates old and new values at the dense ordinal");
+    }
+
+    auto db = take(Database::open(":memory:"));
+    take(db.execute("CREATE TABLE entries (id BIGINT PRIMARY KEY, n BIGINT)"));
+    take(db.execute("INSERT INTO entries VALUES (?, 0), (?, 0)", smallest, largest));
+    require(take(db.execute("UPDATE entries SET n = 1 WHERE id = ?", largest)).affected_rows == 1 &&
+                take(db.execute("UPDATE entries SET n = 2 WHERE id = ?", smallest + 1)).affected_rows == 0,
+            "a sequence spanning the signed domain requires ordered search");
+}
+
+void memory_point_extent_rebase() {
+    using namespace glifistore;
+    const std::string larger(8192, 'g');
+    const std::string original_shrink(173, 's');
+    constexpr std::string_view grow_row = "SELECT body FROM grows WHERE id = 1";
+    constexpr std::string_view shrink_row = "SELECT body FROM shrinks WHERE id = 1";
+    const auto body = [](auto& connection, std::string_view sql) {
+        const auto result = take(connection.query(sql));
+        require(result.rows.size() == 1, "the TEXT point row remains visible");
+        return take(result.rows.front().template get<std::string>(0)).get();
+    };
+
+    for (const bool grow_last : {false, true}) {
+        auto db = take(Database::open(":memory:"));
+        take(db.execute("CREATE TABLE grows (id BIGINT PRIMARY KEY, body TEXT NOT NULL)"));
+        take(db.execute("CREATE TABLE shrinks (id BIGINT PRIMARY KEY, body TEXT NOT NULL)"));
+        take(db.execute("INSERT INTO grows VALUES (1, 'seed')"));
+        take(db.execute("INSERT INTO shrinks VALUES (1, ?)", original_shrink));
+        auto old = take(db.begin_transaction());
+        auto grow = take(db.begin_transaction());
+        auto shrink = take(db.begin_transaction());
+        require(take(grow.execute("UPDATE grows SET body = ? WHERE id = 1", larger)).affected_rows == 1 &&
+                    take(shrink.execute("UPDATE shrinks SET body = 'x' WHERE id = 1")).affected_rows == 1,
+                "private point writers prepare TEXT changes of opposite sizes");
+        if (grow_last) {
+            success(shrink.commit());
+            success(grow.commit());
+        } else {
+            success(grow.commit());
+            success(shrink.commit());
+        }
+        require(body(db, grow_row) == larger && body(db, shrink_row) == "x",
+                "both disjoint TEXT writes survived either publication order");
+
+        // The large old value must fit in the rebased extent before a point edit can subtract it.
+        require(take(db.execute("UPDATE grows SET body = 'reset' WHERE id = 1")).affected_rows == 1 &&
+                    body(db, grow_row) == "reset" && body(db, shrink_row) == "x" &&
+                    body(old, grow_row) == "seed" && body(old, shrink_row) == original_shrink,
+                "the next size-changing point write uses the rebased extent and preserves the old snapshot");
+        if (grow_last) {
+            auto mixed = take(db.begin_transaction());
+            auto disjoint = take(db.begin_transaction());
+            take(mixed.execute("UPDATE grows SET body = 'mixed' WHERE id = 1"));
+            take(mixed.execute("INSERT INTO grows VALUES (2, ?)", larger));
+            take(mixed.execute("UPDATE grows SET body = 'appended' WHERE id = 2"));
+            take(disjoint.execute("UPDATE shrinks SET body = 'disjoint' WHERE id = 1"));
+            success(disjoint.commit());
+            success(mixed.commit());
+            const auto grown = take(db.query("SELECT id, body FROM grows ORDER BY id"));
+            require(grown.rows.size() == 2 &&
+                        grown.rows[0].values == std::vector<Value>{std::int64_t{1}, std::string{"mixed"}} &&
+                        grown.rows[1].values ==
+                            std::vector<Value>{std::int64_t{2}, std::string{"appended"}} &&
+                        body(db, shrink_row) == "disjoint",
+                    "point edits surrounding an append merge with a disjoint published edit");
+        }
+    }
+}
+
 void contiguous_column_count_budget(glifistore::DatabaseOptions options) {
     using namespace glifistore;
     auto database = take(Database::open(":memory:", options));
@@ -1408,6 +1751,8 @@ int main() {
         Scratch scratch;
         relational_and_transactions();
         persistence(scratch);
+        native_bigint_delta(scratch);
+        dense_native_bigint_sum();
         durable_paged_point_queries(scratch);
         multipage_catalog_point_queries(scratch);
         concurrent_snapshots();
@@ -1420,6 +1765,9 @@ int main() {
         parallel_select_materialization(scratch);
         result_value_ownership();
         borrowed_expression_operands();
+        memory_primary_key_updates();
+        dense_memory_primary_keys();
+        memory_point_extent_rebase();
         contiguous_column_count_budget({.enable_parallel_select_scans = false});
         parallel_consolidation();
         column_statistics_pruning(scratch);

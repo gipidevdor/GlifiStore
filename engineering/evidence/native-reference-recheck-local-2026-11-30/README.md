@@ -12,7 +12,7 @@ checks passed for 126 engine samples. All 19 timing summaries were
 recomputed from the raw observations. For file fixtures, the comparator
 also verifies every expected result after reopen and checks WAL retirement.
 The experimental adapter verifies that its fixture uses paged storage.
-[Raw observations](comparison.jsonl) · [Validated summary](performance-summary.json) ·
+[Raw observations](https://github.com/gipidevdor/GlifiStore/blob/af0d1fec6478f5060110a758b9dbb62a63622e45/engineering/evidence/native-reference-recheck-local-2026-11-30/comparison.jsonl) · [Validated summary](https://github.com/gipidevdor/GlifiStore/blob/af0d1fec6478f5060110a758b9dbb62a63622e45/engineering/evidence/native-reference-recheck-local-2026-11-30/performance-summary.json) ·
 [Earlier comparison](../native-reference-paired-local-2026-11-30/README.md)
 
 ## Bulk and aggregate at 50,000 rows
@@ -50,7 +50,7 @@ observed ranges were 27.583–97.875 µs for GlifiStore and 10.833–34.209 µs
 for the reference. On the experimental paged fixture both medians
 increased from the previous session. Commit through retirement on the
 default 50,000-row fixture was 14.980 versus 10.966 ms in that session.
-[Validated distributions](performance-summary.json)
+[Validated distributions](https://github.com/gipidevdor/GlifiStore/blob/af0d1fec6478f5060110a758b9dbb62a63622e45/engineering/evidence/native-reference-recheck-local-2026-11-30/performance-summary.json)
 
 ## Verification and reproduction
 

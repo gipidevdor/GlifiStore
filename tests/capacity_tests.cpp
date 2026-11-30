@@ -284,10 +284,12 @@ void catalog_capacity_roundtrip() {
     CatalogState catalog;
     Table table;
     table.storage = StorageMode::hybrid;
-    table.columns.reserve(kColumnBoundary);
+    std::vector<Column> columns;
+    columns.reserve(kColumnBoundary);
     for (std::size_t column = 0; column < kColumnBoundary; ++column) {
-        table.columns.push_back(Column{"c" + std::to_string(column), SqlType::bigint, false, true, 0});
+        columns.push_back(Column{"c" + std::to_string(column), SqlType::bigint, false, true, 0});
     }
+    table.columns = std::move(columns);
     auto base = std::make_shared<ColumnSegment>();
     base->row_count = 1;
     base->columns.resize(kColumnBoundary);

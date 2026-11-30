@@ -286,26 +286,29 @@ class SourceRows {
         return base_rows_ + table_.delta.size();
     }
 
-    [[nodiscard]] const Value& cell(std::size_t row, std::size_t column) const noexcept {
-        return row < base_rows_ ? table_.base->columns[column][row]
-                                : table_.delta[row - base_rows_].values[column];
+    [[nodiscard]] const Value& primary_key(std::size_t row, std::size_t column) const noexcept {
+        // A validated primary key belongs to a base segment or a generic delta block.
+        return row < base_rows_ ? table_.base->columns[column][row] : table_.delta[row - base_rows_][column];
     }
 
     [[nodiscard]] std::span<const Value> values(std::size_t row) {
-        if (row >= base_rows_) {
-            return table_.delta[row - base_rows_].values;
+        if (row < base_rows_) {
+            row_values_.clear();
+            for (const auto& column : table_.base->columns) {
+                row_values_.push_back(column[row]);
+            }
+        } else if (table_.delta.stores_bigints()) {
+            table_.delta.copy_row(row - base_rows_, row_values_);
+        } else {
+            return table_.delta[row - base_rows_];
         }
-        base_values_.clear();
-        for (const auto& column : table_.base->columns) {
-            base_values_.push_back(column[row]);
-        }
-        return base_values_;
+        return row_values_;
     }
 
   private:
     const Table& table_;
     const std::size_t base_rows_;
-    std::vector<Value> base_values_;
+    std::vector<Value> row_values_;
 };
 
 [[nodiscard]] Result<paged::PageRef> write_row_directory(StageWriter& writer, std::uint64_t table,
@@ -521,7 +524,7 @@ class PackedRows {
             return std::unexpected(std::move(written.error()));
         }
         if (primary != table.columns.end()) {
-            const auto& key = rows.cell(position, primary_column);
+            const auto& key = rows.primary_key(position, primary_column);
             std::optional<paged::PrimaryIndexOverflow> overflow;
             const auto* text = std::get_if<std::string>(&key);
             if (text && text->size() > paged::kMaxInlinePrimaryKeyBytes) {

@@ -168,8 +168,8 @@ Result<std::optional<EncodedPagedCatalog>> encode_paged_catalog(const CatalogSta
         }
         std::size_t record_pages = 1;
         bool page_has_rows = false;
-        for (const auto& row : table.delta.view()) {
-            const auto encoded = encode_row_record(row.values, table.columns, kPageBytes);
+        for (const auto row : table.delta.view()) {
+            const auto encoded = encode_row_record(row, table.columns, kPageBytes);
             if (!encoded) {
                 if (encoded.error().code == ErrorCode::limit) {
                     return std::nullopt;
@@ -194,7 +194,7 @@ Result<std::optional<EncodedPagedCatalog>> encode_paged_catalog(const CatalogSta
                 return std::unexpected(slot.error());
             }
             page_has_rows = true;
-            const auto key = paged_bigint_key(std::get<std::int64_t>(row.values[*primary]));
+            const auto key = paged_bigint_key(std::get<std::int64_t>(row[*primary]));
             const auto locator = pack_paged_row_locator(record_pages + 1, *slot);
             if (!locator) {
                 return std::unexpected(locator.error());
@@ -267,7 +267,7 @@ Result<CatalogState> decode_paged_catalog(std::span<const std::byte> payload) {
         if (leaf->size() != descriptor->rows || leaf->next_page() != 0) {
             return std::unexpected(Error{ErrorCode::corruption, "invalid paged catalog leaf count or link"});
         }
-        table.delta.reserve(descriptor->rows);
+        table.delta.reserve(descriptor->rows, table.columns.size());
         std::optional<RowRecordPageView> previous_page;
         for (auto page = kFirstRecordPage; page < descriptor->root; ++page) {
             const auto records =

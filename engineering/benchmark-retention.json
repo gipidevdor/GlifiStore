@@ -15,14 +15,14 @@
       "accepted_source": "sha256:90c1b86ad1656753812d786a8a7d0d6ea35ba870d40843042bff8dbb27649895"
     },
     {
-      "evidence_id": "GFS-EVID-REFERENCE-RECHECK-20261130",
-      "directory": "engineering/evidence/native-reference-recheck-local-2026-11-30",
+      "evidence_id": "GFS-EVID-REFERENCE-POST-AUDIT-20261130",
+      "directory": "engineering/evidence/native-reference-post-audit-local-2026-11-30",
       "accepted_source_manifest": "SOURCE_SHA256SUMS",
       "results": [
         "comparison.jsonl",
         "performance-summary.json"
       ],
-      "accepted_source": "sha256:f2067761765dc257b20ad53a9cb452734b23aaf112688f35cf236c76602e0acb"
+      "accepted_source": "sha256:667acb2400aa1b9af2a96d93fc38f63fa80287424a193bbfee913ea328a87972"
     }
   ]
 }

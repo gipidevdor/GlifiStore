@@ -1,0 +1,1072 @@
+diff --git a/benchmarks/select_rss.cpp b/benchmarks/select_rss.cpp
+index 8a0be5d..cd1a535 100644
+--- a/benchmarks/select_rss.cpp
++++ b/benchmarks/select_rss.cpp
+@@ -134,7 +134,7 @@ CatalogState select_fixture(bool nullable_body = false, bool mix_amount = false)
+         }
+     }
+     table.base = std::move(segment);
+-    table.delta.reserve(kDeltaRows);
++    table.delta.reserve(kDeltaRows, kColumns);
+     for (std::size_t index = kBaseRows; index < kBaseRows + kDeltaRows; ++index) {
+         auto values = select_values(index, nullable_body, mix_amount);
+         Row row;
+diff --git a/docs/adr/0018-shared-delta-row-blocks.md b/docs/adr/0018-shared-delta-row-blocks.md
+index 65d6da7..4c312ee 100644
+--- a/docs/adr/0018-shared-delta-row-blocks.md
++++ b/docs/adr/0018-shared-delta-row-blocks.md
+@@ -40,3 +40,12 @@ Retain native measurements of point staging, ordinary inserts and reads.
+ Verify shared owners with pinned snapshots, append failures, parallel
+ consolidation and byte-exact encoding and reopen. The block model bounds local
+ editing work and leaves aggregate retention across live snapshots open.
++
++## Packed cell storage
++
++The block directory also supports arrays of contiguous cells. It uses 64
++slots for narrow rows and limits wider blocks as defined by the delta row
++model. Read and edit access borrow a span for one logical row. The decoder
++fills private slots directly and keeps checked primary-key cells at stable
++addresses. The original catalog, persistence and publication contracts
++continue to govern this layout.
+diff --git a/docs/spec/models/catalog-ordered-bigint-keys.md b/docs/spec/models/catalog-ordered-bigint-keys.md
+index 7aceb3d..15b7cd8 100644
+--- a/docs/spec/models/catalog-ordered-bigint-keys.md
++++ b/docs/spec/models/catalog-ordered-bigint-keys.md
+@@ -84,34 +84,32 @@ This refinement keeps the existing grammar, wire bytes, encounter order and
+ checked outcomes. The membership set stores read-only references to checked
+ `Value` cells instead of owning copies. All reads and appends take place in the
+ private decoder on the calling thread. The input span, schema, base column
+-vectors, current delta row and completed delta rows retain their existing owners.
+-No reference is returned with the decoded catalog.
++vectors and delta blocks retain their existing owners. No reference is returned
++with the decoded catalog.
+ 
+ The membership relation begins `Empty`, enters `Base` or `Delta` when the
+ corresponding segment extent is admitted, then enters `Finished` or `Rejected`.
+ Ordered BIGINT validation keeps its existing ordered, replay and membership
+ modes. A table with no primary key does not visit the set. Positive base row
+ count allocates and attaches a private segment. Each base column reserves its
+-admitted row count before cells are appended to that column. Each current delta
+-row reserves its admitted schema width before reading any cells.
++admitted row count before cells are appended to that column. The delta begins
++each row with an initialized slot of the admitted width in a private block.
+ 
+ | State and event | Guard, transition and outcome |
+ | --- | --- |
+ | `Base`, visit cell | Decode and validate the cell. Move it into its reserved column before checking its key. Check membership immediately at the primary column visit, before reading another cell or changing its bounds. |
+-| `Delta`, visit cell | Decode and validate the cell. Move it into the reserved current row and check the primary key immediately. A malformed later cell cannot take precedence over a previously rejected key. |
+-| `Delta`, finish row | Append the current row through the existing private delta owner. All allocations precede transfer. Successful transfer moves its default-allocator cell vector into its stable append-only block while preserving references to its elements. |
+-| `Base` or `Delta`, BIGINT fallback | Replay exactly the admitted prefix into the same borrowed set. The current base cell can already be present in its column. The prefix count excludes it. The current delta row is local until all its cells pass. |
+-| Any active state, reject | Destroy the membership set before the current row and candidate table. Read or allocation failures publish no partial state and retain the enclosing codec's checked or exceptional outcome. |
++| `Delta`, visit cell | Decode and validate the cell. Move it into the current row's fixed slot and check the primary key immediately. A malformed later cell cannot take precedence over a previously rejected key. |
++| `Delta`, finish row | End the mutable borrow. Completed cells keep their addresses through subsequent row allocations. |
++| `Base` or `Delta`, BIGINT fallback | Replay exactly the admitted prefix into the same borrowed set. The prefix count excludes the current base cell or delta row. |
++| Any active state, reject | Destroy the membership set before the candidate table. Read or allocation failures publish no partial state and retain the enclosing codec's checked or exceptional outcome. |
+ | `Base` or `Delta`, finish table | Destroy the set before moving the validated table to its catalog. Return the existing owning catalog only after all tables and trailing bytes are checked. |
+ 
+ **CAT-KEY-1.** Each borrowed cell is live and immutable until the set is destroyed.
+-Reserve prevents reallocation of a partially populated base column or current
+-delta row. Decoding never clones or exposes the delta directory. A block append
+-can extend the directory and fill a private tail, while completed rows stay in
+-their existing blocks. If a later append fails while allocating, the current row
+-still owns its cell vector through cleanup. This uses the private decoder's
+-exclusive append-only state and the default allocator's ownership transfer,
+-with no request for a stable borrow from a general `DeltaRows` caller.
++Reserve prevents reallocation of a partially populated base column. Decoding
++never clones or exposes the delta directory. A block append can extend the
++directory and fill a private tail, while accepted keys stay in their existing
++fixed-width slots. This uses the private decoder's exclusive append-only
++state and the [delta storage model](delta-row-ownership.md).
+ 
+ **CAT-KEY-2.** The same variant hash and value equality check the same admitted
+ keys in the same order. Replay consumes only the checked prefix and leaves the
+diff --git a/docs/spec/models/delta-row-ownership.md b/docs/spec/models/delta-row-ownership.md
+index b890b02..57d61ae 100644
+--- a/docs/spec/models/delta-row-ownership.md
++++ b/docs/spec/models/delta-row-ownership.md
+@@ -5,13 +5,23 @@
+ - Decision: [ADR 0018](../../adr/0018-shared-delta-row-blocks.md)
+ - Composition: [engine and concurrency](engine-concurrency.md), [private row mutations](borrowed-select-input.md), [transaction append](transaction-append.md), [fixed-width commit integration](fixed-width-commit-integration.md), [snapshot v2](../storage-v2.md)
+ 
+-Each table's delta owns a shared directory of logical row blocks. A block
+-contains space for 64 rows. The directory records the logical
+-row count. Empty deltas can omit the directory. Active rows occupy a dense
+-prefix, so dividing a row ordinal by the block width locates its block and
+-the remainder locates its row within the block. Block and directory boundaries
+-are memory ownership details. The catalog encoder sees the same logical row
+-sequence, types and extent as the earlier contiguous representation.
++Each table's delta owns a shared directory of logical row blocks. The directory
++records the logical row count and common positive row width. An empty delta
++can omit the directory. Each block owns one array of contiguous `Value` cells
++in row order. Narrow rows use 64 slots. Wider rows use the largest power of
++two up to 64 that fits 512 cells, with one slot for rows wider than 512 cells.
++Active rows occupy a dense prefix. The block shift and slot mask locate a row
++in constant time, and the slot and width bound its span within the block.
++Unused cells are initialized NULL and inaccessible through logical rows.
++At most one block is partial. Block layout is private to memory. Catalog
++encoding consumes the existing row sequence, type tags and logical extent.
++
++The initial state is empty, with either no directory or a reserved directory
++of known width. In memory, file and parallel modes the same layout and ownership
++rules apply. A table's admitted schema fixes its width until the delta is
++replaced. An append with zero-width or inconsistent rows is a private caller
++contract error, checked before existing rows or detached input are touched.
++Indexing outside the logical row count is a caller precondition violation.
+ 
+ Published catalog owners expose immutable tables. A private candidate can
+ acquire a shared directory by copying its table. Only its serialized owner
+@@ -26,14 +36,18 @@ when their rows hold TEXT or other owning values.
+ | --- | --- |
+ | published → private candidate | Copy the table, freeze and share its directory. Retain the published owner according to the transaction snapshot contract. |
+ | owner → borrowed read | Borrow the live owner's logical range or one row in bounds. Resolve ordinals in constant time. Release row and range borrows before mutating that owner. |
+-| private candidate → detached row | For an in-bounds edit, prepare any needed private directory and block. Publish the detached storage within the candidate only after allocation and copying succeed. Return the private row for the synchronous edit. |
+-| private candidate → extended delta | Admit the resulting row count and prepare any required private directory, partial tail copy, and additional blocks. Once preparation succeeds, move the detached rows into their slots, then increase the logical count. Append consumes row values on success. Logical rows and detached input remain intact if preparation fails. |
++| private candidate → detached row | For an in-bounds edit, prepare any needed private directory and block. Publish the detached storage within the candidate only after allocation and copying succeed. Return a mutable cell span for the synchronous edit. |
++| private candidate → extended delta | Admit the resulting row count and prepare any required private directory, partial tail copy, and additional blocks. Once preparation succeeds, move the detached cells into their slots, then increase the logical count. Append consumes row values on success. Logical rows and detached input remain intact if preparation fails. |
++| decode-local delta → filling row | The decoder has admitted the width, extent and row count. Prepare and attach a block if needed, expose the next initialized slot, then fill it in schema order. Cells stay at fixed addresses through subsequent decoder appends. |
++| filling row → decode-local delta or rejected catalog | Validate each cell and check its key at the original position in decode order. On any failure discard the private catalog. Accept the completed catalog only after all cells, keys and input bounds have passed. |
+ | private candidate → replaced delta | Construct the replacement from detached rows, then move its ownership into place. A clear releases the candidate's directory. Earlier owners keep their rows. |
+ | private candidate → published | Existing statement and commit checks publish one immutable table owner. Clear transient mutation borrows before handing off that owner. |
+ 
+-A serialized private owner cannot be copied or otherwise accessed while
+-it holds a mutable row reference. Different owners can share a directory
+-or block concurrently while it is immutable. A fresh directory is editable.
++A serialized private owner cannot be copied, moved or edited again while it
++holds a mutable row span. While filling a row, the decoder may synchronously
++read the admitted prefix to replay primary keys. The prefix excludes the row
++being filled. Different owners can share an immutable directory or block
++concurrently. A fresh directory is editable.
+ When a frozen directory is detached, every inherited slot in the new directory
+ is marked read-only. An edit of an inherited slot requires a block copy. Slots
+ with newly allocated or copied blocks permit private row mutation until sharing
+@@ -56,14 +70,22 @@ allocation failure. The engine prepares the written-table entry before
+ appending. It removes an entry newly installed for this statement if append
+ throws. Successful append changes the encoded extent and clears stale point
+ metadata after the no-throw row moves. A reservation changes only unobservable
+-private directory capacity and does not create row blocks. Capacity grows
++private directory capacity and does not create row blocks. A block has up to
++512 cells or one wide row, so reserving a directory for a wide schema does
++not preallocate a block of 64 wide rows. An ordinary append prepares all
++required blocks and any detached tail before moving input cells. Cell moves
++and the final row count update do not allocate. The decoder owns its table
++exclusively. Key validation may borrow from its fixed-address cells until
++that table finishes decoding. A failing decode unwinds those borrows before
++destroying the table. Allocations can fail under the enclosing resource
++contract. No operation waits for a block owner to release a reference. Capacity grows
+ geometrically where needed, so steady appends do not recopy the directory
+ after every block. Blocks have no disk addresses or serialized fields. Fault
+ ordering, catalog generation, statement diagnostics and the single commit
+ authority retain the enclosing contracts.
+ 
+-Verify dense logical ordering across block edges, ownership sharing of
+-untouched rows, selective row detachment, append to a shared partial tail,
++Verify dense logical ordering across narrow and wide block edges, ownership
++sharing of untouched rows, selective row detachment, append to a shared partial tail,
+ permanent freezing after a copy drops ownership, and lifetime after a candidate
+ drops or replaces its directory. Use production entry points for pinned readers,
+ read-your-writes, failed statements, staged appends, consolidated base and delta,
+diff --git a/src/catalog/catalog_codec.cpp b/src/catalog/catalog_codec.cpp
+index a89edf8..c27be28 100644
+--- a/src/catalog/catalog_codec.cpp
++++ b/src/catalog/catalog_codec.cpp
+@@ -315,7 +315,7 @@ class PrimaryKeys {
+             keys_.insert(value);
+         }
+         for (std::size_t row = 0; row < prefix_size_ - base_prefix; ++row) {
+-            keys_.insert(table.delta[row].values[column]);
++            keys_.insert(table.delta[row][column]);
+         }
+     }
+ 
+@@ -347,8 +347,7 @@ void decode_table_rows(Reader& reader, Table& table, std::optional<std::size_t>
+     if (row_bytes == 0) {
+         fail("invalid minimum catalog row width");
+     }
+-    // The private table and current row outlive every reference in the key set.
+-    Row record;
++    // The private table outlives every reference in the key set.
+     PrimaryKeys keys(table, primary);
+     const auto base_rows = reader.integer(8);
+     if (base_rows > kMaxRows || (base_rows != 0 && table.storage == StorageMode::row)) {
+@@ -392,20 +391,18 @@ void decode_table_rows(Reader& reader, Table& table, std::optional<std::size_t>
+         fail("truncated delta records");
+     }
+     const auto row_begin = reader.position();
+-    table.delta.reserve(static_cast<std::size_t>(delta_rows));
++    const auto width = table.columns.size();
++    table.delta.reserve(static_cast<std::size_t>(delta_rows), width);
+     for (std::size_t row = 0; row < delta_rows; ++row) {
+-        record.values.clear();
+-        record.values.reserve(table.columns.size());
+-        for (std::size_t column = 0; column < table.columns.size(); ++column) {
++        const auto cells = table.delta.append_empty_row(width);
++        for (std::size_t column = 0; column < width; ++column) {
+             auto value = reader.value();
+             check_value(value, table.columns[column]);
+-            record.values.push_back(std::move(value));
++            cells[column] = std::move(value);
+             if (primary && *primary == column) {
+-                keys.check(record.values.back(), table);
++                keys.check(cells[column], table);
+             }
+         }
+-        // Append prepares all allocations before transferring the cell vector into its stable block.
+-        table.delta.append(std::span{&record, 1});
+     }
+     if (keys.ordered()) {
+         table.fixed_point_layout = point_layout(table, primary, row_begin);
+@@ -465,16 +462,16 @@ template <bool Emit>
+             }
+             writer.integer(table.delta.size(), 8);
+             const auto row_begin = writer.size();
+-            for (const auto& row : table.delta.view()) {
+-                if (row.values.size() != table.columns.size()) {
++            for (const auto row : table.delta.view()) {
++                if (row.size() != table.columns.size()) {
+                     fail("invalid delta record dimensions");
+                 }
+-                for (std::size_t index = 0; index < row.values.size(); ++index) {
+-                    check_value(row.values[index], table.columns[index]);
++                for (std::size_t index = 0; index < row.size(); ++index) {
++                    check_value(row[index], table.columns[index]);
+                     if (primary && *primary == index) {
+-                        keys.check(row.values[index], table);
++                        keys.check(row[index], table);
+                     }
+-                    writer.value(row.values[index]);
++                    writer.value(row[index]);
+                 }
+             }
+             if (!layouts.empty()) {
+diff --git a/src/catalog/offline_catalog_import.cpp b/src/catalog/offline_catalog_import.cpp
+index 6643374..5d7d036 100644
+--- a/src/catalog/offline_catalog_import.cpp
++++ b/src/catalog/offline_catalog_import.cpp
+@@ -287,13 +287,12 @@ class SourceRows {
+     }
+ 
+     [[nodiscard]] const Value& cell(std::size_t row, std::size_t column) const noexcept {
+-        return row < base_rows_ ? table_.base->columns[column][row]
+-                                : table_.delta[row - base_rows_].values[column];
++        return row < base_rows_ ? table_.base->columns[column][row] : table_.delta[row - base_rows_][column];
+     }
+ 
+     [[nodiscard]] std::span<const Value> values(std::size_t row) {
+         if (row >= base_rows_) {
+-            return table_.delta[row - base_rows_].values;
++            return table_.delta[row - base_rows_];
+         }
+         base_values_.clear();
+         for (const auto& column : table_.base->columns) {
+diff --git a/src/catalog/paged_catalog.cpp b/src/catalog/paged_catalog.cpp
+index 50f416e..a83d10f 100644
+--- a/src/catalog/paged_catalog.cpp
++++ b/src/catalog/paged_catalog.cpp
+@@ -168,8 +168,8 @@ Result<std::optional<EncodedPagedCatalog>> encode_paged_catalog(const CatalogSta
+         }
+         std::size_t record_pages = 1;
+         bool page_has_rows = false;
+-        for (const auto& row : table.delta.view()) {
+-            const auto encoded = encode_row_record(row.values, table.columns, kPageBytes);
++        for (const auto row : table.delta.view()) {
++            const auto encoded = encode_row_record(row, table.columns, kPageBytes);
+             if (!encoded) {
+                 if (encoded.error().code == ErrorCode::limit) {
+                     return std::nullopt;
+@@ -194,7 +194,7 @@ Result<std::optional<EncodedPagedCatalog>> encode_paged_catalog(const CatalogSta
+                 return std::unexpected(slot.error());
+             }
+             page_has_rows = true;
+-            const auto key = paged_bigint_key(std::get<std::int64_t>(row.values[*primary]));
++            const auto key = paged_bigint_key(std::get<std::int64_t>(row[*primary]));
+             const auto locator = pack_paged_row_locator(record_pages + 1, *slot);
+             if (!locator) {
+                 return std::unexpected(locator.error());
+@@ -267,7 +267,7 @@ Result<CatalogState> decode_paged_catalog(std::span<const std::byte> payload) {
+         if (leaf->size() != descriptor->rows || leaf->next_page() != 0) {
+             return std::unexpected(Error{ErrorCode::corruption, "invalid paged catalog leaf count or link"});
+         }
+-        table.delta.reserve(descriptor->rows);
++        table.delta.reserve(descriptor->rows, table.columns.size());
+         std::optional<RowRecordPageView> previous_page;
+         for (auto page = kFirstRecordPage; page < descriptor->root; ++page) {
+             const auto records =
+diff --git a/src/catalog/paged_row_replacements.cpp b/src/catalog/paged_row_replacements.cpp
+index 1e538fe..7179f92 100644
+--- a/src/catalog/paged_row_replacements.cpp
++++ b/src/catalog/paged_row_replacements.cpp
+@@ -64,21 +64,20 @@ plan_paged_row_replacements(const storage::SnapshotFile& file, const CatalogStat
+     std::array<std::size_t, kMaxChangedRows> edits{};
+     std::size_t edit_count = 0;
+     for (std::size_t ordinal = 0; ordinal < before.delta.size(); ++ordinal) {
+-        const auto& previous = before.delta[ordinal];
+-        const auto& replacement = after.delta[ordinal];
+-        if (&previous == &replacement) {
++        const auto previous = before.delta[ordinal];
++        const auto replacement = after.delta[ordinal];
++        if (previous.data() == replacement.data()) {
+             continue;
+         }
+-        if (previous.values.size() != before.columns.size() ||
+-            replacement.values.size() != before.columns.size()) {
++        if (previous.size() != before.columns.size() || replacement.size() != before.columns.size()) {
+             return std::nullopt;
+         }
+-        const auto* previous_key = std::get_if<std::int64_t>(&previous.values[key_column]);
+-        const auto* replacement_key = std::get_if<std::int64_t>(&replacement.values[key_column]);
++        const auto* previous_key = std::get_if<std::int64_t>(&previous[key_column]);
++        const auto* replacement_key = std::get_if<std::int64_t>(&replacement[key_column]);
+         if (!previous_key || !replacement_key || *previous_key != *replacement_key) {
+             return std::nullopt;
+         }
+-        if (!std::ranges::equal(previous.values, replacement.values, same_stored_value)) {
++        if (!std::ranges::equal(previous, replacement, same_stored_value)) {
+             if (edit_count == edits.size()) {
+                 return std::nullopt;
+             }
+@@ -130,8 +129,8 @@ plan_paged_row_replacements(const storage::SnapshotFile& file, const CatalogStat
+         }
+ 
+         for (const auto ordinal : std::span(edits).first(edit_count)) {
+-            const auto& previous = before.delta[ordinal];
+-            const auto token = paged_bigint_key(std::get<std::int64_t>(previous.values[key_column]));
++            const auto previous = before.delta[ordinal];
++            const auto token = paged_bigint_key(std::get<std::int64_t>(previous[key_column]));
+             const auto locator = leaf->find(token);
+             if (!locator) {
+                 return std::unexpected(Error{ErrorCode::corruption, "missing paged row replacement key"});
+@@ -157,7 +156,7 @@ plan_paged_row_replacements(const storage::SnapshotFile& file, const CatalogStat
+                     return std::unexpected(records.error());
+                 }
+                 const auto record = records->find(slot);
+-                const auto expected = encode_row_record(previous.values, before.columns, kPageBytes);
++                const auto expected = encode_row_record(previous, before.columns, kPageBytes);
+                 if (!expected) {
+                     return std::unexpected(expected.error());
+                 }
+@@ -167,8 +166,7 @@ plan_paged_row_replacements(const storage::SnapshotFile& file, const CatalogStat
+                 }
+                 stored_size = record->size();
+             }
+-            const auto replacement =
+-                encode_row_record(after.delta[ordinal].values, before.columns, kPageBytes);
++            const auto replacement = encode_row_record(after.delta[ordinal], before.columns, kPageBytes);
+             if (!replacement) {
+                 if (replacement.error().code == ErrorCode::limit) {
+                     return std::nullopt;
+diff --git a/src/core/database.cpp b/src/core/database.cpp
+index 6cebcf5..bb86ef3 100644
+--- a/src/core/database.cpp
++++ b/src/core/database.cpp
+@@ -402,7 +402,7 @@ constexpr std::size_t kMaximumPointEdits = 16;
+     auto& delta = candidate->tables.find(found->first)->second.delta;
+     const auto [entry, inserted] = transaction.written_tables.insert(found->first);
+     try {
+-        std::get<std::int64_t>(delta.mutable_at(point.row).values[point.column]) = point.after;
++        std::get<std::int64_t>(delta.mutable_at(point.row)[point.column]) = point.after;
+     } catch (...) {
+         if (inserted) {
+             transaction.written_tables.erase(entry);
+@@ -693,8 +693,8 @@ detail::acquire_executor(detail::DatabaseState& database) {
+                 }
+             }
+             // Each job writes its own column while sharing immutable source rows.
+-            for (const auto& row : table.delta.view()) {
+-                copy_cell(row.values[column]);
++            for (const auto cells : table.delta.view()) {
++                copy_cell(cells[column]);
+             }
+         }
+ 
+@@ -714,7 +714,7 @@ detail::acquire_executor(detail::DatabaseState& database) {
+                 copy_cell(index, table.base->columns[column][index]);
+             }
+             for (std::size_t index = std::max(range.begin, base_rows); index < range.end; ++index) {
+-                copy_cell(index, table.delta[index - base_rows].values[column]);
++                copy_cell(index, table.delta[index - base_rows][column]);
+             }
+         }
+ 
+diff --git a/src/core/delta_rows.hpp b/src/core/delta_rows.hpp
+index d2ab400..8c62bfe 100644
+--- a/src/core/delta_rows.hpp
++++ b/src/core/delta_rows.hpp
+@@ -3,8 +3,8 @@
+ #include "glifistore/types.hpp"
+ 
+ #include <algorithm>
+-#include <array>
+ #include <atomic>
++#include <bit>
+ #include <cassert>
+ #include <cstddef>
+ #include <limits>
+@@ -55,12 +55,14 @@ class DeltaRows {
+         return size() == 0;
+     }
+ 
+-    [[nodiscard]] const Row& operator[](std::size_t index) const noexcept {
++    [[nodiscard]] std::span<const Value> operator[](std::size_t index) const noexcept {
+         assert(index < size());
+-        return directory_->slots[index / kRowsPerBlock].block->rows[index % kRowsPerBlock];
++        const auto& layout = directory_->layout;
++        const auto& cells = directory_->slots[layout.block(index)].block->cells;
++        return std::span<const Value>{cells}.subspan(layout.offset(index), layout.width);
+     }
+ 
+-    [[nodiscard]] const Row& back() const noexcept {
++    [[nodiscard]] std::span<const Value> back() const noexcept {
+         assert(!empty());
+         return (*this)[size() - 1];
+     }
+@@ -68,33 +70,35 @@ class DeltaRows {
+     /// A row or range borrow ends before the owner is edited or moved.
+     [[nodiscard]] auto view() const& noexcept {
+         return std::views::iota(std::size_t{0}, size()) |
+-               std::views::transform([this](std::size_t index) -> const Row& { return (*this)[index]; });
++               std::views::transform([this](std::size_t index) { return (*this)[index]; });
+     }
+ 
+     auto view() const&& = delete;
+ 
+-    /// The returned reference is private to this owner and cannot outlive its next operation.
+-    [[nodiscard]] Row& mutable_at(std::size_t index) {
++    /// The returned cells are private to this owner and cannot outlive its next edit or transfer.
++    [[nodiscard]] std::span<Value> mutable_at(std::size_t index) {
+         assert(index < size());
+-        auto detached = detach_directory(block_count(size()));
++        const auto layout = directory_->layout;
++        auto detached = detach_directory(layout, layout.block_count(size()));
+         auto& target = detached ? *detached : *directory_;
+-        auto& slot = target.slots[index / kRowsPerBlock];
++        auto& slot = target.slots[layout.block(index)];
+         if (!slot.editable) {
+             slot = {std::make_shared<Block>(*slot.block), true};
+         }
+         if (detached) {
+             directory_ = std::move(detached);
+         }
+-        return slot.block->rows[index % kRowsPerBlock];
++        return target.writable_row(index);
+     }
+ 
+-    /// Reserve directory entries only. Row blocks are allocated when populated.
+-    void reserve(std::size_t rows) {
+-        const auto required = block_count(rows);
++    /// Reserve directory entries only. Cell blocks are allocated when populated.
++    void reserve(std::size_t rows, std::size_t width) {
++        const auto layout = layout_for(width);
++        const auto required = layout.block_count(rows);
+         if (required == 0 || (directory_ && required <= directory_->slots.capacity())) {
+             return;
+         }
+-        if (auto detached = detach_directory(required)) {
++        if (auto detached = detach_directory(layout, required)) {
+             directory_ = std::move(detached);
+         } else {
+             directory_->slots.reserve(required);
+@@ -105,55 +109,30 @@ class DeltaRows {
+         append(std::span<Row>(&row, 1));
+     }
+ 
+-    /// Consume detached rows only after successful allocation and block preparation.
++    /// Consume detached row values only after successful allocation and block preparation.
+     void append(std::span<Row> rows) {
+         if (rows.empty()) {
+             return;
+         }
+-        const auto old_size = size();
+-        if (rows.size() > std::numeric_limits<std::size_t>::max() - old_size) {
+-            throw std::length_error("delta row count overflow");
+-        }
+-        const auto new_size = old_size + rows.size();
+-        const auto required = block_count(new_size);
+-        auto detached = detach_directory(required);
+-        auto& target = detached ? *detached : *directory_;
+-
+-        std::shared_ptr<Block> tail;
+-        if (old_size % kRowsPerBlock != 0 && !target.slots.back().editable) {
+-            tail = std::make_shared<Block>(*target.slots.back().block);
+-        }
+-        const auto additional = required - target.slots.size();
+-        std::vector<Slot> pending;
+-        pending.reserve(additional);
+-        for (std::size_t index = 0; index < additional; ++index) {
+-            pending.push_back({std::make_shared<Block>(), true});
++        const auto layout = layout_for(rows.front().values.size());
++        if (!std::ranges::all_of(rows,
++                                 [layout](const Row& row) { return row.values.size() == layout.width; })) {
++            throw std::invalid_argument("inconsistent delta row width");
+         }
+-        const auto capacity = target.slots.capacity();
+-        if (required > capacity) {
+-            const auto growth = std::min(capacity, target.slots.max_size() - capacity);
+-            target.slots.reserve(std::max(required, capacity + growth));
++        auto& target = prepare_append(rows.size(), layout);
++        auto ordinal = target.size;
++        for (auto& row : rows) {
++            std::ranges::move(row.values, target.writable_row(ordinal++).begin());
++            row.values.clear();
+         }
++        target.size = ordinal;
++    }
+ 
+-        // All allocation is complete. These moves keep the accepted prefix intact.
+-        static_assert(std::is_nothrow_move_constructible_v<Slot>);
+-        static_assert(std::is_nothrow_move_assignable_v<Slot>);
+-        static_assert(std::is_nothrow_move_assignable_v<Row>);
+-        if (tail) {
+-            target.slots.back() = {std::move(tail), true};
+-        }
+-        for (auto& slot : pending) {
+-            target.slots.push_back(std::move(slot));
+-        }
+-        for (std::size_t index = 0; index < rows.size(); ++index) {
+-            const auto ordinal = old_size + index;
+-            auto& block = *target.slots[ordinal / kRowsPerBlock].block;
+-            block.rows[ordinal % kRowsPerBlock] = std::move(rows[index]);
+-        }
+-        target.size = new_size;
+-        if (detached) {
+-            directory_ = std::move(detached);
+-        }
++    /// A private decoder fills this slot in schema order and discards the table on failure.
++    /// Cell addresses stay valid across decoder appends while the table remains exclusively owned.
++    [[nodiscard]] std::span<Value> append_empty_row(std::size_t width) {
++        auto& target = prepare_append(1, layout_for(width));
++        return target.writable_row(target.size++);
+     }
+ 
+     void clear() noexcept {
+@@ -161,8 +140,35 @@ class DeltaRows {
+     }
+ 
+   private:
++    struct Layout {
++        std::size_t width;
++        int shift;
++
++        [[nodiscard]] std::size_t rows() const noexcept {
++            return std::size_t{1} << shift;
++        }
++
++        [[nodiscard]] std::size_t block(std::size_t ordinal) const noexcept {
++            return ordinal >> shift;
++        }
++
++        [[nodiscard]] std::size_t slot(std::size_t ordinal) const noexcept {
++            return ordinal & (rows() - 1);
++        }
++
++        [[nodiscard]] std::size_t offset(std::size_t ordinal) const noexcept {
++            return slot(ordinal) * width;
++        }
++
++        [[nodiscard]] std::size_t block_count(std::size_t count) const noexcept {
++            return block(count) + (slot(count) != 0 ? 1U : 0U);
++        }
++    };
++
+     struct Block {
+-        std::array<Row, kRowsPerBlock> rows;
++        explicit Block(Layout layout) : cells(layout.rows() * layout.width) {}
++
++        std::vector<Value> cells;
+     };
+ 
+     struct Slot {
+@@ -171,20 +177,38 @@ class DeltaRows {
+     };
+ 
+     struct Directory {
++        explicit Directory(Layout geometry) noexcept : layout(geometry) {}
++
++        [[nodiscard]] std::span<Value> writable_row(std::size_t ordinal) noexcept {
++            auto& slot = slots[layout.block(ordinal)];
++            assert(slot.editable);
++            return std::span{slot.block->cells}.subspan(layout.offset(ordinal), layout.width);
++        }
++
++        const Layout layout;
+         std::vector<Slot> slots;
+         std::size_t size = 0;
+         std::atomic<bool> frozen{false};
+     };
+ 
+-    [[nodiscard]] static constexpr std::size_t block_count(std::size_t rows) noexcept {
+-        return rows / kRowsPerBlock + (rows % kRowsPerBlock != 0 ? 1U : 0U);
++    [[nodiscard]] Layout layout_for(std::size_t width) const {
++        if (width == 0 || (directory_ && directory_->layout.width != width)) {
++            throw std::invalid_argument("invalid delta row width");
++        }
++        if (directory_) {
++            return directory_->layout;
++        }
++        constexpr std::size_t kMaxCellsPerBlock = 512;
++        // Either rows * width fits the cell allowance or the block contains one wide row.
++        const auto rows = std::clamp(kMaxCellsPerBlock / width, std::size_t{1}, kRowsPerBlock);
++        return {width, std::countr_zero(std::bit_floor(rows))};
+     }
+ 
+-    [[nodiscard]] std::shared_ptr<Directory> detach_directory(std::size_t required) const {
++    [[nodiscard]] std::shared_ptr<Directory> detach_directory(Layout layout, std::size_t required) const {
+         if (directory_ && !directory_->frozen.load(std::memory_order_relaxed)) {
+             return {};
+         }
+-        auto detached = std::make_shared<Directory>();
++        auto detached = std::make_shared<Directory>(layout);
+         detached->slots.reserve(required);
+         if (directory_) {
+             detached->size = directory_->size;
+@@ -195,6 +219,47 @@ class DeltaRows {
+         return detached;
+     }
+ 
++    [[nodiscard]] Directory& prepare_append(std::size_t count, Layout layout) {
++        const auto old_size = size();
++        if (count > std::numeric_limits<std::size_t>::max() - old_size) {
++            throw std::length_error("delta row count overflow");
++        }
++        const auto required = layout.block_count(old_size + count);
++        auto detached = detach_directory(layout, required);
++        auto& target = detached ? *detached : *directory_;
++
++        std::shared_ptr<Block> tail;
++        if (layout.slot(old_size) != 0 && !target.slots.back().editable) {
++            tail = std::make_shared<Block>(*target.slots.back().block);
++        }
++        const auto additional = required - target.slots.size();
++        std::vector<Slot> pending;
++        pending.reserve(additional);
++        for (std::size_t index = 0; index < additional; ++index) {
++            pending.push_back({std::make_shared<Block>(layout), true});
++        }
++        const auto capacity = target.slots.capacity();
++        if (required > capacity) {
++            const auto growth = std::min(capacity, target.slots.max_size() - capacity);
++            target.slots.reserve(std::max(required, capacity + growth));
++        }
++
++        // The caller can now populate fresh slots without allocating or moving existing cells.
++        static_assert(std::is_nothrow_move_constructible_v<Slot>);
++        static_assert(std::is_nothrow_move_assignable_v<Slot>);
++        static_assert(std::is_nothrow_move_assignable_v<Value>);
++        if (tail) {
++            target.slots.back() = {std::move(tail), true};
++        }
++        for (auto& slot : pending) {
++            target.slots.push_back(std::move(slot));
++        }
++        if (detached) {
++            directory_ = std::move(detached);
++        }
++        return target;
++    }
++
+     std::shared_ptr<Directory> directory_;
+ };
+ 
+diff --git a/src/execution/executor.cpp b/src/execution/executor.cpp
+index 34aa698..48d1bf8 100644
+--- a/src/execution/executor.cpp
++++ b/src/execution/executor.cpp
+@@ -315,8 +315,8 @@ struct InputRows {
+         return delta ? delta->size() : materialized.size();
+     }
+ 
+-    [[nodiscard]] const Row& delta_row(std::size_t ordinal) const noexcept {
+-        return delta ? (*delta)[ordinal] : materialized[ordinal];
++    [[nodiscard]] std::span<const Value> delta_row(std::size_t ordinal) const noexcept {
++        return delta ? (*delta)[ordinal] : std::span<const Value>{materialized[ordinal].values};
+     }
+ 
+     [[nodiscard]] const Value& value(std::size_t row, std::size_t column) const noexcept {
+@@ -325,7 +325,7 @@ struct InputRows {
+             assert(base != nullptr);
+             return base->columns[column][row];
+         }
+-        return delta_row(row - base_rows).values[column];
++        return delta_row(row - base_rows)[column];
+     }
+ };
+ 
+@@ -445,7 +445,7 @@ std::size_t count_matching_rows(const InputRows& input, std::size_t column, Work
+     const auto end = std::max(rows.end, base_rows) - base_rows;
+     if (input.delta) {
+         for (auto row = begin; row < end; ++row) {
+-            count += matches((*input.delta)[row].values[column]);
++            count += matches((*input.delta)[row][column]);
+         }
+     } else {
+         for (const auto& row : input.materialized.subspan(begin, end - begin)) {
+@@ -886,7 +886,7 @@ void validate_rows(const Table& table, const InputRows& rows) {
+     std::unordered_set<Value> keys;
+     for (std::size_t row = 0; row < *row_count; ++row) {
+         const auto row_width =
+-            row < base_rows ? rows.base->columns.size() : rows.delta_row(row - base_rows).values.size();
++            row < base_rows ? rows.base->columns.size() : rows.delta_row(row - base_rows).size();
+         if (row_width != width) {
+             fail("record width mismatch", ErrorCode::corruption);
+         }
+@@ -1088,7 +1088,8 @@ void copy_base_row(Row& row, const ColumnSegment& base, std::size_t index) {
+                 if (index < base.row_count) {
+                     copy_base_row(rows[index], base, index);
+                 } else {
+-                    rows[index] = table.delta[index - base.row_count];
++                    const auto cells = table.delta[index - base.row_count];
++                    rows[index].values.assign(cells.begin(), cells.end());
+                 }
+             }
+         };
+@@ -1654,9 +1655,10 @@ QueryResult update(const sql::Update& statement, Table& table, std::span<const V
+                 }
+                 prepared.push_back(std::move(value));
+             }
+-            auto& row = has_base ? materialized[ordinal] : table.delta.mutable_at(ordinal);
++            const auto cells =
++                has_base ? std::span<Value>{materialized[ordinal].values} : table.delta.mutable_at(ordinal);
+             for (std::size_t index = 0; index < indices.size(); ++index) {
+-                row.values[indices[index]] = std::move(prepared[index]);
++                cells[indices[index]] = std::move(prepared[index]);
+             }
+             ++result.affected_rows;
+         }
+@@ -1698,15 +1700,16 @@ QueryResult erase(const sql::Delete& statement, Table& table, std::span<const Va
+     }
+ 
+     DeltaRows remaining;
+-    remaining.reserve(first_deleted);
++    remaining.reserve(first_deleted, table.columns.size());
+     const auto append_survivor = [&](std::size_t ordinal) {
++        Row row;
+         if (ordinal < base_rows) {
+-            Row row;
+             copy_base_row(row, *input.base, ordinal);
+-            remaining.push_back(std::move(row));
+         } else {
+-            remaining.push_back(input.delta_row(ordinal - base_rows));
++            const auto cells = input.delta_row(ordinal - base_rows);
++            row.values.assign(cells.begin(), cells.end());
+         }
++        remaining.push_back(std::move(row));
+     };
+     for (std::size_t ordinal = 0; ordinal < first_deleted; ++ordinal) {
+         append_survivor(ordinal);
+@@ -1733,8 +1736,8 @@ std::vector<Row> materialize(const Table& table) {
+             copy_base_row(rows.emplace_back(), *table.base, index);
+         }
+     }
+-    for (const auto& row : table.delta.view()) {
+-        rows.push_back(row);
++    for (const auto cells : table.delta.view()) {
++        rows.emplace_back().values.assign(cells.begin(), cells.end());
+     }
+     return rows;
+ }
+@@ -1788,8 +1791,8 @@ prepare_fixed_point(const Table& table, const sql::Update& statement, std::span<
+         return std::nullopt;
+     }
+ 
+-    const auto primary_value = [ordinal = layout->primary](const Row& row) {
+-        return std::get<std::int64_t>(row.values[ordinal]);
++    const auto primary_value = [ordinal = layout->primary](std::span<const Value> cells) {
++        return std::get<std::int64_t>(cells[ordinal]);
+     };
+     const auto rows = table.delta.view();
+     const auto match = std::ranges::lower_bound(rows, *key, {}, primary_value);
+@@ -1834,7 +1837,7 @@ prepare_fixed_point(const Table& table, const sql::Update& statement, std::span<
+             fail("SQL parameter count mismatch");
+         }
+         return FixedPointMutation{ordinal, column_index, *offset,
+-                                  std::get<std::int64_t>((*match).values[column_index]),
++                                  std::get<std::int64_t>((*match)[column_index]),
+                                   std::get<std::int64_t>(updated)};
+     } catch (const ExecutionFailure& failure) {
+         return std::unexpected(failure.error);
+@@ -1858,8 +1861,8 @@ prepare_catalog_append(const Table& table, const sql::Insert& statement, std::sp
+ 
+     const auto key_index = static_cast<std::size_t>(primary - table.columns.begin());
+     std::optional<std::int64_t> previous;
+-    const auto extends_order = [key_index, &previous](const Row& row) {
+-        const auto key = std::get<std::int64_t>(row.values[key_index]);
++    const auto extends_order = [key_index, &previous](std::span<const Value> cells) {
++        const auto key = std::get<std::int64_t>(cells[key_index]);
+         if (previous && key <= *previous) {
+             return false;
+         }
+@@ -1869,7 +1872,7 @@ prepare_catalog_append(const Table& table, const sql::Insert& statement, std::sp
+     if (keyed) {
+         if (ordered_prefix) {
+             if (!table.delta.empty()) {
+-                previous = std::get<std::int64_t>(table.delta.back().values[key_index]);
++                previous = std::get<std::int64_t>(table.delta.back()[key_index]);
+             }
+         } else if (!std::ranges::all_of(table.delta.view(), extends_order)) {
+             return std::nullopt;
+@@ -1885,7 +1888,7 @@ prepare_catalog_append(const Table& table, const sql::Insert& statement, std::sp
+         rows.reserve(statement.rows.size());
+         evaluate_insert_rows(statement, table, parameters, parameter_count,
+                              [&rows](Row&& row) { rows.push_back(std::move(row)); });
+-        if (keyed && !std::ranges::all_of(rows, extends_order)) {
++        if (keyed && !std::ranges::all_of(rows, extends_order, &Row::values)) {
+             return std::nullopt;
+         }
+         if (parameter_count != parameters.size()) {
+diff --git a/tests/catalog_tests.cpp b/tests/catalog_tests.cpp
+index e4f6439..1192ebb 100644
+--- a/tests/catalog_tests.cpp
++++ b/tests/catalog_tests.cpp
+@@ -186,16 +186,16 @@ void golden_catalog_bytes_and_segment_bounds() {
+ void malformed_state() {
+     using namespace glifistore;
+     auto state = sample();
+-    state.tables.at("sample").delta.mutable_at(0).values[0] = std::int64_t{1};
++    state.tables.at("sample").delta.mutable_at(0)[0] = std::int64_t{1};
+     require(!detail::encode_catalog(state), "duplicate PRIMARY KEY encoded");
+     state = sample();
+-    state.tables.at("sample").delta.mutable_at(0).values[0] = std::monostate{};
++    state.tables.at("sample").delta.mutable_at(0)[0] = std::monostate{};
+     require(!detail::encode_catalog(state), "NULL PRIMARY KEY encoded");
+     state = sample();
+-    state.tables.at("sample").delta.mutable_at(0).values[2] = std::numeric_limits<double>::infinity();
++    state.tables.at("sample").delta.mutable_at(0)[2] = std::numeric_limits<double>::infinity();
+     require(!detail::encode_catalog(state), "infinite DOUBLE encoded");
+     state = sample();
+-    state.tables.at("sample").delta.mutable_at(0).values[1] = std::string(101, 'a');
++    state.tables.at("sample").delta.mutable_at(0)[1] = std::string(101, 'a');
+     require(!detail::encode_catalog(state), "VARCHAR constraint ignored by codec");
+     state = sample();
+     state.tables.at("sample").columns[1].name = state.tables.at("sample").columns[0].name;
+@@ -233,9 +233,9 @@ void count_only_validation() {
+         require(reserved && *reserved == *ordinary,
+                 "exact, undersized and oversized hints preserve canonical bytes");
+     }
+-    mixed.tables.at("sample").delta.mutable_at(0).values[2] = std::numeric_limits<double>::infinity();
++    mixed.tables.at("sample").delta.mutable_at(0)[2] = std::numeric_limits<double>::infinity();
+     require_rejection_parity(mixed, "non-finite persisted DOUBLE");
+-    mixed.tables.at("sample").delta.mutable_at(0).values[0] = std::int64_t{1};
++    mixed.tables.at("sample").delta.mutable_at(0)[0] = std::int64_t{1};
+     require_rejection_parity(mixed, "duplicate persisted PRIMARY KEY");
+ 
+     CatalogState keys;
+@@ -249,7 +249,7 @@ void count_only_validation() {
+     keys.tables.emplace("keys", std::move(table));
+     require(validate_catalog(keys).has_value() && encode_catalog(keys).has_value(),
+             "key membership admits distinct borrowed TEXT values");
+-    keys.tables.at("keys").delta.mutable_at(0).values[0] = std::string(256, 'a');
++    keys.tables.at("keys").delta.mutable_at(0)[0] = std::string(256, 'a');
+     require_rejection_parity(keys, "duplicate persisted PRIMARY KEY");
+ 
+     // Fixed format accounting for 64 tables with four-byte names and one one-byte column name.
+@@ -337,9 +337,9 @@ void durable_paged_catalog_codec() {
+     const auto decoded = take(decode_paged_catalog(input));
+     const auto& decoded_table = decoded.tables.at("records");
+     require(decoded.generation == 42 && decoded.paged_root == 3 && !decoded_table.fixed_point_layout &&
+-                decoded_table.delta.size() == 2 && decoded_table.delta[0].values == first.values &&
+-                decoded_table.delta[1].values == second.values &&
+-                std::bit_cast<std::uint64_t>(std::get<double>(decoded_table.delta[0].values[2])) ==
++                decoded_table.delta.size() == 2 && std::ranges::equal(decoded_table.delta[0], first.values) &&
++                std::ranges::equal(decoded_table.delta[1], second.values) &&
++                std::bit_cast<std::uint64_t>(std::get<double>(decoded_table.delta[0][2])) ==
+                     (std::uint64_t{1} << 63),
+             "decode restores the owning rows in slot order and the durable root");
+     const auto rebuilt = take(encode_paged_catalog(decoded));
+@@ -385,7 +385,7 @@ void durable_paged_catalog_codec() {
+     multiple_tables.tables.emplace("other", table);
+     require(!take(encode_paged_catalog(multiple_tables)), "multiple tables choose the ordinary format");
+     auto bulky = original;
+-    bulky.tables.at("records").delta.mutable_at(0).values[0] = std::string(page_bytes, 'x');
++    bulky.tables.at("records").delta.mutable_at(0)[0] = std::string(page_bytes, 'x');
+     require(!take(encode_paged_catalog(bulky)) && encode_catalog(bulky),
+             "an oversized inline record stays representable in the ordinary format");
+     auto wide_metadata = original;
+@@ -437,7 +437,7 @@ void multipage_paged_catalog_codec() {
+             "restore the relocated root and all decoded rows");
+     for (std::size_t index = 0; index < keys.size(); ++index) {
+         require(leaf.find(paged_bigint_key(keys[index])) == take(pack_paged_row_locator(index + 2, 1)) &&
+-                    decoded.tables.at("records").delta[index].values == table.delta[index].values,
++                    std::ranges::equal(decoded.tables.at("records").delta[index], table.delta[index]),
+                 "preserve insertion order and the exact page-local locator");
+     }
+     const auto rebuilt = take(encode_paged_catalog(decoded));
+@@ -1097,13 +1097,13 @@ void ordered_bigint_catalog_keys() {
+                 "write one corrupt primary field at its canonical offset");
+         // A later malformed cell must not preempt the duplicate at its original key visit.
+         encoded.back() = std::byte{2};
+-        table.delta.mutable_at(table.delta.size() - 1).values[1] = std::monostate{};
++        table.delta.mutable_at(table.delta.size() - 1)[1] = std::monostate{};
+         if (position < base_rows) {
+             auto changed = std::make_shared<ColumnSegment>(*table.base);
+             changed->columns[0][position] = value;
+             table.base = std::move(changed);
+         } else {
+-            table.delta.mutable_at(position - base_rows).values[0] = value;
++            table.delta.mutable_at(position - base_rows)[0] = value;
+         }
+         const auto rejected = [](const auto& result) {
+             return !result && result.error().code == ErrorCode::corruption &&
+@@ -1143,47 +1143,73 @@ void shared_delta_row_blocks() {
+     auto candidate = original;
+     const auto& before = table.delta;
+     auto& edited = candidate.tables.at("samples").delta;
+-    require(&edited[0] == &before[0] && &edited[block] == &before[block] &&
+-                &edited[count - 1] == &before[count - 1],
++    require(edited[0].data() == before[0].data() && edited[block].data() == before[block].data() &&
++                edited[count - 1].data() == before[count - 1].data(),
+             "candidate initially shares rows across all blocks");
+ 
+-    edited.mutable_at(block).values[1] = std::string{"changed"};
+-    require(&edited[0] == &before[0] && &edited[block] != &before[block] &&
+-                &edited[count - 1] == &before[count - 1],
++    edited.mutable_at(block)[1] = std::string{"changed"};
++    require(edited[0].data() == before[0].data() && edited[block].data() != before[block].data() &&
++                edited[count - 1].data() == before[count - 1].data(),
+             "indexed write detaches the affected block and keeps the other blocks shared");
+-    require(std::get<std::string>(edited[block + 1].values[1]).data() !=
+-                std::get<std::string>(before[block + 1].values[1]).data(),
++    require(std::get<std::string>(edited[block + 1][1]).data() !=
++                std::get<std::string>(before[block + 1][1]).data(),
+             "the detached block owns its TEXT values");
+ 
+     std::array<Row, 2> tail{Row{{static_cast<std::int64_t>(count), std::string{"tail"}}},
+                             Row{{static_cast<std::int64_t>(count + 1), std::string{"next block"}}}};
+     edited.append(tail);
+     require(edited.size() == count + 2 && before.size() == count &&
+-                &edited[count - 1] != &before[count - 1] && &edited[0] == &before[0] &&
+-                std::get<std::int64_t>(edited[count].values[0]) == static_cast<std::int64_t>(count) &&
+-                std::get<std::int64_t>(edited[count + 1].values[0]) == static_cast<std::int64_t>(count + 1),
++                edited[count - 1].data() != before[count - 1].data() &&
++                edited[0].data() == before[0].data() &&
++                std::get<std::int64_t>(edited[count][0]) == static_cast<std::int64_t>(count) &&
++                std::get<std::int64_t>(edited[count + 1][0]) == static_cast<std::int64_t>(count + 1),
+             "append copies the shared partial tail and crosses a block boundary in order");
+     const auto encoded = take(encode_catalog(candidate));
+     const auto reopened = take(decode_catalog(encoded));
+     require(take(encode_catalog(reopened)) == encoded && take(encode_catalog(original)) == baseline,
+             "detaching and extending preserve canonical encoding and the original catalog");
+     edited.clear();
+-    require(edited.empty() && before.size() == count &&
+-                std::get<std::string>(before[block].values[1]) == body,
++    require(edited.empty() && before.size() == count && std::get<std::string>(before[block][1]) == body,
+             "clearing the private candidate leaves all original rows alive");
+ 
+     DeltaRows formerly_shared;
+     formerly_shared.push_back(Row{{std::int64_t{1}}});
+-    const auto prior_address = reinterpret_cast<std::uintptr_t>(&formerly_shared[0]);
++    const auto prior_address = reinterpret_cast<std::uintptr_t>(formerly_shared[0].data());
+     {
+         const auto other = formerly_shared;
+-        require(&other[0] == &formerly_shared[0], "the temporary owner shares its block");
++        require(other[0].data() == formerly_shared[0].data(), "the temporary owner shares its block");
+     }
+-    formerly_shared.mutable_at(0).values[0] = std::int64_t{2};
+-    require(reinterpret_cast<std::uintptr_t>(&formerly_shared[0]) != prior_address &&
+-                std::get<std::int64_t>(formerly_shared[0].values[0]) == 2,
++    formerly_shared.mutable_at(0)[0] = std::int64_t{2};
++    require(reinterpret_cast<std::uintptr_t>(formerly_shared[0].data()) != prior_address &&
++                std::get<std::int64_t>(formerly_shared[0][0]) == 2,
+             "dropping the last alias does not thaw previously shared rows");
+ }
++
++void wide_delta_row_blocks() {
++    using namespace glifistore;
++    using namespace glifistore::detail;
++    for (const auto width : {std::size_t{129}, std::size_t{513}}) {
++        DeltaRows rows;
++        rows.reserve(3, width);
++        for (std::size_t index = 0; index < 3; ++index) {
++            const auto cells = rows.append_empty_row(width);
++            require(cells.size() == width && std::holds_alternative<std::monostate>(cells.back()),
++                    "decode receives a fully initialized row of the admitted width");
++            cells.front() = static_cast<std::int64_t>(index);
++        }
++        auto candidate = rows;
++        candidate.mutable_at(1).back() = std::int64_t{42};
++        const bool shared_first = candidate[0].data() == rows[0].data();
++        require(shared_first == (width == 513) && candidate[1].data() != rows[1].data() &&
++                    candidate[2].data() == rows[2].data(),
++                "a wide-row edit detaches only its two-slot or one-slot block");
++        require(std::holds_alternative<std::monostate>(rows[1].back()) &&
++                    std::get<std::int64_t>(candidate[1].front()) == 1 &&
++                    std::get<std::int64_t>(candidate[1].back()) == 42 &&
++                    std::get<std::int64_t>(candidate[2].front()) == 2,
++                "wide-row slices retain values at the block edge");
++    }
++}
+ } // namespace
+ 
+ int main() {
+@@ -1208,6 +1234,7 @@ int main() {
+         borrowed_text_catalog_keys();
+         ordered_bigint_catalog_keys();
+         shared_delta_row_blocks();
++        wide_delta_row_blocks();
+         std::cout << "catalog codec layout, truncation and constraint tests passed\n";
+         return 0;
+     } catch (const std::exception& failure) {
+diff --git a/tests/index_branch_tests.cpp b/tests/index_branch_tests.cpp
+index d22409b..35769b1 100644
+--- a/tests/index_branch_tests.cpp
++++ b/tests/index_branch_tests.cpp
+@@ -549,23 +549,23 @@ void sparse_row_replacements_match_complete_encoding() {
+                 "a no-op advances only the metadata image");
+ 
+         auto& edited = target.tables.at("items").delta;
+-        edited.mutable_at(0).values[3] = true;
+-        edited.mutable_at(1).values[1] = std::string(text_size, 'b');
+-        edited.mutable_at(4).values[2] = -0.0;
++        edited.mutable_at(0)[3] = true;
++        edited.mutable_at(1)[1] = std::string(text_size, 'b');
++        edited.mutable_at(4)[2] = -0.0;
+         const auto plan = take(plan_paged_row_replacements(*file, current, target));
+         require(plan && plan->size() == (multipage ? 3U : 2U) && (*plan)[0].id == 1 && (*plan)[1].id == 2 &&
+                     (!multipage || (*plan)[2].id == 4),
+                 "sparse preparation copies each touched record page once and excludes the leaf");
+ 
+         auto resized = target;
+-        resized.tables.at("items").delta.mutable_at(0).values[1] = std::string(text_size + 1, 'b');
++        resized.tables.at("items").delta.mutable_at(0)[1] = std::string(text_size + 1, 'b');
+         auto renamed = target;
+         renamed.tables.at("items").columns[1].name = "other";
+         auto rekeyed = target;
+-        rekeyed.tables.at("items").delta.mutable_at(0).values[0] = std::int64_t{-1};
++        rekeyed.tables.at("items").delta.mutable_at(0)[0] = std::int64_t{-1};
+         auto grown = target;
+-        const auto& original_row = target.tables.at("items").delta[0];
+-        auto appended = original_row;
++        const auto original_row = target.tables.at("items").delta[0];
++        Row appended{std::vector<Value>(original_row.begin(), original_row.end())};
+         appended.values[0] = static_cast<std::int64_t>(rows);
+         grown.tables.at("items").delta.push_back(std::move(appended));
+         require(!take(plan_paged_row_replacements(*file, current, resized)) &&
+@@ -577,7 +577,7 @@ void sparse_row_replacements_match_complete_encoding() {
+             auto many = target;
+             auto& changed_rows = many.tables.at("items").delta;
+             for (std::size_t ordinal = 0; ordinal < rows; ++ordinal) {
+-                changed_rows.mutable_at(ordinal).values[3] = true;
++                changed_rows.mutable_at(ordinal)[3] = true;
+             }
+             require(!take(plan_paged_row_replacements(*file, current, many)),
+                     "a replacement batch larger than the admitted row bound falls back");
+@@ -608,7 +608,7 @@ void sparse_row_replacements_match_complete_encoding() {
+         require(committed.generation == target.generation && committed.payload == applied,
+                 "same-extent WAL persists exactly those row replacements across reopen");
+         const auto decoded = take(decode_paged_catalog(committed.payload));
+-        const auto score = std::get<double>(decoded.tables.at("items").delta[4].values[2]);
++        const auto score = std::get<double>(decoded.tables.at("items").delta[4][2]);
+         require(std::bit_cast<std::uint64_t>(score) == (std::uint64_t{1} << 63U),
+                 "signed zero reaches the canonical record bytes");
+ 
+diff --git a/tests/offline_import_tests.cpp b/tests/offline_import_tests.cpp
+index 60bfb0a..608a05c 100644
+--- a/tests/offline_import_tests.cpp
++++ b/tests/offline_import_tests.cpp
+@@ -111,7 +111,7 @@ void logical_equal(const CatalogState& expected, const CatalogState& observed) {
+             "import preserves storage intent, schema, generation and ordered typed values");
+     require(!observed.paged_root && !observed.tables.at("legacy").fixed_point_layout,
+             "import source has no legacy physical coordinates");
+-    require(std::bit_cast<std::uint64_t>(std::get<double>(observed.tables.at("legacy").delta[0].values[2])) ==
++    require(std::bit_cast<std::uint64_t>(std::get<double>(observed.tables.at("legacy").delta[0][2])) ==
+                 std::bit_cast<std::uint64_t>(-0.0),
+             "import preserves exact REAL bits");
+ }

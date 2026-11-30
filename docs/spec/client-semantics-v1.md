@@ -155,9 +155,9 @@ one lazy per-database executor.
   snapshot in byte ranges, including on the first commit. The caller combines
   the partial checksums in byte order to produce the exact snapshot CRC32C.
   When page comparison also qualifies, both operations share one batch.
-- `enable_parallel_wal_frames` prepares frames for eligible full commits in
-  bounded windows of changed pages. The caller writes the joined frames and
-  performs synchronization in the existing order.
+- `enable_parallel_wal_frames` computes frame CRC32C for eligible full commits
+  in bounded windows of changed pages. The caller encodes and writes each
+  frame in order using one reusable buffer, then performs synchronization.
 
 Two additional scheduling experiments use the same executor and require an
 explicit flag.

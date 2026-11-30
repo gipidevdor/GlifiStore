@@ -183,22 +183,101 @@ void golden_catalog_bytes_and_segment_bounds() {
             "delta admission requires the full schema minimum width");
 }
 
+void golden_native_bigint_delta() {
+    using namespace glifistore;
+    using namespace glifistore::detail;
+    const std::uint8_t fixture[] = {
+        'G', 'S',  'C',  'A',  'T',  '0',  '0',  '1',              // Catalog format.
+        1,   0,    0,    0,    0,    0,    0,    0,                // Generation.
+        1,   0,    0,    0,                                        // One table.
+        1,   0,    0,    0,    't',                                // Table name.
+        2,   2,    0,    0,    0,                                  // HYBRID with two columns.
+        1,   0,    0,    0,    'a',  0,    0,    0,    0,    0, 0, // Non-nullable BIGINT.
+        1,   0,    0,    0,    'b',  0,    0,    0,    0,    0, 0, // Non-nullable BIGINT.
+        0,   0,    0,    0,    0,    0,    0,    0,                // No base rows.
+        1,   0,    0,    0,    0,    0,    0,    0,                // One delta row.
+        1,   0,    0,    0,    0,    0,    0,    0,    0x80,       // BIGINT minimum.
+        1,   0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x7f,       // BIGINT maximum.
+    };
+    const auto bytes = std::as_bytes(std::span(fixture));
+    const auto decoded = decode_catalog(bytes);
+    require(decoded.has_value(), "decode nonnullable BIGINT payload");
+    const auto& delta = decoded->tables.at("t").delta;
+    require(delta.stores_bigints() && delta.size() == 1, "admitted schema selects a native BIGINT delta");
+    const std::array expected{std::numeric_limits<std::int64_t>::min(),
+                              std::numeric_limits<std::int64_t>::max()};
+    require(std::ranges::equal(delta.bigints_at(0), expected), "native delta retains signed extrema");
+    const auto extent = validate_catalog(*decoded);
+    const auto encoded = encode_catalog(*decoded);
+    require(extent && *extent == bytes.size() && encoded && std::ranges::equal(*encoded, bytes),
+            "native BIGINT count and emission match canonical V2 bytes");
+
+    const auto first_tag = bytes.size() - 2 * kCatalogBigintCellBytes;
+    const auto second_tag = first_tag + kCatalogBigintCellBytes;
+    auto malformed = std::vector<std::byte>(bytes.begin(), bytes.end());
+    malformed[second_tag] = std::byte{4};
+    malformed[second_tag + 1] = std::byte{2};
+    const auto bad_boolean = decode_catalog(malformed);
+    require(!bad_boolean && bad_boolean.error().message == "invalid persisted BOOLEAN",
+            "reader validates the malformed cell before its schema type");
+    malformed[first_tag] = std::byte{0};
+    const auto bad_null = decode_catalog(malformed);
+    require(!bad_null && bad_null.error().message == "persisted NULL violates schema",
+            "the earlier NULL precedes the later malformed cell");
+
+    auto invalid = *decoded;
+    invalid.tables.at("t").columns = {{"a", SqlType::bigint}, {"b", SqlType::bigint}};
+    require(!validate_catalog(invalid) && !encode_catalog(invalid),
+            "native delta rejects incompatible schema");
+}
+
+void shared_table_columns() {
+    using namespace glifistore;
+    using namespace glifistore::detail;
+    const auto pinned = sample();
+    auto candidate = pinned;
+    const auto& original = pinned.tables.at("sample").columns;
+    auto& edited = candidate.tables.at("sample").columns;
+    require(&edited[1] == &original[1], "catalog copies retain one column owner");
+    const auto baseline = encode_catalog(pinned);
+
+    std::vector<Column> replacement(edited.begin(), edited.end());
+    replacement[1].name = std::string(80, 'n');
+    const auto name = replacement[1].name;
+    edited = std::move(replacement);
+    require(&edited[1] != &original[1] && edited[1].name == name && original[1].name == "name",
+            "replacing private metadata preserves the pinned schema");
+
+    const auto unchanged = encode_catalog(pinned);
+    const auto updated = encode_catalog(candidate);
+    require(baseline && unchanged && updated && *unchanged == *baseline && *updated != *baseline,
+            "private schema replacement leaves the original wire bytes unchanged");
+    const auto decoded = decode_catalog(*updated);
+    require(decoded && decoded->tables.at("sample").columns[1].name == name,
+            "reopened catalog owns the same column metadata");
+    const auto reencoded = encode_catalog(*decoded);
+    require(reencoded && *reencoded == *updated, "reopened schema reproduces the exact bytes");
+}
+
 void malformed_state() {
     using namespace glifistore;
     auto state = sample();
-    state.tables.at("sample").delta.mutable_at(0).values[0] = std::int64_t{1};
+    state.tables.at("sample").delta.mutable_at(0)[0] = std::int64_t{1};
     require(!detail::encode_catalog(state), "duplicate PRIMARY KEY encoded");
     state = sample();
-    state.tables.at("sample").delta.mutable_at(0).values[0] = std::monostate{};
+    state.tables.at("sample").delta.mutable_at(0)[0] = std::monostate{};
     require(!detail::encode_catalog(state), "NULL PRIMARY KEY encoded");
     state = sample();
-    state.tables.at("sample").delta.mutable_at(0).values[2] = std::numeric_limits<double>::infinity();
+    state.tables.at("sample").delta.mutable_at(0)[2] = std::numeric_limits<double>::infinity();
     require(!detail::encode_catalog(state), "infinite DOUBLE encoded");
     state = sample();
-    state.tables.at("sample").delta.mutable_at(0).values[1] = std::string(101, 'a');
+    state.tables.at("sample").delta.mutable_at(0)[1] = std::string(101, 'a');
     require(!detail::encode_catalog(state), "VARCHAR constraint ignored by codec");
     state = sample();
-    state.tables.at("sample").columns[1].name = state.tables.at("sample").columns[0].name;
+    auto& columns = state.tables.at("sample").columns;
+    auto duplicate = std::vector<Column>(columns.begin(), columns.end());
+    duplicate[1].name = duplicate[0].name;
+    columns = std::move(duplicate);
     require(!detail::encode_catalog(state), "duplicate column name encoded");
     state = sample();
     auto ragged = std::make_shared<detail::ColumnSegment>(*state.tables.at("sample").base);
@@ -233,9 +312,9 @@ void count_only_validation() {
         require(reserved && *reserved == *ordinary,
                 "exact, undersized and oversized hints preserve canonical bytes");
     }
-    mixed.tables.at("sample").delta.mutable_at(0).values[2] = std::numeric_limits<double>::infinity();
+    mixed.tables.at("sample").delta.mutable_at(0)[2] = std::numeric_limits<double>::infinity();
     require_rejection_parity(mixed, "non-finite persisted DOUBLE");
-    mixed.tables.at("sample").delta.mutable_at(0).values[0] = std::int64_t{1};
+    mixed.tables.at("sample").delta.mutable_at(0)[0] = std::int64_t{1};
     require_rejection_parity(mixed, "duplicate persisted PRIMARY KEY");
 
     CatalogState keys;
@@ -249,7 +328,7 @@ void count_only_validation() {
     keys.tables.emplace("keys", std::move(table));
     require(validate_catalog(keys).has_value() && encode_catalog(keys).has_value(),
             "key membership admits distinct borrowed TEXT values");
-    keys.tables.at("keys").delta.mutable_at(0).values[0] = std::string(256, 'a');
+    keys.tables.at("keys").delta.mutable_at(0)[0] = std::string(256, 'a');
     require_rejection_parity(keys, "duplicate persisted PRIMARY KEY");
 
     // Fixed format accounting for 64 tables with four-byte names and one one-byte column name.
@@ -337,9 +416,9 @@ void durable_paged_catalog_codec() {
     const auto decoded = take(decode_paged_catalog(input));
     const auto& decoded_table = decoded.tables.at("records");
     require(decoded.generation == 42 && decoded.paged_root == 3 && !decoded_table.fixed_point_layout &&
-                decoded_table.delta.size() == 2 && decoded_table.delta[0].values == first.values &&
-                decoded_table.delta[1].values == second.values &&
-                std::bit_cast<std::uint64_t>(std::get<double>(decoded_table.delta[0].values[2])) ==
+                decoded_table.delta.size() == 2 && std::ranges::equal(decoded_table.delta[0], first.values) &&
+                std::ranges::equal(decoded_table.delta[1], second.values) &&
+                std::bit_cast<std::uint64_t>(std::get<double>(decoded_table.delta[0][2])) ==
                     (std::uint64_t{1} << 63),
             "decode restores the owning rows in slot order and the durable root");
     const auto rebuilt = take(encode_paged_catalog(decoded));
@@ -385,11 +464,14 @@ void durable_paged_catalog_codec() {
     multiple_tables.tables.emplace("other", table);
     require(!take(encode_paged_catalog(multiple_tables)), "multiple tables choose the ordinary format");
     auto bulky = original;
-    bulky.tables.at("records").delta.mutable_at(0).values[0] = std::string(page_bytes, 'x');
+    bulky.tables.at("records").delta.mutable_at(0)[0] = std::string(page_bytes, 'x');
     require(!take(encode_paged_catalog(bulky)) && encode_catalog(bulky),
             "an oversized inline record stays representable in the ordinary format");
     auto wide_metadata = original;
-    wide_metadata.tables.at("records").columns[0].name = std::string(page_bytes, 'a');
+    auto& metadata_columns = wide_metadata.tables.at("records").columns;
+    auto widened = std::vector<Column>(metadata_columns.begin(), metadata_columns.end());
+    widened[0].name = std::string(page_bytes, 'a');
+    metadata_columns = std::move(widened);
     require(!take(encode_paged_catalog(wide_metadata)) && encode_catalog(wide_metadata),
             "oversized metadata stays representable in the ordinary format");
 
@@ -437,7 +519,7 @@ void multipage_paged_catalog_codec() {
             "restore the relocated root and all decoded rows");
     for (std::size_t index = 0; index < keys.size(); ++index) {
         require(leaf.find(paged_bigint_key(keys[index])) == take(pack_paged_row_locator(index + 2, 1)) &&
-                    decoded.tables.at("records").delta[index].values == table.delta[index].values,
+                    std::ranges::equal(decoded.tables.at("records").delta[index], table.delta[index]),
                 "preserve insertion order and the exact page-local locator");
     }
     const auto rebuilt = take(encode_paged_catalog(decoded));
@@ -598,7 +680,7 @@ void typed_inline_row_record() {
     CatalogState catalog;
     auto& table = catalog.tables["records"];
     table.storage = StorageMode::row;
-    table.columns.assign(columns.begin(), columns.end());
+    table.columns = std::vector<Column>(columns.begin(), columns.end());
     table.delta.push_back(Row{values});
     const auto payload = take(encode_catalog(catalog));
     require(std::ranges::equal(std::span{payload}.last(bytes.size()), encoded),
@@ -1097,13 +1179,13 @@ void ordered_bigint_catalog_keys() {
                 "write one corrupt primary field at its canonical offset");
         // A later malformed cell must not preempt the duplicate at its original key visit.
         encoded.back() = std::byte{2};
-        table.delta.mutable_at(table.delta.size() - 1).values[1] = std::monostate{};
+        table.delta.mutable_at(table.delta.size() - 1)[1] = std::monostate{};
         if (position < base_rows) {
             auto changed = std::make_shared<ColumnSegment>(*table.base);
             changed->columns[0][position] = value;
             table.base = std::move(changed);
         } else {
-            table.delta.mutable_at(position - base_rows).values[0] = value;
+            table.delta.mutable_at(position - base_rows)[0] = value;
         }
         const auto rejected = [](const auto& result) {
             return !result && result.error().code == ErrorCode::corruption &&
@@ -1143,46 +1225,130 @@ void shared_delta_row_blocks() {
     auto candidate = original;
     const auto& before = table.delta;
     auto& edited = candidate.tables.at("samples").delta;
-    require(&edited[0] == &before[0] && &edited[block] == &before[block] &&
-                &edited[count - 1] == &before[count - 1],
+    require(edited[0].data() == before[0].data() && edited[block].data() == before[block].data() &&
+                edited[count - 1].data() == before[count - 1].data(),
             "candidate initially shares rows across all blocks");
 
-    edited.mutable_at(block).values[1] = std::string{"changed"};
-    require(&edited[0] == &before[0] && &edited[block] != &before[block] &&
-                &edited[count - 1] == &before[count - 1],
+    edited.mutable_at(block)[1] = std::string{"changed"};
+    require(edited[0].data() == before[0].data() && edited[block].data() != before[block].data() &&
+                edited[count - 1].data() == before[count - 1].data(),
             "indexed write detaches the affected block and keeps the other blocks shared");
-    require(std::get<std::string>(edited[block + 1].values[1]).data() !=
-                std::get<std::string>(before[block + 1].values[1]).data(),
+    require(std::get<std::string>(edited[block + 1][1]).data() !=
+                std::get<std::string>(before[block + 1][1]).data(),
             "the detached block owns its TEXT values");
 
     std::array<Row, 2> tail{Row{{static_cast<std::int64_t>(count), std::string{"tail"}}},
                             Row{{static_cast<std::int64_t>(count + 1), std::string{"next block"}}}};
     edited.append(tail);
     require(edited.size() == count + 2 && before.size() == count &&
-                &edited[count - 1] != &before[count - 1] && &edited[0] == &before[0] &&
-                std::get<std::int64_t>(edited[count].values[0]) == static_cast<std::int64_t>(count) &&
-                std::get<std::int64_t>(edited[count + 1].values[0]) == static_cast<std::int64_t>(count + 1),
+                edited[count - 1].data() != before[count - 1].data() &&
+                edited[0].data() == before[0].data() &&
+                std::get<std::int64_t>(edited[count][0]) == static_cast<std::int64_t>(count) &&
+                std::get<std::int64_t>(edited[count + 1][0]) == static_cast<std::int64_t>(count + 1),
             "append copies the shared partial tail and crosses a block boundary in order");
     const auto encoded = take(encode_catalog(candidate));
     const auto reopened = take(decode_catalog(encoded));
     require(take(encode_catalog(reopened)) == encoded && take(encode_catalog(original)) == baseline,
             "detaching and extending preserve canonical encoding and the original catalog");
     edited.clear();
-    require(edited.empty() && before.size() == count &&
-                std::get<std::string>(before[block].values[1]) == body,
+    require(edited.empty() && before.size() == count && std::get<std::string>(before[block][1]) == body,
             "clearing the private candidate leaves all original rows alive");
 
     DeltaRows formerly_shared;
     formerly_shared.push_back(Row{{std::int64_t{1}}});
-    const auto prior_address = reinterpret_cast<std::uintptr_t>(&formerly_shared[0]);
+    const auto prior_address = reinterpret_cast<std::uintptr_t>(formerly_shared[0].data());
     {
         const auto other = formerly_shared;
-        require(&other[0] == &formerly_shared[0], "the temporary owner shares its block");
+        require(other[0].data() == formerly_shared[0].data(), "the temporary owner shares its block");
     }
-    formerly_shared.mutable_at(0).values[0] = std::int64_t{2};
-    require(reinterpret_cast<std::uintptr_t>(&formerly_shared[0]) != prior_address &&
-                std::get<std::int64_t>(formerly_shared[0].values[0]) == 2,
+    formerly_shared.mutable_at(0)[0] = std::int64_t{2};
+    require(reinterpret_cast<std::uintptr_t>(formerly_shared[0].data()) != prior_address &&
+                std::get<std::int64_t>(formerly_shared[0][0]) == 2,
             "dropping the last alias does not thaw previously shared rows");
+}
+
+void shared_delta_directory_groups() {
+    using namespace glifistore;
+    using glifistore::detail::DeltaRows;
+    constexpr auto block = DeltaRows::kRowsPerBlock;
+    constexpr auto second_group = 32 * block;
+    constexpr auto second_section = 8 * second_group;
+    constexpr auto count = second_section - 1;
+    constexpr auto first_edit = block;
+    constexpr auto second_edit = second_section - second_group + block;
+    std::vector<Row> rows;
+    rows.reserve(count);
+    for (std::size_t index = 0; index < count; ++index) {
+        rows.push_back(Row{{static_cast<std::int64_t>(index)}});
+    }
+    const auto shares = [](const DeltaRows& left, const DeltaRows& right, std::size_t index) {
+        return left[index].data() == right[index].data();
+    };
+    const DeltaRows original(std::move(rows));
+    auto first = original;
+    first.mutable_at(first_edit)[0] = std::int64_t{-1};
+    require(!shares(first, original, first_edit) && shares(first, original, 0) &&
+                shares(first, original, second_group - 1) && shares(first, original, second_group) &&
+                shares(first, original, second_edit),
+            "first-group edit keeps adjacent untouched blocks and the second group shared");
+
+    auto second = first;
+    second.mutable_at(second_edit)[0] = std::int64_t{-2};
+    require(shares(second, first, first_edit) && shares(second, first, second_group) &&
+                !shares(second, first, second_edit) && std::get<std::int64_t>(second[first_edit][0]) == -1 &&
+                std::get<std::int64_t>(second[second_edit][0]) == -2 &&
+                std::get<std::int64_t>(first[second_edit][0]) == static_cast<std::int64_t>(second_edit),
+            "distant group edit keeps the first edit and untouched rows shared with prior owners");
+
+    const auto frozen = second;
+    std::array<Row, 2> extra{Row{{static_cast<std::int64_t>(count)}},
+                             Row{{static_cast<std::int64_t>(count + 1)}}};
+    second.append(extra);
+    require(second.size() == count + 2 && frozen.size() == count && original.size() == count &&
+                shares(second, frozen, first_edit) && shares(second, frozen, second_edit) &&
+                !shares(second, frozen, count - 1) && shares(frozen, original, count - 1) &&
+                std::get<std::int64_t>(second[count - 1][0]) == static_cast<std::int64_t>(count - 1) &&
+                std::get<std::int64_t>(second[count][0]) == static_cast<std::int64_t>(count) &&
+                std::get<std::int64_t>(second[count + 1][0]) == static_cast<std::int64_t>(count + 1),
+            "frozen partial tail detaches on append across a directory section boundary");
+
+    auto latest = second;
+    latest.mutable_at(second_section)[0] = std::int64_t{-3};
+    latest.mutable_at(first_edit)[0] = std::int64_t{-4};
+    require(!shares(latest, second, second_section) && !shares(latest, second, first_edit) &&
+                shares(latest, second, second_section - 1) && shares(latest, second, second_edit) &&
+                std::get<std::int64_t>(latest[second_section][0]) == -3 &&
+                std::get<std::int64_t>(latest[first_edit][0]) == -4 &&
+                std::get<std::int64_t>(second[second_section][0]) ==
+                    static_cast<std::int64_t>(second_section) &&
+                std::get<std::int64_t>(second[first_edit][0]) == -1,
+            "two section edits preserve inherited blocks and earlier values in both sections");
+}
+
+void wide_delta_row_blocks() {
+    using namespace glifistore;
+    using namespace glifistore::detail;
+    for (const auto width : {std::size_t{129}, std::size_t{513}}) {
+        DeltaRows rows;
+        rows.reserve(3, width);
+        for (std::size_t index = 0; index < 3; ++index) {
+            const auto cells = rows.append_empty_row(width);
+            require(cells.size() == width && std::holds_alternative<std::monostate>(cells.back()),
+                    "decode receives a fully initialized row of the admitted width");
+            cells.front() = static_cast<std::int64_t>(index);
+        }
+        auto candidate = rows;
+        candidate.mutable_at(1).back() = std::int64_t{42};
+        const bool shared_first = candidate[0].data() == rows[0].data();
+        require(shared_first == (width == 513) && candidate[1].data() != rows[1].data() &&
+                    candidate[2].data() == rows[2].data(),
+                "a wide-row edit detaches only its two-slot or one-slot block");
+        require(std::holds_alternative<std::monostate>(rows[1].back()) &&
+                    std::get<std::int64_t>(candidate[1].front()) == 1 &&
+                    std::get<std::int64_t>(candidate[1].back()) == 42 &&
+                    std::get<std::int64_t>(candidate[2].front()) == 2,
+                "wide-row slices retain values at the block edge");
+    }
 }
 } // namespace
 
@@ -1191,6 +1357,8 @@ int main() {
         round_trip();
         column_bounds_are_derived();
         golden_catalog_bytes_and_segment_bounds();
+        golden_native_bigint_delta();
+        shared_table_columns();
         malformed_state();
         count_only_validation();
         typed_row_access();
@@ -1208,6 +1376,8 @@ int main() {
         borrowed_text_catalog_keys();
         ordered_bigint_catalog_keys();
         shared_delta_row_blocks();
+        shared_delta_directory_groups();
+        wide_delta_row_blocks();
         std::cout << "catalog codec layout, truncation and constraint tests passed\n";
         return 0;
     } catch (const std::exception& failure) {

@@ -117,7 +117,7 @@ target_include_directories(glifistore_storage PRIVATE "${PROJECT_SOURCE_DIR}/src
 set_target_properties(glifistore_storage PROPERTIES EXPORT_NAME Storage)
 glifistore_native(glifistore_storage)
 
-set(engine_catalog_sources src/core/database.cpp src/catalog/catalog_codec.cpp
+set(engine_catalog_sources src/core/database.cpp src/core/memory_primary_key.cpp src/catalog/catalog_codec.cpp
     src/catalog/paged_catalog.cpp src/catalog/paged_rows.cpp
     src/catalog/paged_row_replacements.cpp src/catalog/legacy_import_source.cpp
     src/catalog/paged_catalog_reader.cpp src/catalog/paged_catalog_identity.cpp

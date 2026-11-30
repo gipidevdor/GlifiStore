@@ -134,7 +134,7 @@ CatalogState select_fixture(bool nullable_body = false, bool mix_amount = false)
         }
     }
     table.base = std::move(segment);
-    table.delta.reserve(kDeltaRows);
+    table.delta.reserve(kDeltaRows, kColumns);
     for (std::size_t index = kBaseRows; index < kBaseRows + kDeltaRows; ++index) {
         auto values = select_values(index, nullable_body, mix_amount);
         Row row;
@@ -438,8 +438,8 @@ bool matches_payload(const CatalogState& catalog, std::span<const std::byte> pay
         !wire.number(kDeltaRows, 8)) {
         return false;
     }
-    for (const auto& row : table.delta.view()) {
-        if (!matches_cells(row.values)) {
+    for (const auto row : table.delta.view()) {
+        if (!matches_cells(row)) {
             return false;
         }
     }

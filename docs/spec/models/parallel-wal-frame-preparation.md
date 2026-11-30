@@ -6,13 +6,14 @@
 
 ## State and modes
 
-`Q = {Discovered, PreparingScratch, Armed, PreparingWindow, Joining,
+`Q = {Discovered, Armed, PreparingWindow, Joining,
 WritingWindow, Footer, Returned, Rejected}` with `Q0 = {Discovered}`
 describes the full v2 commit's frame stage. The database caller retains the
 file owner under the commit mutex. Page discovery and payload CRC have
 completed. The ordered page list, logical page images, target descriptor,
 and the original WAL header and footer are fixed. The caller owns the
-temporary frame window and retains all borrowed buffers through completion.
+checksum slots and one reusable encoded frame. All borrowed buffers live
+through completion.
 
 The engine can supply its existing executor for qualified work. Storage
 checks the actual changed-frame count before requesting executor creation for
@@ -26,32 +27,32 @@ frame preparation.
 
 | State and guard | Transition and outcome |
 | --- | --- |
-| `Discovered`, frame workload qualifies and the pool is available | Try to allocate scratch for at most 64 contiguous WAL frames. Allocation failure selects the serial scheduler. Allocation happens before arming and has no observable failure itself. |
-| `Discovered` or `PreparingScratch` | Compute and retain the same WAL header and footer and arm the file. The caller truncates the WAL and writes its header in the original order. Native errors preserve the existing failure mapping. |
-| `Armed` or `WritingWindow`, more frames remain | Select the next contiguous window of up to 64 ordinals. With scratch and at least eight frames in the window, lend its inputs and exclusive output slots to a synchronous batch. Smaller tails or unavailable scratch use the serial frame encoder on the caller. |
-| `PreparingWindow` | For each assigned ordinal, encode its little-endian page number, canonical zero padding and frame CRC32C. Tasks write disjoint frame slots. They acquire no locks and perform no native I/O. |
-| `Joining`, batch succeeds | Use scratch only after all started work acknowledges completion. Transition to `WritingWindow`. |
-| `Joining`, batch fails, including error reporting allocation failure | Discard the private results after quiescence. Encode and write each remaining frame on the caller in the original sequence. The optional scheduler failure is not a commit failure. |
-| `WritingWindow` | Write one frame at its established offset per call in order. A failure stops subsequent attempts. Finished windows reuse their scratch only after the caller has consumed them. |
+| `Discovered` | Compute and retain the same WAL header and footer and arm the file. The caller truncates the WAL and writes its header in the original order. Native errors preserve the existing failure mapping. |
+| `Armed` or `WritingWindow`, more frames remain | Select the next contiguous window of up to 64 ordinals. With an admitted executor and at least eight frames in the window, lend the inputs and exclusive checksum slots to a synchronous batch. Smaller tails use the serial frame encoder on the caller. |
+| `PreparingWindow` | Compute each assigned CRC32C over the little-endian page number, zeroed checksum and reserved bytes, logical image and canonical zero padding. Tasks write disjoint checksum slots. They acquire no locks and perform no native I/O. |
+| `Joining`, batch succeeds | Use the checksums only after every started task acknowledges completion. Transition to `WritingWindow`. |
+| `Joining`, batch fails, including error reporting allocation failure | Discard the private results after quiescence. Encode and checksum the remaining frames on the caller in the original sequence. |
+| `WritingWindow` | Encode and write one frame at its established offset per call in order. A failure stops subsequent attempts. Reuse checksum slots only after the caller consumes their window. |
 | `Footer`, every frame was written | Write the same footer and continue with the original WAL synchronization, main-file publication and retirement sequence. |
 
 ## Invariants and refinement
 
 - The ordered frame assigned to ordinal `i` is `encode_frame(pages[i],
   images.get(i, pages[i]))`. Each encoded byte and frame checksum equals
-  the serial encoder. The worker path and fallback use the same encoder,
-  including initialization of reused slots and padding for short images.
-- At most `64 * 16400` bytes of frame scratch are owned by one commit.
-  Each output frame belongs to exactly one range. The existing snapshot
-  extent cap bounds all frame counts, index arithmetic and write offsets.
+  the serial encoder. Both paths use the same frame encoder. The worker
+  streams the same input into the storage CRC32C and advances its raw
+  remainder through any zero padding. Its checksum slot names exactly one
+  immutable image and ordinal.
+- One reusable 16,400-byte frame and at most 64 32-bit checksums bound the
+  caller's staging buffers. Each checksum belongs to one task range.
+  The extent cap bounds frame counts, index arithmetic and write offsets.
 - The first persistent effect, poison boundary, per-frame write calls,
   offsets, sizes, thread-confined fault observer and retirement sequence
   are the existing v2 operations. Workers never reach the native file.
   A serial fallback cannot repeat a written frame because preparation
   precedes all writes in its current window.
 - Checked native failures still map to the original post-arm indeterminate
-  result. Neither optional scratch exhaustion nor a refused batch changes
-  the public failure contract. Recovery only sees the original v2 WAL
+  result. A refused batch selects serial execution. Recovery sees the same v2 WAL
   layout and validates it using the established replay rules.
 
 Verification compares serial and parallel bytes, write events and reopened

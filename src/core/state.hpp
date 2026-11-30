@@ -1,6 +1,8 @@
 #pragma once
 
 #include "core/delta_rows.hpp"
+#include "core/memory_primary_key.hpp"
+#include "core/table_columns.hpp"
 #include "glifistore/concurrency/immutable_publication.hpp"
 #include "glifistore/concurrency/parallel_executor.hpp"
 #include "glifistore/database.hpp"
@@ -20,6 +22,7 @@
 #include <set>
 #include <span>
 #include <string>
+#include <string_view>
 #include <variant>
 #include <vector>
 
@@ -88,7 +91,7 @@ struct FixedPointMutation {
 };
 
 struct Table {
-    std::vector<Column> columns;
+    TableColumns columns;
     StorageMode storage = StorageMode::hybrid;
     std::shared_ptr<const ColumnSegment> base;
     DeltaRows delta;
@@ -96,6 +99,8 @@ struct Table {
     std::uint64_t revision = 0;
     // Valid only on the published catalog that owns the associated encoded bytes.
     std::optional<FixedPointLayout> fixed_point_layout{};
+    // Borrow key bytes from this validated in-memory row sequence.
+    std::optional<MemoryPrimaryKeyLookup> memory_primary_key{};
 };
 
 struct CatalogState {
@@ -103,6 +108,8 @@ struct CatalogState {
     std::map<std::string, Table> tables;
     // Usable only with the file owner and generation of this published catalog.
     std::optional<std::uint64_t> paged_root{};
+    // Exact catalog byte extent of a published in-memory owner.
+    std::optional<std::size_t> memory_catalog_extent{};
 };
 
 struct DatabaseState {
@@ -135,6 +142,7 @@ struct TransactionState {
         std::vector<FixedPointMutation> point_updates{};
         // An ascending primary-key witness belongs only to this private candidate.
         const Table* append_order_table{};
+        bool memory_point_only = false;
     };
 
     std::shared_ptr<DatabaseState> database;
@@ -153,6 +161,9 @@ encode_catalog(const CatalogState& state, std::optional<std::size_t> capacity_hi
 [[nodiscard]] Result<std::vector<std::byte>>
 encode_indexed_catalog(CatalogState& state, std::optional<std::size_t> capacity_hint = std::nullopt);
 [[nodiscard]] Result<std::size_t> validate_catalog(const CatalogState& state);
+/// Validate a private memory candidate and refresh only the changed table's index.
+[[nodiscard]] Result<std::size_t> validate_memory_catalog(CatalogState& state,
+                                                          std::string_view changed_table);
 /// Count validated appended row values starting at the exact current encoded extent.
 [[nodiscard]] Result<std::size_t> measure_catalog_append(std::span<const Row> rows, std::size_t prior_bytes);
 [[nodiscard]] Result<CatalogState> decode_catalog(std::span<const std::byte> payload);

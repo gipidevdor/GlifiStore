@@ -111,7 +111,7 @@ void logical_equal(const CatalogState& expected, const CatalogState& observed) {
             "import preserves storage intent, schema, generation and ordered typed values");
     require(!observed.paged_root && !observed.tables.at("legacy").fixed_point_layout,
             "import source has no legacy physical coordinates");
-    require(std::bit_cast<std::uint64_t>(std::get<double>(observed.tables.at("legacy").delta[0].values[2])) ==
+    require(std::bit_cast<std::uint64_t>(std::get<double>(observed.tables.at("legacy").delta[0][2])) ==
                 std::bit_cast<std::uint64_t>(-0.0),
             "import preserves exact REAL bits");
 }
@@ -350,11 +350,11 @@ void publication_sync_outcomes(const Scratch& scratch) {
 }
 
 void verify_converted_file(const std::filesystem::path& destination, paged::Anchor anchor, std::size_t tables,
-                           std::size_t rows) {
+                           std::size_t rows, const detail::PagedCatalogVisitor& visitor = {}) {
     require(!std::filesystem::exists(wal_name(destination)), "install only the clean converted main");
     const auto file = take(paged::File::open(destination));
     require(take(file->anchor()) == anchor, "reopen exact converted Paged generation");
-    const auto summary = take(detail::read_paged_catalog(*file));
+    const auto summary = take(detail::read_paged_catalog(*file, {}, visitor));
     require(summary.tables == tables && summary.live_rows == rows && summary.tombstones == 0,
             "reopen and verify the installed graph");
 }
@@ -382,7 +382,7 @@ void convert_full_extent_and_base_rows(const Scratch& scratch) {
     for (char prefix : std::string_view("abcdefg")) {
         auto& table = input.tables[std::string(4000, prefix)];
         table.storage = StorageMode::row;
-        table.columns.push_back({"empty", SqlType::bigint});
+        table.columns = {{"empty", SqlType::bigint}};
     }
 
     auto long_name = std::string(large_text, 'z');
@@ -404,11 +404,22 @@ void convert_full_extent_and_base_rows(const Scratch& scratch) {
     auto& wide = input.tables["wide"];
     wide.storage = StorageMode::hybrid;
     Row wide_row;
+    std::vector<Column> wide_columns;
     for (std::size_t ordinal = 0; ordinal < 17; ++ordinal) {
-        wide.columns.push_back({std::to_string(ordinal), SqlType::text});
+        wide_columns.push_back({std::to_string(ordinal), SqlType::text});
         wide_row.values.emplace_back(std::string(1024, static_cast<char>('a' + ordinal)));
     }
+    wide.columns = std::move(wide_columns);
     wide.delta.push_back(std::move(wide_row));
+
+    const std::array integer_values{std::int64_t{-17}, std::int64_t{29}};
+    auto& integers = input.tables["native_bigints"];
+    integers.columns = {{"n", SqlType::bigint, false, false}};
+    auto integer_base = std::make_shared<detail::ColumnSegment>();
+    integer_base->row_count = 1;
+    integer_base->columns = {{integer_values.front()}};
+    integers.base = std::move(integer_base);
+    integers.delta.push_back(Row{{integer_values.back()}});
 
     {
         const auto writer = take(SnapshotFile::open(source));
@@ -422,7 +433,30 @@ void convert_full_extent_and_base_rows(const Scratch& scratch) {
     const auto wal_before = bytes(wal_name(source));
     const auto anchor = take(detail::import_legacy_catalog(source, destination, {48, 71}));
     require(anchor.generation == 7, "retain a noninitial source generation");
-    verify_converted_file(destination, anchor, input.tables.size(), small_rows + 12);
+    std::uint64_t integer_table = 0;
+    std::size_t observed = 0;
+    const detail::PagedCatalogVisitor visitor{
+        .table = [&](const paged::TableDescriptor& table,
+                     const paged::SchemaDefinition& schema) -> Result<void> {
+            if (schema.table_name == "native_bigints") {
+                integer_table = table.table_id;
+            }
+            return {};
+        },
+        .row = [&](const paged::TableDescriptor& table, std::uint64_t row_id, std::uint64_t,
+                   const Row& row) -> Result<void> {
+            if (table.table_id == integer_table) {
+                require(observed < integer_values.size() && row_id == observed + 1 &&
+                            row.values.size() == 1 &&
+                            take(row.get<std::int64_t>(0)).get() == integer_values[observed],
+                        "converted BIGINT base and native delta retain values and order");
+                ++observed;
+            }
+            return {};
+        },
+        .finish_table = {}};
+    verify_converted_file(destination, anchor, input.tables.size(), small_rows + 14, visitor);
+    require(observed == integer_values.size(), "converted BIGINT table emits both rows");
     require(bytes(source, 5 * large_text) == before && bytes(wal_name(source)) == wal_before,
             "typed conversion of a multipage graph never modifies legacy bytes");
 }

@@ -64,21 +64,20 @@ plan_paged_row_replacements(const storage::SnapshotFile& file, const CatalogStat
     std::array<std::size_t, kMaxChangedRows> edits{};
     std::size_t edit_count = 0;
     for (std::size_t ordinal = 0; ordinal < before.delta.size(); ++ordinal) {
-        const auto& previous = before.delta[ordinal];
-        const auto& replacement = after.delta[ordinal];
-        if (&previous == &replacement) {
+        const auto previous = before.delta[ordinal];
+        const auto replacement = after.delta[ordinal];
+        if (previous.data() == replacement.data()) {
             continue;
         }
-        if (previous.values.size() != before.columns.size() ||
-            replacement.values.size() != before.columns.size()) {
+        if (previous.size() != before.columns.size() || replacement.size() != before.columns.size()) {
             return std::nullopt;
         }
-        const auto* previous_key = std::get_if<std::int64_t>(&previous.values[key_column]);
-        const auto* replacement_key = std::get_if<std::int64_t>(&replacement.values[key_column]);
+        const auto* previous_key = std::get_if<std::int64_t>(&previous[key_column]);
+        const auto* replacement_key = std::get_if<std::int64_t>(&replacement[key_column]);
         if (!previous_key || !replacement_key || *previous_key != *replacement_key) {
             return std::nullopt;
         }
-        if (!std::ranges::equal(previous.values, replacement.values, same_stored_value)) {
+        if (!std::ranges::equal(previous, replacement, same_stored_value)) {
             if (edit_count == edits.size()) {
                 return std::nullopt;
             }
@@ -130,8 +129,8 @@ plan_paged_row_replacements(const storage::SnapshotFile& file, const CatalogStat
         }
 
         for (const auto ordinal : std::span(edits).first(edit_count)) {
-            const auto& previous = before.delta[ordinal];
-            const auto token = paged_bigint_key(std::get<std::int64_t>(previous.values[key_column]));
+            const auto previous = before.delta[ordinal];
+            const auto token = paged_bigint_key(std::get<std::int64_t>(previous[key_column]));
             const auto locator = leaf->find(token);
             if (!locator) {
                 return std::unexpected(Error{ErrorCode::corruption, "missing paged row replacement key"});
@@ -157,7 +156,7 @@ plan_paged_row_replacements(const storage::SnapshotFile& file, const CatalogStat
                     return std::unexpected(records.error());
                 }
                 const auto record = records->find(slot);
-                const auto expected = encode_row_record(previous.values, before.columns, kPageBytes);
+                const auto expected = encode_row_record(previous, before.columns, kPageBytes);
                 if (!expected) {
                     return std::unexpected(expected.error());
                 }
@@ -167,8 +166,7 @@ plan_paged_row_replacements(const storage::SnapshotFile& file, const CatalogStat
                 }
                 stored_size = record->size();
             }
-            const auto replacement =
-                encode_row_record(after.delta[ordinal].values, before.columns, kPageBytes);
+            const auto replacement = encode_row_record(after.delta[ordinal], before.columns, kPageBytes);
             if (!replacement) {
                 if (replacement.error().code == ErrorCode::limit) {
                     return std::nullopt;

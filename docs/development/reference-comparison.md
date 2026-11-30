@@ -130,4 +130,4 @@ Its capacity targets remain planned until their separate acceptance evidence exi
 The latest native rerun repeats the seven published fixtures, including the
 experimental paged point update, on the identified Apple M4 source revision.
 The record includes phase medians, raw paired observations and exact build
-commands. [Native comparison rerun](../../engineering/evidence/native-reference-recheck-local-2026-11-30/README.md)
+commands. [Latest native comparison](../../engineering/evidence/native-reference-post-audit-local-2026-11-30/README.md)

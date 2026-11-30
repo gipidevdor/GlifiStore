@@ -1,0 +1,32 @@
+Test project /Users/gpicchiarelli/Documents/GlifiStore/build
+    Start 66: native_format
+1/8 Test #66: native_format ....................   Passed    1.98 sec
+    Start 52: concurrent_writer
+    Start  5: storage
+2/8 Test  #5: storage ..........................   Passed    2.04 sec
+    Start 12: engine
+3/8 Test #52: concurrent_writer ................   Passed    3.24 sec
+    Start 49: offline_import
+4/8 Test #12: engine ...........................   Passed    1.46 sec
+    Start 51: capacity
+5/8 Test #51: capacity .........................   Passed    0.35 sec
+    Start 13: catalog
+6/8 Test #13: catalog ..........................   Passed    0.18 sec
+    Start 62: sqlite_comparison_smoke
+7/8 Test #49: offline_import ...................   Passed    0.87 sec
+8/8 Test #62: sqlite_comparison_smoke ..........   Passed    0.17 sec
+
+100% tests passed out of 8
+
+Label Time Summary:
+capacity       =   0.35 sec*proc (1 test)
+comparison     =   0.17 sec*proc (1 test)
+concurrency    =   4.88 sec*proc (3 tests)
+fault          =   0.87 sec*proc (1 test)
+integration    =   3.24 sec*proc (1 test)
+quick          =   9.24 sec*proc (6 tests)
+storage        =   2.91 sec*proc (2 tests)
+tooling        =   2.15 sec*proc (2 tests)
+unit           =   0.18 sec*proc (1 test)
+
+Total Test time (real) =   6.22 sec

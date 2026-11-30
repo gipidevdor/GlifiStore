@@ -1,4 +1,5 @@
 #include "catalog/row_record_codec.hpp"
+#include "core/memory_primary_key.hpp"
 #include "core/state.hpp"
 #include "glifistore/core/codec.hpp"
 
@@ -29,6 +30,7 @@ namespace {
 constexpr std::array<std::byte, 8> kMagic = {std::byte{'G'}, std::byte{'S'}, std::byte{'C'}, std::byte{'A'},
                                              std::byte{'T'}, std::byte{'0'}, std::byte{'0'}, std::byte{'1'}};
 static_assert(kCatalogGenerationOffset == kMagic.size());
+constexpr std::uint8_t kBigintTag = 1;
 
 struct CodecFailure {
     Error error;
@@ -76,11 +78,18 @@ template <bool Emit> class Writer {
         bytes(std::as_bytes(std::span(value)));
     }
 
+    void bigint(std::int64_t value) {
+        integer(kBigintTag, kCatalogValueTagBytes);
+        integer(std::bit_cast<std::uint64_t>(value), kCatalogBigintBytes);
+    }
+
     void value(const Value& value) {
-        integer(value.index(), kCatalogValueTagBytes);
         if (const auto* integer_value = std::get_if<std::int64_t>(&value)) {
-            integer(std::bit_cast<std::uint64_t>(*integer_value), kCatalogBigintBytes);
-        } else if (const auto* real = std::get_if<double>(&value)) {
+            bigint(*integer_value);
+            return;
+        }
+        integer(value.index(), kCatalogValueTagBytes);
+        if (const auto* real = std::get_if<double>(&value)) {
             integer(std::bit_cast<std::uint64_t>(*real), 8);
         } else if (const auto* string = std::get_if<std::string>(&value)) {
             text(*string);
@@ -153,7 +162,7 @@ class Reader {
         switch (integer(kCatalogValueTagBytes)) {
         case 0:
             return std::monostate{};
-        case 1:
+        case kBigintTag:
             return std::bit_cast<std::int64_t>(integer(kCatalogBigintBytes));
         case 2:
             return std::bit_cast<double>(integer(8));
@@ -315,7 +324,7 @@ class PrimaryKeys {
             keys_.insert(value);
         }
         for (std::size_t row = 0; row < prefix_size_ - base_prefix; ++row) {
-            keys_.insert(table.delta[row].values[column]);
+            keys_.insert(table.delta[row][column]);
         }
     }
 
@@ -347,8 +356,7 @@ void decode_table_rows(Reader& reader, Table& table, std::optional<std::size_t> 
     if (row_bytes == 0) {
         fail("invalid minimum catalog row width");
     }
-    // The private table and current row outlive every reference in the key set.
-    Row record;
+    // The private table outlives every reference in the key set.
     PrimaryKeys keys(table, primary);
     const auto base_rows = reader.integer(8);
     if (base_rows > kMaxRows || (base_rows != 0 && table.storage == StorageMode::row)) {
@@ -392,29 +400,44 @@ void decode_table_rows(Reader& reader, Table& table, std::optional<std::size_t> 
         fail("truncated delta records");
     }
     const auto row_begin = reader.position();
-    table.delta.reserve(static_cast<std::size_t>(delta_rows));
-    for (std::size_t row = 0; row < delta_rows; ++row) {
-        record.values.clear();
-        record.values.reserve(table.columns.size());
-        for (std::size_t column = 0; column < table.columns.size(); ++column) {
-            auto value = reader.value();
-            check_value(value, table.columns[column]);
-            record.values.push_back(std::move(value));
-            if (primary && *primary == column) {
-                keys.check(record.values.back(), table);
+    const auto width = table.columns.size();
+    table.delta.reserve(static_cast<std::size_t>(delta_rows), width);
+    if (table.delta.stores_bigints()) {
+        for (std::size_t row = 0; row < delta_rows; ++row) {
+            const auto cells = table.delta.append_bigints_row(width);
+            for (std::size_t column = 0; column < width; ++column) {
+                const auto value = reader.value();
+                check_value(value, table.columns[column]);
+                cells[column] = std::get<std::int64_t>(value);
             }
         }
-        // Append prepares all allocations before transferring the cell vector into its stable block.
-        table.delta.append(std::span{&record, 1});
+        return;
+    }
+    for (std::size_t row = 0; row < delta_rows; ++row) {
+        const auto cells = table.delta.append_empty_row(width);
+        for (std::size_t column = 0; column < width; ++column) {
+            auto value = reader.value();
+            check_value(value, table.columns[column]);
+            cells[column] = std::move(value);
+            if (primary && *primary == column) {
+                keys.check(cells[column], table);
+            }
+        }
     }
     if (keys.ordered()) {
         table.fixed_point_layout = point_layout(table, primary, row_begin);
     }
 }
 
-template <bool Emit>
+struct MemoryKeyValidation {
+    const Table* table;
+    std::optional<MemoryPrimaryKeyLookup> successor{};
+};
+
+template <bool Emit, bool PrepareMemory = false>
 [[nodiscard]] Result<void> traverse_catalog(const CatalogState& state, Writer<Emit>& writer,
-                                            std::span<std::optional<FixedPointLayout>> layouts = {}) {
+                                            std::span<std::optional<FixedPointLayout>> layouts = {},
+                                            MemoryKeyValidation* memory_keys = nullptr) {
     try {
         if (state.tables.size() > kMaxTables) {
             fail("catalog table limit exceeded", ErrorCode::limit);
@@ -429,6 +452,10 @@ template <bool Emit>
                 fail("empty table name");
             }
             const auto primary = check_schema(table);
+            const bool stores_bigints = table.delta.stores_bigints();
+            if (stores_bigints && DeltaRows::format_for_schema(table.columns) != DeltaRows::Format::bigints) {
+                fail("invalid schema for BIGINT delta");
+            }
             const auto base_rows = table.base ? table.base->row_count : 0;
             if (base_rows > kMaxRows || table.delta.size() > kMaxRows - base_rows ||
                 (table.base &&
@@ -447,6 +474,11 @@ template <bool Emit>
             }
             // Any fallback membership borrows from the stable catalog for this traversal.
             PrimaryKeys keys(table, primary);
+            const auto checked_memory = PrepareMemory && memory_keys &&
+                                        memory_keys->table == std::addressof(table) && primary.has_value() &&
+                                        !table.base;
+            const Value* previous_key = nullptr;
+            bool ordered_memory_keys = true;
             writer.integer(base_rows, 8);
             if (table.base) {
                 for (std::size_t column_index = 0; column_index < table.columns.size(); ++column_index) {
@@ -465,17 +497,47 @@ template <bool Emit>
             }
             writer.integer(table.delta.size(), 8);
             const auto row_begin = writer.size();
-            for (const auto& row : table.delta.view()) {
-                if (row.values.size() != table.columns.size()) {
-                    fail("invalid delta record dimensions");
-                }
-                for (std::size_t index = 0; index < row.values.size(); ++index) {
-                    check_value(row.values[index], table.columns[index]);
-                    if (primary && *primary == index) {
-                        keys.check(row.values[index], table);
+            if (stores_bigints) {
+                for (std::size_t ordinal = 0; ordinal < table.delta.size(); ++ordinal) {
+                    const auto row = table.delta.bigints_at(ordinal);
+                    if (row.size() != table.columns.size()) {
+                        fail("invalid delta record dimensions");
                     }
-                    writer.value(row.values[index]);
+                    for (const auto value : row) {
+                        writer.bigint(value);
+                    }
                 }
+            } else {
+                for (const auto row : table.delta.view()) {
+                    if (row.size() != table.columns.size()) {
+                        fail("invalid delta record dimensions");
+                    }
+                    for (std::size_t index = 0; index < row.size(); ++index) {
+                        check_value(row[index], table.columns[index]);
+                        if (primary && *primary == index) {
+                            if (!checked_memory) {
+                                keys.check(row[index], table);
+                            } else if (ordered_memory_keys) {
+                                const auto& key = row[index];
+                                if (previous_key) {
+                                    if (key == *previous_key) {
+                                        fail("duplicate persisted PRIMARY KEY");
+                                    }
+                                    ordered_memory_keys = *previous_key < key;
+                                }
+                                previous_key = std::addressof(key);
+                            }
+                        }
+                        writer.value(row[index]);
+                    }
+                }
+            }
+            if (checked_memory) {
+                auto lookup = build_memory_primary_key(table, *primary, ordered_memory_keys);
+                if (!lookup) {
+                    return std::unexpected(std::move(lookup.error()));
+                }
+                memory_keys->successor = std::move(*lookup);
             }
             if (!layouts.empty()) {
                 layouts[table_index++] =
@@ -526,6 +588,26 @@ encode_indexed_catalog(CatalogState& state, std::optional<std::size_t> capacity_
         return std::unexpected(std::move(validated.error()));
     }
     return writer.size();
+}
+
+[[nodiscard]] Result<std::size_t> validate_memory_catalog(CatalogState& state,
+                                                          std::string_view changed_table) try {
+    const auto changed = std::ranges::find(state.tables, changed_table,
+                                           [](const auto& entry) { return std::string_view(entry.first); });
+    if (changed == state.tables.end()) {
+        return std::unexpected(Error{ErrorCode::invalid_argument, "missing memory validation table"});
+    }
+    Writer<false> writer;
+    auto& table = changed->second;
+    MemoryKeyValidation keys{std::addressof(table)};
+    if (auto validated = traverse_catalog<false, true>(state, writer, {}, &keys); !validated) {
+        return std::unexpected(std::move(validated.error()));
+    }
+    table.memory_primary_key = std::move(keys.successor);
+    return writer.size();
+} catch (const std::bad_alloc&) {
+
+    return std::unexpected(Error{ErrorCode::limit, "insufficient memory to validate memory catalog"});
 }
 
 [[nodiscard]] Result<std::size_t> measure_catalog_append(std::span<const Row> rows, std::size_t prior_bytes) {
@@ -627,6 +709,11 @@ encode_row_record(std::span<const Value> values, std::span<const Column> columns
             if (column_count == 0 || column_count > kMaxColumns) {
                 fail("catalog column limit exceeded");
             }
+            std::vector<Column> columns;
+            constexpr std::size_t minimum_column_bytes = 4 + 1 + 1 + 1 + 4;
+            if (column_count <= reader.remaining() / minimum_column_bytes) {
+                columns.reserve(static_cast<std::size_t>(column_count));
+            }
             for (std::size_t index = 0; index < column_count; ++index) {
                 Column column;
                 column.name = reader.text(true);
@@ -638,9 +725,12 @@ encode_row_record(std::span<const Value> values, std::span<const Column> columns
                 column.primary_key = (flags & 1) != 0;
                 column.nullable = (flags & 2) != 0;
                 column.max_length = static_cast<std::uint32_t>(reader.integer(4));
-                table.columns.push_back(std::move(column));
+                columns.push_back(std::move(column));
             }
-            decode_table_rows(reader, table, check_schema(table), total_cells);
+            table.columns = std::move(columns);
+            const auto primary = check_schema(table);
+            table.delta = DeltaRows(DeltaRows::format_for_schema(table.columns));
+            decode_table_rows(reader, table, primary, total_cells);
             if (!state.tables.emplace(std::move(name), std::move(table)).second) {
                 fail("duplicate persisted table name");
             }

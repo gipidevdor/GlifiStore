@@ -65,3 +65,24 @@ AST. Use a deep expression with a long following nonoperator to exercise
 rejection after repeated infix checks. Compare complete native parses of valid
 and rejected statements against the owning-token classifier before promoting
 the refinement.
+
+## Small frontend reservations [I]
+
+Both lexer modes begin with an empty owning token vector. After skipping
+leading trivia and reading the first unquoted word, a suffix of 16 through
+128 bytes admits a one-time reservation for 16 tokens, including the end
+sentinel. A word-first statement within this range can reuse this capacity
+across subsequent emissions. Empty or trivia-only input still grows only at
+the end sentinel. A suffix outside the range uses ordinary vector growth.
+The reservation has a constant bound and gives no admission to additional
+tokens. The existing byte and token limits, token spans, offsets, trivia
+handling and error precedence continue to govern scanning.
+
+A Pratt binary node first admits the height of both completed children.
+Once the height check succeeds, reserve both child slots before transferring
+either owning pointer into the node. Moving the children retains the exact
+AST and order. The extra reservation cannot outlive the owning AST. Neither
+transition changes borrow lifetimes or adds hidden parser modes. Allocation
+failure follows the existing frontend allocation boundary. Verify both
+lexer modes and compare complete short and long statement costs through the
+same native parser and SQL entry points.

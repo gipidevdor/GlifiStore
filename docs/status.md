@@ -85,14 +85,20 @@ GlifiStore is an architectural prototype. Certification: none. DAL: unassigned.
 
 ## Evidence
 
+- **GFS-EVID-DELTA-DIRECTORY-20261130** passed on macOS 27.2.1 (26B131) arm64, Apple M4, Apple Clang 21.0.0, SDK 27.2, C++23; [record](../engineering/evidence/native-delta-directory-local-2026-11-30/README.md).
+- **GFS-EVID-SNAPSHOT-FOOTPRINT-20261130** passed on macOS 27.2.1 (26B131) arm64, Apple M4, Apple Clang 21.0.0, SDK 27.2, C++23; [record](../engineering/evidence/native-snapshot-footprint-local-2026-11-30/README.md).
+- **GFS-EVID-MEMORY-POINT-UPDATE-20261130** passed on macOS 27.2.1 (26B131) arm64, Apple M4, Apple Clang 21.0.0, SDK 27.2, C++23; [record](../engineering/evidence/memory-point-update-local-2026-11-30/README.md).
 - **GFS-EVID-PAGED-TRANSITION-20261130** passed on macOS 27.2.1 (26B131) arm64, Apple M4, APFS, Apple Clang 21.0.0, SDK 27.2, C++23; [record](../engineering/evidence/paged-transition-local-2026-11-30/README.md).
 - **GFS-EVID-NATIVE-DEAD-CODE-20261130** passed on macOS 27.2.1 (26B131) arm64, Apple M4, Apple Clang 21.0.0, SDK 27.2, C++23; [record](../engineering/evidence/native-dead-code-local-2026-11-30/README.md).
 - **GFS-EVID-V3-TRANSITION-20261130** passed on macOS 27.2.1 (26B131) arm64, Apple M4, APFS, Apple Clang 21.0.0, SDK 27.2, C++23; [record](../engineering/evidence/v3-transition-local-2026-11-30/README.md).
+- **GFS-EVID-NATIVE-BIGINT-DELTA-20261130** passed on macOS 27.2.1 (26B131) arm64, Apple M4, APFS, Apple Clang 21.0.0, SDK 27.2, C++23; [record](../engineering/evidence/native-bigint-delta-local-2026-11-30/README.md).
+- **GFS-EVID-PACKED-DELTA-20261130** passed on macOS 27.2.1 (26B131) arm64, Apple M4, APFS, Apple Clang 21.0.0, SDK 27.2, C++23; [record](../engineering/evidence/native-packed-delta-local-2026-11-30/README.md).
 - **GFS-EVID-NATIVE-DEFAULT-PARALLEL-20261130** passed on macOS 27.2.1 (26B131) arm64, Apple M4, Apple Clang 21.0.0, SDK 27.2, C++23; [record](../engineering/evidence/native-default-parallel-local-2026-11-30/README.md).
 - **GFS-EVID-PARALLEL-SNAPSHOT-CRC32C-20261130** passed on macOS 27.2.1 (26B131) arm64, Apple M4, Apple Clang 21.0.0, SDK 27.2, C++23; [record](../engineering/evidence/native-parallel-snapshot-checksum-local-2026-11-30/README.md).
 - **GFS-EVID-PARALLEL-LOOP-REVIEW-20261130** passed on macOS 27.2.1 (26B131) arm64, Apple M4, Apple Clang 21.0.0, SDK 27.2, C++23; [record](../engineering/evidence/parallel-loop-review-local-2026-11-30/README.md).
 - **GFS-EVID-NATIVE-DARWIN-AUDIT-20261130** passed on macOS 27.2.1 (26B131) arm64, Apple M4, APFS, Apple Clang 21.0.0, SDK 27.2, C++23; [record](../engineering/evidence/native-darwin-audit-local-2026-11-30/README.md).
 - **GFS-EVID-CRITICAL-REVIEW-20261130** passed on macOS 27.2.1 (26B131) arm64, Apple M4, SDK 27.2, C++23; [record](../engineering/evidence/critical-review-local-2026-11-30/README.md).
+- **GFS-EVID-REFERENCE-POST-AUDIT-20261130** passed on macOS 27.2.1 (26B131) arm64, Apple M4, APFS, Apple Clang 21.0.0, C++23; [record](../engineering/evidence/native-reference-post-audit-local-2026-11-30/README.md).
 - **GFS-EVID-REFERENCE-RECHECK-20261130** passed on macOS 27.2.1 (26B131) arm64, Apple M4, APFS, Apple Clang 21.0.0, C++23; [record](../engineering/evidence/native-reference-recheck-local-2026-11-30/README.md).
 - **GFS-EVID-HARDWARE-EXPANSION-20261130** passed on macOS 27.2.1 (26B131) arm64, Apple M4, Apple Clang 21.0.0, SDK 27.2, C++23; [record](../engineering/evidence/native-crc32c-local-2026-11-30/hardware-expansion.md).
 - **GFS-EVID-NATIVE-CRC32C-20261130** passed on macOS 27.2.1 (26B131) arm64, Apple M4, Apple Clang 21.0.0, SDK 27.2, C++23; [record](../engineering/evidence/native-crc32c-local-2026-11-30/README.md).

@@ -246,20 +246,32 @@ struct PageImages {
 
 using WalFrame = std::array<std::byte, kFrameBytes>;
 
-void encode_frame(WalFrame& bytes, std::uint64_t page, std::span<const std::byte> image) noexcept {
+void encode_frame(WalFrame& bytes, std::uint64_t page, std::span<const std::byte> image,
+                  std::optional<std::uint32_t> checksum) noexcept {
     auto frame = std::span{bytes};
     std::ranges::fill(frame.first<kFrameHeaderBytes>(), std::byte{});
     put_le<std::uint64_t, 0>(bytes, page);
     auto payload = frame.last<kPageBytes>();
     std::ranges::copy(image, payload.begin());
     std::ranges::fill(payload.subspan(image.size()), std::byte{});
-    put_le<std::uint32_t, 8>(bytes, storage_crc32c(bytes));
+    put_le<std::uint32_t, 8>(bytes, checksum ? *checksum : storage_crc32c(bytes));
 }
 
-bool prepare_wal_window(concurrency::ParallelExecutor& executor, std::span<const std::uint64_t> pages,
-                        PageImages images, std::size_t first, std::span<WalFrame> frames) {
-    const glifistore::detail::WorkRanges ranges{frames.size(),
-                                                std::min(frames.size(), executor.worker_count())};
+std::uint32_t frame_checksum(std::uint64_t page, std::span<const std::byte> image) noexcept {
+    std::array<std::byte, kFrameHeaderBytes> header{};
+    put_le<std::uint64_t, 0>(header, page);
+    detail::StorageCrc32c checksum;
+    checksum.update(header);
+    checksum.update(image);
+    const auto padding = kPageBytes - image.size();
+    return padding == 0 ? checksum.checksum()
+                        : ~detail::storage_crc32c_advance_zeroes(~checksum.checksum(), padding);
+}
+
+bool prepare_wal_checksums(concurrency::ParallelExecutor& executor, std::span<const std::uint64_t> pages,
+                           PageImages images, std::size_t first, std::span<std::uint32_t> checksums) {
+    const glifistore::detail::WorkRanges ranges{checksums.size(),
+                                                std::min(checksums.size(), executor.worker_count())};
     try {
         return executor
             .parallel_for(ranges.count,
@@ -267,7 +279,7 @@ bool prepare_wal_window(concurrency::ParallelExecutor& executor, std::span<const
                               const auto [begin, end] = ranges.range(task);
                               for (auto index = begin; index < end; ++index) {
                                   const auto page = pages[first + index];
-                                  encode_frame(frames[index], page, images.get(first + index, page));
+                                  checksums[index] = frame_checksum(page, images.get(first + index, page));
                               }
                           })
             .has_value();
@@ -701,14 +713,6 @@ SnapshotFile::~SnapshotFile() = default;
                                                             concurrency::ParallelExecutor* frame_executor) {
     try {
         const auto capacity = std::min(pages.size(), kWalFramesPerWindow);
-        std::unique_ptr<WalFrame[]> scratch;
-        if (frame_executor) {
-            try {
-                scratch = std::make_unique_for_overwrite<WalFrame[]>(capacity);
-            } catch (const std::bad_alloc&) {
-                frame_executor = nullptr;
-            }
-        }
         WalDescriptor transaction{header, target, pages.size(), 0};
         const auto wal_header = encode_wal_header(transaction);
         transaction.header_crc = get_le<std::uint32_t, 80>(wal_header);
@@ -723,24 +727,21 @@ SnapshotFile::~SnapshotFile() = default;
                 return written;
             }
             std::uint64_t offset = kWalHeaderBytes;
-            WalFrame serial_frame;
+            WalFrame frame;
+            std::array<std::uint32_t, kWalFramesPerWindow> checksums;
             for (std::size_t first = 0; first < pages.size();) {
                 const auto count = frame_executor ? std::min(capacity, pages.size() - first) : 1;
                 const bool prepared = frame_executor && count >= kMinimumParallelWalWindow &&
-                                      prepare_wal_window(*frame_executor, pages, images, first,
-                                                         std::span{scratch.get(), count});
+                                      prepare_wal_checksums(*frame_executor, pages, images, first,
+                                                            std::span(checksums).first(count));
                 if (!prepared) {
                     frame_executor = nullptr;
                 }
                 for (std::size_t index = 0; index < count; ++index) {
-                    const WalFrame* frame = &serial_frame;
-                    if (prepared) {
-                        frame = &scratch[index];
-                    } else {
-                        const auto page = pages[first + index];
-                        encode_frame(serial_frame, page, images.get(first + index, page));
-                    }
-                    if (auto written = wal.write(offset, *frame); !written) {
+                    const auto page = pages[first + index];
+                    const auto checksum = prepared ? std::optional{checksums[index]} : std::nullopt;
+                    encode_frame(frame, page, images.get(first + index, page), checksum);
+                    if (auto written = wal.write(offset, frame); !written) {
                         return written;
                     }
                     offset += kFrameBytes;

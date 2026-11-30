@@ -450,6 +450,7 @@ class Parser {
                 right = expression(operation.power + 1);
             }
             const auto height = parent_height(std::max(left.height, right.height));
+            combined->children.reserve(2);
             combined->children.push_back(std::move(left.tree));
             combined->children.push_back(std::move(right.tree));
             left = {std::move(combined), height};

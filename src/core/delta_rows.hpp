@@ -5,8 +5,11 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <bit>
 #include <cassert>
+#include <concepts>
 #include <cstddef>
+#include <cstdint>
 #include <limits>
 #include <memory>
 #include <ranges>
@@ -14,6 +17,7 @@
 #include <stdexcept>
 #include <type_traits>
 #include <utility>
+#include <variant>
 #include <vector>
 
 namespace glifistore::detail {
@@ -23,13 +27,17 @@ class DeltaRows {
   public:
     static constexpr std::size_t kRowsPerBlock = 64;
 
+    enum class Format { values, bigints };
+
     DeltaRows() noexcept = default;
 
-    explicit DeltaRows(std::vector<Row> rows) {
+    explicit DeltaRows(Format format) noexcept : format_(format) {}
+
+    explicit DeltaRows(std::vector<Row> rows, Format format = Format::values) : format_(format) {
         append(rows);
     }
 
-    DeltaRows(const DeltaRows& source) noexcept : directory_(source.directory_) {
+    DeltaRows(const DeltaRows& source) noexcept : directory_(source.directory_), format_(source.format_) {
         if (directory_) {
             // An owner transfer synchronizes separately. This flag only forbids further edits.
             directory_->frozen.store(true, std::memory_order_relaxed);
@@ -39,13 +47,31 @@ class DeltaRows {
     DeltaRows& operator=(const DeltaRows& source) noexcept {
         if (this != &source) {
             DeltaRows copy(source);
-            directory_ = std::move(copy.directory_);
+            *this = std::move(copy);
         }
         return *this;
     }
 
     DeltaRows(DeltaRows&&) noexcept = default;
     DeltaRows& operator=(DeltaRows&&) noexcept = default;
+
+    [[nodiscard]] static Format format_for_schema(std::span<const Column> columns) noexcept {
+        return !columns.empty() && std::ranges::all_of(columns,
+                                                       [](const Column& column) {
+                                                           return column.type == SqlType::bigint &&
+                                                                  !column.nullable && !column.primary_key;
+                                                       })
+                   ? Format::bigints
+                   : Format::values;
+    }
+
+    [[nodiscard]] Format format() const noexcept {
+        return format_;
+    }
+
+    [[nodiscard]] bool stores_bigints() const noexcept {
+        return format_ == Format::bigints;
+    }
 
     [[nodiscard]] std::size_t size() const noexcept {
         return directory_ ? directory_->size : 0;
@@ -55,12 +81,51 @@ class DeltaRows {
         return size() == 0;
     }
 
-    [[nodiscard]] const Row& operator[](std::size_t index) const noexcept {
-        assert(index < size());
-        return directory_->slots[index / kRowsPerBlock].block->rows[index % kRowsPerBlock];
+    /// Generic row access requires Value-mode storage.
+    [[nodiscard]] std::span<const Value> operator[](std::size_t index) const noexcept {
+        assert(!stores_bigints() && index < size());
+        return directory_->row_at<Value>(index);
     }
 
-    [[nodiscard]] const Row& back() const noexcept {
+    [[nodiscard]] std::span<const std::int64_t> bigints_at(std::size_t index) const noexcept {
+        assert(stores_bigints() && index < size());
+        return directory_->row_at<std::int64_t>(index);
+    }
+
+    /// Borrow the remaining logical rows in the integer block that contains index.
+    [[nodiscard]] std::span<const std::int64_t> bigint_block_at(std::size_t index) const noexcept {
+        assert(stores_bigints() && index < size());
+        const auto& layout = directory_->layout;
+        const auto& cells =
+            std::get<std::vector<std::int64_t>>(directory_->block_at(layout.block(index)).cells);
+        const auto available = std::min(layout.rows() - layout.slot(index), size() - index);
+        return std::span{cells}.subspan(layout.offset(index), available * layout.width);
+    }
+
+    /// In integer mode, the returned reference is valid until the caller reuses scratch.
+    [[nodiscard]] const Value& read_cell(std::size_t row, std::size_t column, Value& scratch) const noexcept {
+        if (stores_bigints()) {
+            scratch = bigints_at(row)[column];
+            return scratch;
+        }
+        return (*this)[row][column];
+    }
+
+    void copy_row(std::size_t index, std::vector<Value>& output) const {
+        if (stores_bigints()) {
+            const auto integers = bigints_at(index);
+            output.clear();
+            output.reserve(integers.size());
+            for (const auto value : integers) {
+                output.emplace_back(value);
+            }
+        } else {
+            const auto cells = (*this)[index];
+            output.assign(cells.begin(), cells.end());
+        }
+    }
+
+    [[nodiscard]] std::span<const Value> back() const noexcept {
         assert(!empty());
         return (*this)[size() - 1];
     }
@@ -68,36 +133,45 @@ class DeltaRows {
     /// A row or range borrow ends before the owner is edited or moved.
     [[nodiscard]] auto view() const& noexcept {
         return std::views::iota(std::size_t{0}, size()) |
-               std::views::transform([this](std::size_t index) -> const Row& { return (*this)[index]; });
+               std::views::transform([this](std::size_t index) { return (*this)[index]; });
     }
 
     auto view() const&& = delete;
 
-    /// The returned reference is private to this owner and cannot outlive its next operation.
-    [[nodiscard]] Row& mutable_at(std::size_t index) {
-        assert(index < size());
-        auto detached = detach_directory(block_count(size()));
-        auto& target = detached ? *detached : *directory_;
-        auto& slot = target.slots[index / kRowsPerBlock];
-        if (!slot.editable) {
-            slot = {std::make_shared<Block>(*slot.block), true};
-        }
-        if (detached) {
-            directory_ = std::move(detached);
-        }
-        return slot.block->rows[index % kRowsPerBlock];
+    /// The returned cells are private to this owner and cannot outlive its next edit or transfer.
+    [[nodiscard]] std::span<Value> mutable_at(std::size_t index) {
+        assert(!stores_bigints());
+        return detach_row(index).writable_row<Value>(index);
     }
 
-    /// Reserve directory entries only. Row blocks are allocated when populated.
-    void reserve(std::size_t rows) {
-        const auto required = block_count(rows);
-        if (required == 0 || (directory_ && required <= directory_->slots.capacity())) {
+    /// Bound assignments are staged before this call and all target ordinals are in bounds.
+    void update_row(std::size_t index, std::span<const std::size_t> columns, std::span<Value> replacements) {
+        assert(columns.size() == replacements.size());
+        if (stores_bigints()) {
+            check_bigints(replacements);
+            const auto cells = detach_row(index).writable_row<std::int64_t>(index);
+            for (std::size_t i = 0; i < columns.size(); ++i) {
+                cells[columns[i]] = std::get<std::int64_t>(replacements[i]);
+            }
+        } else {
+            const auto cells = mutable_at(index);
+            for (std::size_t i = 0; i < columns.size(); ++i) {
+                cells[columns[i]] = std::move(replacements[i]);
+            }
+        }
+    }
+
+    /// Reserve section references only. Child nodes are allocated when populated.
+    void reserve(std::size_t rows, std::size_t width) {
+        const auto layout = layout_for(width);
+        const auto required = section_count(group_count(layout.block_count(rows)));
+        if (required == 0 || (directory_ && required <= directory_->sections.capacity())) {
             return;
         }
-        if (auto detached = detach_directory(required)) {
+        if (auto detached = detach_directory(layout, required)) {
             directory_ = std::move(detached);
         } else {
-            directory_->slots.reserve(required);
+            directory_->sections.reserve(required);
         }
     }
 
@@ -105,55 +179,49 @@ class DeltaRows {
         append(std::span<Row>(&row, 1));
     }
 
-    /// Consume detached rows only after successful allocation and block preparation.
+    /// Consume detached row values only after successful allocation and block preparation.
     void append(std::span<Row> rows) {
         if (rows.empty()) {
             return;
         }
-        const auto old_size = size();
-        if (rows.size() > std::numeric_limits<std::size_t>::max() - old_size) {
-            throw std::length_error("delta row count overflow");
+        const auto layout = layout_for(rows.front().values.size());
+        if (!std::ranges::all_of(rows,
+                                 [layout](const Row& row) { return row.values.size() == layout.width; })) {
+            throw std::invalid_argument("inconsistent delta row width");
         }
-        const auto new_size = old_size + rows.size();
-        const auto required = block_count(new_size);
-        auto detached = detach_directory(required);
-        auto& target = detached ? *detached : *directory_;
+        if (stores_bigints()) {
+            for (const auto& row : rows) {
+                check_bigints(row.values);
+            }
+        }
+        auto& target = prepare_append(rows.size(), layout);
+        auto ordinal = target.size;
+        for (auto& row : rows) {
+            if (stores_bigints()) {
+                const auto integers = target.writable_row<std::int64_t>(ordinal);
+                std::ranges::transform(row.values, integers.begin(),
+                                       [](const Value& value) { return std::get<std::int64_t>(value); });
+            } else {
+                std::ranges::move(row.values, target.writable_row<Value>(ordinal).begin());
+            }
+            row.values.clear();
+            ++ordinal;
+        }
+        target.size = ordinal;
+    }
 
-        std::shared_ptr<Block> tail;
-        if (old_size % kRowsPerBlock != 0 && !target.slots.back().editable) {
-            tail = std::make_shared<Block>(*target.slots.back().block);
-        }
-        const auto additional = required - target.slots.size();
-        std::vector<Slot> pending;
-        pending.reserve(additional);
-        for (std::size_t index = 0; index < additional; ++index) {
-            pending.push_back({std::make_shared<Block>(), true});
-        }
-        const auto capacity = target.slots.capacity();
-        if (required > capacity) {
-            const auto growth = std::min(capacity, target.slots.max_size() - capacity);
-            target.slots.reserve(std::max(required, capacity + growth));
-        }
+    /// A private decoder fills this slot in schema order and discards the table on failure.
+    /// Cell addresses stay valid across decoder appends while the table remains exclusively owned.
+    [[nodiscard]] std::span<Value> append_empty_row(std::size_t width) {
+        assert(!stores_bigints());
+        auto& target = prepare_append(1, layout_for(width));
+        return target.writable_row<Value>(target.size++);
+    }
 
-        // All allocation is complete. These moves keep the accepted prefix intact.
-        static_assert(std::is_nothrow_move_constructible_v<Slot>);
-        static_assert(std::is_nothrow_move_assignable_v<Slot>);
-        static_assert(std::is_nothrow_move_assignable_v<Row>);
-        if (tail) {
-            target.slots.back() = {std::move(tail), true};
-        }
-        for (auto& slot : pending) {
-            target.slots.push_back(std::move(slot));
-        }
-        for (std::size_t index = 0; index < rows.size(); ++index) {
-            const auto ordinal = old_size + index;
-            auto& block = *target.slots[ordinal / kRowsPerBlock].block;
-            block.rows[ordinal % kRowsPerBlock] = std::move(rows[index]);
-        }
-        target.size = new_size;
-        if (detached) {
-            directory_ = std::move(detached);
-        }
+    [[nodiscard]] std::span<std::int64_t> append_bigints_row(std::size_t width) {
+        assert(stores_bigints());
+        auto& target = prepare_append(1, layout_for(width));
+        return target.writable_row<std::int64_t>(target.size++);
     }
 
     void clear() noexcept {
@@ -161,41 +229,297 @@ class DeltaRows {
     }
 
   private:
-    struct Block {
-        std::array<Row, kRowsPerBlock> rows;
+    static constexpr std::size_t kBlocksPerGroup = 32;
+    static constexpr std::size_t kGroupsPerSection = 8;
+
+    struct Layout {
+        std::size_t width;
+        int shift;
+
+        [[nodiscard]] std::size_t rows() const noexcept {
+            return std::size_t{1} << shift;
+        }
+
+        [[nodiscard]] std::size_t block(std::size_t ordinal) const noexcept {
+            return ordinal >> shift;
+        }
+
+        [[nodiscard]] std::size_t slot(std::size_t ordinal) const noexcept {
+            return ordinal & (rows() - 1);
+        }
+
+        [[nodiscard]] std::size_t offset(std::size_t ordinal) const noexcept {
+            return slot(ordinal) * width;
+        }
+
+        [[nodiscard]] std::size_t block_count(std::size_t count) const noexcept {
+            return block(count) + (slot(count) != 0 ? 1U : 0U);
+        }
     };
 
-    struct Slot {
-        std::shared_ptr<Block> block;
+    struct Block {
+        using Cells = std::variant<std::vector<Value>, std::vector<std::int64_t>>;
+
+        Block(Layout layout, Format format)
+            : cells(format == Format::bigints
+                        ? Cells(std::in_place_type<std::vector<std::int64_t>>, layout.rows() * layout.width)
+                        : Cells(std::in_place_type<std::vector<Value>>, layout.rows() * layout.width)) {}
+
+        Cells cells;
+    };
+
+    template <typename Child, std::size_t Count, std::unsigned_integral Mask>
+        requires(Count > 0 && Count <= std::numeric_limits<Mask>::digits)
+    struct ChildSlots {
+        [[nodiscard]] bool editable(std::size_t index) const noexcept {
+            return (editable_bits & bit(index)) != 0;
+        }
+
+        void attach(std::size_t index, std::shared_ptr<Child> child) noexcept {
+            children[index] = std::move(child);
+            editable_bits |= bit(index);
+        }
+
+        std::array<std::shared_ptr<Child>, Count> children;
+
+      private:
+        [[nodiscard]] static Mask bit(std::size_t index) noexcept {
+            assert(index < Count);
+            return static_cast<Mask>(Mask{1} << index);
+        }
+
+        Mask editable_bits = 0;
+    };
+
+    using Group = ChildSlots<Block, kBlocksPerGroup, std::uint32_t>;
+    using Section = ChildSlots<Group, kGroupsPerSection, std::uint8_t>;
+
+    struct SectionSlot {
+        std::shared_ptr<Section> section;
         bool editable;
     };
 
     struct Directory {
-        std::vector<Slot> slots;
+        explicit Directory(Layout geometry) noexcept : layout(geometry) {}
+
+        [[nodiscard]] const Block& block_at(std::size_t block) const noexcept {
+            const auto group = block / kBlocksPerGroup;
+            const auto& section = *sections[group / kGroupsPerSection].section;
+            return *section.children[group % kGroupsPerSection]->children[block % kBlocksPerGroup];
+        }
+
+        void attach_group(std::size_t index, std::shared_ptr<Group> child) noexcept {
+            auto& slot = sections[index / kGroupsPerSection];
+            assert(slot.editable);
+            slot.section->attach(index % kGroupsPerSection, std::move(child));
+        }
+
+        void attach_block(std::size_t index, std::shared_ptr<Block> child) noexcept {
+            const auto group = index / kBlocksPerGroup;
+            auto& slot = sections[group / kGroupsPerSection];
+            assert(slot.editable && slot.section->editable(group % kGroupsPerSection));
+            slot.section->children[group % kGroupsPerSection]->attach(index % kBlocksPerGroup,
+                                                                      std::move(child));
+        }
+
+        template <typename Cell>
+        [[nodiscard]] std::span<const Cell> row_at(std::size_t ordinal) const noexcept {
+            const auto& cells = std::get<std::vector<Cell>>(block_at(layout.block(ordinal)).cells);
+            return std::span{cells}.subspan(layout.offset(ordinal), layout.width);
+        }
+
+        template <typename Cell> [[nodiscard]] std::span<Cell> writable_row(std::size_t ordinal) noexcept {
+            const auto block = layout.block(ordinal);
+            const auto group = block / kBlocksPerGroup;
+            auto& slot = sections[group / kGroupsPerSection];
+            assert(slot.editable && slot.section->editable(group % kGroupsPerSection));
+            auto& owner = *slot.section->children[group % kGroupsPerSection];
+            const auto local_block = block % kBlocksPerGroup;
+            assert(owner.editable(local_block));
+            auto& cells = std::get<std::vector<Cell>>(owner.children[local_block]->cells);
+            return std::span{cells}.subspan(layout.offset(ordinal), layout.width);
+        }
+
+        const Layout layout;
+        std::vector<SectionSlot> sections;
         std::size_t size = 0;
         std::atomic<bool> frozen{false};
     };
 
-    [[nodiscard]] static constexpr std::size_t block_count(std::size_t rows) noexcept {
-        return rows / kRowsPerBlock + (rows % kRowsPerBlock != 0 ? 1U : 0U);
+    [[nodiscard]] static constexpr std::size_t group_count(std::size_t blocks) noexcept {
+        return blocks / kBlocksPerGroup + (blocks % kBlocksPerGroup != 0 ? 1U : 0U);
     }
 
-    [[nodiscard]] std::shared_ptr<Directory> detach_directory(std::size_t required) const {
+    [[nodiscard]] static constexpr std::size_t section_count(std::size_t groups) noexcept {
+        return groups / kGroupsPerSection + (groups % kGroupsPerSection != 0 ? 1U : 0U);
+    }
+
+    static void check_bigints(std::span<const Value> values) {
+        if (!std::ranges::all_of(
+                values, [](const Value& value) { return std::holds_alternative<std::int64_t>(value); })) {
+            throw std::invalid_argument("invalid BIGINT delta cell");
+        }
+    }
+
+    [[nodiscard]] Layout layout_for(std::size_t width) const {
+        if (width == 0 || (directory_ && directory_->layout.width != width)) {
+            throw std::invalid_argument("invalid delta row width");
+        }
+        if (directory_) {
+            return directory_->layout;
+        }
+        constexpr std::size_t kMaxCellsPerBlock = 512;
+        // Either rows * width fits the cell allowance or the block contains one wide row.
+        const auto rows = std::clamp(kMaxCellsPerBlock / width, std::size_t{1}, kRowsPerBlock);
+        return {width, std::countr_zero(std::bit_floor(rows))};
+    }
+
+    [[nodiscard]] std::shared_ptr<Directory> detach_directory(Layout layout, std::size_t required) const {
         if (directory_ && !directory_->frozen.load(std::memory_order_relaxed)) {
             return {};
         }
-        auto detached = std::make_shared<Directory>();
-        detached->slots.reserve(required);
+        auto detached = std::make_shared<Directory>(layout);
+        detached->sections.reserve(required);
         if (directory_) {
             detached->size = directory_->size;
-            for (const auto& slot : directory_->slots) {
-                detached->slots.push_back({slot.block, false});
+            for (const auto& slot : directory_->sections) {
+                detached->sections.push_back({slot.section, false});
             }
         }
         return detached;
     }
 
+    [[nodiscard]] static std::shared_ptr<Section> detach_section(const SectionSlot& slot) {
+        if (slot.editable) {
+            return {};
+        }
+        auto detached = std::make_shared<Section>();
+        detached->children = slot.section->children;
+        return detached;
+    }
+
+    [[nodiscard]] static std::shared_ptr<Group> detach_group(const Section& section, std::size_t index) {
+        if (section.editable(index)) {
+            return {};
+        }
+        auto detached = std::make_shared<Group>();
+        detached->children = section.children[index]->children;
+        return detached;
+    }
+
+    [[nodiscard]] Directory& detach_row(std::size_t index) {
+        assert(index < size());
+        const auto layout = directory_->layout;
+        auto detached = detach_directory(layout, directory_->sections.size());
+        auto& target = detached ? *detached : *directory_;
+        const auto block = layout.block(index);
+        const auto group = block / kBlocksPerGroup;
+        const auto local_block = block % kBlocksPerGroup;
+        const auto local_group = group % kGroupsPerSection;
+        auto& section_slot = target.sections[group / kGroupsPerSection];
+        auto section = detach_section(section_slot);
+        auto& group_parent = section ? *section : *section_slot.section;
+        auto copied_group = detach_group(group_parent, local_group);
+        auto& block_parent = copied_group ? *copied_group : *group_parent.children[local_group];
+        if (!block_parent.editable(local_block)) {
+            block_parent.attach(local_block, std::make_shared<Block>(*block_parent.children[local_block]));
+        }
+        if (copied_group) {
+            group_parent.attach(local_group, std::move(copied_group));
+        }
+        if (section) {
+            section_slot = {std::move(section), true};
+        }
+        if (detached) {
+            directory_ = std::move(detached);
+        }
+        return target;
+    }
+
+    [[nodiscard]] Directory& prepare_append(std::size_t count, Layout layout) {
+        const auto old_size = size();
+        if (count > std::numeric_limits<std::size_t>::max() - old_size) {
+            throw std::length_error("delta row count overflow");
+        }
+        auto old_blocks = layout.block_count(old_size);
+        auto old_groups = group_count(old_blocks);
+        const auto required_blocks = layout.block_count(old_size + count);
+        const auto required_groups = group_count(required_blocks);
+        const auto required_sections = section_count(required_groups);
+        auto detached = detach_directory(layout, required_sections);
+        auto& target = detached ? *detached : *directory_;
+
+        const auto first_block = layout.block(old_size);
+        const auto first_group = first_block / kBlocksPerGroup;
+        const auto first_section = first_group / kGroupsPerSection;
+        const auto local_group = first_group % kGroupsPerSection;
+        const auto local_block = first_block % kBlocksPerGroup;
+        std::shared_ptr<Section> tail_section;
+        std::shared_ptr<Group> tail_group;
+        std::shared_ptr<Block> tail_block;
+        if (first_section < target.sections.size()) {
+            const auto& slot = target.sections[first_section];
+            tail_section = detach_section(slot);
+            if (first_group < old_groups) {
+                const auto& section = tail_section ? *tail_section : *slot.section;
+                tail_group = detach_group(section, local_group);
+                const auto& group = tail_group ? *tail_group : *section.children[local_group];
+                if (layout.slot(old_size) != 0 && !group.editable(local_block)) {
+                    tail_block = std::make_shared<Block>(*group.children[local_block]);
+                }
+            }
+        }
+        std::vector<SectionSlot> pending_sections;
+        pending_sections.reserve(required_sections - target.sections.size());
+        for (auto index = target.sections.size(); index < required_sections; ++index) {
+            pending_sections.push_back({std::make_shared<Section>(), true});
+        }
+        std::vector<std::shared_ptr<Group>> pending_groups;
+        pending_groups.reserve(required_groups - old_groups);
+        for (auto index = old_groups; index < required_groups; ++index) {
+            pending_groups.push_back(std::make_shared<Group>());
+        }
+        std::vector<std::shared_ptr<Block>> pending_blocks;
+        pending_blocks.reserve(required_blocks - old_blocks);
+        for (auto index = old_blocks; index < required_blocks; ++index) {
+            pending_blocks.push_back(std::make_shared<Block>(layout, format_));
+        }
+        const auto capacity = target.sections.capacity();
+        if (required_sections > capacity) {
+            const auto growth = std::min(capacity, target.sections.max_size() - capacity);
+            target.sections.reserve(std::max(required_sections, capacity + growth));
+        }
+
+        // All child owners are ready. Installing them cannot allocate or move existing cells.
+        static_assert(std::is_nothrow_move_constructible_v<SectionSlot>);
+        static_assert(std::is_nothrow_move_assignable_v<SectionSlot>);
+        static_assert(std::is_nothrow_move_assignable_v<Value>);
+        if (tail_section) {
+            target.sections[first_section] = {std::move(tail_section), true};
+        }
+        if (tail_group) {
+            target.attach_group(first_group, std::move(tail_group));
+        }
+        if (tail_block) {
+            target.attach_block(first_block, std::move(tail_block));
+        }
+        for (auto& section : pending_sections) {
+            target.sections.push_back(std::move(section));
+        }
+        for (auto& group : pending_groups) {
+            target.attach_group(old_groups++, std::move(group));
+        }
+        for (auto& block : pending_blocks) {
+            target.attach_block(old_blocks++, std::move(block));
+        }
+        if (detached) {
+            directory_ = std::move(detached);
+        }
+        return target;
+    }
+
     std::shared_ptr<Directory> directory_;
+    Format format_ = Format::values;
 };
 
 } // namespace glifistore::detail

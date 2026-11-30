@@ -84,34 +84,32 @@ This refinement keeps the existing grammar, wire bytes, encounter order and
 checked outcomes. The membership set stores read-only references to checked
 `Value` cells instead of owning copies. All reads and appends take place in the
 private decoder on the calling thread. The input span, schema, base column
-vectors, current delta row and completed delta rows retain their existing owners.
-No reference is returned with the decoded catalog.
+vectors and delta blocks retain their existing owners. No reference is returned
+with the decoded catalog.
 
 The membership relation begins `Empty`, enters `Base` or `Delta` when the
 corresponding segment extent is admitted, then enters `Finished` or `Rejected`.
 Ordered BIGINT validation keeps its existing ordered, replay and membership
 modes. A table with no primary key does not visit the set. Positive base row
 count allocates and attaches a private segment. Each base column reserves its
-admitted row count before cells are appended to that column. Each current delta
-row reserves its admitted schema width before reading any cells.
+admitted row count before cells are appended to that column. The delta begins
+each row with an initialized slot of the admitted width in a private block.
 
 | State and event | Guard, transition and outcome |
 | --- | --- |
 | `Base`, visit cell | Decode and validate the cell. Move it into its reserved column before checking its key. Check membership immediately at the primary column visit, before reading another cell or changing its bounds. |
-| `Delta`, visit cell | Decode and validate the cell. Move it into the reserved current row and check the primary key immediately. A malformed later cell cannot take precedence over a previously rejected key. |
-| `Delta`, finish row | Append the current row through the existing private delta owner. All allocations precede transfer. Successful transfer moves its default-allocator cell vector into its stable append-only block while preserving references to its elements. |
-| `Base` or `Delta`, BIGINT fallback | Replay exactly the admitted prefix into the same borrowed set. The current base cell can already be present in its column. The prefix count excludes it. The current delta row is local until all its cells pass. |
-| Any active state, reject | Destroy the membership set before the current row and candidate table. Read or allocation failures publish no partial state and retain the enclosing codec's checked or exceptional outcome. |
+| `Delta`, visit cell | Decode and validate the cell. Move it into the current row's fixed slot and check the primary key immediately. A malformed later cell cannot take precedence over a previously rejected key. |
+| `Delta`, finish row | End the mutable borrow. Completed cells keep their addresses through subsequent row allocations. |
+| `Base` or `Delta`, BIGINT fallback | Replay exactly the admitted prefix into the same borrowed set. The prefix count excludes the current base cell or delta row. |
+| Any active state, reject | Destroy the membership set before the candidate table. Read or allocation failures publish no partial state and retain the enclosing codec's checked or exceptional outcome. |
 | `Base` or `Delta`, finish table | Destroy the set before moving the validated table to its catalog. Return the existing owning catalog only after all tables and trailing bytes are checked. |
 
 **CAT-KEY-1.** Each borrowed cell is live and immutable until the set is destroyed.
-Reserve prevents reallocation of a partially populated base column or current
-delta row. Decoding never clones or exposes the delta directory. A block append
-can extend the directory and fill a private tail, while completed rows stay in
-their existing blocks. If a later append fails while allocating, the current row
-still owns its cell vector through cleanup. This uses the private decoder's
-exclusive append-only state and the default allocator's ownership transfer,
-with no request for a stable borrow from a general `DeltaRows` caller.
+Reserve prevents reallocation of a partially populated base column. Decoding
+never clones or exposes the delta directory. A block append can extend the
+directory and fill a private tail, while accepted keys stay in their existing
+fixed-width slots. This uses the private decoder's exclusive append-only
+state and the [delta storage model](delta-row-ownership.md).
 
 **CAT-KEY-2.** The same variant hash and value equality check the same admitted
 keys in the same order. Replay consumes only the checked prefix and leaves the

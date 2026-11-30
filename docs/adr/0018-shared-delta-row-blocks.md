@@ -40,3 +40,22 @@ Retain native measurements of point staging, ordinary inserts and reads.
 Verify shared owners with pinned snapshots, append failures, parallel
 consolidation and byte-exact encoding and reopen. The block model bounds local
 editing work and leaves aggregate retention across live snapshots open.
+
+## Packed cell storage
+
+The block directory also supports arrays of contiguous cells. It uses 64
+slots for narrow rows and limits wider blocks as defined by the delta row
+model. Read and edit access borrow a span for one logical row. The decoder
+fills private slots directly and keeps checked primary-key cells at stable
+addresses. The original catalog, persistence and publication contracts
+continue to govern this layout.
+
+The [copy-on-write directory model](../spec/models/delta-row-directory.md)
+groups the block references into shared sections. A point edit detaches
+only the selected section and group after the root, with edit permissions
+packed into fixed-width bitmaps. Each directory retains its own visible row
+count.
+
+For the admitted unkeyed `BIGINT NOT NULL` schema, each block can own
+contiguous signed integers. The [delta row model](../spec/models/delta-row-ownership.md)
+specifies schema admission, typed reads and storage refinement.
