@@ -1,0 +1,42 @@
+--- a/src/parser/parser.cpp
++++ b/src/parser/parser.cpp
+@@ -28,16 +28,6 @@
+     "desc",    "nulls", "last",    "date",   "timestamp", "without", "time",     "zone",
+     "decimal", "dec",   "numeric", "cast",   "precision", "with",    "interval", "year",
+     "month",   "day",   "hour",    "minute", "second",    "to",      "round",    "at"};
+-constexpr auto kKeywordLengthsByInitial = [] {
+-    std::array<std::uint32_t, 128> masks{};
+-    for (const auto word : generated::reserved_keywords) {
+-        const auto initial = static_cast<unsigned char>(word.front());
+-        if (initial < masks.size() && word.size() < std::numeric_limits<std::uint32_t>::digits) {
+-            masks[initial] |= std::uint32_t{1} << word.size();
+-        }
+-    }
+-    return masks;
+-}();
+ constexpr std::size_t kMaxExpressionDepth = 128;
+ constexpr std::uint8_t kMaxDecimalPrecision = 18;
+ 
+@@ -76,13 +66,6 @@
+     return result;
+ }
+ 
+-bool could_be_reserved(std::string_view name) noexcept {
+-    // The lexer admits a nonempty ASCII word on this path.
+-    return name.size() >= std::numeric_limits<std::uint32_t>::digits ||
+-           (kKeywordLengthsByInitial[static_cast<unsigned char>(name.front())] &
+-            (std::uint32_t{1} << name.size())) != 0;
+-}
+-
+ bool is_minimum_bigint_magnitude(std::string_view number) noexcept {
+     constexpr std::string_view kMagnitude = "9223372036854775808";
+     // A numeric token may carry extra leading zeroes, but no other prefix or suffix.
+@@ -190,7 +173,7 @@
+             fail("expected identifier");
+         }
+         auto name = lower(current().text);
+-        if (could_be_reserved(name) && generated::is_reserved_keyword(name) &&
++        if (generated::is_reserved_keyword(name) &&
+             std::ranges::find(kContextualKeywords, name) == kContextualKeywords.end()) {
+             fail("expected identifier");
+         }

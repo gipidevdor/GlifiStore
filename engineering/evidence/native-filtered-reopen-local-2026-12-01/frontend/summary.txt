@@ -1,0 +1,11 @@
+wide_names: median ratio 0.7692, paired wins 13/13
+colliding_names: median ratio 0.9814, paired wins 10/13
+parameter_insert: median ratio 1.0000, paired wins 6/13
+simple_select: median ratio 0.8634, paired wins 13/13
+mixed_select: median ratio 0.9279, paired wins 13/13
+bulk_insert: median ratio 1.0062, paired wins 5/13
+typed_values: median ratio 1.0053, paired wins 4/13
+short_text: median ratio 0.9290, paired wins 11/13
+long_text: median ratio 0.9947, paired wins 7/13
+doubled_text: median ratio 0.9964, paired wins 11/13
+late_escape: median ratio 0.9792, paired wins 9/13
