@@ -48,6 +48,10 @@ void decimals() {
     require(take(Decimal::parse("+12.300")).to_string() == "12.300", "explicit positive sign");
     require(take(Decimal::parse("1.20")) == take(Decimal::parse("1.2")), "numeric equality across scales");
     require(take(Decimal::parse("0.000")) == Decimal{}, "zero equality across scales");
+    const std::hash<Decimal> hash;
+    require(hash(take(Decimal::parse("-1.20"))) == hash(take(Decimal::parse("-1.2"))) &&
+                hash(take(Decimal::parse("0.000"))) == hash(Decimal{}),
+            "numeric DECIMAL identity has a common hash across scales");
     const std::array<std::string_view, 12> ordered = {"-999999999999999999",
                                                       "-100",
                                                       "-1.001",
@@ -190,6 +194,61 @@ void timestamps() {
     }
 }
 
+void fixed_offset_times() {
+    using glifistore::Time;
+    using glifistore::TimestampWithZone;
+    using glifistore::TimeWithZone;
+
+    constexpr std::int64_t day = 86400000000;
+    require(take(Time::parse("23:59:59.999999")).coordinate() == day - 1 &&
+                take(Time::from_coordinate(0)).to_string() == "00:00:00" &&
+                take(Time::parse("12:34:56.1")).to_string() == "12:34:56.100000",
+            "civil clock uses exact microsecond coordinates");
+    for (const auto input : {"", "0:00:00", "24:00:00", "00:60:00", "00:00:60", "00:00:00.",
+                             "00:00:00.1234567", "00:00:00-03:00"}) {
+        require(!Time::parse(input), "reject malformed civil clock");
+    }
+    require(!Time::from_coordinate(-1) && !Time::from_coordinate(day), "checked civil clock range");
+    const auto midnight = take(TimeWithZone::parse("14:00:00+14:00"));
+    const auto crossing = take(TimeWithZone::parse("10:00:00-14:00"));
+    require(midnight == crossing &&
+                std::hash<TimeWithZone>{}(midnight) == std::hash<TimeWithZone>{}(crossing) &&
+                crossing.to_string() == "00:00:00+00:00",
+            "fixed offsets have a single modulo-day identity");
+    require(take(TimeWithZone::parse("00:00:00.1+00:01")).to_string() == "23:59:00.100000+00:00",
+            "positive offset can roll back through midnight");
+    for (const auto input : {"00:00:00Z", "00:00:00+14:01", "00:00:00-15:00", "00:00:00+12:60",
+                             "00:00:00+1:00", "00:00:00+01:00:00", "00:00:00Europe/Rome"}) {
+        require(!TimeWithZone::parse(input), "reject unsupported or invalid offset");
+    }
+    const auto epoch = take(TimestampWithZone::parse("1969-12-31 10:00:00-14:00"));
+    const auto before_epoch = take(TimestampWithZone::parse("1970-01-01 01:29:59.999999+01:30"));
+    require(epoch.coordinate() == 0 && epoch.to_string() == "1970-01-01 00:00:00+00:00" &&
+                take(TimestampWithZone::parse(epoch.to_string())) == epoch &&
+                before_epoch.coordinate() == -1 && before_epoch < epoch,
+            "timestamp normalization crosses the civil date boundary");
+    require(!TimestampWithZone::parse("0001-01-01 00:00:00+00:01") &&
+                !TimestampWithZone::parse("9999-12-31 23:59:59.999999-00:01") &&
+                !TimestampWithZone::parse("1970-01-01T00:00:00+00:00") &&
+                !TimestampWithZone::parse("1970-01-01 00:00:00Z+00:00"),
+            "timestamp zone and normalized calendar are checked");
+}
+
+void interval_coordinates() {
+    using glifistore::DayTimeInterval;
+    using glifistore::YearMonthInterval;
+    constexpr auto maximum = std::numeric_limits<std::int64_t>::max();
+    constexpr auto minimum = std::numeric_limits<std::int64_t>::min();
+    require(take(YearMonthInterval::from_coordinate(-14)).to_string() == "-1-02" &&
+                take(YearMonthInterval::from_coordinate(maximum)).coordinate() == maximum &&
+                !YearMonthInterval::from_coordinate(minimum),
+            "year-month interval canonical string and symmetric range");
+    require(take(DayTimeInterval::from_coordinate(-90061000001)).to_string() == "-1 01:01:01.000001" &&
+                take(DayTimeInterval::from_coordinate(-maximum)).coordinate() == -maximum &&
+                !DayTimeInterval::from_coordinate(minimum),
+            "day-time interval canonical string and symmetric range");
+}
+
 } // namespace
 
 int main() {
@@ -198,6 +257,8 @@ int main() {
         decimal_ordering_oracle();
         dates();
         timestamps();
+        fixed_offset_times();
+        interval_coordinates();
         std::cout << "Scalar type regressions passed\n";
         return 0;
     } catch (const std::exception& error) {

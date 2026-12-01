@@ -121,10 +121,11 @@ set(engine_catalog_sources src/core/database.cpp src/core/memory_primary_key.cpp
     src/catalog/paged_catalog.cpp src/catalog/paged_rows.cpp
     src/catalog/paged_row_replacements.cpp src/catalog/legacy_import_source.cpp
     src/catalog/paged_catalog_reader.cpp src/catalog/paged_catalog_identity.cpp
-    src/catalog/offline_catalog_import.cpp src/execution/executor.cpp)
+    src/catalog/offline_catalog_import.cpp src/execution/executor.cpp src/platform/named_zone.cpp)
 add_library(glifistore_engine ${engine_catalog_sources})
 add_library(GlifiStore::Engine ALIAS glifistore_engine)
-target_link_libraries(glifistore_engine PUBLIC glifistore_storage glifistore_grammar)
+target_link_libraries(glifistore_engine PUBLIC glifistore_storage glifistore_grammar
+    PRIVATE "$<LINK_LIBRARY:FRAMEWORK,CoreFoundation>")
 target_include_directories(glifistore_engine PRIVATE "${PROJECT_SOURCE_DIR}/src")
 set_target_properties(glifistore_engine PROPERTIES EXPORT_NAME Engine)
 glifistore_native(glifistore_engine)
@@ -281,7 +282,8 @@ if(BUILD_TESTING)
             ${paged_row_storage_sources} ${paged_storage_sources} ${engine_catalog_sources})
         target_compile_definitions(glifistore_fault_engine PRIVATE GLIFISTORE_VFS_FAULT_TESTING=1)
         target_include_directories(glifistore_fault_engine PRIVATE "${PROJECT_SOURCE_DIR}/src")
-        target_link_libraries(glifistore_fault_engine PUBLIC glifistore_grammar Threads::Threads)
+        target_link_libraries(glifistore_fault_engine PUBLIC glifistore_grammar Threads::Threads
+            PRIVATE "$<LINK_LIBRARY:FRAMEWORK,CoreFoundation>")
         glifistore_native(glifistore_fault_engine)
     endif()
     if(UNIX)

@@ -14,7 +14,8 @@ allocation failures can still throw; a Result API is not a blanket no-throw prom
 copying the stored value. An invalid index or mismatched type returns
 `invalid_argument`; the accessor performs no conversion. Supported types are the
 exact Value alternatives: `std::monostate` for SQL NULL, `std::int64_t`, `double`,
-`std::string` and `bool`. Other types are rejected by the C++ constraints.
+`std::string`, `bool`, `Date`, `Timestamp`, `Decimal`, `Time`, `TimeWithZone`,
+`TimestampWithZone`, `YearMonthInterval` and `DayTimeInterval`.
 
 After checking the Result, `cell->get()` accesses the borrowed const value. This
 reference stays valid only while the owning row/value remains alive and unchanged
@@ -59,6 +60,8 @@ authority: the versioned file magic and checksums determine whether a file is va
 `std::span<const Value>`, including `vector<Value>`, arrays and mutable/const spans.
 `query` accepts the span form. The variadic overload is constrained to supported
 scalar types so it cannot capture an entire parameter range as one value.
+Exact decimal, calendar, clock and interval types retain their identities when
+passed directly to `execute` or placed in a `Value` span for `query`.
 
 Signed integer parameters map to BIGINT. Unsigned integers map to BIGINT only when
 they fit in `int64_t`; larger values return `invalid_argument`, without Boolean
@@ -239,13 +242,63 @@ projections and the unvisited plain-SELECT suffix are not evaluated. See the
 [ordering model](models/select-ordering.md) and
 [paging model](models/frontend-tooling.md#select-result-window-contract-i).
 
-Types initially include BIGINT/INTEGER, DOUBLE/REAL, TEXT/VARCHAR and BOOLEAN.
-NULL is a distinct value with SQL-style three-valued expression semantics where
-implemented. Primary keys are non-null and unique. Explicit `NULL` conflicts
-with `PRIMARY KEY` in either declaration order. Unsupported SQL must fail
-explicitly rather than being partially executed or silently reinterpreted. Exact
-DECIMAL, DATE/TIMESTAMP, joins, subqueries, foreign keys, window functions and a full
-SQL compatibility claim are deferred.
+Scalar types include BIGINT/INTEGER, DOUBLE PRECISION/DOUBLE/REAL, TEXT/VARCHAR,
+BOOLEAN, DATE, TIME, TIMESTAMP, INTERVAL and DECIMAL/DEC/NUMERIC. The native API
+accepts and returns owning typed values. NULL uses the existing three-valued expression
+rules. Primary keys are non-null and unique. Explicit `NULL` conflicts with
+`PRIMARY KEY` in either declaration order.
+
+- DATE uses the proleptic Gregorian calendar in years 0001–9999. A typed
+  literal uses `DATE '2000-02-29'`.
+- TIME and TIMESTAMP use microseconds. The bare declarations and their
+  WITHOUT TIME ZONE forms store civil values. Examples are `TIME '12:34:56'`
+  and `TIMESTAMP '2000-02-29 12:34:56.123456'`. A declaration such as
+  `TIMESTAMP(3)` sets the fractional seconds precision. The range is zero
+  through six. Assignment requires exact representation at that precision.
+- The WITH TIME ZONE declarations accept literals with numeric offsets
+  through ±14:00, such as `TIME '01:00:00+01:00'`. They normalize to UTC
+  and compare by normalized value. TIME wraps at midnight. TIMESTAMP checks
+  years 0001–9999 after normalization. Output displays the normalized value
+  with `+00:00`. `ts AT TIME ZONE 'Europe/Rome'` converts a civil TIMESTAMP
+  to a zoned instant or an instant to a civil TIMESTAMP in the named zone.
+  Binding uses the native macOS rule inventory. A nonexistent or ambiguous
+  civil time returns an error. Reopened values retain their stored coordinates
+  across platform rule updates.
+- `INTERVAL YEAR TO MONTH` stores signed months. `INTERVAL DAY TO SECOND`
+  stores signed microseconds. Literals can use individual or consecutive
+  fields in either family, such as `INTERVAL '14' MONTH` and
+  `INTERVAL '-1 02:03:04.5' DAY TO SECOND`. Column declarations admit the
+  same qualifiers. `INTERVAL DAY(3) TO SECOND(2)` admits up to three
+  leading digits and two fractional digits. An interval assignment must
+  fit its declared leading field and resolve exactly at its last field.
+- DECIMAL defaults to precision 18 and scale 0. Declarations accept
+  precision 1–18 and scale 0–precision. `CAST('12.30' AS DECIMAL(8,2))`
+  constructs an exact value. Casts accept decimal text, BIGINT, DECIMAL and
+  NULL. DECIMAL columns accept DECIMAL and BIGINT and retain the declared
+  scale. Exact conversions reject overflow and discarded nonzero digits.
+
+These scalars support typed comparison, predicates, grouping, ordering, COUNT
+and primary keys. DECIMAL supports unary sign, addition, subtraction, SUM,
+multiplication, division and `ROUND(value[, scale])`. Addition, subtraction and
+SUM align to the greatest operand scale. SUM follows encounter order.
+Multiplication starts with the sum of operand scales, with eighteen fractional
+places at most. It can remove redundant fractional zeros to fit the coefficient.
+Division uses the greatest of six and the two operand scales.
+ROUND uses scale zero by default and accepts BIGINT scales from 0 to 18.
+When one of these three operations drops fractional digits, it rounds to
+nearest with ties away from zero. The coefficient limit is eighteen digits.
+Unadorned decimal-point and exponent literals retain DOUBLE semantics.
+
+Intervals support same-family addition, subtraction and SUM, and exact
+multiplication and division by BIGINT. A calendar month shift clamps to the
+last day of the resulting month when needed. A day-time shift on DATE
+produces a civil TIMESTAMP and a shift on a clock time wraps at midnight.
+Subtracting two datetimes of the same type produces a day-time interval.
+Zoned calendar arithmetic applies to the normalized UTC coordinate.
+[Temporal operations model](models/temporal-operations.md)
+[Decimal operations model](models/sql-scalar-completion.md)
+
+Joins, subqueries, foreign keys and window functions remain deferred.
 
 ROW, COLUMN and HYBRID are physical intent metadata. AUTO must return unsupported
 until the policy and migration protocol are implemented. A single statement is

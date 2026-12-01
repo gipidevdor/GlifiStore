@@ -1,6 +1,7 @@
 #include "storage/paged/row_values.hpp"
 
 #include "glifistore/core/codec.hpp"
+#include "storage/scalar_codec.hpp"
 
 #include <algorithm>
 #include <array>
@@ -19,7 +20,57 @@ constexpr std::size_t kDescriptorBytes = 24;
 constexpr std::size_t kTextPrefixBytes = 4;
 static_assert(kMaxInlineRowValueStreamBytes + kRecordPrefixBytes == kMaxInlineRowBytes);
 
-enum class Tag : std::uint8_t { null, bigint, real, text, boolean, overflow };
+enum class Tag : std::uint8_t {
+    null = 0,
+    bigint = 1,
+    real = 2,
+    text = 3,
+    boolean = 4,
+    overflow = 5,
+    date = 6,
+    timestamp = 7,
+    decimal = 8,
+    time = 9,
+    time_with_zone = 10,
+    timestamp_with_zone = 11,
+    year_month_interval = 12,
+    day_time_interval = 13,
+};
+
+/// Only used after schema admission. Tag 5 remains reserved for overflow TEXT.
+Tag scalar_tag(SqlType type) noexcept {
+    switch (type) {
+    case SqlType::bigint:
+        return Tag::bigint;
+    case SqlType::real:
+        return Tag::real;
+    case SqlType::text:
+        return Tag::text;
+    case SqlType::boolean:
+        return Tag::boolean;
+    case SqlType::date:
+        return Tag::date;
+    case SqlType::timestamp:
+        return Tag::timestamp;
+    case SqlType::decimal:
+        return Tag::decimal;
+    case SqlType::time:
+        return Tag::time;
+    case SqlType::time_with_zone:
+        return Tag::time_with_zone;
+    case SqlType::timestamp_with_zone:
+        return Tag::timestamp_with_zone;
+    case SqlType::year_month_interval:
+        return Tag::year_month_interval;
+    case SqlType::day_time_interval:
+        return Tag::day_time_interval;
+    }
+    std::unreachable();
+}
+
+Tag scalar_tag(const Value& value, SqlType type) noexcept {
+    return std::holds_alternative<std::monostate>(value) ? Tag::null : scalar_tag(type);
+}
 
 struct Descriptor {
     std::uint64_t length;
@@ -45,9 +96,7 @@ bool valid_child(PageRef child, PageRef parent) noexcept {
 bool valid_schema(std::span<const Column> schema) noexcept {
     return !schema.empty() && schema.size() <= kMaxRowValueColumns &&
            std::ranges::all_of(schema, [](const Column& column) {
-               return column.type <= SqlType::boolean &&
-                      (column.max_length == 0 || column.type == SqlType::text) &&
-                      (!column.primary_key || !column.nullable);
+               return detail::valid_column_attribute(column) && (!column.primary_key || !column.nullable);
            });
 }
 
@@ -65,8 +114,12 @@ bool valid_value(const Value& value, const Column& column) noexcept {
     if (const auto* real = std::get_if<double>(&value)) {
         return std::isfinite(*real);
     }
+    if (const auto* decimal = std::get_if<Decimal>(&value)) {
+        return detail::decimal_matches_column(*decimal, column);
+    }
     const auto* text = std::get_if<std::string>(&value);
-    return !text || valid_text(text->size(), column);
+    return text ? valid_text(text->size(), column)
+                : glifistore::detail::matches_temporal_column_modifiers(value, column);
 }
 
 void put_descriptor(std::span<std::byte> bytes, const Descriptor& descriptor) noexcept {
@@ -163,12 +216,13 @@ class StreamCursor {
     return result;
 }
 
-[[nodiscard]] Result<Value> read_scalar(StreamCursor& cursor, Tag tag) {
+[[nodiscard]] Result<Value> read_scalar(StreamCursor& cursor, Tag tag, const Column& column) {
     switch (tag) {
     case Tag::null:
         return std::monostate{};
     case Tag::bigint:
-    case Tag::real: {
+    case Tag::real:
+    case Tag::timestamp: {
         const auto bytes = cursor.take(8);
         if (bytes.empty()) {
             break;
@@ -176,6 +230,12 @@ class StreamCursor {
         const auto bits = get<std::uint64_t>(bytes, 0);
         if (tag == Tag::bigint) {
             return std::bit_cast<std::int64_t>(bits);
+        }
+        if (tag == Tag::timestamp) {
+            if (const auto timestamp = Timestamp::from_microseconds(std::bit_cast<std::int64_t>(bits))) {
+                return *timestamp;
+            }
+            break;
         }
         const auto value = std::bit_cast<double>(bits);
         if (std::isfinite(value)) {
@@ -187,6 +247,39 @@ class StreamCursor {
         const auto bytes = cursor.take(1);
         if (!bytes.empty() && bytes.front() <= std::byte{1}) {
             return bytes.front() == std::byte{1};
+        }
+        break;
+    }
+    case Tag::date: {
+        const auto bytes = cursor.take(4);
+        if (!bytes.empty()) {
+            if (const auto date =
+                    Date::from_days(std::bit_cast<std::int32_t>(get<std::uint32_t>(bytes, 0)))) {
+                return *date;
+            }
+        }
+        break;
+    }
+    case Tag::decimal: {
+        const auto bytes = cursor.take(9);
+        if (!bytes.empty()) {
+            const auto coefficient = std::bit_cast<std::int64_t>(get<std::uint64_t>(bytes, 0));
+            const auto decimal = Decimal::from_parts(coefficient, get<std::uint8_t>(bytes, 8));
+            if (decimal && detail::decimal_matches_column(*decimal, column)) {
+                return *decimal;
+            }
+        }
+        break;
+    }
+    case Tag::time:
+    case Tag::time_with_zone:
+    case Tag::timestamp_with_zone:
+    case Tag::year_month_interval:
+    case Tag::day_time_interval: {
+        const auto bytes = cursor.take(8);
+        if (!bytes.empty()) {
+            return detail::decode_coordinate_value(column.type,
+                                                   std::bit_cast<std::int64_t>(get<std::uint64_t>(bytes, 0)));
         }
         break;
     }
@@ -208,12 +301,24 @@ template <typename CheckOverflow>
             return std::unexpected(Error{ErrorCode::invalid_argument, "paged row value violates schema"});
         }
         std::size_t size = 1;
-        switch (static_cast<Tag>(value.index())) {
+        switch (scalar_tag(value, schema[index].type)) {
         case Tag::null:
             break;
         case Tag::bigint:
         case Tag::real:
+        case Tag::timestamp:
+        case Tag::time:
+        case Tag::time_with_zone:
+        case Tag::timestamp_with_zone:
+        case Tag::year_month_interval:
+        case Tag::day_time_interval:
             size += 8;
+            break;
+        case Tag::date:
+            size += 4;
+            break;
+        case Tag::decimal:
+            size += 9;
             break;
         case Tag::boolean:
             ++size;
@@ -242,11 +347,12 @@ template <typename CheckOverflow>
 }
 
 /// Stream shape and all references have already been checked by measure_stream.
-std::size_t put_value(std::span<std::byte> bytes, const Value& value,
+std::size_t put_value(std::span<std::byte> bytes, const Value& value, SqlType type,
                       std::span<const RowValueOverflow>& refs) {
-    bytes.front() = static_cast<std::byte>(value.index());
+    const auto tag = scalar_tag(value, type);
+    bytes.front() = static_cast<std::byte>(tag);
     const auto payload = bytes.subspan(1);
-    switch (static_cast<Tag>(value.index())) {
+    switch (tag) {
     case Tag::null:
         return 1;
     case Tag::bigint:
@@ -258,6 +364,25 @@ std::size_t put_value(std::span<std::byte> bytes, const Value& value,
     case Tag::boolean:
         payload.front() = std::byte{std::get<bool>(value)};
         return 2;
+    case Tag::date:
+        put(payload, std::bit_cast<std::uint32_t>(std::get<Date>(value).days_since_epoch()));
+        return 5;
+    case Tag::timestamp:
+        put(payload, std::bit_cast<std::uint64_t>(std::get<Timestamp>(value).microseconds_since_epoch()));
+        return 9;
+    case Tag::decimal: {
+        const auto& decimal = std::get<Decimal>(value);
+        put(payload, std::bit_cast<std::uint64_t>(decimal.coefficient()));
+        put(payload.subspan(8), decimal.scale());
+        return 10;
+    }
+    case Tag::time:
+    case Tag::time_with_zone:
+    case Tag::timestamp_with_zone:
+    case Tag::year_month_interval:
+    case Tag::day_time_interval:
+        put(payload, std::bit_cast<std::uint64_t>(detail::coordinate_value(type, value)));
+        return 9;
     case Tag::text: {
         const auto& text = std::get<std::string>(value);
         if (text.size() > kInlineTextBytes) {
@@ -329,8 +454,8 @@ std::size_t put_value(std::span<std::byte> bytes, const Value& value,
         result.external_stream.resize(*extent);
         tail = result.external_stream;
     }
-    for (const auto& value : values) {
-        const auto size = put_value(tail, value, overflow);
+    for (std::size_t index = 0; index < values.size(); ++index) {
+        const auto size = put_value(tail, values[index], schema[index].type, overflow);
         tail = tail.subspan(size);
     }
     return result;
@@ -390,16 +515,19 @@ std::size_t put_value(std::span<std::byte> bytes, const Value& value,
         const auto tag = static_cast<Tag>(encoded_tag.front());
         const auto& column = schema[index];
         const bool text = tag == Tag::text || tag == Tag::overflow;
-        if ((tag == Tag::null && !column.nullable) || (text && column.type != SqlType::text) ||
-            (tag != Tag::null && !text &&
-             static_cast<std::size_t>(tag) != static_cast<std::size_t>(column.type) + 1)) {
+        if (tag == Tag::null ? !column.nullable
+                             : (tag != scalar_tag(column.type) &&
+                                !(tag == Tag::overflow && column.type == SqlType::text))) {
             return std::unexpected(invalid_cell());
         }
         const OverflowOwner owner{table, row, static_cast<std::uint32_t>(index), 0};
         auto value = text ? read_text(cursor, tag, column, row_page, carrier, owner, bytes_left, reader)
-                          : read_scalar(cursor, tag);
+                          : read_scalar(cursor, tag, column);
         if (!value) {
             return std::unexpected(std::move(value.error()));
+        }
+        if (!glifistore::detail::matches_temporal_column_modifiers(*value, column)) {
+            return std::unexpected(invalid_cell());
         }
         result.values.push_back(std::move(*value));
     }

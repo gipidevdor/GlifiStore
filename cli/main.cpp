@@ -96,6 +96,13 @@ void print(const glifistore::Value& value) {
                     throw std::runtime_error("could not format DOUBLE output");
                 }
                 std::cout.write(text.data(), end - text.data());
+            } else if constexpr (std::is_same_v<T, glifistore::Timestamp>) {
+                auto text = item.to_string();
+                text[10] = ' ';
+                text.pop_back();
+                std::cout << text;
+            } else if constexpr (glifistore::detail::TypedScalar<T>) {
+                std::cout << item.to_string();
             } else {
                 std::cout << item;
             }

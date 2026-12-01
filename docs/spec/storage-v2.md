@@ -9,8 +9,13 @@ Status: implemented experimental wire contract, with bounded local evidence.
 states and error outcomes. This is an experimental container, not the final HTAP
 layout or a qualified durability claim. The catalog payload codec is separately
 versioned. The bounded [paged catalog](models/multipage-paged-commits.md) uses the
-v2 complete and same-extent commit paths. Names remain `database.gsdb` and
-`database.gsdb.wal`.
+v2 complete and same-extent commit paths. File names are `database.gsdb` and
+`database.gsdb.wal`. [ADR 0034](../adr/0034-sql-temporal-decimal-types.md)
+defines the additive temporal and exact numeric catalog encodings.
+[ADR 0035](../adr/0035-sql-time-and-interval-encodings.md) extends them with
+clock time, normalized fixed offsets and both interval families.
+[ADR 0036](../adr/0036-temporal-column-modifiers.md) defines the temporal
+precision and interval qualifier attributes.
 
 The [original v2 campaign](../../engineering/evidence/page-wal-v2-local-2026-11-29/README.md)
 retains source `54b5bbdc78adc8ba04bdbf7135ca17991240a1f7`, tests and declared limits.

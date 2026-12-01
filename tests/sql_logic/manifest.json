@@ -335,8 +335,8 @@
     },
     {
       "path": "glifistore/contracts.slt",
-      "sha256": "d6dc0e5516627f3a61f6f64e7d078c75920e20f599efdd7a84a7fb137247207f",
-      "bytes": 2934,
+      "sha256": "14784030ec97b331d79932534cfd5ef1bc04ef9cce283edc586fe9cc98fca72b",
+      "bytes": 2941,
       "records": 27,
       "queries": 8,
       "case_ids": [
@@ -352,7 +352,7 @@
         "glifistore-integer-overflow",
         "glifistore-division-zero",
         "glifistore-auto-storage",
-        "glifistore-decimal-deferred",
+        "glifistore-decimal-precision-bound",
         "glifistore-join-deferred",
         "glifistore-subquery-deferred",
         "glifistore-multiple-statements",

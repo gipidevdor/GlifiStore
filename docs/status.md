@@ -42,7 +42,7 @@ GlifiStore is an architectural prototype. Certification: none. DAL: unassigned.
 | GFS-MODEL-001 | Source-derived component models and prior specification obligations | implemented |
 | GFS-VERIFY-001 | Efficient layered native verification with bounded extended campaigns | locally_verified |
 | GFS-FOUNDATION-001 | Checked codecs, bounded arena and vector-view primitives | locally_verified |
-| GFS-SCALAR-001 | Standalone exact decimal and bounded Gregorian UTC values | locally_verified |
+| GFS-SCALAR-001 | Bounded decimal, Gregorian, clock and interval SQL values | locally_verified |
 | GFS-PAGER-001 | Independent bounded pager and pinned LRU buffer pool | locally_verified |
 | GFS-ARCH-001 | Shared prototype catalog and commit authority | locally_verified |
 | GFS-SQL-001 | Bounded SQL subset and explicit unsupported syntax | locally_verified |
@@ -85,6 +85,9 @@ GlifiStore is an architectural prototype. Certification: none. DAL: unassigned.
 
 ## Evidence
 
+- **GFS-EVID-TEMPORAL-OPERATIONS-20261201** passed on macOS 27.2.1 (26B131) arm64, Apple M4, Apple Clang 21.0.0, SDK 27.2, C++23, native time zone rules 2026f; [record](../engineering/evidence/native-temporal-operations-local-2026-12-01/README.md).
+- **GFS-EVID-SQL-SCALAR-COMPLETION-20261201** passed on macOS 27.2.1 (26B131) arm64, Apple M4, Apple Clang 21.0.0, SDK 27.2, C++23; [record](../engineering/evidence/native-sql-scalar-completion-local-2026-12-01/README.md).
+- **GFS-EVID-SQL-SCALAR-TYPES-20261201** passed on macOS 27.2.1 (26B131) arm64, Apple M4, Apple Clang 21.0.0, SDK 27.2, C++23; [record](../engineering/evidence/native-sql-scalar-types-local-2026-12-01/README.md).
 - **GFS-EVID-DELTA-DIRECTORY-20261130** passed on macOS 27.2.1 (26B131) arm64, Apple M4, Apple Clang 21.0.0, SDK 27.2, C++23; [record](../engineering/evidence/native-delta-directory-local-2026-11-30/README.md).
 - **GFS-EVID-SNAPSHOT-FOOTPRINT-20261130** passed on macOS 27.2.1 (26B131) arm64, Apple M4, Apple Clang 21.0.0, SDK 27.2, C++23; [record](../engineering/evidence/native-snapshot-footprint-local-2026-11-30/README.md).
 - **GFS-EVID-MEMORY-POINT-UPDATE-20261130** passed on macOS 27.2.1 (26B131) arm64, Apple M4, Apple Clang 21.0.0, SDK 27.2, C++23; [record](../engineering/evidence/memory-point-update-local-2026-11-30/README.md).

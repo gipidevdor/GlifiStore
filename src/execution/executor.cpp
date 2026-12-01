@@ -3,7 +3,10 @@
 #include "core/memory_primary_key.hpp"
 #include "core/state.hpp"
 #include "execution/memory_point_update.hpp"
+#include "execution/named_zone.hpp"
+#include "execution/temporal_arithmetic.hpp"
 #include "glifistore/core/codec.hpp"
+#include "types/temporal_precision.hpp"
 
 #include <algorithm>
 #include <array>
@@ -40,8 +43,31 @@ struct ExecutionFailure {
     throw ExecutionFailure{Error{code, std::move(message)}};
 }
 
-enum class Type { null, integer, real, text, boolean };
+enum class Type {
+    null,
+    integer,
+    real,
+    text,
+    boolean,
+    date,
+    timestamp,
+    decimal,
+    time,
+    time_with_zone,
+    timestamp_with_zone,
+    year_month_interval,
+    day_time_interval
+};
 constexpr std::size_t kMaxExpressionDepth = 128;
+constexpr std::uint8_t kDecimalDigits = 18;
+constexpr auto kDecimalPowers = [] {
+    std::array<std::int64_t, kDecimalDigits + 1> powers{};
+    powers.front() = 1;
+    for (std::size_t index = 1; index < powers.size(); ++index) {
+        powers[index] = powers[index - 1] * 10;
+    }
+    return powers;
+}();
 
 Type value_type(const Value& value) {
     return static_cast<Type>(value.index());
@@ -57,8 +83,71 @@ Type column_type(SqlType type) {
         return Type::text;
     case SqlType::boolean:
         return Type::boolean;
+    case SqlType::date:
+        return Type::date;
+    case SqlType::timestamp:
+        return Type::timestamp;
+    case SqlType::decimal:
+        return Type::decimal;
+    case SqlType::time:
+        return Type::time;
+    case SqlType::time_with_zone:
+        return Type::time_with_zone;
+    case SqlType::timestamp_with_zone:
+        return Type::timestamp_with_zone;
+    case SqlType::year_month_interval:
+        return Type::year_month_interval;
+    case SqlType::day_time_interval:
+        return Type::day_time_interval;
     }
     fail("invalid column type", ErrorCode::corruption);
+}
+
+constexpr SqlType sql_type(Type type) noexcept {
+    assert(type != Type::null);
+    // Both maps follow the Value ordinals. SqlType omits the leading NULL.
+    return static_cast<SqlType>(std::to_underlying(type) - 1);
+}
+
+constexpr bool temporal(Type type) noexcept {
+    return type != Type::null && is_temporal(sql_type(type));
+}
+
+constexpr bool interval(Type type) noexcept {
+    return type != Type::null && is_interval(sql_type(type));
+}
+
+Type bind_temporal_binary(Type left, Type right, char operation) {
+    if (left != Type::null && right != Type::null) {
+        if (const auto result = temporal_arithmetic_type(sql_type(left), sql_type(right), operation)) {
+            return column_type(*result);
+        }
+    } else {
+        constexpr std::array candidates{SqlType::bigint,
+                                        SqlType::date,
+                                        SqlType::timestamp,
+                                        SqlType::time,
+                                        SqlType::time_with_zone,
+                                        SqlType::timestamp_with_zone,
+                                        SqlType::year_month_interval,
+                                        SqlType::day_time_interval};
+        std::optional<SqlType> inferred;
+        for (const auto candidate : candidates) {
+            const auto result =
+                temporal_arithmetic_type(left == Type::null ? candidate : sql_type(left),
+                                         right == Type::null ? candidate : sql_type(right), operation);
+            if (result) {
+                if (inferred && *inferred != *result) {
+                    return Type::null;
+                }
+                inferred = result;
+            }
+        }
+        if (inferred) {
+            return column_type(*inferred);
+        }
+    }
+    fail("invalid temporal arithmetic operands");
 }
 
 bool numeric(Type type) {
@@ -73,11 +162,231 @@ bool nullable_boolean(Type type) {
     return type == Type::boolean || type == Type::null;
 }
 
-using ColumnBindings = std::map<std::string_view, std::size_t, std::less<>>;
+bool nullable_decimal(Type type) {
+    return type == Type::decimal || type == Type::null;
+}
 
-std::size_t find_column(const Table& table, std::string_view name, const ColumnBindings* bindings = nullptr) {
-    if (bindings) {
-        if (const auto found = bindings->find(name); found != bindings->end()) {
+bool valid_decimal_type(std::uint8_t precision, std::uint8_t scale) noexcept {
+    return precision != 0 && precision <= kDecimalDigits && scale <= precision;
+}
+
+[[nodiscard]] Result<Decimal> rescale_decimal(std::int64_t coefficient, std::uint8_t source_scale,
+                                              std::uint8_t precision, std::uint8_t scale) {
+    if (!valid_decimal_type(precision, scale)) {
+        return std::unexpected(Error{ErrorCode::invalid_argument, "invalid DECIMAL precision or scale"});
+    }
+    if (source_scale > scale) {
+        const auto divisor = kDecimalPowers[source_scale - scale];
+        if (coefficient % divisor != 0) {
+            return std::unexpected(Error{ErrorCode::invalid_argument, "inexact DECIMAL scaling"});
+        }
+        coefficient /= divisor;
+    }
+    const auto multiplier = source_scale < scale ? kDecimalPowers[scale - source_scale] : 1;
+    const auto limit = (kDecimalPowers[precision] - 1) / multiplier;
+    if (coefficient < -limit || coefficient > limit) {
+        return std::unexpected(Error{ErrorCode::limit, "DECIMAL exceeds declared precision"});
+    }
+    return Decimal::from_parts(coefficient * multiplier, scale);
+}
+
+[[nodiscard]] Result<Decimal> cast_decimal(const Value& value, std::uint8_t precision, std::uint8_t scale) {
+    if (const auto* decimal = std::get_if<Decimal>(&value)) {
+        return rescale_decimal(decimal->coefficient(), decimal->scale(), precision, scale);
+    }
+    if (const auto* integer = std::get_if<std::int64_t>(&value)) {
+        return rescale_decimal(*integer, 0, precision, scale);
+    }
+    if (const auto* text = std::get_if<std::string>(&value)) {
+        auto decimal = Decimal::parse(*text);
+        if (!decimal) {
+            return std::unexpected(std::move(decimal.error()));
+        }
+        return rescale_decimal(decimal->coefficient(), decimal->scale(), precision, scale);
+    }
+    return std::unexpected(Error{ErrorCode::unsupported, "DECIMAL cast requires DECIMAL, BIGINT or text"});
+}
+
+constexpr auto kDecimalCoefficientLimit = static_cast<std::uint64_t>(kDecimalPowers.back() - 1);
+constexpr std::size_t kDecimalLimbDigits = 9;
+constexpr auto kDecimalRadix = static_cast<std::uint64_t>(kDecimalPowers[kDecimalLimbDigits]);
+static_assert(kDecimalCoefficientLimit <= std::numeric_limits<std::uint64_t>::max() / 10);
+static_assert(kDecimalRadix * kDecimalRadix <= std::numeric_limits<std::uint64_t>::max() / 2);
+
+std::uint64_t decimal_magnitude(const Decimal& value) noexcept {
+    const auto coefficient = value.coefficient();
+    return static_cast<std::uint64_t>(coefficient < 0 ? -coefficient : coefficient);
+}
+
+Error decimal_arithmetic_overflow() {
+    return {ErrorCode::limit, "DECIMAL arithmetic exceeds 18 digits"};
+}
+
+[[nodiscard]] Result<Decimal> rounded_decimal(std::uint64_t magnitude, std::uint8_t scale, bool negative,
+                                              bool round_up) {
+    if (magnitude > kDecimalCoefficientLimit - static_cast<unsigned>(round_up)) {
+        return std::unexpected(decimal_arithmetic_overflow());
+    }
+    const auto coefficient = static_cast<std::int64_t>(magnitude + static_cast<unsigned>(round_up));
+    return Decimal::from_parts(negative ? -coefficient : coefficient, scale);
+}
+
+bool round_half_away(std::uint64_t remainder, std::uint64_t divisor) noexcept {
+    return remainder >= divisor - remainder;
+}
+
+// Limbs are little-endian in base 1e9. Each long-division step stays below 1e18.
+std::uint64_t discard_decimal_places(std::array<std::uint64_t, 4>& limbs, std::size_t places) noexcept {
+    assert(places <= kDecimalDigits);
+    std::uint64_t remainder = 0;
+    std::uint64_t place_value = 1;
+    while (places != 0) {
+        const auto count = std::min(places, kDecimalLimbDigits);
+        const auto divisor = static_cast<std::uint64_t>(kDecimalPowers[count]);
+        std::uint64_t tail = 0;
+        for (auto limb = limbs.rbegin(); limb != limbs.rend(); ++limb) {
+            const auto part = tail * kDecimalRadix + *limb;
+            *limb = part / divisor;
+            tail = part % divisor;
+        }
+        remainder += tail * place_value;
+        place_value *= divisor;
+        places -= count;
+    }
+    return remainder;
+}
+
+[[nodiscard]] Result<Decimal> multiply_decimal(const Decimal& left, const Decimal& right) {
+    const auto first = decimal_magnitude(left);
+    const auto second = decimal_magnitude(right);
+    const auto first_low = first % kDecimalRadix;
+    const auto first_high = first / kDecimalRadix;
+    const auto second_low = second % kDecimalRadix;
+    const auto second_high = second / kDecimalRadix;
+    const auto low = first_low * second_low;
+    const auto middle = first_high * second_low + first_low * second_high + low / kDecimalRadix;
+    const auto high = first_high * second_high + middle / kDecimalRadix;
+    std::array limbs{low % kDecimalRadix, middle % kDecimalRadix, high % kDecimalRadix, high / kDecimalRadix};
+    const auto full_scale = static_cast<unsigned>(left.scale()) + right.scale();
+    auto scale = std::min(full_scale, static_cast<unsigned>(kDecimalDigits));
+    if (full_scale > scale) {
+        const auto places = full_scale - scale;
+        const auto remainder = discard_decimal_places(limbs, places);
+        if (round_half_away(remainder, static_cast<std::uint64_t>(kDecimalPowers[places]))) {
+            // At least one place was discarded, so the increment fits the four limbs.
+            for (auto& limb : limbs) {
+                if (++limb < kDecimalRadix) {
+                    break;
+                }
+                limb = 0;
+            }
+        }
+    }
+    if (limbs[2] != 0 || limbs[3] != 0) {
+        // Strip just enough fractional zeros for the two-limb coefficient. Reject any loss.
+        auto leading = limbs[3] == 0 ? limbs[2] : limbs[3];
+        auto places = limbs[3] == 0 ? 0U : static_cast<unsigned>(kDecimalLimbDigits);
+        for (; leading != 0; leading /= 10) {
+            ++places;
+        }
+        if (places > scale || discard_decimal_places(limbs, places) != 0) {
+            return std::unexpected(decimal_arithmetic_overflow());
+        }
+        scale -= places;
+    }
+    return rounded_decimal(limbs[1] * kDecimalRadix + limbs[0], static_cast<std::uint8_t>(scale),
+                           (left.coefficient() < 0) != (right.coefficient() < 0), false);
+}
+
+[[nodiscard]] Result<Decimal> divide_decimal(const Decimal& left, const Decimal& right) {
+    const auto denominator = decimal_magnitude(right);
+    if (denominator == 0) {
+        return std::unexpected(Error{ErrorCode::invalid_argument, "DECIMAL division by zero"});
+    }
+    const auto numerator = decimal_magnitude(left);
+    const auto scale = std::max({std::uint8_t{6}, left.scale(), right.scale()});
+    auto quotient = numerator / denominator;
+    auto remainder = numerator % denominator;
+    const auto places = static_cast<unsigned>(scale) + right.scale() - left.scale();
+    // Scale is at least left.scale(), so 0..36 decimal digits suffice. remainder * 10 fits uint64_t.
+    for (unsigned index = 0; index < places; ++index) {
+        if (quotient > kDecimalCoefficientLimit / 10) {
+            return std::unexpected(decimal_arithmetic_overflow());
+        }
+        const auto shifted = remainder * 10;
+        quotient = quotient * 10 + shifted / denominator;
+        remainder = shifted % denominator;
+    }
+    return rounded_decimal(quotient, scale, (left.coefficient() < 0) != (right.coefficient() < 0),
+                           round_half_away(remainder, denominator));
+}
+
+[[nodiscard]] Result<Decimal> round_decimal(const Decimal& value, std::int64_t requested_scale) {
+    if (requested_scale < 0 || requested_scale > kDecimalDigits) {
+        return std::unexpected(Error{ErrorCode::invalid_argument, "ROUND scale must be between 0 and 18"});
+    }
+    const auto scale = static_cast<std::uint8_t>(requested_scale);
+    if (scale >= value.scale()) {
+        return rescale_decimal(value.coefficient(), value.scale(), kDecimalDigits, scale);
+    }
+    const auto divisor = static_cast<std::uint64_t>(kDecimalPowers[value.scale() - scale]);
+    const auto magnitude = decimal_magnitude(value);
+    return rounded_decimal(magnitude / divisor, scale, value.coefficient() < 0,
+                           round_half_away(magnitude % divisor, divisor));
+}
+
+template <std::move_constructible T> T checked_result(Result<T> result) {
+    if (!result) {
+        throw ExecutionFailure{std::move(result.error())};
+    }
+    return std::move(*result);
+}
+
+Decimal add_or_subtract_decimal(const Decimal& left, const Decimal& right, bool subtract = false) {
+    const auto scale = std::max(left.scale(), right.scale());
+    constexpr auto limit = 2 * (kDecimalPowers.back() - 1);
+    static_assert(limit <= std::numeric_limits<std::int64_t>::max() / 2);
+    const auto align = [scale](const Decimal& operand) {
+        const auto multiplier = kDecimalPowers[scale - operand.scale()];
+        const auto coefficient = operand.coefficient();
+        // The operand already at the result scale has at most 18 digits to cancel.
+        if (coefficient < -limit / multiplier || coefficient > limit / multiplier) {
+            fail("DECIMAL arithmetic exceeds 18 digits", ErrorCode::limit);
+        }
+        return coefficient * multiplier;
+    };
+    const auto first = align(left);
+    const auto second = align(right);
+    return checked_result(Decimal::from_parts(subtract ? first - second : first + second, scale));
+}
+
+struct ExpressionBindings {
+    std::map<std::string_view, std::size_t, std::less<>> columns;
+    std::map<std::string_view, NamedZone, std::less<>> zones;
+
+    void bind_zone(std::string_view name) {
+        if (zones.contains(name)) {
+            return;
+        }
+        if (zones.size() >= 32) {
+            fail("statement exceeds 32 named time zones", ErrorCode::limit);
+        }
+        zones.emplace(name, checked_result(NamedZone::load(name)));
+    }
+
+    [[nodiscard]] const NamedZone& zone(std::string_view name) const {
+        const auto bound = zones.find(name);
+        if (bound == zones.end()) {
+            fail("missing bound time zone", ErrorCode::execution);
+        }
+        return bound->second;
+    }
+};
+
+std::size_t find_column(const Table& table, std::string_view name,
+                        const ExpressionBindings* bindings = nullptr) {
+    if (bindings && !bindings->columns.empty()) {
+        if (const auto found = bindings->columns.find(name); found != bindings->columns.end()) {
             return found->second;
         }
         fail("unknown column: " + std::string(name));
@@ -130,7 +439,16 @@ void validate_column_value(const Value& value, const Column& column) {
         !(column.type == SqlType::real && std::holds_alternative<std::int64_t>(value))) {
         fail("value type does not match column " + column.name, ErrorCode::constraint);
     }
-    if (column.max_length != 0 && std::get<std::string>(value).size() > column.max_length) {
+    if (const auto* decimal = std::get_if<Decimal>(&value);
+        decimal && !decimal->fits(column.decimal_precision, column.decimal_scale)) {
+        fail("DECIMAL value does not fit column " + column.name, ErrorCode::constraint);
+    }
+    if (!matches_temporal_column_modifiers(value, column)) {
+        fail("value does not fit temporal precision or qualifier of column " + column.name,
+             ErrorCode::constraint);
+    }
+    if (const auto* text = std::get_if<std::string>(&value);
+        text && column.max_length != 0 && text->size() > column.max_length) {
         fail("VARCHAR byte length exceeded on " + column.name, ErrorCode::constraint);
     }
 }
@@ -139,13 +457,21 @@ Value coerce(Value value, const Column& column) {
     if (column.type == SqlType::real && std::holds_alternative<std::int64_t>(value)) {
         value = static_cast<double>(std::get<std::int64_t>(value));
     }
+    if (column.type == SqlType::decimal &&
+        (std::holds_alternative<Decimal>(value) || std::holds_alternative<std::int64_t>(value))) {
+        auto converted = cast_decimal(value, column.decimal_precision, column.decimal_scale);
+        if (!converted) {
+            fail("DECIMAL value does not fit column " + column.name, ErrorCode::constraint);
+        }
+        return *converted;
+    }
     validate_column_value(value, column);
     return value;
 }
 
 Type bind_expression(const sql::Expr& expression, const Table* table, std::span<const Value> parameters,
-                     std::size_t& parameter_count, bool aggregates, bool inside_aggregate = false,
-                     std::size_t depth = 0, const ColumnBindings* bindings = nullptr) {
+                     std::size_t& parameter_count, ExpressionBindings& bindings, bool aggregates,
+                     bool inside_aggregate = false, std::size_t depth = 0) {
     if (!expression || depth >= kMaxExpressionDepth) {
         fail("expression nesting exceeds 128", ErrorCode::limit);
     }
@@ -159,7 +485,7 @@ Type bind_expression(const sql::Expr& expression, const Table* table, std::span<
         if (!table) {
             fail("column references are not valid in VALUES");
         }
-        return column_type(table->columns[find_column(*table, node.name, bindings)].type);
+        return column_type(table->columns[find_column(*table, node.name, &bindings)].type);
     }
     if (node.kind == Kind::parameter) {
         if (node.parameter_index >= parameters.size()) {
@@ -170,6 +496,50 @@ Type bind_expression(const sql::Expr& expression, const Table* table, std::span<
     }
     if (node.kind == Kind::star) {
         fail("star is valid only in SELECT * or COUNT(*)");
+    }
+    if (node.kind == Kind::cast_decimal) {
+        if (node.children.size() != 1 || !valid_decimal_type(node.decimal_precision, node.decimal_scale)) {
+            fail("invalid DECIMAL cast");
+        }
+        const auto operand = bind_expression(node.children[0], table, parameters, parameter_count, bindings,
+                                             aggregates, inside_aggregate, depth + 1);
+        if (!nullable_decimal(operand) && operand != Type::integer && operand != Type::text) {
+            fail("DECIMAL cast requires DECIMAL, BIGINT or text", ErrorCode::unsupported);
+        }
+        return Type::decimal;
+    }
+    if (node.kind == Kind::round_decimal) {
+        if (node.children.empty() || node.children.size() > 2) {
+            fail("ROUND requires a DECIMAL and an optional BIGINT scale");
+        }
+        const auto operand = bind_expression(node.children[0], table, parameters, parameter_count, bindings,
+                                             aggregates, inside_aggregate, depth + 1);
+        if (!nullable_decimal(operand)) {
+            fail("ROUND requires DECIMAL", ErrorCode::unsupported);
+        }
+        if (node.children.size() == 2) {
+            const auto scale = bind_expression(node.children[1], table, parameters, parameter_count, bindings,
+                                               aggregates, inside_aggregate, depth + 1);
+            if (scale != Type::null && scale != Type::integer) {
+                fail("ROUND scale requires BIGINT", ErrorCode::unsupported);
+            }
+        }
+        return Type::decimal;
+    }
+    if (node.kind == Kind::at_time_zone) {
+        if (node.children.size() != 1) {
+            fail("AT TIME ZONE requires a timestamp");
+        }
+        const auto operand = bind_expression(node.children[0], table, parameters, parameter_count, bindings,
+                                             aggregates, inside_aggregate, depth + 1);
+        if (operand != Type::timestamp && operand != Type::timestamp_with_zone && operand != Type::null) {
+            fail("AT TIME ZONE requires a timestamp", ErrorCode::unsupported);
+        }
+        bindings.bind_zone(node.name);
+        if (operand == Type::null) {
+            return Type::null;
+        }
+        return operand == Type::timestamp ? Type::timestamp_with_zone : Type::timestamp;
     }
     if (node.kind == Kind::call) {
         if (!aggregates || inside_aggregate || node.children.size() != 1) {
@@ -184,13 +554,13 @@ Type bind_expression(const sql::Expr& expression, const Table* table, std::span<
             }
             return Type::integer;
         }
-        const auto type = bind_expression(node.children[0], table, parameters, parameter_count, aggregates,
-                                          true, depth + 1, bindings);
+        const auto type = bind_expression(node.children[0], table, parameters, parameter_count, bindings,
+                                          aggregates, true, depth + 1);
         if (node.name == "count") {
             return Type::integer;
         }
-        if (!nullable_numeric(type)) {
-            fail("SUM requires a numeric expression");
+        if (!nullable_numeric(type) && type != Type::decimal && !interval(type)) {
+            fail("SUM requires a numeric or interval expression");
         }
         return type;
     }
@@ -198,26 +568,27 @@ Type bind_expression(const sql::Expr& expression, const Table* table, std::span<
         if (node.children.size() != 1) {
             fail("invalid unary expression");
         }
-        const auto type = bind_expression(node.children[0], table, parameters, parameter_count, aggregates,
-                                          inside_aggregate, depth + 1, bindings);
+        const auto type = bind_expression(node.children[0], table, parameters, parameter_count, bindings,
+                                          aggregates, inside_aggregate, depth + 1);
         if (node.name == "not") {
             if (!nullable_boolean(type)) {
                 fail("NOT requires BOOLEAN");
             }
             return Type::boolean;
         }
-        if ((node.name != "+" && node.name != "-") || !nullable_numeric(type)) {
-            fail("unary arithmetic requires a numeric expression");
+        if ((node.name != "+" && node.name != "-") ||
+            (!nullable_numeric(type) && type != Type::decimal && !interval(type))) {
+            fail("unary arithmetic requires a numeric or interval expression");
         }
         return type;
     }
     if (node.children.size() != 2) {
         fail("invalid binary expression");
     }
-    const auto left = bind_expression(node.children[0], table, parameters, parameter_count, aggregates,
-                                      inside_aggregate, depth + 1, bindings);
-    const auto right = bind_expression(node.children[1], table, parameters, parameter_count, aggregates,
-                                       inside_aggregate, depth + 1, bindings);
+    const auto left = bind_expression(node.children[0], table, parameters, parameter_count, bindings,
+                                      aggregates, inside_aggregate, depth + 1);
+    const auto right = bind_expression(node.children[1], table, parameters, parameter_count, bindings,
+                                       aggregates, inside_aggregate, depth + 1);
     if (node.name == "and" || node.name == "or") {
         if (!nullable_boolean(left) || !nullable_boolean(right)) {
             fail("AND and OR require BOOLEAN operands");
@@ -228,10 +599,23 @@ Type bind_expression(const sql::Expr& expression, const Table* table, std::span<
         return Type::boolean;
     }
     if (node.name == "+" || node.name == "-" || node.name == "*" || node.name == "/") {
+        if (left == Type::decimal || right == Type::decimal) {
+            if (!nullable_decimal(left) || !nullable_decimal(right)) {
+                fail("DECIMAL arithmetic requires two DECIMAL operands", ErrorCode::unsupported);
+            }
+            return Type::decimal;
+        }
+        if (temporal(left) || temporal(right)) {
+            return bind_temporal_binary(left, right, node.name.front());
+        }
         if (!nullable_numeric(left) || !nullable_numeric(right)) {
             fail("arithmetic requires numeric operands");
         }
         return left == Type::real || right == Type::real ? Type::real : left == Type::null ? right : left;
+    }
+    if ((left == Type::decimal || right == Type::decimal) &&
+        (!nullable_decimal(left) || !nullable_decimal(right))) {
+        fail("DECIMAL comparison requires two DECIMAL operands", ErrorCode::unsupported);
     }
     if (left != Type::null && right != Type::null && left != right && !(numeric(left) && numeric(right))) {
         fail("comparison requires compatible operand types");
@@ -356,7 +740,7 @@ struct Evaluation {
     const GroupRows* group = nullptr;
     std::size_t* work_budget = nullptr;
     std::size_t row = kNoRow;
-    const ColumnBindings* column_bindings = nullptr;
+    const ExpressionBindings* bindings = nullptr;
 };
 
 void consume_work(std::size_t& budget, std::size_t units) {
@@ -384,9 +768,9 @@ int compare_expression_operands(const Value& left, const Value& right, std::size
     return compare(left, right);
 }
 
-void consume_work(const Evaluation& context) {
+void consume_work(const Evaluation& context, std::size_t units = 1) {
     if (context.work_budget) {
-        consume_work(*context.work_budget, 1);
+        consume_work(*context.work_budget, units);
     }
 }
 
@@ -411,8 +795,8 @@ const Value* borrow_leaf(const sql::Expression& node, const Evaluation& context,
         if (!context.rows || context.row == kNoRow || !context.table) {
             fail("column expression has no row context");
         }
-        return &context.rows->value(context.row,
-                                    find_column(*context.table, node.name, context.column_bindings), scratch);
+        return &context.rows->value(context.row, find_column(*context.table, node.name, context.bindings),
+                                    scratch);
     }
     return nullptr;
 }
@@ -527,7 +911,7 @@ std::int64_t count_direct_column(const sql::Expression& operand, const Evaluatio
     if (context.work_budget) {
         consume_work(*context.work_budget, context.group->count * kWorkPerRow);
     }
-    const auto column = find_column(*context.table, operand.name, context.column_bindings);
+    const auto column = find_column(*context.table, operand.name, context.bindings);
     const auto present = [](const Value& value) noexcept {
         return !std::holds_alternative<std::monostate>(value);
     };
@@ -621,7 +1005,7 @@ Value evaluate_node(const sql::Expression& node, const Evaluation& context, std:
         if (node.name == "sum" && operand.kind == Kind::column && depth < kMaxExpressionDepth - 1 &&
             context.group->count != 0 && context.rows && context.rows->base_size() == 0 &&
             context.rows->delta && context.rows->delta->stores_bigints()) {
-            const auto column = find_column(*context.table, operand.name, context.column_bindings);
+            const auto column = find_column(*context.table, operand.name, context.bindings);
             const auto& delta = *context.rows->delta;
             const auto& group = *context.group;
             if (group.members.empty()) {
@@ -648,8 +1032,8 @@ Value evaluate_node(const sql::Expression& node, const Evaluation& context, std:
         for (std::size_t position = 0; position < context.group->count; ++position) {
             consume_work(context);
             const auto row = context.group->row(position);
-            const Evaluation member{context.table,       context.rows, context.parameters,     nullptr,
-                                    context.work_budget, row,          context.column_bindings};
+            const Evaluation member{context.table,       context.rows, context.parameters, nullptr,
+                                    context.work_budget, row,          context.bindings};
             Value temporary;
             const auto& value = evaluate_operand(node.children[0], member, depth + 1, temporary);
             if (std::holds_alternative<std::monostate>(value)) {
@@ -662,6 +1046,11 @@ Value evaluate_node(const sql::Expression& node, const Evaluation& context, std:
                 } else if (std::holds_alternative<std::int64_t>(total) &&
                            std::holds_alternative<std::int64_t>(value)) {
                     total = checked_add(std::get<std::int64_t>(total), std::get<std::int64_t>(value));
+                } else if (const auto* decimal = std::get_if<Decimal>(&total)) {
+                    total = add_or_subtract_decimal(*decimal, std::get<Decimal>(value));
+                } else if (interval(value_type(total))) {
+                    const auto type = sql_type(value_type(total));
+                    total = checked_result(temporal_arithmetic(type, total, type, value, '+'));
                 } else {
                     total = as_double(total) + as_double(value);
                     validate_value(total);
@@ -673,6 +1062,35 @@ Value evaluate_node(const sql::Expression& node, const Evaluation& context, std:
     Value left_temporary;
     const auto& left = evaluate_operand(node.children[0], context, depth + 1, left_temporary);
     const bool left_null = std::holds_alternative<std::monostate>(left);
+    if (node.kind == Kind::cast_decimal) {
+        return left_null ? Value{}
+                         : checked_result(cast_decimal(left, node.decimal_precision, node.decimal_scale));
+    }
+    if (node.kind == Kind::round_decimal) {
+        std::int64_t scale = 0;
+        if (node.children.size() == 2) {
+            Value scale_temporary;
+            const auto& scale_value = evaluate_operand(node.children[1], context, depth + 1, scale_temporary);
+            if (std::holds_alternative<std::monostate>(scale_value)) {
+                return std::monostate{};
+            }
+            scale = std::get<std::int64_t>(scale_value);
+        }
+        return left_null ? Value{} : checked_result(round_decimal(std::get<Decimal>(left), scale));
+    }
+    if (node.kind == Kind::at_time_zone) {
+        if (left_null) {
+            return std::monostate{};
+        }
+        assert(context.bindings);
+        const auto& zone = context.bindings->zone(node.name);
+        if (const auto* civil = std::get_if<Timestamp>(&left)) {
+            consume_work(context, zone.offset_candidate_count());
+            return checked_result(zone.to_instant(*civil));
+        }
+        consume_work(context);
+        return checked_result(zone.to_civil(std::get<TimestampWithZone>(left)));
+    }
     if (node.kind == Kind::unary) {
         if (left_null || node.name == "+") {
             return left;
@@ -685,6 +1103,12 @@ Value evaluate_node(const sql::Expression& node, const Evaluation& context, std:
                 fail("BIGINT negation overflow");
             }
             return -*integer;
+        }
+        if (const auto* decimal = std::get_if<Decimal>(&left)) {
+            return add_or_subtract_decimal(Decimal{}, *decimal, true);
+        }
+        if (interval(value_type(left))) {
+            return checked_result(negate_interval(sql_type(value_type(left)), left));
         }
         return -std::get<double>(left);
     }
@@ -709,6 +1133,16 @@ Value evaluate_node(const sql::Expression& node, const Evaluation& context, std:
         return std::monostate{};
     }
     if (node.name == "+" || node.name == "-" || node.name == "*" || node.name == "/") {
+        if (const auto* decimal = std::get_if<Decimal>(&left)) {
+            const auto& other = std::get<Decimal>(right);
+            if (node.name == "*") {
+                return checked_result(multiply_decimal(*decimal, other));
+            }
+            if (node.name == "/") {
+                return checked_result(divide_decimal(*decimal, other));
+            }
+            return add_or_subtract_decimal(*decimal, other, node.name == "-");
+        }
         if (std::holds_alternative<std::int64_t>(left) && std::holds_alternative<std::int64_t>(right)) {
             const auto first = std::get<std::int64_t>(left);
             const auto second = std::get<std::int64_t>(right);
@@ -729,6 +1163,10 @@ Value evaluate_node(const sql::Expression& node, const Evaluation& context, std:
                 fail("invalid BIGINT division");
             }
             return first / second;
+        }
+        if (temporal(value_type(left)) || temporal(value_type(right))) {
+            return checked_result(temporal_arithmetic(sql_type(value_type(left)), left,
+                                                      sql_type(value_type(right)), right, node.name.front()));
         }
         const auto first = as_double(left);
         const auto second = as_double(right);
@@ -762,9 +1200,9 @@ Value evaluate_node(const sql::Expression& node, const Evaluation& context, std:
 }
 
 void bind_predicate(const sql::Expr& predicate, const Table& table, std::span<const Value> parameters,
-                    std::size_t& parameter_count, const ColumnBindings* bindings = nullptr) {
-    if (predicate && !nullable_boolean(bind_expression(predicate, &table, parameters, parameter_count, false,
-                                                       false, 0, bindings))) {
+                    std::size_t& parameter_count, ExpressionBindings& bindings) {
+    if (predicate &&
+        !nullable_boolean(bind_expression(predicate, &table, parameters, parameter_count, bindings, false))) {
         fail("WHERE requires a BOOLEAN expression");
     }
 }
@@ -830,7 +1268,7 @@ std::optional<BigintMatch> bind_bigint_comparison(std::string_view operation, bo
 [[nodiscard]] std::optional<BoundBigintWhere> bind_bigint_where(const Table& table,
                                                                 const sql::Expr& predicate,
                                                                 std::span<const Value> parameters,
-                                                                const ColumnBindings* bindings) {
+                                                                const ExpressionBindings* bindings) {
     using Kind = sql::Expression::Kind;
     if (!predicate || predicate->kind != Kind::binary) {
         return std::nullopt;
@@ -1022,11 +1460,13 @@ std::string projection_name(const sql::Expr& expression) {
 }
 
 std::uint64_t bind_row_count(const sql::Expr& expression, std::span<const Value> parameters,
-                             std::size_t& parameter_count) {
-    if (bind_expression(expression, nullptr, parameters, parameter_count, false) != Type::integer) {
+                             std::size_t& parameter_count, ExpressionBindings& bindings) {
+    if (bind_expression(expression, nullptr, parameters, parameter_count, bindings, false) != Type::integer) {
         fail("row count must be a nonnegative BIGINT");
     }
-    const auto value = evaluate(expression, Evaluation{nullptr, nullptr, parameters});
+    const auto value = evaluate(
+        expression,
+        Evaluation{.table = nullptr, .rows = nullptr, .parameters = parameters, .bindings = &bindings});
     const auto* integer = std::get_if<std::int64_t>(&value);
     if (!integer || *integer < 0) {
         fail("row count must be a nonnegative BIGINT");
@@ -1223,11 +1663,26 @@ struct SelectProjection {
     std::size_t column = 0;
 };
 
-constexpr std::size_t kFixedResultCellBytes = 9;
+constexpr auto kDateCellBytes = kCatalogValueTagBytes + sizeof(std::int32_t);
+constexpr auto kDecimalCellBytes = kCatalogBigintCellBytes + 1;
+
+std::size_t result_cell_bytes(const Value& value) noexcept {
+    if (const auto* text = std::get_if<std::string>(&value)) {
+        return text->size() + kCatalogValueTagBytes + sizeof(std::uint32_t);
+    }
+    if (std::holds_alternative<Date>(value)) {
+        return kDateCellBytes;
+    }
+    if (std::holds_alternative<Decimal>(value)) {
+        return kDecimalCellBytes;
+    }
+    // Keep the existing conservative result charge for NULL and BOOLEAN.
+    return kCatalogBigintCellBytes;
+}
 
 [[nodiscard]] std::vector<Row> project_fixed_width(const Table& table, const InputRows& input,
                                                    std::span<const SelectProjection> projections,
-                                                   const ColumnBindings* bindings, WorkRange rows,
+                                                   const ExpressionBindings* bindings, WorkRange rows,
                                                    std::size_t& work_budget, DatabaseState& workers) {
     const auto size = rows.end - rows.begin;
     const auto width = projections.size();
@@ -1235,7 +1690,7 @@ constexpr std::size_t kFixedResultCellBytes = 9;
     if (size < 2 || size > kMaxRows || size > kMaxCells / width) {
         return {};
     }
-    static_assert(kMaxCells <= kMaxSnapshotBytes / kFixedResultCellBytes);
+    static_assert(kMaxCells <= kMaxSnapshotBytes / kDecimalCellBytes);
     const auto cells = size * width;
     if (cells < workers.parallel_thresholds.select_projection_min_cells || cells > work_budget) {
         return {};
@@ -1305,16 +1760,15 @@ QueryResult select(const sql::Select& statement, const Table& table, std::span<c
     }
 
     std::size_t work_budget = 10000000;
-    // The retained table owns the names until all synchronous binding/evaluation contexts end.
+    // The retained table and statement own the names through all synchronous evaluation.
     // Keep previously admitted narrow queries on their existing lookup/allocation path.
-    ColumnBindings wide_columns;
-    const ColumnBindings* bindings = nullptr;
+    ExpressionBindings expression_bindings;
+    const auto* bindings = &expression_bindings;
     if (table.columns.size() > 256 &&
         (has_explicit_projection || statement.where || !statement.group_by.empty())) {
         for (std::size_t column = 0; column < table.columns.size(); ++column) {
-            wide_columns.emplace(table.columns[column].name, column);
+            expression_bindings.columns.emplace(table.columns[column].name, column);
         }
-        bindings = &wide_columns;
     }
 
     QueryResult result;
@@ -1350,10 +1804,10 @@ QueryResult select(const sql::Select& statement, const Table& table, std::span<c
     for (const auto& projection : statement.projections) {
         if (projection->kind != Kind::star) {
             static_cast<void>(
-                bind_expression(projection, &table, parameters, parameter_count, true, false, 0, bindings));
+                bind_expression(projection, &table, parameters, parameter_count, expression_bindings, true));
         }
     }
-    bind_predicate(statement.where, table, parameters, parameter_count, bindings);
+    bind_predicate(statement.where, table, parameters, parameter_count, expression_bindings);
     const bool aggregates = std::ranges::any_of(statement.projections, contains_aggregate);
     std::set<std::string> group_columns;
     std::vector<std::size_t> group_indices;
@@ -1373,10 +1827,12 @@ QueryResult select(const sql::Select& statement, const Table& table, std::span<c
         }
     }
     const auto sort_keys = bind_sort_keys(statement.order_by, projected_names);
-    auto offset = statement.offset ? bind_row_count(statement.offset, parameters, parameter_count) : 0;
+    auto offset = statement.offset
+                      ? bind_row_count(statement.offset, parameters, parameter_count, expression_bindings)
+                      : 0;
     std::optional<std::uint64_t> remaining;
     if (statement.fetch) {
-        remaining = bind_row_count(statement.fetch, parameters, parameter_count);
+        remaining = bind_row_count(statement.fetch, parameters, parameter_count, expression_bindings);
     }
     if (remaining == std::uint64_t{0}) {
         return result;
@@ -1461,8 +1917,7 @@ QueryResult select(const sql::Select& statement, const Table& table, std::span<c
                 Value scratch;
                 return evaluation.rows->value(evaluation.row, projection.column, scratch);
             }();
-            const auto* text = std::get_if<std::string>(&value);
-            const auto bytes = text ? text->size() + 5 : kFixedResultCellBytes;
+            const auto bytes = result_cell_bytes(value);
             if (bytes > kMaxSnapshotBytes - result_bytes) {
                 fail("query result exceeds 64 MiB limit", ErrorCode::limit);
             }
@@ -1634,6 +2089,13 @@ QueryResult create(CatalogState& state, const sql::CreateTable& statement) {
         if (!names.insert(column.name).second) {
             fail("duplicate column name", ErrorCode::constraint);
         }
+        if (column.type == SqlType::decimal &&
+            !valid_decimal_type(column.decimal_precision, column.decimal_scale)) {
+            fail("invalid DECIMAL precision or scale");
+        }
+        if (!valid_temporal_column_modifiers(column)) {
+            fail("invalid temporal column precision or qualifier");
+        }
         if (column.primary_key) {
             ++primary_count;
         }
@@ -1654,6 +2116,7 @@ template <typename Append>
 void evaluate_insert_rows(const sql::Insert& statement, const Table& table, std::span<const Value> parameters,
                           std::size_t& parameter_count, Append append) {
     std::size_t work_budget = 10000000;
+    ExpressionBindings bindings;
     std::vector<std::size_t> indices;
     if (statement.columns.empty()) {
         for (std::size_t index = 0; index < table.columns.size(); ++index) {
@@ -1685,9 +2148,11 @@ void evaluate_insert_rows(const sql::Insert& statement, const Table& table, std:
         Row row;
         row.values.resize(table.columns.size());
         for (std::size_t index = 0; index < source.size(); ++index) {
-            static_cast<void>(bind_expression(source[index], nullptr, parameters, parameter_count, false));
+            static_cast<void>(
+                bind_expression(source[index], nullptr, parameters, parameter_count, bindings, false));
             row.values[indices[index]] =
-                evaluate(source[index], Evaluation{nullptr, nullptr, parameters, nullptr, &work_budget});
+                evaluate(source[index],
+                         Evaluation{nullptr, nullptr, parameters, nullptr, &work_budget, kNoRow, &bindings});
         }
         for (std::size_t index = 0; index < row.values.size(); ++index) {
             row.values[index] = coerce(std::move(row.values[index]), table.columns[index]);
@@ -1709,8 +2174,8 @@ QueryResult insert(const sql::Insert& statement, Table& table, std::span<const V
 template <typename AddTarget>
     requires std::invocable<AddTarget&, std::size_t>
 void bind_update(const sql::Update& statement, const Table& table, std::span<const Value> parameters,
-                 std::size_t& parameter_count, AddTarget add_target) {
-    bind_predicate(statement.where, table, parameters, parameter_count);
+                 std::size_t& parameter_count, ExpressionBindings& bindings, AddTarget add_target) {
+    bind_predicate(statement.where, table, parameters, parameter_count, bindings);
     std::set<std::size_t> used;
     for (const auto& assignment : statement.assignments) {
         const auto index = find_column(table, assignment.column);
@@ -1718,7 +2183,8 @@ void bind_update(const sql::Update& statement, const Table& table, std::span<con
             fail("duplicate UPDATE assignment");
         }
         add_target(index);
-        static_cast<void>(bind_expression(assignment.value, &table, parameters, parameter_count, false));
+        static_cast<void>(
+            bind_expression(assignment.value, &table, parameters, parameter_count, bindings, false));
     }
 }
 
@@ -1791,14 +2257,15 @@ std::size_t encoded_cell_bytes(const Value& value) noexcept {
     if (std::holds_alternative<bool>(value)) {
         return kCatalogValueTagBytes + 1;
     }
-    return kCatalogBigintCellBytes;
+    return result_cell_bytes(value);
 }
 
 QueryResult update(const sql::Update& statement, Table& table, std::span<const Value> parameters,
                    std::size_t& parameter_count) {
     std::size_t work_budget = 10000000;
+    ExpressionBindings bindings;
     std::vector<std::size_t> indices;
-    bind_update(statement, table, parameters, parameter_count,
+    bind_update(statement, table, parameters, parameter_count, bindings,
                 [&indices](std::size_t index) { indices.push_back(index); });
     const bool has_base = static_cast<bool>(table.base);
     auto materialized = has_base ? materialize(table) : std::vector<Row>{};
@@ -1811,7 +2278,7 @@ QueryResult update(const sql::Update& statement, Table& table, std::span<const V
         static_assert(std::is_nothrow_move_assignable_v<Value>);
         const auto row_count = input.delta_size();
         for (std::size_t ordinal = 0; ordinal < row_count; ++ordinal) {
-            const Evaluation context{&table, &input, parameters, nullptr, &work_budget, ordinal};
+            const Evaluation context{&table, &input, parameters, nullptr, &work_budget, ordinal, &bindings};
             if (!selected(statement.where, context)) {
                 continue;
             }
@@ -1844,7 +2311,8 @@ QueryResult update(const sql::Update& statement, Table& table, std::span<const V
 QueryResult erase(const sql::Delete& statement, Table& table, std::span<const Value> parameters,
                   std::size_t& parameter_count) {
     std::size_t work_budget = 10000000;
-    bind_predicate(statement.where, table, parameters, parameter_count);
+    ExpressionBindings bindings;
+    bind_predicate(statement.where, table, parameters, parameter_count, bindings);
     const InputRows input{table.base.get(), table.delta};
     const auto base_rows = input.base_size();
     const auto row_count = core::checked_add(base_rows, input.delta_size());
@@ -1853,7 +2321,7 @@ QueryResult erase(const sql::Delete& statement, Table& table, std::span<const Va
     }
     const auto matches = [&](std::size_t ordinal) {
         return selected(statement.where,
-                        Evaluation{&table, &input, parameters, nullptr, &work_budget, ordinal});
+                        Evaluation{&table, &input, parameters, nullptr, &work_budget, ordinal, &bindings});
     };
     std::size_t first_deleted = 0;
     while (first_deleted < *row_count && !matches(first_deleted)) {
@@ -1991,15 +2459,17 @@ prepare_fixed_point(const Table& table, const sql::Update& statement, std::span<
             validate_value(parameter);
         }
         std::size_t parameter_count = 0;
-        bind_predicate(where, table, parameters, parameter_count);
-        static_cast<void>(bind_expression(assignment.value, &table, parameters, parameter_count, false));
+        ExpressionBindings bindings;
+        bind_predicate(where, table, parameters, parameter_count, bindings);
+        static_cast<void>(
+            bind_expression(assignment.value, &table, parameters, parameter_count, bindings, false));
 
         constexpr std::size_t predicate_steps = 3;
         static_assert(kMaxRows <= std::numeric_limits<std::size_t>::max() / predicate_steps);
         std::size_t work_budget = 10000000;
         consume_work(work_budget, predicate_steps * (ordinal + 1));
         const InputRows input{nullptr, table.delta};
-        const Evaluation context{&table, &input, parameters, nullptr, &work_budget, ordinal};
+        const Evaluation context{&table, &input, parameters, nullptr, &work_budget, ordinal, &bindings};
         const auto updated = coerce(evaluate(assignment.value, context), *column);
         consume_work(work_budget, predicate_steps * (table.delta.size() - ordinal - 1));
         if (parameter_count != parameters.size()) {
@@ -2029,8 +2499,9 @@ prepare_memory_point(const Table& table, const sql::Update& statement,
                          : nullptr;
     bool writes_key = false;
     std::size_t parameter_count = 0;
+    ExpressionBindings bindings;
     const auto primary = table.memory_primary_key->column;
-    bind_update(statement, table, parameters, parameter_count, [&](std::size_t column) {
+    bind_update(statement, table, parameters, parameter_count, bindings, [&](std::size_t column) {
         writes_key |= column == primary;
         if (multiple) {
             multiple->push_back(MemoryPointCell{.column = column});
@@ -2060,7 +2531,7 @@ prepare_memory_point(const Table& table, const sql::Update& statement,
         prefix = *plan.row + 1;
         consume_work(work_budget, kPredicateSteps * prefix);
         const InputRows input{nullptr, table.delta};
-        const Evaluation context{&table, &input, parameters, nullptr, &work_budget, *plan.row};
+        const Evaluation context{&table, &input, parameters, nullptr, &work_budget, *plan.row, &bindings};
         auto replacement_text_budget = kMaxSnapshotBytes;
         for (std::size_t index = 0; index < edits.size(); ++index) {
             auto& target = edits[index];

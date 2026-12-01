@@ -2,6 +2,7 @@
 #include "core/memory_primary_key.hpp"
 #include "core/state.hpp"
 #include "glifistore/core/codec.hpp"
+#include "storage/scalar_codec.hpp"
 
 #include <algorithm>
 #include <array>
@@ -30,7 +31,21 @@ namespace {
 constexpr std::array<std::byte, 8> kMagic = {std::byte{'G'}, std::byte{'S'}, std::byte{'C'}, std::byte{'A'},
                                              std::byte{'T'}, std::byte{'0'}, std::byte{'0'}, std::byte{'1'}};
 static_assert(kCatalogGenerationOffset == kMagic.size());
-constexpr std::uint8_t kBigintTag = 1;
+enum class CellTag : std::uint8_t {
+    null = 0,
+    bigint = 1,
+    real = 2,
+    text = 3,
+    boolean = 4,
+    date = 5,
+    timestamp = 6,
+    decimal = 7,
+    time = 8,
+    time_with_zone = 9,
+    timestamp_with_zone = 10,
+    year_month_interval = 11,
+    day_time_interval = 12,
+};
 
 struct CodecFailure {
     Error error;
@@ -79,22 +94,46 @@ template <bool Emit> class Writer {
     }
 
     void bigint(std::int64_t value) {
-        integer(kBigintTag, kCatalogValueTagBytes);
+        tag(CellTag::bigint);
         integer(std::bit_cast<std::uint64_t>(value), kCatalogBigintBytes);
     }
 
     void value(const Value& value) {
         if (const auto* integer_value = std::get_if<std::int64_t>(&value)) {
             bigint(*integer_value);
-            return;
-        }
-        integer(value.index(), kCatalogValueTagBytes);
-        if (const auto* real = std::get_if<double>(&value)) {
+        } else if (const auto* real = std::get_if<double>(&value)) {
+            tag(CellTag::real);
             integer(std::bit_cast<std::uint64_t>(*real), 8);
         } else if (const auto* string = std::get_if<std::string>(&value)) {
+            tag(CellTag::text);
             text(*string);
         } else if (const auto* boolean = std::get_if<bool>(&value)) {
+            tag(CellTag::boolean);
             integer(*boolean ? 1 : 0, 1);
+        } else if (const auto* date = std::get_if<Date>(&value)) {
+            tag(CellTag::date);
+            integer(std::bit_cast<std::uint32_t>(date->days_since_epoch()), 4);
+        } else if (const auto* timestamp = std::get_if<Timestamp>(&value)) {
+            tag(CellTag::timestamp);
+            integer(std::bit_cast<std::uint64_t>(timestamp->microseconds_since_epoch()), 8);
+        } else if (const auto* decimal = std::get_if<Decimal>(&value)) {
+            tag(CellTag::decimal);
+            integer(std::bit_cast<std::uint64_t>(decimal->coefficient()), 8);
+            integer(decimal->scale(), 1);
+        } else if (const auto* time = std::get_if<Time>(&value)) {
+            coordinate(CellTag::time, time->coordinate());
+        } else if (const auto* zoned_time = std::get_if<TimeWithZone>(&value)) {
+            coordinate(CellTag::time_with_zone, zoned_time->coordinate());
+        } else if (const auto* zoned_timestamp = std::get_if<TimestampWithZone>(&value)) {
+            coordinate(CellTag::timestamp_with_zone, zoned_timestamp->coordinate());
+        } else if (const auto* year_month = std::get_if<YearMonthInterval>(&value)) {
+            coordinate(CellTag::year_month_interval, year_month->coordinate());
+        } else if (const auto* day_time = std::get_if<DayTimeInterval>(&value)) {
+            coordinate(CellTag::day_time_interval, day_time->coordinate());
+        } else if (std::holds_alternative<std::monostate>(value)) {
+            tag(CellTag::null);
+        } else {
+            fail("invalid catalog value");
         }
     }
 
@@ -113,6 +152,15 @@ template <bool Emit> class Writer {
     }
 
   private:
+    void coordinate(CellTag cell_tag, std::int64_t value) {
+        tag(cell_tag);
+        integer(std::bit_cast<std::uint64_t>(value), 8);
+    }
+
+    void tag(CellTag value) {
+        integer(static_cast<std::uint8_t>(value), kCatalogValueTagBytes);
+    }
+
     void account(std::size_t bytes) {
         if (bytes > kMaxSnapshotBytes - size()) {
             fail("catalog snapshot exceeds 64 MiB limit", ErrorCode::limit);
@@ -159,22 +207,55 @@ class Reader {
     }
 
     Value value() {
-        switch (integer(kCatalogValueTagBytes)) {
-        case 0:
+        switch (static_cast<CellTag>(integer(kCatalogValueTagBytes))) {
+        case CellTag::null:
             return std::monostate{};
-        case kBigintTag:
+        case CellTag::bigint:
             return std::bit_cast<std::int64_t>(integer(kCatalogBigintBytes));
-        case 2:
+        case CellTag::real:
             return std::bit_cast<double>(integer(8));
-        case 3:
+        case CellTag::text:
             return text();
-        case 4: {
+        case CellTag::boolean: {
             const auto boolean = integer(1);
             if (boolean > 1) {
                 fail("invalid persisted BOOLEAN");
             }
             return boolean == 1;
         }
+        case CellTag::date: {
+            const auto date =
+                Date::from_days(std::bit_cast<std::int32_t>(static_cast<std::uint32_t>(integer(4))));
+            if (!date) {
+                fail("invalid persisted DATE");
+            }
+            return *date;
+        }
+        case CellTag::timestamp: {
+            const auto timestamp = Timestamp::from_microseconds(std::bit_cast<std::int64_t>(integer(8)));
+            if (!timestamp) {
+                fail("invalid persisted TIMESTAMP");
+            }
+            return *timestamp;
+        }
+        case CellTag::decimal: {
+            const auto coefficient = std::bit_cast<std::int64_t>(integer(8));
+            const auto decimal = Decimal::from_parts(coefficient, static_cast<std::uint8_t>(integer(1)));
+            if (!decimal) {
+                fail("invalid persisted DECIMAL");
+            }
+            return *decimal;
+        }
+        case CellTag::time:
+            return coordinate<Time>();
+        case CellTag::time_with_zone:
+            return coordinate<TimeWithZone>();
+        case CellTag::timestamp_with_zone:
+            return coordinate<TimestampWithZone>();
+        case CellTag::year_month_interval:
+            return coordinate<YearMonthInterval>();
+        case CellTag::day_time_interval:
+            return coordinate<DayTimeInterval>();
         default:
             fail("invalid persisted value tag");
         }
@@ -189,6 +270,17 @@ class Reader {
     }
 
   private:
+    template <typename Scalar>
+        requires requires(std::int64_t value) { Scalar::from_coordinate(value); }
+    Value coordinate() {
+        auto value =
+            storage::detail::decode_coordinate_value<Scalar>(std::bit_cast<std::int64_t>(integer(8)));
+        if (!value) {
+            fail(std::move(value.error().message), value.error().code);
+        }
+        return std::move(*value);
+    }
+
     void require(std::size_t bytes) const {
         if (bytes > remaining()) {
             fail("truncated catalog payload");
@@ -218,6 +310,13 @@ void check_value(const Value& value, const Column& column) {
         (text->size() > kMaxTextBytes || (column.max_length != 0 && text->size() > column.max_length))) {
         fail("persisted text violates size limit");
     }
+    if (const auto* decimal = std::get_if<Decimal>(&value);
+        decimal && !storage::detail::decimal_matches_column(*decimal, column)) {
+        fail("persisted DECIMAL violates column precision or scale");
+    }
+    if (!matches_temporal_column_modifiers(value, column)) {
+        fail("persisted temporal or interval value violates column modifiers");
+    }
 }
 
 std::optional<std::size_t> check_schema(const Table& table) {
@@ -230,8 +329,7 @@ std::optional<std::size_t> check_schema(const Table& table) {
     for (std::size_t index = 0; index < table.columns.size(); ++index) {
         const auto& column = table.columns[index];
         if (column.name.empty() || column.name.size() > kMaxTextBytes || !names.insert(column.name).second ||
-            static_cast<std::uint8_t>(column.type) > static_cast<std::uint8_t>(SqlType::boolean) ||
-            (column.max_length != 0 && column.type != SqlType::text)) {
+            !storage::detail::valid_column_attribute(column)) {
             fail("invalid persisted column definition");
         }
         if (column.primary_key) {
@@ -246,7 +344,7 @@ std::optional<std::size_t> check_schema(const Table& table) {
 
 std::size_t minimum_row_bytes(std::span<const Column> columns) {
     // Schema admission has bounded the column count and validated each type index.
-    constexpr std::array<std::size_t, 4> minimum_non_null_bytes{9, 9, 5, 2};
+    constexpr std::array<std::size_t, 12> minimum_non_null_bytes{9, 9, 5, 2, 5, 9, 10, 9, 9, 9, 9, 9};
     std::size_t bytes = 0;
     for (const auto& column : columns) {
         bytes += column.nullable ? 1 : minimum_non_null_bytes[static_cast<std::size_t>(column.type)];
@@ -257,8 +355,7 @@ std::size_t minimum_row_bytes(std::span<const Column> columns) {
 bool valid_row_record_schema(std::span<const Column> columns) noexcept {
     return !columns.empty() && columns.size() <= kMaxColumns &&
            std::ranges::all_of(columns, [](const Column& column) noexcept {
-               return static_cast<std::uint8_t>(column.type) <= static_cast<std::uint8_t>(SqlType::boolean) &&
-                      (column.type == SqlType::text || column.max_length == 0) &&
+               return storage::detail::valid_column_attribute(column) &&
                       !(column.primary_key && column.nullable);
            });
 }
@@ -470,7 +567,7 @@ template <bool Emit, bool PrepareMemory = false>
                 writer.text(column.name);
                 writer.integer(static_cast<std::uint8_t>(column.type), 1);
                 writer.integer((column.primary_key ? 1 : 0) | (column.nullable ? 2 : 0), 1);
-                writer.integer(column.max_length, 4);
+                writer.integer(storage::detail::encoded_column_attribute(column), 4);
             }
             // Any fallback membership borrows from the stable catalog for this traversal.
             PrimaryKeys keys(table, primary);
@@ -724,7 +821,10 @@ encode_row_record(std::span<const Value> values, std::span<const Column> columns
                 }
                 column.primary_key = (flags & 1) != 0;
                 column.nullable = (flags & 2) != 0;
-                column.max_length = static_cast<std::uint32_t>(reader.integer(4));
+                if (!storage::detail::decode_column_attribute(
+                        column, static_cast<std::uint32_t>(reader.integer(4)))) {
+                    fail("invalid persisted column definition");
+                }
                 columns.push_back(std::move(column));
             }
             table.columns = std::move(columns);

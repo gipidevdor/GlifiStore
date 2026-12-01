@@ -3,6 +3,7 @@
 #include "glifistore/core/codec.hpp"
 #include "storage/index/page_keys.hpp"
 #include "storage/paged/row_values.hpp"
+#include "storage/scalar_codec.hpp"
 
 #include <algorithm>
 #include <array>
@@ -16,6 +17,7 @@ namespace {
 
 constexpr std::uint16_t kInlineVersion = 1;
 constexpr std::uint16_t kExternalVersion = 2;
+constexpr std::size_t kFixedKeyBytes = 9;
 constexpr auto kExternalSlot = std::numeric_limits<std::uint16_t>::max();
 static_assert(sizeof(double) == 8 && std::numeric_limits<double>::is_iec559);
 static_assert(kPagePayloadBytes < kExternalSlot);
@@ -42,6 +44,22 @@ std::uint8_t type_tag(SqlType type) noexcept {
         return 3;
     case SqlType::boolean:
         return 4;
+    case SqlType::date:
+        return 5;
+    case SqlType::timestamp:
+        return 6;
+    case SqlType::decimal:
+        return 7;
+    case SqlType::time:
+        return 8;
+    case SqlType::time_with_zone:
+        return 9;
+    case SqlType::timestamp_with_zone:
+        return 10;
+    case SqlType::year_month_interval:
+        return 11;
+    case SqlType::day_time_interval:
+        return 12;
     }
     return 0;
 }
@@ -101,6 +119,21 @@ std::string_view text_view(std::span<const std::byte> key) noexcept {
     return {reinterpret_cast<const char*>(key.data()), key.size()};
 }
 
+struct DecimalKey {
+    std::int64_t coefficient;
+    std::uint8_t scale;
+};
+
+DecimalKey decimal_key_parts(std::span<const std::byte> bytes) noexcept {
+    return {std::bit_cast<std::int64_t>(get<std::uint64_t>(bytes, 0)), get<std::uint8_t>(bytes, 8)};
+}
+
+Decimal decimal_key(std::span<const std::byte> bytes) noexcept {
+    const auto [coefficient, scale] = decimal_key_parts(bytes);
+    // Both size and scalar range were checked before the key reaches comparison or decode.
+    return *Decimal::from_parts(coefficient, scale);
+}
+
 bool valid_key_bytes(SqlType type, std::span<const std::byte> bytes) noexcept {
     switch (type) {
     case SqlType::bigint:
@@ -116,6 +149,26 @@ bool valid_key_bytes(SqlType type, std::span<const std::byte> bytes) noexcept {
         return bytes.size() <= kMaxPrimaryKeyBytes;
     case SqlType::boolean:
         return bytes.size() == 1 && bytes.front() <= std::byte{1};
+    case SqlType::date:
+        return bytes.size() == 4 &&
+               Date::valid_days(std::bit_cast<std::int32_t>(get<std::uint32_t>(bytes, 0)));
+    case SqlType::timestamp:
+        return bytes.size() == 8 &&
+               Timestamp::valid_microseconds(std::bit_cast<std::int64_t>(get<std::uint64_t>(bytes, 0)));
+    case SqlType::decimal: {
+        if (bytes.size() != kFixedKeyBytes) {
+            return false;
+        }
+        const auto [coefficient, scale] = decimal_key_parts(bytes);
+        return Decimal::valid_parts(coefficient, scale) && (scale == 0 || coefficient % 10 != 0);
+    }
+    case SqlType::time:
+    case SqlType::time_with_zone:
+    case SqlType::timestamp_with_zone:
+    case SqlType::year_month_interval:
+    case SqlType::day_time_interval:
+        return bytes.size() == 8 && detail::valid_coordinate_value(
+                                        type, std::bit_cast<std::int64_t>(get<std::uint64_t>(bytes, 0)));
     }
     return false;
 }
@@ -131,7 +184,7 @@ std::strong_ordering real_order(double left, double right) noexcept {
 }
 
 [[nodiscard]] Result<std::span<const std::byte>> encode_probe(SqlType type, const Value& value,
-                                                              std::span<std::byte, 8> scratch);
+                                                              std::span<std::byte, kFixedKeyBytes> scratch);
 [[nodiscard]] std::strong_ordering compare_keys(SqlType type, std::span<const std::byte> left,
                                                 std::span<const std::byte> right) noexcept;
 
@@ -180,7 +233,7 @@ Result<PageImage> encode_node(PageRef ref, Identity identity, PrimaryIndexBindin
             key = &entry.minimum.get();
             child = entry.page;
         }
-        std::array<std::byte, 8> fixed_key;
+        std::array<std::byte, kFixedKeyBytes> fixed_key;
         const auto encoded = encode_probe(binding.key_type, *key, fixed_key);
         if (!encoded) {
             return std::unexpected(encoded.error());
@@ -254,6 +307,30 @@ Result<std::size_t> primary_key_size(SqlType type, const Value& value) {
             return 1;
         }
         break;
+    case SqlType::date:
+        if (std::holds_alternative<Date>(value)) {
+            return 4;
+        }
+        break;
+    case SqlType::timestamp:
+        if (std::holds_alternative<Timestamp>(value)) {
+            return 8;
+        }
+        break;
+    case SqlType::decimal:
+        if (std::holds_alternative<Decimal>(value)) {
+            return kFixedKeyBytes;
+        }
+        break;
+    case SqlType::time:
+    case SqlType::time_with_zone:
+    case SqlType::timestamp_with_zone:
+    case SqlType::year_month_interval:
+    case SqlType::day_time_interval:
+        if (value.index() == static_cast<std::size_t>(type) + 1) {
+            return 8;
+        }
+        break;
     }
     return std::unexpected(Error{ErrorCode::invalid_argument, "invalid paged primary key type or value"});
 }
@@ -271,6 +348,20 @@ Result<Value> decode_primary_key(SqlType type, std::span<const std::byte> bytes)
         return Value{std::string(text_view(bytes))};
     case SqlType::boolean:
         return Value{bytes.front() == std::byte{1}};
+    case SqlType::date:
+        return Value{*Date::from_days(std::bit_cast<std::int32_t>(get<std::uint32_t>(bytes, 0)))};
+    case SqlType::timestamp:
+        return Value{
+            *Timestamp::from_microseconds(std::bit_cast<std::int64_t>(get<std::uint64_t>(bytes, 0)))};
+    case SqlType::decimal:
+        return Value{decimal_key(bytes)};
+    case SqlType::time:
+    case SqlType::time_with_zone:
+    case SqlType::timestamp_with_zone:
+    case SqlType::year_month_interval:
+    case SqlType::day_time_interval:
+        return detail::decode_coordinate_value(type,
+                                               std::bit_cast<std::int64_t>(get<std::uint64_t>(bytes, 0)));
     }
     std::unreachable();
 }
@@ -284,12 +375,12 @@ Result<std::size_t> primary_index_key_extent(SqlType type, const Value& value) {
 }
 
 Result<std::strong_ordering> compare_primary_keys(SqlType type, const Value& left, const Value& right) {
-    std::array<std::byte, 8> left_scratch;
+    std::array<std::byte, kFixedKeyBytes> left_scratch;
     const auto left_bytes = encode_probe(type, left, left_scratch);
     if (!left_bytes) {
         return std::unexpected(left_bytes.error());
     }
-    std::array<std::byte, 8> right_scratch;
+    std::array<std::byte, kFixedKeyBytes> right_scratch;
     const auto right_bytes = encode_probe(type, right, right_scratch);
     if (!right_bytes) {
         return std::unexpected(right_bytes.error());
@@ -300,18 +391,18 @@ Result<std::strong_ordering> compare_primary_keys(SqlType type, const Value& lef
 namespace {
 
 Result<std::span<const std::byte>> encode_probe(SqlType type, const Value& value,
-                                                std::span<std::byte, 8> scratch) {
+                                                std::span<std::byte, kFixedKeyBytes> scratch) {
     const auto size = primary_key_size(type, value);
     if (!size) {
         return std::unexpected(size.error());
     }
     switch (type) {
     case SqlType::bigint:
-        core::write_le(scratch, std::bit_cast<std::uint64_t>(std::get<std::int64_t>(value)));
+        put(scratch, 0, std::bit_cast<std::uint64_t>(std::get<std::int64_t>(value)));
         break;
     case SqlType::real: {
         const auto number = std::get<double>(value);
-        core::write_le(scratch, std::bit_cast<std::uint64_t>(number == 0.0 ? 0.0 : number));
+        put(scratch, 0, std::bit_cast<std::uint64_t>(number == 0.0 ? 0.0 : number));
         break;
     }
     case SqlType::text: {
@@ -320,6 +411,31 @@ Result<std::span<const std::byte>> encode_probe(SqlType type, const Value& value
     }
     case SqlType::boolean:
         scratch.front() = std::get<bool>(value) ? std::byte{1} : std::byte{0};
+        break;
+    case SqlType::date:
+        put(scratch, 0, std::bit_cast<std::uint32_t>(std::get<Date>(value).days_since_epoch()));
+        break;
+    case SqlType::timestamp:
+        put(scratch, 0, std::bit_cast<std::uint64_t>(std::get<Timestamp>(value).microseconds_since_epoch()));
+        break;
+    case SqlType::decimal: {
+        const auto& decimal = std::get<Decimal>(value);
+        auto coefficient = decimal.coefficient();
+        auto scale = decimal.scale();
+        while (scale != 0 && coefficient % 10 == 0) {
+            coefficient /= 10;
+            --scale;
+        }
+        put(scratch, 0, std::bit_cast<std::uint64_t>(coefficient));
+        put(scratch, 8, scale);
+        break;
+    }
+    case SqlType::time:
+    case SqlType::time_with_zone:
+    case SqlType::timestamp_with_zone:
+    case SqlType::year_month_interval:
+    case SqlType::day_time_interval:
+        put(scratch, 0, std::bit_cast<std::uint64_t>(detail::coordinate_value(type, value)));
         break;
     }
     return scratch.first(*size);
@@ -338,6 +454,19 @@ std::strong_ordering compare_keys(SqlType type, std::span<const std::byte> left,
         return text_view(left) <=> text_view(right);
     case SqlType::boolean:
         return left.front() <=> right.front();
+    case SqlType::date:
+        return std::bit_cast<std::int32_t>(get<std::uint32_t>(left, 0)) <=>
+               std::bit_cast<std::int32_t>(get<std::uint32_t>(right, 0));
+    case SqlType::timestamp:
+    case SqlType::time:
+    case SqlType::time_with_zone:
+    case SqlType::timestamp_with_zone:
+    case SqlType::year_month_interval:
+    case SqlType::day_time_interval:
+        return std::bit_cast<std::int64_t>(get<std::uint64_t>(left, 0)) <=>
+               std::bit_cast<std::int64_t>(get<std::uint64_t>(right, 0));
+    case SqlType::decimal:
+        return decimal_key(left) <=> decimal_key(right);
     }
     std::unreachable();
 }
@@ -673,7 +802,7 @@ Result<std::optional<std::uint64_t>> primary_index_detail::lookup(PageRef root, 
         (root.id == 0) != (root.birth == 0)) {
         return std::unexpected(Error{ErrorCode::invalid_argument, "invalid paged primary index lookup"});
     }
-    std::array<std::byte, 8> fixed_key;
+    std::array<std::byte, kFixedKeyBytes> fixed_key;
     const auto probe = encode_probe(binding.key_type, key, fixed_key);
     if (!probe) {
         return std::unexpected(probe.error());

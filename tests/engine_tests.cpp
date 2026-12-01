@@ -1744,6 +1744,513 @@ void mutation_staging_bounds() {
     success(writer.commit());
 }
 
+void temporal_arithmetic_contract() {
+    using namespace glifistore;
+    auto database = take(Database::open(":memory:"));
+    take(
+        database.execute("CREATE TABLE temporal_math (id BIGINT PRIMARY KEY, elapsed INTERVAL DAY TO SECOND, "
+                         "months INTERVAL YEAR TO MONTH)"));
+    take(database.execute("INSERT INTO temporal_math VALUES "
+                          "(1, INTERVAL '2' SECOND, INTERVAL '2' MONTH), "
+                          "(2, INTERVAL '-3' SECOND, INTERVAL '1' YEAR), (3, NULL, NULL)"));
+
+    const auto calendar = take(database.query(
+        "SELECT DATE '2024-01-31' + INTERVAL '1' MONTH, INTERVAL '1' MONTH + DATE '2023-01-31', "
+        "DATE '2024-03-31' - INTERVAL '1' MONTH, DATE '1969-12-31' + INTERVAL '25:01:02.000003' HOUR TO "
+        "SECOND, "
+        "TIMESTAMP '1969-12-31 23:59:59.999999' + INTERVAL '2' MONTH, "
+        "TIMESTAMP '2024-03-01 01:00:00.000001+02:00' + INTERVAL '1' MONTH, "
+        "TIMESTAMP '1969-12-31 23:59:59.999999+00:00' + INTERVAL '0.000001' SECOND "
+        "FROM temporal_math FETCH FIRST ROW ONLY"));
+    require(calendar.rows.front().values ==
+                std::vector<Value>{
+                    take(Date::parse("2024-02-29")), take(Date::parse("2023-02-28")),
+                    take(Date::parse("2024-02-29")), take(Timestamp::parse("1970-01-01 01:01:02.000003")),
+                    take(Timestamp::parse("1970-02-28 23:59:59.999999")),
+                    take(TimestampWithZone::parse("2024-03-29 23:00:00.000001+00:00")), TimestampWithZone{}},
+            "Gregorian month clamp, negative epoch, DATE promotion and UTC calendar arithmetic");
+
+    const auto clocks = take(database.query(
+        "SELECT TIME '00:00:00' - INTERVAL '0.000001' SECOND, "
+        "INTERVAL '24:00:00.000002' HOUR TO SECOND + TIME '23:59:59.999999', "
+        "TIME '01:00:00+01:00' - INTERVAL '0.000001' SECOND, TIME '00:00:00' - TIME '23:59:59.999999', "
+        "TIME '02:00:00+01:00' - TIME '03:00:00+02:00', DATE '1970-01-01' - DATE '1970-01-02', "
+        "TIMESTAMP '1970-01-01 00:00:00' - TIMESTAMP '1969-12-31 23:59:59.999999', "
+        "TIMESTAMP '1970-01-01 00:59:59.999999+01:00' - TIMESTAMP '1970-01-01 00:00:00+00:00' "
+        "FROM temporal_math FETCH FIRST ROW ONLY"));
+    require(clocks.rows.front().values ==
+                std::vector<Value>{take(Time::parse("23:59:59.999999")), take(Time::from_coordinate(1)),
+                                   take(TimeWithZone::parse("23:59:59.999999+00:00")),
+                                   take(DayTimeInterval::from_coordinate(-86399999999)), DayTimeInterval{},
+                                   take(DayTimeInterval::from_coordinate(-86400000000)),
+                                   take(DayTimeInterval::from_coordinate(1)),
+                                   take(DayTimeInterval::from_coordinate(-1))},
+            "clock wrap, same-type signed differences and normalized offset identity");
+
+    const auto intervals =
+        take(database.query("SELECT -months, +(elapsed), months * -2, 2 * months, elapsed / -2, "
+                            "elapsed + INTERVAL '0.000003' SECOND, months - INTERVAL '1' MONTH, "
+                            "elapsed + NULL, NULL * months, id FROM temporal_math ORDER BY id"));
+    require(intervals.rows.front().values ==
+                    std::vector<Value>{take(YearMonthInterval::from_coordinate(-2)),
+                                       take(DayTimeInterval::from_coordinate(2000000)),
+                                       take(YearMonthInterval::from_coordinate(-4)),
+                                       take(YearMonthInterval::from_coordinate(4)),
+                                       take(DayTimeInterval::from_coordinate(-1000000)),
+                                       take(DayTimeInterval::from_coordinate(2000003)),
+                                       take(YearMonthInterval::from_coordinate(1)), Value{}, Value{},
+                                       std::int64_t{1}} &&
+                std::ranges::all_of(
+                    std::span{intervals.rows.back().values}.first(9),
+                    [](const Value& value) { return std::holds_alternative<std::monostate>(value); }),
+            "interval signs, scaling, same-family arithmetic and NULL propagation");
+    const auto aggregate =
+        take(database.query("SELECT SUM(months), SUM(elapsed), SUM(elapsed / 1) FROM temporal_math"));
+    const auto empty =
+        take(database.query("SELECT SUM(months), SUM(elapsed) FROM temporal_math WHERE id < 0"));
+    require(aggregate.rows.front().values ==
+                    std::vector<Value>{take(YearMonthInterval::from_coordinate(14)),
+                                       take(DayTimeInterval::from_coordinate(-1000000)),
+                                       take(DayTimeInterval::from_coordinate(-1000000))} &&
+                empty.rows.front().values == std::vector<Value>{Value{}, Value{}},
+            "exact interval SUM and empty aggregate behavior");
+
+    const auto too_early = database.query("SELECT DATE '0001-01-31' - INTERVAL '1' MONTH FROM temporal_math");
+    const auto too_late = database.query("SELECT TIMESTAMP '9999-12-31 23:59:59.999999' + "
+                                         "INTERVAL '0.000001' SECOND FROM temporal_math");
+    const auto inexact = database.query("SELECT months / 3 FROM temporal_math WHERE id = 1");
+    const auto scaling_overflow =
+        database.query("SELECT months * -9223372036854775808 FROM temporal_math WHERE id = 1");
+    require(!too_early && too_early.error().code == ErrorCode::limit && !too_late &&
+                too_late.error().code == ErrorCode::limit && !inexact &&
+                inexact.error().code == ErrorCode::invalid_argument && !scaling_overflow &&
+                scaling_overflow.error().code == ErrorCode::limit &&
+                !database.query("SELECT months + elapsed FROM temporal_math") &&
+                !database.query("SELECT TIME '00:00:00' + months FROM temporal_math") &&
+                !database.query("SELECT months * 1.5 FROM temporal_math"),
+            "calendar and signed limits, exact division and incompatible operators");
+
+    const auto failed_update =
+        database.execute("UPDATE temporal_math SET months = months / (id - 2) WHERE id < 3");
+    const auto retained = take(database.query("SELECT months FROM temporal_math WHERE id = 1"));
+    require(!failed_update && failed_update.error().code == ErrorCode::invalid_argument &&
+                take(retained.rows.front().get<YearMonthInterval>(0)).get().coordinate() == 2,
+            "interval divide-by-zero rolls back earlier rows in the statement");
+
+    take(database.execute("CREATE TABLE interval_total (value INTERVAL YEAR TO MONTH) STORAGE ROW"));
+    take(database.execute("INSERT INTO interval_total VALUES (INTERVAL '9223372036854775807' MONTH), "
+                          "(INTERVAL '1' MONTH), (INTERVAL '-1' MONTH)"));
+    const auto sum_overflow = database.query("SELECT SUM(value) FROM interval_total");
+    require(!sum_overflow && sum_overflow.error().code == ErrorCode::limit,
+            "interval SUM reports overflow in encounter order even when a later row cancels it");
+}
+
+void decimal_arithmetic_contract() {
+    using namespace glifistore;
+    auto database = take(Database::open(":memory:"));
+    take(database.execute("CREATE TABLE arithmetic (amount DECIMAL(8,3), round BIGINT PRIMARY KEY)"));
+    take(database.execute("INSERT INTO arithmetic VALUES (CAST('1.250' AS DECIMAL(8,3)), 1), "
+                          "(CAST('-1.250' AS DECIMAL(8,3)), 2), (NULL, 3)"));
+
+    struct ArithmeticCase {
+        std::string_view expression;
+        std::string_view left;
+        std::string_view right;
+        std::string_view expected;
+    };
+
+    constexpr std::array cases{
+        ArithmeticCase{"? * ?", "1.25", "-2.0", "-2.500"},
+        ArithmeticCase{"? * ?", "999999999999999999", "1.0", "999999999999999999"},
+        ArithmeticCase{"? * ?", "100000000.000000000", "100000000.000000000", "10000000000000000.0"},
+        ArithmeticCase{"? * ?", "0.999999999999999999", "0.999999999999999999", "0.999999999999999998"},
+        ArithmeticCase{"? * ?", "-0.000000000000000001", "0.5", "-0.000000000000000001"},
+        ArithmeticCase{"? * ?", "0.000000000000000001", "0.49", "0.000000000000000000"},
+        ArithmeticCase{"? * ?", "0.12", "8.33333333333333333", "1.00000000000000000"},
+        ArithmeticCase{"? / ?", "2", "3", "0.666667"},
+        ArithmeticCase{"? / ?", "-1", "2000000", "-0.000001"},
+        ArithmeticCase{"? / ?", "1", "2000001", "0.000000"},
+        ArithmeticCase{"? / ?", "999999999999999998", "999999999999999999", "1.000000"},
+        ArithmeticCase{"? / ?", "0.001000001", "-2", "-0.000500001"},
+        ArithmeticCase{"? / ?", "0", "0.000000000000000001", "0.000000000000000000"},
+    };
+    for (const auto& test : cases) {
+        const std::array inputs{Value{take(Decimal::parse(test.left))},
+                                Value{take(Decimal::parse(test.right))}};
+        const auto result = take(database.query(std::string("SELECT ") + std::string(test.expression) +
+                                                    " FROM arithmetic FETCH FIRST ROW ONLY",
+                                                inputs));
+        require(take(result.rows.front().get<Decimal>(0)).get().to_string() == test.expected,
+                "DECIMAL multiplication and division preserve their prescribed scales and rounding");
+    }
+
+    const auto rounded = take(database.query("SELECT ROUND(amount, 1), ROUND(amount), ROUND(amount, NULL), "
+                                             "amount / amount, amount * amount, round FROM arithmetic "
+                                             "ORDER BY round"));
+    require(rounded.rows.size() == 3 && rounded.rows[2].values.size() == 6, "DECIMAL projection shape");
+    const auto& positive = rounded.rows[0];
+    const auto& negative = rounded.rows[1];
+    require(take(positive.get<Decimal>(0)).get().to_string() == "1.3" &&
+                take(negative.get<Decimal>(0)).get().to_string() == "-1.3" &&
+                take(positive.get<Decimal>(1)).get().to_string() == "1" &&
+                take(negative.get<Decimal>(1)).get().to_string() == "-1" &&
+                std::holds_alternative<std::monostate>(positive.values[2]) &&
+                take(positive.get<Decimal>(3)).get().to_string() == "1.000000" &&
+                take(positive.get<Decimal>(4)).get().to_string() == "1.562500" &&
+                take(negative.get<std::int64_t>(5)).get() == 2 &&
+                std::ranges::all_of(
+                    std::span(rounded.rows[2].values).first(5),
+                    [](const Value& value) { return std::holds_alternative<std::monostate>(value); }),
+            "ROUND ties, DECIMAL NULL propagation and the contextual ROUND identifier");
+    const auto grouped = take(database.query("SELECT ROUND(SUM(ROUND(amount, 1)), 2) FROM arithmetic"));
+    require(take(grouped.rows[0].get<Decimal>(0)).get().to_string() == "0.00",
+            "ROUND composes with SUM and preserves exact scale growth");
+
+    const auto multiply_overflow = database.query("SELECT CAST('999999999999999999' AS DECIMAL) * "
+                                                  "CAST('1.01' AS DECIMAL(3,2)) FROM arithmetic");
+    const auto divide_overflow =
+        database.query("SELECT CAST('1' AS DECIMAL) / "
+                       "CAST('0.000000000000000001' AS DECIMAL(18,18)) FROM arithmetic");
+    const auto round_overflow = database.query("SELECT ROUND(CAST('999999999999999999' AS DECIMAL), 1) "
+                                               "FROM arithmetic");
+    require(!multiply_overflow && multiply_overflow.error().code == ErrorCode::limit && !divide_overflow &&
+                divide_overflow.error().code == ErrorCode::limit && !round_overflow &&
+                round_overflow.error().code == ErrorCode::limit &&
+                !database.query("SELECT ROUND(amount, -1) FROM arithmetic") &&
+                !database.query("SELECT ROUND(amount, 19) FROM arithmetic") &&
+                !database.query("SELECT ROUND(amount, 1.0) FROM arithmetic") &&
+                !database.query("SELECT amount * 2 FROM arithmetic") &&
+                !database.query("SELECT CAST(amount AS DECIMAL(8,1)) FROM arithmetic"),
+            "DECIMAL rejects overflow, invalid scales, mixed arithmetic and inexact casts");
+    const auto failed_update = database.execute(
+        "UPDATE arithmetic SET amount = ROUND(amount / CAST(round - 2 AS DECIMAL), 3) WHERE round < 3");
+    const auto retained = take(database.query("SELECT amount FROM arithmetic WHERE round = 1"));
+    require(!failed_update && failed_update.error().code == ErrorCode::invalid_argument &&
+                take(retained.rows.front().get<Decimal>(0)).get().to_string() == "1.250",
+            "DECIMAL division by zero rolls back statement rows evaluated earlier");
+}
+
+void typed_scalar_contract(const Scratch& scratch) {
+    using namespace glifistore;
+    const auto early = take(Date::parse("1969-12-31"));
+    const auto leap = take(Date::parse("2000-02-29"));
+    const auto before_epoch = take(Timestamp::parse("1969-12-31T23:59:59.999999Z"));
+    const auto after_epoch = take(Timestamp::parse("2000-02-29T12:34:56.000001Z"));
+    const auto amount = take(Decimal::parse("1.2"));
+    const std::array before_parameters{Value{before_epoch}};
+    const std::array early_parameters{Value{early}};
+    const auto path = scratch.directory / "typed-scalars.gsdb";
+    for (const auto& owner : {std::filesystem::path{":memory:"}, path}) {
+        DatabaseOptions options{.max_workers = 2};
+        options.parallel_thresholds.select_projection_min_cells = 1;
+        auto database = take(Database::open(owner, options));
+        take(database.execute(
+            "CREATE TABLE calendar (day DATE PRIMARY KEY, instant TIMESTAMP WITHOUT TIME ZONE, "
+            "amount DECIMAL(8,2)) STORAGE HYBRID"));
+        take(database.execute("INSERT INTO calendar VALUES (?, ?, ?)", early, before_epoch, amount));
+        take(database.execute(
+            "INSERT INTO calendar VALUES "
+            "(DATE '2000-02-29', TIMESTAMP '2000-02-29 12:34:56.000001', CAST('0.30' AS NUMERIC(8,2))), "
+            "(DATE '9999-12-31', NULL, NULL)"));
+
+        const auto sorted = take(database.query(
+            "SELECT day, instant, amount FROM calendar WHERE instant >= ? ORDER BY day", before_parameters));
+        require(sorted.rows.size() == 2 && take(sorted.rows[0].get<Date>(0)).get() == early &&
+                    take(sorted.rows[0].get<Timestamp>(1)).get().microseconds_since_epoch() == -1 &&
+                    take(sorted.rows[0].get<Decimal>(2)).get().to_string() == "1.20" &&
+                    take(sorted.rows[1].get<Date>(0)).get() == leap &&
+                    take(sorted.rows[1].get<Timestamp>(1)).get() == after_epoch,
+                "temporal order, typed parameters and declared decimal scale");
+        const auto projected = take(database.query("SELECT day, instant, amount FROM calendar"));
+        require(projected.rows.size() == 3 && projected.rows[0].values == sorted.rows[0].values &&
+                    projected.rows[1].values == sorted.rows[1].values &&
+                    std::holds_alternative<std::monostate>(projected.rows[2].values[2]),
+                "parallel fixed-width projection preserves the new scalar variants");
+        const auto summary = take(database.query("SELECT SUM(amount), COUNT(instant) FROM calendar"));
+        require(take(summary.rows[0].get<Decimal>(0)).get().to_string() == "1.50" &&
+                    take(summary.rows[0].get<std::int64_t>(1)).get() == 2,
+                "exact decimal SUM and temporal COUNT");
+        const auto empty =
+            take(database.query("SELECT SUM(amount) FROM calendar WHERE day < DATE '0001-01-01'"));
+        require(std::holds_alternative<std::monostate>(empty.rows[0].values[0]), "empty decimal SUM");
+        const auto duplicate = database.execute("INSERT INTO calendar VALUES (?, NULL, NULL)", early);
+        require(!duplicate && duplicate.error().code == ErrorCode::constraint, "DATE primary key identity");
+        require(
+            !database.execute("INSERT INTO calendar VALUES (DATE '2010-01-01', NULL, 1), "
+                              "(DATE '2010-01-02', NULL, CAST('0.001' AS DECIMAL(9,3)))") &&
+                take(database.query("SELECT day FROM calendar WHERE day = DATE '2010-01-01'")).rows.empty(),
+            "inexact declared decimal scale rolls back all rows in the statement");
+        require(!database.query("SELECT day FROM calendar WHERE day = '1969-12-31'") &&
+                    !database.query("SELECT CAST('999999999999999999' AS DECIMAL) + CAST('1' AS DECIMAL) "
+                                    "FROM calendar"),
+                "checked rejection of decimal addition overflow and text-date comparison");
+        const auto cancellation = take(database.query(
+            "SELECT CAST('100000000000000000' AS DECIMAL(18)) "
+            "- CAST('99999999999999999.9' AS DECIMAL(18,1)) FROM calendar FETCH FIRST ROW ONLY"));
+        require(take(cancellation.rows[0].get<Decimal>(0)).get().to_string() == "0.1",
+                "decimal alignment permits an exact representable difference");
+
+        auto pinned = take(database.begin_transaction());
+        take(database.execute(
+            "UPDATE calendar SET amount = amount + CAST('0.01' AS DECIMAL(8,2)) WHERE day = ?", early));
+        const auto old = take(pinned.query("SELECT amount FROM calendar WHERE day = ?", early_parameters));
+        const auto current =
+            take(database.query("SELECT amount FROM calendar WHERE day = ?", early_parameters));
+        require(take(old.rows[0].get<Decimal>(0)).get().to_string() == "1.20" &&
+                    take(current.rows[0].get<Decimal>(0)).get().to_string() == "1.21",
+                "pinned scalar values across an exact point update");
+        pinned.rollback();
+        success(database.consolidate());
+
+        take(database.execute("CREATE TABLE decimal_keys (k DEC(8,2) PRIMARY KEY)"));
+        take(database.execute("INSERT INTO decimal_keys VALUES (1)"));
+        const auto equivalent = take(Decimal::parse("1.000"));
+        const std::array equivalent_parameters{Value{equivalent}};
+        require(!database.execute("INSERT INTO decimal_keys VALUES (?)", equivalent) &&
+                    take(database.query("SELECT k FROM decimal_keys WHERE k = ?", equivalent_parameters))
+                            .rows.size() == 1,
+                "numeric DECIMAL identity across scales");
+    }
+
+    {
+        auto reopened = take(Database::open(path));
+        const auto restored =
+            take(reopened.query("SELECT day, instant, amount FROM calendar WHERE day = ?", early_parameters));
+        require(restored.rows.size() == 1 && take(restored.rows[0].get<Date>(0)).get() == early &&
+                    take(restored.rows[0].get<Timestamp>(1)).get() == before_epoch &&
+                    take(restored.rows[0].get<Decimal>(2)).get().to_string() == "1.21",
+                "consolidated temporal and decimal catalog reopens exactly");
+    }
+
+    const auto paged_path = scratch.directory / "paged-typed-scalars.gsdb";
+    {
+        auto database = take(Database::open(paged_path, DatabaseOptions{.enable_paged_bigint_rows = true}));
+        take(database.execute(
+            "CREATE TABLE typed (id BIGINT PRIMARY KEY, day DATE, instant TIMESTAMP, n DECIMAL(8,2)) "
+            "STORAGE ROW"));
+        take(database.execute("INSERT INTO typed VALUES (?, ?, ?, ?)", 1, early, before_epoch, amount));
+        take(database.execute("UPDATE typed SET day = ?, instant = ? WHERE id = 1", leap, after_epoch));
+    }
+    {
+        const auto snapshot = take(storage::SnapshotFile::open(paged_path));
+        const auto encoded = take(snapshot->read());
+        require(encoded.payload.size() >= 8 && encoded.payload[7] == std::byte{'2'},
+                "temporal and decimal fields stay in the paged v2 catalog");
+    }
+    auto paged = take(Database::open(paged_path));
+    const auto restored = take(paged.query("SELECT day, instant, n FROM typed WHERE id = 1"));
+    require(restored.rows.size() == 1 && take(restored.rows[0].get<Date>(0)).get() == leap &&
+                take(restored.rows[0].get<Timestamp>(1)).get() == after_epoch &&
+                take(restored.rows[0].get<Decimal>(2)).get().to_string() == "1.20",
+            "paged v2 typed row update and reopen preserve exact values");
+}
+
+void named_zone_contract() {
+    using namespace glifistore;
+    auto database = take(Database::open(":memory:"));
+    take(database.execute(
+        "CREATE TABLE zone_events (id BIGINT PRIMARY KEY, instant TIMESTAMP WITH TIME ZONE)"));
+    take(database.execute("INSERT INTO zone_events VALUES "
+                          "(1, TIMESTAMP '2025-01-15 12:34:56.123456' AT TIME ZONE 'Europe/Rome'), "
+                          "(2, TIMESTAMP '2025-07-15 12:34:56.123456' AT TIME ZONE 'Europe/Rome'), "
+                          "(3, NULL)"));
+    constexpr auto rebound =
+        "SELECT id, instant, instant AT TIME ZONE 'Europe/Rome' FROM zone_events ORDER BY id";
+    const auto restored = take(database.query(rebound));
+    require(restored.rows.size() == 3 &&
+                take(restored.rows[0].get<TimestampWithZone>(1)).get().to_string() ==
+                    "2025-01-15 11:34:56.123456+00:00" &&
+                take(restored.rows[1].get<TimestampWithZone>(1)).get().to_string() ==
+                    "2025-07-15 10:34:56.123456+00:00" &&
+                take(restored.rows[1].get<Timestamp>(2)).get().to_string() == "2025-07-15T12:34:56.123456Z" &&
+                std::holds_alternative<std::monostate>(restored.rows[2].values[2]),
+            "named zone conversions preserve microseconds and distinguish seasonal offsets");
+
+    const auto boundaries = take(database.query(
+        "SELECT TIMESTAMP '2025-03-30 00:59:59.999999+00:00' AT TIME ZONE 'Europe/Rome', "
+        "TIMESTAMP '2025-03-30 01:00:00+00:00' AT TIME ZONE 'Europe/Rome', "
+        "TIMESTAMP '1970-01-01 00:00:00.000001' AT TIME ZONE 'Africa/Monrovia', "
+        "TIMESTAMP '2050-07-01 12:00:00' AT TIME ZONE 'Europe/Rome', "
+        "TIMESTAMP '0001-01-01 00:00:00' AT TIME ZONE 'Etc/UTC' FROM zone_events WHERE id = 1"));
+    const auto& boundary = boundaries.rows[0];
+    require(take(boundary.get<Timestamp>(0)).get().to_string() == "2025-03-30T01:59:59.999999Z" &&
+                take(boundary.get<Timestamp>(1)).get().to_string() == "2025-03-30T03:00:00Z" &&
+                take(boundary.get<TimestampWithZone>(2)).get().to_string() ==
+                    "1970-01-01 00:44:30.000001+00:00" &&
+                take(boundary.get<TimestampWithZone>(3)).get().to_string() == "2050-07-01 10:00:00+00:00" &&
+                take(boundary.get<TimestampWithZone>(4)).get().to_string() == "0001-01-01 00:00:00+00:00",
+            "named rules retain transition edges, historical offset seconds and recurrence rules");
+
+    const auto reject = [&](std::string_view query, ErrorCode code) {
+        const auto result = database.query(query);
+        require(!result && result.error().code == code, "named zone conversion must reject");
+    };
+    reject("SELECT TIMESTAMP '2025-03-30 02:30:00' AT TIME ZONE 'Europe/Rome' FROM zone_events",
+           ErrorCode::invalid_argument);
+    reject("SELECT TIMESTAMP '2025-10-26 02:30:00' AT TIME ZONE 'Europe/Rome' FROM zone_events",
+           ErrorCode::invalid_argument);
+    reject("SELECT TIMESTAMP '2011-12-30 12:00:00' AT TIME ZONE 'Pacific/Apia' FROM zone_events",
+           ErrorCode::invalid_argument);
+    reject("SELECT TIMESTAMP '2025-04-06 01:45:00' AT TIME ZONE 'Australia/Lord_Howe' FROM zone_events",
+           ErrorCode::invalid_argument);
+    reject("SELECT instant AT TIME ZONE 'Europe/Unknown' FROM zone_events WHERE id = -1",
+           ErrorCode::invalid_argument);
+    reject("SELECT instant AT TIME ZONE '../Europe/Rome' FROM zone_events", ErrorCode::invalid_argument);
+    reject("SELECT instant AT TIME ZONE 'PST' FROM zone_events", ErrorCode::invalid_argument);
+    reject("SELECT TIME '12:00:00' AT TIME ZONE 'UTC' FROM zone_events", ErrorCode::unsupported);
+
+    const auto rollback = database.execute(
+        "INSERT INTO zone_events VALUES (4, TIMESTAMP '0001-01-01 00:00:00' AT TIME ZONE 'UTC'), "
+        "(5, TIMESTAMP '2025-03-30 02:00:00' AT TIME ZONE 'Europe/Rome')");
+    require(!rollback && take(database.query("SELECT id FROM zone_events WHERE id >= 4")).rows.empty(),
+            "nonexistent local timestamp aborts all rows in the statement");
+
+    Result<QueryResult> concurrent;
+    std::jthread other([&] { concurrent = database.query(rebound); });
+    const auto caller = take(database.query(rebound));
+    other.join();
+    const auto parallel = take(std::move(concurrent));
+    require(caller.columns == parallel.columns &&
+                std::ranges::equal(caller.rows, parallel.rows, {}, &Row::values, &Row::values),
+            "concurrent named zone bindings preserve exact result values");
+}
+
+void fixed_offset_and_interval_contract(const Scratch& scratch) {
+    using namespace glifistore;
+    const auto clock = take(Time::parse("23:59:59.999999"));
+    const auto utc_clock = take(TimeWithZone::parse("10:00:00-14:00"));
+    const auto utc_stamp = take(TimestampWithZone::parse("1970-01-01 01:29:59.999999+01:30"));
+    const auto months = take(YearMonthInterval::from_coordinate(-14));
+    const auto duration = take(DayTimeInterval::from_coordinate(90061000001));
+    const auto path = scratch.directory / "fixed-offset-and-interval.gsdb";
+    {
+        DatabaseOptions options{.max_workers = 2, .enable_paged_bigint_rows = true};
+        options.parallel_thresholds.select_projection_min_cells = 1;
+        auto database = take(Database::open(path, options));
+        take(database.execute("CREATE TABLE events (id BIGINT PRIMARY KEY, civil TIME WITHOUT TIME ZONE, "
+                              "clock TIME WITH TIME ZONE, instant TIMESTAMP WITH TIME ZONE, "
+                              "months INTERVAL YEAR TO MONTH, elapsed INTERVAL DAY TO SECOND) STORAGE ROW"));
+        take(database.execute("INSERT INTO events VALUES (?, ?, ?, ?, ?, ?)", 1, clock, utc_clock, utc_stamp,
+                              months, duration));
+        take(database.execute(
+            "INSERT INTO events VALUES (2, TIME '00:00:00', TIME '01:00:00+01:00', "
+            "TIMESTAMP '1969-12-31 23:59:59.999999+00:00', INTERVAL '-14' MONTH, "
+            "INTERVAL '25:01:01.000001' HOUR TO SECOND), (3, NULL, NULL, NULL, NULL, NULL)"));
+        const auto all = take(database.query("SELECT civil, clock, instant, months, elapsed FROM events"));
+        require(all.rows.size() == 3 &&
+                    all.rows[0].values == std::vector<Value>{clock, utc_clock, utc_stamp, months, duration} &&
+                    all.rows[1].values[1] == all.rows[0].values[1] &&
+                    all.rows[1].values[2] == all.rows[0].values[2] &&
+                    all.rows[1].values[3] == all.rows[0].values[3] &&
+                    all.rows[1].values[4] == all.rows[0].values[4] &&
+                    std::holds_alternative<std::monostate>(all.rows[2].values[4]),
+                "fixed-width projections agree for equivalent offsets and interval qualifiers");
+        const auto groups = take(database.query(
+            "SELECT clock, instant, months, elapsed, COUNT(*) FROM events WHERE clock IS NOT NULL "
+            "GROUP BY clock, instant, months, elapsed"));
+        require(groups.rows.size() == 1 && take(groups.rows[0].get<std::int64_t>(4)).get() == 2,
+                "canonical time and interval grouping");
+        const auto sorted = take(database.query("SELECT civil FROM events WHERE civil IS NOT NULL "
+                                                "ORDER BY civil"));
+        require(sorted.rows.size() == 2 && take(sorted.rows[0].get<Time>(0)).get().coordinate() == 0 &&
+                    take(sorted.rows[1].get<Time>(0)).get() == clock,
+                "civil TIME orders by its microsecond coordinate");
+        require(!database.execute("UPDATE events SET civil = ? WHERE id = 1", utc_clock) &&
+                    !database.query("SELECT * FROM events WHERE months = elapsed"),
+                "assignment and comparison keep distinct temporal and interval families");
+        auto before = take(database.begin_transaction());
+        take(database.execute("UPDATE events SET months = INTERVAL '-15' MONTH WHERE id = 1"));
+        const auto pinned = take(before.query("SELECT months FROM events WHERE id = 1"));
+        require(pinned.rows[0].values[0] == Value{months}, "pinned interval survives a point update");
+        before.rollback();
+    }
+    {
+        auto database = take(Database::open(path));
+        const std::array params{Value{utc_stamp}};
+        const auto stored = take(database.query("SELECT civil, clock, instant, months, elapsed FROM events "
+                                                "WHERE id = 1 AND instant = ?",
+                                                params));
+        require(stored.rows.size() == 1 && take(stored.rows[0].get<Time>(0)).get() == clock &&
+                    take(stored.rows[0].get<TimeWithZone>(1)).get() == utc_clock &&
+                    take(stored.rows[0].get<TimestampWithZone>(2)).get() == utc_stamp &&
+                    take(stored.rows[0].get<YearMonthInterval>(3)).get().coordinate() == -15 &&
+                    take(stored.rows[0].get<DayTimeInterval>(4)).get() == duration,
+                "paged v2 update and reopen preserve all five scalar families");
+    }
+    auto memory = take(Database::open(":memory:"));
+    take(memory.execute("CREATE TABLE instants (instant TIMESTAMP WITH TIME ZONE PRIMARY KEY, n BIGINT)"));
+    take(memory.execute("INSERT INTO instants VALUES (?, 1)", utc_stamp));
+    const auto duplicate =
+        memory.execute("INSERT INTO instants VALUES (TIMESTAMP '1969-12-31 23:59:59.999999+00:00', 2)");
+    require(!duplicate && duplicate.error().code == ErrorCode::constraint &&
+                take(memory.query("SELECT n FROM instants WHERE instant = "
+                                  "TIMESTAMP '1969-12-31 23:59:59.999999+00:00'"))
+                        .rows.size() == 1,
+            "fixed-offset primary key duplicate and lookup use normalized identity");
+}
+
+void temporal_precision_contract(const Scratch& scratch) {
+    using namespace glifistore;
+    const auto path = scratch.directory / "temporal-precision.gsdb";
+    const auto civil = take(Timestamp::from_microseconds(-1000));
+    const auto instant = take(TimestampWithZone::from_coordinate(-100'000));
+    const auto clock = take(Time::parse("12:00:00"));
+    const auto zoned_clock = take(TimeWithZone::parse("14:00:00.01+02:00"));
+    const auto months = take(YearMonthInterval::from_coordinate(120));
+    const auto duration = take(DayTimeInterval::from_coordinate(-599'990'000));
+    const auto rejected = [](const Result<QueryResult>& result, std::string_view message) {
+        require(!result && result.error().code == ErrorCode::constraint, message);
+    };
+    {
+        auto database = take(Database::open(path, DatabaseOptions{.enable_paged_bigint_rows = true}));
+        take(database.execute(
+            "CREATE TABLE precision_contract (id BIGINT PRIMARY KEY, fine TIMESTAMP(3) WITHOUT TIME ZONE, "
+            "instant TIMESTAMP(1) WITH TIME ZONE, civil TIME(0), shifted TIME(2) WITH TIME ZONE, "
+            "years INTERVAL YEAR(2), duration INTERVAL MINUTE(1) TO SECOND(2)) STORAGE ROW"));
+        take(database.execute("INSERT INTO precision_contract VALUES (?, ?, ?, ?, ?, ?, ?)", 1, civil,
+                              instant, clock, zoned_clock, months, duration));
+
+        rejected(database.execute("INSERT INTO precision_contract (id, civil) "
+                                  "VALUES (2, TIME '00:00:00'), (3, TIME '00:00:00.1')"),
+                 "inexact time rejects the whole multirow insert");
+        require(take(database.query("SELECT id FROM precision_contract")).rows.size() == 1,
+                "rejected precision leaves the earlier row set");
+        rejected(database.execute("UPDATE precision_contract SET years = INTERVAL '1' MONTH WHERE id = 1"),
+                 "a YEAR column requires whole years");
+        rejected(database.execute("UPDATE precision_contract SET years = INTERVAL '100' YEAR WHERE id = 1"),
+                 "interval column checks source leading magnitude");
+        rejected(database.execute("UPDATE precision_contract SET duration = INTERVAL '10:00' MINUTE TO "
+                                  "SECOND WHERE id = 1"),
+                 "minute range checks its leading field");
+        rejected(database.execute("UPDATE precision_contract SET duration = INTERVAL '0.001' SECOND "
+                                  "WHERE id = 1"),
+                 "interval assignment checks fractional precision");
+        take(database.execute("UPDATE precision_contract SET shifted = TIME '14:00:00.020000+02:00' "
+                              "WHERE id = 1"));
+    }
+    {
+        auto database = take(Database::open(path));
+        const auto stored = take(database.query(
+            "SELECT fine, instant, civil, shifted, years, duration FROM precision_contract WHERE id = 1"));
+        require(stored.rows.size() == 1 &&
+                    stored.rows[0].values ==
+                        std::vector<Value>{civil, instant, clock,
+                                           take(TimeWithZone::parse("12:00:00.02+00:00")), months, duration},
+                "reopened paged catalog retains precise coordinates through a sparse replacement");
+        rejected(database.execute("UPDATE precision_contract SET fine = "
+                                  "TIMESTAMP '1969-12-31 23:59:59.999999' WHERE id = 1"),
+                 "reopened civil timestamp enforces signed fractional precision");
+        rejected(database.execute("UPDATE precision_contract SET instant = "
+                                  "TIMESTAMP '1970-01-01 01:29:59.990000+01:30' WHERE id = 1"),
+                 "reopened zoned timestamp enforces normalized UTC precision");
+        rejected(database.execute("UPDATE precision_contract SET shifted = "
+                                  "TIME '14:00:00.021+02:00' WHERE id = 1"),
+                 "reopened zoned time enforces normalized UTC precision");
+        rejected(database.execute("UPDATE precision_contract SET years = INTERVAL '2' MONTH WHERE id = 1"),
+                 "reopened interval keeps its exact field restriction");
+    }
+}
+
 } // namespace
 
 int main() {
@@ -1778,6 +2285,12 @@ int main() {
         filtered_bigint_select_windows();
         text_predicate_comparison_budget();
         mutation_staging_bounds();
+        temporal_arithmetic_contract();
+        decimal_arithmetic_contract();
+        typed_scalar_contract(scratch);
+        named_zone_contract();
+        fixed_offset_and_interval_contract(scratch);
+        temporal_precision_contract(scratch);
         std::cout << "engine tests passed\n";
         return 0;
     } catch (const std::exception& error) {

@@ -3,6 +3,7 @@
 #include "glifistore/types.hpp"
 
 #include <cstddef>
+#include <cstdint>
 #include <memory>
 #include <string>
 #include <variant>
@@ -11,12 +12,25 @@
 namespace glifistore::sql {
 
 struct Expression {
-    enum class Kind { literal, column, parameter, binary, unary, call, star };
+    enum class Kind {
+        literal,
+        column,
+        parameter,
+        binary,
+        unary,
+        call,
+        star,
+        cast_decimal,
+        round_decimal,
+        at_time_zone
+    };
     Kind kind = Kind::literal;
     Value literal;
     std::string name;
     std::size_t parameter_index = 0;
     std::vector<std::shared_ptr<Expression>> children;
+    std::uint8_t decimal_precision = 0;
+    std::uint8_t decimal_scale = 0;
 };
 
 using Expr = std::shared_ptr<Expression>;

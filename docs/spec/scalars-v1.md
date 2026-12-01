@@ -1,8 +1,8 @@
 # Scalar values v1
 
-The native foundation types in `<glifistore/scalars.hpp>` are independent of the
-SQL executor's type support. Their existence does not imply that SQL DECIMAL,
-DATE or TIMESTAMP has been bound, serialized as a catalog value or executed.
+The native foundation types live in `<glifistore/scalars.hpp>`. SQL rules for
+binding, evaluation and catalog admission are defined in the
+[scalar models](models/sql-scalar-types.md).
 
 ## Decimal
 
@@ -22,8 +22,9 @@ zeros, and canonicalizes negative zero. Thus `001.20` formats as `1.20`, while
 `-0.000` formats as `0.000`. Equality and ordering are mathematical: `1.20 == 1.2`.
 Equal scales compare the signed coefficients directly. For unequal scales, a
 signed quotient and remainder compare the finer coefficient at the coarser
-scale without multiplying either operand. Arithmetic and SQL precision/scale
-propagation are separate work.
+scale without multiplying either operand. The SQL profile defines precision
+and scale propagation for its arithmetic operators and ROUND.
+[Decimal evaluation](models/sql-scalar-completion.md)
 
 ## Date
 
@@ -46,10 +47,25 @@ fraction is nonzero. Negative epoch offsets use floor-to-day conversion, so -1
 microsecond is `1969-12-31T23:59:59.999999Z`. Ordering is chronological. No local
 time-zone database or daylight-saving interpretation is performed.
 
+## Clock times, fixed offsets and intervals
+
+`Time` stores civil microseconds after midnight, in the half-open interval
+from zero to one day. It parses and formats `HH:MM:SS[.ffffff]`.
+`TimeWithZone` and `TimestampWithZone` require a signed numeric offset through
+±14:00 when parsed. They store UTC clock or epoch microseconds and format
+with `+00:00`. Equivalent offsets share the same ordering and hash identity.
+Year limits apply to the normalized date in a zoned timestamp.
+
+`YearMonthInterval` stores signed months and `DayTimeInterval` stores signed
+microseconds. Both admit magnitudes up to INT64_MAX and format in the
+full-family SQL forms. The native types admit checked integer coordinates.
+SQL literals parse the qualified components before constructing a value.
+[Temporal precision, arithmetic and named zones](models/temporal-operations.md)
+
 ## Verification scope
 
 `tests/scalar_tests.cpp` exercises signs, scale-preserving roundtrips, exact mixed
 scale ordering, coefficient/scale bounds, invalid syntax, date endpoints, a complete
-400-year Gregorian cycle and timestamp epoch/endpoints. This is local requirement
-verification; arithmetic operators, SQL integration and persistence codecs require
-their own evidence.
+400-year Gregorian cycle, timestamp epoch/endpoints, offset normalization
+and interval coordinates. Separate SQL and wire witnesses cover expression
+evaluation, assignment and persistence.

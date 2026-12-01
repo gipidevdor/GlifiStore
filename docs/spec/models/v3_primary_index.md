@@ -15,11 +15,17 @@ The control states are `Q = {Input, Encoded, Checked, Descending, Located, Absen
 
 ## Representation and bounds
 
-The node payload starts with table identity and schema version as little-endian 64-bit values, entry count as a 16-bit value, height and key type as bytes, representation version as a 16-bit value, and a role-specific 16-bit value. Version 1 reserves zero in the last field. Type tags are 1 for BIGINT, 2 for REAL, 3 for TEXT and 4 for BOOLEAN. Height 0 denotes a leaf. Height is bounded at 32.
+The node payload starts with table identity and schema version as little-endian 64-bit values, entry count as a 16-bit value, height and key type as bytes, representation version as a 16-bit value, and a role-specific 16-bit value. Version 1 reserves zero in the last field. Type tags are 1 for BIGINT, 2 for REAL, 3 for TEXT, 4 for BOOLEAN, 5 for DATE, 6 for TIMESTAMP, 7 for DECIMAL, and 8 through 12 for clock, zoned and interval types. Height 0 denotes a leaf. Height is bounded at 32. [ADR 0035](../../adr/0035-sql-time-and-interval-encodings.md)
 
 Each slot gives the key's 16-bit payload offset and 16-bit length. A 64-bit row identity follows in a leaf. A little-endian 64-bit page ID and birth follow in a branch. Packed keys immediately follow the slot array in slot order and occupy the remaining payload. Every byte belongs to a header, slot or key.
 
 BIGINT uses signed 64-bit order encoded in two's complement little-endian. REAL uses finite IEEE binary64 numeric order. Both signed zero inputs encode as positive zero. TEXT uses unsigned byte lexicographic order, including empty strings and embedded zero bytes. BOOLEAN orders false before true and accepts one byte containing 0 or 1. Null keys and mismatched types fail admission. The inline TEXT budget fits four maximum-width branch entries. Longer TEXT keys use the external representation.
+
+Temporal and interval keys compare their checked signed coordinates. DECIMAL
+keys compare exactly across scales and encode a reduced coefficient and scale.
+[ADR 0034](../../adr/0034-sql-temporal-decimal-types.md) defines their byte widths
+and canonical domains for its types. [ADR 0035](../../adr/0035-sql-time-and-interval-encodings.md)
+extends the type map.
 
 ## Outcomes and refinement obligations
 

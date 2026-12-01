@@ -109,8 +109,12 @@ void same_columns(std::span<const Column> actual, std::span<const Column> expect
         const auto& left = actual[index];
         const auto& right = expected[index];
         require(left.name == right.name && left.type == right.type && left.primary_key == right.primary_key &&
-                    left.nullable == right.nullable && left.max_length == right.max_length,
-                "the owning column preserves exact name bytes, type, constraints, width and order");
+                    left.nullable == right.nullable && left.max_length == right.max_length &&
+                    left.decimal_precision == right.decimal_precision &&
+                    left.decimal_scale == right.decimal_scale &&
+                    left.fractional_seconds_precision == right.fractional_seconds_precision &&
+                    left.interval_qualifier == right.interval_qualifier,
+                "the owning column preserves exact name bytes, type, attributes, constraints and order");
     }
 }
 
@@ -191,6 +195,99 @@ void split_and_wide() {
     fixture.fail_on_read = 2;
     rejects(paged::read_schema(kRoot, kDatabase, kOwner, stream.size(), fixture), ErrorCode::io,
             "incomplete read during a split field returns its error without metadata");
+}
+
+void temporal_decimal_attributes() {
+    const std::array columns{Column{"d", SqlType::date}, Column{"t", SqlType::timestamp},
+                             Column{"n", SqlType::decimal, true, false, 0, 14, 3}};
+    const auto stream = take(paged::encode_schema_definition("a", columns, 128));
+    constexpr std::uint8_t expected[]{
+        1, 0, 0, 0, 3, 0,  0, 0, 'a',               // Table name and column count.
+        1, 0, 0, 0, 0, 0,  0, 0, 5,   1, 0, 0, 'd', // Nullable DATE.
+        1, 0, 0, 0, 0, 0,  0, 0, 6,   1, 0, 0, 't', // Nullable TIMESTAMP.
+        1, 0, 0, 0, 3, 14, 0, 0, 7,   2, 0, 0, 'n', // DECIMAL(14,3) key.
+    };
+    require(std::ranges::equal(stream, std::as_bytes(std::span(expected))),
+            "new paged schema tags and decimal attribute match independent bytes");
+    same_columns(take(paged::read_schema(kRoot, kDatabase, kOwner, stream.size(), stage(stream))).columns,
+                 columns);
+    for (const auto offset : {13U, 40U, 41U}) {
+        auto corrupted = stream;
+        corrupted[offset] = std::byte{1};
+        rejects(paged::read_schema(kRoot, kDatabase, kOwner, stream.size(), stage(corrupted)),
+                ErrorCode::corruption,
+                "reject temporal attributes and invalid decimal precision or reserved bits");
+    }
+}
+
+void time_and_interval_type_tags() {
+    const std::array columns{Column{"a", SqlType::time}, Column{"b", SqlType::time_with_zone},
+                             Column{"c", SqlType::timestamp_with_zone},
+                             Column{"d", SqlType::year_month_interval},
+                             Column{"e", SqlType::day_time_interval}};
+    const auto stream = take(paged::encode_schema_definition("t", columns, 128));
+    constexpr std::uint8_t expected[]{
+        1, 0, 0, 0, 5, 0, 0, 0, 't',               // Table name and column count.
+        1, 0, 0, 0, 0, 0, 0, 0, 8,   1, 0, 0, 'a', // TIME.
+        1, 0, 0, 0, 0, 0, 0, 0, 9,   1, 0, 0, 'b', // Zoned TIME.
+        1, 0, 0, 0, 0, 0, 0, 0, 10,  1, 0, 0, 'c', // Zoned TIMESTAMP.
+        1, 0, 0, 0, 0, 0, 0, 0, 11,  1, 0, 0, 'd', // Year-month interval.
+        1, 0, 0, 0, 0, 0, 0, 0, 12,  1, 0, 0, 'e', // Day-time interval.
+    };
+    require(std::ranges::equal(stream, std::as_bytes(std::span(expected))),
+            "paged time and interval type tags match independent bytes");
+    same_columns(take(paged::read_schema(kRoot, kDatabase, kOwner, stream.size(), stage(stream))).columns,
+                 columns);
+    for (std::size_t column = 0; column < columns.size(); ++column) {
+        auto corrupted = stream;
+        corrupted[13 + column * 13] = std::byte{7};
+        rejects(paged::read_schema(kRoot, kDatabase, kOwner, stream.size(), stage(corrupted)),
+                ErrorCode::corruption, "time and interval types reject unknown modifier codes");
+    }
+}
+
+void checked_temporal_modifiers() {
+    using glifistore::IntervalField;
+    const std::array columns{
+        Column{.name = "a", .type = SqlType::time_with_zone, .fractional_seconds_precision = 0},
+        Column{.name = "b",
+               .type = SqlType::day_time_interval,
+               .fractional_seconds_precision = 1,
+               .interval_qualifier = {IntervalField::minute, IntervalField::second, 2}},
+        Column{.name = "c",
+               .type = SqlType::year_month_interval,
+               .interval_qualifier = {.leading_precision = 19}},
+    };
+    const auto stream = take(paged::encode_schema_definition("t", columns, 128));
+    constexpr std::uint8_t expected[]{
+        1, 0, 0, 0, 3,    0,  0, 0, 't',               // Table name and column count.
+        1, 0, 0, 0, 1,    0,  0, 0, 9,   1, 0, 0, 'a', // Zoned TIME(0).
+        1, 0, 0, 0, 0x56, 2,  2, 0, 12,  1, 0, 0, 'b', // MINUTE(2) TO SECOND(1).
+        1, 0, 0, 0, 0,    19, 0, 0, 11,  1, 0, 0, 'c', // YEAR(19) TO MONTH.
+    };
+    require(std::ranges::equal(stream, std::as_bytes(std::span(expected))),
+            "canonical zoned clock and interval attribute words");
+    same_columns(take(paged::read_schema(kRoot, kDatabase, kOwner, stream.size(), stage(stream))).columns,
+                 columns);
+    constexpr std::array corruptions{
+        std::pair{13U, std::byte{7}},    // Unknown precision code.
+        std::pair{14U, std::byte{1}},    // Clock reserved byte.
+        std::pair{26U, std::byte{0x16}}, // Cross-family fields.
+        std::pair{26U, std::byte{0x65}}, // Reversed end field.
+        std::pair{26U, std::byte{0x36}}, // Noncanonical full day-time code.
+        std::pair{26U, std::byte{0x55}}, // Fractional MINUTE.
+        std::pair{27U, std::byte{20}},   // Leading precision outside 1..19.
+        std::pair{28U, std::byte{7}},    // Unknown precision code.
+        std::pair{29U, std::byte{1}},    // Reserved interval byte.
+        std::pair{39U, std::byte{0x12}}, // Noncanonical full year-month code.
+    };
+    for (const auto [offset, byte] : corruptions) {
+        auto corrupted = stream;
+        corrupted[offset] = byte;
+        rejects(paged::read_schema(kRoot, kDatabase, kOwner, stream.size(), stage(corrupted)),
+                ErrorCode::corruption,
+                "malformed clock or interval modifiers reject before schema admission");
+    }
 }
 
 void rejected_chunk_binding() {
@@ -321,6 +418,9 @@ void malformed_logical_definition() {
 
 int main() try {
     independent_bytes();
+    temporal_decimal_attributes();
+    time_and_interval_type_tags();
+    checked_temporal_modifiers();
     split_and_wide();
     rejected_chunk_binding();
     malformed_logical_definition();

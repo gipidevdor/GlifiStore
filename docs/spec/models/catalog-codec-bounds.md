@@ -31,8 +31,12 @@ uncovered allocation exception as described by FE-CODEC.
 
 **FE-BOUND-1.** A validated schema has between one and 10,000 columns. Each nullable
 column requires at least one byte per cell for its tag. For non-nullable BIGINT,
-DOUBLE, text and BOOLEAN, the respective minima are nine, nine, five and two
-bytes. Their sum `w` is in `[1,90000]`. Column-major base storage and row-major
+DOUBLE, TEXT, BOOLEAN, DATE, TIMESTAMP and DECIMAL, the respective minima are
+nine, nine, five, two, five, nine and ten bytes. Clock times, zoned timestamps
+and both interval families have a nine-byte minimum. The sum `w` is in
+`[1,100000]`. [ADR 0034](../../adr/0034-sql-temporal-decimal-types.md)
+[ADR 0035](../../adr/0035-sql-time-and-interval-encodings.md)
+Column-major base storage and row-major
 delta storage each require at least `w` bytes per row.
 **FE-BOUND-2.** The base guard first checks the mandatory suffix fits and then
 compares `base_rows <= (remaining-8)/w`. The delta guard compares

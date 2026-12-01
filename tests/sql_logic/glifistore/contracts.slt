@@ -62,9 +62,9 @@ SELECT n/0 FROM typed WHERE id=1;
 statement error
 CREATE TABLE adaptive(id BIGINT) STORAGE AUTO;
 
-# glifistore-decimal-deferred
+# glifistore-decimal-precision-bound
 statement error
-CREATE TABLE exact(n DECIMAL(18,2));
+CREATE TABLE exact(n DECIMAL(19,2));
 
 # glifistore-join-deferred
 statement error

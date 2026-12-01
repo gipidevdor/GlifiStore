@@ -1,6 +1,7 @@
 #include "storage/paged/schema.hpp"
 
 #include "glifistore/core/codec.hpp"
+#include "storage/scalar_codec.hpp"
 
 #include <array>
 #include <optional>
@@ -40,6 +41,22 @@ std::optional<std::uint8_t> type_tag(SqlType type) noexcept {
         return 3;
     case SqlType::boolean:
         return 4;
+    case SqlType::date:
+        return 5;
+    case SqlType::timestamp:
+        return 6;
+    case SqlType::decimal:
+        return 7;
+    case SqlType::time:
+        return 8;
+    case SqlType::time_with_zone:
+        return 9;
+    case SqlType::timestamp_with_zone:
+        return 10;
+    case SqlType::year_month_interval:
+        return 11;
+    case SqlType::day_time_interval:
+        return 12;
     }
     return std::nullopt;
 }
@@ -54,6 +71,22 @@ std::optional<SqlType> decode_type(std::uint8_t tag) noexcept {
         return SqlType::text;
     case 4:
         return SqlType::boolean;
+    case 5:
+        return SqlType::date;
+    case 6:
+        return SqlType::timestamp;
+    case 7:
+        return SqlType::decimal;
+    case 8:
+        return SqlType::time;
+    case 9:
+        return SqlType::time_with_zone;
+    case 10:
+        return SqlType::timestamp_with_zone;
+    case 11:
+        return SqlType::year_month_interval;
+    case 12:
+        return SqlType::day_time_interval;
     default:
         return std::nullopt;
     }
@@ -81,9 +114,9 @@ bool valid_extent(PageRef ref, std::uint64_t total, std::uint64_t offset, PageRe
            next.birth <= ref.birth;
 }
 
-bool valid_constraints(SqlType type, bool primary_key, bool nullable, std::uint32_t width,
-                       bool seen_primary_key) noexcept {
-    return (type == SqlType::text || width == 0) && (!primary_key || (!nullable && !seen_primary_key));
+bool valid_constraints(const Column& column, bool seen_primary_key) noexcept {
+    return detail::valid_column_attribute(column) &&
+           (!column.primary_key || (!column.nullable && !seen_primary_key));
 }
 
 class DefinitionInput {
@@ -143,9 +176,7 @@ class DefinitionInput {
         if (column.name.size() > kMaxSchemaNameBytes) {
             return std::unexpected(Error{ErrorCode::limit, "paged schema column name exceeds its bound"});
         }
-        if (column.name.empty() || !type_tag(column.type) ||
-            !valid_constraints(column.type, column.primary_key, column.nullable, column.max_length,
-                               seen_primary_key) ||
+        if (column.name.empty() || !valid_constraints(column, seen_primary_key) ||
             !names.insert(column.name).second) {
             return std::unexpected(Error{ErrorCode::invalid_argument, "invalid paged column definition"});
         }
@@ -167,7 +198,7 @@ class DefinitionInput {
         const auto flags = static_cast<std::uint8_t>((column.nullable ? kNullable : 0U) |
                                                      (column.primary_key ? kPrimaryKey : 0U));
         put(output, offset, static_cast<std::uint32_t>(column.name.size()));
-        put(output, offset + 4, column.max_length);
+        put(output, offset + 4, detail::encoded_column_attribute(column));
         put(output, offset + 8, *type_tag(column.type));
         put(output, offset + 9, flags);
         offset += kColumnPrefixBytes;
@@ -263,20 +294,25 @@ class DefinitionInput {
         if (auto result = input.read(column); !result) {
             return std::unexpected(std::move(result.error()));
         }
-        const auto width = get<std::uint32_t>(column, 4);
+        const auto attribute = get<std::uint32_t>(column, 4);
         const auto type = decode_type(get<std::uint8_t>(column, 8));
         const auto flags = get<std::uint8_t>(column, 9);
         const bool nullable = (flags & kNullable) != 0;
         const bool primary_key = (flags & kPrimaryKey) != 0;
-        if (!type || flags > (kNullable | kPrimaryKey) || get<std::uint16_t>(column, 10) != 0 ||
-            !valid_constraints(*type, primary_key, nullable, width, seen_primary_key)) {
+        if (!type || flags > (kNullable | kPrimaryKey) || get<std::uint16_t>(column, 10) != 0) {
+            return std::unexpected(Error{ErrorCode::corruption, "invalid paged column flags or type"});
+        }
+        Column decoded{{}, *type, primary_key, nullable};
+        if (!detail::decode_column_attribute(decoded, attribute) ||
+            !valid_constraints(decoded, seen_primary_key)) {
             return std::unexpected(Error{ErrorCode::corruption, "invalid paged column flags or type"});
         }
         auto column_name = read_name(input, get<std::uint32_t>(column, 0));
         if (!column_name) {
             return std::unexpected(std::move(column_name.error()));
         }
-        definition.columns.push_back(Column{std::move(*column_name), *type, primary_key, nullable, width});
+        decoded.name = std::move(*column_name);
+        definition.columns.push_back(std::move(decoded));
         // The reserved column vector keeps each borrowed name valid through validation.
         if (!names.insert(definition.columns.back().name).second) {
             return std::unexpected(Error{ErrorCode::corruption, "duplicate paged column name"});

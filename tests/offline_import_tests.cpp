@@ -461,6 +461,103 @@ void convert_full_extent_and_base_rows(const Scratch& scratch) {
             "typed conversion of a multipage graph never modifies legacy bytes");
 }
 
+void convert_temporal_and_decimal(const Scratch& scratch) {
+    const auto source = scratch.root / "scalar-legacy.gsdb";
+    const auto target = scratch.root / "scalar-paged.gsdb";
+    CatalogState input;
+    input.generation = 1;
+    const auto old_date = take(Date::parse("0001-01-01"));
+    const auto new_date = take(Date::parse("9999-12-31"));
+    const auto old_instant = take(Timestamp::parse("1969-12-31 23:59:59.999999"));
+    const auto new_instant = take(Timestamp::parse("9999-12-31 23:59:59.999999"));
+    const auto amount = take(Decimal::parse("1.20"));
+
+    auto& dates = input.tables["dates"];
+    dates.columns = {{.name = "day", .type = SqlType::date, .primary_key = true, .nullable = false},
+                     {.name = "instant", .type = SqlType::timestamp},
+                     {.name = "amount", .type = SqlType::decimal, .decimal_precision = 8, .decimal_scale = 2},
+                     {.name = "body", .type = SqlType::text}};
+    dates.delta.push_back(Row{{new_date, new_instant, amount, std::string(4096, 'z')}});
+    dates.delta.push_back(Row{{old_date, old_instant, std::monostate{}, std::monostate{}}});
+    auto& timestamps = input.tables["instants"];
+    timestamps.columns = {
+        {.name = "instant", .type = SqlType::timestamp, .primary_key = true, .nullable = false}};
+    timestamps.delta.push_back(Row{{new_instant}});
+    timestamps.delta.push_back(Row{{old_instant}});
+    auto& amounts = input.tables["amounts"];
+    amounts.columns = {{.name = "number",
+                        .type = SqlType::decimal,
+                        .primary_key = true,
+                        .nullable = false,
+                        .decimal_precision = 8,
+                        .decimal_scale = 2}};
+    amounts.delta.push_back(Row{{amount}});
+    amounts.delta.push_back(Row{{take(Decimal::parse("-1.00"))}});
+
+    const auto add_keys = [&](std::string name, SqlType type, Value first, Value second,
+                              std::uint8_t fraction = 6, IntervalQualifier qualifier = {}) {
+        auto& table = input.tables[std::move(name)];
+        table.columns = {{.name = "k",
+                          .type = type,
+                          .primary_key = true,
+                          .nullable = false,
+                          .fractional_seconds_precision = fraction,
+                          .interval_qualifier = qualifier}};
+        table.delta.push_back(Row{{std::move(first)}});
+        table.delta.push_back(Row{{std::move(second)}});
+    };
+    add_keys("clocks", SqlType::time, take(Time::parse("23:59:59.999999")), Time{});
+    add_keys("zoned_clocks", SqlType::time_with_zone, take(TimeWithZone::parse("00:00:00+14:00")),
+             TimeWithZone{}, 0);
+    add_keys("zoned_instants", SqlType::timestamp_with_zone,
+             take(TimestampWithZone::parse("1969-12-31 23:59:59.999999+00:00")), TimestampWithZone{});
+    add_keys("month_intervals", SqlType::year_month_interval, take(YearMonthInterval::from_coordinate(-14)),
+             YearMonthInterval{}, 6, {IntervalField::month, IntervalField::month, 2});
+    add_keys("microsecond_intervals", SqlType::day_time_interval,
+             take(DayTimeInterval::from_coordinate(-86400000001)), DayTimeInterval{}, 6,
+             {.leading_precision = 1});
+
+    {
+        const auto writer = take(SnapshotFile::open(source));
+        success(writer->commit(take(detail::encode_catalog(input)), input.generation));
+    }
+    const auto initial = bytes(source);
+    const auto anchor = take(detail::import_legacy_catalog(source, target, {51, 72}));
+    const detail::Table* expected = nullptr;
+    const detail::PagedCatalogVisitor visitor{
+        .table = [&](const paged::TableDescriptor&, const paged::SchemaDefinition& schema) -> Result<void> {
+            expected = &input.tables.at(schema.table_name);
+            require(schema.columns.size() == expected->columns.size(), "converted typed schema width");
+            for (std::size_t column = 0; column < schema.columns.size(); ++column) {
+                const auto& canonical = expected->columns[column];
+                const auto& observed = schema.columns[column];
+                require(observed.type == canonical.type && observed.primary_key == canonical.primary_key &&
+                            observed.decimal_precision == canonical.decimal_precision &&
+                            observed.decimal_scale == canonical.decimal_scale &&
+                            observed.fractional_seconds_precision == canonical.fractional_seconds_precision &&
+                            observed.interval_qualifier == canonical.interval_qualifier,
+                        "converted exact type identity and modifiers");
+            }
+            return {};
+        },
+        .row = [&](const paged::TableDescriptor&, std::uint64_t row_id, std::uint64_t,
+                   const Row& row) -> Result<void> {
+            require(expected != nullptr && row_id > 0 && row_id <= expected->delta.size(),
+                    "converted temporal/decimal row identity");
+            const auto before = expected->delta[static_cast<std::size_t>(row_id - 1)];
+            require(std::ranges::equal(before, row.values), "converted temporal and decimal row value");
+            for (const auto& cell : row.values) {
+                if (const auto* decimal = std::get_if<Decimal>(&cell)) {
+                    require(decimal->scale() == 2, "converted decimal retains declared scale");
+                }
+            }
+            return {};
+        },
+        .finish_table = {}};
+    verify_converted_file(target, anchor, 8, 16, visitor);
+    require(bytes(source) == initial, "typed offline import retains the legacy source bytes");
+}
+
 void convert_empty_and_failure_outcomes(const Scratch& scratch) {
     const auto empty = scratch.root / "empty-import.gsdb";
     take(SnapshotFile::open(empty)).reset();
@@ -524,6 +621,7 @@ int main() try {
     publication_sync_outcomes(scratch);
     convert_paged_sources(scratch);
     convert_full_extent_and_base_rows(scratch);
+    convert_temporal_and_decimal(scratch);
     convert_empty_and_failure_outcomes(scratch);
     std::cout << "Offline legacy source and paged publication tests passed\n";
     return 0;

@@ -69,14 +69,17 @@ follow in SQL ordinal order, each with a 12-byte prefix followed by its name.
 | Column offset | Bytes | Field |
 | ---: | ---: | --- |
 | 0 | 4 | Column name byte length |
-| 4 | 4 | Declared maximum value length |
-| 8 | 1 | Type tag, `1` BIGINT, `2` DOUBLE, `3` TEXT, `4` BOOLEAN |
+| 4 | 4 | Checked column attribute from [ADR 0034](../../adr/0034-sql-temporal-decimal-types.md) and [ADR 0036](../../adr/0036-temporal-column-modifiers.md) |
+| 8 | 1 | Type tag, `1` BIGINT, `2` DOUBLE, `3` TEXT, `4` BOOLEAN, `5` DATE, `6` TIMESTAMP, `7` DECIMAL, `8`–`12` clock, zoned and interval types from [ADR 0035](../../adr/0035-sql-time-and-interval-encodings.md) |
 | 9 | 1 | Flags, bit 0 nullable and bit 1 primary key |
 | 10 | 2 | Reserved zero |
 | 12 | Variable | Exact column name bytes |
 
-Other type tags and flag bits reject. Only TEXT admits a nonzero declared
-maximum value length. Column names are distinct by byte equality. A primary
+Other type tags and flag bits reject. TEXT uses the attribute for its byte
+limit and DECIMAL packs precision and scale in its low two bytes. Time,
+timestamp and interval attributes check declared precision and qualifiers.
+BIGINT, DOUBLE, BOOLEAN and DATE require zero. Column names are distinct
+by byte equality. A primary
 key is unique in the schema and cannot be nullable. No bytes follow the last
 column. The name stream's type and constraint rules preserve the admitted
 legacy schema. The logical catalog binds the exact table name and stable

@@ -44,8 +44,11 @@ The stream holds one cell per schema ordinal, in schema order. The tag is
 `u8`. Tag 0 is NULL with no payload, tag 1 is signed BIGINT bits (`u64`), tag
 2 is finite IEEE-754 binary64 bits (`u64`), tag 3 is inline TEXT (`u32` byte
 count and exact bytes), tag 4 is BOOLEAN (`u8` equal to 0 or 1), and tag 5 is
-overflow TEXT (`u64` byte count, `u64` ID, `u64` birth). Canonical inline
-text has at most 1,024 bytes. Longer text supplies a checked overflow index
+overflow TEXT (`u64` byte count, `u64` ID, `u64` birth).
+[ADR 0034](../../adr/0034-sql-temporal-decimal-types.md) defines tags 6, 7 and 8
+for DATE, TIMESTAMP and DECIMAL. [ADR 0035](../../adr/0035-sql-time-and-interval-encodings.md)
+defines tags 9 through 13 for fixed-width clock, zoned and interval values.
+Canonical inline text has at most 1,024 bytes. Longer text supplies a checked overflow index
 reference with its zero-based column ordinal and exact logical byte count.
 The text value limit is 1 MiB and the column may impose a tighter limit. The
 stream admits at most 10,000 cells. Its worst case fits one overflow leaf's
@@ -54,8 +57,11 @@ capacity since each cell contributes at most 1,029 bytes.
 ## Invariants and refinement
 
 The binding preserves NULL, signed BIGINT, BOOLEAN, exact finite REAL bits
-including signed zero, and uninterpreted TEXT bytes. The carrier choice and
-trailing length are canonical. Decode checks a descriptor before reading any
+including signed zero, uninterpreted TEXT bytes, checked date, time and interval
+coordinates and exact declared-scale decimal values. Row admission enforces
+the bound precision and interval qualifiers. [ADR 0036](../../adr/0036-temporal-column-modifiers.md)
+
+The carrier choice and trailing length are canonical. Decode checks a descriptor before reading any
 target bytes. Scalar checks and overflow witnesses bind a typed value to the
 checked schema and row owner. The resolver must check the index, ordinal and
 every chunk it reads. Publication must additionally verify the reachability,

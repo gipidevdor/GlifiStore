@@ -24,11 +24,11 @@ selects its existing input route before ordinary traversal.
 
 | State and guard | Transition and outcome |
 | --- | --- |
-| `Bound`, no WHERE, GROUP BY or ORDER BY and every projection is a direct BIGINT, DOUBLE or BOOLEAN column or fixed-width star expansion | Resolve source column ordinals and clamp the requested window using checked row counts. Use the existing serial path if row, cell, byte or work budgets would fail, or the batch falls below its threshold. Bind aliases and pagination expressions before this step. |
+| `Bound`, no WHERE, GROUP BY or ORDER BY and every projection is a direct fixed-width scalar column or fixed-width star expansion | Resolve source column ordinals and clamp the requested window using checked row counts. Use the existing serial path if row, cell, byte or work budgets would fail, or the batch falls below its threshold. Bind aliases and pagination expressions before this step. |
 | `Bound`, an ordinary SELECT has a bound total BIGINT comparison or NULL test | Preserve the paged point route and existing base pruning. Admit a bounded mask over remaining source rows when the minimum row count and pagination guard permit it. The always-false case and small FETCH windows use the scalar route. |
 | `Bound`, evaluation reaches a depth-checked direct `COUNT(column)` over a sufficiently large, already formed group | Charge two logical steps per group member at the original aggregate expression, then partition its immutable member ordinals. Budget rejection remains at this expression. |
 | `Preparing`, acquire or scheduling fails, or private scratch cannot be allocated | Join any started work and discard its output. Retry the original serial copy, reference predicate traversal or exact ordered count with the original logical data and applicable work charges. |
-| `Batching`, direct projection | Each range fills indexed, independently owning result rows with original selected cells. Payload variants contain only NULL, BIGINT, DOUBLE or BOOLEAN. No arithmetic or coercion occurs in workers. |
+| `Batching`, direct projection | Each range fills indexed, independently owning result rows with the original fixed-width or NULL scalar cells. Workers copy cells directly. |
 | `Batching`, predicate marks or grouped count | A mark byte records the same total comparison at its source ordinal. A group subtotal counts non-NULL cells at disjoint positions in the member-ordinal span. These worker operations perform no SQL work charging or externally visible state mutation. |
 | `Joined`, direct projection or grouped count succeeded | Return the joined owning row vector with the existing column labels and fixed logical work, or reduce bounded subtotals to the exact BIGINT count and continue evaluating the expression on the caller. |
 | `Joined`, predicate marking succeeded | Visit marks in original encounter order. Charge the predicates from the last charged ordinal through the next match before projecting it. Charge a trailing run of misses only if traversal reaches it. Stop at the existing FETCH boundary and preserve projection evaluation, byte/cell limits and sorting as in serial execution. |
@@ -40,7 +40,7 @@ selects its existing input route before ordinary traversal.
   or releases borrowed memory. The scheduler cannot expose a partial result.
 - For a direct projection the serial executor visits exactly the selected
   window in base-then-delta order. Each copied fixed-width or NULL value
-  incurs one logical step and nine result bytes. Bounds are proven before
+  incurs one logical step and at most ten result bytes. Bounds are proven before
   parallel work. Shapes that cannot be proven run through the serial path
   and preserve its checked diagnostic order. Text and arbitrary expressions
   use ordinary evaluation. DOUBLE values are copied unchanged.

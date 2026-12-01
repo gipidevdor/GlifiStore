@@ -53,7 +53,7 @@ struct Contract {
 // This is an explicit change guard, not an inference of which C++ operations can fail.
 // Add/change an entry together with the public API's error contract and tests.
 constexpr std::array kContracts{
-    Contract{"include/glifistore/database.hpp", "parameter", 9},
+    Contract{"include/glifistore/database.hpp", "parameter", 10},
     Contract{"include/glifistore/database.hpp", "parameters", 1},
     Contract{"include/glifistore/database.hpp", "open", 2},
     Contract{"include/glifistore/database.hpp", "begin_transaction", 1},
@@ -61,10 +61,11 @@ constexpr std::array kContracts{
     Contract{"include/glifistore/database.hpp", "query", 2},
     Contract{"include/glifistore/database.hpp", "commit", 1},
     Contract{"include/glifistore/database.hpp", "consolidate", 1},
-    Contract{"include/glifistore/scalars.hpp", "parse", 3},
+    Contract{"include/glifistore/scalars.hpp", "parse", 6},
     Contract{"include/glifistore/scalars.hpp", "from_parts", 1},
     Contract{"include/glifistore/scalars.hpp", "from_days", 1},
     Contract{"include/glifistore/scalars.hpp", "from_microseconds", 1},
+    Contract{"include/glifistore/scalars.hpp", "from_coordinate", 5},
     Contract{"include/glifistore/core/codec.hpp", "checked_add", 1},
     Contract{"include/glifistore/core/codec.hpp", "checked_multiply", 1},
     Contract{"include/glifistore/core/codec.hpp", "read_le", 1},

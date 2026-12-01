@@ -33,7 +33,8 @@ the normative feature taxonomy and makes no verified clause-level claim.
 | Work package | Required review and proof | Current position |
 | --- | --- | --- |
 | Lexical rules and identifiers | Keywords, quoted names, folding, Unicode and character repertoire | Prototype rules need normative audit |
-| Exact and approximate values | Precision/scale, conversions, rounding, overflow and exceptional values | Several scalar types exist independently; SQL integration incomplete |
+| Exact and approximate values | Precision/scale, conversions, rounding, overflow and exceptional values | DECIMAL through 18 digits supports exact casts, comparisons, signed arithmetic, SUM and explicit ROUND under the bounded scale rules |
+| Temporal values | Calendar bounds, time resolution, timezone semantics and conversions | DATE, civil and zoned TIME and TIMESTAMP, and both interval families support exact precision constraints and bounded arithmetic |
 | Character values | Character lengths, padding, comparison and versioned collations | Current VARCHAR byte limits need normative audit |
 | Expressions and predicates | NULL, three-valued logic, type inference and defined evaluation semantics | Small tested subset; complete clause mapping pending |
 | Queries | Duplicates, grouping, ordering, joins, subqueries, windows and diagnostics | Basic SELECT/WHERE/GROUP BY only |
@@ -46,6 +47,11 @@ The full normative text is required for clause-level implementation and review.
 Catalogue entries, previews and grammar artifacts establish provenance and scope;
 they do not replace its syntax rules, access rules, general rules and conformance
 requirements. Access and review of that complete text remain open work.
+The GlifiStore expression profile includes `ROUND(value[, scale])`,
+direct subtraction of same-type datetimes and `AT TIME ZONE 'name'` for
+timestamp conversion. Named rules follow the native macOS rule version.
+[Scalar evaluation model](models/sql-scalar-completion.md)
+[Temporal operations model](models/temporal-operations.md)
 
 ## Official syntax and generated code
 

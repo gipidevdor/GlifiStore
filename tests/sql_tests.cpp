@@ -53,7 +53,7 @@ void test_schema() {
     require(std::get<glifistore::sql::CreateTable>(quoted).columns[0].name == "A\"B",
             "quoted identifier failed");
     rejects("CREATE TABLE a (id BIGINT) STORAGE AUTO", glifistore::ErrorCode::unsupported);
-    rejects("CREATE TABLE a (id DECIMAL(18,2))", glifistore::ErrorCode::unsupported);
+    rejects("CREATE TABLE a (id INTERVAL DAY TO MONTH)");
     rejects("CREATE TABLE a (name VARCHAR(0))");
     rejects("CREATE TABLE a (name VARCHAR(1.5))");
     rejects("CREATE TABLE a (name VARCHAR(4294967296))");
@@ -66,6 +66,238 @@ void test_schema() {
     require(columns[0].primary_key && !columns[0].nullable && columns[1].primary_key &&
                 !columns[1].nullable && !columns[2].primary_key && columns[2].nullable,
             "explicit NOT NULL agrees with PRIMARY KEY in either order");
+}
+
+void test_scalar_types() {
+    using glifistore::Date;
+    using glifistore::ErrorCode;
+    using glifistore::SqlType;
+    using glifistore::Timestamp;
+    using namespace glifistore::sql;
+    using Kind = Expression::Kind;
+    const auto schema =
+        parse("CREATE TABLE date (date DATE PRIMARY KEY, "
+              "timestamp TIMESTAMP WITHOUT TIME ZONE, time TIMESTAMP, "
+              "cast DECIMAL(18,2), zone DEC(7), decimal NUMERIC, precision DOUBLE PRECISION)");
+    const auto& table = std::get<CreateTable>(schema);
+    const auto& columns = table.columns;
+    require(table.table == "date" && columns[0].name == "date" && columns[0].type == SqlType::date &&
+                columns[0].primary_key && columns[1].type == SqlType::timestamp &&
+                columns[2].type == SqlType::timestamp && columns[6].type == SqlType::real,
+            "temporal and DOUBLE PRECISION schema types");
+    require(columns[3].type == SqlType::decimal && columns[3].decimal_precision == 18 &&
+                columns[3].decimal_scale == 2 && columns[4].type == SqlType::decimal &&
+                columns[4].decimal_precision == 7 && columns[4].decimal_scale == 0 &&
+                columns[5].type == SqlType::decimal && columns[5].decimal_precision == 18 &&
+                columns[5].decimal_scale == 0,
+            "decimal aliases, precision and defaults");
+
+    const auto inserted = parse("INSERT INTO date VALUES (DATE '2000-02-29', "
+                                "TIMESTAMP '1969-12-31 23:59:59.999999', CAST('1.25' AS DEC(4,2)), "
+                                "CAST(? + 1 AS NUMERIC), 1.25)");
+    const auto& values = std::get<Insert>(inserted).rows.front();
+    require(std::get<Date>(values[0]->literal).days_since_epoch() == 11016 &&
+                std::get<Timestamp>(values[1]->literal).microseconds_since_epoch() == -1,
+            "typed temporal literals retain exact Gregorian and signed microsecond values");
+    require(values[2]->kind == Kind::cast_decimal && values[2]->decimal_precision == 4 &&
+                values[2]->decimal_scale == 2 && values[2]->children.size() == 1 &&
+                std::get<std::string>(values[2]->children.front()->literal) == "1.25",
+            "decimal cast owns its child and checked target parameters");
+    require(values[3]->kind == Kind::cast_decimal && values[3]->decimal_precision == 18 &&
+                values[3]->decimal_scale == 0 && values[3]->children.front()->kind == Kind::binary &&
+                values[3]->children.front()->children.front()->parameter_index == 0 &&
+                std::get<double>(values[4]->literal) == 1.25,
+            "cast expression precedence and unadorned DOUBLE literals");
+
+    const auto selected = parse("SELECT date, timestamp, decimal, cast, precision, zone FROM date");
+    const auto& projections = std::get<Select>(selected).projections;
+    require(std::ranges::all_of(projections, [](const Expr& item) { return item->kind == Kind::column; }),
+            "bare type and cast tokens remain valid identifiers");
+
+    rejects("CREATE TABLE a (x TIMESTAMP WITHOUT TIME)");
+    rejects("CREATE TABLE a (x DECIMAL(0))");
+    rejects("CREATE TABLE a (x NUMERIC(19))");
+    rejects("CREATE TABLE a (x NUMERIC(4,5))");
+    rejects("CREATE TABLE a (x NUMERIC(4,-1))");
+    rejects("CREATE TABLE a (x NUMERIC(4,1e0))");
+    rejects("SELECT DATE '1900-02-29' FROM a");
+    rejects("SELECT DATE '2000-01-01''z' FROM a");
+    rejects("SELECT TIMESTAMP '2000-01-01 24:00:00' FROM a");
+    rejects("SELECT TIMESTAMP '2000-01-01 00:00:00.1234567' FROM a");
+    rejects("SELECT TIMESTAMP '2000-01-01T00:00:00' FROM a");
+    rejects("SELECT TIMESTAMP '2000-01-01 00:00:00Z' FROM a");
+    rejects("SELECT CAST(1 AS DATE) FROM a", ErrorCode::unsupported);
+    rejects("SELECT CAST(1 AS DECIMAL(18,19)) FROM a");
+}
+
+void test_temporal_modifiers() {
+    using glifistore::DayTimeInterval;
+    using glifistore::IntervalField;
+    using glifistore::IntervalQualifier;
+    using glifistore::SqlType;
+    using glifistore::YearMonthInterval;
+    using namespace glifistore::sql;
+    using enum IntervalField;
+
+    const auto schema =
+        parse("CREATE TABLE a (a TIME, b TIMESTAMP(6), c TIME(0) WITHOUT TIME ZONE, "
+              "d TIME(1) WITH TIME ZONE, e TIMESTAMP(2) WITHOUT TIME ZONE, f TIMESTAMP(3) WITH TIME ZONE, "
+              "g INTERVAL YEAR(4) TO MONTH, h INTERVAL YEAR(1), i INTERVAL HOUR(2) TO SECOND(4), "
+              "j INTERVAL SECOND(19,5), k INTERVAL MINUTE, l INTERVAL DAY(9) TO SECOND(0))");
+    const auto& columns = std::get<CreateTable>(schema).columns;
+    require(
+        columns[0].fractional_seconds_precision == 6 && columns[1].fractional_seconds_precision == 6 &&
+            columns[2].fractional_seconds_precision == 0 && columns[3].fractional_seconds_precision == 1 &&
+            columns[3].type == SqlType::time_with_zone && columns[4].fractional_seconds_precision == 2 &&
+            columns[5].fractional_seconds_precision == 3 && columns[5].type == SqlType::timestamp_with_zone,
+        "explicit and default fractional precision on all clock types");
+    require(columns[6].interval_qualifier == IntervalQualifier{unspecified, unspecified, 4} &&
+                columns[7].interval_qualifier == IntervalQualifier{year, year, 1} &&
+                columns[8].interval_qualifier == IntervalQualifier{hour, second, 2} &&
+                columns[8].fractional_seconds_precision == 4 &&
+                columns[9].interval_qualifier == IntervalQualifier{second, second, 19} &&
+                columns[9].fractional_seconds_precision == 5 &&
+                columns[10].interval_qualifier == IntervalQualifier{minute, minute} &&
+                columns[11].interval_qualifier == IntervalQualifier{unspecified, unspecified, 9} &&
+                columns[11].fractional_seconds_precision == 0,
+            "interval columns retain ordered fields and both precisions");
+
+    const auto selected = parse("SELECT INTERVAL '00002-11' YEAR(1) TO MONTH, INTERVAL '99.12' SECOND(2,2), "
+                                "INTERVAL '-1 01:00:00.123400' DAY(1) TO SECOND(4) FROM a");
+    const auto& expressions = std::get<Select>(selected).projections;
+    require(std::get<YearMonthInterval>(expressions[0]->literal).coordinate() == 35 &&
+                std::get<DayTimeInterval>(expressions[1]->literal).coordinate() == 99'120'000 &&
+                std::get<DayTimeInterval>(expressions[2]->literal).coordinate() == -90'000'123'400,
+            "literal constraints retain exact coordinates and admit redundant digits");
+
+    rejects("CREATE TABLE a (x TIME(7))");
+    rejects("CREATE TABLE a (x TIMESTAMP(-1))");
+    rejects("CREATE TABLE a (x TIME(3.0))");
+    rejects("CREATE TABLE a (x TIME WITH TIME ZONE(5))");
+    rejects("CREATE TABLE a (x INTERVAL YEAR(0) TO MONTH)");
+    rejects("CREATE TABLE a (x INTERVAL YEAR TO MONTH(1))");
+    rejects("CREATE TABLE a (x INTERVAL SECOND(20,0))");
+    rejects("CREATE TABLE a (x INTERVAL HOUR(2,1) TO SECOND)");
+    rejects("CREATE TABLE a (x INTERVAL HOUR TO SECOND(7))");
+    rejects("SELECT INTERVAL '12' DAY(1) FROM a");
+    rejects("SELECT INTERVAL '1:02.03' MINUTE TO SECOND(1) FROM a");
+    rejects("SELECT INTERVAL '-123.00' SECOND(2,2) FROM a");
+    rejects("SELECT INTERVAL '0.1' SECOND(1,0) FROM a");
+}
+
+void test_time_interval_and_round() {
+    using glifistore::DayTimeInterval;
+    using glifistore::SqlType;
+    using glifistore::Time;
+    using glifistore::TimestampWithZone;
+    using glifistore::TimeWithZone;
+    using glifistore::YearMonthInterval;
+    using namespace glifistore::sql;
+    using Kind = Expression::Kind;
+
+    const auto schema = parse("CREATE TABLE interval (time TIME WITHOUT TIME ZONE, "
+                              "with TIME WITH TIME ZONE PRIMARY KEY, "
+                              "zone TIMESTAMP WITH TIME ZONE, "
+                              "year INTERVAL YEAR TO MONTH, day INTERVAL DAY TO SECOND, round TIME)");
+    const auto& columns = std::get<CreateTable>(schema).columns;
+    require(columns[0].type == SqlType::time && columns[1].type == SqlType::time_with_zone &&
+                columns[1].primary_key && columns[2].type == SqlType::timestamp_with_zone &&
+                columns[3].type == SqlType::year_month_interval &&
+                columns[4].type == SqlType::day_time_interval && columns[5].type == SqlType::time,
+            "clock and interval schema types retain separate families and ordinary constraints");
+
+    const auto selected = parse("SELECT TIME '23:59:59.999999', TIME '00:01:00+00:02', "
+                                "TIMESTAMP '1970-01-01 00:00:00.000001+00:01', "
+                                "ROUND(CAST(? AS DECIMAL(5,2)), 1 + ?), ROUND(CAST(? AS DECIMAL)), "
+                                "interval - 1, with, year, month, day, hour, minute, second, to, round "
+                                "FROM interval");
+    const auto& columns_and_literals = std::get<Select>(selected).projections;
+    require(std::get<Time>(columns_and_literals[0]->literal).coordinate() == 86'399'999'999 &&
+                std::get<TimeWithZone>(columns_and_literals[1]->literal).coordinate() == 86'340'000'000 &&
+                std::get<TimestampWithZone>(columns_and_literals[2]->literal).coordinate() == -59'999'999,
+            "civil clock and zoned literals preserve exact microseconds across midnight");
+    const auto& round = columns_and_literals[3];
+    const auto& default_round = columns_and_literals[4];
+    require(round->kind == Kind::round_decimal && round->children.size() == 2 &&
+                round->children[0]->kind == Kind::cast_decimal &&
+                round->children[0]->children.front()->parameter_index == 0 &&
+                round->children[1]->kind == Kind::binary &&
+                round->children[1]->children[1]->parameter_index == 1 &&
+                default_round->kind == Kind::round_decimal && default_round->children.size() == 1 &&
+                default_round->children[0]->children.front()->parameter_index == 2,
+            "ROUND owns value and optional scale expressions in parameter encounter order");
+    require(columns_and_literals[5]->kind == Kind::binary &&
+                columns_and_literals[5]->children[0]->name == "interval" &&
+                std::ranges::all_of(std::span(columns_and_literals).subspan(6),
+                                    [](const Expr& item) { return item->kind == Kind::column; }),
+            "new scalar and function keywords remain contextual");
+
+    const auto intervals = parse("SELECT INTERVAL - '2-7' YEAR TO MONTH, INTERVAL '+12' MONTH, "
+                                 "INTERVAL '1' YEAR, INTERVAL '2' DAY, INTERVAL '25' HOUR, "
+                                 "INTERVAL '89' MINUTE, INTERVAL '-90.123456' SECOND, "
+                                 "INTERVAL '3 02' DAY TO HOUR, INTERVAL '3 02:01' DAY TO MINUTE, "
+                                 "INTERVAL '3 02:01:05.6' DAY TO SECOND, "
+                                 "INTERVAL '1:02' HOUR TO MINUTE, INTERVAL '1:02:03.4' HOUR TO SECOND, "
+                                 "INTERVAL + '65:02.03' MINUTE TO SECOND, "
+                                 "INTERVAL '9223372036854775807' MONTH, "
+                                 "INTERVAL '-9223372036854.775807' SECOND FROM interval");
+    const auto& values = std::get<Select>(intervals).projections;
+    require(std::get<YearMonthInterval>(values[0]->literal).coordinate() == -31 &&
+                std::get<YearMonthInterval>(values[1]->literal).coordinate() == 12 &&
+                std::get<YearMonthInterval>(values[2]->literal).coordinate() == 12 &&
+                std::get<YearMonthInterval>(values[13]->literal).coordinate() ==
+                    std::numeric_limits<std::int64_t>::max(),
+            "year-month qualifiers admit exact signed total months");
+    constexpr std::array<std::int64_t, 10> day_time_values{
+        172'800'000'000, 90'000'000'000,  5'340'000'000, -90'123'456,   266'400'000'000,
+        266'460'000'000, 266'465'600'000, 3'720'000'000, 3'723'400'000, 3'902'030'000};
+    for (std::size_t index = 0; index < day_time_values.size(); ++index) {
+        require(std::get<DayTimeInterval>(values[index + 3]->literal).coordinate() == day_time_values[index],
+                "day-time qualifier produces an exact signed microsecond coordinate");
+    }
+    require(std::get<DayTimeInterval>(values[14]->literal).coordinate() ==
+                -std::numeric_limits<std::int64_t>::max(),
+            "negative day-time bound is admitted exactly");
+
+    constexpr auto maximum = std::numeric_limits<std::int64_t>::max();
+    constexpr std::array<std::int64_t, 4> round_trip_coordinates{-maximum, -90'061'000'001, 0, maximum};
+    for (const auto coordinate : round_trip_coordinates) {
+        const auto months = YearMonthInterval::from_coordinate(coordinate);
+        const auto duration = DayTimeInterval::from_coordinate(coordinate);
+        require(months.has_value() && duration.has_value(), "interval coordinate must be admitted");
+        const auto round_trip =
+            parse("SELECT INTERVAL '" + months->to_string() + "' YEAR TO MONTH, INTERVAL '" +
+                  duration->to_string() + "' DAY TO SECOND FROM interval");
+        const auto& formatted = std::get<Select>(round_trip).projections;
+        require(std::get<YearMonthInterval>(formatted[0]->literal) == *months &&
+                    std::get<DayTimeInterval>(formatted[1]->literal) == *duration,
+                "canonical interval bodies round trip through maximal SQL qualifiers");
+    }
+
+    rejects("CREATE TABLE a (x TIME WITH ZONE)");
+    rejects("SELECT TIME '24:00:00' FROM a");
+    rejects("SELECT TIME '00:00:00.0000001' FROM a");
+    rejects("SELECT TIME '12:00:00+14:01' FROM a");
+    rejects("SELECT TIME '12:00:00-05:60' FROM a");
+    rejects("SELECT TIMESTAMP '0001-01-01 00:00:00+00:01' FROM a");
+    rejects("SELECT TIMESTAMP '9999-12-31 23:59:59-00:01' FROM a");
+    rejects("SELECT TIMESTAMP '2000-01-01T00:00:00+00:00' FROM a");
+    rejects("SELECT INTERVAL '2' FROM a");
+    rejects("SELECT INTERVAL - '-2' MONTH FROM a");
+    rejects("SELECT INTERVAL '2-12' YEAR TO MONTH FROM a");
+    rejects("SELECT INTERVAL '2-3' YEAR TO DAY FROM a");
+    rejects("SELECT INTERVAL '2-3' MONTH TO YEAR FROM a");
+    rejects("SELECT INTERVAL '2 24:00:00' DAY TO SECOND FROM a");
+    rejects("SELECT INTERVAL '2:60' HOUR TO MINUTE FROM a");
+    rejects("SELECT INTERVAL '2:60' MINUTE TO SECOND FROM a");
+    rejects("SELECT INTERVAL '2:01.5' HOUR TO MINUTE FROM a");
+    rejects("SELECT INTERVAL '2:01.0000001' MINUTE TO SECOND FROM a");
+    rejects("SELECT INTERVAL '2:01.' MINUTE TO SECOND FROM a");
+    rejects("SELECT INTERVAL '9223372036854775808' MONTH FROM a");
+    rejects("SELECT INTERVAL '9223372036854.775808' SECOND FROM a");
+    rejects("SELECT ROUND() FROM a");
+    rejects("SELECT ROUND(a,) FROM a");
+    rejects("SELECT ROUND(a,1,2) FROM a");
 }
 
 void test_expressions() {
@@ -157,6 +389,7 @@ void test_expression_tree_height() {
     rejects("SELECT 1 + (" + expression + ") FROM t", glifistore::ErrorCode::limit);
     rejects("SELECT - (" + expression + ") FROM t", glifistore::ErrorCode::limit);
     rejects("SELECT SUM(" + expression + ") FROM t", glifistore::ErrorCode::limit);
+    rejects("SELECT CAST(" + expression + " AS DECIMAL) FROM t", glifistore::ErrorCode::limit);
     rejects("SELECT " + expression + " IS NULL FROM t", glifistore::ErrorCode::limit);
 }
 
@@ -467,15 +700,64 @@ void test_generated_parser() {
         "nulls",  "last", ",",    "identifier", "offset", "?",  "rows"};
     require(glifistore::sql::generated::recognize(ordered),
             "generated grammar recognizes ordered result-window categories");
+    constexpr std::array<std::string_view, 19> typed = {
+        "select", "date",    "string", ",",      "timestamp", "string", ",",    "cast",       "(", "number",
+        "as",     "decimal", "(",      "number", ")",         ")",      "from", "identifier", ";"};
+    require(glifistore::sql::generated::recognize(typed),
+            "generated grammar recognizes temporal literals and decimal casts");
+    constexpr std::array<std::string_view, 16> completed_schema = {
+        "create", "table", "identifier", "(",        "identifier", "time", "with",   "time",
+        "zone",   ",",     "identifier", "interval", "day",        "to",   "second", ")"};
+    constexpr std::array<std::string_view, 19> completed_values = {
+        "select", "time", "string",     ",", "interval", "-", "string", "minute",    "to", "second", ",",
+        "round",  "(",    "identifier", ",", "number",   ")", "from",   "identifier"};
+    require(glifistore::sql::generated::recognize(completed_schema) &&
+                glifistore::sql::generated::recognize(completed_values),
+            "generated grammar recognizes zoned types, interval qualifiers and decimal ROUND");
+    constexpr auto temporal_modifiers = std::to_array<std::string_view>(
+        {"create", "table", "identifier", "(", "identifier", "time",     "(",   "number", ")",
+         "with",   "time",  "zone",       ",", "identifier", "interval", "day", "(",      "number",
+         ")",      "to",    "second",     "(", "number",     ")",        ")"});
+    require(glifistore::sql::generated::recognize(temporal_modifiers),
+            "generated grammar recognizes the ordered temporal modifier clauses");
     require(glifistore::sql::generated::is_reserved_keyword("select"), "generated keyword table failed");
     require(!glifistore::sql::generated::is_reserved_keyword("identifier"), "lexer category became reserved");
     require(!glifistore::sql::generated::rules.empty(), "generated FIRST/FOLLOW metadata missing");
 }
+
+void test_named_zone_expression() {
+    using Kind = glifistore::sql::Expression::Kind;
+    const auto statement =
+        parse("SELECT at AT TIME ZONE 'Europe/Rome' AT TIME ZONE 'America/New_York' AS converted, "
+              "event AT TIME ZONE 'UTC' + INTERVAL '1' HOUR FROM at");
+    const auto& select = std::get<glifistore::sql::Select>(statement);
+    const auto& conversion = select.projections[0];
+    require(select.table == "at" && conversion->kind == Kind::at_time_zone &&
+                conversion->name == "America/New_York" && conversion->children.size() == 1 &&
+                conversion->children[0]->kind == Kind::at_time_zone &&
+                conversion->children[0]->name == "Europe/Rome" &&
+                conversion->children[0]->children[0]->name == "at",
+            "named zones preserve spelling and left-associative postfix structure");
+    const auto& addition = select.projections[1];
+    require(addition->kind == Kind::binary && addition->name == "+" &&
+                addition->children[0]->kind == Kind::at_time_zone,
+            "named zone conversion binds before arithmetic");
+    rejects("SELECT t AT TIME ZONE FROM clocks");
+    rejects("SELECT t AT TIME ZONE ? FROM clocks");
+    rejects("SELECT t AT TIME ZONE \"Europe/Rome\" FROM clocks");
+    constexpr std::array<std::string_view, 8> zones = {"select", "identifier", "at",   "time",
+                                                       "zone",   "string",     "from", "identifier"};
+    require(glifistore::sql::generated::recognize(zones), "generated grammar admits named zone syntax");
+}
+
 } // namespace
 
 int main() {
     try {
         test_schema();
+        test_scalar_types();
+        test_temporal_modifiers();
+        test_time_interval_and_round();
         test_expressions();
         test_bigint_literal_boundaries();
         test_statement_boundaries();
@@ -489,6 +771,7 @@ int main() {
         test_parser_token_text();
         test_doubled_delimiter_unescaping();
         test_generated_parser();
+        test_named_zone_expression();
         std::cout << "SQL lexer, Pratt AST and generated grammar tests passed\n";
         return 0;
     } catch (const std::exception& failure) {

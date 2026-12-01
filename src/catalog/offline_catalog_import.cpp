@@ -610,7 +610,10 @@ class PackedRows {
 
 bool equal_columns(const Column& left, const Column& right) {
     return left.name == right.name && left.type == right.type && left.primary_key == right.primary_key &&
-           left.nullable == right.nullable && left.max_length == right.max_length;
+           left.nullable == right.nullable && left.max_length == right.max_length &&
+           left.decimal_precision == right.decimal_precision && left.decimal_scale == right.decimal_scale &&
+           left.fractional_seconds_precision == right.fractional_seconds_precision &&
+           left.interval_qualifier == right.interval_qualifier;
 }
 
 bool equal_values(const Value& left, const Value& right) {

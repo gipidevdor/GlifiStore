@@ -83,6 +83,133 @@ void inline_cells() {
             "reject trailing bytes");
 }
 
+void temporal_decimal_and_overflow_tags() {
+    using glifistore::Date;
+    using glifistore::Decimal;
+    using glifistore::Timestamp;
+    constexpr paged::PageRef text_index{7, 3};
+    constexpr auto text_length = paged::kInlineTextBytes + 1;
+    const std::array columns{Column{"date", SqlType::date}, Column{"timestamp", SqlType::timestamp},
+                             Column{"decimal", SqlType::decimal, false, true, 0, 4, 3},
+                             Column{"text", SqlType::text}};
+    const std::array<Value, 4> values{take(Date::from_days(-2)), take(Timestamp::from_microseconds(-1)),
+                                      take(Decimal::from_parts(-1200, 3)), std::string(text_length, 'x')};
+    constexpr std::array references{paged::RowValueOverflow{3, text_index}};
+    constexpr std::size_t stream_size = 5 + 9 + 10 + 25;
+    const auto encoded =
+        take(paged::encode_row_values(values, columns, kRowPage, references, std::nullopt, stream_size));
+    constexpr std::uint8_t expected[]{
+        'G', 'R',  'C',  '3',  0,    0,    0,    0,             // Inline row stream.
+        6,   0xfe, 0xff, 0xff, 0xff,                            // DATE.
+        7,   0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,    // TIMESTAMP.
+        8,   0x50, 0xfb, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 3, // DECIMAL.
+        5,                                                      // Overflow TEXT retains its old tag.
+    };
+    const auto& record = encoded.record;
+    require(encoded.external_stream.empty() && record.size() == 8 + stream_size &&
+                std::ranges::equal(std::span(record).first(std::size(expected)),
+                                   std::as_bytes(std::span(expected))),
+            "paged scalar bytes distinguish DATE from overflow TEXT");
+    std::size_t reads = 0;
+    const auto reader = [&](paged::PageRef index, paged::OverflowOwner owner,
+                            std::span<std::byte> output) -> Result<void> {
+        ++reads;
+        require(index == text_index && owner == paged::OverflowOwner{kTable, kRow, 3, text_length} &&
+                    output.size() == text_length,
+                "only overflow TEXT issues the expected checked read");
+        std::ranges::fill(output, std::byte{'x'});
+        return {};
+    };
+    const auto budget = stream_size + text_length;
+    const auto row = take(paged::decode_row_values(record, columns, kRowPage, kTable, kRow, budget, reader));
+    require(std::ranges::equal(row.values, values) && std::get<Decimal>(row.values[2]).scale() == 3 &&
+                reads == 1,
+            "paged row round trip retains temporal values, fixed scale and overflow TEXT");
+    constexpr std::array corruptions{std::pair{8U, std::byte{5}}, std::pair{12U, std::byte{0x80}},
+                                     std::pair{21U, std::byte{0x80}}, std::pair{31U, std::byte{1}}};
+    for (const auto [offset, byte] : corruptions) {
+        auto corrupted = record;
+        corrupted[offset] = byte;
+        rejects(paged::decode_row_values(corrupted, columns, kRowPage, kTable, kRow, budget, reader),
+                ErrorCode::corruption, "reject a mismatched tag, temporal range or decimal scale");
+    }
+    require(reads == 1, "invalid scalar prevents reading an unrelated overflow value");
+}
+
+void time_and_interval_cells() {
+    using namespace glifistore;
+    const std::array columns{Column{"time", SqlType::time}, Column{"zone", SqlType::time_with_zone},
+                             Column{"instant", SqlType::timestamp_with_zone},
+                             Column{"months", SqlType::year_month_interval},
+                             Column{"duration", SqlType::day_time_interval}};
+    const std::array<Value, 5> values{
+        take(Time::from_coordinate(1)), take(TimeWithZone::from_coordinate(256)),
+        take(TimestampWithZone::from_coordinate(-1)), take(YearMonthInterval::from_coordinate(-14)),
+        take(DayTimeInterval::from_coordinate(65536))};
+    constexpr std::size_t stream_size = 45;
+    const auto encoded =
+        take(paged::encode_row_values(values, columns, kRowPage, {}, std::nullopt, stream_size));
+    constexpr std::uint8_t expected[]{
+        'G', 'R',  'C',  '3',  0,    0,    0,    0,          // Inline row stream.
+        9,   1,    0,    0,    0,    0,    0,    0,    0,    // TIME.
+        10,  0,    1,    0,    0,    0,    0,    0,    0,    // Zoned TIME.
+        11,  0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, // Zoned TIMESTAMP.
+        12,  0xf2, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, // Year-month interval.
+        13,  0,    0,    1,    0,    0,    0,    0,    0,    // Day-time interval.
+    };
+    const auto record = std::as_bytes(std::span(expected));
+    require(encoded.external_stream.empty() && std::ranges::equal(encoded.record, record),
+            "paged time and interval cells match independent bytes");
+    const auto row = take(paged::decode_row_values(record, columns, kRowPage, kTable, kRow, stream_size, {}));
+    require(std::ranges::equal(row.values, values), "independent row preserves all five scalar families");
+    for (std::size_t column = 0; column < columns.size(); ++column) {
+        auto corrupted = encoded.record;
+        const auto coordinate = std::span(corrupted).subspan(8 + column * 9 + 1, 8);
+        std::ranges::fill(coordinate, std::byte{});
+        coordinate.back() = std::byte{0x80};
+        rejects(paged::decode_row_values(corrupted, columns, kRowPage, kTable, kRow, stream_size, {}),
+                ErrorCode::corruption, "out-of-range row coordinate rejects in every new family");
+    }
+    auto mismatched = encoded.record;
+    mismatched[8] = std::byte{10};
+    rejects(paged::decode_row_values(mismatched, columns, kRowPage, kTable, kRow, stream_size, {}),
+            ErrorCode::corruption, "zoned TIME cannot replace civil TIME on wire");
+}
+
+void checked_temporal_row_modifiers() {
+    using namespace glifistore;
+    constexpr std::size_t stream_size = 27;
+    const std::array columns{
+        Column{.name = "clock", .type = SqlType::time, .fractional_seconds_precision = 3},
+        Column{.name = "instant", .type = SqlType::timestamp_with_zone, .fractional_seconds_precision = 5},
+        Column{.name = "duration",
+               .type = SqlType::day_time_interval,
+               .fractional_seconds_precision = 1,
+               .interval_qualifier = {IntervalField::minute, IntervalField::second, 2}},
+    };
+    const std::array<Value, 3> values{take(Time::from_coordinate(1'000)),
+                                      take(TimestampWithZone::from_coordinate(-10)),
+                                      take(DayTimeInterval::from_coordinate(-61'200'000))};
+    const auto encoded =
+        take(paged::encode_row_values(values, columns, kRowPage, {}, std::nullopt, stream_size));
+    const auto decoded =
+        take(paged::decode_row_values(encoded.record, columns, kRowPage, kTable, kRow, stream_size, {}));
+    require(std::ranges::equal(decoded.values, values), "precision modifiers preserve exact coordinates");
+    const std::array defaults{Column{"clock", SqlType::time}, Column{"instant", SqlType::timestamp_with_zone},
+                              Column{"duration", SqlType::day_time_interval}};
+    const auto unmodified =
+        take(paged::encode_row_values(values, defaults, kRowPage, {}, std::nullopt, stream_size));
+    require(encoded.record == unmodified.record, "column modifiers preserve scalar bytes");
+    for (std::size_t index = 0; index < columns.size(); ++index) {
+        auto narrowed = columns;
+        narrowed[index].fractional_seconds_precision = 0;
+        rejects(paged::encode_row_values(values, narrowed, kRowPage, {}, std::nullopt, stream_size),
+                ErrorCode::invalid_argument, "row writer rejects a value that loses fractional precision");
+        rejects(paged::decode_row_values(encoded.record, narrowed, kRowPage, kTable, kRow, stream_size, {}),
+                ErrorCode::corruption, "row reader rejects a value that loses fractional precision");
+    }
+}
+
 void overflow_cells_and_stream() {
     constexpr paged::Identity identity{8, 2};
     constexpr paged::PageRef text_index{7, 3};
@@ -174,6 +301,9 @@ void overflow_cells_and_stream() {
 int main() {
     try {
         inline_cells();
+        temporal_decimal_and_overflow_tags();
+        time_and_interval_cells();
+        checked_temporal_row_modifiers();
         overflow_cells_and_stream();
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';

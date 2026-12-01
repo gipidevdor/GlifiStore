@@ -94,11 +94,15 @@ template <std::floating_point T> [[nodiscard]] Result<Value> parameter(T value) 
     return Value(static_cast<double>(value));
 }
 
+template <TypedScalar T> [[nodiscard]] Result<Value> parameter(T value) {
+    return Value(value);
+}
+
 template <typename T>
 concept Parameter =
     std::same_as<std::remove_cvref_t<T>, Value> || std::same_as<std::remove_cvref_t<T>, std::nullptr_t> ||
     std::integral<std::remove_cvref_t<T>> || std::floating_point<std::remove_cvref_t<T>> ||
-    std::convertible_to<T, std::string_view>;
+    TypedScalar<std::remove_cvref_t<T>> || std::convertible_to<T, std::string_view>;
 
 template <Parameter... Args> [[nodiscard]] Result<std::vector<Value>> parameters(Args&&... args) try {
     std::vector<Value> result;

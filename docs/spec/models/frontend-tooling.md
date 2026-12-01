@@ -217,7 +217,8 @@ Authority: `bind_expression`, `bind_predicate`, `find_table`, `find_column`,
 `Q0 = {start,value}` for binding and assignment respectively.
 `D = (expression, table_or_null, parameters, required_parameter_extent,
 depth, inferred_type)`; `Modes = (binding_or_assignment, aggregate_permission, inside_aggregate,
-value_type)` with `value_type in {NULL, BIGINT, DOUBLE, TEXT, BOOLEAN}`.
+value_type)` with a `value_type` from the admitted native scalar alternatives,
+including NULL, exact numeric, calendar, clock and interval values.
 Binding is a recursive helper, not a separate persistent bound-plan object.
 `Out` at these helper boundaries is a returned `Type`/`Value` or an internal
 `ExecutionFailure`; the enclosing execution entry point converts the latter.
@@ -229,7 +230,7 @@ Binding is a recursive helper, not a separate persistent bound-plan object.
 | `resolve -> rejected` | Unknown table/column, missing parameter, column reference in VALUES, or invalid star use. |
 | `start -> descend -> combine` | Recursively determine child types, checking supported arities/operators. |
 | `combine -> rejected/admitted` | Check numeric/nullable-BOOLEAN operand rules, comparison compatibility and aggregate context; return the inferred type on success. |
-| `value -> coerced/rejected` | For storage assignment only, convert BIGINT to DOUBLE when the column is REAL; then check NULL constraints, exact remaining type and VARCHAR byte bound. |
+| `value -> coerced/rejected` | For storage assignment, convert BIGINT to DOUBLE when the column is REAL. Coerce BIGINT or DECIMAL exactly to a declared DECIMAL column. Check NULL constraints, type identity, the VARCHAR byte bound and exact temporal column modifiers. |
 
 **FE-BIND-1.** SUM/COUNT are the implemented aggregate functions. Nesting an
 aggregate, using it in a forbidden context, `SUM(*)`, or a nonnumeric SUM operand
@@ -242,10 +243,9 @@ references even when runtime filtering later yields no output.
 does not implement arbitrary string/numeric coercion. BIGINT-to-DOUBLE storage
 conversion may round; numeric comparison separately avoids first rounding a
 large BIGINT to DOUBLE. NULL selection/aggregation rules are defined below.
-**FE-TYPE-2.** Standalone Decimal/Date/Timestamp values are not alternatives of
-the SQL runtime Value variant and are not implemented SQL column modes. Their
-factory/value models belong to the foundation model; they must not be inferred
-from this binder's existence.
+**FE-TYPE-2.** [The scalar models](sql-scalar-completion.md) define temporal and interval literals,
+typed binding and comparison, exact DECIMAL casts and arithmetic, and shared
+catalog validation for the new value alternatives.
 
 Evidence: [catalog](../../../tests/catalog_tests.cpp),
 [engine](../../../tests/engine_tests.cpp) and

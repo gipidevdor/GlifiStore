@@ -231,6 +231,168 @@ void golden_native_bigint_delta() {
             "native delta rejects incompatible schema");
 }
 
+void golden_temporal_decimal_catalog() {
+    using namespace glifistore;
+    using namespace glifistore::detail;
+    constexpr std::uint8_t fixture[]{
+        'G', 'S',  'C',  'A',  'T',  '0',  '0',  '1',  1,    0, 0, 0, 0, 0, 0, 0, // Generation.
+        1,   0,    0,    0,                                                       // One table.
+        1,   0,    0,    0,    't',                                               // Table name.
+        0,   3,    0,    0,    0,                                                 // ROW with three columns.
+        1,   0,    0,    0,    'd',  4,    0,    0,    0,    0, 0,                // DATE.
+        1,   0,    0,    0,    's',  5,    0,    0,    0,    0, 0,                // TIMESTAMP.
+        1,   0,    0,    0,    'n',  6,    0,    3,    4,    0, 0,                // DECIMAL(4,3).
+        0,   0,    0,    0,    0,    0,    0,    0,                               // No base rows.
+        1,   0,    0,    0,    0,    0,    0,    0,                               // One delta row.
+        5,   0xfe, 0xff, 0xff, 0xff,                                              // Two days before epoch.
+        6,   0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,    // One microsecond before epoch.
+        7,   0x50, 0xfb, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 3, // Coefficient -1200, scale 3.
+    };
+    const auto bytes = std::as_bytes(std::span(fixture));
+    const auto decoded = decode_catalog(bytes);
+    require(decoded.has_value(), "admit the independent temporal and decimal catalog");
+    const auto& table = decoded->tables.at("t");
+    const auto cells = table.delta[0];
+    require(std::get<Date>(cells[0]).days_since_epoch() == -2 &&
+                std::get<Timestamp>(cells[1]).microseconds_since_epoch() == -1 &&
+                std::get<Decimal>(cells[2]).coefficient() == -1200 &&
+                std::get<Decimal>(cells[2]).scale() == 3 && table.columns[2].decimal_precision == 4 &&
+                table.columns[2].decimal_scale == 3,
+            "catalog decodes signed temporal fields and the declared DECIMAL scale");
+    const auto extent = validate_catalog(*decoded);
+    const auto encoded = encode_catalog(*decoded);
+    require(extent && *extent == bytes.size() && encoded && std::ranges::equal(*encoded, bytes),
+            "validated catalog reproduces independent temporal and decimal bytes");
+    const auto row = bytes.last(24);
+    const auto row_encoded = encode_row_record(cells, table.columns, row.size());
+    const auto row_decoded = decode_row_record(row, table.columns);
+    require(row_encoded && std::ranges::equal(*row_encoded, row) && row_decoded &&
+                std::get<Decimal>(row_decoded->values[2]).scale() == 3,
+            "paged v2 row record preserves the catalog cell representation");
+    constexpr std::array corruptions{std::pair{60U, std::byte{1}}, std::pair{61U, std::byte{1}},
+                                     std::pair{83U, std::byte{0x80}}, std::pair{92U, std::byte{0x80}},
+                                     std::pair{102U, std::byte{1}}};
+    for (const auto [offset, byte] : corruptions) {
+        std::vector<std::byte> malformed(bytes.begin(), bytes.end());
+        malformed[offset] = byte;
+        const auto rejected = decode_catalog(malformed);
+        require(!rejected && rejected.error().code == ErrorCode::corruption,
+                "reject malformed temporal range or decimal attribute/cell scale");
+    }
+    require(!decode_catalog(bytes.first(bytes.size() - 1)), "reject truncated decimal scale");
+}
+
+void golden_time_interval_catalog() {
+    using namespace glifistore;
+    using namespace glifistore::detail;
+    constexpr std::uint8_t fixture[]{
+        'G', 'S',  'C',  'A',  'T',  '0',  '0',  '1',  1,    0, 0, 0, 0, 0, 0, 0, // Generation.
+        1,   0,    0,    0,                                                       // One table.
+        1,   0,    0,    0,    't',                                               // Table name.
+        0,   5,    0,    0,    0,                                                 // ROW with five columns.
+        1,   0,    0,    0,    'a',  7,    0,    0,    0,    0, 0,                // TIME.
+        1,   0,    0,    0,    'b',  8,    0,    0,    0,    0, 0,                // Zoned TIME.
+        1,   0,    0,    0,    'c',  9,    0,    0,    0,    0, 0,                // Zoned TIMESTAMP.
+        1,   0,    0,    0,    'd',  10,   0,    0,    0,    0, 0,                // Year-month interval.
+        1,   0,    0,    0,    'e',  11,   0,    0,    0,    0, 0,                // Day-time interval.
+        0,   0,    0,    0,    0,    0,    0,    0,                               // No base rows.
+        1,   0,    0,    0,    0,    0,    0,    0,                               // One delta row.
+        8,   1,    0,    0,    0,    0,    0,    0,    0,    // One microsecond after midnight.
+        9,   0,    1,    0,    0,    0,    0,    0,    0,    // 256 microseconds after UTC midnight.
+        10,  0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, // One microsecond before UTC epoch.
+        11,  0xf2, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, // Negative fourteen months.
+        12,  0,    0,    1,    0,    0,    0,    0,    0,    // Positive 65536 microseconds.
+    };
+    const auto bytes = std::as_bytes(std::span(fixture));
+    const auto decoded = decode_catalog(bytes);
+    require(decoded.has_value(), "admit independent time and interval catalog");
+    const auto& table = decoded->tables.at("t");
+    const auto cells = table.delta[0];
+    require(std::get<Time>(cells[0]).coordinate() == 1 &&
+                std::get<TimeWithZone>(cells[1]).coordinate() == 256 &&
+                std::get<TimestampWithZone>(cells[2]).coordinate() == -1 &&
+                std::get<YearMonthInterval>(cells[3]).coordinate() == -14 &&
+                std::get<DayTimeInterval>(cells[4]).coordinate() == 65536,
+            "admitted catalog returns all five canonical coordinates");
+    const auto extent = validate_catalog(*decoded);
+    const auto encoded = encode_catalog(*decoded);
+    require(extent && *extent == bytes.size() && encoded && std::ranges::equal(*encoded, bytes),
+            "catalog reproduces independent time and interval bytes");
+    const auto row = bytes.last(45);
+    const auto row_encoded = encode_row_record(cells, table.columns, row.size());
+    const auto row_decoded = decode_row_record(row, table.columns);
+    require(row_encoded && std::ranges::equal(*row_encoded, row) && row_decoded &&
+                std::ranges::equal(row_decoded->values, cells),
+            "paged v2 record preserves all five clock and interval types");
+    for (std::size_t column = 0; column < table.columns.size(); ++column) {
+        auto corrupted = *encoded;
+        const auto coordinate = std::span(corrupted).last(row.size()).subspan(column * 9 + 1, 8);
+        std::ranges::fill(coordinate, std::byte{});
+        coordinate.back() = std::byte{0x80};
+        const auto bad_value = decode_catalog(corrupted);
+        require(!bad_value && bad_value.error().code == ErrorCode::corruption,
+                "minimum signed coordinate is outside the persisted domain");
+        corrupted = *encoded;
+        corrupted[37 + column * 11] = std::byte{7};
+        const auto bad_attribute = decode_catalog(corrupted);
+        require(!bad_attribute && bad_attribute.error().code == ErrorCode::corruption,
+                "invalid clock precision or interval qualifier code rejects");
+    }
+    require(!decode_row_record(row.first(row.size() - 1), table.columns), "reject a truncated coordinate");
+}
+
+void golden_temporal_modifiers() {
+    using namespace glifistore;
+    using namespace glifistore::detail;
+    constexpr std::uint8_t fixture[]{
+        'G', 'S',  'C',  'A',  'T',  '0',  '0',  '1',  1,    0, 0, 0, 0, 0, 0, 0, // Generation.
+        1,   0,    0,    0,                                                       // One table.
+        1,   0,    0,    0,    't',                                               // Table name.
+        0,   2,    0,    0,    0,                                                 // ROW with two columns.
+        1,   0,    0,    0,    'a',  7,    0,    4,    0,    0, 0,                // TIME(3).
+        1,   0,    0,    0,    'b',  11,   0,    0x45, 2,    0, 0,                // HOUR(2) TO MINUTE.
+        0,   0,    0,    0,    0,    0,    0,    0,                               // No base rows.
+        1,   0,    0,    0,    0,    0,    0,    0,                               // One delta row.
+        8,   0xe8, 3,    0,    0,    0,    0,    0,    0,                         // 1 ms after midnight.
+        12,  0,    0xc9, 0x80, 0xed, 0xf5, 0xff, 0xff, 0xff,                      // -12 hours, one minute.
+    };
+    const auto bytes = std::as_bytes(std::span(fixture));
+    const auto decoded = decode_catalog(bytes);
+    require(decoded.has_value(), "admit the independent temporal modifier catalog");
+    const auto& table = decoded->tables.at("t");
+    const auto values = table.delta[0];
+    require(table.columns[0].fractional_seconds_precision == 3 &&
+                table.columns[1].interval_qualifier ==
+                    IntervalQualifier{IntervalField::hour, IntervalField::minute, 2} &&
+                std::get<Time>(values[0]).coordinate() == 1'000 &&
+                std::get<DayTimeInterval>(values[1]).coordinate() == -43'260'000'000,
+            "catalog preserves checked temporal modifiers and signed coordinates");
+    const auto encoded = encode_catalog(*decoded);
+    require(encoded && std::ranges::equal(*encoded, bytes), "catalog reproduces modifier attributes");
+    constexpr std::array corruptions{
+        std::pair{38U, std::byte{1}},    // Reserved clock attribute byte.
+        std::pair{48U, std::byte{0x36}}, // Noncanonical code for full qualifier.
+        std::pair{49U, std::byte{20}},   // Invalid leading precision.
+        std::pair{50U, std::byte{1}},    // Fraction requires end field SECOND.
+        std::pair{51U, std::byte{1}},    // Reserved interval attribute byte.
+        std::pair{37U, std::byte{3}},    // TIME(2) cannot store the 1 ms value.
+        std::pair{49U, std::byte{1}},    // Interval leading field must fit one digit.
+        std::pair{78U, std::byte{1}},    // Coordinate violates end field MINUTE.
+    };
+    for (const auto [offset, byte] : corruptions) {
+        std::vector<std::byte> malformed(bytes.begin(), bytes.end());
+        malformed[offset] = byte;
+        const auto rejected = decode_catalog(malformed);
+        require(!rejected && rejected.error().code == ErrorCode::corruption,
+                "reject malformed or inexact temporal modifier metadata");
+    }
+
+    std::vector<Column> columns(table.columns.begin(), table.columns.end());
+    columns[1].interval_qualifier.leading_precision = 1;
+    require(!encode_row_record(values, columns, 18) && !decode_row_record(bytes.last(18), columns),
+            "paged v2 row record checks interval precision in both directions");
+}
+
 void shared_table_columns() {
     using namespace glifistore;
     using namespace glifistore::detail;
@@ -1358,6 +1520,9 @@ int main() {
         column_bounds_are_derived();
         golden_catalog_bytes_and_segment_bounds();
         golden_native_bigint_delta();
+        golden_temporal_decimal_catalog();
+        golden_time_interval_catalog();
+        golden_temporal_modifiers();
         shared_table_columns();
         malformed_state();
         count_only_validation();

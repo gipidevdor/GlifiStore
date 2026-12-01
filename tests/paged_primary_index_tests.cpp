@@ -179,6 +179,103 @@ void real_text_and_boolean() {
             "noncanonical stored BOOLEAN is corrupt");
 }
 
+void temporal_and_decimal_order() {
+    using glifistore::Date;
+    using glifistore::Decimal;
+    using glifistore::Timestamp;
+
+    auto binding = kBigint;
+    const auto signed_temporal = [&](SqlType type, std::byte tag, std::size_t width, Value before,
+                                     Value epoch) {
+        binding.key_type = type;
+        const std::array keys{paged::PrimaryIndexEntry{before, 10}, paged::PrimaryIndexEntry{epoch, 20}};
+        const auto image = take(paged::encode_primary_index_leaf(kLeaf, kDatabase, binding, keys));
+        const auto view = take(paged::PrimaryIndexView::open(image, kLeaf, kDatabase, binding));
+        require(image[paged::kPageHeaderBytes + 19] == tag && view.key(0).inline_bytes.size() == width &&
+                    std::ranges::all_of(view.key(0).inline_bytes,
+                                        [](std::byte byte) { return byte == std::byte{0xff}; }) &&
+                    take(paged::decode_primary_key(type, view.key(0).inline_bytes)) == before &&
+                    take(paged::compare_primary_keys(type, before, epoch)) < 0 &&
+                    take(view.locate(view.key(1).inline_bytes)) == 1,
+                "temporal page keys use stable codes, signed little-endian bytes and scalar order");
+        std::array<std::byte, 8> out_of_range{};
+        out_of_range[width - 1] = std::byte{0x80};
+        rejects(paged::decode_primary_key(type, std::span(out_of_range).first(width)), ErrorCode::corruption,
+                "temporal key rejects an out-of-range signed endpoint");
+    };
+    signed_temporal(SqlType::date, std::byte{5}, 4, take(Date::from_days(-1)), Date{});
+    signed_temporal(SqlType::timestamp, std::byte{6}, 8, take(Timestamp::from_microseconds(-1)), Timestamp{});
+
+    binding.key_type = SqlType::decimal;
+    const Value negative = take(Decimal::from_parts(-1200, 3));
+    const Value positive = take(Decimal::from_parts(1200, 3));
+    const Value same = take(Decimal::from_parts(120, 2));
+    const std::array keys{paged::PrimaryIndexEntry{negative, 1}, paged::PrimaryIndexEntry{positive, 2}};
+    const auto image = take(paged::encode_primary_index_leaf(kLeaf, kDatabase, binding, keys));
+    const auto view = take(paged::PrimaryIndexView::open(image, kLeaf, kDatabase, binding));
+    constexpr std::array<std::uint8_t, 9> negative_wire{0xf4, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 1};
+    require(image[paged::kPageHeaderBytes + 19] == std::byte{7} &&
+                std::ranges::equal(view.key(0).inline_bytes, std::as_bytes(std::span(negative_wire))) &&
+                take(paged::decode_primary_key(SqlType::decimal, view.key(0).inline_bytes)) == negative &&
+                take(paged::compare_primary_keys(SqlType::decimal, positive, same)) == 0,
+            "decimal index keys remove trailing zeros and compare exact numeric values");
+    const std::array duplicate{paged::PrimaryIndexEntry{positive, 1}, paged::PrimaryIndexEntry{same, 2}};
+    rejects(paged::encode_primary_index_leaf(kLeaf, kDatabase, binding, duplicate), ErrorCode::constraint,
+            "different decimal scales identify the same primary key");
+    constexpr std::array<std::uint8_t, 9> redundant_scale{120, 0, 0, 0, 0, 0, 0, 0, 2};
+    rejects(paged::decode_primary_key(SqlType::decimal, std::as_bytes(std::span(redundant_scale))),
+            ErrorCode::corruption, "stored decimal keys require a reduced coefficient and scale");
+}
+
+void time_and_interval_key_order() {
+    using namespace glifistore;
+    const auto verify_key = [](SqlType type, std::byte tag, const Value& first, const Value& second,
+                               const std::array<std::uint8_t, 8>& expected) {
+        auto binding = kBigint;
+        binding.key_type = type;
+        const std::array keys{paged::PrimaryIndexEntry{first, 10}, paged::PrimaryIndexEntry{second, 20}};
+        const auto image = take(paged::encode_primary_index_leaf(kLeaf, kDatabase, binding, keys));
+        const auto view = take(paged::PrimaryIndexView::open(image, kLeaf, kDatabase, binding));
+        require(image[paged::kPageHeaderBytes + 19] == tag &&
+                    std::ranges::equal(view.key(0).inline_bytes, std::as_bytes(std::span(expected))) &&
+                    take(paged::decode_primary_key(type, view.key(0).inline_bytes)) == first &&
+                    take(paged::compare_primary_keys(type, first, second)) < 0 &&
+                    take(view.locate(view.key(1).inline_bytes)) == 1,
+                "new paged key tags, bytes and signed coordinate order agree");
+        constexpr std::array invalid{std::byte{0}, std::byte{0}, std::byte{0}, std::byte{0},
+                                     std::byte{0}, std::byte{0}, std::byte{0}, std::byte{0x80}};
+        rejects(paged::decode_primary_key(type, invalid), ErrorCode::corruption,
+                "minimum signed key coordinate lies outside every new domain");
+        rejects(paged::decode_primary_key(type, view.key(0).inline_bytes.first(7)), ErrorCode::corruption,
+                "each new scalar requires an exact eight-byte key");
+    };
+    constexpr std::array<std::uint8_t, 8> clock_bytes{0xff};
+    constexpr std::array<std::uint8_t, 8> negative_one_bytes{0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff};
+    verify_key(SqlType::time, std::byte{8}, take(Time::from_coordinate(255)),
+               take(Time::from_coordinate(256)), clock_bytes);
+    verify_key(SqlType::time_with_zone, std::byte{9}, take(TimeWithZone::from_coordinate(255)),
+               take(TimeWithZone::from_coordinate(256)), clock_bytes);
+    verify_key(SqlType::timestamp_with_zone, std::byte{10}, take(TimestampWithZone::from_coordinate(-1)),
+               TimestampWithZone{}, negative_one_bytes);
+    verify_key(SqlType::year_month_interval, std::byte{11}, take(YearMonthInterval::from_coordinate(-1)),
+               YearMonthInterval{}, negative_one_bytes);
+    verify_key(SqlType::day_time_interval, std::byte{12}, take(DayTimeInterval::from_coordinate(-1)),
+               DayTimeInterval{}, negative_one_bytes);
+
+    const auto verify_equivalent = [](SqlType type, const Value& first, const Value& second) {
+        auto binding = kBigint;
+        binding.key_type = type;
+        require(take(paged::compare_primary_keys(type, first, second)) == 0,
+                "equivalent numeric offsets compare as the same paged key");
+        const std::array duplicate{paged::PrimaryIndexEntry{first, 1}, paged::PrimaryIndexEntry{second, 2}};
+        rejects(paged::encode_primary_index_leaf(kLeaf, kDatabase, binding, duplicate), ErrorCode::constraint,
+                "offset spelling cannot bypass primary-key uniqueness");
+    };
+    verify_equivalent(SqlType::time_with_zone, take(TimeWithZone::parse("01:00:00+01:00")), TimeWithZone{});
+    verify_equivalent(SqlType::timestamp_with_zone,
+                      take(TimestampWithZone::parse("1970-01-01 01:00:00+01:00")), TimestampWithZone{});
+}
+
 void capacity_and_node_checks() {
     constexpr paged::PrimaryIndexBinding binding{kBigint.table_id, kBigint.schema_version, SqlType::text};
     const Value text_a{std::string(paged::kMaxInlinePrimaryKeyBytes, 'a')};
@@ -463,6 +560,8 @@ int main() {
     try {
         bigint_wire_order();
         real_text_and_boolean();
+        temporal_and_decimal_order();
+        time_and_interval_key_order();
         capacity_and_node_checks();
         full_width_text();
         point_lookup();

@@ -88,6 +88,9 @@ source line, allocation failure or memory-model interleaving has been verified.
 | Delta row directory and visible ordinal ownership | [Copy-on-write delta directory](models/delta-row-directory.md); `src/core/delta_rows.hpp` |
 | Immutable column definitions shared across catalog generations | [Shared table columns](models/shared-table-columns.md); `src/core/table_columns.hpp` |
 | Result rows and borrowed typed access | [Engine/concurrency](models/engine-concurrency.md); `include/glifistore/types.hpp` |
+| Bounded temporal and exact numeric SQL types | [SQL scalar types](models/sql-scalar-types.md); `src/types/scalars.cpp` |
+| Fixed-offset time, intervals and rounded decimal arithmetic | [Fixed-offset and interval model](models/sql-scalar-completion.md); `src/types/scalars.cpp`, `src/parser/parser.cpp`, `src/execution/executor.cpp` |
+| Temporal precision, arithmetic and explicit named zone conversion | [Temporal operations](models/temporal-operations.md); `src/execution/temporal_arithmetic.hpp`, `src/platform/named_zone.cpp` |
 | Immutable publication and prepared ownership | [Engine/concurrency](models/engine-concurrency.md); `include/glifistore/concurrency/immutable_publication.hpp` |
 | SPSC ownership channel | [Engine/concurrency](models/engine-concurrency.md); `include/glifistore/concurrency/spsc_queue.hpp` |
 | Bounded parallel executor | [Engine/concurrency](models/engine-concurrency.md); `src/concurrency/parallel_executor.cpp` |

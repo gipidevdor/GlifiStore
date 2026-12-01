@@ -2,11 +2,13 @@
 
 #include "glifistore/sql/generated_grammar.hpp"
 #include "glifistore/sql/lexer.hpp"
+#include "types/temporal_precision.hpp"
 
 #include <algorithm>
 #include <array>
 #include <charconv>
 #include <cmath>
+#include <concepts>
 #include <cstdint>
 #include <limits>
 #include <string>
@@ -20,9 +22,26 @@ struct ParseFailure {
     Error error;
 };
 
-constexpr std::array<std::string_view, 11> kContextualSelectKeywords{
-    "offset", "rows", "fetch", "first", "next", "only", "order", "asc", "desc", "nulls", "last"};
+constexpr std::array<std::string_view, 32> kContextualKeywords{
+    "offset",  "rows",  "fetch",   "first",  "next",      "only",    "order",    "asc",
+    "desc",    "nulls", "last",    "date",   "timestamp", "without", "time",     "zone",
+    "decimal", "dec",   "numeric", "cast",   "precision", "with",    "interval", "year",
+    "month",   "day",   "hour",    "minute", "second",    "to",      "round",    "at"};
 constexpr std::size_t kMaxExpressionDepth = 128;
+constexpr std::uint8_t kMaxDecimalPrecision = 18;
+
+constexpr std::array<std::string_view, 6> kIntervalFields{"year", "month", "day", "hour", "minute", "second"};
+constexpr std::array<std::uint64_t, kIntervalFields.size()> kIntervalFieldRadices{0, 12, 0, 24, 60, 60};
+
+struct DecimalType {
+    std::uint8_t precision = kMaxDecimalPrecision;
+    std::uint8_t scale = 0;
+};
+
+struct IntervalType {
+    IntervalQualifier fields;
+    std::uint8_t fractional_seconds_precision = detail::kMaximumFractionalSecondsPrecision;
+};
 
 struct ParsedExpression {
     Expr tree;
@@ -151,11 +170,112 @@ class Parser {
         }
         auto name = lower(current().text);
         if (generated::is_reserved_keyword(name) &&
-            std::ranges::find(kContextualSelectKeywords, name) == kContextualSelectKeywords.end()) {
+            std::ranges::find(kContextualKeywords, name) == kContextualKeywords.end()) {
             fail("expected identifier");
         }
         ++cursor_;
         return name;
+    }
+
+    bool take_decimal_type_name() {
+        return take("decimal") || take("dec") || take("numeric");
+    }
+
+    [[nodiscard]] std::uint8_t type_precision(std::uint8_t minimum, std::uint8_t maximum,
+                                              std::string_view diagnostic) {
+        const auto token = current();
+        if (token.kind != TokenKind::number) {
+            fail(std::string(diagnostic));
+        }
+        unsigned value = 0;
+        const auto end = token.text.data() + token.text.size();
+        const auto conversion = std::from_chars(token.text.data(), end, value);
+        if (conversion.ec != std::errc{} || conversion.ptr != end || value < minimum || value > maximum) {
+            fail(std::string(diagnostic));
+        }
+        ++cursor_;
+        return static_cast<std::uint8_t>(value);
+    }
+
+    [[nodiscard]] DecimalType decimal_type() {
+        DecimalType type;
+        if (take("(")) {
+            type.precision = type_precision(1, kMaxDecimalPrecision, "DECIMAL precision must be 1..18");
+            if (take(",")) {
+                type.scale = type_precision(0, type.precision, "DECIMAL scale must be 0..precision");
+            }
+            expect(")");
+        }
+        return type;
+    }
+
+    [[nodiscard]] std::uint8_t fractional_seconds_precision() {
+        return type_precision(0, detail::kMaximumFractionalSecondsPrecision,
+                              "fractional seconds precision must be 0..6");
+    }
+
+    void datetime_type(Column& column, bool time) {
+        if (take("(")) {
+            column.fractional_seconds_precision = fractional_seconds_precision();
+            expect(")");
+        }
+        const bool with_zone = take("with");
+        if (with_zone || take("without")) {
+            expect("time");
+            expect("zone");
+        }
+        if (time) {
+            column.type = with_zone ? SqlType::time_with_zone : SqlType::time;
+        } else {
+            column.type = with_zone ? SqlType::timestamp_with_zone : SqlType::timestamp;
+        }
+    }
+
+    [[nodiscard]] IntervalField interval_field() {
+        for (std::size_t index = 0; index < kIntervalFields.size(); ++index) {
+            if (take(kIntervalFields[index])) {
+                return static_cast<IntervalField>(index);
+            }
+        }
+        fail("expected INTERVAL field YEAR, MONTH, DAY, HOUR, MINUTE or SECOND");
+    }
+
+    [[nodiscard]] IntervalType interval_qualifier() {
+        const auto first = interval_field();
+        IntervalType type{.fields = {first, first}};
+        if (take("(")) {
+            type.fields.leading_precision = type_precision(1, detail::kMaximumIntervalLeadingPrecision,
+                                                           "INTERVAL leading precision must be 1..19");
+            if (first == IntervalField::second && take(",")) {
+                type.fractional_seconds_precision = fractional_seconds_precision();
+            }
+            expect(")");
+        }
+        if (!take("to")) {
+            return type;
+        }
+        const auto last = interval_field();
+        if (first >= last || (first < IntervalField::day && last >= IntervalField::day)) {
+            fail("invalid INTERVAL field range");
+        }
+        type.fields.last = last;
+        if (last == IntervalField::second && take("(")) {
+            type.fractional_seconds_precision = fractional_seconds_precision();
+            expect(")");
+        }
+        return type;
+    }
+
+    void interval_type(Column& column) {
+        const auto [fields, fraction] = interval_qualifier();
+        column.type =
+            fields.first < IntervalField::day ? SqlType::year_month_interval : SqlType::day_time_interval;
+        column.fractional_seconds_precision = fraction;
+        column.interval_qualifier.leading_precision = fields.leading_precision;
+        if (!detail::is_full_interval_qualifier(column.type, fields.first, fields.last)) {
+            column.interval_qualifier.first = fields.first;
+            column.interval_qualifier.last = fields.last;
+        }
     }
 
     CreateTable create_table() {
@@ -168,7 +288,10 @@ class Parser {
             column.name = identifier();
             if (take("bigint") || take("integer") || take("int")) {
                 column.type = SqlType::bigint;
-            } else if (take("double") || take("real")) {
+            } else if (take("double")) {
+                take("precision");
+                column.type = SqlType::real;
+            } else if (take("real")) {
                 column.type = SqlType::real;
             } else if (take("text")) {
                 column.type = SqlType::text;
@@ -188,8 +311,22 @@ class Parser {
                 expect(")");
             } else if (take("boolean") || take("bool")) {
                 column.type = SqlType::boolean;
+            } else if (take("date")) {
+                column.type = SqlType::date;
+            } else if (take("time")) {
+                datetime_type(column, true);
+            } else if (take("timestamp")) {
+                datetime_type(column, false);
+            } else if (take("interval")) {
+                interval_type(column);
+            } else if (take_decimal_type_name()) {
+                const auto type = decimal_type();
+                column.type = SqlType::decimal;
+                column.decimal_precision = type.precision;
+                column.decimal_scale = type.scale;
             } else {
-                fail("unsupported SQL type; supported types are BIGINT, DOUBLE, TEXT, VARCHAR and BOOLEAN",
+                fail("unsupported SQL type; supported types are BIGINT, DOUBLE, TEXT, VARCHAR, BOOLEAN, "
+                     "DATE, TIME, TIMESTAMP, INTERVAL and DECIMAL",
                      ErrorCode::unsupported);
             }
             bool has_nullability = false;
@@ -238,6 +375,175 @@ class Parser {
             }
         }
         return result;
+    }
+
+    template <typename T>
+        requires std::constructible_from<Value, T>
+    [[nodiscard]] Value scalar_value(Result<T> value) {
+        if (!value) {
+            fail(std::move(value.error().message));
+        }
+        return std::move(*value);
+    }
+
+    [[nodiscard]] Value temporal_value(bool date, bool time, std::string_view body) {
+        if (date) {
+            return scalar_value(Date::parse(body));
+        }
+        if (time) {
+            if (body.find_first_of("+-", 8) != std::string_view::npos) {
+                return scalar_value(TimeWithZone::parse(body));
+            }
+            return scalar_value(Time::parse(body));
+        }
+        if (body.size() < 19 || body[10] != ' ' || body.ends_with('Z')) {
+            fail("TIMESTAMP literal requires YYYY-MM-DD HH:MM:SS[.ffffff][+/-HH:MM]");
+        }
+        if (body.find_first_of("+-", 19) != std::string_view::npos) {
+            return scalar_value(TimestampWithZone::parse(body));
+        }
+        return scalar_value(Timestamp::parse(body));
+    }
+
+    [[nodiscard]] ParsedExpression temporal_literal() {
+        const bool date = take("date");
+        const bool time = !date && take("time");
+        if (!date && !time) {
+            expect("timestamp");
+        }
+        // The accepted scalar formats contain no quote characters.
+        const auto token = current().text;
+        auto result = node(Expression::Kind::literal);
+        result->literal = temporal_value(date, time, token.substr(1, token.size() - 2));
+        ++cursor_;
+        return {std::move(result)};
+    }
+
+    [[nodiscard]] bool interval_literal_ahead() const {
+        const auto& next = tokens_[cursor_ + 1];
+        return next.kind == TokenKind::string ||
+               (next.kind == TokenKind::symbol && (next.text == "+" || next.text == "-") &&
+                tokens_[cursor_ + 2].kind == TokenKind::string);
+    }
+
+    [[nodiscard]] std::uint64_t interval_digits(std::string_view& body) {
+        std::uint64_t value = 0;
+        const auto conversion = std::from_chars(body.data(), body.data() + body.size(), value);
+        if (conversion.ec != std::errc{}) {
+            fail("INTERVAL field requires an unsigned integer in range");
+        }
+        body.remove_prefix(static_cast<std::size_t>(conversion.ptr - body.data()));
+        return value;
+    }
+
+    [[nodiscard]] std::int64_t interval_coordinate(std::string_view body, IntervalField first,
+                                                   IntervalField last, bool negative) {
+        constexpr auto kMaxMagnitude = static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max());
+        std::uint64_t magnitude = 0;
+        for (auto index = std::to_underlying(first); index <= std::to_underlying(last); ++index) {
+            if (index != std::to_underlying(first)) {
+                constexpr std::array<char, kIntervalFields.size()> kSeparators{'\0', '-', '\0',
+                                                                               ' ',  ':', ':'};
+                if (!body.starts_with(kSeparators[index])) {
+                    fail("INTERVAL literal does not match the field separators for its qualifier");
+                }
+                body.remove_prefix(1);
+            }
+            const auto part = interval_digits(body);
+            if (index != std::to_underlying(first) && part >= kIntervalFieldRadices[index]) {
+                fail("INTERVAL subordinate field exceeds its radix");
+            }
+            const auto unit = detail::kIntervalFieldUnits[index];
+            if (part > (kMaxMagnitude - magnitude) / unit) {
+                fail("INTERVAL literal exceeds the 64-bit coordinate range");
+            }
+            magnitude += part * unit;
+        }
+        if (last == IntervalField::second && body.starts_with('.')) {
+            body.remove_prefix(1);
+            const auto digits = body.size();
+            if (digits == 0 || digits > 6) {
+                fail("INTERVAL fractional seconds require one to six digits");
+            }
+            auto fraction = interval_digits(body);
+            if (!body.empty()) {
+                fail("invalid INTERVAL fractional seconds");
+            }
+            for (auto position = digits; position < 6; ++position) {
+                fraction *= 10;
+            }
+            if (fraction > kMaxMagnitude - magnitude) {
+                fail("INTERVAL literal exceeds the 64-bit coordinate range");
+            }
+            magnitude += fraction;
+        }
+        if (!body.empty()) {
+            fail("INTERVAL literal contains fields outside its qualifier");
+        }
+        const auto coordinate = static_cast<std::int64_t>(magnitude);
+        return negative ? -coordinate : coordinate;
+    }
+
+    [[nodiscard]] ParsedExpression interval_literal() {
+        expect("interval");
+        bool negative = take("-");
+        const bool outer_sign = negative || take("+");
+        const auto token = current().text;
+        auto body = token.substr(1, token.size() - 2);
+        if (body.starts_with('+') || body.starts_with('-')) {
+            if (outer_sign) {
+                fail("INTERVAL literal accepts a single sign");
+            }
+            negative = body.front() == '-';
+            body.remove_prefix(1);
+        }
+        ++cursor_;
+        const auto [fields, fraction] = interval_qualifier();
+        const auto coordinate = interval_coordinate(body, fields.first, fields.last, negative);
+        if (!detail::interval_coordinate_matches(coordinate, fields, fraction)) {
+            fail("INTERVAL literal exceeds its declared precision");
+        }
+        auto result = node(Expression::Kind::literal);
+        if (fields.first < IntervalField::day) {
+            result->literal = scalar_value(YearMonthInterval::from_coordinate(coordinate));
+        } else {
+            result->literal = scalar_value(DayTimeInterval::from_coordinate(coordinate));
+        }
+        return {std::move(result)};
+    }
+
+    [[nodiscard]] ParsedExpression cast_decimal() {
+        expect("cast");
+        expect("(");
+        auto cast = node(Expression::Kind::cast_decimal);
+        auto child = expression(1);
+        expect("as");
+        if (!take_decimal_type_name()) {
+            fail("only CAST to DECIMAL is supported", ErrorCode::unsupported);
+        }
+        const auto type = decimal_type();
+        cast->decimal_precision = type.precision;
+        cast->decimal_scale = type.scale;
+        expect(")");
+        return with_child(std::move(cast), std::move(child));
+    }
+
+    [[nodiscard]] ParsedExpression round_decimal() {
+        expect("round");
+        expect("(");
+        auto round = node(Expression::Kind::round_decimal);
+        auto child = expression(1);
+        if (!take(",")) {
+            expect(")");
+            return with_child(std::move(round), std::move(child));
+        }
+        auto scale = expression(1);
+        expect(")");
+        const auto height = parent_height(std::max(child.height, scale.height));
+        round->children.reserve(2);
+        round->children.push_back(std::move(child.tree));
+        round->children.push_back(std::move(scale.tree));
+        return {std::move(round), height};
     }
 
     Insert insert() {
@@ -391,6 +697,9 @@ class Parser {
             if (matches("is")) {
                 return {"is", 3};
             }
+            if (matches("at")) {
+                return {"at", 6};
+            }
             return {};
         }
         if (token.kind != TokenKind::symbol) {
@@ -438,6 +747,17 @@ class Parser {
                 break;
             }
             ++cursor_;
+            if (operation.name == "at") {
+                expect("time");
+                expect("zone");
+                if (current().kind != TokenKind::string) {
+                    fail("AT TIME ZONE requires a quoted named zone");
+                }
+                auto converted = node(Expression::Kind::at_time_zone, unquote(current().text));
+                ++cursor_;
+                left = with_child(std::move(converted), std::move(left));
+                continue;
+            }
             auto combined = node(Expression::Kind::binary, std::string{operation.name});
             ParsedExpression right;
             if (operation.name == "is") {
@@ -494,6 +814,22 @@ class Parser {
             auto result = node(Expression::Kind::literal);
             result->literal = value;
             return {std::move(result)};
+        }
+        if (current().kind == TokenKind::identifier) {
+            const auto& next = tokens_[cursor_ + 1];
+            if (next.kind == TokenKind::symbol && next.text == "(" && matches("cast")) {
+                return cast_decimal();
+            }
+            if (next.kind == TokenKind::symbol && next.text == "(" && matches("round")) {
+                return round_decimal();
+            }
+            if (next.kind == TokenKind::string &&
+                (matches("date") || matches("time") || matches("timestamp"))) {
+                return temporal_literal();
+            }
+            if (matches("interval") && interval_literal_ahead()) {
+                return interval_literal();
+            }
         }
         if (current().kind == TokenKind::string) {
             auto result = node(Expression::Kind::literal);

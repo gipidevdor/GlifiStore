@@ -24,7 +24,7 @@ constexpr std::uint64_t key_distance(std::int64_t first, std::int64_t last) noex
 bool valid_primary(const Table& table, std::size_t column) noexcept {
     return !table.base && table.delta.size() <= kMaxRows && table.columns.size() <= kMaxColumns &&
            column < table.columns.size() && table.columns[column].primary_key &&
-           !table.columns[column].nullable && table.columns[column].type <= SqlType::boolean;
+           !table.columns[column].nullable && table.columns[column].type <= SqlType::day_time_interval;
 }
 
 MemoryPrimaryKeyLookup make_ordered_lookup(const Table& table, std::size_t column) noexcept {
