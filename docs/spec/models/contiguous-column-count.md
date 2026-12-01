@@ -10,8 +10,8 @@ before evaluation. The existing invocation checks aggregate context after its
 one-unit expression charge. A nonempty group with an empty membership span
 represents the entire contiguous input. A bound column in such a group can
 count SQL NULL tags without invoking the general expression evaluator for every
-member. Filtered groups, grouped queries, stars and computed operands retain
-their existing modes.
+member. This contiguous refinement applies to that representation. The
+filtered cardinality refinement below defines its additional admitted shape.
 
 ## State and modes
 
@@ -68,3 +68,63 @@ geometry and the exact row-count oracle.
 The matching `count_text` benchmark measures query latency on a native build.
 Separate Instruments observations measure branch mispredictions at process
 scope.
+
+## Filtered cardinality for a non-nullable column
+
+The existing filtered count route can represent a group by cardinality
+alone when the whole projection is one `COUNT` of a direct column with
+checked non-nullability. Its WHERE must have the existing total BIGINT
+matcher or the admitted [memory point witness](memory-point-select.md).
+The table, ordinal bindings, predicate parameters and retained input
+owners stay live until the synchronous result is complete.
+
+| State and guard | Transition and outcome |
+| --- | --- |
+| Bound after predicate, aggregate, order and window validation | Resolve the direct operand's ordinal. Admit a cardinality-only group for a non-nullable column and an available matcher or key witness. A nullable column or an arbitrary expression or predicate retains its ordinary evaluator. |
+| Admitted | Count the matching rows through the existing predicate branch, with the original logical WHERE charge before the aggregate. Base pruning and materialization follow the existing input guards. An available key witness represents zero or one matching rows. |
+| Counted | Use the ordinary aggregate evaluator on that cardinality. A positive cardinality charges two units per matching row and yields its exact BIGINT count. An empty group yields zero with no member charge. No member ordinal or operand cell is read. |
+| Counted or rejected | Apply the existing owning projection, ORDER BY and OFFSET/FETCH rules. Binding and work failures preserve their precedence. |
+
+The non-nullable constraint and bound column depth prove that no successful
+member leaf can contribute NULL or fail after binding other than by exceeding
+the work budget. Replacing member ordinals by the cardinality retains the
+same aggregate charge. The existing COUNT(*) work, input selection and
+validation paths keep their guards. Reuse the exact matcher and witness
+instead of introducing another predicate implementation. Confirm nullable
+fallback, typed point and population range probes, empty results and window
+rules with the native candidate and the previous implementation.
+
+## Native BIGINT filtered cardinality
+
+This refinement starts after the filtered-cardinality caller charges the
+entire admitted BIGINT predicate. Its data includes the bound comparison,
+logical interval, immutable input owner and optional scan workers. The
+native mode applies to a delta-only integer input with one or two columns
+and at least one nominal block of rows in the interval.
+
+| State and guard | Transition and outcome |
+| --- | --- |
+| `Charged` and native mode is ineligible | Keep the existing `Value` scan and its ordinary scheduling and comparison rules. |
+| `Charged` with a native input | Return the interval length for `IS NOT NULL` and zero for `IS NULL` or a comparison to NULL. Every checked cell in the native format is a present BIGINT. |
+| `Charged` with a native signed comparison | Dispatch the comparison once. Execute the existing bounded count reduction, borrowing the integer cells of each covered block after clipping to the logical interval. |
+| `Scanning` | For each logical row in the interval, start at its admitted column offset and step by the schema width. Add one exactly when the bound signed comparison is true. |
+| `Scanning` with an incomplete batch | Retire the existing batch before retrying the complete interval synchronously. Discard its incomplete partial counts. |
+| `Scanning` with a completed interval | Return the sum of the disjoint counts to the ordinary aggregate evaluator. |
+
+Every block borrow starts at an admitted row and exposes only its occupied
+logical suffix. Each clipped stripe has exactly one selected column cell per
+row, including partial first and last blocks. The catalog retains every
+block through worker acknowledgement. No scan writes shared cells or
+changes work counters. The reference comparator's NULL rejection is
+vacuous in this mode. Its six signed order tests are equal to the selected
+integer operation without subtraction, including minimum and maximum
+BIGINT. Every partial and the combined count are bounded by the admitted
+interval length. Predicate work rejection retains its position before
+the physical scan, and aggregate work, projection and window outcomes
+retain their original order.
+
+Compare the two strides against direct cardinality oracles across block
+boundaries, negative and extreme values, nullable parameters, workers and
+small or unsupported controls. Compare the native Release path against
+the preceding source with equal fixtures, owner layout and participant
+configuration.

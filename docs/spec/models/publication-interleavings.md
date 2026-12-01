@@ -36,8 +36,8 @@ The source-to-phase correspondence remains a reviewed obligation, not a proof.
 | unclaimed -> claimed | Claim one free slot; its pointer is initially null. Capacity exhaustion is checked by a real public snapshot call. |
 | claimed -> loaded | Load the current node address without dereferencing it. A later publisher can retire it before protection. |
 | loaded -> protected | Publish that opaque address in the hazard slot. A reclaimed candidate must never be dereferenced merely because its address was stored. |
-| protected -> validated/retry | Compare with a fresh current-node load. Equality admits copying; disagreement retries. The rejection path clears protection and restores slot admission. |
-| validated -> copied | Copy the immutable shared owner while the node remains hazard-protected. A publication may occur between validation and copying. |
+| protected -> validated/retry | Compare with a fresh current-node load. Equality selects that load's node for copying. Disagreement retries in production and releases the staged acquisition in the rejection witness. |
+| validated -> copied | Copy through the validating load's pointer while the node remains hazard-protected. A publication may occur between validation and copying. |
 | copied -> released | Clear the hazard before releasing its slot. The copied owner independently retains the value while the writer can reclaim its retired node. |
 
 Test witnesses pause at four boundaries:

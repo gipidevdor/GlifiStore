@@ -1,0 +1,82 @@
+--- a/src/catalog/catalog_codec.cpp
++++ b/src/catalog/catalog_codec.cpp
+@@ -516,17 +516,14 @@
+     const Value* last_scalar_ = nullptr;
+     std::size_t prefix_size_ = 0;
+ };
+-
+-bool has_only_nonnullable_bigint_columns(std::span<const Column> columns) noexcept {
+-    return std::ranges::all_of(
+-        columns, [](const Column& column) { return column.type == SqlType::bigint && !column.nullable; });
+-}
+ 
+ std::optional<FixedPointLayout> point_layout(const Table& table, std::optional<std::size_t> primary,
+                                              std::size_t row_begin) {
+     if (!primary || table.base ||
+         (table.storage != StorageMode::row && table.storage != StorageMode::hybrid) ||
+-        !has_only_nonnullable_bigint_columns(table.columns)) {
++        !std::ranges::all_of(table.columns, [](const Column& column) {
++            return column.type == SqlType::bigint && !column.nullable;
++        })) {
+         return std::nullopt;
+     }
+     const auto stride = core::checked_multiply(table.columns.size(), kCatalogBigintCellBytes);
+@@ -610,7 +607,9 @@
+         return;
+     }
+     const bool block_decode = delta_rows >= kMinimumBlockDecodeRows;
+-    const bool direct_bigint = block_decode && has_only_nonnullable_bigint_columns(table.columns);
++    const bool direct_bigint = block_decode && std::ranges::all_of(table.columns, [](const Column& column) {
++                                   return column.type == SqlType::bigint && !column.nullable;
++                               });
+     for (auto remaining = static_cast<std::size_t>(delta_rows); remaining != 0;) {
+         auto cells = block_decode ? table.delta.append_empty_block(remaining, width)
+                                   : table.delta.append_empty_row(width);
+--- a/src/core/delta_rows.hpp
++++ b/src/core/delta_rows.hpp
+@@ -234,20 +234,26 @@
+     /// A private decoder fills this slot in schema order and discards the table on failure.
+     /// Cell addresses stay valid across decoder appends while the table remains exclusively owned.
+     [[nodiscard]] std::span<Value> append_empty_row(std::size_t width) {
+-        return append_decode_row<Value>(width);
++        assert(!stores_bigints());
++        auto& target = prepare_append(1, layout_for(width));
++        return target.writable_row<Value>(target.size++);
+     }
+ 
+     [[nodiscard]] std::span<std::int64_t> append_bigints_row(std::size_t width) {
+-        return append_decode_row<std::int64_t>(width);
++        assert(stores_bigints());
++        auto& target = prepare_append(1, layout_for(width));
++        return target.writable_row<std::int64_t>(target.size++);
+     }
+ 
+     /// A private decoder fills this tail and discards the table on failure.
+     [[nodiscard]] std::span<Value> append_empty_block(std::size_t remaining_rows, std::size_t width) {
++        assert(!stores_bigints());
+         return append_decode_block<Value>(remaining_rows, width);
+     }
+ 
+     [[nodiscard]] std::span<std::int64_t> append_bigints_block(std::size_t remaining_rows,
+                                                                std::size_t width) {
++        assert(stores_bigints());
+         return append_decode_block<std::int64_t>(remaining_rows, width);
+     }
+ 
+@@ -256,15 +262,9 @@
+     }
+ 
+   private:
+-    template <typename Cell> [[nodiscard]] std::span<Cell> append_decode_row(std::size_t width) {
+-        assert((stores_bigints() == std::same_as<Cell, std::int64_t>));
+-        auto& target = prepare_append(1, layout_for(width));
+-        return target.writable_row<Cell>(target.size++);
+-    }
+-
+     template <typename Cell>
+     [[nodiscard]] std::span<Cell> append_decode_block(std::size_t remaining_rows, std::size_t width) {
+-        assert((stores_bigints() == std::same_as<Cell, std::int64_t>) && remaining_rows != 0);
++        assert(remaining_rows != 0);
+         const auto layout = layout_for(width);
+         const auto rows = std::min(remaining_rows, layout.rows() - layout.slot(size()));
+         auto& target = prepare_append(rows, layout);

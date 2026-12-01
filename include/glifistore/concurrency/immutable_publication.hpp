@@ -2,6 +2,7 @@
 
 #include "glifistore/error.hpp"
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <cassert>
@@ -131,18 +132,17 @@ template <typename T, std::size_t MaxReaders = 128, std::size_t MaxAttempts = 16
         for (std::size_t attempt = 0; attempt < MaxAttempts; ++attempt) {
             Node* const candidate = published_.load(std::memory_order_seq_cst);
             slot->pointer.store(candidate, std::memory_order_seq_cst);
-            if (candidate != published_.load(std::memory_order_seq_cst)) {
+            Node* const validated = published_.load(std::memory_order_seq_cst);
+            if (candidate != validated) {
                 continue;
             }
-            if (!candidate) {
+            if (!validated) {
                 return std::unexpected(Error{ErrorCode::closed, "no immutable generation is published"});
             }
-            // Sequential consistency establishes the hazard argument: if this validation
-            // precedes the publisher's exchange, the later retirement scan sees the hazard
-            // unless we already finished copying. If exchange precedes validation, the
-            // reader retries before dereferencing a retired node. The copied shared_ptr
-            // takes over value lifetime before guard clears its node hazard.
-            std::shared_ptr<const T> value = candidate->value;
+            // A retirement scan sees the matching hazard until the copy completes.
+            // The validating load supplies the pointer to that allocation, including
+            // when a later published node reused the first load's address.
+            std::shared_ptr<const T> value = validated->value;
             return value;
         }
         return std::unexpected(Error{ErrorCode::busy, "immutable generation changed during acquisition"});
@@ -180,19 +180,19 @@ template <typename T, std::size_t MaxReaders = 128, std::size_t MaxAttempts = 16
         if (retired_count_ == 0) {
             return;
         }
-        std::array<Node*, MaxReaders> protected_nodes{};
-        for (std::size_t index = 0; index < MaxReaders; ++index) {
-            protected_nodes[index] = hazards_[index].pointer.load(std::memory_order_seq_cst);
+        std::array<Node*, MaxReaders> protected_nodes;
+        std::size_t protected_count = 0;
+        for (const auto& slot : hazards_) {
+            if (auto* const node = slot.pointer.load(std::memory_order_seq_cst)) {
+                protected_nodes[protected_count++] = node;
+            }
         }
+        // Only the initialized prefix participates in membership checks.
+        const auto end = protected_nodes.data() + protected_count;
         std::size_t retained = 0;
         for (std::size_t index = 0; index < retired_count_; ++index) {
-            bool protected_node = false;
-            for (Node* const hazard : protected_nodes) {
-                if (hazard == retired_[index].get()) {
-                    protected_node = true;
-                    break;
-                }
-            }
+            const auto* const address = retired_[index].get();
+            const auto protected_node = std::find(protected_nodes.data(), end, address) != end;
             if (protected_node) {
                 if (retained != index) {
                     retired_[retained] = std::move(retired_[index]);

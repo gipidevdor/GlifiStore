@@ -82,8 +82,9 @@ Acquisition scans at most 128 slot claims in the database configuration. It retu
 
 1. Load the published node pointer.
 2. Publish that pointer in its hazard slot.
-3. Revalidate the published pointer before dereferencing the node.
-4. Copy the node's immutable shared owner and release the hazard on return.
+3. Load the published pointer again and compare it with the address in the slot.
+4. On a non-null match, copy the immutable shared owner through the pointer
+   from the validating load and release the hazard on return.
 
 All publication, claim and hazard accesses are sequentially consistent. A changed
 pointer causes another bounded attempt; an exhausted attempt budget returns `busy`.

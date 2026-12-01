@@ -6,7 +6,7 @@ Each control is the exact preceding optimized source for its measured
 module. The checkout already included the first path optimization pass,
 whose accepted source is recorded separately. Reverse patches reproduce
 the relevant control modules in disposable copies. [Candidate source](SOURCE_SHA256SUMS)
-[Previous campaign](../native-path-optimization-local-2026-12-01/README.md)
+[Previous campaign](https://github.com/gipidevdor/GlifiStore/blob/86fe0f316a6b3726fe29f76c21ce71899ea038f6/engineering/evidence/native-path-optimization-local-2026-12-01/README.md)
 
 ## Measured paths
 
@@ -21,28 +21,28 @@ the relevant control modules in disposable copies. [Candidate source](SOURCE_SHA
 The SQL cases use nine alternating process pairs, with 50 queries in each
 process measurement. Exact rows, bounds and digests agreed. The zero-offset
 control had a paired time ratio of 0.9975. The known-empty route retains the
-original logical predicate charge. [Observations](execution/select-prefix-paired.csv)
-[Summary](execution/select-prefix-summary.txt) [Reproduction](execution/select-prefix-reproduction.txt)
+original logical predicate charge. [Observations](https://github.com/gipidevdor/GlifiStore/blob/86fe0f316a6b3726fe29f76c21ce71899ea038f6/engineering/evidence/native-path-iteration-local-2026-12-01/execution/select-prefix-paired.csv)
+[Summary](https://github.com/gipidevdor/GlifiStore/blob/86fe0f316a6b3726fe29f76c21ce71899ea038f6/engineering/evidence/native-path-iteration-local-2026-12-01/execution/select-prefix-summary.txt) [Reproduction](execution/select-prefix-reproduction.txt)
 
 Nine alternating Release process pairs cover dense catalog count, encode
 and decode, together with a small and a nullable control. Four fixture
 payloads agreed byte for byte and decoded cells matched their oracle.
-[Observations](storage/dense-catalog-paired.csv) [Summary](storage/dense-catalog-summary.csv)
+[Observations](https://github.com/gipidevdor/GlifiStore/blob/86fe0f316a6b3726fe29f76c21ce71899ea038f6/engineering/evidence/native-path-iteration-local-2026-12-01/storage/dense-catalog-paired.csv) [Summary](https://github.com/gipidevdor/GlifiStore/blob/86fe0f316a6b3726fe29f76c21ce71899ea038f6/engineering/evidence/native-path-iteration-local-2026-12-01/storage/dense-catalog-summary.csv)
 [Reproduction](storage/reproduction.txt)
 
 Thirteen frontend process pairs give median candidate/baseline ratios
 of 0.897 for positional INSERT, 0.934 for simple SELECT and 0.911 for typed
 literals. Quoted controls remain within 0.6% of baseline. A differential
 witness compared 14,966 AST, value and diagnostic records byte for byte.
-[Observations](frontend/prefix-paired.csv) [Summary](frontend/summary.txt)
+[Observations](https://github.com/gipidevdor/GlifiStore/blob/86fe0f316a6b3726fe29f76c21ce71899ea038f6/engineering/evidence/native-path-iteration-local-2026-12-01/frontend/prefix-paired.csv) [Summary](https://github.com/gipidevdor/GlifiStore/blob/86fe0f316a6b3726fe29f76c21ce71899ea038f6/engineering/evidence/native-path-iteration-local-2026-12-01/frontend/summary.txt)
 [Reproduction](frontend/reproduction.txt)
 
 The named-zone adapter floors the civil coordinate once before looking up
 whole-second candidates. Eleven process pairs on the native 2026f rules
 matched coordinate digests, conversion round trips and gap and overlap
 rejection. The measured paired ratios were 0.988 for UTC, 0.969 for
-Monrovia and 0.983 for Rome. [Observations](named-zone-paired.csv)
-[Summary](named-zone-summary.txt) [Reproduction](named-zone-reproduction.txt)
+Monrovia and 0.983 for Rome. [Observations](https://github.com/gipidevdor/GlifiStore/blob/86fe0f316a6b3726fe29f76c21ce71899ea038f6/engineering/evidence/native-path-iteration-local-2026-12-01/named-zone-paired.csv)
+[Summary](https://github.com/gipidevdor/GlifiStore/blob/86fe0f316a6b3726fe29f76c21ce71899ea038f6/engineering/evidence/native-path-iteration-local-2026-12-01/named-zone-summary.txt) [Reproduction](named-zone-reproduction.txt)
 
 ## Integrated verification
 

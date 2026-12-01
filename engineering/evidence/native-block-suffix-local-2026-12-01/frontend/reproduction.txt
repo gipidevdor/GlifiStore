@@ -1,0 +1,29 @@
+Native Apple M4 arm64, macOS 27.2.1 (26B131), SDK 27.2 and Apple Clang 21.0.0.
+The Release binaries differ only in src/parser/parser.cpp. The control is the
+preceding optimized source as found in the working tree, including reserved-name
+filtering and bulk copying of the prefix before a late escape. Commands run
+from the repository root with SCRATCH and EVIDENCE substituted.
+
+  cp src/parser/parser.cpp SCRATCH/parser-base.cpp
+  patch SCRATCH/parser-base.cpp < EVIDENCE/sparse-escape-control.patch
+  mkdir -p SCRATCH/generated/glifistore/sql
+  xcrun clang++ -std=c++23 -O3 -DNDEBUG tools/grammar_compiler/main.cpp -o SCRATCH/grammar
+  SCRATCH/grammar grammar/sql.ebnf SCRATCH/generated/glifistore/sql/generated_grammar.hpp
+  bash EVIDENCE/build.sh SCRATCH SCRATCH/parser-base.cpp EVIDENCE/bench.cpp -O3 -DNDEBUG -o SCRATCH/parser-base
+  bash EVIDENCE/build.sh SCRATCH src/parser/parser.cpp EVIDENCE/bench.cpp -O3 -DNDEBUG -o SCRATCH/parser-candidate
+  python3 EVIDENCE/measure.py SCRATCH
+
+Parser SHA256:
+  cfab5ff85c74f8fc6d8462464bd8201c163c67adc0b3c9a69cc2b0b3d07c33d7 baseline
+  4dc9fed6a51ddd59e197254e7e22364f5419b9d8c6cdff1a8163e554d19f57ef candidate
+
+Each timed process validates the applicable exact text/AST oracle before
+measurement. The mixed, typed, short unescaped, long ordinary, late escape
+and escape-heavy cases serve as controls. The deterministic diagnostic and text
+witness verifies both delimiters, sparsity boundaries, adjacent pairs, empty
+trailing runs, accepted and rejected inputs, and exact embedded bytes.
+
+Rebuild the baseline and candidate using differential.cpp with
+-O0 -g -fsanitize=address,undefined -fno-omit-frame-pointer. Capture stdout from
+both and compare using cmp. Build tests/sql_tests.cpp with the same sanitizer
+flags and run to exercise the native lexer, SQL parser and grammar suite.

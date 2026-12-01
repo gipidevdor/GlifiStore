@@ -247,7 +247,8 @@ void grouped_seven_bit_selection() {
     constexpr std::int64_t base = -59;
     constexpr std::array boundaries{kMin,      base - 1,   base,       base + 1,   base + 37,
                                     base + 99, base + 126, base + 127, base + 128, kMax};
-    for (const auto rows : {7U, 8U, 9U, 15U, 16U, 17U, 63U, 64U, 65U, 127U, 128U, 129U, 255U, 256U}) {
+    for (const auto rows : {7U,  8U,  9U,  15U, 16U, 17U, 63U, 64U, 65U, 66U,  67U,  68U,  69U,  70U, 71U,
+                            72U, 73U, 74U, 75U, 76U, 77U, 78U, 79U, 80U, 127U, 128U, 129U, 255U, 256U}) {
         std::array<std::int64_t, kBigintColumnBlockRows> values{};
         BigintBlockSelection validity{};
         for (std::size_t row = 0; row < rows; ++row) {

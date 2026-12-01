@@ -1,0 +1,3 @@
+Exact AST fields and full diagnostic triples agree in 3750 deterministic cases.
+68c3d6419d68973962ab2a43d1a540c492804817e81416a7fd5266b2abca8ff8  ast-candidate.bin
+SQL lexer, Pratt AST and generated grammar tests passed

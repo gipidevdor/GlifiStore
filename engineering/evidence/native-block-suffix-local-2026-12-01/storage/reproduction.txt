@@ -1,0 +1,58 @@
+Native Apple M4 arm64, macOS 27.2.1, Apple Clang 21.0.0, SDK 27.2.
+The control captures the actual working sources of the preceding pass over
+86fe0f316a6b3726fe29f76c21ce71899ea038f6, with that pass applied.
+
+SHA-256 of exact inputs
+afe9b215cdfe8b1c50086893dab1ec24e60c19ee42ca939d975513dd7cd3b41c  control/src/catalog/catalog_codec.cpp
+81a64f441f378f1a518f4e69007dd99d17ee7f8bfde57c943134da0702543632  control/src/core/delta_rows.hpp
+0320ea359f80e57d6a58106acc87e4d65327462b7aeae190a7fde1085f49aa53  src/catalog/catalog_codec.cpp
+17a18ad509098f8eca1e83ac05171b4dab3af5538ff9a3a7fcb4cc7b9442152c  src/core/delta_rows.hpp
+336f7bd5348cf95692eb2154769f2a0e956e3055c485710730fa53c22188fdc4  tests/catalog_tests.cpp
+
+Run from the repository root with SCRATCH set to a disposable directory and
+EVIDENCE set to the absolute directory holding this record.
+
+  mkdir -p "$SCRATCH/control/src/catalog" "$SCRATCH/control/src/core" "$SCRATCH/evidence"
+  cp src/catalog/catalog_codec.cpp "$SCRATCH/control/src/catalog/"
+  cp src/core/delta_rows.hpp "$SCRATCH/control/src/core/"
+  cp "$EVIDENCE"/* "$SCRATCH/evidence/"
+  (cd "$SCRATCH/control" && patch -p1 < "$EVIDENCE/value-delta-control.patch")
+  sh "$EVIDENCE/build_value_delta_probe.sh" "$SCRATCH" baseline
+  sh "$EVIDENCE/build_value_delta_probe.sh" "$SCRATCH" candidate
+  "$SCRATCH/baseline" "$SCRATCH/control-wire"
+  "$SCRATCH/candidate" "$SCRATCH/candidate-wire"
+  for shape in tiny nullable keyed2 keyed8 unordered mixed native; do
+      cmp "$SCRATCH/control-wire-$shape" "$SCRATCH/candidate-wire-$shape"
+  done
+  python3 "$EVIDENCE/run_value_delta_probe.py" "$SCRATCH"
+  python3 "$EVIDENCE/run_value_delta_peak.py" "$SCRATCH"
+
+Each process compares every reopened cell, exact extent and re-encoding.
+The paired runner checks extent and CRC across processes. The payload
+comparison used all seven fixture outputs. Timings are process medians
+over nine local samples and node sizes include the partially filled tail.
+Across nine alternating process pairs, the median candidate/control ratios
+were 0.306 for ascending keyed width two, 0.348 for ascending keyed width
+eight, 0.690 for descending key, 0.671 for BIGINT/TEXT, and 0.562 for
+nullable BIGINT. The tiny keyed and packed-native control ratios were
+1.008 and 1.006. The large shapes had 60,001 rows and the tiny shape had 16.
+
+The RSS check uses seven alternating process pairs. Each process runs the
+payload mode with the source and reopened fixture retained simultaneously,
+including the width-eight fixture. Median process peak RSS was 65,830,912
+bytes for each version. The active database and allocator can have different
+residency characteristics outside this codec fixture.
+
+  sh "$EVIDENCE/build_value_delta_witness.sh" "$SCRATCH" baseline
+  sh "$EVIDENCE/build_value_delta_witness.sh" "$SCRATCH" candidate
+  for variant in baseline candidate; do
+      ASAN_OPTIONS=halt_on_error=1 UBSAN_OPTIONS=halt_on_error=1 \
+          "$SCRATCH/$variant-witness" > "$SCRATCH/$variant-witness.log" 2>&1
+  done
+  cmp "$SCRATCH/baseline-witness.log" "$SCRATCH/candidate-witness.log"
+
+The witness is the repository's focused blocked reopen fixture. It crosses
+the first row block with a key inversion, reaches a partial final block, and
+checks both same-row orders between a repeated key from the first block and
+a malformed encoded BOOLEAN. Both native ASan/UBSan runs passed and produced
+identical output.

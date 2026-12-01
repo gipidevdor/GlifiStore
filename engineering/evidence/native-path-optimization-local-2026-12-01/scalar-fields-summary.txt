@@ -1,5 +1,0 @@
-date: median candidate/baseline 1.0006, paired wins 5/15
-time: median candidate/baseline 0.8895, paired wins 14/15
-zoned_time: median candidate/baseline 0.9641, paired wins 15/15
-timestamp: median candidate/baseline 0.9205, paired wins 15/15
-zoned_timestamp: median candidate/baseline 0.9656, paired wins 15/15

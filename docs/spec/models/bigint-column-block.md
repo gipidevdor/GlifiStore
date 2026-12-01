@@ -188,6 +188,32 @@ combines both comparisons into the ordinal mask before applying validity.
 Paired native measurements cover the dense, nullable and sparse shapes.
 [Short block results](../../../engineering/evidence/native-review-iteration-local-2026-11-30/README.md)
 
+### Native seven-bit lane selection
+
+Status [I] implemented and locally exercised after prior review.
+
+The checked seven-bit partial-range state can use the existing split-byte
+NEON loader on an admitted little-endian macOS arm64 target. Admit only
+blocks with at least 64 rows. A native group contains 16 rows. The packed
+extent and the unsigned interval have already been checked. The range
+never includes a delta greater than the greatest present delta.
+
+| State and guard | Transition and outcome |
+| --- | --- |
+| `Checked`, admitted seven-bit partial-range request | Gather at most two contributing bytes per lane from each complete 14-byte group and discard the high bits. A group begins at a whole byte and at a 16-row boundary. |
+| `Selecting`, group or tail | Compare the unsigned lanes to the inclusive bounds and pack them into the four ordinal words. Check individual tail lanes within the same exact extent. |
+| `Selecting`, words complete | Apply the checked validity bitmap to the resulting words. Return exactly the matching present rows. |
+| `Checked`, native path unavailable or short extent | Use the existing grouped portable selection. |
+
+The last complete lane uses byte 13 of its group and its next gathered
+byte cannot contribute after the delta mask. Every tail access follows
+from the packed extent. Inputs remain borrowed and immutable and the
+selection has no allocation or failure transition. Verify exact masks
+with signed independent comparisons for dense and nullable inputs,
+unaligned extents and group boundaries. Activate the native branch only
+with paired Release benefit including short and ordinary-width controls.
+[Native results](../../../engineering/evidence/native-block-suffix-local-2026-12-01/README.md)
+
 ## Dense delta encoding and validation
 
 Status [I] implemented refinement of the existing dense mode. The scalar

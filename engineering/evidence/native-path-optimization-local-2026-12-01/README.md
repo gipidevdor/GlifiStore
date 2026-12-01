@@ -31,7 +31,7 @@ Parallel callbacks check every index, including partial final ranges.
 The callback probe measures the foundation scheduler and inexpensive
 callbacks, outside SQL. The CRC difference measures checksum preparation
 before file writes. COUNT keeps the original logical work charge.
-[Raw pairs](paired.csv) · [Medians](summary.csv)
+[Raw pairs](https://github.com/gipidevdor/GlifiStore/blob/86fe0f316a6b3726fe29f76c21ce71899ea038f6/engineering/evidence/native-path-optimization-local-2026-12-01/paired.csv) · [Medians](https://github.com/gipidevdor/GlifiStore/blob/86fe0f316a6b3726fe29f76c21ce71899ea038f6/engineering/evidence/native-path-optimization-local-2026-12-01/summary.csv)
 
 ## Focused frontend and catalog comparisons
 
@@ -40,8 +40,8 @@ time ratios of 0.725 for mixed SELECT, 0.576 for bulk INSERT and 0.634 for
 typed values. The quoted long-text and doubled-quote controls are near
 parity. Standalone scalar pairs cover DATE, clock times and zoned and
 civil timestamps. DATE retains its calibrated baseline path.
-[Parser observations](frontend-paired.csv) · [Parser summary](frontend-summary.txt)
-· [Scalar observations](scalar-fields-candidate.csv) · [Scalar summary](scalar-fields-summary.txt)
+[Parser observations](https://github.com/gipidevdor/GlifiStore/blob/86fe0f316a6b3726fe29f76c21ce71899ea038f6/engineering/evidence/native-path-optimization-local-2026-12-01/frontend-paired.csv) · [Parser summary](https://github.com/gipidevdor/GlifiStore/blob/86fe0f316a6b3726fe29f76c21ce71899ea038f6/engineering/evidence/native-path-optimization-local-2026-12-01/frontend-summary.txt)
+· [Scalar observations](https://github.com/gipidevdor/GlifiStore/blob/86fe0f316a6b3726fe29f76c21ce71899ea038f6/engineering/evidence/native-path-optimization-local-2026-12-01/scalar-fields-candidate.csv) · [Scalar summary](https://github.com/gipidevdor/GlifiStore/blob/86fe0f316a6b3726fe29f76c21ce71899ea038f6/engineering/evidence/native-path-optimization-local-2026-12-01/scalar-fields-summary.txt)
 
 Eleven alternating process pairs per catalog case use 60,000 keys split
 between base and delta. The versions agree on exact payload bytes and
@@ -50,7 +50,7 @@ process peak RSS change from 14,893,056 to 11,337,728 bytes. Ordered TEXT
 decode passes from 10.858 to 3.519 ms. Late DATE and TEXT inversions
 exercise fallback membership. The BIGINT count and decode medians remain
 within 1% in this probe.
-[Catalog observations](typed-catalog/typed-key-paired.csv) · [Catalog summary](typed-catalog/summary.txt)
+[Catalog observations](https://github.com/gipidevdor/GlifiStore/blob/86fe0f316a6b3726fe29f76c21ce71899ea038f6/engineering/evidence/native-path-optimization-local-2026-12-01/typed-catalog/typed-key-paired.csv) · [Catalog summary](https://github.com/gipidevdor/GlifiStore/blob/86fe0f316a6b3726fe29f76c21ce71899ea038f6/engineering/evidence/native-path-optimization-local-2026-12-01/typed-catalog/summary.txt)
 
 ## Verification
 

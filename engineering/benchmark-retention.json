@@ -4,36 +4,33 @@
   "ordering": "Newest accepted campaign publication first; directory modification times are not authoritative",
   "campaigns": [
     {
-      "evidence_id": "GFS-EVID-NATIVE-PATH-ITERATION-20261201",
-      "directory": "engineering/evidence/native-path-iteration-local-2026-12-01",
+      "evidence_id": "GFS-EVID-NATIVE-QUALITY-20261201",
+      "directory": "engineering/evidence/native-quality-local-2026-12-01",
       "accepted_source_manifest": "SOURCE_SHA256SUMS",
       "results": [
-        "execution/select-prefix-paired.csv",
-        "execution/select-prefix-summary.txt",
-        "frontend/prefix-paired.csv",
-        "frontend/summary.txt",
-        "named-zone-paired.csv",
-        "named-zone-summary.txt",
-        "storage/dense-catalog-paired.csv",
-        "storage/dense-catalog-summary.csv"
+        "execution/sql-refactor-paired.csv",
+        "execution/sql-refactor-summary.csv",
+        "storage/catalog-schema-paired.csv",
+        "storage/catalog-schema-summary.csv"
       ],
-      "accepted_source": "sha256:ea319efbe4f62878f6b562b352418a11c6ba2cfc097e5aaf405d651913a92536"
+      "accepted_source": "sha256:6e5f1c4de8eebfce146ccaef1602c62672ef7f2cef518343f2fa041d221e8429"
     },
     {
-      "evidence_id": "GFS-EVID-NATIVE-PATH-OPT-20261201",
-      "directory": "engineering/evidence/native-path-optimization-local-2026-12-01",
+      "evidence_id": "GFS-EVID-NATIVE-BLOCK-SUFFIX-20261201",
+      "directory": "engineering/evidence/native-block-suffix-local-2026-12-01",
       "accepted_source_manifest": "SOURCE_SHA256SUMS",
       "results": [
-        "frontend-paired.csv",
-        "frontend-summary.txt",
-        "paired.csv",
-        "scalar-fields-candidate.csv",
-        "scalar-fields-summary.txt",
-        "summary.csv",
-        "typed-catalog/summary.txt",
-        "typed-catalog/typed-key-paired.csv"
+        "execution/native-count-paired.csv",
+        "execution/native-count-summary.txt",
+        "frontend/sparse-escape-paired.csv",
+        "frontend/summary.txt",
+        "platform/column-paired.csv",
+        "platform/column-summary.csv",
+        "storage/value-delta-paired.csv",
+        "storage/value-delta-peak.csv",
+        "storage/value-delta-summary.csv"
       ],
-      "accepted_source": "sha256:c53c0013c2119056fd18df7c23fe390cebb856007eee41fd349bc44902bf38cf"
+      "accepted_source": "sha256:54283d61f46e96dbe6c93eb090259175b0b3b1f8cea5ff8913f41ea7279fe11a"
     }
   ]
 }

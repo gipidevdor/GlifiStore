@@ -186,3 +186,74 @@ Verify AST shape, parameter order and the full diagnostic triple against
 the previous parser, including contextual words, malformed aggregates and
 prefixes at recursion and node limits. Compare native complete parses on
 column, parameter, temporal and quoted controls.
+
+## Copying the prefix of an escaped token [I]
+
+Once the lexer admits a quoted token, the first interior delimiter splits
+the borrowed body into a leading run and the remaining escaped text. Each
+byte of the leading run maps to exactly one output byte unchanged. The
+parser can copy that run into the existing exactly sized owning string
+before applying its paired-delimiter decoding loop from the first interior
+delimiter. The original source scan and output extent calculation remain
+the guards for that copy. A zero-length run requires no bulk copy.
+
+The output allocation and caller-owned input do not overlap. The copy
+writes only before the decoded suffix, within the allocation's exact
+logical extent. The suffix retains its cursor progression and output
+bytes. Token admission, source offsets and diagnostic order do not change.
+Check both quote characters, an escape at the first interior byte,
+an escape after a long prefix, embedded NUL and absent escapes. Compare
+native complete-parse measurements on sparse and dense escape patterns
+and ordinary token controls before enabling this refinement. The native
+witness covers a 32,768-byte prefix before a final escape and checks that
+both literal and identifier ASTs preserve embedded bytes after parsing.
+
+## Proving a plain identifier unreserved [I]
+
+The identifier-admission transition has already received a nonempty plain word
+from the lexer and produced its owning ASCII-folded name. A constant table
+records the represented lengths of reserved words for each first ASCII byte.
+The table derives its 128 masks of 32 bits from the authoritative generated
+set during compilation.
+If the length fits the table and the corresponding bit is absent, exact
+membership is impossible. Otherwise use the existing reserved-word search and
+contextual exceptions. An out-of-range length always uses the existing search.
+
+The filter reads the admitted first byte and checks the length before any shift.
+It preserves the owned spelling, input cursor, contextual treatment and each
+diagnostic. Quoted identifiers retain their original admission path. The table
+has fixed immutable storage and does not change statement allocation.
+Refinement checks all generated reserved words and contextual exceptions, mixed
+case, underscores and long names against the previous parser. Native paired
+measurements compare complete parses on name-heavy and short mixed cases and
+keep positional, literal and quoted controls.
+
+## Bulk copying sparse escaped suffixes [I]
+
+The quoted-token transition owns its result and borrows the lexer-validated
+body synchronously. As before, a first interior delimiter splits a
+delimiter-free prefix from a suffix, and the total delimiter count gives the
+exact decoded allocation size. Define the sparse mode by a suffix with at most
+one delimiter byte per 64 encoded bytes. The dense mode retains the byte
+decoder, as does a short suffix. The existing no-escape transition is unchanged.
+
+After copying the prefix, the sparse decoder starts at the known first
+delimiter. Emit one delimiter for the admitted pair and advance past both
+encoded bytes. With more counted pairs, search the remaining bounded suffix
+for its next delimiter, copy the intervening source run, and return to the
+pair state. After the last counted pair, copy the remaining delimiter-free
+suffix and complete the owning string.
+
+The consumed source prefix always decodes to the written output prefix, and
+its extent minus the number of consumed pairs equals the number of output
+bytes. The lexer's pairing invariant admits each two-byte advance, including
+an escape at either end of the body. Source runs exclude every delimiter,
+range ends stay within the body, and borrowed input never overlaps the
+destination. The exact allocation and source prefix arithmetic remain bounded
+by the input limit. Resources, publication, exception propagation and checked
+diagnostics follow the surrounding quoted-token model.
+
+Verification compares exact AST and diagnostic outcomes on both delimiter
+kinds, multiple escape positions, dense and sparse runs, an empty trailing
+run and embedded NUL. Native measurements must include a long suffix after
+its first escape and paired ordinary, dense, short and late-escape controls.

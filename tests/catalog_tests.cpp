@@ -261,6 +261,15 @@ void golden_native_bigint_delta() {
         require(std::ranges::equal(restored.bigints_at(ordinal), appended.bigints_at(ordinal)),
                 "decoded native block retains every row, including its partially occupied tail");
     }
+    auto invalid_block = *multiblock_bytes;
+    const auto block_tag = first_tag + (DeltaRows::kRowsPerBlock * 2 + 1) * kCatalogBigintCellBytes;
+    invalid_block[block_tag] = std::byte{4};
+    invalid_block[block_tag + 1] = std::byte{2};
+    invalid_block[block_tag + kCatalogBigintCellBytes] = std::byte{0};
+    const auto bad_block_cell = decode_catalog(invalid_block);
+    require(!bad_block_cell && bad_block_cell.error().code == ErrorCode::corruption &&
+                bad_block_cell.error().message == "invalid persisted BOOLEAN",
+            "block reopen resumes precisely at the first malformed cell after its valid prefix");
 }
 
 void golden_temporal_decimal_catalog() {
@@ -552,6 +561,22 @@ void count_only_validation() {
     require(!oversized && oversized.error().code == ErrorCode::limit &&
                 oversized.error().message == "catalog snapshot exceeds 64 MiB limit",
             "count-only rejects one byte beyond the cap using shared input storage");
+
+    constexpr std::size_t native_rows = 64;
+    constexpr auto native_extent = table_bytes - (1 + 4) + native_rows * kCatalogBigintCellBytes;
+    static_assert(last_text_bytes > native_extent);
+    std::get<std::string>(last->columns[0][0]).resize(last_text_bytes - native_extent + 1);
+    Table native;
+    native.columns = {{"v", SqlType::bigint, false, false}};
+    native.delta = DeltaRows(DeltaRows::Format::bigints);
+    for (std::size_t ordinal = 0; ordinal < native_rows; ++ordinal) {
+        native.delta.append_bigints_row(1)[0] = static_cast<std::int64_t>(ordinal);
+    }
+    bounded.tables.emplace("t200", std::move(native));
+    const auto rejected_span = encode_catalog(bounded, kMaxSnapshotBytes);
+    require(!rejected_span && rejected_span.error().code == ErrorCode::limit &&
+                rejected_span.error().message == "catalog snapshot exceeds 64 MiB limit",
+            "native BIGINT emission retains the canonical rejection one byte over the cap");
 }
 
 glifistore::Result<glifistore::QueryResult> execute(glifistore::detail::CatalogState& state,
@@ -895,8 +920,16 @@ void typed_inline_row_record() {
     require_error(decode_row_record(malformed, columns), ErrorCode::corruption, "unknown cell tag rejected");
     malformed = encoded;
     malformed[malformed.size() - 2] = std::byte{2};
-    require_error(decode_row_record(malformed, columns), ErrorCode::corruption,
-                  "inline BOOLEAN must be canonical");
+    const auto bad_boolean = decode_row_record(malformed, columns);
+    require(!bad_boolean && bad_boolean.error().code == ErrorCode::corruption &&
+                bad_boolean.error().message == "invalid persisted BOOLEAN",
+            "inline BOOLEAN must be canonical");
+    auto invalid_columns = columns;
+    invalid_columns[3].max_length = 2;
+    const auto first_error = decode_row_record(malformed, invalid_columns);
+    require(!first_error && first_error.error().code == ErrorCode::corruption &&
+                first_error.error().message == "persisted text violates size limit",
+            "an earlier inline schema failure precedes a later malformed wire field");
     malformed = encoded;
     // The third cell begins after two nine-byte BIGINT cells.
     malformed[25] = std::byte{0xf0};
@@ -911,8 +944,6 @@ void typed_inline_row_record() {
     invalid_values.front() = false;
     require_error(encode_row_record(invalid_values, columns, bytes.size()), ErrorCode::corruption,
                   "the typed encoder rejects a mismatched value alternative");
-    auto invalid_columns = columns;
-    invalid_columns[3].max_length = 2;
     require_error(encode_row_record(values, invalid_columns, bytes.size()), ErrorCode::corruption,
                   "the typed encoder checks the declared TEXT size");
     require_error(decode_row_record(bytes, invalid_columns), ErrorCode::corruption,
@@ -1444,6 +1475,66 @@ void ordered_bigint_catalog_keys() {
     duplicate(late_disorder, 5, 5);
 }
 
+void blocked_value_catalog_reopen() {
+    using namespace glifistore;
+    using namespace glifistore::detail;
+
+    constexpr std::size_t row_count = 2 * DeltaRows::kRowsPerBlock + 1;
+    constexpr std::size_t duplicate_row = DeltaRows::kRowsPerBlock + 2;
+    constexpr std::size_t width = 2;
+    const auto key = [](std::size_t row) -> std::int64_t {
+        if (row == 0) {
+            return std::numeric_limits<std::int64_t>::min();
+        }
+        if (row + 1 == row_count) {
+            return std::numeric_limits<std::int64_t>::max();
+        }
+        if (row == DeltaRows::kRowsPerBlock) {
+            return static_cast<std::int64_t>(row + 1);
+        }
+        if (row == DeltaRows::kRowsPerBlock + 1) {
+            return static_cast<std::int64_t>(row - 1);
+        }
+        return static_cast<std::int64_t>(row);
+    };
+
+    for (std::size_t primary = 0; primary < width; ++primary) {
+        CatalogState state;
+        auto& table = state.tables["keyed"];
+        table.columns = {{"a", SqlType::bigint, primary == 0, false},
+                         {"b", SqlType::bigint, primary == 1, false}};
+        for (std::size_t row = 0; row < row_count; ++row) {
+            const auto cells = table.delta.append_empty_row(width);
+            cells[primary] = key(row);
+            cells[1 - primary] = -static_cast<std::int64_t>(row);
+        }
+        const auto bytes = take(encode_catalog(state));
+        const auto reopened = take(decode_catalog(bytes));
+        const auto& delta = reopened.tables.at("keyed").delta;
+        require(delta.size() == row_count && take(encode_catalog(reopened)) == bytes,
+                "reopen retains the Value representation and canonical bytes");
+        for (std::size_t row = 0; row < row_count; ++row) {
+            require(std::ranges::equal(delta[row], table.delta[row]),
+                    "reopen retains the first block, inversion and partial tail");
+        }
+        const auto row_begin = bytes.size() - (row_count - duplicate_row) * width * kCatalogBigintCellBytes;
+        const auto key_tag = row_begin + primary * kCatalogBigintCellBytes;
+        const auto value_tag = row_begin + (1 - primary) * kCatalogBigintCellBytes;
+        auto malformed = bytes;
+        require(core::write_le<std::uint64_t>(malformed, key_tag + kCatalogValueTagBytes,
+                                              std::bit_cast<std::uint64_t>(key(0)))
+                    .has_value(),
+                "write a duplicate of the first key after the inversion");
+        malformed[value_tag] = std::byte{4};
+        malformed[value_tag + kCatalogValueTagBytes] = std::byte{2};
+        const auto rejected = decode_catalog(malformed);
+        require(!rejected && rejected.error().code == ErrorCode::corruption &&
+                    rejected.error().message ==
+                        (primary == 0 ? "duplicate persisted PRIMARY KEY" : "invalid persisted BOOLEAN"),
+                "same-row competing failures follow cell order across a block boundary");
+    }
+}
+
 void shared_delta_row_blocks() {
     using namespace glifistore;
     using namespace glifistore::detail;
@@ -1614,6 +1705,7 @@ int main() {
         borrowed_text_catalog_keys();
         ordered_double_catalog_keys();
         ordered_bigint_catalog_keys();
+        blocked_value_catalog_reopen();
         shared_delta_row_blocks();
         shared_delta_directory_groups();
         wide_delta_row_blocks();

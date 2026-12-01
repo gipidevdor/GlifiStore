@@ -234,15 +234,21 @@ class DeltaRows {
     /// A private decoder fills this slot in schema order and discards the table on failure.
     /// Cell addresses stay valid across decoder appends while the table remains exclusively owned.
     [[nodiscard]] std::span<Value> append_empty_row(std::size_t width) {
-        assert(!stores_bigints());
-        auto& target = prepare_append(1, layout_for(width));
-        return target.writable_row<Value>(target.size++);
+        return append_decode_row<Value>(width);
     }
 
     [[nodiscard]] std::span<std::int64_t> append_bigints_row(std::size_t width) {
-        assert(stores_bigints());
-        auto& target = prepare_append(1, layout_for(width));
-        return target.writable_row<std::int64_t>(target.size++);
+        return append_decode_row<std::int64_t>(width);
+    }
+
+    /// A private decoder fills this tail and discards the table on failure.
+    [[nodiscard]] std::span<Value> append_empty_block(std::size_t remaining_rows, std::size_t width) {
+        return append_decode_block<Value>(remaining_rows, width);
+    }
+
+    [[nodiscard]] std::span<std::int64_t> append_bigints_block(std::size_t remaining_rows,
+                                                               std::size_t width) {
+        return append_decode_block<std::int64_t>(remaining_rows, width);
     }
 
     void clear() noexcept {
@@ -250,6 +256,23 @@ class DeltaRows {
     }
 
   private:
+    template <typename Cell> [[nodiscard]] std::span<Cell> append_decode_row(std::size_t width) {
+        assert((stores_bigints() == std::same_as<Cell, std::int64_t>));
+        auto& target = prepare_append(1, layout_for(width));
+        return target.writable_row<Cell>(target.size++);
+    }
+
+    template <typename Cell>
+    [[nodiscard]] std::span<Cell> append_decode_block(std::size_t remaining_rows, std::size_t width) {
+        assert((stores_bigints() == std::same_as<Cell, std::int64_t>) && remaining_rows != 0);
+        const auto layout = layout_for(width);
+        const auto rows = std::min(remaining_rows, layout.rows() - layout.slot(size()));
+        auto& target = prepare_append(rows, layout);
+        const auto cells = target.writable_block_tail<Cell>(target.size).first(rows * layout.width);
+        target.size += rows;
+        return cells;
+    }
+
     static constexpr std::size_t kBlocksPerGroup = 32;
     static constexpr std::size_t kGroupsPerSection = 8;
 

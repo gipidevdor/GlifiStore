@@ -1,0 +1,24 @@
+Native Apple M4 arm64, macOS 27.2.1 (26B131), SDK 27.2 and Apple Clang 21.0.0.
+The optimizer being measured is isolated to src/execution/executor.cpp. Both
+probe variants use the ordinary public Database API with one participant.
+
+Baseline revision: 86fe0f3
+Baseline executor SHA-256: 01daec08dce9488ba490f54cfd1b6360e41b36dfb874ce0539eb8c7a1c8f8e17
+Candidate executor SHA-256: 3609745b0e4330bc7f39dd4123e3e0fd8d0a7adff28b23b89599f7db80f91dcb
+
+Build both versions from a disposable checkout of 86fe0f3. Build the baseline
+first, then replace only src/execution/executor.cpp with the recorded candidate
+and rebuild with the same options. The policy requires clang-format 21.1.8 on
+PATH or specified in CLANG_FORMAT.
+
+  cmake --preset release -G Ninja -DBUILD_TESTING=OFF
+  cmake --build build --parallel 3 --target glifistore_engine
+  xcrun clang++ -std=c++23 -O3 -DNDEBUG -Iinclude     -Wall -Wextra -Wpedantic -Werror -Wconversion -Wshadow -Wold-style-cast -Werror=unused-result     PROBE build/libglifistore_engine.a build/libglifistore_grammar.a     build/libglifistore_storage.a build/libglifistore_foundation.a -framework CoreFoundation -o OUTPUT
+
+Use memory-point-read-probe.cpp for PROBE and keep the two binaries as
+SCRATCH/controls/probe and SCRATCH/candidate/probe. Run:
+  python3 run-memory-point-read.py SCRATCH
+Each fixture checks its projected labels, exact rows and digest. The driver
+alternates process order over nine pairs. The summary records median original
+and candidate per-query nanoseconds, median paired time ratio and paired wins.
+The Release engine regression ran in the same native candidate environment.

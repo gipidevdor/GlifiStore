@@ -48,6 +48,7 @@ if future type changes violate the invariant.
 Actual encoded fields continue to have individual cursor checks. The lower bound
 can include bytes from a later table, so this check does not prove that the current
 table is complete or establish a total allocator budget.
+
 **FE-BOUND-3.** Text transfers copy the same character bytes in order, including
 embedded NUL and high-bit bytes. The decoder returns independent owning strings.
 The name-uniqueness views never outlive their referents. Integer field encoding
@@ -84,3 +85,71 @@ Compare re-encoded bytes and all integer cells on a multi-block fixture.
 Use signed endpoints and malformed tags with later failures to witness
 the same check order. Full catalog row-bound checks still precede row
 allocation.
+
+## Native BIGINT block reopen
+
+An admitted native delta of at least 64 rows can fill one private
+block tail at a time. Its schema has only non-nullable unkeyed BIGINT
+columns. Each iteration borrows the occupied tail of the block prepared
+for the next row, clipped by the remaining logical row count. The
+decoder's catalog owner is private throughout this operation.
+
+At the start of a block, divide the remaining byte extent by the native
+cell width to check that the destination cell count fits. Within that
+bounded span, check each tag in row and column order and decode its
+payload with the existing explicit little-endian representation. The
+reader advances by the extent of the valid prefix. An unexpected tag
+stops that prefix before the mismatched cell. An insufficient byte
+extent admits an empty prefix. In both cases the ordinary native cell
+reader resumes at the same cursor and column and retains its exact
+malformed-value, truncation or schema diagnostic.
+
+The prepared tail contains at least one complete row and has the same
+bounded block capacity as ordinary append. The prior row and cell
+admission bounds every block and product. Every source access follows
+the division guard, and the block path stops at the first unadmitted
+tag before reading its payload. The variant and short native routes
+retain their usual traversal. Rejected private rows and block owners
+are discarded without publication. A successful decode yields the same
+logical rows and re-encodes to the same canonical bytes.
+
+Compare Release reopen for narrow and wide native deltas, with a tiny
+native fixture and a nullable fixture as controls. Check the first
+malformed cell after a valid prefix crossing a block boundary, with a
+later invalid cell present. Resource and storage recovery contracts
+remain in FE-CODEC.
+
+## Value delta block reopen
+
+An admitted Value delta with at least 64 rows can fill the occupied tail
+of one block at a time. Block geometry determines the number of complete
+rows in the prepared tail. A wide row can occupy its own block. The
+prepared cells belong to the private candidate, remain live across later
+block appends, and contain no committed rows before their individual
+decodes. Short deltas keep the ordinary one-row preparation.
+
+Each row within the tail applies the existing row-major cell transitions.
+A schema of non-nullable BIGINT columns can take the direct BIGINT
+transition when its Value representation is required for key ownership.
+The direct BIGINT route and the fixed-point layout check share the same
+schema predicate. A fixed-point layout also requires its existing storage
+mode, key ordering and segment guards.
+A complete BIGINT tag and eight-byte extent admit every bit pattern of
+the payload. Any other input follows the existing value and schema checks
+from the same cursor. Other Value schemas follow the ordinary typed
+reader for every cell.
+
+When a decoded cell is a primary key, validate its membership before
+reading the next cell, including within the same row. The key prefix
+contains exactly the previously admitted keys in physical order. On
+inversion the existing membership replay visits that prefix, including
+any earlier base rows. It never consults reserved tail cells. These
+invariants preserve key references, duplicate detection, and the first
+applicable malformed-value, truncation and schema diagnostics. A failed
+allocation or check rejects the candidate without publication.
+
+Check exact row order and bytes for nullable and keyed deltas, including
+a partial final block. A malformed cell following an earlier duplicate
+must yield the duplicate diagnostic. A malformed cell before a later
+duplicate must yield its own diagnostic. Compare Release timings with
+short and unrelated native delta controls.

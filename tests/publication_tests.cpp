@@ -88,14 +88,10 @@ struct ImmutablePublicationTestAccess {
     }
 
     template <typename T, std::size_t Readers, std::size_t Attempts>
-    static bool validates(ImmutablePublication<T, Readers, Attempts>& owner, const void* candidate) noexcept {
-        return candidate == owner.published_.load(std::memory_order_seq_cst);
-    }
-
-    template <typename T, std::size_t Readers, std::size_t Attempts>
-    static std::shared_ptr<const T> copy_protected(ImmutablePublication<T, Readers, Attempts>& owner,
-                                                   std::size_t index) {
-        return owner.hazards_[index].pointer.load(std::memory_order_seq_cst)->value;
+    static auto validate_candidate(ImmutablePublication<T, Readers, Attempts>& owner,
+                                   const void* candidate) noexcept {
+        auto* const current = load_candidate(owner);
+        return candidate == current ? current : nullptr;
     }
 
     template <typename T, std::size_t Readers, std::size_t Attempts>
@@ -104,7 +100,7 @@ struct ImmutablePublicationTestAccess {
         auto guard = claim(owner, index);
         auto* const current = load_candidate(owner);
         store_candidate(owner, index, current);
-        if (!current || !validates(owner, current)) {
+        if (!validate_candidate(owner, current)) {
             throw std::runtime_error("test hazard could not validate its generation");
         }
         return guard;
@@ -232,7 +228,10 @@ void controlled_acquisition(ReaderPause pause) {
             if (pause != ReaderPause::before_hazard) {
                 Access::store_candidate(publication, 0, candidate);
             }
-            if (pause == ReaderPause::before_copy && !Access::validates(publication, candidate)) {
+            auto* target = pause == ReaderPause::before_copy
+                               ? Access::validate_candidate(publication, candidate)
+                               : nullptr;
+            if (pause == ReaderPause::before_copy && !target) {
                 failed.store(true, std::memory_order_relaxed);
                 gate.cancel();
                 return;
@@ -244,11 +243,12 @@ void controlled_acquisition(ReaderPause pause) {
                 // Only store/compare the old address; never dereference an unvalidated candidate.
                 Access::store_candidate(publication, 0, candidate);
             }
-            const bool accepted =
-                pause == ReaderPause::before_copy || Access::validates(publication, candidate);
-            validated.store(accepted, std::memory_order_relaxed);
-            if (accepted) {
-                copied = Access::copy_protected(publication, 0);
+            if (pause != ReaderPause::before_copy) {
+                target = Access::validate_candidate(publication, candidate);
+            }
+            validated.store(target != nullptr, std::memory_order_relaxed);
+            if (target) {
+                copied = target->value;
             }
             if (!gate.advance(2, 3) || !gate.wait_for(4)) {
                 return;

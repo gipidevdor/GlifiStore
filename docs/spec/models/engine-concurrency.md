@@ -291,6 +291,16 @@ still requires the same sequentially consistent scan, including after every
 exchange that retires a previous node. Verification exercises empty collection
 before exchange and protected retired nodes during successive publications.
 
+For a nonempty retirement set, the publisher can compact the same observations
+into an initialized prefix containing only non-null hazard pointers. A retired
+node has a non-null address, so equality against this prefix is equivalent to
+equality against all observed pointers. The scan still reads every slot once in
+the original sequentially consistent order, before releasing any retired owner.
+The prefix is local to one collection and holds at most `R` pointers. Duplicate
+observations may remain. Retained owners keep their order and the reclaim loop
+destroys unprotected owners in the original order. Compare untaken, sparse,
+and saturated hazard slots before selecting this refinement.
+
 An acquisition has transient control states
 `Claiming -> Protecting -> Validating -> Copying -> Releasing`, with bounded retry
 edges from failed validation to `Protecting`:
@@ -298,8 +308,9 @@ edges from failed validation to `Protecting`:
 1. Scan at most `R` claim flags with strong compare/exchange; no claim gives `busy`.
 2. Load candidate `P`, store it into the claimed hazard pointer, then reload `P`.
 3. A mismatch retries at most `A` validations; exhaustion gives `busy`.
-4. A validated null candidate gives `closed`.
-5. A validated non-null candidate permits copying its shared value owner.
+4. A null validating load after a matching comparison gives `closed`.
+5. A matching non-null validating load permits copying the shared value owner
+   through the pointer from that load.
 6. On every claimed-slot exit, clear its hazard then release its claim.
 
 All publication, hazard and claim operations are sequentially consistent.
@@ -309,6 +320,16 @@ node is not dereferenced until protection is validated. **PUB-INV-2:** copying t
 shared owner completes before the hazard is cleared. **PUB-INV-3:** reclaim a
 retired node only when the collection scan finds no protecting slot. **PUB-INV-4:**
 snapshot-value ownership can outlive both its node and publication object.
+
+Address equality can also occur after an unprotected candidate has been
+reclaimed and its address reused by a later published allocation. The slot
+then protects the allocation observed by the validating load. The first
+load supplies the address used for protection and comparison. Only the
+validating load supplies the pointer for copying the value. This follows
+the storage duration of the validated allocation and preserves the same
+observation point, atomic accesses and retry bounds. Use of an earlier
+pointer as an address relies on the admitted Apple pointer representation.
+[C++23 draft on storage duration](https://timsong-cpp.github.io/cppwp/n4950/basic.stc.general#4)
 
 The generic value/deleter lifetime contract must also permit nonthrowing shared
 ownership cleanup. Reclamation can execute that cleanup inside `publish noexcept`;

@@ -413,6 +413,18 @@ BigintBlockSelection BigintColumnBlockView::select_inclusive(std::int64_t lower,
     }
     std::size_t row = 0;
     if (width_ == 7) {
+        constexpr std::size_t kSevenBitNativeRows = 64;
+        if (rows_ >= kSevenBitNativeRows) {
+            auto selected =
+                select_split_byte_deltas(deltas_, rows_, width_, static_cast<std::uint8_t>(lower_delta),
+                                         static_cast<std::uint8_t>(std::min(upper_delta, greatest_delta_)));
+            if (selected) {
+                for (std::size_t byte = 0; byte < validity_.size(); byte += sizeof(std::uint64_t)) {
+                    (*selected)[byte / sizeof(std::uint64_t)] &= read_word_prefix(validity_.subspan(byte));
+                }
+                return *selected;
+            }
+        }
         const auto lower_lanes = lower_delta * kByteLaneOnes;
         const auto upper_lanes = std::min(upper_delta, std::uint64_t{127}) * kByteLaneOnes;
         for (; rows_ - row >= kSevenBitGroupRows; row += kSevenBitGroupRows) {

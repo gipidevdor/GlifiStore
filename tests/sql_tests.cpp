@@ -700,6 +700,22 @@ void test_doubled_delimiter_unescaping() {
         require(std::get<std::string>(cell->literal) == expected,
                 "dense and sparse delimiter pairs preserve every unescaped byte");
     }
+
+    std::string prefix(32'768, '\x7f');
+    prefix[15] = '\0';
+    prefix.back() = static_cast<char>(0xff);
+    const auto literal = parse("INSERT INTO bytes VALUES ('" + prefix + "''')");
+    const auto& cell = std::get<glifistore::sql::Insert>(literal).rows.front().front();
+    require(std::get<std::string>(cell->literal) == prefix + '\'',
+            "a long literal prefix and final doubled delimiter preserve opaque bytes");
+    const auto select = parse("SELECT \"" + prefix + "\"\"\" FROM bytes");
+    const auto& projection = std::get<glifistore::sql::Select>(select).projections.front();
+    require(projection->name == prefix + '"',
+            "the quoted identifier owns its copied prefix and final doubled delimiter");
+    const auto sparse = parse("SELECT \"\"\"" + prefix + "\"\"\" FROM bytes");
+    const auto& sparse_projection = std::get<glifistore::sql::Select>(sparse).projections.front();
+    require(sparse_projection->name == '"' + prefix + '"',
+            "sparse doubled delimiters preserve the complete quoted identifier");
 }
 
 void test_generated_parser() {

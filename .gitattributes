@@ -36,6 +36,11 @@ engineering/evidence/page-wal-v2-local-2026-11-29/coverage/coverage-*.txt -white
 engineering/evidence/page-wal-v2-local-2026-11-29/coverage/environment.log -whitespace
 engineering/evidence/page-wal-v2-local-2026-11-29/tested-source.patch -whitespace
 engineering/evidence/page-wal-v2-local-2026-11-29/fuzz-corpus/** -text -diff
+engineering/evidence/native-block-suffix-local-2026-12-01/**/*.patch -whitespace
+engineering/evidence/native-block-suffix-local-2026-12-01/platform/*.csv -text whitespace=blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol
+engineering/evidence/native-filtered-reopen-local-2026-12-01/**/*.patch -whitespace
+engineering/evidence/native-quality-local-2026-12-01/**/*.patch -whitespace
+engineering/evidence/native-quality-local-2026-12-01/coverage-environment.log -whitespace
 
 # Product presentation and editable design deliverables.
 site/** linguist-documentation

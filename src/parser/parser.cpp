@@ -10,6 +10,7 @@
 #include <cmath>
 #include <concepts>
 #include <cstdint>
+#include <cstring>
 #include <limits>
 #include <string>
 #include <string_view>
@@ -27,6 +28,16 @@ constexpr std::array<std::string_view, 32> kContextualKeywords{
     "desc",    "nulls", "last",    "date",   "timestamp", "without", "time",     "zone",
     "decimal", "dec",   "numeric", "cast",   "precision", "with",    "interval", "year",
     "month",   "day",   "hour",    "minute", "second",    "to",      "round",    "at"};
+constexpr auto kKeywordLengthsByInitial = [] {
+    std::array<std::uint32_t, 128> masks{};
+    for (const auto word : generated::reserved_keywords) {
+        const auto initial = static_cast<unsigned char>(word.front());
+        if (initial < masks.size() && word.size() < std::numeric_limits<std::uint32_t>::digits) {
+            masks[initial] |= std::uint32_t{1} << word.size();
+        }
+    }
+    return masks;
+}();
 constexpr std::size_t kMaxExpressionDepth = 128;
 constexpr std::uint8_t kMaxDecimalPrecision = 18;
 
@@ -65,10 +76,38 @@ std::string lower(std::string_view value) {
     return result;
 }
 
+bool could_be_reserved(std::string_view name) noexcept {
+    // The lexer admits a nonempty ASCII word on this path.
+    return name.size() >= std::numeric_limits<std::uint32_t>::digits ||
+           (kKeywordLengthsByInitial[static_cast<unsigned char>(name.front())] &
+            (std::uint32_t{1} << name.size())) != 0;
+}
+
 bool is_minimum_bigint_magnitude(std::string_view number) noexcept {
     constexpr std::string_view kMagnitude = "9223372036854775808";
     // A numeric token may carry extra leading zeroes, but no other prefix or suffix.
     return number.ends_with(kMagnitude) && number.find_first_not_of('0') == number.size() - kMagnitude.size();
+}
+
+std::size_t copy_sparse_escaped_suffix(char* output, std::string_view suffix, char quote,
+                                       std::size_t pairs) noexcept {
+    std::size_t written = 0;
+    for (std::size_t pair = 1; pair < pairs; ++pair) {
+        output[written++] = quote;
+        suffix.remove_prefix(2);
+        const auto run = suffix.find(quote);
+        if (run != 0) {
+            std::memcpy(output + written, suffix.data(), run);
+            written += run;
+            suffix.remove_prefix(run);
+        }
+    }
+    output[written++] = quote;
+    suffix.remove_prefix(2);
+    if (!suffix.empty()) {
+        std::memcpy(output + written, suffix.data(), suffix.size());
+    }
+    return written + suffix.size();
 }
 
 std::string unquote(std::string_view input) {
@@ -79,18 +118,27 @@ std::string unquote(std::string_view input) {
         return std::string(body);
     }
     // The lexer only returns a complete quoted token when interior delimiters are paired.
-    const auto delimiters = static_cast<std::size_t>(std::ranges::count(body.substr(first_quote), quote));
+    const auto suffix = body.substr(first_quote);
+    const auto pairs = static_cast<std::size_t>(std::ranges::count(suffix, quote)) / 2;
     std::string result;
-    result.resize_and_overwrite(body.size() - delimiters / 2,
-                                [body, quote](char* output, std::size_t) noexcept {
-                                    std::size_t written = 0;
-                                    for (std::size_t index = 0; index < body.size();) {
-                                        const char byte = body[index];
-                                        output[written++] = byte;
-                                        index += 1 + static_cast<std::size_t>(byte == quote);
-                                    }
-                                    return written;
-                                });
+    result.resize_and_overwrite(body.size() - pairs, [body, quote, first_quote, pairs](char* output,
+                                                                                       std::size_t) noexcept {
+        if (first_quote != 0) {
+            std::memcpy(output, body.data(), first_quote);
+        }
+        constexpr std::size_t kMinimumBytesPerSparsePair = 128;
+        if (pairs <= (body.size() - first_quote) / kMinimumBytesPerSparsePair) {
+            return first_quote +
+                   copy_sparse_escaped_suffix(output + first_quote, body.substr(first_quote), quote, pairs);
+        }
+        std::size_t written = first_quote;
+        for (std::size_t index = first_quote; index < body.size();) {
+            const char byte = body[index];
+            output[written++] = byte;
+            index += 1 + static_cast<std::size_t>(byte == quote);
+        }
+        return written;
+    });
     return result;
 }
 
@@ -169,7 +217,7 @@ class Parser {
             fail("expected identifier");
         }
         auto name = lower(current().text);
-        if (generated::is_reserved_keyword(name) &&
+        if (could_be_reserved(name) && generated::is_reserved_keyword(name) &&
             std::ranges::find(kContextualKeywords, name) == kContextualKeywords.end()) {
             fail("expected identifier");
         }

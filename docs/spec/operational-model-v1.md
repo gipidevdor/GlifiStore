@@ -121,6 +121,7 @@ source line, allocation failure or memory-model interleaving has been verified.
 | Fixed-width SQL point batches | [Point batches](models/fixed-width-point-batches.md); `src/core/database.cpp` |
 | In-memory primary-key lookup and ordinal ownership | [Memory primary-key lookup](models/memory-primary-key-lookup.md) · `src/core/memory_primary_key.cpp`, `src/catalog/catalog_codec.cpp` |
 | In-memory SQL point UPDATE binding, work and preparation | [Memory point UPDATE](models/memory-point-update.md) · `src/execution/executor.cpp` |
+| In-memory primary-key reads and filtered counts | [Memory point SELECT](models/memory-point-select.md) · `src/execution/executor.cpp` |
 | In-memory point staging, extent rebase and publication | [Memory point transactions](models/memory-point-update-transactions.md) · [ADR 0033](../adr/0033-memory-primary-key-update.md) · `src/core/database.cpp` |
 | Cached v2 page access, same-extent updates and point lookup | [Page commit model](models/same-extent-page-commit.md) |
 | Independent pager | [Storage/foundation](models/storage-foundation.md); `src/storage/pager/page_file.cpp` |

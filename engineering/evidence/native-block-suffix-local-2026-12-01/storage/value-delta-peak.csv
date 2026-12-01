@@ -1,0 +1,15 @@
+pair,variant,maximum_resident_bytes
+1,baseline,65830912
+1,candidate,65847296
+2,candidate,65847296
+2,baseline,65830912
+3,baseline,65814528
+3,candidate,65814528
+4,candidate,65830912
+4,baseline,65830912
+5,baseline,65798144
+5,candidate,65830912
+6,candidate,65830912
+6,baseline,65830912
+7,baseline,65814528
+7,candidate,65830912

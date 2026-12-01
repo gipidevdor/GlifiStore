@@ -1164,6 +1164,60 @@ void dense_memory_primary_keys() {
             "a sequence spanning the signed domain requires ordered search");
 }
 
+void memory_primary_key_reads() {
+    using namespace glifistore;
+    auto db = take(Database::open(":memory:"));
+    take(db.execute("CREATE TABLE point_reads (id BIGINT PRIMARY KEY, score BIGINT)"));
+    take(db.execute("INSERT INTO point_reads VALUES (40, 4), (10, 1), (30, 3), (20, 2)"));
+    const std::array hit{Value{std::int64_t{30}}};
+    const std::array miss{Value{std::int64_t{50}}};
+    const std::array null_key{Value{}};
+    const auto value = take(db.query("SELECT score * 2 AS doubled FROM point_reads WHERE ? = id "
+                                     "FETCH FIRST ROW ONLY",
+                                     hit));
+    require(value.columns == std::vector<std::string>{"doubled"} && value.rows.size() == 1 &&
+                value.rows.front().values == std::vector<Value>{std::int64_t{6}},
+            "point lookup preserves the physical row and projected expression");
+    const auto invalid = db.query("SELECT 1 / 0 FROM point_reads WHERE id = ?", hit);
+    require(!invalid && invalid.error().message == "invalid BIGINT division" &&
+                take(db.query("SELECT 1 / 0 FROM point_reads WHERE id = ?", miss)).rows.empty() &&
+                take(db.query("SELECT 1 / 0 FROM point_reads WHERE id = ?", null_key)).rows.empty() &&
+                take(db.query("SELECT 1 / 0 FROM point_reads WHERE id = ? OFFSET 1 ROWS", hit)).rows.empty(),
+            "only a projected hit evaluates a fallible expression");
+    const auto bad_name =
+        db.query("SELECT absent FROM point_reads WHERE id = ? FETCH FIRST 0 ROWS ONLY", hit);
+    const auto unbound = db.query("SELECT score FROM point_reads WHERE id = ? FETCH FIRST 0 ROWS ONLY");
+    const std::array excess{hit.front(), hit.front()};
+    const auto extra = db.query("SELECT score FROM point_reads WHERE id = ? FETCH FIRST 0 ROWS ONLY", excess);
+    require(!bad_name && bad_name.error().message == "unknown column: absent" && !unbound &&
+                unbound.error().message == "missing SQL parameter" && !extra &&
+                extra.error().message == "SQL parameter count mismatch",
+            "zero-point FETCH retains binding and parameter diagnostics");
+    constexpr auto count = "SELECT COUNT(*) AS matches FROM point_reads WHERE id = ? ORDER BY matches";
+    require(take(db.query(count, hit)).rows.front().values == std::vector<Value>{std::int64_t{1}} &&
+                take(db.query(count, miss)).rows.front().values == std::vector<Value>{std::int64_t{0}} &&
+                take(db.query(count, null_key)).rows.front().values == std::vector<Value>{std::int64_t{0}},
+            "filtered COUNT(*) preserves one result for a hit, miss and NULL");
+
+    take(db.execute("CREATE TABLE decimals_at_points (id DECIMAL(8,2) PRIMARY KEY, score BIGINT)"));
+    take(db.execute("INSERT INTO decimals_at_points VALUES (2, 8), (1, 5)"));
+    const std::array decimal_key{Value{take(Decimal::parse("1.000"))}};
+    require(take(db.query("SELECT score FROM decimals_at_points WHERE id = ?", decimal_key))
+                        .rows.front()
+                        .values == std::vector<Value>{std::int64_t{5}} &&
+                take(db.query("SELECT COUNT(*) FROM decimals_at_points WHERE ? = id", decimal_key))
+                        .rows.front()
+                        .values == std::vector<Value>{std::int64_t{1}},
+            "point equality and count preserve decimal identity across scales");
+    require(take(db.query("SELECT COUNT(id) FROM decimals_at_points WHERE ? = id", decimal_key))
+                        .rows.front()
+                        .values == std::vector<Value>{std::int64_t{1}} &&
+                take(db.query("SELECT COUNT(id) FROM decimals_at_points WHERE id = ?", null_key))
+                        .rows.front()
+                        .values == std::vector<Value>{std::int64_t{0}},
+            "a non-null decimal key count keeps point cardinality for a hit and NULL");
+}
+
 void memory_point_extent_rebase() {
     using namespace glifistore;
     const std::string larger(8192, 'g');
@@ -1455,9 +1509,14 @@ void filtered_bigint_count() {
                 take(db.query(prefix + std::string(clause) + " ORDER BY matches", parameters));
             const auto reference =
                 take(db.query(prefix + "(" + std::string(clause) + ") OR FALSE", parameters));
+            const auto present = take(db.query("SELECT COUNT(k) AS matches FROM candidates WHERE " +
+                                                   std::string(clause) + " ORDER BY matches",
+                                               parameters));
             require(ordinary.rows.size() == 1 && reference.rows.size() == 1 &&
                         ordinary.rows.front().values == std::vector<Value>{expected} &&
-                        ordinary.rows.front().values == reference.rows.front().values,
+                        ordinary.rows.front().values == reference.rows.front().values &&
+                        present.columns == ordinary.columns && present.rows.size() == 1 &&
+                        present.rows.front().values == ordinary.rows.front().values,
                     clause);
             const auto projected_prefix = "SELECT k, n FROM candidates WHERE ";
             const auto direct = take(db.query(projected_prefix + std::string(clause), parameters));
@@ -1477,6 +1536,10 @@ void filtered_bigint_count() {
         require(take(db.query(prefix + "n > 0 OFFSET 1 ROW")).rows.empty() &&
                     take(db.query(prefix + "n > 0 FETCH FIRST 0 ROWS ONLY")).rows.empty(),
                 "the optimized aggregate still applies the existing row window");
+        require(take(db.query("SELECT COUNT(n) FROM candidates WHERE n IS NULL")).rows.front().values ==
+                        std::vector<Value>{std::int64_t{0}} &&
+                    take(db.query("SELECT COUNT(k) FROM candidates WHERE n >= 0 OFFSET 1 ROW")).rows.empty(),
+                "nullable operands and the existing window retain their semantics");
         const auto incompatible = db.query(prefix + "n = 'text' FETCH FIRST 0 ROWS ONLY");
         require(!incompatible &&
                     incompatible.error().message == "comparison requires compatible operand types",
@@ -1487,7 +1550,7 @@ void filtered_bigint_count() {
         auto db = take(Database::open(":memory:", DatabaseOptions{.max_workers = 2,
                                                                   .enable_parallel_queries = workers,
                                                                   .enable_parallel_select_scans = false}));
-        take(db.execute("CREATE TABLE candidates (k BIGINT, n BIGINT) STORAGE HYBRID"));
+        take(db.execute("CREATE TABLE candidates (k BIGINT NOT NULL, n BIGINT) STORAGE HYBRID"));
         const auto empty = take(db.query("SELECT COUNT(*) FROM candidates WHERE n >= 0"));
         require(empty.rows.front().values == std::vector<Value>{std::int64_t{0}},
                 "a filtered count over empty input still yields one zero");
@@ -1501,6 +1564,66 @@ void filtered_bigint_count() {
         success(db.consolidate());
         take(db.execute("INSERT INTO candidates VALUES (2, 9223372036854775807), (2, 0), (2, NULL)"));
         verify(db);
+    }
+}
+
+void dense_native_bigint_filtered_count() {
+    using namespace glifistore;
+    for (const std::size_t participants : {1U, 2U}) {
+        DatabaseOptions options{.max_workers = participants};
+        options.parallel_thresholds.select_scan_min_rows = 5;
+        auto db = take(Database::open(":memory:", options));
+        take(db.execute("CREATE TABLE single_key (n BIGINT NOT NULL) STORAGE ROW"));
+        take(db.execute("CREATE TABLE paired_keys (other BIGINT NOT NULL, n BIGINT NOT NULL) STORAGE ROW"));
+        std::string first = "INSERT INTO single_key VALUES ";
+        std::string second = "INSERT INTO paired_keys VALUES ";
+        for (std::int64_t row = 0; row < 131; ++row) {
+            if (row != 0) {
+                first += ", ";
+                second += ", ";
+            }
+            const auto key = row == 63   ? std::numeric_limits<std::int64_t>::min()
+                             : row == 64 ? std::numeric_limits<std::int64_t>::max()
+                                         : row % 7 - 3;
+            first += "(" + std::to_string(key) + ")";
+            second += "(" + std::to_string(row) + ", " + std::to_string(key) + ")";
+        }
+        take(db.execute(first));
+        take(db.execute(second));
+        constexpr std::array<std::pair<std::string_view, std::int64_t>, 10> predicates{{
+            {"n = ?", 19},
+            {"n <> ?", 112},
+            {"n < ?", 56},
+            {"? >= n", 75},
+            {"? < n", 56},
+            {"n >= ?", 75},
+            {"n = -9223372036854775808", 1},
+            {"n = 9223372036854775807", 1},
+            {"n IS NULL", 0},
+            {"n IS NOT NULL", 131},
+        }};
+        const std::array<Value, 1> zero{std::int64_t{0}};
+        for (const auto* table : {"single_key", "paired_keys"}) {
+            for (const auto* expression : {"COUNT(*)", "COUNT(n)"}) {
+                const auto prefix =
+                    std::string("SELECT ") + expression + " AS matches FROM " + table + " WHERE ";
+                for (const auto& [clause, expected] : predicates) {
+                    const auto parameters =
+                        clause.contains('?') ? std::span<const Value>{zero} : std::span<const Value>{};
+                    const auto result = take(db.query(prefix + std::string(clause), parameters));
+                    const auto reference =
+                        take(db.query(prefix + "(" + std::string(clause) + ") OR FALSE", parameters));
+                    require(result.rows.size() == 1 && reference.rows.size() == 1 &&
+                                result.rows.front().values == std::vector<Value>{expected} &&
+                                result.rows.front().values == reference.rows.front().values,
+                            clause);
+                }
+                const std::array<Value, 1> null{std::monostate{}};
+                const auto unknown = take(db.query(prefix + "n >= ?", std::span<const Value>{null}));
+                require(unknown.rows.front().values == std::vector<Value>{std::int64_t{0}},
+                        "a nullable comparison parameter matches no native BIGINT rows");
+            }
+        }
     }
 }
 
@@ -2339,12 +2462,14 @@ int main() {
         borrowed_expression_operands();
         memory_primary_key_updates();
         dense_memory_primary_keys();
+        memory_primary_key_reads();
         memory_point_extent_rebase();
         contiguous_column_count_budget({.enable_parallel_select_scans = false});
         parallel_consolidation();
         column_statistics_pruning(scratch);
         pruned_where_work_budget();
         filtered_bigint_count();
+        dense_native_bigint_filtered_count();
         parallel_select_counts();
         parallel_select_outputs();
         filtered_bigint_select_windows();

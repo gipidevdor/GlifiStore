@@ -85,3 +85,29 @@ same canonical fields. There is no new owner, allocation or publication.
 Refinement witnesses compare byte extents and exact payloads for a
 multi-block native delta and use the existing incompatible-schema and
 snapshot-cap witnesses.
+
+## Contiguous emission of admitted native cells
+
+The encoder may account for one occupied native span at a time. The
+directory borrow stays immutable throughout the call. For a span of
+`n` admitted cells, check the exact `9 * n` extent against the
+remaining output budget before growing the owning vector. The
+previously admitted catalog cell total bounds this multiplication.
+The empty or short span can use the existing scalar writer.
+
+| From / event | Guard, action and outcome | Successor |
+| --- | --- | --- |
+| `Emit`, select native span | Borrow only occupied cells after checking the row width. Check the byte extent before vector growth. | `WriteSpan` or `Rejected` |
+| `WriteSpan`, write admitted cells | Grow the private vector by the exact admitted extent. For each cell, write its tag, then explicitly encode the eight unsigned payload bits in little-endian byte order. Increment the write cursor by nine bytes. | `Visit` |
+| `WriteSpan`, allocation failure | Unwind the private encoder under the existing allocation contract. Partial output never transfers to persistence or publication. | `Rejected` |
+
+Within the native span all cell bits are valid, so the sole checked
+rejection is the original byte cap. Checking that cap at span entry
+leaves its code and diagnostic ahead of any later field rejection.
+No view of the output is borrowed across growth. The logical size
+advances by the same count and admission emits the same tagged bytes
+in the same order. No native object representation becomes a wire
+field. Existing count-only, mixed-cell and decode traversal remain
+the reference guards. Refinement witnesses include signed extrema,
+partial block tails, exact wire comparison and the original size
+error on a native span that crosses the byte cap.

@@ -21,7 +21,7 @@ namespace glifistore::storage::detail {
 
 inline constexpr std::size_t kSplitDeltaVectorRows = 16;
 
-// Exact packed extent of 16 to 256 deltas of width 3, 5 or 6. The inclusive
+// Exact packed extent of 16 to 256 deltas of width 3, 5, 6 or 7. The inclusive
 // bounds are ordered and representable at the checked width.
 [[nodiscard]] std::optional<BigintBlockSelection> select_split_byte_deltas(std::span<const std::byte> bytes,
                                                                            std::size_t rows, unsigned width,

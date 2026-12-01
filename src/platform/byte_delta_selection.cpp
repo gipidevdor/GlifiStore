@@ -164,7 +164,7 @@ consteval SplitByteLanes split_byte_lanes(unsigned width) noexcept {
 }
 
 template <unsigned Width>
-    requires(Width == 3 || Width == 5 || Width == 6)
+    requires(Width == 3 || Width == 5 || Width == 6 || Width == 7)
 [[nodiscard]] BigintBlockSelection select_split_words(std::span<const std::byte> bytes, std::size_t rows,
                                                       std::uint8_t lower, std::uint8_t upper) noexcept {
     constexpr auto plan = split_byte_lanes(Width);
@@ -234,6 +234,8 @@ std::optional<BigintBlockSelection> select_split_byte_deltas(std::span<const std
         return select_split_words<5>(bytes, rows, lower, upper);
     case 6:
         return select_split_words<6>(bytes, rows, lower, upper);
+    case 7:
+        return select_split_words<7>(bytes, rows, lower, upper);
     }
     std::unreachable();
 }

@@ -1,0 +1,44 @@
+Apple M4 arm64, macOS 27.2.1 (26B131), SDK 27.2, Apple Clang 21.0.0, C++23 Release.
+The only difference between the paired engine builds is src/execution/executor.cpp.
+The baseline is the actual preceding working source, SHA-256
+fb29e36ec21a77f72a36b9227c3203c156923d394403c12ec481b78921b484fd.
+The candidate executor SHA-256 is
+9e29d199633a655c21b06ee8ad1ac559fd620e9044d7bbf685962f0963b1854e.
+
+Use absolute paths for EVIDENCE, REPO and SCRATCH. Use a disposable checkout of
+86fe0f316a6b3726fe29f76c21ce71899ea038f6. Set CLANG_FORMAT to the project's pinned
+clang-format 21.1.8. Build and link the baseline in that checkout.
+
+  git apply "$EVIDENCE/prior-dependencies.patch"
+  cmake --preset release -G Ninja
+  cmake --build build --parallel 2 --target glifistore_engine_tests
+  mkdir -p "$SCRATCH/control" "$SCRATCH/candidate" "$SCRATCH/test"
+  export GLIFISTORE_TEST_DIRECTORY="$SCRATCH/test"
+  ctest --test-dir build -C Release -R '^(engine|native_format)$' --output-on-failure
+
+Compile the two probes against the control and candidate using this command, with
+PROBE and OUTPUT substituted. The native count fixture source lives at
+REPO/engineering/evidence/native-block-suffix-local-2026-12-01/execution/native-count-probe.cpp.
+The point probe source is EVIDENCE/point-probe.cpp. Output each to the control or
+candidate directory as native-count or point respectively.
+
+  xcrun clang++ -std=c++23 -O3 -DNDEBUG -Iinclude -Wall -Wextra -Wpedantic \
+    -Werror -Wconversion -Wshadow -Wold-style-cast -Werror=unused-result \
+    PROBE build/libglifistore_engine.a build/libglifistore_grammar.a \
+    build/libglifistore_storage.a build/libglifistore_foundation.a \
+    -framework CoreFoundation -o OUTPUT
+
+Apply executor-refactor.patch with git apply, rebuild and link the two candidate
+probes in the same tree. Run the same CTest selection on the candidate. Measure
+using alternating process order in each suite.
+
+  python3 "$EVIDENCE/run-paired.py" "$SCRATCH" "$SCRATCH"
+
+Each timed query verifies its result against a direct oracle. The runner compares
+exact digests and case dimensions across binaries. The retained CSV combines the
+11-pair point window and the 17-pair native count confirmation. The first count
+window showed variable parallel timing. The filtered-count worker callback compiled
+to the same 27 opcodes on both versions. The 122-instruction width-two comparison
+kernel matched after normalization of relocated branch addresses. In the 17-pair
+confirmation the four-participant median was 13.38 to 13.30 us. Native count paired
+ratios were 0.986 to 1.022. Point and range control ratios were 0.960 to 0.985.
