@@ -36,6 +36,18 @@ Fixture make_fixture(std::string_view name) {
         }
         return fixture;
     }
+    if (name == "typed_values") {
+        constexpr std::string_view row =
+            "(DATE '2000-02-29', 'event', TIME '12:34:56.123456', TIMESTAMP '1969-12-31 23:59:59.999999', "
+            "TIMESTAMP '1970-01-01 05:30:00.000001+05:30', TIME '00:00:00-14:00')";
+        Fixture fixture{"INSERT INTO records VALUES ", "event", 400, 64};
+        fixture.input += row;
+        for (std::size_t index = 1; index < fixture.rows; ++index) {
+            fixture.input += ", ";
+            fixture.input += row;
+        }
+        return fixture;
+    }
     const bool doubled = name == "doubled_text";
     const std::size_t bytes = name == "short_text" ? 8 : doubled ? 4'096 : 65'536;
     Fixture fixture{"INSERT INTO records VALUES (0, '", {}, bytes < 16 ? 10'000U : 500U, 1};
@@ -52,7 +64,7 @@ Fixture make_fixture(std::string_view name) {
     return fixture;
 }
 
-bool matches_fixture(const Statement& result, const Fixture& fixture) {
+bool matches_fixture(const Statement& result, const Fixture& fixture, std::string_view name) {
     if (fixture.rows == 0) {
         const auto* select = std::get_if<glifistore::sql::Select>(&result);
         return select && select->table == "records" && select->projections.size() == 1 &&
@@ -71,6 +83,14 @@ bool matches_fixture(const Statement& result, const Fixture& fixture) {
         if (!text || *text != fixture.expected_text) {
             return false;
         }
+        if (name == "typed_values" &&
+            (row.size() != 6 || std::get<glifistore::Date>(row[0]->literal).days_since_epoch() != 11'016 ||
+             std::get<glifistore::Time>(row[2]->literal).coordinate() != 45'296'123'456 ||
+             std::get<glifistore::Timestamp>(row[3]->literal).microseconds_since_epoch() != -1 ||
+             std::get<glifistore::TimestampWithZone>(row[4]->literal).coordinate() != 1 ||
+             std::get<glifistore::TimeWithZone>(row[5]->literal).coordinate() != 50'400'000'000)) {
+            return false;
+        }
     }
     return true;
 }
@@ -78,7 +98,7 @@ bool matches_fixture(const Statement& result, const Fixture& fixture) {
 bool run(std::string_view name) {
     const auto fixture = make_fixture(name);
     const auto warm = glifistore::sql::parse(fixture.input);
-    if (!warm || !matches_fixture(*warm, fixture)) {
+    if (!warm || !matches_fixture(*warm, fixture, name)) {
         if (!warm) {
             std::cerr << warm.error().message << '\n';
         }
@@ -103,12 +123,13 @@ int main(int argc, const char* const* argv) {
     try {
         if (argc == 2) {
             const std::string_view name = argv[1];
-            if (name == "mixed_select" || name == "bulk_insert" || name == "short_text" ||
-                name == "long_text" || name == "doubled_text") {
+            if (name == "mixed_select" || name == "bulk_insert" || name == "typed_values" ||
+                name == "short_text" || name == "long_text" || name == "doubled_text") {
                 return run(name) ? 0 : 1;
             }
         }
-        std::cerr << "Expected mixed_select, bulk_insert, short_text, long_text, or doubled_text\n";
+        std::cerr
+            << "Expected mixed_select, bulk_insert, typed_values, short_text, long_text, or doubled_text\n";
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
     }

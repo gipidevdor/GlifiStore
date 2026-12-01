@@ -43,6 +43,7 @@ class ParallelExecutor {
     /// The first captured exception determines the error; its identity may depend on concurrent scheduling.
     /// The callable is synchronously borrowed without copies or allocation and must outlive this call.
     /// Its const invocation must synchronize shared mutable state. It is never retained after return.
+    /// Callbacks must make progress under any permitted invocation order or index-to-thread assignment.
     /// Constructing an Error message may allocate; this boundary is not noexcept.
     template <typename Function>
         requires std::is_object_v<std::remove_reference_t<Function>> &&

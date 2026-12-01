@@ -85,6 +85,8 @@ GlifiStore is an architectural prototype. Certification: none. DAL: unassigned.
 
 ## Evidence
 
+- **GFS-EVID-NATIVE-PATH-ITERATION-20261201** passed on macOS 27.2.1 (26B131) arm64, Apple M4, Apple Clang 21.0.0, SDK 27.2, C++23; [record](../engineering/evidence/native-path-iteration-local-2026-12-01/README.md).
+- **GFS-EVID-NATIVE-PATH-OPT-20261201** passed on macOS 27.2.1 (26B131) arm64, Apple M4, Apple Clang 21.0.0, SDK 27.2, C++23; [record](../engineering/evidence/native-path-optimization-local-2026-12-01/README.md).
 - **GFS-EVID-TEMPORAL-OPERATIONS-20261201** passed on macOS 27.2.1 (26B131) arm64, Apple M4, Apple Clang 21.0.0, SDK 27.2, C++23, native time zone rules 2026f; [record](../engineering/evidence/native-temporal-operations-local-2026-12-01/README.md).
 - **GFS-EVID-SQL-SCALAR-COMPLETION-20261201** passed on macOS 27.2.1 (26B131) arm64, Apple M4, Apple Clang 21.0.0, SDK 27.2, C++23; [record](../engineering/evidence/native-sql-scalar-completion-local-2026-12-01/README.md).
 - **GFS-EVID-SQL-SCALAR-TYPES-20261201** passed on macOS 27.2.1 (26B131) arm64, Apple M4, Apple Clang 21.0.0, SDK 27.2, C++23; [record](../engineering/evidence/native-sql-scalar-types-local-2026-12-01/README.md).

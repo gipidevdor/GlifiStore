@@ -62,3 +62,26 @@ input storage. The existing golden byte witnesses remain applicable. Native
 measurement should compare isolated encode and count-only processes with the
 same bounded fixture and report latency separately from process peak RSS.
 General allocator failure coverage and formal refinement remain open.
+
+## Fixed-width native BIGINT delta refinement
+
+The canonical traversal reaches this route after the table schema and
+row and cell totals have passed admission. The delta uses native
+`int64_t` storage, so every column is an unkeyed, non-nullable BIGINT.
+The stable delta directory fixes one row width throughout the traversal.
+
+| From / event | Guard, action and outcome | Successor |
+| --- | --- | --- |
+| `Visit`, enter native delta | An empty delta has no cells. Otherwise confirm the first row agrees with the schema width. Every logical row shares that checked directory width. | `Account` or `Rejected` |
+| `Account`, count-only native delta | Account for the admitted number of cells times the canonical nine-byte cell width. Return the existing byte-cap error if the total would exceed the cap. | `Visit` or `Rejected` |
+| `Emit`, native delta | Visit the logical cells of each owning block in row order, including the occupied tail. Write each tag and integer payload through the canonical cell writer. | `Visit` or `Rejected` |
+
+The admitted cell total bounds the multiplication. Every native cell is
+valid independent of its integer bits. After width admission the original
+per-cell accounting can encounter only the byte-cap error within this
+delta, so aggregation preserves its precedence relative to later fields.
+The emitter visits no spare block cells and keeps byte-cap checks on the
+same canonical fields. There is no new owner, allocation or publication.
+Refinement witnesses compare byte extents and exact payloads for a
+multi-block native delta and use the existing incompatible-schema and
+snapshot-cap witnesses.

@@ -1,0 +1,85 @@
+--- catalog_codec.cpp
++++ control_catalog_codec.cpp
+@@ -99,13 +99,6 @@
+         integer(std::bit_cast<std::uint64_t>(value), kCatalogBigintBytes);
+     }
+ 
+-    void account_native_bigints(std::size_t cells)
+-        requires(!Emit)
+-    {
+-        static_assert(kMaxCells <= std::numeric_limits<std::size_t>::max() / kCatalogBigintCellBytes);
+-        account(cells * kCatalogBigintCellBytes);
+-    }
+-
+     void value(const Value& value) {
+         if (const auto* integer_value = std::get_if<std::int64_t>(&value)) {
+             bigint(*integer_value);
+@@ -269,8 +262,6 @@
+         }
+     }
+ 
+-    std::int64_t native_bigint(const Column& column);
+-
+     std::size_t remaining() const {
+         return input_.size() - cursor_;
+     }
+@@ -329,20 +320,6 @@
+     }
+ }
+ 
+-std::int64_t Reader::native_bigint(const Column& column) {
+-    static_assert(kCatalogBigintBytes == sizeof(std::uint64_t) && kCatalogValueTagBytes == 1);
+-    if (remaining() >= kCatalogBigintCellBytes &&
+-        input_[cursor_] == static_cast<std::byte>(CellTag::bigint)) {
+-        const auto payload = input_.subspan(cursor_ + kCatalogValueTagBytes).first<kCatalogBigintBytes>();
+-        cursor_ += kCatalogBigintCellBytes;
+-        return std::bit_cast<std::int64_t>(core::read_le<std::uint64_t>(payload));
+-    }
+-    // The ordinary reader keeps the checked failure for a malformed or mismatched tag.
+-    const auto decoded = value();
+-    check_value(decoded, column);
+-    return std::get<std::int64_t>(decoded);
+-}
+-
+ std::optional<std::size_t> check_schema(const Table& table) {
+     if (table.columns.empty() || table.columns.size() > kMaxColumns ||
+         static_cast<std::uint8_t>(table.storage) > static_cast<std::uint8_t>(StorageMode::hybrid)) {
+@@ -546,7 +523,9 @@
+         for (std::size_t row = 0; row < delta_rows; ++row) {
+             const auto cells = table.delta.append_bigints_row(width);
+             for (std::size_t column = 0; column < width; ++column) {
+-                cells[column] = reader.native_bigint(table.columns[column]);
++                const auto value = reader.value();
++                check_value(value, table.columns[column]);
++                cells[column] = std::get<std::int64_t>(value);
+             }
+         }
+         return;
+@@ -636,20 +615,14 @@
+             writer.integer(table.delta.size(), 8);
+             const auto row_begin = writer.size();
+             if (stores_bigints) {
+-                const auto width = table.columns.size();
+-                if (!table.delta.empty() && table.delta.bigints_at(0).size() != width) {
+-                    fail("invalid delta record dimensions");
+-                }
+-                if constexpr (Emit) {
+-                    for (std::size_t ordinal = 0; ordinal < table.delta.size();) {
+-                        const auto block = table.delta.bigint_block_at(ordinal);
+-                        for (const auto value : block) {
+-                            writer.bigint(value);
+-                        }
+-                        ordinal += block.size() / width;
++                for (std::size_t ordinal = 0; ordinal < table.delta.size(); ++ordinal) {
++                    const auto row = table.delta.bigints_at(ordinal);
++                    if (row.size() != table.columns.size()) {
++                        fail("invalid delta record dimensions");
+                     }
+-                } else {
+-                    writer.account_native_bigints(table.delta.size() * width);
++                    for (const auto value : row) {
++                        writer.bigint(value);
++                    }
+                 }
+             } else {
+                 for (const auto row : table.delta.view()) {

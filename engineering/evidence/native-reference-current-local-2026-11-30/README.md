@@ -1,4 +1,4 @@
-# Confronto nativo del checkout corrente
+# Confronto nativo storico
 
 Sessione del 30 novembre 2026 su Apple M4 arm64, macOS 27.2.1 (26B131),
 APFS su SSD interno e Apple Clang 21.0.0 con SDK 27.2. Entrambi i motori
@@ -106,9 +106,9 @@ campioni supplementari. Passati 75 test Release, comprese cinque fixture
 differenziali e tre smoke test del comparatore. Risultati circoscritti
 a questi dati e a questo host.
 
-- [Dati grezzi](raw) e [sintesi ricalcolata](summary.json)
+- [Dati grezzi](https://github.com/gipidevdor/GlifiStore/tree/0d528b2d885925858100ade993da0862a59ebf59/engineering/evidence/native-reference-current-local-2026-11-30/raw) e [sintesi ricalcolata](https://github.com/gipidevdor/GlifiStore/blob/0d528b2d885925858100ade993da0862a59ebf59/engineering/evidence/native-reference-current-local-2026-11-30/summary.json)
 - [Test Release](release-tests.log) e [piano di ricerca](reference-query-plan.log)
-- [Identità sorgente](SOURCE_SHA256SUMS), [revisione immutabile](https://github.com/gipidevdor/GlifiStore/blob/019956947b262f27be0acfbf04b83e2da58e9a47/CMakeLists.txt) e [compilazione](compile-commands.json)
+- [Identità sorgente](SOURCE_SHA256SUMS), [revisione immutabile](https://github.com/gipidevdor/GlifiStore/blob/019956947b262f27be0acfbf04b83e2da58e9a47/CMakeLists.txt) e [compilazione](https://github.com/gipidevdor/GlifiStore/blob/0d528b2d885925858100ade993da0862a59ebf59/engineering/evidence/native-reference-current-local-2026-11-30/compile-commands.json)
 - [Identità del sistema](environment-before.log) e [link della libreria](linkage.log)
 - [Riproduzione](reproduction.txt)
 
@@ -122,5 +122,5 @@ passa da 11.583.488 a 11.681.792 byte in memoria e da 13.615.104 a
 13.697.024 byte su file. I 36 campioni verificano i valori esatti. Le prove
 su file verificano anche la riapertura, le dimensioni e il WAL ritirato.
 
-- [Osservazioni del controllo](raw/vector-control-paired-rss.jsonl) e [riepilogo](vector-control-summary.json)
+- [Osservazioni del controllo](https://github.com/gipidevdor/GlifiStore/blob/0d528b2d885925858100ade993da0862a59ebf59/engineering/evidence/native-reference-current-local-2026-11-30/raw/vector-control-paired-rss.jsonl) e [riepilogo](https://github.com/gipidevdor/GlifiStore/blob/0d528b2d885925858100ade993da0862a59ebf59/engineering/evidence/native-reference-current-local-2026-11-30/vector-control-summary.json)
 - [Sorgenti e test nativi](../native-bigint-delta-local-2026-11-30/README.md)

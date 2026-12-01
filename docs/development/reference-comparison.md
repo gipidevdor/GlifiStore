@@ -131,4 +131,4 @@ The latest native campaign covers 1,000 to 100,000 rows, in-memory and
 file point updates, a batched update, warm reopen and first lookup,
 isolated process RSS, and the 512-row paged probe. Its paired native
 control measures the block aggregate refinement on the same integer
-layout. [Latest native comparison](../../engineering/evidence/native-reference-current-local-2026-11-30/README.md)
+layout. [Historical native comparison](https://github.com/gipidevdor/GlifiStore/blob/0d528b2d885925858100ade993da0862a59ebf59/engineering/evidence/native-reference-current-local-2026-11-30/README.md)

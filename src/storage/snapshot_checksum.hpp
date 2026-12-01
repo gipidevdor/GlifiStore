@@ -24,6 +24,9 @@ class StorageCrc32c {
 [[nodiscard]] std::uint32_t storage_crc32c(std::span<const std::byte> bytes) noexcept;
 [[nodiscard]] Result<std::uint32_t> storage_crc32c_zeroed(std::span<const std::byte> bytes,
                                                           std::size_t offset, std::size_t count);
+/// Raw CRC of the bytewise difference. Both borrowed spans must have equal size.
+[[nodiscard]] std::uint32_t storage_crc32c_difference(std::span<const std::byte> before,
+                                                      std::span<const std::byte> after) noexcept;
 /// Advance an uncomplemented reflected remainder through count logical zero bytes.
 [[nodiscard]] std::uint32_t storage_crc32c_advance_zeroes(std::uint32_t state, std::size_t count) noexcept;
 [[nodiscard]] bool padding_is_zero(std::span<const std::byte> bytes) noexcept;

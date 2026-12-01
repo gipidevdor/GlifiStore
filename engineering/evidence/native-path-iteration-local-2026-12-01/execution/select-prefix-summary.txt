@@ -1,0 +1,6 @@
+offset: baseline 396917.50 ns, candidate 1215.00 ns, median paired ratio 0.0031, paired wins 9/9
+offset-zero: baseline 1309.18 ns, candidate 1250.00 ns, median paired ratio 0.9975, paired wins 5/9
+empty: baseline 49146.68 ns, candidate 1006.66 ns, median paired ratio 0.0202, paired wins 9/9
+decimal: baseline 10027352.50 ns, candidate 9573354.16 ns, median paired ratio 0.9485, paired wins 8/9
+baseline-executor.cpp sha256 ef972ec1e7a2b064787c7f73f959d0236a4d22aa1774af6d3b4a24789f274e28
+work/src/execution/executor.cpp sha256 01daec08dce9488ba490f54cfd1b6360e41b36dfb874ce0539eb8c7a1c8f8e17

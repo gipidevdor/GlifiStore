@@ -31,6 +31,7 @@ owner, makes no allocation and writes no row.
 | --- | --- | --- |
 | `Bound` | Enter an aggregate expression after ordinary evaluation prologue and the aggregate context check. | Use `Admitted` for `COUNT` with one column operand, a nonempty contiguous group within the admitted row bound and valid member depth. Otherwise continue the existing evaluator. |
 | `Admitted` | Charge two units per row, one for the group member and one for the column leaf. The admitted row bound fits the doubled count. | On insufficient budget, return the ordinary step-limit failure and enter `Rejected`. Otherwise enter `Charged`. |
+| `Charged` | Resolve the existing bound column. If its schema is non-nullable, every row in the admitted group has a present cell. | Return the group's exact BIGINT cardinality directly. This applies to every group already admitted to the direct-column path, including an indexed group under its existing admission guard. |
 | `Charged` | Resolve the column ordinal once with the existing schema binding. Select the base-column range, if present, and either the delta blocks or private materialized rows. | Enter `Scanning` with an accumulator of zero. |
 | `Scanning` | Observe the same `Value` as the ordinary row resolver for each logical ordinal, in order. Add zero for SQL NULL and one otherwise. | Enter `Returned` with the non-NULL cardinality as BIGINT. |
 
@@ -42,6 +43,10 @@ owner, makes no allocation and writes no row.
 - The accumulator is the non-NULL count of the prefix visited so far. It fits
   BIGINT under the admitted row limit. The scan never copies text or computes
   a projected value per member.
+- The non-nullable mode relies on the checked column constraint at catalog
+  and mutation admission. Each represented row therefore contributes one.
+  The caller settles the same charge before deciding whether a scan is needed.
+  The ordinary lookup and nullable paths retain their existing outcomes.
 - A successful aggregate leaves the same work counter and result at the
   synchronous expression boundary. Individual member visits have no other
   checked effects after binding and depth admission. An insufficient budget
@@ -57,6 +62,9 @@ No operation introduces a lock, system call, cancellation point or retry.
 The engine suite exercises the empty, delta-only, consolidated and mixed modes,
 plus the exact step limit and a budget one unit short. Existing engine cases
 exercise parallel materialization, and computed, filtered and grouped fallbacks.
+Check the nullable and non-nullable columns against the same group, including
+the exact work bound. Measure direct non-nullable COUNT with a fixed admitted
+geometry and the exact row-count oracle.
 The matching `count_text` benchmark measures query latency on a native build.
 Separate Instruments observations measure branch mispredictions at process
 scope.

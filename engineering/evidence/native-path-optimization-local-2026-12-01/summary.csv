@@ -1,0 +1,13 @@
+case,extent,count_per_variant,baseline_median_ns,candidate_median_ns,candidate_over_baseline
+append-memory,49152,9,26463166.800,9968425.000,0.376691
+crc-difference,16384,9,1995.242,1204.548,0.603710
+crc-difference,4096,9,500.221,301.710,0.603154
+narrow-serial,2,81,3142666.000,1778917.000,0.566053
+nonnull-count,2,81,146456.000,917.000,0.006261
+nullable-block-open,256,9,96.831,17.251,0.178160
+nullable-block-open,3,9,9.679,10.111,1.044721
+parallel-callbacks,131075,9,5615806.950,276458.483,0.049229
+parallel-callbacks,32771,9,1362569.400,69895.867,0.051297
+parallel-callbacks,64,9,2836.840,2834.930,0.999327
+wide-parallel,16,81,426209.000,428625.000,1.005669
+wide-serial,16,81,4283291.000,1869167.000,0.436386

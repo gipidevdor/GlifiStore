@@ -234,6 +234,51 @@ void native_bigint_delta(const Scratch& scratch) {
             "native SUM reports prefix overflow before a compensating value");
 }
 
+void staged_native_bigint_batch(const Scratch& scratch) {
+    using namespace glifistore;
+    const auto path = scratch.directory / "native-bigint-batch.gsdb";
+    constexpr std::string_view tail = "SELECT a, b FROM batch WHERE a >= 62 ORDER BY a";
+    const auto verify_tail = [&](auto& owner) {
+        const auto result = take(owner.query(tail));
+        require(result.rows.size() == 6, "only successful integer appends installed rows");
+        for (std::size_t index = 0; index < result.rows.size(); ++index) {
+            const auto key = static_cast<std::int64_t>(index) + 62;
+            require(result.rows[index].values == std::vector<Value>{key, -key},
+                    "native batch preserves schema order across a block boundary");
+        }
+    };
+    {
+        auto database = take(Database::open(path));
+        take(database.execute("CREATE TABLE batch (a BIGINT NOT NULL, b BIGINT NOT NULL) STORAGE ROW"));
+        std::string seed = "INSERT INTO batch VALUES (0, 0)";
+        for (int index = 1; index < 62; ++index) {
+            seed += ",(" + std::to_string(index) + "," + std::to_string(-index) + ")";
+        }
+        take(database.execute(seed));
+        auto pinned = take(database.begin_transaction());
+        auto writer = take(database.begin_transaction());
+        take(writer.execute("INSERT INTO batch VALUES (62, -62)"));
+        require(
+            take(writer.execute("INSERT INTO batch VALUES (?, ?), (?, ?), (?, ?)", 63, -63, 64, -64, 65, -65))
+                    .affected_rows == 3,
+            "fully positional BIGINT parameters extend the working delta");
+        const auto bad_value = writer.execute("INSERT INTO batch VALUES (?, ?), (?, ?)", 999, 1, 999, "bad");
+        const auto extra = writer.execute("INSERT INTO batch VALUES (?, ?)", 999, 1, 0);
+        const auto missing = writer.execute("INSERT INTO batch VALUES (?, ?)", 999);
+        require(!bad_value && bad_value.error().code == ErrorCode::constraint && !extra &&
+                    extra.error().message == "SQL parameter count mismatch" && !missing &&
+                    missing.error().message == "missing SQL parameter",
+                "integer batch fallback preserves diagnostics and late rejection");
+        take(writer.execute("INSERT INTO batch (b, a) VALUES (?, ?)", -66, 66));
+        take(writer.execute("INSERT INTO batch VALUES (? + 1, ?)", 66, -67));
+        verify_tail(writer);
+        success(writer.commit());
+        require(take(pinned.query(tail)).rows.empty(), "retained snapshot excludes appended integer cells");
+    }
+    auto reopened = take(Database::open(path));
+    verify_tail(reopened);
+}
+
 void dense_native_bigint_sum() {
     using namespace glifistore;
     auto database = take(Database::open(":memory:", DatabaseOptions{.max_workers = 1}));
@@ -570,6 +615,17 @@ void select_result_windows() {
         take(database.query("SELECT COUNT(*) FROM sample OFFSET 0 ROWS FETCH FIRST ROW ONLY"));
     require(consolidated.rows.size() == 1 && take(consolidated.rows[0].get<std::int64_t>(0)).get() == 5,
             "window counts aggregate results independently of base input rows");
+    take(database.execute("INSERT INTO sample VALUES (5, 3)"));
+    const auto unfiltered = take(
+        database.query("SELECT 12 / (id - 2) AS quotient FROM sample OFFSET 4 ROWS FETCH NEXT 2 ROWS ONLY"));
+    require(
+        unfiltered.columns == std::vector<std::string>{"quotient"} && unfiltered.rows.size() == 2 &&
+            unfiltered.rows[0].values == std::vector<Value>{std::int64_t{6}} &&
+            unfiltered.rows[1].values == std::vector<Value>{std::int64_t{4}},
+        "unfiltered OFFSET advances across the base and delta and leaves skipped projections unevaluated");
+    const auto first_error = database.query("SELECT 12 / id FROM sample OFFSET 1 ROW FETCH FIRST ROW ONLY");
+    require(!first_error && first_error.error().message == "invalid BIGINT division",
+            "unfiltered OFFSET preserves the first retained projection failure");
     require(take(database.query("SELECT COUNT(*) FROM sample WHERE FALSE OFFSET 1 ROW")).rows.empty(),
             "offset skips the single aggregate result even when the input is empty");
 
@@ -1170,15 +1226,15 @@ void memory_point_extent_rebase() {
 void contiguous_column_count_budget(glifistore::DatabaseOptions options) {
     using namespace glifistore;
     auto database = take(Database::open(":memory:", options));
-    take(database.execute("CREATE TABLE counted (n BIGINT) STORAGE HYBRID"));
+    take(database.execute("CREATE TABLE counted (n BIGINT, required BIGINT NOT NULL) STORAGE HYBRID"));
     const auto count = [&] {
         const auto result = take(database.query("SELECT COUNT(n) FROM counted"));
         return take(result.rows.front().get<std::int64_t>(0)).get();
     };
     require(count() == 0, "COUNT over an empty group returns zero");
-    std::string insert = "INSERT INTO counted VALUES (NULL)";
+    std::string insert = "INSERT INTO counted VALUES (NULL, 1)";
     for (std::size_t row = 1; row < 781; ++row) {
-        insert += ", (1)";
+        insert += ", (1, 1)";
     }
     take(database.execute(insert));
     require(count() == 780, "contiguous COUNT handles a delta-only column");
@@ -1192,15 +1248,16 @@ void contiguous_column_count_budget(glifistore::DatabaseOptions options) {
     }
     // Each COUNT has one expression step plus two steps per member. The last
     // of 3,200 projections consumes the final unit of the 10-million-step budget.
-    const auto exact = take(database.query(projection + ", COUNT(n) FROM counted"));
+    const auto exact = take(database.query(projection + ", COUNT(required) FROM counted"));
     require(exact.rows.size() == 1 && exact.rows.front().values.size() == 3200 &&
-                std::ranges::all_of(exact.rows.front().values,
-                                    [](const Value& value) { return value == Value{std::int64_t{1560}}; }),
-            "contiguous COUNT preserves NULL handling and the exact aggregate work limit");
+                std::ranges::all_of(std::span(exact.rows.front().values).first(3199),
+                                    [](const Value& value) { return value == Value{std::int64_t{1560}}; }) &&
+                exact.rows.front().values.back() == Value{std::int64_t{1562}},
+            "nullable and required counts share the exact aggregate work limit");
 
     const auto exhausted = database.query(projection + (options.enable_parallel_select_scans
-                                                            ? ", COUNT(n), COUNT(*) FROM counted"
-                                                            : ", 0, COUNT(n) FROM counted"));
+                                                            ? ", COUNT(n), COUNT(required) FROM counted"
+                                                            : ", 0, COUNT(required) FROM counted"));
     require(!exhausted && exhausted.error().code == ErrorCode::limit &&
                 exhausted.error().message == "statement exceeds 10 million execution steps",
             "contiguous COUNT reports when the remaining budget cannot cover the next projection");
@@ -1647,6 +1704,13 @@ void filtered_bigint_select_windows() {
     require(take(db.query("SELECT 12 / divisor FROM candidates WHERE n IS NULL FETCH FIRST 0 ROWS ONLY"))
                 .rows.empty(),
             "zero FETCH returns before evaluating projection and predicate values");
+    const std::array<Value, 1> null_filter{Value{}};
+    const auto no_match = take(
+        db.query("SELECT 12 / divisor AS result FROM candidates WHERE ? = n ORDER BY result OFFSET 1 ROW",
+                 null_filter));
+    require(
+        no_match.rows.empty() && no_match.columns == std::vector<std::string>{"result"},
+        "reversed NULL comparison retains ordered metadata and skips every potentially failing projection");
 }
 
 void text_predicate_comparison_budget() {
@@ -2259,6 +2323,7 @@ int main() {
         relational_and_transactions();
         persistence(scratch);
         native_bigint_delta(scratch);
+        staged_native_bigint_batch(scratch);
         dense_native_bigint_sum();
         durable_paged_point_queries(scratch);
         multipage_catalog_point_queries(scratch);

@@ -24,6 +24,31 @@ In materialized mode the joined rows form the same sequence and use a row-only
 view. UPDATE can use a row-only view while evaluating simultaneous assignments.
 DELETE can evaluate its predicate against the retained base and delta directly.
 
+## Direct projection binding
+
+Reviewed prior refinement for GFS-SQL-001 and GFS-PARALLEL-001. A SELECT
+owns one vector of projection entries from binding through synchronous
+evaluation. Each entry is either a borrowed expression or the bound ordinal
+of a direct column. Star expansion already supplies ordinals.
+
+| State and guard | Action and successor |
+| --- | --- |
+| Bind an explicit direct column at its normal projection position | Resolve its name against the retained schema and validate its type. Record the ordinal. Unknown names reject at the same point as ordinary expression binding. |
+| Bind any other projection | Keep the original expression and apply its existing binding and diagnostics. Column aliases and projected ORDER BY names are formed from the original syntax. |
+| Validate grouped projections | Check a direct column using its bound schema name. Traverse other expressions in their existing order. |
+| Emit a direct projection | Charge one unit at the original projection position, copy the stable cell at the bound ordinal and charge its usual result bytes. Ordinary expression evaluation and its errors retain their prior ordering. |
+| Batch eligible fixed-width direct projections | Borrow the same immutable descriptors until workers join. The existing shape, size, budget and fallback checks remain authoritative. |
+
+The admitted ordinal identifies the same value in borrowed, materialized and
+checked paged row views. Duplicate source columns retain separate result
+positions. The input snapshot and descriptor vector outlive every reference.
+No AST node is changed during binding. Copies carry the same NULLs, bytes,
+typed values and error precedence. Rejected binding or evaluation discards
+only the private result. The refinement requires serial and batched checks
+across mixed input, paged point queries, aliases, grouping and pagination.
+Paired native measurements can isolate repeated direct projection lookup
+by holding the input geometry and returned cells fixed.
+
 ## Guarded transitions
 
 | From and guard | Action and successor |

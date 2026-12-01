@@ -210,6 +210,27 @@ class DeltaRows {
         target.size = ordinal;
     }
 
+    /// Copy an admitted, detached native batch after all ownership changes can succeed.
+    void append_bigints(std::span<const std::int64_t> cells, std::size_t width) {
+        const auto layout = layout_for(width);
+        if (!stores_bigints() || cells.size() % layout.width != 0) {
+            throw std::invalid_argument("invalid BIGINT delta batch");
+        }
+        if (cells.empty()) {
+            return;
+        }
+        auto& target = prepare_append(cells.size() / layout.width, layout);
+        auto row = target.size;
+        while (!cells.empty()) {
+            const auto destination = target.writable_block_tail<std::int64_t>(row);
+            const auto copied = std::min(destination.size(), cells.size());
+            std::ranges::copy(cells.first(copied), destination.begin());
+            cells = cells.subspan(copied);
+            row += copied / layout.width;
+        }
+        target.size = row;
+    }
+
     /// A private decoder fills this slot in schema order and discards the table on failure.
     /// Cell addresses stay valid across decoder appends while the table remains exclusively owned.
     [[nodiscard]] std::span<Value> append_empty_row(std::size_t width) {
@@ -328,7 +349,8 @@ class DeltaRows {
             return std::span{cells}.subspan(layout.offset(ordinal), layout.width);
         }
 
-        template <typename Cell> [[nodiscard]] std::span<Cell> writable_row(std::size_t ordinal) noexcept {
+        template <typename Cell>
+        [[nodiscard]] std::span<Cell> writable_block_tail(std::size_t ordinal) noexcept {
             const auto block = layout.block(ordinal);
             const auto group = block / kBlocksPerGroup;
             auto& slot = sections[group / kGroupsPerSection];
@@ -337,7 +359,11 @@ class DeltaRows {
             const auto local_block = block % kBlocksPerGroup;
             assert(owner.editable(local_block));
             auto& cells = std::get<std::vector<Cell>>(owner.children[local_block]->cells);
-            return std::span{cells}.subspan(layout.offset(ordinal), layout.width);
+            return std::span{cells}.subspan(layout.offset(ordinal));
+        }
+
+        template <typename Cell> [[nodiscard]] std::span<Cell> writable_row(std::size_t ordinal) noexcept {
+            return writable_block_tail<Cell>(ordinal).first(layout.width);
         }
 
         const Layout layout;

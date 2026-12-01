@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <expected>
 #include <limits>
+#include <optional>
 #include <string>
 #include <string_view>
 
@@ -53,6 +54,18 @@ bool all_digits(std::string_view input) noexcept {
         }
     }
     return true;
+}
+
+// Callers admit the outer shape and a field width of at most six digits.
+std::optional<unsigned> clock_field(std::string_view input) noexcept {
+    unsigned result = 0;
+    bool valid = true;
+    for (const char value : input) {
+        const auto digit = static_cast<std::uint8_t>(value - '0');
+        valid &= digit <= 9;
+        result = result * 10 + digit;
+    }
+    return valid ? std::optional{result} : std::nullopt;
 }
 
 void append_digits(std::string& output, unsigned value, std::size_t width) {
@@ -106,17 +119,20 @@ std::string format_timestamp(std::int64_t microseconds, char separator, std::str
             Error{ErrorCode::invalid_argument, "time zone requires a signed HH:MM offset"});
     }
     const auto offset = input.substr(input.size() - kOffsetWidth);
-    if ((offset.front() != '+' && offset.front() != '-') || offset[3] != ':' ||
-        !all_digits(offset.substr(1, 2)) || !all_digits(offset.substr(4, 2))) {
+    if ((offset.front() != '+' && offset.front() != '-') || offset[3] != ':') {
         return std::unexpected(
             Error{ErrorCode::invalid_argument, "time zone requires a signed HH:MM offset"});
     }
-    const auto hours = digits(offset.substr(1, 2));
-    const auto minutes = digits(offset.substr(4, 2));
-    if (hours > 14 || minutes >= 60 || (hours == 14 && minutes != 0)) {
+    const auto hours = clock_field(offset.substr(1, 2));
+    const auto minutes = clock_field(offset.substr(4, 2));
+    if (!hours || !minutes) {
+        return std::unexpected(
+            Error{ErrorCode::invalid_argument, "time zone requires a signed HH:MM offset"});
+    }
+    if (*hours > 14 || *minutes >= 60 || (*hours == 14 && *minutes != 0)) {
         return std::unexpected(Error{ErrorCode::invalid_argument, "time zone offset exceeds +/-14:00"});
     }
-    const auto coordinate = static_cast<std::int64_t>(hours * 60 + minutes) * kMicrosecondsPerMinute;
+    const auto coordinate = static_cast<std::int64_t>(*hours * 60 + *minutes) * kMicrosecondsPerMinute;
     return offset.front() == '-' ? -coordinate : coordinate;
 }
 
@@ -324,26 +340,31 @@ bool Time::valid_coordinate(std::int64_t microseconds) noexcept {
 }
 
 [[nodiscard]] Result<Time> Time::parse(std::string_view input) {
-    if (input.size() < 8 || input.size() > 15 || input[2] != ':' || input[5] != ':' ||
-        !all_digits(input.substr(0, 2)) || !all_digits(input.substr(3, 2)) ||
-        !all_digits(input.substr(6, 2))) {
+    if (input.size() < 8 || input.size() > 15 || input[2] != ':' || input[5] != ':') {
         return std::unexpected(Error{ErrorCode::invalid_argument, "TIME requires HH:MM:SS[.ffffff]"});
     }
-    const auto hours = digits(input.substr(0, 2));
-    const auto minutes = digits(input.substr(3, 2));
-    const auto seconds = digits(input.substr(6, 2));
-    if (hours >= 24 || minutes >= 60 || seconds >= 60) {
+    const auto hours = clock_field(input.substr(0, 2));
+    const auto minutes = clock_field(input.substr(3, 2));
+    const auto seconds = clock_field(input.substr(6, 2));
+    if (!hours || !minutes || !seconds) {
+        return std::unexpected(Error{ErrorCode::invalid_argument, "TIME requires HH:MM:SS[.ffffff]"});
+    }
+    if (*hours >= 24 || *minutes >= 60 || *seconds >= 60) {
         return std::unexpected(Error{ErrorCode::invalid_argument, "invalid TIME field"});
     }
     std::int64_t fraction = 0;
     if (input.size() > 8) {
         const auto fractional_digits = input.substr(9);
-        if (input[8] != '.' || fractional_digits.empty() || !all_digits(fractional_digits)) {
+        if (input[8] != '.' || fractional_digits.empty()) {
             return std::unexpected(Error{ErrorCode::invalid_argument, "TIME fraction requires 1..6 digits"});
         }
-        fraction = digits(fractional_digits) * kPowersOfTen[6 - fractional_digits.size()];
+        const auto parsed = clock_field(fractional_digits);
+        if (!parsed) {
+            return std::unexpected(Error{ErrorCode::invalid_argument, "TIME fraction requires 1..6 digits"});
+        }
+        fraction = *parsed * kPowersOfTen[6 - fractional_digits.size()];
     }
-    const auto elapsed_seconds = static_cast<std::int64_t>(hours * 3600 + minutes * 60 + seconds);
+    const auto elapsed_seconds = static_cast<std::int64_t>(*hours * 3600 + *minutes * 60 + *seconds);
     return Time(elapsed_seconds * kMicrosecondsPerSecond + fraction);
 }
 

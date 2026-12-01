@@ -125,3 +125,15 @@ and ordinary SQL. Verify logical work accounting and run native sanitizers.
 Retain native, bounded measurements of excluded and surviving comparisons
 before claiming an optimization benefit. Multi-segment pruning, persistent
 indexes, approximate values and formal proofs remain separate obligations.
+
+### Empty match traversal
+
+An ordinary SELECT with an admitted BIGINT comparison and NULL constant has
+no matching input ordinal. After input admission and any whole-base exclusion,
+the caller can charge the remaining fixed predicate work with a checked
+product and bypass cell reads and row visits. No projection, offset decrement,
+fetch termination or result allocation can occur in that remaining range.
+If the charge exhausts the budget, both traversal modes return the same
+checked limit without exposing a partial result. The ordered empty result
+continues through its existing slice phase. Binding errors, materialization
+outcomes and an already charged base remain earlier in the schedule.

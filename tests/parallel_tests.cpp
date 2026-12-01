@@ -142,7 +142,7 @@ void concurrent_overlap_and_exactly_once() {
     }));
     require(peak.load() == 2 && active.load() == 0, "caller and worker genuinely overlap");
 
-    std::array<std::atomic<unsigned>, 4096> hits{};
+    std::array<std::atomic<unsigned>, 4099> hits{};
     success(executor->parallel_for(hits.size(), [&](std::size_t index) { hits[index].fetch_add(1); }));
     for (const auto& count : hits) {
         require(count.load() == 1, "each index executes exactly once");
@@ -360,7 +360,7 @@ void exceptions_quiesce_and_executor_reuses() {
     require(!failed && failed.error().code == ErrorCode::execution,
             "callback exception maps to expected error");
     require(failed.error().message == "parallel callback failed", "callback diagnostics are stable");
-    auto allocation_failed = executor->parallel_for(128, [](std::size_t) { throw std::bad_alloc(); });
+    auto allocation_failed = executor->parallel_for(4099, [](std::size_t) { throw std::bad_alloc(); });
     require(!allocation_failed && allocation_failed.error().code == ErrorCode::limit,
             "callback allocation failure maps to resource limit");
     auto nonstandard_failed = executor->parallel_for(128, [](std::size_t) { throw 7; });

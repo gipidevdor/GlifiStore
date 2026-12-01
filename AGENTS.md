@@ -47,6 +47,57 @@ The former key-value server and its evidence do not describe this implementation
 - A changed persistence, commit, snapshot or recovery contract requires an ADR and
   updated traceability. Do not transfer old GlifiStore assurance claims to the new DB.
 
+## Performance and equivalence
+
+- Start with the workload, the reachable paths and the cost to remove. Prefer
+  eliminating scans, copies, allocations, lookups or I/O to scheduling the
+  same work on more threads. Review ordinary paths, accelerated paths, small
+  inputs, empty inputs, mixed layouts and fallbacks. Remove unreachable code
+  after checking runtime dispatch, callers, build profiles and tests.
+- Bind and validate once when the checked result can be reused. Borrow token
+  text and typed cells for synchronous reads. Resolve direct column ordinals
+  before traversal. Use schema, index, range or NULL facts to skip proven work.
+  Keep SQL work charges, encounter order, pagination, output ownership and
+  checked diagnostic precedence, including on early rejection. See
+  [borrowed SELECT input](docs/spec/models/borrowed-select-input.md) and
+  [parser token text](docs/spec/models/parser-token-text.md).
+- Keep numerical results invariant across schedules and backends. Integer
+  reductions need a proof for intermediate overflow and first-error order.
+  Approximate reductions keep their evaluation order unless a different
+  numerical contract is explicitly required and verified. Keep DECIMAL and
+  temporal coordinates in checked integer arithmetic. Preserve exact casts,
+  declared precision, canonical comparisons and normalized key identities.
+- Use bounded batches for independent work on immutable input and disjoint
+  output. Select ranges and admission thresholds from the work size, cost
+  and participant bound. Keep established fast paths enabled by default
+  for eligible shapes. Preserve scalar handling for short or unsupported
+  shapes, cancellation before each invocation, and worker acknowledgement
+  before releasing borrowed state. Check result and error ordering separately
+  from callback scheduling. See [parallel admission](docs/spec/models/default-parallel-admission.md)
+  and [worker and batch ownership](docs/spec/models/engine-concurrency.md).
+- Keep catalog generations compact. Share immutable schema and untouched
+  row-directory sections, visibility metadata and blocks. Detach only
+  modified sections and bound temporary structures to the admitted work.
+  Stage and verify dense fixed-width batches before publishing them. Measure
+  peak memory and crossed block boundaries, including with an older snapshot
+  pinned. See [delta row directory](docs/spec/models/delta-row-directory.md),
+  [shared table columns](docs/spec/models/shared-table-columns.md) and
+  [transaction append](docs/spec/models/transaction-append.md).
+- Use compact typed representations and checked shape-specific codecs.
+  Exploit ordered prefixes without materializing hash nodes when comparison
+  proves uniqueness. Replay into the ordinary membership check on inversion.
+  Fuse byte passes and use bounded word or SIMD kernels when the format and
+  measured workload permit. Check unaligned input, partial tails, signed and
+  nullable domains, malformed bytes and the first failing cell against the
+  reference path. Preserve canonical bytes and WAL and publication order.
+- Qualify accelerated defaults with paired native Release observations
+  against the actual prior source, exact oracles and controls for setup,
+  small inputs and fallback. Separate kernel, end-to-end, peak-memory and
+  durability measurements. Preserve reproducible commands, source digests
+  and accepted raw results. Keep performance claims limited to the measured
+  workloads. Run the integrated correctness and race profiles for the
+  changed paths before handoff.
+
 ## End-of-task cleanup
 
 When finishing a task, remove temporary files, redundant downloads, and regenerable

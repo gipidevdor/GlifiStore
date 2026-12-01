@@ -681,7 +681,8 @@ int compare(const Value& left, const Value& right) {
             return -compare_integer_real(*integer, *real);
         }
     }
-    return left < right ? -1 : left > right ? 1 : 0;
+    const auto order = left <=> right;
+    return order < 0 ? -1 : order > 0 ? 1 : 0;
 }
 
 struct InputRows {
@@ -912,6 +913,9 @@ std::int64_t count_direct_column(const sql::Expression& operand, const Evaluatio
         consume_work(*context.work_budget, context.group->count * kWorkPerRow);
     }
     const auto column = find_column(*context.table, operand.name, context.bindings);
+    if (!context.table->columns[column].nullable) {
+        return static_cast<std::int64_t>(context.group->count);
+    }
     const auto present = [](const Value& value) noexcept {
         return !std::holds_alternative<std::monostate>(value);
     };
@@ -1241,6 +1245,14 @@ struct BoundBigintWhere {
         return match == BigintMatch::is_null || match == BigintMatch::present ? 2 : kMaxBigintPredicateWork;
     }
 };
+
+void consume_bigint_predicate_work(std::size_t& budget, std::size_t rows, const BoundBigintWhere& where) {
+    const auto work = core::checked_multiply(rows, where.work());
+    if (!work) {
+        throw ExecutionFailure{work.error()};
+    }
+    consume_work(budget, *work);
+}
 
 std::optional<BigintMatch> bind_bigint_comparison(std::string_view operation, bool reversed) noexcept {
     if (operation == "=") {
@@ -1682,8 +1694,8 @@ std::size_t result_cell_bytes(const Value& value) noexcept {
 
 [[nodiscard]] std::vector<Row> project_fixed_width(const Table& table, const InputRows& input,
                                                    std::span<const SelectProjection> projections,
-                                                   const ExpressionBindings* bindings, WorkRange rows,
-                                                   std::size_t& work_budget, DatabaseState& workers) {
+                                                   WorkRange rows, std::size_t& work_budget,
+                                                   DatabaseState& workers) {
     const auto size = rows.end - rows.begin;
     const auto width = projections.size();
     assert(width != 0);
@@ -1696,32 +1708,21 @@ std::size_t result_cell_bytes(const Value& value) noexcept {
         return {};
     }
 
-    try {
-        std::vector<std::size_t> columns;
-        columns.reserve(width);
-        for (const auto& projection : projections) {
-            auto column = projection.column;
-            if (projection.expression) {
-                const auto& expression = **projection.expression;
-                if (expression.kind != sql::Expression::Kind::column) {
-                    return {};
-                }
-                column = find_column(table, expression.name, bindings);
-            }
-            if (table.columns[column].type == SqlType::text) {
-                return {};
-            }
-            columns.push_back(column);
-        }
+    if (std::ranges::any_of(projections, [&table](const SelectProjection& projection) {
+            return projection.expression || table.columns[projection.column].type == SqlType::text;
+        })) {
+        return {};
+    }
 
+    try {
         std::vector<Row> result(size);
         if (try_select_batch(workers, size, [&](std::size_t, WorkRange range) {
                 Value scratch;
                 for (auto index = range.begin; index < range.end; ++index) {
                     auto& values = result[index].values;
                     values.reserve(width);
-                    for (const auto column : columns) {
-                        values.push_back(input.value(rows.begin + index, column, scratch));
+                    for (const auto& projection : projections) {
+                        values.push_back(input.value(rows.begin + index, projection.column, scratch));
                     }
                 }
             }) != 0) {
@@ -1801,10 +1802,18 @@ QueryResult select(const sql::Select& statement, const Table& table, std::span<c
             }
         }
     }
-    for (const auto& projection : statement.projections) {
-        if (projection->kind != Kind::star) {
+    for (auto& projection : projections) {
+        if (!projection.expression) {
+            continue;
+        }
+        const auto& expression = *projection.expression;
+        if (expression->kind == Kind::column) {
+            projection.column = find_column(table, expression->name, bindings);
+            static_cast<void>(column_type(table.columns[projection.column].type));
+            projection.expression = nullptr;
+        } else {
             static_cast<void>(
-                bind_expression(projection, &table, parameters, parameter_count, expression_bindings, true));
+                bind_expression(expression, &table, parameters, parameter_count, expression_bindings, true));
         }
     }
     bind_predicate(statement.where, table, parameters, parameter_count, expression_bindings);
@@ -1880,8 +1889,8 @@ QueryResult select(const sql::Select& statement, const Table& table, std::span<c
         const auto available = *row_count - start;
         const auto size =
             remaining && *remaining < available ? static_cast<std::size_t>(*remaining) : available;
-        auto projected = project_fixed_width(table, input, projections, bindings, {start, start + size},
-                                             work_budget, *scan_workers);
+        auto projected =
+            project_fixed_width(table, input, projections, {start, start + size}, work_budget, *scan_workers);
         if (!projected.empty()) {
             result.rows = std::move(projected);
             return result;
@@ -1891,11 +1900,7 @@ QueryResult select(const sql::Select& statement, const Table& table, std::span<c
     if (!materialize_input && has_bounds && bigint_where &&
         excludes_base(table.base->bigint_bounds[bigint_where->column], *bigint_where)) {
         first_row = input.base_size();
-        const auto omitted_work = core::checked_multiply(first_row, bigint_where->work());
-        if (!omitted_work) {
-            throw ExecutionFailure{omitted_work.error()};
-        }
-        consume_work(work_budget, *omitted_work);
+        consume_bigint_predicate_work(work_budget, first_row, *bigint_where);
     }
     std::size_t result_bytes = 0;
     auto append = [&](const Evaluation& evaluation) {
@@ -1930,22 +1935,21 @@ QueryResult select(const sql::Select& statement, const Table& table, std::span<c
         }
     };
     if (ordinary_rows) {
+        if (offset != 0 && streaming && !statement.where) {
+            // These rows would be discarded before any cell access or logical work.
+            first_row = offset < *row_count ? static_cast<std::size_t>(offset) : *row_count;
+            offset = 0;
+        }
         if (paged && table.storage == StorageMode::row && !table.base && bigint_where &&
             bigint_where->match == BigintMatch::equal && table.columns[bigint_where->column].primary_key &&
             streaming && !statement.offset && !statement.fetch && parameter_count == parameters.size() &&
-            std::ranges::all_of(statement.projections, [](const auto& projection) {
-                return projection->kind == Kind::star || projection->kind == Kind::column;
-            })) {
+            std::ranges::none_of(projections, &SelectProjection::expression)) {
             auto point = try_paged_point(*paged, table, bigint_where->key);
             if (point) {
                 if (!*point) {
                     throw ExecutionFailure{std::move(point->error())};
                 }
-                const auto predicate_work = core::checked_multiply(*row_count, bigint_where->work());
-                if (!predicate_work) {
-                    throw ExecutionFailure{predicate_work.error()};
-                }
-                consume_work(work_budget, *predicate_work);
+                consume_bigint_predicate_work(work_budget, *row_count, *bigint_where);
                 if (const auto& row = **point) {
                     const InputRows indexed{std::span{&*row, 1}};
                     append(Evaluation{&table, &indexed, parameters, nullptr, &work_budget, 0, bindings});
@@ -2007,21 +2011,12 @@ QueryResult select(const sql::Select& statement, const Table& table, std::span<c
                         return matches(input.value(evaluation.row, column, scratch));
                     });
                 },
-                [&] {
-                    scan([&](const Evaluation&) {
-                        consume_work(work_budget, charge);
-                        return false;
-                    });
-                });
+                [&] { consume_bigint_predicate_work(work_budget, *row_count - first_row, *bigint_where); });
         } else {
             scan([&](const Evaluation& evaluation) { return selected(statement.where, evaluation); });
         }
     } else if (filtered_count && bigint_where) {
-        const auto predicate_work = core::checked_multiply(*row_count - first_row, bigint_where->work());
-        if (!predicate_work) {
-            throw ExecutionFailure{predicate_work.error()};
-        }
-        consume_work(work_budget, *predicate_work);
+        consume_bigint_predicate_work(work_budget, *row_count - first_row, *bigint_where);
         // This exact COUNT(*) projection consumes cardinality without visiting member ordinals.
         const GroupRows group{
             {}, count_filtered_bigints(input, *bigint_where, {first_row, *row_count}, scan_workers)};
@@ -2560,9 +2555,42 @@ prepare_memory_point(const Table& table, const sql::Update& statement,
     return std::unexpected(Error{ErrorCode::limit, "insufficient memory to prepare point UPDATE"});
 }
 
-[[nodiscard]] Result<std::optional<std::vector<Row>>>
-prepare_catalog_append(const Table& table, const sql::Insert& statement, std::span<const Value> parameters,
-                       bool ordered_prefix) {
+namespace {
+
+std::optional<std::vector<std::int64_t>>
+prepare_bigint_append(const sql::Insert& statement, std::span<const Value> parameters, std::size_t width) {
+    // The checked geometry bounds the multiplication and each leaf charges one step.
+    static_assert(kMaxCells <= 10000000);
+    if (!statement.columns.empty() || statement.rows.empty() ||
+        parameters.size() != statement.rows.size() * width ||
+        !std::ranges::all_of(statement.rows, [width](const auto& row) { return row.size() == width; })) {
+        return std::nullopt;
+    }
+    std::vector<std::int64_t> cells;
+    cells.reserve(parameters.size());
+    for (const auto& row : statement.rows) {
+        for (const auto& expression : row) {
+            const auto index = cells.size();
+            if (!expression || expression->kind != sql::Expression::Kind::parameter ||
+                expression->parameter_index != index) {
+                return std::nullopt;
+            }
+            const auto* integer = std::get_if<std::int64_t>(&parameters[index]);
+            if (!integer) {
+                return std::nullopt;
+            }
+            cells.push_back(*integer);
+        }
+    }
+    return cells;
+}
+
+} // namespace
+
+[[nodiscard]] Result<std::optional<AppendBatch>> prepare_catalog_append(const Table& table,
+                                                                        const sql::Insert& statement,
+                                                                        std::span<const Value> parameters,
+                                                                        bool ordered_prefix) {
     const auto primary = std::ranges::find(table.columns, true, &Column::primary_key);
     const bool keyed = primary != table.columns.end();
     if (table.columns.empty() || (keyed && (table.base || primary->type != SqlType::bigint))) {
@@ -2573,6 +2601,11 @@ prepare_catalog_append(const Table& table, const sql::Insert& statement, std::sp
     const auto row_limit = std::min(kMaxRows, kMaxCells / table.columns.size());
     if (previous_rows > row_limit || statement.rows.size() > row_limit - previous_rows) {
         return std::nullopt;
+    }
+    if (!keyed && table.delta.stores_bigints()) {
+        if (auto cells = prepare_bigint_append(statement, parameters, table.columns.size())) {
+            return AppendBatch{std::move(*cells)};
+        }
     }
 
     const auto key_index = static_cast<std::size_t>(primary - table.columns.begin());
@@ -2610,7 +2643,7 @@ prepare_catalog_append(const Table& table, const sql::Insert& statement, std::sp
         if (parameter_count != parameters.size()) {
             fail("SQL parameter count mismatch");
         }
-        return rows;
+        return AppendBatch{std::move(rows)};
     } catch (const ExecutionFailure& failure) {
         return std::unexpected(failure.error);
     }

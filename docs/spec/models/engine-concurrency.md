@@ -434,15 +434,20 @@ a `SpscQueue<BatchJob, 2>`, `ready`, `done`, `protocol_failed` and its `jthread`
 A batch has phases `Posting`, `Running`, `Cancelling`, `Joining`, `Returning`.
 Its data are `count`, borrowed callback context/trampoline, atomic next index,
 cancellation flag, single-winner exception capture and posted-worker set.
+An immutable claim width also belongs to each admitted multi-participant batch.
 
 1. Select the `b > 0` background workers; reset their done flags
    before posting one borrowed batch job each. No worker is woken until posting
    finishes. A channel failure cancels the batch and poisons the executor.
 2. Wake every successfully posted worker using release-store/notify on its ready
    flag; the caller also executes the index-claim loop.
-3. An executor claims an index using relaxed atomic fetch/add. It invokes the
-   callback only for `index < count` after the cancellation checks. Claims are
-   unique; no callback starts twice for an index in a successful batch.
+3. An executor claims a contiguous range using relaxed atomic fetch/add. Batches
+   below 512 indices use width one. Larger batches use
+   `clamp(count / (participants * 32), 1, 32)`. Each participant clips a
+   successful claim to the batch extent and observes cancellation before every
+   invocation within the range. Claim intervals are disjoint by atomic
+   modification order. A participant makes at most one terminal claim.
+   The cursor remains bounded by `count + 17 * 32`.
 4. A thrown callback requests cancellation. One atomic-flag winner stores the
    exception pointer. Other already started callbacks continue; a callback can
    still begin if its cancellation check did not observe the request.
@@ -474,6 +479,15 @@ there is no bounded wall-clock, fairness or whole-executor lock-free guarantee.
 Competing exception classes can yield `limit` or `execution` according to the
 first captured failure. No deterministic task-to-thread assignment, callback order
 or failed-index selection is specified.
+
+Claim coalescing refines the same synchronous contract. Partitions require no
+new shared state, CAS retry or work transfer among workers. Successful batches
+cover the complete index extent, including uneven final claims. Cancellation
+can leave some claimed indices uninvoked. The borrowed-callable contract
+requires progress under arbitrary eligible invocation order. Native witnesses
+exercise exact-once visits in both modes, failure followed by reuse and guarded
+callback destruction. A default for wide claims requires native paired timings
+on large batches of cheap independent work and short-batch controls.
 
 ## 7. Catalog, table layout and consolidation [I]
 

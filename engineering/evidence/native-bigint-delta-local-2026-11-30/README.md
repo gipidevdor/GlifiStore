@@ -22,7 +22,7 @@ of the unsigned modular sum and magnitude scan. The matched native control
 uses the same host, driver and signed-cell representation, with nine fresh
 process pairs each for file and memory. Each process checks the exact SQL
 results and, for file, the reopened results and empty retired WAL.
-[Compiler diagnostics](vectorization.log) · [Retained native control](../native-reference-current-local-2026-11-30/README.md#controllo-nativo-della-riduzione-per-blocchi)
+[Compiler diagnostics](vectorization.log) · [Historical native control](https://github.com/gipidevdor/GlifiStore/blob/0d528b2d885925858100ade993da0862a59ebf59/engineering/evidence/native-reference-current-local-2026-11-30/README.md#controllo-nativo-della-riduzione-per-blocchi)
 
 | Profile | Checks | Result |
 | --- | ---: | --- |

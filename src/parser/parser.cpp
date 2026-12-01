@@ -559,10 +559,16 @@ class Parser {
         expect("values");
         do {
             expect("(");
+            auto first = expression();
             std::vector<Expr> row;
-            do {
+            if (!result.rows.empty() && result.rows.back().size() > 1) {
+                constexpr std::size_t kMaxRowReservation = 16;
+                row.reserve(std::min(result.rows.back().size(), kMaxRowReservation));
+            }
+            row.push_back(std::move(first));
+            while (take(",")) {
                 row.push_back(expression());
-            } while (take(","));
+            }
             expect(")");
             result.rows.push_back(std::move(row));
         } while (take(","));
@@ -779,101 +785,160 @@ class Parser {
         return left;
     }
 
-    ParsedExpression prefix() {
-        if (take("(")) {
-            auto result = expression(1);
-            expect(")");
-            return result;
-        }
-        if (matches("-") && cursor_ + 1 < tokens_.size() && tokens_[cursor_ + 1].kind == TokenKind::number &&
-            is_minimum_bigint_magnitude(tokens_[cursor_ + 1].text)) {
-            cursor_ += 2;
-            auto result = node(Expression::Kind::literal);
-            result->literal = std::numeric_limits<std::int64_t>::min();
-            return {std::move(result)};
-        }
-        if (matches("+") || matches("-") || matches("not")) {
-            auto operation = lower(current().text);
-            ++cursor_;
-            auto result = node(Expression::Kind::unary, operation);
-            return with_child(std::move(result), expression(operation == "not" ? 3 : 6));
-        }
-        if (take("?")) {
-            auto result = node(Expression::Kind::parameter);
-            result->parameter_index = parameter_count_++;
-            return {std::move(result)};
-        }
-        if (take("null")) {
-            return {node(Expression::Kind::literal)};
-        }
-        if (matches("true") || matches("false")) {
-            const bool value = take("true");
-            if (!value) {
-                expect("false");
+    ParsedExpression number_literal() {
+        auto result = node(Expression::Kind::literal);
+        const auto text = current().text;
+        const auto* const end = text.data() + text.size();
+        std::int64_t integer = 0;
+        const auto integer_result = std::from_chars(text.data(), end, integer);
+        if (integer_result.ptr == end) {
+            if (integer_result.ec != std::errc{}) {
+                fail("integer literal outside BIGINT range");
             }
-            auto result = node(Expression::Kind::literal);
-            result->literal = value;
-            return {std::move(result)};
+            result->literal = integer;
+        } else {
+            // The lexer already admitted a numeric token. A decimal point or exponent may
+            // follow an integer prefix too large for BIGINT and still form a finite DOUBLE.
+            double real = 0;
+            const auto real_result = std::from_chars(text.data(), end, real);
+            if (real_result.ec != std::errc{} || real_result.ptr != end || !std::isfinite(real)) {
+                fail("invalid or non-finite DOUBLE literal");
+            }
+            result->literal = real;
         }
-        if (current().kind == TokenKind::identifier) {
-            const auto& next = tokens_[cursor_ + 1];
+        ++cursor_;
+        return {std::move(result)};
+    }
+
+    ParsedExpression unary_prefix(std::string_view operation, int power) {
+        ++cursor_;
+        auto result = node(Expression::Kind::unary, std::string(operation));
+        return with_child(std::move(result), expression(power));
+    }
+
+    ParsedExpression symbol_prefix() {
+        const auto symbol = current().text;
+        if (symbol.size() == 1) {
+            switch (symbol.front()) {
+            case '(': {
+                ++cursor_;
+                auto result = expression(1);
+                expect(")");
+                return result;
+            }
+            case '?': {
+                ++cursor_;
+                auto result = node(Expression::Kind::parameter);
+                result->parameter_index = parameter_count_++;
+                return {std::move(result)};
+            }
+            case '-': {
+                const auto& next = tokens_[cursor_ + 1];
+                if (next.kind == TokenKind::number && is_minimum_bigint_magnitude(next.text)) {
+                    cursor_ += 2;
+                    auto result = node(Expression::Kind::literal);
+                    result->literal = std::numeric_limits<std::int64_t>::min();
+                    return {std::move(result)};
+                }
+                [[fallthrough]];
+            }
+            case '+':
+                return unary_prefix(symbol, 6);
+            default:
+                break;
+            }
+        }
+        fail("expected SQL expression");
+    }
+
+    ParsedExpression aggregate_prefix(std::string_view operation) {
+        auto result = node(Expression::Kind::call, std::string(operation));
+        ++cursor_;
+        expect("(");
+        auto child = take("*") ? ParsedExpression{node(Expression::Kind::star)} : expression(1);
+        auto call = with_child(std::move(result), std::move(child));
+        expect(")");
+        return call;
+    }
+
+    ParsedExpression word_prefix() {
+        const auto& next = tokens_[cursor_ + 1];
+        switch (ascii_lower(current().text.front())) {
+        case 'c':
             if (next.kind == TokenKind::symbol && next.text == "(" && matches("cast")) {
                 return cast_decimal();
             }
-            if (next.kind == TokenKind::symbol && next.text == "(" && matches("round")) {
-                return round_decimal();
+            if (matches("count")) {
+                return aggregate_prefix("count");
             }
-            if (next.kind == TokenKind::string &&
-                (matches("date") || matches("time") || matches("timestamp"))) {
+            break;
+        case 'd':
+            if (next.kind == TokenKind::string && matches("date")) {
                 return temporal_literal();
             }
+            break;
+        case 'f':
+        case 't': {
+            const bool value = take("true");
+            if (value || take("false")) {
+                auto result = node(Expression::Kind::literal);
+                result->literal = value;
+                return {std::move(result)};
+            }
+            if (next.kind == TokenKind::string && (matches("time") || matches("timestamp"))) {
+                return temporal_literal();
+            }
+            break;
+        }
+        case 'i':
             if (matches("interval") && interval_literal_ahead()) {
                 return interval_literal();
             }
+            break;
+        case 'n':
+            if (take("null")) {
+                return {node(Expression::Kind::literal)};
+            }
+            if (matches("not")) {
+                return unary_prefix("not", 3);
+            }
+            break;
+        case 'r':
+            if (next.kind == TokenKind::symbol && next.text == "(" && matches("round")) {
+                return round_decimal();
+            }
+            break;
+        case 's':
+            if (matches("sum")) {
+                return aggregate_prefix("sum");
+            }
+            break;
+        default:
+            break;
         }
-        if (current().kind == TokenKind::string) {
+        return {node(Expression::Kind::column, identifier())};
+    }
+
+    ParsedExpression prefix() {
+        switch (current().kind) {
+        case TokenKind::number:
+            return number_literal();
+        case TokenKind::string: {
             auto result = node(Expression::Kind::literal);
             result->literal = unquote(current().text);
             ++cursor_;
             return {std::move(result)};
         }
-        if (current().kind == TokenKind::number) {
-            auto result = node(Expression::Kind::literal);
-            const auto token = current();
-            if (token.text.find_first_of(".eE") == std::string_view::npos) {
-                std::int64_t value = 0;
-                const auto conversion =
-                    std::from_chars(token.text.data(), token.text.data() + token.text.size(), value);
-                if (conversion.ec != std::errc{} || conversion.ptr != token.text.data() + token.text.size()) {
-                    fail("integer literal outside BIGINT range");
-                }
-                result->literal = value;
-            } else {
-                double value = 0;
-                const auto conversion =
-                    std::from_chars(token.text.data(), token.text.data() + token.text.size(), value);
-                if (conversion.ec != std::errc{} || conversion.ptr != token.text.data() + token.text.size() ||
-                    !std::isfinite(value)) {
-                    fail("invalid or non-finite DOUBLE literal");
-                }
-                result->literal = value;
-            }
-            ++cursor_;
-            return {std::move(result)};
-        }
-        if (matches("sum") || matches("count")) {
-            auto result = node(Expression::Kind::call, lower(current().text));
-            ++cursor_;
-            expect("(");
-            auto child = take("*") ? ParsedExpression{node(Expression::Kind::star)} : expression(1);
-            auto call = with_child(std::move(result), std::move(child));
-            expect(")");
-            return call;
-        }
-        if (current().kind == TokenKind::identifier || current().kind == TokenKind::quoted_identifier) {
+        case TokenKind::identifier:
+            return word_prefix();
+        case TokenKind::quoted_identifier:
             return {node(Expression::Kind::column, identifier())};
+        case TokenKind::symbol:
+            return symbol_prefix();
+        case TokenKind::end:
+            fail("expected SQL expression");
         }
-        fail("expected SQL expression");
+        std::unreachable();
     }
 
     const std::vector<Token>& tokens_;

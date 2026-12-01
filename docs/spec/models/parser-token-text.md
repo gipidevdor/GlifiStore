@@ -86,3 +86,103 @@ transition changes borrow lifetimes or adds hidden parser modes. Allocation
 failure follows the existing frontend allocation boundary. Verify both
 lexer modes and compare complete short and long statement costs through the
 same native parser and SQL entry points.
+
+## Guarded lexer punctuation dispatch [I]
+
+After whitespace handling, the lexer examines the current byte and remaining
+extent before choosing how to handle punctuation. A dash followed by a dash
+enters the existing line comment scanner. A slash followed by a star enters
+the existing block comment scanner. The next-byte read is guarded by the
+remaining extent and occurs only for a possible comment opener. The comment
+scanners retain cursor progress, diagnostic offsets and handling at the end of
+input.
+
+After comment, word, quote and number handling, a possible comparison
+operator admits a two-byte symbol only if both bytes form an existing pair
+and the second byte is in range. Otherwise the existing one-byte punctuation
+alphabet either emits one symbol or rejects the current byte with the existing
+syntax result. The opening dot of a leading-fraction number remains a number
+transition. A standalone exclamation mark remains invalid.
+
+The dispatch borrows the same input bytes, retains the checked bounds and
+allocates no additional storage. Verify exact token kind, text and offset for
+each accepted input. Compare code, text and offset for each error against the
+previous lexer, including byte and token limits and inputs ending at every
+punctuation boundary. Use native matched full parses and tokenization before
+changing the default.
+
+The matched tokenizer witness compares both modes with the pinned previous
+lexer. It covers every pair of input bytes both alone and after the same
+nontrivia prefix, deterministic punctuation-heavy cases, and the token and
+input byte limits. Each checked stream retains its token capacity and exact
+borrowed slice. Native Release and AddressSanitizer/UndefinedBehaviorSanitizer
+runs passed. The native SQL lexer, Pratt AST and generated grammar suite
+passed with the same candidate. The process-paired frontend probe times
+complete tokenization and parsing on short point updates, comparison
+predicates, trivia and bounded INSERT batches.
+
+## Scalar literals and INSERT row capacity [I]
+
+In the prefix state, tokens classified as numbers or quoted strings by the
+lexer select their existing literal transitions immediately. The separate
+prefix dispatch refinement covers the remaining token kinds. A number starts a signed
+integer conversion without consuming its token. Reaching the end of the token
+selects BIGINT and retains the checked overflow outcome. Otherwise the lexer
+invariant supplies a decimal point or exponent marker at the first unconsumed
+byte. The existing approximate conversion validates the complete token and the
+finite result. A leading decimal point takes the same approximate transition
+when the integer conversion consumes no bytes. AST node admission precedes
+conversion and the lexer token remains current until success. Unary signs,
+row-count contexts, token limits, syntax and error offsets retain their guards.
+
+The INSERT parser owns each row until its closing delimiter succeeds. After
+the first expression succeeds, a subsequent row may reserve at most sixteen
+slots using the preceding admitted row width. This leaves enough capacity for
+the common repeated-width shape. Each reservation derives from an already
+parsed row and the total reserved slots are bounded by the admitted expression
+count. Reserving does not consume any additional token or validate a row's
+width. The existing append and closing delimiter transitions retain the
+original order and diagnostics. Allocation failures follow the frontend's
+existing resource boundary.
+
+The grammar generator emits unique keywords from an ordered set using the
+same lexicographical order as the borrowed string-view comparison. The
+reserved-keyword query uses that ordering to narrow the search and returns
+the same exact membership answer. Contextual identifier admission retains the
+existing post-query exception list. Generated rule metadata, grammar provenance,
+and deterministic generation retain their authorities.
+
+Validate byte-exact integers, exponent forms, leading fractional points,
+overflow and malformed token diagnostics. Compare owning ASTs and errors
+through the same native parse entry point. Exercise repeated and varying row
+widths, heterogeneous value kinds, mixed case and contextual identifiers.
+The matched native Release witnesses compare exact numeric results and
+diagnostics with the prior parser. They time complete parses on numeric,
+quoted, identifier-heavy, short, bulk and temporal workloads.
+
+## Prefix dispatch by token kind [I]
+
+The prefix state first classifies the existing token by its lexer kind.
+Quoted identifiers go through the existing unquote and identifier check.
+Unquoted words dispatch on their first ASCII-folded byte before doing full
+keyword checks. Unmatched words use the existing identifier-admission
+transition. Contextual words still require their existing lookahead, and
+COUNT and SUM still require the aggregate syntax once their word matches.
+
+Symbol prefixes classify the established single-byte prefixes only. An
+opening parenthesis parses and closes its nested expression, a parameter
+advances the existing ordinal, and unary plus or minus uses the existing
+precedence. Minus followed by the exact minimum BIGINT magnitude retains
+its direct literal transition. Every other symbol and the end sentinel
+reject at the cursor with the prior syntax diagnostic.
+
+Both dispatches borrow the same lexer tokens and introduce no mutable
+classification state. The fully scanned sequence includes an end sentinel.
+Identifier tokens are nonempty. Cursor advances, checked node admission and
+height checking keep their existing ordering. The AST retains owning strings.
+Every skipped comparison fails by token kind, symbol width or first
+ASCII-folded byte.
+Verify AST shape, parameter order and the full diagnostic triple against
+the previous parser, including contextual words, malformed aggregates and
+prefixes at recursion and node limits. Compare native complete parses on
+column, parameter, temporal and quoted controls.

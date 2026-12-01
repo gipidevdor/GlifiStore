@@ -63,6 +63,40 @@ only bound indices from owning result rows, and `order_and_slice` applies the
 window after sorting. The [local campaign](../../../engineering/evidence/roadmap-increment-2026-11-29/README.md)
 records source correspondence and bounded witnesses. Formal refinement remains open.
 
+### Unfiltered streaming windows
+
+After binding and input selection, an ordinary SELECT with no WHERE or ORDER
+BY visits rows in base-then-delta order. Each row before OFFSET is selected
+and discarded before projection, with zero logical work and no reads of row
+cells. The traversal can therefore advance directly to `min(offset, row_count)`
+and clear the remaining offset. The admitted row extent bounds the conversion
+to the native ordinal. If the ordinal is at the extent, the result has its
+bound column names and no rows.
+
+The transition is on the caller and follows any attempt at parallel projection
+or input materialization. At the first surviving ordinal, the work budget,
+owning result and remaining FETCH match the ordinary traversal's state.
+Subsequent projection, allocation and result checks run in the same order.
+The existing binding outcomes still precede traversal. Filtered, grouped and
+ordered queries continue to use their existing window rules.
+
+Verify base-then-delta cursors, offsets beyond input, both sides of the
+projection error boundary, and positive FETCH. Measure a large skipped prefix
+with a one-worker reference and an offset-zero control.
+
+### Single scalar comparison
+
+The comparison shared by ORDER BY and expression evaluation uses the sign
+of one lexicographic variant comparison when a specialized comparison is
+unnecessary. The negative, positive and zero signs correspond to the existing
+less, greater and equivalent tests. Any unordered comparison keeps the prior
+equivalent return since both relational tests were false. The admitted
+DOUBLE domain is finite. Mixed BIGINT/DOUBLE use the existing exact comparison
+before the variant route, and TEXT still uses its checked shared-prefix charge
+and direct comparison. The logical work charge and sort comparison sequence
+are unchanged. Witness with exact DECIMAL values of different declared
+precision or scale, signed DOUBLE zero and existing mixed numeric cases.
+
 ### Wide name resolution
 
 Shapes with fewer than 256 projected names or 32 requested keys resolve keys

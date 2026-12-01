@@ -14,15 +14,16 @@ primary cell of each delta row in row order. Each visit follows that cell's
 tag, type and constraint admission. The optimization represents a strictly
 increasing signed BIGINT prefix by its size and last key. An integer
 decrease reconstructs the existing membership set from the admitted prefix.
-The reconstruction consumes no encoded fields and emits no bytes. Other
-primary key types keep the original membership checks. Tables without a
-primary key have no membership visits.
+The reconstruction consumes no encoded fields and emits no bytes.
+The [typed refinement](#ordered-validation-for-other-scalar-keys)
+extends ordered admission to the other scalar key families. Tables without
+a primary key have no membership visits.
 
 ## State, ownership and modes
 
 Modes are encode, count-only and decode. The outer codec retains its
-existing validation and field ordering in every mode. A table starts
-`Ordered` for a validated BIGINT primary key, otherwise `Membership`.
+existing validation and field ordering in every mode. The original
+BIGINT specialization starts `Ordered` for a validated BIGINT primary key.
 The internal state contains the schema ordinal, length and optional last
 key of a strictly increasing prefix, and the ordinary membership set.
 `Replay` is a private transition before visiting a decreasing key.
@@ -124,3 +125,32 @@ and cross-segment keys with a malformed later cell to witness old diagnostic
 precedence. Compare native process peak RSS and reopen time against the owning
 set on the same persistent fixtures. Allocation exhaustion and formal C++
 lifetime refinement remain open.
+
+## Ordered validation for other scalar keys
+
+The ordered mode also admits finite DOUBLE, TEXT, BOOLEAN, DATE, decimal,
+clock, timestamp and interval keys. The primary column and current cell
+have already passed the same type and constraint guards. For each of
+these domains, equal comparison identifies the same keys as the
+membership set. This includes signed DOUBLE zero and equal DECIMAL
+values. The decoder and encoder hold prior borrowed key cells in the
+stable owners described above.
+
+| State and event | Guard, transition and outcome |
+| --- | --- |
+| `Ordered`, first or increasing scalar key | Compare the current cell with the last admitted cell at its existing visit. Keep the current cell address as the endpoint and advance the prefix. This path needs no membership nodes. |
+| `Ordered`, equivalent scalar key | Reject at the current visit with the existing duplicate diagnostic. |
+| `Ordered`, decreasing scalar key | When at least 64 keys have been admitted, reserve membership for the checked prefix and the current key. Replay the prefix into the borrowed membership set and immediately test the current key. Enter `Membership` and continue under the existing guards. |
+| `Ordered` or `Membership`, table complete | Release private state. Only the pre-existing BIGINT layout witnesses are eligible for fixed-width point preparation. |
+
+The encoder, count-only validator and decoder consume the same canonical
+cells in the same order. Validation uses constant key scratch for a sorted
+typed sequence. The single replay extends the existing bounded
+membership cost for a late inversion. Reserving the checked count before
+replay avoids bucket growth on that already admitted prefix. The output
+format, persistent state and transaction transitions retain their existing
+contracts.
+Refinement witnesses include mixed base and delta ownership, signed DOUBLE zero,
+duplicate detection before later malformed cells and late disordered
+prefixes. Native evidence should record an ordered typed fixture and
+disorder controls separately.

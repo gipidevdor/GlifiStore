@@ -62,3 +62,25 @@ catalog. `Reader::text` checks its remaining span before copying, and
 The accepted byte-set argument follows from FE-BOUND-1 and every canonical
 base segment being followed by a delta count. Standard allocator failure,
 quantitative speed gains and exhaustive format equivalence remain open.
+
+## Checked direct native BIGINT decoding
+
+After delta extent admission, an unkeyed, all-BIGINT, non-nullable
+schema constructs a native integer delta. Each cell begins with the
+current cursor and a live, private destination slot. If at least nine
+bytes remain and the first byte is the BIGINT tag, read the next eight
+bytes in little-endian order as a signed 64-bit bit pattern. Consume
+nine bytes and fill that slot without constructing a SQL Value.
+
+A different tag or insufficient bytes retain the cursor and use the
+existing typed reader and schema check. That reader retains the first
+applicable malformed-value, truncation or schema diagnostic. On either
+path, bytes outside the admitted cell are unread. Source and temporary
+row storage remain bounded and separately owned. A rejected catalog
+never exposes the cursor or a partially filled row. Every integer bit
+pattern is admitted by this schema after the tag and extent checks.
+
+Compare re-encoded bytes and all integer cells on a multi-block fixture.
+Use signed endpoints and malformed tags with later failures to witness
+the same check order. Full catalog row-bound checks still precede row
+allocation.

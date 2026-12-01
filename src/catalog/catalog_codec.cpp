@@ -8,6 +8,7 @@
 #include <array>
 #include <bit>
 #include <cmath>
+#include <compare>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -96,6 +97,13 @@ template <bool Emit> class Writer {
     void bigint(std::int64_t value) {
         tag(CellTag::bigint);
         integer(std::bit_cast<std::uint64_t>(value), kCatalogBigintBytes);
+    }
+
+    void account_native_bigints(std::size_t cells)
+        requires(!Emit)
+    {
+        static_assert(kMaxCells <= std::numeric_limits<std::size_t>::max() / kCatalogBigintCellBytes);
+        account(cells * kCatalogBigintCellBytes);
     }
 
     void value(const Value& value) {
@@ -261,6 +269,8 @@ class Reader {
         }
     }
 
+    std::int64_t native_bigint(const Column& column);
+
     std::size_t remaining() const {
         return input_.size() - cursor_;
     }
@@ -317,6 +327,20 @@ void check_value(const Value& value, const Column& column) {
     if (!matches_temporal_column_modifiers(value, column)) {
         fail("persisted temporal or interval value violates column modifiers");
     }
+}
+
+std::int64_t Reader::native_bigint(const Column& column) {
+    static_assert(kCatalogBigintBytes == sizeof(std::uint64_t) && kCatalogValueTagBytes == 1);
+    if (remaining() >= kCatalogBigintCellBytes &&
+        input_[cursor_] == static_cast<std::byte>(CellTag::bigint)) {
+        const auto payload = input_.subspan(cursor_ + kCatalogValueTagBytes).first<kCatalogBigintBytes>();
+        cursor_ += kCatalogBigintCellBytes;
+        return std::bit_cast<std::int64_t>(core::read_le<std::uint64_t>(payload));
+    }
+    // The ordinary reader keeps the checked failure for a malformed or mismatched tag.
+    const auto decoded = value();
+    check_value(decoded, column);
+    return std::get<std::int64_t>(decoded);
 }
 
 std::optional<std::size_t> check_schema(const Table& table) {
@@ -384,36 +408,53 @@ struct KeyEqual {
 class PrimaryKeys {
   public:
     PrimaryKeys(const Table& table, std::optional<std::size_t> primary)
-        : ordered_column_(primary && table.columns[*primary].type == SqlType::bigint ? primary
-                                                                                     : std::nullopt) {}
+        : ordered_bigint_column_(primary && table.columns[*primary].type == SqlType::bigint ? primary
+                                                                                            : std::nullopt),
+          ordered_scalar_column_(ordered_bigint_column_ ? std::nullopt : primary) {}
 
     // The current cell has passed schema admission. All admitted cells retain stable owners.
     void check(const Value& value, const Table& table) {
-        if (ordered_column_) {
+        if (ordered_bigint_column_) {
             const auto key = std::get<std::int64_t>(value);
-            if (!last_ || key > *last_) {
-                last_ = key;
+            if (!last_integer_ || key > *last_integer_) {
+                last_integer_ = key;
                 ++prefix_size_;
                 return;
             }
-            if (key == *last_) {
+            if (key == *last_integer_) {
                 fail("duplicate persisted PRIMARY KEY");
             }
-            replay(table);
-            ordered_column_.reset();
+            replay(table, *ordered_bigint_column_);
+            ordered_bigint_column_.reset();
+        } else if (ordered_scalar_column_) {
+            const auto order = last_scalar_ ? *last_scalar_ <=> value : std::partial_ordering::less;
+            if (order < 0) {
+                last_scalar_ = std::addressof(value);
+                ++prefix_size_;
+                return;
+            }
+            if (order == 0) {
+                fail("duplicate persisted PRIMARY KEY");
+            }
+            constexpr std::size_t kMinimumReplayReserve = 64;
+            if (prefix_size_ >= kMinimumReplayReserve) {
+                // The admitted row limit bounds the checked prefix and the current key.
+                keys_.reserve(prefix_size_ + 1);
+            }
+            replay(table, *ordered_scalar_column_);
+            ordered_scalar_column_.reset();
         }
         if (!keys_.insert(value).second) {
             fail("duplicate persisted PRIMARY KEY");
         }
     }
 
-    [[nodiscard]] bool ordered() const noexcept {
-        return ordered_column_.has_value();
+    [[nodiscard]] bool ordered_bigint() const noexcept {
+        return ordered_bigint_column_.has_value();
     }
 
   private:
-    void replay(const Table& table) {
-        const auto column = *ordered_column_;
+    void replay(const Table& table, std::size_t column) {
         const auto base =
             table.base ? std::span<const Value>(table.base->columns[column]) : std::span<const Value>{};
         const auto base_prefix = std::min(base.size(), prefix_size_);
@@ -426,8 +467,10 @@ class PrimaryKeys {
     }
 
     std::unordered_set<BorrowedKey, KeyHash, KeyEqual> keys_;
-    std::optional<std::size_t> ordered_column_;
-    std::optional<std::int64_t> last_;
+    std::optional<std::size_t> ordered_bigint_column_;
+    std::optional<std::size_t> ordered_scalar_column_;
+    std::optional<std::int64_t> last_integer_;
+    const Value* last_scalar_ = nullptr;
     std::size_t prefix_size_ = 0;
 };
 
@@ -503,9 +546,7 @@ void decode_table_rows(Reader& reader, Table& table, std::optional<std::size_t> 
         for (std::size_t row = 0; row < delta_rows; ++row) {
             const auto cells = table.delta.append_bigints_row(width);
             for (std::size_t column = 0; column < width; ++column) {
-                const auto value = reader.value();
-                check_value(value, table.columns[column]);
-                cells[column] = std::get<std::int64_t>(value);
+                cells[column] = reader.native_bigint(table.columns[column]);
             }
         }
         return;
@@ -521,7 +562,7 @@ void decode_table_rows(Reader& reader, Table& table, std::optional<std::size_t> 
             }
         }
     }
-    if (keys.ordered()) {
+    if (keys.ordered_bigint()) {
         table.fixed_point_layout = point_layout(table, primary, row_begin);
     }
 }
@@ -595,14 +636,20 @@ template <bool Emit, bool PrepareMemory = false>
             writer.integer(table.delta.size(), 8);
             const auto row_begin = writer.size();
             if (stores_bigints) {
-                for (std::size_t ordinal = 0; ordinal < table.delta.size(); ++ordinal) {
-                    const auto row = table.delta.bigints_at(ordinal);
-                    if (row.size() != table.columns.size()) {
-                        fail("invalid delta record dimensions");
+                const auto width = table.columns.size();
+                if (!table.delta.empty() && table.delta.bigints_at(0).size() != width) {
+                    fail("invalid delta record dimensions");
+                }
+                if constexpr (Emit) {
+                    for (std::size_t ordinal = 0; ordinal < table.delta.size();) {
+                        const auto block = table.delta.bigint_block_at(ordinal);
+                        for (const auto value : block) {
+                            writer.bigint(value);
+                        }
+                        ordinal += block.size() / width;
                     }
-                    for (const auto value : row) {
-                        writer.bigint(value);
-                    }
+                } else {
+                    writer.account_native_bigints(table.delta.size() * width);
                 }
             } else {
                 for (const auto row : table.delta.view()) {
@@ -638,7 +685,7 @@ template <bool Emit, bool PrepareMemory = false>
             }
             if (!layouts.empty()) {
                 layouts[table_index++] =
-                    keys.ordered() ? point_layout(table, primary, row_begin) : std::nullopt;
+                    keys.ordered_bigint() ? point_layout(table, primary, row_begin) : std::nullopt;
             }
         }
         return {};

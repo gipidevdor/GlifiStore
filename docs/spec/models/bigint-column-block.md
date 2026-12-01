@@ -216,6 +216,30 @@ extents, different headroom, absent base witnesses and competing overflows.
 Paired native results record exact canonical bytes and separate dense and
 nullable workloads. [Native results](../../../engineering/evidence/native-audit-cycle-local-2026-11-30/README.md)
 
+## Nullable constant and one-bit validation
+
+Status [I] implemented and locally exercised after prior review. Owner,
+admission and canonical representation
+stay governed by the existing block model. Nullable validity retains its
+least-significant-bit-first ordinal order.
+
+| State and event | Guard and action | Outcome |
+| --- | --- | --- |
+| `Unchecked`, nullable width at most one | Header, exact extent and both paddings passed. The logical row count is at least 64. Visit successive validity words and the corresponding delta words, using logical zeroes for width zero. Popcount validity for present rows. The bitwise intersection of present positions and zero deltas supplies the base witness. The presence of a set delta supplies the greatest delta. | Run the existing canonicality checks with the same summary. Shorter blocks retain the row scan. |
+| `Unchecked`, invalid nullable delta word | A set delta at an absent ordinal is corrupt. If rank headroom is zero, a set delta at a present ordinal overflows. Identify the earliest error across the current word by selecting the low set bit from the union and classify it using validity. | The same first corruption diagnostic and ordinal as the row validator, before canonicality. |
+
+The bitmap spans are admitted to hold exactly the declared rows. Validation
+guards the final partial word by its actual byte extent. An invalid word
+exits before its summary can become observable. The refinement introduces
+no new allocation, alignment condition or persisted state. Encoding and
+range selection retain their existing paths.
+
+Required witnesses compare exact encoded bytes and scalar values for every
+width, the distinct first diagnostics for competing NULL and overflow
+errors across bitmap boundaries, all-NULL and explicit all-valid bitmap
+inputs, and exact final extents under sanitizers. Pair native Release codec
+measurements across widths and validity shapes before default admission.
+
 ## Selection from packed two- and four-bit deltas
 
 Status [I] implemented refinement of checked partial selection on little-endian

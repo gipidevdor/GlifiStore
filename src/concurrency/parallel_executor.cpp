@@ -6,6 +6,7 @@
 #include <atomic>
 #include <cstddef>
 #include <exception>
+#include <limits>
 #include <memory>
 #include <new>
 #include <stop_token>
@@ -19,9 +20,13 @@ namespace {
 
 constexpr std::size_t kMaximumWorkers = 16;
 constexpr std::size_t kMaximumItems = 1000000;
+constexpr std::size_t kMaximumClaimWidth = 32;
+static_assert(kMaximumItems <=
+              std::numeric_limits<std::size_t>::max() - (kMaximumWorkers + 1) * kMaximumClaimWidth);
 
 struct Batch {
     std::size_t count;
+    std::size_t claim_width;
     const void* context;
     void (*invoke)(const void*, std::size_t);
     std::atomic<std::size_t> next{0};
@@ -29,8 +34,9 @@ struct Batch {
     std::atomic_flag exception_claimed = ATOMIC_FLAG_INIT;
     std::exception_ptr exception;
 
-    Batch(std::size_t item_count, const void* borrowed_context, void (*callable)(const void*, std::size_t))
-        : count(item_count), context(borrowed_context), invoke(callable) {}
+    Batch(std::size_t item_count, std::size_t width, const void* borrowed_context,
+          void (*callable)(const void*, std::size_t))
+        : count(item_count), claim_width(width), context(borrowed_context), invoke(callable) {}
 
     void capture_exception() noexcept {
         cancelled.store(true, std::memory_order_release);
@@ -40,19 +46,33 @@ struct Batch {
     }
 };
 
-void execute(Batch& batch) noexcept {
+template <bool Grouped> void execute_claims(Batch& batch) noexcept {
+    const auto width = Grouped ? batch.claim_width : std::size_t{1};
     while (!batch.cancelled.load(std::memory_order_acquire)) {
-        // The admitted count plus at most 16 terminal claims cannot overflow size_t.
-        const auto index = batch.next.fetch_add(1, std::memory_order_relaxed);
-        if (index >= batch.count || batch.cancelled.load(std::memory_order_acquire)) {
-            break;
+        auto index = batch.next.fetch_add(width, std::memory_order_relaxed);
+        if (index >= batch.count) {
+            return;
         }
-        try {
-            batch.invoke(batch.context, index);
-        } catch (...) {
-            batch.capture_exception();
-            break;
-        }
+        const auto last = std::min(index + width, batch.count);
+        do {
+            if (batch.cancelled.load(std::memory_order_acquire)) {
+                return;
+            }
+            try {
+                batch.invoke(batch.context, index);
+            } catch (...) {
+                batch.capture_exception();
+                return;
+            }
+        } while (Grouped && ++index < last);
+    }
+}
+
+void execute(Batch& batch) noexcept {
+    if (batch.claim_width == 1) {
+        execute_claims<false>(batch);
+    } else {
+        execute_claims<true>(batch);
     }
 }
 
@@ -209,7 +229,13 @@ ParallelExecutor::~ParallelExecutor() = default;
             return {};
         }
 
-        Batch batch(count, context, invoke);
+        constexpr std::size_t kMinRangeClaimItems = 512;
+        // Keep enough independent claims for incidental differences in callback cost.
+        const auto claim_width = count < kMinRangeClaimItems
+                                     ? 1
+                                     : std::clamp(count / ((background_count + 1) * kMaximumClaimWidth),
+                                                  std::size_t{1}, kMaximumClaimWidth);
+        Batch batch(count, claim_width, context, invoke);
         std::size_t posted = 0;
         for (; posted < background_count; ++posted) {
             auto& worker = *impl_->workers[posted];

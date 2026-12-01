@@ -327,6 +327,16 @@ void test_expressions() {
     rejects("INSERT INTO a VALUES (1e+)");
     rejects("SELECT id FROM a WHERE id =");
     rejects("SELECT id FROM a ORDER id");
+
+    const auto comparison_prefix = glifistore::sql::parse("SELECT <> FROM a");
+    require(!comparison_prefix && comparison_prefix.error().code == glifistore::ErrorCode::syntax &&
+                comparison_prefix.error().offset == 7 &&
+                comparison_prefix.error().message == "expected SQL expression",
+            "a multi-byte comparison symbol cannot start an expression");
+    const auto bare_aggregate = glifistore::sql::parse("SELECT CoUnT FROM a");
+    require(!bare_aggregate && bare_aggregate.error().code == glifistore::ErrorCode::syntax &&
+                bare_aggregate.error().offset == 13 && bare_aggregate.error().message == "expected '('",
+            "a recognized aggregate still requires its opening delimiter");
 }
 
 void test_bigint_literal_boundaries() {
@@ -347,6 +357,15 @@ void test_bigint_literal_boundaries() {
     rejects("INSERT INTO t VALUES (+09223372036854775808)");
     rejects("INSERT INTO t VALUES (-09223372036854775809)");
     rejects("INSERT INTO t VALUES (-19223372036854775808)");
+    const auto mixed = parse("INSERT INTO t VALUES (9223372036854775808e0, .5, 1.), (?), ('x', 7)");
+    const auto& rows = std::get<glifistore::sql::Insert>(mixed).rows;
+    require(rows.size() == 3 && rows[0].size() == 3 && rows[1].size() == 1 && rows[2].size() == 2 &&
+                std::get<double>(rows[0][0]->literal) == 0x1p63 &&
+                std::get<double>(rows[0][1]->literal) == 0.5 &&
+                std::get<double>(rows[0][2]->literal) == 1.0 && rows[1][0]->kind == Kind::parameter &&
+                rows[1][0]->parameter_index == 0 && std::get<std::string>(rows[2][0]->literal) == "x" &&
+                std::get<std::int64_t>(rows[2][1]->literal) == 7,
+            "numeric selection and reservations preserve every heterogeneous VALUES row");
 }
 
 void test_statement_boundaries() {

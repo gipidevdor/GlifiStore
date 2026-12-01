@@ -1,0 +1,89 @@
+--- a/src/execution/executor.cpp
++++ b/src/execution/executor.cpp
+@@ -681,8 +681,7 @@
+             return -compare_integer_real(*integer, *real);
+         }
+     }
+-    const auto order = left <=> right;
+-    return order < 0 ? -1 : order > 0 ? 1 : 0;
++    return left < right ? -1 : left > right ? 1 : 0;
+ }
+ 
+ struct InputRows {
+@@ -1245,14 +1244,6 @@
+         return match == BigintMatch::is_null || match == BigintMatch::present ? 2 : kMaxBigintPredicateWork;
+     }
+ };
+-
+-void consume_bigint_predicate_work(std::size_t& budget, std::size_t rows, const BoundBigintWhere& where) {
+-    const auto work = core::checked_multiply(rows, where.work());
+-    if (!work) {
+-        throw ExecutionFailure{work.error()};
+-    }
+-    consume_work(budget, *work);
+-}
+ 
+ std::optional<BigintMatch> bind_bigint_comparison(std::string_view operation, bool reversed) noexcept {
+     if (operation == "=") {
+@@ -1900,7 +1891,11 @@
+     if (!materialize_input && has_bounds && bigint_where &&
+         excludes_base(table.base->bigint_bounds[bigint_where->column], *bigint_where)) {
+         first_row = input.base_size();
+-        consume_bigint_predicate_work(work_budget, first_row, *bigint_where);
++        const auto omitted_work = core::checked_multiply(first_row, bigint_where->work());
++        if (!omitted_work) {
++            throw ExecutionFailure{omitted_work.error()};
++        }
++        consume_work(work_budget, *omitted_work);
+     }
+     std::size_t result_bytes = 0;
+     auto append = [&](const Evaluation& evaluation) {
+@@ -1935,11 +1930,6 @@
+         }
+     };
+     if (ordinary_rows) {
+-        if (offset != 0 && streaming && !statement.where) {
+-            // These rows would be discarded before any cell access or logical work.
+-            first_row = offset < *row_count ? static_cast<std::size_t>(offset) : *row_count;
+-            offset = 0;
+-        }
+         if (paged && table.storage == StorageMode::row && !table.base && bigint_where &&
+             bigint_where->match == BigintMatch::equal && table.columns[bigint_where->column].primary_key &&
+             streaming && !statement.offset && !statement.fetch && parameter_count == parameters.size() &&
+@@ -1949,7 +1939,11 @@
+                 if (!*point) {
+                     throw ExecutionFailure{std::move(point->error())};
+                 }
+-                consume_bigint_predicate_work(work_budget, *row_count, *bigint_where);
++                const auto predicate_work = core::checked_multiply(*row_count, bigint_where->work());
++                if (!predicate_work) {
++                    throw ExecutionFailure{predicate_work.error()};
++                }
++                consume_work(work_budget, *predicate_work);
+                 if (const auto& row = **point) {
+                     const InputRows indexed{std::span{&*row, 1}};
+                     append(Evaluation{&table, &indexed, parameters, nullptr, &work_budget, 0, bindings});
+@@ -2011,12 +2005,21 @@
+                         return matches(input.value(evaluation.row, column, scratch));
+                     });
+                 },
+-                [&] { consume_bigint_predicate_work(work_budget, *row_count - first_row, *bigint_where); });
++                [&] {
++                    scan([&](const Evaluation&) {
++                        consume_work(work_budget, charge);
++                        return false;
++                    });
++                });
+         } else {
+             scan([&](const Evaluation& evaluation) { return selected(statement.where, evaluation); });
+         }
+     } else if (filtered_count && bigint_where) {
+-        consume_bigint_predicate_work(work_budget, *row_count - first_row, *bigint_where);
++        const auto predicate_work = core::checked_multiply(*row_count - first_row, bigint_where->work());
++        if (!predicate_work) {
++            throw ExecutionFailure{predicate_work.error()};
++        }
++        consume_work(work_budget, *predicate_work);
+         // This exact COUNT(*) projection consumes cardinality without visiting member ordinals.
+         const GroupRows group{
+             {}, count_filtered_bigints(input, *bigint_where, {first_row, *row_count}, scan_workers)};

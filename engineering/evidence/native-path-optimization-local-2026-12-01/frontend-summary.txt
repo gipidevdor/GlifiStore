@@ -1,0 +1,6 @@
+mixed_select: median candidate/baseline 0.7253, paired wins 15/15
+bulk_insert: median candidate/baseline 0.5762, paired wins 15/15
+typed_values: median candidate/baseline 0.6340, paired wins 15/15
+short_text: median candidate/baseline 0.7135, paired wins 15/15
+long_text: median candidate/baseline 0.9780, paired wins 14/15
+doubled_text: median candidate/baseline 0.9938, paired wins 13/15

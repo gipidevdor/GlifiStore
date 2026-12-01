@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <cmath>
 #include <concepts>
 #include <cstddef>
 #include <cstdint>
@@ -229,6 +230,37 @@ void golden_native_bigint_delta() {
     invalid.tables.at("t").columns = {{"a", SqlType::bigint}, {"b", SqlType::bigint}};
     require(!validate_catalog(invalid) && !encode_catalog(invalid),
             "native delta rejects incompatible schema");
+
+    invalid.tables.at("t").columns = {{"a", SqlType::bigint, false, false}};
+    const auto wrong_extent = validate_catalog(invalid);
+    const auto wrong_emission = encode_catalog(invalid);
+    require(!wrong_extent && !wrong_emission &&
+                wrong_extent.error().message == "invalid delta record dimensions" &&
+                wrong_emission.error().message == wrong_extent.error().message,
+            "native routes reject a directory width inconsistent with the schema");
+
+    auto multiblock = *decoded;
+    auto& appended = multiblock.tables.at("t").delta;
+    constexpr std::size_t row_count = 2 * DeltaRows::kRowsPerBlock + 3;
+    for (std::size_t ordinal = 1; ordinal < row_count; ++ordinal) {
+        const auto row = appended.append_bigints_row(2);
+        row[0] = static_cast<std::int64_t>(ordinal);
+        row[1] = -row[0];
+    }
+    const auto multiblock_bytes = encode_catalog(multiblock);
+    require(multiblock_bytes.has_value(), "encode native multi-block fixture");
+    const auto reopened = decode_catalog(*multiblock_bytes);
+    require(reopened.has_value(), "reopen native multi-block fixture");
+    const auto& restored = reopened->tables.at("t").delta;
+    const auto multiblock_extent = validate_catalog(multiblock);
+    const auto reencoded = encode_catalog(*reopened);
+    require(multiblock_extent && *multiblock_extent == multiblock_bytes->size() &&
+                restored.size() == row_count && reencoded && *reencoded == *multiblock_bytes,
+            "native count, logical block emission and decode agree on all bytes");
+    for (std::size_t ordinal = 0; ordinal < row_count; ++ordinal) {
+        require(std::ranges::equal(restored.bigints_at(ordinal), appended.bigints_at(ordinal)),
+                "decoded native block retains every row, including its partially occupied tail");
+    }
 }
 
 void golden_temporal_decimal_catalog() {
@@ -1278,6 +1310,47 @@ void borrowed_text_catalog_keys() {
     duplicate(base_rows, last);
 }
 
+void ordered_double_catalog_keys() {
+    using namespace glifistore;
+    using namespace glifistore::detail;
+
+    CatalogState state;
+    auto& table = state.tables["keyed_double"];
+    table.columns = {{"key", SqlType::real, true, false}, {"flag", SqlType::boolean, false, false}};
+    for (const auto key : {-1.0, -0.0, 0.5, 1.0}) {
+        table.delta.push_back(Row{{key, true}});
+    }
+
+    const auto encoded = take(encode_indexed_catalog(state));
+    const auto reopened = take(decode_catalog(encoded));
+    const auto& decoded = reopened.tables.at("keyed_double");
+    require(std::signbit(std::get<double>(decoded.delta[1][0])) && !decoded.fixed_point_layout &&
+                take(encode_catalog(reopened)) == encoded && take(validate_catalog(state)) == encoded.size(),
+            "ordered DOUBLE keys preserve signed-zero bytes and ordinary layout");
+
+    const auto duplicate = [&](std::size_t ordinal) {
+        auto candidate = state;
+        auto& changed = candidate.tables.at("keyed_double");
+        changed.delta.mutable_at(ordinal)[0] = 0.0;
+        changed.delta.mutable_at(changed.delta.size() - 1)[1] = std::monostate{};
+        auto malformed = encoded;
+        constexpr std::size_t kRowBytes = 9 + 2;
+        const auto row = malformed.size() - (table.delta.size() - ordinal) * kRowBytes;
+        require(core::write_le<std::uint64_t>(malformed, row + 1, 0).has_value(),
+                "write positive zero in the DOUBLE key slot");
+        malformed.back() = std::byte{2};
+        const auto has_duplicate = [](const auto& result) {
+            return !result && result.error().code == ErrorCode::corruption &&
+                   result.error().message == "duplicate persisted PRIMARY KEY";
+        };
+        require(has_duplicate(encode_catalog(candidate)) && has_duplicate(validate_catalog(candidate)) &&
+                    has_duplicate(decode_catalog(malformed)),
+                "signed zero is a duplicate before a later malformed flag");
+    };
+    duplicate(2);
+    duplicate(3);
+}
+
 void ordered_bigint_catalog_keys() {
     using namespace glifistore;
     using namespace glifistore::detail;
@@ -1539,6 +1612,7 @@ int main() {
         working_extent_publication();
         fixed_point_catalog_coordinates();
         borrowed_text_catalog_keys();
+        ordered_double_catalog_keys();
         ordered_bigint_catalog_keys();
         shared_delta_row_blocks();
         shared_delta_directory_groups();

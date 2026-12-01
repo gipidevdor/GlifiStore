@@ -44,6 +44,12 @@ The adapter owns the selected immutable Core Foundation
 zone. It reads a bounded TZif image to collect possible offsets, including
 the footer offsets, and confirms each candidate using the platform's
 whole-second offset lookup. The coordinate retains its fractional part.
+The civil conversion may compute the floor of its coordinate in seconds
+once before the candidate loop. For a whole-second offset `z`, the identity
+`floor((civil - z * 1000000) / 1000000) = floor(civil / 1000000) - z`
+holds for both signs of the civil coordinate. Probes retain their order,
+membership check and outcomes. Only a uniquely matched offset is
+subtracted from the original microsecond coordinate.
 The civil conversion's work charge accounts for the number of candidate
 offset probes. The semantics are reproducible for a given named rule
 version. An OS rule update can alter a newly evaluated named conversion.

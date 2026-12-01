@@ -249,6 +249,47 @@ void storage_checksum_bulk_contract() {
     }
 }
 
+void storage_checksum_difference_contract() {
+    using glifistore::storage::detail::storage_crc32c;
+    using glifistore::storage::detail::storage_crc32c_difference;
+
+    require(storage_crc32c_difference({}, {}) == 0, "empty CRC difference has the zero state");
+    constexpr auto lengths = std::to_array<std::size_t>(
+        {1, 2, 3, 4, 5, 6, 7, 8, 9, 15, 16, 63, 64, 255, 256, 257, 1023, 1024, 1025, 4096, 16384, 16391});
+    constexpr auto offsets = std::to_array<std::size_t>({0, 1, 3, 7});
+    std::uint64_t state = 0x86d4207e641b5331ULL;
+    for (const auto length : lengths) {
+        for (const auto offset : offsets) {
+            const auto prior = std::make_unique_for_overwrite<std::byte[]>(length + offset);
+            constexpr std::size_t kAfterOffset = 5;
+            const auto next = std::make_unique_for_overwrite<std::byte[]>(length + kAfterOffset);
+            const auto before = std::span{prior.get() + offset, length};
+            const auto after = std::span{next.get() + kAfterOffset, length};
+            fill_crc_input(before, state);
+            fill_crc_input(after, state);
+
+            std::vector<std::byte> difference(length);
+            std::ranges::transform(before, after, difference.begin(),
+                                   [](std::byte left, std::byte right) { return left ^ right; });
+            const auto expected = reference_crc32c_update(0, difference);
+            require(expected == (reference_crc32c(before) ^ reference_crc32c(after)),
+                    "equal-length checksum complements and initial states cancel");
+            require(storage_crc32c_difference(before, after) == expected &&
+                        (storage_crc32c(before) ^ storage_crc32c(after)) == expected,
+                    "fused CRC differs only in how it reads the same raw difference");
+            require(storage_crc32c_difference(before, before) == 0,
+                    "identical checksums have a zero difference");
+        }
+    }
+
+    std::array<std::byte, 263> overlapping;
+    fill_crc_input(overlapping, state);
+    const auto left = std::span{overlapping}.first(256);
+    const auto right = std::span{overlapping}.last(256);
+    require(storage_crc32c_difference(left, right) == (reference_crc32c(left) ^ reference_crc32c(right)),
+            "the two immutable operands can overlap through a full native group");
+}
+
 void storage_checksum_advance_contract() {
     using glifistore::storage::detail::storage_crc32c_advance_zeroes;
     constexpr std::array<std::byte, 4097> zeroes{};
@@ -304,6 +345,7 @@ int main() {
         crc_contracts();
         storage_checksum_contract();
         storage_checksum_bulk_contract();
+        storage_checksum_difference_contract();
         storage_checksum_advance_contract();
         storage_padding_contract();
         std::array<std::byte, 8> bytes{};

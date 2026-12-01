@@ -243,13 +243,14 @@ std::optional<std::int32_t> take_offset(std::string_view& text) noexcept {
     return offsets;
 }
 
+std::int64_t floor_seconds(std::int64_t microseconds) noexcept {
+    return std::chrono::floor<std::chrono::seconds>(std::chrono::microseconds(microseconds)).count();
+}
+
 [[nodiscard]] Result<std::int32_t> native_offset(CFTimeZoneRef zone, std::span<const std::int32_t> offsets,
-                                                 std::int64_t utc_microseconds) {
+                                                 std::int64_t utc_seconds) {
     // The full Gregorian timestamp range plus any admitted offset has fewer than 2^53 seconds.
-    // Floor before converting to the exact whole second. Preserve subseconds in integer coordinates.
-    const auto seconds =
-        std::chrono::floor<std::chrono::seconds>(std::chrono::microseconds(utc_microseconds));
-    const auto native_time = static_cast<double>(seconds.count()) - kCFAbsoluteTimeIntervalSince1970;
+    const auto native_time = static_cast<double>(utc_seconds) - kCFAbsoluteTimeIntervalSince1970;
     const auto raw = CFTimeZoneGetSecondsFromGMT(zone, native_time);
     if (!std::isfinite(raw) || raw < kMinOffsetSeconds || raw > kMaxOffsetSeconds || std::trunc(raw) != raw) {
         return std::unexpected(bad_zone_rules());
@@ -300,10 +301,11 @@ std::size_t NamedZone::offset_candidate_count() const noexcept {
 }
 
 [[nodiscard]] Result<TimestampWithZone> NamedZone::to_instant(const Timestamp& civil) const {
-    std::optional<std::int64_t> match;
+    const auto microseconds = civil.microseconds_since_epoch();
+    const auto seconds = floor_seconds(microseconds);
+    std::optional<std::int32_t> match;
     for (const auto offset : state_->offsets) {
-        const auto utc = civil.microseconds_since_epoch() - std::int64_t{offset} * kMicrosecondsPerSecond;
-        const auto observed = native_offset(state_->zone.get(), state_->offsets, utc);
+        const auto observed = native_offset(state_->zone.get(), state_->offsets, seconds - offset);
         if (!observed) {
             return std::unexpected(observed.error());
         }
@@ -314,17 +316,18 @@ std::size_t NamedZone::offset_candidate_count() const noexcept {
             return std::unexpected(
                 Error{ErrorCode::invalid_argument, "ambiguous local timestamp in named zone"});
         }
-        match = utc;
+        match = offset;
     }
     if (!match) {
         return std::unexpected(
             Error{ErrorCode::invalid_argument, "nonexistent local timestamp in named zone"});
     }
-    return TimestampWithZone::from_coordinate(*match);
+    return TimestampWithZone::from_coordinate(microseconds - std::int64_t{*match} * kMicrosecondsPerSecond);
 }
 
 [[nodiscard]] Result<Timestamp> NamedZone::to_civil(const TimestampWithZone& instant) const {
-    const auto offset = native_offset(state_->zone.get(), state_->offsets, instant.coordinate());
+    const auto offset =
+        native_offset(state_->zone.get(), state_->offsets, floor_seconds(instant.coordinate()));
     if (!offset) {
         return std::unexpected(offset.error());
     }

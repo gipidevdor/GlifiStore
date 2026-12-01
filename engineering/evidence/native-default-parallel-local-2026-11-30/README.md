@@ -55,9 +55,9 @@ A single matched CTest comparison measured 16.20 seconds with one job and
 13.37 seconds with two jobs. Both fixture schedules matched standalone
 serial totals of 388 returned errors, 312 process cuts and 328 sampled prefix
 cases. The CTest comparison includes formatting and supplemental witnesses.
-[Fault shard observations](fault-shard-timing.csv)
+[Fault shard observations](https://github.com/gipidevdor/GlifiStore/blob/0d528b2d885925858100ade993da0862a59ebf59/engineering/evidence/native-default-parallel-local-2026-11-30/fault-shard-timing.csv)
 
-[Paired observations](default-parallel-paired.csv) · [Complete summary](default-parallel-summary.txt) · [Probe source](default-parallel-probe.cpp)
+[Paired observations](https://github.com/gipidevdor/GlifiStore/blob/0d528b2d885925858100ade993da0862a59ebf59/engineering/evidence/native-default-parallel-local-2026-11-30/default-parallel-paired.csv) · [Complete summary](https://github.com/gipidevdor/GlifiStore/blob/0d528b2d885925858100ade993da0862a59ebf59/engineering/evidence/native-default-parallel-local-2026-11-30/default-parallel-summary.txt) · [Probe source](default-parallel-probe.cpp)
 
 ## Reproduction
 

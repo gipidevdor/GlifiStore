@@ -1,0 +1,24 @@
+Apple M4 arm64, native Apple Clang 21.0.0, macOS 27.2.1, SDK 27.2.
+The baseline is the prior worktree over 0d528b2 with the accepted path
+optimizations applied. The candidate substitutes only executor.cpp. The
+summary records the exact executor digests. The reverse patch recovers
+the checked baseline executor from the tested candidate executor.
+
+Configure the source tree with the pinned formatter active:
+  cmake --preset release -G Ninja -DBUILD_TESTING=OFF
+  cmake --build build --parallel 2 --target glifistore_engine
+Link the probe in each variant:
+  xcrun clang++ -std=c++23 -O3 -DNDEBUG -Iinclude select-prefix-probe.cpp \
+    build/libglifistore_engine.a build/libglifistore_grammar.a \
+    build/libglifistore_storage.a build/libglifistore_foundation.a \
+    -framework CoreFoundation -o OUTPUT
+
+The binaries named baseline and candidate are placed in the same scratch
+directory. Then run:
+  python3 run-select-prefix.py SCRATCH
+
+Each observation is one process. Its validated fixture has 100,000 rows
+and uses the public database API with one worker. Table creation and inserts
+precede timing. Each timed observation repeats the query 50 times and checks
+every result, including columns, row count, or empty match as appropriate.
+The runner alternates first variant and records nine pairs per shape.

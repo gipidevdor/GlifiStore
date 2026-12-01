@@ -1,4 +1,0 @@
-mode,wall_ns,returned_errors,process_cuts,sampled_prefix_cases
-standalone-serial,14330387666,388,312,328
-ctest-one-job,16200653292,388,312,328
-ctest-two-jobs,13371226666,388,312,328

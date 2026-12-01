@@ -38,3 +38,24 @@ constraints to reject atomically, and original snapshot owners to retain
 their values. Exercise signed endpoints, duplicate keys, NULLs, decimal
 overflow and exact rounding rejection, legacy golden bytes, corrupt
 scalars, full reopen and offline paged row and index verification.
+
+## Checked clock digit fields [I]
+
+Clock and numeric offset parsing first check their existing outer extent
+and separator guards. For each bounded field, the low octet of a byte minus
+ASCII zero belongs to zero through nine only for an ASCII digit. A single
+traversal accumulates the unsigned value and records whether every byte
+passed that check. The maximum width of six bounds the accumulator even
+when a byte fails. Only fields whose checks all passed reach the existing
+clock range checks. DATE retains its previous validation and conversion
+order after the matched native control identified a cost from using the
+same single-pass loop.
+
+An unrecognized byte keeps the same diagnostic as the original field
+validation. Fraction width and separator diagnostics precede accumulation.
+Calendar and clock normalization use their existing coordinates, signs and
+bounds. Parsing borrows the field until the enclosing call returns and adds
+no state to the scalar. The matched native Release verification compares
+valid values and diagnostics after substituting every byte at every field
+position. Native paired measurements exercise fixed-width dates, clocks
+and timestamps with and without numeric offsets.
