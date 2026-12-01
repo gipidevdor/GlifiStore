@@ -1,0 +1,40 @@
+The Release control is repository revision 86fe0f316a6b3726fe29f76c21ce71899ea038f6.
+The candidate uses its integrated source. Only src/catalog/catalog_codec.cpp
+differs in the linked probe. Candidate SHA256: 66da8087a7aa065c4537e1778ffc50a21d067e6eb90c9c1db573319a52b1088f.
+
+Compile both from the same native macOS toolchain with the fixture and runner
+from the preceding campaign locked at the baseline revision.
+Use fresh scratch for binaries, raw results and payloads.
+
+  git show 86fe0f316a6b3726fe29f76c21ce71899ea038f6ing/evidence/native-path-iteration-local-2026-12-01/storage/dense_catalog_probe.cpp > SCRATCH/dense_catalog_probe.cpp
+  git show ngineering/evidence/native-path-iteration-local-2026-12-01/storage/run_dense_catalog_probe.py > SCRATCH/run_dense_catalog_probe.py
+
+Compile both runs with the same common sources. Compile the control codec from
+SCRATCH/control_catalog_codec.cpp and the candidate codec from the checkout.
+Name the outputs SCRATCH/baseline and SCRATCH/candidate.
+
+  xcrun clang++ -std=c++23 -O3 -DNDEBUG -Iinclude -Isrc -Wl,-dead_strip \
+    SCRATCH/dense_catalog_probe.cpp src/core/memory_primary_key.cpp \
+    src/catalog/paged_catalog.cpp src/storage/record/row_record_page.cpp \
+    src/storage/index/leaf_page.cpp src/platform/snapshot_checksum.cpp \
+    src/platform/crc32c_shift.cpp src/types/scalars.cpp CODEC -o OUTPUT
+
+The binaries verify checked byte extents and all reopened cells. Run both with
+an output prefix and compare all four payloads byte for byte before timing.
+
+  SCRATCH/baseline SCRATCH/reference
+  SCRATCH/candidate SCRATCH/actual
+  cmp SCRATCH/reference-tiny SCRATCH/actual-tiny
+  cmp SCRATCH/reference-native2 SCRATCH/actual-native2
+  cmp SCRATCH/reference-native8 SCRATCH/actual-native8
+  cmp SCRATCH/reference-nullable2 SCRATCH/actual-nullable2
+  python3 SCRATCH/run_dense_catalog_probe.py SCRATCH
+
+The CSV summary reports medians of nine processes per variant. Matched-pair
+ratios for tiny encode and nullable encode have medians 1.0068 and 1.0111.
+These ratios use each candidate time divided by the control time in its pair.
+
+The targeted ASan/UBSan cap witness reuses the 64-table extent fixture in
+tests/catalog_tests.cpp. A malformed empty t300 table followed the native t200
+table. Both the control and candidate rejected at the earlier one-byte
+overflow with ErrorCode::limit and the exact existing catalog cap message.
