@@ -1,4 +1,8 @@
 @charset "UTF-8";
+/*
+ * SPDX-FileCopyrightText: 2026 GlifiStore contributors
+ * SPDX-License-Identifier: BSD-3-Clause
+ */
 :root {
   color-scheme: light;
   --paper: #f5f6f8;

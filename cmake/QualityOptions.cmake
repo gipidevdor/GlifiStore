@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2026 GlifiStore contributors
+# SPDX-License-Identifier: BSD-3-Clause
+
 option(GLIFISTORE_STATIC_ANALYSIS "Run scoped clang-tidy checks on production sources" OFF)
 option(GLIFISTORE_COVERAGE "Instrument a separate Clang source-coverage campaign" OFF)
 option(GLIFISTORE_FUZZING "Build bounded development libFuzzer harnesses" OFF)

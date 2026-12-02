@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 GlifiStore contributors
+// SPDX-License-Identifier: BSD-3-Clause
+
 #include "execution/ordered_sort_work.hpp"
 #include "glifistore/core/codec.hpp"
 #include "glifistore/memory/arena.hpp"

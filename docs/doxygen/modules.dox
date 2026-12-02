@@ -1,0 +1,62 @@
+// SPDX-FileCopyrightText: 2026 GlifiStore contributors
+// SPDX-License-Identifier: BSD-3-Clause
+
+/**
+ * @defgroup cpp_api C++ API
+ * @brief Public C++23 interfaces for the embedded engine and its foundations.
+ *
+ * Use @ref api_database to open a database and execute statements. The
+ * @ref runtime_architecture guide describes how these interfaces fit together.
+ */
+
+/**
+ * @defgroup api_database Database and transactions
+ * @ingroup cpp_api
+ * @brief Open a database, execute SQL and control snapshot transactions.
+ *
+ * Start with @ref glifistore::Database and @ref glifistore::Transaction.
+ * The @ref runtime_architecture guide describes statement execution, snapshot
+ * ownership and commit outcomes.
+ */
+
+/**
+ * @defgroup api_values SQL values and errors
+ * @ingroup cpp_api
+ * @brief SQL values, schema metadata, owning results and typed failures.
+ *
+ * @ref glifistore::Value owns its active alternative. A typed borrow from
+ * @ref glifistore::Row is valid for the lifetime described by that row.
+ */
+
+/**
+ * @defgroup api_sql SQL frontend
+ * @ingroup cpp_api
+ * @brief SQL tokenization and parse trees for the implemented subset.
+ *
+ * The lexer borrows input. The parser returns an owning syntax tree.
+ * Execution binds each call against its parameters and visible catalog.
+ */
+
+/**
+ * @defgroup api_concurrency Concurrency primitives
+ * @ingroup cpp_api
+ * @brief Bounded batch execution, immutable publication and SPSC transfer.
+ *
+ * Follow each primitive's owner, producer, consumer and lifetime contract.
+ * SQL transaction semantics are described in @ref api_database.
+ */
+
+/**
+ * @defgroup api_storage Storage foundations
+ * @ingroup cpp_api
+ * @brief Snapshot commit and page I/O components.
+ *
+ * @ref storage_format shows which components participate in SQL persistence
+ * and how the main file and WAL fit together.
+ */
+
+/**
+ * @defgroup api_primitives Memory and byte primitives
+ * @ingroup cpp_api
+ * @brief Explicit-endian codecs, bounded memory and borrowed vector views.
+ */

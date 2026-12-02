@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 GlifiStore contributors
+// SPDX-License-Identifier: BSD-3-Clause
+
 #include "glifistore/sql/generated_grammar.hpp"
 #include "glifistore/sql/lexer.hpp"
 #include "glifistore/sql/parser.hpp"

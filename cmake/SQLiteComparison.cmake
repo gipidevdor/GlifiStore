@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2026 GlifiStore contributors
+# SPDX-License-Identifier: BSD-3-Clause
+
 option(GLIFISTORE_SQLITE_COMPARISON "Build the bounded opt-in SQLite comparison" OFF)
 if(NOT GLIFISTORE_SQLITE_COMPARISON)
     return()

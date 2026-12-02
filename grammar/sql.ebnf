@@ -1,3 +1,6 @@
+(* SPDX-FileCopyrightText: 2026 GlifiStore contributors
+   SPDX-License-Identifier: BSD-3-Clause *)
+
 (* GlifiStore SQL subset. Expressions are lowered by the owning Pratt AST parser.
    identifier, number and string are lexer categories, not reserved SQL words. *)
 statement = (create_table | insert | select | update | delete) [";"] ;

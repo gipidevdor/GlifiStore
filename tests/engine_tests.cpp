@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 GlifiStore contributors
+// SPDX-License-Identifier: BSD-3-Clause
+
 #include "glifistore/core/codec.hpp"
 #include "glifistore/database.hpp"
 #include "glifistore/storage/snapshot_file.hpp"

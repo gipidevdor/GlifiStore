@@ -1,0 +1,31 @@
+// SPDX-FileCopyrightText: 2026 GlifiStore contributors
+// SPDX-License-Identifier: BSD-3-Clause
+
+digraph runtime {
+    graph [bgcolor="#f8fafc", pad=0.16, nodesep=0.28, ranksep=0.37];
+    node [shape=box, style="rounded,filled", fontname="Helvetica", fontsize=12,
+          fontcolor="#0f172a", color="#1d4ed8", fillcolor="#eff6ff",
+          penwidth=1.2, margin="0.13,0.10"];
+    edge [fontname="Helvetica", fontsize=10, fontcolor="#334155",
+          color="#64748b", arrowsize=0.65];
+
+    caller [label="C++ application or CLI"];
+    api [label="Database / Transaction"];
+    syntax [label="Lexer and parser\nBounded syntax cache"];
+    executor [label="SQL executor\nBind and evaluate"];
+    snapshot [label="Published catalog generation\nSchema, delta rows, column base",
+              color="#0f766e", fillcolor="#f0fdfa"];
+    result [label="Owning query result", color="#0f766e", fillcolor="#f0fdfa"];
+    storage [label="v2 file open and recovery", color="#a16207", fillcolor="#fffbeb"];
+    working [label="Private write state\nCommit through one authority",
+             color="#a16207", fillcolor="#fffbeb"];
+
+    caller -> api -> syntax -> executor;
+    storage -> snapshot [label=" checked decode"];
+    snapshot -> executor [label=" pinned view"];
+    executor -> result [label=" SELECT"];
+    executor -> working [label=" changes"];
+    { rank=same; storage; syntax; }
+    { rank=same; snapshot; executor; }
+    { rank=same; result; working; }
+}

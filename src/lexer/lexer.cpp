@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 GlifiStore contributors
+// SPDX-License-Identifier: BSD-3-Clause
+
 #include "lexer/sql_quote_scan.hpp"
 #include "lexer/sql_space_scan.hpp"
 #include "lexer/tokenize.hpp"

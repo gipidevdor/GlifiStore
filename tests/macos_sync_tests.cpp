@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 GlifiStore contributors
+// SPDX-License-Identifier: BSD-3-Clause
+
 // This target is one translation unit and links no ordinary Storage/Engine
 // definitions. Preinclude every backend dependency before substituting only the
 // two native sync calls; production binaries receive no hook or altered class.

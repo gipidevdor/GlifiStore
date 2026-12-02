@@ -1,0 +1,34 @@
+// SPDX-FileCopyrightText: 2026 GlifiStore contributors
+// SPDX-License-Identifier: BSD-3-Clause
+
+digraph FilePair {
+  graph [rankdir=TB, bgcolor="#f8fafc", pad=0.16, nodesep=0.45, ranksep=0.52,
+         fontname="Helvetica", fontcolor="#0f172a"];
+  node [shape=plain, fontname="Helvetica", fontsize=12, fontcolor="#0f172a"];
+  edge [color="#64748b", fontcolor="#334155", fontname="Helvetica", fontsize=10,
+        arrowsize=0.72];
+
+  main [label=<
+    <TABLE BORDER="1" CELLBORDER="0" CELLSPACING="0" CELLPADDING="10" COLOR="#1d4ed8">
+      <TR><TD BGCOLOR="#dbeafe" ALIGN="LEFT"><B>database.gsdb</B> · main file</TD></TR>
+      <TR><TD BGCOLOR="#eff6ff" ALIGN="LEFT">Offset 0 · root slot 0 · 16 KiB</TD></TR>
+      <TR><TD BGCOLOR="#f8fafc" ALIGN="LEFT">Offset 16,384 · root slot 1 · 16 KiB</TD></TR>
+      <TR><TD BGCOLOR="#eff6ff" ALIGN="LEFT" PORT="pages">Offset 32,768 · logical page 0 if present</TD></TR>
+      <TR><TD BGCOLOR="#f8fafc" ALIGN="LEFT">Remaining logical pages · 16 KiB each</TD></TR>
+    </TABLE>
+  >];
+  wal [label=<
+    <TABLE BORDER="1" CELLBORDER="0" CELLSPACING="0" CELLPADDING="10" COLOR="#a16207">
+      <TR><TD BGCOLOR="#fef3c7" ALIGN="LEFT"><B>database.gsdb.wal</B> · complete redo</TD></TR>
+      <TR><TD BGCOLOR="#fffbeb" ALIGN="LEFT">Header · 128 bytes</TD></TR>
+      <TR><TD BGCOLOR="#f8fafc" ALIGN="LEFT" PORT="frames">Zero or more frames · 16,400 bytes each</TD></TR>
+      <TR><TD BGCOLOR="#fffbeb" ALIGN="LEFT">Commit footer · 32 bytes</TD></TR>
+    </TABLE>
+  >];
+  payload [shape=box, style="rounded,filled", color="#0f766e", fillcolor="#ccfbf1",
+           label=<<B>Logical catalog payload</B><BR/>Ordinary or opt-in paged layout>];
+
+  {rank=same; main; wal;}
+  wal:frames:w -> main:pages:e [constraint=false, label="replay checked\nafter-images"];
+  main -> payload [label="selected extent"];
+}

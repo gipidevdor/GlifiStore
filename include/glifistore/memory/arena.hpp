@@ -1,3 +1,11 @@
+// SPDX-FileCopyrightText: 2026 GlifiStore contributors
+// SPDX-License-Identifier: BSD-3-Clause
+
+/** @file
+ *  @brief Fixed-budget storage for short-lived PMR allocations.
+ *  @ingroup api_primitives
+ */
+
 #pragma once
 
 #include <cstddef>
@@ -6,16 +14,32 @@
 
 namespace glifistore::memory {
 
-/// Fixed-budget, thread-confined PMR arena. Allocation never falls back to an upstream resource.
+/** @brief Thread-confined PMR arena with fixed-capacity owned storage.
+ *  @ingroup api_primitives
+ *
+ *  Allocations consume space until reset(), including alignment padding. An allocation that
+ *  cannot fit throws `std::bad_alloc`. All PMR clients borrow this resource and must release
+ *  their storage while the arena is still alive. The caller destroys arena-backed objects
+ *  before resetting or destroying the resource.
+ */
 class Arena final : public std::pmr::memory_resource {
   public:
+    /// Allocate the backing store with the given byte budget.
     explicit Arena(std::size_t capacity_bytes);
     Arena(const Arena&) = delete;
     Arena& operator=(const Arena&) = delete;
+    /// Return bytes consumed since construction or reset, including alignment padding.
     [[nodiscard]] std::size_t used_bytes() const noexcept;
+
+    /// Return the fixed backing-store capacity in bytes.
     [[nodiscard]] std::size_t capacity_bytes() const noexcept;
+
+    /// Return the highest recorded used byte count over the resource's lifetime.
     [[nodiscard]] std::size_t high_water_bytes() const noexcept;
-    /// All allocations must be dead before reset; resetting does not run destructors.
+
+    /** @brief Reuse the backing store from its beginning and preserve the high-water mark.
+     *  @pre Destroy all arena-backed objects and release all outstanding allocations first.
+     */
     void reset() noexcept;
 
   private:

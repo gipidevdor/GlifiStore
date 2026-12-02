@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 GlifiStore contributors
+// SPDX-License-Identifier: BSD-3-Clause
+
 #include "storage/paged/overflow.hpp"
 #include "storage/paged/primary_index.hpp"
 

@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2026 GlifiStore contributors
+# SPDX-License-Identifier: BSD-3-Clause
+
 # Original GlifiStore cases derived from the rows below (project BSD-3-Clause).
 # Common bounded SELECT expressions with explicit ordering or whole-row sorting.
 

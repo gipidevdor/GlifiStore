@@ -1,0 +1,28 @@
+// SPDX-FileCopyrightText: 2026 GlifiStore contributors
+// SPDX-License-Identifier: BSD-3-Clause
+
+digraph Catalog {
+  graph [rankdir=TB, bgcolor="#f8fafc", pad=0.16, nodesep=0.32, ranksep=0.48,
+         fontname="Helvetica", fontcolor="#0f172a"];
+  node [shape=box, style="rounded,filled", fontname="Helvetica", fontsize=12,
+        fontcolor="#0f172a", color="#64748b", fillcolor="#f8fafc", margin="0.18,0.12"];
+  edge [color="#64748b", fontcolor="#334155", fontname="Helvetica", fontsize=10, arrowsize=0.72];
+
+  catalog [label=<<B>Catalog generation</B><BR/>Generation number · table map>,
+           color="#1d4ed8", fillcolor="#dbeafe"];
+  table [label=<<B>Table owner</B><BR/>Storage mode · revision>,
+         color="#1d4ed8", fillcolor="#eff6ff"];
+  schema [label=<<B>Shared schema</B><BR/>Ordered columns<BR/>Types · constraints · attributes>,
+          color="#1d4ed8", fillcolor="#eff6ff"];
+  delta [label=<<B>Row delta</B><BR/>Cells in schema order<BR/>Shared directory and blocks>,
+         color="#0f766e", fillcolor="#ccfbf1"];
+  base [label=<<B>Optional column base</B><BR/>Values by column<BR/>Common row count>,
+        color="#0f766e", fillcolor="#f0fdfa"];
+
+  catalog -> table [label=" keyed by table name"];
+  table -> schema [label=" shares"];
+  table -> delta [label=" owns"];
+  table -> base [label=" retains", style=dashed];
+
+  {rank=same; schema; delta; base;}
+}

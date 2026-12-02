@@ -2,14 +2,15 @@
 
 GitHub Pages publishes the product site at
 <https://gipidevdor.github.io/GlifiStore/> and the current README and public C++
-headers under `/api/`. The design documents, specifications,
-roadmap and verification records are linked to their source revision on GitHub.
+reference under `/api/`, alongside diagrams of the runtime, catalog, commit and
+file layout. The specifications, roadmap and verification records are linked to
+their source revision on GitHub.
 They describe the relational HTAP prototype; the former key-value documentation
 and its evidence do not describe this implementation.
 
 ## Build and publish
 
-Install CMake 3.25 or later and Doxygen, then run from the repository root:
+Install CMake 3.25 or later, Doxygen and Graphviz, then run from the repository root:
 
 ```sh
 cmake -P scripts/build-pages.cmake
@@ -29,12 +30,12 @@ dispatch. Only `main` can deploy, using the `github-pages` environment and Pages
 and OIDC permissions scoped to the deployment job. Select **GitHub Actions** as
 the publishing source in repository **Settings → Pages**. Each deployed homepage
 links to the exact source commit; no generated site is committed to the repository.
-Third-party action revisions are pinned, and the workflow logs the Doxygen version.
+Third-party action revisions are pinned, and the workflow logs the Doxygen and Graphviz versions.
 
 Check the workflow result and public site after publication. Confirm that the
 homepage identifies the embedded relational prototype, that API pages include
-`glifistore::Database` and `glifistore::Transaction`, and that source documentation
-links resolve. Older key-value URLs are not preserved as current documentation.
+`glifistore::Database` and `glifistore::Transaction`, that the runtime and schema
+links open their diagrams, and that source documentation links resolve. Older key-value URLs are not preserved as current documentation.
 
 ## Language statistics
 

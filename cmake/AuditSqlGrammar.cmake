@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2026 GlifiStore contributors
+# SPDX-License-Identifier: BSD-3-Clause
+
 cmake_minimum_required(VERSION 3.25)
 include("${CMAKE_CURRENT_LIST_DIR}/VerifySqlGrammar.cmake")
 if(NOT DEFINED AUDITOR OR NOT DEFINED REPORT OR NOT DEFINED IR)

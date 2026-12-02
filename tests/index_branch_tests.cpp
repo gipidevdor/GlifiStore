@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 GlifiStore contributors
+// SPDX-License-Identifier: BSD-3-Clause
+
 #include "catalog/paged_row_replacements.hpp"
 #include "catalog/paged_rows.hpp"
 #include "catalog/row_record_codec.hpp"

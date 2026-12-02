@@ -250,8 +250,8 @@
     },
     {
       "path": "common/glifistore-common.slt",
-      "sha256": "9c022f93a08e91ef629f44e3dda4f99b46ff5c0cea4ae89764b31285643bef71",
-      "bytes": 9328,
+      "sha256": "9681853b20060411da31426a4375812094a26a2fb10b411380a33e1c8588c61a",
+      "bytes": 9424,
       "records": 76,
       "queries": 56,
       "case_ids": [
@@ -335,8 +335,8 @@
     },
     {
       "path": "common/select-expressions.slt",
-      "sha256": "2a6eb43c44ab3bbf272b32db0231011be3d3b0845e90ee0147d72e8e021b42aa",
-      "bytes": 2856,
+      "sha256": "259e27e0ccd48b15cb6653b7d9cf5dc4d649fd0bf799dab81c0b7e936a43d335",
+      "bytes": 2952,
       "records": 18,
       "queries": 16,
       "case_ids": [
@@ -362,8 +362,8 @@
     },
     {
       "path": "common/conditional-relations.slt",
-      "sha256": "76984638dad05fe8fab2e9dbc047dc01c45a3b7e3ac57a9a648d3e15a67bc193",
-      "bytes": 2794,
+      "sha256": "18021b37996a44378dcffc2b8afff8f5de23fd43923169feb36760959a4b948f",
+      "bytes": 2890,
       "records": 14,
       "queries": 12,
       "case_ids": [
@@ -385,8 +385,8 @@
     },
     {
       "path": "glifistore/contracts.slt",
-      "sha256": "14784030ec97b331d79932534cfd5ef1bc04ef9cce283edc586fe9cc98fca72b",
-      "bytes": 2941,
+      "sha256": "feeb870ac8de2757a23b252eaed4d97888c90ccbedf971eae911f4e80cde6fc3",
+      "bytes": 3037,
       "records": 27,
       "queries": 8,
       "case_ids": [

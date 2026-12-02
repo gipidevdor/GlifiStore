@@ -1,3 +1,11 @@
+// SPDX-FileCopyrightText: 2026 GlifiStore contributors
+// SPDX-License-Identifier: BSD-3-Clause
+
+/** @file
+ *  @brief Checked unsigned arithmetic, little-endian byte codecs and CRC32C.
+ *  @ingroup api_primitives
+ */
+
 #pragma once
 
 #include "glifistore/error.hpp"
@@ -11,9 +19,14 @@
 
 namespace glifistore::core {
 
+/// Admit unsigned integral types other than bool.
 template <typename T>
 concept UnsignedInteger = std::unsigned_integral<T> && !std::same_as<T, bool>;
 
+/** @brief Add two unsigned values with an overflow check.
+ *  @return The sum, or `ErrorCode::limit` if it is outside the range of T.
+ *  @ingroup api_primitives
+ */
 template <UnsignedInteger T> [[nodiscard]] Result<T> checked_add(T left, T right) {
     if (right > std::numeric_limits<T>::max() - left) {
         return std::unexpected(Error{ErrorCode::limit, "unsigned addition overflow"});
@@ -21,6 +34,10 @@ template <UnsignedInteger T> [[nodiscard]] Result<T> checked_add(T left, T right
     return left + right;
 }
 
+/** @brief Multiply two unsigned values with an overflow check.
+ *  @return The product, or `ErrorCode::limit` if it is outside the range of T.
+ *  @ingroup api_primitives
+ */
 template <UnsignedInteger T> [[nodiscard]] Result<T> checked_multiply(T left, T right) {
     if (left != 0 && right > std::numeric_limits<T>::max() / left) {
         return std::unexpected(Error{ErrorCode::limit, "unsigned multiplication overflow"});
@@ -28,6 +45,10 @@ template <UnsignedInteger T> [[nodiscard]] Result<T> checked_multiply(T left, T 
     return left * right;
 }
 
+/** @brief Decode exactly sizeof(T) bytes, least significant byte first.
+ *  @param bytes Live, borrowed bytes. Decoding uses the same byte order on all hosts.
+ *  @ingroup api_primitives
+ */
 template <UnsignedInteger T>
 [[nodiscard]] constexpr T read_le(std::span<const std::byte, sizeof(T)> bytes) noexcept {
     T value = 0;
@@ -39,6 +60,11 @@ template <UnsignedInteger T>
     return value;
 }
 
+/** @brief Encode a value into exactly sizeof(T) bytes, least significant byte first.
+ *  @param bytes Writable destination for this call.
+ *  @param value Unsigned integer to encode.
+ *  @ingroup api_primitives
+ */
 template <UnsignedInteger T>
 constexpr void write_le(std::span<std::byte, sizeof(T)> bytes, T value) noexcept {
     for (std::size_t index = 0; index < sizeof(T); ++index) {
@@ -47,6 +73,12 @@ constexpr void write_le(std::span<std::byte, sizeof(T)> bytes, T value) noexcept
     }
 }
 
+/** @brief Decode an unsigned integer at a checked byte offset in a little-endian buffer.
+ *  @param bytes Live, borrowed input buffer.
+ *  @param offset Start of the integer in bytes from the beginning of @p bytes.
+ *  @return The decoded integer, or `ErrorCode::corruption` with @p offset if the extent is missing.
+ *  @ingroup api_primitives
+ */
 template <UnsignedInteger T>
 [[nodiscard]] Result<T> read_le(std::span<const std::byte> bytes, std::size_t offset) {
     if (offset > bytes.size() || bytes.size() - offset < sizeof(T)) {
@@ -55,6 +87,13 @@ template <UnsignedInteger T>
     return read_le<T>(std::span<const std::byte, sizeof(T)>{bytes.data() + offset, sizeof(T)});
 }
 
+/** @brief Encode an unsigned integer at a checked byte offset in a little-endian buffer.
+ *  @param bytes Writable destination for this call.
+ *  @param offset Start of the integer in bytes from the beginning of @p bytes.
+ *  @param value Unsigned integer to encode.
+ *  @return `ErrorCode::limit` with @p offset if the extent is insufficient. Rejection preserves @p bytes.
+ *  @ingroup api_primitives
+ */
 template <UnsignedInteger T>
 [[nodiscard]] Result<void> write_le(std::span<std::byte> bytes, std::size_t offset, T value) {
     if (offset > bytes.size() || bytes.size() - offset < sizeof(T)) {
@@ -95,20 +134,29 @@ inline constexpr auto kCrc32cTable = make_crc32c_table();
 
 } // namespace detail
 
-/// Incremental portable Castagnoli checksum; checksum() does not finalize or reset the state.
-/// Caller controls the byte/zero-count budget. Concurrent mutation requires external synchronization.
+/** @brief Incremental portable CRC-32C using the Castagnoli polynomial.
+ *  @ingroup api_primitives
+ *
+ *  A new accumulator represents an empty input. Each update appends to the checksum state,
+ *  and reading the checksum preserves that state for later updates. Copying saves the
+ *  current state. The caller budgets input and logical zero bytes and synchronizes conflicting
+ *  access to the accumulator or borrowed buffers.
+ */
 class Crc32c {
   public:
+    /// Append borrowed bytes to the checksum state.
     constexpr void update(std::span<const std::byte> bytes) noexcept {
         state_ = detail::crc32c_update(state_, bytes);
     }
 
+    /// Append a number of logical zero bytes using linear work and constant storage.
     constexpr void update_zeroes(std::size_t count) noexcept {
         for (std::size_t index = 0; index < count; ++index) {
             state_ = detail::crc32c_step(state_, 0);
         }
     }
 
+    /// Return the current complemented checksum. The checksum for empty input is zero.
     [[nodiscard]] constexpr std::uint32_t checksum() const noexcept {
         return ~state_;
     }
@@ -117,14 +165,22 @@ class Crc32c {
     std::uint32_t state_ = ~std::uint32_t{0};
 };
 
-/// CRC detects accidental corruption, not malicious modification or checksum collisions.
+/** @brief Compute CRC-32C over borrowed bytes for accidental-corruption detection.
+ *  @ingroup api_primitives
+ */
 [[nodiscard]] inline std::uint32_t crc32c(std::span<const std::byte> bytes) noexcept {
     Crc32c checksum;
     checksum.update(bytes);
     return checksum.checksum();
 }
 
-/// Compute as if one checked range contained zero bytes; input is neither copied nor mutated.
+/** @brief Compute CRC-32C while treating a checked input range as zero bytes.
+ *  @param bytes Borrowed input, read in place.
+ *  @param offset Start of the logical zero range in bytes.
+ *  @param count Length of the logical zero range. An empty range at the end is valid.
+ *  @return The checksum or `ErrorCode::invalid_argument` with @p offset if the range is outside @p bytes.
+ *  @ingroup api_primitives
+ */
 [[nodiscard]] inline Result<std::uint32_t> crc32c_zeroed(std::span<const std::byte> bytes, std::size_t offset,
                                                          std::size_t count) {
     if (offset > bytes.size() || count > bytes.size() - offset) {

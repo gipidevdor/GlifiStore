@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2026 GlifiStore contributors
+# SPDX-License-Identifier: BSD-3-Clause
+
 cmake_minimum_required(VERSION 3.25)
 if(NOT DEFINED ROOT OR NOT EXISTS "${ROOT}/cmake/Platform.cmake")
     message(FATAL_ERROR "ROOT must identify the GlifiStore source checkout")

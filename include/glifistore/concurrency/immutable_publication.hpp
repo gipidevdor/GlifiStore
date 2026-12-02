@@ -1,3 +1,11 @@
+// SPDX-FileCopyrightText: 2026 GlifiStore contributors
+// SPDX-License-Identifier: BSD-3-Clause
+
+/** @file
+ *  @brief Single-publisher immutable generations and bounded reader acquisition.
+ *  @ingroup api_concurrency
+ */
+
 #pragma once
 
 #include "glifistore/error.hpp"
@@ -17,11 +25,16 @@ namespace detail {
 struct ImmutablePublicationTestAccess;
 }
 
-/// Single-publisher immutable generations with bounded reader hazard protection.
-/// Publish and publisher-only inspection require external serialization; prepare is independent.
-/// Readers use no publisher mutex. Shared-pointer operations, allocation, payload destruction
-/// and the complete snapshot operation are not promised to be lock-free by the C++ standard.
-/// No operation may overlap destruction of this object; returned snapshots may outlive it.
+/** @brief Publish immutable generations to readers that acquire shared ownership.
+ *  @ingroup api_concurrency
+ *  @tparam T Immutable payload type.
+ *  @tparam MaxReaders Positive number of simultaneous acquisition slots.
+ *  @tparam MaxAttempts Positive validation attempt limit per acquisition.
+ *
+ *  Serialize publish() and publisher-only inspection externally. Readers acquire without a
+ *  publisher mutex and protect the node while copying its shared owner. Returned snapshots
+ *  may outlive the publication object. End all in-progress calls before destroying it.
+ */
 template <typename T, std::size_t MaxReaders = 128, std::size_t MaxAttempts = 16> class ImmutablePublication {
     friend struct detail::ImmutablePublicationTestAccess;
     static_assert(MaxReaders > 0);
@@ -55,16 +68,26 @@ template <typename T, std::size_t MaxReaders = 128, std::size_t MaxAttempts = 16
     };
 
   public:
-    /// Owns all allocation needed to publish one generation after a durable boundary.
+    /** @brief Move-only owner of one fully allocated publication node.
+     *  @ingroup api_concurrency
+     *
+     *  prepare() creates the node. publish() consumes it. A moved-from or consumed
+     *  preparation is empty.
+     */
     class Prepared {
         friend class ImmutablePublication;
 
       public:
+        /// Transfer ownership of the prepared node and leave the source empty.
         Prepared(Prepared&&) noexcept = default;
+
+        /// On assignment between distinct objects, replace the destination's node with the source's.
+        /// The source is left empty.
         Prepared& operator=(Prepared&&) noexcept = default;
         Prepared(const Prepared&) = delete;
         Prepared& operator=(const Prepared&) = delete;
 
+        /// Return true while this object owns a node ready to publish.
         [[nodiscard]] explicit operator bool() const noexcept {
             return static_cast<bool>(node_);
         }
@@ -81,8 +104,12 @@ template <typename T, std::size_t MaxReaders = 128, std::size_t MaxAttempts = 16
     ImmutablePublication(ImmutablePublication&&) = delete;
     ImmutablePublication& operator=(ImmutablePublication&&) = delete;
 
-    /// Prepares all node allocation before publication. The supplied value must remain immutable.
-    /// Allocation errors are mapped to limit; constructing the Error itself may still allocate.
+    /** @brief Allocate one publication node independently of the publisher lock.
+     *  @param value Non-null shared owner of the payload.
+     *  @pre Keep the payload immutable while it is prepared, published or held by readers.
+     *  @return A prepared generation, `ErrorCode::invalid_argument` for a null owner, or
+     *  `ErrorCode::limit` on allocation failure. Constructing the error message can allocate.
+     */
     [[nodiscard]] static Result<Prepared> prepare(std::shared_ptr<const T> value) {
         if (!value) {
             return std::unexpected(
@@ -95,8 +122,11 @@ template <typename T, std::size_t MaxReaders = 128, std::size_t MaxAttempts = 16
         }
     }
 
-    /// Publish with no allocation. A nonempty Prepared and exclusive publisher ownership are required.
-    /// Reclaiming an unpinned generation can run T's destructor; that work has no lock-free guarantee.
+    /** @brief Consume the prepared generation and publish it to readers without allocating a node.
+     *  @param prepared Nonempty preparation to consume.
+     *  @pre Hold exclusive publisher authority.
+     *  Reclamation may destroy a retired payload and run its destructor on the publisher thread.
+     */
     void publish(Prepared&& prepared) noexcept {
         assert(prepared.node_);
         collect();
@@ -114,8 +144,14 @@ template <typename T, std::size_t MaxReaders = 128, std::size_t MaxAttempts = 16
         collect();
     }
 
-    /// Pins one immutable value, or reports closed/busy. Successful protection is bounded to
-    /// MaxReaders claims and MaxAttempts validations; no wait or unbounded CAS loop occurs.
+    /** @brief Acquire an owning shared pointer to a validated immutable generation.
+     *  @return The generation, `ErrorCode::closed` when there is no published value, or
+     *  `ErrorCode::busy` if the acquisition slots or validation attempts are exhausted.
+     *
+     *  One acquisition examines at most MaxReaders slots and validates at most MaxAttempts
+     *  times. The call releases its slot before returning. The returned shared owner preserves
+     *  the payload independently of later publications.
+     */
     [[nodiscard]] Result<std::shared_ptr<const T>> snapshot() const {
         HazardSlot* slot = nullptr;
         for (auto& candidate : hazards_) {
@@ -149,12 +185,15 @@ template <typename T, std::size_t MaxReaders = 128, std::size_t MaxAttempts = 16
         return std::unexpected(Error{ErrorCode::busy, "immutable generation changed during acquisition"});
     }
 
-    /// Borrowed publisher view, valid until the next publish; requires publisher serialization.
+    /** @brief Borrow the publisher's current shared owner, which may be empty.
+     *  @pre Hold exclusive publisher authority while borrowing.
+     *  @return A reference valid until the next publish() or destruction, whichever comes first.
+     */
     [[nodiscard]] const std::shared_ptr<const T>& current_for_writer() const noexcept {
         return current_ ? current_->value : empty_;
     }
 
-    /// Reports native publication/claim/hazard atomics only, not shared_ptr or payload progress.
+    /// Report the lock-free property of the publication, slot-claim and hazard-pointer atomics.
     [[nodiscard]] bool metadata_is_lock_free() const noexcept {
         if (!published_.is_lock_free()) {
             return false;
@@ -167,11 +206,15 @@ template <typename T, std::size_t MaxReaders = 128, std::size_t MaxAttempts = 16
         return true;
     }
 
-    /// Diagnostic inspection for the serialized publisher. Does not include values pinned by shared_ptr.
+    /** @brief Count retired nodes kept by the publisher's reclamation state.
+     *  @pre Hold exclusive publisher authority.
+     *  The count tracks nodes in the publication object. Readers can hold independent shared owners.
+     */
     [[nodiscard]] std::size_t retired_count_for_writer() const noexcept {
         return retired_count_;
     }
 
+    /// Return the number of simultaneous acquisition slots.
     static constexpr std::size_t reader_capacity() noexcept {
         return MaxReaders;
     }

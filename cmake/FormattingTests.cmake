@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2026 GlifiStore contributors
+# SPDX-License-Identifier: BSD-3-Clause
+
 if(BUILD_TESTING)
     add_test(NAME native_format COMMAND "${CMAKE_COMMAND}"
         "-DROOT=${PROJECT_SOURCE_DIR}" -DMODE=check

@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2026 GlifiStore contributors
+# SPDX-License-Identifier: BSD-3-Clause
+
 cmake_minimum_required(VERSION 3.25)
 
 if(NOT DEFINED ROOT OR NOT EXISTS "${ROOT}/scripts/format.cmake"

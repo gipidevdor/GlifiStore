@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2026 GlifiStore contributors
+# SPDX-License-Identifier: BSD-3-Clause
+
 # Original GlifiStore cases derived from these rows (project BSD-3-Clause).
 # Patterns use compatible ASCII case across both execution engines.
 

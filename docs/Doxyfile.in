@@ -1,23 +1,32 @@
-# Configured by scripts/build-pages.cmake. Publish current public headers under the API path.
+# SPDX-FileCopyrightText: 2026 GlifiStore contributors
+# SPDX-License-Identifier: BSD-3-Clause
+
+# Configured by scripts/build-pages.cmake. Publish the runtime guide and public headers.
 PROJECT_NAME           = GlifiStore
 PROJECT_BRIEF          = "Apple-native data engine · C++23 · Architectural prototype"
 OUTPUT_DIRECTORY       = "@PAGES_API_OUTPUT@"
-INPUT                  = "@PAGES_MAINPAGE@" "@ROOT@/include"
+INPUT                  = "@PAGES_MAINPAGE@" "@ROOT@/include" "@ROOT@/docs/doxygen"
 USE_MDFILE_AS_MAINPAGE  = "@PAGES_MAINPAGE@"
-FILE_PATTERNS          = *.hpp *.md
+FILE_PATTERNS          = *.hpp *.md *.dox
 RECURSIVE              = YES
-STRIP_FROM_PATH        = "@ROOT@/include" "@PAGES_WORK@"
-EXTRACT_ALL            = YES
+STRIP_FROM_PATH        = "@ROOT@/include" "@ROOT@/docs/doxygen" "@PAGES_WORK@"
+BUILTIN_STL_SUPPORT    = YES
+EXTRACT_ALL            = NO
+EXCLUDE_SYMBOLS        = "std::hash<*" glifistore::detail glifistore::detail::* glifistore::core::detail glifistore::core::detail::*
 EXTRACT_PRIVATE        = NO
 EXTRACT_STATIC         = NO
 FULL_PATH_NAMES        = NO
 SOURCE_BROWSER         = YES
+IGNORE_PREFIX          = ~
 GENERATE_HTML          = YES
 HTML_OUTPUT            = .
 GENERATE_TREEVIEW      = YES
 GENERATE_LATEX         = NO
+HTML_EXTRA_STYLESHEET  = "@ROOT@/docs/doxygen/api.css"
+IMAGE_PATH             = "@PAGES_DIAGRAMS@"
 HAVE_DOT               = NO
 QUIET                  = YES
 WARNINGS               = YES
-WARN_IF_UNDOCUMENTED   = NO
+WARN_IF_UNDOCUMENTED   = YES
+WARN_IF_DOC_ERROR      = YES
 WARN_AS_ERROR          = YES

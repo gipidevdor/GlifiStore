@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 GlifiStore contributors
+// SPDX-License-Identifier: BSD-3-Clause
+
 #include "catalog/row_record_codec.hpp"
 #include "core/bounded_borrowed_keys.hpp"
 #include "core/memory_primary_key.hpp"
