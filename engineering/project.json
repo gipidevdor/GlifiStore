@@ -241,8 +241,8 @@
       "authority": ["docs/spec/models/sql-logic-tests.md", "docs/development/sql-logic-testing.md", "docs/spec/sql-conformance.md"],
       "implementation": ["tools/sqllogictest/main.cpp", "cmake/SqlLogicTests.cmake", "cmake/VerifySqlLogicCorpus.cmake", "tests/sql_logic/manifest.json"],
       "tests": ["tools/sqllogictest/main.cpp", "tests/sql_logic/common/glifistore-common.slt", "tests/sql_logic/common/sqlite-expr.slt", "tests/sql_logic/common/sqlite-select.slt", "tests/sql_logic/common/sqlite-select2.slt", "tests/sql_logic/common/sqlite-null.slt", "tests/sql_logic/glifistore/contracts.slt"],
-      "evidence": ["GFS-EVID-CONCURRENT-SQL-20261129", "GFS-EVID-SQL-SCALAR-TYPES-20261201", "GFS-EVID-NATIVE-BLOCK-SUFFIX-20261201", "GFS-EVID-NATIVE-QUALITY-20261201"],
-      "verification_scope": "Local owned runner self-tests, pinned corpus integrity and 264 records/157 query assertions passed; common149 queries per engine pass against the reference engine at version 3.54.1 with zero skips. Eight SQL logic checks pass with the optional reference disabled and no reference engine binary dependency; the requested-reference SDK resource-API negative probe rejects clearly.",
+      "evidence": ["GFS-EVID-CONCURRENT-SQL-20261129", "GFS-EVID-SQL-SCALAR-TYPES-20261201", "GFS-EVID-NATIVE-BLOCK-SUFFIX-20261201", "GFS-EVID-NATIVE-QUALITY-20261201", "GFS-EVID-NATIVE-REFERENCE-COMPLETE-20261201"],
+      "verification_scope": "Local owned runner self-tests, pinned corpus integrity and 264 records/157 query assertions passed; 149 common queries per engine pass against the reference engine at version 3.54.1 with zero skips. Eight SQL logic checks pass with the optional reference disabled and no reference engine binary dependency; the requested-reference SDK resource-API negative probe rejects clearly.",
       "residual_risk": "Selected corpus only. SLT canonical real/text formatting loses distinctions, reference engine dialect does not override SQL:2023, and SQL logic does not establish concurrency, recovery, performance or structural coverage. TH3/dbsqlfuzz and the original SLT C runner are not imported."
     },
     {
@@ -252,7 +252,7 @@
       "authority": ["docs/spec/capacity-performance-targets.md", "docs/adr/0010-capacity-performance-target.md", "docs/roadmap.md"],
       "implementation": [],
       "tests": [],
-      "evidence": ["GFS-EVID-REFERENCE-PAIRED-20261130"],
+      "evidence": ["GFS-EVID-REFERENCE-PAIRED-20261130", "GFS-EVID-NATIVE-REFERENCE-COMPLETE-20261201"],
       "residual_risk": "Current whole-catalog row/cell/text/snapshot limits remain below reference engine; paged ownership, overflow values, streaming execution and complete fair workload acceptance remain open."
     },
     {
@@ -273,8 +273,8 @@
       "authority": ["docs/spec/models/reference-comparison.md", "docs/development/reference-comparison.md"],
       "implementation": ["benchmarks/sqlite_comparison.cpp", "cmake/SQLiteComparison.cmake"],
       "tests": ["benchmarks/sqlite_comparison.cpp", "cmake/SQLiteComparison.cmake"],
-      "evidence": ["GFS-EVID-REFERENCE-20261129", "GFS-EVID-FIXED-POINT-20261129", "GFS-EVID-APPEND-SYNC-20261129", "GFS-EVID-ROW-BLOCKS-20261129", "GFS-EVID-REFERENCE-PAIRED-20261130", "GFS-EVID-REFERENCE-RECHECK-20261130", "GFS-EVID-REFERENCE-POST-AUDIT-20261130", "GFS-EVID-REFERENCE-CURRENT-20261130"],
-      "verification_scope": "Paired memory/file integer oracles, invalid arguments, setup rejection, scratch ownership, installed-package isolation and optimized raw samples at 1000/10000 rows on one macOS host. The paired point workload separately times statement prepare, commit and reference engine checkpoint, and checks every row after reopen. The append and sync campaign compares the same tool before and after the changes, with bulk inserts and staged point commits on file and the memory insertion control. The repeated Apple M4 Release campaign used the same reference configuration and seven paired fixtures. All 126 engine samples passed exact result checks, including reopen for file fixtures, and 19 phase summaries were independently recalculated. The post-audit run repeated those seven fixtures on af0d1fe with the same effective reference settings and independently validated 126 observations and all 19 summaries.",
+      "evidence": ["GFS-EVID-REFERENCE-20261129", "GFS-EVID-FIXED-POINT-20261129", "GFS-EVID-APPEND-SYNC-20261129", "GFS-EVID-ROW-BLOCKS-20261129", "GFS-EVID-REFERENCE-PAIRED-20261130", "GFS-EVID-REFERENCE-RECHECK-20261130", "GFS-EVID-REFERENCE-POST-AUDIT-20261130", "GFS-EVID-REFERENCE-CURRENT-20261130", "GFS-EVID-NATIVE-REFERENCE-COMPLETE-20261201"],
+      "verification_scope": "Paired memory/file integer oracles, invalid arguments, setup rejection, scratch ownership, installed-package isolation and optimized raw samples at 1000/10000 rows on one macOS host. The paired point workload separately times statement prepare, commit and reference engine checkpoint, and checks every row after reopen. The append and sync campaign compares the same tool before and after the changes, with bulk inserts and staged point commits on file and the memory insertion control. The repeated Apple M4 Release campaign used the same reference configuration and seven paired fixtures. All 126 engine samples passed exact result checks, including reopen for file fixtures, and 19 phase summaries were independently recalculated. The post-audit run repeated those seven fixtures on af0d1fe with the same effective reference settings and independently validated 126 observations and all 19 summaries. The campaign at ce72acc repeats the stock matrix through 100000 rows and adds prepared reuse controls, exact warm point and range queries, filtered counts, limited ordering and an automatic participation control.",
       "residual_risk": "Bounded bulk insert, aggregate, point-update, reopen and isolated process RSS cases. Full SQL conformance, capacity, concurrency, tail latency and physical durability equivalence remain separate acceptance work."
     },
     {
@@ -701,6 +701,15 @@
     }
   ],
   "evidence": [
+    {
+      "id": "GFS-EVID-NATIVE-REFERENCE-COMPLETE-20261201",
+      "path": "engineering/evidence/native-reference-complete-local-2026-12-01/README.md",
+      "platform": "macOS 27.2.1 (26B131) arm64, Apple M4, Apple Clang 21.0.0, SDK 27.2, C++23 Release",
+      "command": "Native Release comparison and differential suites, isolated RSS, warm read and prepared statement controls",
+      "scope": "local",
+      "result": "passed",
+      "note": "The declared local workloads passed exact result and configuration checks. Comparison medians, effective limits and separate statement-reuse and storage populations are retained."
+    },
     {
       "id": "GFS-EVID-NATIVE-QUALITY-20261201",
       "path": "engineering/evidence/native-quality-local-2026-12-01/README.md",

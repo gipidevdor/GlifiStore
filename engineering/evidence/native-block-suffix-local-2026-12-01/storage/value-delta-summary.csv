@@ -1,8 +1,0 @@
-shape,route,baseline_median_ns,candidate_median_ns,candidate_over_baseline
-keyed2,decode,3047140.000,920367.000,0.302043
-keyed8,decode,8113800.000,2819090.000,0.347444
-mixed,decode,3216980.000,2160010.000,0.671440
-native,decode,222167.000,222092.000,0.999662
-nullable,decode,3297160.000,1841570.000,0.558532
-tiny,decode,1746.820,1740.940,0.996634
-unordered,decode,8226630.000,5675700.000,0.689918

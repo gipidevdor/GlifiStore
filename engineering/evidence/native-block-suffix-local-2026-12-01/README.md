@@ -23,7 +23,7 @@ The count probe uses eleven alternating process pairs and an independent
 signed cardinality oracle. Width-three, nullable and 63-row fallback
 controls stayed within 0.7% in paired ratios. The existing logical work
 charge precedes the native scan, and aggregate work follows it.
-[Count results](execution/native-count-paired.csv)
+[Count results](https://github.com/gipidevdor/GlifiStore/blob/ce72acc1d0994b3f7e55ce8a45ad0bd1972ee940/engineering/evidence/native-block-suffix-local-2026-12-01/execution/native-count-paired.csv)
 [Reproduction](execution/reproduction.txt)
 
 The catalog probe uses nine alternating pairs. All seven payloads match
@@ -33,15 +33,15 @@ paired ratios. Median process peak RSS was 65,830,912 bytes on both
 versions over seven pairs with source and reopened owners live. The
 first-error witness checks both same-row orders of a duplicate key and
 a malformed cell after a block boundary.
-[Catalog results](storage/value-delta-paired.csv)
-[Peak RSS](storage/value-delta-peak.csv)
+[Catalog results](https://github.com/gipidevdor/GlifiStore/blob/ce72acc1d0994b3f7e55ce8a45ad0bd1972ee940/engineering/evidence/native-block-suffix-local-2026-12-01/storage/value-delta-paired.csv)
+[Peak RSS](https://github.com/gipidevdor/GlifiStore/blob/ce72acc1d0994b3f7e55ce8a45ad0bd1972ee940/engineering/evidence/native-block-suffix-local-2026-12-01/storage/value-delta-peak.csv)
 [Reproduction](storage/reproduction.txt)
 
 The parser probe uses thirteen alternating pairs. Ordinary, dense-escape
 and short or late-escape controls stayed within 2% in paired ratios. The
 scoped ASan/UBSan witness compares AST fields and full diagnostic triples
 over 3,750 inputs.
-[Parser results](frontend/sparse-escape-paired.csv)
+[Parser results](https://github.com/gipidevdor/GlifiStore/blob/ce72acc1d0994b3f7e55ce8a45ad0bd1972ee940/engineering/evidence/native-block-suffix-local-2026-12-01/frontend/sparse-escape-paired.csv)
 [Reproduction](frontend/reproduction.txt)
 
 Thirteen alternating process pairs verify exact four-word masks using a
@@ -51,7 +51,7 @@ workloads at 64 or 256 rows improved in every pair. Dense five-row
 fallback selection measured 28.61 to 29.75 ns. The 17-row dense fallback
 was within 2%. Exact-extent, unaligned input and all sixteen tail lengths
 are exercised in the native column block tests.
-[Selection results](platform/column-paired.csv)
+[Selection results](https://github.com/gipidevdor/GlifiStore/blob/ce72acc1d0994b3f7e55ce8a45ad0bd1972ee940/engineering/evidence/native-block-suffix-local-2026-12-01/platform/column-paired.csv)
 [Reproduction](platform/reproduction.txt)
 
 Integrated verification uses the accepted working sources.

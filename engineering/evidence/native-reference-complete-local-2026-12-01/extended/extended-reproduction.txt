@@ -1,0 +1,30 @@
+The extended batch and optional paged point cases use the accepted
+GlifiStore Release build and the same reference headers and shared
+library as the stock comparator. The reference reports version 3.54.1.
+Use absolute paths for BUILD, HISTORY and SCRATCH. HISTORY is the retained
+native-reference-current-local-2026-11-30 evidence directory. Copy the
+previous extended and paged adapter sources into a fresh scratch directory.
+The campaign's build-adapter.py adds the current CoreFoundation link
+dependency to the historical compile database adapter.
+
+  mkdir -p "$SCRATCH/probes" "$SCRATCH/data" "$SCRATCH/accepted"
+  cp "$HISTORY/extended.cpp" "$HISTORY/paged-comparison.cpp" "$SCRATCH/probes/"
+  python3 "$EVIDENCE/build-adapter.py" "$BUILD" "$SCRATCH/probes/extended.cpp" "$SCRATCH/extended"
+  python3 "$EVIDENCE/build-adapter.py" "$BUILD" "$SCRATCH/probes/paged-comparison.cpp" "$SCRATCH/paged"
+  python3 "$HISTORY/run-extended.py" "$SCRATCH/extended" "$SCRATCH/data" "$SCRATCH/extended-raw"
+  python3 "$HISTORY/run-paired.py" "$BUILD/glifistore_sqlite_comparison" "$SCRATCH/data" \
+      "$SCRATCH/point512-raw" --paged "$SCRATCH/paged" --only-paged
+  python3 "$EVIDENCE/summarize-extended.py" "$SCRATCH/extended-raw" "$SCRATCH/point512-raw" \
+      "$SCRATCH/accepted" --revision "$(git rev-parse HEAD)" --version 3.54.1
+
+Run timed commands sequentially while no other verification is active.
+Each eight-UPDATE sample uses a fresh process. Four shapes cross size
+50,000 or 100,000 with in-memory or file backing. The reference engine durability
+configuration is WAL, synchronous FULL, fullfsync and checkpoint_fullfsync
+enabled, automatic checkpoint disabled, and an explicit TRUNCATE checkpoint.
+GlifiStore uses one participant and retires the WAL within file commit.
+Every row is checked after mutation and again after file reopen. The
+first lookup takes place after re-opening a just-closed verified file.
+The paged case uses one admitted 512-row table and verifies the paged
+payload before mutation and after reopen. The stock comparator supplies
+a separate 512-row default-storage control.

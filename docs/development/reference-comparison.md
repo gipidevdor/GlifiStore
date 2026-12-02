@@ -54,7 +54,8 @@ reference workload with prepared-statement reuse could perform differently.
 Schema setup, dataset construction, configuration collection, correctness checks,
 file reopen checks and cleanup are outside measured intervals. Backend order
 alternates between samples. There is no background work under the program's
-ownership; GlifiStore uses one worker and both parallel options remain disabled.
+ownership; GlifiStore uses one participant. The opt-in materialization and
+catalog-wide consolidation options remain disabled in the stock comparison.
 The aggregate result is checked before a backend/sample is accepted. File mode
 also closes, reopens and rechecks committed values before reporting success.
 
@@ -127,8 +128,11 @@ sample counts support descriptive observations, not confidence intervals, p95,
 steady-state throughput, all workloads, arbitrary database sizes or release gates.
 Its capacity targets remain planned until their separate acceptance evidence exists.
 
-The latest native campaign covers 1,000 to 100,000 rows, in-memory and
-file point updates, a batched update, warm reopen and first lookup,
-isolated process RSS, and the 512-row paged probe. Its paired native
-control measures the block aggregate refinement on the same integer
-layout. [Historical native comparison](https://github.com/gipidevdor/GlifiStore/blob/0d528b2d885925858100ade993da0862a59ebf59/engineering/evidence/native-reference-current-local-2026-11-30/README.md)
+The current native campaign covers 1,000 to 100,000 rows, in-memory and
+file point updates, batched updates, warm reopen, warm reads with and
+without reference statement reuse, isolated process RSS and the 512-row
+paged probe. A separate automatic participation control applies to warm
+in-memory reads. The historical paired control measured the block aggregate
+refinement on its matched integer layout.
+[Current native comparison](../../engineering/evidence/native-reference-complete-local-2026-12-01/README.md)
+[Historical native comparison](https://github.com/gipidevdor/GlifiStore/blob/0d528b2d885925858100ade993da0862a59ebf59/engineering/evidence/native-reference-current-local-2026-11-30/README.md)

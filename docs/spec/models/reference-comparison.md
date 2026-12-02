@@ -170,3 +170,44 @@ ownership and failure rules. Bounds stay fixed by the current schema and row cap
 Verify default output compatibility, rejection of unknown or repeated workload
 options, point UPDATE and full value agreement in memory and after file reopen,
 the separate file-mode checkpoint observation, and cleanup of only owned paths.
+
+## Warm reads and prepared statement control
+
+These are separate local comparison populations. The ordinary harness and its
+arguments remain the stock comparison. A supplementary read probe admits
+1,000 or 100,000 rows, memory or file, and two table layouts. It reuses the
+stock non-null BIGINT data generator and creates a keyed table with the
+stock integer primary key and an unindexed table. An isolated comparison
+sample owns both tables for one backend. File samples use the stock
+configuration checks, one retired seed commit per table, and verified
+owned scratch cleanup.
+
+| State and guard | Transition and outcome |
+| --- | --- |
+| `Seeded` | Admit a point hit, point miss, ordered 16-row key range, unindexed filtered count, or unindexed ordered top 16. Each fixture supplies fixed typed parameters, expected column labels and an independent integer row oracle. |
+| `Warmed` | Run and verify at least one result per case before measurement. Open handles and seed values remain live. Timed reads use the same logical predicate, ordering and window. Each backend uses its documented pagination spelling. |
+| `Measuring` | Time bounded repetitions of bind, execute and owning result construction. The ordinary mode also includes parsing/preparation per call. The reference reuse mode prepares once outside the interval and checks reset after each materialized result. Start and stop the timer before checking each result. |
+| `Verifying` | Check exact labels, integer values and row order or absence for each result. Reject an incomplete case. Alternate backend process order over accepted pairs and keep storage, shape and preparation modes identifiable. |
+| `Closing` | Finalize prepared statements and close handles before deleting only owned files. Report the scan participant setting separately from the serial population. |
+
+Point requests vary the requested integer keys. The fixture derives each
+expected value from its key, computes the ordered key range directly, and
+computes the unindexed count and top rows once from the seed formula.
+Memory and already-open file reads are distinct from the warm reopen
+probe. Automatic scan participation is a separate GlifiStore control
+over the same in-memory 100,000-row inputs. No concurrency workload,
+cache-cold result or asynchronous write timing follows from these reads.
+
+A separate prepared INSERT control uses the stock memory schema, batch
+generator, 1,000 and 100,000 rows and one explicit all-or-nothing transaction.
+In reuse mode, prepare one statement for each distinct batch shape during
+the timed transaction. Bind every parameter slot, execute and check the
+affected rows, then reset before the next batch. Finalize both statement
+owners before commit. Both the ordinary and reuse populations
+verify exact aggregate results after commit. Compare the ordinary stock
+transaction and the reuse control as separate API scenarios with equal
+data rather than combining their times.
+
+The supplementary probes and their exact-output checks are locally
+exercised on the declared host and input sizes.
+[Retained native campaign](../../../engineering/evidence/native-reference-complete-local-2026-12-01/README.md)
