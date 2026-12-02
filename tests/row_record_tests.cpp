@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 GlifiStore contributors
+// SPDX-License-Identifier: BSD-3-Clause
+
 #include "glifistore/storage/buffer_pool.hpp"
 #include "storage/record/row_record_page.hpp"
 

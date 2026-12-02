@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2026 GlifiStore contributors
+# SPDX-License-Identifier: BSD-3-Clause
+
 # Original GlifiStore common-SQL cases, independently reviewed small fixtures (project BSD-3-Clause).
 # Executable SQL logic records; each file starts with an independent database.
 

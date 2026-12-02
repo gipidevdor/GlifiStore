@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 GlifiStore contributors
+// SPDX-License-Identifier: BSD-3-Clause
+
 #include "platform/private_scratch.hpp"
 #include "storage/paged/catalog_tree.hpp"
 #include "storage/paged/file.hpp"

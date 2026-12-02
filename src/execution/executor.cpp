@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 GlifiStore contributors
+// SPDX-License-Identifier: BSD-3-Clause
+
 #include "catalog/paged_rows.hpp"
 #include "concurrency/work_ranges.hpp"
 #include "core/memory_primary_key.hpp"

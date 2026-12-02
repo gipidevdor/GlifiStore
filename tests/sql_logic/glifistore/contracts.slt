@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2026 GlifiStore contributors
+# SPDX-License-Identifier: BSD-3-Clause
+
 # Original GlifiStore-specific contracts (project BSD-3-Clause); SQLite dialect outcomes are intentionally not the oracle.
 # Executable SQL logic records; each file starts with an independent database.
 

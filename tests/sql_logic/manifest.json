@@ -250,8 +250,8 @@
     },
     {
       "path": "common/glifistore-common.slt",
-      "sha256": "9c022f93a08e91ef629f44e3dda4f99b46ff5c0cea4ae89764b31285643bef71",
-      "bytes": 9328,
+      "sha256": "9681853b20060411da31426a4375812094a26a2fb10b411380a33e1c8588c61a",
+      "bytes": 9424,
       "records": 76,
       "queries": 56,
       "case_ids": [
@@ -335,8 +335,8 @@
     },
     {
       "path": "glifistore/contracts.slt",
-      "sha256": "14784030ec97b331d79932534cfd5ef1bc04ef9cce283edc586fe9cc98fca72b",
-      "bytes": 2941,
+      "sha256": "feeb870ac8de2757a23b252eaed4d97888c90ccbedf971eae911f4e80cde6fc3",
+      "bytes": 3037,
       "records": 27,
       "queries": 8,
       "case_ids": [

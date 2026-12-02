@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2026 GlifiStore contributors
+# SPDX-License-Identifier: BSD-3-Clause
+
 # A check has no stamp: every build rechecks source contents, inventory, style and
 # tool identity. This target cannot depend on any project executable (no cycle).
 add_custom_target(glifistore_format_check ALL

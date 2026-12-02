@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 GlifiStore contributors
+// SPDX-License-Identifier: BSD-3-Clause
+
 #include "bigint_count_cpu.hpp"
 #include "glifistore/error.hpp"
 #include "glifistore/types.hpp"

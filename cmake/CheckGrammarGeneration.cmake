@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2026 GlifiStore contributors
+# SPDX-License-Identifier: BSD-3-Clause
+
 cmake_minimum_required(VERSION 3.25)
 if(NOT DEFINED COMPILER OR NOT DEFINED INPUT OR NOT DEFINED BUILD_DIRECTORY)
     message(FATAL_ERROR "COMPILER, INPUT and BUILD_DIRECTORY are required")

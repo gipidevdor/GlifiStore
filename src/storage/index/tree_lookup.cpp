@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 GlifiStore contributors
+// SPDX-License-Identifier: BSD-3-Clause
+
 #include "storage/index/tree_lookup.hpp"
 
 #include "glifistore/storage/snapshot_file.hpp"

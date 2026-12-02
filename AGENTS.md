@@ -98,6 +98,25 @@ The former key-value server and its evidence do not describe this implementation
   workloads. Run the integrated correctness and race profiles for the
   changed paths before handoff.
 
+## Source license headers
+
+- Start every GlifiStore-owned code file with the following SPDX notices in the
+  language's comment syntax. Use the applicable copyright year or year range.
+
+  ```text
+  SPDX-FileCopyrightText: 2026 GlifiStore contributors
+  SPDX-License-Identifier: BSD-3-Clause
+  ```
+
+- Apply the notices to native sources and headers, tests, benchmarks, examples,
+  build and workflow code, scripts, authored grammar and SQL, and website source.
+  Keep any required opening directive first, such as a shebang, HTML doctype or
+  CSS charset declaration. Emit the notices from the generator for generated
+  GlifiStore-owned code.
+- Preserve existing upstream notices and the exact contents of vendored sources,
+  upstream-derived fixtures and retained evidence. Add notices to new owned
+  probes before recording their evidence.
+
 ## End-of-task cleanup
 
 When finishing a task, remove temporary files, redundant downloads, and regenerable

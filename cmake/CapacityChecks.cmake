@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2026 GlifiStore contributors
+# SPDX-License-Identifier: BSD-3-Clause
+
 if(BUILD_TESTING)
     add_executable(glifistore_capacity_tests tests/capacity_tests.cpp)
     target_link_libraries(glifistore_capacity_tests PRIVATE glifistore_engine)

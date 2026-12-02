@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2026 GlifiStore contributors
+# SPDX-License-Identifier: BSD-3-Clause
+
 # SQLite is an optional reference for native verification, never an engine dependency.
 set(GLIFISTORE_SQLITE_REFERENCE AUTO CACHE STRING "SQLite test reference: AUTO, ON (required) or OFF")
 set_property(CACHE GLIFISTORE_SQLITE_REFERENCE PROPERTY STRINGS AUTO ON OFF)
