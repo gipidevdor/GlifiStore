@@ -669,7 +669,8 @@ class Parser {
         }
         ++cursor_;
         const bool explicit_column = matches("from") || matches("as") || matches(",") || matches(".") ||
-                                     (infix().power > 0 && !matches("+") && !matches("-") && !matches("*"));
+                                     (infix().power > 0 && !matches("+") && !matches("-") && !matches("*") &&
+                                      (!matches("at") || matches(tokens_[cursor_ + 1], "time")));
         bool multiplication = false;
         if (take("*")) {
             multiplication = !matches("from") && !matches("as") && !matches(",");
@@ -797,7 +798,7 @@ class Parser {
                               current().text.find_first_of(".eE") != std::string_view::npos)) {
             fail("row count must be a nonnegative BIGINT literal or '?' parameter");
         }
-        return prefix().tree;
+        return prefix(kUnaryPower).tree;
     }
 
     void row_unit() {
@@ -996,12 +997,17 @@ class Parser {
         if (++expression_depth_ > kMaxExpressionDepth) {
             fail("SQL expression nesting exceeds 128", ErrorCode::limit);
         }
-        auto left = prefix();
+        auto left = prefix(minimum_power);
+        bool comparison_complete = false;
         while (true) {
             const auto operation = infix();
             if (operation.power < minimum_power) {
                 break;
             }
+            if (comparison_complete && operation.power >= kComparisonPower) {
+                fail("a comparison result requires parentheses before another scalar operator");
+            }
+            comparison_complete = operation.power == kComparisonPower;
             ++cursor_;
             if (operation.name == "at") {
                 expect("time");
@@ -1144,9 +1150,12 @@ class Parser {
             const auto& predicate = tokens_[cursor_ + 2];
             return !matches(predicate, "between") && !matches(predicate, "in") && !matches(predicate, "like");
         }
-        constexpr std::array<std::string_view, 18> delimiters{
-            "as",   "from", "where", "group", "having", "order", "offset",  "fetch", "then",
-            "else", "end",  "and",   "or",    "is",     "at",    "between", "in",    "like"};
+        if (matches(next, "at")) {
+            return !matches(tokens_[cursor_ + 2], "time");
+        }
+        constexpr std::array<std::string_view, 17> delimiters{
+            "as",   "from", "where", "group", "having", "order",   "offset", "fetch", "then",
+            "else", "end",  "and",   "or",    "is",     "between", "in",     "like"};
         return std::ranges::none_of(delimiters, [&](std::string_view word) { return matches(next, word); });
     }
 
@@ -1178,7 +1187,7 @@ class Parser {
         return {std::move(result), parent_height(longest_child)};
     }
 
-    ParsedExpression word_prefix() {
+    ParsedExpression word_prefix(int minimum_power) {
         const auto& next = tokens_[cursor_ + 1];
         switch (ascii_lower(current().text.front())) {
         case 'c':
@@ -1230,6 +1239,9 @@ class Parser {
                 return {node(Expression::Kind::literal)};
             }
             if (matches("not")) {
+                if (minimum_power > kTruthTestPower) {
+                    fail("a NOT expression requires parentheses in a scalar operand");
+                }
                 return unary_prefix("not", kTruthTestPower);
             }
             break;
@@ -1249,7 +1261,7 @@ class Parser {
         return column_prefix();
     }
 
-    ParsedExpression prefix() {
+    ParsedExpression prefix(int minimum_power) {
         switch (current().kind) {
         case TokenKind::number:
             return number_literal();
@@ -1260,7 +1272,7 @@ class Parser {
             return {std::move(result)};
         }
         case TokenKind::identifier:
-            return word_prefix();
+            return word_prefix(minimum_power);
         case TokenKind::quoted_identifier:
             return column_prefix();
         case TokenKind::symbol:

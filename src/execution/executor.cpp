@@ -22,6 +22,7 @@
 #include <concepts>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <functional>
 #include <limits>
 #include <map>
@@ -882,6 +883,7 @@ using LikeScalar = std::uint32_t;
 constexpr LikeScalar kLikeOne = 0x11'0000;
 constexpr LikeScalar kLikeMany = kLikeOne + 1;
 constexpr std::size_t kLikeWordBits = std::numeric_limits<std::uint64_t>::digits;
+constexpr std::size_t kLikeInlineAtoms = 32;
 static_assert(kMaxTextBytes <= std::numeric_limits<std::uint32_t>::max());
 
 void charge_like(std::size_t* work_budget, std::size_t units = 1) {
@@ -919,9 +921,40 @@ LikeScalar take_like_scalar(std::string_view& text, std::size_t* work_budget) {
     return scalar;
 }
 
-std::vector<LikeScalar> parse_like_pattern(std::string_view pattern, std::optional<LikeScalar> escape,
-                                           std::size_t* work_budget) {
-    std::vector<LikeScalar> atoms;
+std::size_t like_ascii_prefix(std::string_view text) noexcept {
+    constexpr std::uint64_t high_bits = 0x8080'8080'8080'8080ULL;
+    std::size_t bytes = 0;
+    while (text.size() - bytes >= sizeof(std::uint64_t)) {
+        std::uint64_t word;
+        std::memcpy(&word, text.data() + bytes, sizeof(word));
+        if ((word & high_bits) != 0) {
+            break;
+        }
+        bytes += sizeof(word);
+    }
+    while (bytes < text.size() && static_cast<unsigned char>(text[bytes]) < 0x80) {
+        ++bytes;
+    }
+    return bytes;
+}
+
+void validate_like_subject(std::string_view subject, std::size_t* work_budget) {
+    if (subject.empty()) {
+        return;
+    }
+    const auto admitted = work_budget ? subject.substr(0, *work_budget) : subject;
+    const auto ascii_bytes = like_ascii_prefix(admitted);
+    charge_like(work_budget, ascii_bytes);
+    subject.remove_prefix(ascii_bytes);
+    while (!subject.empty()) {
+        static_cast<void>(take_like_scalar(subject, work_budget));
+    }
+}
+
+template <std::invocable<LikeScalar> Append>
+void decode_like_pattern(std::string_view pattern, std::optional<LikeScalar> escape, std::size_t* work_budget,
+                         Append append) {
+    LikeScalar previous = 0;
     while (!pattern.empty()) {
         auto scalar = take_like_scalar(pattern, work_budget);
         if (escape && scalar == *escape) {
@@ -933,16 +966,16 @@ std::vector<LikeScalar> parse_like_pattern(std::string_view pattern, std::option
                 fail("LIKE escape must precede percent, underscore or itself");
             }
         } else if (scalar == U'%') {
-            if (!atoms.empty() && atoms.back() == kLikeMany) {
+            if (previous == kLikeMany) {
                 continue;
             }
             scalar = kLikeMany;
         } else if (scalar == U'_') {
             scalar = kLikeOne;
         }
-        atoms.push_back(scalar);
+        append(scalar);
+        previous = scalar;
     }
-    return atoms;
 }
 
 bool like_atom_matches(LikeScalar atom, LikeScalar scalar) noexcept {
@@ -995,7 +1028,15 @@ std::size_t like_literal_transition(std::span<const LikeScalar> pattern,
 bool find_like_literal(std::span<const LikeScalar> pattern, std::string_view& subject,
                        std::size_t* work_budget) {
     charge_like(work_budget, pattern.size());
-    std::vector<std::uint32_t> prefix(pattern.size());
+    std::array<std::uint32_t, kLikeInlineAtoms> small_prefix;
+    std::vector<std::uint32_t> long_prefix;
+    std::span<std::uint32_t> prefix = small_prefix;
+    if (pattern.size() > small_prefix.size()) {
+        long_prefix.resize(pattern.size());
+        prefix = long_prefix;
+    }
+    prefix = prefix.first(pattern.size());
+    prefix.front() = 0;
     std::size_t matched = 0;
     for (std::size_t index = 1; index < pattern.size(); ++index) {
         matched = like_literal_transition(pattern, prefix, matched, pattern[index], work_budget);
@@ -1145,11 +1186,20 @@ Value evaluate_like(std::string_view operation, const Value& subject_value, cons
             fail("LIKE ESCAPE requires exactly one character");
         }
     }
-    const auto atoms = parse_like_pattern(*pattern, escape, work_budget);
-    std::string_view unchecked = *subject;
-    while (!unchecked.empty()) {
-        static_cast<void>(take_like_scalar(unchecked, work_budget));
+    std::array<LikeScalar, kLikeInlineAtoms> small_atoms;
+    std::vector<LikeScalar> long_atoms;
+    std::span<const LikeScalar> atoms;
+    if (pattern->size() <= small_atoms.size()) {
+        std::size_t count = 0;
+        decode_like_pattern(*pattern, escape, work_budget,
+                            [&](LikeScalar atom) { small_atoms[count++] = atom; });
+        atoms = std::span(small_atoms).first(count);
+    } else {
+        decode_like_pattern(*pattern, escape, work_budget,
+                            [&](LikeScalar atom) { long_atoms.push_back(atom); });
+        atoms = long_atoms;
     }
+    validate_like_subject(*subject, work_budget);
     return match_like(atoms, *subject, work_budget) != (operation == "not like");
 }
 
@@ -2990,15 +3040,23 @@ QueryResult select(const sql::Select& statement, const Table& table, std::span<c
         } else {
             scan([&](const Evaluation& evaluation) { return selected(statement.where, evaluation); });
         }
-    } else if (filtered_count && (key_point.admitted || bigint_where)) {
+    } else if (filtered_count) {
         const auto count = [&] {
             if (key_point.admitted) {
                 consume_work(work_budget, *row_count * kComparisonPredicateWork);
                 return std::size_t{key_point.row.has_value()};
             }
-            consume_bigint_predicate_work(work_budget, *row_count - first_row, *bigint_where);
-            return count_filtered_bigints(input, table.columns.size(), *bigint_where, {first_row, *row_count},
-                                          scan_workers);
+            if (bigint_where) {
+                consume_bigint_predicate_work(work_budget, *row_count - first_row, *bigint_where);
+                return count_filtered_bigints(input, table.columns.size(), *bigint_where,
+                                              {first_row, *row_count}, scan_workers);
+            }
+            std::size_t matched = 0;
+            for (std::size_t row = first_row; row < *row_count; ++row) {
+                matched += selected(statement.where, Evaluation{&table, &input, parameters, nullptr,
+                                                                &work_budget, row, bindings});
+            }
+            return matched;
         }();
         // A star or bound non-nullable column needs only cardinality, with its ordinary charge.
         const GroupRows group{{}, count};

@@ -58,6 +58,26 @@ whole rows and retains duplicates. `nosort` checks the given sequence; use a
 total SQL `ORDER BY` when that sequence is a semantic requirement. Explicit
 `valuesort` compares flattened cells and intentionally relaxes associations.
 
+## Implemented SQL verification matrix
+
+The [client semantics](../spec/client-semantics-v1.md#sql-subset) define the
+admitted operations. Each passing common script checks independent expected
+values on GlifiStore and, when enabled, on the external SQL reference. The
+native scripts and C++ tests cover product contracts and failure diagnostics.
+
+| Implemented surface | Native and property coverage | SQL logic coverage |
+| --- | --- | --- |
+| Tokens, identifiers and expression grammar | AST structure, precedence, parameter positions and token/node/depth limits in [frontend tests](../../tests/sql_tests.cpp). Generated inputs in [properties](../../tests/property_tests.cpp) and [frontend fuzzing](../../fuzzing/sql_frontend.cpp). | Quoted input, contextual CASE operands and parenthesized predicates in [mutation predicates](../../tests/sql_logic/common/mutation-predicates.slt). |
+| CREATE TABLE, INSERT, UPDATE and DELETE | Constraints, binding, rejected write state, snapshot visibility and reopen in [engine tests](../../tests/engine_tests.cpp). A row model checks mutations across storage modes in [properties](../../tests/property_tests.cpp). | Constraint rollback, simultaneous assignments and NULL-aware deletion in [common cases](../../tests/sql_logic/common/glifistore-common.slt) and [mutation predicates](../../tests/sql_logic/common/mutation-predicates.slt). Intent and strict type admission in [native contracts](../../tests/sql_logic/glifistore/contracts.slt). |
+| Arithmetic, comparison, CASE, IN, LIKE and NULL | Typed result and first-error checks in [engine tests](../../tests/engine_tests.cpp). Checked arithmetic and a separate LIKE oracle in [properties](../../tests/property_tests.cpp). | Mixed arithmetic and truth tables in [common cases](../../tests/sql_logic/common/glifistore-common.slt), [select expressions](../../tests/sql_logic/common/select-expressions.slt) and [conditional relations](../../tests/sql_logic/common/conditional-relations.slt). |
+| Single-relation scope, grouping, HAVING, DISTINCT, ordering and paging | Bound names, aggregates, work limits, layout transitions and result windows in [engine tests](../../tests/engine_tests.cpp). Aggregates and ordered pages compared with a row model in [properties](../../tests/property_tests.cpp). | Qualified projections, distinct rows and grouped counts and extrema in [conditional relations](../../tests/sql_logic/common/conditional-relations.slt) and [select expressions](../../tests/sql_logic/common/select-expressions.slt). OFFSET and FETCH, including evaluation order, in [exact scalars and windows](../../tests/sql_logic/glifistore/exact-scalars-windows.slt). |
+| DECIMAL, temporal and interval values | Checked scalar coordinates, rounding and bounds in [scalar tests](../../tests/scalar_tests.cpp). Typed parameters, results and reopen in [engine tests](../../tests/engine_tests.cpp). | Exact arithmetic, normalized zoned values and precision rollback in [exact scalars and windows](../../tests/sql_logic/glifistore/exact-scalars-windows.slt). |
+
+Joins, subqueries, foreign keys, window functions and automatic storage
+placement remain deferred. Coverage of the admitted subset is bounded by the
+fixtures, generated cases and campaign budgets. SQL:2023 conformance, recovery,
+physical durability and performance have separate evidence requirements.
+
 ## Concurrent writer boundary
 
 Distinct transactions may prepare writes concurrently and both commit from the

@@ -17,6 +17,7 @@
 #include <iostream>
 #include <limits>
 #include <memory>
+#include <new>
 #include <optional>
 #include <source_location>
 #include <span>
@@ -701,6 +702,71 @@ void parameter_contract() {
     success(transaction.commit());
     auto values = take(database.query("SELECT COUNT(*) FROM parameters"));
     require(take(values.rows[0].get<std::int64_t>(0)).get() == 5, "scalar and range parameter overloads");
+}
+
+void rejected_parameter_contract() {
+    using namespace glifistore;
+
+    struct TextConversion {
+        std::size_t& calls;
+        bool allocation_failure;
+
+        operator std::string_view() const {
+            ++calls;
+            if (allocation_failure) {
+                throw std::bad_alloc{};
+            }
+            throw std::runtime_error("test conversion failure");
+        }
+    };
+
+    auto database = take(Database::open(":memory:"));
+    take(database.execute("CREATE TABLE bound (id BIGINT PRIMARY KEY, label TEXT, amount DOUBLE)"));
+    auto transaction = take(database.begin_transaction());
+    constexpr auto insert = "INSERT INTO bound VALUES (?, ?, ?)";
+    const char* null_text = nullptr;
+    take(transaction.execute(insert, 1, null_text, nullptr));
+    take(transaction.execute(insert, 2, nullptr, 1.0));
+
+    const auto rejects = [](const Result<QueryResult>& result, ErrorCode code, std::string_view diagnosis) {
+        require(!result && result.error().code == code && result.error().message == diagnosis,
+                "parameter rejection preserves its code and first diagnostic");
+    };
+    std::size_t conversion_calls = 0;
+    rejects(transaction.execute(insert, std::numeric_limits<std::uint64_t>::max(),
+                                TextConversion{conversion_calls, false}, nullptr),
+            ErrorCode::invalid_argument, "unsigned parameter exceeds BIGINT range");
+    require(conversion_calls == 0, "parameter binding stops before the next conversion");
+    rejects(transaction.execute(insert, 3, TextConversion{conversion_calls, false}, nullptr),
+            ErrorCode::execution, "parameter conversion failed");
+    rejects(transaction.execute(insert, 3, TextConversion{conversion_calls, true}, nullptr), ErrorCode::limit,
+            "insufficient memory to bind parameters");
+    require(conversion_calls == 2, "each admitted user conversion runs once");
+    rejects(transaction.execute(insert, 3, nullptr, std::numeric_limits<double>::quiet_NaN()),
+            ErrorCode::invalid_argument, "non-finite DOUBLE values are unsupported");
+    rejects(transaction.execute(insert, 3, nullptr, std::numeric_limits<double>::infinity()),
+            ErrorCode::invalid_argument, "non-finite DOUBLE values are unsupported");
+
+    std::string text(1024 * 1024, 'x');
+    take(transaction.execute(insert, 3, text.c_str(), nullptr));
+    text += 'x';
+    rejects(transaction.execute(insert, 4, std::string_view{text}, nullptr), ErrorCode::limit,
+            "text parameter exceeds 1 MiB");
+    rejects(transaction.execute(insert, 4, text.c_str(), nullptr), ErrorCode::limit,
+            "text parameter exceeds 1 MiB");
+    const std::array<Value, 3> borrowed{std::int64_t{4}, std::move(text), Value{}};
+    rejects(transaction.execute(insert, std::span{borrowed}), ErrorCode::limit, "text exceeds 1 MiB limit");
+    const std::array<Value, 4> extra{std::int64_t{4}, Value{}, Value{}, std::int64_t{5}};
+    rejects(transaction.execute(insert, std::span{extra}), ErrorCode::invalid_argument,
+            "SQL parameter count mismatch");
+    success(transaction.commit());
+
+    const auto rows = take(database.query("SELECT id, label, amount FROM bound ORDER BY id"));
+    require(rows.rows.size() == 3 &&
+                rows.rows[0].values == std::vector<Value>{std::int64_t{1}, Value{}, Value{}} &&
+                rows.rows[1].values == std::vector<Value>{std::int64_t{2}, Value{}, 1.0} &&
+                take(rows.rows[2].get<std::string>(1)).get().size() == 1024 * 1024,
+            "successful NULL and maximum TEXT binds survive all subsequent rejected statements");
 }
 
 void repeated_statement_syntax() {
@@ -2266,6 +2332,105 @@ void filtered_bigint_count() {
     }
 }
 
+void filtered_scalar_cardinality() {
+    using namespace glifistore;
+    const std::string filter = " FROM states AS p WHERE p.label = ? AND p.approved IS TRUE";
+    const std::array<Value, 1> parameters{std::string{"target"}};
+    const auto verify = [&](auto& owner, std::int64_t matches, std::int64_t present) {
+        const std::array<std::pair<std::string_view, std::int64_t>, 3> projections{
+            {{"COUNT(*)", matches}, {"COUNT(p.id)", matches}, {"COUNT(p.n)", present}}};
+        for (const auto& [projection, expected] : projections) {
+            const auto select = "SELECT " + std::string(projection);
+            const auto direct = take(owner.query(select + " AS n" + filter + " ORDER BY n", parameters));
+            const auto computed =
+                take(owner.query(select + " + 0 AS n" + filter + " ORDER BY n", parameters));
+            require(direct.columns == std::vector<std::string>{"n"} && direct.columns == computed.columns &&
+                        direct.rows.size() == 1 && computed.rows.size() == 1 &&
+                        direct.rows.front().values == std::vector<Value>{expected} &&
+                        direct.rows.front().values == computed.rows.front().values,
+                    "scalar filtered counts match exact nullable and nonnullable reference results");
+        }
+    };
+
+    for (const bool materialized : {false, true}) {
+        DatabaseOptions options{.max_workers = 2, .enable_parallel_queries = materialized};
+        options.parallel_thresholds.select_materialization_min_rows = 1;
+        options.parallel_thresholds.select_materialization_min_cells = 1;
+        auto database = take(Database::open(":memory:", options));
+        take(database.execute("CREATE TABLE states (id BIGINT NOT NULL, label TEXT, approved BOOLEAN, "
+                              "n BIGINT) STORAGE HYBRID"));
+        verify(database, 0, 0);
+        take(database.execute("INSERT INTO states VALUES (1, 'target', TRUE, 1), "
+                              "(2, 'target', TRUE, NULL), (3, 'target', NULL, 3), (4, NULL, TRUE, 4)"));
+        verify(database, 2, 1);
+        success(database.consolidate());
+        auto pinned = take(database.begin_transaction());
+        take(database.execute("INSERT INTO states VALUES (5, 'target', TRUE, 5), (6, 'miss', TRUE, 6)"));
+        verify(database, 3, 2);
+        verify(pinned, 2, 1);
+        const std::array<Value, 1> unknown_label{std::monostate{}};
+        const auto no_matches = take(database.query("SELECT COUNT(*)" + filter, unknown_label));
+        require(no_matches.rows.size() == 1 &&
+                    no_matches.rows.front().values == std::vector<Value>{std::int64_t{0}},
+                "an UNKNOWN comparison on nonempty input produces one zero count");
+
+        require(take(database.query("SELECT DISTINCT COUNT(p.id) AS n" + filter +
+                                        " ORDER BY n OFFSET 1 ROW FETCH NEXT ROW ONLY",
+                                    parameters))
+                    .rows.empty(),
+                "DISTINCT and ordered windows count global aggregates rather than matching rows");
+        require(take(database.query("SELECT COUNT(*)" + filter + " OFFSET 1 ROW", parameters)).rows.empty(),
+                "unordered OFFSET skips the global aggregate");
+        const std::string failing = "SELECT COUNT(*) FROM states WHERE "
+                                    "CASE WHEN id = 6 THEN 1 / (id - id) > 0 ELSE approved END";
+        const auto rejected = database.query(failing + " OFFSET 1 ROW");
+        require(!rejected && rejected.error().code == ErrorCode::invalid_argument &&
+                    rejected.error().message == "invalid BIGINT division",
+                "the final predicate failure precedes skipping the aggregate");
+        const auto zero_fetch = take(database.query(failing + " FETCH FIRST 0 ROWS ONLY"));
+        require(zero_fetch.columns.size() == 1 && zero_fetch.rows.empty(),
+                "zero FETCH binds the count and predicate without evaluating them");
+        const auto unknown = database.query(
+            "SELECT COUNT(*) FROM states WHERE unknown_column IS NULL FETCH FIRST 0 ROWS ONLY");
+        require(!unknown && unknown.error().message == "unknown column: unknown_column",
+                "binding errors precede zero FETCH for scalar filtered counts");
+    }
+}
+
+void filtered_scalar_cardinality_budget() {
+    using namespace glifistore;
+    // At 2,151 rows, 4,649 work units per match plus one aggregate visit equal the statement cap.
+    constexpr std::size_t rows = 2'151;
+    constexpr std::size_t units_per_match = 4'649;
+    static_assert(rows * units_per_match + 1 == 10'000'000);
+    auto database = take(Database::open(":memory:"));
+    take(database.execute("CREATE TABLE counted (id BIGINT NOT NULL)"));
+    std::string insert = "INSERT INTO counted VALUES (1)";
+    for (std::size_t row = 1; row < rows; ++row) {
+        insert += ", (1)";
+    }
+    take(database.execute(insert));
+
+    // A TEXT equality charges three expression visits and one unit per 64 inspected bytes.
+    std::string text((units_per_match - 4) * 64, 'x');
+    const std::array<Value, 2> star_args{text, text};
+    constexpr auto star_query = "SELECT COUNT(*) FROM counted WHERE ? = ?";
+    constexpr auto column_query = "SELECT COUNT(id) FROM counted WHERE ? = ?";
+    const std::vector<Value> expected{static_cast<std::int64_t>(rows)};
+    require(take(database.query(star_query, star_args)).rows.front().values == expected,
+            "scalar COUNT(*) succeeds exactly at the statement work cap");
+    const auto over_budget = database.query(column_query, star_args);
+    require(!over_budget && over_budget.error().code == ErrorCode::limit &&
+                over_budget.error().message == "statement exceeds 10 million execution steps",
+            "scalar COUNT(column) charges the additional column visit for every match");
+
+    // Remove one comparison unit per row to leave exactly enough for the bound column visit.
+    text.resize(text.size() - 64);
+    const std::array<Value, 2> column_args{text, text};
+    require(take(database.query(column_query, column_args)).rows.front().values == expected,
+            "scalar COUNT(column) succeeds exactly at the statement work cap");
+}
+
 void dense_native_bigint_filtered_count() {
     using namespace glifistore;
     for (const std::size_t participants : {1U, 2U}) {
@@ -3429,6 +3594,74 @@ void sql_min_max_contract() {
             "extrema reject once TEXT comparisons exceed the statement allowance");
 }
 
+void typed_query_and_rollback(const Scratch& scratch) {
+    using namespace glifistore;
+    const auto path = scratch.directory / "typed-query-and-rollback.gsdb";
+    const auto january = take(TimestampWithZone::parse("2025-01-15 11:00:00+00:00"));
+    const auto february = take(TimestampWithZone::parse("2025-02-15 11:00:00+00:00"));
+    const auto first_group = take(YearMonthInterval::from_coordinate(1));
+    const auto second_group = take(YearMonthInterval::from_coordinate(2));
+    const std::array<Value, 5> parameters{january, february, take(Decimal::parse("-1.000")), std::int64_t{1},
+                                          std::int64_t{1}};
+    constexpr auto grouped =
+        "SELECT q.period, SUM(q.amount) AS total, MIN(q.instant) AS first_instant FROM settlement AS q "
+        "WHERE q.instant IN (?, ?) OR q.instant IS NULL GROUP BY q.period "
+        "HAVING SUM(q.amount) >= ? ORDER BY total DESC OFFSET ? ROWS FETCH NEXT ? ROWS ONLY";
+    const auto verify_group = [&](auto& owner, YearMonthInterval period, std::string_view total,
+                                  TimestampWithZone instant) {
+        const QueryResult result = take(owner.query(grouped, parameters));
+        require(result.columns == std::vector<std::string>{"period", "total", "first_instant"} &&
+                    result.rows.size() == 1 &&
+                    take(result.rows[0].get<YearMonthInterval>(0)).get() == period &&
+                    take(result.rows[0].get<Decimal>(1)).get().to_string() == total &&
+                    take(result.rows[0].get<TimestampWithZone>(2)).get() == instant,
+                "typed predicates, grouping and HAVING precede the ordered result window");
+    };
+    const auto verify_identity = [](Database& owner) {
+        const auto result = take(owner.query(
+            "SELECT DISTINCT CASE WHEN id = 1 THEN ROUND(amount, 2) ELSE amount END AS amount_key, instant "
+            "FROM settlement WHERE id <= 4 ORDER BY amount_key DESC NULLS LAST"));
+        require(result.rows.size() == 3 && take(result.rows[0].get<Decimal>(0)).get().to_string() == "1.25" &&
+                    take(result.rows[1].get<Decimal>(0)).get().to_string() == "-0.500" &&
+                    result.rows[2].values == std::vector<Value>{Value{}, Value{}},
+                "DISTINCT merges equal decimal and zoned values and retains the first written scale");
+    };
+    {
+        auto database = take(Database::open(path));
+        take(
+            database.execute("CREATE TABLE settlement (id BIGINT PRIMARY KEY, period INTERVAL YEAR TO MONTH, "
+                             "amount DECIMAL(8,3), instant TIMESTAMP WITH TIME ZONE) STORAGE HYBRID"));
+        take(database.execute(
+            "INSERT INTO settlement VALUES "
+            "(1, INTERVAL '1' MONTH, CAST('1.250' AS DECIMAL(8,3)), TIMESTAMP '2025-01-15 12:00:00+01:00'), "
+            "(2, INTERVAL '1' MONTH, CAST('1.250' AS DECIMAL(8,3)), TIMESTAMP '2025-01-15 10:00:00-01:00'), "
+            "(3, INTERVAL '2' MONTH, CAST('-0.500' AS DECIMAL(8,3)), ?), "
+            "(4, INTERVAL '2' MONTH, NULL, NULL)",
+            february));
+        verify_group(database, second_group, "-0.500", february);
+        verify_identity(database);
+        success(database.consolidate());
+        auto pinned = take(database.begin_transaction());
+        auto writer = take(database.begin_transaction());
+        take(writer.execute("INSERT INTO settlement VALUES (5, INTERVAL '2' MONTH, 5, ?)", february));
+        const auto rejected = writer.execute(
+            "UPDATE settlement SET amount = CASE WHEN id = 2 "
+            "THEN amount / CAST('0' AS DECIMAL) ELSE amount + CAST('1' AS DECIMAL) END WHERE id <= 2");
+        require(!rejected && rejected.error().code == ErrorCode::invalid_argument &&
+                    rejected.error().message == "DECIMAL division by zero",
+                "reached DECIMAL division rejects the typed update");
+        verify_group(writer, first_group, "2.500", january);
+        verify_group(database, second_group, "-0.500", february);
+        success(writer.commit());
+        verify_group(pinned, second_group, "-0.500", february);
+        verify_group(database, first_group, "2.500", january);
+        verify_identity(database);
+    }
+    auto reopened = take(Database::open(path));
+    verify_group(reopened, first_group, "2.500", january);
+    verify_identity(reopened);
+}
+
 } // namespace
 
 int main() {
@@ -3446,6 +3679,7 @@ int main() {
         multipage_catalog_point_queries(scratch);
         concurrent_snapshots();
         parameter_contract();
+        rejected_parameter_contract();
         repeated_statement_syntax();
         sql_case_contract();
         sql_character_like_contract();
@@ -3470,6 +3704,8 @@ int main() {
         column_statistics_pruning(scratch);
         pruned_where_work_budget();
         filtered_bigint_count();
+        filtered_scalar_cardinality();
+        filtered_scalar_cardinality_budget();
         dense_native_bigint_filtered_count();
         parallel_select_counts();
         parallel_select_outputs();
@@ -3486,6 +3722,7 @@ int main() {
         named_zone_contract();
         fixed_offset_and_interval_contract(scratch);
         temporal_precision_contract(scratch);
+        typed_query_and_rollback(scratch);
         std::cout << "engine tests passed\n";
         return 0;
     } catch (const std::exception& error) {

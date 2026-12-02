@@ -42,5 +42,5 @@ python3 "$record/run.py" "$control_probe" "$candidate_probe" "$paired_output"
 ctest --test-dir "$build" -R '^paged_storage$' --output-on-failure
 ```
 
-[Raw observations](paired.csv) · [Summary](summary.txt) ·
+[Raw observations](https://github.com/gipidevdor/GlifiStore/blob/7d8ee188f3c2c7e837c3e19bc9bf42fb43cc3649/engineering/evidence/native-algorithm-bounds-local-2026-12-02/v3-cache/paired.csv) · [Summary](https://github.com/gipidevdor/GlifiStore/blob/7d8ee188f3c2c7e837c3e19bc9bf42fb43cc3649/engineering/evidence/native-algorithm-bounds-local-2026-12-02/v3-cache/summary.txt) ·
 [Release test](release-tests.log) · [Affected source hashes](SOURCE_SHA256SUMS)

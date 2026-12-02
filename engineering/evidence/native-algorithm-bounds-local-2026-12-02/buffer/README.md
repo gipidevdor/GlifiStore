@@ -46,7 +46,7 @@ The [Release test](release-tests.log) checks the highest admitted ID,
 full sparse reuse and 6,000 exact mixed-lifetime operations against a
 linear LRU oracle. The [scoped sanitizer test](scoped-asan-ubsan.log)
 instruments that test and the replacement pool translation unit.
-[Raw pairs](paired.csv) · [RSS results](peak.csv) · [Summary](summary.csv)
+[Raw pairs](https://github.com/gipidevdor/GlifiStore/blob/7d8ee188f3c2c7e837c3e19bc9bf42fb43cc3649/engineering/evidence/native-algorithm-bounds-local-2026-12-02/buffer/paired.csv) · [RSS results](https://github.com/gipidevdor/GlifiStore/blob/7d8ee188f3c2c7e837c3e19bc9bf42fb43cc3649/engineering/evidence/native-algorithm-bounds-local-2026-12-02/buffer/peak.csv) · [Summary](https://github.com/gipidevdor/GlifiStore/blob/7d8ee188f3c2c7e837c3e19bc9bf42fb43cc3649/engineering/evidence/native-algorithm-bounds-local-2026-12-02/buffer/summary.csv)
 
 ## Reproduction
 

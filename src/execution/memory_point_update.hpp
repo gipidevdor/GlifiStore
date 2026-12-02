@@ -18,7 +18,7 @@ struct Table;
 
 struct MemoryPointCell {
     std::size_t column{};
-    Value value;
+    Value value{};
 };
 
 struct MemoryPointUpdate {

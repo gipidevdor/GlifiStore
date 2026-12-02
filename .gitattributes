@@ -43,9 +43,10 @@ engineering/evidence/native-filtered-reopen-local-2026-12-01/**/*.patch -whitesp
 engineering/evidence/native-quality-local-2026-12-01/**/*.patch -whitespace
 engineering/evidence/native-quality-local-2026-12-01/coverage-environment.log -whitespace
 engineering/evidence/native-oltp-reads-local-2026-12-02/**/*.patch -whitespace
-engineering/evidence/native-bounded-design-local-2026-12-02/catalog/*.csv -text whitespace=blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol
 engineering/evidence/native-algorithm-bounds-local-2026-12-02/control-source.patch -whitespace
 engineering/evidence/native-algorithm-bounds-local-2026-12-02/v3-cache/release-tests.log whitespace=-blank-at-eof
+engineering/evidence/native-sql-verification-local-2026-12-02/quality/fuzz-*.log whitespace=-blank-at-eol
+engineering/evidence/native-sql-scan-local-2026-12-02/quality/fuzz-*.log whitespace=-blank-at-eol
 
 # Product presentation and editable design deliverables.
 site/** linguist-documentation

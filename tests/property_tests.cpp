@@ -331,6 +331,157 @@ void relational_properties(std::mt19937_64& random) {
     }
 }
 
+bool like_ascii_oracle(std::string_view subject, std::string_view pattern) {
+    std::vector<std::uint8_t> previous(subject.size() + 1);
+    std::vector<std::uint8_t> current(subject.size() + 1);
+    previous.front() = 1;
+    for (const char atom : pattern) {
+        current.front() = atom == '%' && previous.front() != 0;
+        for (std::size_t column = 1; column < current.size(); ++column) {
+            current[column] = atom == '%'
+                                  ? current[column - 1] != 0 || previous[column] != 0
+                                  : previous[column - 1] != 0 && (atom == '_' || atom == subject[column - 1]);
+        }
+        previous.swap(current);
+    }
+    return previous.back() != 0;
+}
+
+void like_preparation_properties() {
+    using glifistore::ErrorCode;
+    using glifistore::Value;
+    auto database = take(glifistore::Database::open(":memory:"));
+    take(database.execute("CREATE TABLE fixture (id BIGINT)"));
+    take(database.execute("INSERT INTO fixture VALUES (1)"));
+    const auto evaluate = [&](std::string_view subject, std::string_view pattern) {
+        const std::array parameters{Value{std::string(subject)}, Value{std::string(pattern)}};
+        return database.query("SELECT ? LIKE ? FROM fixture", parameters);
+    };
+    constexpr std::array<std::size_t, 9> widths{0, 1, 30, 31, 32, 33, 34, 64, 65};
+    for (const auto width : widths) {
+        std::string literal(width, 'a');
+        if (!literal.empty()) {
+            literal.back() = 'b';
+        }
+        auto mixed = literal;
+        if (!mixed.empty()) {
+            mixed[width / 2] = '_';
+        }
+        const std::array patterns{literal, '%' + literal + '%', "%" + mixed + "%", std::string(width, '%')};
+        const std::array subjects{std::string{}, literal, "z" + literal + "y",
+                                  std::string(width * 2 + 3, 'a'), std::string(width, 'a') + literal};
+        for (const auto& pattern : patterns) {
+            for (const auto& subject : subjects) {
+                const auto result = take(evaluate(subject, pattern));
+                require(result.rows.size() == 1 &&
+                            result.rows.front().values.front() == Value{like_ascii_oracle(subject, pattern)},
+                        "LIKE preparation boundary differs from dynamic-programming oracle");
+            }
+        }
+        const auto bad_subject = evaluate("nonmatching\xc0", literal);
+        require(!bad_subject && bad_subject.error().code == ErrorCode::invalid_argument &&
+                    bad_subject.error().message == "LIKE requires valid UTF-8",
+                "LIKE validates the full subject before a mismatch can short circuit");
+    }
+    std::string utf8;
+    for (std::size_t scalars = 1; scalars <= 17; ++scalars) {
+        utf8 += "\xc3\xa9";
+        if (scalars >= 15) {
+            const auto result = take(evaluate(utf8, utf8));
+            require(result.rows.front().values.front() == Value{true},
+                    "LIKE admits multibyte patterns on both sides of the byte threshold");
+        }
+    }
+    for (const std::size_t width : {32U, 33U}) {
+        const auto pattern = std::string(width - 1, 'a') + '!';
+        std::array parameters{Value{std::string("\xc0")}, Value{pattern}, Value{std::string("!")}};
+        constexpr auto sql = "SELECT ? LIKE ? ESCAPE ? FROM fixture";
+        const auto rejected = database.query(sql, parameters);
+        require(!rejected && rejected.error().code == ErrorCode::invalid_argument &&
+                    rejected.error().message == "LIKE pattern ends with its escape character",
+                "LIKE reports a malformed pattern before a malformed subject in either buffer mode");
+        parameters.front() = std::monostate{};
+        require(take(database.query(sql, parameters)).rows.front().values.front() == Value{std::monostate{}},
+                "a NULL subject skips validation of an unused pattern");
+    }
+}
+
+void like_subject_validation_properties() {
+    using glifistore::ErrorCode;
+    using glifistore::Value;
+    auto database = take(glifistore::Database::open(":memory:"));
+    take(database.execute("CREATE TABLE fixture (id BIGINT)"));
+    take(database.execute("INSERT INTO fixture VALUES (1), (2), (3), (4), (5), (6), "
+                          "(7), (8), (9), (10), (11)"));
+    constexpr auto sql = "SELECT ? LIKE ? FROM fixture FETCH FIRST ROW ONLY";
+    constexpr std::array<std::size_t, 16> offsets{0, 1, 2, 3, 4, 5, 6, 7, 8, 15, 16, 31, 32, 63, 64, 65};
+    constexpr std::array<std::string_view, 5> scalars{std::string_view{"\0", 1}, "\x7f", "\xc2\x80",
+                                                      "\xe0\xa0\x80", "\xf4\x8f\xbf\xbf"};
+    constexpr std::array<std::string_view, 7> malformed{
+        "\x80", "\xc0\x80", "\xc2", "\xe2(\xa1", "\xed\xa0\x80", "\xf4\x90\x80\x80", "\xf0\x9f\x98"};
+    constexpr auto suffix = "tail-after-the-first-word";
+    for (const auto offset : offsets) {
+        const std::string prefix(offset, '\x7f');
+        const auto pattern = prefix + '_' + suffix;
+        for (const auto scalar : scalars) {
+            auto subject = prefix;
+            subject.append(scalar).append(suffix);
+            const std::array parameters{Value{std::move(subject)}, Value{pattern}};
+            const auto result = take(database.query(sql, parameters));
+            require(result.rows.size() == 1 && result.rows.front().values.front() == Value{true},
+                    "LIKE treats a complete Unicode scalar or bounded ASCII byte as one character");
+        }
+        for (const auto tail : malformed) {
+            auto subject = prefix;
+            subject.append(tail);
+            const std::array parameters{Value{std::move(subject)}, Value{std::string("unmatched")}};
+            const auto result = database.query(sql, parameters);
+            require(!result && result.error().code == ErrorCode::invalid_argument &&
+                        result.error().message == "LIKE requires valid UTF-8",
+                    "LIKE validates malformed subject tails across ASCII word boundaries before matching");
+        }
+    }
+
+    struct BudgetCase {
+        std::size_t prefix;
+        std::string_view tail;
+        std::optional<ErrorCode> error;
+    };
+
+    constexpr std::array cases{
+        BudgetCase{33, "", std::nullopt},
+        BudgetCase{34, "", ErrorCode::limit},
+        BudgetCase{32, "\xc0", ErrorCode::invalid_argument},
+        BudgetCase{33, "\xc0", ErrorCode::limit},
+        BudgetCase{31, "\xc2\x80", std::nullopt},
+        BudgetCase{32, "\xc2x", ErrorCode::limit},
+        BudgetCase{31, "\xc2x", ErrorCode::invalid_argument},
+    };
+    // Each row visits seven expression nodes. The empty pattern and its matcher consume no work.
+    // Ten prefixes and the final row's node visits leave 10,000,000 - 10 * 999,989 - 11 * 7 = 33.
+    constexpr auto budget_sql = "SELECT CASE WHEN id = 11 THEN ? LIKE '' ELSE ? LIKE '' END FROM fixture";
+    std::array parameters{Value{std::string{}}, Value{std::string(999'989, 'a')}};
+    for (const auto& test : cases) {
+        std::get<std::string>(parameters.front()).assign(test.prefix, 'a').append(test.tail);
+        const auto result = database.query(budget_sql, parameters);
+        if (test.error) {
+            const auto message = *test.error == ErrorCode::limit
+                                     ? "statement exceeds 10 million execution steps"
+                                     : "LIKE requires valid UTF-8";
+            require(!result && result.error().code == *test.error && result.error().message == message,
+                    "LIKE subject validation preserves byte-level work and the first diagnostic");
+        } else {
+            require(result && result->rows.size() == 11 &&
+                        std::ranges::all_of(result->rows,
+                                            [](const auto& row) {
+                                                return row.values.size() == 1 &&
+                                                       row.values.front() == Value{false};
+                                            }),
+                    "LIKE admits a valid subject at the exact remaining work limit");
+        }
+    }
+}
+
 } // namespace
 
 int main() {
@@ -344,9 +495,11 @@ int main() {
         decimal_properties(random);
         frontend_properties(random);
         relational_properties(random);
+        like_preparation_properties();
+        like_subject_validation_properties();
         std::cout << "Deterministic properties passed; seed=" << kSeed
                   << ", codec_cases=2048, arithmetic_pairs=4096, decimal_pairs=4096, arbitrary_sql=512, "
-                     "relational_models=6, ordered_windows=30\n";
+                     "relational_models=6, ordered_windows=30, like_oracle_pairs=180\n";
         return 0;
     } catch (const std::exception& error) {
         std::cerr << "property tests (seed=" << kSeed << "): " << error.what() << '\n';

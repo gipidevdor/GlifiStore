@@ -19,10 +19,10 @@ normalized zoned timestamps and error precedence.
 
 The runner starts four alternating process pairs per shape and excludes the
 first of 13 timed observations per process from the latency median.
-[paired.csv](paired.csv) includes every observation. [peak.csv](peak.csv)
+[paired.csv](https://github.com/gipidevdor/GlifiStore/blob/b0681f3a5d3562569d510836bbc1f73f1884c6cc/engineering/evidence/native-bounded-design-local-2026-12-02/catalog/paired.csv) includes every observation. [peak.csv](https://github.com/gipidevdor/GlifiStore/blob/b0681f3a5d3562569d510836bbc1f73f1884c6cc/engineering/evidence/native-bounded-design-local-2026-12-02/catalog/peak.csv)
 records process peak RSS from the native `time -l` for each process,
 including fixture setup, verification, codec outputs and allocator behavior.
-[summary.csv](summary.csv) combines the medians. Timing excludes fixture
+[summary.csv](https://github.com/gipidevdor/GlifiStore/blob/b0681f3a5d3562569d510836bbc1f73f1884c6cc/engineering/evidence/native-bounded-design-local-2026-12-02/catalog/summary.csv) combines the medians. Timing excludes fixture
 construction and database file I/O. Results qualify the measured catalog
 codec shapes. Process peak variation is visible on the disordered controls.
 

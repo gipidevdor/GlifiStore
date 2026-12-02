@@ -20,7 +20,7 @@ no match vector.
 | `Bound → Returned` | Existing zero-FETCH handling returns an empty result after binding and window validation. |
 | `Bound → SourceReady` | Choose borrowed or private materialized input as before. Resolve a candidate leaf predicate after ordinary expression binding. It takes a BIGINT column with a BIGINT or NULL literal or parameter on the other side of a supported signed comparison, or a BIGINT column `IS [NOT] NULL`. Normalize reversed inequalities to column-left form. |
 | `SourceReady → SourceReady` | In ordinary borrowed mode, apply existing BIGINT whole-base exclusion with the same normalized operation and the same per-row logical work. The proof must exclude every base match. |
-| `SourceReady → PredicateCharged` | The projection is one global `COUNT(*)` or `COUNT` of a declared nonnullable column, and the whole WHERE clause is the bound leaf. Charge ordinary evaluation work for every remaining row using checked multiplication, with three steps for comparisons and two for a NULL test. Insufficient budget enters `Rejected` with the existing limit error. Other shapes continue through ordinary SELECT. |
+| `SourceReady → PredicateCharged` | The projection is one global `COUNT(*)` or `COUNT` of a declared nonnullable column, and the whole WHERE clause is the bound leaf. Charge ordinary evaluation work for every remaining row using checked multiplication, with three steps for comparisons and two for a NULL test. Insufficient budget enters `Rejected` with the existing limit error. The scalar-predicate refinement below covers other predicates on these projections. |
 | `PredicateCharged → Reducing` | Select the signed order mask or NULL test once for the scan. A comparison against SQL NULL yields zero matches. A valid BIGINT yields exactly one order bit for less, equal or greater. Add the mask membership for the cell. Read the bound column from base, delta or private rows. |
 | `Reducing → CountReady` | The accumulator equals the number of TRUE predicates over visible rows. Finish with this match count and no retained row ordinals. |
 | `CountReady → Returned` | Use the admitted aggregate's existing charge, output cell and row window. Both admitted projections use cardinality only. For an ordered query, keep the existing final slice after emission. Result and work failures retain their existing outcomes. |
@@ -93,3 +93,38 @@ compare the previous mask scan and the specialized comparator on the
 same consolidated input, including typical selectivity and the small
 threshold control. The margin over a checked variant traversal is a
 local performance claim under measured work shapes.
+
+## Scalar-predicate cardinality
+
+This refinement shares `SourceReady` and `CountReady`. Admit the same single
+direct `COUNT(*)` or `COUNT(nonnullable_column)` projection with WHERE and
+without HAVING or GROUP BY. Binding, input selection and any checked
+materialization precede this step. The key witness and bound BIGINT leaf keep
+their existing precedence. When neither is available, the scalar transition
+evaluates the full predicate through the ordinary evaluator for each logical
+row in source order. The accumulator adds one for TRUE and zero for FALSE or
+NULL. Reject immediately on the same predicate or work error as the existing
+group scan.
+
+After the final row, the matched count is bounded by the admitted row extent.
+Neither admitted projection reads a member ordinal. `COUNT(*)` settles one
+unit per matching member and the direct nonnullable count settles two. The
+aggregate's expression visit retains its existing charge. An empty match set
+supplies one global aggregate of zero. The same projection and window logic
+applies to unordered OFFSET, FETCH, DISTINCT and ordered output. Zero FETCH
+still binds expressions but returns before input selection and scanning.
+
+For `N` visited rows, admitted predicate work `P` and `M` qualifying members,
+the scalar transition uses `O(N + P)` time and constant scratch, with one
+counter and no retained member array. The reference global bucket retained
+`O(M)` ordinals. The nonnullable column projection also avoids re-reading
+the `M` cells. Any requested input materialization keeps its original cost
+and owner. There are no new input reads outside predicate evaluation, and
+no additional I/O or participants. Grouped queries, HAVING, nullable operands
+and computed projections keep the ordinary group path.
+
+Verify reference parity with a computed count, including empty input, zero
+and full matches, NULL predicates, mixed and materialized inputs, pinned
+snapshots, output windows, the first predicate error and the exact aggregate
+work boundary. Pair native Release runs on the same predicate and projection
+with full-match, no-match and small-input controls.

@@ -23,5 +23,5 @@ The [ASan/UBSan result](publication-asan.txt) and
 [ThreadSanitizer result](publication-tsan.txt) cover the publication tests,
 including concurrent acquisition and the controlled membership crossover.
 
-[Raw pairs](publication-paired.csv) · [Summary](publication-summary.txt) ·
+[Raw pairs](https://github.com/gipidevdor/GlifiStore/blob/b0681f3a5d3562569d510836bbc1f73f1884c6cc/engineering/evidence/native-bounded-design-local-2026-12-02/publication/publication-paired.csv) · [Summary](https://github.com/gipidevdor/GlifiStore/blob/b0681f3a5d3562569d510836bbc1f73f1884c6cc/engineering/evidence/native-bounded-design-local-2026-12-02/publication/publication-summary.txt) ·
 [Reproduction](publication-reproduction.txt) · [Source digests](PUBLICATION_SOURCE_SHA256SUMS)

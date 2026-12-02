@@ -20,6 +20,8 @@ truth test. Each mode permits its positive or negated form.
 | --- | --- |
 | `Parsing`, scalar `value [NOT] BETWEEN [ASYMMETRIC or SYMMETRIC] lower AND upper` | Own one range node with the value and two bounds in source order. The default is asymmetric. The predicate matches at comparison precedence. Parentheses are available within the bounds, and the delimiter AND belongs to the range. A column named `asymmetric` or `symmetric` can be quoted or parenthesized in the lower-bound position to distinguish it from a mode. |
 | `Parsing`, scalar `left IS [NOT] DISTINCT FROM right` | Own a binary node with two operands at comparison precedence. The existing `IS [NOT] NULL` syntax retains its original node shape and semantics. |
+| `Parsing`, one comparison tail has completed at this expression level | Allow a Boolean truth test, a logical connective or an expression delimiter. A second comparison, arithmetic operator or zone operator on that completed predicate requires parentheses around the predicate. Report a syntax error at the first prohibited operator. |
+| `Parsing`, prefix NOT occurs where a scalar-only operand is required | Reject at NOT. Boolean negation is admitted at its logical precedence, or as the expression inside parentheses in a scalar position. |
 | `Parsing`, `operand IS [NOT] TRUE`, `FALSE` or `UNKNOWN` | Own one truth-test node with a single operand and a fixed target. The test binds after ordinary comparisons and before prefix NOT, AND and OR. Additional comparisons or tests on its result require parentheses. |
 | `Parsing`, existing depth, node, token or syntax limit fails | Return the parser's checked limit or syntax outcome. Discard its incomplete AST. The new words remain available in existing identifier positions. |
 | `Binding`, all children bind in source order | Require the engine's existing scalar comparison compatibility for the pair or all three range operand pairs. Comparison during evaluation uses the value with its lower and upper bounds. A truth-test operand is Boolean or untyped NULL. The result type is nullable Boolean for an interval and non-NULL Boolean for the distinct predicate and truth test. |
@@ -42,6 +44,10 @@ existing finite statement admission, allocation and evaluation contracts.
   most three traversable child links. Parsing and binding visit each admitted
   subtree once. The existing syntax-byte, token, node and depth limits govern
   arbitrarily nested predicates. No subtree is copied or duplicated.
+- The comparison-tail guard is one Boolean in each Pratt invocation. Reading
+  a parenthesized primary starts a new invocation, as do the right sides of
+  AND and OR. The guard adds constant work per visited operator and rejects
+  before parsing or allocating the next operand.
 - Evaluation costs the admitted work of the children plus at most two
   comparisons. A compatible TEXT pair can cost linear time in the shorter
   byte length and consumes one extra work unit for each complete 64 bytes.

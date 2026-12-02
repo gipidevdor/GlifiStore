@@ -68,5 +68,5 @@ python3 "$evidence_dir/run-wide-schema.py" "$control_probe" "$candidate_probe"
 ctest --test-dir "$candidate_build" -R '^capacity$' --output-on-failure
 ```
 
-[Raw observations](observations.csv) · [Paired runner](run-wide-schema.py) ·
+[Raw observations](https://github.com/gipidevdor/GlifiStore/blob/b0681f3a5d3562569d510836bbc1f73f1884c6cc/engineering/evidence/native-bounded-design-local-2026-12-02/schema/observations.csv) · [Paired runner](run-wide-schema.py) ·
 [Probe source](wide-schema-measure.cpp)

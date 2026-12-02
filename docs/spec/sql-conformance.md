@@ -57,7 +57,9 @@ timestamp conversion. Named rules follow the native macOS rule version.
 
 The bounded single-table surface is defined by the
 [client contract](client-semantics-v1.md) and tested with the
-[SQL logic corpus](../../tests/sql_logic/README.md).
+[SQL logic corpus](../../tests/sql_logic/README.md). The
+[implemented SQL verification matrix](../development/sql-logic-testing.md#implemented-sql-verification-matrix)
+maps the current surface to native, property and differential witnesses.
 
 | Planned increment | Execution dependency and acceptance witness |
 | --- | --- |

@@ -1,0 +1,7 @@
+Edited-line branches. Outcomes are unioned across the four native test profiles.
+Profiles are not summed and a condition needs evidence for both outcomes.
+src/execution/executor.cpp 9/10 conditions reached both outcomes
+  945:27 true=True false=False const auto admitted = work_budget ? subject.substr(0, *work_budget) : subject;
+src/parser/parser.cpp 4/6 conditions reached both outcomes
+  672:60 true=True false=False (infix().power > 0 && !matches("+") && !matches("-") && !matches("*") &&
+  673:40 true=False false=True (!matches("at") || matches(tokens_[cursor_ + 1], "time")));

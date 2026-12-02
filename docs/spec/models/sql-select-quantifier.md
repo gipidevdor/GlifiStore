@@ -15,6 +15,7 @@ bindings. The output rows and membership index have one synchronous owner.
 | --- | --- | --- |
 | Parse | No quantifier, or explicit ALL | Use the existing duplicate-preserving SELECT path. ALL and DISTINCT remain contextual in name positions. After SELECT, an unquoted ALL or DISTINCT followed by a unary sign denotes a quantifier. Quoting the name selects the column interpretation. |
 | Parse | Explicit DISTINCT | Admit the same projections, filtering, grouping and ordering inputs as SELECT ALL. |
+| Parse | After SELECT, ALL or DISTINCT is followed by the contextual word AT | If TIME follows AT, retain ALL or DISTINCT as the column name and parse the time-zone suffix. Otherwise consume the quantifier and let AT begin a column or qualified projection. |
 | Bind | Projections, filters and window bind | Reuse the ordinary typed null/value checks, column resolution and projected sort keys. FETCH zero returns metadata without producing candidates. |
 | Project candidate | A row or group qualifies | Evaluate the full projection in its existing expression order. Admit at most one temporary candidate up to the result byte bound. |
 | Resolve membership | Every projected cell compares equal | Discard the candidate. A pair of NULL cells compares equal for this operation. Otherwise use the engine's exact scalar comparison, including signed zero and decimal numerical identity. |
@@ -42,6 +43,12 @@ representative. Candidate projection alone uses at most another result byte
 bound. The statement work counter bounds reached projection, membership and
 sorting operations. Ordered output uses the existing sort on at most `u` rows.
 There is no new file I/O, retry, publication or worker ownership.
+
+The AT rule adds one token of lookahead to quantifier recognition. A matched
+AT token guarantees a following token or the end sentinel. Recognition keeps
+ordinary time-zone suffix validation, including the first bad token after
+`AT TIME`. The projection name, qualifier and numerical expression rules apply
+normally when AT begins the projection.
 
 Refinement witnesses compare DISTINCT and ALL on repeated numbers, TEXT,
 NULL and signed zero. They exercise grouped and filtered projections, contextual

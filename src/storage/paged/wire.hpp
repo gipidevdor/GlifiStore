@@ -83,9 +83,9 @@ struct PageHeader {
 struct RootSet {
     std::uint64_t generation{};
     std::uint64_t high_water{};
-    PageRef catalog;
-    PageRef reusable;
-    PageRef retirement;
+    PageRef catalog{};
+    PageRef reusable{};
+    PageRef retirement{};
     std::array<std::uint64_t, kRootCreditLimit> credits{};
     std::size_t credit_count{};
 };

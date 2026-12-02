@@ -441,6 +441,29 @@ void test_truth_predicates() {
             "parentheses permit repeated tests and IS NULL keeps its ordinary AST");
     rejects("SELECT a IS TRUE IS FALSE FROM samples");
     rejects("SELECT a IS FALSE = TRUE FROM samples");
+    constexpr std::array chains{
+        std::pair{"SELECT 1=1=TRUE FROM samples", "=TRUE"},
+        std::pair{"SELECT a IS NULL IS NULL FROM samples", "IS NULL FROM"},
+        std::pair{"SELECT a BETWEEN 1 AND 2 LIKE 'a' FROM samples", "LIKE"},
+        std::pair{"SELECT a IN (1) IS NULL FROM samples", "IS NULL"},
+        std::pair{"SELECT a IS NULL + FROM samples", "+"},
+        std::pair{"SELECT TRUE = NOT FALSE FROM samples", "NOT"},
+        std::pair{"SELECT TRUE BETWEEN NOT FALSE AND TRUE FROM samples", "NOT"},
+    };
+    for (const auto& [text, prohibited] : chains) {
+        const auto result = glifistore::sql::parse(text);
+        require(!result && result.error().code == glifistore::ErrorCode::syntax &&
+                    result.error().offset == std::string_view(text).find(prohibited),
+                "an unparenthesized comparison ends before the first forbidden scalar operator");
+    }
+    const auto composed = parse("SELECT (1=1)=TRUE, (a IN (1)) IS NULL, a IN (1) IS TRUE, "
+                                "a=1 AND a=2 OR a=3, TRUE = (NOT FALSE) FROM samples");
+    const auto& operands = std::get<Select>(composed).projections;
+    require(operands[0]->name == "=" && operands[0]->children[0]->name == "=" &&
+                operands[1]->children[0]->kind == Expression::Kind::in_list &&
+                operands[2]->kind == Expression::Kind::truth_test && operands[3]->name == "or" &&
+                operands[4]->children[1]->kind == Expression::Kind::unary,
+            "parentheses, truth tests and logical connectives compose independent comparisons");
 }
 
 void test_case_expression() {
@@ -475,6 +498,23 @@ void test_case_expression() {
     require(boolean_forms[0]->kind == Kind::simple_case && boolean_forms[0]->children[0]->name == "not" &&
                 boolean_forms[1]->kind == Kind::between && boolean_forms[1]->children[0]->name == "case",
             "simple CASE accepts prefix NOT and preserves a column named CASE before a negated predicate");
+    const auto at_forms = parse("SELECT CASE at WHEN 1 THEN 2 END, CASE at + 1 WHEN 2 THEN 3 END, "
+                                "case AT TIME ZONE 'UTC' FROM t");
+    const auto& at = std::get<Select>(at_forms).projections;
+    require(at[0]->kind == Kind::simple_case && at[0]->children[0]->kind == Kind::column &&
+                at[0]->children[0]->name == "at" && at[1]->kind == Kind::simple_case &&
+                at[1]->children[0]->name == "+" && at[1]->children[0]->children[0]->name == "at" &&
+                at[2]->kind == Kind::at_time_zone && at[2]->name == "UTC" &&
+                at[2]->children[0]->kind == Kind::column && at[2]->children[0]->name == "case",
+            "AT can start the CASE operand or introduce a postfix conversion on a column named CASE");
+    const auto nested_names = parse("SELECT CASE at WHEN 1 THEN CASE WHEN TRUE THEN case ELSE when END END "
+                                    "FROM t");
+    const auto& outer = *std::get<Select>(nested_names).projections[0];
+    const auto& inner = *outer.children[2];
+    require(outer.kind == Kind::simple_case && inner.kind == Kind::searched_case &&
+                inner.children[1]->kind == Kind::column && inner.children[1]->name == "case" &&
+                inner.children[2]->kind == Kind::column && inner.children[2]->name == "when",
+            "nested simple and searched CASE preserve contextual column names in their arms");
     rejects("SELECT CASE n ELSE 2 END FROM t");
     rejects("SELECT CASE WHEN TRUE 2 END FROM t");
     rejects("SELECT CASE WHEN TRUE THEN 2 ELSE 3 ELSE 4 END FROM t");
@@ -562,6 +602,132 @@ void test_statement_boundaries() {
     const auto tokens = glifistore::sql::tokenize("SELECT id FROM a");
     require(tokens && tokens->at(1).offset == 7 && tokens->at(1).text == "id",
             "zero-copy lexer offsets failed");
+}
+
+void test_mutation_ast_ownership() {
+    using glifistore::sql::Delete;
+    using glifistore::sql::Insert;
+    using glifistore::sql::Update;
+    using Kind = glifistore::sql::Expression::Kind;
+
+    std::string sql = "INSERT INTO \"Stock Moves\" (\"A\"\"B\", ID) "
+                      "VALUES (?, -?), (CAST('11.20' AS DECIMAL(4,2)), ?);";
+    const auto inserted = parse(sql);
+    sql.assign(sql.size(), 'x');
+    const auto& insertion = std::get<Insert>(inserted);
+    require(insertion.table == "Stock Moves" && insertion.columns == std::vector<std::string>{"A\"B", "id"} &&
+                insertion.rows.size() == 2 && insertion.rows[0].size() == 2 && insertion.rows[1].size() == 2,
+            "INSERT owns both named targets and every VALUES row after input mutation");
+    const auto& signed_parameter = *insertion.rows[0][1];
+    const auto& cast = *insertion.rows[1][0];
+    require(insertion.rows[0][0]->parameter_index == 0 && signed_parameter.kind == Kind::unary &&
+                signed_parameter.name == "-" && signed_parameter.children.front()->parameter_index == 1 &&
+                cast.kind == Kind::cast_decimal && cast.decimal_precision == 4 && cast.decimal_scale == 2 &&
+                std::get<std::string>(cast.children.front()->literal) == "11.20" &&
+                insertion.rows[1][1]->parameter_index == 2,
+            "INSERT retains unary binding, exact decimal text and marker ordinals across rows");
+
+    const auto updated = parse("UPDATE \"Stock Moves\" SET \"A\"\"B\" = ROUND(?, ?), ID = id + ? "
+                               "WHERE id IN (?, ?)");
+    const auto& update = std::get<Update>(updated);
+    const auto& round = *update.assignments[0].value;
+    const auto& add = *update.assignments[1].value;
+    require(update.table == insertion.table && update.assignments.size() == 2 &&
+                update.assignments[0].column == insertion.columns[0] && round.kind == Kind::round_decimal &&
+                round.children[0]->parameter_index == 0 && round.children[1]->parameter_index == 1 &&
+                update.assignments[1].column == insertion.columns[1] && add.name == "+" &&
+                add.children[0]->name == "id" && add.children[1]->parameter_index == 2 &&
+                update.where->kind == Kind::in_list && update.where->children.size() == 3 &&
+                update.where->children[1]->parameter_index == 3 &&
+                update.where->children[2]->parameter_index == 4,
+            "UPDATE keeps assignment order and numbers its WHERE parameters after SET");
+
+    const auto removed = parse("DELETE FROM \"Stock Moves\" WHERE id NOT IN (?, NULL)");
+    const auto& deletion = std::get<Delete>(removed);
+    require(deletion.table == insertion.table && deletion.where->kind == Kind::in_list &&
+                deletion.where->name == "not in" && deletion.where->children[0]->name == "id" &&
+                deletion.where->children[1]->parameter_index == 0 &&
+                std::holds_alternative<std::monostate>(deletion.where->children[2]->literal),
+            "DELETE preserves target, negation, NULL and its independent parameter numbering");
+    require(std::get<Insert>(parse("INSERT INTO t VALUES (1)")).columns.empty() &&
+                !std::get<Update>(parse("UPDATE t SET id = 1")).where &&
+                !std::get<Delete>(parse("DELETE FROM t")).where,
+            "omitted mutation fields stay absent in the owning AST");
+}
+
+void test_statement_diagnostic_order() {
+    using glifistore::ErrorCode;
+    using glifistore::sql::tokenize;
+
+    struct Rejection {
+        std::string_view sql;
+        std::string_view token;
+        std::string_view message;
+        ErrorCode code = ErrorCode::syntax;
+    };
+
+    constexpr std::array cases{
+        Rejection{"CREATE TABLE t(x JSON)", "JSON", "unsupported SQL type", ErrorCode::unsupported},
+        Rejection{"CREATE TABLE t(x INT NULL NOT NULL)", "NOT", "duplicate nullability clause"},
+        Rejection{"INSERT INTO t(a,) VALUES (1)", ") VALUES", "expected identifier"},
+        Rejection{"INSERT INTO t VALUES (1,)", ")", "expected SQL expression"},
+        Rejection{"UPDATE t SET a 1 WHERE b =", "1", "expected '='"},
+        Rejection{"DELETE t WHERE id = 1", "t", "expected 'from'"},
+        Rejection{"DELETE FROM t WHERE", "", "expected SQL expression"},
+        Rejection{"DELETE FROM t;;", ";", "only one SQL statement is accepted"},
+        Rejection{"SELECT FROM t WHERE @", "@", "invalid SQL character"},
+        Rejection{"UPDATE t SET = 1e+", "1e+", "missing numeric exponent"},
+        Rejection{"DELETE t /*", "/*", "unterminated SQL comment"},
+    };
+    for (const auto& test : cases) {
+        const auto result = glifistore::sql::parse(test.sql);
+        require(!result && result.error().code == test.code &&
+                    result.error().offset == test.sql.rfind(test.token) &&
+                    result.error().message.starts_with(test.message),
+                test.sql);
+    }
+
+    constexpr std::size_t kSqlBytes = 1024 * 1024;
+    std::string full = "SELECT id FROM t --";
+    full.resize(kSqlBytes, 'x');
+    const auto tokens = tokenize(full);
+    require(tokens && tokens->size() == 5 && tokens->back().offset == kSqlBytes &&
+                std::holds_alternative<glifistore::sql::Select>(parse(full)),
+            "an exact 1 MiB statement admits a comment through EOF");
+    full.front() = '@';
+    full.push_back('x');
+    const auto rejected = glifistore::sql::parse(full);
+    require(!rejected && rejected.error().code == ErrorCode::limit && rejected.error().offset == 0 &&
+                rejected.error().message == "SQL exceeds 1 MiB limit",
+            "oversized SQL is rejected before the first invalid lexeme");
+}
+
+void test_statement_expression_budget() {
+    using glifistore::ErrorCode;
+    using glifistore::sql::Select;
+    constexpr std::size_t kMaximumExpressions = 8192;
+    constexpr std::size_t kProjectionCount = kMaximumExpressions - 4;
+    constexpr std::string_view kClauses = " FROM t WHERE ? HAVING ? OFFSET ? ROWS FETCH NEXT ROW ONLY";
+    std::string sql = "SELECT ?";
+    for (std::size_t index = 1; index < kProjectionCount; ++index) {
+        sql += ",?";
+    }
+    const auto admitted = parse(sql + std::string{kClauses});
+    const auto& select = std::get<Select>(admitted);
+    require(select.projections.size() == kProjectionCount &&
+                select.projections.back()->parameter_index == kProjectionCount - 1 &&
+                select.where->parameter_index == kProjectionCount &&
+                select.having->parameter_index == kProjectionCount + 1 &&
+                select.offset->parameter_index == kProjectionCount + 2 &&
+                std::get<std::int64_t>(select.fetch->literal) == 1,
+            "one statement node budget counts independent projections, predicates and implicit FETCH");
+    sql += ",?";
+    sql += kClauses;
+    const auto rejected = glifistore::sql::parse(sql);
+    require(!rejected && rejected.error().code == ErrorCode::limit &&
+                rejected.error().offset == sql.rfind("ROW ONLY") &&
+                rejected.error().message == "SQL exceeds 8192 expression nodes",
+            "synthetic FETCH is the first excessive node and reports its source position");
 }
 
 void test_expression_tree_height() {
@@ -769,6 +935,7 @@ void test_quoted_tokens() {
 
 void test_select_quantifiers() {
     using glifistore::sql::Select;
+    using Kind = glifistore::sql::Expression::Kind;
     const auto selected = [](std::string_view text) { return std::get<Select>(parse(text)); };
     require(selected("SELECT DISTINCT -id FROM t").distinct, "DISTINCT permits signed projections");
     require(selected("SELECT DISTINCT * FROM t").distinct, "DISTINCT permits star");
@@ -782,6 +949,35 @@ void test_select_quantifiers() {
             "ALL can remain the left operand of multiplication");
     require(selected("SELECT \"distinct\" - id FROM t").projections[0]->name == "-",
             "quoting disambiguates a quantifier name and a unary sign");
+    const auto at_column = selected("SELECT DISTINCT AT FROM t ORDER BY at");
+    require(at_column.distinct && at_column.projections[0]->kind == Kind::column &&
+                at_column.projections[0]->name == "at",
+            "AT without TIME denotes a column after DISTINCT");
+    const auto at_arithmetic = selected("SELECT ALL at + 1 AS n FROM t ORDER BY n");
+    require(!at_arithmetic.distinct && at_arithmetic.projections[0]->kind == Kind::binary &&
+                at_arithmetic.projections[0]->name == "+" &&
+                at_arithmetic.projections[0]->children[0]->name == "at",
+            "AT can begin an arithmetic projection after ALL");
+    const auto at_qualified = selected("SELECT DISTINCT at.at, at.* FROM t AS at ORDER BY at.at");
+    require(at_qualified.distinct && at_qualified.table_alias == "at" &&
+                at_qualified.projections[0]->kind == Kind::column && at_qualified.projections[0]->qualifier &&
+                *at_qualified.projections[0]->qualifier == "at" &&
+                at_qualified.projections[1]->kind == Kind::star && at_qualified.projections[1]->qualifier &&
+                *at_qualified.projections[1]->qualifier == "at",
+            "AT can qualify columns and stars after DISTINCT");
+    const auto at_zone = selected("SELECT distinct AT TIME ZONE 'UTC', all AT TIME ZONE 'UTC' FROM t");
+    require(!at_zone.distinct && at_zone.projections[0]->kind == Kind::at_time_zone &&
+                at_zone.projections[0]->children[0]->name == "distinct" &&
+                at_zone.projections[1]->kind == Kind::at_time_zone &&
+                at_zone.projections[1]->children[0]->name == "all",
+            "AT TIME ZONE still applies to columns named DISTINCT and ALL");
+    constexpr std::string_view bad_zone = "SELECT distinct AT TIME ZONE FROM t";
+    const auto malformed = glifistore::sql::parse(bad_zone);
+    require(!malformed && malformed.error().code == glifistore::ErrorCode::syntax &&
+                malformed.error().offset == bad_zone.find("FROM") &&
+                malformed.error().message == "AT TIME ZONE requires a quoted named zone",
+            "the original time-zone diagnostic wins after AT TIME");
+    rejects("SELECT DISTINCT at");
     constexpr std::array<std::string_view, 17> syntax{
         "select", "distinct",   "min",    "(",          "identifier", ")",      "from", "identifier", "group",
         "by",     "identifier", "having", "identifier", "between",    "number", "and",  "number"};
@@ -850,6 +1046,39 @@ void test_result_windows() {
     }
     rejects("SELECT * FROM t FETCH FIRST 10 PERCENT ROWS ONLY", glifistore::ErrorCode::unsupported);
     rejects("SELECT * FROM t FETCH FIRST ROW WITH TIES", glifistore::ErrorCode::unsupported);
+}
+
+void test_grouped_query_clause_composition() {
+    using glifistore::sql::Select;
+    using Kind = glifistore::sql::Expression::Kind;
+    const auto statement =
+        parse("SELECT DISTINCT q.bucket AS bucket, MIN(q.qty) AS lo, "
+              "MAX(q.qty + ?) AS hi FROM \"Inventory\" AS q "
+              "WHERE q.qty BETWEEN ? AND ? GROUP BY q.bucket HAVING COUNT(*) > ? "
+              "ORDER BY q.bucket DESC NULLS LAST, hi OFFSET ? ROWS FETCH NEXT ? ROWS ONLY;");
+    const auto& select = std::get<Select>(statement);
+    require(select.distinct && select.table == "Inventory" && select.table_alias == "q" &&
+                select.aliases == std::vector<std::string>{"bucket", "lo", "hi"} &&
+                select.projections[1]->kind == Kind::call && select.projections[1]->name == "min" &&
+                select.projections[1]->children[0]->name == "qty" &&
+                select.projections[2]->kind == Kind::call && select.projections[2]->name == "max" &&
+                select.projections[2]->children[0]->name == "+" &&
+                select.projections[2]->children[0]->children[1]->parameter_index == 0,
+            "grouped SELECT retains quantifier, correlation name, aggregate operands and aliases");
+    require(select.where->kind == Kind::between && select.where->children[1]->parameter_index == 1 &&
+                select.where->children[2]->parameter_index == 2 &&
+                select.group_by == std::vector<std::string>{"bucket"} &&
+                select.group_by_qualifiers == std::vector<std::string>{"q"} && select.having->name == ">" &&
+                select.having->children[0]->name == "count" &&
+                select.having->children[0]->children.front()->kind == Kind::star &&
+                select.having->children[1]->parameter_index == 3 && select.order_by.size() == 2 &&
+                select.order_by[0].name == "bucket" && select.order_by[0].qualifier == "q" &&
+                select.order_by[0].descending && !select.order_by[0].nulls_first &&
+                select.order_by[1].name == "hi" && select.order_by[1].qualifier.empty() &&
+                select.offset->parameter_index == 4 && select.fetch->parameter_index == 5,
+            "qualified grouping, HAVING, both sort keys and result windows compose in source order");
+    rejects("SELECT id FROM t HAVING TRUE GROUP BY id");
+    rejects("SELECT id FROM t ORDER BY id HAVING TRUE");
 }
 
 void test_order_by() {
@@ -982,6 +1211,27 @@ void test_generated_parser() {
          ")",      "to",    "second",     "(", "number",     ")",        ")"});
     require(glifistore::sql::generated::recognize(temporal_modifiers),
             "generated grammar recognizes the ordered temporal modifier clauses");
+    constexpr auto create =
+        std::to_array<std::string_view>({"create", "table", "identifier", "(", "identifier", "integer",
+                                         "primary", "key", ")", "storage", "column"});
+    constexpr auto insert =
+        std::to_array<std::string_view>({"insert", "into", "identifier", "(", "identifier", ")", "values",
+                                         "(", "?", ")", ",", "(", "number", ")"});
+    constexpr auto update = std::to_array<std::string_view>(
+        {"update", "identifier", "set", "identifier", "=", "?", "where", "identifier", "=", "number"});
+    constexpr auto remove = std::to_array<std::string_view>(
+        {"delete", "from", "identifier", "where", "identifier", "is", "not", "null"});
+    constexpr auto conditional = std::to_array<std::string_view>(
+        {"select", "case", "when", "identifier", "like", "string", "escape", "string", "then", "identifier",
+         "else", "null", "end", "from", "identifier"});
+    for (const std::span<const std::string_view> tokens :
+         {std::span<const std::string_view>{create}, std::span<const std::string_view>{insert},
+          std::span<const std::string_view>{update}, std::span<const std::string_view>{remove},
+          std::span<const std::string_view>{conditional}}) {
+        require(glifistore::sql::generated::recognize(tokens) &&
+                    !glifistore::sql::generated::recognize(tokens.first(tokens.size() - 1)),
+                "the generated grammar admits each complete form and rejects its missing final term");
+    }
     require(glifistore::sql::generated::is_reserved_keyword("select"), "generated keyword table failed");
     require(!glifistore::sql::generated::is_reserved_keyword("identifier"), "lexer category became reserved");
     require(!glifistore::sql::generated::rules.empty(), "generated FIRST/FOLLOW metadata missing");
@@ -1028,6 +1278,9 @@ int main() {
         test_character_like();
         test_bigint_literal_boundaries();
         test_statement_boundaries();
+        test_mutation_ast_ownership();
+        test_statement_diagnostic_order();
+        test_statement_expression_budget();
         test_expression_tree_height();
         test_infix_token_admission();
         test_quote_scan();
@@ -1036,6 +1289,7 @@ int main() {
         test_select_quantifiers();
         test_select_relation_scope();
         test_result_windows();
+        test_grouped_query_clause_composition();
         test_order_by();
         test_parser_token_text();
         test_doubled_delimiter_unescaping();

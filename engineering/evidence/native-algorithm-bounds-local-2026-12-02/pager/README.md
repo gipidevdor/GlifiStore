@@ -61,5 +61,5 @@ python3 "$EVIDENCE/run.py" "$WORK/control" "$WORK/candidate" "$WORK/pager-paired
 The macro selects the probe's internal reference or candidate staging call.
 It does not modify production sources or flags.
 
-[Raw pairs](pager-paired.csv) · [Medians](summary.csv) ·
+[Raw pairs](https://github.com/gipidevdor/GlifiStore/blob/7d8ee188f3c2c7e837c3e19bc9bf42fb43cc3649/engineering/evidence/native-algorithm-bounds-local-2026-12-02/pager/pager-paired.csv) · [Medians](https://github.com/gipidevdor/GlifiStore/blob/7d8ee188f3c2c7e837c3e19bc9bf42fb43cc3649/engineering/evidence/native-algorithm-bounds-local-2026-12-02/pager/summary.csv) ·
 [Source digests](source-sha256.txt) · [Environment](environment.txt)

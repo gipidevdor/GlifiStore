@@ -221,8 +221,10 @@ Scalar comparisons include `[NOT] BETWEEN` with optional `ASYMMETRIC` or
 `SYMMETRIC`, `IS [NOT] DISTINCT FROM` and Boolean tests
 `IS [NOT] TRUE|FALSE|UNKNOWN`. BETWEEN includes its endpoints and follows
 SQL's three-valued logic. The distinct predicate and Boolean tests always
-return TRUE or FALSE, including on NULL. See the
-[scalar comparison model](models/sql-comparison-predicates.md),
+return TRUE or FALSE, including on NULL. Use parentheses around a comparison
+result to compare it again. A Boolean truth test can follow a comparison directly.
+When using a logical NOT expression as a scalar operand, enclose it in
+parentheses. See the [scalar comparison model](models/sql-comparison-predicates.md),
 [HAVING model](models/sql-having.md) and [MIN/MAX model](models/sql-min-max.md).
 
 Scalar expressions also admit searched `CASE WHEN predicate THEN value` and

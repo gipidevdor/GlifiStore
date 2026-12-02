@@ -39,7 +39,7 @@ interval. The shuffled BIGINT peak rose by 22.4%. Peak RSS fell by about
 executor and its fixture layouts. Durability, parsing and caller-side
 transaction setup have separate costs.
 
-[Raw pairs](paired.csv) · [Summary](summary.csv) · [Runner](run.py) · [Probe](probe.cpp)
+[Raw pairs](https://github.com/gipidevdor/GlifiStore/blob/7d8ee188f3c2c7e837c3e19bc9bf42fb43cc3649/engineering/evidence/native-algorithm-bounds-local-2026-12-02/dml/paired.csv) · [Summary](https://github.com/gipidevdor/GlifiStore/blob/7d8ee188f3c2c7e837c3e19bc9bf42fb43cc3649/engineering/evidence/native-algorithm-bounds-local-2026-12-02/dml/summary.csv) · [Runner](run.py) · [Probe](probe.cpp)
 
 ## Reproduction
 

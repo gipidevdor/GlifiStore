@@ -50,16 +50,29 @@ Boolean comparisons. Expected values include duplicate and NULL rows.
 value lists, LIKE with ESCAPE and qualified single-table queries. A combined
 query covers these features with GROUP BY and HAVING.
 
+`common/mutation-predicates.slt` combines column-list insertion, CASE and
+simultaneous assignment, multi-row constraint rollback, NULL-aware deletion,
+qualified ordering and grouped predicates. LIKE checks include multibyte Unicode
+characters and escaped wildcards. The fixture checks rows after failed writes,
+parenthesized predicate comparisons and contextual `at` as a CASE operand.
+
 `glifistore/contracts.slt` separately tests project contracts that differ from
 the reference engine or use GlifiStore extensions: strict types, bounded VARCHAR,
 BOOLEAN predicates, checked arithmetic errors, deferred features, result windows and
 storage intent. Run this file only with the GlifiStore engine. Storage intent
 tests do not establish a physical storage optimization.
 
-The corpus currently contains **296 records, including 185 query assertions**.
-Of these, 161 records and 93 queries are converted from selected external cases;
-135 records and 92 queries are original project cases. Counts include explicit
-fixture statements.
+`glifistore/exact-scalars-windows.slt` checks exact decimal arithmetic and
+aggregates, calendar and clock arithmetic, normalized zoned timestamps,
+interval arithmetic, three-valued predicates and grouped or distinct result
+windows. It checks the stored rows after rejected decimal scale and clock
+precision changes. It also distinguishes ordered window evaluation from the
+unordered SELECT ALL offset rule.
+
+The corpus currently contains **343 records, including 211 query assertions**.
+Of these, 161 records and 93 queries are converted from selected external cases.
+The remaining 182 records and 118 queries are original project cases. Counts
+include explicit fixture statements.
 
 ## Integrity and execution
 

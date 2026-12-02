@@ -4,35 +4,26 @@
   "ordering": "Newest accepted campaign publication first; directory modification times are not authoritative",
   "campaigns": [
     {
-      "evidence_id": "GFS-EVID-NATIVE-ALGORITHM-BOUNDS-20261202",
-      "directory": "engineering/evidence/native-algorithm-bounds-local-2026-12-02",
+      "evidence_id": "GFS-EVID-NATIVE-SQL-SCAN-20261202",
+      "directory": "engineering/evidence/native-sql-scan-local-2026-12-02",
       "accepted_source_manifest": "SOURCE_SHA256SUMS",
       "results": [
-        "buffer/paired.csv",
-        "buffer/peak.csv",
-        "buffer/summary.csv",
-        "dml/paired.csv",
-        "dml/summary.csv",
-        "pager/pager-paired.csv",
-        "pager/summary.csv",
-        "v3-cache/paired.csv",
-        "v3-cache/summary.txt"
+        "paired.csv",
+        "peak.csv",
+        "summary.csv"
       ],
-      "accepted_source": "sha256:07aa6c6ca84a37a79efd07ddae62cccd0df3557ccc72d9931fadebe612a53ccc"
+      "accepted_source": "sha256:886673d407507cc209941679858768fe66e4bdaeec73fda24aa0a68631c604ab"
     },
     {
-      "evidence_id": "GFS-EVID-NATIVE-BOUNDED-DESIGN-20261202",
-      "directory": "engineering/evidence/native-bounded-design-local-2026-12-02",
+      "evidence_id": "GFS-EVID-NATIVE-SQL-VERIFICATION-20261202",
+      "directory": "engineering/evidence/native-sql-verification-local-2026-12-02",
       "accepted_source_manifest": "SOURCE_SHA256SUMS",
       "results": [
-        "catalog/paired.csv",
-        "catalog/peak.csv",
-        "catalog/summary.csv",
-        "publication/publication-paired.csv",
-        "publication/publication-summary.txt",
-        "schema/observations.csv"
+        "paired.csv",
+        "peak.csv",
+        "summary.csv"
       ],
-      "accepted_source": "sha256:4652e2be9ba36632a775c85a8d08b289e69807d1775262a87e428ad5aa6b1017"
+      "accepted_source": "sha256:9fbbdf77fd44706095253cdd810a3aaf52436f0c3fa86042322bf664cc8ce053"
     }
   ]
 }
