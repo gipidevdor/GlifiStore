@@ -112,12 +112,11 @@ directory and fill a private tail, while accepted keys stay in their existing
 fixed-width slots. This uses the private decoder's exclusive append-only
 state and the [delta storage model](delta-row-ownership.md).
 
-**CAT-KEY-2.** The same variant hash and value equality check the same admitted
-keys in the same order. Replay consumes only the checked prefix and leaves the
-fixed-width point-layout admission unchanged. The set retains one fixed-size
-reference key per admitted value and does not copy TEXT payload bytes. Set node
-and bucket allocation remain bounded by the existing admitted primary-key count.
-There is no new retry, publication or durable transition.
+**CAT-KEY-2.** Membership checks the same admitted keys in the same order.
+Replay consumes only the checked prefix and leaves fixed-width point-layout
+admission unchanged. The set retains one fixed-size reference per admitted key.
+Its allocation is bounded by the admitted primary-key count. There is no new
+retry, publication or durable transition.
 
 Verify exact decode and re-encode bytes across base and multiple delta blocks,
 including empty, embedded-zero and long TEXT keys. Use duplicate base, delta
@@ -140,17 +139,69 @@ stable owners described above.
 | --- | --- |
 | `Ordered`, first or increasing scalar key | Compare the current cell with the last admitted cell at its existing visit. Keep the current cell address as the endpoint and advance the prefix. This path needs no membership nodes. |
 | `Ordered`, equivalent scalar key | Reject at the current visit with the existing duplicate diagnostic. |
-| `Ordered`, decreasing scalar key | When at least 64 keys have been admitted, reserve membership for the checked prefix and the current key. Replay the prefix into the borrowed membership set and immediately test the current key. Enter `Membership` and continue under the existing guards. |
+| `Ordered`, decreasing scalar key | Replay the checked prefix into the borrowed membership set and immediately test the current key. Enter `Membership` and continue under the existing guards. |
 | `Ordered` or `Membership`, table complete | Release private state. Only the pre-existing BIGINT layout witnesses are eligible for fixed-width point preparation. |
 
 The encoder, count-only validator and decoder consume the same canonical
 cells in the same order. Validation uses constant key scratch for a sorted
-typed sequence. The single replay extends the existing bounded
-membership cost for a late inversion. Reserving the checked count before
-replay avoids bucket growth on that already admitted prefix. The output
-format, persistent state and transaction transitions retain their existing
-contracts.
+typed sequence. The single replay consumes only the already admitted prefix.
+The output format, persistent state and transaction transitions retain their
+existing contracts.
 Refinement witnesses include mixed base and delta ownership, signed DOUBLE zero,
 duplicate detection before later malformed cells and late disordered
 prefixes. Native evidence should record an ordered typed fixture and
 disorder controls separately.
+
+## Bounded disordered membership
+
+Encode, count-only and decode retain the ordered, replay and membership
+states. A strictly increasing prefix uses constant membership scratch and
+the existing adjacent check. Only an inversion allocates membership storage.
+Disordered membership has bounded probing and balanced tree modes.
+
+| State and event | Guard, transition and outcome |
+| --- | --- |
+| `Ordered`, inversion | Allocate a power-of-two probe table sized for the admitted prefix and the current key at at most half occupancy. Replay the prefix in its original base and delta order. Then check the current cell before reading or writing any later cell. |
+| `Probing`, visit | Use a cached hash and a fixed maximum of 32 probe positions per key. A matching hash still requires value equality. Insert at the first empty slot or reject an equivalent key at its current visit. |
+| `Probing`, growth | Double capacity at half occupancy. Reinsert existing entries using only their cached hashes and the same probe bound. Keep the existing table authoritative until the entire replacement succeeds. |
+| `Probing`, probe budget exhausted | Discard any partial replacement. Transfer the admitted membership to a balanced tree and release the probe table. Resume the current visit using the tree. Promote at most once per table. |
+| `Tree`, visit | Insert the admitted key by strict ordering. Reject an equivalent key at this visit with the existing duplicate diagnostic. |
+| Either mode, reject or finish | Release borrowed membership before its owners. Preserve the outer codec's result, diagnostic precedence, publication and allocation failure paths. |
+
+Every membership comparison observes two validated keys of the same type.
+Admitted DOUBLE values are finite and signed zero compares equivalent.
+DECIMAL uses exact numeric comparison at the declared scale. A different
+scale fails schema admission before membership. TEXT compares bytes including
+embedded zero, and temporal and interval keys compare their checked
+coordinates. Thus ordering equivalence coincides with the existing
+value equality on the admitted key domain. Node payloads still borrow the
+stable base and delta cells. Canonical bytes, size, row order and fixed-point
+layout admission are unchanged.
+
+For `n` visits at or after replay, geometric growth reinserts `O(n)` entries
+in total. Each reinsertion uses at most 32 probes and scans no key payload.
+Initial replay and ordinary visits hash a cell only once and make at most
+32 equality comparisons per cell. An odd stride traverses distinct slots
+in a power-of-two table until wrapping. A key placed at an empty slot can
+always be found by the same probe sequence up to that slot. Promotion
+transfers each admitted key exactly once. Its tree insertions and subsequent
+visits cost worst-case `O(n log(n + 1))` comparisons in total regardless of
+hash distribution. Each TEXT comparison reads at most the shorter input
+length plus one byte, bounded by the admitted cell limit. Ordered validation
+remains linear in keys and text bytes with no membership allocation.
+
+Each probe slot contains a borrowed pointer and one native hash. Capacity is
+at most the next power of two at twice the admitted 100,000 rows. Growth
+holds the old and new arrays together for at most 393,216 slots. A promotion
+holds at most one probe array and one node per admitted key. Partially built
+replacement storage is discarded before creating tree nodes. There are no
+copied TEXT buffers or persisted hash values. An allocation failure destroys
+the private membership and output without publishing a partial catalog.
+
+Check sorted and disordered base and delta keys, equivalent DECIMAL values at
+the declared scale, rejection at distinct DECIMAL scales before membership,
+signed zero, and duplicate precedence over a later malformed cell. Compare
+exact canonical bytes and count-only size. A test-only constant hash drives
+the same bounded probe and growth implementation through promotion and checks
+that each admitted key remains present, growth reuses cached hashes and the
+tree performs no further hashing.

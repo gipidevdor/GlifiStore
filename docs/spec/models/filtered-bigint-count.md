@@ -3,7 +3,7 @@
 - Status: [I] implemented refinement, reviewed before source changes on 2026-11-29
 - Requirements: GFS-SQL-001, GFS-OPT-001, GFS-PERF-RSS-001
 - Authorities: [executor](frontend-tooling.md), [borrowed SELECT input](borrowed-select-input.md), [base-column pruning](column-statistics-pruning.md)
-- Intended source and native witnesses: `src/execution/executor.cpp`, `tests/engine_tests.cpp`, `benchmarks/select_rss.cpp`
+- Source and native witnesses: `src/execution/executor.cpp`, `tests/engine_tests.cpp`, `tests/parallel_tests.cpp`, `benchmarks/select_rss.cpp`
 
 Use `M=(Q,D,Σ,→,Q0,Inv,Out)` from the
 [operational model](../operational-model-v1.md). The states are `Bound`,
@@ -20,10 +20,10 @@ no match vector.
 | `Bound → Returned` | Existing zero-FETCH handling returns an empty result after binding and window validation. |
 | `Bound → SourceReady` | Choose borrowed or private materialized input as before. Resolve a candidate leaf predicate after ordinary expression binding. It takes a BIGINT column with a BIGINT or NULL literal or parameter on the other side of a supported signed comparison, or a BIGINT column `IS [NOT] NULL`. Normalize reversed inequalities to column-left form. |
 | `SourceReady → SourceReady` | In ordinary borrowed mode, apply existing BIGINT whole-base exclusion with the same normalized operation and the same per-row logical work. The proof must exclude every base match. |
-| `SourceReady → PredicateCharged` | The projection is exactly one global `COUNT(*)` and the whole WHERE clause is the bound leaf. Charge ordinary evaluation work for every remaining row using checked multiplication, with three steps for comparisons and two for a NULL test. Insufficient budget enters `Rejected` with the existing limit error. Other shapes continue through ordinary SELECT. |
+| `SourceReady → PredicateCharged` | The projection is one global `COUNT(*)` or `COUNT` of a declared nonnullable column, and the whole WHERE clause is the bound leaf. Charge ordinary evaluation work for every remaining row using checked multiplication, with three steps for comparisons and two for a NULL test. Insufficient budget enters `Rejected` with the existing limit error. Other shapes continue through ordinary SELECT. |
 | `PredicateCharged → Reducing` | Select the signed order mask or NULL test once for the scan. A comparison against SQL NULL yields zero matches. A valid BIGINT yields exactly one order bit for less, equal or greater. Add the mask membership for the cell. Read the bound column from base, delta or private rows. |
 | `Reducing → CountReady` | The accumulator equals the number of TRUE predicates over visible rows. Finish with this match count and no retained row ordinals. |
-| `CountReady → Returned` | Use the existing `COUNT(*)` aggregate charge, output cell and row window. This projection uses cardinality only. For an ordered query, keep the existing final slice after emission. Result and work failures retain their existing outcomes. |
+| `CountReady → Returned` | Use the admitted aggregate's existing charge, output cell and row window. Both admitted projections use cardinality only. For an ordered query, keep the existing final slice after emission. Result and work failures retain their existing outcomes. |
 
 The bound expression has no fallible leaf work after parameter and schema
 validation, apart from the statement budget. The base omission and charged
@@ -56,3 +56,40 @@ result, with the variant tag guard before loading an integer. Both loops retain
 their bounds checks. The 2026-11-29 mask amendment was reviewed before enabling
 it. It shares one signed loop across all six operators. Native controls for
 paged SELECT and grouped aggregation inform the code-size and latency tradeoff.
+
+## Fully consolidated BIGINT scans
+
+The consolidated refinement operates in `PredicateCharged`. Its source is
+the contiguous predicate column of the retained base, with no logical
+delta or materialized suffix. Previous pruning has already decided whether
+the base can be omitted. The phase uses the admitted logical interval, which
+may be empty after pruning. The reduction counts the predicate before the
+unchanged aggregate, projection and result-window transitions.
+
+| State and guard | Transition and outcome |
+| --- | --- |
+| `PredicateCharged`, empty interval or comparison to NULL | Return zero without touching cells. |
+| `PredicateCharged`, complete base with BIGINT bounds that prove every row matches | Return the interval length. For `IS NULL`, a base with no present value contains only NULL. For `IS NOT NULL`, a base with no NULL contains only BIGINT. A signed comparison requires the absence of NULL and exclusion of every row by the complementary signed-order mask. |
+| `PredicateCharged`, signed comparison on an admitted base interval | Select one standard signed comparator before traversal. Borrow just the predicate column and reduce its admitted range. Extract a BIGINT from each cell through the active variant alternative and add one when the comparison is true. NULL adds zero. |
+| `PredicateCharged`, short interval, unsupported or mixed layout | Use the ordinary matcher and existing input traversal. Existing native delta admission remains available. |
+| `Reducing`, successful bounded batch | Combine its disjoint integer subtotals after worker acknowledgement. |
+| `Reducing`, batch unavailable or incomplete | Retire the existing batch and count the complete interval on the caller. Discard its incomplete partial values. |
+
+The base proof uses immutable bounds built from every admitted cell.
+The complement is restricted to the less, equal and greater bits for
+an ordered pair of signed BIGINT values. It cannot turn a NULL into an
+ordinary comparison match. The variant tag remains checked on the scanning
+route. No retained buffer, cell repacking, new allocation or memory
+representation assumption is needed. The completed and fallback scans
+touch each admitted cell once, and constant outcomes touch no payload.
+Bounds, cancellation and ownership use the existing bounded count
+reduction. Logical work and the checked diagnostic order stay with
+the predicate caller and the aggregate evaluator.
+
+Verify six signed operators, reverse comparisons, nullable predicate
+columns, NULL parameters, all-TRUE and all-FALSE bounds, mixed and small
+inputs, and serial and concurrent callers. Native Release observations
+compare the previous mask scan and the specialized comparator on the
+same consolidated input, including typical selectivity and the small
+threshold control. The margin over a checked variant traversal is a
+local performance claim under measured work shapes.

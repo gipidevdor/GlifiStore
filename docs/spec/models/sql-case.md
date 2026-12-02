@@ -1,0 +1,52 @@
+# Scalar CASE expressions
+
+This model extends GFS-SQL-001 and GFS-MODEL-001. The pinned
+[SQL/Foundation grammar](../../../grammar/iso/sql-foundation-2023.bnf.xml)
+defines searched and simple CASE. The admitted simple form compares one scalar
+operand against one scalar equality key in each WHEN. Row-valued operands and
+predicate or list forms within a simple WHEN require separate binding.
+
+## States and guards
+
+`Q = {Recognize, Bind, EvaluateOperand, TestArm, EvaluateResult, Returned, Rejected}`.
+The parser owns the expression tree. The binder and executor borrow that tree,
+the current parameters and the row or group supplied by the existing snapshot
+or statement-private candidate. The mode is searched or simple. Each mode has
+one or more ordered WHEN/THEN arms and an optional ELSE.
+
+| From | Guard | Action and outcome |
+| --- | --- | --- |
+| Recognize | CASE begins a searched expression | Parse each WHEN and THEN in source order. Each WHEN owns one predicate and each THEN owns one scalar result. |
+| Recognize | CASE begins a simple expression | Parse the common value before the first WHEN, followed by ordered scalar key and result pairs. |
+| Recognize | A valid identifier context uses a delimiter word | Keep its ordinary name and quoting rules. At expression start, a CASE word before a unary sign denotes a CASE expression. Quote an existing column name to select arithmetic interpretation there. |
+| Recognize | ELSE omitted | Store an implicit NULL fallback. The ordinary limits count the CASE, its children and maximum depth. |
+| Bind | The next syntactic occurrence is present | Bind it in source order. Searched WHEN requires nullable Boolean. Simple WHEN keys use the engine's existing exact comparison domains for the common value and keys. Bind all result arms and the fallback. Require a common non-NULL result domain, with NULL compatible with every admitted domain. |
+| EvaluateOperand | Simple mode has a bound common expression | Evaluate it once, holding a borrow from the synchronous owner or a local temporary until the selected arm or fallback is reached. |
+| TestArm | Searched WHEN yields TRUE, or simple WHEN compares equal on two non-NULL values | Evaluate the corresponding result once and return it. Consume the ordinary child-visit and typed comparison charges. |
+| TestArm | Searched WHEN yields FALSE or NULL, or simple equality yields FALSE or UNKNOWN | Continue with the next arm without evaluating the skipped THEN. |
+| EvaluateResult | All arms have been tested without a match | Return the ELSE result, using SQL NULL for the omitted fallback. |
+| Any active state | Syntax, binding, arithmetic, allocation or execution work fails | Return the existing first reached checked diagnostic. Discard local execution state and any private uncommitted statement mutation. |
+
+## Refinement and bounds
+
+The shared typed comparator preserves exact BIGINT/DOUBLE equality, DECIMAL
+numeric identity, existing temporal comparison and charged TEXT prefix work.
+Result arms use one existing scalar domain. Their evaluation therefore retains
+the bound type without a lossy branch-dependent conversion. Static binding
+checks all occurrences, including branches skipped at runtime. Runtime visits
+the common value once, reached WHEN expressions in source order and exactly
+one result expression. The ordinary group, transaction, catalog and checked
+parameter contracts apply recursively to all children.
+
+For `a` arms, parse storage is O(a) child links plus each operand's own tree.
+Binding visits every syntactic operand and computes the result and comparison
+domains in O(a) local decisions. Runtime visits at most `a` arms in linear
+time plus their evaluated child work and admitted scalar comparison bytes.
+Each reached node uses the existing statement work and depth guard. Auxiliary
+state per active CASE is constant aside from one common value and the current
+temporary, bounded by existing scalar and nesting limits. The CASE frame owns
+no table rows, new I/O, retry, retained generation or publication transition.
+
+Verification checks source-order parameter numbering, nested branching,
+FALSE/UNKNOWN, first match, skipped arithmetic errors, malformed forms,
+incompatible types in unreachable arms, mixed layouts and pinned snapshots.

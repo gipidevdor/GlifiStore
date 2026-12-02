@@ -4,61 +4,35 @@
   "ordering": "Newest accepted campaign publication first; directory modification times are not authoritative",
   "campaigns": [
     {
-      "evidence_id": "GFS-EVID-NATIVE-OLTP-READS-20261202",
-      "directory": "engineering/evidence/native-oltp-reads-local-2026-12-02",
+      "evidence_id": "GFS-EVID-NATIVE-ALGORITHM-BOUNDS-20261202",
+      "directory": "engineering/evidence/native-algorithm-bounds-local-2026-12-02",
       "accepted_source_manifest": "SOURCE_SHA256SUMS",
       "results": [
-        "oltp-paired.jsonl",
-        "oltp-summary.csv",
-        "point/point-paired.csv",
-        "point/point-summary.csv",
-        "storage/value-delta-paired.csv",
-        "storage/value-delta-peak.csv",
-        "storage/value-delta-summary.csv",
-        "cache/syntax-paired.jsonl",
-        "cache/syntax-summary.csv"
+        "buffer/paired.csv",
+        "buffer/peak.csv",
+        "buffer/summary.csv",
+        "dml/paired.csv",
+        "dml/summary.csv",
+        "pager/pager-paired.csv",
+        "pager/summary.csv",
+        "v3-cache/paired.csv",
+        "v3-cache/summary.txt"
       ],
-      "accepted_source": "sha256:19aa4d9431762906dea5d1c6761a681068832a8c516c20b2745a8fc0d8ffaf05"
+      "accepted_source": "sha256:07aa6c6ca84a37a79efd07ddae62cccd0df3557ccc72d9931fadebe612a53ccc"
     },
     {
-      "evidence_id": "GFS-EVID-NATIVE-REFERENCE-COMPLETE-20261201",
-      "directory": "engineering/evidence/native-reference-complete-local-2026-12-01",
+      "evidence_id": "GFS-EVID-NATIVE-BOUNDED-DESIGN-20261202",
+      "directory": "engineering/evidence/native-bounded-design-local-2026-12-02",
       "accepted_source_manifest": "SOURCE_SHA256SUMS",
       "results": [
-        "raw/paired/bulk-file-1000-1.jsonl",
-        "raw/paired/bulk-file-10000-1.jsonl",
-        "raw/paired/bulk-file-100000-1.jsonl",
-        "raw/paired/bulk-file-50000-1.jsonl",
-        "raw/paired/bulk-memory-1000-1.jsonl",
-        "raw/paired/bulk-memory-10000-1.jsonl",
-        "raw/paired/bulk-memory-100000-1.jsonl",
-        "raw/paired/bulk-memory-50000-1.jsonl",
-        "raw/paired/point-file-1000-1.jsonl",
-        "raw/paired/point-file-10000-1.jsonl",
-        "raw/paired/point-file-100000-1.jsonl",
-        "raw/paired/point-file-50000-1.jsonl",
-        "raw/paired/point-memory-1000-1.jsonl",
-        "raw/paired/point-memory-1000-2.jsonl",
-        "raw/paired/point-memory-1000-3.jsonl",
-        "raw/paired/point-memory-10000-1.jsonl",
-        "raw/paired/point-memory-10000-2.jsonl",
-        "raw/paired/point-memory-10000-3.jsonl",
-        "raw/paired/point-memory-100000-1.jsonl",
-        "raw/paired/point-memory-100000-2.jsonl",
-        "raw/paired/point-memory-100000-3.jsonl",
-        "raw/paired/point-memory-50000-1.jsonl",
-        "raw/paired/point-memory-50000-2.jsonl",
-        "raw/paired/point-memory-50000-3.jsonl",
-        "raw/isolated-rss.jsonl",
-        "raw/warm-reads.jsonl",
-        "extended/batch8-reopen-paired.jsonl",
-        "extended/point512-paired.jsonl",
-        "extended/extended-summary.json",
-        "prepared/prepared-insert.jsonl",
-        "prepared/prepared-insert-summary.csv",
-        "summary.json"
+        "catalog/paired.csv",
+        "catalog/peak.csv",
+        "catalog/summary.csv",
+        "publication/publication-paired.csv",
+        "publication/publication-summary.txt",
+        "schema/observations.csv"
       ],
-      "accepted_source": "sha256:b638ad79dc372185614ddc7b2dc3325c2d90c04a15b0084014e3cb1b63aa334f"
+      "accepted_source": "sha256:4652e2be9ba36632a775c85a8d08b289e69807d1775262a87e428ad5aa6b1017"
     }
   ]
 }

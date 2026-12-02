@@ -51,9 +51,14 @@ defaults to 32,768 total rows and preserves the whole-column admission guard.
   than 32 jobs since `C < W <= 16` and `C * ceil(W / C) <= W + C - 1`.
 - Logical ordinal `i` maps to base row `i` if present there, then to delta row
   `i - base_rows`. This mapping is independent of scheduler and completion
-  order. Range summaries combine minimum, maximum, existence of a BIGINT and
-  presence of NULL. Their reduction in ascending range order equals the result
-  of a serial fold over the original column.
+  order. Whole-column and split jobs use the same synchronous traversal of
+  their admitted intervals. The callback consumes each cell during the visit;
+  a compact delta cell may use traversal-local scratch. Whole-column builders
+  append and split builders assign within their preallocated ranges.
+  Range summaries combine minimum, maximum, existence of a BIGINT, presence
+  of NULL and the modular sum from the
+  [exact SUM refinement](consolidated-bigint-sum.md).
+  Their reduction in ascending range order equals the serial fold.
 - Startup and callback outcomes follow the existing executor contract. A
   failed preparation or execution leaves only private work to discard. The
   synchronous executor ends every callback borrow before return, including

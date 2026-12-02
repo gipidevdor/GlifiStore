@@ -8,7 +8,10 @@ reference. This route reads an ascending suffix or prefix of a single
 non-null BIGINT primary key in the retained row sequence. The checked
 ordered in-memory witness can admit an owner without a base segment. A
 fixed-point file witness can admit the published row owner. A private
-file owner can carry inherited layout metadata and is ineligible.
+file owner can carry inherited layout metadata and is ineligible for that
+witness. The [column refinement](column-primary-key-select.md) admits
+the exact same window over a strictly increasing immutable base with an
+empty delta.
 
 | State and guard | Transition and outcome |
 | --- | --- |

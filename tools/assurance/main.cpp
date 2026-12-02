@@ -1,12 +1,14 @@
+#include <algorithm>
+#include <array>
 #include <charconv>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
-#include <iterator>
 #include <map>
 #include <set>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -163,12 +165,18 @@ class Parser {
             }
             return Json{std::move(array)};
         }
-        for (const auto& [word, result] : std::vector<std::pair<std::string_view, Json>>{
-                 {"true", Json{true}}, {"false", Json{false}}, {"null", Json{nullptr}}}) {
-            if (input_.substr(offset_, word.size()) == word) {
-                offset_ += word.size();
-                return result;
-            }
+        const auto remaining = input_.substr(offset_);
+        if (remaining.starts_with("true")) {
+            offset_ += 4;
+            return Json{true};
+        }
+        if (remaining.starts_with("false")) {
+            offset_ += 5;
+            return Json{false};
+        }
+        if (remaining.starts_with("null")) {
+            offset_ += 4;
+            return Json{nullptr};
         }
         const auto begin = offset_;
         while (offset_ < input_.size() && input_[offset_] >= '0' && input_[offset_] <= '9') {
@@ -189,20 +197,42 @@ class Parser {
     std::size_t offset_ = 0;
 };
 
+constexpr std::size_t kMaximumCatalogBytes = 1024 * 1024;
+
+[[noreturn]] void reject_size(const std::filesystem::path& path) {
+    throw std::runtime_error("catalog/evidence input exceeds 1 MiB: " + path.string());
+}
+
+std::string read_bounded(std::istream& stream, const std::filesystem::path& path) {
+    std::string result;
+    std::array<char, 4096> buffer;
+    for (;;) {
+        const auto remaining = kMaximumCatalogBytes - result.size();
+        const auto request = std::min(buffer.size(), remaining + 1);
+        stream.read(buffer.data(), static_cast<std::streamsize>(request));
+        if (stream.bad() || (stream.fail() && !stream.eof())) {
+            throw std::runtime_error("read error: " + path.string());
+        }
+        const auto count = static_cast<std::size_t>(stream.gcount());
+        if (count > remaining) {
+            reject_size(path);
+        }
+        result.append(buffer.data(), count);
+        if (stream.eof()) {
+            return result;
+        }
+    }
+}
+
 std::string read_file(const std::filesystem::path& path) {
+    if (std::filesystem::file_size(path) > kMaximumCatalogBytes) {
+        reject_size(path);
+    }
     std::ifstream stream(path, std::ios::binary);
     if (!stream) {
         throw std::runtime_error("cannot read " + path.string());
     }
-    constexpr std::uintmax_t kMaximumCatalogBytes = 1024 * 1024;
-    if (std::filesystem::file_size(path) > kMaximumCatalogBytes) {
-        throw std::runtime_error("catalog/evidence input exceeds 1 MiB: " + path.string());
-    }
-    std::string result{std::istreambuf_iterator<char>(stream), std::istreambuf_iterator<char>()};
-    if (stream.bad()) {
-        throw std::runtime_error("read error: " + path.string());
-    }
-    return result;
+    return read_bounded(stream, path);
 }
 
 void require(bool condition, const std::string& message) {
@@ -342,6 +372,25 @@ void self_test() {
         }
         require(rejected, std::string("accepted malformed JSON: ") + malformed);
     }
+    const std::string full_input(kMaximumCatalogBytes, 'x');
+    std::istringstream exact(full_input);
+    require(read_bounded(exact, "test") == full_input, "rejected exact byte limit");
+    const std::string partial_input(4097, 'x');
+    std::istringstream partial(partial_input);
+    require(read_bounded(partial, "test") == partial_input, "lost partial final read");
+    std::istringstream excess(full_input + 'x');
+    std::istringstream bad;
+    bad.setstate(std::ios::badbit);
+    const auto rejects = [](std::istream& input, std::string_view message) {
+        try {
+            static_cast<void>(read_bounded(input, "test"));
+        } catch (const std::runtime_error& failure) {
+            return failure.what() == message;
+        }
+        return false;
+    };
+    require(rejects(excess, "catalog/evidence input exceeds 1 MiB: test"), "accepted excess input");
+    require(rejects(bad, "read error: test"), "accepted failed input");
 }
 
 } // namespace

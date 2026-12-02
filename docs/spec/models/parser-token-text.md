@@ -287,4 +287,4 @@ parameters, binding through different catalog schemas, edited input addresses,
 SELECT-only rejection and the same parser diagnostics. Compare native
 Release repetitive statements and controls with fresh or oversized SQL
 and measure repeated narrow reads and full-batch insertion.
-[Native results](../../../engineering/evidence/native-oltp-reads-local-2026-12-02/README.md)
+[Historical native OLTP results](https://github.com/gipidevdor/GlifiStore/blob/8313d2e3eea3cd78dfa2559aefedeeca3f20eb91/engineering/evidence/native-oltp-reads-local-2026-12-02/README.md)

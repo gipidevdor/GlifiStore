@@ -2,16 +2,20 @@
 
 #include <algorithm>
 #include <array>
+#include <cassert>
 #include <charconv>
 #include <cstddef>
+#include <cstdint>
 #include <exception>
 #include <expected>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <iterator>
+#include <limits>
 #include <map>
 #include <memory>
+#include <optional>
 #include <span>
 #include <stdexcept>
 #include <string>
@@ -320,63 +324,99 @@ bool continued_line(std::string_view source, std::size_t begin, std::size_t end)
     return tokens;
 }
 
-bool has_nodiscard(std::span<const Token> tokens, std::size_t declaration, std::size_t result) {
-    for (auto index = declaration; index + 2 < result; ++index) {
-        if (tokens[index].text == "[[") {
-            for (auto attribute = index + 1; attribute < result; ++attribute) {
-                if (tokens[attribute].text == "]]") {
-                    break;
-                }
-                const bool unqualified =
-                    tokens[attribute - 1].text == "[[" || tokens[attribute - 1].text == ",";
-                if (unqualified && tokens[attribute].text == "nodiscard") {
-                    for (auto closing = attribute + 1; closing < result; ++closing) {
-                        if (tokens[closing].text == "]]") {
-                            return true;
-                        }
-                    }
-                }
+std::optional<std::size_t> expected_type_start(std::span<const Token> tokens, std::size_t index) {
+    if (tokens[index].kind != TokenKind::source || index + 1 >= tokens.size() ||
+        tokens[index + 1].text != "<") {
+        return std::nullopt;
+    }
+    if (tokens[index].text == "Result") {
+        return index;
+    }
+    if (tokens[index].text == "expected" && index >= 2 && tokens[index - 1].text == "::" &&
+        tokens[index - 2].text == "std") {
+        return index - 2;
+    }
+    return std::nullopt;
+}
+
+struct AngleMatch {
+    std::uint32_t previous_or_close;
+    std::uint32_t depth;
+};
+
+std::vector<AngleMatch> match_result_angles(std::span<const Token> tokens) {
+    constexpr auto kNoPendingMatch = std::numeric_limits<std::uint32_t>::max();
+    static_assert(kMaximumFileBytes < kNoPendingMatch);
+    // Every token occupies at least one byte of the admitted source file.
+    assert(tokens.size() <= kMaximumFileBytes);
+    std::uint32_t depth = 0;
+    auto pending = kNoPendingMatch;
+    std::vector<AngleMatch> matches;
+    for (std::size_t index = 0; index < tokens.size(); ++index) {
+        const auto text = tokens[index].text;
+        if (text == "<") {
+            ++depth;
+            if (index != 0 && expected_type_start(tokens, index - 1)) {
+                const auto next = static_cast<std::uint32_t>(matches.size());
+                matches.push_back({pending, depth});
+                pending = next;
             }
+        } else if (text == ">" && depth != 0) {
+            if (pending != kNoPendingMatch && matches[pending].depth == depth) {
+                auto& match = matches[pending];
+                pending = match.previous_or_close;
+                match = {static_cast<std::uint32_t>(index), 0};
+            }
+            --depth;
         }
     }
-    return false;
+    return matches;
 }
+
+struct DeclarationAttributes {
+    bool open = false;
+    bool pending_nodiscard = false;
+    bool nodiscard = false;
+
+    void observe(std::span<const Token> tokens, std::size_t index) noexcept {
+        const auto& token = tokens[index];
+        const auto text = token.text;
+        if (token.kind == TokenKind::source && (text == ";" || text == "{" || text == "}")) {
+            *this = {};
+        } else if (text == "[[") {
+            open = true;
+        } else if (text == "]]") {
+            nodiscard |= pending_nodiscard;
+            open = false;
+            pending_nodiscard = false;
+        } else if (open && text == "nodiscard" && index != 0 &&
+                   (tokens[index - 1].text == "[[" || tokens[index - 1].text == ",")) {
+            pending_nodiscard = true;
+        }
+    }
+};
 
 std::map<std::string_view, std::size_t> expected_functions(std::string_view path,
                                                            std::span<const Token> tokens,
                                                            std::vector<Diagnostic>& diagnostics) {
+    const auto angles = match_result_angles(tokens);
+    auto candidate = angles.begin();
+    DeclarationAttributes attributes;
     std::map<std::string_view, std::size_t> functions;
-    std::size_t declaration = 0;
     for (std::size_t index = 0; index < tokens.size(); ++index) {
-        if (tokens[index].kind != TokenKind::source) {
+        attributes.observe(tokens, index);
+        const auto type_start = expected_type_start(tokens, index);
+        if (!type_start) {
             continue;
         }
-        const auto text = tokens[index].text;
-        if (text == ";" || text == "{" || text == "}") {
-            declaration = index + 1;
-        }
-        const bool result = text == "Result";
-        const bool standard_expected = text == "expected" && index >= 2 && tokens[index - 1].text == "::" &&
-                                       tokens[index - 2].text == "std";
-        if ((!result && !standard_expected) || index + 1 >= tokens.size() || tokens[index + 1].text != "<") {
-            continue;
-        }
-        auto closing = index + 2;
-        std::size_t depth = 1;
-        for (; closing < tokens.size(); ++closing) {
-            if (tokens[closing].text == "<") {
-                ++depth;
-            } else if (tokens[closing].text == ">" && --depth == 0) {
-                break;
-            }
-        }
-        if (closing == tokens.size()) {
+        const auto match = *candidate++;
+        if (match.depth != 0) {
             diagnostics.push_back({std::string(path), tokens[index].line, "expected-shape",
                                    "unbalanced explicit Result/std::expected type"});
             continue;
         }
-        const auto type_start = standard_expected ? index - 2 : index;
-        if (type_start > 0 && tokens[type_start - 1].text == "->") {
+        const auto closing = static_cast<std::size_t>(match.previous_or_close);
+        if (*type_start > 0 && tokens[*type_start - 1].text == "->") {
             diagnostics.push_back(
                 {std::string(path), tokens[index].line, "expected-shape",
                  "fallible functions must declare a leading Result/std::expected return type"});
@@ -388,7 +428,7 @@ std::map<std::string_view, std::size_t> expected_functions(std::string_view path
         }
         const auto function = tokens[closing + 1].text;
         ++functions[function];
-        if (!has_nodiscard(tokens, declaration, index)) {
+        if (!attributes.nodiscard) {
             diagnostics.push_back({std::string(path), tokens[index].line, "expected-nodiscard",
                                    std::string(function) + " must explicitly declare [[nodiscard]]"});
         }
@@ -809,7 +849,106 @@ void require(bool condition, std::string_view message) {
     }
 }
 
+void expected_declaration_self_test() {
+    const std::array tokens{
+        Token{">", 1},
+        Token{"[[", 2},
+        Token{"[[", 2},
+        Token{"nodiscard", 2},
+        Token{";", 2, TokenKind::include_operand},
+        Token{"]]", 2},
+        Token{"Result", 3},
+        Token{"<", 3},
+        Token{"std", 3},
+        Token{"::", 3},
+        Token{"expected", 3},
+        Token{"<", 3, TokenKind::include_operand},
+        Token{"int", 3},
+        Token{">", 3},
+        Token{";", 4},
+        Token{"[[", 4},
+        Token{"nodiscard", 4},
+    };
+    const auto matches = match_result_angles(tokens);
+    require(matches.size() == 2, "one pending angle entry per expected spelling");
+    const auto direct_match = [&](std::size_t index) {
+        std::size_t depth = 1;
+        for (auto closing = index + 2; closing < tokens.size(); ++closing) {
+            if (tokens[closing].text == "<") {
+                ++depth;
+            } else if (tokens[closing].text == ">" && --depth == 0) {
+                return closing;
+            }
+        }
+        return tokens.size();
+    };
+    for (const auto& [ordinal, index] : {std::pair{0U, 6U}, std::pair{1U, 10U}}) {
+        const auto candidate = matches[ordinal];
+        const auto closing = candidate.depth == 0 ? candidate.previous_or_close : tokens.size();
+        require(closing == direct_match(index), "pairing preserves each direct lexical angle match");
+    }
+
+    // The test fixture retains the former direct attribute witness for comparison.
+    const auto direct_attribute = [&](std::size_t start, std::size_t end) {
+        for (auto index = start; index + 2 < end; ++index) {
+            if (tokens[index].text != "[[") {
+                continue;
+            }
+            for (auto attribute = index + 1; attribute < end && tokens[attribute].text != "]]"; ++attribute) {
+                if (tokens[attribute].text == "nodiscard" &&
+                    (tokens[attribute - 1].text == "[[" || tokens[attribute - 1].text == ",")) {
+                    for (auto closing = attribute + 1; closing < end; ++closing) {
+                        if (tokens[closing].text == "]]") {
+                            return true;
+                        }
+                    }
+                }
+            }
+        }
+        return false;
+    };
+    DeclarationAttributes attributes;
+    std::size_t begin = 0;
+    for (std::size_t index = 0; index < tokens.size(); ++index) {
+        require(attributes.nodiscard == direct_attribute(begin, index),
+                "attribute state preserves direct lexical witnesses");
+        if (tokens[index].kind == TokenKind::source && tokens[index].text == ";") {
+            begin = index + 1;
+        }
+        attributes.observe(tokens, index);
+    }
+
+    const auto source = tokenize("Result<int> unchecked();\n"
+                                 "auto trailing() -> std::expected<int, Error>;\n"
+                                 "[[outer [[nodiscard]] Result<int> nested();\n"
+                                 "[[nodiscard ; ]] Result<int> reset();\n"
+                                 "Result<std::expected<int, Error> inner();");
+    require(source.has_value(), "declaration comparison fixture tokenizes");
+    std::vector<Diagnostic> diagnostics;
+    constexpr std::string_view path = "fixture.hpp";
+    const auto functions = expected_functions(path, *source, diagnostics);
+    const std::map<std::string_view, std::size_t> counts{
+        {"inner", 1}, {"nested", 1}, {"reset", 1}, {"unchecked", 1}};
+    require(functions == counts, "expected declaration counts preserve nested matching");
+    const std::array expected{
+        Diagnostic{std::string(path), 1, "expected-nodiscard",
+                   "unchecked must explicitly declare [[nodiscard]]"},
+        Diagnostic{std::string(path), 2, "expected-shape",
+                   "fallible functions must declare a leading Result/std::expected return type"},
+        Diagnostic{std::string(path), 4, "expected-nodiscard", "reset must explicitly declare [[nodiscard]]"},
+        Diagnostic{std::string(path), 5, "expected-shape", "unbalanced explicit Result/std::expected type"},
+        Diagnostic{std::string(path), 5, "expected-nodiscard", "inner must explicitly declare [[nodiscard]]"},
+    };
+    require(std::ranges::equal(diagnostics, expected,
+                               [](const auto& left, const auto& right) {
+                                   return std::tie(left.path, left.line, left.code, left.message) ==
+                                          std::tie(right.path, right.line, right.code, right.message);
+                               }),
+            "expected declaration diagnostics preserve their original order and content");
+}
+
 void self_test() {
+    expected_declaration_self_test();
     const auto accepted = inspect("fixture.hpp", R"fixture(
         #include <new>
         /* a leading comment is preprocessing whitespace */ #include <new>

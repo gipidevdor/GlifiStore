@@ -8,8 +8,10 @@
 #include <array>
 #include <atomic>
 #include <concepts>
+#include <iterator>
 #include <limits>
 #include <list>
+#include <map>
 #include <new>
 #include <optional>
 #include <string>
@@ -23,6 +25,7 @@ using vfs::detail::NativeFile;
 using Anchors = std::array<std::optional<Anchor>, 2>;
 constexpr std::size_t kMaxCacheFrames = 64U * 1024U * 1024U / kPageBytes;
 constexpr std::size_t kMaxCachePins = 4096;
+constexpr std::size_t kSmallCacheFrames = 16;
 
 [[nodiscard]] Result<void> admit_owner(Limits limits) {
     if (limits.main_bytes < kDataOffset || limits.main_bytes > kMaxFileOffset || limits.wal_bytes == 0 ||
@@ -304,14 +307,71 @@ struct File::Impl {
         std::shared_ptr<const PageImage> image;
     };
 
+    struct RefLess {
+        bool operator()(PageRef left, PageRef right) const noexcept {
+            return std::pair{left.id, left.birth} < std::pair{right.id, right.birth};
+        }
+    };
+
+    using Cache = std::list<CacheEntry>;
+
     NativeFile main;
     NativeFile wal;
     Anchor current;
     RootSet roots;
     Limits limits;
     bool poisoned = false;
-    std::list<CacheEntry> cache;
+    Cache cache;
+    std::map<PageRef, Cache::iterator, RefLess> cache_index;
     std::shared_ptr<PagePin::Budget> pin_budget;
+
+    [[nodiscard]] bool indexed_cache() const noexcept {
+        return limits.cache_frames > kSmallCacheFrames;
+    }
+
+    [[nodiscard]] Cache::iterator cached(PageRef ref) {
+        if (!indexed_cache()) {
+            return std::ranges::find(cache, ref, &CacheEntry::ref);
+        }
+        const auto found = cache_index.find(ref);
+        return found == cache_index.end() ? cache.end() : found->second;
+    }
+
+    void insert_cached(CacheEntry entry, Cache::iterator victim) {
+        cache.push_back(std::move(entry));
+        if (indexed_cache()) {
+            try {
+                cache_index.emplace(cache.back().ref, std::prev(cache.end()));
+            } catch (const std::bad_alloc&) {
+                cache.pop_back();
+                throw;
+            }
+        }
+        if (victim != cache.end()) {
+            if (indexed_cache()) {
+                cache_index.erase(victim->ref);
+            }
+            cache.erase(victim);
+        }
+    }
+
+    void unpublish_reused(std::span<const std::uint64_t> ids) {
+        if (ids.empty()) {
+            return;
+        }
+        if (!indexed_cache()) {
+            cache.remove_if([&](const auto& entry) { return std::ranges::binary_search(ids, entry.ref.id); });
+            return;
+        }
+        for (const auto id : ids) {
+            auto resident = cache_index.lower_bound(PageRef{id, 0});
+            while (resident != cache_index.end() && resident->first.id == id) {
+                const auto position = resident->second;
+                resident = cache_index.erase(resident);
+                cache.erase(position);
+            }
+        }
+    }
 
     [[nodiscard]] Result<void> install(const WalHeader& header, const RootSet& target_roots,
                                        const WalFrameLocations& locations, const PageImage& anchor_bytes,
@@ -333,12 +393,8 @@ struct File::Impl {
         if (auto synced = wal.sync(); !synced) {
             return indeterminate(std::move(synced.error()));
         }
-        const auto overwritten = locations.reused();
-        if (!overwritten.empty()) {
-            // Unpublish the old addresses from the cache without changing issued pins.
-            cache.remove_if(
-                [&](const auto& entry) { return std::ranges::binary_search(overwritten, entry.ref.id); });
-        }
+        // Unpublish the old addresses from the cache without changing issued pins.
+        unpublish_reused(locations.reused());
         current = header.target;
         roots = target_roots;
         poisoned = false;
@@ -626,7 +682,7 @@ Result<PagePin> File::pin_page(PageRef ref, PageKind kind) try {
         state.pin_budget->active.load(std::memory_order_relaxed) >= state.limits.cache_pins) {
         return std::unexpected(Error{ErrorCode::busy, "paged page pin budget exhausted"});
     }
-    const auto hit = std::ranges::find(state.cache, ref, &Impl::CacheEntry::ref);
+    const auto hit = state.cached(ref);
     if (hit != state.cache.end()) {
         if (hit->kind != kind) {
             return std::unexpected(Error{ErrorCode::corruption, "paged page role mismatch"});
@@ -654,10 +710,7 @@ Result<PagePin> File::pin_page(PageRef ref, PageKind kind) try {
     }
     // Install only after a checked read and successful allocation. If either
     // fails, the previously selected victim remains resident.
-    state.cache.push_back({ref, kind, std::move(image)});
-    if (victim != state.cache.end()) {
-        state.cache.erase(victim);
-    }
+    state.insert_cached({ref, kind, std::move(image)}, victim);
     return PagePin{state.cache.back().image, state.pin_budget};
 } catch (const std::bad_alloc&) {
 

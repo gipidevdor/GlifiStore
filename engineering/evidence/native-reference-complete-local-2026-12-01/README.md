@@ -42,7 +42,7 @@ il ritiro del WAL con TRUNCATE. GlifiStore lo include nel commit e
 richiede F_FULLFSYNC su Darwin. I tempi riguardano il percorso osservato.
 La durata del solo commit su file ha confini diversi. La durabilità
 fisica a perdita di alimentazione richiede qualificazione separata.
-[Campioni](raw/paired/) [Statistiche](summary.json)
+[Campioni](https://github.com/gipidevdor/GlifiStore/tree/8313d2e3eea3cd78dfa2559aefedeeca3f20eb91/engineering/evidence/native-reference-complete-local-2026-12-01/raw/paired) [Statistiche](https://github.com/gipidevdor/GlifiStore/blob/8313d2e3eea3cd78dfa2559aefedeeca3f20eb91/engineering/evidence/native-reference-complete-local-2026-12-01/summary.json)
 
 Il controllo di riuso INSERT comprende BEGIN, la preparazione e
 finalizzazione di al massimo due forme di batch, binding, reset e
@@ -54,7 +54,7 @@ ogni riga e gli aggregati. Tempi in millisecondi.
 | 1.000 | 0,265 | 0,312 | 0,157 |
 | 100.000 | 17,578 | 27,187 | 10,096 |
 
-[Dati e controllo](prepared/prepared-insert-summary.csv) [Riproduzione](prepared/reproduction.txt)
+[Dati e controllo](https://github.com/gipidevdor/GlifiStore/blob/8313d2e3eea3cd78dfa2559aefedeeca3f20eb91/engineering/evidence/native-reference-complete-local-2026-12-01/prepared/prepared-insert-summary.csv) [Riproduzione](prepared/reproduction.txt)
 
 ## Letture a caldo
 
@@ -112,7 +112,7 @@ filtrato passa da 33,40 a 16,53 µs
 quando GlifiStore passa da un partecipante a selezione automatica
 (otto partecipanti disponibili su questo host). Range, chiavi puntuali
 e top 16 hanno controlli automatici separati nella sintesi.
-[Dati grezzi](raw/warm-reads.jsonl) [Statistiche](summary.json)
+[Dati grezzi](https://github.com/gipidevdor/GlifiStore/blob/8313d2e3eea3cd78dfa2559aefedeeca3f20eb91/engineering/evidence/native-reference-complete-local-2026-12-01/raw/warm-reads.jsonl) [Statistiche](https://github.com/gipidevdor/GlifiStore/blob/8313d2e3eea3cd78dfa2559aefedeeca3f20eb91/engineering/evidence/native-reference-complete-local-2026-12-01/summary.json)
 
 ## Otto UPDATE, riapertura e opzione paginata
 
@@ -134,7 +134,7 @@ su una tabella da 512 righe. È una popolazione separata.
 | Ordinario | 15,965 / 10,973 | 48 / 16 |
 | Opzione paginata | 16,687 / 12,284 | 80 / 16 |
 
-[Dati e statistiche](extended/extended-summary.json) [Riproduzione](extended/extended-reproduction.txt)
+[Dati e statistiche](https://github.com/gipidevdor/GlifiStore/blob/8313d2e3eea3cd78dfa2559aefedeeca3f20eb91/engineering/evidence/native-reference-complete-local-2026-12-01/extended/extended-summary.json) [Riproduzione](extended/extended-reproduction.txt)
 
 ## Picco RSS e ingombro
 
@@ -149,7 +149,7 @@ GlifiStore / riferimento.
 | 50.000 | 10,20 / 10,67 | 11,23 / 10,83 | 0,89 / 0,62 |
 | 100.000 | 14,50 / 14,97 | 16,41 / 15,11 | 1,75 / 1,28 |
 
-[Processi isolati](raw/isolated-rss.jsonl) [Statistiche](summary.json)
+[Processi isolati](https://github.com/gipidevdor/GlifiStore/blob/8313d2e3eea3cd78dfa2559aefedeeca3f20eb91/engineering/evidence/native-reference-complete-local-2026-12-01/raw/isolated-rss.jsonl) [Statistiche](https://github.com/gipidevdor/GlifiStore/blob/8313d2e3eea3cd78dfa2559aefedeeca3f20eb91/engineering/evidence/native-reference-complete-local-2026-12-01/summary.json)
 
 ## Limiti effettivi
 
@@ -164,7 +164,7 @@ GlifiStore / riferimento.
 Il limite configurato del riferimento è 4.294.967.294 pagine da 4.096
 byte. Gli esperimenti si fermano alle cardinalità dichiarate sopra.
 La larghezza di schema, il limite di istruzione e l'archiviazione dei
-dati sono vincoli separati. [Limiti effettivi registrati](raw/paired/bulk-file-100000-1.jsonl)
+dati sono vincoli separati. [Limiti effettivi registrati](https://github.com/gipidevdor/GlifiStore/blob/8313d2e3eea3cd78dfa2559aefedeeca3f20eb91/engineering/evidence/native-reference-complete-local-2026-12-01/raw/paired/bulk-file-100000-1.jsonl)
 
 ## Correttezza e perimetro
 

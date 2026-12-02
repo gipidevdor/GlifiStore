@@ -1,5 +1,6 @@
 #include "glifistore/storage/buffer_pool.hpp"
 #include "glifistore/storage/page_file.hpp"
+#include "storage/buffer/resident_pages.hpp"
 
 #include <algorithm>
 #include <array>
@@ -9,6 +10,7 @@
 #include <expected>
 #include <filesystem>
 #include <iostream>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <stdexcept>
@@ -73,7 +75,7 @@ class Scratch {
 void wrapped_directory_erase(const Scratch& scratch) {
     auto file = scratch.create("wrapped.pages", 76);
     auto pool = take(BufferPool::create(file, 11));
-    // These IDs share home slot 31 in a 32-slot table, wrapping the cluster through slot zero.
+    // The prior 32-slot directory placed these IDs in the same wrapped chain.
     constexpr std::array<PageId, 3> cluster{21, 55, 76};
     for (const auto id : cluster) {
         auto pin = take(pool->pin(id));
@@ -82,7 +84,7 @@ void wrapped_directory_erase(const Scratch& scratch) {
     success(pool->invalidate(cluster.front()));
     for (const auto id : {PageId{55}, PageId{76}}) {
         require(take(pool->pin(id)).bytes()[0] == static_cast<std::byte>(id),
-                "wrapped backward shift preserves the remaining resident mapping");
+                "removing a former cluster member preserves the remaining resident mapping");
     }
     require(take(pool->pin(cluster.front())).bytes()[0] == std::byte{},
             "invalidation discarded the dirty bytes of the erased page");
@@ -90,11 +92,53 @@ void wrapped_directory_erase(const Scratch& scratch) {
         auto live = take(pool->pin(76));
         const auto invalidated = pool->invalidate(76);
         require(!invalidated && invalidated.error().code == ErrorCode::busy,
-                "a wrapped directory entry remains protected by its pin");
+                "a shared-prefix entry remains protected by its pin");
     }
     success(pool->invalidate(55));
     require(take(pool->pin(76)).bytes()[0] == std::byte{76},
-            "erasing an interior wrapped entry retains the next page");
+            "erasing an interior entry retains the next page");
+}
+
+void full_sparse_directory() {
+    using glifistore::storage::detail::BufferFrame;
+    using glifistore::storage::detail::FrameOrdinal;
+    using glifistore::storage::detail::kNoFrame;
+    using glifistore::storage::detail::ResidentPages;
+    constexpr PageId kMaximumId = 65'536;
+    std::array<BufferFrame, 18> frames;
+    ResidentPages index;
+    index.initialize(frames.size(), kMaximumId);
+    auto install = [&](std::size_t ordinal, PageId id) {
+        frames[ordinal].id = id;
+        index.install(id, static_cast<FrameOrdinal>(ordinal), frames);
+    };
+    install(0, 1);
+    for (std::size_t ordinal = 1; ordinal != 17; ++ordinal) {
+        install(ordinal, (PageId{1} << (ordinal - 1)) + 1);
+    }
+    install(17, kMaximumId);
+    auto verify = [&]() {
+        for (std::size_t ordinal = 0; ordinal < frames.size(); ++ordinal) {
+            require(index.lookup(frames[ordinal].id, frames) == ordinal, "exact sparse frame ordinal");
+        }
+        require(index.lookup(kMaximumId - 1, frames) == kNoFrame, "miss at high sparse key");
+    };
+    verify();
+    for (std::size_t ordinal = 0; ordinal < frames.size(); ++ordinal) {
+        const auto old_id = frames[ordinal].id;
+        index.erase(old_id, static_cast<FrameOrdinal>(ordinal));
+        require(index.lookup(old_id, frames) == kNoFrame, "erased ID is absent with stable frame bytes");
+        install(ordinal, kMaximumId - 100 - static_cast<PageId>(ordinal));
+        verify();
+    }
+    for (std::size_t ordinal = 0; ordinal < frames.size(); ++ordinal) {
+        auto& frame = frames[ordinal];
+        index.erase(frame.id, static_cast<FrameOrdinal>(ordinal));
+        require(index.lookup(frame.id, frames) == kNoFrame, "erased sparse path remains absent");
+        frame.id = 0;
+    }
+    install(17, kMaximumId);
+    require(index.lookup(kMaximumId, frames) == 17, "last-branch release permits empty-root reuse");
 }
 
 void last_pin_not_release(const Scratch& scratch) {
@@ -209,6 +253,11 @@ void compare_randomized_linear_oracle(const Scratch& scratch, std::size_t capaci
     constexpr std::size_t kPages = 43;
     auto file = scratch.create("oracle-" + std::to_string(capacity) + ".pages", kPages);
     auto pool = take(BufferPool::create(file, capacity));
+    const auto rejected = pool->pin(std::numeric_limits<PageId>::max());
+    require(!rejected && rejected.error().code == ErrorCode::invalid_argument,
+            "pin rejects a key beyond the file extent");
+    success(pool->invalidate(0));
+    success(pool->invalidate(std::numeric_limits<PageId>::max()));
     LinearOracle reference(capacity, kPages);
 
     struct PinSlot {
@@ -290,11 +339,13 @@ int main() {
     try {
         const Scratch scratch;
         wrapped_directory_erase(scratch);
+        full_sparse_directory();
         last_pin_not_release(scratch);
         compare_randomized_linear_oracle(scratch, 8);
-        compare_randomized_linear_oracle(scratch, 17);
-        std::cout
-            << "Buffer index passed wrapped-cluster, exact pin ordering and 4,000 linear-oracle steps\n";
+        compare_randomized_linear_oracle(scratch, 14);
+        compare_randomized_linear_oracle(scratch, 15);
+        std::cout << "Buffer index passed full sparse directory, exact pin ordering and 6,000 linear-oracle "
+                     "steps\n";
         return 0;
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';

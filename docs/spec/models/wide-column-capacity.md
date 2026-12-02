@@ -6,7 +6,7 @@
   records the implemented schema/sparse-row bounds.
 - Requirements: GFS-REFERENCE-WIDE-001, GFS-SQL-001, GFS-STORAGE-001, GFS-MODEL-001.
 - Decision: [ADR 0011](../../adr/0011-wide-column-capacity.md).
-- Implementation authority: `src/core/state.hpp`, `src/parser/parser.cpp`, existing
+- Implementation authority: `src/core/table_columns.hpp`, `src/parser/parser.cpp`, existing
   execution/codec column guards and the focused `tests/capacity_tests.cpp` witness.
 
 This model refines the [frontend/codec model](frontend-tooling.md) and
@@ -63,7 +63,7 @@ input, token, expression-node, recursion and execution-work guards remain active
   minimum bytes. Existing subtraction/division guards remain valid.
 
 Refinement substitutes the admitted constant in the existing parser, table,
-projection, ordering and codec transitions. The additional SELECT lookup
+projection, ordering and codec transitions. The shared column lookup
 refinement below prevents a schema scan for every evaluated cell on the newly
 admitted wide-schema domain.
 The old accepted input subset retains value semantics and canonical bytes; the
@@ -92,53 +92,43 @@ append declines. Verify that an admitted expression still reports its own
 error and that the transaction can submit a corrected insert and commit.
 Use a bounded existing table and exercise the limit through statement shape.
 
-## Wide SELECT column lookup: prior contract
+## Shared column lookup
 
-For a SELECT on more than 256 table columns with an explicit projection, WHERE
-or GROUP BY, the caller builds one private `ColumnBindings` ordered map from a
-borrowed `string_view` of each schema name to its column ordinal. The retained
-table/catalog owns every referenced string for the entire query. The map, parsed
-expressions, star ordinals and all `Evaluation` contexts remain inside that call. The map is
-never stored in an AST, table, transaction, persisted bytes or worker callback.
-The table schema stays unchanged while this map exists. Its only use is exact
-name-to-ordinal resolution on the caller thread after any input-copy batch joins.
+`bind -> evaluate` borrows the immutable schema of the retained table.
+For widths above 256, the schema already owns the ordered ordinal array described
+in [shared table columns](shared-table-columns.md). Smaller widths resolve
+names by bounded scanning. No statement prepares a private table-name map.
+Every schema lookup obtains the same first matching ordinal as the declaration
+order scan, including exact matching of quoted names and the parser's prior
+folding of unquoted names. ORDER BY aliases and projected names use their
+separate binding rule under the [shape model](sql-shape-admission.md).
 
-Extend SELECT states with `prepare_names -> bind -> evaluate -> discard_names`.
-`prepare_names` is entered only for the width and clauses stated above. Other
-SELECTs use linear resolution when a schema name is needed and allocate no map nodes.
-Map construction admits at most 10,000 entries. In `bind`, every column expression
-and GROUP BY name uses the map to obtain the same first matching ordinal as the
-reference schema scan, or emits the same unknown-column error. During `evaluate`,
-the column leaf resolves its name through that retained map; aggregate member
-contexts carry the same borrowed map pointer as their parent. An exact comparator
-preserves case-sensitive quoted identifiers and the parser's prior unquoted
-folding. ORDER BY alias/name resolution remains the separate projection-name rule.
+- **WIDE-06:** each resolved ordinal refers to the current statement's retained
+  table, is less than the schema width and remains stable through evaluation.
+  The index contains ordinals of the same immutable owner. Neither an AST nor
+  a result or persisted value carries the index.
+- **WIDE-07:** SQL preserves each step at which a lookup occurs. For INSERT,
+  resolve named targets in written order before admitting rows and evaluating
+  VALUES. For UPDATE, bind WHERE first, then resolve each target, check for a
+  duplicate assignment and bind its RHS before advancing to the next assignment.
+  DELETE retains its WHERE binding and encounter order. SELECT, including WHERE
+  and GROUP BY, retains binding and evaluation order, aggregate reduction order,
+  NULL behavior, work charges and result ownership. Identical name absence
+  produces the same diagnostic or falls back to the same ordinary path.
 
-- **WIDE-06:** the borrowed names and returned ordinals refer only to the retained
-  SELECT table. Validated schema names are unique, and every found ordinal remains
-  less than the schema width throughout evaluation. No context outlives the map.
-- **WIDE-07:** table width selects a lookup representation, not a SQL mode. Map
-  resolution preserves the reference column type, value, missing-name error and
-  binding order. Existing expression/work charges, aggregate reduction order,
-  result ownership, NULL behavior and projection/WHERE/group semantics remain
-  unchanged. Resource failures can differ because a newly wide query allocates
-  the bounded private map; it is destroyed on every return or exception path.
-
-The implementation correspondence is the borrowed lookup pointer carried by
-SELECT's private binding and `Evaluation` contexts, including recursive aggregate
-members. UPDATE, DELETE and INSERT keep their existing lookup path. The map does
-not claim prepared statements, a persistent index or an accelerated narrow-query
-default. Test the new wide path against explicit expected rows for WHERE, aliases,
-GROUP BY, aggregate children, quoted names and unknown-column rejection, while
-ordinary narrow-schema tests retain coverage of the reference path.
+Exercise exact WHERE, aliases, GROUP BY, aggregate children, quoted names and
+unknown-column rejection in SELECT. Exercise wide INSERT, UPDATE and DELETE,
+including repeated and missing targets, RHS binding order, a narrower schema,
+and the same behaviors after reopen. Resource failures for the ordinal array
+occur at schema adoption, before any candidate is installed.
 
 ## Progress and resource limits
 
-For newly wide SELECTs, preparing the map uses `O(C log C)` name comparisons and
-each subsequent table-column lookup uses `O(log C)` comparisons, replacing a
-linear schema scan per evaluated cell. String comparison still depends on name
-length. ORDER BY's projection-name binding can still be quadratic in projected
-width; UPDATE and DELETE retain their existing per-cell lookup cost. This
+For a width `C > 256`, the shared schema prepares its ordinal array once using
+`O(C log C)` name comparisons, and each later table-column lookup uses `O(log C)`
+comparisons. For `K` written targets, the name resolution portion of INSERT and
+UPDATE uses `O(K log C)` comparisons, with a separate duplicate-ordinal check.
+String comparison still depends on identifier length. This
 milestone supplies checked schema/sparse-row capacity, not complete explicit
 10,000-expression or all-NOT-NULL row insertion support, nor a measured speed
 claim. Existing input/token/node/work guards and native test timeout remain

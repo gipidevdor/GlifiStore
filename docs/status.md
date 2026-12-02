@@ -85,6 +85,11 @@ GlifiStore is an architectural prototype. Certification: none. DAL: unassigned.
 
 ## Evidence
 
+- **GFS-EVID-NATIVE-SQL-CONDITIONAL-SCOPE-20261202** passed on macOS 27.2.1 (26B131) arm64, Apple M4, Apple Clang 21.0.0, SDK 27.2, C++23; [record](../engineering/evidence/native-sql-conditional-scope-local-2026-12-02/README.md).
+- **GFS-EVID-NATIVE-SQL-READ-SURFACE-20261202** passed on macOS 27.2.1 (26B131) arm64, Apple M4, Apple Clang 21.0.0, SDK 27.2, C++23; [record](../engineering/evidence/native-sql-read-surface-local-2026-12-02/README.md).
+- **GFS-EVID-NATIVE-COLUMN-LAYOUT-20261202** passed on macOS 27.2.1 (26B131) arm64, Apple M4, Apple Clang 21.0.0, SDK 27.2, C++23; [record](../engineering/evidence/native-column-layout-refinement-local-2026-12-02/README.md).
+- **GFS-EVID-NATIVE-ALGORITHM-BOUNDS-20261202** passed on macOS 27.2.1 (26B131) arm64, Apple M4, Apple Clang 21.0.0, SDK 27.2, C++23; [record](../engineering/evidence/native-algorithm-bounds-local-2026-12-02/README.md).
+- **GFS-EVID-NATIVE-BOUNDED-DESIGN-20261202** passed on macOS 27.2.1 (26B131) arm64, Apple M4, Apple Clang 21.0.0, SDK 27.2, C++23; [record](../engineering/evidence/native-bounded-design-local-2026-12-02/README.md).
 - **GFS-EVID-NATIVE-OLTP-READS-20261202** passed on macOS 27.2.1 (26B131) arm64, Apple M4, Apple Clang 21.0.0, SDK 27.2, C++23 Release; [record](../engineering/evidence/native-oltp-reads-local-2026-12-02/README.md).
 - **GFS-EVID-NATIVE-REFERENCE-COMPLETE-20261201** passed on macOS 27.2.1 (26B131) arm64, Apple M4, Apple Clang 21.0.0, SDK 27.2, C++23 Release; [record](../engineering/evidence/native-reference-complete-local-2026-12-01/README.md).
 - **GFS-EVID-NATIVE-QUALITY-20261201** passed on macOS 27.2.1 (26B131) arm64, Apple M4, Apple Clang 21.0.0, SDK 27.2, C++23; [record](../engineering/evidence/native-quality-local-2026-12-01/README.md).

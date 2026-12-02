@@ -21,6 +21,13 @@ constexpr std::size_t kMetadataBytes = 16384;
 constexpr std::uint64_t kDataOffset = 2 * kMetadataBytes;
 constexpr std::size_t kRecordHeaderBytes = 32;
 constexpr std::uint64_t kMaxPages = 65536;
+constexpr std::uint32_t kMaxPageBytes = 32768;
+constexpr std::size_t kBitmapGroupBytes = 64;
+constexpr std::size_t kGroupsPerWord = std::numeric_limits<std::uint64_t>::digits;
+constexpr std::size_t kMaxBitmapBytes = (kMaxPages + 7) / 8;
+constexpr std::size_t kBitmapBytesPerWord = kBitmapGroupBytes * kGroupsPerWord;
+constexpr std::size_t kGroupWords = (kMaxBitmapBytes + kBitmapBytesPerWord - 1) / kBitmapBytesPerWord;
+static_assert(kGroupWords == 2);
 
 Error failure(ErrorCode code, std::string message) {
     return Error{code, std::move(message)};
@@ -62,8 +69,15 @@ bool valid_checksum(std::span<const std::byte> bytes, std::size_t offset) {
 }
 
 bool valid_page_bytes(std::uint32_t bytes) {
-    return bytes == 4096 || bytes == 8192 || bytes == 16384 || bytes == 32768;
+    return bytes == 4096 || bytes == 8192 || bytes == 16384 || bytes == kMaxPageBytes;
 }
+
+struct AllocationChange {
+    std::size_t byte;
+    std::byte value;
+    std::uint64_t generation;
+    std::uint64_t allocated;
+};
 
 struct Metadata {
     std::uint32_t page_bytes = 0;
@@ -71,6 +85,7 @@ struct Metadata {
     std::uint64_t generation = 0;
     std::uint64_t allocated = 0;
     std::vector<std::byte> bitmap;
+    std::array<std::uint64_t, kGroupWords> free_groups{};
 
     bool contains(PageId id) const {
         return id != 0 && id <= max_pages &&
@@ -78,20 +93,58 @@ struct Metadata {
                 (1U << ((id - 1) % 8))) != 0;
     }
 
-    void set(PageId id, bool allocated_value) {
-        auto& byte = bitmap[static_cast<std::size_t>((id - 1) / 8)];
+    [[nodiscard]] AllocationChange prepare(PageId id, bool allocated_value) const noexcept {
+        const auto index = static_cast<std::size_t>((id - 1) / 8);
         const auto mask = static_cast<std::byte>(1U << ((id - 1) % 8));
-        byte = allocated_value ? byte | mask : byte & ~mask;
+        const auto value = allocated_value ? bitmap[index] | mask : bitmap[index] & ~mask;
+        return {index, value, generation + 1, allocated_value ? allocated + 1 : allocated - 1};
+    }
+
+    [[nodiscard]] PageId first_free_in_group(std::size_t group) const noexcept {
+        const auto start = group * kBitmapGroupBytes;
+        const auto bytes =
+            std::span(bitmap).subspan(start, std::min(kBitmapGroupBytes, bitmap.size() - start));
+        const auto byte =
+            std::ranges::find_if(bytes, [](std::byte value) { return value != std::byte{255}; });
+        if (byte == bytes.end()) {
+            return 0;
+        }
+        const auto byte_index = start + static_cast<std::size_t>(byte - bytes.begin());
+        const auto bit = static_cast<unsigned>(std::countr_zero(std::to_integer<std::uint8_t>(~*byte)));
+        const auto id = byte_index * 8 + bit + 1;
+        // A nonfull final byte may contain only padding bits after its allocated pages.
+        return id <= max_pages ? id : 0;
+    }
+
+    void set_group(std::size_t group, bool any_free) noexcept {
+        auto& word = free_groups[group / kGroupsPerWord];
+        const auto mask = std::uint64_t{1} << (group % kGroupsPerWord);
+        word = any_free ? word | mask : word & ~mask;
+    }
+
+    void initialize_free_groups() noexcept {
+        const auto groups = (bitmap.size() + kBitmapGroupBytes - 1) / kBitmapGroupBytes;
+        for (std::size_t group = 0; group < groups; ++group) {
+            set_group(group, first_free_in_group(group) != 0);
+        }
+    }
+
+    void adopt(const AllocationChange& change) noexcept {
+        generation = change.generation;
+        allocated = change.allocated;
+        bitmap[change.byte] = change.value;
+        const auto group = change.byte / kBitmapGroupBytes;
+        const auto valid_bits = std::min<std::uint64_t>(8, max_pages - change.byte * 8);
+        const auto full_byte = (1U << valid_bits) - 1U;
+        set_group(group,
+                  std::to_integer<unsigned>(change.value) != full_byte || first_free_in_group(group) != 0);
     }
 
     [[nodiscard]] PageId first_free() const noexcept {
-        const auto byte =
-            std::ranges::find_if(bitmap, [](std::byte value) { return value != std::byte{255}; });
-        // The allocation guard admits only bitmaps with at least one valid free id.
-        assert(byte != bitmap.end());
-        const auto byte_index = static_cast<std::size_t>(byte - bitmap.begin());
-        const auto bit = static_cast<unsigned>(std::countr_zero(std::to_integer<std::uint8_t>(~*byte)));
-        return byte_index * 8 + bit + 1;
+        const auto word = free_groups[0] != 0 ? 0U : 1U;
+        assert(free_groups[word] != 0);
+        const auto bit = static_cast<unsigned>(std::countr_zero(free_groups[word]));
+        return first_free_in_group(word * kGroupsPerWord + bit);
     }
 
     [[nodiscard]] PageId last_allocated() const noexcept {
@@ -106,17 +159,21 @@ struct Metadata {
     }
 };
 
-std::array<std::byte, kMetadataBytes> encode(const Metadata& metadata) {
+std::array<std::byte, kMetadataBytes> encode(const Metadata& metadata,
+                                             const AllocationChange* change = nullptr) {
     std::array<std::byte, kMetadataBytes> bytes{};
     magic(bytes, "GLIFP001");
     store(bytes, 8, 1, 4);
     store(bytes, 12, kMetadataBytes, 4);
     store(bytes, 16, metadata.page_bytes, 4);
     store(bytes, 20, metadata.max_pages, 4);
-    store(bytes, 24, metadata.generation);
-    store(bytes, 32, metadata.allocated);
+    store(bytes, 24, change ? change->generation : metadata.generation);
+    store(bytes, 32, change ? change->allocated : metadata.allocated);
     store(bytes, 40, metadata.bitmap.size(), 4);
     std::copy(metadata.bitmap.begin(), metadata.bitmap.end(), bytes.begin() + 64);
+    if (change) {
+        bytes[64 + change->byte] = change->value;
+    }
     store(bytes, 44, detail::storage_crc32c(bytes), 4);
     return bytes;
 }
@@ -187,8 +244,8 @@ struct PageFile::Impl {
             failure(ErrorCode::indeterminate, "page I/O outcome requires reopen: " + reason.message));
     }
 
-    [[nodiscard]] Result<void> publish(Metadata next) {
-        const auto bytes = encode(next);
+    [[nodiscard]] Result<void> publish(const AllocationChange& next,
+                                       std::span<const std::byte, kMetadataBytes> bytes) {
         const auto first = next.generation % 2;
         for (const auto slot : {first, std::uint64_t{1} - first}) {
             if (auto written = file.write(slot * kMetadataBytes, bytes); !written) {
@@ -198,7 +255,7 @@ struct PageFile::Impl {
                 return poison(synced.error());
             }
         }
-        metadata = std::move(next);
+        metadata.adopt(next);
         return {};
     }
 
@@ -271,6 +328,7 @@ PageFile::open(const std::filesystem::path& path, std::uint32_t page_bytes, std:
             impl->metadata.page_bytes = page_bytes;
             impl->metadata.max_pages = max_pages;
             impl->metadata.bitmap.resize(static_cast<std::size_t>((max_pages + 7) / 8));
+            impl->metadata.initialize_free_groups();
             const auto bytes = encode(impl->metadata);
             for (std::uint64_t slot = 0; slot != 2; ++slot) {
                 if (auto written = impl->file.write(slot * kMetadataBytes, bytes); !written) {
@@ -285,7 +343,8 @@ PageFile::open(const std::filesystem::path& path, std::uint32_t page_bytes, std:
             if (!size) {
                 return std::unexpected(size.error());
             }
-            if (*size < kDataOffset || *size > kDataOffset + kMaxPages * (32768 + kRecordHeaderBytes)) {
+            if (*size < kDataOffset ||
+                *size > kDataOffset + kMaxPages * (kMaxPageBytes + kRecordHeaderBytes)) {
                 return std::unexpected(
                     failure(ErrorCode::corruption, "page file size is outside its format bounds"));
             }
@@ -321,6 +380,7 @@ PageFile::open(const std::filesystem::path& path, std::uint32_t page_bytes, std:
                         failure(ErrorCode::corruption, "allocated page extent is truncated"));
                 }
             }
+            impl->metadata.initialize_free_groups();
         }
         if (auto synced = vfs::detail::sync_parent(path); !synced) {
             return std::unexpected(synced.error());
@@ -341,19 +401,18 @@ PageFile::open(const std::filesystem::path& path, std::uint32_t page_bytes, std:
     }
     try {
         const auto id = impl_->metadata.first_free();
-        auto next = impl_->metadata;
-        next.set(id, true);
-        ++next.allocated;
-        ++next.generation;
-        std::vector<std::byte> zero(impl_->metadata.page_bytes);
-        if (auto written = impl_->write_record(id, zero); !written) {
+        const auto next = impl_->metadata.prepare(id, true);
+        const auto bytes = encode(impl_->metadata, &next);
+        static constexpr std::array<std::byte, kMaxPageBytes> zeros{};
+        if (auto written = impl_->write_record(id, std::span(zeros).first(impl_->metadata.page_bytes));
+            !written) {
             return std::unexpected(written.error());
         }
         if (auto synced = impl_->file.sync(); !synced) {
             const auto poisoned = impl_->poison(synced.error());
             return std::unexpected(poisoned.error());
         }
-        if (auto published = impl_->publish(std::move(next)); !published) {
+        if (auto published = impl_->publish(next, bytes); !published) {
             return std::unexpected(published.error());
         }
         return id;
@@ -371,11 +430,9 @@ PageFile::open(const std::filesystem::path& path, std::uint32_t page_bytes, std:
         return std::unexpected(failure(ErrorCode::limit, "page allocation generation exhausted"));
     }
     try {
-        auto next = impl_->metadata;
-        next.set(id, false);
-        --next.allocated;
-        ++next.generation;
-        return impl_->publish(std::move(next));
+        const auto next = impl_->metadata.prepare(id, false);
+        const auto bytes = encode(impl_->metadata, &next);
+        return impl_->publish(next, bytes);
     } catch (const std::bad_alloc&) {
         return std::unexpected(failure(impl_->poisoned ? ErrorCode::indeterminate : ErrorCode::limit,
                                        "insufficient memory to update allocation map"));

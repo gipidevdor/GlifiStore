@@ -1,0 +1,5 @@
+CREATE TABLE telemetry (tag TEXT, n BIGINT) STORAGE HYBRID;
+INSERT INTO telemetry VALUES ('a%', 4), ('alpha', 7), ('bravo', NULL), ('alfa', 9);
+.consolidate
+SELECT case.tag, CASE WHEN case.n IN (4, 7) THEN 'picked' ELSE 'other' END AS verdict FROM telemetry AS case WHERE case.tag LIKE 'a%' AND case.tag NOT LIKE 'a!%' ESCAPE '!' ORDER BY case.tag;
+.quit

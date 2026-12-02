@@ -79,6 +79,39 @@ Writing tree nodes and submitting checked after-images belong to the separate
 closure and commit transition. Caller mutation during a read or plan is
 outside the borrowing contract.
 
+### Ordered partition reconciliation
+
+The `Partition` transition first validates the reusable intervals and retired
+identifiers in their original order. Only admitted ordered spans participate
+in the disjointness check. At each retired identifier advance the reusable
+cursor past earlier interval ends and the credit cursor past earlier
+identifiers. The remaining earliest interval and credit, together with the
+fixed root identifiers, determine whether this retirement overlaps an available
+or live page. The fixed-root and credit checks against reusable intervals
+keep their earlier priority. The sorted credit precheck uses its own
+monotone reusable cursor.
+
+After partition and horizon admission, `Planning` checks drain witnesses in
+encounter order. A non-increasing identifier rejects without advancing the
+retirement cursor. For an increasing identifier, advance past retired IDs
+strictly below it and require the exact matching incarnation. The cursor
+never skips a possible match for a later admitted witness. Every witness is
+validated even when the release budget is exhausted. An eligible identifier
+can enter the private release list only once. The result merges this ordered
+list into the reusable intervals and omits the same identifiers from the
+remaining retirement vector using a monotone cursor.
+
+For `U` reusable intervals, `R` retirement entries, `D` drain witnesses
+and `C` credits, reconciliation uses `O(U + R + D + C)` work for nonempty
+inputs. Four fixed root checks perform at most
+`O(log(U+1))` comparisons once. The credit count retains its fixed root-set limit.
+The cursors use constant space. Released identifiers and returned vectors
+remain bounded by the original admission and output sizes. The canonical
+partition, horizon, budget, outcome precedence and ownership contract are
+unchanged. Check interleaved interval endpoints and retired IDs, sparse drain
+selection, malformed later witnesses after the budget fills, and canonical
+adjacent release coalescing.
+
 Verify independent byte layouts, exact extent and envelope binding, rejection
 of invalid ordering and cross-role overlap, partially consumed ranges, empty
 base, tail exhaustion, WAL frame refusal and generation exhaustion. Test old

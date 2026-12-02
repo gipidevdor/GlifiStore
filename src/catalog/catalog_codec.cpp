@@ -1,4 +1,5 @@
 #include "catalog/row_record_codec.hpp"
+#include "core/bounded_borrowed_keys.hpp"
 #include "core/memory_primary_key.hpp"
 #include "core/state.hpp"
 #include "glifistore/core/codec.hpp"
@@ -23,7 +24,6 @@
 #include <string>
 #include <string_view>
 #include <type_traits>
-#include <unordered_set>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -468,20 +468,6 @@ void account_cells(std::size_t rows, std::size_t columns, std::size_t& total_cel
     total_cells += rows * columns;
 }
 
-using BorrowedKey = std::reference_wrapper<const Value>;
-
-struct KeyHash {
-    std::size_t operator()(BorrowedKey key) const {
-        return std::hash<Value>{}(key.get());
-    }
-};
-
-struct KeyEqual {
-    bool operator()(BorrowedKey left, BorrowedKey right) const {
-        return left.get() == right.get();
-    }
-};
-
 class PrimaryKeys {
   public:
     PrimaryKeys(const Table& table, std::optional<std::size_t> primary)
@@ -513,15 +499,10 @@ class PrimaryKeys {
             if (order == 0) {
                 fail("duplicate persisted PRIMARY KEY");
             }
-            constexpr std::size_t kMinimumReplayReserve = 64;
-            if (prefix_size_ >= kMinimumReplayReserve) {
-                // The admitted row limit bounds the checked prefix and the current key.
-                keys_.reserve(prefix_size_ + 1);
-            }
             replay(table, *ordered_scalar_column_);
             ordered_scalar_column_.reset();
         }
-        if (!keys_.insert(value).second) {
+        if (!keys_.insert(value)) {
             fail("duplicate persisted PRIMARY KEY");
         }
     }
@@ -548,15 +529,17 @@ class PrimaryKeys {
         const auto base =
             table.base ? std::span<const Value>(table.base->columns[column]) : std::span<const Value>{};
         const auto base_prefix = std::min(base.size(), prefix_size_);
+        keys_.start(prefix_size_ + 1);
+        // The admitted prefix is strictly increasing across both segments.
         for (const auto& value : base.first(base_prefix)) {
-            keys_.insert(value);
+            static_cast<void>(keys_.insert(value));
         }
         for (std::size_t row = 0; row < prefix_size_ - base_prefix; ++row) {
-            keys_.insert(table.delta[row][column]);
+            static_cast<void>(keys_.insert(table.delta[row][column]));
         }
     }
 
-    std::unordered_set<BorrowedKey, KeyHash, KeyEqual> keys_;
+    BoundedBorrowedKeys<> keys_;
     std::optional<std::size_t> ordered_bigint_column_;
     std::optional<std::size_t> ordered_scalar_column_;
     std::optional<std::int64_t> last_integer_;
@@ -621,6 +604,9 @@ void decode_table_rows(Reader& reader, Table& table, std::optional<std::size_t> 
                 if (bounds) {
                     bounds->include(cells.back());
                 }
+            }
+            if (primary == column && keys.ordered_bigint()) {
+                segment->ordered_bigint_primary = column;
             }
         }
     }

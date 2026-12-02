@@ -100,6 +100,10 @@ source line, allocation failure or memory-model interleaving has been verified.
 | Parallel SELECT counts | [Parallel SELECT scans](models/parallel-select-scans.md); `src/execution/executor.cpp` |
 | Parallel SELECT projection, predicate marking and grouped counts | [Parallel SELECT output](models/parallel-select-output.md); `src/execution/executor.cpp` |
 | Default borrowed SELECT input and aggregate groups | [Borrowed SELECT input](models/borrowed-select-input.md); `src/execution/executor.cpp` |
+| Single-table grouping, extrema and duplicate elimination | [HAVING](models/sql-having.md), [MIN/MAX](models/sql-min-max.md), [SELECT quantifier](models/sql-select-quantifier.md); `src/execution/executor.cpp` |
+| Bounded range, null-safe and Boolean predicates | [Scalar comparison predicates](models/sql-comparison-predicates.md); `src/parser/parser.cpp`, `src/execution/executor.cpp` |
+| Conditional expressions, scalar membership and text matching | [CASE](models/sql-case.md), [IN lists](models/sql-in-list.md), [LIKE](models/sql-like.md); `src/parser/parser.cpp`, `src/execution/executor.cpp` |
+| Single-relation aliases and qualified column binding | [SELECT relation scope](models/sql-select-relation-scope.md); `src/parser/parser.cpp`, `src/execution/executor.cpp` |
 | Immutable BIGINT segment bounds and conservative WHERE pruning | [Column statistics](models/column-statistics-pruning.md); `src/core/state.hpp`, `src/execution/executor.cpp` |
 | Borrowed SQL expression operands | [Borrowed operands](models/borrowed-expression-operands.md); `src/execution/executor.cpp` |
 | Count-only catalog validation | [Catalog count validation](models/catalog-count-validation.md); `src/catalog/catalog_codec.cpp`, `src/core/database.cpp` |

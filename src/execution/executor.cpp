@@ -1,5 +1,6 @@
 #include "catalog/paged_rows.hpp"
 #include "concurrency/work_ranges.hpp"
+#include "core/bounded_borrowed_keys.hpp"
 #include "core/memory_primary_key.hpp"
 #include "core/state.hpp"
 #include "execution/memory_point_update.hpp"
@@ -14,12 +15,14 @@
 #include <bit>
 #include <cassert>
 #include <cmath>
+#include <compare>
 #include <concepts>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <limits>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <new>
 #include <numeric>
@@ -29,7 +32,6 @@
 #include <string>
 #include <string_view>
 #include <type_traits>
-#include <unordered_set>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -362,8 +364,8 @@ Decimal add_or_subtract_decimal(const Decimal& left, const Decimal& right, bool 
 }
 
 struct ExpressionBindings {
-    std::map<std::string_view, std::size_t, std::less<>> columns;
     std::map<std::string_view, NamedZone, std::less<>> zones;
+    std::string_view relation_name;
 
     void bind_zone(std::string_view name) {
         if (zones.contains(name)) {
@@ -384,20 +386,24 @@ struct ExpressionBindings {
     }
 };
 
-std::size_t find_column(const Table& table, std::string_view name,
-                        const ExpressionBindings* bindings = nullptr) {
-    if (bindings && !bindings->columns.empty()) {
-        if (const auto found = bindings->columns.find(name); found != bindings->columns.end()) {
-            return found->second;
-        }
-        fail("unknown column: " + std::string(name));
+void validate_qualifier(std::string_view qualifier, std::string_view relation) {
+    if (!qualifier.empty() && qualifier != relation) {
+        fail("unknown relation qualifier: " + std::string(qualifier));
     }
-    for (std::size_t index = 0; index < table.columns.size(); ++index) {
-        if (table.columns[index].name == name) {
-            return index;
-        }
+}
+
+std::size_t find_column(const Table& table, std::string_view name) {
+    if (const auto ordinal = table.columns.find_ordinal(name)) {
+        return *ordinal;
     }
     fail("unknown column: " + std::string(name));
+}
+
+std::size_t bind_column(const Table& table, const sql::Expression& reference, std::string_view relation) {
+    if (reference.qualifier) {
+        validate_qualifier(*reference.qualifier, relation);
+    }
+    return find_column(table, reference.name);
 }
 
 Table& find_table(CatalogState& state, const std::string& name) {
@@ -470,6 +476,23 @@ Value coerce(Value value, const Column& column) {
     return value;
 }
 
+void bind_comparison_operands(Type left, Type right) {
+    if ((left == Type::decimal || right == Type::decimal) &&
+        (!nullable_decimal(left) || !nullable_decimal(right))) {
+        fail("DECIMAL comparison requires two DECIMAL operands", ErrorCode::unsupported);
+    }
+    if (left != Type::null && right != Type::null && left != right && !(numeric(left) && numeric(right))) {
+        fail("comparison requires compatible operand types");
+    }
+}
+
+void bind_comparison_domain(Type& domain, Type type) {
+    bind_comparison_operands(domain, type);
+    if (domain == Type::null) {
+        domain = type;
+    }
+}
+
 Type bind_expression(const sql::Expr& expression, const Table* table, std::span<const Value> parameters,
                      std::size_t& parameter_count, ExpressionBindings& bindings, bool aggregates,
                      bool inside_aggregate = false, std::size_t depth = 0) {
@@ -486,7 +509,7 @@ Type bind_expression(const sql::Expr& expression, const Table* table, std::span<
         if (!table) {
             fail("column references are not valid in VALUES");
         }
-        return column_type(table->columns[find_column(*table, node.name, &bindings)].type);
+        return column_type(table->columns[bind_column(*table, node, bindings.relation_name)].type);
     }
     if (node.kind == Kind::parameter) {
         if (node.parameter_index >= parameters.size()) {
@@ -497,6 +520,92 @@ Type bind_expression(const sql::Expr& expression, const Table* table, std::span<
     }
     if (node.kind == Kind::star) {
         fail("star is valid only in SELECT * or COUNT(*)");
+    }
+    if (node.kind == Kind::simple_case || node.kind == Kind::searched_case) {
+        const auto first_arm = static_cast<std::size_t>(node.kind == Kind::simple_case);
+        if (node.children.size() < first_arm + 3 || (node.children.size() - first_arm) % 2 != 1) {
+            fail("CASE requires at least one WHEN/THEN arm");
+        }
+        const auto bind_child = [&](const sql::Expr& child) {
+            return bind_expression(child, table, parameters, parameter_count, bindings, aggregates,
+                                   inside_aggregate, depth + 1);
+        };
+        auto comparison_type = first_arm != 0 ? bind_child(node.children.front()) : Type::null;
+        auto result_type = Type::null;
+        const auto bind_result = [&](const sql::Expr& result) {
+            const auto type = bind_child(result);
+            if (type == Type::null) {
+                return;
+            }
+            if (result_type != Type::null && result_type != type) {
+                fail("CASE results require a common scalar type");
+            }
+            result_type = type;
+        };
+        const auto fallback = node.children.size() - 1;
+        for (auto index = first_arm; index < fallback; index += 2) {
+            const auto condition = bind_child(node.children[index]);
+            if (first_arm != 0) {
+                bind_comparison_domain(comparison_type, condition);
+            } else if (!nullable_boolean(condition)) {
+                fail("searched CASE WHEN requires BOOLEAN");
+            }
+            bind_result(node.children[index + 1]);
+        }
+        bind_result(node.children.back());
+        return result_type;
+    }
+    if (node.kind == Kind::in_list) {
+        if (node.children.size() < 2) {
+            fail("IN requires a nonempty value list");
+        }
+        const auto bind_operand = [&](const sql::Expr& operand) {
+            return bind_expression(operand, table, parameters, parameter_count, bindings, aggregates,
+                                   inside_aggregate, depth + 1);
+        };
+        auto domain = bind_operand(node.children.front());
+        for (const auto& candidate : std::span{node.children}.subspan(1)) {
+            bind_comparison_domain(domain, bind_operand(candidate));
+        }
+        return Type::boolean;
+    }
+    if (node.kind == Kind::truth_test) {
+        if (node.children.size() != 1) {
+            fail("invalid truth test");
+        }
+        const auto operand = bind_expression(node.children[0], table, parameters, parameter_count, bindings,
+                                             aggregates, inside_aggregate, depth + 1);
+        if (!nullable_boolean(operand)) {
+            fail("truth test requires BOOLEAN");
+        }
+        return Type::boolean;
+    }
+    if (node.kind == Kind::between) {
+        if (node.children.size() != 3) {
+            fail("BETWEEN requires a value and two bounds");
+        }
+        std::array<Type, 3> types{};
+        for (std::size_t index = 0; index < types.size(); ++index) {
+            types[index] = bind_expression(node.children[index], table, parameters, parameter_count, bindings,
+                                           aggregates, inside_aggregate, depth + 1);
+        }
+        bind_comparison_operands(types[0], types[1]);
+        bind_comparison_operands(types[0], types[2]);
+        bind_comparison_operands(types[1], types[2]);
+        return Type::boolean;
+    }
+    if (node.kind == Kind::like) {
+        if (node.children.size() < 2 || node.children.size() > 3) {
+            fail("LIKE requires a subject and pattern and admits one ESCAPE operand");
+        }
+        for (const auto& child : node.children) {
+            const auto type = bind_expression(child, table, parameters, parameter_count, bindings, aggregates,
+                                              inside_aggregate, depth + 1);
+            if (type != Type::text && type != Type::null) {
+                fail("LIKE requires TEXT operands");
+            }
+        }
+        return Type::boolean;
     }
     if (node.kind == Kind::cast_decimal) {
         if (node.children.size() != 1 || !valid_decimal_type(node.decimal_precision, node.decimal_scale)) {
@@ -546,7 +655,8 @@ Type bind_expression(const sql::Expr& expression, const Table* table, std::span<
         if (!aggregates || inside_aggregate || node.children.size() != 1) {
             fail("aggregate is not valid in this expression");
         }
-        if (node.name != "sum" && node.name != "count") {
+        const bool extrema = node.name == "min" || node.name == "max";
+        if (node.name != "sum" && node.name != "count" && !extrema) {
             fail("unsupported function", ErrorCode::unsupported);
         }
         if (node.children[0]->kind == Kind::star) {
@@ -560,7 +670,7 @@ Type bind_expression(const sql::Expr& expression, const Table* table, std::span<
         if (node.name == "count") {
             return Type::integer;
         }
-        if (!nullable_numeric(type) && type != Type::decimal && !interval(type)) {
+        if (!extrema && !nullable_numeric(type) && type != Type::decimal && !interval(type)) {
             fail("SUM requires a numeric or interval expression");
         }
         return type;
@@ -614,13 +724,7 @@ Type bind_expression(const sql::Expr& expression, const Table* table, std::span<
         }
         return left == Type::real || right == Type::real ? Type::real : left == Type::null ? right : left;
     }
-    if ((left == Type::decimal || right == Type::decimal) &&
-        (!nullable_decimal(left) || !nullable_decimal(right))) {
-        fail("DECIMAL comparison requires two DECIMAL operands", ErrorCode::unsupported);
-    }
-    if (left != Type::null && right != Type::null && left != right && !(numeric(left) && numeric(right))) {
-        fail("comparison requires compatible operand types");
-    }
+    bind_comparison_operands(left, right);
     return Type::boolean;
 }
 
@@ -771,6 +875,309 @@ int compare_expression_operands(const Value& left, const Value& right, std::size
     return compare(left, right);
 }
 
+using LikeScalar = std::uint32_t;
+constexpr LikeScalar kLikeOne = 0x11'0000;
+constexpr LikeScalar kLikeMany = kLikeOne + 1;
+constexpr std::size_t kLikeWordBits = std::numeric_limits<std::uint64_t>::digits;
+static_assert(kMaxTextBytes <= std::numeric_limits<std::uint32_t>::max());
+
+void charge_like(std::size_t* work_budget, std::size_t units = 1) {
+    if (work_budget) {
+        consume_work(*work_budget, units);
+    }
+}
+
+LikeScalar take_like_scalar(std::string_view& text, std::size_t* work_budget) {
+    assert(!text.empty());
+    charge_like(work_budget);
+    const auto first = static_cast<unsigned char>(text.front());
+    if (first < 0x80) {
+        text.remove_prefix(1);
+        return first;
+    }
+    const std::size_t width = first < 0xe0 ? 2 : first < 0xf0 ? 3 : 4;
+    if (first < 0xc2 || first > 0xf4 || text.size() < width) {
+        fail("LIKE requires valid UTF-8");
+    }
+    auto scalar = static_cast<LikeScalar>(first & (0x7fU >> width));
+    for (std::size_t index = 1; index < width; ++index) {
+        charge_like(work_budget);
+        const auto continuation = static_cast<unsigned char>(text[index]);
+        if ((continuation & 0xc0U) != 0x80U) {
+            fail("LIKE requires valid UTF-8");
+        }
+        scalar = (scalar << 6) | (continuation & 0x3fU);
+    }
+    constexpr std::array<LikeScalar, 5> minimum{0, 0, 0x80, 0x800, 0x1'0000};
+    if (scalar < minimum[width] || (scalar >= 0xd800 && scalar <= 0xdfff) || scalar >= kLikeOne) {
+        fail("LIKE requires valid UTF-8");
+    }
+    text.remove_prefix(width);
+    return scalar;
+}
+
+std::vector<LikeScalar> parse_like_pattern(std::string_view pattern, std::optional<LikeScalar> escape,
+                                           std::size_t* work_budget) {
+    std::vector<LikeScalar> atoms;
+    while (!pattern.empty()) {
+        auto scalar = take_like_scalar(pattern, work_budget);
+        if (escape && scalar == *escape) {
+            if (pattern.empty()) {
+                fail("LIKE pattern ends with its escape character");
+            }
+            scalar = take_like_scalar(pattern, work_budget);
+            if (scalar != U'%' && scalar != U'_' && scalar != *escape) {
+                fail("LIKE escape must precede percent, underscore or itself");
+            }
+        } else if (scalar == U'%') {
+            if (!atoms.empty() && atoms.back() == kLikeMany) {
+                continue;
+            }
+            scalar = kLikeMany;
+        } else if (scalar == U'_') {
+            scalar = kLikeOne;
+        }
+        atoms.push_back(scalar);
+    }
+    return atoms;
+}
+
+bool like_atom_matches(LikeScalar atom, LikeScalar scalar) noexcept {
+    return atom == kLikeOne || atom == scalar;
+}
+
+bool like_prefix(std::span<const LikeScalar> prefix, std::string_view& subject, std::size_t* work_budget) {
+    for (const auto atom : prefix) {
+        if (subject.empty() || !like_atom_matches(atom, take_like_scalar(subject, work_budget))) {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool like_suffix(std::span<const LikeScalar> suffix, std::string_view& subject, std::size_t* work_budget) {
+    for (std::size_t end = suffix.size(); end != 0; --end) {
+        if (subject.empty()) {
+            return false;
+        }
+        // Subject validation established complete UTF-8 scalars, and prefix removal ends at a scalar.
+        auto start = subject.size() - 1;
+        while ((static_cast<unsigned char>(subject[start]) & 0xc0U) == 0x80U) {
+            --start;
+        }
+        auto character = subject.substr(start);
+        if (!like_atom_matches(suffix[end - 1], take_like_scalar(character, work_budget))) {
+            return false;
+        }
+        subject.remove_suffix(subject.size() - start);
+    }
+    return true;
+}
+
+std::size_t like_literal_transition(std::span<const LikeScalar> pattern,
+                                    std::span<const std::uint32_t> prefix, std::size_t matched,
+                                    LikeScalar scalar, std::size_t* work_budget) {
+    while (true) {
+        charge_like(work_budget);
+        if (pattern[matched] == scalar) {
+            return matched + 1;
+        }
+        if (matched == 0) {
+            return 0;
+        }
+        matched = prefix[matched - 1];
+    }
+}
+
+bool find_like_literal(std::span<const LikeScalar> pattern, std::string_view& subject,
+                       std::size_t* work_budget) {
+    charge_like(work_budget, pattern.size());
+    std::vector<std::uint32_t> prefix(pattern.size());
+    std::size_t matched = 0;
+    for (std::size_t index = 1; index < pattern.size(); ++index) {
+        matched = like_literal_transition(pattern, prefix, matched, pattern[index], work_budget);
+        prefix[index] = static_cast<std::uint32_t>(matched);
+    }
+    matched = 0;
+    while (!subject.empty()) {
+        matched = like_literal_transition(pattern, prefix, matched, take_like_scalar(subject, work_budget),
+                                          work_budget);
+        if (matched == pattern.size()) {
+            return true;
+        }
+    }
+    return false;
+}
+
+struct LikeLiteralMask {
+    LikeScalar scalar;
+    std::uint32_t word;
+    std::uint64_t bits;
+};
+
+std::uint64_t like_bit(std::size_t index) noexcept {
+    return std::uint64_t{1} << (index % kLikeWordBits);
+}
+
+bool find_like_mixed(std::span<const LikeScalar> pattern, std::string_view& subject,
+                     std::size_t* work_budget) {
+    const auto words = (pattern.size() - 1) / kLikeWordBits + 1;
+    charge_like(work_budget, pattern.size());
+    charge_like(work_budget, words * 2);
+    std::vector<std::uint64_t> wildcards(words);
+    std::vector<std::uint64_t> state(words);
+    std::vector<LikeLiteralMask> masks;
+    masks.reserve(pattern.size());
+    for (std::size_t index = 0; index < pattern.size(); ++index) {
+        const auto word = index / kLikeWordBits;
+        const auto scalar = pattern[index];
+        if (scalar == kLikeOne) {
+            wildcards[word] |= like_bit(index);
+        } else {
+            masks.push_back({scalar, static_cast<std::uint32_t>(word), like_bit(index)});
+        }
+    }
+    std::ranges::sort(masks, [&](const LikeLiteralMask& left, const LikeLiteralMask& right) {
+        charge_like(work_budget);
+        return left.scalar == right.scalar ? left.word < right.word : left.scalar < right.scalar;
+    });
+    charge_like(work_budget, masks.size());
+    std::size_t occupied = 0;
+    for (const auto mask : masks) {
+        if (occupied != 0 && masks[occupied - 1].scalar == mask.scalar &&
+            masks[occupied - 1].word == mask.word) {
+            masks[occupied - 1].bits |= mask.bits;
+        } else {
+            masks[occupied++] = mask;
+        }
+    }
+    masks.resize(occupied);
+    while (!subject.empty()) {
+        const auto scalar = take_like_scalar(subject, work_budget);
+        auto literal = std::lower_bound(masks.begin(), masks.end(), scalar,
+                                        [&](const LikeLiteralMask& mask, LikeScalar sought) {
+                                            charge_like(work_budget);
+                                            return mask.scalar < sought;
+                                        });
+        charge_like(work_budget, words);
+        std::uint64_t carry = 1;
+        for (std::size_t word = 0; word < words; ++word) {
+            auto accepted = wildcards[word];
+            if (literal != masks.end() && literal->scalar == scalar && literal->word == word) {
+                accepted |= literal->bits;
+                ++literal;
+            }
+            const auto prior = state[word];
+            state[word] = ((prior << 1) | carry) & accepted;
+            carry = prior >> (kLikeWordBits - 1);
+        }
+        if ((state.back() & like_bit(pattern.size() - 1)) != 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool find_like_island(std::span<const LikeScalar> island, std::string_view& subject,
+                      std::size_t* work_budget) {
+    assert(!island.empty());
+    if (island.size() > subject.size()) {
+        // UTF-8 requires at least one byte per scalar.
+        return false;
+    }
+    charge_like(work_budget, island.size());
+    const auto ones = static_cast<std::size_t>(std::ranges::count(island, kLikeOne));
+    if (ones == island.size()) {
+        return like_prefix(island, subject, work_budget);
+    }
+    if (ones == 0) {
+        return find_like_literal(island, subject, work_budget);
+    }
+    return find_like_mixed(island, subject, work_budget);
+}
+
+bool match_like(std::span<const LikeScalar> atoms, std::string_view subject, std::size_t* work_budget) {
+    if (atoms.empty()) {
+        return subject.empty();
+    }
+    charge_like(work_budget, atoms.size());
+    const auto first = std::ranges::find(atoms, kLikeMany);
+    if (!like_prefix(atoms.first(static_cast<std::size_t>(first - atoms.begin())), subject, work_budget)) {
+        return false;
+    }
+    if (first == atoms.end()) {
+        return subject.empty();
+    }
+    const auto last = std::find(atoms.rbegin(), atoms.rend(), kLikeMany).base();
+    if (!like_suffix({last, atoms.end()}, subject, work_budget)) {
+        return false;
+    }
+    auto start = first + 1;
+    while (start != last) {
+        const auto end = std::find(start, last, kLikeMany);
+        if (!find_like_island({start, end}, subject, work_budget)) {
+            return false;
+        }
+        start = end + 1;
+    }
+    return true;
+}
+
+Value evaluate_like(std::string_view operation, const Value& subject_value, const Value& pattern_value,
+                    const Value* escape_value, std::size_t* work_budget) {
+    const auto* subject = std::get_if<std::string>(&subject_value);
+    const auto* pattern = std::get_if<std::string>(&pattern_value);
+    const auto* escape_text = escape_value ? std::get_if<std::string>(escape_value) : nullptr;
+    if (!subject || !pattern || (escape_value && !escape_text)) {
+        return std::monostate{};
+    }
+    std::optional<LikeScalar> escape;
+    if (escape_text) {
+        std::string_view characters = *escape_text;
+        if (characters.empty()) {
+            fail("LIKE ESCAPE requires exactly one character");
+        }
+        escape = take_like_scalar(characters, work_budget);
+        if (!characters.empty()) {
+            fail("LIKE ESCAPE requires exactly one character");
+        }
+    }
+    const auto atoms = parse_like_pattern(*pattern, escape, work_budget);
+    std::string_view unchecked = *subject;
+    while (!unchecked.empty()) {
+        static_cast<void>(take_like_scalar(unchecked, work_budget));
+    }
+    return match_like(atoms, *subject, work_budget) != (operation == "not like");
+}
+
+Value evaluate_between(std::string_view operation, const Value& value, const Value& lower, const Value& upper,
+                       std::size_t* work_budget) {
+    if (std::holds_alternative<std::monostate>(value)) {
+        return std::monostate{};
+    }
+    const auto compare_bound = [&](const Value& bound) -> std::optional<int> {
+        if (std::holds_alternative<std::monostate>(bound)) {
+            return std::nullopt;
+        }
+        return compare_expression_operands(value, bound, work_budget);
+    };
+    const auto first = compare_bound(lower);
+    const auto last = compare_bound(upper);
+    const bool negated = operation.starts_with("not ");
+    const bool ordered_outside = (first && *first < 0) || (last && *last > 0);
+    if (operation.ends_with(" symmetric")) {
+        if (!first || !last) {
+            return std::monostate{};
+        }
+        const bool reversed_inside = *last >= 0 && *first <= 0;
+        return (!ordered_outside || reversed_inside) != negated;
+    }
+    if (ordered_outside) {
+        return negated;
+    }
+    return first && last ? Value{!negated} : Value{};
+}
+
 void consume_work(const Evaluation& context, std::size_t units = 1) {
     if (context.work_budget) {
         consume_work(*context.work_budget, units);
@@ -798,8 +1205,7 @@ const Value* borrow_leaf(const sql::Expression& node, const Evaluation& context,
         if (!context.rows || context.row == kNoRow || !context.table) {
             fail("column expression has no row context");
         }
-        return &context.rows->value(context.row, find_column(*context.table, node.name, context.bindings),
-                                    scratch);
+        return &context.rows->value(context.row, find_column(*context.table, node.name), scratch);
     }
     return nullptr;
 }
@@ -816,13 +1222,13 @@ const Value& evaluate_operand(const sql::Expr& expression, const Evaluation& con
     return temporary;
 }
 
-Value evaluate(const sql::Expr& expression, const Evaluation& context) {
-    const auto& node = checked_expression(expression, context, 0);
+Value evaluate(const sql::Expr& expression, const Evaluation& context, std::size_t depth = 0) {
+    const auto& node = checked_expression(expression, context, depth);
     Value scratch;
     if (const auto* leaf = borrow_leaf(node, context, scratch)) {
         return *leaf;
     }
-    return evaluate_node(node, context, 0);
+    return evaluate_node(node, context, depth);
 }
 
 template <typename Matches>
@@ -914,7 +1320,7 @@ std::int64_t count_direct_column(const sql::Expression& operand, const Evaluatio
     if (context.work_budget) {
         consume_work(*context.work_budget, context.group->count * kWorkPerRow);
     }
-    const auto column = find_column(*context.table, operand.name, context.bindings);
+    const auto column = find_column(*context.table, operand.name);
     if (!context.table->columns[column].nullable) {
         return static_cast<std::int64_t>(context.group->count);
     }
@@ -939,6 +1345,23 @@ std::int64_t count_direct_column(const sql::Expression& operand, const Evaluatio
 }
 
 constexpr std::size_t kSumWorkPerRow = 2;
+
+std::optional<Value> sum_complete_bigint_column(const BigintColumnBounds& bounds, std::size_t rows,
+                                                std::size_t* work_budget) {
+    static_assert(kMaxRows <= std::numeric_limits<std::size_t>::max() / kSumWorkPerRow);
+    static_assert(std::in_range<std::int64_t>(kMaxRows));
+    assert(rows != 0 && rows <= kMaxRows);
+    const auto count = static_cast<std::int64_t>(rows);
+    // Both extrema bound every ordered prefix, with NULLs contributing zero.
+    if (bounds.has_value && (bounds.minimum < std::numeric_limits<std::int64_t>::min() / count ||
+                             bounds.maximum > std::numeric_limits<std::int64_t>::max() / count)) {
+        return std::nullopt;
+    }
+    if (work_budget) {
+        consume_work(*work_budget, rows * kSumWorkPerRow);
+    }
+    return bounds.has_value ? Value{std::bit_cast<std::int64_t>(bounds.modular_sum)} : Value{};
+}
 
 template <std::size_t Stride>
     requires(Stride == 1 || Stride == 2)
@@ -988,8 +1411,53 @@ std::int64_t sum_bigint_blocks(const DeltaRows& delta, std::size_t row_count, st
     return total;
 }
 
+std::int64_t sum_packed_bigint_delta(const DeltaRows& delta, const GroupRows& group, std::size_t width,
+                                     std::size_t column, std::size_t* work_budget) {
+    if (group.members.empty()) {
+        if (width == 1) {
+            return sum_bigint_blocks<1>(delta, group.count, column, work_budget);
+        }
+        if (width == 2) {
+            return sum_bigint_blocks<2>(delta, group.count, column, work_budget);
+        }
+    }
+    std::int64_t total = 0;
+    for (std::size_t position = 0; position < group.count; ++position) {
+        // The aggregate visit and its bound column expression each charge one unit.
+        if (work_budget) {
+            consume_work(*work_budget, kSumWorkPerRow);
+        }
+        total = checked_add(total, delta.bigints_at(group.row(position))[column]);
+    }
+    return total;
+}
+
 Value evaluate_node(const sql::Expression& node, const Evaluation& context, std::size_t depth) {
     using Kind = sql::Expression::Kind;
+    if (node.kind == Kind::simple_case || node.kind == Kind::searched_case) {
+        Value operand_storage;
+        const auto* operand =
+            node.kind == Kind::simple_case
+                ? &evaluate_operand(node.children.front(), context, depth + 1, operand_storage)
+                : nullptr;
+        const auto fallback = node.children.size() - 1;
+        for (auto index = static_cast<std::size_t>(operand != nullptr); index < fallback; index += 2) {
+            Value condition_storage;
+            const auto& condition =
+                evaluate_operand(node.children[index], context, depth + 1, condition_storage);
+            if (std::holds_alternative<std::monostate>(condition)) {
+                continue;
+            }
+            const auto matched =
+                operand ? !std::holds_alternative<std::monostate>(*operand) &&
+                              compare_expression_operands(*operand, condition, context.work_budget) == 0
+                        : std::get<bool>(condition);
+            if (matched) {
+                return evaluate(node.children[index + 1], context, depth + 1);
+            }
+        }
+        return evaluate(node.children.back(), context, depth + 1);
+    }
     if (node.kind == Kind::call) {
         if (!context.group) {
             fail("aggregate has no group context");
@@ -1009,32 +1477,32 @@ Value evaluate_node(const sql::Expression& node, const Evaluation& context, std:
             return count_direct_column(operand, context);
         }
         if (node.name == "sum" && operand.kind == Kind::column && depth < kMaxExpressionDepth - 1 &&
-            context.group->count != 0 && context.rows && context.rows->base_size() == 0 &&
-            context.rows->delta && context.rows->delta->stores_bigints()) {
-            const auto column = find_column(*context.table, operand.name, context.bindings);
-            const auto& delta = *context.rows->delta;
+            context.group->count != 0 && context.rows) {
+            const auto& input = *context.rows;
             const auto& group = *context.group;
-            if (group.members.empty()) {
-                const auto width = context.table->columns.size();
-                if (width == 1) {
-                    return sum_bigint_blocks<1>(delta, group.count, column, context.work_budget);
+            const bool packed_delta = input.base_size() == 0 && input.delta && input.delta->stores_bigints();
+            const bool complete_base = input.base && !input.base->bigint_bounds.empty() &&
+                                       group.members.empty() && group.count == input.base_size() &&
+                                       input.delta_size() == 0;
+            if (packed_delta || complete_base) {
+                const auto column = find_column(*context.table, operand.name);
+                if (packed_delta) {
+                    return sum_packed_bigint_delta(*input.delta, group, context.table->columns.size(), column,
+                                                   context.work_budget);
                 }
-                if (width == 2) {
-                    return sum_bigint_blocks<2>(delta, group.count, column, context.work_budget);
+                if (context.table->columns[column].type == SqlType::bigint) {
+                    if (const auto total = sum_complete_bigint_column(input.base->bigint_bounds[column],
+                                                                      group.count, context.work_budget)) {
+                        return *total;
+                    }
                 }
             }
-            std::int64_t total = 0;
-            for (std::size_t position = 0; position < group.count; ++position) {
-                // The aggregate visit and its bound column expression each charge one unit.
-                if (context.work_budget) {
-                    consume_work(*context.work_budget, kSumWorkPerRow);
-                }
-                total = checked_add(total, delta.bigints_at(group.row(position))[column]);
-            }
-            return total;
         }
+        const bool minimum = node.name == "min";
+        const bool extrema = minimum || node.name == "max";
         std::int64_t count = 0;
         Value total;
+        const Value* extremum = nullptr;
         for (std::size_t position = 0; position < context.group->count; ++position) {
             consume_work(context);
             const auto row = context.group->row(position);
@@ -1043,6 +1511,23 @@ Value evaluate_node(const sql::Expression& node, const Evaluation& context, std:
             Value temporary;
             const auto& value = evaluate_operand(node.children[0], member, depth + 1, temporary);
             if (std::holds_alternative<std::monostate>(value)) {
+                continue;
+            }
+            if (extrema) {
+                if (extremum) {
+                    const auto order = compare_expression_operands(value, *extremum, context.work_budget);
+                    if (minimum ? order >= 0 : order <= 0) {
+                        continue;
+                    }
+                }
+                // Input cells, literals and parameters outlive this group. Keep computed or packed
+                // scratch values in the local owner before the temporary expires.
+                if (&value == &temporary) {
+                    total = std::move(temporary);
+                    extremum = &total;
+                } else {
+                    extremum = &value;
+                }
                 continue;
             }
             ++count;
@@ -1063,11 +1548,38 @@ Value evaluate_node(const sql::Expression& node, const Evaluation& context, std:
                 }
             }
         }
-        return node.name == "count" ? Value{count} : total;
+        if (node.name == "count") {
+            return count;
+        }
+        if (extremum && extremum != &total) {
+            return *extremum;
+        }
+        return total;
     }
     Value left_temporary;
     const auto& left = evaluate_operand(node.children[0], context, depth + 1, left_temporary);
+    if (node.kind == Kind::truth_test) {
+        return (left == node.literal) != (node.name == "is not");
+    }
     const bool left_null = std::holds_alternative<std::monostate>(left);
+    if (node.kind == Kind::in_list) {
+        bool matched = false;
+        bool unknown = left_null;
+        for (const auto& candidate : std::span{node.children}.subspan(1)) {
+            Value scratch;
+            const auto& value = evaluate_operand(candidate, context, depth + 1, scratch);
+            const bool candidate_null = std::holds_alternative<std::monostate>(value);
+            unknown |= candidate_null;
+            if (!left_null && !candidate_null) {
+                // Every source expression and its logical comparison retain their checked work.
+                matched |= compare_expression_operands(left, value, context.work_budget) == 0;
+            }
+        }
+        if (!matched && unknown) {
+            return std::monostate{};
+        }
+        return matched != (node.name == "not in");
+    }
     if (node.kind == Kind::cast_decimal) {
         return left_null ? Value{}
                          : checked_result(cast_decimal(left, node.decimal_precision, node.decimal_scale));
@@ -1123,6 +1635,18 @@ Value evaluate_node(const sql::Expression& node, const Evaluation& context, std:
     }
     Value right_temporary;
     const auto& right = evaluate_operand(node.children[1], context, depth + 1, right_temporary);
+    if (node.kind == Kind::between) {
+        Value upper_temporary;
+        const auto& upper = evaluate_operand(node.children[2], context, depth + 1, upper_temporary);
+        return evaluate_between(node.name, left, right, upper, context.work_budget);
+    }
+    if (node.kind == Kind::like) {
+        Value escape_temporary;
+        const Value* escape = node.children.size() == 3
+                                  ? &evaluate_operand(node.children[2], context, depth + 1, escape_temporary)
+                                  : nullptr;
+        return evaluate_like(node.name, left, right, escape, context.work_budget);
+    }
     const bool right_null = std::holds_alternative<std::monostate>(right);
     if (node.name == "and" || node.name == "or") {
         const bool conjunction = node.name == "and";
@@ -1134,6 +1658,12 @@ Value evaluate_node(const sql::Expression& node, const Evaluation& context, std:
             return std::monostate{};
         }
         return conjunction;
+    }
+    if (node.name == "is distinct from" || node.name == "is not distinct from") {
+        const bool distinct =
+            left_null != right_null ||
+            (!left_null && compare_expression_operands(left, right, context.work_budget) != 0);
+        return distinct == (node.name == "is distinct from");
     }
     if (left_null || right_null) {
         return std::monostate{};
@@ -1205,11 +1735,15 @@ Value evaluate_node(const sql::Expression& node, const Evaluation& context, std:
     return ordering >= 0;
 }
 
+enum class PredicateContext { where, having };
+
 void bind_predicate(const sql::Expr& predicate, const Table& table, std::span<const Value> parameters,
-                    std::size_t& parameter_count, ExpressionBindings& bindings) {
-    if (predicate &&
-        !nullable_boolean(bind_expression(predicate, &table, parameters, parameter_count, bindings, false))) {
-        fail("WHERE requires a BOOLEAN expression");
+                    std::size_t& parameter_count, ExpressionBindings& bindings,
+                    PredicateContext context = PredicateContext::where) {
+    const bool grouped = context == PredicateContext::having;
+    if (predicate && !nullable_boolean(bind_expression(predicate, &table, parameters, parameter_count,
+                                                       bindings, grouped))) {
+        fail(grouped ? "HAVING requires a BOOLEAN expression" : "WHERE requires a BOOLEAN expression");
     }
 }
 
@@ -1280,10 +1814,8 @@ std::optional<BigintMatch> bind_bigint_comparison(std::string_view operation, bo
 }
 
 // Ordinary predicate binding has already verified every operand and parameter.
-[[nodiscard]] std::optional<BoundBigintWhere> bind_bigint_where(const Table& table,
-                                                                const sql::Expr& predicate,
-                                                                std::span<const Value> parameters,
-                                                                const ExpressionBindings* bindings) {
+[[nodiscard]] std::optional<BoundBigintWhere>
+bind_bigint_where(const Table& table, const sql::Expr& predicate, std::span<const Value> parameters) {
     using Kind = sql::Expression::Kind;
     if (!predicate || predicate->kind != Kind::binary) {
         return std::nullopt;
@@ -1296,7 +1828,7 @@ std::optional<BigintMatch> bind_bigint_comparison(std::string_view operation, bo
     if (column.kind != Kind::column || (constant.kind != Kind::literal && constant.kind != Kind::parameter)) {
         return std::nullopt;
     }
-    const auto index = find_column(table, column.name, bindings);
+    const auto index = find_column(table, column.name);
     if (table.columns[index].type != SqlType::bigint) {
         return std::nullopt;
     }
@@ -1397,12 +1929,22 @@ std::size_t count_native_bigint_blocks(const DeltaRows& delta, WorkRange rows,
     return count;
 }
 
-using NativeBigintCount = std::size_t (*)(const DeltaRows&, WorkRange, const BoundBigintWhere&) noexcept;
+template <typename Compare>
+    requires std::predicate<Compare, std::int64_t, std::int64_t>
+std::size_t count_base_bigints(std::span<const Value> cells, std::int64_t key) noexcept {
+    constexpr Compare compare;
+    std::size_t count = 0;
+    for (const auto& cell : cells) {
+        if (const auto* integer = std::get_if<std::int64_t>(&cell)) {
+            count += compare(*integer, key);
+        }
+    }
+    return count;
+}
 
-NativeBigintCount select_native_bigint_count(std::size_t width, BigintMatch match) noexcept {
-    const auto select = [width]<typename Compare>(Compare) -> NativeBigintCount {
-        return width == 1 ? count_native_bigint_blocks<1, Compare> : count_native_bigint_blocks<2, Compare>;
-    };
+template <typename Select>
+    requires std::invocable<Select&, std::equal_to<>>
+auto select_native_bigint_count(BigintMatch match, Select select) noexcept {
     switch (match) {
     case BigintMatch::equal:
         return select(std::equal_to<>{});
@@ -1419,17 +1961,56 @@ NativeBigintCount select_native_bigint_count(std::size_t width, BigintMatch matc
     case BigintMatch::present:
     case BigintMatch::is_null:
     case BigintMatch::never:
-        return nullptr;
+        return decltype(select(std::equal_to<>{})){nullptr};
     }
     std::unreachable();
 }
 
+bool includes_base(const BigintColumnBounds& bounds, const BoundBigintWhere& where) noexcept {
+    switch (where.match) {
+    case BigintMatch::present:
+        return !bounds.has_null;
+    case BigintMatch::is_null:
+        return !bounds.has_value;
+    case BigintMatch::never:
+        return false;
+    default: {
+        // NULL never satisfies either signed comparison, so the complement alone
+        // proves full coverage only when every base cell is a present BIGINT.
+        constexpr unsigned orders = kLessOrder | kEqualOrder | kGreaterOrder;
+        const auto inverse = static_cast<BigintMatch>(orders ^ std::to_underlying(where.match));
+        return !bounds.has_null && excludes_base(bounds, {where.column, inverse, where.key});
+    }
+    }
+}
+
 std::size_t count_filtered_bigints(const InputRows& input, std::size_t width, const BoundBigintWhere& where,
                                    WorkRange rows, DatabaseState* workers) {
-    if (rows.end - rows.begin >= DeltaRows::kRowsPerBlock && width <= 2 && !input.base && input.delta &&
-        input.delta->stores_bigints()) {
-        const auto size = rows.end - rows.begin;
-        if (const auto count = select_native_bigint_count(width, where.match)) {
+    const auto size = rows.end - rows.begin;
+    if (size == 0 || where.match == BigintMatch::never) {
+        return 0;
+    }
+    if (input.base && input.delta_size() == 0) {
+        if (!input.base->bigint_bounds.empty() &&
+            includes_base(input.base->bigint_bounds[where.column], where)) {
+            return size;
+        }
+        if (size >= DeltaRows::kRowsPerBlock) {
+            const auto select = []<typename Compare>(Compare) { return count_base_bigints<Compare>; };
+            if (const auto count = select_native_bigint_count(where.match, select)) {
+                const auto cells = std::span(input.base->columns[where.column]).subspan(rows.begin, size);
+                return reduce_select_count(workers, size, [&](WorkRange range) noexcept {
+                    return count(cells.subspan(range.begin, range.end - range.begin), where.key);
+                });
+            }
+        }
+    } else if (size >= DeltaRows::kRowsPerBlock && width <= 2 && !input.base && input.delta &&
+               input.delta->stores_bigints()) {
+        const auto select = [width]<typename Compare>(Compare) {
+            return width == 1 ? count_native_bigint_blocks<1, Compare>
+                              : count_native_bigint_blocks<2, Compare>;
+        };
+        if (const auto count = select_native_bigint_count(where.match, select)) {
             return reduce_select_count(workers, size, [&](WorkRange range) noexcept {
                 return count(*input.delta, {rows.begin + range.begin, rows.begin + range.end}, where);
             });
@@ -1480,8 +2061,15 @@ void validate_rows(const Table& table, const InputRows& rows) {
             primary_key = index;
         }
     }
-    std::unordered_set<Value> keys;
+    if (primary_key && rows.delta && rows.delta->stores_bigints()) {
+        fail("invalid native BIGINT primary-key layout", ErrorCode::corruption);
+    }
+
     Value scratch;
+    auto key_at = [&](std::size_t row) -> const Value& { return rows.value(row, *primary_key, scratch); };
+    BoundedBorrowedKeys<> keys;
+    const Value* previous_key = nullptr;
+    bool indexed = false;
     for (std::size_t row = 0; row < *row_count; ++row) {
         const auto row_width =
             row < base_rows ? rows.base->columns.size() : rows.delta_row_width(row - base_rows);
@@ -1491,7 +2079,26 @@ void validate_rows(const Table& table, const InputRows& rows) {
         for (std::size_t index = 0; index < width; ++index) {
             validate_column_value(rows.value(row, index, scratch), table.columns[index]);
         }
-        if (primary_key && !keys.insert(rows.value(row, *primary_key, scratch)).second) {
+        if (!primary_key) {
+            continue;
+        }
+        const auto& key = key_at(row);
+        if (!indexed) {
+            const auto order = previous_key ? *previous_key <=> key : std::partial_ordering::less;
+            if (order < 0) {
+                previous_key = std::addressof(key);
+                continue;
+            }
+            if (order == 0) {
+                fail("duplicate PRIMARY KEY", ErrorCode::constraint);
+            }
+            keys.start(row + 1);
+            for (std::size_t prior = 0; prior < row; ++prior) {
+                static_cast<void>(keys.insert(key_at(prior)));
+            }
+            indexed = true;
+        }
+        if (!keys.insert(key)) {
             fail("duplicate PRIMARY KEY", ErrorCode::constraint);
         }
     }
@@ -1504,15 +2111,16 @@ bool contains_aggregate(const sql::Expr& expression) {
     return std::ranges::any_of(expression->children, contains_aggregate);
 }
 
-void grouped_columns(const sql::Expr& expression, const std::set<std::string>& group_by) {
+void grouped_columns(const sql::Expr& expression, const std::set<std::string>& group_by,
+                     const char* diagnostic) {
     if (expression->kind == sql::Expression::Kind::call) {
         return;
     }
     if (expression->kind == sql::Expression::Kind::column && !group_by.contains(expression->name)) {
-        fail("non-aggregate projection must reference only GROUP BY columns");
+        fail(diagnostic);
     }
     for (const auto& child : expression->children) {
-        grouped_columns(child, group_by);
+        grouped_columns(child, group_by, diagnostic);
     }
 }
 
@@ -1551,8 +2159,15 @@ struct BoundSortKey {
     bool nulls_first;
 };
 
+struct SelectProjection {
+    const sql::Expr* expression = nullptr;
+    std::size_t column = 0;
+};
+
 std::vector<BoundSortKey> bind_sort_keys(std::span<const sql::SortKey> keys,
-                                         std::span<const std::string_view> projected_names) {
+                                         std::span<const std::string_view> projected_names,
+                                         std::span<const SelectProjection> projections, const Table& table,
+                                         std::string_view relation) {
     if (keys.size() > kMaxColumns) {
         fail("ORDER BY key count exceeds limit", ErrorCode::limit);
     }
@@ -1560,9 +2175,27 @@ std::vector<BoundSortKey> bind_sort_keys(std::span<const sql::SortKey> keys,
     constexpr std::size_t kMinIndexedKeys = 32;
     const auto bind = [&]<std::invocable<std::string_view> Lookup>(Lookup lookup) {
         std::vector<BoundSortKey> bound;
+        std::vector<std::size_t> source_ordinals;
         bound.reserve(keys.size());
         for (const auto& key : keys) {
-            const auto [index, ambiguous] = lookup(key.name);
+            const auto [index, ambiguous] = [&]() -> std::pair<std::size_t, bool> {
+                if (key.qualifier.empty()) {
+                    return lookup(key.name);
+                }
+                validate_qualifier(key.qualifier, relation);
+                const auto column = find_column(table, key.name);
+                if (source_ordinals.empty()) {
+                    source_ordinals.assign(table.columns.size(), projected_names.size());
+                    for (std::size_t ordinal = 0; ordinal < projections.size(); ++ordinal) {
+                        const auto& projection = projections[ordinal];
+                        if (!projection.expression &&
+                            source_ordinals[projection.column] == projected_names.size()) {
+                            source_ordinals[projection.column] = ordinal;
+                        }
+                    }
+                }
+                return {source_ordinals[column], false};
+            }();
             if (index == projected_names.size()) {
                 fail("ORDER BY key is not a projected column name or alias: " + key.name);
             }
@@ -1600,6 +2233,38 @@ void charge_key_comparison(std::size_t& work_budget, const std::string* left, co
     const auto text_units = left && right ? text_comparison_units(*left, *right) : 0;
     consume_work(work_budget, 1 + text_units);
 }
+
+struct DistinctRowOrder {
+    using is_transparent = void;
+    const std::vector<Row>& rows;
+    std::size_t& work_budget;
+
+    bool operator()(const Row& left, const Row& right) const {
+        for (std::size_t column = 0; column < left.values.size(); ++column) {
+            const auto& lhs = left.values[column];
+            const auto& rhs = right.values[column];
+            charge_key_comparison(work_budget, std::get_if<std::string>(&lhs),
+                                  std::get_if<std::string>(&rhs));
+            const auto order = compare(lhs, rhs);
+            if (order != 0) {
+                return order < 0;
+            }
+        }
+        return false;
+    }
+
+    bool operator()(std::size_t left, std::size_t right) const {
+        return (*this)(rows[left], rows[right]);
+    }
+
+    bool operator()(std::size_t left, const Row& right) const {
+        return (*this)(rows[left], right);
+    }
+
+    bool operator()(const Row& left, std::size_t right) const {
+        return (*this)(left, rows[right]);
+    }
+};
 
 bool ordered_before(const Row& left_row, const Row& right_row, std::span<const BoundSortKey> keys,
                     std::size_t& work_budget) {
@@ -1729,11 +2394,6 @@ try_paged_point(const PagedSelectSource& source, const Table& table, std::int64_
                                  key);
 }
 
-struct SelectProjection {
-    const sql::Expr* expression = nullptr;
-    std::size_t column = 0;
-};
-
 constexpr auto kDateCellBytes = kCatalogValueTagBytes + sizeof(std::int32_t);
 constexpr auto kDecimalCellBytes = kCatalogBigintCellBytes + 1;
 
@@ -1845,7 +2505,10 @@ MemoryPrimaryKeyProbe probe_nullable_memory_primary_key(const Table& table, cons
 }
 
 std::optional<std::size_t> ordered_bigint_primary_column(const Table& table, bool published_file) noexcept {
-    if (table.base || table.delta.stores_bigints() || table.delta.size() > kMaxRows) {
+    if (table.base) {
+        return table.delta.empty() ? table.base->ordered_bigint_primary : std::nullopt;
+    }
+    if (table.delta.stores_bigints() || table.delta.size() > kMaxRows) {
         return std::nullopt;
     }
     if (has_ordered_memory_primary_key(table)) {
@@ -1863,28 +2526,32 @@ std::optional<std::size_t> ordered_bigint_primary_column(const Table& table, boo
 
 std::size_t ordered_bigint_bound(const Table& table, std::size_t column, std::int64_t key,
                                  bool upper_bound = false) noexcept {
-    const auto rows = table.delta.view();
-    if (rows.empty()) {
-        return 0;
-    }
-    const auto key_at = [column](std::span<const Value> row) { return std::get<std::int64_t>(row[column]); };
-    const auto first = key_at(rows.front());
-    const auto last = key_at(rows.back());
-    if (key < first) {
-        return 0;
-    }
-    if (key > last) {
-        return table.delta.size();
-    }
-    const auto distance = [](std::int64_t left, std::int64_t right) {
-        return static_cast<std::uint64_t>(right) - static_cast<std::uint64_t>(left);
+    const auto bound = [&](auto rows, auto key_at) {
+        if (rows.empty()) {
+            return std::size_t{0};
+        }
+        const auto first = key_at(rows.front());
+        const auto last = key_at(rows.back());
+        if (key < first) {
+            return std::size_t{0};
+        }
+        if (key > last) {
+            return rows.size();
+        }
+        if (bigint_key_distance(first, last) == rows.size() - 1) {
+            return static_cast<std::size_t>(bigint_key_distance(first, key)) +
+                   static_cast<std::size_t>(upper_bound);
+        }
+        const auto end = upper_bound ? std::ranges::upper_bound(rows, key, {}, key_at)
+                                     : std::ranges::lower_bound(rows, key, {}, key_at);
+        return static_cast<std::size_t>(end - rows.begin());
     };
-    if (distance(first, last) == table.delta.size() - 1) {
-        return static_cast<std::size_t>(distance(first, key)) + static_cast<std::size_t>(upper_bound);
+    if (table.base) {
+        return bound(std::span<const Value>{table.base->columns[column]},
+                     [](const Value& value) { return std::get<std::int64_t>(value); });
     }
-    const auto end = upper_bound ? std::ranges::upper_bound(rows, key, {}, key_at)
-                                 : std::ranges::lower_bound(rows, key, {}, key_at);
-    return static_cast<std::size_t>(end - rows.begin());
+    return bound(table.delta.view(),
+                 [column](std::span<const Value> row) { return std::get<std::int64_t>(row[column]); });
 }
 
 const sql::Expression* direct_count_operand(const sql::Expr& projection) noexcept {
@@ -1919,7 +2586,7 @@ ordered_primary_window(const Table& table, bool published_file, const BoundBigin
     if (!suffix && where.match != BigintMatch::less && where.match != BigintMatch::at_most) {
         return std::nullopt;
     }
-    const auto rows = table.delta.size();
+    const auto rows = table.base ? table.base->row_count : table.delta.size();
     const bool upper = where.match == BigintMatch::greater || where.match == BigintMatch::at_most;
     const auto bound = ordered_bigint_bound(table, where.column, where.key, upper);
     const WorkRange candidates = suffix ? WorkRange{bound, rows} : WorkRange{0, bound};
@@ -1955,15 +2622,14 @@ QueryResult select(const sql::Select& statement, const Table& table, std::span<c
                    std::optional<PagedSelectSource> paged = std::nullopt,
                    DatabaseState* scan_workers = nullptr, bool published_file = false) {
     using Kind = sql::Expression::Kind;
+    const std::string_view relation = statement.table_alias.empty() ? statement.table : statement.table_alias;
     std::size_t projection_count = 0;
     bool oversized = false;
-    bool has_explicit_projection = false;
     for (std::size_t index = 0; index < statement.projections.size(); ++index) {
         const bool star = statement.projections[index]->kind == Kind::star;
         if (star && !statement.aliases[index].empty()) {
             fail("SELECT * cannot have an alias");
         }
-        has_explicit_projection = has_explicit_projection || !star;
         const auto width = star ? table.columns.size() : 1;
         if (width <= kMaxColumns - projection_count) {
             projection_count += width;
@@ -1976,16 +2642,9 @@ QueryResult select(const sql::Select& statement, const Table& table, std::span<c
     }
 
     std::size_t work_budget = kStatementWorkBudget;
-    // The retained table and statement own the names through all synchronous evaluation.
-    // Keep previously admitted narrow queries on their existing lookup/allocation path.
     ExpressionBindings expression_bindings;
+    expression_bindings.relation_name = relation;
     const auto* bindings = &expression_bindings;
-    if (table.columns.size() > 256 &&
-        (has_explicit_projection || statement.where || !statement.group_by.empty())) {
-        for (std::size_t column = 0; column < table.columns.size(); ++column) {
-            expression_bindings.columns.emplace(table.columns[column].name, column);
-        }
-    }
 
     QueryResult result;
     std::vector<SelectProjection> projections;
@@ -1999,6 +2658,9 @@ QueryResult select(const sql::Select& statement, const Table& table, std::span<c
     for (std::size_t index = 0; index < statement.projections.size(); ++index) {
         const auto& expression = statement.projections[index];
         if (expression->kind == Kind::star) {
+            if (expression->qualifier) {
+                validate_qualifier(*expression->qualifier, relation);
+            }
             for (std::size_t column = 0; column < table.columns.size(); ++column) {
                 const auto& name = table.columns[column].name;
                 projections.push_back({nullptr, column});
@@ -2023,7 +2685,7 @@ QueryResult select(const sql::Select& statement, const Table& table, std::span<c
         }
         const auto& expression = *projection.expression;
         if (expression->kind == Kind::column) {
-            projection.column = find_column(table, expression->name, bindings);
+            projection.column = bind_column(table, *expression, relation);
             static_cast<void>(column_type(table.columns[projection.column].type));
             projection.expression = nullptr;
         } else {
@@ -2032,25 +2694,41 @@ QueryResult select(const sql::Select& statement, const Table& table, std::span<c
         }
     }
     bind_predicate(statement.where, table, parameters, parameter_count, expression_bindings);
-    const bool aggregates = std::ranges::any_of(statement.projections, contains_aggregate);
+    const bool group_query =
+        statement.having || std::ranges::any_of(statement.projections, contains_aggregate);
     std::set<std::string> group_columns;
     std::vector<std::size_t> group_indices;
-    for (const auto& column : statement.group_by) {
-        group_indices.push_back(find_column(table, column, bindings));
+    const auto& group_qualifiers = statement.group_by_qualifiers;
+    if (!group_qualifiers.empty() && group_qualifiers.size() != statement.group_by.size()) {
+        fail("invalid GROUP BY qualifier count");
+    }
+    for (std::size_t index = 0; index < statement.group_by.size(); ++index) {
+        const auto& column = statement.group_by[index];
+        if (!group_qualifiers.empty()) {
+            validate_qualifier(group_qualifiers[index], relation);
+        }
+        group_indices.push_back(find_column(table, column));
         if (!group_columns.insert(column).second) {
             fail("duplicate GROUP BY column");
         }
     }
-    if (aggregates || !group_indices.empty()) {
+    if (group_query || !group_indices.empty()) {
         for (const auto& projection : projections) {
+            constexpr auto* diagnostic = "non-aggregate projection must reference only GROUP BY columns";
             if (projection.expression) {
-                grouped_columns(*projection.expression, group_columns);
+                grouped_columns(*projection.expression, group_columns, diagnostic);
             } else if (!group_columns.contains(table.columns[projection.column].name)) {
-                fail("non-aggregate projection must reference only GROUP BY columns");
+                fail(diagnostic);
             }
         }
     }
-    const auto sort_keys = bind_sort_keys(statement.order_by, projected_names);
+    if (statement.having) {
+        bind_predicate(statement.having, table, parameters, parameter_count, expression_bindings,
+                       PredicateContext::having);
+        grouped_columns(statement.having, group_columns,
+                        "non-aggregate HAVING expression must reference only GROUP BY columns");
+    }
+    const auto sort_keys = bind_sort_keys(statement.order_by, projected_names, projections, table, relation);
     auto offset = statement.offset
                       ? bind_row_count(statement.offset, parameters, parameter_count, expression_bindings)
                       : 0;
@@ -2061,21 +2739,22 @@ QueryResult select(const sql::Select& statement, const Table& table, std::span<c
     if (remaining == std::uint64_t{0}) {
         return result;
     }
-    const bool ordinary_rows = !aggregates && group_indices.empty();
-    const auto* count_operand = statement.where && group_indices.empty() && projections.size() == 1
-                                    ? direct_count_operand(statement.projections.front())
-                                    : nullptr;
+    const bool ordinary_rows = !group_query && group_indices.empty();
+    const auto* count_operand =
+        statement.where && !statement.having && group_indices.empty() && projections.size() == 1
+            ? direct_count_operand(statement.projections.front())
+            : nullptr;
     const bool filtered_star = count_operand && count_operand->kind == Kind::star;
     const bool filtered_count =
-        filtered_star ||
-        (count_operand && !table.columns[find_column(table, count_operand->name, bindings)].nullable);
-    const bool direct_counts = scan_workers && aggregates && !statement.where && group_indices.empty() &&
+        filtered_star || (count_operand && !table.columns[find_column(table, count_operand->name)].nullable);
+    const bool direct_counts = scan_workers && group_query && !statement.where && !statement.having &&
+                               group_indices.empty() &&
                                std::ranges::all_of(statement.projections, direct_count_operand);
     const bool materialize = materialization_workers && !direct_counts;
     const bool has_bounds = table.base && !table.base->bigint_bounds.empty();
     const auto bigint_where =
         (ordinary_rows && statement.where) || filtered_count || (!materialize && has_bounds)
-            ? bind_bigint_where(table, statement.where, parameters, bindings)
+            ? bind_bigint_where(table, statement.where, parameters)
             : std::nullopt;
     const bool materialize_input = materialize && !(scan_workers && filtered_star && bigint_where);
     std::vector<Row> materialized;
@@ -2094,8 +2773,8 @@ QueryResult select(const sql::Select& statement, const Table& table, std::span<c
     if (!row_count) {
         throw ExecutionFailure{row_count.error()};
     }
-    if (scan_workers && scan_workers->max_workers > 1 && !materialization_workers && ordinary_rows &&
-        streaming && !statement.where && offset < *row_count) {
+    if (!statement.distinct && scan_workers && scan_workers->max_workers > 1 && !materialization_workers &&
+        ordinary_rows && streaming && !statement.where && offset < *row_count) {
         // The comparison bounds conversion by the admitted table extent.
         const auto start = static_cast<std::size_t>(offset);
         const auto available = *row_count - start;
@@ -2114,31 +2793,51 @@ QueryResult select(const sql::Select& statement, const Table& table, std::span<c
         first_row = input.base_size();
         consume_bigint_predicate_work(work_budget, first_row, *bigint_where);
     }
+    // The witness addresses the original column cells. A pruned base already paid its predicate work.
+    const bool read_ordered_base = table.base && !materialize_input && first_row == 0;
     MemoryPrimaryKeyProbe key_point;
-    if (statement.where && ((ordinary_rows && streaming) || filtered_count)) {
+    if (statement.where &&
+        ((ordinary_rows && streaming && (!statement.distinct || offset == 0)) || filtered_count)) {
         if (table.memory_primary_key) {
             if (const auto* key = memory_point_key(table, statement.where, parameters)) {
                 key_point = probe_nullable_memory_primary_key(table, *key);
             }
-        } else if (published_file && bigint_where && bigint_where->match == BigintMatch::equal &&
+        } else if (((published_file && !table.base) || read_ordered_base) && bigint_where &&
+                   bigint_where->match == BigintMatch::equal &&
                    ordered_bigint_primary_column(table, published_file) == bigint_where->column) {
             const auto ordinal = ordered_bigint_bound(table, bigint_where->column, bigint_where->key);
             key_point.admitted = true;
-            if (ordinal < *row_count &&
-                std::get<std::int64_t>(table.delta[ordinal][bigint_where->column]) == bigint_where->key) {
-                key_point.row = ordinal;
+            if (ordinal < *row_count) {
+                Value scratch;
+                if (std::get<std::int64_t>(input.value(ordinal, bigint_where->column, scratch)) ==
+                    bigint_where->key) {
+                    key_point.row = ordinal;
+                }
             }
         }
     }
     std::size_t result_bytes = 0;
-    auto append = [&](const Evaluation& evaluation) {
-        if (streaming && offset != 0) {
-            --offset;
-            return;
-        }
+    using DistinctIndex = std::set<std::size_t, DistinctRowOrder>;
+    std::optional<DistinctIndex> distinct_rows;
+    const DistinctRowOrder distinct_order{result.rows, work_budget};
+    if (statement.distinct) {
+        distinct_rows.emplace(distinct_order);
+    }
+    const auto check_result_shape = [&] {
         if (result.rows.size() >= kMaxRows || result.rows.size() >= kMaxCells / projections.size()) {
             fail("query result exceeds row or cell limit", ErrorCode::limit);
         }
+    };
+    auto append = [&](const Evaluation& evaluation) {
+        if (!distinct_rows && streaming && offset != 0) {
+            --offset;
+            return;
+        }
+        if (!distinct_rows) {
+            check_result_shape();
+        }
+        const auto candidate_budget = distinct_rows ? kMaxSnapshotBytes : kMaxSnapshotBytes - result_bytes;
+        std::size_t row_bytes = 0;
         Row row;
         row.values.reserve(projections.size());
         for (const auto& projection : projections) {
@@ -2151,19 +2850,41 @@ QueryResult select(const sql::Select& statement, const Table& table, std::span<c
                 return evaluation.rows->value(evaluation.row, projection.column, scratch);
             }();
             const auto bytes = result_cell_bytes(value);
-            if (bytes > kMaxSnapshotBytes - result_bytes) {
+            if (bytes > candidate_budget - row_bytes) {
                 fail("query result exceeds 64 MiB limit", ErrorCode::limit);
             }
-            result_bytes += bytes;
+            row_bytes += bytes;
             row.values.push_back(std::move(value));
         }
+        DistinctIndex::const_iterator hint;
+        if (distinct_rows) {
+            hint = distinct_rows->lower_bound(row);
+            if (hint != distinct_rows->end() && !distinct_order(row, *hint)) {
+                return;
+            }
+            check_result_shape();
+            if (row_bytes > kMaxSnapshotBytes - result_bytes) {
+                fail("query result exceeds 64 MiB limit", ErrorCode::limit);
+            }
+        }
+        result_bytes += row_bytes;
         result.rows.push_back(std::move(row));
-        if (streaming && remaining) {
+        if (distinct_rows) {
+            distinct_rows->emplace_hint(hint, result.rows.size() - 1);
+        }
+        if (streaming && remaining && (!distinct_rows || result.rows.size() > offset)) {
             --*remaining;
         }
     };
+    const auto append_group = [&](const GroupRows& group, std::size_t row) {
+        const Evaluation evaluation{&table, &input, parameters, &group, &work_budget, row, bindings};
+        if (selected(statement.having, evaluation)) {
+            append(evaluation);
+        }
+    };
     if (ordinary_rows) {
-        if (bigint_where && remaining && !streaming) {
+        if (!statement.distinct && bigint_where && remaining && !streaming &&
+            (!table.base || read_ordered_base)) {
             if (const auto window = ordered_primary_window(table, published_file, *bigint_where, projections,
                                                            sort_keys, offset, *remaining, work_budget)) {
                 consume_bigint_predicate_work(work_budget, *row_count, *bigint_where);
@@ -2176,7 +2897,7 @@ QueryResult select(const sql::Select& statement, const Table& table, std::span<c
                 return result;
             }
         }
-        if (offset != 0 && streaming && !statement.where) {
+        if (!statement.distinct && offset != 0 && streaming && !statement.where) {
             // These rows would be discarded before any cell access or logical work.
             first_row = offset < *row_count ? static_cast<std::size_t>(offset) : *row_count;
             offset = 0;
@@ -2281,8 +3002,7 @@ QueryResult select(const sql::Select& statement, const Table& table, std::span<c
         append(Evaluation{&table, &input, parameters, &group, &work_budget, kNoRow, bindings});
     } else if (group_indices.empty() && !statement.where) {
         const GroupRows group{{}, *row_count, direct_counts ? scan_workers : nullptr};
-        append(Evaluation{&table, &input, parameters, &group, &work_budget, *row_count == 0 ? kNoRow : 0,
-                          bindings});
+        append_group(group, *row_count == 0 ? kNoRow : 0);
     } else {
         const auto key_less = [&](std::size_t left, std::size_t right) {
             Value first_scratch;
@@ -2312,15 +3032,18 @@ QueryResult select(const sql::Select& statement, const Table& table, std::span<c
         }
         for (const auto& [key, members] : groups) {
             const GroupRows group{members, members.size(), scan_workers};
-            append(Evaluation{&table, &input, parameters, &group, &work_budget,
-                              members.empty() ? kNoRow : members.front(), bindings});
+            append_group(group, members.empty() ? kNoRow : members.front());
             if (remaining == std::uint64_t{0}) {
                 break;
             }
         }
     }
+    distinct_rows.reset();
     if (!streaming) {
         order_and_slice(result.rows, sort_keys, offset, remaining, work_budget);
+    } else if (statement.distinct && offset != 0) {
+        const auto skip = offset < result.rows.size() ? static_cast<std::size_t>(offset) : result.rows.size();
+        result.rows.erase(result.rows.begin(), result.rows.begin() + static_cast<std::ptrdiff_t>(skip));
     }
     return result;
 }
@@ -2626,8 +3349,8 @@ prepare_fixed_point(const Table& table, const sql::Update& statement, std::span<
     }
     const auto* key = std::get_if<std::int64_t>(point_key_expression(*right, parameters));
     const auto& assignment = statement.assignments.front();
-    const auto column = std::ranges::find(table.columns, assignment.column, &Column::name);
-    if (!key || column == table.columns.end() || column->primary_key) {
+    const auto column_index = table.columns.find_ordinal(assignment.column);
+    if (!key || !column_index || table.columns[*column_index].primary_key) {
         return std::nullopt;
     }
 
@@ -2640,7 +3363,6 @@ prepare_fixed_point(const Table& table, const sql::Update& statement, std::span<
         return std::nullopt;
     }
     const auto ordinal = static_cast<std::size_t>(match - rows.begin());
-    const auto column_index = static_cast<std::size_t>(column - table.columns.begin());
     const auto row_offset = core::checked_multiply(ordinal, layout->stride);
     if (!row_offset) {
         return std::nullopt;
@@ -2652,7 +3374,7 @@ prepare_fixed_point(const Table& table, const sql::Update& statement, std::span<
     static_assert(kMaxColumns <= (std::numeric_limits<std::size_t>::max() - kCatalogValueTagBytes) /
                                      kCatalogBigintCellBytes);
     const auto offset =
-        core::checked_add(*row_begin, column_index * kCatalogBigintCellBytes + kCatalogValueTagBytes);
+        core::checked_add(*row_begin, *column_index * kCatalogBigintCellBytes + kCatalogValueTagBytes);
     if (!offset || *offset > kMaxSnapshotBytes - kCatalogBigintBytes) {
         return std::nullopt;
     }
@@ -2671,13 +3393,13 @@ prepare_fixed_point(const Table& table, const sql::Update& statement, std::span<
         consume_work(work_budget, kComparisonPredicateWork * (ordinal + 1));
         const InputRows input{nullptr, table.delta};
         const Evaluation context{&table, &input, parameters, nullptr, &work_budget, ordinal, &bindings};
-        const auto updated = coerce(evaluate(assignment.value, context), *column);
+        const auto updated = coerce(evaluate(assignment.value, context), table.columns[*column_index]);
         consume_work(work_budget, kComparisonPredicateWork * (table.delta.size() - ordinal - 1));
         if (parameter_count != parameters.size()) {
             fail("SQL parameter count mismatch");
         }
-        return FixedPointMutation{ordinal, column_index, *offset,
-                                  std::get<std::int64_t>((*match)[column_index]),
+        return FixedPointMutation{ordinal, *column_index, *offset,
+                                  std::get<std::int64_t>((*match)[*column_index]),
                                   std::get<std::int64_t>(updated)};
     } catch (const ExecutionFailure& failure) {
         return std::unexpected(failure.error);

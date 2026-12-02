@@ -334,6 +334,56 @@
       ]
     },
     {
+      "path": "common/select-expressions.slt",
+      "sha256": "2a6eb43c44ab3bbf272b32db0231011be3d3b0845e90ee0147d72e8e021b42aa",
+      "bytes": 2856,
+      "records": 18,
+      "queries": 16,
+      "case_ids": [
+        "select-expressions-schema",
+        "select-expressions-data",
+        "select-expressions-min-max",
+        "select-expressions-min-max-groups",
+        "select-expressions-min-max-empty",
+        "select-expressions-having-groups",
+        "select-expressions-having-filtered-global",
+        "select-expressions-having-empty-global",
+        "select-expressions-having-unknown",
+        "select-expressions-distinct-tuples",
+        "select-expressions-all-duplicates",
+        "select-expressions-distinct-groups",
+        "select-expressions-between-null",
+        "select-expressions-between-boolean-precedence",
+        "select-expressions-distinct-from-null",
+        "select-expressions-distinct-from-filter",
+        "select-expressions-truth-values",
+        "select-expressions-truth-value-filter"
+      ]
+    },
+    {
+      "path": "common/conditional-relations.slt",
+      "sha256": "76984638dad05fe8fab2e9dbc047dc01c45a3b7e3ac57a9a648d3e15a67bc193",
+      "bytes": 2794,
+      "records": 14,
+      "queries": 12,
+      "case_ids": [
+        "conditional-relations-schema",
+        "conditional-relations-data",
+        "conditional-relations-searched-case",
+        "conditional-relations-simple-case",
+        "conditional-relations-unselected-branch",
+        "conditional-relations-in-null",
+        "conditional-relations-in-expressions",
+        "conditional-relations-like-null",
+        "conditional-relations-like-escape",
+        "conditional-relations-like-null-escape",
+        "conditional-relations-base-name",
+        "conditional-relations-qualified-star",
+        "conditional-relations-quoted-alias",
+        "conditional-relations-composed"
+      ]
+    },
+    {
       "path": "glifistore/contracts.slt",
       "sha256": "14784030ec97b331d79932534cfd5ef1bc04ef9cce283edc586fe9cc98fca72b",
       "bytes": 2941,
@@ -465,7 +515,7 @@
     },
     {
       "category": "Unimplemented SQL features",
-      "reason": "Join/subquery/compound queries, DISTINCT, INSERT SELECT, indexes, CASE, scalar functions including IFNULL/COALESCE/MIN/MAX, bitwise/modulo/BETWEEN/LIKE and trigger/view syntax remain outside the common corpus."
+      "reason": "Join/subquery/compound queries, INSERT SELECT, indexes, aggregate set quantifiers, scalar functions including IFNULL/COALESCE and multiargument MIN/MAX, bitwise/modulo and trigger/view syntax remain outside the common corpus."
     },
     {
       "category": "Intentional dialect differences",

@@ -23,11 +23,13 @@ struct ParseFailure {
     Error error;
 };
 
-constexpr std::array<std::string_view, 32> kContextualKeywords{
-    "offset",  "rows",  "fetch",   "first",  "next",      "only",    "order",    "asc",
-    "desc",    "nulls", "last",    "date",   "timestamp", "without", "time",     "zone",
-    "decimal", "dec",   "numeric", "cast",   "precision", "with",    "interval", "year",
-    "month",   "day",   "hour",    "minute", "second",    "to",      "round",    "at"};
+constexpr auto kContextualKeywords = std::to_array<std::string_view>(
+    {"offset",  "rows",    "fetch",      "first",     "next",     "only", "order",    "asc",     "desc",
+     "nulls",   "last",    "date",       "timestamp", "without",  "time", "zone",     "decimal", "dec",
+     "numeric", "cast",    "precision",  "with",      "interval", "year", "month",    "day",     "hour",
+     "minute",  "second",  "to",         "round",     "at",       "all",  "distinct", "having",  "min",
+     "max",     "between", "asymmetric", "symmetric", "unknown",  "case", "when",     "then",    "else",
+     "end",     "in",      "like",       "escape"});
 constexpr auto kKeywordLengthsByInitial = [] {
     std::array<std::uint32_t, 128> masks{};
     for (const auto word : generated::reserved_keywords) {
@@ -59,10 +61,21 @@ struct ParsedExpression {
     std::size_t height = 1;
 };
 
+struct ScopedName {
+    std::string name;
+    std::string qualifier;
+};
+
 struct InfixOperation {
     std::string_view name;
     int power = 0;
 };
+
+constexpr int kTruthTestPower = 3;
+constexpr int kComparisonPower = 4;
+constexpr int kAdditivePower = 5;
+constexpr int kMultiplicativePower = 6;
+constexpr int kUnaryPower = 7;
 
 constexpr char ascii_lower(char character) noexcept {
     return character >= 'A' && character <= 'Z' ? static_cast<char>(character - 'A' + 'a') : character;
@@ -177,8 +190,7 @@ class Parser {
         throw ParseFailure{Error{code, std::move(message), current().offset}};
     }
 
-    bool matches(std::string_view text) const {
-        const auto& token = current();
+    static bool matches(const Token& token, std::string_view text) {
         if (token.kind == TokenKind::quoted_identifier || token.text.size() != text.size()) {
             return false;
         }
@@ -188,6 +200,10 @@ class Parser {
                           static_cast<unsigned char>(text[index]);
         }
         return difference == 0;
+    }
+
+    bool matches(std::string_view text) const {
+        return matches(current(), text);
     }
 
     bool take(std::string_view text) {
@@ -223,6 +239,26 @@ class Parser {
         }
         ++cursor_;
         return name;
+    }
+
+    ScopedName scoped_name() {
+        auto name = identifier();
+        if (take(".")) {
+            return {identifier(), std::move(name)};
+        }
+        return {std::move(name), {}};
+    }
+
+    ParsedExpression column_prefix() {
+        if (!select_columns_) {
+            return {node(Expression::Kind::column, identifier())};
+        }
+        auto name = scoped_name();
+        auto column = node(Expression::Kind::column, std::move(name.name));
+        if (!name.qualifier.empty()) {
+            column->qualifier = std::make_shared<const std::string>(std::move(name.qualifier));
+        }
+        return {std::move(column)};
     }
 
     bool take_decimal_type_name() {
@@ -623,11 +659,59 @@ class Parser {
         return result;
     }
 
+    bool distinct_projection() {
+        const bool distinct = matches("distinct");
+        if (!distinct && !matches("all")) {
+            return false;
+        }
+        ++cursor_;
+        const bool explicit_column = matches("from") || matches("as") || matches(",") || matches(".") ||
+                                     (infix().power > 0 && !matches("+") && !matches("-") && !matches("*"));
+        bool multiplication = false;
+        if (take("*")) {
+            multiplication = !matches("from") && !matches("as") && !matches(",");
+            --cursor_;
+        }
+        if (explicit_column || multiplication) {
+            --cursor_;
+            return false;
+        }
+        return distinct;
+    }
+
+    bool qualified_star_ahead() const {
+        return (current().kind == TokenKind::identifier || current().kind == TokenKind::quoted_identifier) &&
+               matches(tokens_[cursor_ + 1], ".") && matches(tokens_[cursor_ + 2], "*");
+    }
+
+    bool implicit_table_alias() const {
+        if (current().kind == TokenKind::quoted_identifier) {
+            return true;
+        }
+        if (current().kind != TokenKind::identifier) {
+            return false;
+        }
+        constexpr std::array<std::string_view, 19> clause_starts{
+            "where",     "group",  "having", "order",       "offset", "fetch",   "join",
+            "inner",     "left",   "right",  "full",        "cross",  "natural", "union",
+            "intersect", "except", "window", "tablesample", "limit"};
+        return std::ranges::none_of(clause_starts, [&](std::string_view word) { return matches(word); });
+    }
+
     Select select() {
         Select result;
+        select_columns_ = true;
+        result.distinct = distinct_projection();
         do {
             if (take("*")) {
                 result.projections.push_back(node(Expression::Kind::star));
+            } else if (qualified_star_ahead()) {
+                auto qualifier = identifier();
+                expect(".");
+                expect("*");
+                auto star = node(Expression::Kind::star);
+                star->qualifier = std::make_shared<const std::string>(std::move(qualifier));
+                result.projections.push_back(std::move(star));
             } else {
                 result.projections.push_back(expression());
             }
@@ -635,20 +719,35 @@ class Parser {
         } while (take(","));
         expect("from");
         result.table = identifier();
+        if (take("as") || implicit_table_alias()) {
+            result.table_alias = identifier();
+        }
         if (take("where")) {
             result.where = expression();
         }
         if (take("group")) {
             expect("by");
             do {
-                result.group_by.push_back(identifier());
+                auto column = scoped_name();
+                if (!column.qualifier.empty() && result.group_by_qualifiers.empty()) {
+                    result.group_by_qualifiers.resize(result.group_by.size());
+                }
+                if (!result.group_by_qualifiers.empty() || !column.qualifier.empty()) {
+                    result.group_by_qualifiers.push_back(std::move(column.qualifier));
+                }
+                result.group_by.push_back(std::move(column.name));
             } while (take(","));
+        }
+        if (take("having")) {
+            result.having = expression();
         }
         if (take("order")) {
             expect("by");
             do {
+                auto column = scoped_name();
                 SortKey key;
-                key.name = identifier();
+                key.name = std::move(column.name);
+                key.qualifier = std::move(column.qualifier);
                 key.descending = take("desc");
                 if (!key.descending) {
                     take("asc");
@@ -749,10 +848,36 @@ class Parser {
                 return {"and", 2};
             }
             if (matches("is")) {
-                return {"is", 3};
+                const auto& next = tokens_[cursor_ + 1];
+                const auto& target = matches(next, "not") ? tokens_[cursor_ + 2] : next;
+                if (matches(target, "true") || matches(target, "false") || matches(target, "unknown")) {
+                    return {"truth test", kTruthTestPower};
+                }
+                return {"is", kComparisonPower};
             }
             if (matches("at")) {
-                return {"at", 6};
+                return {"at", kUnaryPower};
+            }
+            if (matches("between")) {
+                return {"between", kComparisonPower};
+            }
+            if (matches("in")) {
+                return {"in", kComparisonPower};
+            }
+            if (matches("like")) {
+                return {"like", kComparisonPower};
+            }
+            if (matches("not")) {
+                const auto& next = tokens_[cursor_ + 1];
+                if (matches(next, "between")) {
+                    return {"not between", kComparisonPower};
+                }
+                if (matches(next, "in")) {
+                    return {"not in", kComparisonPower};
+                }
+                if (matches(next, "like")) {
+                    return {"not like", kComparisonPower};
+                }
             }
             return {};
         }
@@ -762,13 +887,13 @@ class Parser {
         const auto operation = token.text;
         if (operation == "=" || operation == "!=" || operation == "<>" || operation == "<" ||
             operation == "<=" || operation == ">" || operation == ">=") {
-            return {operation, 3};
+            return {operation, kComparisonPower};
         }
         if (operation == "+" || operation == "-") {
-            return {operation, 4};
+            return {operation, kAdditivePower};
         }
         if (operation == "*" || operation == "/") {
-            return {operation, 5};
+            return {operation, kMultiplicativePower};
         }
         return {};
     }
@@ -788,6 +913,80 @@ class Parser {
 
     Expr expression() {
         return expression(1).tree;
+    }
+
+    ParsedExpression truth_test(ParsedExpression operand) {
+        auto test = node(Expression::Kind::truth_test, take("not") ? "is not" : "is");
+        if (take("true")) {
+            test->literal = true;
+        } else if (take("false")) {
+            test->literal = false;
+        } else {
+            expect("unknown");
+        }
+        if (infix().power >= kTruthTestPower) {
+            fail("a truth test result requires parentheses before another predicate");
+        }
+        return with_child(std::move(test), std::move(operand));
+    }
+
+    ParsedExpression in_list_expression(ParsedExpression value, InfixOperation operation) {
+        if (operation.name == "not in") {
+            expect("in");
+        }
+        expect("(");
+        auto predicate = node(Expression::Kind::in_list, std::string{operation.name});
+        auto height = parent_height(value.height);
+        predicate->children.push_back(std::move(value.tree));
+        do {
+            auto candidate = expression(1);
+            height = std::max(height, parent_height(candidate.height));
+            predicate->children.push_back(std::move(candidate.tree));
+        } while (take(","));
+        expect(")");
+        return {std::move(predicate), height};
+    }
+
+    ParsedExpression between_expression(ParsedExpression value, InfixOperation operation) {
+        const bool negated = operation.name == "not between";
+        if (negated) {
+            expect("between");
+        }
+        const bool symmetric = take("symmetric");
+        if (!symmetric) {
+            static_cast<void>(take("asymmetric"));
+        }
+        auto range = node(Expression::Kind::between, std::string{operation.name});
+        if (symmetric) {
+            range->name += " symmetric";
+        }
+        auto lower = expression(operation.power + 1);
+        expect("and");
+        auto upper = expression(operation.power + 1);
+        const auto height = parent_height(std::max({value.height, lower.height, upper.height}));
+        range->children.reserve(3);
+        range->children.push_back(std::move(value.tree));
+        range->children.push_back(std::move(lower.tree));
+        range->children.push_back(std::move(upper.tree));
+        return {std::move(range), height};
+    }
+
+    ParsedExpression like_expression(ParsedExpression subject, InfixOperation operation) {
+        if (operation.name == "not like") {
+            expect("like");
+        }
+        auto predicate = node(Expression::Kind::like, std::string{operation.name});
+        auto pattern = expression(operation.power + 1);
+        auto height = std::max(subject.height, pattern.height);
+        predicate->children.reserve(3);
+        predicate->children.push_back(std::move(subject.tree));
+        predicate->children.push_back(std::move(pattern.tree));
+        if (take("escape")) {
+            auto escape = expression(operation.power + 1);
+            height = std::max(height, escape.height);
+            predicate->children.push_back(std::move(escape.tree));
+        }
+        return {std::move(predicate), parent_height(height)};
     }
 
     ParsedExpression expression(int minimum_power) {
@@ -812,14 +1011,36 @@ class Parser {
                 left = with_child(std::move(converted), std::move(left));
                 continue;
             }
+            if (operation.name == "in" || operation.name == "not in") {
+                left = in_list_expression(std::move(left), operation);
+                continue;
+            }
+            if (operation.name == "between" || operation.name == "not between") {
+                left = between_expression(std::move(left), operation);
+                continue;
+            }
+            if (operation.name == "like" || operation.name == "not like") {
+                left = like_expression(std::move(left), operation);
+                continue;
+            }
+            if (operation.name == "truth test") {
+                left = truth_test(std::move(left));
+                continue;
+            }
             auto combined = node(Expression::Kind::binary, std::string{operation.name});
             ParsedExpression right;
             if (operation.name == "is") {
                 if (take("not")) {
                     combined->name = "is not";
                 }
-                expect("null");
-                right.tree = node(Expression::Kind::literal);
+                if (take("distinct")) {
+                    expect("from");
+                    combined->name += " distinct from";
+                    right = expression(operation.power + 1);
+                } else {
+                    expect("null");
+                    right.tree = node(Expression::Kind::literal);
+                }
             } else {
                 right = expression(operation.power + 1);
             }
@@ -891,7 +1112,7 @@ class Parser {
                 [[fallthrough]];
             }
             case '+':
-                return unary_prefix(symbol, 6);
+                return unary_prefix(symbol, kUnaryPower);
             default:
                 break;
             }
@@ -909,10 +1130,58 @@ class Parser {
         return call;
     }
 
+    bool case_expression_ahead(const Token& next) const {
+        if (next.kind == TokenKind::symbol) {
+            return next.text == "(" || next.text == "?" || next.text == "+" || next.text == "-";
+        }
+        if (next.kind != TokenKind::identifier) {
+            return next.kind != TokenKind::end;
+        }
+        if (matches(next, "not")) {
+            const auto& predicate = tokens_[cursor_ + 2];
+            return !matches(predicate, "between") && !matches(predicate, "in") && !matches(predicate, "like");
+        }
+        constexpr std::array<std::string_view, 18> delimiters{
+            "as",   "from", "where", "group", "having", "order", "offset",  "fetch", "then",
+            "else", "end",  "and",   "or",    "is",     "at",    "between", "in",    "like"};
+        return std::ranges::none_of(delimiters, [&](std::string_view word) { return matches(next, word); });
+    }
+
+    ParsedExpression case_expression() {
+        expect("case");
+        const bool searched = matches("when");
+        auto result = node(searched ? Expression::Kind::searched_case : Expression::Kind::simple_case);
+        std::size_t longest_child = 0;
+        const auto append_expression = [&] {
+            auto child = expression(1);
+            longest_child = std::max(longest_child, child.height);
+            result->children.push_back(std::move(child.tree));
+        };
+        if (!searched) {
+            append_expression();
+        }
+        expect("when");
+        do {
+            append_expression();
+            expect("then");
+            append_expression();
+        } while (take("when"));
+        if (take("else")) {
+            append_expression();
+        } else {
+            result->children.push_back(node(Expression::Kind::literal));
+        }
+        expect("end");
+        return {std::move(result), parent_height(longest_child)};
+    }
+
     ParsedExpression word_prefix() {
         const auto& next = tokens_[cursor_ + 1];
         switch (ascii_lower(current().text.front())) {
         case 'c':
+            if (matches("case") && case_expression_ahead(next)) {
+                return case_expression();
+            }
             if (next.kind == TokenKind::symbol && next.text == "(" && matches("cast")) {
                 return cast_decimal();
             }
@@ -943,12 +1212,22 @@ class Parser {
                 return interval_literal();
             }
             break;
+        case 'm':
+            if (next.kind == TokenKind::symbol && next.text == "(") {
+                if (matches("min")) {
+                    return aggregate_prefix("min");
+                }
+                if (matches("max")) {
+                    return aggregate_prefix("max");
+                }
+            }
+            break;
         case 'n':
             if (take("null")) {
                 return {node(Expression::Kind::literal)};
             }
             if (matches("not")) {
-                return unary_prefix("not", 3);
+                return unary_prefix("not", kTruthTestPower);
             }
             break;
         case 'r':
@@ -964,7 +1243,7 @@ class Parser {
         default:
             break;
         }
-        return {node(Expression::Kind::column, identifier())};
+        return column_prefix();
     }
 
     ParsedExpression prefix() {
@@ -980,7 +1259,7 @@ class Parser {
         case TokenKind::identifier:
             return word_prefix();
         case TokenKind::quoted_identifier:
-            return {node(Expression::Kind::column, identifier())};
+            return column_prefix();
         case TokenKind::symbol:
             return symbol_prefix();
         case TokenKind::end:
@@ -994,6 +1273,7 @@ class Parser {
     std::size_t parameter_count_ = 0;
     std::size_t node_count_ = 0;
     std::size_t expression_depth_ = 0;
+    bool select_columns_ = false;
 };
 } // namespace
 

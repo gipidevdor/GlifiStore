@@ -1,7 +1,8 @@
 #include "glifistore/storage/buffer_pool.hpp"
 
+#include "storage/buffer/resident_pages.hpp"
+
 #include <algorithm>
-#include <bit>
 #include <cassert>
 #include <cstdint>
 #include <limits>
@@ -13,21 +14,7 @@
 namespace glifistore::storage {
 namespace detail {
 
-using FrameOrdinal = std::uint16_t;
-constexpr FrameOrdinal kNoFrame = std::numeric_limits<FrameOrdinal>::max();
-constexpr FrameOrdinal kLinearFrame = kNoFrame - 1;
 constexpr std::size_t kLinearFrames = 8;
-constexpr std::size_t kFramePayloadBudget = 64U * 1024U * 1024U;
-static_assert(kFramePayloadBudget / 4096 < kLinearFrame);
-
-struct BufferFrame {
-    PageId id = 0;
-    std::vector<std::byte> payload;
-    std::uint64_t last_use = 0;
-    std::uint64_t pins = 0;
-    bool dirty = false;
-    FrameOrdinal candidate = kLinearFrame;
-};
 
 struct BufferPoolState {
     std::shared_ptr<PageFile> file;
@@ -37,65 +24,31 @@ struct BufferPoolState {
     std::uint64_t clock = 0;
     PageId max_pages = 0;
     bool poisoned = false;
-    unsigned directory_shift = 0;
-    std::vector<FrameOrdinal> resident;
+    bool has_index = false;
+    ResidentPages resident;
     std::vector<FrameOrdinal> candidates;
 
     void initialize_index() {
         if (frames.size() <= kLinearFrames) {
             return;
         }
-        // The admitted capacity fits a 16-bit frame ordinal and twice it is representable.
-        const auto slots = std::bit_ceil(2 * frames.size());
-        resident.assign(slots, kNoFrame);
-        directory_shift =
-            static_cast<unsigned>(std::numeric_limits<PageId>::digits - std::countr_zero(slots));
+        resident.initialize(frames.size(), max_pages);
         candidates.resize(frames.size());
         for (std::size_t index = 0; index < frames.size(); ++index) {
             const auto ordinal = static_cast<FrameOrdinal>(index);
             candidates[index] = ordinal;
             frames[index].candidate = ordinal;
         }
+        has_index = true;
     }
 
     [[nodiscard]] bool indexed() const noexcept {
-        return directory_shift != 0;
-    }
-
-    [[nodiscard]] std::size_t home(PageId id) const noexcept {
-        // Unsigned multiplication deliberately mixes modulo the PageId width.
-        constexpr PageId kDirectoryMix = 0x9e3779b97f4a7c15ULL;
-        return static_cast<std::size_t>((id * kDirectoryMix) >> directory_shift);
-    }
-
-    [[nodiscard]] std::size_t find_slot(PageId id) const noexcept {
-        const auto mask = resident.size() - 1;
-        for (auto slot = home(id);; slot = (slot + 1) & mask) {
-            const auto ordinal = resident[slot];
-            if (ordinal == kNoFrame || frames[ordinal].id == id) {
-                return slot;
-            }
-        }
-    }
-
-    void erase_resident(PageId id) noexcept {
-        auto hole = find_slot(id);
-        assert(resident[hole] != kNoFrame);
-        const auto mask = resident.size() - 1;
-        for (auto slot = (hole + 1) & mask; resident[slot] != kNoFrame; slot = (slot + 1) & mask) {
-            const auto start = home(frames[resident[slot]].id);
-            // Move an entry only if probing from its home would have reached the hole first.
-            if (((hole - start) & mask) < ((slot - start) & mask)) {
-                resident[hole] = resident[slot];
-                hole = slot;
-            }
-        }
-        resident[hole] = kNoFrame;
+        return has_index;
     }
 
     [[nodiscard]] FrameOrdinal lookup(PageId id) const noexcept {
         if (indexed()) {
-            return resident[find_slot(id)];
+            return resident.lookup(id, frames);
         }
         for (std::size_t index = 0; index < frames.size(); ++index) {
             if (frames[index].id == id) {
@@ -313,18 +266,21 @@ BufferPool::BufferPool(ConstructionToken, std::shared_ptr<detail::BufferPoolStat
             return std::unexpected(std::move(written.error()));
         }
     }
-    if (state->indexed()) {
+    const bool indexed = state->indexed();
+    if (indexed) {
         if (frame.id != 0) {
-            state->erase_resident(frame.id);
+            state->resident.erase(frame.id, selected);
         }
         state->remove_candidate(selected);
-        state->resident[state->find_slot(id)] = static_cast<detail::FrameOrdinal>(selected);
     }
     frame.payload.swap(state->staging);
     frame.id = id;
     frame.pins = 1;
     frame.last_use = ++state->clock;
     frame.dirty = false;
+    if (indexed) {
+        state->resident.install(id, selected, state->frames);
+    }
     return PagePin{state_, selected};
 }
 
@@ -361,7 +317,7 @@ BufferPool::BufferPool(ConstructionToken, std::shared_ptr<detail::BufferPoolStat
     if (auto healthy = available(*state_); !healthy) {
         return healthy;
     }
-    if (id == 0) {
+    if (id == 0 || id > state_->max_pages) {
         return {};
     }
     const auto selected = state_->lookup(id);
@@ -373,7 +329,7 @@ BufferPool::BufferPool(ConstructionToken, std::shared_ptr<detail::BufferPoolStat
         return std::unexpected(failure(ErrorCode::busy, "cannot invalidate a pinned page"));
     }
     if (state_->indexed()) {
-        state_->erase_resident(id);
+        state_->resident.erase(id, selected);
     }
     frame.id = 0;
     frame.dirty = false;

@@ -27,14 +27,14 @@ query text. The reopen case measures a newly opened handle after a
 completed checked file workload, with the system cache warm. Its total
 is the median of the per-sample totals. The reference path completes
 the original explicit WAL checkpoint for file seeding and mutations.
-[Paired results](oltp-paired.jsonl) [Statistics](oltp-summary.csv)
+[Paired results](https://github.com/gipidevdor/GlifiStore/blob/8313d2e3eea3cd78dfa2559aefedeeca3f20eb91/engineering/evidence/native-oltp-reads-local-2026-12-02/oltp-paired.jsonl) [Statistics](https://github.com/gipidevdor/GlifiStore/blob/8313d2e3eea3cd78dfa2559aefedeeca3f20eb91/engineering/evidence/native-oltp-reads-local-2026-12-02/oltp-summary.csv)
 
 The point path uses key order that was checked for the published file
 catalog. The isolated file hit at 100,000 rows went from 502.83 to
 1.247 µs before close. Sparse, nullable, unordered, small, memory and
 previously pinned or privately edited owners are covered by the probes
 or engine tests. The faster file read indexes the resident checked rows.
-[Point results](point/point-paired.csv) [Point reproduction](point/reproduction.txt)
+[Point results](https://github.com/gipidevdor/GlifiStore/blob/8313d2e3eea3cd78dfa2559aefedeeca3f20eb91/engineering/evidence/native-oltp-reads-local-2026-12-02/point/point-paired.csv) [Point reproduction](point/reproduction.txt)
 
 The range path selects only the requested window from the sorted key
 sequence. On the qualified native library it charges the exact ordinary
@@ -50,7 +50,7 @@ payloads byte for byte and validates every decoded cell. The matched
 and from 1.524 to 1.042 ms with the key second. The dual-owner peak
 RSS median increases by 32 KiB. File open uses the existing checked
 persistence protocol.
-[Codec results](storage/value-delta-paired.csv)
+[Codec results](https://github.com/gipidevdor/GlifiStore/blob/8313d2e3eea3cd78dfa2559aefedeeca3f20eb91/engineering/evidence/native-oltp-reads-local-2026-12-02/storage/value-delta-paired.csv)
 [Codec reproduction](storage/reproduction.txt)
 
 ## Isolated repeated syntax and INSERT
@@ -66,8 +66,8 @@ check the exact rows and aggregates. The 100,000-row memory INSERT
 using repeated 128-row batches measures 17.570 to 0.843 ms end to end.
 The reference with statement reuse measures 10.197 ms in the candidate
 processes. This test times an entire transaction after schema setup.
-[Cache results](cache/syntax-paired.jsonl)
-[Statistics](cache/syntax-summary.csv)
+[Cache results](https://github.com/gipidevdor/GlifiStore/blob/8313d2e3eea3cd78dfa2559aefedeeca3f20eb91/engineering/evidence/native-oltp-reads-local-2026-12-02/cache/syntax-paired.jsonl)
+[Statistics](https://github.com/gipidevdor/GlifiStore/blob/8313d2e3eea3cd78dfa2559aefedeeca3f20eb91/engineering/evidence/native-oltp-reads-local-2026-12-02/cache/syntax-summary.csv)
 [Cache reproduction](cache/reproduction.txt)
 
 ## Verification

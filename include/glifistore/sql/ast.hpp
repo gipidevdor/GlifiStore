@@ -22,7 +22,13 @@ struct Expression {
         star,
         cast_decimal,
         round_decimal,
-        at_time_zone
+        at_time_zone,
+        between,
+        in_list,
+        truth_test,
+        searched_case,
+        simple_case,
+        like
     };
     Kind kind = Kind::literal;
     Value literal;
@@ -31,6 +37,7 @@ struct Expression {
     std::vector<std::shared_ptr<Expression>> children;
     std::uint8_t decimal_precision = 0;
     std::uint8_t decimal_scale = 0;
+    std::shared_ptr<const std::string> qualifier{};
 };
 
 using Expr = std::shared_ptr<Expression>;
@@ -51,6 +58,7 @@ struct SortKey {
     std::string name;
     bool descending = false;
     bool nulls_first = false;
+    std::string qualifier{};
 };
 
 struct Select {
@@ -62,6 +70,10 @@ struct Select {
     std::vector<SortKey> order_by{};
     Expr offset{};
     Expr fetch{};
+    bool distinct = false;
+    Expr having{};
+    std::string table_alias{};
+    std::vector<std::string> group_by_qualifiers{};
 };
 
 struct Assignment {

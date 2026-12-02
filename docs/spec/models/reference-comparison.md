@@ -210,4 +210,4 @@ data rather than combining their times.
 
 The supplementary probes and their exact-output checks are locally
 exercised on the declared host and input sizes.
-[Retained native campaign](../../../engineering/evidence/native-reference-complete-local-2026-12-01/README.md)
+[Historical native comparison, December 2026](https://github.com/gipidevdor/GlifiStore/blob/8313d2e3eea3cd78dfa2559aefedeeca3f20eb91/engineering/evidence/native-reference-complete-local-2026-12-01/README.md)

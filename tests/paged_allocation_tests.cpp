@@ -14,6 +14,7 @@
 #include <string>
 #include <string_view>
 #include <utility>
+#include <vector>
 
 namespace {
 
@@ -209,6 +210,64 @@ void private_reclamation() {
            ErrorCode::limit, "a nonempty reclamation cannot wrap the final committed generation");
 }
 
+void interleaved_reclamation() {
+    constexpr paged::Anchor anchor{9, 3005, kIdentity, {3005, 9}};
+    constexpr paged::RootSet root{9, 3005, {3002, 8}, {3003, 8}, {3004, 9}, {4, 8}, 2};
+    constexpr std::size_t count = 512;
+    constexpr std::size_t budget = 11;
+    std::array<paged::ReusableRange, count> reusable{};
+    std::array<paged::RetiredPage, count> retirement{};
+    std::array<paged::ReusableRange, count> expected_reusable{};
+    std::vector<paged::RetiredPage> expected_retirement;
+    std::vector<paged::PageRef> drained;
+    std::size_t released = 0;
+    for (std::size_t index = 0; index < count; ++index) {
+        const auto first = 20 + 4 * index;
+        const auto retired = index % 2 == 0 ? 7U : 9U;
+        reusable[index] = {first, first + 1};
+        retirement[index] = {{first + 2, 3}, retired};
+        if (index % 3 == 2) {
+            drained.push_back(retirement[index].ref);
+            if (retired <= 8 && released < budget) {
+                ++released;
+                expected_reusable[index] = {first, first + 2};
+                continue;
+            }
+        }
+        expected_reusable[index] = reusable[index];
+        expected_retirement.push_back(retirement[index]);
+    }
+
+    const auto plan =
+        take(paged::plan_reclamation(anchor, root, reusable, retirement, {8, {}, {}}, drained, budget));
+    require(plan.generation == 10 && plan.reclaimed == budget &&
+                std::ranges::equal(plan.reusable, expected_reusable) &&
+                std::ranges::equal(plan.retirement, expected_retirement),
+            "interleaved ordered ranges and sparse witnesses produce the exact bounded successor");
+
+    auto invalid_witness = drained;
+    ++invalid_witness.back().birth;
+    const auto bad_drain =
+        paged::plan_reclamation(anchor, root, reusable, retirement, {8, {}, {}}, invalid_witness, 1);
+    require(!bad_drain && bad_drain.error().code == ErrorCode::invalid_argument &&
+                bad_drain.error().message == "invalid paged retirement drain witness",
+            "the first wrong incarnation remains visible after the release budget fills");
+
+    auto overlapping = retirement;
+    overlapping.back().ref.id = reusable.back().last;
+    const auto bad_retirement = paged::plan_allocation(anchor, root, reusable, overlapping, 1, {3005, 1});
+    require(!bad_retirement && bad_retirement.error().code == ErrorCode::invalid_argument &&
+                bad_retirement.error().message == "invalid paged allocation partition",
+            "a late retirement cannot overlap an available range endpoint");
+    auto credit_overlap = root;
+    credit_overlap.credits[1] = reusable.back().first;
+    const auto bad_credit =
+        paged::plan_allocation(anchor, credit_overlap, reusable, retirement, 1, {3005, 1});
+    require(!bad_credit && bad_credit.error().code == ErrorCode::invalid_argument &&
+                bad_credit.error().message == "invalid paged allocation partition",
+            "advancing credit checks still reject late reusable overlaps");
+}
+
 void epoch_protects_reclamation() {
     auto registry = take(paged::EpochRegistry::create(kIdentity, 2));
     constexpr paged::Anchor historical{6, 32, kIdentity, {32, 6}};
@@ -232,6 +291,7 @@ int main() try {
     leaf_images();
     private_claims();
     private_reclamation();
+    interleaved_reclamation();
     epoch_protects_reclamation();
     std::cout << "paged allocation tests passed\n";
     return 0;

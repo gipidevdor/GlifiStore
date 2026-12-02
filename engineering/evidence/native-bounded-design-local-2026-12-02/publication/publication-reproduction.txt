@@ -1,0 +1,28 @@
+Immutable publication paired native Release probe
+
+Provenance
+- Control source is 8313d2e3eea3cd78dfa2559aefedeeca3f20eb91.
+- Candidate source and probe digests are in PUBLICATION_SOURCE_SHA256SUMS.
+- The probe extends engineering/evidence/native-point-publication-local-2026-12-01/publication-probe.cpp.
+- Apple M4 Mac16,3, arm64, macOS 27.2.1 (26B131), Apple clang 21.0.0 (clang-2100.4.1.1).
+- The probe isolates native publication of a uint64_t payload with distinct protected retirees. It times only publication of prepared batches. It checks final generation, admitted snapshot value or saturation error, all protected owner lifetimes, and full reclamation after release. It does not measure storage I/O or database throughput.
+
+From the candidate checkout, set publication_evidence to the absolute directory containing this file.
+
+publication_scratch=$(mktemp -d)
+mkdir -p "$publication_scratch/overlay/glifistore/concurrency" "$publication_scratch/baseline" "$publication_scratch/candidate"
+git show 8313d2e3eea3cd78dfa2559aefedeeca3f20eb91:include/glifistore/concurrency/immutable_publication.hpp > "$publication_scratch/overlay/glifistore/concurrency/immutable_publication.hpp"
+git show 8313d2e3eea3cd78dfa2559aefedeeca3f20eb91:include/glifistore/error.hpp | cmp - include/glifistore/error.hpp
+xcrun clang++ -std=c++23 -O3 -DNDEBUG -Wall -Wextra -Wpedantic -Werror -Wconversion -Wshadow -Wold-style-cast -Werror=unused-result -I "$publication_scratch/overlay" -I include "$publication_evidence/publication-probe.cpp" -o "$publication_scratch/baseline/publication"
+xcrun clang++ -std=c++23 -O3 -DNDEBUG -Wall -Wextra -Wpedantic -Werror -Wconversion -Wshadow -Wold-style-cast -Werror=unused-result -I include "$publication_evidence/publication-probe.cpp" -o "$publication_scratch/candidate/publication"
+python3 "$publication_evidence/run-publication.py" "$publication_scratch"
+
+The paired script alternates process order over 11 pairs. The output columns are hazard count, median control ns/op, median candidate ns/op and median paired ratio. The raw CSV records all 88 paired observations and exact final-generation checks.
+
+Scoped correctness and race controls
+
+xcrun clang++ -std=c++23 -O0 -g -fno-omit-frame-pointer -fsanitize=address,undefined -Wall -Wextra -Wpedantic -Werror -Wconversion -Wshadow -Wold-style-cast -Werror=unused-result -I include tests/publication_tests.cpp -o "$publication_scratch/publication-asan"
+ASAN_OPTIONS=halt_on_error=1 UBSAN_OPTIONS=halt_on_error=1 "$publication_scratch/publication-asan"
+xcrun clang++ -std=c++23 -O0 -g -fno-omit-frame-pointer -fsanitize=thread -Wall -Wextra -Wpedantic -Werror -Wconversion -Wshadow -Wold-style-cast -Werror=unused-result -I include tests/publication_tests.cpp -o "$publication_scratch/publication-tsan"
+TSAN_OPTIONS=halt_on_error=1 "$publication_scratch/publication-tsan"
+rm -r "$publication_scratch"

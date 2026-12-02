@@ -14,6 +14,8 @@ in-memory BIGINT lookup or the fixed-width layout on a published ordinary
 file catalog. Full catalog encode and decode issue the latter only after
 checking that primary-key order is strictly increasing across every row.
 The file route uses only this order fact and reads the catalog's own cells.
+The [column refinement](column-primary-key-select.md) also admits a
+strictly ordered primary key in the immutable base when the delta is empty.
 
 | State and guard | Transition and outcome |
 | --- | --- |
@@ -21,7 +23,7 @@ The file route uses only this order fact and reads the catalog's own cells.
 | Locating in ordered rows | Find the first ordinal with key at least the bound key, or after it when an upper endpoint is requested. Compare signed integers directly on sparse inputs. For a nonempty dense range, strict order and unsigned endpoint distance equal to row count minus one prove dense arithmetic. Check endpoint comparisons before computing the unsigned distance. |
 | Locating a point equality | For a bound BIGINT equality against the witnessed primary column, the lower endpoint identifies the single possible physical row. Verify equality at that ordinal. Admit only the ordinary streaming projection and existing filtered COUNT shapes. |
 | Projecting or charging for a point | Use the existing point SELECT work transitions. Charge the original physical prefix before projection and the suffix unless FETCH terminates at the hit. A miss charges the original scan. Filtered COUNT charges predicate work before evaluating its cardinality. |
-| Bound with absent witness or unsupported shape | Keep the ordinary path and diagnostics. NULL comparisons, differing domains, consolidated input and the paged lookup retain their existing admission. |
+| Bound with absent witness or unsupported shape | Keep the ordinary path and diagnostics. NULL comparisons, differing domains, mixed or unproven column input and the paged lookup retain their existing admission. |
 
 An empty sequence has both endpoints at zero. For a nonempty sequence
 an endpoint is always in the closed interval from zero to the row
@@ -45,4 +47,4 @@ signed extremes, sparse key gaps, empty input, a reversed comparison,
 OFFSET, FETCH and work failure. Check a preexisting snapshot under a
 later generation and a private key edit that reorders physical rows.
 Retain paired native Release observations for a large ordered keyed file
-and include small input and unordered/consolidated fallback controls.
+and include small input and unordered or mixed-layout fallback controls.

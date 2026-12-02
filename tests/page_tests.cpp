@@ -212,6 +212,81 @@ void pager_bitmap_selection_and_wire(const Scratch& scratch) {
             "reopen checks the highest set bit across a partial byte and a hole");
 }
 
+void pager_fragmented_free_groups(const Scratch& scratch) {
+    using namespace glifistore;
+    constexpr std::uint32_t page_bytes = 4096;
+    constexpr std::size_t metadata_bytes = 16384;
+    constexpr std::size_t record_bytes = page_bytes + 32;
+    constexpr storage::PageId limit = 65533;
+    constexpr auto bitmap_bytes = static_cast<std::size_t>((limit + 7) / 8);
+    constexpr std::array<storage::PageId, 7> holes{510, 512, 513, 32767, 32768, 32769, limit};
+    const auto path = scratch.path("fragmented-free-groups");
+    take(PageFile::open(path, page_bytes, limit)).reset();
+
+    std::array<std::byte, metadata_bytes> expected{};
+    {
+        std::fstream stream{path, std::ios::binary | std::ios::in | std::ios::out};
+        stream.read(reinterpret_cast<char*>(expected.data()), static_cast<std::streamsize>(expected.size()));
+        auto bitmap = std::span(expected).subspan(64, bitmap_bytes);
+        std::ranges::fill(bitmap, std::byte{0xff});
+        bitmap.back() = std::byte{0x1f};
+        for (const auto id : holes) {
+            bitmap[(id - 1) / 8] &= ~static_cast<std::byte>(1U << ((id - 1) % 8));
+        }
+        success(core::write_le<std::uint64_t>(expected, 24, 1));
+        success(core::write_le<std::uint64_t>(expected, 32, limit - holes.size()));
+        success(core::write_le<std::uint32_t>(expected, 44, take(core::crc32c_zeroed(expected, 44, 4))));
+        stream.seekp(0);
+        for (unsigned slot = 0; slot < 2; ++slot) {
+            stream.write(reinterpret_cast<const char*>(expected.data()),
+                         static_cast<std::streamsize>(expected.size()));
+        }
+        // Only fresh allocations below are read. The fixture reserves the other extents sparsely.
+        stream.seekp(static_cast<std::streamoff>(2 * metadata_bytes + limit * record_bytes - 1));
+        stream.put(0);
+        require(stream.good(), "write valid fragmented allocation superblocks and sparse extent");
+    }
+
+    const auto verify_allocation = [&](PageFile& file) {
+        for (const auto id : holes) {
+            require(take(file.allocate()) == id, "bitmap groups preserve the lowest valid free identifier");
+            require(
+                std::ranges::all_of(take(file.read(id)), [](std::byte byte) { return byte == std::byte{}; }),
+                "each reused record is exactly zeroed");
+        }
+        const auto exhausted = file.allocate();
+        require(!exhausted && exhausted.error().code == ErrorCode::limit && file.page_count() == limit,
+                "padding bits in the last byte cannot be allocated");
+    };
+    auto file = take(PageFile::open(path, page_bytes, limit));
+    verify_allocation(*file);
+    for (auto hole = holes.rbegin(); hole != holes.rend(); ++hole) {
+        success(file->deallocate(*hole));
+    }
+    // Test both incremental restoration and rebuilding the summary from a fragmented root.
+    verify_allocation(*file);
+    for (auto hole = holes.rbegin(); hole != holes.rend(); ++hole) {
+        success(file->deallocate(*hole));
+    }
+    file.reset();
+    file = take(PageFile::open(path, page_bytes, limit));
+    verify_allocation(*file);
+    file.reset();
+
+    for (const auto id : holes) {
+        expected[64 + (id - 1) / 8] |= static_cast<std::byte>(1U << ((id - 1) % 8));
+    }
+    success(core::write_le<std::uint64_t>(expected, 24, 1 + 5 * holes.size()));
+    success(core::write_le<std::uint64_t>(expected, 32, limit));
+    success(core::write_le<std::uint32_t>(expected, 44, take(core::crc32c_zeroed(expected, 44, 4))));
+    std::ifstream stream{path, std::ios::binary};
+    for (unsigned slot = 0; slot < 2; ++slot) {
+        std::array<std::byte, metadata_bytes> actual{};
+        stream.read(reinterpret_cast<char*>(actual.data()), static_cast<std::streamsize>(actual.size()));
+        require(stream.good() && actual == expected, "both published allocation slots match canonical bytes");
+    }
+}
+
 void pool_pins_eviction_flush_and_lifetime(const Scratch& scratch) {
     const auto path = scratch.path("buffer");
     auto file = take(PageFile::open(path, 4096, 4));
@@ -644,6 +719,7 @@ int main() {
         const Scratch scratch;
         pager_sizes_allocation_and_reopen(scratch);
         pager_bitmap_selection_and_wire(scratch);
+        pager_fragmented_free_groups(scratch);
         pool_pins_eviction_flush_and_lifetime(scratch);
         rejected_miss_preserves_dirty_victim(scratch);
         corrupt_staged_read_preserves_disk_victim(scratch);

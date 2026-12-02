@@ -29,7 +29,6 @@
 namespace glifistore::detail {
 
 inline constexpr std::size_t kMaxTables = 128;
-inline constexpr std::size_t kMaxColumns = 10000;
 inline constexpr std::size_t kMaxRows = 100000;
 inline constexpr std::size_t kMaxTextBytes = 1024 * 1024;
 inline constexpr std::size_t kMaxSnapshotBytes = 64 * 1024 * 1024;
@@ -43,6 +42,7 @@ inline constexpr std::size_t kCatalogBigintCellBytes = kCatalogValueTagBytes + k
 struct BigintColumnBounds {
     std::int64_t minimum = 0;
     std::int64_t maximum = 0;
+    std::uint64_t modular_sum = 0;
     bool has_null = false;
     bool has_value = false;
 
@@ -50,10 +50,21 @@ struct BigintColumnBounds {
         if (const auto* integer = std::get_if<std::int64_t>(&value)) {
             minimum = has_value ? std::min(minimum, *integer) : *integer;
             maximum = has_value ? std::max(maximum, *integer) : *integer;
+            modular_sum += static_cast<std::uint64_t>(*integer);
             has_value = true;
         } else {
             has_null = true;
         }
+    }
+
+    void merge(const BigintColumnBounds& other) noexcept {
+        if (other.has_value) {
+            minimum = has_value ? std::min(minimum, other.minimum) : other.minimum;
+            maximum = has_value ? std::max(maximum, other.maximum) : other.maximum;
+            modular_sum += other.modular_sum;
+            has_value = true;
+        }
+        has_null |= other.has_null;
     }
 };
 
@@ -61,6 +72,8 @@ struct ColumnSegment {
     std::vector<std::vector<Value>> columns;
     std::size_t row_count = 0;
     std::vector<BigintColumnBounds> bigint_bounds;
+    // Strict signed order of the validated BIGINT primary column in this segment.
+    std::optional<std::size_t> ordered_bigint_primary;
 
     void prepare_bounds(std::span<const Column> schema) {
         constexpr std::size_t kMinimumRows = 256;

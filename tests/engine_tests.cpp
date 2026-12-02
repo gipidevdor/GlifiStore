@@ -348,6 +348,74 @@ void dense_native_bigint_sum() {
             "budget fallback reports an admitted prefix overflow before exhausting work");
 }
 
+void consolidated_bigint_sum(const Scratch& scratch) {
+    using namespace glifistore;
+    const auto path = scratch.directory / "consolidated-bigint-sum.gsdb";
+    const DatabaseOptions options{
+        .max_workers = 4,
+        .parallel_thresholds = {.consolidation_min_rows = 64, .consolidation_range_min_rows = 256}};
+    constexpr std::string_view direct = "SELECT SUM(n), SUM(empty_value) FROM column_sums";
+    const auto verify = [&](auto& reader, std::int64_t expected) {
+        const auto result = take(reader.query(direct));
+        require(result.rows.size() == 1 &&
+                    result.rows.front().values == std::vector<Value>{expected, Value{}},
+                "consolidated SUM preserves signed, nullable and all-NULL values");
+    };
+    std::int64_t expected = 0;
+    {
+        auto database = take(Database::open(path, options));
+        take(database.execute(
+            "CREATE TABLE column_sums (n BIGINT, empty_value BIGINT, edge BIGINT NOT NULL)"));
+        std::string insert = "INSERT INTO column_sums VALUES ";
+        for (std::size_t row = 0; row < 1252; ++row) {
+            if (row != 0) {
+                insert += ", ";
+            }
+            const auto value = static_cast<std::int64_t>(row % 11) - 5;
+            if (row % 3 == 0) {
+                insert += "(NULL";
+            } else {
+                insert += "(" + std::to_string(value);
+                expected += value;
+            }
+            constexpr std::array edge{"9223372036854775807", "1", "-1"};
+            insert += ", NULL, ";
+            insert += row < edge.size() ? edge[row] : "0";
+            insert += ")";
+        }
+        take(database.execute(insert));
+        verify(database, expected);
+        success(database.consolidate());
+        verify(database, expected);
+        const auto expression =
+            take(database.query("SELECT SUM(n + 0), SUM(empty_value) FROM column_sums WHERE TRUE"));
+        require(expression.rows.size() == 1 &&
+                    expression.rows.front().values == std::vector<Value>{expected, Value{}},
+                "the ordinary ordered evaluator agrees on the consolidated rows");
+
+        std::string preceding = "SELECT SUM(n)";
+        for (std::size_t projection = 1; projection < 3992; ++projection) {
+            preceding += ", SUM(n)";
+        }
+        const auto work = database.query(preceding + ", SUM(n) FROM column_sums");
+        const auto overflow = database.query(preceding + ", SUM(edge) FROM column_sums");
+        require(!work && work.error().code == ErrorCode::limit &&
+                    work.error().message == "statement exceeds 10 million execution steps" && !overflow &&
+                    overflow.error().code == ErrorCode::invalid_argument &&
+                    overflow.error().message == "BIGINT overflow",
+                "a cached SUM charges all logical work and a fallback keeps prefix overflow precedence");
+
+        auto pinned = take(database.begin_transaction());
+        take(database.execute("INSERT INTO column_sums VALUES (17, NULL, 0)"));
+        verify(database, expected + 17);
+        success(database.consolidate());
+        verify(database, expected + 17);
+        verify(pinned, expected);
+    }
+    auto reopened = take(Database::open(path, options));
+    verify(reopened, expected + 17);
+}
+
 void durable_paged_point_queries(const Scratch& scratch) {
     using namespace glifistore;
     const auto path = scratch.directory / "paged-point-queries.gsdb";
@@ -665,6 +733,338 @@ void repeated_statement_syntax() {
             "cached mutation retains the SELECT-only diagnostic before binding");
 }
 
+void sql_case_contract() {
+    using namespace glifistore;
+    auto database = take(Database::open(":memory:"));
+    take(database.execute("CREATE TABLE choices (id BIGINT PRIMARY KEY, score BIGINT, label TEXT)"));
+    take(database.execute("INSERT INTO choices VALUES (1,NULL,'a'), (2,7,'b'), (3,-1,'c')"));
+    constexpr auto sql = "SELECT id, CASE WHEN score > 0 THEN 'positive' WHEN score IS NULL THEN 'missing' "
+                         "ELSE 'other' END AS class, CASE label WHEN 'a' THEN id WHEN 'a' THEN 1 / 0 "
+                         "WHEN 'b' THEN id * 10 END AS chosen FROM choices ORDER BY id";
+    const auto verify = [&](const QueryResult& result, bool extra_row) {
+        require(result.columns == std::vector<std::string>{"id", "class", "chosen"} &&
+                    result.rows.size() == (extra_row ? 4U : 3U),
+                "CASE rows preserve projected labels and cardinality");
+        require(result.rows[0].values ==
+                        std::vector<Value>{std::int64_t{1}, std::string{"missing"}, std::int64_t{1}} &&
+                    result.rows[1].values ==
+                        std::vector<Value>{std::int64_t{2}, std::string{"positive"}, std::int64_t{20}} &&
+                    result.rows[2].values ==
+                        std::vector<Value>{std::int64_t{3}, std::string{"other"}, std::monostate{}},
+                "CASE handles UNKNOWN, first matching equality and omitted ELSE");
+        if (extra_row) {
+            require(result.rows[3].values ==
+                        std::vector<Value>{std::int64_t{4}, std::string{"positive"}, std::int64_t{40}},
+                    "CASE visits the mixed input snapshot");
+        }
+    };
+    verify(take(database.query(sql)), false);
+    auto pinned = take(database.begin_transaction());
+    success(database.consolidate());
+    take(database.execute("INSERT INTO choices VALUES (4,8,'b')"));
+    verify(take(database.query(sql)), true);
+    verify(take(pinned.query(sql)), false);
+    success(database.consolidate());
+    verify(take(database.query(sql)), true);
+
+    const std::array<Value, 3> parameters{std::int64_t{9'007'199'254'740'993}, 9'007'199'254'740'992.0,
+                                          std::int64_t{9'007'199'254'740'993}};
+    const auto exact = take(database.query(
+        "SELECT CASE ? WHEN ? THEN 1 WHEN ? THEN 2 WHEN 1 / 0 THEN 3 END FROM choices WHERE id = 1",
+        parameters));
+    require(exact.rows.front().values.front() == Value{std::int64_t{2}},
+            "simple CASE compares exact mixed numerics and skips later keys");
+    const auto lazy =
+        take(database.query("SELECT CASE WHEN NULL THEN 1 / 0 WHEN FALSE THEN 1 / 0 ELSE score END, "
+                            "CASE NULL WHEN NULL THEN 1 ELSE 2 END FROM choices WHERE id = 2"));
+    require(lazy.rows.front().values == std::vector<Value>{std::int64_t{7}, std::int64_t{2}},
+            "CASE skips rejected results and NULL equality never matches");
+    require(take(database.query("SELECT COUNT(CASE WHEN score > 0 THEN score END) FROM choices"))
+                    .rows.front()
+                    .values.front() == Value{std::int64_t{2}},
+            "CASE composes with the aggregate operand and group evaluator");
+
+    const auto invalid = [&](std::string_view statement, std::string_view message) {
+        const auto result = database.query(statement);
+        require(!result && result.error().code == ErrorCode::invalid_argument &&
+                    result.error().message == message,
+                "CASE reports the first checked failure, including skipped bindings");
+    };
+    invalid("SELECT CASE WHEN 1 THEN 1 END FROM choices", "searched CASE WHEN requires BOOLEAN");
+    invalid("SELECT CASE WHEN TRUE THEN 1 ELSE 'text' END FROM choices WHERE FALSE",
+            "CASE results require a common scalar type");
+    invalid("SELECT CASE WHEN TRUE THEN 1 ELSE missing END FROM choices", "unknown column: missing");
+    invalid("SELECT CASE WHEN TRUE THEN 1 ELSE ? END FROM choices", "missing SQL parameter");
+    invalid("SELECT CASE NULL WHEN 1 THEN 2 WHEN 'text' THEN 3 END FROM choices",
+            "comparison requires compatible operand types");
+    invalid("SELECT CASE 7 WHEN 1 / 0 THEN 0 WHEN 7 THEN 1 END FROM choices", "invalid BIGINT division");
+    const auto failed_write =
+        database.execute("UPDATE choices SET score = CASE WHEN id = 1 THEN 42 ELSE 1 / 0 END");
+    require(!failed_write && failed_write.error().message == "invalid BIGINT division",
+            "CASE reports an evaluated assignment error");
+    require(take(database.query("SELECT score FROM choices WHERE id = 1")).rows.front().values.front() ==
+                Value{std::monostate{}},
+            "a rejected CASE assignment rolls back earlier rows in the statement");
+}
+
+void sql_character_like_contract() {
+    using namespace glifistore;
+    auto database = take(Database::open(":memory:"));
+    take(database.execute("CREATE TABLE patterns (id BIGINT PRIMARY KEY, label TEXT, mark BIGINT)"));
+    take(database.execute("INSERT INTO patterns VALUES (1, 'ok', 0)"));
+    const auto match = [&](std::string subject, std::string pattern) {
+        const std::array<Value, 2> args{std::move(subject), std::move(pattern)};
+        return database.query("SELECT ? LIKE ? FROM patterns WHERE id=1", args);
+    };
+    const auto with_escape = [&](Value subject, Value pattern, Value escape) {
+        const std::array<Value, 3> args{std::move(subject), std::move(pattern), std::move(escape)};
+        return database.query("SELECT ? LIKE ? ESCAPE ? FROM patterns WHERE id=1", args);
+    };
+    const auto cell = [](Result<QueryResult> result) {
+        return take(std::move(result)).rows.front().values[0];
+    };
+    require(cell(match("", "")) == Value{true} && cell(match("", "%")) == Value{true} &&
+                cell(match("", "_")) == Value{false} && cell(match("abc", "ABC%")) == Value{false},
+            "LIKE honors empty subjects and patterns and compares literals case-sensitively");
+    require(cell(match("ab", "ab%b")) == Value{false} && cell(match("ab", "a%%b")) == Value{true} &&
+                cell(match("axb", "a_b")) == Value{true} && cell(match("ba", "a%")) == Value{false},
+            "percent anchors cannot overlap and underscore consumes one character");
+    require(cell(match("😀", "_")) == Value{true} && cell(match("é", "_")) == Value{true} &&
+                cell(match("é", "_")) == Value{false} && cell(match("é", "__")) == Value{true},
+            "underscore counts valid Unicode scalars, including four-byte scalars and combining marks");
+    require(cell(match(std::string{"a\0b", 3}, "a_b")) == Value{true},
+            "embedded zero is a character rather than a C string terminator");
+    require(cell(with_escape(std::string{"!_%a"}, std::string{"!!!_!%a"}, std::string{"!"})) == Value{true} &&
+                cell(with_escape(std::string{"a_b"}, std::string{"aé_b"}, std::string{"é"})) == Value{true} &&
+                cell(with_escape(std::string{"%"}, std::string{"%%"}, std::string{"%"})) == Value{true},
+            "ESCAPE quotes underscore, percent and itself, including when it is a multibyte scalar");
+    const Value null_value;
+    require(cell(with_escape(null_value, std::string{"!"}, std::string{"!"})) == null_value &&
+                cell(with_escape(std::string{"text"}, std::string{"%"}, null_value)) == null_value &&
+                cell(database.query("SELECT label NOT LIKE NULL FROM patterns WHERE id=1")) == null_value &&
+                cell(database.query("SELECT label NOT LIKE 'O%' IS TRUE FROM patterns WHERE id=1")) ==
+                    Value{true},
+            "LIKE and NOT LIKE propagate NULL, with Boolean test precedence after the pattern");
+    const auto rejected = [](const Result<QueryResult>& result, ErrorCode code) {
+        require(!result && result.error().code == code, "unexpected LIKE rejection outcome");
+    };
+    rejected(with_escape(std::string{"a"}, std::string{"!a"}, std::string{"!"}), ErrorCode::invalid_argument);
+    rejected(with_escape(std::string{"a"}, std::string{"!"}, std::string{"!"}), ErrorCode::invalid_argument);
+    rejected(with_escape(std::string{"a"}, std::string{"a"}, std::string{}), ErrorCode::invalid_argument);
+    rejected(with_escape(std::string{"a"}, std::string{"a"}, std::string{"éx"}), ErrorCode::invalid_argument);
+    rejected(database.query("SELECT label LIKE 1 FROM patterns"), ErrorCode::invalid_argument);
+    rejected(database.query("SELECT label LIKE '%' ESCAPE 1 FROM patterns"), ErrorCode::invalid_argument);
+    for (const auto invalid :
+         {std::string_view{"z\x80"}, std::string_view{"\xc0\xaf"}, std::string_view{"\xed\xa0\x80"},
+          std::string_view{"\xf4\x90\x80\x80"}, std::string_view{"\xf0\x9f\x98"}}) {
+        rejected(match(std::string{invalid}, "a"), ErrorCode::invalid_argument);
+        rejected(match("", std::string{invalid}), ErrorCode::invalid_argument);
+    }
+
+    const auto enumerate = [](std::string_view letters) {
+        std::vector<std::string> strings{""};
+        std::size_t start = 0;
+        for (std::size_t length = 1; length <= 3; ++length) {
+            const auto stop = strings.size();
+            for (; start < stop; ++start) {
+                for (const auto letter : letters) {
+                    strings.push_back(strings[start] + letter);
+                }
+            }
+        }
+        return strings;
+    };
+    const auto subjects = enumerate("ab");
+    for (const auto& pattern : enumerate("ab%_")) {
+        for (const auto& subject : subjects) {
+            std::array<std::array<bool, 4>, 4> matches{};
+            matches[0][0] = true;
+            for (std::size_t atom = 1; atom <= pattern.size(); ++atom) {
+                for (std::size_t offset = 0; offset <= subject.size(); ++offset) {
+                    const auto symbol = pattern[atom - 1];
+                    matches[atom][offset] =
+                        symbol == '%'
+                            ? matches[atom - 1][offset] || (offset != 0 && matches[atom][offset - 1])
+                            : offset != 0 && matches[atom - 1][offset - 1] &&
+                                  (symbol == '_' || subject[offset - 1] == symbol);
+                }
+            }
+            require(cell(match(subject, pattern)) == Value{matches[pattern.size()][subject.size()]},
+                    "small LIKE results agree with the independent dynamic-programming oracle");
+        }
+    }
+    const auto literal = std::string(4096, 'a') + "b";
+    require(cell(match(std::string(50'000, 'a'), "%" + literal + "%")) == Value{false},
+            "unanchored literal search remains bounded on repeated prefixes");
+    const auto head = std::string(64, 'x');
+    const auto tail = std::string(64, 'y');
+    const auto pattern = "%" + head + "_!" + tail + "%";
+    require(cell(match("noise" + head + "é!" + tail + "noise", pattern)) == Value{true} &&
+                cell(match("noise" + head + "é?" + tail + "noise", pattern)) == Value{false},
+            "mixed matching crosses mask words and accepts multibyte single-character wildcards");
+    rejected(match(std::string(400'000, 'x'), "%" + std::string(2048, 'x') + "_z%"), ErrorCode::limit);
+
+    take(database.execute("INSERT INTO patterns VALUES (2, ?, 0)", std::string{"z\x80"}));
+    success(database.consolidate());
+    rejected(database.execute("UPDATE patterns SET mark=1 WHERE label LIKE '%'"),
+             ErrorCode::invalid_argument);
+    const auto marks = take(database.query("SELECT mark FROM patterns ORDER BY mark"));
+    require(marks.rows.size() == 2 && marks.rows[0].values[0] == Value{std::int64_t{0}} &&
+                marks.rows[1].values[0] == Value{std::int64_t{0}},
+            "malformed consolidated character input rejects the whole UPDATE and remains stored");
+    require(cell(database.query("SELECT label LIKE 'o%' FROM patterns WHERE id=1")) == Value{true},
+            "a bounded LIKE predicate reads a consolidated value");
+}
+
+void select_distinct_quantifier() {
+    using namespace glifistore;
+    auto database = take(Database::open(":memory:"));
+    take(database.execute("CREATE TABLE copies (id BIGINT PRIMARY KEY, n BIGINT, text_value TEXT, "
+                          "real_value DOUBLE PRECISION) STORAGE HYBRID"));
+    take(database.execute("INSERT INTO copies VALUES (1, 3, 'a', ?), (2, 3, 'a', ?), (3, 1, 'a', 1.0), "
+                          "(4, NULL, NULL, NULL), (5, 1, 'b', 1.0), (6, NULL, NULL, NULL)",
+                          -0.0, 0.0));
+    const auto first_cells = [](const QueryResult& result) {
+        std::vector<Value> values;
+        values.reserve(result.rows.size());
+        for (const auto& row : result.rows) {
+            values.push_back(row.values.front());
+        }
+        return values;
+    };
+    const auto distinct = "SELECT DISTINCT n AS value FROM copies";
+    const std::vector<Value> representatives{std::int64_t{3}, std::int64_t{1}, std::monostate{}};
+    require(first_cells(take(database.query(distinct))) == representatives,
+            "DISTINCT retains the first representative and treats NULLs as equivalent");
+    require(take(database.query("SELECT ALL n FROM copies")).rows.size() == 6,
+            "explicit ALL retains duplicate and null rows");
+    require(take(database.query("SELECT DISTINCT n, text_value FROM copies")).rows.size() == 4,
+            "DISTINCT compares the complete projection");
+    require(take(database.query("SELECT DISTINCT * FROM copies")).rows.size() == 6,
+            "DISTINCT star sees all columns including the unique key");
+    const auto real = take(database.query("SELECT DISTINCT real_value FROM copies"));
+    require(real.rows.size() == 3 &&
+                std::bit_cast<std::uint64_t>(std::get<double>(real.rows.front().values.front())) ==
+                    std::bit_cast<std::uint64_t>(-0.0),
+            "signed zero has one identity and retains the first value's bits");
+    require(first_cells(take(database.query("SELECT DISTINCT n FROM copies OFFSET 1 ROW "
+                                            "FETCH FIRST 2 ROWS ONLY"))) ==
+                std::vector<Value>{std::int64_t{1}, std::monostate{}},
+            "streaming windows count distinct rows");
+    require(first_cells(take(database.query("SELECT DISTINCT n AS value FROM copies ORDER BY value "
+                                            "DESC NULLS FIRST OFFSET 1 ROW FETCH NEXT ROW ONLY"))) ==
+                std::vector<Value>{std::int64_t{3}},
+            "ordered windows sort only unique representatives");
+    require(take(database.query("SELECT DISTINCT n FROM copies WHERE id = 1 OFFSET 1 ROW")).rows.empty(),
+            "point lookup cannot skip DISTINCT projection or retain an offset row");
+    require(first_cells(take(database.query("SELECT DISTINCT COUNT(*) AS n FROM copies "
+                                            "GROUP BY n HAVING COUNT(*) > 1"))) ==
+                std::vector<Value>{std::int64_t{2}},
+            "distinct grouped projections follow HAVING");
+    auto skipped =
+        database.query("SELECT DISTINCT 9 / (id - 1) FROM copies OFFSET 1 ROW FETCH FIRST ROW ONLY");
+    require(!skipped && skipped.error().code == ErrorCode::invalid_argument,
+            "distinct offset cannot hide an error while deciding the first identity");
+    require(first_cells(take(database.query("SELECT ALL 9 / (id - 1) FROM copies OFFSET 1 ROW "
+                                            "FETCH FIRST ROW ONLY"))) == std::vector<Value>{std::int64_t{9}},
+            "explicit ALL retains the preceding streaming projection schedule");
+    require(
+        take(database.query("SELECT DISTINCT 9 / (id - 1) FROM copies FETCH FIRST 0 ROWS ONLY")).rows.empty(),
+        "zero DISTINCT fetch skips candidate evaluation");
+
+    success(database.consolidate());
+    auto old = take(database.begin_transaction());
+    take(database.execute("INSERT INTO copies VALUES (7, 3, 'a', 0.0), (8, 8, 'a', 8.0)"));
+    require(first_cells(take(old.query(distinct))) == representatives,
+            "a pinned snapshot reads its original distinct rows");
+    const std::vector<Value> with_new{std::int64_t{3}, std::int64_t{1}, std::monostate{}, std::int64_t{8}};
+    require(first_cells(take(database.query(distinct))) == with_new,
+            "mixed layout resolves shared identities");
+    success(database.consolidate());
+    require(first_cells(take(database.query(distinct))) == with_new, "consolidation retains distinct rows");
+
+    take(database.execute("CREATE TABLE distinct_work (id BIGINT NOT NULL)"));
+    std::string insert = "INSERT INTO distinct_work VALUES (1)";
+    for (std::size_t id = 2; id <= 384; ++id) {
+        insert += ",(" + std::to_string(id) + ")";
+    }
+    take(database.execute(insert));
+    const std::array<Value, 1> wide{std::string(1024 * 1024, 'x')};
+    const auto capped = database.query("SELECT DISTINCT ? FROM distinct_work", wide);
+    require(!capped && capped.error().code == ErrorCode::limit,
+            "duplicate TEXT comparisons draw from the statement work allowance");
+    require(
+        take(database.query("SELECT DISTINCT ? FROM distinct_work FETCH FIRST ROW ONLY", wide)).rows.size() ==
+            1,
+        "a bounded DISTINCT prefix stops after its first representative");
+}
+
+void select_relation_scope(const Scratch& scratch) {
+    using namespace glifistore;
+    const auto path = scratch.directory / "scoped.gsdb";
+    {
+        auto database = take(Database::open(path, DatabaseOptions{.max_workers = 2}));
+        take(database.execute("CREATE TABLE scoped (id INTEGER PRIMARY KEY, category TEXT, score BIGINT, "
+                              "\"literal.dot\" BIGINT) STORAGE HYBRID"));
+        take(database.execute("INSERT INTO scoped VALUES (1, 'b', 10, 100), (2, 'a', 20, 200), "
+                              "(3, 'b', 30, 300)"));
+        const auto point = "SELECT q.id FROM scoped AS q WHERE q.id = ?";
+        const std::array<Value, 1> present{std::int64_t{2}};
+        const auto one = take(database.query(point, present));
+        require(one.columns == std::vector<std::string>{"id"} && one.rows.size() == 1 &&
+                    one.rows[0].values == std::vector<Value>{std::int64_t{2}},
+                "qualified point and unmodified labels");
+        const auto stars = take(database.query("SELECT \"Q.1\".* FROM scoped \"Q.1\" WHERE \"Q.1\".id = 1"));
+        require(stars.columns == std::vector<std::string>{"id", "category", "score", "literal.dot"} &&
+                    stars.rows.size() == 1 &&
+                    stars.rows.front().values == std::vector<Value>{std::int64_t{1}, std::string{"b"},
+                                                                    std::int64_t{10}, std::int64_t{100}},
+                "qualified star preserves schema order and quoted alias spelling");
+        require(take(database.query("SELECT scoped.\"literal.dot\" FROM scoped WHERE scoped.id=3"))
+                        .rows.front()
+                        .values == std::vector<Value>{std::int64_t{300}},
+                "a quoted dotted column remains one column name");
+        const auto grouped =
+            take(database.query("SELECT s.category AS label, MAX(s.score) AS high FROM scoped s "
+                                "GROUP BY s.category HAVING COUNT(*) >= 1 ORDER BY s.category"));
+        require(grouped.rows.size() == 2 &&
+                    grouped.rows[0].values == std::vector<Value>{std::string{"a"}, std::int64_t{20}} &&
+                    grouped.rows[1].values == std::vector<Value>{std::string{"b"}, std::int64_t{30}},
+                "qualified sort uses the projected source column, even under an output alias");
+        const auto duplicate =
+            take(database.query("SELECT DISTINCT s.id AS first_id, s.id AS second_id FROM scoped s "
+                                "ORDER BY s.id DESC OFFSET 1 ROW FETCH FIRST ROW ONLY"));
+        require(duplicate.rows.size() == 1 &&
+                    duplicate.rows.front().values == std::vector<Value>{std::int64_t{2}, std::int64_t{2}},
+                "qualified sort has one identity even when the source column is projected twice");
+        for (const auto* sql :
+             {"SELECT scoped.id FROM scoped s", "SELECT non_scope.* FROM scoped",
+              "SELECT id FROM scoped s WHERE other.id = 1 FETCH FIRST 0 ROWS ONLY",
+              "SELECT id FROM scoped AS \"S\" WHERE s.id = 1", "SELECT s.id FROM scoped s GROUP BY other.id",
+              "SELECT id, COUNT(*) FROM scoped s GROUP BY id, s.id",
+              "SELECT COUNT(*) FROM scoped s HAVING COUNT(other.id) > 0",
+              "SELECT id AS label FROM scoped s ORDER BY s.label",
+              "SELECT id FROM scoped s ORDER BY s.category", "SELECT s.* AS label FROM scoped s"}) {
+            const auto invalid = database.query(sql);
+            require(!invalid && invalid.error().code == ErrorCode::invalid_argument,
+                    "invalid scope rejects before SELECT execution");
+        }
+        success(database.consolidate());
+        auto old = take(database.begin_transaction());
+        take(database.execute("INSERT INTO scoped VALUES (4, 'c', 40, 400)"));
+        const std::array<Value, 1> newer{std::int64_t{4}};
+        require(take(old.query(point, newer)).rows.empty() &&
+                    take(database.query(point, newer)).rows.size() == 1,
+                "the alias borrows the right table generation on a cached parse");
+        success(database.consolidate());
+        require(take(database.query(point, newer)).rows.front().values == std::vector<Value>{std::int64_t{4}},
+                "qualified point retains its consolidated storage path");
+    }
+    auto reopened = take(Database::open(path));
+    require(take(reopened.query("SELECT rela.id FROM scoped rela ORDER BY rela.id")).rows.size() == 4,
+            "reopened source scope uses the original catalog name");
+}
+
 void select_result_windows() {
     using namespace glifistore;
     auto database = take(Database::open(":memory:"));
@@ -850,6 +1250,17 @@ void ordered_bigint_range_reads(const Scratch& scratch) {
                               smallest, largest));
     };
     const auto verify = [&](const Database& database) {
+        const auto point = take(
+            database.query("SELECT n FROM entries WHERE ? = id", std::array<Value, 1>{std::int64_t{-3}}));
+        const auto count =
+            take(database.query("SELECT COUNT(*) FROM entries WHERE id = ?", std::array<Value, 1>{largest}));
+        require(point.rows.size() == 1 && point.rows.front().values == std::vector<Value>{std::int64_t{12}} &&
+                    take(database.query("SELECT n FROM entries WHERE id = ?",
+                                        std::array<Value, 1>{std::int64_t{-2}}))
+                        .rows.empty() &&
+                    count.rows.size() == 1 &&
+                    count.rows.front().values == std::vector<Value>{std::int64_t{1}},
+                "ordered point lookup keeps reversed equality, a gapped miss and the signed endpoint");
         const auto result = query_page(database, -3, 1, 2);
         require(result.columns == std::vector<std::string>{"search_key", "n"} &&
                     ids(result) == std::vector<std::int64_t>{0, 3} &&
@@ -884,6 +1295,17 @@ void ordered_bigint_range_reads(const Scratch& scratch) {
     auto memory = take(Database::open(":memory:"));
     seed(memory);
     verify(memory);
+    auto old_memory = take(memory.begin_transaction());
+    success(memory.consolidate());
+    verify(memory);
+    auto consolidated = take(memory.begin_transaction());
+    take(memory.execute("INSERT INTO entries VALUES (2, 20)"));
+    require(ids(query_page(memory, 0, 0, 4)) == std::vector<std::int64_t>{0, 2, 3, 11} &&
+                ids(take(memory.query("SELECT id FROM entries WHERE id = 2"))) ==
+                    std::vector<std::int64_t>{2} &&
+                ids(query_page(consolidated, 0, 0, 4)) == std::vector<std::int64_t>{0, 3, 11, largest} &&
+                ids(query_page(old_memory, 0, 0, 4)) == std::vector<std::int64_t>{0, 3, 11, largest},
+            "a delta append uses ordinary ordering while retained snapshots preserve their exact window");
     take(memory.execute(
         "CREATE TABLE typed_entries (id BIGINT PRIMARY KEY, amount DECIMAL(8,2), ok BOOLEAN)"));
     take(memory.execute("INSERT INTO typed_entries VALUES (1, 1, FALSE), (5, 2, NULL), (9, 3, TRUE)"));
@@ -897,6 +1319,8 @@ void ordered_bigint_range_reads(const Scratch& scratch) {
     {
         auto file = take(Database::open(path));
         seed(file);
+        verify(file);
+        success(file.consolidate());
         verify(file);
     }
     auto file = take(Database::open(path));
@@ -970,6 +1394,102 @@ void grouping_comparison_budget() {
     const auto admitted = take(database.query("SELECT COUNT(*) FROM grouped_work GROUP BY label"));
     require(admitted.rows.size() == 1 && admitted.rows[0].values == std::vector<Value>{std::int64_t{2500}},
             "a later grouped query sees the same base and delta after work rejection");
+}
+
+void select_having_groups(const Scratch& scratch) {
+    using namespace glifistore;
+    constexpr std::string_view kGroupedPage =
+        "SELECT g, SUM(amount) AS total FROM grouped_sales WHERE having = ? GROUP BY g "
+        "HAVING SUM(amount) > ? ORDER BY total DESC OFFSET ? ROWS FETCH NEXT ? ROWS ONLY";
+    const std::array<Value, 4> page_parameters{std::int64_t{7}, std::int64_t{0}, std::int64_t{1},
+                                               std::int64_t{1}};
+    const auto verify_page = [&](auto& owner, std::int64_t group, std::int64_t total) {
+        const auto page = take(owner.query(kGroupedPage, page_parameters));
+        require(page.columns == std::vector<std::string>{"g", "total"} && page.rows.size() == 1 &&
+                    page.rows.front().values == std::vector<Value>{group, total},
+                "HAVING filters groups before ordered OFFSET and FETCH");
+    };
+    const auto verify_one = [](const Result<QueryResult>& result, Value value, std::string_view message) {
+        require(result && result->rows.size() == 1 &&
+                    result->rows.front().values == std::vector<Value>{value},
+                message);
+    };
+    const auto error_is = [](const Result<QueryResult>& result, ErrorCode code, std::string_view message) {
+        require(!result && result.error().code == code, message);
+    };
+
+    const auto path = scratch.directory / "grouped-sales.gsdb";
+    {
+        DatabaseOptions options{.max_workers = 2, .enable_parallel_queries = true};
+        options.parallel_thresholds.select_materialization_min_rows = 1;
+        options.parallel_thresholds.select_materialization_min_cells = 1;
+        auto database = take(Database::open(path, options));
+        take(database.execute("CREATE TABLE grouped_sales (g BIGINT, amount BIGINT, having BIGINT)"));
+        verify_one(database.query("SELECT COUNT(*) FROM grouped_sales HAVING COUNT(*) = 0"), std::int64_t{0},
+                   "HAVING sees an empty implicit group");
+        require(take(database.query("SELECT COUNT(*) FROM grouped_sales GROUP BY g HAVING COUNT(*) = 0"))
+                    .rows.empty(),
+                "empty input creates no explicit groups");
+        take(database.execute("INSERT INTO grouped_sales VALUES "
+                              "(0, -4, 7), (1, 10, 7), (1, 5, 7), (2, NULL, 7), (3, -1, 7), (4, 20, 7), "
+                              "(NULL, -1, 7)"));
+        verify_page(database, 1, 15);
+        success(database.consolidate());
+        verify_page(database, 1, 15);
+        auto old = take(database.begin_transaction());
+        take(database.execute("INSERT INTO grouped_sales VALUES (1, 10, 7), (1, 100, 8)"));
+        verify_page(database, 4, 20);
+        verify_page(old, 1, 15);
+
+        const auto unordered_page = take(database.query("SELECT g FROM grouped_sales GROUP BY g HAVING g = 1 "
+                                                        "OFFSET 1 ROW FETCH NEXT ROW ONLY"));
+        require(unordered_page.rows.empty(), "unordered pagination counts only admitted groups");
+        verify_one(database.query("SELECT 1 / g FROM grouped_sales GROUP BY g HAVING g = 1"), std::int64_t{1},
+                   "discarded group projections never run");
+        verify_one(database.query("SELECT COUNT(*) FROM grouped_sales GROUP BY g HAVING g IS NULL"),
+                   std::int64_t{1}, "HAVING can test a NULL grouping key");
+        verify_one(
+            database.query("SELECT COUNT(*) FROM grouped_sales WHERE amount > 999 HAVING COUNT(*) = 0"),
+            std::int64_t{0}, "WHERE removes all rows before HAVING tests the global group");
+        verify_one(database.query("SELECT 42 FROM grouped_sales WHERE FALSE HAVING TRUE"), std::int64_t{42},
+                   "HAVING alone implies grouping even without aggregate calls");
+        require(take(database.query("SELECT COUNT(*) FROM grouped_sales WHERE amount > 999 "
+                                    "HAVING SUM(amount) >= 0"))
+                    .rows.empty(),
+                "an UNKNOWN HAVING result rejects its group");
+        require(take(database.query("SELECT COUNT(*) FROM grouped_sales HAVING 1 / 0 > 0 "
+                                    "FETCH FIRST 0 ROWS ONLY"))
+                    .rows.empty(),
+                "zero FETCH binds HAVING without runtime evaluation");
+        const auto skipped_group =
+            database.query("SELECT COUNT(*) FROM grouped_sales HAVING 1 / 0 > 0 OFFSET 1 ROW");
+        require(!skipped_group && skipped_group.error().message == "invalid BIGINT division",
+                "HAVING is evaluated before an unordered OFFSET can skip its group");
+        error_is(
+            database.query("SELECT COUNT(*) FROM grouped_sales HAVING amount > 0 FETCH FIRST 0 ROWS ONLY"),
+            ErrorCode::invalid_argument, "ungrouped HAVING column rejected during binding");
+        error_is(database.query("SELECT COUNT(*) AS n FROM grouped_sales HAVING n > 0"),
+                 ErrorCode::invalid_argument, "projection aliases cannot resolve in HAVING");
+        error_is(database.query("SELECT COUNT(*) FROM grouped_sales HAVING COUNT(SUM(amount)) > 0"),
+                 ErrorCode::invalid_argument, "HAVING disallows nested aggregates");
+        error_is(database.query("SELECT COUNT(*) FROM grouped_sales HAVING 1"), ErrorCode::invalid_argument,
+                 "HAVING must be a nullable BOOLEAN expression");
+        error_is(database.query("SELECT COUNT(*) FROM grouped_sales HAVING"), ErrorCode::syntax,
+                 "HAVING requires an expression");
+        error_is(database.query("SELECT COUNT(*) FROM grouped_sales HAVING TRUE HAVING FALSE"),
+                 ErrorCode::syntax, "HAVING may occur only once");
+        error_is(database.query(kGroupedPage, std::span{page_parameters}.first(3)),
+                 ErrorCode::invalid_argument, "HAVING and pagination use call-local parameter arity");
+    }
+    auto reopened = take(Database::open(path));
+    verify_page(reopened, 4, 20);
+    auto memory = take(Database::open(":memory:"));
+    take(memory.execute("CREATE TABLE sum_having (amount BIGINT)"));
+    take(memory.execute("INSERT INTO sum_having VALUES (9223372036854775807), (1), (-1)"));
+    const auto overflow = memory.query("SELECT COUNT(*) FROM sum_having HAVING SUM(amount) > 0");
+    require(!overflow && overflow.error().code == ErrorCode::invalid_argument &&
+                overflow.error().message == "BIGINT overflow",
+            "HAVING preserves ordered-prefix overflow on BIGINT SUM");
 }
 
 void borrowed_delete_input() {
@@ -2012,6 +2532,198 @@ void filtered_bigint_select_windows() {
         "reversed NULL comparison retains ordered metadata and skips every potentially failing projection");
 }
 
+void scalar_comparison_predicates() {
+    using namespace glifistore;
+    auto db = take(Database::open(":memory:", DatabaseOptions{.max_workers = 1}));
+    take(db.execute("CREATE TABLE predicates (id BIGINT PRIMARY KEY, v BIGINT, lo BIGINT, hi BIGINT)"));
+    take(db.execute("INSERT INTO predicates VALUES (1,3,3,5),(2,7,9,5),(3,0,NULL,5),(4,7,NULL,5),"
+                    "(5,3,5,NULL),(6,7,5,NULL),(7,NULL,NULL,5),(8,NULL,2,5),(9,5,1,5)"));
+    const Value nil{};
+    const std::int64_t first = 1;
+    const std::vector<std::vector<Value>> expected{
+        {first, true, false, true, false, false, true},
+        {std::int64_t{2}, false, true, true, false, true, false},
+        {std::int64_t{3}, nil, nil, nil, nil, true, false},
+        {std::int64_t{4}, false, true, nil, nil, true, false},
+        {std::int64_t{5}, false, true, nil, nil, true, false},
+        {std::int64_t{6}, nil, nil, nil, nil, true, false},
+        {std::int64_t{7}, nil, nil, nil, nil, false, true},
+        {std::int64_t{8}, nil, nil, nil, nil, true, false},
+        {std::int64_t{9}, true, false, true, false, true, false},
+    };
+    const auto sql = "SELECT id, v BETWEEN lo AND hi, v NOT BETWEEN ASYMMETRIC lo AND hi,"
+                     "v BETWEEN SYMMETRIC lo AND hi, v NOT BETWEEN SYMMETRIC lo AND hi,"
+                     "v IS DISTINCT FROM lo, v IS NOT DISTINCT FROM lo FROM predicates ORDER BY id";
+    const std::array<Value, 2> bounds{std::int64_t{2}, std::int64_t{6}};
+    for (const bool consolidated : {false, true}) {
+        if (consolidated) {
+            success(db.consolidate());
+        }
+        const auto result = take(db.query(sql));
+        require(result.rows.size() == expected.size(), "comparison predicates return every source row");
+        for (std::size_t row = 0; row < expected.size(); ++row) {
+            require(result.rows[row].values == expected[row],
+                    "comparison predicates preserve typed truth tables");
+        }
+        const auto selected = take(db.query(
+            "SELECT COUNT(*) FROM predicates WHERE v BETWEEN ? + 1 AND (? + 1) AND id <= 2", bounds));
+        require(selected.rows.front().values == std::vector<Value>{std::int64_t{2}},
+                "BETWEEN bounds and outer conjunction retain parameter order and inclusive endpoints");
+    }
+
+    const auto exact = take(db.query("SELECT 9007199254740993 BETWEEN "
+                                     "9007199254740992.0 AND 9007199254740992.0,"
+                                     "9007199254740993 IS DISTINCT FROM 9007199254740992.0,"
+                                     "0 IS NOT DISTINCT FROM -0.0,"
+                                     "DATE '2000-01-03' BETWEEN DATE '2000-01-01' AND DATE '2000-01-03' "
+                                     "FROM predicates FETCH FIRST ROW ONLY"));
+    require(exact.rows.front().values == std::vector<Value>{false, true, true, true},
+            "new predicates use exact mixed integer comparison and canonical temporal ordering");
+    const auto incompatible_range = db.query("SELECT NULL BETWEEN 1 AND 'a' FROM predicates");
+    const auto incompatible_pair = db.query("SELECT id IS DISTINCT FROM 'a' FROM predicates");
+    require(!incompatible_range && !incompatible_pair &&
+                incompatible_range.error().message == "comparison requires compatible operand types" &&
+                incompatible_pair.error().message == "comparison requires compatible operand types",
+            "both predicate forms reject incompatible scalar operands at binding");
+    const auto first_error =
+        db.query("SELECT NULL BETWEEN -(-9223372036854775808) AND (1 / 0) FROM predicates");
+    require(!first_error && first_error.error().message == "BIGINT negation overflow",
+            "NULL range value keeps ordered evaluation of both bounds");
+    const auto distinct_error = db.query("SELECT NULL IS DISTINCT FROM (1 / 0) FROM predicates");
+    require(!distinct_error && distinct_error.error().message == "invalid BIGINT division",
+            "NULL-safe comparison still evaluates both source operands");
+    auto writer = take(db.begin_transaction());
+    const auto failed = writer.execute("UPDATE predicates SET v = 99 WHERE id BETWEEN 1 AND (8 / (8 - id))");
+    require(!failed && failed.error().message == "invalid BIGINT division" &&
+                take(writer.query("SELECT v FROM predicates WHERE id = 1")).rows.front().values ==
+                    std::vector<Value>{std::int64_t{3}},
+            "a late BETWEEN operand error discards earlier candidate updates");
+}
+
+void scalar_in_lists() {
+    using namespace glifistore;
+    auto db = take(Database::open(":memory:", DatabaseOptions{.max_workers = 1}));
+    take(db.execute("CREATE TABLE in_cases (id BIGINT PRIMARY KEY, v BIGINT, w BIGINT)"));
+    take(db.execute("INSERT INTO in_cases VALUES (1,5,7),(2,4,4),(3,NULL,5),(4,8,NULL),(5,9,NULL)"));
+    const Value nil{};
+    const std::vector<std::vector<Value>> expected{
+        {std::int64_t{1}, true, false, nil, false}, {std::int64_t{2}, true, false, nil, true},
+        {std::int64_t{3}, nil, nil, nil, nil},      {std::int64_t{4}, nil, nil, nil, true},
+        {std::int64_t{5}, nil, nil, true, true},
+    };
+    const auto sql = "SELECT id, v IN (5,w), v NOT IN (5,w), v IN (NULL,9,9), v NOT IN (5,5) "
+                     "FROM in_cases ORDER BY id";
+    const std::array<Value, 4> inputs{std::int64_t{1}, std::int64_t{1}, std::int64_t{5}, std::int64_t{1}};
+    for (const bool consolidated : {false, true}) {
+        if (consolidated) {
+            success(db.consolidate());
+        }
+        const auto result = take(db.query(sql));
+        require(result.rows.size() == expected.size(), "IN retains every projected row");
+        for (std::size_t row = 0; row < expected.size(); ++row) {
+            require(result.rows[row].values == expected[row], "IN and NOT IN retain SQL NULL truth tables");
+        }
+        const auto found = take(
+            db.query("SELECT id FROM in_cases WHERE id IN (?, ? + 1, ?) AND id > ? ORDER BY id", inputs));
+        require(found.rows.size() == 2 && found.rows.front().values == std::vector<Value>{std::int64_t{2}} &&
+                    found.rows.back().values == std::vector<Value>{std::int64_t{5}},
+                "IN list parameters bind in source order before subsequent predicates");
+    }
+    const auto grouped =
+        take(db.query("SELECT SUM(id) IN (14, 15), COUNT(*) NOT IN (4, NULL) FROM in_cases"));
+    require(grouped.rows.front().values == std::vector<Value>{true, nil},
+            "IN reuses the surrounding aggregate context");
+    const auto exact =
+        take(db.query("SELECT 9007199254740993 IN (9007199254740992.0, -0.0), 0 IN (-0.0, 1.0), "
+                      "DATE '2000-01-03' IN (DATE '2000-01-01', DATE '2000-01-03', NULL), "
+                      "CAST('1.01' AS DECIMAL(5,2)) IN (CAST('1.010' AS DECIMAL(6,3))) FROM in_cases FETCH "
+                      "FIRST ROW ONLY"));
+    require(exact.rows.front().values == std::vector<Value>{false, true, true, true},
+            "IN uses exact numeric and canonical typed equality");
+    const auto incompatible = db.query("SELECT NULL IN (1, 'a') FROM in_cases");
+    require(!incompatible && incompatible.error().message == "comparison requires compatible operand types",
+            "NULL in the search position does not waive binding the list comparison domain");
+    const auto first_error = db.query("SELECT 5 IN (5, -(-9223372036854775808), 1 / 0) FROM in_cases");
+    const auto unknown_error = db.query("SELECT NULL NOT IN (5, 1 / 0) FROM in_cases");
+    require(!first_error && first_error.error().message == "BIGINT negation overflow" && !unknown_error &&
+                unknown_error.error().message == "invalid BIGINT division",
+            "a known match or NULL preserves the first checked list evaluation failure");
+    auto writer = take(db.begin_transaction());
+    const auto failed = writer.execute("UPDATE in_cases SET v = 99 WHERE id IN (1, 2 / (3 - id))");
+    require(!failed && failed.error().message == "invalid BIGINT division" &&
+                take(writer.query("SELECT v FROM in_cases WHERE id = 1")).rows.front().values ==
+                    std::vector<Value>{std::int64_t{5}},
+            "a late list evaluation error rolls back private candidate mutations");
+}
+
+void scalar_in_work_budget() {
+    using namespace glifistore;
+    auto db = take(Database::open(":memory:", DatabaseOptions{.max_workers = 1}));
+    take(db.execute("CREATE TABLE in_work (a TEXT) STORAGE ROW"));
+    constexpr std::size_t row_count = 96;
+    constexpr std::size_t text_bytes = 64 * 1024;
+    std::string insert = "INSERT INTO in_work VALUES (?)";
+    for (std::size_t row = 1; row < row_count; ++row) {
+        insert += ", (?)";
+    }
+    {
+        const std::vector<Value> arguments(row_count, Value{std::string(text_bytes, 'a')});
+        take(db.execute(insert, std::span<const Value>{arguments}));
+    }
+    std::string query = "SELECT COUNT(*) FROM in_work WHERE a IN (a";
+    for (std::size_t index = 1; index < 100; ++index) {
+        query += ",a";
+    }
+    const auto admitted = take(db.query(query + ")"));
+    require(admitted.rows.front().values == std::vector<Value>{static_cast<std::int64_t>(row_count)},
+            "one hundred charged TEXT comparisons per reached row stay within work allowance");
+    const auto capped = db.query(query + ",a,a)");
+    require(!capped && capped.error().code == ErrorCode::limit,
+            "IN retains TEXT work charges for each comparison after finding a match");
+}
+
+void boolean_truth_predicates() {
+    using namespace glifistore;
+    auto db = take(Database::open(":memory:", DatabaseOptions{.max_workers = 1}));
+    take(db.execute("CREATE TABLE truth_cases (id BIGINT PRIMARY KEY, v BOOLEAN)"));
+    take(db.execute("INSERT INTO truth_cases VALUES (1, TRUE),(2, FALSE),(3, NULL)"));
+    const std::vector<std::vector<Value>> expected{
+        {std::int64_t{1}, true, false, false, true, false, true},
+        {std::int64_t{2}, false, true, true, false, false, true},
+        {std::int64_t{3}, false, true, false, true, true, false},
+    };
+    for (const bool consolidated : {false, true}) {
+        if (consolidated) {
+            success(db.consolidate());
+        }
+        const auto result = take(db.query("SELECT id, v IS TRUE, v IS NOT TRUE, v IS FALSE, v IS NOT FALSE, "
+                                          "v IS UNKNOWN, v IS NOT UNKNOWN FROM truth_cases ORDER BY id"));
+        require(result.rows.size() == expected.size(), "truth tests retain every input row");
+        for (std::size_t row = 0; row < expected.size(); ++row) {
+            require(result.rows[row].values == expected[row],
+                    "truth test produces the expected non-NULL Boolean");
+        }
+        const auto selected = take(db.query("SELECT id FROM truth_cases WHERE "
+                                            "id < 2 IS TRUE OR v IS UNKNOWN AND id BETWEEN 3 AND 3 IS TRUE "
+                                            "ORDER BY id"));
+        require(selected.rows.size() == 2 &&
+                    selected.rows.front().values == std::vector<Value>{std::int64_t{1}} &&
+                    selected.rows.back().values == std::vector<Value>{std::int64_t{3}},
+                "truth tests apply to the full comparison and BETWEEN expressions");
+    }
+    const auto incompatible = db.query("SELECT id IS TRUE FROM truth_cases");
+    require(!incompatible && incompatible.error().message == "truth test requires BOOLEAN",
+            "truth tests reject an incompatible scalar operand");
+    const std::array<Value, 1> parameter{Value{}};
+    const auto untyped =
+        take(db.query("SELECT ? IS UNKNOWN FROM truth_cases FETCH FIRST ROW ONLY", parameter));
+    require(untyped.rows.front().values == std::vector<Value>{true},
+            "untyped NULL acts as an unknown Boolean");
+    const auto eager = db.query("SELECT (1 / (id - 1) = 0) IS TRUE FROM truth_cases");
+    require(!eager && eager.error().message == "invalid BIGINT division",
+            "truth tests preserve checked failures of the evaluated operand");
+}
+
 void text_predicate_comparison_budget() {
     using namespace glifistore;
     auto db = take(Database::open(":memory:", DatabaseOptions{.max_workers = 1}));
@@ -2046,6 +2758,17 @@ void text_predicate_comparison_budget() {
     const auto null = take(db.query("SELECT COUNT(*) FROM text_comparison WHERE a = NULL"));
     require(null.rows.front().values == std::vector<Value>{std::int64_t{0}},
             "NULL comparisons produce no matching rows");
+
+    std::string interval = "a BETWEEN SYMMETRIC b AND b";
+    const std::string prefix = "SELECT COUNT(*) FROM text_comparison WHERE ";
+    for (std::size_t index = 1; index < 50; ++index) {
+        interval += " AND a BETWEEN SYMMETRIC b AND b";
+    }
+    require(take(db.query(prefix + interval)).rows.front().values == count,
+            "symmetric ranges reuse both TEXT comparison signs within the statement budget");
+    const auto too_many = db.query(prefix + interval + " AND a BETWEEN SYMMETRIC b AND b");
+    require(!too_many && too_many.error().code == ErrorCode::limit,
+            "symmetric ranges charge the TEXT prefix of each distinct comparison");
 }
 
 void mutation_staging_bounds() {
@@ -2614,6 +3337,95 @@ void temporal_precision_contract(const Scratch& scratch) {
     }
 }
 
+void sql_min_max_contract() {
+    using namespace glifistore;
+    auto database = take(Database::open(":memory:"));
+    take(database.execute("CREATE TABLE extrema (id BIGINT, g BIGINT, n BIGINT, label TEXT, "
+                          "amount DECIMAL(8,2), day DATE, r DOUBLE, min BIGINT, max BIGINT)"));
+    take(database.execute("INSERT INTO extrema VALUES "
+                          "(1,1,7,'zeta', CAST('1.10' AS DECIMAL(8,2)), DATE '2024-01-03',-0.0,12,22), "
+                          "(2,1,-9,'alpha', CAST('-2.50' AS DECIMAL(8,2)), DATE '1969-12-31',0.0,13,23), "
+                          "(3,1,NULL,NULL,NULL,NULL,NULL,14,24), (4,2,NULL,NULL,NULL,NULL,NULL,15,25)"));
+    constexpr auto typed = "SELECT MIN(n) AS low, MAX(n) AS high, MIN(label), MAX(label), "
+                           "MIN(amount), MAX(day), MIN(r) FROM extrema";
+    const auto verify_initial = [&](const QueryResult& result) {
+        require(result.columns == std::vector<std::string>{"low", "high", "min(label)", "max(label)",
+                                                           "min(amount)", "max(day)", "min(r)"} &&
+                    result.rows.size() == 1,
+                "extrema projections expose aliases and aggregate names");
+        const auto& row = result.rows.front();
+        require(row.values == std::vector<Value>{std::int64_t{-9}, std::int64_t{7}, std::string{"alpha"},
+                                                 std::string{"zeta"}, take(Decimal::parse("-2.50")),
+                                                 take(Date::parse("2024-01-03")), -0.0} &&
+                    std::bit_cast<std::uint64_t>(std::get<double>(row.values.back())) ==
+                        std::bit_cast<std::uint64_t>(-0.0),
+                "extrema compare typed values and retain the first equal representation");
+    };
+    verify_initial(take(database.query(typed)));
+    require(take(database.query("SELECT min, max, \"min\", \"max\" FROM extrema WHERE id = 1"))
+                    .rows.front()
+                    .values ==
+                std::vector<Value>{std::int64_t{12}, std::int64_t{22}, std::int64_t{12}, std::int64_t{22}},
+            "min and max stay contextual column names");
+
+    const std::vector<Value> null_pair(2);
+    require(take(database.query("SELECT MIN(n), MAX(NULL) FROM extrema WHERE id > 10")).rows.front().values ==
+                null_pair,
+            "empty aggregate produces one row of NULL extrema");
+    require(take(database.query("SELECT MIN(n), MAX(n) FROM extrema WHERE g = 2")).rows.front().values ==
+                null_pair,
+            "nonempty all-NULL group produces NULL extrema");
+    const std::array<Value, 1> parameters{std::int64_t{10}};
+    require(
+        take(database.query("SELECT MIN(n + ?), MAX(n * n) FROM extrema", parameters)).rows.front().values ==
+            std::vector<Value>{std::int64_t{1}, std::int64_t{81}},
+        "computed extrema retain their owned values across iterations");
+
+    auto old = take(database.begin_transaction());
+    success(database.consolidate());
+    verify_initial(take(database.query(typed)));
+    take(database.execute("INSERT INTO extrema VALUES (5,1,11,'beta',NULL,NULL,NULL,16,26)"));
+    const auto grouped = take(database.query("SELECT g, MIN(n), MAX(n), COUNT(n) FROM extrema "
+                                             "GROUP BY g ORDER BY g"));
+    require(
+        grouped.rows.size() == 2 &&
+            grouped.rows[0].values ==
+                std::vector<Value>{std::int64_t{1}, std::int64_t{-9}, std::int64_t{11}, std::int64_t{3}} &&
+            grouped.rows[1].values == std::vector<Value>{std::int64_t{2}, Value{}, Value{}, std::int64_t{0}},
+        "groups reduce across consolidated and delta rows with NULL omission");
+    verify_initial(take(old.query(typed)));
+
+    for (const auto* sql : {"SELECT MIN(*) FROM extrema", "SELECT MAX(MIN(id)) FROM extrema",
+                            "SELECT id FROM extrema WHERE MAX(id) > 0", "SELECT MAX(missing) FROM extrema"}) {
+        require(!database.query(sql), "invalid aggregate operands and contexts reject");
+    }
+    const auto unsafe_operand = database.query("SELECT MAX(10 / (id - 2)) FROM extrema");
+    require(!unsafe_operand && unsafe_operand.error().message == "invalid BIGINT division",
+            "extrema evaluate operand failures in encounter order");
+
+    take(database.execute("CREATE TABLE packed_extrema (n BIGINT NOT NULL)"));
+    take(database.execute(
+        "INSERT INTO packed_extrema VALUES (3), (-9223372036854775808), (9223372036854775807)"));
+    require(take(database.query("SELECT MIN(n), MAX(n) FROM packed_extrema")).rows.front().values ==
+                std::vector<Value>{std::numeric_limits<std::int64_t>::min(),
+                                   std::numeric_limits<std::int64_t>::max()},
+            "packed BIGINT extrema preserve scratch values across iterations");
+
+    std::string insert = "INSERT INTO packed_extrema VALUES (0)";
+    for (std::size_t row = 1; row < 608; ++row) {
+        insert += ",(0)";
+    }
+    take(database.execute(insert));
+    const std::array<Value, 1> long_text{std::string(1024 * 1024, 'x')};
+    require(take(database.query("SELECT MIN(?) FROM packed_extrema", long_text)).rows.front().values ==
+                std::vector<Value>{long_text.front()},
+            "extrema charge long TEXT comparisons up to the statement boundary");
+    take(database.execute("INSERT INTO packed_extrema VALUES (0)"));
+    const auto text_limit = database.query("SELECT MAX(?) FROM packed_extrema", long_text);
+    require(!text_limit && text_limit.error().code == ErrorCode::limit,
+            "extrema reject once TEXT comparisons exceed the statement allowance");
+}
+
 } // namespace
 
 int main() {
@@ -2624,17 +3436,24 @@ int main() {
         native_bigint_delta(scratch);
         staged_native_bigint_batch(scratch);
         dense_native_bigint_sum();
+        consolidated_bigint_sum(scratch);
+        sql_min_max_contract();
         durable_paged_point_queries(scratch);
         ordinary_file_point_queries(scratch);
         multipage_catalog_point_queries(scratch);
         concurrent_snapshots();
         parameter_contract();
         repeated_statement_syntax();
+        sql_case_contract();
+        sql_character_like_contract();
+        select_distinct_quantifier();
+        select_relation_scope(scratch);
         select_result_windows();
         select_ordering(scratch);
         ordered_bigint_range_reads(scratch);
         select_ordering_budget();
         grouping_comparison_budget();
+        select_having_groups(scratch);
         borrowed_delete_input();
         parallel_select_materialization(scratch);
         result_value_ownership();
@@ -2652,6 +3471,10 @@ int main() {
         parallel_select_counts();
         parallel_select_outputs();
         filtered_bigint_select_windows();
+        scalar_comparison_predicates();
+        scalar_in_lists();
+        scalar_in_work_budget();
+        boolean_truth_predicates();
         text_predicate_comparison_budget();
         mutation_staging_bounds();
         temporal_arithmetic_contract();

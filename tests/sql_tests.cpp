@@ -339,6 +339,176 @@ void test_expressions() {
             "a recognized aggregate still requires its opening delimiter");
 }
 
+void test_comparison_predicates() {
+    using glifistore::sql::Expression;
+    using glifistore::sql::Select;
+    const auto parsed = parse("SELECT between, symmetric, asymmetric, distinct FROM samples "
+                              "WHERE NOT ? BETWEEN ? + 1 AND ? AND ? IS NOT DISTINCT FROM ?");
+    const auto& query = std::get<Select>(parsed);
+    require(query.projections[0]->name == "between" && query.projections[1]->name == "symmetric" &&
+                query.projections[2]->name == "asymmetric" && query.projections[3]->name == "distinct",
+            "predicate keywords remain contextual in identifier positions");
+    const auto& conjunction = *query.where;
+    require(conjunction.name == "and" && conjunction.children[0]->name == "not" &&
+                conjunction.children[1]->name == "is not distinct from",
+            "comparison predicates bind inside NOT and the outer AND");
+    const auto& interval = *conjunction.children[0]->children[0];
+    require(interval.kind == Expression::Kind::between && interval.children.size() == 3 &&
+                interval.children[0]->parameter_index == 0 && interval.children[1]->name == "+" &&
+                interval.children[1]->children[0]->parameter_index == 1 &&
+                interval.children[2]->parameter_index == 2 &&
+                conjunction.children[1]->children[0]->parameter_index == 3 &&
+                conjunction.children[1]->children[1]->parameter_index == 4,
+            "relational operands retain source order and the range delimiter stays inside the predicate");
+    const auto modes = parse("SELECT a NOT BETWEEN SYMMETRIC b AND c, "
+                             "a BETWEEN ASYMMETRIC b AND c, a BETWEEN (symmetric) AND asymmetric, "
+                             "a IS DISTINCT FROM b, a IS NOT NULL FROM samples");
+    const auto& projections = std::get<Select>(modes).projections;
+    require(projections[0]->name == "not between symmetric" && projections[1]->name == "between" &&
+                projections[2]->children[1]->name == "symmetric" &&
+                projections[2]->children[2]->name == "asymmetric" &&
+                projections[3]->name == "is distinct from" && projections[4]->name == "is not",
+            "explicit modes, contextual bounds and existing null tests use the intended AST");
+    rejects("SELECT a FROM samples WHERE a NOT BETWEEN b OR c");
+    rejects("SELECT a FROM samples WHERE a BETWEEN SYMMETRIC b AND");
+    rejects("SELECT a IS NOT DISTINCT b FROM samples");
+    rejects("SELECT a IS DISTINCT FROM FROM samples");
+}
+
+void test_in_lists() {
+    using glifistore::sql::Expression;
+    using glifistore::sql::Select;
+    const auto parsed = parse("SELECT in, ? NOT IN (1, ?, (1 = 1) IS TRUE) FROM t "
+                              "WHERE NOT ? IN (4, ?) AND ? IN (3)");
+    const auto& query = std::get<Select>(parsed);
+    const auto& listed = *query.projections[1];
+    require(query.projections[0]->name == "in" && listed.kind == Expression::Kind::in_list &&
+                listed.name == "not in" && listed.children.size() == 4 &&
+                listed.children[0]->parameter_index == 0 && listed.children[2]->parameter_index == 1 &&
+                listed.children[3]->kind == Expression::Kind::truth_test,
+            "IN is contextual and owns the search expression and list in parameter order");
+    const auto& conjunction = *query.where;
+    const auto& negated = *conjunction.children[0];
+    const auto& membership = *negated.children[0];
+    require(conjunction.name == "and" && negated.name == "not" && membership.name == "in" &&
+                membership.children[0]->parameter_index == 2 &&
+                membership.children[2]->parameter_index == 3 &&
+                conjunction.children[1]->children[0]->parameter_index == 4,
+            "IN binds inside prefix NOT and outside its list element expressions");
+    rejects("SELECT id IN () FROM t");
+    rejects("SELECT id IN (1,) FROM t");
+    rejects("SELECT id FROM t WHERE id NOT IN");
+    rejects("SELECT id FROM t WHERE id IN (SELECT id FROM other)");
+    rejects("SELECT id FROM t WHERE id IN ((1, 2))");
+
+    constexpr std::size_t list_elements = 8190; // One predicate node and one search expression.
+    std::string wide = "SELECT 0 IN (0";
+    for (std::size_t index = 1; index < list_elements; ++index) {
+        wide += ",0";
+    }
+    const auto largest = parse(wide + ") FROM t");
+    require(std::get<Select>(largest).projections[0]->children.size() == list_elements + 1,
+            "IN list accepts the existing statement node bound");
+    rejects(wide + ",0) FROM t", glifistore::ErrorCode::limit);
+}
+
+void test_truth_predicates() {
+    using glifistore::sql::Expression;
+    using glifistore::sql::Select;
+    const auto parsed = parse("SELECT unknown FROM samples WHERE a + 1 < ? * 2 IS NOT UNKNOWN "
+                              "AND NOT a BETWEEN 1 AND 2 IS FALSE");
+    const auto& query = std::get<Select>(parsed);
+    require(query.projections[0]->name == "unknown" && query.where->name == "and",
+            "UNKNOWN is contextual and a truth test sits inside conjunction");
+    const auto& left = *query.where->children[0];
+    const auto& right = *query.where->children[1];
+    require(left.kind == Expression::Kind::truth_test && left.name == "is not" &&
+                std::holds_alternative<std::monostate>(left.literal) && left.children.size() == 1 &&
+                left.children[0]->name == "<" && left.children[0]->children[0]->name == "+" &&
+                left.children[0]->children[1]->name == "*" && right.name == "not" &&
+                right.children[0]->kind == Expression::Kind::truth_test &&
+                !std::get<bool>(right.children[0]->literal) &&
+                right.children[0]->children[0]->kind == Expression::Kind::between,
+            "truth tests follow full comparisons and precede prefix NOT");
+    const auto parentheses = parse("SELECT (a IS TRUE) IS NOT FALSE, a IS NULL IS FALSE FROM samples");
+    const auto& projections = std::get<Select>(parentheses).projections;
+    require(projections[0]->children[0]->kind == Expression::Kind::truth_test &&
+                projections[1]->children[0]->kind == Expression::Kind::binary &&
+                projections[1]->children[0]->children.size() == 2,
+            "parentheses permit repeated tests and IS NULL keeps its ordinary AST");
+    rejects("SELECT a IS TRUE IS FALSE FROM samples");
+    rejects("SELECT a IS FALSE = TRUE FROM samples");
+}
+
+void test_case_expression() {
+    using glifistore::sql::Expression;
+    using glifistore::sql::Select;
+    using Kind = Expression::Kind;
+    const auto parsed = parse("SELECT CASE WHEN ? IS NULL THEN ? WHEN FALSE THEN CASE ? WHEN ? THEN ? END "
+                              "ELSE ? END + ? FROM t");
+    const auto& addition = *std::get<Select>(parsed).projections[0];
+    const auto& searched = *addition.children[0];
+    const auto& simple = *searched.children[3];
+    require(addition.name == "+" && addition.children[1]->parameter_index == 6 &&
+                searched.kind == Kind::searched_case && searched.children.size() == 5 &&
+                searched.children[0]->children[0]->parameter_index == 0 &&
+                searched.children[1]->parameter_index == 1 && searched.children[4]->parameter_index == 5 &&
+                simple.kind == Kind::simple_case && simple.children.size() == 4 &&
+                simple.children[0]->parameter_index == 2 && simple.children[1]->parameter_index == 3 &&
+                simple.children[2]->parameter_index == 4 && simple.children[3]->kind == Kind::literal &&
+                std::holds_alternative<std::monostate>(simple.children[3]->literal),
+            "CASE owns nested arms, parameters in source order and an implicit NULL fallback");
+    const auto contextual = parse("SELECT case, when, then, else, end, case * 2 FROM case");
+    const auto& keywords = std::get<Select>(contextual).projections;
+    require(keywords.size() == 6 && keywords[0]->name == "case" && keywords[1]->name == "when" &&
+                keywords[2]->name == "then" && keywords[3]->name == "else" && keywords[4]->name == "end" &&
+                keywords[5]->name == "*" && keywords[5]->children[0]->name == "case",
+            "CASE words can remain names and preserve unambiguous arithmetic");
+    const auto signed_operand = parse("SELECT CASE -n WHEN -1 THEN 2 END FROM t");
+    require(std::get<Select>(signed_operand).projections.front()->kind == Kind::simple_case,
+            "simple CASE accepts a signed operand");
+    const auto booleans = parse("SELECT CASE NOT flag WHEN TRUE THEN 1 END, case NOT BETWEEN 1 AND 2 FROM t");
+    const auto& boolean_forms = std::get<Select>(booleans).projections;
+    require(boolean_forms[0]->kind == Kind::simple_case && boolean_forms[0]->children[0]->name == "not" &&
+                boolean_forms[1]->kind == Kind::between && boolean_forms[1]->children[0]->name == "case",
+            "simple CASE accepts prefix NOT and preserves a column named CASE before a negated predicate");
+    rejects("SELECT CASE n ELSE 2 END FROM t");
+    rejects("SELECT CASE WHEN TRUE 2 END FROM t");
+    rejects("SELECT CASE WHEN TRUE THEN 2 ELSE 3 ELSE 4 END FROM t");
+    rejects("SELECT CASE WHEN TRUE THEN CASE WHEN TRUE THEN 2 END FROM t");
+    rejects("SELECT CASE n WHEN 1, 2 THEN 3 END FROM t");
+
+    std::string nested = "0";
+    for (std::size_t depth = 1; depth < 128; ++depth) {
+        nested = "CASE WHEN TRUE THEN " + nested + " END";
+    }
+    require(std::get<Select>(parse("SELECT " + nested + " FROM t")).projections[0]->kind ==
+                Kind::searched_case,
+            "CASE may reach the ordinary expression depth bound");
+    rejects("SELECT CASE WHEN TRUE THEN " + nested + " END FROM t", glifistore::ErrorCode::limit);
+}
+
+void test_character_like() {
+    using glifistore::sql::Expression;
+    using glifistore::sql::Select;
+    const auto parsed =
+        parse("SELECT like, escape FROM patterns WHERE NOT subject LIKE ? ESCAPE ? AND other NOT LIKE ?");
+    const auto& query = std::get<Select>(parsed);
+    require(query.projections[0]->name == "like" && query.projections[1]->name == "escape" &&
+                query.where->name == "and" && query.where->children[0]->name == "not",
+            "LIKE words remain contextual and predicates bind inside NOT and AND");
+    const auto& first = *query.where->children[0]->children[0];
+    const auto& second = *query.where->children[1];
+    require(first.kind == Expression::Kind::like && first.name == "like" && first.children.size() == 3 &&
+                first.children[1]->parameter_index == 0 && first.children[2]->parameter_index == 1 &&
+                second.kind == Expression::Kind::like && second.name == "not like" &&
+                second.children.size() == 2 && second.children[1]->parameter_index == 2,
+            "LIKE preserves the source order and arity of its operands");
+    rejects("SELECT subject LIKE FROM patterns");
+    rejects("SELECT subject NOT LIKE 'a%' ESCAPE FROM patterns");
+    rejects("SELECT subject LIKE 'a%' ESCAPE '!' ESCAPE 'x' FROM patterns");
+}
+
 void test_bigint_literal_boundaries() {
     using Kind = glifistore::sql::Expression::Kind;
     const auto statement = parse("INSERT INTO t VALUES (-0009223372036854775808, "
@@ -375,7 +545,7 @@ void test_statement_boundaries() {
     require(std::get<glifistore::sql::Delete>(removed).where->name == "is not", "DELETE predicate failed");
     rejects("");
     rejects("SELECT * FROM a; DELETE FROM a");
-    rejects("SELECT * FROM a garbage");
+    rejects("SELECT * FROM a garbage extra");
     rejects("SELECT 'unterminated FROM a");
     rejects("SELECT * FROM a /* open");
     rejects("SELECT @ FROM a");
@@ -594,6 +764,59 @@ void test_quoted_tokens() {
     }
 }
 
+void test_select_quantifiers() {
+    using glifistore::sql::Select;
+    const auto selected = [](std::string_view text) { return std::get<Select>(parse(text)); };
+    require(selected("SELECT DISTINCT -id FROM t").distinct, "DISTINCT permits signed projections");
+    require(selected("SELECT DISTINCT * FROM t").distinct, "DISTINCT permits star");
+    require(!selected("SELECT ALL id FROM t").distinct, "ALL preserves duplicate rows");
+    const auto contextual = selected("SELECT distinct, all FROM all");
+    require(!contextual.distinct && contextual.table == "all" &&
+                contextual.projections[0]->name == "distinct",
+            "quantifier names remain contextual");
+    const auto multiply = selected("SELECT all * 2 FROM t");
+    require(multiply.projections[0]->name == "*" && multiply.projections[0]->children[0]->name == "all",
+            "ALL can remain the left operand of multiplication");
+    require(selected("SELECT \"distinct\" - id FROM t").projections[0]->name == "-",
+            "quoting disambiguates a quantifier name and a unary sign");
+    constexpr std::array<std::string_view, 17> syntax{
+        "select", "distinct",   "min",    "(",          "identifier", ")",      "from", "identifier", "group",
+        "by",     "identifier", "having", "identifier", "between",    "number", "and",  "number"};
+    require(glifistore::sql::generated::recognize(syntax), "generated grammar admits the new SELECT clauses");
+}
+
+void test_select_relation_scope() {
+    using glifistore::sql::Expression;
+    using glifistore::sql::Select;
+    const auto parsed = parse("SELECT Q.i AS label, Q.*, \"literal.dot\" FROM items AS Q "
+                              "WHERE Q.i > ? GROUP BY i, Q.g ORDER BY Q.i");
+    const auto& query = std::get<Select>(parsed);
+    require(query.table == "items" && query.table_alias == "q" && query.projections[0]->qualifier &&
+                *query.projections[0]->qualifier == "q" && query.projections[0]->name == "i" &&
+                query.aliases[0] == "label" && query.projections[1]->kind == Expression::Kind::star &&
+                query.projections[1]->qualifier && *query.projections[1]->qualifier == "q" &&
+                query.projections[2]->name == "literal.dot" && !query.projections[2]->qualifier,
+            "qualified references and quoted dots preserve separate spellings");
+    require(query.group_by == std::vector<std::string>{"i", "g"} &&
+                query.group_by_qualifiers == std::vector<std::string>{"", "q"} &&
+                query.order_by[0].qualifier == "q" && query.where->children[1]->parameter_index == 0,
+            "qualified GROUP and ORDER syntax leaves parameter positions intact");
+    const auto implicit = parse("SELECT all.i FROM items all WHERE all.i = 1");
+    const auto& implicit_query = std::get<Select>(implicit);
+    require(!implicit_query.distinct && implicit_query.table_alias == "all" &&
+                implicit_query.projections[0]->qualifier &&
+                *implicit_query.projections[0]->qualifier == "all",
+            "an implicit alias can be a contextual quantifier name");
+    rejects("SELECT i FROM items INNER JOIN others");
+    rejects("SELECT a.b.c FROM items");
+    rejects("UPDATE items SET i = items.i");
+    constexpr std::array<std::string_view, 19> grammar{
+        "select", "identifier", ".",   "*",  "from", "identifier", "as", "identifier", "where", "identifier",
+        ".",      "identifier", "not", "in", "(",    "number",     ",",  "number",     ")"};
+    require(glifistore::sql::generated::recognize(grammar),
+            "grammar admits a qualified projection and NOT IN");
+}
+
 void test_result_windows() {
     const auto statement =
         parse("SELECT ? FROM t WHERE id > ? GROUP BY id OFFSET ? ROWS FETCH NEXT ? ROW ONLY;");
@@ -644,7 +867,7 @@ void test_order_by() {
             "context distinguishes an ordering key name from its modifiers");
     for (const auto sql :
          {"SELECT * FROM t ORDER BY", "SELECT * FROM t ORDER BY a,", "SELECT * FROM t ORDER BY 1",
-          "SELECT * FROM t ORDER BY a + 1", "SELECT * FROM t ORDER BY t.a",
+          "SELECT * FROM t ORDER BY a + 1", "SELECT * FROM t ORDER BY t.a.b",
           "SELECT * FROM t ORDER BY a ASC DESC", "SELECT * FROM t ORDER BY a NULLS",
           "SELECT * FROM t ORDER BY a NULLS NEXT", "SELECT * FROM t ORDER BY a NULLS FIRST DESC",
           "SELECT * FROM t OFFSET 1 ROW ORDER BY a"}) {
@@ -720,7 +943,8 @@ void test_doubled_delimiter_unescaping() {
 
 void test_generated_parser() {
     constexpr std::array<std::string_view, 4> valid = {"select", "*", "from", "identifier"};
-    constexpr std::array<std::string_view, 5> invalid = {"select", "*", "from", "identifier", "identifier"};
+    constexpr std::array<std::string_view, 6> invalid = {"select",     "*",          "from",
+                                                         "identifier", "identifier", "identifier"};
     require(glifistore::sql::generated::recognize(valid),
             "generated recursive descent rejected valid SQL categories");
     require(!glifistore::sql::generated::recognize(invalid),
@@ -794,6 +1018,11 @@ int main() {
         test_temporal_modifiers();
         test_time_interval_and_round();
         test_expressions();
+        test_comparison_predicates();
+        test_in_lists();
+        test_truth_predicates();
+        test_case_expression();
+        test_character_like();
         test_bigint_literal_boundaries();
         test_statement_boundaries();
         test_expression_tree_height();
@@ -801,6 +1030,8 @@ int main() {
         test_quote_scan();
         test_ascii_whitespace_scan();
         test_quoted_tokens();
+        test_select_quantifiers();
+        test_select_relation_scope();
         test_result_windows();
         test_order_by();
         test_parser_token_text();

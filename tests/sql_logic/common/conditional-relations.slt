@@ -1,0 +1,182 @@
+# Original GlifiStore cases derived from these rows (project BSD-3-Clause).
+# Patterns use compatible ASCII case across both execution engines.
+
+# conditional-relations-schema
+statement ok
+CREATE TABLE readings(id BIGINT PRIMARY KEY, category TEXT, amount BIGINT, label TEXT);
+
+# conditional-relations-data
+statement ok
+INSERT INTO readings VALUES(1,'a',8,'ax'),(2,'a',3,'a_x'),(3,'b',NULL,'alpha'),(4,'b',8,NULL),(5,'c',13,'ab%'),(6,'c',8,'zoo'),(7,'c',13,'alpha'),(8,NULL,3,'a_x');
+
+query IT nosort conditional-relations-searched-case
+SELECT r.id,CASE WHEN r.amount>8 THEN 'high' WHEN r.amount IS NULL THEN 'missing' ELSE 'rest' END AS band FROM readings AS r ORDER BY r.id;
+----
+1
+rest
+2
+rest
+3
+missing
+4
+rest
+5
+high
+6
+rest
+7
+high
+8
+rest
+
+query IT nosort conditional-relations-simple-case
+SELECT id,CASE amount WHEN 8 THEN 'eight' WHEN NULL THEN 'unknown' END AS band FROM readings ORDER BY id;
+----
+1
+eight
+2
+NULL
+3
+NULL
+4
+eight
+5
+NULL
+6
+eight
+7
+NULL
+8
+NULL
+
+query I nosort conditional-relations-unselected-branch
+SELECT CASE WHEN r.id=1 THEN 7 ELSE 4/(r.id-1) END FROM readings r WHERE r.id=1;
+----
+7
+
+query IIII nosort conditional-relations-in-null
+SELECT id,amount IN (8,13),amount NOT IN (8,NULL),amount IN (8,8,13,NULL) FROM readings ORDER BY id;
+----
+1
+1
+0
+1
+2
+0
+NULL
+NULL
+3
+NULL
+NULL
+NULL
+4
+1
+0
+1
+5
+1
+NULL
+1
+6
+1
+0
+1
+7
+1
+NULL
+1
+8
+0
+NULL
+NULL
+
+query I nosort conditional-relations-in-expressions
+SELECT id FROM readings WHERE amount IN (id+7,2*id,NULL) ORDER BY id;
+----
+1
+4
+
+query IIII nosort conditional-relations-like-null
+SELECT id,label LIKE 'a%',label NOT LIKE 'a%',label LIKE 'a_' FROM readings ORDER BY id;
+----
+1
+1
+0
+1
+2
+1
+0
+0
+3
+1
+0
+0
+4
+NULL
+NULL
+NULL
+5
+1
+0
+0
+6
+0
+1
+0
+7
+1
+0
+0
+8
+1
+0
+0
+
+query I nosort conditional-relations-like-escape
+SELECT id FROM readings WHERE label LIKE 'a!_x' ESCAPE '!' OR label LIKE 'ab!%' ESCAPE '!' ORDER BY id;
+----
+2
+5
+8
+
+query II nosort conditional-relations-like-null-escape
+SELECT 'ax' LIKE 'a%' ESCAPE NULL,NULL NOT LIKE 'a%' ESCAPE '!' FROM readings WHERE id=1;
+----
+NULL
+NULL
+
+query I nosort conditional-relations-base-name
+SELECT readings.id FROM readings WHERE readings.id=3;
+----
+3
+
+query ITIT nosort conditional-relations-qualified-star
+SELECT r.* FROM readings r WHERE r.id IN (1,4) ORDER BY r.id;
+----
+1
+a
+8
+ax
+4
+b
+8
+NULL
+
+query I nosort conditional-relations-quoted-alias
+SELECT "r.q".id AS ren FROM readings AS "r.q" WHERE "r.q".id IN (1,2) ORDER BY "r.q".id DESC;
+----
+2
+1
+
+query TII nosort conditional-relations-composed
+SELECT r.category AS bucket,CASE WHEN MAX(r.amount) IN (8,13) THEN COUNT(*) ELSE 0 END AS hits,MAX(r.amount) AS high FROM readings r WHERE r.label LIKE 'a%' GROUP BY r.category HAVING CASE r.category WHEN 'a' THEN TRUE ELSE MAX(r.amount) IN (3,13) END ORDER BY r.category NULLS LAST;
+----
+a
+2
+8
+c
+2
+13
+NULL
+0
+3

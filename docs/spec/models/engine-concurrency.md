@@ -301,6 +301,26 @@ observations may remain. Retained owners keep their order and the reclaim loop
 destroys unprotected owners in the original order. Compare untaken, sparse,
 and saturated hazard slots before selecting this refinement.
 
+For dense retirement membership, retain the slot scan and sort only its
+initialized, non-null pointer prefix. Use the same strict total pointer order
+for sorting and binary search. Equality in that order is address equality on
+the admitted native representation. The publisher may observe pointers
+published before reader validation, so it only orders addresses and never
+dereferences a hazard during collection. Reclaim and compact the retirement
+owners in their original order with the same membership decisions, including
+duplicate observations and hazards protecting the current generation.
+
+Let `H` bound the slots, `P` count non-null observations and `R` count
+retired owners at a scan. Before visiting retirement owners, the publisher
+chooses the existing linear membership test when either `P` or `R` is below 64,
+with at most `63 * max(P, R)` comparisons. Otherwise the sort and lookup bound is
+`O(H + P log P + R log P)`, including the slot scan. The dense route
+uses the existing `H`-position scratch array and the native heap-free
+in-place sort. Neither route changes the order or number of sequentially
+consistent observations, reclamation phases, retirement capacity, or
+snapshot outcomes. Verify both sides of the crossover, sparse and
+saturated controls, duplicate hazards and selective release.
+
 An acquisition has transient control states
 `Claiming -> Protecting -> Validating -> Copying -> Releasing`, with bounded retry
 edges from failed validation to `Protecting`:

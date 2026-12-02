@@ -189,4 +189,4 @@ boundaries and partial tails. Pair native Release codec and file reopen
 timings with the previous source, including short, unkeyed, wider and
 disordered controls. Exercise competing malformed tags and duplicate keys,
 including an inversion followed by a duplicate from before that block.
-[Native results](../../../engineering/evidence/native-oltp-reads-local-2026-12-02/README.md)
+[Historical native OLTP results](https://github.com/gipidevdor/GlifiStore/blob/8313d2e3eea3cd78dfa2559aefedeeca3f20eb91/engineering/evidence/native-oltp-reads-local-2026-12-02/README.md)

@@ -12,6 +12,7 @@
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <concepts>
 #include <functional>
 #include <limits>
 #include <memory>
@@ -652,6 +653,21 @@ struct StatementCache {
     return result;
 }
 
+template <typename Visit>
+    requires std::invocable<Visit&, std::size_t, const Value&>
+void visit_consolidation_cells(const detail::Table& table, std::size_t column, detail::WorkRange range,
+                               Visit visit) {
+    const auto base_rows = table.base ? table.base->row_count : 0;
+    const auto base_end = std::min(range.end, base_rows);
+    for (auto index = range.begin; index < base_end; ++index) {
+        visit(index, table.base->columns[column][index]);
+    }
+    Value scratch;
+    for (auto index = std::max(range.begin, base_rows); index < range.end; ++index) {
+        visit(index, table.delta.read_cell(index - base_rows, column, scratch));
+    }
+}
+
 } // namespace
 
 [[nodiscard]] Result<concurrency::ParallelExecutor*>
@@ -849,56 +865,49 @@ detail::acquire_executor(detail::DatabaseState& database) {
             auto& output = segment->columns[column];
             output.reserve(segment->row_count);
             auto* bounds = segment->build_bounds(column, table.columns[column].type);
-            const auto copy_cell = [&](const Value& value) {
-                output.push_back(value);
-                if (bounds) {
-                    bounds->include(value);
-                }
-            };
-            if (table.base) {
-                for (const auto& value : table.base->columns[column]) {
-                    copy_cell(value);
-                }
-            }
-            // Each job writes its own column while sharing immutable source rows.
-            Value scratch;
-            for (std::size_t row = 0; row < table.delta.size(); ++row) {
-                copy_cell(table.delta.read_cell(row, column, scratch));
-            }
+            visit_consolidation_cells(table, column, {0, segment->row_count},
+                                      [&](std::size_t, const Value& value) {
+                                          output.push_back(value);
+                                          if (bounds) {
+                                              bounds->include(value);
+                                          }
+                                      });
         }
 
         void build_range(std::size_t column, detail::WorkRange range,
                          detail::BigintColumnBounds& summary) const {
             auto& output = segment->columns[column];
             const auto collect_bounds = segment->build_bounds(column, table.columns[column].type) != nullptr;
-            const auto copy_cell = [&](std::size_t index, const Value& value) {
+            visit_consolidation_cells(table, column, range, [&](std::size_t index, const Value& value) {
                 output[index] = value;
                 if (collect_bounds) {
                     summary.include(value);
                 }
-            };
-            const auto base_rows = table.base ? table.base->row_count : 0;
-            const auto base_end = std::min(range.end, base_rows);
-            for (std::size_t index = range.begin; index < base_end; ++index) {
-                copy_cell(index, table.base->columns[column][index]);
-            }
-            Value scratch;
-            for (std::size_t index = std::max(range.begin, base_rows); index < range.end; ++index) {
-                copy_cell(index, table.delta.read_cell(index - base_rows, column, scratch));
-            }
+            });
         }
 
         void merge_range_bounds(std::size_t column, const detail::BigintColumnBounds& summary) const {
             if (auto* bounds = segment->build_bounds(column, table.columns[column].type)) {
-                if (summary.has_value) {
-                    bounds->include(summary.minimum);
-                    bounds->include(summary.maximum);
-                }
-                bounds->has_null |= summary.has_null;
+                bounds->merge(summary);
             }
         }
 
         void install() {
+            const auto primary = std::ranges::find(table.columns, true, &Column::primary_key);
+            if (primary != table.columns.end() && primary->type == SqlType::bigint) {
+                const auto ordinal = static_cast<std::size_t>(primary - table.columns.begin());
+                const bool ordered_delta =
+                    !table.base &&
+                    (detail::has_ordered_memory_primary_key(table) ||
+                     (table.fixed_point_layout && table.fixed_point_layout->primary == ordinal));
+                const auto& keys = segment->columns[ordinal];
+                const auto inversion = [](const Value& left, const Value& right) {
+                    return std::get<std::int64_t>(left) >= std::get<std::int64_t>(right);
+                };
+                if (ordered_delta || std::ranges::adjacent_find(keys, inversion) == keys.end()) {
+                    segment->ordered_bigint_primary = ordinal;
+                }
+            }
             table.base = std::move(segment);
             table.delta.clear();
             table.memory_primary_key.reset();

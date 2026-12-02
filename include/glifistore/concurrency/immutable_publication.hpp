@@ -7,6 +7,7 @@
 #include <atomic>
 #include <cassert>
 #include <cstddef>
+#include <functional>
 #include <memory>
 #include <new>
 #include <utility>
@@ -188,12 +189,23 @@ template <typename T, std::size_t MaxReaders = 128, std::size_t MaxAttempts = 16
             }
         }
         // Only the initialized prefix participates in membership checks.
-        const auto end = protected_nodes.data() + protected_count;
+        const auto begin = protected_nodes.data();
+        const auto end = begin + protected_count;
+        constexpr std::size_t kMinimumSortedMembership = 64;
+        if (protected_count >= kMinimumSortedMembership && retired_count_ >= kMinimumSortedMembership) {
+            const std::less<Node*> address_order;
+            std::sort(begin, end, address_order);
+            reclaim_unprotected(
+                [=](Node* address) { return std::binary_search(begin, end, address, address_order); });
+        } else {
+            reclaim_unprotected([=](const Node* address) { return std::find(begin, end, address) != end; });
+        }
+    }
+
+    template <typename ContainsAddress> void reclaim_unprotected(ContainsAddress contains) noexcept {
         std::size_t retained = 0;
         for (std::size_t index = 0; index < retired_count_; ++index) {
-            const auto* const address = retired_[index].get();
-            const auto protected_node = std::find(protected_nodes.data(), end, address) != end;
-            if (protected_node) {
+            if (contains(retired_[index].get())) {
                 if (retained != index) {
                     retired_[retained] = std::move(retired_[index]);
                 }

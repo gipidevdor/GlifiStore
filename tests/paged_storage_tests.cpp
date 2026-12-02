@@ -451,6 +451,44 @@ void cached_page_pins(const Scratch& scratch, const RecoveryFixture& fixture) {
     expect_pair(path, fixture.target_main(), {});
 }
 
+void indexed_cache_eviction(const Scratch& scratch, const RecoveryFixture& fixture) {
+    const auto path = scratch.path("indexed-clean-cache");
+    const TestRoot root{2, 20, 1};
+    std::vector<TestImage> pages;
+    pages.push_back(root_set(fixture.identity, root, 2, 2));
+    pages.push_back(page(fixture.identity, std::to_underlying(paged::PageKind::catalog), 2, 2, {}));
+    for (std::uint64_t id = 3; id <= root.high_water; ++id) {
+        pages.push_back(page(fixture.identity, std::to_underlying(paged::PageKind::row), id, 2, {}));
+    }
+    const auto original = checkpoint(fixture.identity, root, pages);
+    write_file(path, original);
+    auto file = take(paged::File::open(path, {.cache_frames = 17, .cache_pins = 18}));
+    std::vector<std::optional<paged::PagePin>> residents;
+    for (std::uint64_t id = 3; id < root.high_water; ++id) {
+        residents.emplace_back(take(file->pin_page({id, 2}, paged::PageKind::row)));
+    }
+    residents[0].reset();
+    residents[1].reset();
+    {
+        const auto recent = take(file->pin_page({3, 2}, paged::PageKind::row));
+        require(std::ranges::equal(recent.bytes(), pages[2]), "a hit moves the oldest unpinned frame");
+    }
+    const auto wrong_role = file->pin_page({4, 2}, paged::PageKind::catalog);
+    require(!wrong_role && wrong_role.error().code == ErrorCode::corruption,
+            "wrong role does not move the remaining oldest frame");
+    const auto wrong_birth = file->pin_page({20, 1}, paged::PageKind::row);
+    require(!wrong_birth && wrong_birth.error().code == ErrorCode::corruption,
+            "failed staging leaves the selected victim resident");
+    const auto newest = take(file->pin_page({20, 2}, paged::PageKind::row));
+    const auto recent = take(file->pin_page({3, 2}, paged::PageKind::row));
+    const auto evicted = file->pin_page({4, 2}, paged::PageKind::row);
+    require(!evicted && evicted.error().code == ErrorCode::busy,
+            "the successful addition replaced the oldest unpinned resident");
+    require(std::ranges::equal(newest.bytes(), pages[19]) && std::ranges::equal(recent.bytes(), pages[2]),
+            "indexed cache returns the checked page bytes");
+    expect_pair(path, original, {});
+}
+
 void namespace_and_exclusive_open(const Scratch& scratch, const RecoveryFixture& fixture) {
     const auto identity = wire_identity(fixture.identity);
     const auto base = fixture.base_main();
@@ -990,6 +1028,7 @@ int main() {
         const RecoveryFixture fixture;
         create_commit_and_lazy_fault_in(scratch, fixture);
         cached_page_pins(scratch, fixture);
+        indexed_cache_eviction(scratch, fixture);
         namespace_and_exclusive_open(scratch, fixture);
         exclusive_wal_open(scratch);
         recover_prefix_and_replay(scratch, fixture);

@@ -3,6 +3,7 @@
 #include <cctype>
 #include <cstddef>
 #include <cstdint>
+#include <deque>
 #include <filesystem>
 #include <fstream>
 #include <functional>
@@ -21,6 +22,7 @@ namespace {
 struct Symbol {
     bool terminal;
     std::string name;
+    std::size_t rule = 0;
 };
 
 using Sequence = std::vector<Symbol>;
@@ -113,7 +115,8 @@ std::vector<Token> tokenize(std::string_view source) {
 
 class GrammarParser {
   public:
-    explicit GrammarParser(std::string_view source) : tokens_(tokenize(source)) {}
+    GrammarParser(std::string_view source, std::map<std::string, std::size_t>& indices)
+        : tokens_(tokenize(source)), indices_(indices) {}
 
     std::vector<Rule> run() {
         while (current().kind != Token::Kind::end) {
@@ -157,7 +160,7 @@ class GrammarParser {
         if (rules_.size() >= 2048) {
             error("grammar exceeds 2048 expanded productions", current().offset);
         }
-        if (std::ranges::any_of(rules_, [&](const Rule& rule) { return rule.name == name; })) {
+        if (!indices_.emplace(name, rules_.size()).second) {
             error("duplicate production '" + name + "'", current().offset);
         }
         rules_.push_back({std::move(name), std::move(alternatives)});
@@ -205,6 +208,7 @@ class GrammarParser {
     }
 
     std::vector<Token> tokens_;
+    std::map<std::string, std::size_t>& indices_;
     std::vector<Rule> rules_;
     std::size_t cursor_ = 0;
     std::size_t synthetic_count_ = 0;
@@ -213,7 +217,6 @@ class GrammarParser {
 
 struct Analysis {
     std::vector<Rule> rules;
-    std::map<std::string, std::size_t> indices;
     std::vector<bool> nullable;
     std::vector<std::set<std::string>> first;
     std::vector<std::set<std::string>> follow;
@@ -225,7 +228,7 @@ struct Analysis {
                 result.insert(symbol.name);
                 return {result, false};
             }
-            const auto index = indices.at(symbol.name);
+            const auto index = symbol.rule;
             result.insert(first[index].begin(), first[index].end());
             if (!nullable[index]) {
                 return {result, false};
@@ -243,67 +246,171 @@ struct Analysis {
     }
 };
 
-bool merge(std::set<std::string>& target, const std::set<std::string>& source) {
-    const auto previous = target.size();
-    target.insert(source.begin(), source.end());
-    return target.size() != previous;
+using Dependencies = std::vector<std::vector<std::size_t>>;
+constexpr std::size_t kAnalysisBudget = 16 * 1024 * 1024;
+constexpr std::size_t kFactOverheadWeight = 64;
+
+void find_nullable_rules(Analysis& analysis) {
+    struct Pending {
+        std::size_t parent;
+        std::size_t remaining;
+    };
+
+    Dependencies dependents(analysis.rules.size());
+    std::vector<Pending> pending;
+    std::vector<std::size_t> ready;
+    auto admit = [&](std::size_t rule) {
+        if (!analysis.nullable[rule]) {
+            analysis.nullable[rule] = true;
+            ready.push_back(rule);
+        }
+    };
+    for (std::size_t parent = 0; parent < analysis.rules.size(); ++parent) {
+        for (const auto& sequence : analysis.rules[parent].alternatives) {
+            if (sequence.empty()) {
+                admit(parent);
+                continue;
+            }
+            if (std::ranges::any_of(sequence, &Symbol::terminal)) {
+                continue;
+            }
+            for (const auto& symbol : sequence) {
+                dependents[symbol.rule].push_back(pending.size());
+            }
+            pending.push_back({parent, sequence.size()});
+        }
+    }
+    for (std::size_t position = 0; position < ready.size(); ++position) {
+        for (const auto dependency : dependents[ready[position]]) {
+            auto& alternative = pending[dependency];
+            if (--alternative.remaining == 0) {
+                admit(alternative.parent);
+            }
+        }
+    }
+}
+
+class SetPropagation {
+  public:
+    SetPropagation(std::vector<std::set<std::string>>& sets, std::size_t& remaining)
+        : sets_(sets), remaining_(remaining), dependents_(sets.size()) {}
+
+    void add(std::size_t rule, const std::string& terminal) {
+        auto& set = sets_[rule];
+        const auto position = set.lower_bound(terminal);
+        if (position != set.end() && *position == terminal) {
+            return;
+        }
+        const auto weight = kFactOverheadWeight + terminal.size();
+        if (weight > remaining_) {
+            throw std::runtime_error("grammar exceeds FIRST/FOLLOW fact budget");
+        }
+        const auto inserted = set.emplace_hint(position, terminal);
+        ready_.emplace_back(rule, &*inserted);
+        remaining_ -= weight;
+    }
+
+    void connect(std::size_t source, std::size_t target) {
+        if (source != target) {
+            dependents_[source].push_back(target);
+        }
+    }
+
+    void run() {
+        while (!ready_.empty()) {
+            const auto [source, terminal] = ready_.front();
+            ready_.pop_front();
+            for (const auto target : dependents_[source]) {
+                add(target, *terminal);
+            }
+        }
+    }
+
+  private:
+    std::vector<std::set<std::string>>& sets_;
+    std::size_t& remaining_;
+    Dependencies dependents_;
+    std::deque<std::pair<std::size_t, const std::string*>> ready_;
+};
+
+void find_first_sets(Analysis& analysis, std::size_t& budget) {
+    SetPropagation facts(analysis.first, budget);
+    for (std::size_t parent = 0; parent < analysis.rules.size(); ++parent) {
+        for (const auto& sequence : analysis.rules[parent].alternatives) {
+            for (const auto& symbol : sequence) {
+                if (symbol.terminal) {
+                    facts.add(parent, symbol.name);
+                    break;
+                }
+                const auto source = symbol.rule;
+                facts.connect(source, parent);
+                if (!analysis.nullable[source]) {
+                    break;
+                }
+            }
+        }
+    }
+    facts.run();
+}
+
+void find_follow_sets(Analysis& analysis, std::size_t& budget) {
+    SetPropagation facts(analysis.follow, budget);
+    facts.add(0, "$end");
+    for (std::size_t parent = 0; parent < analysis.rules.size(); ++parent) {
+        for (const auto& sequence : analysis.rules[parent].alternatives) {
+            std::set<std::string> suffix_first;
+            bool suffix_nullable = true;
+            for (auto symbol = sequence.rbegin(); symbol != sequence.rend(); ++symbol) {
+                if (symbol->terminal) {
+                    suffix_first.clear();
+                    suffix_first.insert(symbol->name);
+                    suffix_nullable = false;
+                    continue;
+                }
+                const auto target = symbol->rule;
+                for (const auto& terminal : suffix_first) {
+                    facts.add(target, terminal);
+                }
+                if (suffix_nullable) {
+                    facts.connect(parent, target);
+                }
+                if (!analysis.nullable[target]) {
+                    suffix_first.clear();
+                    suffix_nullable = false;
+                }
+                suffix_first.insert(analysis.first[target].begin(), analysis.first[target].end());
+            }
+        }
+    }
+    facts.run();
 }
 
 Analysis analyze(std::string_view source) {
     Analysis analysis;
-    analysis.rules = GrammarParser(source).run();
+    std::map<std::string, std::size_t> indices;
+    analysis.rules = GrammarParser(source, indices).run();
     const auto count = analysis.rules.size();
     analysis.nullable.resize(count, false);
     analysis.first.resize(count);
     analysis.follow.resize(count);
-    for (std::size_t index = 0; index < count; ++index) {
-        analysis.indices.emplace(analysis.rules[index].name, index);
-    }
-    for (const auto& rule : analysis.rules) {
-        for (const auto& sequence : rule.alternatives) {
-            for (const auto& symbol : sequence) {
-                if (!symbol.terminal && !analysis.indices.contains(symbol.name)) {
+    for (auto& rule : analysis.rules) {
+        for (auto& sequence : rule.alternatives) {
+            for (auto& symbol : sequence) {
+                if (symbol.terminal) {
+                    continue;
+                }
+                const auto found = indices.find(symbol.name);
+                if (found == indices.end()) {
                     throw std::runtime_error("undefined production '" + symbol.name + "'");
                 }
+                symbol.rule = found->second;
             }
         }
     }
-    bool changed = true;
-    while (changed) {
-        changed = false;
-        for (std::size_t index = 0; index < count; ++index) {
-            for (const auto& sequence : analysis.rules[index].alternatives) {
-                auto [first, empty] = analysis.sequence_first(sequence);
-                changed = merge(analysis.first[index], first) || changed;
-                if (empty && !analysis.nullable[index]) {
-                    analysis.nullable[index] = true;
-                    changed = true;
-                }
-            }
-        }
-    }
-    analysis.follow[0].insert("$end");
-    changed = true;
-    while (changed) {
-        changed = false;
-        for (std::size_t index = 0; index < count; ++index) {
-            for (const auto& sequence : analysis.rules[index].alternatives) {
-                for (std::size_t position = 0; position < sequence.size(); ++position) {
-                    if (sequence[position].terminal) {
-                        continue;
-                    }
-                    const auto target = analysis.indices.at(sequence[position].name);
-                    const Sequence suffix(sequence.begin() + static_cast<std::ptrdiff_t>(position + 1),
-                                          sequence.end());
-                    const auto [first, empty] = analysis.sequence_first(suffix);
-                    changed = merge(analysis.follow[target], first) || changed;
-                    if (empty) {
-                        changed = merge(analysis.follow[target], analysis.follow[index]) || changed;
-                    }
-                }
-            }
-        }
-    }
+    find_nullable_rules(analysis);
+    auto budget = kAnalysisBudget;
+    find_first_sets(analysis, budget);
+    find_follow_sets(analysis, budget);
     std::vector<int> colors(count, 0);
     std::function<void(std::size_t)> visit = [&](std::size_t index) {
         if (colors[index] == 1) {
@@ -319,7 +426,7 @@ Analysis analyze(std::string_view source) {
                 if (symbol.terminal) {
                     break;
                 }
-                const auto target = analysis.indices.at(symbol.name);
+                const auto target = symbol.rule;
                 visit(target);
                 if (!analysis.nullable[target]) {
                     break;
@@ -439,7 +546,7 @@ void generate(const Analysis& analysis, std::ostream& output) {
                 if (symbol.terminal) {
                     output << " && state.accept(" << quote(symbol.name) << ')';
                 } else {
-                    output << " && parse_" << analysis.indices.at(symbol.name) << "(state)";
+                    output << " && parse_" << symbol.rule << "(state)";
                 }
             }
             output << "; --state.depth; return result; }\n";
@@ -457,6 +564,27 @@ void self_test() {
     if (example.nullable[0] || !example.first[0].contains("x") || !example.first[0].contains("y") ||
         !example.first[0].contains("z") || !example.follow[0].contains("$end")) {
         throw std::runtime_error("FIRST/FOLLOW/NULLABLE self-test failed");
+    }
+    const auto nullable = analyze(R"(start = a a a "end" ; a = b ; b = ;)");
+    if (!nullable.nullable[1] || !nullable.nullable[2] || nullable.first[0] != std::set<std::string>{"end"} ||
+        nullable.follow[1] != std::set<std::string>{"end"} ||
+        nullable.follow[2] != std::set<std::string>{"end"}) {
+        throw std::runtime_error("repeated nullable dependency self-test failed");
+    }
+    std::vector<std::set<std::string>> sets(2);
+    std::size_t budget = kFactOverheadWeight + 1;
+    SetPropagation facts(sets, budget);
+    facts.add(0, "x");
+    facts.add(0, "x");
+    facts.connect(0, 1);
+    bool budget_rejected = false;
+    try {
+        facts.run();
+    } catch (const std::runtime_error& failure) {
+        budget_rejected = std::string_view(failure.what()) == "grammar exceeds FIRST/FOLLOW fact budget";
+    }
+    if (!budget_rejected || budget != 0 || !sets[1].empty()) {
+        throw std::runtime_error("FIRST/FOLLOW fact budget self-test failed");
     }
     const std::array invalid = {"start = \"x\" | \"x\" ;", "start = start \"x\" ;", "start = missing ;",
                                 "start = [\"x\"] \"x\" ;", "start = {[\"x\"]} ;",   "start = (\"x\" ;"};

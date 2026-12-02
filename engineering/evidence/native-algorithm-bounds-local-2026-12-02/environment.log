@@ -1,0 +1,21 @@
+2026-12-02T09:07:54+01:00
+8313d2e3eea3cd78dfa2559aefedeeca3f20eb91
+ProductName:		macOS
+ProductVersion:		27.2.1
+BuildVersion:		26B131
+Darwin 27.2.0 arm64
+hw.model: Mac16,3
+hw.memsize: 17179869184
+machdep.cpu.brand_string: Apple M4
+hw.logicalcpu: 10
+Apple clang version 21.0.0 (clang-2100.4.1.1)
+Target: arm64-apple-darwin27.2.0
+Thread model: posix
+InstalledDir: /Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin
+27.2
+cmake version 4.5.1
+
+CMake suite maintained and supported by Kitware (kitware.com/cmake).
+1.13.2
+clang-format version 21.1.8
+3.54.1 2026-10-16 14:45:20 555e07ef33f69a0957d24d8e555b702464a131d6f1607f4c3c1e4551e8e6ca76 (64-bit)

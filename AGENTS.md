@@ -47,6 +47,54 @@ The former key-value server and its evidence do not describe this implementation
 - A changed persistence, commit, snapshot or recovery contract requires an ADR and
   updated traceability. Do not transfer old GlifiStore assurance claims to the new DB.
 
+## Algorithmic bounds and design review
+
+- Choose the best defensible asymptotic class for the admitted operation and
+  contract. Start with a lower bound from the information read and the result
+  emitted. State time, auxiliary space, retained space, and I/O in terms of the
+  dimensions that can grow independently, such as input bytes, rows, columns,
+  matches, output rows, pages, snapshots and participants. Include preprocessing,
+  ownership changes, amortized and worst-case costs, and the cost of a failed
+  fast-path attempt followed by fallback. Document any higher class required by a
+  verified ordering, failure, compatibility or resource constraint.
+- Establish the worst-case bound on empty, maximum, fragmented, skewed and
+  adversarially shaped inputs. Include nested traversals, key and text comparison
+  costs, allocation growth, recursion, retries, contention and hash collisions.
+  Treat average-case and amortized bounds as such. Set explicit work, storage,
+  output and participant caps where the model needs them. Perform checked limit
+  arithmetic and admission before expensive traversal, allocation or I/O, at the
+  point compatible with the specified diagnostic order.
+- Use a checked dense key span for direct indexing and a checked monotone key
+  sequence for logarithmic bounds. Compute windows before materializing rows if
+  all skipped evaluations and work outcomes can be accounted for. Charge the
+  logical work of the reference path exactly where it governs acceptance. Qualify
+  any dependence on a library's actual comparison count and retain the ordinary
+  route on other libraries. Treat a short sorted window as lookup plus output,
+  and distinguish that cost from cold open, setup and index maintenance.
+- Reuse parsing only by exact admitted input bytes. Bound the cache and borrow
+  its immutable result through an owner that outlives each use. Bind each call
+  against its own parameters and live catalog. Validate metadata on its actual
+  owner and generation before skipping work. Preserve ordered prefix and first
+  error behavior on rejected speculative batches.
+
+## Secure and safe by design
+
+- Identify input authority, protected assets and effective enforcement at every
+  public, file, tooling and publication boundary. Treat SQL, bound values,
+  catalog and WAL bytes, grammar and workflow inputs as untrusted in their
+  applicable threat models. Validate shape, ownership and bounds before using
+  derived addresses, allocating work or mutating state. Follow [SECURITY.md](SECURITY.md)
+  and the applicable operational models.
+- Separate admission, preparation and publication. Use least authority, explicit
+  owners, checked transitions and a recoverable failure outcome at each boundary.
+  Establish lifetime, ordering, arithmetic and resource bounds before exposing
+  state. Preserve the difference between rejection, rollback and an indeterminate
+  I/O result. Keep retries, cancellation and cleanup bounded by the contract.
+- Check the first failure and the resulting state as well as successful outputs.
+  Exercise overflow and limit boundaries, malformed input, partial progress,
+  competing errors, stale snapshots and concurrent schedules that can affect the
+  change. Retain the relevant oracle, native evidence and residual risks.
+
 ## Performance and equivalence
 
 - Start with the workload, the reachable paths and the cost to remove. Prefer

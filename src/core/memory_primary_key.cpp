@@ -16,11 +16,6 @@ namespace {
 static_assert(kMaxRows <= std::numeric_limits<std::uint32_t>::max());
 static_assert(kMaxColumns <= std::numeric_limits<std::uint32_t>::max());
 
-// The signed order is established before subtraction. The full distance fits uint64_t.
-constexpr std::uint64_t key_distance(std::int64_t first, std::int64_t last) noexcept {
-    return static_cast<std::uint64_t>(last) - static_cast<std::uint64_t>(first);
-}
-
 bool valid_primary(const Table& table, std::size_t column) noexcept {
     return !table.base && table.delta.size() <= kMaxRows && table.columns.size() <= kMaxColumns &&
            column < table.columns.size() && table.columns[column].primary_key &&
@@ -33,7 +28,7 @@ MemoryPrimaryKeyLookup make_ordered_lookup(const Table& table, std::size_t colum
     if (rows != 0 && table.columns[column].type == SqlType::bigint) {
         const auto first = std::get<std::int64_t>(table.delta[0][column]);
         const auto last = std::get<std::int64_t>(table.delta.back()[column]);
-        dense_bigint = key_distance(first, last) == rows - 1;
+        dense_bigint = bigint_key_distance(first, last) == rows - 1;
     }
     return {static_cast<std::uint32_t>(column), static_cast<std::uint32_t>(rows), {}, dense_bigint};
 }
@@ -102,7 +97,7 @@ MemoryPrimaryKeyProbe probe_memory_primary_key(const Table& table, const Value& 
         const auto first = std::get<std::int64_t>(table.delta[0][lookup->column]);
         const auto probe = std::get<std::int64_t>(key);
         if (probe >= first) {
-            const auto offset = key_distance(first, probe);
+            const auto offset = bigint_key_distance(first, probe);
             if (offset < lookup->row_count) {
                 return {true, static_cast<std::size_t>(offset)};
             }

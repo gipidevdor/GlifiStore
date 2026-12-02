@@ -42,16 +42,24 @@ statement atomicity, constraints and mutations. Optional execution against
 the reference engine supplies additional independent verification of the common
 semantics.
 
+`common/select-expressions.slt` checks SELECT quantifiers, grouping and
+HAVING, MIN/MAX, inclusive and negated scalar BETWEEN, and null-safe and
+Boolean comparisons. Expected values include duplicate and NULL rows.
+
+`common/conditional-relations.slt` checks searched and simple CASE, IN
+value lists, LIKE with ESCAPE and qualified single-table queries. A combined
+query covers these features with GROUP BY and HAVING.
+
 `glifistore/contracts.slt` separately tests project contracts that differ from
 the reference engine or use GlifiStore extensions: strict types, bounded VARCHAR,
 BOOLEAN predicates, checked arithmetic errors, deferred features, result windows and
 storage intent. Run this file only with the GlifiStore engine. Storage intent
 tests do not establish a physical storage optimization.
 
-The corpus currently contains **264 records, including 157 query assertions**.
+The corpus currently contains **296 records, including 185 query assertions**.
 Of these, 161 records and 93 queries are converted from selected external cases;
-103 records and 64 queries are original project cases. Counts include explicit
-fixture statements. They must not be described as 264 independent upstream tests.
+135 records and 92 queries are original project cases. Counts include explicit
+fixture statements.
 
 ## Integrity and execution
 

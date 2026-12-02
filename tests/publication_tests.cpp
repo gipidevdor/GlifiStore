@@ -8,6 +8,7 @@
 #include <iostream>
 #include <limits>
 #include <memory>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -432,6 +433,47 @@ void paused_hazards_and_bounded_retirement() {
             "all retired nodes are reclaimed after their hazards leave");
 }
 
+void dense_hazard_membership_and_selective_reclamation() {
+    using Access = glifistore::concurrency::detail::ImmutablePublicationTestAccess;
+    constexpr std::size_t kRetired = 65;
+    constexpr std::size_t kReleased = 7;
+    Publication publication;
+    using Guard = decltype(Access::protect(publication, 0));
+    std::array<std::optional<Guard>, kRetired> guards;
+    std::array<std::weak_ptr<const Generation>, kRetired> values;
+    publication.publish(take(Publication::prepare(std::make_shared<const Generation>(0))));
+    auto duplicate = Access::protect(publication, kRetired);
+    for (std::size_t index = 0; index < kRetired; ++index) {
+        guards[index].emplace(Access::protect(publication, index));
+        values[index] = publication.current_for_writer();
+        publication.publish(take(Publication::prepare(std::make_shared<const Generation>(index + 1))));
+    }
+    require(publication.retired_count_for_writer() == kRetired, "dense retirement keeps all protected nodes");
+
+    guards.front().reset();
+    guards[kReleased].reset();
+    publication.publish(take(Publication::prepare(std::make_shared<const Generation>(kRetired + 1))));
+    for (std::size_t index = 0; index < kRetired; ++index) {
+        require(values[index].expired() == (index == kReleased),
+                "membership reclaims only the unprotected node and honors duplicate hazards");
+    }
+    require(publication.retired_count_for_writer() == kRetired - 1,
+            "selective reclamation compacts the owners");
+
+    duplicate.release();
+    publication.publish(take(Publication::prepare(std::make_shared<const Generation>(kRetired + 2))));
+    require(values.front().expired() && publication.retired_count_for_writer() == kRetired - 2,
+            "releasing the last duplicate permits reclamation across the membership crossover");
+    for (auto& guard : guards) {
+        guard.reset();
+    }
+    publication.publish(take(Publication::prepare(std::make_shared<const Generation>(kRetired + 3))));
+    require(publication.retired_count_for_writer() == 0, "all dense retirement owners can be reclaimed");
+    for (const auto& value : values) {
+        require(value.expired(), "released hazard does not keep its generation alive");
+    }
+}
+
 void concurrent_publication_and_reclamation() {
     constexpr std::size_t kReaders = 8;
     constexpr std::uint64_t kGenerations = 10000;
@@ -488,6 +530,7 @@ int main() {
         controlled_acquisition(ReaderPause::before_copy);
         claimed_null_slot_admission_and_reuse();
         paused_hazards_and_bounded_retirement();
+        dense_hazard_membership_and_selective_reclamation();
         concurrent_publication_and_reclamation();
         require(Generation::live.load() == 0, "no generations leaked after publication teardown");
         std::cout << "immutable publication tests passed\n";

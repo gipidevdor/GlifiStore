@@ -1,6 +1,7 @@
 #include "catalog/paged_catalog.hpp"
 #include "catalog/paged_rows.hpp"
 #include "catalog/row_record_codec.hpp"
+#include "core/bounded_borrowed_keys.hpp"
 #include "core/state.hpp"
 #include "glifistore/core/codec.hpp"
 #include "glifistore/database.hpp"
@@ -594,6 +595,60 @@ template <typename T> T take(glifistore::Result<T> result) {
         throw std::runtime_error(result.error().message);
     }
     return std::move(*result);
+}
+
+void generic_dml_primary_key_validation() {
+    using namespace glifistore;
+    using namespace glifistore::detail;
+
+    CatalogState legacy_real;
+    take(execute(legacy_real, "CREATE TABLE sample (id DOUBLE PRIMARY KEY, payload BIGINT NOT NULL)"));
+    auto& rows = legacy_real.tables.at("sample").delta;
+    rows.push_back(Row{{8.0, std::int64_t{1}}});
+    rows.push_back(Row{{std::int64_t{4}, std::int64_t{2}}});
+    rows.push_back(Row{{4.0, std::int64_t{3}}});
+    require(take(execute(legacy_real, "UPDATE sample SET payload = payload + 1")).affected_rows == 3 &&
+                std::holds_alternative<std::int64_t>(rows[1][0]) &&
+                std::holds_alternative<double>(rows[2][0]),
+            "disordered REAL keys keep distinct numeric variant identities");
+    const auto duplicate = [](const Result<QueryResult>& result) {
+        return !result && result.error().code == ErrorCode::constraint &&
+               result.error().message == "duplicate PRIMARY KEY";
+    };
+    auto malformed = legacy_real;
+    malformed.tables.at("sample").delta.push_back(Row{{std::int64_t{4}, std::monostate{}}});
+    const auto earlier = execute(malformed, "UPDATE sample SET payload = payload WHERE FALSE");
+    require(!earlier && earlier.error().message == "NULL violates constraint on payload",
+            "a failing cell takes precedence over a duplicate key from the same row");
+    rows.push_back(Row{{std::int64_t{4}, std::int64_t{4}}});
+    rows.push_back(Row{{std::int64_t{6}, std::monostate{}}});
+    require(duplicate(execute(legacy_real, "UPDATE sample SET payload = payload WHERE FALSE")),
+            "an exact variant duplicate takes precedence over a failing later row");
+
+    auto database = take(Database::open(":memory:"));
+    take(
+        database.execute("CREATE TABLE keyed (id TEXT PRIMARY KEY, payload BIGINT NOT NULL) STORAGE HYBRID"));
+    const std::string first{"b\0base", 6};
+    const std::string tail{"b\0tail", 6};
+    take(database.execute("INSERT INTO keyed VALUES (?, 1), ('a', 2)", first));
+    require(database.consolidate().has_value(), "consolidate TEXT key base");
+    take(database.execute("INSERT INTO keyed VALUES (?, 3)", tail));
+    auto writer = take(database.begin_transaction());
+    require(duplicate(writer.execute("UPDATE keyed SET id = ? WHERE payload = 3", first)),
+            "materialized UPDATE detects an embedded-zero key from the base");
+    require(duplicate(writer.execute("INSERT INTO keyed VALUES (?, 4)", tail)),
+            "generic INSERT detects an embedded-zero key from the delta");
+    const auto bad_value = writer.execute("INSERT INTO keyed VALUES (?, 4), ('fresh', NULL)", first);
+    require(!bad_value && bad_value.error().message == "NULL violates constraint on payload",
+            "INSERT still evaluates and coerces rows before membership validation");
+    require(take(writer.query("SELECT id FROM keyed WHERE payload = 3")).rows.front().values ==
+                std::vector<Value>{tail},
+            "failed DML leaves the candidate transaction unchanged");
+    take(writer.execute("UPDATE keyed SET payload = 4 WHERE payload = 3"));
+    require(writer.commit().has_value(), "successful mutation after checked DML failures commits");
+    require(take(database.query("SELECT id FROM keyed WHERE payload = 4")).rows.front().values ==
+                std::vector<Value>{tail},
+            "the original TEXT key bytes remain unchanged");
 }
 
 void durable_paged_catalog_codec() {
@@ -1339,6 +1394,19 @@ void borrowed_text_catalog_keys() {
     duplicate(1, 2);
     duplicate(1, last);
     duplicate(base_rows, last);
+
+    auto disordered = original;
+    auto& changed = disordered.tables.at("keyed_text");
+    changed.delta.mutable_at(0)[0] = key(base_rows + 1);
+    changed.delta.mutable_at(1)[0] = key(base_rows);
+    const auto disordered_bytes = take(encode_catalog(disordered));
+    require(take(encode_catalog(take(decode_catalog(disordered_bytes)))) == disordered_bytes &&
+                take(validate_catalog(disordered)) == disordered_bytes.size(),
+            "TEXT fallback preserves bytes after an actual inversion");
+    changed.delta.mutable_at(delta_rows - 1)[0] = key(base_rows);
+    const auto rejected = validate_catalog(disordered);
+    require(!rejected && rejected.error().message == "duplicate persisted PRIMARY KEY",
+            "TEXT fallback rejects a borrowed key containing an embedded zero");
 }
 
 void ordered_double_catalog_keys() {
@@ -1380,6 +1448,123 @@ void ordered_double_catalog_keys() {
     };
     duplicate(2);
     duplicate(3);
+}
+
+struct ConstantPrimaryKeyHash {
+    inline static std::size_t calls = 0;
+
+    std::size_t operator()(const glifistore::Value&) const {
+        ++calls;
+        return 0;
+    }
+};
+
+void bounded_catalog_key_probe() {
+    using namespace glifistore;
+    using namespace glifistore::detail;
+
+    std::array<Value, 40> keys;
+    BoundedBorrowedKeys<ConstantPrimaryKeyHash> membership;
+    membership.start(1);
+    ConstantPrimaryKeyHash::calls = 0;
+    for (std::size_t ordinal = 0; ordinal < keys.size(); ++ordinal) {
+        keys[ordinal] = static_cast<std::int64_t>(ordinal);
+        require(membership.insert(keys[ordinal]), "admit a unique colliding key through promotion");
+    }
+    require(ConstantPrimaryKeyHash::calls == 33, "growth reuses hashes and promotion caps the probe work");
+    for (const auto& key : keys) {
+        require(!membership.insert(key), "promotion retains every previously admitted key");
+    }
+    require(ConstantPrimaryKeyHash::calls == 33, "balanced membership never returns to probing");
+}
+
+void disordered_decimal_and_temporal_catalog_keys() {
+    using namespace glifistore;
+    using namespace glifistore::detail;
+
+    const auto duplicate_after_disorder = [](Column primary, const std::array<Value, 4>& keys,
+                                             Value equivalent, std::size_t key_bytes) {
+        CatalogState state;
+        auto& table = state.tables["disordered"];
+        table.columns = {primary, {"flag", SqlType::boolean, false, false}};
+        for (const auto& key : keys) {
+            table.delta.push_back(Row{{key, true}});
+        }
+        const auto bytes = take(encode_catalog(state));
+        require(take(validate_catalog(state)) == bytes.size() &&
+                    take(encode_catalog(take(decode_catalog(bytes)))) == bytes,
+                "disordered scalar keys retain canonical encode and decode bytes");
+
+        constexpr std::size_t kFlagBytes = 2;
+        const auto row_bytes = key_bytes + kFlagBytes;
+        auto malformed = bytes;
+        auto rows = std::span(malformed).last(keys.size() * row_bytes);
+        std::ranges::copy(rows.first(key_bytes), rows.last(row_bytes).begin());
+        rows.back() = std::byte{2};
+        table.delta.mutable_at(keys.size() - 1)[0] = std::move(equivalent);
+        table.delta.mutable_at(keys.size() - 1)[1] = std::monostate{};
+        const auto duplicates = [](const auto& result) {
+            return !result && result.error().code == ErrorCode::corruption &&
+                   result.error().message == "duplicate persisted PRIMARY KEY";
+        };
+        require(duplicates(encode_catalog(state)) && duplicates(validate_catalog(state)) &&
+                    duplicates(decode_catalog(malformed)),
+                "membership rejects an equivalent key before a later malformed flag");
+
+        if (primary.type == SqlType::decimal) {
+            constexpr std::size_t kTagBytes = 1;
+            const auto offset = malformed.size() - row_bytes;
+            require(core::write_le<std::uint64_t>(malformed, offset + kTagBytes, 10).has_value(),
+                    "write the equivalent DECIMAL coefficient at a different scale");
+            malformed[offset + key_bytes - 1] = std::byte{1};
+            table.delta.mutable_at(keys.size() - 1)[0] = take(Decimal::parse("1.0"));
+            const auto wrong_scale = [](const auto& result) {
+                return !result && result.error().code == ErrorCode::corruption &&
+                       result.error().message == "persisted DECIMAL violates column precision or scale";
+            };
+            require(wrong_scale(encode_catalog(state)) && wrong_scale(validate_catalog(state)) &&
+                        wrong_scale(decode_catalog(malformed)),
+                    "schema rejects an equivalent key at a different scale before membership");
+        }
+    };
+
+    const auto decimal = take(Decimal::parse("1.00"));
+    duplicate_after_disorder(
+        {"key", SqlType::decimal, true, false, 0, 4, 2},
+        {decimal, take(Decimal::parse("3.00")), take(Decimal::parse("0.00")), take(Decimal::parse("2.00"))},
+        decimal, 10);
+    duplicate_after_disorder(
+        {"key", SqlType::timestamp_with_zone, true, false},
+        {take(TimestampWithZone::from_coordinate(0)), take(TimestampWithZone::from_coordinate(3)),
+         take(TimestampWithZone::from_coordinate(-1)), take(TimestampWithZone::from_coordinate(2))},
+        take(TimestampWithZone::parse("1969-12-31 10:00:00-14:00")), 9);
+}
+
+void consolidated_primary_key_order_is_derived() {
+    using namespace glifistore;
+    using namespace glifistore::detail;
+
+    auto catalog = sample();
+    auto& table = catalog.tables.at("sample");
+    table.delta.clear();
+    auto base = std::make_shared<ColumnSegment>(*table.base);
+    base->columns[0] = {std::numeric_limits<std::int64_t>::min(), std::numeric_limits<std::int64_t>::max()};
+    table.base = base;
+
+    const auto ordered = take(encode_catalog(catalog));
+    const auto reopened = take(decode_catalog(ordered));
+    const auto& reopened_table = reopened.tables.at("sample");
+    require(reopened_table.base && reopened_table.base->ordered_bigint_primary == 0 &&
+                !reopened_table.fixed_point_layout && take(encode_catalog(reopened)) == ordered,
+            "decoded column key witness is derived from checked keys and leaves the wire bytes unchanged");
+
+    std::ranges::reverse(base->columns[0]);
+    const auto disordered = take(encode_catalog(catalog));
+    const auto reopened_disordered = take(decode_catalog(disordered));
+    const auto& disordered_table = reopened_disordered.tables.at("sample");
+    require(disordered_table.base && !disordered_table.base->ordered_bigint_primary &&
+                take(encode_catalog(reopened_disordered)) == disordered,
+            "decoder keeps the ordinary path for an out-of-order consolidated key column");
 }
 
 void ordered_bigint_catalog_keys() {
@@ -1685,6 +1870,7 @@ void wide_delta_row_blocks() {
 
 int main() {
     try {
+        generic_dml_primary_key_validation();
         round_trip();
         column_bounds_are_derived();
         golden_catalog_bytes_and_segment_bounds();
@@ -1709,6 +1895,9 @@ int main() {
         fixed_point_catalog_coordinates();
         borrowed_text_catalog_keys();
         ordered_double_catalog_keys();
+        bounded_catalog_key_probe();
+        disordered_decimal_and_temporal_catalog_keys();
+        consolidated_primary_key_order_is_derived();
         ordered_bigint_catalog_keys();
         blocked_value_catalog_reopen();
         shared_delta_row_blocks();

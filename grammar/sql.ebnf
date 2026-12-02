@@ -13,11 +13,15 @@ storage_mode = "row" | "column" | "hybrid" | "auto" ;
 insert = "insert" "into" "identifier" ["(" identifier_list ")"] "values" value_row {"," value_row} ;
 identifier_list = "identifier" {"," "identifier"} ;
 value_row = "(" expression {"," expression} ")" ;
-select = "select" projection {"," projection} "from" "identifier" ["where" expression] ["group" "by" identifier_list] [result_order] [result_offset] [result_fetch] ;
+select = "select" [set_quantifier] projection {"," projection} "from" table_source ["where" expression] ["group" "by" column_reference_list] ["having" expression] [result_order] [result_offset] [result_fetch] ;
+set_quantifier = "all" | "distinct" ;
+table_source = "identifier" [["as"] "identifier"] ;
+column_reference_list = column_reference {"," column_reference} ;
+column_reference = "identifier" ["." "identifier"] ;
 (* Ordering and paging words are contextual in the handwritten parser.
    The number category does not enforce the BIGINT count restriction. *)
 result_order = "order" "by" sort_key {"," sort_key} ;
-sort_key = "identifier" [("asc" | "desc")] ["nulls" ("first" | "last")] ;
+sort_key = column_reference [("asc" | "desc")] ["nulls" ("first" | "last")] ;
 result_offset = "offset" row_count row_unit ;
 result_fetch = "fetch" ("first" | "next") [row_count] row_unit "only" ;
 row_count = "number" | "?" ;
@@ -30,14 +34,22 @@ expression = conjunction {"or" conjunction} ;
 conjunction = negation {"and" negation} ;
 negation = "not" negation | comparison ;
 comparison = additive [comparison_tail] ;
-comparison_tail = comparison_operator additive | "is" ["not"] "null" ;
+comparison_tail = comparison_operator additive [truth_test] | "is" ["not"] is_tail | ["not"] quantified_comparison [truth_test] ;
+quantified_comparison = "between" ["asymmetric" | "symmetric"] additive "and" additive |
+                        "in" "(" expression {"," expression} ")" |
+                        "like" additive ["escape" additive] ;
+is_tail = ("null" | "distinct" "from" additive) [truth_test] | truth_value ;
+truth_test = "is" ["not"] truth_value ;
+truth_value = "true" | "false" | "unknown" ;
 comparison_operator = "=" | "!=" | "<>" | "<" | "<=" | ">" | ">=" ;
 additive = multiplicative {("+" | "-") multiplicative} ;
 multiplicative = unary {("*" | "/") unary} ;
 unary = ("+" | "-") unary | primary {zone_conversion} ;
 zone_conversion = "at" "time" "zone" "string" ;
-primary = "identifier" | "number" | "string" | "null" | "true" | "false" | "?" | "(" expression ")" | aggregate | temporal_literal | interval_literal | decimal_cast | decimal_round ;
-aggregate = ("sum" | "count") "(" ("*" | expression) ")" ;
+primary = "identifier" ["." ("identifier" | "*")] | "number" | "string" | "null" | "true" | "false" | "?" | "(" expression ")" | aggregate | temporal_literal | interval_literal | decimal_cast | decimal_round | case_expression ;
+(* Qualified asterisks are admitted as direct SELECT projections by the runtime parser. *)
+case_expression = "case" [expression] "when" expression "then" expression {"when" expression "then" expression} ["else" expression] "end" ;
+aggregate = ("sum" | "count") "(" ("*" | expression) ")" | ("min" | "max") "(" expression ")" ;
 temporal_literal = ("date" | "time" | "timestamp") "string" ;
 interval_literal = "interval" [("+" | "-")] "string" interval_qualifier ;
 interval_qualifier = "year" [type_precision] ["to" "month"] | "month" [type_precision] | "day" [type_precision] ["to" ("hour" | "minute" | interval_end_second)] | "hour" [type_precision] ["to" ("minute" | interval_end_second)] | "minute" [type_precision] ["to" interval_end_second] | "second" ["(" "number" ["," "number"] ")"] ;

@@ -205,22 +205,65 @@ auto database = glifistore::Database::open("example.gsdb", options);
 
 ## SQL subset
 
-The initial frontend supports one statement per parse: CREATE TABLE, INSERT VALUES,
-SELECT, UPDATE and DELETE, with a bounded subset of expressions, WHERE and GROUP BY.
-SUM and COUNT are initial aggregates. Positional `?` parameters carry typed values;
-bind count and type mismatches are errors. Identifiers are case-folded in the
-unquoted subset; string literals preserve their contents.
+The frontend accepts one CREATE TABLE, INSERT VALUES, SELECT, UPDATE or DELETE
+statement per parse. Positional `?` parameters carry typed values. Binding checks
+parameter count and type. Unquoted identifiers are case-folded and string
+literals preserve their contents.
+
+Single-table SELECT supports WHERE, GROUP BY and HAVING with COUNT, SUM, MIN
+and MAX. HAVING evaluates a nullable Boolean over each group and emits only
+groups for which it is TRUE. Without GROUP BY it tests one global group, also
+when WHERE leaves no rows. Bare column references outside aggregates must use
+grouping columns. MIN and MAX ignore NULL, preserve the first representation
+of an equal extremum and return NULL on empty or all-NULL input.
+
+Scalar comparisons include `[NOT] BETWEEN` with optional `ASYMMETRIC` or
+`SYMMETRIC`, `IS [NOT] DISTINCT FROM` and Boolean tests
+`IS [NOT] TRUE|FALSE|UNKNOWN`. BETWEEN includes its endpoints and follows
+SQL's three-valued logic. The distinct predicate and Boolean tests always
+return TRUE or FALSE, including on NULL. See the
+[scalar comparison model](models/sql-comparison-predicates.md),
+[HAVING model](models/sql-having.md) and [MIN/MAX model](models/sql-min-max.md).
+
+Scalar expressions also admit searched `CASE WHEN predicate THEN value` and
+simple equality `CASE operand WHEN key THEN value` with optional ELSE and
+required END. The engine binds every arm, checks one common non-NULL result
+type and evaluates only the selected result. A missing ELSE produces NULL.
+
+`IN` and `NOT IN` admit nonempty parenthesized scalar lists. Each evaluated
+operand is checked in source order. A match determines the Boolean result.
+When no value matches, a comparison with NULL yields UNKNOWN for either form.
+`LIKE` and `NOT LIKE` accept UTF-8 TEXT, with case-sensitive character matching.
+Percent matches any sequence, underscore matches one Unicode scalar, and
+ESCAPE recognizes one character used before percent, underscore or itself.
+See the [CASE model](models/sql-case.md), [IN model](models/sql-in-list.md)
+and [LIKE model](models/sql-like.md).
+
+SELECT accepts a table alias with optional AS. The alias supplies the qualifier
+for source columns and `alias.*`. Without an alias the table name qualifies
+columns. Qualified references can appear in projections, WHERE, GROUP BY,
+HAVING and ORDER BY. The catalog still resolves the original FROM name.
+See [SELECT relation scope](models/sql-select-relation-scope.md).
+
+SELECT ALL is the default. SELECT DISTINCT compares the complete projected
+row, treats NULLs as equivalent for duplicate elimination and keeps the first
+representative. OFFSET and FETCH count distinct rows in a DISTINCT query.
+When an unquoted column named `all` or `distinct` appears directly after SELECT
+and before `+` or `-`, quote the name to select the column interpretation.
+See the [SELECT quantifier model](models/sql-select-quantifier.md).
 
 SELECT can sort by one or more projected column names or explicit aliases using
 `ORDER BY name [ASC|DESC] [NULLS FIRST|LAST]`. Commas separate keys. Earlier keys
 take priority, and a key must identify exactly one selected column or alias.
+A qualified sort key identifies a directly projected source column, including
+one with a projection alias.
 Ascending direction and NULLS LAST are the defaults. TEXT uses bytewise ordering
 and BOOLEAN sorts false before true in ascending order. Rows equivalent on every
 key have unspecified relative positions. Include a distinguishing key for a
 deterministic order within a snapshot.
 
 SELECT accepts `OFFSET count ROW|ROWS` and `FETCH FIRST|NEXT [count] ROW|ROWS ONLY`
-after WHERE, GROUP BY and ORDER BY. Either clause may stand alone. When both
+after WHERE, GROUP BY, HAVING and ORDER BY. Either clause may stand alone. When both
 appear, OFFSET comes first. A count is an unsigned decimal token in BIGINT range or a
 positional `?` bound to a nonnegative BIGINT. Omitted FETCH count means one.
 Explicit zero FETCH returns empty rows with the selected columns. Wrong parameter
@@ -234,11 +277,12 @@ query with positive FETCH evaluates and bounds all candidate projections before
 applying OFFSET and FETCH. The candidate caps are 100,000 rows, 1,000,000 cells and
 64 MiB of accounted result bytes. Table widths, expanded SELECT projections and
 ORDER BY admit up to 10,000 columns/keys. The parser admits up to 8,192 expression
-nodes and 128 levels in each expression tree. Each grouping and ordering key
+nodes and 128 levels in each expression tree. Each grouping, DISTINCT or ordering key
 examined during comparison draws from the existing 10-million-unit statement
 work budget. TEXT comparisons in expressions, grouping and ordering also charge
-for potential shared-prefix comparisons. Without ORDER BY, skipped
-projections and the unvisited plain-SELECT suffix are not evaluated. See the
+for potential shared-prefix comparisons. An unordered SELECT ALL skips
+projections before its OFFSET. An unordered SELECT DISTINCT projects those
+rows to resolve identities and can stop once its distinct FETCH is complete. See the
 [ordering model](models/select-ordering.md) and
 [paging model](models/frontend-tooling.md#select-result-window-contract-i).
 

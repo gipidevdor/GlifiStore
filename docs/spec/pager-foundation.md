@@ -68,6 +68,8 @@ the API.
 
 Allocation writes and synchronizes the zeroed record, then publishes and
 synchronizes each metadata slot. Deallocation publishes both metadata slots.
+The [free-page model](models/page-file-free-map.md) bounds lowest-page selection
+and stages the bitmap change before adopting it after both synchronized writes.
 Allocation-map generation exhaustion is rejected. Ordinary page writes update
 the existing record in place; `sync()` must succeed before a caller treats them as
 synchronized. There is no atomic multi-page transaction and no crash-safe page

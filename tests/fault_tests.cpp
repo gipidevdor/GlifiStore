@@ -784,6 +784,73 @@ void pager_namespace_retry(const Scratch& scratch) {
     std::cout << "Foundation pager directory retry rejects both injected I/O failures before admission\n";
 }
 
+void pager_allocation_publication_cuts(const Scratch& scratch) {
+    using glifistore::storage::PageFile;
+    current_case = "Foundation pager allocation-map publication failures";
+    const auto is_indeterminate = [](const auto& result) {
+        return !result && result.error().code == ErrorCode::indeterminate;
+    };
+    for (const bool first_slot_published : {false, true}) {
+        const auto path = scratch.path(first_slot_published ? "pager-one-root-written" : "pager-old-roots");
+        take(PageFile::open(path, 4096, 8)).reset();
+        const auto old = read_root(path, 0);
+        auto pager = take(PageFile::open(path, 4096, 8));
+        Trace trace;
+        // Record header, record payload and data sync complete before either map write.
+        trace.target = first_slot_published ? 10 : 6;
+        trace.action = Action::io;
+        fault::Observer observer{&trace, Trace::observe};
+        {
+            const fault::ObserverScope scope(observer);
+            require(is_indeterminate(pager->allocate()),
+                    "failure during map publication reports indeterminate");
+        }
+        require(trace.fired && trace.events[trace.target].operation == fault::Operation::write &&
+                    trace.events[trace.target].boundary == fault::Boundary::before &&
+                    trace.events[trace.target].offset == (first_slot_published ? 0 : kPageBytes),
+                "write and synchronize the generation-selected slot before its peer");
+        require(pager->page_count() == 0 && is_indeterminate(pager->allocate()) &&
+                    is_indeterminate(pager->read(1)),
+                "poisoned owner retains last acknowledged count and rejects reuse");
+        pager.reset();
+        require(read_root(path, 0) == old && (read_root(path, 1) != old) == first_slot_published,
+                "allocation supersedes only the previously synchronized metadata slot");
+        pager = take(PageFile::open(path, 4096, 8));
+        require(pager->page_count() == (first_slot_published ? 1U : 0U),
+                "reopen derives allocation from the selected durable generation");
+        require(take(pager->allocate()) == (first_slot_published ? 2U : 1U),
+                "post-reopen allocation includes exactly the selected bits");
+    }
+
+    const auto path = scratch.path("pager-deallocate-one-root-written");
+    auto pager = take(PageFile::open(path, 4096, 8));
+    require(take(pager->allocate()) == 1, "deallocation witness starts with one allocated record");
+    pager.reset();
+    const auto old = read_root(path, 1);
+    pager = take(PageFile::open(path, 4096, 8));
+    Trace trace;
+    trace.target = 4;
+    trace.action = Action::io;
+    fault::Observer observer{&trace, Trace::observe};
+    {
+        const fault::ObserverScope scope(observer);
+        require(is_indeterminate(pager->deallocate(1)),
+                "deallocation publication failure reports indeterminate");
+    }
+    require(trace.fired && trace.events[trace.target].operation == fault::Operation::write &&
+                trace.events[trace.target].boundary == fault::Boundary::before &&
+                trace.events[trace.target].offset == kPageBytes && pager->page_count() == 1 &&
+                is_indeterminate(pager->deallocate(1)),
+            "deallocation poisons the owner without adopting its staged removal");
+    pager.reset();
+    require(read_root(path, 0) != old && read_root(path, 1) == old,
+            "only the synchronized successor slot records the removal");
+    pager = take(PageFile::open(path, 4096, 8));
+    require(pager->page_count() == 0 && !pager->read(1) && take(pager->allocate()) == 1,
+            "reopen admits the durable free bit before reuse");
+    std::cout << "Foundation pager publication failures preserve live authority and rebuild free bits\n";
+}
+
 std::size_t first_root_write(const Trace& trace) {
     const auto events = std::span(trace.events).first(trace.count);
     const auto first = std::ranges::find_if(events, [](const Record& event) {
@@ -1860,6 +1927,7 @@ void run_fault_witnesses(const std::filesystem::path& executable, const Scratch&
     wal_namespace_retry(scratch);
     exclusive_wal_open(scratch);
     pager_namespace_retry(scratch);
+    pager_allocation_publication_cuts(scratch);
     degraded_root_cuts(scratch);
     raw_write_budgets(scratch);
     same_extent_page_images_faults(executable, scratch);

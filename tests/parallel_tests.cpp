@@ -15,6 +15,7 @@
 #include <iostream>
 #include <memory>
 #include <new>
+#include <span>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -599,6 +600,71 @@ void default_range_consolidation() {
             "default range consolidation and count scans preserve the exact integer results");
 }
 
+void consolidated_filtered_bigints() {
+    using glifistore::Database;
+    using glifistore::DatabaseOptions;
+    using glifistore::Value;
+
+    constexpr std::size_t repetitions = 128;
+    constexpr std::array values{"NULL", "-9223372036854775808", "-1", "0", "1", "9223372036854775807"};
+    std::string statement = "INSERT INTO bounds_test VALUES (0, NULL, NULL)";
+    for (std::size_t row = 1; row < repetitions * 6; ++row) {
+        statement += ", (0, " + std::string(values[row % values.size()]) + ", NULL)";
+    }
+
+    struct Case {
+        std::string_view predicate;
+        std::int64_t multiples;
+        bool parameter = false;
+        bool null_key = false;
+    };
+
+    constexpr std::array cases{Case{"v = ?", 1, true},
+                               Case{"v <> ?", 4, true},
+                               Case{"v < ?", 2, true},
+                               Case{"v <= ?", 3, true},
+                               Case{"v > ?", 2, true},
+                               Case{"v >= ?", 3, true},
+                               Case{"? < v", 2, true},
+                               Case{"v < ?", 0, true, true},
+                               Case{"v IS NULL", 1},
+                               Case{"v IS NOT NULL", 5},
+                               Case{"v >= -9223372036854775808", 5},
+                               Case{"id >= ?", 6, true},
+                               Case{"id <> ?", 0, true},
+                               Case{"id IS NOT NULL", 6},
+                               Case{"missing IS NULL", 6},
+                               Case{"missing IS NOT NULL", 0}};
+    const auto verify = [&](auto& owner) {
+        for (const auto& test : cases) {
+            std::array<Value, 1> parameters{test.null_key ? Value{} : Value{std::int64_t{0}}};
+            const auto used = std::span<const Value>(parameters).first(test.parameter ? 1 : 0);
+            const auto result = take(
+                owner.query("SELECT COUNT(id) FROM bounds_test WHERE " + std::string(test.predicate), used));
+            require(result.rows.size() == 1 &&
+                        take(result.rows.front().template get<std::int64_t>(0)).get() ==
+                            test.multiples * static_cast<std::int64_t>(repetitions),
+                    test.predicate);
+        }
+    };
+    for (const std::size_t workers : {1U, 4U}) {
+        DatabaseOptions options{.max_workers = workers};
+        options.parallel_thresholds.select_scan_min_rows = 64;
+        auto database = take(Database::open(":memory:", options));
+        take(database.execute("CREATE TABLE bounds_test (id BIGINT NOT NULL, v BIGINT, missing BIGINT)"));
+        take(database.execute(statement));
+        auto pinned = take(database.begin_transaction());
+        success(database.consolidate());
+        verify(database);
+        verify(pinned);
+        take(database.execute("INSERT INTO bounds_test VALUES (0, NULL, NULL)"));
+        const auto mixed = take(database.query("SELECT COUNT(*) FROM bounds_test WHERE v IS NULL"));
+        require(mixed.rows.size() == 1 && take(mixed.rows.front().get<std::int64_t>(0)).get() ==
+                                              static_cast<std::int64_t>(repetitions + 1),
+                "mixed layout includes its delta NULL");
+    }
+}
+
 } // namespace
 
 int main() {
@@ -614,6 +680,7 @@ int main() {
         catalog_wide_consolidation();
         row_range_consolidation();
         default_range_consolidation();
+        consolidated_filtered_bigints();
         std::cout << "parallel executor tests passed\n";
         return 0;
     } catch (const std::exception& error) {

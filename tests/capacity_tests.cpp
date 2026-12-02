@@ -95,6 +95,80 @@ void check_sparse_rows(const glifistore::QueryResult& result) {
     require(saw_first && saw_second, "wide results contain both distinct expected primary keys");
 }
 
+void wide_mutation_bindings(const glifistore::Database& database, std::string_view table) {
+    using namespace glifistore;
+    auto transaction = take(database.begin_transaction());
+    const std::string target{table};
+    const std::string insert = "INSERT INTO " + target + " ";
+    const std::string update = "UPDATE " + target + " SET ";
+    const std::string erase = "DELETE FROM " + target + " WHERE ";
+    const auto rejects = [](const Result<QueryResult>& result, std::string_view message) {
+        require(!result && result.error().code == ErrorCode::invalid_argument &&
+                    result.error().message == message,
+                message);
+    };
+
+    std::string targets = "(C0, \"c9999\"";
+    std::string values = "(314, 10";
+    std::string assignments = "\"c9999\" = c9999 + 1";
+    for (std::size_t index = 1; index < 64; ++index) {
+        const auto column = "c" + std::to_string(kColumnBoundary - 1 - index);
+        targets += ", " + column;
+        values += ", " + std::to_string(index);
+        assignments += ", " + column + " = " + column + " + 2";
+    }
+    const auto insert_row = insert + targets + ") VALUES " + values + ")";
+    require(take(transaction.execute(insert_row)).affected_rows == 1, "wide INSERT resolves named targets");
+    rejects(transaction.execute(insert + "(C0, c0, missing) VALUES (1, 2, 1 / 0)"),
+            "duplicate INSERT column");
+    rejects(transaction.execute(insert + "(C0, \"C9999\", c0) VALUES (1, 2, 1 / 0)"),
+            "unknown column: C9999");
+    rejects(transaction.execute(update + "missing = 1 WHERE \"C0\" = 314"), "unknown column: C0");
+    rejects(transaction.execute(update + "c9999 = missing, c9999 = 1 WHERE c0 = 314"),
+            "unknown column: missing");
+    rejects(transaction.execute(update + "c9999 = 1, c9999 = missing WHERE c0 = 314"),
+            "duplicate UPDATE assignment");
+    require(take(transaction.execute(update + assignments + " WHERE c0 = 314")).affected_rows == 1,
+            "wide UPDATE evaluates its bound target assignments");
+    const auto selected =
+        take(transaction.query("SELECT c0, \"c9999\", c9998, c9936 FROM " + target + " WHERE c0 = 314"));
+    require(selected.rows.size() == 1 &&
+                selected.rows.front().values == std::vector<Value>{std::int64_t{314}, std::int64_t{11},
+                                                                   std::int64_t{3}, std::int64_t{65}},
+            "wide mutated values preserve column ordinals and exact RHS evaluation");
+    rejects(transaction.execute(erase + "\"C9999\" > 0"), "unknown column: C9999");
+    require(take(transaction.execute(erase + "c0 = 314 AND \"c9999\" = 11")).affected_rows == 1,
+            "wide DELETE uses the same predicate bindings");
+    require(take(transaction.query("SELECT c0 FROM " + target + " WHERE c0 = 314")).rows.empty(),
+            "wide DELETE removes only the chosen row");
+    require(take(transaction.execute(insert_row)).affected_rows == 1,
+            "prepared wide INSERT shares the same target bindings");
+    transaction.rollback();
+}
+
+void name_lookup_threshold() {
+    using namespace glifistore;
+    for (const auto width : {256U, 257U}) {
+        std::vector<Column> columns(width);
+        for (std::size_t index = 0; index < columns.size(); ++index) {
+            columns[index].name = "c" + std::to_string(columns.size() - index);
+        }
+        columns.back().name = "Quoted";
+        detail::TableColumns owned;
+        owned = std::move(columns);
+        const auto pinned = owned;
+        require(pinned.find_ordinal("Quoted") == width - 1 && pinned.find_ordinal("c2") == width - 2 &&
+                    !pinned.find_ordinal("quoted") && !pinned.find_ordinal("c1"),
+                "name resolution preserves physical ordinals and exact spelling on both sides of threshold");
+        std::vector<Column> replacement(owned.begin(), owned.end());
+        replacement.back().name = "Replaced";
+        owned = std::move(replacement);
+        require(!owned.find_ordinal("Quoted") && owned.find_ordinal("Replaced") == width - 1 &&
+                    pinned.find_ordinal("Quoted") == width - 1 && !pinned.find_ordinal("Replaced"),
+                "name resolution follows the retained schema owner");
+    }
+}
+
 void memory_capacity_boundary() {
     using namespace glifistore;
     auto database = take(Database::open(":memory:", DatabaseOptions{.max_workers = 1}));
@@ -107,6 +181,7 @@ void memory_capacity_boundary() {
             "failed memory CREATE preserves the admitted wide schema");
     require(!database.query("SELECT COUNT(*) FROM memory_excess"),
             "failed memory CREATE exposes no partial schema");
+    wide_mutation_bindings(database, "memory_wide");
 }
 
 void wide_insert_shape_boundary() {
@@ -272,6 +347,7 @@ void sql_capacity_and_reopen(const Scratch& scratch) {
     auto reopened = take(Database::open(path));
     check_sparse_rows(take(reopened.query("SELECT * FROM wide")));
     wide_select_bindings(reopened);
+    wide_mutation_bindings(reopened, "wide");
     const auto narrow = take(reopened.query("SELECT label FROM narrow WHERE id = 1"));
     require(narrow.rows.size() == 1 && take(narrow.rows[0].get<std::string>(0)).get() == "unchanged",
             "narrow schemas retain their ordinary persistence behavior");
@@ -328,6 +404,7 @@ void catalog_capacity_roundtrip() {
 int main() {
     try {
         const Scratch scratch;
+        name_lookup_threshold();
         memory_capacity_boundary();
         wide_insert_shape_boundary();
         catalog_capacity_roundtrip();

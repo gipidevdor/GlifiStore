@@ -32,6 +32,33 @@ elements can be read by parallel workers under the existing catalog
 publication and reader-lifetime rules. The last-owner release does not
 change publication, row ownership or commit ordering.
 
+## Shared name resolution
+
+When adopting a column vector with more than 256 definitions, prepare a private
+array of one unsigned 16-bit ordinal per definition. Sort the ordinals by the
+exact column name, breaking ties by original ordinal. Install the vector and its
+completed ordinal array together as the immutable owner. A schema of at most
+256 definitions has no ordinal array. Assignment and last release still act on
+one shared owner, so neither generation copies nor pinned snapshots replicate
+the array.
+
+In `Owned`, name resolution borrows the same vector and uses either binary
+search by name in the ordinal array or a linear scan for a short schema. The
+stored ordinals form a permutation of `[0, C)` for width `C`, each fits in 16
+bits under the schema ceiling, and the ordering never changes after installation.
+Resolution returns the first matching definition in declaration order or an
+absence. It performs no allocation or mutation. All other schema iteration
+remains in declaration order. The ordered array exists only in memory and is
+reconstructed on decode. Failure to allocate the array leaves the previous
+owner intact and follows the enclosing CREATE or decode allocation contract.
+
+For `C > 256` adoption needs `O(C log C)` name comparisons and `2C` bytes for
+the ordinal array, plus its allocation overhead. Name resolution needs
+`O(log C)` comparisons per lookup. For `C <= 256`, each lookup retains the
+bounded linear search. Both bounds count identifier comparisons, whose cost
+also depends on bytes inspected. A reader stores no statement-private index
+or key text and cannot extend schema lifetime through an ordinal lookup.
+
 Refinement requires the same column order, metadata, SQL binding and exact
 catalog bytes. Verify allocation-free schema copies through element identity,
 separate replacement metadata with a pinned copy, and a wire round trip.

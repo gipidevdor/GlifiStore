@@ -87,19 +87,39 @@ void write_leaf_header(std::span<std::byte> body, std::size_t entries) noexcept 
     return entry != ranges.end() && entry->first <= id;
 }
 
+// Callers visit ascending ids, so each discarded interval is behind every later query.
+[[nodiscard]] bool contains_and_advance(std::span<const ReusableRange>& ranges, std::uint64_t id) noexcept {
+    while (!ranges.empty() && ranges.front().last < id) {
+        ranges = ranges.subspan(1);
+    }
+    return !ranges.empty() && ranges.front().first <= id;
+}
+
 [[nodiscard]] bool disjoint(const Anchor& base, const RootSet& roots, std::span<const ReusableRange> reusable,
                             std::span<const RetiredPage> retirement) noexcept {
     const auto credits = std::span(roots.credits).first(roots.credit_count);
     const std::array fixed{base.root.id, roots.catalog.id, roots.reusable.id, roots.retirement.id};
-    if (std::ranges::any_of(fixed, [&](auto id) { return contains(reusable, id); }) ||
-        std::ranges::any_of(credits, [&](auto id) { return contains(reusable, id); })) {
+    if (std::ranges::any_of(fixed, [&](auto id) { return contains(reusable, id); })) {
         return false;
     }
-    return std::ranges::none_of(retirement, [&](const RetiredPage& entry) {
+    auto credit_ranges = reusable;
+    for (const auto id : credits) {
+        if (contains_and_advance(credit_ranges, id)) {
+            return false;
+        }
+    }
+    auto credit = credits.begin();
+    for (const auto& entry : retirement) {
         const auto id = entry.ref.id;
-        return contains(reusable, id) || std::ranges::binary_search(credits, id) ||
-               std::ranges::find(fixed, id) != fixed.end();
-    });
+        while (credit != credits.end() && *credit < id) {
+            ++credit;
+        }
+        if (contains_and_advance(reusable, id) || (credit != credits.end() && *credit == id) ||
+            std::ranges::find(fixed, id) != fixed.end()) {
+            return false;
+        }
+    }
+    return true;
 }
 
 [[nodiscard]] bool valid_partition(const Anchor& base, const RootSet& roots,
@@ -116,10 +136,6 @@ void write_leaf_header(std::span<std::byte> body, std::size_t entries) noexcept 
     return valid_base && valid_ranges(reusable, base.high_water) &&
            valid_retirement(retirement, base.high_water, roots.retirement) &&
            disjoint(base, roots, reusable, retirement);
-}
-
-[[nodiscard]] std::uint64_t retired_id(const RetiredPage& page) noexcept {
-    return page.ref.id;
 }
 
 void merge_range(std::vector<ReusableRange>& result, ReusableRange range) {
@@ -282,8 +298,11 @@ void merge_range(std::vector<ReusableRange>& result, ReusableRange range) {
     std::vector<std::uint64_t> released;
     released.reserve(std::min(page_budget, drained.size()));
     std::uint64_t last = 0;
+    auto entry = retirement.begin();
     for (const auto ref : drained) {
-        const auto entry = std::ranges::lower_bound(retirement, ref.id, {}, retired_id);
+        while (entry != retirement.end() && entry->ref.id < ref.id) {
+            ++entry;
+        }
         if (ref.id <= last || entry == retirement.end() || entry->ref != ref) {
             return std::unexpected(
                 Error{ErrorCode::invalid_argument, "invalid paged retirement drain witness"});
@@ -321,9 +340,12 @@ void merge_range(std::vector<ReusableRange>& result, ReusableRange range) {
         return std::unexpected(Error{ErrorCode::limit, "paged reclamation exceeds reusable leaf capacity"});
     }
     result.retirement.reserve(retirement.size() - released.size());
-    for (const auto& entry : retirement) {
-        if (!std::ranges::binary_search(released, entry.ref.id)) {
-            result.retirement.push_back(entry);
+    auto released_id = released.begin();
+    for (const auto& pending : retirement) {
+        if (released_id != released.end() && *released_id == pending.ref.id) {
+            ++released_id;
+        } else {
+            result.retirement.push_back(pending);
         }
     }
     return result;

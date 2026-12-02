@@ -1,0 +1,8 @@
+Control pager source from pre-turn checkout
+61ba3e5a85ccf3d8c8603cd9a6e2f04b00bbd907a05c9dc317ba56453ad1992b  src/storage/pager/page_file.cpp
+bf03d799fcf0350dcf1deb52a3d758f5198bb5212a141b9b43258dece7ce2a8d  src/platform/snapshot_checksum.cpp
+
+Candidate pager source from accepted checkout
+923ada47a2289f2007ac1a1306b14e1d0b6f8347aa2661035d1008649ad8c7ee  src/storage/pager/page_file.cpp
+bf03d799fcf0350dcf1deb52a3d758f5198bb5212a141b9b43258dece7ce2a8d  src/platform/snapshot_checksum.cpp
+1a29a04fc342a816a50fa14c0d299df9747fb2b0e5eb17e5257eaf8a5c6b62e8  tests/page_tests.cpp

@@ -27,6 +27,11 @@ struct MemoryPrimaryKeyProbe {
     std::optional<std::size_t> row{};
 };
 
+/// When the signed keys are ordered, their full distance fits in uint64_t.
+[[nodiscard]] constexpr std::uint64_t bigint_key_distance(std::int64_t first, std::int64_t last) noexcept {
+    return static_cast<std::uint64_t>(last) - static_cast<std::uint64_t>(first);
+}
+
 /// Build from a checked row sequence after every key has passed schema admission.
 /// The ordered flag witnesses strictly increasing homogeneous keys in physical order.
 [[nodiscard]] Result<MemoryPrimaryKeyLookup> build_memory_primary_key(const Table& table, std::size_t column,
