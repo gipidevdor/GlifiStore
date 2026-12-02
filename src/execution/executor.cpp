@@ -4,6 +4,7 @@
 #include "core/state.hpp"
 #include "execution/memory_point_update.hpp"
 #include "execution/named_zone.hpp"
+#include "execution/ordered_sort_work.hpp"
 #include "execution/temporal_arithmetic.hpp"
 #include "glifistore/core/codec.hpp"
 #include "types/temporal_precision.hpp"
@@ -1843,6 +1844,49 @@ MemoryPrimaryKeyProbe probe_nullable_memory_primary_key(const Table& table, cons
                                                        : probe_memory_primary_key(table, key);
 }
 
+std::optional<std::size_t> ordered_bigint_primary_column(const Table& table, bool published_file) noexcept {
+    if (table.base || table.delta.stores_bigints() || table.delta.size() > kMaxRows) {
+        return std::nullopt;
+    }
+    if (has_ordered_memory_primary_key(table)) {
+        return table.memory_primary_key->column;
+    }
+    if (published_file && table.fixed_point_layout) {
+        const auto column = table.fixed_point_layout->primary;
+        if (column < table.columns.size() && table.columns[column].primary_key &&
+            table.columns[column].type == SqlType::bigint && !table.columns[column].nullable) {
+            return column;
+        }
+    }
+    return std::nullopt;
+}
+
+std::size_t ordered_bigint_bound(const Table& table, std::size_t column, std::int64_t key,
+                                 bool upper_bound = false) noexcept {
+    const auto rows = table.delta.view();
+    if (rows.empty()) {
+        return 0;
+    }
+    const auto key_at = [column](std::span<const Value> row) { return std::get<std::int64_t>(row[column]); };
+    const auto first = key_at(rows.front());
+    const auto last = key_at(rows.back());
+    if (key < first) {
+        return 0;
+    }
+    if (key > last) {
+        return table.delta.size();
+    }
+    const auto distance = [](std::int64_t left, std::int64_t right) {
+        return static_cast<std::uint64_t>(right) - static_cast<std::uint64_t>(left);
+    };
+    if (distance(first, last) == table.delta.size() - 1) {
+        return static_cast<std::size_t>(distance(first, key)) + static_cast<std::size_t>(upper_bound);
+    }
+    const auto end = upper_bound ? std::ranges::upper_bound(rows, key, {}, key_at)
+                                 : std::ranges::lower_bound(rows, key, {}, key_at);
+    return static_cast<std::size_t>(end - rows.begin());
+}
+
 const sql::Expression* direct_count_operand(const sql::Expr& projection) noexcept {
     using Kind = sql::Expression::Kind;
     if (projection->kind != Kind::call || projection->name != "count") {
@@ -1853,10 +1897,63 @@ const sql::Expression* direct_count_operand(const sql::Expr& projection) noexcep
     return operand->kind == Kind::column || operand->kind == Kind::star ? operand : nullptr;
 }
 
+struct OrderedPrimaryWindow {
+    WorkRange output;
+    std::size_t discarded_cells;
+    std::size_t sort_work;
+};
+
+std::optional<OrderedPrimaryWindow>
+ordered_primary_window(const Table& table, bool published_file, const BoundBigintWhere& where,
+                       std::span<const SelectProjection> projections, std::span<const BoundSortKey> keys,
+                       std::uint64_t offset, std::uint64_t fetch, std::size_t work_budget) noexcept {
+    if (keys.size() != 1 || keys.front().descending) {
+        return std::nullopt;
+    }
+    const auto& order = projections[keys.front().index];
+    if (order.expression || order.column != where.column ||
+        ordered_bigint_primary_column(table, published_file) != where.column) {
+        return std::nullopt;
+    }
+    const bool suffix = where.match == BigintMatch::greater || where.match == BigintMatch::at_least;
+    if (!suffix && where.match != BigintMatch::less && where.match != BigintMatch::at_most) {
+        return std::nullopt;
+    }
+    const auto rows = table.delta.size();
+    const bool upper = where.match == BigintMatch::greater || where.match == BigintMatch::at_most;
+    const auto bound = ordered_bigint_bound(table, where.column, where.key, upper);
+    const WorkRange candidates = suffix ? WorkRange{bound, rows} : WorkRange{0, bound};
+    const auto count = candidates.end - candidates.begin;
+    if (count > kMaxCells / projections.size()) {
+        return std::nullopt;
+    }
+    const auto sort_work =
+        platform::ascending_row_sort_work(offset < count ? static_cast<std::uint32_t>(count) : 0U);
+    if (!sort_work || std::ranges::any_of(projections, [&table](const SelectProjection& projection) {
+            return projection.expression || table.columns[projection.column].type == SqlType::text;
+        })) {
+        return std::nullopt;
+    }
+    static_assert(kMaxRows <= std::numeric_limits<std::uint32_t>::max());
+    static_assert(kMaxCells <= kMaxSnapshotBytes / kDecimalCellBytes);
+    // Row and cell admission bound the original result, including discarded rows.
+    const auto cells = count * projections.size();
+    const auto predicate_work = rows * where.work();
+    if (predicate_work > work_budget || cells > work_budget - predicate_work ||
+        *sort_work > work_budget - predicate_work - cells) {
+        return std::nullopt;
+    }
+    const auto skip = offset < count ? static_cast<std::size_t>(offset) : count;
+    const auto available = count - skip;
+    const auto size = fetch < available ? static_cast<std::size_t>(fetch) : available;
+    const auto start = candidates.begin + skip;
+    return OrderedPrimaryWindow{{start, start + size}, (count - size) * projections.size(), *sort_work};
+}
+
 QueryResult select(const sql::Select& statement, const Table& table, std::span<const Value> parameters,
                    std::size_t& parameter_count, DatabaseState* materialization_workers = nullptr,
                    std::optional<PagedSelectSource> paged = std::nullopt,
-                   DatabaseState* scan_workers = nullptr) {
+                   DatabaseState* scan_workers = nullptr, bool published_file = false) {
     using Kind = sql::Expression::Kind;
     std::size_t projection_count = 0;
     bool oversized = false;
@@ -2017,10 +2114,20 @@ QueryResult select(const sql::Select& statement, const Table& table, std::span<c
         first_row = input.base_size();
         consume_bigint_predicate_work(work_budget, first_row, *bigint_where);
     }
-    MemoryPrimaryKeyProbe memory_point;
-    if (statement.where && table.memory_primary_key && ((ordinary_rows && streaming) || filtered_count)) {
-        if (const auto* key = memory_point_key(table, statement.where, parameters)) {
-            memory_point = probe_nullable_memory_primary_key(table, *key);
+    MemoryPrimaryKeyProbe key_point;
+    if (statement.where && ((ordinary_rows && streaming) || filtered_count)) {
+        if (table.memory_primary_key) {
+            if (const auto* key = memory_point_key(table, statement.where, parameters)) {
+                key_point = probe_nullable_memory_primary_key(table, *key);
+            }
+        } else if (published_file && bigint_where && bigint_where->match == BigintMatch::equal &&
+                   ordered_bigint_primary_column(table, published_file) == bigint_where->column) {
+            const auto ordinal = ordered_bigint_bound(table, bigint_where->column, bigint_where->key);
+            key_point.admitted = true;
+            if (ordinal < *row_count &&
+                std::get<std::int64_t>(table.delta[ordinal][bigint_where->column]) == bigint_where->key) {
+                key_point.row = ordinal;
+            }
         }
     }
     std::size_t result_bytes = 0;
@@ -2056,6 +2163,19 @@ QueryResult select(const sql::Select& statement, const Table& table, std::span<c
         }
     };
     if (ordinary_rows) {
+        if (bigint_where && remaining && !streaming) {
+            if (const auto window = ordered_primary_window(table, published_file, *bigint_where, projections,
+                                                           sort_keys, offset, *remaining, work_budget)) {
+                consume_bigint_predicate_work(work_budget, *row_count, *bigint_where);
+                consume_work(work_budget, window->discarded_cells);
+                result.rows.reserve(window->output.end - window->output.begin);
+                for (auto row = window->output.begin; row < window->output.end; ++row) {
+                    append(Evaluation{&table, &input, parameters, nullptr, &work_budget, row, bindings});
+                }
+                consume_work(work_budget, window->sort_work);
+                return result;
+            }
+        }
         if (offset != 0 && streaming && !statement.where) {
             // These rows would be discarded before any cell access or logical work.
             first_row = offset < *row_count ? static_cast<std::size_t>(offset) : *row_count;
@@ -2078,12 +2198,12 @@ QueryResult select(const sql::Select& statement, const Table& table, std::span<c
                 return result;
             }
         }
-        if (memory_point.admitted) {
-            const auto prefix = memory_point.row ? *memory_point.row + 1 : *row_count;
+        if (key_point.admitted) {
+            const auto prefix = key_point.row ? *key_point.row + 1 : *row_count;
             consume_work(work_budget, prefix * kComparisonPredicateWork);
-            if (memory_point.row) {
-                append(Evaluation{&table, &input, parameters, nullptr, &work_budget, *memory_point.row,
-                                  bindings});
+            if (key_point.row) {
+                append(
+                    Evaluation{&table, &input, parameters, nullptr, &work_budget, *key_point.row, bindings});
                 if (remaining != std::uint64_t{0}) {
                     consume_work(work_budget, (*row_count - prefix) * kComparisonPredicateWork);
                 }
@@ -2146,11 +2266,11 @@ QueryResult select(const sql::Select& statement, const Table& table, std::span<c
         } else {
             scan([&](const Evaluation& evaluation) { return selected(statement.where, evaluation); });
         }
-    } else if (filtered_count && (memory_point.admitted || bigint_where)) {
+    } else if (filtered_count && (key_point.admitted || bigint_where)) {
         const auto count = [&] {
-            if (memory_point.admitted) {
+            if (key_point.admitted) {
                 consume_work(work_budget, *row_count * kComparisonPredicateWork);
-                return std::size_t{memory_point.row.has_value()};
+                return std::size_t{key_point.row.has_value()};
             }
             consume_bigint_predicate_work(work_budget, *row_count - first_row, *bigint_where);
             return count_filtered_bigints(input, table.columns.size(), *bigint_where, {first_row, *row_count},
@@ -2470,7 +2590,8 @@ std::vector<Row> materialize(const Table& table) {
 [[nodiscard]] Result<QueryResult> run_select(const CatalogState& state, const sql::Select& statement,
                                              std::span<const Value> parameters,
                                              DatabaseState* materialization_workers,
-                                             DatabaseState* paged_source, DatabaseState* scan_workers) {
+                                             DatabaseState* paged_source, DatabaseState* scan_workers,
+                                             bool published_file) {
     try {
         for (const auto& parameter : parameters) {
             validate_value(parameter);
@@ -2479,7 +2600,7 @@ std::vector<Row> materialize(const Table& table) {
         const auto paged =
             paged_source ? std::optional{PagedSelectSource{state, *paged_source}} : std::nullopt;
         auto result = select(statement, find_table(state, statement.table), parameters, parameter_count,
-                             materialization_workers, paged, scan_workers);
+                             materialization_workers, paged, scan_workers, published_file);
         if (parameter_count != parameters.size()) {
             fail("SQL parameter count mismatch");
         }

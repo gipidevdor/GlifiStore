@@ -1,0 +1,24 @@
+ProductName:		macOS
+ProductVersion:		27.2.1
+BuildVersion:		26B131
+hw.model: Mac16,3
+machdep.cpu.brand_string: Apple M4
+hw.memsize: 17179869184
+Apple clang version 21.0.0 (clang-2100.4.1.1)
+Target: arm64-apple-darwin27.2.0
+Thread model: posix
+InstalledDir: /Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin
+27.2
+cmake version 4.5.1
+
+CMake suite maintained and supported by Kitware (kitware.com/cmake).
+#define _LIBCPP_HARDENING_MODE _LIBCPP_HARDENING_MODE_DEFAULT
+#define _LIBCPP_HARDENING_MODE_DEFAULT 2
+#define _LIBCPP_VERSION 220106
+#define __MAC_27_2 270200
+#define __MAC_OS_X_VERSION_MAX_ALLOWED __MAC_27_2
+#define __apple_build_version__ 21000401
+b644503828e13c3c90b5d343684eb993add9330762c5a7957001876be653e014  __algorithm/sort.h
+ba2145dd818b26165dc91fe814256c3b2989152cdf0a7b841c911984c3c1c792  __algorithm/ranges_sort.h
+ed04ac54864bffe1577b762e3ea8e1d59387fbd2ed91096597709685b9f25700  __debug_utils/randomize_range.h
+275021c29928c3e6e3be03f00977cffb7040d85ed8099d93f4108e4f074a3b49  __debug_utils/strict_weak_ordering_check.h

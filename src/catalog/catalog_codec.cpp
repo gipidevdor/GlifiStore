@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <cassert>
 #include <cmath>
 #include <compare>
 #include <cstddef>
@@ -314,6 +315,39 @@ class Reader {
         return valid;
     }
 
+    [[nodiscard]] std::optional<std::int64_t>
+    ordered_bigint_pairs(std::span<Value> cells, std::size_t primary,
+                         std::optional<std::int64_t> last) noexcept {
+        assert(!cells.empty() && cells.size() % 2 == 0 && primary < 2);
+        if (cells.size() > remaining() / kCatalogBigintCellBytes) {
+            return std::nullopt;
+        }
+        const auto bytes = cells.size() * kCatalogBigintCellBytes;
+        auto encoded = input_.subspan(cursor_, bytes);
+        constexpr auto kTag = static_cast<std::byte>(CellTag::bigint);
+        constexpr auto kPairBytes = 2 * kCatalogBigintCellBytes;
+        for (std::size_t cell = 0; cell < cells.size(); cell += 2) {
+            const auto pair = encoded.first<kPairBytes>();
+            if (pair[0] != kTag || pair[kCatalogBigintCellBytes] != kTag) {
+                return std::nullopt;
+            }
+            const auto first = std::bit_cast<std::int64_t>(
+                core::read_le<std::uint64_t>(pair.subspan<kCatalogValueTagBytes, kCatalogBigintBytes>()));
+            const auto second = std::bit_cast<std::int64_t>(core::read_le<std::uint64_t>(
+                pair.subspan<kCatalogBigintCellBytes + kCatalogValueTagBytes, kCatalogBigintBytes>()));
+            const auto key = primary == 0 ? first : second;
+            if (last && *last >= key) {
+                return std::nullopt;
+            }
+            cells[cell] = first;
+            cells[cell + 1] = second;
+            last = key;
+            encoded = encoded.subspan(kPairBytes);
+        }
+        cursor_ += bytes;
+        return last;
+    }
+
     std::size_t remaining() const {
         return input_.size() - cursor_;
     }
@@ -496,6 +530,19 @@ class PrimaryKeys {
         return ordered_bigint_column_.has_value();
     }
 
+    [[nodiscard]] bool decode_ordered_bigint_pairs(Reader& reader, std::span<Value> cells) noexcept {
+        if (!ordered_bigint_column_) {
+            return false;
+        }
+        const auto last = reader.ordered_bigint_pairs(cells, *ordered_bigint_column_, last_integer_);
+        if (!last) {
+            return false;
+        }
+        last_integer_ = last;
+        prefix_size_ += cells.size() / 2;
+        return true;
+    }
+
   private:
     void replay(const Table& table, std::size_t column) {
         const auto base =
@@ -611,10 +658,15 @@ void decode_table_rows(Reader& reader, Table& table, std::optional<std::size_t> 
     }
     const bool block_decode = delta_rows >= kMinimumBlockDecodeRows;
     const bool direct_bigint = block_decode && has_only_nonnullable_bigint_columns(table.columns);
+    const bool ordered_pairs = direct_bigint && !table.base && width == 2;
     for (auto remaining = static_cast<std::size_t>(delta_rows); remaining != 0;) {
         auto cells = block_decode ? table.delta.append_empty_block(remaining, width)
                                   : table.delta.append_empty_row(width);
         remaining -= cells.size() / width;
+        // A failed probe keeps the cursor and key prefix at the beginning of the block.
+        if (ordered_pairs && keys.decode_ordered_bigint_pairs(reader, cells)) {
+            continue;
+        }
         while (!cells.empty()) {
             for (std::size_t column = 0; column < width; ++column) {
                 if (direct_bigint) {

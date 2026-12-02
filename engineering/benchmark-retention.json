@@ -4,6 +4,23 @@
   "ordering": "Newest accepted campaign publication first; directory modification times are not authoritative",
   "campaigns": [
     {
+      "evidence_id": "GFS-EVID-NATIVE-OLTP-READS-20261202",
+      "directory": "engineering/evidence/native-oltp-reads-local-2026-12-02",
+      "accepted_source_manifest": "SOURCE_SHA256SUMS",
+      "results": [
+        "oltp-paired.jsonl",
+        "oltp-summary.csv",
+        "point/point-paired.csv",
+        "point/point-summary.csv",
+        "storage/value-delta-paired.csv",
+        "storage/value-delta-peak.csv",
+        "storage/value-delta-summary.csv",
+        "cache/syntax-paired.jsonl",
+        "cache/syntax-summary.csv"
+      ],
+      "accepted_source": "sha256:19aa4d9431762906dea5d1c6761a681068832a8c516c20b2745a8fc0d8ffaf05"
+    },
+    {
       "evidence_id": "GFS-EVID-NATIVE-REFERENCE-COMPLETE-20261201",
       "directory": "engineering/evidence/native-reference-complete-local-2026-12-01",
       "accepted_source_manifest": "SOURCE_SHA256SUMS",
@@ -42,18 +59,6 @@
         "summary.json"
       ],
       "accepted_source": "sha256:b638ad79dc372185614ddc7b2dc3325c2d90c04a15b0084014e3cb1b63aa334f"
-    },
-    {
-      "evidence_id": "GFS-EVID-NATIVE-QUALITY-20261201",
-      "directory": "engineering/evidence/native-quality-local-2026-12-01",
-      "accepted_source_manifest": "SOURCE_SHA256SUMS",
-      "results": [
-        "execution/sql-refactor-paired.csv",
-        "execution/sql-refactor-summary.csv",
-        "storage/catalog-schema-paired.csv",
-        "storage/catalog-schema-summary.csv"
-      ],
-      "accepted_source": "sha256:6e5f1c4de8eebfce146ccaef1602c62672ef7f2cef518343f2fa041d221e8429"
     }
   ]
 }

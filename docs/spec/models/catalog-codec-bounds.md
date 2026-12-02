@@ -153,3 +153,40 @@ a partial final block. A malformed cell following an earlier duplicate
 must yield the duplicate diagnostic. A malformed cell before a later
 duplicate must yield its own diagnostic. Compare Release timings with
 short and unrelated native delta controls.
+
+## Ordered BIGINT pair block reopen
+
+Status [I] implemented after prior review.
+
+The private decoder can accept an entire block of BIGINT pairs when a
+delta-only schema has exactly two non-nullable BIGINT columns, an admitted
+primary key and at least 64 delta rows. The primary key can occupy either
+column. This route uses the existing Value destination for a keyed table.
+The existing ordered key state applies at the start of each block.
+
+The prepared destination contains only complete rows. Divide the remaining
+wire extent by the fixed cell length before borrowing the corresponding
+bytes. Treat the block as a candidate and inspect both tags and the signed
+key for each pair. The key must be strictly greater than the previous key
+when a predecessor exists. Copy each admitted pair into the private Value
+slots using exact little-endian reads. The first signed minimum has no
+predecessor when it is the first key. If the entire candidate passes, advance
+the cursor, add the admitted rows to the checked key prefix and retain the
+last key. The existing final layout check then sees the same key state.
+
+If the candidate extent, any tag or any strict-order comparison fails,
+the ordinary reader restarts at the beginning of that block. The reader
+cursor and key state at that boundary still describe exactly the earlier
+blocks. The ordinary reader overwrites any speculative values before using
+them as keys. An earlier failing cell or duplicate therefore retains its
+original diagnostic, including in the same row. The original inversion
+replay uses only already accepted keys and chooses the ordinary membership
+route afterward. No candidate block allocates auxiliary storage or changes
+row ownership, canonical bytes, key order or failure publication.
+
+Verify canonical bytes, signed endpoints, both key ordinals, exact block
+boundaries and partial tails. Pair native Release codec and file reopen
+timings with the previous source, including short, unkeyed, wider and
+disordered controls. Exercise competing malformed tags and duplicate keys,
+including an inversion followed by a duplicate from before that block.
+[Native results](../../../engineering/evidence/native-oltp-reads-local-2026-12-02/README.md)

@@ -136,3 +136,8 @@ in-memory reads. The historical paired control measured the block aggregate
 refinement on its matched integer layout.
 [Current native comparison](../../engineering/evidence/native-reference-complete-local-2026-12-01/README.md)
 [Historical native comparison](https://github.com/gipidevdor/GlifiStore/blob/0d528b2d885925858100ade993da0862a59ebf59/engineering/evidence/native-reference-current-local-2026-11-30/README.md)
+
+The subsequent OLTP campaign rotates the preceding engine, the candidate and
+the reference on the same host. It covers warm primary-key reads, ordered
+windows, reopen and short SQL syntax reuse.
+[Native OLTP results](../../engineering/evidence/native-oltp-reads-local-2026-12-02/README.md)

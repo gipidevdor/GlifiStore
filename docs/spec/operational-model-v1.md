@@ -148,7 +148,9 @@ source line, allocation failure or memory-model interleaving has been verified.
 | Decimal, Date and Timestamp values | [Storage/foundation](models/storage-foundation.md); `src/types/scalars.cpp` |
 | Column/selection views | [Storage/foundation](models/storage-foundation.md); `include/glifistore/vector.hpp` |
 | Lexer, parser and AST ownership | [Frontend/tooling](models/frontend-tooling.md); `src/lexer/`, `src/parser/`, `include/glifistore/sql/` |
+| Reused SQL syntax | [Parser token text](models/parser-token-text.md); `src/core/database.cpp` |
 | Binding, SQL coercion and relational execution | [Frontend/tooling](models/frontend-tooling.md); `src/execution/executor.cpp` |
+| Ordered primary-key lookup and windows | [Point reads](models/ordered-bigint-point-select.md), [range windows](models/ordered-bigint-range-select.md); `src/execution/executor.cpp`, `src/platform/ordered_sort_work.cpp` |
 | Ordered BIGINT key validation | [Catalog keys](models/catalog-ordered-bigint-keys.md); `src/catalog/catalog_codec.cpp` |
 | Catalog binary codec | [Frontend/tooling](models/frontend-tooling.md); `src/catalog/catalog_codec.cpp` |
 | Prototype EBNF compiler and generated recognizer | [Frontend/tooling](models/frontend-tooling.md); `tools/grammar_compiler/` |

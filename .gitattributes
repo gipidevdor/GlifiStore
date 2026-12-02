@@ -41,6 +41,7 @@ engineering/evidence/native-block-suffix-local-2026-12-01/platform/*.csv -text w
 engineering/evidence/native-filtered-reopen-local-2026-12-01/**/*.patch -whitespace
 engineering/evidence/native-quality-local-2026-12-01/**/*.patch -whitespace
 engineering/evidence/native-quality-local-2026-12-01/coverage-environment.log -whitespace
+engineering/evidence/native-oltp-reads-local-2026-12-02/**/*.patch -whitespace
 
 # Product presentation and editable design deliverables.
 site/** linguist-documentation

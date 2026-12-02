@@ -1,5 +1,7 @@
+#include "execution/ordered_sort_work.hpp"
 #include "glifistore/core/codec.hpp"
 #include "glifistore/memory/arena.hpp"
+#include "glifistore/types.hpp"
 #include "glifistore/vector.hpp"
 #include "storage/snapshot_checksum.hpp"
 
@@ -21,6 +23,32 @@ namespace {
 void require(bool condition, std::string_view message) {
     if (!condition) {
         throw std::runtime_error(std::string(message));
+    }
+}
+
+void ascending_row_sort_work_contract() {
+    using glifistore::platform::ascending_row_sort_work;
+    if (!ascending_row_sort_work(0)) {
+        return;
+    }
+    const auto verify = [](std::uint32_t count) {
+        std::vector<glifistore::Row> rows;
+        rows.reserve(count);
+        for (std::uint32_t key = 0; key < count; ++key) {
+            rows.push_back({{static_cast<std::int64_t>(key) * 2 - 7}});
+        }
+        std::size_t comparisons = 0;
+        std::ranges::sort(rows, [&](const glifistore::Row& left, const glifistore::Row& right) {
+            ++comparisons;
+            return std::get<std::int64_t>(left.values.front()) < std::get<std::int64_t>(right.values.front());
+        });
+        require(ascending_row_sort_work(count) == comparisons, "qualified ordered Row sort work");
+    };
+    for (std::uint32_t count = 0; count <= 256; ++count) {
+        verify(count);
+    }
+    for (const auto count : {997U, 10'000U, 50'001U, 100'000U}) {
+        verify(count);
     }
 }
 
@@ -348,6 +376,7 @@ int main() {
         storage_checksum_difference_contract();
         storage_checksum_advance_contract();
         storage_padding_contract();
+        ascending_row_sort_work_contract();
         std::array<std::byte, 8> bytes{};
         require(core::write_le<std::uint64_t>(bytes, 0, 0x0102030405060708ULL).has_value(), "write LE");
         require(bytes[0] == std::byte{8} && bytes[7] == std::byte{1}, "LE exact bytes");

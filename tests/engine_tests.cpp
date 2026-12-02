@@ -456,6 +456,66 @@ void durable_paged_point_queries(const Scratch& scratch) {
             "an ineligible new catalog reopens with both tables and ordinary row storage");
 }
 
+void ordinary_file_point_queries(const Scratch& scratch) {
+    using namespace glifistore;
+    const auto path = scratch.directory / "ordinary-point-queries.gsdb";
+    constexpr auto smallest = std::numeric_limits<std::int64_t>::min();
+    constexpr auto largest = std::numeric_limits<std::int64_t>::max();
+    const auto expect = [](auto& reader, std::int64_t key, std::int64_t value) {
+        const std::array<Value, 1> parameter{key};
+        const auto result = take(reader.query("SELECT v AS amount FROM items WHERE ? = id", parameter));
+        require(result.columns == std::vector<std::string>{"amount"} && result.rows.size() == 1 &&
+                    result.rows.front().values == std::vector<Value>{value},
+                "ordinary point read resolves the physical row and projected alias");
+    };
+    {
+        auto database = take(Database::open(path, DatabaseOptions{1}));
+        take(database.execute(
+            "CREATE TABLE items (v BIGINT NOT NULL, id BIGINT PRIMARY KEY NOT NULL) STORAGE ROW"));
+        require(take(database.query("SELECT v FROM items WHERE id = 1")).rows.empty(),
+                "an empty ordered table admits a point miss");
+        take(database.execute("INSERT INTO items VALUES (10, ?), (20, -2), (30, ?)", smallest, largest));
+        expect(database, smallest, 10);
+        expect(database, largest, 30);
+        const std::array<Value, 1> hit{std::int64_t{-2}};
+        const auto counted = take(database.query("SELECT COUNT(v) FROM items WHERE id = ?", hit));
+        require(counted.rows.front().values == std::vector<Value>{std::int64_t{1}},
+                "filtered COUNT observes the one matched primary key");
+        const std::array<Value, 1> null{std::monostate{}};
+        require(
+            take(database.query("SELECT v / 0 FROM items WHERE id = 0")).rows.empty() &&
+                take(database.query("SELECT v / 0 FROM items WHERE id = ?", null)).rows.empty() &&
+                take(database.query("SELECT v / 0 FROM items WHERE id = ? OFFSET 1 ROWS", hit)).rows.empty(),
+            "key misses and offsets suppress projection evaluation");
+        const auto failure = database.query("SELECT v / 0 FROM items WHERE id = ? FETCH FIRST ROW ONLY", hit);
+        const std::array<Value, 1> unexpected_parameter{std::int64_t{5}};
+        const auto extra = database.query("SELECT v FROM items WHERE id = 0", unexpected_parameter);
+        require(!failure && failure.error().message == "invalid BIGINT division" && !extra &&
+                    extra.error().message == "SQL parameter count mismatch",
+                "point reads keep projection errors and final parameter checks");
+
+        auto pinned = take(database.begin_transaction());
+        auto writer = take(database.begin_transaction());
+        take(writer.execute("UPDATE items SET v = 21 WHERE id = ?", -2));
+        expect(writer, -2, 21);
+        expect(database, -2, 20);
+        success(writer.commit());
+        expect(database, -2, 21);
+        expect(pinned, -2, 20);
+    }
+
+    auto reopened = take(Database::open(path, DatabaseOptions{1}));
+    expect(reopened, -2, 21);
+    auto pinned = take(reopened.begin_transaction());
+    auto writer = take(reopened.begin_transaction());
+    take(writer.execute("UPDATE items SET id = 42 WHERE id = ?", smallest));
+    expect(writer, 42, 10);
+    expect(reopened, smallest, 10);
+    success(writer.commit());
+    expect(reopened, 42, 10);
+    expect(pinned, smallest, 10);
+}
+
 void multipage_catalog_point_queries(const Scratch& scratch) {
     using namespace glifistore;
     const auto path = scratch.directory / "multipage-point-queries.gsdb";
@@ -570,6 +630,39 @@ void parameter_contract() {
     success(transaction.commit());
     auto values = take(database.query("SELECT COUNT(*) FROM parameters"));
     require(take(values.rows[0].get<std::int64_t>(0)).get() == 5, "scalar and range parameter overloads");
+}
+
+void repeated_statement_syntax() {
+    using namespace glifistore;
+    auto numbers = take(Database::open(":memory:"));
+    auto words = take(Database::open(":memory:"));
+    take(numbers.execute("CREATE TABLE sample (id BIGINT PRIMARY KEY, value BIGINT)"));
+    take(words.execute("CREATE TABLE sample (id BIGINT PRIMARY KEY, value TEXT)"));
+    take(numbers.execute("INSERT INTO sample VALUES (1, 21), (2, 22)"));
+    take(words.execute("INSERT INTO sample VALUES (1, 'one')"));
+
+    std::string sql = "SELECT value FROM sample WHERE id = ?";
+    const std::array<Value, 1> first{std::int64_t{1}};
+    for (unsigned repeat = 0; repeat < 3; ++repeat) {
+        const auto result = take(numbers.query(sql, first));
+        require(result.rows.size() == 1 && result.rows.front().values == std::vector<Value>{std::int64_t{21}},
+                "repeated syntax evaluates against the current parameters");
+    }
+    const auto text = take(words.query(sql, first));
+    require(text.rows.size() == 1 && text.rows.front().values == std::vector<Value>{std::string{"one"}},
+            "repeated syntax binds the column in the current database");
+    sql[sql.find('=')] = '>';
+    const auto changed = take(numbers.query(sql, first));
+    require(changed.rows.size() == 1 && changed.rows.front().values == std::vector<Value>{std::int64_t{22}},
+            "changed bytes at the same address require ordinary parsing");
+
+    constexpr std::string_view update = "UPDATE sample SET value = ? WHERE id = 1";
+    take(numbers.execute(update, 41));
+    take(numbers.execute(update, 42));
+    const auto rejected = numbers.query(update);
+    require(!rejected && rejected.error().code == ErrorCode::invalid_argument &&
+                rejected.error().message == "query requires SELECT",
+            "cached mutation retains the SELECT-only diagnostic before binding");
 }
 
 void select_result_windows() {
@@ -731,6 +824,89 @@ void select_ordering(const Scratch& scratch) {
     auto reopened = take(Database::open(path));
     require(ordered_page(reopened) == std::vector<std::int64_t>{7, 2, 4},
             "total key gives the same ordered page after reopen");
+}
+
+void ordered_bigint_range_reads(const Scratch& scratch) {
+    using namespace glifistore;
+    constexpr auto smallest = std::numeric_limits<std::int64_t>::min();
+    constexpr auto largest = std::numeric_limits<std::int64_t>::max();
+    constexpr auto page = "SELECT id AS search_key, n FROM entries WHERE id >= ? "
+                          "ORDER BY search_key NULLS FIRST OFFSET ? ROWS FETCH NEXT ? ROWS ONLY";
+    const auto query_page = [&](auto& session, std::int64_t key, std::int64_t skip, std::int64_t fetch) {
+        const std::array<Value, 3> parameters{key, skip, fetch};
+        return take(session.query(page, parameters));
+    };
+    const auto ids = [](const QueryResult& result) {
+        std::vector<std::int64_t> output;
+        for (const auto& row : result.rows) {
+            output.push_back(take(row.get<std::int64_t>(0)).get());
+        }
+        return output;
+    };
+    const auto seed = [&](Database& database) {
+        take(database.execute("CREATE TABLE entries (id BIGINT PRIMARY KEY NOT NULL, n BIGINT NOT NULL)"));
+        take(database.execute("INSERT INTO entries VALUES (?, 10), (-7, 11), (-3, 12), (0, 13), "
+                              "(3, 14), (11, 15), (?, 16)",
+                              smallest, largest));
+    };
+    const auto verify = [&](const Database& database) {
+        const auto result = query_page(database, -3, 1, 2);
+        require(result.columns == std::vector<std::string>{"search_key", "n"} &&
+                    ids(result) == std::vector<std::int64_t>{0, 3} &&
+                    result.rows[1].values == std::vector<Value>{std::int64_t{3}, std::int64_t{14}},
+                "ordered BIGINT window keeps aliases, projected types and requested rows");
+        require(ids(take(database.query("SELECT id FROM entries WHERE ? > id ORDER BY id FETCH NEXT 9 ROWS "
+                                        "ONLY",
+                                        std::array<Value, 1>{std::int64_t{-4}}))) ==
+                        std::vector<std::int64_t>{smallest, -7} &&
+                    ids(take(database.query("SELECT id FROM entries WHERE id <= ? ORDER BY id OFFSET 1 ROW "
+                                            "FETCH FIRST 2 ROWS ONLY",
+                                            std::array<Value, 1>{std::int64_t{-3}}))) ==
+                        std::vector<std::int64_t>{-7, -3} &&
+                    ids(take(database.query("SELECT id FROM entries WHERE id > ? ORDER BY id FETCH FIRST "
+                                            "2 ROWS ONLY",
+                                            std::array<Value, 1>{std::int64_t{-3}}))) ==
+                        std::vector<std::int64_t>{0, 3},
+                "signed gaps preserve strict and inclusive range endpoints and operand reversal");
+        require(query_page(database, largest, 1, largest).rows.empty() &&
+                    take(database.query("SELECT id FROM entries WHERE id < ? ORDER BY id FETCH FIRST ROW "
+                                        "ONLY",
+                                        std::array<Value, 1>{smallest}))
+                        .rows.empty(),
+                "an exhausted offset and an empty interval preserve result shape");
+        const auto invalid = database.query("SELECT id, 1 / (id - 11) FROM entries WHERE id >= -3 "
+                                            "ORDER BY id FETCH FIRST ROW ONLY");
+        require(!invalid && invalid.error().message == "invalid BIGINT division" &&
+                    ids(take(database.query("SELECT id FROM entries WHERE id >= 3 ORDER BY id DESC FETCH "
+                                            "FIRST 2 ROWS ONLY"))) == std::vector<std::int64_t>{largest, 11},
+                "fallible projection and descending order retain the ordinary path");
+    };
+    auto memory = take(Database::open(":memory:"));
+    seed(memory);
+    verify(memory);
+    take(memory.execute(
+        "CREATE TABLE typed_entries (id BIGINT PRIMARY KEY, amount DECIMAL(8,2), ok BOOLEAN)"));
+    take(memory.execute("INSERT INTO typed_entries VALUES (1, 1, FALSE), (5, 2, NULL), (9, 3, TRUE)"));
+    const auto typed = take(memory.query("SELECT id, amount, ok FROM typed_entries "
+                                         "WHERE id > 1 ORDER BY id FETCH FIRST ROW ONLY"));
+    require(ids(typed) == std::vector<std::int64_t>{5} &&
+                take(typed.rows.front().get<Decimal>(1)).get().to_string() == "2.00" &&
+                std::holds_alternative<std::monostate>(typed.rows.front().values[2]),
+            "a mixed fixed-width projection preserves the declared decimal scale and NULL");
+    const auto path = scratch.directory / "ordered-bigint-range.gsdb";
+    {
+        auto file = take(Database::open(path));
+        seed(file);
+        verify(file);
+    }
+    auto file = take(Database::open(path));
+    verify(file);
+    auto old = take(file.begin_transaction());
+    auto write = take(file.begin_transaction());
+    take(write.execute("UPDATE entries SET id = 5 WHERE id = -7"));
+    require(ids(query_page(write, 0, 0, 3)) == std::vector<std::int64_t>{0, 3, 5} &&
+                ids(query_page(old, 0, 0, 3)) == std::vector<std::int64_t>{0, 3, 11},
+            "a private file row order change falls back while the retained snapshot stays ordered");
 }
 
 void select_ordering_budget() {
@@ -2449,11 +2625,14 @@ int main() {
         staged_native_bigint_batch(scratch);
         dense_native_bigint_sum();
         durable_paged_point_queries(scratch);
+        ordinary_file_point_queries(scratch);
         multipage_catalog_point_queries(scratch);
         concurrent_snapshots();
         parameter_contract();
+        repeated_statement_syntax();
         select_result_windows();
         select_ordering(scratch);
+        ordered_bigint_range_reads(scratch);
         select_ordering_budget();
         grouping_comparison_budget();
         borrowed_delete_input();

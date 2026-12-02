@@ -257,3 +257,34 @@ Verification compares exact AST and diagnostic outcomes on both delimiter
 kinds, multiple escape positions, dense and sparse runs, an empty trailing
 run and embedded NUL. Native measurements must include a long suffix after
 its first escape and paired ordinary, dense, short and late-escape controls.
+
+## Repeated SQL syntax at the execution boundary [I]
+
+The synchronous database and transaction APIs may reuse a complete parser
+result with the exact same input bytes. Admission checks database health
+first and limits retained input to 1,024 bytes. SQL parsing by the public
+parser remains independently owning. A thread keeps at most one cached
+entry and an optional fingerprint of the last successfully admitted parse.
+It retains no database, bindings, parameters, values read from storage or
+snapshot from an earlier execution.
+
+| State and guard | Transition and outcome |
+| --- | --- |
+| `Admitted` with exact owned text match | Borrow the cached immutable AST through a local shared owner. Check the API's SELECT-only guard, then bind and execute on the current catalog and parameters. |
+| `Admitted` with no match or an oversized input | Use the ordinary parser. An error keeps its original diagnostic. Apply the SELECT-only guard before considering retention. |
+| `Parsed` with an eligible match of the previous fingerprint | Attempt to retain the owned input and parser result as one cache entry. A fingerprint collision can only affect this retention choice. A hit always compares all bytes. |
+| `Parsed` without promotion or on allocation failure | Pass the same owning AST directly to the execution. Keep execution and binding independent of optional cache allocation. |
+| `Executing` including a nested operation on the same thread | Bind as before and use only read access to parser-produced nodes. The current call's local owner keeps its AST live even if the cache entry is replaced. |
+
+Publication and parameter admission are unchanged. Thread-local lookup and
+replacement have no shared lock or cross-thread cache state. Owned input and
+the parser's input-size-proportional node and token bounds limit retained
+memory per thread. Retention does not prolong the lifetime of a catalog or
+any borrowed token text. Thread exit releases the cache.
+
+Verify the ordinary and reused paths using equal result rows, typed
+parameters, binding through different catalog schemas, edited input addresses,
+SELECT-only rejection and the same parser diagnostics. Compare native
+Release repetitive statements and controls with fresh or oversized SQL
+and measure repeated narrow reads and full-batch insertion.
+[Native results](../../../engineering/evidence/native-oltp-reads-local-2026-12-02/README.md)

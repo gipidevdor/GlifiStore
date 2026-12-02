@@ -1,0 +1,142 @@
+--- a/src/core/database.cpp
++++ b/src/core/database.cpp
+@@ -19,6 +19,8 @@
+ #include <new>
+ #include <optional>
+ #include <span>
++#include <string>
++#include <string_view>
+ #include <system_error>
+ #include <thread>
+ #include <type_traits>
+@@ -520,16 +522,66 @@
+     return std::unexpected(Error{ErrorCode::limit, "insufficient memory to stage point update"});
+ }
+ 
+-[[nodiscard]] Result<sql::Statement> prepare_statement(const detail::DatabaseState& database,
+-                                                       std::string_view input, bool read_only) {
++struct CachedStatement {
++    std::string text;
++    sql::Statement statement;
++};
++
++struct PreparedStatement {
++    std::reference_wrapper<const sql::Statement> statement;
++    std::shared_ptr<const CachedStatement> retained;
++
++    [[nodiscard]] const sql::Statement& get() const noexcept {
++        return statement.get();
++    }
++};
++
++struct StatementCache {
++    std::shared_ptr<const CachedStatement> entry;
++    std::optional<std::size_t> last_parse;
++};
++
++[[nodiscard]] Result<PreparedStatement> prepare_statement(const detail::DatabaseState& database,
++                                                          std::string_view input, bool read_only,
++                                                          std::optional<sql::Statement>& local_owner) {
+     if (database.poisoned.load(std::memory_order_acquire)) {
+         return std::unexpected(Error{ErrorCode::indeterminate, "database requires close and reopen"});
+     }
++    constexpr std::size_t kMaxRetainedSqlBytes = 1024;
++    StatementCache* cache = nullptr;
++    if (input.size() <= kMaxRetainedSqlBytes) {
++        thread_local StatementCache local;
++        cache = &local;
++        if (cache->entry && cache->entry->text == input) {
++            if (read_only && !std::holds_alternative<sql::Select>(cache->entry->statement)) {
++                return std::unexpected(Error{ErrorCode::invalid_argument, "query requires SELECT"});
++            }
++            return PreparedStatement{cache->entry->statement, cache->entry};
++        }
++    }
+     auto statement = sql::parse(input);
+-    if (statement && read_only && !std::holds_alternative<sql::Select>(*statement)) {
++    if (!statement) {
++        return std::unexpected(std::move(statement.error()));
++    }
++    if (read_only && !std::holds_alternative<sql::Select>(*statement)) {
+         return std::unexpected(Error{ErrorCode::invalid_argument, "query requires SELECT"});
+     }
+-    return statement;
++    if (cache) {
++        const auto fingerprint = std::hash<std::string_view>{}(input);
++        if (std::exchange(cache->last_parse, fingerprint) == fingerprint) {
++            static_assert(std::is_nothrow_move_constructible_v<sql::Statement>);
++            try {
++                auto text = std::string(input);
++                // Forward the statement after allocation so a failed promotion leaves it available.
++                cache->entry =
++                    std::make_shared<const CachedStatement>(std::move(text), std::move(*statement));
++                return PreparedStatement{cache->entry->statement, cache->entry};
++            } catch (const std::bad_alloc&) {
++                // Optional retention does not change statement admission.
++            }
++        }
++    }
++    return PreparedStatement{local_owner.emplace(std::move(*statement)), {}};
+ }
+ 
+ [[nodiscard]] Result<QueryResult> read_catalog(detail::DatabaseState& database,
+@@ -547,20 +599,21 @@
+     if (!transaction || !transaction->active) {
+         return std::unexpected(Error{ErrorCode::closed, "transaction is inactive"});
+     }
+-    auto statement = prepare_statement(*transaction->database, input, read_only);
++    std::optional<sql::Statement> local_owner;
++    auto statement = prepare_statement(*transaction->database, input, read_only, local_owner);
+     if (!statement) {
+         return std::unexpected(std::move(statement.error()));
+     }
+-    const auto& table =
+-        std::visit([](const auto& parsed) -> const std::string& { return parsed.table; }, *statement);
++    const auto& parsed = statement->get();
++    const auto& table = std::visit([](const auto& ast) -> const std::string& { return ast.table; }, parsed);
+     if (auto observed = observe(*transaction, table); !observed) {
+         return std::unexpected(std::move(observed.error()));
+     }
+     const auto& visible = transaction->working ? *transaction->working->catalog : *transaction->snapshot;
+-    if (const auto* select = std::get_if<sql::Select>(&*statement)) {
++    if (const auto* select = std::get_if<sql::Select>(&parsed)) {
+         return read_catalog(*transaction->database, visible, *select, parameters, !transaction->working);
+     }
+-    if (const auto* insert = std::get_if<sql::Insert>(&*statement)) {
++    if (const auto* insert = std::get_if<sql::Insert>(&parsed)) {
+         auto appended = append_to_working(*transaction, *insert, parameters);
+         if (!appended) {
+             return std::unexpected(std::move(appended.error()));
+@@ -569,7 +622,7 @@
+             return std::move(**appended);
+         }
+     }
+-    if (const auto* update = std::get_if<sql::Update>(&*statement)) {
++    if (const auto* update = std::get_if<sql::Update>(&parsed)) {
+         auto staged = transaction->database->file
+                           ? stage_point(*transaction, visible, *update, parameters)
+                           : stage_memory_point(*transaction, visible, *update, parameters);
+@@ -583,7 +636,7 @@
+ 
+     // A failed statement leaves both the snapshot and earlier successful statements untouched.
+     auto candidate = std::make_shared<detail::CatalogState>(visible);
+-    auto result = detail::run_statement(*candidate, *statement, parameters);
++    auto result = detail::run_statement(*candidate, parsed, parameters);
+     if (!result) {
+         return result;
+     }
+@@ -760,11 +813,12 @@
+     if (!snapshot) {
+         return std::unexpected(std::move(snapshot.error()));
+     }
+-    auto statement = prepare_statement(*state_, input, true);
++    std::optional<sql::Statement> local_owner;
++    auto statement = prepare_statement(*state_, input, true, local_owner);
+     if (!statement) {
+         return std::unexpected(std::move(statement.error()));
+     }
+-    return read_catalog(*state_, **snapshot, std::get<sql::Select>(*statement), parameters, true);
++    return read_catalog(*state_, **snapshot, std::get<sql::Select>(statement->get()), parameters, true);
+ }
+ 
+ [[nodiscard]] Result<void> Database::consolidate() const {

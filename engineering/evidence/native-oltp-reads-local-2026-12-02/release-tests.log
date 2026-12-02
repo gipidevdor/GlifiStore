@@ -1,0 +1,19 @@
+Test project /var/folders/07/57bk4fl91n9_9gk_j124c_q80000gn/T/glifistore-oltp.bHsv6GBv/work/build
+    Start 71: native_format
+1/4 Test #71: native_format ....................   Passed    1.99 sec
+    Start 12: engine
+    Start  2: foundation
+2/4 Test  #2: foundation .......................   Passed    0.22 sec
+    Start 13: catalog
+3/4 Test #13: catalog ..........................   Passed    0.19 sec
+4/4 Test #12: engine ...........................   Passed    1.58 sec
+
+100% tests passed out of 4
+
+Label Time Summary:
+concurrency    =   1.77 sec*proc (2 tests)
+quick          =   3.98 sec*proc (4 tests)
+tooling        =   1.99 sec*proc (1 test)
+unit           =   0.41 sec*proc (2 tests)
+
+Total Test time (real) =   3.57 sec

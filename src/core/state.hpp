@@ -179,10 +179,9 @@ using AppendBatch = std::variant<std::vector<Row>, std::vector<std::int64_t>>;
                                                                         bool ordered_prefix);
 [[nodiscard]] Result<std::optional<FixedPointMutation>>
 prepare_fixed_point(const Table& table, const sql::Update& statement, std::span<const Value> parameters);
-[[nodiscard]] Result<QueryResult> run_select(const CatalogState& state, const sql::Select& statement,
-                                             std::span<const Value> parameters,
-                                             DatabaseState* materialization_workers = nullptr,
-                                             DatabaseState* paged_source = nullptr,
-                                             DatabaseState* scan_workers = nullptr);
+[[nodiscard]] Result<QueryResult>
+run_select(const CatalogState& state, const sql::Select& statement, std::span<const Value> parameters,
+           DatabaseState* materialization_workers = nullptr, DatabaseState* paged_source = nullptr,
+           DatabaseState* scan_workers = nullptr, bool published_file = false);
 
 } // namespace glifistore::detail

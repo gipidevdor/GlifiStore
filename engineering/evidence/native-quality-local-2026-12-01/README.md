@@ -14,7 +14,7 @@ witnesses yielded 219 exact comparisons. The four-participant count measured
 13.38 to 13.30 µs in the confirmation window. Median paired ratios per
 COUNT case ranged from 0.986 to 1.022. Point and range paired ratios ranged
 from 0.960 to 0.985. Both versions passed the scoped Release engine test.
-[SQL results](execution/sql-refactor-paired.csv)
+[SQL results](https://github.com/gipidevdor/GlifiStore/blob/2a9c8fac94ba20a0662a2275d5cdcc452989b3ec/engineering/evidence/native-quality-local-2026-12-01/execution/sql-refactor-paired.csv)
 [Reproduction](execution/reproduction.txt)
 
 The catalog shares the required BIGINT schema condition and typed private
@@ -24,7 +24,7 @@ within 0.95% of the control. The inline regression checks the precedence of
 an earlier schema violation over a malformed later cell. A larger decoder
 refactor and shared BIGINT selection bitmap variants were rejected after
 native control regressions.
-[Catalog results](storage/catalog-schema-paired.csv)
+[Catalog results](https://github.com/gipidevdor/GlifiStore/blob/2a9c8fac94ba20a0662a2275d5cdcc452989b3ec/engineering/evidence/native-quality-local-2026-12-01/storage/catalog-schema-paired.csv)
 [Reproduction](storage/reproduction.txt)
 
 Snapshot acquisition copies the shared owner using the pointer from the
