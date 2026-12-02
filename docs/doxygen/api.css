@@ -1,0 +1,37 @@
+/* SPDX-FileCopyrightText: 2026 GlifiStore contributors */
+/* SPDX-License-Identifier: BSD-3-Clause */
+
+.contents .image {
+    margin-block: 1.5rem 0.3rem;
+}
+
+.contents .image img,
+.contents .image object {
+    max-inline-size: 100%;
+    block-size: auto;
+}
+
+.contents .caption {
+    margin-block-start: 0.6rem;
+}
+
+.contents .image + p {
+    text-align: center;
+    margin-block: 0 1.5rem;
+}
+
+@media (max-width: 760px) {
+    #side-nav,
+    #page-nav {
+        display: none;
+    }
+
+    #container {
+        grid-template-columns: minmax(0, 1fr) !important;
+    }
+
+    #doc-content {
+        margin-left: 0 !important;
+        width: auto !important;
+    }
+}

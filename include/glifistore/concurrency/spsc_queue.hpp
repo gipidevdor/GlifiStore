@@ -1,6 +1,11 @@
 // SPDX-FileCopyrightText: 2026 GlifiStore contributors
 // SPDX-License-Identifier: BSD-3-Clause
 
+/** @file
+ *  @brief Fixed-capacity FIFO ownership transfer between two endpoints.
+ *  @ingroup api_concurrency
+ */
+
 #pragma once
 
 #include <array>
@@ -13,11 +18,15 @@
 
 namespace glifistore::concurrency {
 
-/// Bounded single-producer/single-consumer ownership-transfer channel.
-/// Exactly one producer may call try_push and exactly one consumer may call try_pop.
-/// Construction, destruction and endpoint reassignment require both endpoints to be quiescent.
-/// Queue operations allocate no storage; payload moves/destructors retain their own progress contract.
-/// Only the index atomics' lock-free property is reported, not the progress of arbitrary payload code.
+/** @brief Fixed-capacity single-producer, single-consumer FIFO channel.
+ *  @ingroup api_concurrency
+ *  @tparam T Payload type with nonthrowing move construction and destruction.
+ *  @tparam Capacity Number of items the queue can hold, at least two.
+ *
+ *  Only the producer calls try_push() and only the consumer calls try_pop(). Construction,
+ *  destruction and endpoint reassignment require both endpoints to be quiescent. Queue storage
+ *  is inline. Payload operations have their own allocation and progress contracts.
+ */
 template <typename T, std::size_t Capacity> class SpscQueue {
     static_assert(Capacity >= 2, "SPSC capacity must be at least two items");
     static_assert(Capacity < std::numeric_limits<std::size_t>::max(), "SPSC backing size overflows");
@@ -31,6 +40,7 @@ template <typename T, std::size_t Capacity> class SpscQueue {
     };
 
   public:
+    /// Compile-time lock-free property of the queue's index atomics.
     static constexpr bool is_always_lock_free = std::atomic<std::size_t>::is_always_lock_free;
 
     SpscQueue() noexcept = default;
@@ -40,15 +50,20 @@ template <typename T, std::size_t Capacity> class SpscQueue {
     SpscQueue(SpscQueue&&) = delete;
     SpscQueue& operator=(SpscQueue&&) = delete;
 
+    /// Return the maximum number of items the queue can hold.
     [[nodiscard]] static constexpr std::size_t capacity() noexcept {
         return Capacity;
     }
 
+    /// Report the runtime lock-free property of the two index atomics.
     [[nodiscard]] bool is_lock_free() const noexcept {
         return producer_.position.is_lock_free() && consumer_.position.is_lock_free();
     }
 
-    /// Returns false without moving value when the channel is full.
+    /** @brief Try to move a payload into the FIFO from the producer endpoint.
+     *  @param value Item to transfer.
+     *  @return True after publishing the item, or false if full, leaving @p value untouched.
+     */
     [[nodiscard]] bool try_push(T&& value) noexcept {
         const auto position = producer_.position.load(std::memory_order_relaxed);
         const auto following = next(position);
@@ -61,7 +76,9 @@ template <typename T, std::size_t Capacity> class SpscQueue {
         return true;
     }
 
-    /// Transfers ownership of one item, or returns nullopt when no published item is available.
+    /** @brief Try to remove the oldest published item from the consumer endpoint.
+     *  @return An owning item, or `std::nullopt` when no published item is available.
+     */
     [[nodiscard]] std::optional<T> try_pop() noexcept {
         const auto position = consumer_.position.load(std::memory_order_relaxed);
         if (position == producer_.position.load(std::memory_order_acquire)) {

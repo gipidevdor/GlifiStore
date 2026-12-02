@@ -1,0 +1,26 @@
+// SPDX-FileCopyrightText: 2026 GlifiStore contributors
+// SPDX-License-Identifier: BSD-3-Clause
+
+digraph commit {
+    graph [bgcolor="#f8fafc", pad=0.16, nodesep=0.32, ranksep=0.31];
+    node [shape=box, style="rounded,filled", fontname="Helvetica", fontsize=12,
+          fontcolor="#0f172a", color="#a16207", fillcolor="#fffbeb",
+          penwidth=1.2, margin="0.14,0.10"];
+    edge [fontname="Helvetica", fontsize=10, fontcolor="#334155",
+          color="#64748b", arrowsize=0.65];
+
+    prepare [label="Check dependencies and prepare publication", color="#1d4ed8", fillcolor="#eff6ff"];
+    memory [label="In-memory commit\nNo file I/O", color="#0f766e", fillcolor="#f0fdfa"];
+    wal [label="Write redo frames and commit record\nSync WAL", group="file"];
+    main [label="Apply pages and write first root\nSync main", group="file"];
+    peer [label="Write second root\nSync main", group="file"];
+    retire [label="Empty WAL\nSync WAL", group="file"];
+    publish [label="Publish immutable catalog\nAcknowledge commit", color="#0f766e", fillcolor="#f0fdfa"];
+
+    prepare -> memory;
+    prepare -> wal [label=" file mode"];
+    wal -> main -> peer -> retire [weight=8];
+    retire -> publish;
+    memory -> publish [color="#0f766e"];
+    { rank=same; memory; wal; }
+}

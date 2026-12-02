@@ -18,7 +18,7 @@ concurrency:
 
 jobs:
   build:
-    name: Build current README and C++ API
+    name: Build the runtime guide and C++ API
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -26,10 +26,10 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Install documentation generator
+      - name: Install documentation and diagram generators
         run: |
           sudo apt-get update
-          sudo apt-get install --no-install-recommends --yes doxygen
+          sudo apt-get install --no-install-recommends --yes doxygen graphviz
       - name: Generate current documentation
         env:
           SOURCE_REVISION: ${{ github.sha }}

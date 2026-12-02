@@ -1,6 +1,9 @@
 // SPDX-FileCopyrightText: 2026 GlifiStore contributors
 // SPDX-License-Identifier: BSD-3-Clause
 
+/// @file
+/// @brief SQL values, column metadata, and query results.
+
 #pragma once
 
 #include "glifistore/error.hpp"
@@ -16,8 +19,14 @@
 
 namespace glifistore {
 
+/// @brief Owning SQL value. The active alternative determines its type.
+/// @ingroup api_values
+///
+/// `std::monostate` represents SQL NULL. TEXT owns a `std::string`.
 using Value = std::variant<std::monostate, std::int64_t, double, std::string, bool, Date, Timestamp, Decimal,
                            Time, TimeWithZone, TimestampWithZone, YearMonthInterval, DayTimeInterval>;
+/// @brief Logical SQL types represented by table columns.
+/// @ingroup api_values
 enum class SqlType : std::uint8_t {
     bigint,
     real,
@@ -32,16 +41,29 @@ enum class SqlType : std::uint8_t {
     year_month_interval,
     day_time_interval
 };
-enum class StorageMode : std::uint8_t { row, column, hybrid, automatic };
+/// @brief Physical storage intent recognized by the SQL frontend.
+/// @ingroup api_values
+enum class StorageMode : std::uint8_t {
+    row,      ///< ROW intent.
+    column,   ///< COLUMN intent.
+    hybrid,   ///< HYBRID intent.
+    automatic ///< Reserved for automatic placement. Execution returns ErrorCode::unsupported.
+};
 
+/// @brief Unit at the leading or trailing end of an interval qualifier.
+/// @ingroup api_values
 enum class IntervalField : std::uint8_t { year, month, day, hour, minute, second, unspecified = 255 };
 
+/// @brief Unit range and optional leading precision of an INTERVAL column.
+/// @ingroup api_values
+///
+/// Both endpoints are unspecified for the full qualifier of the interval family.
 struct IntervalQualifier {
-    // Both endpoints are unspecified for the full qualifier of the interval family.
-    IntervalField first = IntervalField::unspecified;
-    IntervalField last = IntervalField::unspecified;
-    // Zero retains the coordinate's existing magnitude bound.
+    IntervalField first = IntervalField::unspecified; ///< Leading field.
+    IntervalField last = IntervalField::unspecified;  ///< Trailing field.
+    /// Leading precision. Zero uses the existing bound on the coordinate's magnitude.
     std::uint8_t leading_precision = 0;
+    /// Returns true when the two endpoints and the leading precision match.
     bool operator==(const IntervalQualifier&) const = default;
 };
 
@@ -53,22 +75,31 @@ concept TypedScalar =
     std::same_as<T, YearMonthInterval> || std::same_as<T, DayTimeInterval>;
 } // namespace detail
 
+/// @brief Column declaration with type-specific bounds and constraints.
+/// @ingroup api_values
 struct Column {
-    std::string name;
-    SqlType type;
-    bool primary_key = false;
-    bool nullable = true;
-    std::uint32_t max_length = 0;
-    std::uint8_t decimal_precision = 0;
-    std::uint8_t decimal_scale = 0;
-    std::uint8_t fractional_seconds_precision = 6;
-    IntervalQualifier interval_qualifier{};
+    std::string name;             ///< Column identifier.
+    SqlType type;                 ///< Logical column type.
+    bool primary_key = false;     ///< Whether the column is the table's primary key.
+    bool nullable = true;         ///< Whether the declared column admits SQL NULL.
+    std::uint32_t max_length = 0; ///< Maximum TEXT bytes for VARCHAR. Zero leaves the column unqualified.
+    std::uint8_t decimal_precision = 0;            ///< Declared DECIMAL precision.
+    std::uint8_t decimal_scale = 0;                ///< Declared DECIMAL scale.
+    std::uint8_t fractional_seconds_precision = 6; ///< Declared fractional digits for temporal values.
+    IntervalQualifier interval_qualifier{};        ///< INTERVAL field range and leading precision.
 };
 
+/// @brief Owns the values in one result row.
+/// @ingroup api_values
 struct Row {
-    std::vector<Value> values;
+    std::vector<Value> values; ///< Values in result-column order.
 
-    /// Borrows one typed value until its row/value is mutated, relocated or destroyed.
+    /// @brief Borrows a cell with the exact requested Value alternative.
+    /// @tparam T The stored alternative, including `std::monostate` for SQL NULL.
+    /// @param index Zero-based cell position.
+    /// @return Borrowed const value, or ErrorCode::invalid_argument if the index
+    /// is outside the row or the alternative differs. The reference stays valid
+    /// while the cell remains alive, unchanged, and at the same address.
     template <typename T>
         requires(std::same_as<T, std::monostate> || std::same_as<T, std::int64_t> ||
                  std::same_as<T, double> || std::same_as<T, std::string> || std::same_as<T, bool> ||
@@ -86,15 +117,19 @@ struct Row {
     }
 };
 
+/// @brief Materialized statement result, independent of the database and transaction.
+/// @ingroup api_values
 struct QueryResult {
-    std::vector<std::string> columns;
-    std::vector<Row> rows;
-    std::uint64_t affected_rows = 0;
+    std::vector<std::string> columns; ///< SELECT labels in projection order, even when there are no rows.
+    std::vector<Row> rows;            ///< Owned SELECT rows.
+    std::uint64_t affected_rows = 0;  ///< Mutation row count, zero when no count applies.
 
+    /// Returns a const iterator to the first result row.
     auto begin() const {
         return rows.begin();
     }
 
+    /// Returns a const iterator past the final result row.
     auto end() const {
         return rows.end();
     }

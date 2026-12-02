@@ -124,6 +124,22 @@ Changing compiler or generator requires a separate build tree or removal of the
 previous generated tree. `CMakeUserPresets.json` can hold local settings and
 should remain untracked.
 
+## Preview the runtime guide and C++ API
+
+Install Doxygen and Graphviz for the documentation build. Generate the same site
+used by the Pages workflow from the repository root.
+
+```sh
+brew install doxygen graphviz
+cmake -P scripts/build-pages.cmake
+open build/pages/index.html
+```
+
+The runtime, catalog, commit and file-layout diagrams are rendered as SVGs during
+the build. Their sources are in [`docs/doxygen/diagrams`](../doxygen/diagrams).
+Doxygen reports broken references and invalid documentation commands as build
+errors. The generated guide includes a separate C++ reference grouped by API area.
+
 ## Use the CLI
 
 Run `build/glifistore` for an in-memory session or give it a database path.

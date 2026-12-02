@@ -1,6 +1,11 @@
 // SPDX-FileCopyrightText: 2026 GlifiStore contributors
 // SPDX-License-Identifier: BSD-3-Clause
 
+/** @file
+ *  @brief Fixed-size page allocation and checked page I/O.
+ *  @ingroup api_storage
+ */
+
 #pragma once
 
 #include "glifistore/error.hpp"
@@ -14,10 +19,19 @@
 
 namespace glifistore::storage {
 
+/** @brief Nonzero page identifier within one page file.
+ *  @ingroup api_storage
+ */
 using PageId = std::uint64_t;
 
-/// Independent Foundation pager; mutable page writes are not yet protected by the transaction WAL.
-/// Methods require external serialization. Page ids begin at one; zero is never allocated.
+/** @brief Shared owner of an exclusively locked Foundation page file.
+ *  @ingroup api_storage
+ *
+ *  Serialize operations on the same file across direct users and buffer pools. This pager has its
+ *  own allocation map. Mutable page writes are outside the SQL transaction WAL.
+ *  A failed transfer or corrupt record can invalidate further I/O on the owner. An
+ *  `ErrorCode::indeterminate` result requires reopening the file to inspect its state.
+ */
 class PageFile {
     struct Impl;
 
@@ -30,27 +44,54 @@ class PageFile {
     };
 
   public:
+    /// Factory-only constructor used by open() to transfer the locked file and its allocation map.
     explicit PageFile(ConstructionToken, std::unique_ptr<Impl> impl);
     ~PageFile();
     PageFile(const PageFile&) = delete;
     PageFile& operator=(const PageFile&) = delete;
 
-    /// Existing files must match both requested settings; supported page sizes are 4/8/16/32 KiB.
+    /** @brief Create or open a page file and acquire its exclusive lock.
+     *  @param path File path to open.
+     *  @param page_bytes Payload bytes per page, one of 4096, 8192, 16384 or 32768.
+     *  @param max_pages Upper bound on allocated page identifiers.
+     *  @return A shared file owner. Existing files must match both settings.
+     *  Another owner holding the lock results in `ErrorCode::busy`.
+     */
     [[nodiscard]] static Result<std::shared_ptr<PageFile>>
     open(const std::filesystem::path& path, std::uint32_t page_bytes = 16384, std::uint64_t max_pages = 4096);
-    /// Persists a zeroed page and the allocation map before returning its id.
+
+    /// Synchronize a zero-filled page and its allocation before returning its id.
     [[nodiscard]] Result<PageId> allocate();
-    /// Caller must first invalidate this id in every buffer pool using this file.
+
+    /** @brief Remove a page from the synchronized allocation map so its id can be reused.
+     *  @pre Invalidate @p id in every buffer pool using this file before deallocation.
+     */
     [[nodiscard]] Result<void> deallocate(PageId id);
+
+    /// Read and validate an allocated page into an owning byte vector.
     [[nodiscard]] Result<std::vector<std::byte>> read(PageId id);
-    /// Borrows a writable page_bytes()-sized span for the call. Argument and header failures
-    /// leave it untouched; transfer/checksum failures can leave unverified bytes in it.
+
+    /** @brief Read an allocated page into an exactly page_bytes()-sized destination.
+     *  @param id Allocated page identifier.
+     *  @param destination Writable storage borrowed for this call.
+     *  @return Success only after validating the page checksum. Argument and header failures
+     *  leave the destination untouched. Payload transfer or checksum failures can leave unverified bytes.
+     */
     [[nodiscard]] Result<void> read_into(PageId id, std::span<std::byte> destination);
-    /// Writes exactly page_bytes(); sync() defines the successful synchronization boundary.
+
+    /// Write exactly page_bytes() borrowed bytes to an allocated page. Use sync() to synchronize them.
     [[nodiscard]] Result<void> write(PageId id, std::span<const std::byte> payload);
+
+    /// Synchronize file changes. A failed synchronization returns `ErrorCode::indeterminate`.
     [[nodiscard]] Result<void> sync();
+
+    /// Return the fixed payload size in bytes.
     [[nodiscard]] std::uint32_t page_bytes() const noexcept;
+
+    /// Return the number of currently allocated pages.
     [[nodiscard]] std::uint64_t page_count() const noexcept;
+
+    /// Return the largest supported page identifier for this file.
     [[nodiscard]] std::uint64_t max_pages() const noexcept;
 
   private:

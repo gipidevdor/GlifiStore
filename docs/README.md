@@ -7,8 +7,9 @@ verification limits before depending on a behavior or database format.
 
 - [Project overview](../README.md)
 - [Build, presets and installed-package example](development/building.md)
-- [Published C++ API](https://gipidevdor.github.io/GlifiStore/) and
-  [GitHub publication configuration](development/github-publication.md)
+- [Published runtime guide and C++ API](https://gipidevdor.github.io/GlifiStore/api/),
+  [local documentation preview](development/building.md#preview-the-runtime-guide-and-c-api)
+  and [GitHub publication configuration](development/github-publication.md)
 - [Contributing](../CONTRIBUTING.md) and [C++23 code style](development/code-style.md)
 - [Mandatory C++23 rules and enforcement scope](development/cpp23-policy.md)
 - [Efficient verification profiles and extended campaigns](development/verification.md)
@@ -22,6 +23,8 @@ verification limits before depending on a behavior or database format.
 - [Documentation naming policy](spec/models/documentation-policy.md).
 - [SQL logic testing and optional reference engine](development/sql-logic-testing.md).
 
+- [Runtime architecture](doxygen/architecture.md),
+  [database schema](doxygen/database-schema.md) and [file layout](doxygen/storage-format.md).
 - [Architecture](architecture.md): target design and executable baseline.
 - [C++ API, SQL subset and transaction semantics](spec/client-semantics-v1.md)
 - [Incremental page-WAL format](spec/storage-v2.md)

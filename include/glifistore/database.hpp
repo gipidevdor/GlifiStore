@@ -1,6 +1,9 @@
 // SPDX-FileCopyrightText: 2026 GlifiStore contributors
 // SPDX-License-Identifier: BSD-3-Clause
 
+/// @file
+/// @brief Embedded database handles, transactions, and execution options.
+
 #pragma once
 
 #include "glifistore/error.hpp"
@@ -135,30 +138,49 @@ template <Parameter... Args> [[nodiscard]] Result<std::vector<Value>> parameters
 }
 } // namespace detail
 
+/// @brief Positive workload thresholds for parallel execution.
+/// @ingroup api_database
 struct ParallelThresholds {
+    /// Minimum consolidated base rows for SELECT row materialization.
     std::size_t select_materialization_min_rows = 256;
+    /// Minimum consolidated base cells for SELECT row materialization.
     std::size_t select_materialization_min_cells = 4096;
+    /// Minimum rows for eligible predicate and COUNT scans.
     std::size_t select_scan_min_rows = 32768;
+    /// Minimum table rows for per-column consolidation and minimum rows per range task.
     std::size_t consolidation_min_rows = 256;
+    /// Minimum cells across eligible tables for a catalog-wide consolidation batch.
     std::size_t catalog_consolidation_min_cells = 512;
+    /// Minimum logical pages shared by the old and new extents for parallel comparison.
     std::size_t snapshot_min_shared_pages = 256;
+    /// Minimum successor snapshot bytes for parallel CRC32C.
     std::size_t snapshot_checksum_min_bytes = 4 * 1024 * 1024;
+    /// Minimum table rows for consolidation that splits columns into ranges.
     std::size_t consolidation_range_min_rows = 32768;
+    /// Minimum selected result cells for eligible parallel fixed-width projections.
     std::size_t select_projection_min_cells = 65536;
+    /// Minimum changed pages for parallel commit frame preparation.
     std::size_t snapshot_wal_min_frames = 256;
 };
 
+/// @brief Execution and persistence preferences fixed at database open.
+/// @ingroup api_database
+///
+/// Parallel work shares one executor. When a batch cannot be admitted because
+/// the executor is busy, the operation continues on the caller thread.
 struct DatabaseOptions {
-    /// Total participants in an engine batch including the caller. 0 chooses at most 8, 1 is serial, maximum 16.
+    /// Maximum participants per engine batch, including the caller. Zero selects
+    /// one to eight based on hardware concurrency. One runs serially. The maximum is 16.
     std::size_t max_workers = 0;
     /// Opt in to parallel row materialization for eligible SELECTs on consolidated tables.
     bool enable_parallel_queries = false;
     /// Opt in to one batch spanning eligible tables during explicit consolidation.
     bool enable_catalog_wide_consolidation = false;
-    /// Prefer paged persistence for an eligible small ROW table in a file database.
-    /// Reopening an existing paged catalog retains its preference for that owner.
+    /// Prefer paged persistence for a file with one eligible ROW table and a BIGINT
+    /// primary key. Ineligible catalogs use ordinary encoding. Reopening a paged
+    /// catalog retains the preference.
     bool enable_paged_bigint_rows = false;
-    /// Parallel projections, bound predicates and exact counts for eligible SELECT queries.
+    /// Enable parallel projections, bound predicates, and counts for eligible SELECTs.
     bool enable_parallel_select_scans = true;
     /// Split tall columns into row ranges during explicit consolidation.
     bool enable_parallel_consolidation_ranges = true;
@@ -166,24 +188,50 @@ struct DatabaseOptions {
     bool enable_parallel_snapshot_pages = true;
     /// Positive workload cutoffs fixed for the lifetime of the database owner.
     ParallelThresholds parallel_thresholds{};
-    /// Exact parallel CRC32C on eligible full snapshot commits.
+    /// Compute CRC32C in parallel for eligible full snapshot commits.
     bool enable_parallel_snapshot_checksum = true;
-    /// Prepare frames in parallel for eligible full-snapshot WAL writes.
+    /// Prepare frames in parallel for eligible full snapshot WAL writes.
     bool enable_parallel_wal_frames = true;
 };
 
-/// A thread-confined transaction pins its read snapshot. Destruction rolls back private writes.
+/// @brief Move-only, thread-confined transaction.
+/// @ingroup api_database
+///
+/// Pins a committed snapshot and sees its own successful writes. Other commits
+/// leave that view unchanged. The transaction retains the database state while
+/// active. Destruction discards uncommitted changes. Result rows own their values
+/// independently of the transaction.
 class Transaction {
   public:
+    /// Transfers the transaction, leaving the source inactive.
     Transaction(Transaction&&) noexcept;
+    /// Discards private changes on the destination and transfers the source transaction.
     Transaction& operator=(Transaction&&) noexcept;
+    /// Releases the snapshot and discards any uncommitted changes.
     ~Transaction();
     Transaction(const Transaction&) = delete;
     Transaction& operator=(const Transaction&) = delete;
 
+    /// @brief Executes one SQL statement against the transaction's view.
+    /// @param sql SQL text borrowed for the call.
+    /// @param parameters Values bound to positional `?` markers in order.
+    /// @return Rows or a mutation count on success, or a statement error. A failed
+    /// statement leaves earlier successful changes intact.
     [[nodiscard]] Result<QueryResult> execute(std::string_view sql, std::span<const Value> parameters = {});
+
+    /// @brief Executes one SELECT against the transaction's view.
+    /// @param sql SELECT text borrowed for the call.
+    /// @param parameters Values bound to positional `?` markers in order.
+    /// @return Owned result rows or an error. A valid non-SELECT statement returns
+    /// ErrorCode::invalid_argument.
     [[nodiscard]] Result<QueryResult> query(std::string_view sql, std::span<const Value> parameters = {});
 
+    /// @brief Binds typed arguments and executes one statement in this transaction.
+    /// @tparam Args Supported scalar argument types.
+    /// @param sql SQL text borrowed for the call.
+    /// @param args Arguments bound to positional `?` markers in order.
+    /// @return The statement result or an error. Binding completes before execution.
+    /// @see Database::execute
     template <detail::Parameter... Args>
         requires(sizeof...(Args) > 0)
     [[nodiscard]] Result<QueryResult> execute(std::string_view sql, Args&&... args) {
@@ -194,7 +242,14 @@ class Transaction {
         return execute(sql, std::span<const Value>(*parameters));
     }
 
+    /// @brief Completes the transaction and publishes any changes.
+    /// @return Success closes the transaction. A dependency conflict rolls it back.
+    /// A known persistence rejection retains private changes for retry. If this
+    /// commit reaches an indeterminate persistence outcome, it closes the
+    /// transaction. An indeterminate outcome requires reopening and reconciliation.
     [[nodiscard]] Result<void> commit();
+
+    /// Discards private changes and releases the snapshot. Safe on an inactive transaction.
     void rollback() noexcept;
 
   private:
@@ -203,22 +258,69 @@ class Transaction {
     std::unique_ptr<detail::TransactionState> state_;
 };
 
-/// Embedded prototype. Database operations may run concurrently; transactions remain thread-confined.
+/// @brief Move-only handle to an embedded database.
+/// @ingroup api_database
+///
+/// Concurrent calls may share one open Database and use distinct transactions.
+/// Transactions are thread-confined, and writers serialize commit. Keep the
+/// handle alive and stationary during calls on it. A file database admits one
+/// live owner through its file lock.
 class Database {
   public:
+    /// @brief Opens or creates a database with default options.
+    /// @param path File path or `:memory:` for an independent in-memory database.
+    /// @return The owning handle or an open error.
     [[nodiscard]] static Result<Database> open(const std::filesystem::path& path);
+
+    /// @brief Opens or creates a database with explicit options.
+    /// @param path File path or `:memory:` for an independent in-memory database.
+    /// @param options Worker, workload, and persistence preferences.
+    /// @return The owning handle or an error. An empty path, more than 16
+    /// participants, or a zero workload threshold returns ErrorCode::invalid_argument.
     [[nodiscard]] static Result<Database> open(const std::filesystem::path& path, DatabaseOptions options);
+
+    /// Transfers ownership, leaving the source handle closed.
     Database(Database&&) noexcept = default;
+    /// Transfers ownership and releases the destination's prior ownership.
     Database& operator=(Database&&) noexcept = default;
     Database(const Database&) = delete;
     Database& operator=(const Database&) = delete;
 
+    /// @brief Pins the current committed snapshot for a new transaction.
+    /// @return A thread-confined transaction or an error. Bounded snapshot
+    /// acquisition can return ErrorCode::busy under contention.
     [[nodiscard]] Result<Transaction> begin_transaction() const;
+
+    /// @brief Executes and commits one SQL statement in an implicit transaction.
+    /// @param sql SQL text borrowed for the call.
+    /// @param parameters Values bound to positional `?` markers in order.
+    /// @return Owned SELECT rows or a mutation count after success, or an error
+    /// from snapshot acquisition, statement execution, or commit.
+    ///
+    /// Repeating SQL of at most 1 KiB can reuse a parsed statement from the
+    /// one-entry cache on the calling thread. Bindings and catalog-dependent
+    /// evaluation occur on each call.
     [[nodiscard]] Result<QueryResult> execute(std::string_view sql,
                                               std::span<const Value> parameters = {}) const;
+
+    /// @brief Executes one SELECT against a committed snapshot.
+    /// @param sql SELECT text borrowed for the call.
+    /// @param parameters Values bound to positional `?` markers in order.
+    /// @return Owned result rows or an error. A valid non-SELECT statement returns
+    /// ErrorCode::invalid_argument.
     [[nodiscard]] Result<QueryResult> query(std::string_view sql,
                                             std::span<const Value> parameters = {}) const;
 
+    /// @brief Binds typed arguments and executes one statement in an implicit transaction.
+    /// @tparam Args Supported scalar argument types.
+    /// @param sql SQL text borrowed for the call.
+    /// @param args Arguments bound to positional `?` markers in order.
+    /// @return The statement result after success, or a binding, execution, or commit error.
+    ///
+    /// Integers must fit in BIGINT, floating-point arguments map to double,
+    /// Boolean and GlifiStore scalar arguments retain their types, and text
+    /// arguments are limited to 1 MiB. Null C-string pointers and `nullptr` bind
+    /// SQL NULL. A non-null C string must point to valid null-terminated storage.
     template <detail::Parameter... Args>
         requires(sizeof...(Args) > 0)
     [[nodiscard]] Result<QueryResult> execute(std::string_view sql, Args&&... args) const {
@@ -229,7 +331,9 @@ class Database {
         return execute(sql, std::span<const Value>(*parameters));
     }
 
-    /// Explicit prototype consolidation; existing transactions retain their original immutable snapshot.
+    /// @brief Consolidates eligible row deltas into column storage and commits the result.
+    /// @return Success or a consolidation or commit error. Existing transactions
+    /// retain their pinned snapshots.
     [[nodiscard]] Result<void> consolidate() const;
 
   private:
