@@ -252,7 +252,7 @@
       "authority": ["docs/spec/capacity-performance-targets.md", "docs/adr/0010-capacity-performance-target.md", "docs/roadmap.md"],
       "implementation": [],
       "tests": [],
-      "evidence": ["GFS-EVID-REFERENCE-PAIRED-20261130", "GFS-EVID-NATIVE-REFERENCE-COMPLETE-20261201"],
+      "evidence": ["GFS-EVID-REFERENCE-PAIRED-20261130", "GFS-EVID-NATIVE-REFERENCE-COMPLETE-20261201", "GFS-EVID-NATIVE-REFERENCE-COMPARISON-20261202"],
       "residual_risk": "Current whole-catalog row/cell/text/snapshot limits remain below reference engine; paged ownership, overflow values, streaming execution and complete fair workload acceptance remain open."
     },
     {
@@ -273,8 +273,8 @@
       "authority": ["docs/spec/models/reference-comparison.md", "docs/development/reference-comparison.md"],
       "implementation": ["benchmarks/sqlite_comparison.cpp", "cmake/SQLiteComparison.cmake"],
       "tests": ["benchmarks/sqlite_comparison.cpp", "cmake/SQLiteComparison.cmake"],
-      "evidence": ["GFS-EVID-REFERENCE-20261129", "GFS-EVID-FIXED-POINT-20261129", "GFS-EVID-APPEND-SYNC-20261129", "GFS-EVID-ROW-BLOCKS-20261129", "GFS-EVID-REFERENCE-PAIRED-20261130", "GFS-EVID-REFERENCE-RECHECK-20261130", "GFS-EVID-REFERENCE-POST-AUDIT-20261130", "GFS-EVID-REFERENCE-CURRENT-20261130", "GFS-EVID-NATIVE-REFERENCE-COMPLETE-20261201", "GFS-EVID-NATIVE-OLTP-READS-20261202"],
-      "verification_scope": "Paired memory/file integer oracles, invalid arguments, setup rejection, scratch ownership, installed-package isolation and optimized raw samples at 1000/10000 rows on one macOS host. The paired point workload separately times statement prepare, commit and reference engine checkpoint, and checks every row after reopen. The append and sync campaign compares the same tool before and after the changes, with bulk inserts and staged point commits on file and the memory insertion control. The repeated Apple M4 Release campaign used the same reference configuration and seven paired fixtures. All 126 engine samples passed exact result checks, including reopen for file fixtures, and 19 phase summaries were independently recalculated. The post-audit run repeated those seven fixtures on af0d1fe with the same effective reference settings and independently validated 126 observations and all 19 summaries. The campaign at ce72acc repeats the stock matrix through 100000 rows and adds prepared reuse controls, exact warm point and range queries, filtered counts, limited ordering and an automatic participation control.",
+      "evidence": ["GFS-EVID-REFERENCE-20261129", "GFS-EVID-FIXED-POINT-20261129", "GFS-EVID-APPEND-SYNC-20261129", "GFS-EVID-ROW-BLOCKS-20261129", "GFS-EVID-REFERENCE-PAIRED-20261130", "GFS-EVID-REFERENCE-RECHECK-20261130", "GFS-EVID-REFERENCE-POST-AUDIT-20261130", "GFS-EVID-REFERENCE-CURRENT-20261130", "GFS-EVID-NATIVE-REFERENCE-COMPLETE-20261201", "GFS-EVID-NATIVE-OLTP-READS-20261202", "GFS-EVID-NATIVE-REFERENCE-COMPARISON-20261202"],
+      "verification_scope": "Paired memory/file integer oracles, invalid arguments, setup rejection, scratch ownership, installed-package isolation and optimized raw samples at 1000/10000 rows on one macOS host. The paired point workload separately times statement prepare, commit and reference engine checkpoint, and checks every row after reopen. The append and sync campaign compares the same tool before and after the changes, with bulk inserts and staged point commits on file and the memory insertion control. The repeated Apple M4 Release campaign used the same reference configuration and seven paired fixtures. All 126 engine samples passed exact result checks, including reopen for file fixtures, and 19 phase summaries were independently recalculated. The post-audit run repeated those seven fixtures on af0d1fe with the same effective reference settings and independently validated 126 observations and all 19 summaries. The campaign at ce72acc repeats the stock matrix through 100000 rows and adds prepared reuse controls, exact warm point and range queries, filtered counts, limited ordering and an automatic participation control. The campaign at 3ea263c adds the exact variable-width mutation control and the row-layout character predicate population, with 79 Release tests passing.",
       "residual_risk": "Bounded bulk insert, aggregate, point-update, reopen and isolated process RSS cases. Full SQL conformance, capacity, concurrency, tail latency and physical durability equivalence remain separate acceptance work."
     },
     {
@@ -701,6 +701,15 @@
     }
   ],
   "evidence": [
+    {
+      "id": "GFS-EVID-NATIVE-REFERENCE-COMPARISON-20261202",
+      "path": "engineering/evidence/native-reference-comparison-local-2026-12-02/README.md",
+      "platform": "macOS 27.2.1 (26B131) arm64, Apple M4, Apple Clang 21.0.0, SDK 27.2, C++23",
+      "command": "Native Release CTest plus serial matched runs using the retained reproduction script",
+      "scope": "local",
+      "result": "passed",
+      "note": "On 3ea263c, 79 native Release tests pass. Exact-result timing controls cover the stock matrix up to 100000 rows, prepared insert reuse, keyed reads, distinct BIGINT and character-filtered counts, ordering, eight point updates, expanding TEXT updates, warm reopen and bounded paged updates. File timings retain separate native commit and reference checkpoint boundaries. Isolated process RSS is measured separately."
+    },
     {
       "id": "GFS-EVID-NATIVE-SQL-SCAN-20261202",
       "path": "engineering/evidence/native-sql-scan-local-2026-12-02/README.md",

@@ -85,6 +85,7 @@ GlifiStore is an architectural prototype. Certification: none. DAL: unassigned.
 
 ## Evidence
 
+- **GFS-EVID-NATIVE-REFERENCE-COMPARISON-20261202** passed on macOS 27.2.1 (26B131) arm64, Apple M4, Apple Clang 21.0.0, SDK 27.2, C++23; [record](../engineering/evidence/native-reference-comparison-local-2026-12-02/README.md).
 - **GFS-EVID-NATIVE-SQL-SCAN-20261202** passed on macOS 27.2.1 (26B131) arm64, Apple M4, Apple Clang 21.0.0, SDK 27.2, C++23; [record](../engineering/evidence/native-sql-scan-local-2026-12-02/README.md).
 - **GFS-EVID-NATIVE-SQL-VERIFICATION-20261202** passed on macOS 27.2.1 (26B131) arm64, Apple M4, Apple Clang 21.0.0, SDK 27.2, C++23; [record](../engineering/evidence/native-sql-verification-local-2026-12-02/README.md).
 - **GFS-EVID-NATIVE-SQL-CONDITIONAL-SCOPE-20261202** passed on macOS 27.2.1 (26B131) arm64, Apple M4, Apple Clang 21.0.0, SDK 27.2, C++23; [record](../engineering/evidence/native-sql-conditional-scope-local-2026-12-02/README.md).

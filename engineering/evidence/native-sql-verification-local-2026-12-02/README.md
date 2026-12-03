@@ -47,8 +47,8 @@ checking the returned scalar.
 At one row the paired median changes were −23.5% for the anchored pattern,
 −23.8% for the literal island, and −17.6% for the mixed island. Empty and long
 controls varied by +2.2% and +2.0% respectively in paired medians.
-[Paired observations](paired.csv) and [per-shape ranges](summary.csv) preserve
-run order and variability. [Process peaks](peak.csv) include table creation and
+[Paired observations](https://github.com/gipidevdor/GlifiStore/blob/3ea263cd5a270a99961fd9dcd631a6d7fd4c44fd/engineering/evidence/native-sql-verification-local-2026-12-02/paired.csv) and [per-shape ranges](https://github.com/gipidevdor/GlifiStore/blob/3ea263cd5a270a99961fd9dcd631a6d7fd4c44fd/engineering/evidence/native-sql-verification-local-2026-12-02/summary.csv) preserve
+run order and variability. [Process peaks](https://github.com/gipidevdor/GlifiStore/blob/3ea263cd5a270a99961fd9dcd631a6d7fd4c44fd/engineering/evidence/native-sql-verification-local-2026-12-02/peak.csv) include table creation and
 all five query cases. The median for 8,192 rows was 6,717,440 bytes in the
 control and 6,897,664 bytes in the candidate (+176 KiB).
 At one row the medians were 5,816,320 and 5,832,704 bytes respectively

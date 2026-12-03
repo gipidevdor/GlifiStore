@@ -1,0 +1,150 @@
+{
+  "file-1000": {
+    "glifistore": {
+      "n": 9,
+      "point_prepare_ns": {
+        "min": 160916,
+        "median": 186417,
+        "max": 237375
+      },
+      "point_commit_ns": {
+        "min": 14688916,
+        "median": 14750291,
+        "max": 16857583
+      },
+      "point_checkpoint_ns": null,
+      "point_commit_and_checkpoint_ns": {
+        "min": 14688916,
+        "median": 14750291,
+        "max": 16857583
+      },
+      "point_total_ns": {
+        "min": 14907875,
+        "median": 14971084,
+        "max": 17018499
+      },
+      "main_bytes_after_close": {
+        "min": 65536,
+        "median": 65536,
+        "max": 65536
+      },
+      "wal_bytes_after_commit": {
+        "min": 0,
+        "median": 0,
+        "max": 0
+      }
+    },
+    "sqlite": {
+      "n": 9,
+      "point_prepare_ns": {
+        "min": 22375,
+        "median": 33875,
+        "max": 59875
+      },
+      "point_commit_ns": {
+        "min": 5924750,
+        "median": 7749916,
+        "max": 8025125
+      },
+      "point_checkpoint_ns": {
+        "min": 3034792,
+        "median": 3960292,
+        "max": 4090792
+      },
+      "point_commit_and_checkpoint_ns": {
+        "min": 9885042,
+        "median": 11038041,
+        "max": 11963834
+      },
+      "point_total_ns": {
+        "min": 9907417,
+        "median": 11069958,
+        "max": 11999126
+      },
+      "main_bytes_after_close": {
+        "min": 45056,
+        "median": 45056,
+        "max": 45056
+      },
+      "wal_bytes_after_commit": {
+        "min": 24752,
+        "median": 24752,
+        "max": 24752
+      }
+    }
+  },
+  "file-100000": {
+    "glifistore": {
+      "n": 9,
+      "point_prepare_ns": {
+        "min": 13797125,
+        "median": 14113708,
+        "max": 15109792
+      },
+      "point_commit_ns": {
+        "min": 22474166,
+        "median": 22733500,
+        "max": 24713542
+      },
+      "point_checkpoint_ns": null,
+      "point_commit_and_checkpoint_ns": {
+        "min": 22474166,
+        "median": 22733500,
+        "max": 24713542
+      },
+      "point_total_ns": {
+        "min": 36406500,
+        "median": 37553750,
+        "max": 38756042
+      },
+      "main_bytes_after_close": {
+        "min": 1835008,
+        "median": 1835008,
+        "max": 1835008
+      },
+      "wal_bytes_after_commit": {
+        "min": 0,
+        "median": 0,
+        "max": 0
+      }
+    },
+    "sqlite": {
+      "n": 9,
+      "point_prepare_ns": {
+        "min": 30125,
+        "median": 34875,
+        "max": 40958
+      },
+      "point_commit_ns": {
+        "min": 6823083,
+        "median": 7826166,
+        "max": 7877750
+      },
+      "point_checkpoint_ns": {
+        "min": 3082083,
+        "median": 3208958,
+        "max": 4068917
+      },
+      "point_commit_and_checkpoint_ns": {
+        "min": 10842083,
+        "median": 10980667,
+        "max": 11915375
+      },
+      "point_total_ns": {
+        "min": 10883041,
+        "median": 11021084,
+        "max": 11951000
+      },
+      "main_bytes_after_close": {
+        "min": 2875392,
+        "median": 2875392,
+        "max": 2875392
+      },
+      "wal_bytes_after_commit": {
+        "min": 24752,
+        "median": 24752,
+        "max": 24752
+      }
+    }
+  }
+}

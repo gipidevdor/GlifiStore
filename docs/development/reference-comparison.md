@@ -128,12 +128,16 @@ sample counts support descriptive observations, not confidence intervals, p95,
 steady-state throughput, all workloads, arbitrary database sizes or release gates.
 Its capacity targets remain planned until their separate acceptance evidence exists.
 
-The current native campaign covers 1,000 to 100,000 rows, in-memory and
-file point updates, batched updates, warm reopen, warm reads with and
-without reference statement reuse, isolated process RSS and the 512-row
-paged probe. A separate automatic participation control applies to warm
-in-memory reads. The historical paired control measured the block aggregate
-refinement on its matched integer layout.
+The current native campaign covers 1,000 to 100,000 rows in the stock
+comparison. It includes fixed-width and expanding TEXT point updates,
+batched updates, warm reopen, isolated process RSS, a bounded 512-row
+paged control and warm reads with and without reference statement reuse.
+Additional cases exercise prepared bulk insert, like and count predicates
+in a row layout and automatic participation in the in-memory read probe.
+[Current native comparison](../../engineering/evidence/native-reference-comparison-local-2026-12-02/README.md)
+
+The historical paired control measured the block aggregate refinement on
+its matched integer layout.
 [Historical native comparison, December 2026](https://github.com/gipidevdor/GlifiStore/blob/8313d2e3eea3cd78dfa2559aefedeeca3f20eb91/engineering/evidence/native-reference-complete-local-2026-12-01/README.md)
 [Historical native comparison](https://github.com/gipidevdor/GlifiStore/blob/0d528b2d885925858100ade993da0862a59ebf59/engineering/evidence/native-reference-current-local-2026-11-30/README.md)
 

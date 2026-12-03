@@ -171,11 +171,28 @@ Verify default output compatibility, rejection of unknown or repeated workload
 options, point UPDATE and full value agreement in memory and after file reopen,
 the separate file-mode checkpoint observation, and cleanup of only owned paths.
 
+## Variable-width point UPDATE control
+
+Use the same file lifecycle and timing boundaries as the fixed-width control.
+Admit a fresh keyed table with at most 100,000 rows and one short TEXT value
+per row. Seed and retire the seed WAL outside timing. Replace the first key's
+value with one longer bound string, then record prepare, commit, and reference
+checkpoint intervals separately. Verify all IDs and both value classes after
+reopen. An incomplete update or different value set invalidates the pair.
+
+The longer value exercises the ordinary extent-changing catalog path on the
+engine. Neither engine's fixture approaches its admitted catalog byte limit.
+Fixture setup and verification visit all rows, with one measured mutation.
+Storage is O(rows) in the fixture and the scratch owner removes its files after
+both handles close. The intervals include the native persistence policies
+defined above. They carry no per-sync or device durability claim.
+
 ## Warm reads and prepared statement control
 
 These are separate local comparison populations. The ordinary harness and its
 arguments remain the stock comparison. A supplementary read probe admits
-1,000 or 100,000 rows, memory or file, and two table layouts. It reuses the
+1,000, 50,000 or 100,000 rows in memory and 1,000 or 100,000 rows on file.
+It reuses the
 stock non-null BIGINT data generator and creates a keyed table with the
 stock integer primary key and an unindexed table. An isolated comparison
 sample owns both tables for one backend. File samples use the stock
@@ -208,6 +225,25 @@ verify exact aggregate results after commit. Compare the ordinary stock
 transaction and the reuse control as separate API scenarios with equal
 data rather than combining their times.
 
+## Character predicates and row-layout counts
+
+The in-memory control admits 1 or 32,768 rows of four fixed row types in an
+unindexed table. It checks case-sensitive ASCII matching and Unicode scalar
+width before admitting the nine workload cases. One participant executes
+each case using a fixed bound value. One mode prepares the reference
+statement on each call. The other prepares and binds once, then resets and
+executes the statement on each call. Count any automatic repreparations
+separately. Each timed result must match the independent scalar oracle
+before the sample is published. Fresh processes and balanced invocation
+order isolate each backend's elapsed intervals and whole-process RSS.
+
+The computed cardinality after LIKE uses an expression to exercise the
+ordinary result path. The direct counts cover all matching rows, a non-null
+BIGINT column and an empty result from a text predicate. Retain the computed
+count as a generic comparator. This row-layout population is separate from
+the typed BIGINT filtered count in the warm read probe.
+
 The supplementary probes and their exact-output checks are locally
 exercised on the declared host and input sizes.
+[Current native comparison](../../../engineering/evidence/native-reference-comparison-local-2026-12-02/README.md)
 [Historical native comparison, December 2026](https://github.com/gipidevdor/GlifiStore/blob/8313d2e3eea3cd78dfa2559aefedeeca3f20eb91/engineering/evidence/native-reference-complete-local-2026-12-01/README.md)
