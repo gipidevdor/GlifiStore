@@ -31,6 +31,7 @@ struct BufferPoolState {
     ResidentPages resident;
     std::vector<FrameOrdinal> candidates;
 
+    /// Keep small pools linear and initialize the resident index and eviction heap otherwise.
     void initialize_index() {
         if (frames.size() <= kLinearFrames) {
             return;
@@ -45,10 +46,12 @@ struct BufferPoolState {
         has_index = true;
     }
 
+    /// Select the initialized metadata path for this pool.
     [[nodiscard]] bool indexed() const noexcept {
         return has_index;
     }
 
+    /// Probe resident metadata or linearly inspect the bounded frame array.
     [[nodiscard]] FrameOrdinal lookup(PageId id) const noexcept {
         if (indexed()) {
             return resident.lookup(id, frames);
@@ -61,6 +64,7 @@ struct BufferPoolState {
         return kNoFrame;
     }
 
+    /// Choose the oldest unpinned frame through the heap or a linear scan.
     [[nodiscard]] FrameOrdinal victim() const noexcept {
         if (indexed()) {
             return candidates.empty() ? kNoFrame : candidates.front();
@@ -75,18 +79,21 @@ struct BufferPoolState {
         return selected;
     }
 
+    /// Compare recency first and break ties by frame ordinal.
     [[nodiscard]] bool older(FrameOrdinal left, FrameOrdinal right) const noexcept {
         const auto left_time = frames[left].last_use;
         const auto right_time = frames[right].last_use;
         return left_time == right_time ? left < right : left_time < right_time;
     }
 
+    /// Exchange heap nodes and repair both inverse positions.
     void exchange_candidates(std::size_t left, std::size_t right) noexcept {
         std::swap(candidates[left], candidates[right]);
         frames[candidates[left]].candidate = static_cast<FrameOrdinal>(left);
         frames[candidates[right]].candidate = static_cast<FrameOrdinal>(right);
     }
 
+    /// Restore heap order toward the root after a candidate becomes older.
     void sift_up(std::size_t position) noexcept {
         while (position != 0) {
             const auto parent = (position - 1) / 2;
@@ -98,6 +105,7 @@ struct BufferPoolState {
         }
     }
 
+    /// Promote the older child until the eviction heap is ordered.
     void sift_down(std::size_t position) noexcept {
         // Heap positions are bounded by the admitted frame capacity.
         for (auto child = 2 * position + 1; child < candidates.size(); child = 2 * position + 1) {
@@ -112,6 +120,7 @@ struct BufferPoolState {
         }
     }
 
+    /// Replace the removed heap node with the last one and repair its direction.
     void remove_candidate(std::size_t ordinal) noexcept {
         const auto position = frames[ordinal].candidate;
         assert(position < candidates.size() && candidates[position] == ordinal);
@@ -131,6 +140,7 @@ struct BufferPoolState {
         }
     }
 
+    /// Append an unpinned ordinal and restore its heap position.
     void add_candidate(std::size_t ordinal) noexcept {
         assert(candidates.size() < frames.size() && frames[ordinal].candidate == kNoFrame);
         const auto position = candidates.size();
@@ -144,10 +154,12 @@ struct BufferPoolState {
 
 namespace {
 
+/// Transfer diagnostic ownership to the public storage result.
 Error failure(ErrorCode code, std::string message) {
     return Error{code, std::move(message)};
 }
 
+/// Reject further buffer operations when the cached file state requires reopening.
 [[nodiscard]] Result<void> available(const detail::BufferPoolState& state) {
     if (state.poisoned) {
         return std::unexpected(
@@ -156,17 +168,21 @@ Error failure(ErrorCode code, std::string message) {
     return {};
 }
 
+/// Identify failures that require reopening the pool's file authority.
 bool io_failure(ErrorCode code) {
     return code == ErrorCode::io || code == ErrorCode::corruption || code == ErrorCode::indeterminate;
 }
 
 } // namespace
 
+/// Keep the shared pool alive for the lifetime of the claimed frame pin.
 PagePin::PagePin(std::shared_ptr<detail::BufferPoolState> state, std::size_t frame)
     : state_(std::move(state)), frame_(frame) {}
 
+/// Transfer the pin's owner so only one destructor releases it.
 PagePin::PagePin(PagePin&& other) noexcept : state_(std::move(other.state_)), frame_(other.frame_) {}
 
+/// Release the current pin before transferring the incoming owner and frame.
 PagePin& PagePin::operator=(PagePin&& other) noexcept {
     if (this != &other) {
         release();
@@ -176,10 +192,12 @@ PagePin& PagePin::operator=(PagePin&& other) noexcept {
     return *this;
 }
 
+/// Return the pin to the pool on scope exit.
 PagePin::~PagePin() {
     release();
 }
 
+/// Serialize the decrement and enqueue the frame when its last pin is released.
 void PagePin::release() noexcept {
     if (const auto state = std::move(state_)) {
         const std::lock_guard lock(state->mutex);
@@ -190,10 +208,12 @@ void PagePin::release() noexcept {
     }
 }
 
+/// Borrow bytes from the frame while this handle retains its pin.
 std::span<const std::byte> PagePin::bytes() const noexcept {
     return state_ ? std::span<const std::byte>{state_->frames[frame_].payload} : std::span<const std::byte>{};
 }
 
+/// Mark the retained frame dirty before returning its mutable bytes.
 std::span<std::byte> PagePin::mutable_bytes() {
     if (!state_) {
         return {};
@@ -203,9 +223,11 @@ std::span<std::byte> PagePin::mutable_bytes() {
     return state_->frames[frame_].payload;
 }
 
+/// Retain the shared frame state initialized by the factory.
 BufferPool::BufferPool(ConstructionToken, std::shared_ptr<detail::BufferPoolState> state)
     : state_(std::move(state)) {}
 
+/// Allocate the frames and choose a bounded resident lookup strategy.
 [[nodiscard]] Result<std::unique_ptr<BufferPool>> BufferPool::create(std::shared_ptr<PageFile> file,
                                                                      std::size_t capacity) {
     if (!file || capacity == 0 || capacity > detail::kFramePayloadBudget / file->page_bytes()) {
@@ -224,6 +246,7 @@ BufferPool::BufferPool(ConstructionToken, std::shared_ptr<detail::BufferPoolStat
     }
 }
 
+/// Reuse a resident pin or stage the read before writing back and replacing a victim.
 [[nodiscard]] Result<PagePin> BufferPool::pin(PageId id) {
     auto* const state = state_.get();
     const std::lock_guard lock(state->mutex);
@@ -287,6 +310,7 @@ BufferPool::BufferPool(ConstructionToken, std::shared_ptr<detail::BufferPoolStat
     return PagePin{state_, selected};
 }
 
+/// Require all pins released, write dirty frames and synchronize their file.
 [[nodiscard]] Result<void> BufferPool::flush() {
     const std::lock_guard lock(state_->mutex);
     if (auto healthy = available(*state_); !healthy) {
@@ -315,6 +339,7 @@ BufferPool::BufferPool(ConstructionToken, std::shared_ptr<detail::BufferPoolStat
     return {};
 }
 
+/// Remove an unpinned resident without writing back discarded bytes.
 [[nodiscard]] Result<void> BufferPool::invalidate(PageId id) {
     const std::lock_guard lock(state_->mutex);
     if (auto healthy = available(*state_); !healthy) {
@@ -343,6 +368,7 @@ BufferPool::BufferPool(ConstructionToken, std::shared_ptr<detail::BufferPoolStat
     return {};
 }
 
+/// Report the fixed frame count established at construction.
 std::size_t BufferPool::capacity() const noexcept {
     return state_->frames.size();
 }

@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <array>
+#include <limits>
 #include <new>
 #include <ranges>
 #include <utility>
@@ -33,48 +34,59 @@ static_assert(kMaxCatalogNameBytes == kMaxSchemaNameBytes);
 static_assert((kDefinitionPrefixBytes + kMaxCatalogNameBytes + kSchemaChunkBytes - 1) / kSchemaChunkBytes ==
               65);
 
+/// Decode a little-endian field within the already admitted node bytes.
 template <core::UnsignedInteger T> T get(std::span<const std::byte> bytes, std::size_t offset) noexcept {
     return core::read_le<T>(bytes.subspan(offset).first<sizeof(T)>());
 }
 
+/// Write a little-endian field to a checked wire offset.
 template <core::UnsignedInteger T>
 void put(std::span<std::byte> bytes, std::size_t offset, T value) noexcept {
     core::write_le<T>(bytes.subspan(offset).first<sizeof(T)>(), value);
 }
 
+/// Read the page ID and birth generation as a single reference.
 PageRef get_ref(std::span<const std::byte> cell, std::size_t offset) noexcept {
     return {get<std::uint64_t>(cell, offset), get<std::uint64_t>(cell, offset + 8)};
 }
 
+/// Check both parts of the reference against the owner's bounds.
 bool within(PageRef ref, std::uint64_t high_water, std::uint64_t generation) noexcept {
     return ref.id > 0 && ref.id <= high_water && ref.birth > 0 && ref.birth <= generation;
 }
 
+/// Reject a self-link and bound child birth by its parent.
 bool valid_link(PageRef parent, PageRef child, std::uint64_t high_water) noexcept {
     return child.id != parent.id && within(child, high_water, parent.birth);
 }
 
+/// Borrow name bytes without copying or changing their byte order.
 std::string_view name_bytes(std::span<const std::byte> bytes) noexcept {
     return {reinterpret_cast<const char*>(bytes.data()), bytes.size()};
 }
 
+/// Select the slot width for a leaf binding or branch fence.
 std::size_t cell_size(std::uint8_t height) noexcept {
     return height == 0 ? kLeafCellBytes : kBranchCellBytes;
 }
 
+/// Locate the descriptor or child reference within the selected slot layout.
 std::size_t reference_offset(std::uint8_t height) noexcept {
     return height == 0 ? 12 : 4;
 }
 
+/// Separate the schema-witness marker from the stored extent.
 bool is_schema_backed(std::uint16_t extent) noexcept {
     return (extent & kOverflowBit) != 0;
 }
 
+/// Borrow the complete inline name at the checked cell coordinates.
 std::string_view decode_inline_key(std::span<const std::byte> body,
                                    std::span<const std::byte> cell) noexcept {
     return name_bytes(body.subspan(get<std::uint16_t>(cell, 0), get<std::uint16_t>(cell, 2)));
 }
 
+/// Decode an inline name or a prefix coupled to its schema witness.
 CatalogNameKey decode_key(std::span<const std::byte> body, std::span<const std::byte> cell) noexcept {
     const auto offset = get<std::uint16_t>(cell, 0);
     const auto extent = get<std::uint16_t>(cell, 2);
@@ -87,6 +99,7 @@ CatalogNameKey decode_key(std::span<const std::byte> body, std::span<const std::
                                 get<std::uint64_t>(witness, 24)}};
 }
 
+/// Use prefix and length facts first, deferring unresolved comparisons to a page reader.
 std::optional<std::strong_ordering> prefix_order(CatalogNameKey left, CatalogNameKey right) noexcept {
     if (!left.overflow && !right.overflow) {
         return left.prefix <=> right.prefix;
@@ -105,6 +118,7 @@ std::optional<std::strong_ordering> prefix_order(CatalogNameKey left, CatalogNam
     return std::nullopt;
 }
 
+/// Check the key shape and bind any overflow witness to the owner.
 bool valid_key(CatalogNameKey key, const Anchor& owner) noexcept {
     if (key.byte_length == 0 || key.byte_length > kMaxCatalogNameBytes) {
         return false;
@@ -117,6 +131,7 @@ bool valid_key(CatalogNameKey key, const Anchor& owner) noexcept {
            valid_link(owner.root, key.overflow->schema_ref, owner.high_water);
 }
 
+/// Sort one bounded field projection and reject an adjacent duplicate.
 bool unique_cell_field(std::span<const std::byte> body, std::size_t count, std::size_t cell_bytes,
                        std::size_t field) noexcept {
     std::array<std::uint64_t, kMaxCells> keys;
@@ -130,11 +145,13 @@ bool unique_cell_field(std::span<const std::byte> body, std::size_t count, std::
     return std::ranges::adjacent_find(active) == active.end();
 }
 
+/// Reject duplicate page references and, in leaves, duplicate table identities.
 bool unique_bindings(std::span<const std::byte> body, std::size_t count, std::uint8_t height) noexcept {
     return unique_cell_field(body, count, cell_size(height), reference_offset(height)) &&
            (height != 0 || unique_cell_field(body, count, kLeafCellBytes, 4));
 }
 
+/// Sort only schema-backed references to reject duplicate overflow ownership.
 bool unique_schema_refs(std::span<const std::byte> body, std::size_t count, std::uint8_t height) noexcept {
     std::array<std::uint64_t, kMaxCells> keys;
     std::size_t used = 0;
@@ -150,6 +167,7 @@ bool unique_schema_refs(std::span<const std::byte> body, std::size_t count, std:
     return std::ranges::adjacent_find(active) == active.end();
 }
 
+/// Validate slot geometry and order before emitting packed keys and references.
 template <typename Entry>
     requires std::same_as<Entry, CatalogNameEntry> || std::same_as<Entry, CatalogNameChild>
 Result<PageImage> encode_node(PageRef page, Identity identity, std::uint8_t height,
@@ -246,6 +264,7 @@ Result<PageImage> encode_node(PageRef page, Identity identity, std::uint8_t heig
     return encode_page(PageKind::catalog, page, identity, used);
 }
 
+/// Check root ownership while admitting the canonical empty generation.
 bool valid_catalog_name_root(const Anchor& owner, PageRef root) noexcept {
     if (owner.identity == Identity{} || owner.high_water > kMaxPageId) {
         return false;
@@ -257,6 +276,7 @@ bool valid_catalog_name_root(const Anchor& owner, PageRef root) noexcept {
            (root.is_null() || valid_link(owner.root, root, owner.high_water));
 }
 
+/// Validate the descriptor's child links and any matching schema witness.
 Result<TableDescriptor> decode_catalog_name_target(std::span<const std::byte> page,
                                                    const CatalogNameBinding& entry,
                                                    const std::optional<CatalogNameOverflow>& overflow,
@@ -279,6 +299,7 @@ Result<TableDescriptor> decode_catalog_name_target(std::span<const std::byte> pa
     return descriptor;
 }
 
+/// Account for inline bytes or the fixed schema-backed witness.
 std::size_t key_extent(std::string_view name, bool overflow) noexcept {
     if (name.size() > kMaxCatalogNameBytes) {
         return kPagePayloadBytes + 1;
@@ -288,25 +309,30 @@ std::size_t key_extent(std::string_view name, bool overflow) noexcept {
 
 } // namespace
 
+/// Count one descriptor slot and its admitted name wire extent.
 std::size_t catalog_name_leaf_entry_bytes(const CatalogNameEntry& entry) noexcept {
     return kLeafCellBytes + key_extent(entry.name, entry.overflow.has_value());
 }
 
+/// Count one child slot and its admitted fence wire extent.
 std::size_t catalog_name_branch_entry_bytes(const CatalogNameChild& child) noexcept {
     return kBranchCellBytes + key_extent(child.minimum, child.overflow.has_value());
 }
 
+/// Encode height zero with table identities and descriptor links.
 [[nodiscard]] Result<PageImage> encode_catalog_name_leaf(PageRef ref, Identity identity,
                                                          std::span<const CatalogNameEntry> entries) {
     return encode_node(ref, identity, 0, entries);
 }
 
+/// Encode a positive-height node with ordered child minima.
 [[nodiscard]] Result<PageImage> encode_catalog_name_branch(PageRef ref, Identity identity,
                                                            std::uint8_t height,
                                                            std::span<const CatalogNameChild> children) {
     return encode_node(ref, identity, height, children);
 }
 
+/// Validate page ownership, canonical packing and local invariants before exposing slots.
 [[nodiscard]] Result<CatalogNameView> CatalogNameView::open(std::span<const std::byte> page, PageRef ref,
                                                             const Anchor& owner) {
     if (ref.is_null() || !valid_catalog_name_root(owner, ref)) {
@@ -375,15 +401,18 @@ std::size_t catalog_name_branch_entry_bytes(const CatalogNameChild& child) noexc
     return result;
 }
 
+/// Borrow one fixed-width slot from the checked node directory.
 std::span<const std::byte> CatalogNameView::cell(std::size_t position) const noexcept {
     const auto bytes = cell_size(height_);
     return body_.subspan(kHeaderBytes + position * bytes, bytes);
 }
 
+/// Interpret the admitted slot using its inline or schema-backed key layout.
 CatalogNameKey CatalogNameView::key(std::size_t position) const noexcept {
     return decode_key(body_, cell(position));
 }
 
+/// Return the checked key for an in-range node ordinal.
 std::optional<CatalogNameKey> CatalogNameView::key_at(std::size_t position) const noexcept {
     if (position >= count_) {
         return std::nullopt;
@@ -391,6 +420,7 @@ std::optional<CatalogNameKey> CatalogNameView::key_at(std::size_t position) cons
     return key(position);
 }
 
+/// Decode a leaf slot only when the node height and ordinal permit it.
 std::optional<CatalogNameSlot> CatalogNameView::entry(std::size_t position) const noexcept {
     if (height_ != 0 || position >= count_) {
         return std::nullopt;
@@ -399,6 +429,7 @@ std::optional<CatalogNameSlot> CatalogNameView::entry(std::size_t position) cons
     return CatalogNameSlot{decode_key(body_, bytes), get<std::uint64_t>(bytes, 4), get_ref(bytes, 12)};
 }
 
+/// Decode a branch child only when the node height and ordinal permit it.
 std::optional<CatalogNameEdge> CatalogNameView::child(std::size_t position) const noexcept {
     if (height_ == 0 || position >= count_) {
         return std::nullopt;
@@ -407,14 +438,17 @@ std::optional<CatalogNameEdge> CatalogNameView::child(std::size_t position) cons
     return CatalogNameEdge{decode_key(body_, bytes), get_ref(bytes, 4)};
 }
 
+/// Borrow the lower fence only when all keys are inline.
 std::string_view CatalogNameView::minimum() const noexcept {
     return has_overflow_ ? std::string_view{} : decode_inline_key(body_, cell(0));
 }
 
+/// Borrow the last key only when all keys are inline.
 std::string_view CatalogNameView::maximum_fence() const noexcept {
     return has_overflow_ ? std::string_view{} : decode_inline_key(body_, cell(count_ - 1));
 }
 
+/// Binary-search inline leaf keys and check exact name equality.
 std::optional<CatalogNameBinding> CatalogNameView::find(std::string_view name) const noexcept {
     if (height_ != 0 || has_overflow_) {
         return std::nullopt;
@@ -429,6 +463,7 @@ std::optional<CatalogNameBinding> CatalogNameView::find(std::string_view name) c
     return CatalogNameBinding{get<std::uint64_t>(bytes, 4), get_ref(bytes, 12)};
 }
 
+/// Choose the last qualifying child minimum and expose the next fence.
 std::optional<CatalogNameRoute> CatalogNameView::route(std::string_view name) const noexcept {
     if (height_ == 0 || has_overflow_) {
         return std::nullopt;
@@ -448,29 +483,35 @@ namespace {
 
 using catalog_tree_detail::PageReader;
 
+/// Wrap an already borrowed name as a complete inline key.
 CatalogNameKey inline_key(std::string_view name) noexcept {
     return {name, name.size(), {}};
 }
 
 class NameCursor {
   public:
+    /// Initialize a cursor over inline bytes or the first schema-backed chunk.
     explicit NameCursor(CatalogNameKey key) noexcept
         : key_(key), remaining_(key.byte_length), next_(key.overflow ? key.overflow->schema_ref : PageRef{}),
           bytes_(key.overflow ? std::string_view{} : key.prefix) {}
 
+    /// Expose the logical name bytes not yet compared or copied.
     [[nodiscard]] std::size_t remaining() const noexcept {
         return remaining_;
     }
 
+    /// Borrow the currently validated fragment until the next cursor load.
     [[nodiscard]] std::string_view bytes() const noexcept {
         return bytes_;
     }
 
+    /// Advance both the current chunk view and the logical remaining extent.
     void consume(std::size_t size) noexcept {
         remaining_ -= size;
         bytes_.remove_prefix(size);
     }
 
+    /// Validate schema chunks and check the first fragment against the stored prefix.
     [[nodiscard]] Result<void> ensure(const Anchor& owner, PageReader reader) {
         if (!bytes_.empty() || remaining_ == 0) {
             return {};
@@ -531,6 +572,7 @@ class NameCursor {
     PageImage scratch_{};
 };
 
+/// Compare matching stream prefixes, fetching only the validated fragments needed.
 [[nodiscard]] Result<std::strong_ordering> compare_streams(const Anchor& owner, CatalogNameKey left,
                                                            CatalogNameKey right, PageReader reader) {
     NameCursor lhs{left};
@@ -553,6 +595,7 @@ class NameCursor {
     return left.byte_length <=> right.byte_length;
 }
 
+/// Resolve prefix comparisons directly and stream unresolved schema-backed names.
 [[nodiscard]] Result<std::strong_ordering> compare_keys(const Anchor& owner, CatalogNameKey left,
                                                         CatalogNameKey right, PageReader reader) {
     if (const auto order = prefix_order(left, right)) {
@@ -561,6 +604,7 @@ class NameCursor {
     return compare_streams(owner, left, right, reader);
 }
 
+/// Verify node endpoints against the inherited lower and upper fences.
 [[nodiscard]] Result<void> check_node_edges(const Anchor& owner, const CatalogNameView& node,
                                             CatalogNameKey lower, CatalogNameKey upper, PageReader reader) {
     if (lower.byte_length != 0) {
@@ -586,6 +630,7 @@ class NameCursor {
     return {};
 }
 
+/// Check adjacent name order when schema-backed keys require a reader.
 [[nodiscard]] Result<void> check_mixed_order(const Anchor& owner, const CatalogNameView& node,
                                              PageReader reader) {
     auto previous = *node.key_at(0);
@@ -603,8 +648,9 @@ class NameCursor {
     return {};
 }
 
-[[nodiscard]] Result<std::optional<std::size_t>> seek_mixed(const Anchor& owner, const CatalogNameView& node,
-                                                            CatalogNameKey query, PageReader reader) {
+/// Binary-search checked names and distinguish exact leaf matches from branch routing.
+[[nodiscard]] Result<std::optional<std::size_t>> seek_name(const Anchor& owner, const CatalogNameView& node,
+                                                           CatalogNameKey query, PageReader reader) {
     std::size_t low = 0;
     auto high = node.size();
     while (low < high) {
@@ -632,6 +678,7 @@ struct SavedFence {
     CatalogNameKey key{};
     std::array<char, kMaxInlineCatalogNameBytes> bytes;
 
+    /// Copy inline fence bytes so they survive replacement of the scratch page.
     void save(CatalogNameKey next) noexcept {
         std::ranges::copy(next.prefix, bytes.begin());
         next.prefix = {bytes.data(), next.prefix.size()};
@@ -639,17 +686,81 @@ struct SavedFence {
     }
 };
 
-[[nodiscard]] Result<std::optional<TableDescriptor>>
-resolve_binding(const Anchor& owner, CatalogNameBinding binding, std::optional<CatalogNameOverflow> overflow,
-                PageImage& scratch, PageReader reader) {
+/// Read and validate the target descriptor under its expected table and schema binding.
+[[nodiscard]] Result<TableDescriptor> resolve_binding(const Anchor& owner, CatalogNameBinding binding,
+                                                      std::optional<CatalogNameOverflow> overflow,
+                                                      PageImage& scratch, PageReader reader) {
     if (auto read = reader(binding.descriptor, PageKind::catalog, scratch); !read) {
         return std::unexpected(std::move(read.error()));
     }
     return decode_catalog_name_target(scratch, binding, overflow, owner);
 }
 
+/// Follow one bounded path, checking each height and fence before visiting its selected slot.
+template <typename Visit>
+    requires requires(Visit& visit, PageRef ref, const CatalogNameView& node, std::size_t slot) {
+        { visit(ref, node, slot) } -> std::same_as<Result<void>>;
+    }
+[[nodiscard]] Result<std::optional<CatalogNameSlot>>
+walk_name_path(const Anchor& owner, PageRef root, std::string_view canonical_name, PageImage& scratch,
+               PageReader reader, Visit&& visit) {
+    SavedFence lower;
+    SavedFence upper;
+    auto current = root;
+    std::optional<std::uint8_t> expected_height;
+    const auto query = inline_key(canonical_name);
+    for (std::size_t depth = 0; depth <= kMaxCatalogNameHeight; ++depth) {
+        if (auto read = reader(current, PageKind::catalog, scratch); !read) {
+            return std::unexpected(std::move(read.error()));
+        }
+        auto node = CatalogNameView::open(scratch, current, owner);
+        if (!node) {
+            return std::unexpected(std::move(node.error()));
+        }
+        if (expected_height && node->height() != *expected_height) {
+            return std::unexpected(Error{ErrorCode::corruption, "paged catalog name height does not match"});
+        }
+        if (auto checked = check_node_edges(owner, *node, lower.key, upper.key, reader); !checked) {
+            return std::unexpected(std::move(checked.error()));
+        }
+        if (node->has_overflow()) {
+            if (auto checked = check_mixed_order(owner, *node, reader); !checked) {
+                return std::unexpected(std::move(checked.error()));
+            }
+        }
+        auto position = seek_name(owner, *node, query, reader);
+        if (!position) {
+            return std::unexpected(std::move(position.error()));
+        }
+        if (!*position) {
+            return std::nullopt;
+        }
+        const auto selected = **position;
+        if (auto captured = visit(current, *node, selected); !captured) {
+            return std::unexpected(std::move(captured.error()));
+        }
+        if (node->height() == 0) {
+            return node->entry(selected);
+        }
+        const auto child = *node->child(selected);
+        current = child.page;
+        lower.save(child.key);
+        if (const auto fence = node->key_at(selected + 1)) {
+            upper.save(*fence);
+        }
+        expected_height = static_cast<std::uint8_t>(node->height() - 1);
+    }
+    return std::unexpected(Error{ErrorCode::corruption, "paged catalog name height exceeded"});
+}
+
+struct CapturedSlot {
+    std::size_t reference_offset;
+    std::size_t payload_size;
+};
+
 } // namespace
 
+/// Admit both keys and their owner before comparing borrowed or streamed bytes.
 Result<std::strong_ordering> catalog_tree_detail::compare(const Anchor& owner, CatalogNameKey left,
                                                           CatalogNameKey right, PageReader reader) {
     if (!valid_catalog_name_root(owner, {}) || !valid_key(left, owner) || !valid_key(right, owner)) {
@@ -658,6 +769,7 @@ Result<std::strong_ordering> catalog_tree_detail::compare(const Anchor& owner, C
     return compare_keys(owner, left, right, reader);
 }
 
+/// Check the read budget before assembling the name from admitted fragments.
 Result<std::string> catalog_tree_detail::read_name(const Anchor& owner, CatalogNameKey key,
                                                    std::size_t byte_budget, PageReader reader) try {
     if (!valid_catalog_name_root(owner, {}) || !valid_key(key, owner)) {
@@ -686,6 +798,7 @@ Result<std::string> catalog_tree_detail::read_name(const Anchor& owner, CatalogN
     return std::unexpected(Error{ErrorCode::limit, "cannot allocate paged catalog name"});
 }
 
+/// Check the named root and resolve the selected leaf binding to an owning descriptor.
 Result<std::optional<TableDescriptor>> catalog_tree_detail::lookup(const Anchor& owner, PageRef root,
                                                                    std::string_view canonical_name,
                                                                    PageReader reader) {
@@ -700,68 +813,117 @@ Result<std::optional<TableDescriptor>> catalog_tree_detail::lookup(const Anchor&
     }
 
     PageImage scratch{};
-    SavedFence lower;
-    SavedFence upper;
-    auto current = root;
-    std::optional<std::uint8_t> expected_height;
-    const auto query = inline_key(canonical_name);
-    for (std::size_t depth = 0; depth <= kMaxCatalogNameHeight; ++depth) {
-        if (auto read = reader(current, PageKind::catalog, scratch); !read) {
-            return std::unexpected(std::move(read.error()));
-        }
-        auto node = CatalogNameView::open(scratch, current, owner);
-        if (!node) {
-            return std::unexpected(std::move(node.error()));
-        }
-        if (expected_height && node->height() != *expected_height) {
-            return std::unexpected(Error{ErrorCode::corruption, "paged catalog name height does not match"});
-        }
-        if (auto checked = check_node_edges(owner, *node, lower.key, upper.key, reader); !checked) {
-            return std::unexpected(std::move(checked.error()));
-        }
-        if (node->has_overflow()) {
-            if (auto checked = check_mixed_order(owner, *node, reader); !checked) {
-                return std::unexpected(std::move(checked.error()));
-            }
-            auto position = seek_mixed(owner, *node, query, reader);
-            if (!position) {
-                return std::unexpected(std::move(position.error()));
-            }
-            if (!*position) {
-                return std::nullopt;
-            }
-            const auto selected = **position;
-            if (node->height() == 0) {
-                const auto entry = *node->entry(selected);
-                return resolve_binding(owner, {entry.table_id, entry.descriptor}, entry.key.overflow, scratch,
-                                       reader);
-            }
-            const auto child = *node->child(selected);
-            current = child.page;
-            lower.save(child.key);
-            if (const auto fence = node->key_at(selected + 1)) {
-                upper.save(*fence);
-            }
-        } else if (node->height() == 0) {
-            const auto entry = node->find(canonical_name);
-            if (!entry) {
-                return std::nullopt;
-            }
-            return resolve_binding(owner, *entry, {}, scratch, reader);
-        } else {
-            const auto next = node->route(canonical_name);
-            if (!next) {
-                return std::nullopt;
-            }
-            current = next->child.page;
-            lower.save(inline_key(next->child.minimum));
-            if (!next->upper.empty()) {
-                upper.save(inline_key(next->upper));
-            }
-        }
-        expected_height = static_cast<std::uint8_t>(node->height() - 1);
+    auto ignore = [](PageRef, const CatalogNameView&, std::size_t) -> Result<void> { return {}; };
+    auto entry = walk_name_path(owner, root, canonical_name, scratch, reader, ignore);
+    if (!entry) {
+        return std::unexpected(std::move(entry.error()));
     }
-    return std::unexpected(Error{ErrorCode::corruption, "paged catalog name height exceeded"});
+    if (!*entry) {
+        return std::nullopt;
+    }
+    auto descriptor = resolve_binding(owner, {(*entry)->table_id, (*entry)->descriptor},
+                                      (*entry)->key.overflow, scratch, reader);
+    if (!descriptor) {
+        return std::unexpected(std::move(descriptor.error()));
+    }
+    return std::move(*descriptor);
+}
+
+/// Copy one checked name path and retarget it to the successor row directory.
+Result<CatalogRowRevisionPlan>
+catalog_tree_detail::plan_row_revision(const Anchor& owner, PageRef root, std::string_view canonical_name,
+                                       CatalogNameBinding expected, PageRef row_directory,
+                                       std::span<const PageRef> destinations, PageReader reader) try {
+    constexpr auto kMaxImages = static_cast<std::size_t>(kMaxCatalogNameHeight) + 2;
+    if (canonical_name.empty() || !valid_catalog_name_root(owner, root) || expected.table_id == 0 ||
+        !valid_link(owner.root, expected.descriptor, owner.high_water)) {
+        return std::unexpected(
+            Error{ErrorCode::invalid_argument, "invalid paged catalog row revision input"});
+    }
+    if (canonical_name.size() > kMaxCatalogNameBytes ||
+        owner.generation == std::numeric_limits<std::uint64_t>::max() || destinations.size() < 2 ||
+        destinations.size() > kMaxImages) {
+        return std::unexpected(Error{ErrorCode::limit, "paged catalog revision exceeds its bounds"});
+    }
+    const auto generation = owner.generation + 1;
+    const auto fresh = [&](PageRef ref) {
+        return ref.id > owner.high_water && ref.id <= kMaxPageId && ref.birth == generation;
+    };
+    if (!fresh(row_directory)) {
+        return std::unexpected(Error{ErrorCode::invalid_argument, "invalid successor row directory"});
+    }
+    auto previous = owner.high_water;
+    for (const auto destination : destinations) {
+        if (!fresh(destination) || destination.id <= previous || destination.id == row_directory.id) {
+            return std::unexpected(Error{ErrorCode::invalid_argument, "invalid paged catalog destination"});
+        }
+        previous = destination.id;
+    }
+    if (root.is_null()) {
+        return std::unexpected(Error{ErrorCode::conflict, "paged catalog row revision has no table"});
+    }
+
+    PageImage scratch;
+    CatalogRowRevisionPlan plan{destinations[1], {}, {}};
+    std::array<CapturedSlot, kMaxImages - 1> slots;
+    const auto capture = [&](PageRef ref, const CatalogNameView& node, std::size_t slot) -> Result<void> {
+        if (plan.images.empty()) {
+            const auto needed = static_cast<std::size_t>(node.height()) + 2;
+            if (destinations.size() != needed) {
+                const auto code =
+                    destinations.size() < needed ? ErrorCode::limit : ErrorCode::invalid_argument;
+                return std::unexpected(Error{code, "paged catalog destination count does not match height"});
+            }
+            plan.images.reserve(needed);
+            plan.displaced.reserve(needed);
+            plan.images.emplace_back();
+            plan.displaced.push_back(expected.descriptor);
+        }
+        slots[plan.images.size() - 1] = {kHeaderBytes + slot * cell_size(node.height()) +
+                                             reference_offset(node.height()),
+                                         node.payload_size()};
+        plan.images.push_back(scratch);
+        plan.displaced.push_back(ref);
+        return {};
+    };
+    const auto entry = walk_name_path(owner, root, canonical_name, scratch, reader, capture);
+    if (!entry) {
+        return std::unexpected(entry.error());
+    }
+    if (!*entry || CatalogNameBinding{(*entry)->table_id, (*entry)->descriptor} != expected) {
+        return std::unexpected(Error{ErrorCode::conflict, "paged catalog table binding changed"});
+    }
+    auto descriptor = resolve_binding(owner, expected, (*entry)->key.overflow, scratch, reader);
+    if (!descriptor) {
+        return std::unexpected(std::move(descriptor.error()));
+    }
+    if (descriptor->row_directory.is_null()) {
+        return std::unexpected(Error{ErrorCode::conflict, "paged catalog table has no row directory"});
+    }
+    descriptor->revision = generation;
+    descriptor->row_directory = row_directory;
+    auto encoded = encode_table_descriptor(destinations.front(), owner.identity, *descriptor);
+    if (!encoded) {
+        return std::unexpected(std::move(encoded.error()));
+    }
+    plan.images.front() = std::move(*encoded);
+    for (std::size_t index = 1; index < plan.images.size(); ++index) {
+        const auto [offset, bytes] = slots[index - 1];
+        auto body = std::span{plan.images[index]}.subspan(kPageHeaderBytes, bytes);
+        const auto successor =
+            index + 1 < destinations.size() ? destinations[index + 1] : destinations.front();
+        put(body, offset, successor.id);
+        put(body, offset + 8, successor.birth);
+        auto page = encode_page(PageKind::catalog, destinations[index], owner.identity, body);
+        if (!page) {
+            return std::unexpected(std::move(page.error()));
+        }
+        plan.images[index] = std::move(*page);
+    }
+    return plan;
+} catch (const std::bad_alloc&) {
+
+    return std::unexpected(Error{ErrorCode::limit, "cannot allocate paged catalog row revision plan"});
 }
 
 } // namespace glifistore::storage::paged

@@ -34,6 +34,7 @@ static_assert(Clock::is_steady);
 enum class Mode { compare, radix, metal };
 constexpr std::array kModes{Mode::compare, Mode::radix, Mode::metal};
 
+/// Names the comparison, radix or Metal ordering route.
 std::string_view mode_name(Mode mode) {
     switch (mode) {
     case Mode::compare:
@@ -45,6 +46,7 @@ std::string_view mode_name(Mode mode) {
     }
 }
 
+/// Builds the exact ordinal oracle with signed order, NULL placement and stable ties.
 void comparison_order(std::span<const Value> values, BigintOrdering ordering,
                       std::span<std::uint32_t> ordinals) {
     std::iota(ordinals.begin(), ordinals.end(), std::uint32_t{0});
@@ -64,6 +66,7 @@ void comparison_order(std::span<const Value> values, BigintOrdering ordering,
 constexpr std::size_t kPasses = 9;
 constexpr std::uint32_t kDigitMask = 255;
 
+/// Extracts the current radix digit, reserving the final pass for the NULL bucket.
 std::uint32_t digit(const BigintOrderKey& key, std::size_t pass) {
     if (pass == kPasses - 1) {
         return key[0];
@@ -71,6 +74,7 @@ std::uint32_t digit(const BigintOrderKey& key, std::size_t pass) {
     return (key[2 - pass / 4] >> ((pass % 4) * 8)) & kDigitMask;
 }
 
+/// Histograms encoded keys and applies stable scatter passes to produce their ordinals.
 bool radix_order(std::span<const Value> values, BigintOrdering ordering, std::span<std::uint32_t> ordinals,
                  std::span<BigintOrderKey> entries, std::span<BigintOrderKey> scratch) {
     std::array<std::array<std::uint32_t, kDigitMask + 1>, kPasses> histogram{};
@@ -105,6 +109,7 @@ bool radix_order(std::span<const Value> values, BigintOrdering ordering, std::sp
     return true;
 }
 
+/// Rotates sorting routes and checks every output against the comparison oracle.
 bool measure(MetalBigintOrder& native, std::size_t rows, bool mixed) {
     constexpr int kWarmupSamples = 3;
     constexpr int kMeasuredSamples = 21;
@@ -169,6 +174,7 @@ bool measure(MetalBigintOrder& native, std::size_t rows, bool mixed) {
     return true;
 }
 
+/// Measures pipeline setup separately from ordering dense and mixed fixtures.
 bool run() {
     const auto start = Clock::now();
     auto native = MetalBigintOrder::open(glifistore::platform::MetalBigintOrderPlacement::gpu_only);
@@ -189,6 +195,7 @@ bool run() {
 
 } // namespace
 
+/// Runs the ordering campaign and reports setup or correctness failure.
 int main() {
     try {
         return run() ? 0 : 1;

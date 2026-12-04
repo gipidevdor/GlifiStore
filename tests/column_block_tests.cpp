@@ -30,12 +30,14 @@ using glifistore::storage::detail::kBigintColumnBlockRows;
 constexpr auto kMin = std::numeric_limits<std::int64_t>::min();
 constexpr auto kMax = std::numeric_limits<std::int64_t>::max();
 
+/// Raises the test diagnostic when the checked invariant fails.
 void require(bool condition, std::string_view message) {
     if (!condition) {
         throw std::runtime_error(std::string{message});
     }
 }
 
+/// Unwraps a successful result and preserves the engine diagnostic on failure.
 template <typename T> T take(glifistore::Result<T> result) {
     if (!result) {
         throw std::runtime_error(result.error().message);
@@ -43,6 +45,7 @@ template <typename T> T take(glifistore::Result<T> result) {
     return std::move(*result);
 }
 
+/// Compares the returned diagnostic with the error expected by the fixture.
 template <typename T>
 void expect_error(const glifistore::Result<T>& result, ErrorCode code, std::string_view message) {
     require(!result && result.error().code == code, message);
@@ -55,10 +58,12 @@ constexpr std::array kGolden{
     std::byte{0x7f}, std::byte{0x1d}, std::byte{0x70}, std::byte{0x03},
 };
 
+/// Reads one validity bit and treats an omitted bitmap as all valid.
 bool valid(std::span<const std::uint64_t> validity, std::size_t row) {
     return validity.empty() || ((validity[row / 64] >> (row % 64)) & 1U) != 0;
 }
 
+/// Compares decoded values, NULL lanes and inclusive selection masks with a scalar oracle.
 void compare_scalar(const BigintColumnBlockView& block, std::span<const std::int64_t> values,
                     std::span<const std::uint64_t> validity, std::span<const std::int64_t> boundaries) {
     require(block.size() == values.size(), "logical block count matches input column");
@@ -85,6 +90,7 @@ void compare_scalar(const BigintColumnBlockView& block, std::span<const std::int
     }
 }
 
+/// Checks that all-NULL block has zero base and no delta payload.
 void canonical_golden_and_null_lanes() {
     std::array<std::int64_t, 5> values{-2, kMax, 1, -1, 1};
     constexpr std::array<std::uint64_t, 1> validity{0x1d};
@@ -112,6 +118,7 @@ void canonical_golden_and_null_lanes() {
     compare_scalar(take(BigintColumnBlockView::open(nullable)), values, all_null, boundaries);
 }
 
+/// Checks canonical minimal width across all 65 widths.
 void all_widths_and_bitmap_word_boundaries() {
     constexpr std::array<std::uint64_t, 2> validity{0xbfff'ffff'ffff'ffff, 0b101};
     for (unsigned width = 0; width <= 64; ++width) {
@@ -165,6 +172,7 @@ void all_widths_and_bitmap_word_boundaries() {
     }
 }
 
+/// Checks capacity and invalid geometry at the largest admitted encoded block.
 void maximum_block_and_admission() {
     std::array<std::int64_t, kBigintColumnBlockRows> rows;
     std::ranges::fill(rows, kMax);
@@ -190,6 +198,7 @@ void maximum_block_and_admission() {
                  ErrorCode::invalid_argument, "set input bitmap padding rejected");
 }
 
+/// Checks that unaligned word and exact-length tail reads match scalar values.
 void unaligned_exact_extent_at_word_boundaries() {
     constexpr auto sign_bit = std::uint64_t{1} << 63;
     constexpr std::array counts{2U,  3U,  4U,  5U,  6U,   7U,   8U,   9U,   15U,  16U,  17U,  31U, 32U,
@@ -246,6 +255,7 @@ void unaligned_exact_extent_at_word_boundaries() {
     }
 }
 
+/// Checks that grouped range fixture has a seven-bit delta width.
 void grouped_seven_bit_selection() {
     constexpr std::int64_t base = -59;
     constexpr std::array boundaries{kMin,      base - 1,   base,       base + 1,   base + 37,
@@ -274,6 +284,7 @@ void grouped_seven_bit_selection() {
     }
 }
 
+/// Checks that fixture uses compact packed width.
 void packed_subbyte_selection() {
     constexpr std::int64_t kBase = -19;
     for (const auto width : {2U, 3U, 4U, 5U, 6U}) {
@@ -307,6 +318,7 @@ void packed_subbyte_selection() {
     }
 }
 
+/// Rejects malformed or noncanonical column blocks without changing their bytes.
 void malformed_block_rejection() {
     for (std::size_t length = 0; length < kGolden.size(); ++length) {
         expect_error(BigintColumnBlockView::open(std::span{kGolden}.first(length)), ErrorCode::corruption,
@@ -350,6 +362,7 @@ void malformed_block_rejection() {
                  "nonzero all-NULL base rejected");
 }
 
+/// Checks dense validation reports the earliest overflowing row.
 void dense_validation_preserves_error_ordinals() {
     constexpr std::size_t kFirstNonzero = 65;
     for (const auto width : {1U, 8U, 16U, 32U, 64U}) {
@@ -386,6 +399,7 @@ void dense_validation_preserves_error_ordinals() {
     }
 }
 
+/// Checks that nullable validation preserves the earliest corruption diagnosis.
 void nullable_validation_preserves_error_ordinals() {
     std::array<std::int64_t, 130> values;
     values.fill(kMin);
@@ -426,6 +440,7 @@ void nullable_validation_preserves_error_ordinals() {
 
 } // namespace
 
+/// Runs column codec round trips, scalar oracles and malformed-block cases.
 int main() {
     try {
         canonical_golden_and_null_lanes();

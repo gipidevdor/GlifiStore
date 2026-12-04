@@ -14,6 +14,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace glifistore::storage::paged {
 
@@ -47,6 +48,13 @@ struct CatalogNameEntry {
 struct CatalogNameBinding {
     std::uint64_t table_id;
     PageRef descriptor;
+    bool operator==(const CatalogNameBinding&) const = default;
+};
+
+struct CatalogRowRevisionPlan {
+    PageRef catalog;
+    std::vector<PageImage> images;
+    std::vector<PageRef> displaced;
 };
 
 struct CatalogNameChild {
@@ -77,14 +85,22 @@ class CatalogNameView {
     [[nodiscard]] static Result<CatalogNameView> open(std::span<const std::byte> page, PageRef ref,
                                                       const Anchor& owner);
 
+    /// Return the admitted level used to select the wire slot layout.
     [[nodiscard]] std::uint8_t height() const noexcept {
         return height_;
     }
 
+    /// Expose the checked number of keys without traversing packed cells.
     [[nodiscard]] std::size_t size() const noexcept {
         return count_;
     }
 
+    /// Expose the borrowed payload extent used when staging a replacement.
+    [[nodiscard]] std::size_t payload_size() const noexcept {
+        return body_.size();
+    }
+
+    /// Report whether key comparisons may require schema-backed name reads.
     [[nodiscard]] bool has_overflow() const noexcept {
         return has_overflow_;
     }
@@ -101,6 +117,7 @@ class CatalogNameView {
     [[nodiscard]] std::optional<CatalogNameRoute> route(std::string_view name) const noexcept;
 
   private:
+    /// Retain the checked page view and its already admitted node geometry.
     CatalogNameView(std::span<const std::byte> body, std::size_t count, std::uint8_t height,
                     bool has_overflow) noexcept
         : body_(body), count_(count), height_(height), has_overflow_(has_overflow) {}
@@ -137,11 +154,13 @@ struct PageReader {
     void* context;
     Result<void> (*read)(void*, PageRef, PageKind, std::span<std::byte>);
 
+    /// Dispatch a read through a borrowed context and function pointer.
     [[nodiscard]] Result<void> operator()(PageRef ref, PageKind kind, std::span<std::byte> scratch) const {
         return read(context, ref, kind, scratch);
     }
 };
 
+/// Erase the reader type while keeping the caller-owned context borrowed.
 template <CatalogPageReader Reader> PageReader borrow_reader(Reader& reader) noexcept {
     return {std::addressof(reader),
             [](void* context, PageRef ref, PageKind kind, std::span<std::byte> scratch) -> Result<void> {
@@ -151,6 +170,13 @@ template <CatalogPageReader Reader> PageReader borrow_reader(Reader& reader) noe
 
 [[nodiscard]] Result<std::optional<TableDescriptor>>
 lookup(const Anchor& owner, PageRef root, std::string_view canonical_name, PageReader reader);
+
+/// Stage the descriptor first, followed by copied ancestors from the root to the leaf.
+/// Destinations are increasing successor references and exclude the new row-directory page.
+[[nodiscard]] Result<CatalogRowRevisionPlan>
+plan_row_revision(const Anchor& owner, PageRef root, std::string_view canonical_name,
+                  CatalogNameBinding expected, PageRef row_directory, std::span<const PageRef> destinations,
+                  PageReader reader);
 [[nodiscard]] Result<std::strong_ordering> compare(const Anchor& owner, CatalogNameKey left,
                                                    CatalogNameKey right, PageReader reader);
 [[nodiscard]] Result<std::string> read_name(const Anchor& owner, CatalogNameKey key, std::size_t byte_budget,
@@ -158,6 +184,7 @@ lookup(const Anchor& owner, PageRef root, std::string_view canonical_name, PageR
 
 } // namespace catalog_tree_detail
 
+/// Adapt the caller's reader to the checked name-to-descriptor traversal.
 template <CatalogPageReader Reader>
 [[nodiscard]] Result<std::optional<TableDescriptor>>
 lookup_catalog_table(const Anchor& owner, PageRef root, std::string_view canonical_name, Reader&& read_page) {
@@ -168,6 +195,22 @@ lookup_catalog_table(const Anchor& owner, PageRef root, std::string_view canonic
                                        catalog_tree_detail::borrow_reader(callback));
 }
 
+/// Prepare the descriptor and name path for a checked successor row directory.
+/// The destinations are fresh increasing tail IDs for the descriptor, then the path from root to leaf.
+/// The caller binds the replacement row directory and retains the old catalog owner and its reader.
+template <CatalogPageReader Reader>
+[[nodiscard]] Result<CatalogRowRevisionPlan>
+plan_catalog_row_revision(const Anchor& owner, PageRef root, std::string_view canonical_name,
+                          CatalogNameBinding expected, PageRef row_directory,
+                          std::span<const PageRef> destinations, Reader&& read_page) {
+    auto callback = [&read_page](PageRef ref, PageKind kind, std::span<std::byte> scratch) {
+        return read_page(ref, kind, scratch);
+    };
+    return catalog_tree_detail::plan_row_revision(owner, root, canonical_name, expected, row_directory,
+                                                  destinations, catalog_tree_detail::borrow_reader(callback));
+}
+
+/// Adapt a caller-owned reader for checked name comparison.
 template <CatalogPageReader Reader>
 [[nodiscard]] Result<std::strong_ordering> compare_catalog_names(const Anchor& owner, CatalogNameKey left,
                                                                  CatalogNameKey right, Reader&& read_page) {
@@ -177,6 +220,7 @@ template <CatalogPageReader Reader>
     return catalog_tree_detail::compare(owner, left, right, catalog_tree_detail::borrow_reader(callback));
 }
 
+/// Adapt a caller-owned reader to the budgeted name materializer.
 template <CatalogPageReader Reader>
 [[nodiscard]] Result<std::string> read_catalog_name(const Anchor& owner, CatalogNameKey key,
                                                     std::size_t byte_budget, Reader&& read_page) {

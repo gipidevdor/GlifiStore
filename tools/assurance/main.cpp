@@ -27,18 +27,22 @@ struct Json {
     using Object = std::map<std::string, Json>;
     std::variant<std::nullptr_t, bool, std::uint64_t, std::string, Array, Object> value;
 
+    /// Looks up an object member and rejects a missing key.
     const Json& at(const std::string& key) const {
         return std::get<Object>(value).at(key);
     }
 
+    /// Borrows the array when the parsed value has the expected type.
     const Array& array() const {
         return std::get<Array>(value);
     }
 
+    /// Borrows the string when the parsed value has the expected type.
     const std::string& text() const {
         return std::get<std::string>(value);
     }
 
+    /// Extracts a checked Boolean from the JSON value.
     bool boolean() const {
         return std::get<bool>(value);
     }
@@ -48,8 +52,10 @@ struct Json {
 // strings, with ASCII escapes. Unsupported JSON forms fail rather than misparse.
 class Parser {
   public:
+    /// Borrows the bounded input for one JSON parse.
     explicit Parser(std::string_view input) : input_(input) {}
 
+    /// Parses one JSON value and checks that only whitespace follows it.
     Json parse() {
         auto result = value(0);
         space();
@@ -60,10 +66,12 @@ class Parser {
     }
 
   private:
+    /// Reports a syntax error with the cursor's current byte offset.
     [[noreturn]] void fail(std::string_view message) const {
         throw std::runtime_error(std::string(message) + " at byte " + std::to_string(offset_));
     }
 
+    /// Advances the cursor past JSON whitespace.
     void space() {
         while (offset_ < input_.size() && (input_[offset_] == ' ' || input_[offset_] == '\n' ||
                                            input_[offset_] == '\r' || input_[offset_] == '\t')) {
@@ -71,6 +79,7 @@ class Parser {
         }
     }
 
+    /// Skips whitespace and consumes the requested delimiter when present.
     bool take(char expected) {
         space();
         if (offset_ < input_.size() && input_[offset_] == expected) {
@@ -80,12 +89,14 @@ class Parser {
         return false;
     }
 
+    /// Requires the next nonspace token to match the structural delimiter.
     void require(char expected) {
         if (!take(expected)) {
             fail("unexpected JSON token");
         }
     }
 
+    /// Decodes an escaped JSON string while rejecting malformed input.
     std::string string() {
         require('"');
         std::string result;
@@ -133,6 +144,7 @@ class Parser {
         fail("unterminated string");
     }
 
+    /// Dispatches recursive values by their opening token and checks the nesting limit.
     Json value(std::size_t depth) {
         if (depth > 32) {
             fail("JSON nesting limit");
@@ -202,10 +214,12 @@ class Parser {
 
 constexpr std::size_t kMaximumCatalogBytes = 1024 * 1024;
 
+/// Reports an input that exceeds the assurance metadata size cap.
 [[noreturn]] void reject_size(const std::filesystem::path& path) {
     throw std::runtime_error("catalog/evidence input exceeds 1 MiB: " + path.string());
 }
 
+/// Accumulates stream chunks under the byte limit before appending each chunk.
 std::string read_bounded(std::istream& stream, const std::filesystem::path& path) {
     std::string result;
     std::array<char, 4096> buffer;
@@ -227,6 +241,7 @@ std::string read_bounded(std::istream& stream, const std::filesystem::path& path
     }
 }
 
+/// Checks the file extent and delegates the bounded stream read.
 std::string read_file(const std::filesystem::path& path) {
     if (std::filesystem::file_size(path) > kMaximumCatalogBytes) {
         reject_size(path);
@@ -238,12 +253,14 @@ std::string read_file(const std::filesystem::path& path) {
     return read_bounded(stream, path);
 }
 
+/// Stops metadata verification with the supplied invariant diagnostic.
 void require(bool condition, const std::string& message) {
     if (!condition) {
         throw std::runtime_error(message);
     }
 }
 
+/// Resolves an admitted repository-relative reference to an existing path.
 void check_path(const std::filesystem::path& root, const std::string& reference) {
     const std::filesystem::path path(reference);
     require(!reference.empty() && !path.is_absolute(), "reference must be repository-relative: " + reference);
@@ -255,6 +272,7 @@ void check_path(const std::filesystem::path& root, const std::string& reference)
 
 using Records = std::map<std::string, const Json*>;
 
+/// Indexes records by ID and rejects duplicates across the inventory.
 Records records(const Json& project, const std::string& name, std::set<std::string>& all_ids) {
     Records result;
     for (const auto& record : project.at(name).array()) {
@@ -265,18 +283,21 @@ Records records(const Json& project, const std::string& name, std::set<std::stri
     return result;
 }
 
+/// Checks that every listed reference resolves in the expected inventory.
 void check_references(const Json& record, const std::string& field, const Records& target) {
     for (const auto& reference : record.at(field).array()) {
         require(target.contains(reference.text()), "unknown " + field + " ID: " + reference.text());
     }
 }
 
+/// Checks each repository path referenced by the record field.
 void check_paths(const std::filesystem::path& root, const Json& record, const std::string& field) {
     for (const auto& path : record.at(field).array()) {
         check_path(root, path.text());
     }
 }
 
+/// Validates traceability edges, evidence, requirement status and release gates.
 void validate(const std::filesystem::path& root, const Json& project) {
     require(project.at("project").text() == "GlifiStore", "project must be GlifiStore");
     require(project.at("language").text() == "C++23", "implementation language must be C++23");
@@ -330,6 +351,7 @@ void validate(const std::filesystem::path& root, const Json& project) {
     }
 }
 
+/// Renders the checked project inventory into deterministic Markdown status.
 std::string generated_status(const Json& project) {
     std::string result =
         "# Assurance status\n\nGenerated from `engineering/project.json` by the C++23 assurance tool.\n"
@@ -362,6 +384,7 @@ std::string generated_status(const Json& project) {
     return result;
 }
 
+/// Exercises valid metadata and rejection of malformed or oversized input.
 void self_test() {
     require(Parser("{\"a\":[true,false,null,42,\"x\"]}").parse().at("a").array().size() == 5,
             "valid JSON regression failed");
@@ -398,6 +421,7 @@ void self_test() {
 
 } // namespace
 
+/// Checks the repository inventory and verifies or regenerates its status document.
 int main(int argc, char** argv) {
     try {
         if (argc == 2 && std::string_view(argv[1]) == "--self-test") {

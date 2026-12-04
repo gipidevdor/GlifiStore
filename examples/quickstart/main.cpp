@@ -8,12 +8,14 @@
 #include <variant>
 
 namespace {
+/// Prints the failed operation and its checked diagnostic.
 int report(std::string_view operation, const glifistore::Error& error) {
     std::cerr << operation << ": " << error.message << '\n';
     return 1;
 }
 } // namespace
 
+/// Commits two invoices with bound parameters and checks their aggregate result.
 int main() {
     auto database = glifistore::Database::open(":memory:");
     if (!database) {

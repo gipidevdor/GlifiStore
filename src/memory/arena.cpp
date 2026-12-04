@@ -9,24 +9,30 @@
 
 namespace glifistore::memory {
 
+/// Allocates the fixed backing buffer for all arena requests.
 Arena::Arena(std::size_t capacity_bytes) : buffer_(capacity_bytes) {}
 
+/// Reports occupied bytes, including alignment padding.
 std::size_t Arena::used_bytes() const noexcept {
     return used_bytes_;
 }
 
+/// Reports the size of the fixed backing buffer.
 std::size_t Arena::capacity_bytes() const noexcept {
     return buffer_.size();
 }
 
+/// Reports the largest cursor position reached across resets.
 std::size_t Arena::high_water_bytes() const noexcept {
     return high_water_bytes_;
 }
 
+/// Rewinds the bump cursor so subsequent allocations can reuse the buffer.
 void Arena::reset() noexcept {
     used_bytes_ = 0;
 }
 
+/// Aligns the remaining buffer, then advances the cursor after the request fits.
 void* Arena::do_allocate(std::size_t bytes, std::size_t alignment) {
     if (alignment == 0 || (alignment & (alignment - 1)) != 0 || used_bytes_ == buffer_.size()) {
         throw std::bad_alloc{};
@@ -45,8 +51,10 @@ void* Arena::do_allocate(std::size_t bytes, std::size_t alignment) {
     return aligned;
 }
 
+/// Keeps individual allocations in place until the next reset.
 void Arena::do_deallocate(void*, std::size_t, std::size_t) {}
 
+/// Shares deallocation authority only with the same arena instance.
 bool Arena::do_is_equal(const std::pmr::memory_resource& other) const noexcept {
     return this == &other;
 }

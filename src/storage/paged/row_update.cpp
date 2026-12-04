@@ -12,10 +12,12 @@ namespace {
 
 constexpr std::size_t kMaxUpdateImages = static_cast<std::size_t>(kMaxRowDirectoryHeight) + 2;
 
+/// Check the page address and birth against the admitted base generation.
 bool in_base(const Anchor& base, PageRef ref) noexcept {
     return ref.id > 0 && ref.id <= base.high_water && ref.birth > 0 && ref.birth <= base.generation;
 }
 
+/// Copy checked row locations while replacing only the selected logical row.
 Result<PageImage> copy_leaf(const Anchor& base, const RowDirectoryView& leaf, PageRef destination,
                             std::uint64_t table, const RowDirectoryEntry& replacement) {
     std::array<RowDirectoryEntry, kMaxRowDirectoryLeafEntries> entries;
@@ -38,6 +40,7 @@ struct DirectoryEdge {
     PageRef replacement;
 };
 
+/// Copy the ancestor and retarget exactly one matching qualified child edge.
 Result<PageImage> copy_branch(const Anchor& base, const RowDirectoryView& branch, PageRef destination,
                               std::uint64_t table, DirectoryEdge edge) {
     std::array<RowDirectoryChild, kMaxRowDirectoryBranchEntries> children;
@@ -67,6 +70,7 @@ Result<PageImage> copy_branch(const Anchor& base, const RowDirectoryView& branch
 
 } // namespace
 
+/// Verify the row revision and stage its replacement record and copied directory path.
 Result<RowUpdatePlan> plan_row_update(const Anchor& base, PageRef directory, std::uint64_t table,
                                       std::uint64_t schema_version, std::uint64_t row_id,
                                       std::uint64_t expected_version,

@@ -33,6 +33,7 @@ struct BufferFrame {
 
 class ResidentPages {
   public:
+    /// Choose direct slots for dense page IDs and compact branch metadata otherwise.
     void initialize(std::size_t capacity, PageId max_pages) {
         assert(capacity > 1 && capacity <= kMaxBufferFrames && max_pages != 0 && branches_.empty() &&
                ordinals_.empty());
@@ -48,6 +49,7 @@ class ResidentPages {
         }
     }
 
+    /// Resolve a resident ordinal by direct indexing or following significant ID bits.
     [[nodiscard]] FrameOrdinal lookup(PageId id, std::span<const BufferFrame> frames) const noexcept {
         assert(id != 0);
         const auto key = id - 1;
@@ -63,6 +65,7 @@ class ResidentPages {
         return leaf != kNoFrame && frames[leaf].id == id ? leaf : kNoFrame;
     }
 
+    /// Fill the direct slot or splice a branch at the highest differing ID bit.
     void install(PageId id, FrameOrdinal frame, std::span<const BufferFrame> frames) noexcept {
         assert(id != 0 && frame < frames.size() && frames[frame].id == id);
         const auto key = id - 1;
@@ -144,22 +147,27 @@ class ResidentPages {
 
     static_assert(sizeof(Branch) == 6);
 
+    /// Recognize the reserved ordinal range used by trie branches.
     [[nodiscard]] static bool is_branch(FrameOrdinal ordinal) noexcept {
         return ordinal >= kFirstBranch && ordinal < kLinearFrame;
     }
 
+    /// Select a child from the page ID's bit at the branch position.
     [[nodiscard]] static std::size_t side(PageId key, std::uint16_t bit) noexcept {
         return static_cast<std::size_t>((key >> bit) & 1U);
     }
 
+    /// Map a page ID into the bounded lookup hint table.
     [[nodiscard]] std::size_t hint_slot(PageId key) const noexcept {
         return static_cast<std::size_t>((key ^ (key >> 8)) & (ordinals_.size() - 1));
     }
 
+    /// Translate a branch ordinal into its owned slot.
     [[nodiscard]] Branch& branch(FrameOrdinal ordinal) noexcept {
         return branches_[static_cast<std::size_t>(ordinal - kFirstBranch)];
     }
 
+    /// Follow branch decisions until the candidate frame ordinal is reached.
     [[nodiscard]] FrameOrdinal find_leaf(PageId key) const noexcept {
         auto ordinal = root_;
         while (is_branch(ordinal)) {

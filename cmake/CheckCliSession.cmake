@@ -14,6 +14,7 @@ endif()
 file(MAKE_DIRECTORY "${scratch}")
 set(database "${scratch}/session.gsdb")
 
+# Runs a bounded CLI session and checks its status, stdout and diagnostic.
 function(check_session name input expected_status expected_output expected_error)
     set(input_file "${scratch}/${name}.sql")
     file(WRITE "${input_file}" "${input}")

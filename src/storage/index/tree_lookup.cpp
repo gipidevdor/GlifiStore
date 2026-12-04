@@ -20,6 +20,7 @@ struct LookupStep {
     std::optional<std::uint64_t> record;
 };
 
+/// Decode the admitted page as a leaf or branch using its wire tag.
 [[nodiscard]] Result<LookupStep> inspect_index_page(IndexKey bytes, bool last, IndexKey key) {
     if (last) {
         auto leaf = IndexLeafView::open(bytes);
@@ -35,6 +36,7 @@ struct LookupStep {
     return LookupStep{branch->child_for(key), std::nullopt};
 }
 
+/// Follow checked branch links while retaining the bounded search path.
 template <typename Source>
     requires std::same_as<std::invoke_result_t<Source&, PageId, bool, IndexKey>, Result<LookupStep>>
 [[nodiscard]] Result<std::optional<std::uint64_t>> trace_index_path(PageId root, std::size_t height,
@@ -63,6 +65,7 @@ template <typename Source>
 
 } // namespace
 
+/// Resolve the final leaf and check exact key equality before returning a record.
 Result<std::optional<std::uint64_t>> find_index_record(BufferPool& pool, PageId root, std::size_t height,
                                                        IndexKey key) {
     return trace_index_path(root, height, key,
@@ -75,6 +78,7 @@ Result<std::optional<std::uint64_t>> find_index_record(BufferPool& pool, PageId 
                             });
 }
 
+/// Adapt an owned page file to the checked index path reader.
 Result<std::optional<std::uint64_t>> find_index_record(const SnapshotFile& file, PageId root,
                                                        std::size_t height, IndexKey key,
                                                        std::uint64_t generation) {

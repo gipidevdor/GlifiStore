@@ -79,10 +79,12 @@ class PrimaryIndexView {
                                                        Identity identity, PrimaryIndexBinding binding,
                                                        const PrimaryIndexPageReader& reader = {});
 
+    /// Expose the admitted slot count used to bound binary search.
     [[nodiscard]] std::size_t size() const noexcept {
         return count_;
     }
 
+    /// Expose the checked height used to distinguish rows from child links.
     [[nodiscard]] std::uint8_t height() const noexcept {
         return height_;
     }
@@ -97,6 +99,7 @@ class PrimaryIndexView {
                                                             const PrimaryIndexPageReader& reader = {}) const;
 
   private:
+    /// Keep the verified node payload borrowed and retain its binding by value.
     PrimaryIndexView(std::span<const std::byte> body, std::size_t count, std::uint8_t height,
                      Identity identity, PrimaryIndexBinding binding, bool external_keys) noexcept
         : body_(body), count_(count), height_(height), identity_(identity), binding_(binding),
@@ -127,6 +130,7 @@ namespace primary_index_detail {
 
 } // namespace primary_index_detail
 
+/// Adapt a caller-owned reader to the checked primary-key traversal.
 template <RowPageReader Reader>
 [[nodiscard]] Result<std::optional<std::uint64_t>>
 lookup_primary_index(PageRef root, Identity identity, PrimaryIndexBinding binding, const Value& key,

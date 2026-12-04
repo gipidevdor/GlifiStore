@@ -16,12 +16,14 @@
 
 namespace {
 
+/// Raises the test diagnostic when the checked invariant fails.
 void require(bool condition, std::string_view message) {
     if (!condition) {
         throw std::runtime_error(std::string(message));
     }
 }
 
+/// Unwraps a successful result and preserves the engine diagnostic on failure.
 template <typename T> T take(glifistore::Result<T> result) {
     if (!result) {
         throw std::runtime_error(result.error().message);
@@ -29,6 +31,7 @@ template <typename T> T take(glifistore::Result<T> result) {
     return std::move(*result);
 }
 
+/// Checks DECIMAL precision, scale, rounding and signed coordinate boundaries.
 void decimals() {
     using glifistore::Decimal;
     const auto maximum = take(Decimal::parse("999999999999999999"));
@@ -86,6 +89,7 @@ void decimals() {
     require(!Decimal::parse(std::string(65, '0')), "bound decimal input");
 }
 
+/// Checks all-scale signed decimal ordering oracle.
 void decimal_ordering_oracle() {
     using glifistore::Decimal;
 
@@ -141,6 +145,7 @@ void decimal_ordering_oracle() {
     }
 }
 
+/// Checks calendar parsing, leap-day boundaries and checked day arithmetic.
 void dates() {
     using glifistore::Date;
     require(take(Date::parse("1970-01-01")).days_since_epoch() == 0, "date epoch");
@@ -167,6 +172,7 @@ void dates() {
     }
 }
 
+/// Checks pre-epoch, fractional and boundary timestamp coordinates.
 void timestamps() {
     using glifistore::Timestamp;
     require(take(Timestamp::parse("1970-01-01 00:00:00")).microseconds_since_epoch() == 0, "timestamp epoch");
@@ -197,6 +203,7 @@ void timestamps() {
     }
 }
 
+/// Checks fixed offsets have a single modulo-day identity.
 void fixed_offset_times() {
     using glifistore::Time;
     using glifistore::TimestampWithZone;
@@ -237,6 +244,7 @@ void fixed_offset_times() {
             "timestamp zone and normalized calendar are checked");
 }
 
+/// Checks year-month interval canonical string and symmetric range.
 void interval_coordinates() {
     using glifistore::DayTimeInterval;
     using glifistore::YearMonthInterval;
@@ -254,6 +262,7 @@ void interval_coordinates() {
 
 } // namespace
 
+/// Runs typed value construction, comparison, coercion and ordering cases.
 int main() {
     try {
         decimals();

@@ -19,6 +19,7 @@ namespace glifistore::storage::detail {
 #if defined(__APPLE__) && defined(__aarch64__) && defined(__ARM_NEON) && defined(__AARCH64EL__)
 namespace {
 
+/// Compare unsigned lanes inclusively and reduce matching lane weights into one row mask.
 template <core::UnsignedInteger T>
 [[nodiscard]] std::uint64_t select_vector(uint8x16_t bytes, T lower, T upper) noexcept {
     if constexpr (std::same_as<T, std::uint8_t>) {
@@ -46,6 +47,7 @@ template <core::UnsignedInteger T>
     }
 }
 
+/// Consume complete vector loads before decoding the scalar tail into the same mask.
 template <core::UnsignedInteger T>
 [[nodiscard]] std::uint64_t select_word(std::span<const std::byte> bytes, T lower, T upper) noexcept {
     std::uint64_t mask = 0;
@@ -68,6 +70,7 @@ template <core::UnsignedInteger T>
     return mask;
 }
 
+/// Partition encoded deltas into at most 64 admitted rows per selection word.
 template <core::UnsignedInteger T>
 [[nodiscard]] BigintBlockSelection select_words(std::span<const std::byte> bytes, std::uint64_t lower,
                                                 std::uint64_t upper) noexcept {
@@ -80,10 +83,12 @@ template <core::UnsignedInteger T>
     return selection;
 }
 
+/// Deinterleave adjacent byte flags and pack the second flag group above the first.
 template <int Bits> [[nodiscard]] uint8x8_t pack_pairs(uint8x8_t low, uint8x8_t high) noexcept {
     return vsli_n_u8(vuzp1_u8(low, high), vuzp2_u8(low, high), Bits);
 }
 
+/// Construct a lookup from each nibble value to its matching delta bits.
 template <unsigned Width>
     requires(Width == 2 || Width == 4)
 [[nodiscard]] uint8x16_t nibble_matches(std::uint8_t lower, std::uint8_t upper) noexcept {
@@ -103,6 +108,7 @@ template <unsigned Width>
     }
 }
 
+/// Look up both nibbles per byte and pack their flag bits in input order.
 template <unsigned Width>
     requires(Width == 2 || Width == 4)
 [[nodiscard]] std::uint64_t select_subbyte_vector(uint8x16_t bytes, uint8x16_t table) noexcept {
@@ -118,6 +124,7 @@ template <unsigned Width>
     }
 }
 
+/// Use nibble lookups for complete vectors and extract the admitted partial byte tail.
 template <unsigned Width>
     requires(Width == 2 || Width == 4)
 [[nodiscard]] BigintBlockSelection select_packed_words(std::span<const std::byte> bytes, std::size_t rows,
@@ -154,6 +161,7 @@ struct SplitByteLanes {
     std::array<std::int8_t, kSplitDeltaVectorRows> left;
 };
 
+/// Precompute byte gathers and shifts for lanes whose deltas cross byte boundaries.
 consteval SplitByteLanes split_byte_lanes(unsigned width) noexcept {
     SplitByteLanes plan{};
     for (std::size_t row = 0; row < kSplitDeltaVectorRows; ++row) {
@@ -166,6 +174,7 @@ consteval SplitByteLanes split_byte_lanes(unsigned width) noexcept {
     return plan;
 }
 
+/// Gather split-byte lanes from bounded vector loads, then decode the scalar tail.
 template <unsigned Width>
     requires(Width == 3 || Width == 5 || Width == 6 || Width == 7)
 [[nodiscard]] BigintBlockSelection select_split_words(std::span<const std::byte> bytes, std::size_t rows,
@@ -204,6 +213,7 @@ template <unsigned Width>
 
 } // namespace
 
+/// Select the unsigned lane type for the admitted whole-byte delta widths.
 std::optional<BigintBlockSelection> select_byte_deltas(std::span<const std::byte> bytes, unsigned width_bytes,
                                                        std::uint64_t lower, std::uint64_t upper) noexcept {
     switch (width_bytes) {
@@ -219,6 +229,7 @@ std::optional<BigintBlockSelection> select_byte_deltas(std::span<const std::byte
     std::unreachable();
 }
 
+/// Dispatch two- or four-bit aligned deltas to their nibble lookup.
 std::optional<BigintBlockSelection> select_subbyte_deltas(std::span<const std::byte> bytes, std::size_t rows,
                                                           unsigned width_bits, std::uint8_t lower,
                                                           std::uint8_t upper) noexcept {
@@ -226,6 +237,7 @@ std::optional<BigintBlockSelection> select_subbyte_deltas(std::span<const std::b
                            : select_packed_words<4>(bytes, rows, lower, upper);
 }
 
+/// Dispatch an admitted split width to its compile-time byte gather plan.
 std::optional<BigintBlockSelection> select_split_byte_deltas(std::span<const std::byte> bytes,
                                                              std::size_t rows, unsigned width,
                                                              std::uint8_t lower,
@@ -243,16 +255,19 @@ std::optional<BigintBlockSelection> select_split_byte_deltas(std::span<const std
     std::unreachable();
 }
 #else
+/// Request the reference path when native whole-byte selection is unavailable.
 std::optional<BigintBlockSelection> select_byte_deltas(std::span<const std::byte>, unsigned, std::uint64_t,
                                                        std::uint64_t) noexcept {
     return std::nullopt;
 }
 
+/// Request the reference path when native nibble selection is unavailable.
 std::optional<BigintBlockSelection> select_subbyte_deltas(std::span<const std::byte>, std::size_t, unsigned,
                                                           std::uint8_t, std::uint8_t) noexcept {
     return std::nullopt;
 }
 
+/// Request the reference path when native split-width selection is unavailable.
 std::optional<BigintBlockSelection> select_split_byte_deltas(std::span<const std::byte>, std::size_t,
                                                              unsigned, std::uint8_t, std::uint8_t) noexcept {
     return std::nullopt;

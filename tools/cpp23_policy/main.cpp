@@ -103,24 +103,29 @@ constexpr std::array kContracts{
     Contract{"include/glifistore/concurrency/parallel_executor.hpp", "parallel_for", 2},
 };
 
+/// Recognizes the ASCII letter or underscore that starts a policy identifier.
 bool identifier_start(char character) {
     return (character >= 'a' && character <= 'z') || (character >= 'A' && character <= 'Z') ||
            character == '_';
 }
 
+/// Extends ASCII identifiers with decimal digits.
 bool identifier_part(char character) {
     return identifier_start(character) || (character >= '0' && character <= '9');
 }
 
+/// Recognizes whitespace consumed by the scoped source tokenizer.
 bool space(char character) {
     return character == ' ' || character == '\t' || character == '\r' || character == '\n' ||
            character == '\f' || character == '\v';
 }
 
+/// Checks a literal source prefix at the supplied cursor.
 bool starts(std::string_view source, std::size_t offset, std::string_view text) {
     return source.substr(offset).starts_with(text);
 }
 
+/// Skips trailing horizontal whitespace to detect a continued physical line.
 bool continued_line(std::string_view source, std::size_t begin, std::size_t end) {
     // Treat CRLF and trailing horizontal whitespace consistently, without depending
     // on the host's text-mode newline conversion or preprocessor extensions.
@@ -327,6 +332,7 @@ bool continued_line(std::string_view source, std::size_t begin, std::size_t end)
     return tokens;
 }
 
+/// Recognizes Result or expected followed by the template argument delimiter.
 std::optional<std::size_t> expected_type_start(std::span<const Token> tokens, std::size_t index) {
     if (tokens[index].kind != TokenKind::source || index + 1 >= tokens.size() ||
         tokens[index + 1].text != "<") {
@@ -347,6 +353,7 @@ struct AngleMatch {
     std::uint32_t depth;
 };
 
+/// Pairs nested angle tokens to bound each candidate result type.
 std::vector<AngleMatch> match_result_angles(std::span<const Token> tokens) {
     constexpr auto kNoPendingMatch = std::numeric_limits<std::uint32_t>::max();
     static_assert(kMaximumFileBytes < kNoPendingMatch);
@@ -381,6 +388,7 @@ struct DeclarationAttributes {
     bool pending_nodiscard = false;
     bool nodiscard = false;
 
+    /// Tracks declaration-prefix tokens used to find the required attribute.
     void observe(std::span<const Token> tokens, std::size_t index) noexcept {
         const auto& token = tokens[index];
         const auto text = token.text;
@@ -399,6 +407,7 @@ struct DeclarationAttributes {
     }
 };
 
+/// Associates checked return types with function names and verifies their attributes.
 std::map<std::string_view, std::size_t> expected_functions(std::string_view path,
                                                            std::span<const Token> tokens,
                                                            std::vector<Diagnostic>& diagnostics) {
@@ -439,6 +448,7 @@ std::map<std::string_view, std::size_t> expected_functions(std::string_view path
     return functions;
 }
 
+/// Finds banned source tokens while respecting the policy's scoped exceptions.
 void inspect_banned(std::string_view path, std::span<const Token> tokens,
                     std::vector<Diagnostic>& diagnostics) {
     constexpr std::array symbols{
@@ -465,6 +475,7 @@ void inspect_banned(std::string_view path, std::span<const Token> tokens,
     }
 }
 
+/// Canonicalizes include paths before matching platform policy rules.
 std::string normalized_path(std::string_view path, bool fold_case = false) {
     std::string spelling(path);
     for (auto& character : spelling) {
@@ -506,6 +517,7 @@ std::string normalized_path(std::string_view path, bool fold_case = false) {
     return normalized;
 }
 
+/// Recognizes native headers under the platform isolation rule.
 bool native_header(std::string_view header) {
     constexpr std::array names{std::string_view{"windows.h"},
                                std::string_view{"winsock.h"},
@@ -556,6 +568,7 @@ bool native_header(std::string_view header) {
     return false;
 }
 
+/// Recognizes native macros reserved for the platform layer.
 bool native_macro(std::string_view token) {
     constexpr std::array names{std::string_view{"_WIN32"},
                                std::string_view{"_WIN64"},
@@ -594,6 +607,7 @@ bool native_macro(std::string_view token) {
     return std::ranges::any_of(prefixes, [token](auto prefix) { return token.starts_with(prefix); });
 }
 
+/// Recognizes native functions and types reserved for the platform layer.
 bool native_api(std::string_view token) {
     constexpr std::array names{std::string_view{"pread"},
                                std::string_view{"pwrite"},
@@ -664,6 +678,7 @@ bool native_api(std::string_view token) {
     return std::ranges::any_of(prefixes, [token](auto prefix) { return token.starts_with(prefix); });
 }
 
+/// Checks include operands and native tokens against module boundaries.
 void inspect_platform(std::string_view path, std::span<const Token> tokens,
                       std::vector<Diagnostic>& diagnostics) {
     const auto source_path = normalized_path(path);
@@ -709,6 +724,7 @@ void inspect_platform(std::string_view path, std::span<const Token> tokens,
     }
 }
 
+/// Verifies the public Result alias spells the required expected type.
 bool correct_result_alias(std::span<const Token> tokens) {
     constexpr std::array alias{
         std::string_view{"template"}, std::string_view{"<"},        std::string_view{"typename"},
@@ -732,6 +748,7 @@ bool correct_result_alias(std::span<const Token> tokens) {
     return false;
 }
 
+/// Verifies each explicit checked-return contract against the discovered API.
 void inspect_contracts(std::string_view path, const std::map<std::string_view, std::size_t>& functions,
                        std::span<const Contract> contracts, std::vector<Diagnostic>& diagnostics) {
     for (const auto& contract : contracts) {
@@ -749,6 +766,7 @@ void inspect_contracts(std::string_view path, const std::map<std::string_view, s
     }
 }
 
+/// Tokenizes source and applies return-type, platform and banned-token checks.
 [[nodiscard]] Result<std::vector<Diagnostic>> inspect(std::string_view path, std::string_view source,
                                                       bool public_header,
                                                       std::span<const Contract> contracts) {
@@ -770,6 +788,7 @@ void inspect_contracts(std::string_view path, const std::map<std::string_view, s
     return diagnostics;
 }
 
+/// Reads a capped source file before policy tokenization.
 [[nodiscard]] Result<std::string> read_file(const std::filesystem::path& path) {
     std::error_code error;
     const auto size = std::filesystem::file_size(path, error);
@@ -788,6 +807,7 @@ void inspect_contracts(std::string_view path, const std::map<std::string_view, s
     return source;
 }
 
+/// Loads and checks one source file under its path-specific policy.
 [[nodiscard]] Result<std::vector<Diagnostic>> inspect_file(const std::filesystem::path& root,
                                                            const std::string& path) {
     auto source = read_file(root / path);
@@ -802,6 +822,7 @@ void inspect_contracts(std::string_view path, const std::map<std::string_view, s
     return result;
 }
 
+/// Filters source paths by the extensions admitted by the policy checker.
 bool cpp_file(const std::filesystem::path& path) {
     constexpr std::array extensions{
         std::string_view{".hpp"}, std::string_view{".cpp"}, std::string_view{".h"}, std::string_view{".cc"},
@@ -809,6 +830,7 @@ bool cpp_file(const std::filesystem::path& path) {
     return std::ranges::find(extensions, path.extension().generic_string()) != extensions.end();
 }
 
+/// Collects owned C++ inputs for repeatable policy diagnostics.
 [[nodiscard]] Result<std::vector<std::string>> source_paths(const std::filesystem::path& root) {
     std::vector<std::string> paths;
     constexpr std::array directories{std::string_view{"include"},  std::string_view{"src"},
@@ -846,12 +868,14 @@ bool cpp_file(const std::filesystem::path& path) {
     return paths;
 }
 
+/// Raises the fixture diagnostic when a policy self-test fails.
 void require(bool condition, std::string_view message) {
     if (!condition) {
         throw std::runtime_error(std::string(message));
     }
 }
 
+/// Exercises scoped expected-return detection across nested declarations.
 void expected_declaration_self_test() {
     const std::array tokens{
         Token{">", 1},
@@ -950,6 +974,7 @@ void expected_declaration_self_test() {
             "expected declaration diagnostics preserve their original order and content");
 }
 
+/// Tests ownership boundaries, tokenizer behavior and policy diagnostics.
 void self_test() {
     expected_declaration_self_test();
     const auto accepted = inspect("fixture.hpp", R"fixture(
@@ -1100,6 +1125,7 @@ void self_test() {
     std::cout << "C++23 policy self-tests passed\n";
 }
 
+/// Checks bounded groups of sources and reports diagnostics in stable source order.
 int check(const std::filesystem::path& root, std::size_t jobs) {
     const auto paths = source_paths(root);
     if (!paths) {
@@ -1163,6 +1189,7 @@ int check(const std::filesystem::path& root, std::size_t jobs) {
 
 } // namespace
 
+/// Selects the policy self-test or repository check with a bounded worker count.
 int main(int argc, char** argv) {
     try {
         if (argc == 2 && std::string_view(argv[1]) == "--self-test") {

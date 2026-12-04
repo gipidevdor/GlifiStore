@@ -31,6 +31,7 @@ struct PagedRowBinding {
     std::size_t primary;
 };
 
+/// Checks the snapshot generation and binds the eligible primary column.
 [[nodiscard]] Result<PagedRowBinding> bind_paged_row(const storage::SnapshotFile& file, PagedRowTree tree,
                                                      std::span<const Column> columns) {
     auto layout = file.layout();
@@ -64,12 +65,14 @@ struct PagedRowBinding {
 
 } // namespace
 
+/// Writes the signed primary key as an eight-byte little-endian index token.
 std::array<std::byte, sizeof(std::uint64_t)> paged_bigint_key(std::int64_t key) noexcept {
     std::array<std::byte, sizeof(std::uint64_t)> encoded;
     core::write_le<std::uint64_t>(encoded, static_cast<std::uint64_t>(key));
     return encoded;
 }
 
+/// Validates the page and slot before packing a compact row locator.
 Result<std::uint64_t> pack_paged_row_locator(storage::PageId page, std::uint16_t slot) {
     if (page == 0 || page > kMaximumLocatorPage || slot == 0) {
         return std::unexpected(Error{ErrorCode::invalid_argument, "invalid paged row locator"});
@@ -77,6 +80,7 @@ Result<std::uint64_t> pack_paged_row_locator(storage::PageId page, std::uint16_t
     return (page << kSlotBits) | slot;
 }
 
+/// Follows a checked index locator to an owning row and verifies its key.
 Result<std::optional<Row>> find_paged_bigint_row(const storage::SnapshotFile& file, PagedRowTree tree,
                                                  std::span<const Column> columns, std::int64_t key) {
     try {
@@ -125,6 +129,7 @@ Result<std::optional<Row>> find_paged_bigint_row(const storage::SnapshotFile& fi
     }
 }
 
+/// Plans the record insertion and copy-on-write index changes for the next generation.
 Result<PagedRowInsertPlan> plan_paged_bigint_insert(const storage::SnapshotFile& file, PagedRowTree tree,
                                                     std::span<const Column> columns,
                                                     std::span<const Value> values, storage::PageId records,

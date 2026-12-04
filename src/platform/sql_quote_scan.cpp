@@ -13,6 +13,7 @@
 
 namespace glifistore::platform {
 
+/// Skip complete nonmatching blocks, then recover the first matching lane and scalar tail.
 [[nodiscard]] std::size_t find_sql_quote(std::string_view input, char delimiter) noexcept {
 #if defined(__APPLE__) && defined(__aarch64__) && defined(__ARM_NEON) && defined(__AARCH64EL__)
     constexpr std::size_t kBlockBytes = 16;
@@ -47,6 +48,7 @@ namespace glifistore::platform {
 #endif
 }
 
+/// Expose whether the qualified native quote scanner is compiled into this binary.
 [[nodiscard]] bool sql_quote_neon_compiled() noexcept {
 #if defined(__APPLE__) && defined(__aarch64__) && defined(__ARM_NEON) && defined(__AARCH64EL__)
     return true;

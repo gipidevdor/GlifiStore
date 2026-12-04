@@ -35,42 +35,51 @@ struct PageLayout {
     std::size_t slot_count;
     std::size_t payload_start;
 
+    /// Measure the gap between the fixed slot directory and packed payload.
     [[nodiscard]] std::size_t free_bytes() const noexcept {
         return payload_start - (kHeaderBytes + slot_count * kSlotBytes);
     }
 };
 
+/// Require room for both a nonempty record and a fresh slot.
 [[nodiscard]] bool record_fits(std::size_t free_bytes, std::size_t record_bytes) noexcept {
     return record_bytes != 0 && free_bytes >= kSlotBytes && record_bytes <= free_bytes - kSlotBytes;
 }
 
+/// Admit power-of-two page sizes within the record format's fixed bounds.
 bool valid_geometry(std::size_t size) noexcept {
     return size >= 4096 && size <= kMaximumPageBytes && std::has_single_bit(size);
 }
 
+/// Decode a checked two-byte slot field in little-endian order.
 std::size_t read_field(std::span<const std::byte> page, std::size_t offset) noexcept {
     return core::read_le<std::uint16_t>(page.subspan(offset).first<2>());
 }
 
+/// Encode the bounded slot coordinate in its two-byte wire field.
 void write_field(std::span<std::byte> page, std::size_t offset, std::size_t value) noexcept {
     core::write_le<std::uint16_t>(page.subspan(offset).first<2>(), static_cast<std::uint16_t>(value));
 }
 
+/// Translate a one-based stable record ID to its directory slot.
 constexpr std::size_t slot_offset(std::size_t slot) noexcept {
     return kHeaderBytes + (slot - 1) * kSlotBytes;
 }
 
+/// Read the record offset and length without moving its payload.
 RecordExtent read_slot(std::span<const std::byte> page, std::size_t slot) noexcept {
     const auto entry = slot_offset(slot);
     return {read_field(page, entry), read_field(page, entry + 2)};
 }
 
+/// Write both coordinates of the admitted stable slot.
 void write_slot(std::span<std::byte> page, std::size_t slot, RecordExtent record) noexcept {
     const auto entry = slot_offset(slot);
     write_field(page, entry, record.offset);
     write_field(page, entry + 2, record.length);
 }
 
+/// Validate reverse-packed live records, deletion markers and canonical free padding.
 [[nodiscard]] Result<PageLayout> inspect_page(std::span<const std::byte> page) {
     if (!valid_geometry(page.size())) {
         return std::unexpected(Error{ErrorCode::invalid_argument, "invalid row-record page extent"});
@@ -105,10 +114,12 @@ void write_slot(std::span<std::byte> page, std::size_t slot, RecordExtent record
     return layout;
 }
 
+/// Resolve an admitted slot without treating zero or an out-of-range ID as live.
 RecordExtent find_slot(std::span<const std::byte> page, std::size_t count, RecordSlotId slot) noexcept {
     return slot == 0 || slot > count ? RecordExtent{} : read_slot(page, slot);
 }
 
+/// Reject an empty record or a source span that aliases the mutated page.
 bool valid_record(std::span<const std::byte> page, std::span<const std::byte> record) noexcept {
     const auto before = std::less<const std::byte*>{};
     return !record.empty() && (!before(record.data(), page.data() + page.size()) ||
@@ -149,6 +160,7 @@ void apply_record(std::span<std::byte> page, PageLayout layout, RecordSlotId slo
 
 } // namespace
 
+/// Validate the page layout before lending borrowed record access.
 Result<RowRecordPageView> RowRecordPageView::open(std::span<const std::byte> page) {
     auto layout = inspect_page(page);
     if (!layout) {
@@ -157,10 +169,12 @@ Result<RowRecordPageView> RowRecordPageView::open(std::span<const std::byte> pag
     return RowRecordPageView{page, layout->slot_count, layout->free_bytes()};
 }
 
+/// Account for the new slot as well as payload before admitting an insert.
 bool RowRecordPageView::can_insert_record(std::size_t record_bytes) const noexcept {
     return record_fits(free_bytes_, record_bytes);
 }
 
+/// Borrow bytes only when the stable slot contains a live record.
 std::optional<std::span<const std::byte>> RowRecordPageView::find(RecordSlotId slot) const noexcept {
     const auto record = find_slot(page_, slot_count_, slot);
     if (record.length == 0) {
@@ -169,6 +183,7 @@ std::optional<std::span<const std::byte>> RowRecordPageView::find(RecordSlotId s
     return page_.subspan(record.offset, record.length);
 }
 
+/// Zero an admitted page and place the empty packed-region boundary at its end.
 Result<void> initialize_row_record_page(std::span<std::byte> page) {
     if (!valid_geometry(page.size())) {
         return std::unexpected(Error{ErrorCode::invalid_argument, "invalid row-record page extent"});
@@ -179,6 +194,7 @@ Result<void> initialize_row_record_page(std::span<std::byte> page) {
     return {};
 }
 
+/// Append a stable slot and pack the new bytes without moving existing records.
 Result<RecordSlotId> insert_row_record(std::span<std::byte> page, std::span<const std::byte> record) {
     auto layout = inspect_page(page);
     if (!layout) {
@@ -200,6 +216,7 @@ Result<RecordSlotId> insert_row_record(std::span<std::byte> page, std::span<cons
     return static_cast<RecordSlotId>(slot);
 }
 
+/// Check net growth, then replace the record and compact only the affected prefix.
 Result<bool> replace_row_record(std::span<std::byte> page, RecordSlotId slot,
                                 std::span<const std::byte> record) {
     auto layout = inspect_page(page);
@@ -220,6 +237,7 @@ Result<bool> replace_row_record(std::span<std::byte> page, RecordSlotId slot,
     return true;
 }
 
+/// Delete a live slot and compact its packed bytes without recycling the identifier.
 Result<bool> erase_row_record(std::span<std::byte> page, RecordSlotId slot) {
     auto layout = inspect_page(page);
     if (!layout) {

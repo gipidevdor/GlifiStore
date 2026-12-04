@@ -29,12 +29,14 @@ using Rows = std::vector<std::vector<glifistore::Value>>;
 constexpr std::size_t kNoTarget = std::numeric_limits<std::size_t>::max();
 std::string current_case;
 
+/// Raises the test diagnostic when the checked invariant fails.
 void require(bool condition, std::string_view message) {
     if (!condition) {
         throw std::runtime_error(current_case + ": " + std::string(message));
     }
 }
 
+/// Unwraps a successful result and preserves the engine diagnostic on failure.
 template <typename T>
 T take(glifistore::Result<T> result, std::source_location location = std::source_location::current()) {
     if (!result) {
@@ -44,6 +46,7 @@ T take(glifistore::Result<T> result, std::source_location location = std::source
     return std::move(*result);
 }
 
+/// Converts an unexpected failure into a test diagnostic.
 void success(glifistore::Result<void> result) {
     if (!result) {
         throw std::runtime_error(current_case + ": " + result.error().message);
@@ -53,10 +56,12 @@ void success(glifistore::Result<void> result) {
 struct Directory {
     std::filesystem::path path;
 
+    /// Creates and owns a directory for one isolated fault case.
     explicit Directory(std::filesystem::path location) : path(std::move(location)) {
         require(std::filesystem::create_directory(path), "create isolated fault case directory");
     }
 
+    /// Releases the temporary files owned by the fault fixture.
     ~Directory() {
         // The only contents are bounded disposable test databases and their sidecars.
         std::error_code ignored;
@@ -84,6 +89,7 @@ struct Trace {
     bool fired = false;
     bool overflow = false;
 
+    /// Records complete I/O boundaries and injects failure at one selected ordinal.
     static fault::Decision observe(void* context, const fault::Event& event) noexcept {
         auto& trace = *static_cast<Trace*>(context);
         if (event.boundary == fault::Boundary::partial) {
@@ -111,6 +117,7 @@ struct LogicalState {
     bool operator==(const LogicalState&) const = default;
 };
 
+/// Returns owned rows in key order for exact state comparison.
 Rows query_rows(const glifistore::Database& database, std::string_view table) {
     auto result = take(database.query("SELECT id, amount, label FROM " + std::string(table)));
     Rows rows;
@@ -124,10 +131,12 @@ Rows query_rows(const glifistore::Database& database, std::string_view table) {
     return rows;
 }
 
+/// Captures both table states from the same open database.
 LogicalState read_state(const glifistore::Database& database) {
     return {query_rows(database, "left_table"), query_rows(database, "right_table")};
 }
 
+/// Builds the exact state after the first acknowledged writer.
 LogicalState acknowledged_state() {
     return {{{std::int64_t{1}, std::int64_t{11}, std::string{"new-left"}},
              {std::int64_t{2}, std::int64_t{20}, std::string{"steady-left"}}},
@@ -135,6 +144,7 @@ LogicalState acknowledged_state() {
              {std::int64_t{2}, std::int64_t{40}, std::string{"steady-right"}}}};
 }
 
+/// Adds the second writer’s changes to the previously acknowledged state.
 LogicalState merged_state() {
     auto state = acknowledged_state();
     state.right[0] = {std::int64_t{1}, std::int64_t{31}, std::string{"new-right"}};
@@ -142,6 +152,7 @@ LogicalState merged_state() {
     return state;
 }
 
+/// Seeds two independent tables for the competing writer fixture.
 void initialize(glifistore::Database& database) {
     take(database.execute("CREATE TABLE left_table (id BIGINT PRIMARY KEY, amount BIGINT, label TEXT)"));
     take(database.execute("CREATE TABLE right_table (id BIGINT PRIMARY KEY, amount BIGINT, label TEXT)"));
@@ -149,11 +160,13 @@ void initialize(glifistore::Database& database) {
     take(database.execute("INSERT INTO right_table VALUES (1, 30, 'old-right'), (2, 40, 'steady-right')"));
 }
 
+/// Stages the second writer’s update and insert.
 void prepare_second(glifistore::Transaction& second) {
     take(second.execute("UPDATE right_table SET amount = 31, label = 'new-right' WHERE id = 1"));
     take(second.execute("INSERT INTO right_table VALUES (3, 50, 'added-right')"));
 }
 
+/// Compares the baseline merge with an indeterminate cut that poisons the live authority.
 void run_commit(const std::filesystem::path& path, bool stale_merge, Trace& trace) {
     using namespace glifistore;
     auto database = take(Database::open(path));
@@ -204,12 +217,14 @@ void run_commit(const std::filesystem::path& path, bool stale_merge, Trace& trac
             "both finished transactions are terminal after uncertain persistence");
 }
 
+/// Reopens the file and snapshots both tables as owning values.
 LogicalState reopen_state(const std::filesystem::path& path) {
     // Returning owning values ensures the database/file lock is released before the next reopen.
     const auto database = take(glifistore::Database::open(path));
     return read_state(database);
 }
 
+/// Checks that recovery retains the first writer and either all or none of the second writer.
 void verify_recovery(const std::filesystem::path& path, bool baseline) {
     const auto recovered = reopen_state(path);
     require(recovered == merged_state() || (!baseline && recovered == acknowledged_state()),
@@ -222,6 +237,7 @@ void verify_recovery(const std::filesystem::path& path, bool baseline) {
             "each disposable main database stays below 2 MiB");
 }
 
+/// Records the baseline trace and exercises its eligible commit cuts.
 std::size_t run_scenario(const Directory& scratch, std::string_view name, bool stale_merge) {
     Trace baseline;
     {
@@ -251,6 +267,7 @@ std::size_t run_scenario(const Directory& scratch, std::string_view name, bool s
 
 } // namespace
 
+/// Runs writer fault cuts against acknowledged, merged and reopened states.
 int main() {
     try {
         const Directory scratch(

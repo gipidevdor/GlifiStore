@@ -30,12 +30,14 @@ constexpr paged::PageRef kRoot{90, 8};
 constexpr paged::Identity kDatabase{67, 83};
 constexpr paged::SchemaOwner kOwner{0x0102030405060708ULL, 2};
 
+/// Raises the test diagnostic when the checked invariant fails.
 void require(bool condition, std::string_view message) {
     if (!condition) {
         throw std::runtime_error(std::string(message));
     }
 }
 
+/// Unwraps a successful result and preserves the engine diagnostic on failure.
 template <typename T> T take(Result<T> result) {
     if (!result) {
         throw std::runtime_error(result.error().message);
@@ -43,10 +45,12 @@ template <typename T> T take(Result<T> result) {
     return std::move(*result);
 }
 
+/// Requires the checked error code so a different failure does not satisfy the witness.
 template <typename T> void rejects(const Result<T>& result, ErrorCode code, std::string_view message) {
     require(!result && result.error().code == code, message);
 }
 
+/// Writes a fixed-width field into the independent wire fixture.
 template <typename T> void put(std::span<std::byte> bytes, std::size_t offset, T value) {
     static_assert(std::is_unsigned_v<T>);
     for (std::size_t index = 0; index < sizeof(T); ++index) {
@@ -55,6 +59,7 @@ template <typename T> void put(std::span<std::byte> bytes, std::size_t offset, T
     }
 }
 
+/// Writes schema chunk metadata and payload at the expected wire offsets.
 std::vector<std::byte> independent_body(std::uint64_t total, std::uint64_t offset, paged::PageRef next,
                                         std::span<const std::byte> stream) {
     std::vector<std::byte> body(56 + stream.size());
@@ -76,6 +81,7 @@ struct Fixture {
     std::size_t reads = 0;
     std::size_t fail_on_read = 0;
 
+    /// Counts schema reads, injects a requested failure and otherwise copies the addressed page.
     [[nodiscard]] Result<void> operator()(paged::PageRef ref, paged::PageKind kind,
                                           std::span<std::byte> output) {
         ++reads;
@@ -91,6 +97,7 @@ struct Fixture {
     }
 };
 
+/// Encodes a schema stream into successive checked chunks for the reader fixture.
 Fixture stage(std::span<const std::byte> definition) {
     Fixture fixture;
     fixture.pages.reserve((definition.size() - 1) / paged::kSchemaChunkBytes + 1);
@@ -106,6 +113,7 @@ Fixture stage(std::span<const std::byte> definition) {
     return fixture;
 }
 
+/// Checks that the owning column preserves exact name bytes, type, attributes, constraints and order.
 void same_columns(std::span<const Column> actual, std::span<const Column> expected) {
     require(actual.size() == expected.size(), "column count follows the stream");
     for (std::size_t index = 0; index < expected.size(); ++index) {
@@ -121,6 +129,7 @@ void same_columns(std::span<const Column> actual, std::span<const Column> expect
     }
 }
 
+/// Checks single-page schema view borrows its complete exact bytes.
 void independent_bytes() {
     const std::string_view table("T\0\xff", 3);
     const std::array<Column, 4> columns{
@@ -174,6 +183,7 @@ void independent_bytes() {
     same_columns(decoded.columns, columns);
 }
 
+/// Checks that reads consume every exact chunk once and preserve the long table name.
 void split_and_wide() {
     const std::string table(paged::kSchemaChunkBytes - 9, 't');
     std::vector<Column> columns;
@@ -200,6 +210,7 @@ void split_and_wide() {
             "incomplete read during a split field returns its error without metadata");
 }
 
+/// Checks that new paged schema tags and decimal attribute match independent bytes.
 void temporal_decimal_attributes() {
     const std::array columns{Column{"d", SqlType::date}, Column{"t", SqlType::timestamp},
                              Column{"n", SqlType::decimal, true, false, 0, 14, 3}};
@@ -223,6 +234,7 @@ void temporal_decimal_attributes() {
     }
 }
 
+/// Checks that paged time and interval type tags match independent bytes.
 void time_and_interval_type_tags() {
     const std::array columns{Column{"a", SqlType::time}, Column{"b", SqlType::time_with_zone},
                              Column{"c", SqlType::timestamp_with_zone},
@@ -249,6 +261,7 @@ void time_and_interval_type_tags() {
     }
 }
 
+/// Checks that malformed clock or interval modifiers reject before schema admission.
 void checked_temporal_modifiers() {
     using glifistore::IntervalField;
     const std::array columns{
@@ -293,6 +306,7 @@ void checked_temporal_modifiers() {
     }
 }
 
+/// Checks that final chunk has an exact null next reference.
 void rejected_chunk_binding() {
     constexpr auto capacity = paged::kSchemaChunkBytes;
     const std::array columns{Column{"x", SqlType::bigint}};
@@ -360,6 +374,7 @@ void rejected_chunk_binding() {
             ErrorCode::corruption, "a valid continuation cannot serve as a schema head");
 }
 
+/// Checks that independent logical corruption must reject after successful page validation.
 void malformed_logical_definition() {
     const std::array columns{Column{"a", SqlType::bigint, true, false}, Column{"b", SqlType::boolean}};
     const auto stream = take(paged::encode_schema_definition("t", columns, 128));
@@ -419,6 +434,7 @@ void malformed_logical_definition() {
 
 } // namespace
 
+/// Runs checked schema streaming and exact-column reconstruction cases.
 int main() try {
     independent_bytes();
     temporal_decimal_attributes();

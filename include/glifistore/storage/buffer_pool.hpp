@@ -51,7 +51,9 @@ class PagePin {
 
   private:
     friend class BufferPool;
+    /// Retains the pool state for a frame whose pin count has already been acquired.
     PagePin(std::shared_ptr<detail::BufferPoolState> state, std::size_t frame);
+    /// Returns the frame pin before dropping ownership of its pool state.
     void release() noexcept;
     std::shared_ptr<detail::BufferPoolState> state_;
     std::size_t frame_ = 0;

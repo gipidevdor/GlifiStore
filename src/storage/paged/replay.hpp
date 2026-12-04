@@ -25,10 +25,12 @@ struct WalFrameLocations {
     std::array<std::uint64_t, kRootCreditLimit> reserve_ids{};
     std::size_t reserve_count{};
 
+    /// Borrow only the consumed credit IDs established by the WAL scan.
     [[nodiscard]] std::span<const std::uint64_t> reused() const noexcept {
         return std::span(reused_ids).first(reused_count);
     }
 
+    /// Borrow only the fresh Reserve IDs observed in the appended tail.
     [[nodiscard]] std::span<const std::uint64_t> reserved() const noexcept {
         return std::span(reserve_ids).first(reserve_count);
     }
@@ -45,6 +47,7 @@ struct WalScan {
 [[nodiscard]] Result<WalScan> inspect_wal(const vfs::detail::NativeFile& wal, std::uint64_t wal_quota,
                                           std::uint64_t file_quota);
 
+/// The caller lends a scratch image. Success binds the bytes to the supplied anchor and birth.
 [[nodiscard]] Result<PageHeader> read_main_page(const vfs::detail::NativeFile& main, const Anchor& anchor,
                                                 PageRef ref, std::span<std::byte, kPageBytes> image);
 

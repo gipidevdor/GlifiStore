@@ -23,10 +23,12 @@ class IndexLeafView {
   public:
     [[nodiscard]] static Result<IndexLeafView> open(IndexKey page);
 
+    /// Return the decoded number of ordered slots.
     [[nodiscard]] std::size_t size() const noexcept {
         return count_;
     }
 
+    /// Expose the continuation used by ordered index scans.
     [[nodiscard]] PageId next_page() const noexcept {
         return next_page_;
     }
@@ -39,6 +41,7 @@ class IndexLeafView {
     [[nodiscard]] std::optional<std::uint64_t> find(IndexKey key) const noexcept;
 
   private:
+    /// Retain a borrowed page image and its checked directory metadata.
     IndexLeafView(IndexKey page, std::size_t count, std::size_t start, PageId next_page) noexcept
         : page_(page), count_(count), start_(start), next_page_(next_page) {}
 
@@ -51,7 +54,9 @@ class IndexLeafView {
 /// The caller exclusively owns writable page spans for the operation.
 /// Inserted key bytes and two-page destinations must be disjoint.
 [[nodiscard]] Result<void> initialize_index_leaf(std::span<std::byte> page, PageId next_page = 0);
+/// Reject an existing key or insufficient space before changing the exclusive page.
 [[nodiscard]] Result<void> insert_index_leaf(std::span<std::byte> page, IndexLeafEntry entry);
+/// Return false if the key is absent and preserve the successor link on deletion.
 [[nodiscard]] Result<bool> erase_index_leaf(std::span<std::byte> page, IndexKey key);
 
 /// right is disposable output. Its first key supplies the parent separator on success.

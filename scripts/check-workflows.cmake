@@ -12,6 +12,7 @@ if(NOT DEFINED BUILD_DIR)
     set(BUILD_DIR "${ROOT}/build")
 endif()
 
+# Checks the tool's first version line against the pin and returns the match result.
 function(check_version TOOL RESULT)
     execute_process(COMMAND "${TOOL}" -version OUTPUT_VARIABLE OUTPUT ERROR_VARIABLE ERROR_OUTPUT
         RESULT_VARIABLE STATUS TIMEOUT 10)

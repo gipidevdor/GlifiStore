@@ -16,6 +16,7 @@ namespace {
 using vfs::detail::NativeFile;
 constexpr std::size_t kFramesPerInspectionRead = 4;
 
+/// Resolve the checked frame offset and decode its image against the target anchor.
 [[nodiscard]] Result<PageHeader> read_frame(const NativeFile& wal, const WalHeader& header,
                                             std::uint64_t ordinal, WalFrameImage& frame) {
     const auto offset = wal_frame_offset(ordinal);
@@ -28,12 +29,14 @@ constexpr std::size_t kFramesPerInspectionRead = 4;
     return decode_wal_frame(frame, header.target);
 }
 
+/// Check page identity and birth against its qualified reference.
 [[nodiscard]] bool matches(PageRef expected, const PageHeader& page, const Anchor& anchor) noexcept {
     return page.ref == expected && page.identity == anchor.identity;
 }
 
 } // namespace
 
+/// Inspect ordered redo, its extent, allocation witnesses and footer before replay.
 Result<WalScan> inspect_wal(const NativeFile& wal, std::uint64_t wal_quota, std::uint64_t file_quota) {
     const auto observed = wal.size();
     if (!observed) {
@@ -175,6 +178,7 @@ Result<WalScan> inspect_wal(const NativeFile& wal, std::uint64_t wal_quota, std:
     return WalScan{WalState::complete, *header, locations};
 }
 
+/// Check root bounds, then verify the exact page identity and birth after reading.
 Result<PageHeader> read_main_page(const NativeFile& main, const Anchor& anchor, PageRef ref,
                                   std::span<std::byte, kPageBytes> image) {
     if (ref.id == 0 || ref.id > anchor.high_water || ref.birth == 0 || ref.birth > anchor.generation) {
@@ -198,6 +202,7 @@ Result<PageHeader> read_main_page(const NativeFile& main, const Anchor& anchor, 
     return decoded;
 }
 
+/// Locate reused frames by lookup and appended frames from contiguous tail coordinates.
 Result<std::optional<std::uint64_t>> wal_overlay_frame(const WalHeader& header,
                                                        const WalFrameLocations& locations, PageRef ref) {
     if (ref.id == 0 || ref.id > header.target.high_water || ref.birth == 0 ||
@@ -231,6 +236,7 @@ Result<std::optional<std::uint64_t>> wal_overlay_frame(const WalHeader& header,
     return static_cast<std::uint64_t>(position - reused.begin());
 }
 
+/// Read the matching WAL image when present or resolve the page from main storage.
 Result<PageHeader> read_wal_overlay_page(const NativeFile& main, const NativeFile& wal,
                                          const WalHeader& header, const WalFrameLocations& locations,
                                          PageRef ref, std::span<std::byte, kPageBytes> image) {
@@ -253,6 +259,7 @@ Result<PageHeader> read_wal_overlay_page(const NativeFile& main, const NativeFil
     return page;
 }
 
+/// Write admitted redo images in order at their checked physical offsets.
 Result<void> apply_wal_frames(NativeFile& main, const NativeFile& wal, const WalHeader& header) {
     WalFrameImage frame;
     for (std::uint64_t ordinal = 0; ordinal < header.frame_count; ++ordinal) {

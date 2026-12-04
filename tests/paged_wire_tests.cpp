@@ -28,12 +28,14 @@ constexpr paged::Anchor kTarget{9, 0x203, kIdentity, {0x102, 9}};
 constexpr paged::Anchor kEmpty{0, 0, kIdentity, {}};
 constexpr paged::RootSet kRoot{9, 0x203, {4, 8}, {5, 7}, {6, 6}, {8, 0x201, 0x202, 0x203}, 4};
 
+/// Raises the test diagnostic when the checked invariant fails.
 void require(bool condition, std::string_view message) {
     if (!condition) {
         throw std::runtime_error(std::string(message));
     }
 }
 
+/// Unwraps a successful result and preserves the engine diagnostic on failure.
 template <typename T> T take(Result<T> result) {
     if (!result) {
         throw std::runtime_error(result.error().message);
@@ -41,24 +43,29 @@ template <typename T> T take(Result<T> result) {
     return std::move(*result);
 }
 
+/// Compares rejected wire input with the expected error category.
 template <typename T> void error_is(const Result<T>& result, ErrorCode code, std::string_view message) {
     require(!result && result.error().code == code, message);
 }
 
+/// Writes one little-endian fixture field after checking its extent.
 template <core::UnsignedInteger T> void rewrite(std::span<std::byte> bytes, std::size_t offset, T value) {
     require(core::write_le<T>(bytes, offset, value).has_value(), "test mutation fits its image");
 }
 
+/// Reseals wire bytes after a deliberate structural change.
 void repair_crc(std::span<std::byte> bytes, std::size_t offset) {
     rewrite(bytes, offset, take(core::crc32c_zeroed(bytes, offset, sizeof(std::uint32_t))));
 }
 
+/// Checks that wire magic matches the stored bytes.
 void require_magic(std::span<const std::byte> bytes, std::string_view expected) {
     require(std::ranges::equal(bytes.first(expected.size()),
                                std::as_bytes(std::span{expected.data(), expected.size()})),
             "wire magic matches the stored bytes");
 }
 
+/// Checks frame and footer offsets are independent of native object sizes.
 void address_bounds() {
     require(take(paged::page_offset(1)) == 32768 && take(paged::page_offset(2)) == 49152 &&
                 take(paged::main_extent(0)) == 32768,
@@ -84,6 +91,7 @@ void address_bounds() {
              "reject the first excess WAL extent");
 }
 
+/// Checks anchor fields and independent golden checksum use the specified offsets.
 void anchor_images() {
     const auto bytes = take(paged::encode_anchor(kTarget));
     require_magic(bytes, "GLIFR003");
@@ -118,6 +126,7 @@ void anchor_images() {
     error_is(paged::decode_anchor(changed), ErrorCode::corruption, "checksummed oversized anchor rejects");
 }
 
+/// Checks that rootSet body, page header and independent checksum match the wire layout.
 void page_and_root_images() {
     const auto bytes = take(paged::encode_root_set(kTarget, kRoot));
     require_magic(bytes, "GSP3");
@@ -164,6 +173,7 @@ void page_and_root_images() {
              ErrorCode::invalid_argument, "a Reserve page has no payload");
 }
 
+/// Checks WAL header validates its complete independent golden vector.
 void wal_images() {
     constexpr paged::WalHeader descriptor{kBase, kTarget, 4};
     const auto header = take(paged::encode_wal_header(descriptor));
@@ -213,6 +223,7 @@ void wal_images() {
 
 } // namespace
 
+/// Runs byte-for-byte paged envelopes and WAL frame validation.
 int main() {
     try {
         address_bounds();

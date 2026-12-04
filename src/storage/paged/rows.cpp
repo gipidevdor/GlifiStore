@@ -21,37 +21,45 @@ static_assert(kPagePayloadBytes <= std::numeric_limits<std::uint16_t>::max());
 
 enum class LocationTag : std::uint8_t { tombstone, record, segment };
 
+/// Decode a fixed-width field after row-page geometry admission.
 template <core::UnsignedInteger T> T get(std::span<const std::byte> bytes, std::size_t offset) noexcept {
     return core::read_le<T>(bytes.subspan(offset).first<sizeof(T)>());
 }
 
+/// Write the field at its checked little-endian wire offset.
 template <core::UnsignedInteger T>
 void put(std::span<std::byte> bytes, std::size_t offset, T value) noexcept {
     core::write_le<T>(bytes.subspan(offset).first<sizeof(T)>(), value);
 }
 
+/// Read both coordinates of the qualified storage reference.
 PageRef get_ref(std::span<const std::byte> bytes, std::size_t offset) noexcept {
     return {get<std::uint64_t>(bytes, offset), get<std::uint64_t>(bytes, offset + 8)};
 }
 
+/// Emit the page ID and birth in adjacent wire fields.
 void put_ref(std::span<std::byte> bytes, std::size_t offset, PageRef ref) noexcept {
     put(bytes, offset, ref.id);
     put(bytes, offset + 8, ref.birth);
 }
 
+/// Check the nonzero table, page and database identities before encoding.
 bool valid_owner(PageRef ref, Identity identity, std::uint64_t table) noexcept {
     return ref.id > 0 && ref.id <= kMaxPageId && ref.birth > 0 && identity != Identity{} && table > 0;
 }
 
+/// Reject self-links and births newer than the containing page.
 bool valid_child(PageRef parent, PageRef child) noexcept {
     return child.id > 0 && child.id <= kMaxPageId && child.id != parent.id && child.birth > 0 &&
            child.birth <= parent.birth;
 }
 
+/// Bound the record revision by the page's birth generation.
 bool valid_version(std::uint64_t id, std::uint64_t version, PageRef ref) noexcept {
     return id > 0 && version > 0 && version <= ref.birth;
 }
 
+/// Decode the page envelope and require the expected role and owner.
 [[nodiscard]] Result<std::span<const std::byte>> checked_body(std::span<const std::byte> page, PageRef ref,
                                                               Identity identity, PageKind kind) {
     const auto header = decode_page(page);
@@ -65,6 +73,7 @@ bool valid_version(std::uint64_t id, std::uint64_t version, PageRef ref) noexcep
     return page.subspan(kPageHeaderBytes, header->payload_size);
 }
 
+/// Write the table binding, height and count into the directory prefix.
 void init_directory(std::span<std::byte> body, std::uint64_t table, std::size_t count,
                     std::uint8_t height) noexcept {
     std::ranges::copy(kDirectoryMagic, body.begin());
@@ -73,11 +82,13 @@ void init_directory(std::span<std::byte> body, std::uint64_t table, std::size_t 
     put(body, 8, table);
 }
 
+/// Check the record's nonzero slot, revision and qualified page reference.
 bool valid_record_location(PageRef directory, std::uint64_t version, RowRecordLocation location) noexcept {
     return valid_child(directory, location.page) && location.page.birth >= version && location.slot > 0 &&
            location.slot <= kMaxRowSlots;
 }
 
+/// Decode the admitted row slot as a record location or tombstone.
 std::optional<RowLocation> read_location(std::span<const std::byte> entry, PageRef directory,
                                          std::uint64_t version) noexcept {
     if (!detail::padding_is_zero(entry.subspan(17, 7))) {
@@ -108,6 +119,7 @@ std::optional<RowLocation> read_location(std::span<const std::byte> entry, PageR
     return std::nullopt;
 }
 
+/// Write the canonical tagged location and its reference or deletion revision.
 bool write_location(std::span<std::byte> entry, PageRef directory, const RowDirectoryEntry& row) noexcept {
     if (const auto* record = std::get_if<RowRecordLocation>(&row.location)) {
         if (!valid_record_location(directory, row.version, *record)) {
@@ -132,6 +144,7 @@ bool write_location(std::span<std::byte> entry, PageRef directory, const RowDire
 
 } // namespace
 
+/// Validate records and pack their payloads behind the fixed row directory.
 [[nodiscard]] Result<PageImage> encode_row_page(PageRef ref, Identity identity, std::uint64_t table,
                                                 std::uint64_t schema_version,
                                                 std::span<const RowRecordImage> records) {
@@ -172,6 +185,7 @@ bool write_location(std::span<std::byte> entry, PageRef directory, const RowDire
     return encode_page(PageKind::row, ref, identity, body.first(extent));
 }
 
+/// Check ownership, version and canonical slot geometry before lending a row view.
 [[nodiscard]] Result<RowPageView> RowPageView::open(std::span<const std::byte> page, PageRef ref,
                                                     Identity identity, std::uint64_t table,
                                                     std::uint64_t schema_version) {
@@ -214,6 +228,7 @@ bool write_location(std::span<std::byte> entry, PageRef directory, const RowDire
     return RowPageView{body, count};
 }
 
+/// Borrow the exact record body from an admitted slot.
 std::optional<RowRecordImage> RowPageView::record(std::uint16_t slot) const noexcept {
     if (slot == 0 || slot > count_) {
         return std::nullopt;
@@ -224,6 +239,7 @@ std::optional<RowRecordImage> RowPageView::record(std::uint16_t slot) const noex
     return RowRecordImage{get<std::uint64_t>(body_, offset), get<std::uint64_t>(body_, offset + 8), bytes};
 }
 
+/// Encode ordered row IDs and checked records or tombstones at height zero.
 [[nodiscard]] Result<PageImage> encode_row_directory_leaf(PageRef ref, Identity identity, std::uint64_t table,
                                                           std::span<const RowDirectoryEntry> entries) {
     if (!valid_owner(ref, identity, table) || entries.empty()) {
@@ -253,6 +269,7 @@ std::optional<RowRecordImage> RowPageView::record(std::uint16_t slot) const noex
     return encode_page(PageKind::row_directory, ref, identity, body.first(offset));
 }
 
+/// Encode ordered child minima and qualified links at the supplied branch height.
 [[nodiscard]] Result<PageImage> encode_row_directory_branch(PageRef ref, Identity identity,
                                                             std::uint64_t table, std::uint8_t height,
                                                             std::span<const RowDirectoryChild> children) {
@@ -282,6 +299,7 @@ std::optional<RowRecordImage> RowPageView::record(std::uint16_t slot) const noex
     return encode_page(PageKind::row_directory, ref, identity, body.first(offset));
 }
 
+/// Check directory ownership, level, slot extent and key order before traversal.
 [[nodiscard]] Result<RowDirectoryView> RowDirectoryView::open(std::span<const std::byte> page, PageRef ref,
                                                               Identity identity, std::uint64_t table) {
     if (!valid_owner(ref, identity, table)) {
@@ -325,19 +343,23 @@ std::optional<RowRecordImage> RowPageView::record(std::uint16_t slot) const noex
     return RowDirectoryView{body, ref, count, height};
 }
 
+/// Decode the ordered row ID or child minimum from its fixed slot.
 std::uint64_t RowDirectoryView::key(std::size_t position) const noexcept {
     const auto entry_bytes = height_ == 0 ? kRowDirectoryLeafEntryBytes : kRowDirectoryBranchEntryBytes;
     return get<std::uint64_t>(body_, kRowDirectoryHeaderBytes + position * entry_bytes);
 }
 
+/// Expose the first admitted key as the lower fence.
 std::uint64_t RowDirectoryView::minimum() const noexcept {
     return key(0);
 }
 
+/// Expose the last admitted key for the upper-bound check.
 std::uint64_t RowDirectoryView::maximum_fence() const noexcept {
     return key(count_ - 1);
 }
 
+/// Decode a leaf slot only for an admitted leaf ordinal.
 std::optional<RowDirectoryEntry> RowDirectoryView::entry(std::size_t position) const noexcept {
     if (height_ != 0 || position >= count_) {
         return std::nullopt;
@@ -352,6 +374,7 @@ std::optional<RowDirectoryEntry> RowDirectoryView::entry(std::size_t position) c
     return RowDirectoryEntry{get<std::uint64_t>(bytes, 0), version, *location};
 }
 
+/// Binary-search row IDs and return a location only on exact equality.
 std::optional<RowDirectoryEntry> RowDirectoryView::find(std::uint64_t row_id) const noexcept {
     if (height_ != 0) {
         return std::nullopt;
@@ -365,6 +388,7 @@ std::optional<RowDirectoryEntry> RowDirectoryView::find(std::uint64_t row_id) co
     return entry(*found);
 }
 
+/// Decode a branch child only for an admitted branch slot.
 std::optional<RowDirectoryChild> RowDirectoryView::child(std::size_t position) const noexcept {
     if (height_ == 0 || position >= count_) {
         return std::nullopt;
@@ -374,6 +398,7 @@ std::optional<RowDirectoryChild> RowDirectoryView::child(std::size_t position) c
     return RowDirectoryChild{get<std::uint64_t>(bytes, 0), get_ref(bytes, 8)};
 }
 
+/// Route to the greatest child minimum that does not exceed the target row.
 std::optional<RowDirectoryRoute> RowDirectoryView::route(std::uint64_t row_id) const noexcept {
     if (height_ == 0) {
         return std::nullopt;

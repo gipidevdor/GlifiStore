@@ -37,21 +37,25 @@ namespace paged = storage::paged;
 constexpr std::size_t kInlineNameBudget = 4000;
 constexpr std::size_t kImportSchemaBytes = kMaxSnapshotBytes + 4 * kMaxColumns;
 
+/// Reports that the planned private image exceeds its admitted extent.
 [[nodiscard]] Error stage_limit() {
     return {ErrorCode::limit, "Paged import exceeds its stage extent allowance"};
 }
 
+/// Reports a staged image that disagrees with its admitted source.
 [[nodiscard]] Error mismatch() {
     return {ErrorCode::corruption, "staged Paged catalog differs from the admitted source"};
 }
 
 class StageDirectory {
   public:
+    /// Takes ownership of the reserved import stage directory.
     explicit StageDirectory(std::filesystem::path path) noexcept : path_(std::move(path)) {}
 
     StageDirectory(const StageDirectory&) = delete;
     StageDirectory& operator=(const StageDirectory&) = delete;
 
+    /// Attempt to remove the stage directory without changing the publication outcome.
     ~StageDirectory() try {
         std::error_code ignored;
         std::filesystem::remove_all(path_, ignored);
@@ -60,6 +64,7 @@ class StageDirectory {
         // Stage retirement cannot change the confirmed publication outcome.
     }
 
+    /// Returns the main-file path inside the owned stage.
     [[nodiscard]] std::filesystem::path main() const {
         return path_ / "import.gsdb";
     }
@@ -70,9 +75,11 @@ class StageDirectory {
 
 class StageWriter {
   public:
+    /// Binds the stage identity, generation and extent cap.
     StageWriter(paged::Identity allocation_identity, std::uint64_t birth, std::uint64_t byte_limit) noexcept
         : identity(allocation_identity), generation(birth), byte_limit_(byte_limit) {}
 
+    /// Creates and exclusively locks the private stage file.
     [[nodiscard]] Result<void> open(const std::filesystem::path& path) {
         const auto opened = main_.open(path);
         if (!opened) {
@@ -98,6 +105,7 @@ class StageWriter {
         return paged::PageRef{id, generation};
     }
 
+    /// Encodes and writes the next page before advancing the high-water mark.
     template <typename Encoder> [[nodiscard]] Result<paged::PageRef> append(Encoder&& encoder) {
         const auto ref = next();
         if (!ref) {
@@ -118,6 +126,7 @@ class StageWriter {
         return ref;
     }
 
+    /// Write any root set page and both anchors before synchronizing the private file.
     [[nodiscard]] Result<paged::Anchor> seal(paged::PageRef catalog) {
         paged::Anchor anchor{generation, 0, identity, {}};
         if (generation != 0) {
@@ -183,6 +192,7 @@ template <typename Item, typename Measure>
     return count;
 }
 
+/// Packs bounded leaf groups and promotes their separators bottom-up.
 template <typename Entry, typename Child, typename MeasureLeaf, typename MeasureBranch, typename EncodeLeaf,
           typename EncodeBranch, typename First, typename Promote>
 [[nodiscard]] Result<paged::PageRef>
@@ -232,6 +242,7 @@ write_tree(StageWriter& writer, std::span<const Entry> leaves, std::size_t heade
     return level.front().page;
 }
 
+/// Writes schema chunks backward so each page can name its successor.
 [[nodiscard]] Result<paged::PageRef> write_schema(StageWriter& writer, paged::SchemaOwner owner,
                                                   std::string_view name, std::span<const Column> columns) {
     const auto encoded = paged::encode_schema_definition(name, columns, kImportSchemaBytes);
@@ -254,10 +265,12 @@ write_tree(StageWriter& writer, std::span<const Entry> leaves, std::size_t heade
     return next;
 }
 
+/// Rounds a nonempty payload up to its overflow chunk count.
 [[nodiscard]] std::size_t chunk_count(std::size_t bytes) noexcept {
     return (bytes - 1) / paged::kOverflowChunkBytes + 1;
 }
 
+/// Writes bounded overflow chunks and an index of their page references.
 [[nodiscard]] Result<paged::PageRef> write_overflow(StageWriter& writer, paged::OverflowOwner owner,
                                                     std::span<const std::byte> bytes) {
     std::vector<paged::PageRef> references;
@@ -282,18 +295,22 @@ write_tree(StageWriter& writer, std::span<const Entry> leaves, std::size_t heade
 
 class SourceRows {
   public:
+    /// Borrows the source table and fixes the base-to-delta boundary.
     explicit SourceRows(const Table& table) noexcept
         : table_(table), base_rows_(table.base ? table.base->row_count : 0) {}
 
+    /// Reports the combined logical length of the source row sequence.
     [[nodiscard]] std::size_t size() const noexcept {
         return base_rows_ + table_.delta.size();
     }
 
+    /// Borrows the primary key from the source row's owning segment.
     [[nodiscard]] const Value& primary_key(std::size_t row, std::size_t column) const noexcept {
         // A validated primary key belongs to a base segment or a generic delta block.
         return row < base_rows_ ? table_.base->columns[column][row] : table_.delta[row - base_rows_][column];
     }
 
+    /// Recovers row schema order through a direct borrow or owned scratch.
     [[nodiscard]] std::span<const Value> values(std::size_t row) {
         if (row < base_rows_) {
             row_values_.clear();
@@ -314,6 +331,7 @@ class SourceRows {
     std::vector<Value> row_values_;
 };
 
+/// Builds the staged row-directory tree from ordered row locations.
 [[nodiscard]] Result<paged::PageRef> write_row_directory(StageWriter& writer, std::uint64_t table,
                                                          std::span<const paged::RowDirectoryEntry> entries) {
     return write_tree<paged::RowDirectoryEntry, paged::RowDirectoryChild>(
@@ -330,11 +348,13 @@ class SourceRows {
         [](const auto& child, auto page) { return paged::RowDirectoryChild{child.minimum, page}; });
 }
 
+/// Compares admitted legacy keys under their shared scalar type.
 [[nodiscard]] bool less_source_key(const Value& left, const Value& right) {
     // All keys of an admitted legacy table have exactly the declared finite type.
     return left < right;
 }
 
+/// Sorts primary entries and packs leaves and branches within page limits.
 [[nodiscard]] Result<paged::PageRef> write_primary_index(StageWriter& writer,
                                                          paged::PrimaryIndexBinding binding,
                                                          std::span<paged::PrimaryIndexEntry> entries) {
@@ -368,6 +388,7 @@ class SourceRows {
         });
 }
 
+/// Packs catalog names and separator keys into a bounded tree.
 [[nodiscard]] Result<paged::PageRef> write_name_tree(StageWriter& writer,
                                                      std::span<const paged::CatalogNameEntry> entries) {
     return write_tree<paged::CatalogNameEntry, paged::CatalogNameChild>(
@@ -390,11 +411,13 @@ class SourceRows {
 
 class PackedRows {
   public:
+    /// Binds the page writer and reserves one locator per expected row.
     PackedRows(StageWriter& writer, paged::SchemaOwner owner, std::size_t count)
         : writer_(writer), owner_(owner) {
         placements.reserve(count);
     }
 
+    /// Flushes the current page when the next encoded row cannot fit.
     [[nodiscard]] Result<void> add(std::uint64_t row, std::vector<std::byte> bytes) {
         const auto charge = paged::kRowPageSlotBytes + bytes.size();
         if (charge > paged::kPagePayloadBytes - used_) {
@@ -407,6 +430,7 @@ class PackedRows {
         return {};
     }
 
+    /// Writes pending records and assigns their row directory slots.
     [[nodiscard]] Result<void> flush() {
         if (pending_.empty()) {
             return {};
@@ -443,6 +467,7 @@ class PackedRows {
     std::vector<paged::RowRecordImage> records_;
 };
 
+/// Encodes a row and moves oversized value fields into owned overflow pages.
 [[nodiscard]] Result<std::vector<std::byte>> write_row_values(StageWriter& writer, paged::SchemaOwner owner,
                                                               std::uint64_t row,
                                                               std::span<const Value> values,
@@ -500,6 +525,7 @@ class PackedRows {
     return std::move(encoded->record);
 }
 
+/// Write schema, rows and indexes before appending their private descriptor.
 [[nodiscard]] Result<paged::CatalogNameEntry> write_table(StageWriter& writer, std::uint64_t table_id,
                                                           std::string_view name, const Table& table) {
     const paged::SchemaOwner owner{table_id, 1};
@@ -579,6 +605,7 @@ class PackedRows {
     return entry;
 }
 
+/// Builds and seals the complete catalog at its private stage path.
 [[nodiscard]] Result<paged::Anchor> stage_catalog(const std::filesystem::path& path,
                                                   const CatalogState& source, paged::Identity identity,
                                                   std::uint64_t max_bytes) {
@@ -611,6 +638,7 @@ class PackedRows {
     return writer.seal(*identity_root);
 }
 
+/// Compares all stored schema attributes for import verification.
 bool equal_columns(const Column& left, const Column& right) {
     return left.name == right.name && left.type == right.type && left.primary_key == right.primary_key &&
            left.nullable == right.nullable && left.max_length == right.max_length &&
@@ -619,6 +647,7 @@ bool equal_columns(const Column& left, const Column& right) {
            left.interval_qualifier == right.interval_qualifier;
 }
 
+/// Checks REAL bits exactly and uses typed equality for other values.
 bool equal_values(const Value& left, const Value& right) {
     if (const auto* real = std::get_if<double>(&left)) {
         const auto* other = std::get_if<double>(&right);
@@ -627,6 +656,7 @@ bool equal_values(const Value& left, const Value& right) {
     return left == right;
 }
 
+/// Reopens the stage and compares the anchor, schema and rows against the source.
 [[nodiscard]] Result<void> verify_stage(const std::filesystem::path& path, const CatalogState& source,
                                         const paged::Anchor& expected, paged::Limits limits) {
     auto file = paged::File::open(path, limits);
@@ -701,6 +731,7 @@ bool equal_values(const Value& left, const Value& right) {
 
 } // namespace
 
+/// Stages and verifies a locked legacy import before installing its destination.
 [[nodiscard]] Result<paged::Anchor> import_legacy_catalog(const std::filesystem::path& source,
                                                           const std::filesystem::path& destination,
                                                           paged::Identity identity,

@@ -31,6 +31,7 @@ constexpr std::uint64_t kLegacyMaximumMainBytes = std::uint64_t{1} << 30;
 // Storage legacy admits 4,096 full-page frames with 16-byte frame headers.
 constexpr std::uint64_t kLegacyMaximumWalBytes = 128 + 4096 * (kLegacyPageBytes + 16) + 32;
 
+/// Derives the sidecar WAL path from its source main path.
 std::filesystem::path wal_name(std::filesystem::path main) {
     main += ".wal";
     return main;
@@ -38,11 +39,13 @@ std::filesystem::path wal_name(std::filesystem::path main) {
 
 class ScratchDirectory {
   public:
+    /// Takes ownership of the exclusively reserved scratch directory.
     explicit ScratchDirectory(std::filesystem::path path) noexcept : path_(std::move(path)) {}
 
     ScratchDirectory(const ScratchDirectory&) = delete;
     ScratchDirectory& operator=(const ScratchDirectory&) = delete;
 
+    /// Attempt cleanup when explicit removal did not release the scratch directory.
     ~ScratchDirectory() try {
         if (!path_.empty()) {
             std::error_code ignored;
@@ -53,10 +56,12 @@ class ScratchDirectory {
         // Cleanup is best effort during unwinding. The explicit success path reports removal errors.
     }
 
+    /// Returns the private main-file path used for replay.
     [[nodiscard]] std::filesystem::path main() const {
         return path_ / "legacy.gsdb";
     }
 
+    /// Removes the private directory and clears cleanup ownership on success.
     [[nodiscard]] Result<void> remove() {
         std::error_code failure;
         std::filesystem::remove_all(path_, failure);
@@ -72,6 +77,7 @@ class ScratchDirectory {
     std::filesystem::path path_;
 };
 
+/// Copies the locked extent into a new private file in bounded chunks.
 [[nodiscard]] Result<void> copy_locked_file(const NativeFile& input, const std::filesystem::path& destination,
                                             std::uint64_t extent) {
     NativeFile output;
@@ -98,6 +104,7 @@ class ScratchDirectory {
     return {};
 }
 
+/// Checks the recovered generation and clears source-specific physical witnesses.
 [[nodiscard]] Result<CatalogState> decode_recovered(const Snapshot& snapshot) {
     if (snapshot.payload.empty()) {
         if (snapshot.generation != 0) {
@@ -129,15 +136,18 @@ struct LegacyImportSource::Impl {
     CatalogState catalog;
 };
 
+/// Takes ownership of the locked source handles and decoded catalog.
 LegacyImportSource::LegacyImportSource(ConstructionToken, std::unique_ptr<Impl> impl) noexcept
     : impl_(std::move(impl)) {}
 
 LegacyImportSource::~LegacyImportSource() = default;
 
+/// Borrows the stable catalog while the import source remains live.
 [[nodiscard]] const CatalogState& LegacyImportSource::catalog() const noexcept {
     return impl_->catalog;
 }
 
+/// Locks the source, replays a bounded private copy and retains the decoded state.
 [[nodiscard]] Result<std::unique_ptr<LegacyImportSource>>
 LegacyImportSource::open(const std::filesystem::path& source, const std::filesystem::path& scratch_parent,
                          std::uint64_t scratch_budget) try {

@@ -44,6 +44,7 @@ constexpr std::array<char, 8> kMainMagic = {'G', 'L', 'I', 'F', 'R', '0', '0', '
 constexpr std::array<char, 8> kWalMagic = {'G', 'L', 'I', 'F', 'W', '0', '0', '2'};
 constexpr std::array<char, 8> kCommitMagic = {'G', 'L', 'I', 'F', 'C', '0', '0', '2'};
 
+/// Transfer the diagnostic text into the storage error.
 Error error(ErrorCode code, std::string message) {
     return Error{code, std::move(message)};
 }
@@ -53,18 +54,21 @@ using detail::storage_crc32c;
 using vfs::detail::NativeFile;
 using vfs::detail::sync_parent;
 
+/// Write a fixed-offset field after proving its extent at compile time.
 template <core::UnsignedInteger T, std::size_t Offset, std::size_t Size>
 void put_le(std::array<std::byte, Size>& bytes, T value) noexcept {
     static_assert(Offset <= Size && sizeof(T) <= Size - Offset);
     core::write_le<T>(std::span(bytes).template subspan<Offset, sizeof(T)>(), value);
 }
 
+/// Decode a fixed-offset field using the same compile-time extent guard.
 template <core::UnsignedInteger T, std::size_t Offset, std::size_t Size>
 [[nodiscard]] T get_le(const std::array<std::byte, Size>& bytes) noexcept {
     static_assert(Offset <= Size && sizeof(T) <= Size - Offset);
     return core::read_le<T>(std::span(bytes).template subspan<Offset, sizeof(T)>());
 }
 
+/// Copy the eight signature bytes into the wire prefix.
 template <std::size_t Size>
 void put_magic(std::array<std::byte, Size>& bytes, const std::array<char, 8>& magic) {
     static_assert(Size >= 8);
@@ -73,6 +77,7 @@ void put_magic(std::array<std::byte, Size>& bytes, const std::array<char, 8>& ma
     }
 }
 
+/// Compare the signature bytewise before interpreting other fields.
 template <std::size_t Size>
 bool has_magic(const std::array<std::byte, Size>& bytes, const std::array<char, 8>& magic) {
     static_assert(Size >= 8);
@@ -84,12 +89,14 @@ bool has_magic(const std::array<std::byte, Size>& bytes, const std::array<char, 
     return true;
 }
 
+/// Compare the stored CRC against the image with its checksum field zeroed.
 bool checksum_valid(std::span<const std::byte> bytes, std::size_t checksum_offset) {
     const auto stored = core::read_le<std::uint32_t>(bytes, checksum_offset);
     const auto calculated = detail::storage_crc32c_zeroed(bytes, checksum_offset, sizeof(std::uint32_t));
     return stored && calculated && *stored == *calculated;
 }
 
+/// Round an admitted logical extent up to complete pages.
 std::uint64_t page_count(std::uint64_t length) {
     // All callers first admit length <= kMaxPayloadBytes.
     return (length + kPageBytes - 1) / kPageBytes;
@@ -103,12 +110,14 @@ struct Header {
     std::uint64_t identity_high = 0;
 };
 
+/// Bound the extent and require canonical generation-zero and empty payload fields.
 bool valid_descriptor(const Header& header) {
     return header.length <= kMaxPayloadBytes && (header.identity_low != 0 || header.identity_high != 0) &&
            (header.generation != 0 || (header.length == 0 && header.payload_crc == 0)) &&
            (header.length != 0 || header.payload_crc == 0);
 }
 
+/// Emit a zero-padded root page and seal it with its own checksum.
 std::array<std::byte, kPageBytes> encode_header(const Header& header) {
     std::array<std::byte, kPageBytes> bytes{};
     put_magic(bytes, kMainMagic);
@@ -124,6 +133,7 @@ std::array<std::byte, kPageBytes> encode_header(const Header& header) {
     return bytes;
 }
 
+/// Check the signature, geometry, CRC and reserved bytes before accepting a root descriptor.
 std::optional<Header> decode_header(const std::array<std::byte, kPageBytes>& bytes) {
     if (!has_magic(bytes, kMainMagic) || get_le<std::uint32_t, 8>(bytes) != 2 ||
         get_le<std::uint32_t, 12>(bytes) != kPageBytes || get_le<std::uint64_t, 24>(bytes) != kDataOffset ||
@@ -136,10 +146,12 @@ std::optional<Header> decode_header(const std::array<std::byte, kPageBytes>& byt
     return valid_descriptor(header) ? std::optional{header} : std::nullopt;
 }
 
+/// Bind both halves of the identity to the same database.
 bool same_identity(const Header& left, const Header& right) {
     return left.identity_low == right.identity_low && left.identity_high == right.identity_high;
 }
 
+/// Compare root identity, generation, extent and payload CRC as one descriptor.
 bool same_snapshot(const Header& left, const Header& right) {
     return same_identity(left, right) && left.generation == right.generation && left.length == right.length &&
            left.payload_crc == right.payload_crc;
@@ -152,6 +164,7 @@ struct WalDescriptor {
     std::uint32_t header_crc = 0;
 };
 
+/// Bind the base and successor descriptors and frame count into a checksummed header.
 std::array<std::byte, kWalHeaderBytes> encode_wal_header(const WalDescriptor& wal) {
     std::array<std::byte, kWalHeaderBytes> bytes{};
     put_magic(bytes, kWalMagic);
@@ -170,6 +183,7 @@ std::array<std::byte, kWalHeaderBytes> encode_wal_header(const WalDescriptor& wa
     return bytes;
 }
 
+/// Validate the header before admitting a consecutive generation and bounded frame count.
 std::optional<WalDescriptor> decode_wal_header(const std::array<std::byte, kWalHeaderBytes>& bytes) {
     if (!has_magic(bytes, kWalMagic) || get_le<std::uint32_t, 8>(bytes) != 2 ||
         get_le<std::uint32_t, 12>(bytes) != kPageBytes || !checksum_valid(bytes, 80) ||
@@ -191,6 +205,7 @@ std::optional<WalDescriptor> decode_wal_header(const std::array<std::byte, kWalH
     return wal;
 }
 
+/// Seal the successor and frame count against the exact WAL header.
 std::array<std::byte, kWalFooterBytes> encode_footer(const WalDescriptor& wal) {
     std::array<std::byte, kWalFooterBytes> bytes{};
     put_magic(bytes, kCommitMagic);
@@ -201,6 +216,7 @@ std::array<std::byte, kWalFooterBytes> encode_footer(const WalDescriptor& wal) {
     return bytes;
 }
 
+/// Borrow at most one page within the admitted logical extent.
 std::span<const std::byte> logical_page(std::span<const std::byte> payload, std::uint64_t page) noexcept {
     // Page IDs are admitted against the page count of this bounded payload.
     const auto offset = static_cast<std::size_t>(page * kPageBytes);
@@ -208,6 +224,7 @@ std::span<const std::byte> logical_page(std::span<const std::byte> payload, std:
     return payload.subspan(offset, length);
 }
 
+/// Compare logical bytes and treat each missing suffix as canonical zero padding.
 bool same_page_image(std::span<const std::byte> left, std::span<const std::byte> right) noexcept {
     // Both spans name logical pages, so their shared prefix contains at least one byte.
     const auto shared = std::min(left.size(), right.size());
@@ -218,6 +235,7 @@ bool same_page_image(std::span<const std::byte> left, std::span<const std::byte>
 
 using PageImage = std::array<std::byte, kPageBytes>;
 
+/// Read only the final physical tail and reject any nonzero byte.
 [[nodiscard]] Result<void> check_main_padding(const NativeFile& main, std::uint64_t length,
                                               const char* diagnostic) {
     const auto used = static_cast<std::size_t>(length % kPageBytes);
@@ -239,6 +257,7 @@ struct PageImages {
     std::span<const std::byte> payload;
     std::span<const std::span<const std::byte>> staged;
 
+    /// Borrow either a slice of the full payload or a previously staged page.
     [[nodiscard]] std::span<const std::byte> get(std::size_t index, std::uint64_t page) const noexcept {
         if (staged.empty()) {
             return logical_page(payload, page);
@@ -249,6 +268,7 @@ struct PageImages {
 
 using WalFrame = std::array<std::byte, kFrameBytes>;
 
+/// Fill the frame prefix, page bytes and padding before storing its CRC.
 void encode_frame(WalFrame& bytes, std::uint64_t page, std::span<const std::byte> image,
                   std::optional<std::uint32_t> checksum) noexcept {
     auto frame = std::span{bytes};
@@ -260,6 +280,7 @@ void encode_frame(WalFrame& bytes, std::uint64_t page, std::span<const std::byte
     put_le<std::uint32_t, 8>(bytes, checksum ? *checksum : storage_crc32c(bytes));
 }
 
+/// Extend the frame-header and image checksum through the canonical zero tail.
 std::uint32_t frame_checksum(std::uint64_t page, std::span<const std::byte> image) noexcept {
     std::array<std::byte, kFrameHeaderBytes> header{};
     put_le<std::uint64_t, 0>(header, page);
@@ -271,6 +292,7 @@ std::uint32_t frame_checksum(std::uint64_t page, std::span<const std::byte> imag
                         : ~detail::storage_crc32c_advance_zeroes(~checksum.checksum(), padding);
 }
 
+/// Assign disjoint frame-index ranges to workers and report whether preparation completed.
 bool prepare_wal_checksums(concurrency::ParallelExecutor& executor, std::span<const std::uint64_t> pages,
                            PageImages images, std::size_t first, std::span<std::uint32_t> checksums) {
     const glifistore::detail::WorkRanges ranges{checksums.size(),
@@ -292,6 +314,7 @@ bool prepare_wal_checksums(concurrency::ParallelExecutor& executor, std::span<co
     }
 }
 
+/// Advance the equal-width replacement CRC difference through its unchanged suffix.
 std::uint32_t replacement_crc_difference(std::span<const std::byte> before, std::span<const std::byte> after,
                                          std::size_t suffix_bytes) noexcept {
     // Equal widths cancel the initial state and final complement. Advance the difference only.
@@ -321,6 +344,7 @@ struct SnapshotFile::Impl {
                                             PageImages images,
                                             concurrency::ParallelExecutor* frame_executor = nullptr);
 
+    /// Synchronize the WAL after truncating it.
     [[nodiscard]] Result<void> clear_wal() {
         if (auto resized = wal.resize(0); !resized) {
             return resized;
@@ -328,6 +352,7 @@ struct SnapshotFile::Impl {
         return wal.sync();
     }
 
+    /// Check physical extent, payload CRC and padding before installing the cached snapshot.
     [[nodiscard]] Result<void> load_checkpoint() {
         const auto extent = main.size();
         if (!extent) {
@@ -352,6 +377,7 @@ struct SnapshotFile::Impl {
         return {};
     }
 
+    /// Write the full image directly or expand a partial page with zero padding.
     [[nodiscard]] Result<void> write_page(std::uint64_t page, std::span<const std::byte> image) {
         const auto offset = kDataOffset + page * kPageBytes;
         if (image.size() == kPageBytes) {
@@ -362,6 +388,7 @@ struct SnapshotFile::Impl {
         return main.write(offset, padded);
     }
 
+    /// Synchronize the changed data with the first new root before replacing its mirror.
     [[nodiscard]] Result<void> publish(PageImages images, std::span<const std::uint64_t> pages,
                                        const Header& target) {
         for (std::size_t index = 0; index < pages.size(); ++index) {
@@ -386,6 +413,7 @@ struct SnapshotFile::Impl {
         return {};
     }
 
+    /// Validate the checkpoint for empty or incomplete WALs and validate a complete redo target before publishing.
     [[nodiscard]] Result<void> recover() {
         const auto wal_bytes = wal.size();
         if (!wal_bytes) {
@@ -549,10 +577,12 @@ struct SnapshotFile::Impl {
     }
 };
 
+/// Keep the exclusive native handles in the factory-created implementation.
 SnapshotFile::SnapshotFile(ConstructionToken, std::unique_ptr<Impl> impl) : impl_(std::move(impl)) {}
 
 SnapshotFile::~SnapshotFile() = default;
 
+/// Lock the main file and admit its root before locking the WAL and recovering.
 [[nodiscard]] Result<std::unique_ptr<SnapshotFile>> SnapshotFile::open(const std::filesystem::path& path) {
     try {
         if (path.empty()) {
@@ -649,11 +679,13 @@ SnapshotFile::~SnapshotFile() = default;
     }
 }
 
+/// Borrow the verified cached generation while the private owner remains healthy.
 [[nodiscard]] const Snapshot& SnapshotFile::opened_snapshot() const noexcept {
     assert(!impl_->poisoned);
     return impl_->snapshot;
 }
 
+/// Return an independent copy after checking the indeterminate-state guard.
 [[nodiscard]] Result<Snapshot> SnapshotFile::read() {
     if (impl_->poisoned) {
         return std::unexpected(
@@ -666,6 +698,7 @@ SnapshotFile::~SnapshotFile() = default;
     }
 }
 
+/// Report only the verified logical extent and generation without copying payload bytes.
 [[nodiscard]] Result<SnapshotLayout> SnapshotFile::layout() const {
     if (impl_->poisoned) {
         return std::unexpected(
@@ -674,6 +707,7 @@ SnapshotFile::~SnapshotFile() = default;
     return SnapshotLayout{impl_->snapshot.generation, impl_->snapshot.payload.size()};
 }
 
+/// Validate generation and page geometry before copying and zero-filling the destination.
 [[nodiscard]] Result<void> SnapshotFile::read_page(std::uint64_t index, std::uint64_t expected_generation,
                                                    std::span<std::byte> destination) const {
     auto current = layout();
@@ -693,6 +727,7 @@ SnapshotFile::~SnapshotFile() = default;
     return {};
 }
 
+/// Reject a poisoned owner, excessive payload or nonconsecutive generation before staging.
 [[nodiscard]] Result<void> SnapshotFile::Impl::admit_commit(std::size_t size,
                                                             std::uint64_t next_generation) const {
     if (poisoned) {
@@ -709,6 +744,7 @@ SnapshotFile::~SnapshotFile() = default;
     return {};
 }
 
+/// Arm the owner before WAL effects, synchronize redo, publish roots and retire the WAL.
 [[nodiscard]] Result<void> SnapshotFile::Impl::commit_pages(const Header& target,
                                                             std::span<const std::uint64_t> pages,
                                                             PageImages images,
@@ -772,6 +808,7 @@ SnapshotFile::~SnapshotFile() = default;
     }
 }
 
+/// Discover changed pages, checksum the successor and adopt its owned bytes after commit.
 [[nodiscard]] Result<void> SnapshotFile::Impl::commit_snapshot(Snapshot& next,
                                                                ParallelPreparation preparation) {
     try {
@@ -863,6 +900,7 @@ SnapshotFile::~SnapshotFile() = default;
     }
 }
 
+/// Validate the expected bytes, stage bounded page images and apply the CRC differences.
 [[nodiscard]] Result<void> SnapshotFile::Impl::commit_patches(std::span<const SnapshotPatch> patches,
                                                               std::uint64_t next_generation) {
     if (patches.empty() || patches.size() > kMaxFixedPatches) {
@@ -928,6 +966,7 @@ SnapshotFile::~SnapshotFile() = default;
     return {};
 }
 
+/// Validate ordered images and padding, then commit changed pages and adopt their bytes.
 [[nodiscard]] Result<void>
 SnapshotFile::Impl::commit_after_images(std::span<const SnapshotPageUpdate> updates,
                                         std::uint64_t next_generation) {
@@ -987,6 +1026,7 @@ SnapshotFile::Impl::commit_after_images(std::span<const SnapshotPageUpdate> upda
     return {};
 }
 
+/// Admit the request before copying the borrowed bytes into an owning candidate.
 [[nodiscard]] Result<void> SnapshotFile::commit(std::span<const std::byte> payload,
                                                 std::uint64_t next_generation) {
     if (auto admitted = impl_->admit_commit(payload.size(), next_generation); !admitted) {
@@ -1001,10 +1041,12 @@ SnapshotFile::Impl::commit_after_images(std::span<const SnapshotPageUpdate> upda
     return impl_->commit_snapshot(next, {});
 }
 
+/// Use the owning commit path with serial preparation.
 [[nodiscard]] Result<void> SnapshotFile::commit_owned(Snapshot&& next) {
     return commit_owned_with_executor(std::move(next), {});
 }
 
+/// Admit the owner and generation before handing the stable payload to preparation.
 [[nodiscard]] Result<void> SnapshotFile::commit_owned_with_executor(Snapshot&& next,
                                                                     ParallelPreparation preparation) {
     if (auto admitted = impl_->admit_commit(next.payload.size(), next.generation); !admitted) {
@@ -1013,6 +1055,7 @@ SnapshotFile::Impl::commit_after_images(std::span<const SnapshotPageUpdate> upda
     return impl_->commit_snapshot(next, preparation);
 }
 
+/// Keep the current payload extent while committing checked sparse replacements.
 [[nodiscard]] Result<void> SnapshotFile::commit_fixed(std::span<const SnapshotPatch> patches,
                                                       std::uint64_t next_generation) {
     if (auto admitted = impl_->admit_commit(impl_->snapshot.payload.size(), next_generation); !admitted) {
@@ -1021,6 +1064,7 @@ SnapshotFile::Impl::commit_after_images(std::span<const SnapshotPageUpdate> upda
     return impl_->commit_patches(patches, next_generation);
 }
 
+/// Keep the current extent and delegate validated same-extent page publication.
 [[nodiscard]] Result<void> SnapshotFile::commit_page_images(std::span<const SnapshotPageUpdate> updates,
                                                             std::uint64_t next_generation) {
     if (auto admitted = impl_->admit_commit(impl_->snapshot.payload.size(), next_generation); !admitted) {

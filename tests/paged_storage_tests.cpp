@@ -41,12 +41,14 @@ constexpr std::size_t kFooterBytes = 32;
 using TestImage = std::array<std::byte, kPageBytes>;
 using TestIdentity = std::array<std::byte, 16>;
 
+/// Raises the test diagnostic when the checked invariant fails.
 void require(bool condition, std::string_view message) {
     if (!condition) {
         throw std::runtime_error(std::string(message));
     }
 }
 
+/// Unwraps a successful result and preserves the engine diagnostic on failure.
 template <typename T> T take(glifistore::Result<T> result) {
     if (!result) {
         throw std::runtime_error(result.error().message);
@@ -54,6 +56,7 @@ template <typename T> T take(glifistore::Result<T> result) {
     return std::move(*result);
 }
 
+/// Converts an unexpected failure into a test diagnostic.
 void success(glifistore::Result<void> result) {
     if (!result) {
         throw std::runtime_error(result.error().message);
@@ -63,6 +66,7 @@ void success(glifistore::Result<void> result) {
 struct Scratch {
     std::filesystem::path directory;
 
+    /// Reserves a private directory for this fixture.
     Scratch() {
         std::filesystem::path root;
         if (const char* configured = std::getenv("GLIFISTORE_TEST_DIRECTORY")) {
@@ -79,21 +83,25 @@ struct Scratch {
         require(std::filesystem::create_directories(directory), "create unique paged test directory");
     }
 
+    /// Removes the private fixture directory after its handles are released.
     ~Scratch() {
         std::error_code ignored;
         std::filesystem::remove_all(directory, ignored);
     }
 
+    /// Builds a database path under the fixture’s private directory.
     std::filesystem::path path(std::string_view name) const {
         return directory / (std::string(name) + ".gsdb");
     }
 };
 
+/// Adds the WAL suffix to address the sidecar of this fixture.
 std::filesystem::path wal_path(std::filesystem::path path) {
     path += ".wal";
     return path;
 }
 
+/// Loads the persisted image as raw bytes for comparison.
 std::vector<std::byte> read_file(const std::filesystem::path& path) {
     const auto length = std::filesystem::file_size(path);
     require(length <= 2 * 1024 * 1024, "paged test files stay bounded");
@@ -106,6 +114,7 @@ std::vector<std::byte> read_file(const std::filesystem::path& path) {
     return result;
 }
 
+/// Writes the exact bytes selected by the fixture.
 void write_file(const std::filesystem::path& path, std::span<const std::byte> data) {
     std::ofstream stream{path, std::ios::binary | std::ios::trunc};
     if (!data.empty()) {
@@ -115,6 +124,7 @@ void write_file(const std::filesystem::path& path, std::span<const std::byte> da
     require(stream.good(), "write complete paged test file");
 }
 
+/// Stores a little-endian fixture field one byte at a time.
 void store(std::span<std::byte> bytes, std::size_t offset, std::uint64_t value, std::size_t width = 8) {
     for (auto& byte : bytes.subspan(offset, width)) {
         byte = static_cast<std::byte>(value & 0xffU);
@@ -122,6 +132,7 @@ void store(std::span<std::byte> bytes, std::size_t offset, std::uint64_t value, 
     }
 }
 
+/// Assembles a little-endian fixture field from its bytes.
 std::uint64_t load(std::span<const std::byte> bytes, std::size_t offset, std::size_t width = 8) {
     std::uint64_t value = 0;
     for (std::size_t index = 0; index < width; ++index) {
@@ -131,10 +142,12 @@ std::uint64_t load(std::span<const std::byte> bytes, std::size_t offset, std::si
     return value;
 }
 
+/// Writes the fixture’s fixed ASCII wire signature.
 void store_text(std::span<std::byte> bytes, std::string_view text) {
     std::ranges::transform(text, bytes.begin(), [](char value) { return static_cast<std::byte>(value); });
 }
 
+/// Computes the independent CRC byte by byte for comparison with the native path.
 std::uint32_t checksum(std::span<const std::byte> bytes) {
     std::uint32_t value = ~std::uint32_t{0};
     for (const auto byte : bytes) {
@@ -152,6 +165,7 @@ struct TestRoot {
     std::uint64_t root;
 };
 
+/// Assembles and seals the checkpoint anchor independently of the file encoder.
 TestImage anchor(TestIdentity identity, TestRoot root) {
     TestImage image{};
     store_text(image, "GLIFR003");
@@ -166,6 +180,7 @@ TestImage anchor(TestIdentity identity, TestRoot root) {
     return image;
 }
 
+/// Constructs an independently encoded page envelope and payload.
 TestImage page(TestIdentity identity, std::uint16_t kind, std::uint64_t id, std::uint64_t birth,
                std::span<const std::byte> payload) {
     TestImage image{};
@@ -180,6 +195,7 @@ TestImage page(TestIdentity identity, std::uint16_t kind, std::uint64_t id, std:
     return image;
 }
 
+/// Lays out the root-set fields in the independent page body.
 TestImage root_set(TestIdentity identity, TestRoot root, std::uint64_t catalog, std::uint64_t birth,
                    paged::PageRef reusable = {}) {
     std::array<std::byte, 72> body{};
@@ -192,6 +208,7 @@ TestImage root_set(TestIdentity identity, TestRoot root, std::uint64_t catalog, 
     return page(identity, 1, root.root, root.generation, body);
 }
 
+/// Builds a checkpoint from two identical root images followed by the supplied pages.
 std::vector<std::byte> checkpoint(TestIdentity identity, TestRoot root, std::span<const TestImage> pages) {
     require(root.high_water == pages.size(), "checkpoint oracle has an image for each page");
     std::vector<std::byte> bytes(kDataStart + pages.size() * kPageBytes);
@@ -204,6 +221,7 @@ std::vector<std::byte> checkpoint(TestIdentity identity, TestRoot root, std::spa
     return bytes;
 }
 
+/// Recomputes the footer checksum after a controlled WAL edit.
 void seal_footer(std::span<std::byte> bytes) {
     auto footer = bytes.last(kFooterBytes);
     store(footer, 24, checksum(bytes.first(bytes.size() - footer.size())), 4);
@@ -211,6 +229,7 @@ void seal_footer(std::span<std::byte> bytes) {
     store(footer, 28, checksum(footer), 4);
 }
 
+/// Assembles a redo header, ordered page frames and sealed footer.
 std::vector<std::byte> redo(TestIdentity identity, TestRoot base, TestRoot target,
                             std::span<const TestImage> pages) {
     std::vector<std::byte> bytes(kWalHeaderBytes + pages.size() * kFrameBytes + kFooterBytes);
@@ -259,38 +278,46 @@ struct RecoveryFixture {
         root_set(identity, target, 5, 2),
     };
 
+    /// Builds the complete main-file image for the base checkpoint.
     std::vector<std::byte> base_main() const {
         return checkpoint(identity, base, original);
     }
 
+    /// Builds the complete main-file image for the target checkpoint.
     std::vector<std::byte> target_main() const {
         const std::array all{original[0], original[1], original[2], added[0], added[1], added[2]};
         return checkpoint(identity, target, all);
     }
 
+    /// Builds the complete redo stream for the fixture’s page transition.
     std::vector<std::byte> complete_wal() const {
         return redo(identity, base, target, added);
     }
 
+    /// Builds the candidate frame set that appends a reserved allocation page.
     std::array<TestImage, 3> append_with_allocator() const {
         return {page(identity, 4, 4, 2, {}), added[1], root_set(identity, target, 5, 2, {4, 2})};
     }
 };
 
+/// Reads the two identity words from the independent fixture bytes.
 paged::Identity wire_identity(const TestIdentity& identity) {
     return {load(identity, 0), load(identity, 8)};
 }
 
+/// Converts the independent checkpoint values to the checked anchor type.
 paged::Anchor wire_anchor(const RecoveryFixture& fixture, TestRoot root) {
     return {root.generation, root.high_water, wire_identity(fixture.identity), {root.root, root.generation}};
 }
 
+/// Checks that main and WAL bytes match the independent oracle.
 void expect_pair(const std::filesystem::path& path, const std::vector<std::byte>& main,
                  const std::vector<std::byte>& wal) {
     require(read_file(path) == main && read_file(wal_path(path)) == wal,
             "main and WAL bytes match the independent oracle");
 }
 
+/// Reopens the selected root, checks its catalog link and compares main and retired WAL bytes.
 void expect_ready(const std::filesystem::path& path, const RecoveryFixture& fixture, TestRoot root,
                   const std::vector<std::byte>& expected, paged::PageRef catalog = {}) {
     auto file = take(paged::File::open(path));
@@ -305,6 +332,7 @@ void expect_ready(const std::filesystem::path& path, const RecoveryFixture& fixt
     expect_pair(path, expected, {});
 }
 
+/// Checks that lazy fault-in checks CRC and retains caller-owned bytes on error.
 void create_commit_and_lazy_fault_in(const Scratch& scratch, const RecoveryFixture& fixture) {
     const auto path = scratch.path("create-commit");
     const TestRoot initial{0, 0, 0};
@@ -381,6 +409,7 @@ void create_commit_and_lazy_fault_in(const Scratch& scratch, const RecoveryFixtu
     expect_pair(path, corrupt_catalog, {});
 }
 
+/// Checks that the replaced page misses while the new resident is pinned.
 void cached_page_pins(const Scratch& scratch, const RecoveryFixture& fixture) {
     const auto path = scratch.path("bounded-clean-cache");
     const auto original = fixture.base_main();
@@ -454,6 +483,7 @@ void cached_page_pins(const Scratch& scratch, const RecoveryFixture& fixture) {
     expect_pair(path, fixture.target_main(), {});
 }
 
+/// Checks that indexed cache returns the checked page bytes.
 void indexed_cache_eviction(const Scratch& scratch, const RecoveryFixture& fixture) {
     const auto path = scratch.path("indexed-clean-cache");
     const TestRoot root{2, 20, 1};
@@ -492,6 +522,7 @@ void indexed_cache_eviction(const Scratch& scratch, const RecoveryFixture& fixtu
     expect_pair(path, original, {});
 }
 
+/// Checks that a second open reports busy while the first owner remains valid.
 void namespace_and_exclusive_open(const Scratch& scratch, const RecoveryFixture& fixture) {
     const auto identity = wire_identity(fixture.identity);
     const auto base = fixture.base_main();
@@ -531,6 +562,7 @@ void namespace_and_exclusive_open(const Scratch& scratch, const RecoveryFixture&
     expect_pair(exclusive, base, {});
 }
 
+/// Checks that a second main must not admit a WAL owned through an alias.
 void exclusive_wal_open(const Scratch& scratch) {
     const auto first_path = scratch.path("primary-wal-owner-paged");
     const auto second_path = scratch.path("aliased-wal-owner-paged");
@@ -555,6 +587,7 @@ void exclusive_wal_open(const Scratch& scratch) {
     std::cout << "Paged WAL ownership admission preserves a shared empty sidecar\n";
 }
 
+/// Exercises each incomplete WAL prefix before checking complete replay.
 void recover_prefix_and_replay(const Scratch& scratch, const RecoveryFixture& fixture) {
     const auto base = fixture.base_main();
     const auto target = fixture.target_main();
@@ -620,6 +653,7 @@ void recover_prefix_and_replay(const Scratch& scratch, const RecoveryFixture& fi
     expect_ready(middle_root, fixture, middle, checkpoint(fixture.identity, middle, middle_pages), {6, 2});
 }
 
+/// Checks cross-group frame ordering and rejects a damaged final frame before mutation.
 void inspection_groups_preserve_order(const Scratch& scratch, const RecoveryFixture& fixture) {
     constexpr TestRoot target{2, 12, 12};
     std::array<TestImage, 9> added{};
@@ -659,6 +693,7 @@ void inspection_groups_preserve_order(const Scratch& scratch, const RecoveryFixt
     expect_ready(path, fixture, target, checkpoint(fixture.identity, target, all_pages), {11, 2});
 }
 
+/// Builds a root set carrying the fixture’s explicit reserved-page credits.
 TestImage credit_root(TestIdentity identity, TestRoot root, paged::PageRef catalog,
                       std::span<const std::uint64_t> credits) {
     paged::RootSet roots{.generation = root.generation, .high_water = root.high_water, .catalog = catalog};
@@ -679,14 +714,17 @@ struct CreditFixture {
         page(identity, 3, 2, 2, std::array{std::byte{0x75}}), page(identity, 2, 5, 2, {}),
         credit_root(identity, target, {2, 2}, std::array<std::uint64_t, 2>{3, 5})};
 
+    /// Binds the fixture checkpoint and identity to an admitted anchor shape.
     [[nodiscard]] paged::Anchor as_anchor(TestRoot root) const {
         return {root.generation, root.high_water, wire_identity(identity), {root.root, root.generation}};
     }
 
+    /// Builds the complete main-file image for the base checkpoint.
     [[nodiscard]] std::vector<std::byte> base_main() const {
         return checkpoint(identity, base, base_pages);
     }
 
+    /// Builds the complete main-file image for the target checkpoint.
     [[nodiscard]] std::vector<std::byte> target_main() const {
         return checkpoint(identity, target,
                           std::array{base_pages[0], target_frames[0], base_pages[2], base_pages[3],
@@ -694,6 +732,7 @@ struct CreditFixture {
     }
 };
 
+/// Checks reserve-credit admission, page reuse and exact bytes across reopen.
 void durable_reserve_credits(const Scratch& scratch) {
     const CreditFixture fixture;
     const auto path = scratch.path("reserve-credit-lifecycle");
@@ -747,6 +786,7 @@ void durable_reserve_credits(const Scratch& scratch) {
     expect_pair(corrupt, base, wal);
 }
 
+/// Checks committed archive admission errors preserve both files byte for byte.
 void rejected_archives_preserve_files(const Scratch& scratch, const RecoveryFixture& fixture) {
     const auto base = fixture.base_main();
     const auto target = fixture.target_main();
@@ -852,6 +892,7 @@ struct Injection {
     bool fired = false;
     bool wrote_prefix = false;
 
+    /// Matches the file, operation and occurrence before injecting a single I/O cut.
     static fault::Decision observe(void* context, const fault::Event& event) noexcept {
         auto& injection = *static_cast<Injection*>(context);
         const auto& cut = injection.cut;
@@ -875,6 +916,7 @@ struct Injection {
     }
 };
 
+/// Checks that interrupted create preserves exact anchors and the observed WAL namespace.
 void interrupted_native_create(const RecoveryFixture& fixture) {
     using enum fault::Boundary;
     using enum fault::Operation;
@@ -906,6 +948,7 @@ void interrupted_native_create(const RecoveryFixture& fixture) {
     std::cout << "Paged create directory retry passed at both namespace boundaries\n";
 }
 
+/// Injects commit cuts and checks the exact old or target state while existing pins retain their bytes.
 void interrupted_native_commit(const Scratch& scratch, const RecoveryFixture& fixture) {
     using enum fault::Boundary;
     using enum fault::Operation;
@@ -978,6 +1021,7 @@ void interrupted_native_commit(const Scratch& scratch, const RecoveryFixture& fi
     std::cout << "Paged exact old or target recovery passed at " << cuts.size() << " native failure points\n";
 }
 
+/// Checks that recovery admits the exact expected reserve transition.
 void interrupted_reserve_consumption(const Scratch& scratch) {
     using enum fault::Boundary;
     using enum fault::Operation;
@@ -1025,6 +1069,7 @@ void interrupted_reserve_consumption(const Scratch& scratch) {
 
 } // namespace
 
+/// Runs paged file commit, recovery and replay fault witnesses.
 int main() {
     try {
         const Scratch scratch;

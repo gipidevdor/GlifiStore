@@ -30,21 +30,25 @@ constexpr paged::PageRef kRowPage{4, 3};
 constexpr std::uint64_t kTable = 2;
 constexpr std::uint64_t kRow = 70;
 
+/// Raises the test diagnostic when the checked invariant fails.
 void require(bool condition, std::string_view message) {
     if (!condition) {
         throw std::runtime_error(std::string(message));
     }
 }
 
+/// Unwraps a successful result and preserves the engine diagnostic on failure.
 template <typename T> T take(Result<T> result) {
     require(result.has_value(), result ? "" : result.error().message);
     return std::move(*result);
 }
 
+/// Requires the checked error code so a different failure does not satisfy the witness.
 template <typename T> void rejects(const Result<T>& result, ErrorCode code, std::string_view message) {
     require(!result && result.error().code == code, message);
 }
 
+/// Checks that exact typed values preserve signed zero and embedded bytes.
 void inline_cells() {
     const std::array<Column, 5> columns{{{"id", SqlType::bigint, true, false},
                                          {"real", SqlType::real},
@@ -86,6 +90,7 @@ void inline_cells() {
             "reject trailing bytes");
 }
 
+/// Checks that paged row round trip retains temporal values, fixed scale and overflow TEXT.
 void temporal_decimal_and_overflow_tags() {
     using glifistore::Date;
     using glifistore::Decimal;
@@ -139,6 +144,7 @@ void temporal_decimal_and_overflow_tags() {
     require(reads == 1, "invalid scalar prevents reading an unrelated overflow value");
 }
 
+/// Checks that paged time and interval cells match independent bytes.
 void time_and_interval_cells() {
     using namespace glifistore;
     const std::array columns{Column{"time", SqlType::time}, Column{"zone", SqlType::time_with_zone},
@@ -179,6 +185,7 @@ void time_and_interval_cells() {
             ErrorCode::corruption, "zoned TIME cannot replace civil TIME on wire");
 }
 
+/// Checks that precision modifiers preserve exact coordinates.
 void checked_temporal_row_modifiers() {
     using namespace glifistore;
     constexpr std::size_t stream_size = 27;
@@ -213,6 +220,7 @@ void checked_temporal_row_modifiers() {
     }
 }
 
+/// Checks caller supplies exact row and column overflow witnesses.
 void overflow_cells_and_stream() {
     constexpr paged::Identity identity{8, 2};
     constexpr paged::PageRef text_index{7, 3};
@@ -301,6 +309,7 @@ void overflow_cells_and_stream() {
 
 } // namespace
 
+/// Runs checked typed row encodings, including overflow and malformed values.
 int main() {
     try {
         inline_cells();

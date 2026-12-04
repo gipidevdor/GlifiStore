@@ -51,6 +51,7 @@ set(work "${CMAKE_CURRENT_BINARY_DIR}/platform-admission-${fixture_id}")
 file(MAKE_DIRECTORY "${work}")
 file(WRITE "${work}/target.cpp" "#include <platform/target.hpp>\nstatic_assert(glifistore::platform::kOperatingSystem == glifistore::platform::OperatingSystem::macos);\nstatic_assert(glifistore::platform::kBackendFamily == glifistore::platform::BackendFamily::darwin);\n")
 
+# Compiles the target-header fixture and checks admission or the expected rejection.
 function(check_compiler name expected diagnostic)
     execute_process(COMMAND "${CXX_COMPILER}" ${compiler_sdk} -std=c++23 -fsyntax-only -x c++
             "-I${ROOT}/src" ${ARGN} "${work}/target.cpp"

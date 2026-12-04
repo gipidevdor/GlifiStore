@@ -165,6 +165,7 @@ kernel void finalize_counts(constant uint& tiles [[buffer(6)]],
 }
 )metal";
 
+/// Include a Metal diagnostic when native execution supplies one.
 Error native_error(const char* operation, NSError* error) {
     std::string message(operation);
     if (const char* detail = error.localizedDescription.UTF8String) {
@@ -173,6 +174,7 @@ Error native_error(const char* operation, NSError* error) {
     return {ErrorCode::execution, std::move(message)};
 }
 
+/// Intersect validity words, mask the final partial word and count the surviving rows.
 [[nodiscard]] std::size_t combine_validity(std::span<const std::uint64_t> left,
                                            std::span<const std::uint64_t> right,
                                            std::span<std::uint64_t> combined, std::size_t rows) noexcept {
@@ -191,6 +193,7 @@ Error native_error(const char* operation, NSError* error) {
     return valid_rows;
 }
 
+/// Copy paired rows in set-bit order into dense device buffers.
 void compact_columns(std::span<const std::int64_t> left, std::span<const std::int64_t> right,
                      std::span<const std::uint64_t> validity, std::byte* left_output,
                      std::byte* right_output) noexcept {
@@ -208,6 +211,7 @@ void compact_columns(std::span<const std::int64_t> left, std::span<const std::in
     }
 }
 
+/// Apply both signed thresholds to dense or bitmap-selected rows using the prepared buffers.
 [[nodiscard]] std::uint32_t count_prepared_pair(const std::byte* left, const std::byte* right,
                                                 const std::byte* validity, std::size_t rows,
                                                 BigintCountThreshold threshold) noexcept {
@@ -260,14 +264,17 @@ MetalBigintCount::MetalBigintCount(MetalBigintCount&&) noexcept = default;
 MetalBigintCount& MetalBigintCount::operator=(MetalBigintCount&&) noexcept = default;
 MetalBigintCount::~MetalBigintCount() = default;
 
+/// Report the bounded device footprint for an active count owner.
 std::size_t MetalBigintCount::storage_bytes() const noexcept {
     return state_ ? kStorageBytes : 0;
 }
 
+/// Route the selected tiling through automatic placement.
 [[nodiscard]] Result<MetalBigintCount> MetalBigintCount::open(MetalBigintCountTiling tiling) {
     return open(tiling, MetalBigintCountPlacement::automatic);
 }
 
+/// Admit the GPU family and group geometry before reserving count buffers.
 [[nodiscard]] Result<MetalBigintCount> MetalBigintCount::open(MetalBigintCountTiling tiling,
                                                               MetalBigintCountPlacement placement) {
     if (tiling != MetalBigintCountTiling::single_threshold &&
@@ -360,6 +367,7 @@ std::size_t MetalBigintCount::storage_bytes() const noexcept {
     }
 }
 
+/// Compact sparse validity or retain a combined bitmap and publish the prepared row extent.
 [[nodiscard]] Result<void> MetalBigintCount::prepare(ColumnVector<const std::int64_t> left,
                                                      ColumnVector<const std::int64_t> right) {
     if (!state_) {
@@ -401,6 +409,7 @@ std::size_t MetalBigintCount::storage_bytes() const noexcept {
     return {};
 }
 
+/// Choose scalar for one automatic threshold or reduce GPU tiles and copy only completed counts.
 [[nodiscard]] Result<void> MetalBigintCount::count(std::span<const BigintCountThreshold> thresholds,
                                                    std::span<std::uint32_t> results) {
     if (thresholds.size() > kMaxMetalBigintCountThresholds) {

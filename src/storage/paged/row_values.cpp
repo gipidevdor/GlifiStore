@@ -71,6 +71,7 @@ Tag scalar_tag(SqlType type) noexcept {
     std::unreachable();
 }
 
+/// Select the null tag or canonical scalar tag for an admitted value.
 Tag scalar_tag(const Value& value, SqlType type) noexcept {
     return std::holds_alternative<std::monostate>(value) ? Tag::null : scalar_tag(type);
 }
@@ -80,22 +81,27 @@ struct Descriptor {
     PageRef ref;
 };
 
+/// Decode an admitted stream field in little-endian order.
 template <core::UnsignedInteger T> T get(std::span<const std::byte> bytes, std::size_t offset) noexcept {
     return core::read_le<T>(bytes.subspan(offset).first<sizeof(T)>());
 }
 
+/// Write the leading fixed-width field into a checked byte span.
 template <core::UnsignedInteger T> void put(std::span<std::byte> bytes, T value) noexcept {
     core::write_le(bytes.first<sizeof(T)>(), value);
 }
 
+/// Require a nonzero page address and birth within the wire domain.
 bool valid_ref(PageRef ref) noexcept {
     return ref.id > 0 && ref.id <= kMaxPageId && ref.birth > 0;
 }
 
+/// Reject a self-link and require the child's birth to precede or match its carrier.
 bool valid_child(PageRef child, PageRef parent) noexcept {
     return valid_ref(child) && child.id != parent.id && child.birth <= parent.birth;
 }
 
+/// Require a bounded schema with valid type modifiers and nonnullable keys.
 bool valid_schema(std::span<const Column> schema) noexcept {
     return !schema.empty() && schema.size() <= kMaxRowValueColumns &&
            std::ranges::all_of(schema, [](const Column& column) {
@@ -103,10 +109,12 @@ bool valid_schema(std::span<const Column> schema) noexcept {
            });
 }
 
+/// Check the global and declared TEXT size limits.
 bool valid_text(std::uint64_t size, const Column& column) noexcept {
     return size <= kMaxRowValueTextBytes && (column.max_length == 0 || size <= column.max_length);
 }
 
+/// Check nullability, scalar representation and declared value constraints.
 bool valid_value(const Value& value, const Column& column) noexcept {
     if (std::holds_alternative<std::monostate>(value)) {
         return column.nullable;
@@ -125,32 +133,39 @@ bool valid_value(const Value& value, const Column& column) noexcept {
                 : glifistore::detail::matches_temporal_column_modifiers(value, column);
 }
 
+/// Write the logical byte extent and both parts of the overflow reference.
 void put_descriptor(std::span<std::byte> bytes, const Descriptor& descriptor) noexcept {
     put(bytes, descriptor.length);
     put(bytes.subspan(8), descriptor.ref.id);
     put(bytes.subspan(16), descriptor.ref.birth);
 }
 
+/// Decode the checked extent and qualified overflow reference together.
 Descriptor get_descriptor(std::span<const std::byte> bytes) noexcept {
     return {get<std::uint64_t>(bytes, 0), {get<std::uint64_t>(bytes, 8), get<std::uint64_t>(bytes, 16)}};
 }
 
+/// Report malformed record bytes as a schema corruption.
 [[nodiscard]] Error invalid_cell() {
     return {ErrorCode::corruption, "invalid paged row value for schema"};
 }
 
+/// Report an extent that exceeds the admitted row byte budget.
 [[nodiscard]] Error byte_limit() {
     return {ErrorCode::limit, "paged row values exceed byte budget"};
 }
 
 class StreamCursor {
   public:
+    /// Borrow the one admitted stream for a forward-only decode.
     explicit StreamCursor(std::span<const std::byte> bytes) noexcept : bytes_(bytes) {}
 
+    /// Measure unread bytes without changing the cursor.
     [[nodiscard]] std::size_t remaining() const noexcept {
         return bytes_.size();
     }
 
+    /// Borrow and advance past an entire field only when it fits.
     [[nodiscard]] std::span<const std::byte> take(std::size_t length) noexcept {
         if (length > bytes_.size()) {
             return {};
@@ -164,6 +179,7 @@ class StreamCursor {
     std::span<const std::byte> bytes_;
 };
 
+/// Bind the exact logical value extent to the delegated reader.
 [[nodiscard]] Result<void> load_exact(const RowValueOverflowReader& reader, const Descriptor& descriptor,
                                       OverflowOwner owner, std::span<std::byte> output) {
     if (!reader) {
@@ -173,6 +189,7 @@ class StreamCursor {
     return reader(descriptor.ref, owner, output);
 }
 
+/// Check length and ownership before allocating and copying inline or overflow TEXT.
 [[nodiscard]] Result<Value> read_text(StreamCursor& cursor, Tag tag, const Column& column, PageRef row_page,
                                       PageRef carrier, OverflowOwner owner, std::size_t& bytes_left,
                                       const RowValueOverflowReader& reader) {
@@ -219,6 +236,7 @@ class StreamCursor {
     return result;
 }
 
+/// Consume the tagged scalar field and check it against the column's type and modifiers.
 [[nodiscard]] Result<Value> read_scalar(StreamCursor& cursor, Tag tag, const Column& column) {
     switch (tag) {
     case Tag::null:
@@ -293,6 +311,7 @@ class StreamCursor {
     return std::unexpected(invalid_cell());
 }
 
+/// Validate values and count their canonical bytes while checking planned overflow references.
 template <typename CheckOverflow>
 [[nodiscard]] Result<std::size_t> measure_stream(std::span<const Value> values,
                                                  std::span<const Column> schema, std::size_t byte_budget,
@@ -406,6 +425,7 @@ std::size_t put_value(std::span<std::byte> bytes, const Value& value, SqlType ty
 
 } // namespace
 
+/// Check schema and arity before counting without constructing output.
 [[nodiscard]] Result<std::size_t> measure_row_value_stream(std::span<const Value> values,
                                                            std::span<const Column> schema,
                                                            std::size_t byte_budget) try {
@@ -418,6 +438,7 @@ std::size_t put_value(std::span<std::byte> bytes, const Value& value, SqlType ty
     return std::unexpected(byte_limit());
 }
 
+/// Admit overflow references and placement before emitting the canonical record and stream.
 [[nodiscard]] Result<EncodedRowValues> encode_row_values(std::span<const Value> values,
                                                          std::span<const Column> schema, PageRef row_page,
                                                          std::span<const RowValueOverflow> overflow,
@@ -467,6 +488,7 @@ std::size_t put_value(std::span<std::byte> bytes, const Value& value, SqlType ty
     return std::unexpected(byte_limit());
 }
 
+/// Resolve the record's carrier, then decode checked cells in schema order within budget.
 [[nodiscard]] Result<Row> decode_row_values(std::span<const std::byte> record, std::span<const Column> schema,
                                             PageRef row_page, std::uint64_t table, std::uint64_t row,
                                             std::size_t byte_budget,

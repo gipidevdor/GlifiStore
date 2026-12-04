@@ -37,12 +37,14 @@
 #include <vector>
 
 namespace {
+/// Raises the test diagnostic when the checked invariant fails.
 void require(bool condition, std::string_view message) {
     if (!condition) {
         throw std::runtime_error(std::string(message));
     }
 }
 
+/// Builds a mixed-layout catalog for exact codec round trips.
 glifistore::detail::CatalogState sample() {
     using namespace glifistore;
     detail::CatalogState state;
@@ -65,6 +67,7 @@ glifistore::detail::CatalogState sample() {
     return state;
 }
 
+/// Checks that typed row records survive encoding and decoding with their exact bytes.
 void round_trip() {
     using namespace glifistore::detail;
     const auto original = sample();
@@ -99,6 +102,7 @@ void round_trip() {
     require(!decode_catalog(bad_magic), "unknown catalog format accepted");
 }
 
+/// Checks derived statistics do not change canonical legacy bytes.
 void column_bounds_are_derived() {
     using namespace glifistore;
     using namespace glifistore::detail;
@@ -128,6 +132,7 @@ void column_bounds_are_derived() {
             "derived statistics do not change canonical legacy bytes");
 }
 
+/// Checks that golden catalog preserves counted text and exact scalar values.
 void golden_catalog_bytes_and_segment_bounds() {
     using namespace glifistore;
     using namespace glifistore::detail;
@@ -188,6 +193,7 @@ void golden_catalog_bytes_and_segment_bounds() {
             "delta admission requires the full schema minimum width");
 }
 
+/// Checks that native BIGINT count and emission match canonical V2 bytes.
 void golden_native_bigint_delta() {
     using namespace glifistore;
     using namespace glifistore::detail;
@@ -276,6 +282,7 @@ void golden_native_bigint_delta() {
             "block reopen resumes precisely at the first malformed cell after its valid prefix");
 }
 
+/// Checks validated catalog reproduces independent temporal and decimal bytes.
 void golden_temporal_decimal_catalog() {
     using namespace glifistore;
     using namespace glifistore::detail;
@@ -327,6 +334,7 @@ void golden_temporal_decimal_catalog() {
     require(!decode_catalog(bytes.first(bytes.size() - 1)), "reject truncated decimal scale");
 }
 
+/// Checks catalog reproduces independent time and interval bytes.
 void golden_time_interval_catalog() {
     using namespace glifistore;
     using namespace glifistore::detail;
@@ -386,6 +394,7 @@ void golden_time_interval_catalog() {
     require(!decode_row_record(row.first(row.size() - 1), table.columns), "reject a truncated coordinate");
 }
 
+/// Checks that catalog preserves checked temporal modifiers and signed coordinates.
 void golden_temporal_modifiers() {
     using namespace glifistore;
     using namespace glifistore::detail;
@@ -438,6 +447,7 @@ void golden_temporal_modifiers() {
             "paged v2 row record checks interval precision in both directions");
 }
 
+/// Checks reopened schema reproduces the exact bytes.
 void shared_table_columns() {
     using namespace glifistore;
     using namespace glifistore::detail;
@@ -466,6 +476,7 @@ void shared_table_columns() {
     require(reencoded && *reencoded == *updated, "reopened schema reproduces the exact bytes");
 }
 
+/// Checks rejection of malformed catalog state, including duplicate or NULL primary keys.
 void malformed_state() {
     using namespace glifistore;
     auto state = sample();
@@ -493,6 +504,7 @@ void malformed_state() {
     require(!detail::encode_catalog(state), "ragged column segment encoded");
 }
 
+/// Checks that count-only validation and reserved encoding preserve the first checked encoding error.
 void count_only_validation() {
     using namespace glifistore;
     using namespace glifistore::detail;
@@ -583,6 +595,7 @@ void count_only_validation() {
             "native BIGINT emission retains the canonical rejection one byte over the cap");
 }
 
+/// Parses and applies one statement directly to the fixture catalog.
 glifistore::Result<glifistore::QueryResult> execute(glifistore::detail::CatalogState& state,
                                                     std::string_view input,
                                                     std::span<const glifistore::Value> parameters = {}) {
@@ -593,6 +606,7 @@ glifistore::Result<glifistore::QueryResult> execute(glifistore::detail::CatalogS
     return glifistore::detail::run_statement(state, *statement, parameters);
 }
 
+/// Unwraps a successful result and preserves the engine diagnostic on failure.
 template <typename T> T take(glifistore::Result<T> result) {
     if (!result) {
         throw std::runtime_error(result.error().message);
@@ -600,6 +614,7 @@ template <typename T> T take(glifistore::Result<T> result) {
     return std::move(*result);
 }
 
+/// Checks generic INSERT detects an embedded-zero key from the delta.
 void generic_dml_primary_key_validation() {
     using namespace glifistore;
     using namespace glifistore::detail;
@@ -654,6 +669,7 @@ void generic_dml_primary_key_validation() {
             "the original TEXT key bytes remain unchanged");
 }
 
+/// Checks paged catalog bytes round-trip canonically.
 void durable_paged_catalog_codec() {
     using namespace glifistore;
     using namespace glifistore::detail;
@@ -767,6 +783,7 @@ void durable_paged_catalog_codec() {
     require(next && next->payload == advanced, "advancing both legacy generation fields matches a rebuild");
 }
 
+/// Checks the catalog descriptor binds an exact extent and root.
 void multipage_paged_catalog_codec() {
     using namespace glifistore;
     using namespace glifistore::detail;
@@ -886,6 +903,7 @@ static_assert(!ReadableRowValue<const std::string>);
 static_assert(std::same_as<decltype(std::declval<const glifistore::Row&>().get<std::string>(0)),
                            glifistore::Result<std::reference_wrapper<const std::string>>>);
 
+/// Checks that typed access and expected errors leave the row unchanged.
 void typed_row_access() {
     using namespace glifistore;
     const Row row{{std::monostate{}, std::int64_t{42}, 1.25, std::string(65536, 'x'), true}};
@@ -915,6 +933,7 @@ void typed_row_access() {
     require(row.values == before, "typed access and expected errors leave the row unchanged");
 }
 
+/// Checks that typed row encoding matches its independent golden bytes.
 void typed_inline_row_record() {
     using namespace glifistore;
     using namespace glifistore::detail;
@@ -1032,6 +1051,7 @@ void typed_inline_row_record() {
             "a decoded row owns its TEXT independently of the source bytes");
 }
 
+/// Checks exact mixed numeric comparison above DOUBLE integer precision, NULL logic and simultaneous assignments.
 void execution_semantics() {
     using namespace glifistore;
     detail::CatalogState state;
@@ -1069,6 +1089,7 @@ void execution_semantics() {
             "UPDATE assignments were sequential");
 }
 
+/// Checks 100 COUNT evaluations use exactly the ten-million-unit budget.
 void bounded_aggregation() {
     using namespace glifistore;
     constexpr std::size_t row_count = 99999;
@@ -1096,6 +1117,7 @@ void bounded_aggregation() {
             "exhausted budget must precede a later expression error");
 }
 
+/// Binds positional parameters for an INSERT and a checked SELECT on the same catalog.
 void parameter_binding() {
     using namespace glifistore;
     detail::CatalogState state;
@@ -1110,6 +1132,7 @@ void parameter_binding() {
     require(!execute(state, "SELECT name FROM a", values), "extra parameters accepted");
 }
 
+/// Compares const-snapshot SELECT with ordinary execution and checks source and result ownership.
 void const_snapshot_execution() {
     using namespace glifistore;
     auto mutable_state = sample();
@@ -1153,6 +1176,7 @@ void const_snapshot_execution() {
             "result string borrowed mutable source storage");
 }
 
+/// Exercises an eligible parallel SELECT and checks that the worker pool preserves base and delta row order.
 void select_worker_admission() {
     using namespace glifistore;
     using namespace glifistore::detail;
@@ -1224,6 +1248,7 @@ void select_worker_admission() {
         "busy count scan must preserve serial results");
 }
 
+/// Updates a narrow projection while preserving untouched cells and their owners.
 void narrow_updates() {
     using namespace glifistore;
     detail::CatalogState state;
@@ -1244,6 +1269,7 @@ void narrow_updates() {
     require(after_failure && *after_failure == *before, "failed prepared UPDATE published assignments");
 }
 
+/// Checks that a later-row UPDATE failure preserves every row in the prior working catalog.
 void working_extent_publication() {
     using namespace glifistore;
     auto database = take(Database::open(":memory:"));
@@ -1292,6 +1318,71 @@ void working_extent_publication() {
             "failed mixed INSERTs retain the previous accepted base and delta rows");
 }
 
+/// Checks that direct extent and ordinary fallback reject without installing witnesses.
+void direct_indexed_catalog_extent() {
+    using namespace glifistore;
+    using namespace glifistore::detail;
+
+    constexpr std::size_t rows = 4'097;
+    CatalogState state;
+    state.generation = 135;
+    auto& lookup = state.tables["lookup"];
+    lookup.columns = {{"id", SqlType::bigint, true, false}};
+    lookup.delta.push_back(Row{{std::numeric_limits<std::int64_t>::min()}});
+    auto& typed = state.tables["native"];
+    typed.columns = {{"value", SqlType::bigint, false, false}};
+    typed.delta = DeltaRows(DeltaRows::Format::bigints);
+    std::vector<std::int64_t> integers(2 * DeltaRows::kRowsPerBlock + 1,
+                                       std::numeric_limits<std::int64_t>::min());
+    integers.back() = std::numeric_limits<std::int64_t>::max();
+    typed.delta.append_bigints(integers, 1);
+    auto& keyed = state.tables["text"];
+    keyed.columns = {{"id", SqlType::bigint, true, false}, {"value", SqlType::text, false, false}};
+    std::vector<Row> records;
+    records.reserve(rows);
+    for (std::size_t row = 0; row < rows; ++row) {
+        std::string value(25 + row % 7, 'a');
+        value[4] = '\0';
+        records.push_back(Row{{static_cast<std::int64_t>(row) - 200, std::move(value)}});
+    }
+    keyed.delta.append(records);
+    const auto growing = take(encode_catalog(state));
+    const auto extent = take(validate_catalog(state));
+    constexpr std::size_t direct_threshold = 64 * 1024;
+    require(extent == growing.size() && extent > direct_threshold,
+            "fixture extends past the minimum direct extent");
+    for (const auto hint : {std::size_t{1}, direct_threshold, extent - 1, extent, extent + 23,
+                            std::numeric_limits<std::size_t>::max()}) {
+        require(take(encode_indexed_catalog(state, hint)) == growing && lookup.fixed_point_layout &&
+                    keyed.memory_primary_key && !keyed.fixed_point_layout,
+                "candidate extent preserves bytes and derives the same key witness");
+    }
+    const auto decoded = take(decode_catalog(growing));
+    require(take(encode_catalog(decoded)) == growing, "canonical output reopens exactly");
+    for (const auto row : {std::size_t{1}, rows - 1}) {
+        auto invalid = state;
+        auto& preceding = invalid.tables.at("lookup");
+        preceding.fixed_point_layout.reset();
+        auto& table = invalid.tables.at("text");
+        table.memory_primary_key.reset();
+        const auto cells = table.delta.mutable_at(row);
+        cells[0] = Value{std::int64_t{-200}};
+        cells[1] = Value{false};
+        const auto ordinary = encode_catalog(invalid);
+        require(!ordinary && ordinary.error().message == "duplicate persisted PRIMARY KEY",
+                "first invalid key preempts the wrong type in the same row");
+        for (const auto hint : {direct_threshold, extent, extent + 23}) {
+            const auto checked = encode_indexed_catalog(invalid, hint);
+            require(!checked && checked.error().code == ordinary.error().code &&
+                        checked.error().message == ordinary.error().message &&
+                        checked.error().offset == ordinary.error().offset && !table.memory_primary_key &&
+                        !preceding.fixed_point_layout,
+                    "direct extent and ordinary fallback reject without installing witnesses");
+        }
+    }
+}
+
+/// Checks that derived coordinates leave canonical bytes unchanged.
 void fixed_point_catalog_coordinates() {
     using namespace glifistore;
     detail::CatalogState state;
@@ -1343,6 +1434,7 @@ void fixed_point_catalog_coordinates() {
             "ordinary encode and decode reject an unsorted layout only for point preparation");
 }
 
+/// Checks that decoded TEXT keys retain their owning bytes across multiple delta blocks.
 void borrowed_text_catalog_keys() {
     using namespace glifistore;
     using namespace glifistore::detail;
@@ -1412,6 +1504,7 @@ void borrowed_text_catalog_keys() {
             "TEXT fallback rejects a borrowed key containing an embedded zero");
 }
 
+/// Checks that ordered DOUBLE keys preserve signed-zero bytes and ordinary layout.
 void ordered_double_catalog_keys() {
     using namespace glifistore;
     using namespace glifistore::detail;
@@ -1456,12 +1549,14 @@ void ordered_double_catalog_keys() {
 struct ConstantPrimaryKeyHash {
     inline static std::size_t calls = 0;
 
+    /// Counts comparator calls so the fixture can distinguish the executed path.
     std::size_t operator()(const glifistore::Value&) const {
         ++calls;
         return 0;
     }
 };
 
+/// Checks growth reuses hashes and promotion caps the probe work.
 void bounded_catalog_key_probe() {
     using namespace glifistore;
     using namespace glifistore::detail;
@@ -1481,6 +1576,7 @@ void bounded_catalog_key_probe() {
     require(ConstantPrimaryKeyHash::calls == 33, "balanced membership never returns to probing");
 }
 
+/// Checks that disordered scalar keys retain canonical encode and decode bytes.
 void disordered_decimal_and_temporal_catalog_keys() {
     using namespace glifistore;
     using namespace glifistore::detail;
@@ -1543,6 +1639,7 @@ void disordered_decimal_and_temporal_catalog_keys() {
         take(TimestampWithZone::parse("1969-12-31 10:00:00-14:00")), 9);
 }
 
+/// Checks that decoder keeps the ordinary path for an out-of-order consolidated key column.
 void consolidated_primary_key_order_is_derived() {
     using namespace glifistore;
     using namespace glifistore::detail;
@@ -1570,6 +1667,7 @@ void consolidated_primary_key_order_is_derived() {
             "decoder keeps the ordinary path for an out-of-order consolidated key column");
 }
 
+/// Checks that catalog replay retains primary encounter order.
 void ordered_bigint_catalog_keys() {
     using namespace glifistore;
     using namespace glifistore::detail;
@@ -1663,6 +1761,7 @@ void ordered_bigint_catalog_keys() {
     duplicate(late_disorder, 5, 5);
 }
 
+/// Checks that reopen retains Value geometry, key-order witness and canonical bytes.
 void blocked_value_catalog_reopen() {
     using namespace glifistore;
     using namespace glifistore::detail;
@@ -1728,6 +1827,7 @@ void blocked_value_catalog_reopen() {
     }
 }
 
+/// Checks that a malformed first cell in a new directory section has the usual diagnostic.
 void decoded_delta_directory_boundary() {
     using namespace glifistore;
     using namespace glifistore::detail;
@@ -1781,6 +1881,7 @@ void decoded_delta_directory_boundary() {
     }
 }
 
+/// Checks that indexed write detaches the affected block and keeps the other blocks shared.
 void shared_delta_row_blocks() {
     using namespace glifistore;
     using namespace glifistore::detail;
@@ -1839,6 +1940,7 @@ void shared_delta_row_blocks() {
             "dropping the last alias does not thaw previously shared rows");
 }
 
+/// Checks that first-group edit keeps adjacent untouched blocks and the second group shared.
 void shared_delta_directory_groups() {
     using namespace glifistore;
     using glifistore::detail::DeltaRows;
@@ -1897,6 +1999,7 @@ void shared_delta_directory_groups() {
             "two section edits preserve inherited blocks and earlier values in both sections");
 }
 
+/// Checks a wide-row edit detaches only its two-slot or one-slot block.
 void wide_delta_row_blocks() {
     using namespace glifistore;
     using namespace glifistore::detail;
@@ -1924,6 +2027,7 @@ void wide_delta_row_blocks() {
 }
 } // namespace
 
+/// Runs canonical catalog codec, validation and typed-value witnesses.
 int main() {
     try {
         generic_dml_primary_key_validation();
@@ -1948,6 +2052,7 @@ int main() {
         select_worker_admission();
         narrow_updates();
         working_extent_publication();
+        direct_indexed_catalog_extent();
         fixed_point_catalog_coordinates();
         borrowed_text_catalog_keys();
         ordered_double_catalog_keys();

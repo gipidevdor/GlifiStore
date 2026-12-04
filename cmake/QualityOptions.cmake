@@ -26,6 +26,7 @@ if(GLIFISTORE_FUZZING AND (NOT GLIFISTORE_SANITIZERS OR GLIFISTORE_THREAD_SANITI
 endif()
 if(GLIFISTORE_FUZZING)
     include(CheckCXXSourceCompiles)
+    # Compiles and links a minimal fuzz target with the requested sanitizer runtimes.
     function(glifistore_verify_fuzzer_runtime)
         set(CMAKE_TRY_COMPILE_TARGET_TYPE EXECUTABLE)
         set(CMAKE_REQUIRED_FLAGS "-fsanitize=fuzzer,address,undefined")
@@ -46,6 +47,7 @@ if(GLIFISTORE_STATIC_ANALYSIS)
     message(STATUS "Scoped static analysis: ${GLIFISTORE_CLANG_TIDY}")
 endif()
 
+# Applies enabled coverage, fuzzing and scoped static-analysis settings to the target.
 function(glifistore_quality_options target)
     if(GLIFISTORE_COVERAGE)
         target_compile_options(${target} PRIVATE -fprofile-instr-generate -fcoverage-mapping -fprofile-update=atomic)

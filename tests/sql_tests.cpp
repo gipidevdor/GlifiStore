@@ -23,12 +23,14 @@
 #include <vector>
 
 namespace {
+/// Raises the test diagnostic when the checked invariant fails.
 void require(bool condition, std::string_view message) {
     if (!condition) {
         throw std::runtime_error(std::string(message));
     }
 }
 
+/// Parses the statement and surfaces a rejected test fixture immediately.
 glifistore::sql::Statement parse(std::string_view text) {
     auto result = glifistore::sql::parse(text);
     if (!result) {
@@ -37,12 +39,14 @@ glifistore::sql::Statement parse(std::string_view text) {
     return std::move(*result);
 }
 
+/// Requires the checked error code so a different failure does not satisfy the witness.
 void rejects(std::string_view text, glifistore::ErrorCode code = glifistore::ErrorCode::syntax) {
     const auto result = glifistore::sql::parse(text);
     require(!result, "invalid SQL was accepted");
     require(result.error().code == code, "incorrect parser error code");
 }
 
+/// Checks that explicit NOT NULL agrees with PRIMARY KEY in either order.
 void test_schema() {
     const auto statement =
         parse("/* header */ CREATE TABLE Clienti (Id BIGINT PRIMARY KEY, Nome VARCHAR(100) NOT NULL, "
@@ -71,6 +75,7 @@ void test_schema() {
             "explicit NOT NULL agrees with PRIMARY KEY in either order");
 }
 
+/// Checks that typed temporal literals retain exact Gregorian and signed microsecond values.
 void test_scalar_types() {
     using glifistore::Date;
     using glifistore::ErrorCode;
@@ -133,6 +138,7 @@ void test_scalar_types() {
     rejects("SELECT CAST(1 AS DECIMAL(18,19)) FROM a");
 }
 
+/// Checks that literal constraints retain exact coordinates and admit redundant digits.
 void test_temporal_modifiers() {
     using glifistore::DayTimeInterval;
     using glifistore::IntervalField;
@@ -188,6 +194,7 @@ void test_temporal_modifiers() {
     rejects("SELECT INTERVAL '0.1' SECOND(1,0) FROM a");
 }
 
+/// Checks canonical interval bodies round trip through maximal SQL qualifiers.
 void test_time_interval_and_round() {
     using glifistore::DayTimeInterval;
     using glifistore::SqlType;
@@ -303,6 +310,7 @@ void test_time_interval_and_round() {
     rejects("SELECT ROUND(a,1,2) FROM a");
 }
 
+/// Checks that a multi-byte comparison symbol cannot start an expression.
 void test_expressions() {
     const auto statement =
         parse("SELECT cliente, SUM(importo * 2 + 1) AS totale, COUNT(*) FROM fatture "
@@ -342,6 +350,7 @@ void test_expressions() {
             "a recognized aggregate still requires its opening delimiter");
 }
 
+/// Checks that comparison predicates bind inside NOT and the outer AND.
 void test_comparison_predicates() {
     using glifistore::sql::Expression;
     using glifistore::sql::Select;
@@ -378,6 +387,7 @@ void test_comparison_predicates() {
     rejects("SELECT a IS DISTINCT FROM FROM samples");
 }
 
+/// Checks IN binds inside prefix NOT and outside its list element expressions.
 void test_in_lists() {
     using glifistore::sql::Expression;
     using glifistore::sql::Select;
@@ -415,6 +425,7 @@ void test_in_lists() {
     rejects(wide + ",0) FROM t", glifistore::ErrorCode::limit);
 }
 
+/// Checks that UNKNOWN is contextual and a truth test sits inside conjunction.
 void test_truth_predicates() {
     using glifistore::sql::Expression;
     using glifistore::sql::Select;
@@ -466,6 +477,7 @@ void test_truth_predicates() {
             "parentheses, truth tests and logical connectives compose independent comparisons");
 }
 
+/// Checks that CASE may reach the ordinary expression depth bound.
 void test_case_expression() {
     using glifistore::sql::Expression;
     using glifistore::sql::Select;
@@ -531,6 +543,7 @@ void test_case_expression() {
     rejects("SELECT CASE WHEN TRUE THEN " + nested + " END FROM t", glifistore::ErrorCode::limit);
 }
 
+/// Checks that LIKE words remain contextual and predicates bind inside NOT and AND.
 void test_character_like() {
     using glifistore::sql::Expression;
     using glifistore::sql::Select;
@@ -552,6 +565,7 @@ void test_character_like() {
     rejects("SELECT subject LIKE 'a%' ESCAPE '!' ESCAPE 'x' FROM patterns");
 }
 
+/// Checks that leading decimal zeroes preserve the exact BIGINT bounds.
 void test_bigint_literal_boundaries() {
     using Kind = glifistore::sql::Expression::Kind;
     const auto statement = parse("INSERT INTO t VALUES (-0009223372036854775808, "
@@ -581,6 +595,7 @@ void test_bigint_literal_boundaries() {
             "numeric selection and reservations preserve every heterogeneous VALUES row");
 }
 
+/// Checks statement terminators, parameter positions and trailing-token rejection.
 void test_statement_boundaries() {
     const auto updated = parse("UPDATE a SET x=x+1, y=? WHERE id=2");
     require(std::get<glifistore::sql::Update>(updated).assignments.size() == 2, "UPDATE failed");
@@ -604,6 +619,7 @@ void test_statement_boundaries() {
             "zero-copy lexer offsets failed");
 }
 
+/// Checks omitted mutation fields stay absent in the owning AST.
 void test_mutation_ast_ownership() {
     using glifistore::sql::Delete;
     using glifistore::sql::Insert;
@@ -655,6 +671,7 @@ void test_mutation_ast_ownership() {
             "omitted mutation fields stay absent in the owning AST");
 }
 
+/// Checks that an exact 1 MiB statement admits a comment through EOF.
 void test_statement_diagnostic_order() {
     using glifistore::ErrorCode;
     using glifistore::sql::tokenize;
@@ -702,6 +719,7 @@ void test_statement_diagnostic_order() {
             "oversized SQL is rejected before the first invalid lexeme");
 }
 
+/// Checks one statement node budget counts independent projections, predicates and implicit FETCH.
 void test_statement_expression_budget() {
     using glifistore::ErrorCode;
     using glifistore::sql::Select;
@@ -730,6 +748,7 @@ void test_statement_expression_budget() {
             "synthetic FETCH is the first excessive node and reports its source position");
 }
 
+/// Checks that parser admits exactly 128 left-associated expression levels.
 void test_expression_tree_height() {
     std::string expression = "1";
     for (std::size_t term = 1; term < 128; ++term) {
@@ -751,6 +770,7 @@ void test_expression_tree_height() {
     rejects("SELECT " + expression + " IS NULL FROM t", glifistore::ErrorCode::limit);
 }
 
+/// Checks symbolic infix operator owns its exact spelling and operands.
 void test_infix_token_admission() {
     using glifistore::ErrorCode;
     using glifistore::sql::Expression;
@@ -786,6 +806,7 @@ void test_infix_token_admission() {
             "a long unquoted nonoperator also leaves Pratt at the same token");
 }
 
+/// Compares native quote discovery with the scalar condition at buffer boundaries.
 void test_quote_scan() {
     using glifistore::platform::find_sql_quote;
     using glifistore::platform::find_sql_quote_scalar;
@@ -816,6 +837,7 @@ void test_quote_scan() {
     }
 }
 
+/// Checks whitespace scan consumes exact-end tails.
 void test_ascii_whitespace_scan() {
     using glifistore::platform::sql_ascii_space_prefix;
     constexpr std::string_view kWhitespace = " \t\n\v\f\r";
@@ -888,6 +910,7 @@ void test_ascii_whitespace_scan() {
             "the token cap precedes scanning whitespace after the last admitted token");
 }
 
+/// Checks selected and reference quote tokens agree.
 void test_quoted_tokens() {
     using glifistore::sql::tokenize;
     using glifistore::sql::TokenKind;
@@ -933,6 +956,7 @@ void test_quoted_tokens() {
     }
 }
 
+/// Checks that generated grammar admits the new SELECT clauses.
 void test_select_quantifiers() {
     using glifistore::sql::Select;
     using Kind = glifistore::sql::Expression::Kind;
@@ -984,6 +1008,7 @@ void test_select_quantifiers() {
     require(glifistore::sql::generated::recognize(syntax), "generated grammar admits the new SELECT clauses");
 }
 
+/// Checks that qualified GROUP and ORDER syntax leaves parameter positions intact.
 void test_select_relation_scope() {
     using glifistore::sql::Expression;
     using glifistore::sql::Select;
@@ -1016,6 +1041,7 @@ void test_select_relation_scope() {
             "grammar admits a qualified projection and NOT IN");
 }
 
+/// Checks result-window parameters follow projection and WHERE parameters.
 void test_result_windows() {
     const auto statement =
         parse("SELECT ? FROM t WHERE id > ? GROUP BY id OFFSET ? ROWS FETCH NEXT ? ROW ONLY;");
@@ -1048,6 +1074,7 @@ void test_result_windows() {
     rejects("SELECT * FROM t FETCH FIRST ROW WITH TIES", glifistore::ErrorCode::unsupported);
 }
 
+/// Checks that grouped SELECT retains quantifier, correlation name, aggregate operands and aliases.
 void test_grouped_query_clause_composition() {
     using glifistore::sql::Select;
     using Kind = glifistore::sql::Expression::Kind;
@@ -1081,6 +1108,7 @@ void test_grouped_query_clause_composition() {
     rejects("SELECT id FROM t ORDER BY id HAVING TRUE");
 }
 
+/// Checks that ORDER BY preserves key order, quoted names and modifiers before paging.
 void test_order_by() {
     const auto statement = parse("SELECT id FROM items GROUP BY id ORDER BY \"Id\" DESC NULLS FIRST, "
                                  "id ASC NULLS LAST OFFSET 2 ROWS FETCH FIRST ROW ONLY");
@@ -1107,6 +1135,7 @@ void test_order_by() {
     }
 }
 
+/// Checks that parser retains lowercase keywords and identifiers and exact quoted identifier text.
 void test_parser_token_text() {
     const auto mixed = parse("SeLeCt MiXeD As Name, \"A\"\"b\" FrOm ReCoRds WhErE NoT FlAg");
     const auto& select = std::get<glifistore::sql::Select>(mixed);
@@ -1135,6 +1164,7 @@ void test_parser_token_text() {
             "parser rejects empty quoted identifiers at their token offset");
 }
 
+/// Checks that a long literal prefix and final doubled delimiter preserve opaque bytes.
 void test_doubled_delimiter_unescaping() {
     for (const std::size_t spacing : {1U, 2U, 17U, 1024U}) {
         std::string sql = "INSERT INTO bytes VALUES ('";
@@ -1173,6 +1203,7 @@ void test_doubled_delimiter_unescaping() {
             "sparse doubled delimiters preserve the complete quoted identifier");
 }
 
+/// Checks generated grammar recognizes zoned types, interval qualifiers and decimal ROUND.
 void test_generated_parser() {
     constexpr std::array<std::string_view, 4> valid = {"select", "*", "from", "identifier"};
     constexpr std::array<std::string_view, 6> invalid = {"select",     "*",          "from",
@@ -1237,6 +1268,7 @@ void test_generated_parser() {
     require(!glifistore::sql::generated::rules.empty(), "generated FIRST/FOLLOW metadata missing");
 }
 
+/// Checks named zone conversion binds before arithmetic.
 void test_named_zone_expression() {
     using Kind = glifistore::sql::Expression::Kind;
     const auto statement =
@@ -1264,6 +1296,7 @@ void test_named_zone_expression() {
 
 } // namespace
 
+/// Runs parser acceptance, AST shape and malformed statement cases.
 int main() {
     try {
         test_schema();

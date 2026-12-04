@@ -54,12 +54,14 @@ constexpr std::uint64_t kWalFooterBytes = 32;
 constexpr std::int64_t kSparseLastAmount = 0x0123'4567'89ab'cdef;
 std::string current_case;
 
+/// Raises the test diagnostic when the checked invariant fails.
 void require(bool condition, std::string_view message) {
     if (!condition) {
         throw std::runtime_error(current_case + ": " + std::string(message));
     }
 }
 
+/// Unwraps a successful result and preserves the engine diagnostic on failure.
 template <typename T> T take(glifistore::Result<T> result) {
     if (!result) {
         throw std::runtime_error(current_case + ": " + result.error().message);
@@ -67,6 +69,7 @@ template <typename T> T take(glifistore::Result<T> result) {
     return std::move(*result);
 }
 
+/// Converts an unexpected failure into a test diagnostic.
 void success(glifistore::Result<void> result) {
     if (!result) {
         throw std::runtime_error(current_case + ": " + result.error().message);
@@ -94,6 +97,7 @@ struct Trace {
     bool fired = false;
     bool overflow = false;
 
+    /// Records I/O boundaries and injects an error, process stop or partial write at the selected ordinal.
     static fault::Decision observe(void* context, const fault::Event& event) noexcept {
         auto& self = *static_cast<Trace*>(context);
         if (self.fired && self.action == Action::prefix_stop && event.boundary == fault::Boundary::partial) {
@@ -130,6 +134,7 @@ struct Trace {
 struct Scratch {
     std::filesystem::path directory;
 
+    /// Reserves a private directory for this fixture.
     Scratch() {
         const char* configured = std::getenv("GLIFISTORE_TEST_DIRECTORY");
         const char* home = std::getenv("HOME");
@@ -141,32 +146,38 @@ struct Scratch {
         require(std::filesystem::create_directories(directory), "create unique scratch directory");
     }
 
+    /// Removes the private fixture directory after its handles are released.
     ~Scratch() {
         std::error_code ignored;
         std::filesystem::remove_all(directory, ignored);
     }
 
+    /// Builds a database path under the fixture’s private directory.
     std::filesystem::path path(std::string_view name) const {
         return directory / (std::string(name) + ".gsdb");
     }
 };
 
+/// Adds the WAL suffix to address the sidecar of this fixture.
 std::filesystem::path wal_path(std::filesystem::path path) {
     path += ".wal";
     return path;
 }
 
+/// Copies the main file and WAL to an independent fault fixture.
 void copy_pair(const std::filesystem::path& from, const std::filesystem::path& to) {
     const auto overwrite = std::filesystem::copy_options::overwrite_existing;
     require(std::filesystem::copy_file(from, to, overwrite), "copy main fixture");
     require(std::filesystem::copy_file(wal_path(from), wal_path(to), overwrite), "copy WAL fixture");
 }
 
+/// Removes the owned budget fixture’s main file and WAL.
 void remove_pair(const std::filesystem::path& path) {
     require(std::filesystem::remove(path), "remove owned budget main file");
     require(std::filesystem::remove(wal_path(path)), "remove owned budget WAL");
 }
 
+/// Generates deterministic snapshot bytes from position and seed.
 std::vector<std::byte> payload(std::size_t bytes, unsigned salt) {
     std::vector<std::byte> result(bytes);
     for (std::size_t index = 0; index < bytes; ++index) {
@@ -175,10 +186,12 @@ std::vector<std::byte> payload(std::size_t bytes, unsigned salt) {
     return result;
 }
 
+/// Compares generation and exact logical snapshot bytes.
 bool same(const Snapshot& left, const Snapshot& right) {
     return left.generation == right.generation && left.payload == right.payload;
 }
 
+/// Loads the persisted snapshot through the checked file API.
 Snapshot raw_snapshot(const std::filesystem::path& path) {
     auto file = take(SnapshotFile::open(path));
     return take(file->read());
@@ -186,6 +199,7 @@ Snapshot raw_snapshot(const std::filesystem::path& path) {
 
 enum class Expected { either, old, next };
 
+/// Accepts only an exact old or new snapshot after the selected reopen cut.
 Snapshot verify_raw(const std::filesystem::path& path, const Snapshot& old, const Snapshot& next,
                     Expected expected = Expected::either) {
     const auto recovered = raw_snapshot(path);
@@ -200,6 +214,7 @@ Snapshot verify_raw(const std::filesystem::path& path, const Snapshot& old, cons
 
 using Values = std::vector<std::vector<glifistore::Value>>;
 
+/// Returns owned rows in key order for exact state comparison.
 Values query_rows(const glifistore::Database& database) {
     auto query = take(database.query("SELECT id, amount, label FROM entries"));
     Values rows;
@@ -212,6 +227,7 @@ Values query_rows(const glifistore::Database& database) {
     return rows;
 }
 
+/// Stages the candidate SQL mutation before exposing the commit boundary.
 glifistore::Transaction prepare_database_commit(glifistore::Database& database) {
     auto transaction = take(database.begin_transaction());
     take(transaction.execute("UPDATE entries SET amount = 99, label = 'new' WHERE id = 1"));
@@ -219,6 +235,7 @@ glifistore::Transaction prepare_database_commit(glifistore::Database& database) 
     return transaction;
 }
 
+/// Checks that each staged sparse update has one target row.
 glifistore::Transaction prepare_sparse_paged_commit(glifistore::Database& database) {
     auto transaction = take(database.begin_transaction());
     const auto first = take(transaction.execute("UPDATE entries SET amount = 91 WHERE id = 1"));
@@ -241,6 +258,7 @@ struct Scenario {
     Trace trace;
 };
 
+/// Records native commit events and bounds the trace used to select fault cuts.
 void run_commit(const std::filesystem::path& path, const Scenario& scenario, Trace& trace) {
     fault::Observer observer{&trace, Trace::observe};
     if (!scenario.database) {
@@ -288,6 +306,7 @@ void run_commit(const std::filesystem::path& path, const Scenario& scenario, Tra
     }
 }
 
+/// Checks owned commit reaches the expected WAL retirement boundary.
 void fail_owned_commit_at_retirement(const std::filesystem::path& path, const Scenario& scenario,
                                      Trace& trace) {
     current_case = "owned commit at WAL retirement";
@@ -320,6 +339,7 @@ void fail_owned_commit_at_retirement(const std::filesystem::path& path, const Sc
     verify_owner();
 }
 
+/// Checks SQL rows agree with the recovered complete catalog and outer generation.
 void verify_scenario(const std::filesystem::path& path, const Scenario& scenario,
                      Expected expected = Expected::either) {
     const auto recovered = verify_raw(path, scenario.old, scenario.next, expected);
@@ -341,16 +361,19 @@ struct CampaignPartition {
     std::optional<std::size_t> index;
     std::size_t next_case = 0;
 
+    /// Assigns the next ordinal to a deterministic fault shard.
     bool includes_next() noexcept {
         const auto ordinal = next_case++;
         return !index || ordinal % 2 == *index;
     }
 
+    /// Counts the fault cases assigned to this shard.
     std::size_t assigned_cases() const noexcept {
         return index ? next_case / 2 + (*index < next_case % 2) : next_case;
     }
 };
 
+/// Enumerates partial-write cut positions for a captured event.
 std::vector<std::size_t> prefixes(const Record& event) {
     if (event.operation != fault::Operation::write || event.boundary != fault::Boundary::before ||
         event.requested == 0) {
@@ -369,6 +392,7 @@ std::vector<std::size_t> prefixes(const Record& event) {
     return result;
 }
 
+/// Waits for the child process and checks the requested cut exit status.
 void stop_child(const std::filesystem::path& executable, std::string_view mode,
                 const std::filesystem::path& path, std::string_view scenario, std::size_t target,
                 Action action, std::size_t prefix) {
@@ -396,6 +420,7 @@ void stop_child(const std::filesystem::path& executable, std::string_view mode,
             "child must terminate at the selected cut, not merely exit successfully");
 }
 
+/// Replays a successful commit trace with injected failure and partial-write cuts.
 void commit_campaign(const std::filesystem::path& executable, const Scratch& scratch,
                      const Scenario& scenario, CampaignPartition& partition, Counters& counts) {
     const auto path = scratch.path("case");
@@ -445,6 +470,7 @@ void commit_campaign(const std::filesystem::path& executable, const Scratch& scr
     }
 }
 
+/// Builds paired base and successor snapshots with deterministic bytes.
 Scenario raw_scenario(const Scratch& scratch, std::string name, bool empty) {
     Scenario scenario;
     scenario.name = std::move(name);
@@ -463,6 +489,7 @@ Scenario raw_scenario(const Scratch& scratch, std::string name, bool empty) {
     return scenario;
 }
 
+/// Checks two SQL statements form one persisted commit.
 Scenario database_scenario(const Scratch& scratch) {
     Scenario scenario;
     scenario.name = "database";
@@ -491,6 +518,7 @@ Scenario database_scenario(const Scratch& scratch) {
     return scenario;
 }
 
+/// Checks that point commit shares main synchronization with the first target root.
 void fixed_width_point_recovery(const Scratch& scratch) {
     using glifistore::Database;
     current_case = "fixed-width point recovery";
@@ -562,6 +590,7 @@ void fixed_width_point_recovery(const Scratch& scratch) {
               << ", verified exact complete-encode payload after apply failure\n";
 }
 
+/// Checks that partial point batch apply leaves an indeterminate commit.
 void point_batch_recovery(const Scratch& scratch) {
     using glifistore::Database;
     current_case = "fixed-width point batch recovery";
@@ -634,6 +663,7 @@ void point_batch_recovery(const Scratch& scratch) {
     std::cout << "Fixed-width point batch recovery matched the complete encoder after a partial write\n";
 }
 
+/// Records the bounded sequence of recovery I/O events for replay cuts.
 void run_recovery(const std::filesystem::path& path, Trace& trace) {
     fault::Observer observer{&trace, Trace::observe};
     glifistore::Result<std::unique_ptr<SnapshotFile>> result;
@@ -650,6 +680,7 @@ void run_recovery(const std::filesystem::path& path, Trace& trace) {
     }
 }
 
+/// Opens and locks an existing fixture to read one raw root slot.
 std::array<std::byte, kPageBytes> read_root(const std::filesystem::path& path, std::uint64_t slot) {
     glifistore::vfs::detail::NativeFile file;
     require(!take(file.open(path)), "root fixture already exists");
@@ -659,6 +690,7 @@ std::array<std::byte, kPageBytes> read_root(const std::filesystem::path& path, s
     return bytes;
 }
 
+/// Checks that retry against the existing WAL still requires namespace binding before any write.
 void wal_namespace_retry(const Scratch& scratch) {
     current_case = "WAL namespace binding after interrupted sidecar creation";
     const auto path = scratch.path("wal-namespace-retry");
@@ -701,6 +733,7 @@ void wal_namespace_retry(const Scratch& scratch) {
     std::cout << "Legacy WAL namespace retry binds an existing sidecar before writable admission\n";
 }
 
+/// Checks that the distinct main images and aliased WAL keep their exact bytes.
 void exclusive_wal_open(const Scratch& scratch) {
     current_case = "Legacy exclusive WAL handle across aliases";
     const auto primary = scratch.path("primary-wal-owner");
@@ -736,6 +769,7 @@ void exclusive_wal_open(const Scratch& scratch) {
     std::cout << "Legacy WAL ownership admission preserves a shared empty sidecar\n";
 }
 
+/// Checks retry against a visible valid pager still needs directory binding.
 void pager_namespace_retry(const Scratch& scratch) {
     using glifistore::storage::PageFile;
     current_case = "Foundation pager namespace binding after interrupted creation";
@@ -787,6 +821,7 @@ void pager_namespace_retry(const Scratch& scratch) {
     std::cout << "Foundation pager directory retry rejects both injected I/O failures before admission\n";
 }
 
+/// Checks reopen derives allocation from the selected durable generation.
 void pager_allocation_publication_cuts(const Scratch& scratch) {
     using glifistore::storage::PageFile;
     current_case = "Foundation pager allocation-map publication failures";
@@ -854,6 +889,7 @@ void pager_allocation_publication_cuts(const Scratch& scratch) {
     std::cout << "Foundation pager publication failures preserve live authority and rebuild free bits\n";
 }
 
+/// Finds the first main-file root write and requires slot one.
 std::size_t first_root_write(const Trace& trace) {
     const auto events = std::span(trace.events).first(trace.count);
     const auto first = std::ranges::find_if(events, [](const Record& event) {
@@ -865,6 +901,7 @@ std::size_t first_root_write(const Trace& trace) {
     return static_cast<std::size_t>(first - events.begin());
 }
 
+/// Checks that commit cut preserves the exact old matching root.
 void degraded_root_cuts(const Scratch& scratch) {
     const auto seed = scratch.path("one-matching-root");
     const auto degraded = scratch.path("degraded-root-seed");
@@ -938,6 +975,7 @@ void degraded_root_cuts(const Scratch& scratch) {
                  "replay\n";
 }
 
+/// Flips and verifies one byte in the framed portion of the main file.
 void corrupt_framed_main_byte(const std::filesystem::path& path, const Scenario& scenario) {
     constexpr std::size_t index = 23;
     require(scenario.next.payload.size() > index, "repair fixture has the framed target byte");
@@ -953,6 +991,7 @@ void corrupt_framed_main_byte(const std::filesystem::path& path, const Scenario&
             "same-generation replay starts from an actually changed framed main byte");
 }
 
+/// Selects interrupted commit states and injects faults at recovery I/O boundaries.
 void recovery_campaign(const std::filesystem::path& executable, const Scratch& scratch,
                        const Scenario& scenario, CampaignPartition& partition, Counters& counts) {
     std::array<std::size_t, 3> targets{kNoTarget, kNoTarget, kNoTarget};
@@ -1052,6 +1091,7 @@ struct WriteBudget {
     std::size_t roots = 0;
 };
 
+/// Totals checked root, data and WAL write requests from a bounded trace.
 WriteBudget write_budget(const Trace& trace) {
     require(!trace.overflow, "successful write-budget trace stays within its fixed buffer");
     WriteBudget budget;
@@ -1082,6 +1122,7 @@ WriteBudget write_budget(const Trace& trace) {
     return budget;
 }
 
+/// Checks two full root writes, an unchanged main extent and an empty WAL.
 void verify_common_budget(const std::filesystem::path& path, std::uintmax_t before,
                           const WriteBudget& budget) {
     require(budget.roots == 2 && budget.main_root_bytes == 2 * kPageBytes,
@@ -1091,6 +1132,7 @@ void verify_common_budget(const std::filesystem::path& path, std::uintmax_t befo
     require(before < 5 * 1024 * 1024, "retained budget pair stays below 5 MiB after setup");
 }
 
+/// Checks that large budget fixture reopens with the exact target generation and bytes.
 void raw_write_budgets(const Scratch& scratch) {
     for (const auto bytes :
          {std::size_t{64 * 1024}, std::size_t{1024 * 1024}, std::size_t{4 * 1024 * 1024}}) {
@@ -1127,6 +1169,7 @@ void raw_write_budgets(const Scratch& scratch) {
     }
 }
 
+/// Checks that poison rejects layout, page reads and retries without writing the buffer.
 void run_page_images(const std::filesystem::path& path, Trace& trace) {
     auto file = take(SnapshotFile::open(path));
     std::array<std::byte, kPageBytes> first{};
@@ -1163,6 +1206,7 @@ void run_page_images(const std::filesystem::path& path, Trace& trace) {
             "poison rejects layout, page reads and retries without writing the buffer");
 }
 
+/// Checks pre-arm rejection and recovery cuts for same-extent page images.
 void same_extent_page_images_faults(const std::filesystem::path& executable, const Scratch& scratch) {
     current_case = "same-extent page images";
     const auto seed = scratch.path("sparse-page-seed");
@@ -1245,6 +1289,7 @@ void same_extent_page_images_faults(const std::filesystem::path& executable, con
                  "one returned partial write and one partial-write process cut\n";
 }
 
+/// Checks the paged writer syncs the complete WAL before applying the catalog root page.
 void paged_catalog_publication_faults(const std::filesystem::path& executable, const Scratch& scratch) {
     using glifistore::Database;
     using glifistore::DatabaseOptions;
@@ -1337,6 +1382,7 @@ void paged_catalog_publication_faults(const std::filesystem::path& executable, c
                  "SQL point results and returned failure poison\n";
 }
 
+/// Checks that three records occupy separate pages and the fifth page is the index root.
 void sparse_paged_catalog_publication_faults(const std::filesystem::path& executable,
                                              const Scratch& scratch) {
     using glifistore::Database;
@@ -1479,10 +1525,12 @@ constexpr std::size_t kBudgetRows = 128;
 constexpr std::size_t kBudgetTextBytes = 4 * 1024 * 1024;
 constexpr std::size_t kBudgetRowTextBytes = kBudgetTextBytes / kBudgetRows;
 
+/// Cycles through lowercase ASCII to keep generated fixture bytes deterministic.
 char budget_character(std::size_t index) {
     return static_cast<char>('a' + index % 26);
 }
 
+/// Seeds all budget rows and their deterministic text in one checked batch.
 void seed_sql_budget(const std::filesystem::path& path) {
     auto database = take(glifistore::Database::open(path, glifistore::DatabaseOptions{1}));
     take(database.execute(
@@ -1501,6 +1549,7 @@ void seed_sql_budget(const std::filesystem::path& path) {
     require(inserted.affected_rows == kBudgetRows, "one parameterized statement seeds all budget rows");
 }
 
+/// Reopens the SQL fixture and checks all keys, text bytes and the sole updated tick.
 void verify_sql_budget(const std::filesystem::path& path) {
     auto database = take(glifistore::Database::open(path, glifistore::DatabaseOptions{1}));
     const auto selected = take(database.query("SELECT id, payload, tick FROM samples"));
@@ -1522,6 +1571,7 @@ void verify_sql_budget(const std::filesystem::path& path) {
     }
 }
 
+/// Checks SQL witness advances one generation without changing encoded payload length.
 void sql_write_budget(const Scratch& scratch) {
     current_case = "SQL write budget 128 rows / 4 MiB text";
     const auto path = scratch.path("sql-budget");
@@ -1563,6 +1613,7 @@ void sql_write_budget(const Scratch& scratch) {
     remove_pair(path);
 }
 
+/// Checks both snapshot roots store the exact portable CRC32C of the logical bytes.
 void parallel_snapshot_preparation(const Scratch& scratch) {
     using glifistore::Database;
     using glifistore::DatabaseOptions;
@@ -1894,6 +1945,7 @@ void parallel_snapshot_preparation(const Scratch& scratch) {
     remove_pair(parallel_path);
 }
 
+/// Checks that preflight generation rejection leaves snapshot healthy without VFS mutation.
 void run_cut_campaigns(const std::filesystem::path& executable, const Scratch& scratch,
                        CampaignPartition partition) {
     Counters counts;
@@ -1924,6 +1976,7 @@ void run_cut_campaigns(const std::filesystem::path& executable, const Scratch& s
               << "; native process interruption only, not physical power loss\n";
 }
 
+/// Runs the selected durability, malformed-input and work-bound fault cases.
 void run_fault_witnesses(const std::filesystem::path& executable, const Scratch& scratch) {
     fixed_width_point_recovery(scratch);
     point_batch_recovery(scratch);
@@ -1940,6 +1993,7 @@ void run_fault_witnesses(const std::filesystem::path& executable, const Scratch&
     parallel_snapshot_preparation(scratch);
 }
 
+/// Runs the selected child commit or recovery path with the scripted process cut.
 int child_main(int argc, char** argv) {
     require(argc == 8, "child argument count");
     Trace trace;
@@ -1965,6 +2019,7 @@ int child_main(int argc, char** argv) {
 
 } // namespace
 
+/// Runs deterministic storage fault cuts and compares durable and reopened states.
 int main(int argc, char** argv) {
     try {
         if (argc > 1 && std::string_view(argv[1]) == "--child") {

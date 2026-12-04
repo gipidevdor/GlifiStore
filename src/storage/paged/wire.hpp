@@ -43,6 +43,7 @@ struct PageRef {
 
     [[nodiscard]] bool operator==(const PageRef&) const = default;
 
+    /// Recognize the canonical null reference only when both coordinates are zero.
     [[nodiscard]] constexpr bool is_null() const noexcept {
         return id == 0 && birth == 0;
     }

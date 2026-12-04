@@ -28,15 +28,18 @@ static_assert(kMaxPrimaryKeyBytes == kMaxRowValueTextBytes);
 static_assert(kMaxPrimaryKeyBytes <= kMaxOverflowBytes);
 static_assert(kMaxRowValueColumns <= kExternalSlot);
 
+/// Read a fixed-width field from admitted index bytes.
 template <core::UnsignedInteger T> T get(std::span<const std::byte> bytes, std::size_t offset) noexcept {
     return core::read_le<T>(bytes.subspan(offset).first<sizeof(T)>());
 }
 
+/// Write a fixed-width field into a checked index slot.
 template <core::UnsignedInteger T>
 void put(std::span<std::byte> bytes, std::size_t offset, T value) noexcept {
     core::write_le<T>(bytes.subspan(offset).first<sizeof(T)>(), value);
 }
 
+/// Map each admitted SQL type to its stable primary-key wire tag.
 std::uint8_t type_tag(SqlType type) noexcept {
     switch (type) {
     case SqlType::bigint:
@@ -67,34 +70,40 @@ std::uint8_t type_tag(SqlType type) noexcept {
     return 0;
 }
 
+/// Require a named table, schema, supported scalar and bounded key column.
 bool valid_binding(PrimaryIndexBinding binding) noexcept {
     return binding.table_id != 0 && binding.schema_version != 0 && type_tag(binding.key_type) != 0 &&
            binding.key_column < kMaxRowValueColumns;
 }
 
+/// Forbid child self-links and births newer than their parent.
 bool valid_child(PageRef parent, PageRef child) noexcept {
     return child.id > 0 && child.id <= kMaxPageId && child.id != parent.id && child.birth > 0 &&
            child.birth <= parent.birth;
 }
 
+/// Admit overflow only for long TEXT with a qualified owning row and index.
 bool valid_external(PrimaryIndexExternalKey key, SqlType type) noexcept {
     return type == SqlType::text && key.logical_size > kMaxInlinePrimaryKeyBytes &&
            key.logical_size <= kMaxPrimaryKeyBytes && key.owner.row_id != 0 && key.owner.index.id != 0 &&
            key.owner.index.id <= kMaxPageId && key.owner.index.birth != 0;
 }
 
+/// Bind the overflow witness to its leaf row or disjoint branch child.
 bool valid_external_slot(PrimaryIndexExternalKey key, SqlType type, PageRef ref,
                          std::optional<std::uint64_t> row, std::optional<PageRef> child) noexcept {
     return valid_external(key, type) && valid_child(ref, key.owner.index) &&
            (!row || key.owner.row_id == *row) && (!child || key.owner.index.id != child->id);
 }
 
+/// Decode the logical extent and the qualified row-owned overflow index.
 PrimaryIndexExternalKey get_external(std::span<const std::byte> bytes, std::size_t offset) noexcept {
     return {get<std::uint32_t>(bytes, offset),
             {get<std::uint64_t>(bytes, offset + 4),
              {get<std::uint64_t>(bytes, offset + 12), get<std::uint64_t>(bytes, offset + 20)}}};
 }
 
+/// Write the overflow extent, owning row and qualified index reference.
 void put_external(std::span<std::byte> bytes, PrimaryIndexExternalKey key) noexcept {
     put(bytes, 0, key.logical_size);
     put(bytes, 4, key.owner.row_id);
@@ -102,10 +111,12 @@ void put_external(std::span<std::byte> bytes, PrimaryIndexExternalKey key) noexc
     put(bytes, 20, key.owner.index.birth);
 }
 
+/// Derive the exact overflow owner tuple from the key and schema binding.
 OverflowOwner overflow_owner(PrimaryIndexExternalKey key, PrimaryIndexBinding binding) noexcept {
     return {binding.table_id, key.owner.row_id, binding.key_column, key.logical_size};
 }
 
+/// Read the overflow index and verify its owner before lending a view.
 Result<OverflowIndexView> open_overflow(PrimaryIndexExternalKey key, Identity identity,
                                         PrimaryIndexBinding binding, PageImage& scratch,
                                         const PrimaryIndexPageReader& reader) {
@@ -115,6 +126,7 @@ Result<OverflowIndexView> open_overflow(PrimaryIndexExternalKey key, Identity id
     return OverflowIndexView::open(scratch, key.owner.index, identity, overflow_owner(key, binding));
 }
 
+/// Borrow the encoded TEXT bytes as a length-delimited view.
 std::string_view text_view(std::span<const std::byte> key) noexcept {
     if (key.empty()) {
         return {};
@@ -127,16 +139,19 @@ struct DecimalKey {
     std::uint8_t scale;
 };
 
+/// Recover the signed coefficient and scale from the canonical key bytes.
 DecimalKey decimal_key_parts(std::span<const std::byte> bytes) noexcept {
     return {std::bit_cast<std::int64_t>(get<std::uint64_t>(bytes, 0)), get<std::uint8_t>(bytes, 8)};
 }
 
+/// Construct the decimal from parts whose range was already checked.
 Decimal decimal_key(std::span<const std::byte> bytes) noexcept {
     const auto [coefficient, scale] = decimal_key_parts(bytes);
     // Both size and scalar range were checked before the key reaches comparison or decode.
     return *Decimal::from_parts(coefficient, scale);
 }
 
+/// Validate canonical scalar domains, widths and normalized zero or scale.
 bool valid_key_bytes(SqlType type, std::span<const std::byte> bytes) noexcept {
     switch (type) {
     case SqlType::bigint:
@@ -176,6 +191,7 @@ bool valid_key_bytes(SqlType type, std::span<const std::byte> bytes) noexcept {
     return false;
 }
 
+/// Order finite doubles after the probe has normalized signed zero.
 std::strong_ordering real_order(double left, double right) noexcept {
     if (left < right) {
         return std::strong_ordering::less;
@@ -191,6 +207,7 @@ std::strong_ordering real_order(double left, double right) noexcept {
 [[nodiscard]] std::strong_ordering compare_keys(SqlType type, std::span<const std::byte> left,
                                                 std::span<const std::byte> right) noexcept;
 
+/// Validate typed entries and encode the packed key directory for the chosen level.
 template <typename Entry>
 Result<PageImage> encode_node(PageRef ref, Identity identity, PrimaryIndexBinding binding,
                               std::uint8_t height, std::span<const Entry> entries) {
@@ -285,6 +302,7 @@ Result<PageImage> encode_node(PageRef ref, Identity identity, PrimaryIndexBindin
 
 } // namespace
 
+/// Check the key type and value before counting its encoded extent.
 Result<std::size_t> primary_key_size(SqlType type, const Value& value) {
     switch (type) {
     case SqlType::bigint:
@@ -338,6 +356,7 @@ Result<std::size_t> primary_key_size(SqlType type, const Value& value) {
     return std::unexpected(Error{ErrorCode::invalid_argument, "invalid paged primary key type or value"});
 }
 
+/// Validate wire bytes and return the corresponding owning typed key.
 Result<Value> decode_primary_key(SqlType type, std::span<const std::byte> bytes) {
     if (!valid_key_bytes(type, bytes)) {
         return std::unexpected(Error{ErrorCode::corruption, "invalid encoded paged primary key"});
@@ -369,6 +388,7 @@ Result<Value> decode_primary_key(SqlType type, std::span<const std::byte> bytes)
     std::unreachable();
 }
 
+/// Charge either the inline key bytes or the fixed overflow witness.
 Result<std::size_t> primary_index_key_extent(SqlType type, const Value& value) {
     auto size = primary_key_size(type, value);
     if (!size) {
@@ -377,6 +397,7 @@ Result<std::size_t> primary_index_key_extent(SqlType type, const Value& value) {
     return *size > kMaxInlinePrimaryKeyBytes ? kPrimaryIndexOverflowKeyBytes : *size;
 }
 
+/// Normalize both admitted probes and compare their typed key bytes.
 Result<std::strong_ordering> compare_primary_keys(SqlType type, const Value& left, const Value& right) {
     std::array<std::byte, kFixedKeyBytes> left_scratch;
     const auto left_bytes = encode_probe(type, left, left_scratch);
@@ -393,6 +414,7 @@ Result<std::strong_ordering> compare_primary_keys(SqlType type, const Value& lef
 
 namespace {
 
+/// Borrow TEXT bytes and encode fixed scalars into caller scratch with canonical normalization.
 Result<std::span<const std::byte>> encode_probe(SqlType type, const Value& value,
                                                 std::span<std::byte, kFixedKeyBytes> scratch) {
     const auto size = primary_key_size(type, value);
@@ -444,6 +466,7 @@ Result<std::span<const std::byte>> encode_probe(SqlType type, const Value& value
     return scratch.first(*size);
 }
 
+/// Compare canonical keys through their signed, numeric or byte ordering.
 std::strong_ordering compare_keys(SqlType type, std::span<const std::byte> left,
                                   std::span<const std::byte> right) noexcept {
     switch (type) {
@@ -474,6 +497,7 @@ std::strong_ordering compare_keys(SqlType type, std::span<const std::byte> left,
     std::unreachable();
 }
 
+/// Validate inline bytes or the external key witness while keeping the modes disjoint.
 bool valid_key_view(PrimaryIndexKeyView key, SqlType type) noexcept {
     if (key.external) {
         return key.inline_bytes.empty() && valid_external(*key.external, type);
@@ -483,6 +507,7 @@ bool valid_key_view(PrimaryIndexKeyView key, SqlType type) noexcept {
 
 class TextKeyReader {
   public:
+    /// Retain the key and snapshot reader, loading overflow pages only when needed.
     TextKeyReader(PrimaryIndexKeyView key, Identity identity, PrimaryIndexBinding binding,
                   const PrimaryIndexPageReader& reader) noexcept
         : key_(key), identity_(identity), binding_(binding), reader_(reader) {}
@@ -490,10 +515,12 @@ class TextKeyReader {
     TextKeyReader(const TextKeyReader&) = delete;
     TextKeyReader& operator=(const TextKeyReader&) = delete;
 
+    /// Report the logical length without fetching an external key.
     [[nodiscard]] std::size_t size() const noexcept {
         return key_.external ? key_.external->logical_size : key_.inline_bytes.size();
     }
 
+    /// Borrow inline bytes or open the overflow index and load the requested chunk.
     [[nodiscard]] Result<std::span<const std::byte>> part_at(std::size_t offset) {
         if (!key_.external) {
             return key_.inline_bytes.subspan(offset);
@@ -530,6 +557,7 @@ class TextKeyReader {
     std::optional<OverflowIndexView> index_;
 };
 
+/// Compare admitted TEXT fragments incrementally, breaking equal prefixes by logical length.
 Result<std::strong_ordering> compare_external(PrimaryIndexKeyView left, PrimaryIndexKeyView right,
                                               Identity identity, PrimaryIndexBinding binding,
                                               const PrimaryIndexPageReader& reader) {
@@ -564,6 +592,7 @@ Result<std::strong_ordering> compare_external(PrimaryIndexKeyView left, PrimaryI
 
 } // namespace
 
+/// Materialize a checked key into bounded owning storage for the caller.
 Result<Value> read_primary_index_key(PrimaryIndexKeyView key, Identity identity, PrimaryIndexBinding binding,
                                      const PrimaryIndexPageReader& reader) try {
     if (!valid_binding(binding) || !valid_key_view(key, binding.key_type)) {
@@ -591,6 +620,7 @@ Result<Value> read_primary_index_key(PrimaryIndexKeyView key, Identity identity,
     return std::unexpected(Error{ErrorCode::limit, "cannot allocate paged primary index key"});
 }
 
+/// Admit both key shapes and choose inline comparison or streamed overflow.
 Result<std::strong_ordering> compare_primary_index_keys(PrimaryIndexKeyView left, PrimaryIndexKeyView right,
                                                         Identity identity, PrimaryIndexBinding binding,
                                                         const PrimaryIndexPageReader& reader) {
@@ -604,6 +634,7 @@ Result<std::strong_ordering> compare_primary_index_keys(PrimaryIndexKeyView left
     return compare_external(left, right, identity, binding, reader);
 }
 
+/// Verify index identity, ownership, packing and key order before exposing slots.
 Result<PrimaryIndexView> PrimaryIndexView::open(std::span<const std::byte> page, PageRef ref,
                                                 Identity identity, PrimaryIndexBinding binding,
                                                 const PrimaryIndexPageReader& reader) {
@@ -688,11 +719,13 @@ Result<PrimaryIndexView> PrimaryIndexView::open(std::span<const std::byte> page,
     return view;
 }
 
+/// Borrow the fixed directory cell at an admitted position.
 std::size_t PrimaryIndexView::slot(std::size_t ordinal) const noexcept {
     const auto slot_bytes = height_ == 0 ? kPrimaryIndexLeafSlotBytes : kPrimaryIndexBranchSlotBytes;
     return kPrimaryIndexHeaderBytes + ordinal * slot_bytes;
 }
 
+/// Return an inline span or a qualified external key witness.
 PrimaryIndexKeyView PrimaryIndexView::key(std::size_t ordinal) const noexcept {
     const auto offset = slot(ordinal);
     const auto key_offset = get<std::uint16_t>(body_, offset);
@@ -703,6 +736,7 @@ PrimaryIndexKeyView PrimaryIndexView::key(std::size_t ordinal) const noexcept {
     return {body_.subspan(key_offset, length)};
 }
 
+/// Read the row identifier only for an admitted leaf slot.
 std::optional<std::uint64_t> PrimaryIndexView::row_id(std::size_t ordinal) const noexcept {
     if (height_ != 0 || ordinal >= count_) {
         return std::nullopt;
@@ -710,6 +744,7 @@ std::optional<std::uint64_t> PrimaryIndexView::row_id(std::size_t ordinal) const
     return get<std::uint64_t>(body_, slot(ordinal) + 4);
 }
 
+/// Read the qualified child reference only from a branch slot.
 std::optional<PageRef> PrimaryIndexView::child(std::size_t ordinal) const noexcept {
     if (height_ == 0 || ordinal >= count_) {
         return std::nullopt;
@@ -718,6 +753,7 @@ std::optional<PageRef> PrimaryIndexView::child(std::size_t ordinal) const noexce
     return PageRef{get<std::uint64_t>(body_, offset + 4), get<std::uint64_t>(body_, offset + 12)};
 }
 
+/// Binary-search typed keys and distinguish exact leaf matches from branch routing.
 Result<std::optional<std::size_t>> PrimaryIndexView::locate(std::span<const std::byte> probe,
                                                             const PrimaryIndexPageReader& reader) const {
     if (!valid_key_bytes(binding_.key_type, probe)) {
@@ -764,6 +800,7 @@ Result<std::optional<std::size_t>> PrimaryIndexView::locate(std::span<const std:
 
 namespace {
 
+/// Copy inline fence bytes that would otherwise expire after the next page read.
 PrimaryIndexKeyView retain_key(PrimaryIndexKeyView key, std::span<std::byte> scratch) noexcept {
     if (!key.external) {
         std::ranges::copy(key.inline_bytes, scratch.begin());
@@ -772,6 +809,7 @@ PrimaryIndexKeyView retain_key(PrimaryIndexKeyView key, std::span<std::byte> scr
     return key;
 }
 
+/// Check the child minimum and last key against its inherited fences.
 Result<bool> matches_edge(const PrimaryIndexView& node, Identity identity, PrimaryIndexBinding binding,
                           const std::optional<PrimaryIndexKeyView>& lower,
                           const std::optional<PrimaryIndexKeyView>& upper,
@@ -797,6 +835,7 @@ Result<bool> matches_edge(const PrimaryIndexView& node, Identity identity, Prima
 
 } // namespace
 
+/// Follow checked branch links and heights, returning the exact leaf match if present.
 Result<std::optional<std::uint64_t>> primary_index_detail::lookup(PageRef root, Identity identity,
                                                                   PrimaryIndexBinding binding,
                                                                   const Value& key,
@@ -859,11 +898,13 @@ Result<std::optional<std::uint64_t>> primary_index_detail::lookup(PageRef root, 
     return std::unexpected(Error{ErrorCode::corruption, "paged primary index height exceeded"});
 }
 
+/// Encode sorted typed entries at leaf height with row references.
 Result<PageImage> encode_primary_index_leaf(PageRef ref, Identity identity, PrimaryIndexBinding binding,
                                             std::span<const PrimaryIndexEntry> entries) {
     return encode_node(ref, identity, binding, 0, entries);
 }
 
+/// Encode branch minima and qualified child links at the supplied height.
 Result<PageImage> encode_primary_index_branch(PageRef ref, Identity identity, PrimaryIndexBinding binding,
                                               std::uint8_t height,
                                               std::span<const PrimaryIndexChild> children) {

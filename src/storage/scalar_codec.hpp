@@ -11,6 +11,7 @@
 
 namespace glifistore::storage::detail {
 
+/// Enforce the valid persisted attribute domain for the declared scalar type.
 constexpr bool valid_column_attribute(const Column& column) noexcept {
     if (!glifistore::detail::valid_temporal_column_modifiers(column)) {
         return false;
@@ -36,6 +37,7 @@ constexpr bool valid_column_attribute(const Column& column) noexcept {
     return false;
 }
 
+/// Pack only the declared length, decimal precision or temporal modifiers into the wire field.
 constexpr std::uint32_t encoded_column_attribute(const Column& column) noexcept {
     const auto fraction =
         column.fractional_seconds_precision == glifistore::detail::kMaximumFractionalSecondsPrecision
@@ -58,6 +60,7 @@ constexpr std::uint32_t encoded_column_attribute(const Column& column) noexcept 
     return column.max_length;
 }
 
+/// Decode default fractional precision from zero and shift explicit values back one.
 constexpr std::uint8_t decoded_fractional_precision(std::uint32_t code) noexcept {
     return code == 0 ? glifistore::detail::kMaximumFractionalSecondsPrecision
                      : static_cast<std::uint8_t>(code - 1);
@@ -106,6 +109,7 @@ constexpr bool decode_column_attribute(Column& column, std::uint32_t attribute) 
     return true;
 }
 
+/// Check that a decimal fits the column's declared precision and scale.
 inline bool decimal_matches_column(const Decimal& value, const Column& column) noexcept {
     return value.fits(column.decimal_precision, column.decimal_scale);
 }
@@ -147,11 +151,13 @@ inline std::int64_t coordinate_value(SqlType type, const Value& value) noexcept 
         type, [&value]<typename Scalar> noexcept { return std::get<Scalar>(value).coordinate(); });
 }
 
+/// Dispatch the signed coordinate to the scalar type's exact range predicate.
 inline bool valid_coordinate_value(SqlType type, std::int64_t coordinate) noexcept {
     return with_coordinate_type(
         type, [coordinate]<typename Scalar> noexcept { return Scalar::valid_coordinate(coordinate); });
 }
 
+/// Construct the checked scalar and translate invalid coordinates to corruption.
 template <typename Scalar>
     requires requires(std::int64_t coordinate) { Scalar::from_coordinate(coordinate); }
 [[nodiscard]] Result<Value> decode_coordinate_value(std::int64_t coordinate) {
@@ -162,6 +168,7 @@ template <typename Scalar>
     return Value{*value};
 }
 
+/// Dispatch the wire coordinate through its admitted time or interval type.
 [[nodiscard]] inline Result<Value> decode_coordinate_value(SqlType type, std::int64_t coordinate) {
     return with_coordinate_type(
         type, [coordinate]<typename Scalar> { return decode_coordinate_value<Scalar>(coordinate); });

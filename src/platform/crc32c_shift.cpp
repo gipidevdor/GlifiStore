@@ -25,6 +25,7 @@ constexpr auto kRemainderBits = std::numeric_limits<std::uint32_t>::digits;
 
 #if defined(GLIFISTORE_NATIVE_CRC32C_SHIFT)
 
+/// Repeatedly square and reduce the polynomial factor for each zero-byte power.
 consteval auto make_crc_shift_factors() {
     // Index i holds the factor for advancing by 2^(i + 3) zero bytes.
     std::array<std::uint32_t, kCountBits - 3> factors{};
@@ -51,6 +52,7 @@ constexpr auto kCrcShiftFactors = make_crc_shift_factors();
 
 using CrcTransform = std::array<std::uint32_t, kRemainderBits>;
 
+/// XOR the transform columns selected by the remainder's set bits.
 constexpr std::uint32_t apply_crc_transform(const CrcTransform& transform, std::uint32_t state) noexcept {
     std::uint32_t result = 0;
     while (state != 0) {
@@ -60,6 +62,7 @@ constexpr std::uint32_t apply_crc_transform(const CrcTransform& transform, std::
     return result;
 }
 
+/// Square the one-byte linear transform to precompute successive powers.
 consteval auto make_crc_transforms() {
     std::array<CrcTransform, kCountBits> powers{};
     for (std::size_t bit = 0; bit < powers.front().size(); ++bit) {
@@ -80,6 +83,7 @@ constexpr auto kCrcTransforms = make_crc_transforms();
 
 } // namespace
 
+/// Advance the raw remainder by decomposing the zero extent into powers of two.
 std::uint32_t storage_crc32c_advance_zeroes(std::uint32_t state, std::size_t count) noexcept {
 #if defined(GLIFISTORE_NATIVE_CRC32C_SHIFT)
     if ((count & 1U) != 0) {

@@ -38,6 +38,7 @@ if(EXISTS "${WORK_DIR}")
 endif()
 file(MAKE_DIRECTORY "${WORK_DIR}")
 
+# Runs an install smoke step and retains its workspace if the command fails.
 function(run_step NAME)
     message(STATUS "${NAME}")
     execute_process(COMMAND ${ARGN} RESULT_VARIABLE STATUS)

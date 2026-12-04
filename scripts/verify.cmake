@@ -30,6 +30,7 @@ if(IS_SYMLINK "${LOG_DIR}")
 endif()
 file(MAKE_DIRECTORY "${LOG_DIR}")
 
+# Records the invocation and runs one verification step with a bounded timeout.
 function(run_step name seconds)
     set(log "${LOG_DIR}/${PROFILE}-${name}.log")
     message(STATUS "${PROFILE}: ${name} (log: ${log})")

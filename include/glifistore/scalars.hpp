@@ -61,6 +61,7 @@ class Decimal {
     [[nodiscard]] bool operator==(const Decimal& other) const noexcept;
 
   private:
+    /// Store a coefficient and scale admitted by the scalar factory.
     Decimal(std::int64_t coefficient, std::uint8_t scale);
     std::int64_t coefficient_ = 0;
     std::uint8_t scale_ = 0;
@@ -91,6 +92,7 @@ class Date {
     auto operator<=>(const Date&) const = default;
 
   private:
+    /// Store an admitted Gregorian day coordinate.
     explicit Date(std::int32_t days_since_epoch);
     std::int32_t days_since_epoch_ = 0;
 };
@@ -121,6 +123,7 @@ class Timestamp {
     auto operator<=>(const Timestamp&) const = default;
 
   private:
+    /// Store an admitted civil epoch coordinate at microsecond resolution.
     explicit Timestamp(std::int64_t microseconds_since_epoch);
     std::int64_t microseconds_since_epoch_ = 0;
 };
@@ -154,6 +157,7 @@ class Time {
     auto operator<=>(const Time&) const = default;
 
   private:
+    /// Store an admitted coordinate inside one civil day.
     explicit Time(std::int64_t microseconds) : microseconds_(microseconds) {}
 
     std::int64_t microseconds_ = 0;
@@ -189,6 +193,7 @@ class TimeWithZone {
     auto operator<=>(const TimeWithZone&) const = default;
 
   private:
+    /// Store a clock coordinate normalized to one UTC day.
     explicit TimeWithZone(std::int64_t utc_microseconds) : utc_microseconds_(utc_microseconds) {}
 
     std::int64_t utc_microseconds_ = 0;
@@ -224,6 +229,7 @@ class TimestampWithZone {
     auto operator<=>(const TimestampWithZone&) const = default;
 
   private:
+    /// Store the checked timestamp after offset normalization.
     explicit TimestampWithZone(std::int64_t utc_microseconds) : utc_microseconds_(utc_microseconds) {}
 
     std::int64_t utc_microseconds_ = 0;
@@ -252,6 +258,7 @@ class YearMonthInterval {
     auto operator<=>(const YearMonthInterval&) const = default;
 
   private:
+    /// Store the admitted signed month coordinate.
     explicit YearMonthInterval(std::int64_t months) : months_(months) {}
 
     std::int64_t months_ = 0;
@@ -280,6 +287,7 @@ class DayTimeInterval {
     auto operator<=>(const DayTimeInterval&) const = default;
 
   private:
+    /// Store the admitted signed microsecond coordinate.
     explicit DayTimeInterval(std::int64_t microseconds) : microseconds_(microseconds) {}
 
     std::int64_t microseconds_ = 0;
@@ -288,6 +296,7 @@ class DayTimeInterval {
 namespace detail {
 
 struct ScalarCoordinateHash {
+    /// Hash the same integer coordinate used for equality.
     template <typename T>
         requires requires(const T& value) {
             { value.coordinate() } noexcept;
@@ -302,6 +311,7 @@ struct ScalarCoordinateHash {
 } // namespace glifistore
 
 template <> struct std::hash<glifistore::Decimal> {
+    /// Remove fractional trailing zeros so equal decimal values hash alike.
     std::size_t operator()(const glifistore::Decimal& value) const noexcept {
         auto coefficient = value.coefficient();
         auto scale = value.scale();
@@ -314,12 +324,14 @@ template <> struct std::hash<glifistore::Decimal> {
 };
 
 template <> struct std::hash<glifistore::Date> {
+    /// Hash the signed epoch day that determines DATE equality.
     std::size_t operator()(const glifistore::Date& value) const noexcept {
         return std::hash<std::int32_t>{}(value.days_since_epoch());
     }
 };
 
 template <> struct std::hash<glifistore::Timestamp> {
+    /// Hash the epoch microseconds that determine timestamp equality.
     std::size_t operator()(const glifistore::Timestamp& value) const noexcept {
         return std::hash<std::int64_t>{}(value.microseconds_since_epoch());
     }

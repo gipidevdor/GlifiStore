@@ -40,6 +40,7 @@ endif()
 set(COMPILER_MAJOR "${CMAKE_MATCH_1}")
 get_filename_component(COMPILER_DIRECTORY "${SOURCE_CMAKE_CXX_COMPILER}" DIRECTORY)
 
+# Locates the LLVM tool and requires its major version to match the compiler.
 function(resolve_llvm_tool VARIABLE NAME)
     if(DEFINED ${VARIABLE} AND NOT "${${VARIABLE}}" STREQUAL "")
         set(TOOL "${${VARIABLE}}")

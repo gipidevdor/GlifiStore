@@ -34,6 +34,7 @@ using glifistore::storage::detail::BranchSeparator;
 using glifistore::storage::detail::IndexBranchView;
 using glifistore::storage::detail::IndexLeafView;
 
+/// Moves a successful result out or throws with its diagnostic.
 template <typename T> T take(Result<T> result) {
     if (!result) {
         throw std::runtime_error(result.error().message);
@@ -41,12 +42,14 @@ template <typename T> T take(Result<T> result) {
     return std::move(*result);
 }
 
+/// Throws with the diagnostic from a failed storage operation.
 void check(Result<void> result) {
     if (!result) {
         throw std::runtime_error(result.error().message);
     }
 }
 
+/// Throws when the observed storage bytes differ from the expected fixture.
 void require(bool verified) {
     if (!verified) {
         throw std::runtime_error("storage byte-check fixture differs from expected result");
@@ -56,6 +59,7 @@ void require(bool verified) {
 struct Scratch {
     std::filesystem::path path;
 
+    /// Reserves exclusive ownership of a scratch directory beneath the supplied parent.
     explicit Scratch(const std::filesystem::path& parent)
         : path(parent / ("storage-byte-checks-" + std::to_string(Clock::now().time_since_epoch().count()))) {
         if (!std::filesystem::create_directory(path)) {
@@ -66,12 +70,14 @@ struct Scratch {
     Scratch(const Scratch&) = delete;
     Scratch& operator=(const Scratch&) = delete;
 
+    /// Retires the owned scratch directory at scope exit.
     ~Scratch() {
         std::error_code ignored;
         std::filesystem::remove_all(path, ignored);
     }
 };
 
+/// Warms the operation and measures repeated calls with a monotonic clock.
 template <std::invocable Operation>
 void measure(std::string_view scenario, std::size_t extent, std::size_t iterations, Operation operation) {
     operation();
@@ -83,6 +89,7 @@ void measure(std::string_view scenario, std::size_t extent, std::size_t iteratio
     std::cout << scenario << ',' << extent << ',' << iterations << ',' << elapsed.count() << '\n';
 }
 
+/// Times page reads across sizes and checks the retained sparse file on reopen.
 void pager(const Scratch& scratch) {
     constexpr std::uint64_t kCapacity = 65536;
     for (const std::uint32_t page_bytes : {4096U, 16384U, 32768U}) {
@@ -108,6 +115,7 @@ void pager(const Scratch& scratch) {
     }
 }
 
+/// Times snapshot reopen and checks the generation and exact payload.
 void snapshot(const Scratch& scratch) {
     const auto path = scratch.path / "snapshot.gsdb";
     const std::array payload{std::byte{1}, std::byte{5}, std::byte{129}};
@@ -121,6 +129,7 @@ void snapshot(const Scratch& scratch) {
     });
 }
 
+/// Times leaf and branch validation with known key and child locations.
 void index_pages() {
     using namespace glifistore::storage::detail;
     const std::array key{std::byte{7}};
@@ -150,6 +159,7 @@ struct WalCrcFixture {
     std::vector<std::byte> frames;
     std::array<std::uint32_t, kHeaderVariants> expected{};
 
+    /// Builds seeded WAL frames and portable checksum witnesses for each header.
     explicit WalCrcFixture(std::size_t frame_count) : frames(1 + frame_count * kWalFrameBytes) {
         std::uint64_t generator = 0x4753444243524333ULL;
         const auto fill = [&generator](std::span<std::byte> bytes) {
@@ -170,11 +180,13 @@ struct WalCrcFixture {
         }
     }
 
+    /// Borrows the intentionally unaligned frame extent.
     [[nodiscard]] std::span<const std::byte> content() const noexcept {
         return std::span{frames}.subspan(1);
     }
 };
 
+/// Times repeated frame checksums with a rotating header and exact reference CRC.
 template <typename Checksum>
 void measure_wal_crc(std::string_view route, const WalCrcFixture& fixture, std::size_t sample,
                      std::size_t iterations) {
@@ -191,6 +203,7 @@ void measure_wal_crc(std::string_view route, const WalCrcFixture& fixture, std::
             });
 }
 
+/// Alternates portable and selected checksum routes across frame counts.
 void wal_crc() {
     using glifistore::core::Crc32c;
     using glifistore::storage::detail::StorageCrc32c;
@@ -213,6 +226,7 @@ void wal_crc() {
 
 } // namespace
 
+/// Dispatches the WAL checksum or checked page and snapshot measurements.
 int main(int argc, char* argv[]) {
     try {
         if (argc == 2 && std::string_view{argv[1]} == "--wal-crc") {

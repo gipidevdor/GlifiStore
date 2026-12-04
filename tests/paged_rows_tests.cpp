@@ -37,12 +37,14 @@ constexpr std::array kChildren{paged::RowDirectoryChild{5, kLeft}, paged::RowDir
 constexpr std::array kLeftEntries{paged::RowDirectoryEntry{5, 2, paged::RowRecordLocation{kRows, 1}},
                                   paged::RowDirectoryEntry{9, 4, paged::RowRecordLocation{kRows, 2}}};
 
+/// Raises the test diagnostic when the checked invariant fails.
 void require(bool condition, std::string_view message) {
     if (!condition) {
         throw std::runtime_error(std::string(message));
     }
 }
 
+/// Unwraps a successful result and preserves the engine diagnostic on failure.
 template <typename T> T take(Result<T> result) {
     if (!result) {
         throw std::runtime_error(result.error().message);
@@ -50,6 +52,7 @@ template <typename T> T take(Result<T> result) {
     return std::move(*result);
 }
 
+/// Requires the checked error code so a different failure does not satisfy the witness.
 template <typename T> void rejects(const Result<T>& result, ErrorCode code, std::string_view message) {
     require(!result && result.error().code == code, message);
 }
@@ -63,10 +66,12 @@ template <typename T> void write(std::span<std::byte> bytes, std::size_t offset,
     }
 }
 
+/// Writes the format tag at the start of the independent page image.
 void tag(std::span<std::byte> bytes, std::string_view value) {
     std::ranges::copy(std::as_bytes(std::span(value)), bytes.begin());
 }
 
+/// Checks row slots have independent canonical bytes.
 void row_pages() {
     std::array<std::byte, 69> body{};
     tag(body, "GVR3");
@@ -120,6 +125,7 @@ void row_pages() {
             "valid envelope with overlapping row slots rejects");
 }
 
+/// Checks that each location variant has independent canonical bytes.
 void directory_pages() {
     const std::array entries{kLeftEntries[0], paged::RowDirectoryEntry{9, 3, paged::RowTombstone{}},
                              paged::RowDirectoryEntry{20, 6, paged::SegmentRowLocation{317, 0}}};
@@ -183,6 +189,7 @@ void directory_pages() {
             "leaf entry count cannot exceed page capacity");
 }
 
+/// Checks exact lookup reads only its route.
 void lookup_and_resolution() {
     const std::array end{paged::RowDirectoryEntry{50, 6, paged::RowTombstone{}}};
     auto left = take(paged::encode_row_directory_leaf(kLeft, kIdentity, kTable, kLeftEntries));
@@ -245,6 +252,7 @@ void lookup_and_resolution() {
 
 } // namespace
 
+/// Runs row-directory routing, version checks and slot decoding cases.
 int main() {
     try {
         row_pages();

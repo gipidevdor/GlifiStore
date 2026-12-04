@@ -56,11 +56,15 @@ enum class MetalBigintOrderPlacement { automatic, gpu_only };
 
 class MetalBigintOrder {
   public:
+    /// Transfer the owned sort pipelines and shared key buffer.
     MetalBigintOrder(MetalBigintOrder&&) noexcept;
     MetalBigintOrder& operator=(MetalBigintOrder&&) noexcept;
+    /// Release the native sort resources after synchronous work has ended.
     ~MetalBigintOrder();
 
+    /// Open with automatic selection between an ordered input and the GPU sort.
     [[nodiscard]] static Result<MetalBigintOrder> open();
+    /// Prepare reusable tile and merge pipelines for the requested placement.
     [[nodiscard]] static Result<MetalBigintOrder> open(MetalBigintOrderPlacement placement);
 
     // The caller maintains the two disjoint spans throughout the call and serializes use and movement.
@@ -68,6 +72,7 @@ class MetalBigintOrder {
                                                        std::span<std::uint32_t> ordinals);
 
   private:
+    /// Begin without native resources until the checked factory installs the context.
     MetalBigintOrder() noexcept;
     struct State;
     std::unique_ptr<State> state_;

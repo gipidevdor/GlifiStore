@@ -28,44 +28,53 @@ constexpr std::size_t kEntryOverhead = kSlotBytes + kCellHeaderBytes;
 
 static_assert(kMaxIndexPageBytes <= std::numeric_limits<std::uint16_t>::max());
 
+/// Decode an admitted fixed-width leaf field in little-endian order.
 template <core::UnsignedInteger T> [[nodiscard]] T number_at(IndexKey page, std::size_t offset) noexcept {
     return core::read_le<T>(page.subspan(offset).first<sizeof(T)>());
 }
 
+/// Encode a leaf field at the checked offset.
 template <core::UnsignedInteger T>
 void put_number(std::span<std::byte> page, std::size_t offset, T value) noexcept {
     core::write_le<T>(page.subspan(offset).first<sizeof(T)>(), value);
 }
 
+/// Narrow a bounded page coordinate to its canonical directory width.
 void put_offset(std::span<std::byte> page, std::size_t at, std::size_t offset) noexcept {
     assert(offset <= kMaxIndexPageBytes);
     put_number(page, at, static_cast<std::uint16_t>(offset));
 }
 
+/// Locate the end of the fixed-width slot prefix.
 [[nodiscard]] constexpr std::size_t directory_end(std::size_t slots) noexcept {
     return kIndexPageHeaderBytes + slots * kSlotBytes;
 }
 
+/// Read the packed entry offset from an admitted slot.
 [[nodiscard]] std::size_t cell_start(IndexKey page, std::size_t index) noexcept {
     return number_at<std::uint16_t>(page, directory_end(index));
 }
 
+/// Decode the record ID and borrow the key bytes behind its header.
 [[nodiscard]] IndexLeafEntry read_cell(IndexKey page, std::size_t start) noexcept {
     const auto length = number_at<std::uint16_t>(page, start);
     const auto record = number_at<std::uint64_t>(page, start + sizeof(length));
     return {page.subspan(start + kCellHeaderBytes, length), record};
 }
 
+/// Charge the packed cell header and key length.
 [[nodiscard]] std::size_t cell_bytes(IndexLeafEntry entry) noexcept {
     return kCellHeaderBytes + entry.key.size();
 }
 
+/// Write the key length and record ID before copying the admitted key bytes.
 void write_cell(std::span<std::byte> page, std::size_t start, IndexLeafEntry entry) noexcept {
     put_offset(page, start, entry.key.size());
     put_number(page, start + sizeof(std::uint16_t), entry.record_id);
     std::ranges::copy(entry.key, page.subspan(start + kCellHeaderBytes).begin());
 }
 
+/// Emit the leaf signature, directory extent and successor link.
 void write_header(std::span<std::byte> page, std::size_t count, std::size_t start, PageId next) noexcept {
     std::ranges::copy(kLeafTag, page.begin());
     put_offset(page, kCountOffset, count);
@@ -73,6 +82,7 @@ void write_header(std::span<std::byte> page, std::size_t count, std::size_t star
     put_number(page, kNextOffset, next);
 }
 
+/// Reject empty keys, zero record IDs, oversize keys and aliases before writes.
 [[nodiscard]] Result<void> admit_entry(IndexKey page, IndexLeafEntry entry) {
     if (entry.key.empty() || entry.record_id == 0 || index_page_spans_overlap(page, entry.key)) {
         return std::unexpected(Error{ErrorCode::invalid_argument, "invalid index leaf entry"});
@@ -83,6 +93,7 @@ void write_header(std::span<std::byte> page, std::size_t count, std::size_t star
     return {};
 }
 
+/// Require distinct equal-sized pages and a nonzero right sibling reference.
 [[nodiscard]] Result<void> admit_pair(IndexKey left, IndexKey right, PageId right_id) {
     if (!index_page_extent(left.size()) || left.size() != right.size() || right_id == 0 ||
         index_page_spans_overlap(left, right)) {
@@ -95,6 +106,7 @@ template <typename Access>
 concept LeafEntries = std::regular_invocable<const Access&, std::size_t> &&
                       std::same_as<std::invoke_result_t<const Access&, std::size_t>, IndexLeafEntry>;
 
+/// Scan feasible partitions and choose the least difference in packed bytes.
 template <LeafEntries Access>
 [[nodiscard]] std::optional<std::size_t> choose_cut(std::size_t count, std::size_t total,
                                                     std::size_t capacity, const Access& entry_at) noexcept {
@@ -115,6 +127,7 @@ template <LeafEntries Access>
     return best;
 }
 
+/// Write cells from the page end backward while preserving sorted slot order.
 template <LeafEntries Access>
 void write_entries(std::span<std::byte> page, std::size_t first, std::size_t last, PageId next,
                    const Access& entry_at) noexcept {
@@ -130,6 +143,7 @@ void write_entries(std::span<std::byte> page, std::size_t first, std::size_t las
     write_header(page, last - first, start, next);
 }
 
+/// Prepare both private leaf images before replacing bytes in either page.
 template <LeafEntries Access>
 void apply_pair(std::span<std::byte> left, std::span<std::byte> right, std::size_t count, std::size_t cut,
                 PageId left_next, PageId right_next, const Access& entry_at) noexcept {
@@ -145,6 +159,7 @@ void apply_pair(std::span<std::byte> left, std::span<std::byte> right, std::size
 
 } // namespace
 
+/// Check leaf geometry, key order and canonical packing before lending a view.
 Result<IndexLeafView> IndexLeafView::open(IndexKey page) {
     if (!index_page_extent(page.size())) {
         return std::unexpected(Error{ErrorCode::invalid_argument, "invalid index leaf page extent"});
@@ -186,20 +201,24 @@ Result<IndexLeafView> IndexLeafView::open(IndexKey page) {
     return IndexLeafView{page, count, start, number_at<PageId>(page, kNextOffset)};
 }
 
+/// Count occupied bytes on both sides of the canonical free gap.
 std::size_t IndexLeafView::used_bytes() const noexcept {
     return count_ * kSlotBytes + (page_.size() - start_);
 }
 
+/// Borrow the entry behind the selected admitted slot.
 IndexLeafEntry IndexLeafView::operator[](std::size_t index) const noexcept {
     assert(index < size());
     return read_cell(page_, cell_start(page_, index));
 }
 
+/// Binary-search the first key that is not less than the probe.
 std::size_t IndexLeafView::lower_bound(IndexKey key) const noexcept {
     return partition_ordinal(
         size(), [&](std::size_t ordinal) { return compare_index_keys((*this)[ordinal].key, key) < 0; });
 }
 
+/// Check equality at the lower bound before returning its record ID.
 std::optional<std::uint64_t> IndexLeafView::find(IndexKey key) const noexcept {
     const auto index = lower_bound(key);
     if (index == size()) {
@@ -213,6 +232,7 @@ std::optional<std::uint64_t> IndexLeafView::find(IndexKey key) const noexcept {
     return record;
 }
 
+/// Initialize a canonical empty leaf with the supplied sibling link.
 Result<void> initialize_index_leaf(std::span<std::byte> page, PageId next_page) {
     if (!index_page_extent(page.size())) {
         return std::unexpected(Error{ErrorCode::invalid_argument, "invalid index leaf page extent"});
@@ -222,6 +242,7 @@ Result<void> initialize_index_leaf(std::span<std::byte> page, PageId next_page) 
     return {};
 }
 
+/// Check uniqueness and capacity, then shift the packed region and directory.
 Result<void> insert_index_leaf(std::span<std::byte> page, IndexLeafEntry entry) {
     const auto view = IndexLeafView::open(page);
     if (!view) {
@@ -256,6 +277,7 @@ Result<void> insert_index_leaf(std::span<std::byte> page, IndexLeafEntry entry) 
     return {};
 }
 
+/// Remove a matching key and close its slot and payload gaps.
 Result<bool> erase_index_leaf(std::span<std::byte> page, IndexKey key) {
     const auto view = IndexLeafView::open(page);
     if (!view) {
@@ -285,6 +307,7 @@ Result<bool> erase_index_leaf(std::span<std::byte> page, IndexKey key) {
     return true;
 }
 
+/// Insert into the ordered stream and balance the resulting two leaf images.
 Result<void> insert_split_index_leaf(std::span<std::byte> left, std::span<std::byte> right, PageId right_id,
                                      IndexLeafEntry entry) {
     if (auto admitted = admit_pair(left, right, right_id); !admitted) {
@@ -321,6 +344,7 @@ Result<void> insert_split_index_leaf(std::span<std::byte> left, std::span<std::b
     return {};
 }
 
+/// Balance two adjacent sorted leaves while keeping the original rightmost link.
 Result<IndexLeafBalance> rebalance_index_leaves(std::span<std::byte> left, std::span<std::byte> right,
                                                 PageId right_id) {
     if (const auto admitted = admit_pair(left, right, right_id); !admitted) {

@@ -125,3 +125,47 @@ generations, same-table revision conflicts, disjoint commits, private key
 replacement and reopen. A paired native observation measures statement
 preparation and commit separately on the same variable-width fixture and
 verifies all rows after reopen.
+
+## Direct emission with a candidate extent
+
+Status [I] for the indexed emitter refinement.
+
+The ordinary indexed encoder can prepare an output vector with an admitted
+candidate extent and fill it by position. The candidate extent comes from the
+same optional byte hint used by the growing indexed encoder. It is an output
+budget and does not authorize skipping any catalog validation. The generic
+catalog and row-record encoders retain their growing storage.
+
+| State and guard | Action and successor |
+| --- | --- |
+| Known candidate extent of at least 64 KiB and at most the catalog cap | Allocate an owning initialized vector of that extent and start at position zero. |
+| Missing, short or over-cap hint | Run the ordinary checked encoder with its existing hint treatment. |
+| Field admitted by the existing canonical cap and fits the remaining output | Transfer the field at the current position and advance it by the same byte count as the growing writer. Use explicit little-endian writes and the same canonical cell tags. |
+| Field admitted by the canonical cap but exceeds the candidate extent, or valid traversal ends short | Discard the private vector and witnesses, then run one ordinary checked traversal of the original owner. |
+| Existing checked schema, byte or primary-key rejection | Return the ordinary checked failure at this visit. Release the private vector. |
+| Full traversal reaches the exact candidate end | Transfer the completed vector and install its checked catalog witnesses. |
+
+Output extent and position are separate. A position can advance only after
+checking both the logical catalog cap and the physical remaining span. Fixed
+width BIGINT tag and payload occupy a single admitted output interval. TEXT
+length, payload and checked diagnostics keep the existing encoding contract.
+The output never aliases any table values. Only an exact full traversal can
+return the prepared owner or refresh derived metadata. Retrying an insufficient
+hint starts with no speculative output or attached witnesses. A larger hint
+never appends its initialized suffix to the logical payload.
+
+For `B` committed payload bytes and `C` cells, the admitted route initializes
+`B` bytes once, emits `B` bytes and performs the existing checked traversal.
+It removes byte-wise vector append checks and extra initialization within the
+native BIGINT block writer where the same cells are overwritten. Retained
+bytes stay `O(B)`. For a mismatch with hint `H`, temporary initialization and
+partial emission are bounded by `O(H)` bytes, plus the first traversal's
+validation cost and one complete ordinary traversal. The candidate and
+ordinary destination allocations do not overlap. Membership validation,
+WAL bytes, checksum, root publication and recovery use the current contracts.
+
+Verify canonical bytes with exact, short, larger and undersized admitted
+hints, including malformed cells before and after the output boundary.
+Compare optimized Release codec duration with the actual prior encoder on
+ordered BIGINT/TEXT, native BIGINT and short payloads. The durable SQL control
+separately measures statement preparation, commit and exact reopen.

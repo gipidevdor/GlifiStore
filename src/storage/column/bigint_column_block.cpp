@@ -28,10 +28,12 @@ constexpr std::uint64_t kByteLaneOnes = 0x0101'0101'0101'0101;
 
 static_assert(kBigintColumnBlockRows <= std::numeric_limits<std::uint16_t>::max());
 
+/// Flip the sign bit to map signed order into unsigned rank order.
 constexpr std::uint64_t rank(std::int64_t value) noexcept {
     return static_cast<std::uint64_t>(value) ^ kSignBit;
 }
 
+/// Decode either half of the rank domain without an overflowing signed conversion.
 constexpr std::int64_t from_rank(std::uint64_t value) noexcept {
     if (value < kSignBit) {
         return std::numeric_limits<std::int64_t>::min() + static_cast<std::int64_t>(value);
@@ -39,22 +41,27 @@ constexpr std::int64_t from_rank(std::uint64_t value) noexcept {
     return static_cast<std::int64_t>(value - kSignBit);
 }
 
+/// Round a bit extent up to bytes without adding a potentially overflowing constant.
 constexpr std::size_t bytes_for_bits(std::size_t bits) noexcept {
     return bits / 8 + (bits % 8 != 0 ? 1U : 0U);
 }
 
+/// Require unused high bits in the last byte to be zero.
 bool has_zero_padding(std::span<const std::byte> bytes, std::size_t bits) noexcept {
     return bits % 8 == 0 || (std::to_integer<unsigned>(bytes.back()) >> (bits % 8)) == 0;
 }
 
+/// Treat an absent input bitmap as present and otherwise test its word bit.
 bool input_present(std::span<const std::uint64_t> validity, std::size_t row) noexcept {
     return validity.empty() || (validity[row / 64] & (std::uint64_t{1} << (row % 64))) != 0;
 }
 
+/// Test the serialized row bit or admit dense input when the bitmap is absent.
 bool block_present(std::span<const std::byte> validity, std::size_t row) noexcept {
     return validity.empty() || (std::to_integer<unsigned>(validity[row / 8]) & (1U << (row % 8))) != 0;
 }
 
+/// Read a full little-endian word or assemble only its available tail bytes.
 std::uint64_t read_word_prefix(std::span<const std::byte> bytes) noexcept {
     if (bytes.size() >= sizeof(std::uint64_t)) {
         return core::read_le<std::uint64_t>(bytes.first<sizeof(std::uint64_t)>());
@@ -66,6 +73,7 @@ std::uint64_t read_word_prefix(std::span<const std::byte> bytes) noexcept {
     return word;
 }
 
+/// Unpack one delta, handling the zero-bit, one-bit and ninth-byte cases.
 std::uint64_t read_delta(std::span<const std::byte> packed, std::size_t row, unsigned width) noexcept {
     if (width <= 1) {
         return width == 0 ? 0 : (std::to_integer<unsigned>(packed[row / 8]) >> (row % 8)) & 1U;
@@ -82,6 +90,7 @@ std::uint64_t read_delta(std::span<const std::byte> packed, std::size_t row, uns
     return value & (std::numeric_limits<std::uint64_t>::max() >> (64U - width));
 }
 
+/// Spread eight seven-bit deltas into byte lanes and combine the inclusive comparisons.
 std::uint64_t select_seven_bit_group(std::span<const std::byte, kSevenBitGroupBytes> bytes,
                                      std::uint64_t lower_lanes, std::uint64_t upper_lanes) noexcept {
     const auto low = core::read_le<std::uint32_t>(bytes.first<4>());
@@ -107,6 +116,7 @@ std::uint64_t select_seven_bit_group(std::span<const std::byte, kSevenBitGroupBy
     return (matches * compact_high_bits) >> 56;
 }
 
+/// Write one packed delta in chunks bounded by destination byte edges.
 void write_delta(std::span<std::byte> packed, std::size_t row, unsigned width, std::uint64_t value) noexcept {
     const auto start = row * width;
     for (unsigned consumed = 0; consumed < width;) {
@@ -119,6 +129,7 @@ void write_delta(std::span<std::byte> packed, std::size_t row, unsigned width, s
     }
 }
 
+/// Dispatch only supported byte-aligned deltas to a typed visitor.
 template <typename Visit>
     requires requires(Visit visit) {
         { visit.template operator()<std::uint8_t>() } noexcept;
@@ -145,6 +156,7 @@ bool visit_byte_delta_width(unsigned width, Visit visit) noexcept {
     }
 }
 
+/// Decode one little-endian slot from a byte-aligned delta block.
 template <core::UnsignedInteger T>
 T read_dense_delta(std::span<const std::byte> packed, std::size_t row) noexcept {
     return core::read_le<T>(packed.subspan(row * sizeof(T)).template first<sizeof(T)>());
@@ -156,6 +168,7 @@ struct DenseDeltaSummary {
     std::size_t overflow_row;
 };
 
+/// Count one bits by word and identify the first overflowing delta if needed.
 DenseDeltaSummary summarize_dense_bits(std::span<const std::byte> packed, std::size_t rows,
                                        std::uint64_t headroom) noexcept {
     std::size_t ones = 0;
@@ -169,6 +182,7 @@ DenseDeltaSummary summarize_dense_bits(std::span<const std::byte> packed, std::s
     return {ones < rows, static_cast<std::uint64_t>(ones != 0), rows};
 }
 
+/// Collect dense extrema, then locate the first overflowing row only when required.
 template <core::UnsignedInteger T>
 DenseDeltaSummary summarize_dense(std::span<const std::byte> packed, std::size_t rows,
                                   std::uint64_t headroom) noexcept {
@@ -191,6 +205,7 @@ DenseDeltaSummary summarize_dense(std::span<const std::byte> packed, std::size_t
 
 } // namespace
 
+/// Choose the minimum signed rank, pack deltas and emit the optional validity bitmap.
 Result<std::vector<std::byte>> encode_bigint_column_block(ColumnVector<const std::int64_t> input) {
     const auto rows = input.values.size();
     if (rows > kBigintColumnBlockRows) {
@@ -257,6 +272,7 @@ Result<std::vector<std::byte>> encode_bigint_column_block(ColumnVector<const std
     }
 }
 
+/// Keep the checked packed and validity spans borrowed from the caller.
 BigintColumnBlockView::BigintColumnBlockView(std::span<const std::byte> validity,
                                              std::span<const std::byte> deltas, std::size_t rows,
                                              unsigned width, std::uint64_t base,
@@ -264,6 +280,7 @@ BigintColumnBlockView::BigintColumnBlockView(std::span<const std::byte> validity
     : validity_(validity), deltas_(deltas), rows_(rows), width_(width), base_(base),
       greatest_delta_(greatest_delta) {}
 
+/// Validate geometry, padding and canonical range before admitting value access.
 Result<BigintColumnBlockView> BigintColumnBlockView::open(std::span<const std::byte> bytes) {
     if (bytes.size() < kHeaderBytes || bytes.size() > kBigintColumnBlockBytes ||
         !std::ranges::equal(kMagic, bytes.first(kMagic.size()))) {
@@ -353,10 +370,12 @@ Result<BigintColumnBlockView> BigintColumnBlockView::open(std::span<const std::b
     return BigintColumnBlockView{validity, deltas, rows, width, base, greatest_delta};
 }
 
+/// Expose the checked number of logical rows, including nulls.
 std::size_t BigintColumnBlockView::size() const noexcept {
     return rows_;
 }
 
+/// Check ordinal and validity, then reconstruct the signed value from its rank.
 Result<std::optional<std::int64_t>> BigintColumnBlockView::value_at(std::size_t row) const {
     if (row >= rows_) {
         return std::unexpected(Error{ErrorCode::invalid_argument, "BIGINT column row is outside the block"});
@@ -367,6 +386,7 @@ Result<std::optional<std::int64_t>> BigintColumnBlockView::value_at(std::size_t 
     return from_rank(width_ == 0 ? base_ : base_ + read_delta(deltas_, row, width_));
 }
 
+/// Build an inclusive selection from validity and the matching packed-delta kernel.
 BigintBlockSelection BigintColumnBlockView::select_inclusive(std::int64_t lower,
                                                              std::int64_t upper) const noexcept {
     BigintBlockSelection selection{};

@@ -46,6 +46,8 @@ class PageFile {
   public:
     /// Factory-only constructor used by open() to transfer the locked file and its allocation map.
     explicit PageFile(ConstructionToken, std::unique_ptr<Impl> impl);
+
+    /// Close the native handle and release its exclusive lock when the last shared owner is gone.
     ~PageFile();
     PageFile(const PageFile&) = delete;
     PageFile& operator=(const PageFile&) = delete;

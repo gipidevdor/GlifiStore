@@ -17,6 +17,7 @@
 
 namespace {
 
+/// Raises the test diagnostic when the checked invariant fails.
 void require(bool condition, std::string_view message) {
     if (!condition) {
         throw std::runtime_error(std::string(message));
@@ -28,15 +29,18 @@ struct MoveOnly {
     inline static std::atomic<std::int64_t> moves{0};
     std::int64_t value;
 
+    /// Tracks each live move-only owner with a relaxed atomic counter.
     explicit MoveOnly(std::int64_t initial) noexcept : value(initial) {
         live.fetch_add(1, std::memory_order_relaxed);
     }
 
+    /// Tracks each live move-only owner with a relaxed atomic counter.
     MoveOnly(MoveOnly&& other) noexcept : value(std::exchange(other.value, -1)) {
         live.fetch_add(1, std::memory_order_relaxed);
         moves.fetch_add(1, std::memory_order_relaxed);
     }
 
+    /// Decrements the live-owner count on destruction.
     ~MoveOnly() {
         live.fetch_sub(1, std::memory_order_relaxed);
     }
@@ -53,6 +57,7 @@ static_assert(Queue::capacity() == 2);
 static_assert(noexcept(std::declval<Queue&>().try_push(std::declval<MoveOnly&&>())));
 static_assert(noexcept(std::declval<Queue&>().try_pop()));
 
+/// Checks that full rejection does not consume the item.
 void full_empty_and_ownership() {
     require(MoveOnly::live.load() == 0, "payloads survive an earlier test");
     {
@@ -82,6 +87,7 @@ void full_empty_and_ownership() {
     require(MoveOnly::live.load() == 0, "all moved payload objects are destroyed");
 }
 
+/// Checks that non-power-of-two capacity admits every slot.
 void arbitrary_capacity_and_repeated_wrap() {
     glifistore::concurrency::SpscQueue<std::uint64_t, 3> queue;
     for (std::uint64_t round = 0; round < 10000; ++round) {
@@ -99,6 +105,7 @@ void arbitrary_capacity_and_repeated_wrap() {
     }
 }
 
+/// Checks unique owner moved into queue.
 void retained_items_and_unique_ownership() {
     require(MoveOnly::live.load() == 0, "payload baseline before queue teardown");
     {
@@ -121,6 +128,7 @@ void retained_items_and_unique_ownership() {
     require(received && received->get() == address && **received == 42, "same unique owner returned");
 }
 
+/// Checks that threaded transfer preserves FIFO and full-rejection ownership.
 void concurrent_ordered_transfer() {
     using TransferQueue = glifistore::concurrency::SpscQueue<MoveOnly, 256>;
     require(MoveOnly::live.load() == 0, "payload baseline before threaded transfer");
@@ -162,6 +170,7 @@ void concurrent_ordered_transfer() {
 
 } // namespace
 
+/// Runs queue ownership, lifetime and concurrent progress witnesses.
 int main() {
     try {
         full_empty_and_ownership();

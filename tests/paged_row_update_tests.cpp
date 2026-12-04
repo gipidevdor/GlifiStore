@@ -35,12 +35,14 @@ constexpr paged::Anchor kBase{1, 9, kDatabase, {9, 1}};
 constexpr paged::Anchor kTarget{2, 15, kDatabase, {15, 2}};
 constexpr std::array<paged::PageRef, 3> kDestinations{{{10, 2}, {11, 2}, {12, 2}}};
 
+/// Raises the test diagnostic when the checked invariant fails.
 void require(bool condition, std::string_view message) {
     if (!condition) {
         throw std::runtime_error(std::string(message));
     }
 }
 
+/// Unwraps a successful result and preserves the engine diagnostic on failure.
 template <typename T> T take(Result<T> result) {
     if (!result) {
         throw std::runtime_error(result.error().message);
@@ -48,12 +50,14 @@ template <typename T> T take(Result<T> result) {
     return std::move(*result);
 }
 
+/// Converts an unexpected failure into a test diagnostic.
 void success(Result<void> result) {
     if (!result) {
         throw std::runtime_error(result.error().message);
     }
 }
 
+/// Requires the checked error code so a different failure does not satisfy the witness.
 template <typename T> void rejects(const Result<T>& result, ErrorCode code) {
     require(!result && result.error().code == code, "unexpected row update rejection outcome");
 }
@@ -62,12 +66,14 @@ struct Scratch {
     std::filesystem::path directory =
         take(glifistore::vfs::detail::create_private_scratch(std::filesystem::temp_directory_path()));
 
+    /// Removes the private fixture directory after its handles are released.
     ~Scratch() {
         std::error_code ignored;
         std::filesystem::remove_all(directory, ignored);
     }
 };
 
+/// Checks that old and new roots preserve exact typed values and their respective shared rows.
 void publishes_two_level_update() {
     const Scratch scratch;
     const auto path = scratch.directory / "rows.gsdb";
@@ -143,12 +149,22 @@ void publishes_two_level_update() {
             ErrorCode::io);
     require(take(file->anchor()) == kBase, "private planning has no publication authority");
 
-    table.revision = 2;
+    constexpr std::array<paged::PageRef, 2> catalog_destinations{{{13, 2}, {14, 2}}};
+    auto revised = take(paged::plan_catalog_row_revision(kBase, {8, 1}, "tracked", {kTable, {7, 1}},
+                                                         plan.directory_root, catalog_destinations, reader));
+    table.revision = kTarget.generation;
     table.row_directory = plan.directory_root;
     const std::array target_catalog{paged::CatalogNameEntry{"tracked", kTable, {13, 2}}};
-    plan.images.push_back(take(paged::encode_table_descriptor({13, 2}, kDatabase, table)));
-    plan.images.push_back(take(paged::encode_catalog_name_leaf({14, 2}, kDatabase, target_catalog)));
-    plan.images.push_back(take(paged::encode_root_set(kTarget, {2, 15, {14, 2}, {}, {}})));
+    require(revised.catalog == catalog_destinations.back() && revised.images.size() == 2 &&
+                revised.displaced == std::vector<paged::PageRef>{{7, 1}, {8, 1}} &&
+                revised.images[0] == take(paged::encode_table_descriptor({13, 2}, kDatabase, table)) &&
+                revised.images[1] ==
+                    take(paged::encode_catalog_name_leaf({14, 2}, kDatabase, target_catalog)),
+            "composed catalog revision matches independent canonical descriptor and name bytes");
+    for (auto& image : revised.images) {
+        plan.images.push_back(std::move(image));
+    }
+    plan.images.push_back(take(paged::encode_root_set(kTarget, {2, 15, revised.catalog, {}, {}})));
     success(file->commit(kTarget, plan.images));
     file.reset();
     file = take(paged::File::open(path));
@@ -184,6 +200,7 @@ void publishes_two_level_update() {
 
 } // namespace
 
+/// Runs atomic composition and reopen of copied row and catalog paths.
 int main() {
     try {
         publishes_two_level_update();

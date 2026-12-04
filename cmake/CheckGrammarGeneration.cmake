@@ -21,6 +21,7 @@ if(EXISTS "${WORK}")
     message(FATAL_ERROR "Grammar reproducibility scratch is already in use: ${WORK}")
 endif()
 file(MAKE_DIRECTORY "${WORK}/first" "${WORK}/second")
+# Removes the owned generation fixtures before reporting the failure.
 function(generation_failed DETAIL)
     file(REMOVE_RECURSE "${WORK}")
     message(FATAL_ERROR "${DETAIL}")

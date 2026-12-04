@@ -69,6 +69,7 @@ struct SnapshotInfo {
     std::size_t payload_bytes;
 };
 
+/// Parses a complete unsigned decimal argument.
 [[nodiscard]] Result<std::size_t> parse_number(std::string_view text) {
     if (text.empty()) {
         return std::unexpected(Error{ErrorCode::invalid_argument, "expected an unsigned decimal integer"});
@@ -81,6 +82,7 @@ struct SnapshotInfo {
     return value;
 }
 
+/// Selects one benchmark action and validates size and iteration controls.
 [[nodiscard]] Result<Options> parse_arguments(std::span<const std::string_view> arguments) {
     Options options;
     if (arguments.size() == 1 && (arguments[0] == "--help" || arguments[0] == "--self-test")) {
@@ -138,8 +140,10 @@ class Scratch {
     };
 
   public:
+    /// Stores the candidate scratch path before ownership is acquired.
     Scratch(Token, std::filesystem::path directory) : directory_(std::move(directory)) {}
 
+    /// Attempts to remove only the owned scratch directory during cleanup.
     ~Scratch() {
         if (owned_) {
             std::error_code ignored;
@@ -150,6 +154,7 @@ class Scratch {
     Scratch(const Scratch&) = delete;
     Scratch& operator=(const Scratch&) = delete;
 
+    /// Creates the benchmark parent and reserves a unique private child.
     [[nodiscard]] static Result<std::unique_ptr<Scratch>> create(const Options& options) {
         std::filesystem::path parent;
         if (options.directory) {
@@ -184,10 +189,12 @@ class Scratch {
         return std::unexpected(Error{ErrorCode::busy, "cannot acquire a unique benchmark directory"});
     }
 
+    /// Borrows the path of the reserved scratch directory.
     [[nodiscard]] const std::filesystem::path& directory() const noexcept {
         return directory_;
     }
 
+    /// Removes the owned directory and reports cleanup failures.
     [[nodiscard]] Result<void> cleanup() {
         if (!owned_) {
             return {};
@@ -206,12 +213,14 @@ class Scratch {
     bool owned_ = false;
 };
 
+/// Derives the matching WAL path for a benchmark database.
 std::filesystem::path wal_path(const std::filesystem::path& path) {
     auto result = path;
     result += ".wal";
     return result;
 }
 
+/// Reads the file extent and converts inspection failures to checked errors.
 [[nodiscard]] Result<std::uintmax_t> observe_size(const std::filesystem::path& path) {
     std::error_code error;
     const auto bytes = std::filesystem::file_size(path, error);
@@ -222,6 +231,7 @@ std::filesystem::path wal_path(const std::filesystem::path& path) {
     return bytes;
 }
 
+/// Removes the benchmark's main file and its WAL.
 [[nodiscard]] Result<void> remove_pair(const std::filesystem::path& path) {
     for (const auto& file : {path, wal_path(path)}) {
         std::error_code error;
@@ -233,6 +243,7 @@ std::filesystem::path wal_path(const std::filesystem::path& path) {
     return {};
 }
 
+/// Times only the supplied commit operation and verifies its affected rows and file extents.
 template <typename Function>
     requires(std::same_as<std::invoke_result_t<Function&>, Result<void>> ||
              std::same_as<std::invoke_result_t<Function&>, Result<glifistore::QueryResult>>)
@@ -270,6 +281,7 @@ template <typename Function>
     return Sample{elapsed, *after - *before, *wal};
 }
 
+/// Reopens a snapshot and reads its generation and encoded length.
 [[nodiscard]] Result<SnapshotInfo> snapshot_info(const std::filesystem::path& path) {
     auto file = glifistore::storage::SnapshotFile::open(path);
     if (!file) {
@@ -282,6 +294,7 @@ template <typename Function>
     return SnapshotInfo{snapshot->generation, snapshot->payload.size()};
 }
 
+/// Times raw snapshot commits and checks the final payload after reopen.
 [[nodiscard]] Result<Group> run_snapshot(const std::filesystem::path& path, std::size_t bytes,
                                          std::size_t iterations) {
     Group group{"snapshot_commit", bytes, bytes, {}};
@@ -323,14 +336,17 @@ template <typename Function>
     return group;
 }
 
+/// Distributes text bytes evenly with the remainder in the first rows.
 std::size_t row_text_bytes(std::size_t requested, std::size_t index) noexcept {
     return requested / kRows + (index < requested % kRows ? 1U : 0U);
 }
 
+/// Assigns each row a reproducible repeated payload character.
 char row_character(std::size_t index) noexcept {
     return static_cast<char>('a' + index % 26);
 }
 
+/// Seeds keyed SQL rows with deterministic text and zero-valued ticks.
 [[nodiscard]] Result<void> setup_sql(const std::filesystem::path& path, std::size_t requested) {
     auto database = glifistore::Database::open(path, glifistore::DatabaseOptions{1});
     if (!database) {
@@ -361,6 +377,7 @@ char row_character(std::size_t index) noexcept {
     return {};
 }
 
+/// Reopens the SQL fixture and checks every key, payload, and tick.
 [[nodiscard]] Result<void> verify_sql(const std::filesystem::path& path, std::size_t requested,
                                       std::size_t iterations) {
     auto database = glifistore::Database::open(path, glifistore::DatabaseOptions{1});
@@ -395,6 +412,7 @@ char row_character(std::size_t index) noexcept {
     return {};
 }
 
+/// Measures staged commits or complete SQL updates and verifies their durable results.
 [[nodiscard]] Result<Group> run_sql(const std::filesystem::path& path, std::size_t requested,
                                     std::size_t iterations, bool staged) {
     if (auto setup = setup_sql(path, requested); !setup) {
@@ -453,6 +471,7 @@ char row_character(std::size_t index) noexcept {
     return group;
 }
 
+/// Computes sorted minimum, median and maximum times for a sample set.
 [[nodiscard]] Result<Statistics> statistics(std::span<const Sample> samples) {
     if (samples.empty() || samples.size() > kMaximumIterations || samples.size() % 2 == 0) {
         return std::unexpected(
@@ -466,6 +485,7 @@ char row_character(std::size_t index) noexcept {
     return Statistics{times[0], times[samples.size() / 2], times[samples.size() - 1]};
 }
 
+/// Emits workload timings and the observed file extent changes.
 [[nodiscard]] Result<void> print_group(const Group& group) {
     const auto summary = statistics(group.samples);
     if (!summary) {
@@ -485,6 +505,7 @@ char row_character(std::size_t index) noexcept {
     return {};
 }
 
+/// Checks argument rejection and timing statistics against fixed expectations.
 [[nodiscard]] Result<void> self_test() {
     constexpr std::array valid{std::string_view{"--max-bytes"}, std::string_view{"0"},
                                std::string_view{"--iterations"}, std::string_view{"9"}};
@@ -505,6 +526,7 @@ char row_character(std::size_t index) noexcept {
     return {};
 }
 
+/// Runs raw, staged and complete commits on private fixtures across input sizes.
 [[nodiscard]] Result<void> run(const Options& options) {
     auto scratch = Scratch::create(options);
     if (!scratch) {
@@ -544,6 +566,7 @@ char row_character(std::size_t index) noexcept {
 
 } // namespace
 
+/// Parses the requested action and dispatches help, self-test or measurement.
 int main(int argc, char** argv) {
     try {
         if (argc > 7) {

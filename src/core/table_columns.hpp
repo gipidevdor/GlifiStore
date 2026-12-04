@@ -23,6 +23,7 @@ inline constexpr std::size_t kMaxColumns = 10000;
 
 class TableColumns {
   public:
+    /// Installs an immutable shared schema from the supplied columns.
     TableColumns& operator=(std::vector<Column> columns) {
         if (columns.empty()) {
             owner_.reset();
@@ -32,26 +33,32 @@ class TableColumns {
         return *this;
     }
 
+    /// Reports the number of columns in the current schema.
     [[nodiscard]] std::size_t size() const noexcept {
         return view().size();
     }
 
+    /// Tests whether the current schema has any columns.
     [[nodiscard]] bool empty() const noexcept {
         return view().empty();
     }
 
+    /// Borrows a column at its bound ordinal.
     [[nodiscard]] const Column& operator[](std::size_t index) const noexcept {
         return view()[index];
     }
 
+    /// Borrows the first position of the schema in declaration order.
     [[nodiscard]] auto begin() const noexcept {
         return view().begin();
     }
 
+    /// Borrows the end position of the schema in declaration order.
     [[nodiscard]] auto end() const noexcept {
         return view().end();
     }
 
+    /// Searches wide schemas by sorted name and narrow schemas in declaration order.
     [[nodiscard]] std::optional<std::size_t> find_ordinal(std::string_view name) const noexcept {
         const auto columns = view();
         if (owner_ && owner_->ordered_names) {
@@ -75,6 +82,7 @@ class TableColumns {
     static_assert(kMaxColumns - 1 <= std::numeric_limits<NameOrdinal>::max());
 
     struct Schema {
+        /// Builds a sorted name-to-ordinal array for wide schemas.
         explicit Schema(std::vector<Column> definitions) : columns(std::move(definitions)) {
             constexpr std::size_t kMinimumIndexedWidth = 257;
             if (columns.size() < kMinimumIndexedWidth || !std::in_range<NameOrdinal>(columns.size() - 1)) {
@@ -92,6 +100,7 @@ class TableColumns {
         std::unique_ptr<NameOrdinal[]> ordered_names;
     };
 
+    /// Borrows the immutable column array or returns an empty span.
     [[nodiscard]] std::span<const Column> view() const noexcept {
         return owner_ ? std::span<const Column>{owner_->columns} : std::span<const Column>{};
     }

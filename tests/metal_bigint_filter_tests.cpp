@@ -32,12 +32,14 @@ constexpr std::array<std::int64_t, 5> kEdges{kMin, -1, 0, 1, kMax};
 constexpr std::array<std::uint8_t, 5> kValidity{1, 0, 255, 0, 2};
 constexpr std::array<std::uint8_t, 5> kSelected{0, 0, 0, 0, 1};
 
+/// Raises the test diagnostic when the checked invariant fails.
 void require(bool condition, std::string_view message) {
     if (!condition) {
         throw std::runtime_error(std::string(message));
     }
 }
 
+/// Checks scalar owner must evaluate exact signed values and validity.
 void verify_arguments_and_scalar() {
     const auto empty = MetalBigintFilter::open(0);
     const auto oversized = MetalBigintFilter::open(kMaxMetalBigintFilterRows + 1);
@@ -74,6 +76,7 @@ void verify_arguments_and_scalar() {
     require(empty_batch && *empty_batch == BigintFilterBackend::scalar, "empty batch requires no device");
 }
 
+/// Checks equivalence case must execute on Metal.
 void verify_native_equivalence(MetalBigintFilter& native) {
     constexpr std::array<std::size_t, 10> extents{1,   31,  32,  33,   127,
                                                   128, 129, 257, 8191, kMaxMetalBigintFilterRows};
@@ -106,6 +109,7 @@ void verify_native_equivalence(MetalBigintFilter& native) {
     }
 }
 
+/// Checks over-capacity batch must recompute the whole mask with the scalar reference.
 void verify_whole_batch_capacity_fallback() {
     auto small = MetalBigintFilter::open(2);
     require(small.has_value(), "open small Metal batch");
@@ -128,6 +132,7 @@ void verify_whole_batch_capacity_fallback() {
 
 } // namespace
 
+/// Runs argument, scalar fallback and signed nullable filter equivalence cases.
 int main() {
     try {
         verify_arguments_and_scalar();

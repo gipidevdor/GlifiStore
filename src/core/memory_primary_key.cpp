@@ -19,12 +19,14 @@ namespace {
 static_assert(kMaxRows <= std::numeric_limits<std::uint32_t>::max());
 static_assert(kMaxColumns <= std::numeric_limits<std::uint32_t>::max());
 
+/// Checks that the supplied column is a supported non-null primary key in a delta-only table.
 bool valid_primary(const Table& table, std::size_t column) noexcept {
     return !table.base && table.delta.size() <= kMaxRows && table.columns.size() <= kMaxColumns &&
            column < table.columns.size() && table.columns[column].primary_key &&
            !table.columns[column].nullable && table.columns[column].type <= SqlType::day_time_interval;
 }
 
+/// Records physical order and detects a dense BIGINT span from its endpoints.
 MemoryPrimaryKeyLookup make_ordered_lookup(const Table& table, std::size_t column) noexcept {
     const auto rows = table.delta.size();
     bool dense_bigint = false;
@@ -36,6 +38,7 @@ MemoryPrimaryKeyLookup make_ordered_lookup(const Table& table, std::size_t colum
     return {static_cast<std::uint32_t>(column), static_cast<std::uint32_t>(rows), {}, dense_bigint};
 }
 
+/// Checks the lookup against the table's current row owner before borrowing it.
 const MemoryPrimaryKeyLookup* checked_lookup(const Table& table) noexcept {
     if (!table.memory_primary_key) {
         return nullptr;
@@ -50,6 +53,7 @@ const MemoryPrimaryKeyLookup* checked_lookup(const Table& table) noexcept {
 
 } // namespace
 
+/// Keeps an ordered witness or sorts row ordinals and rejects duplicate keys.
 Result<MemoryPrimaryKeyLookup> build_memory_primary_key(const Table& table, std::size_t column,
                                                         bool ordered) try {
     if (!valid_primary(table, column)) {
@@ -74,6 +78,7 @@ Result<MemoryPrimaryKeyLookup> build_memory_primary_key(const Table& table, std:
     return std::unexpected(Error{ErrorCode::limit, "insufficient memory for primary-key lookup"});
 }
 
+/// Records an ordered BIGINT witness after a validated append.
 void record_ordered_memory_primary_key(Table& table) noexcept {
     const auto primary = std::ranges::find(table.columns, true, &Column::primary_key);
     if (primary != table.columns.end() && primary->type == SqlType::bigint) {
@@ -86,11 +91,13 @@ void record_ordered_memory_primary_key(Table& table) noexcept {
     table.memory_primary_key.reset();
 }
 
+/// Checks that the current witness orders physical BIGINT rows directly.
 bool has_ordered_memory_primary_key(const Table& table) noexcept {
     const auto* lookup = checked_lookup(table);
     return lookup && !lookup->order && table.columns[lookup->column].type == SqlType::bigint;
 }
 
+/// Uses direct offsets for dense keys and binary search for sparse or indirect order.
 MemoryPrimaryKeyProbe probe_memory_primary_key(const Table& table, const Value& key) noexcept {
     const auto* lookup = checked_lookup(table);
     if (!lookup || key.index() != static_cast<std::size_t>(table.columns[lookup->column].type) + 1) {

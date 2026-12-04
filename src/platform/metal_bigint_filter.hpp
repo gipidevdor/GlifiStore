@@ -27,10 +27,13 @@ class MetalBigintFilter {
   public:
     // The default and a moved-from owner use the scalar path.
     MetalBigintFilter() noexcept;
+    /// Transfer native capacity and leave the moved-from owner available for scalar use.
     MetalBigintFilter(MetalBigintFilter&&) noexcept;
     MetalBigintFilter& operator=(MetalBigintFilter&&) noexcept;
+    /// Release buffers after synchronous calls have released their borrows.
     ~MetalBigintFilter();
 
+    /// Validate the capacity and acquire one reusable native filtering context.
     [[nodiscard]] static Result<MetalBigintFilter> open(std::size_t capacity);
 
     // The caller serializes this operation, moves and destruction on the owner.

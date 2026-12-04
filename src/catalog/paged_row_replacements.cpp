@@ -29,6 +29,7 @@ constexpr auto kPageBytes = storage::kSnapshotPageBytes;
 constexpr auto kSlotBits = std::numeric_limits<RecordSlotId>::digits;
 static_assert(kSlotBits == 16);
 
+/// Checks that a candidate column preserves every stored schema attribute.
 bool same_column(const Column& left, const Column& right) {
     return left.name == right.name && left.type == right.type && left.primary_key == right.primary_key &&
            left.nullable == right.nullable && left.max_length == right.max_length &&
@@ -37,6 +38,7 @@ bool same_column(const Column& left, const Column& right) {
            left.interval_qualifier == right.interval_qualifier;
 }
 
+/// Checks stored cell identity, including exact REAL bits.
 bool same_stored_value(const Value& left, const Value& right) {
     if (const auto* real = std::get_if<double>(&left)) {
         const auto* other = std::get_if<double>(&right);
@@ -47,6 +49,7 @@ bool same_stored_value(const Value& left, const Value& right) {
 
 } // namespace
 
+/// Plans bounded record changes and falls back when layout or keys differ.
 Result<std::optional<std::vector<PagedRowImage>>>
 plan_paged_row_replacements(const storage::SnapshotFile& file, const CatalogState& current,
                             const CatalogState& target) {

@@ -56,53 +56,98 @@ struct CodecFailure {
     Error error;
 };
 
+struct ExtentMismatch {};
+
+/// Aborts traversal with its checked codec diagnostic.
 [[noreturn]] void fail(std::string message, ErrorCode code = ErrorCode::corruption) {
     throw CodecFailure{Error{code, std::move(message)}};
 }
 
-template <bool Emit> class Writer {
+template <bool Emit, bool Direct = false> class Writer {
+    static_assert(!Direct || Emit);
+
   public:
     Writer() = default;
 
+    /// Starts byte accounting at the known prefix extent.
     explicit Writer(std::size_t counted_bytes)
         requires(!Emit)
         : output_(counted_bytes) {}
 
+    /// Allocates the tentative fixed-size output for direct encoding.
+    explicit Writer(std::size_t candidate_bytes)
+        requires Direct
+        : output_(candidate_bytes) {}
+
+    /// Reserves capacity without adding bytes to the growing output.
     void reserve(std::size_t capacity)
-        requires Emit
+        requires(Emit && !Direct)
     {
         output_.reserve(capacity);
     }
 
+    /// Accounts for and writes a little-endian integer of the requested width.
     void integer(std::uint64_t value, std::size_t width) {
         account(width);
-        if constexpr (Emit) {
+        if constexpr (Direct) {
+            for (auto& byte : direct_bytes(width)) {
+                byte = static_cast<std::byte>(value & 0xffU);
+                value >>= 8;
+            }
+        } else if constexpr (Emit) {
             for (std::size_t index = 0; index < width; ++index) {
                 output_.push_back(static_cast<std::byte>((value >> (index * 8)) & 0xff));
             }
         }
     }
 
+    /// Accounts for and copies raw bytes through the active writer mode.
     void bytes(std::span<const std::byte> value) {
         account(value.size());
-        if constexpr (Emit) {
+        if constexpr (Direct) {
+            const auto destination = direct_bytes(value.size());
+            if (!value.empty()) {
+                std::memcpy(destination.data(), value.data(), value.size());
+            }
+        } else if constexpr (Emit) {
             output_.insert(output_.end(), value.begin(), value.end());
         }
     }
 
+    /// Writes a bounded length-prefixed text payload.
     void text(std::string_view value) {
         if (value.size() > kMaxTextBytes) {
             fail("catalog text exceeds 1 MiB limit", ErrorCode::limit);
         }
-        integer(value.size(), 4);
-        bytes(std::as_bytes(std::span(value)));
+        if constexpr (Direct) {
+            constexpr auto kLengthBytes = sizeof(std::uint32_t);
+            const auto bytes = kLengthBytes + value.size();
+            account(bytes);
+            const auto destination = direct_bytes(bytes);
+            core::write_le<std::uint32_t>(destination.template first<kLengthBytes>(),
+                                          static_cast<std::uint32_t>(value.size()));
+            if (!value.empty()) {
+                std::memcpy(destination.data() + kLengthBytes, value.data(), value.size());
+            }
+        } else {
+            integer(value.size(), 4);
+            bytes(std::as_bytes(std::span(value)));
+        }
     }
 
+    /// Writes the BIGINT tag followed by the signed bit pattern.
     void bigint(std::int64_t value) {
-        tag(CellTag::bigint);
-        integer(std::bit_cast<std::uint64_t>(value), kCatalogBigintBytes);
+        if constexpr (Direct) {
+            account(kCatalogBigintCellBytes);
+            write_bigint(direct_bytes(kCatalogBigintCellBytes).template first<kCatalogBigintCellBytes>(),
+                         value);
+        } else {
+            tag(CellTag::bigint);
+            integer(std::bit_cast<std::uint64_t>(value), kCatalogBigintBytes);
+        }
     }
 
+    /// Charges a checked run of fixed-width BIGINT cells without serializing them.
     void account_native_bigints(std::size_t cells)
         requires(!Emit)
     {
@@ -110,6 +155,7 @@ template <bool Emit> class Writer {
         account(cells * kCatalogBigintCellBytes);
     }
 
+    /// Writes large integer runs into one contiguous destination span.
     void native_bigints(std::span<const std::int64_t> cells)
         requires Emit
     {
@@ -123,17 +169,22 @@ template <bool Emit> class Writer {
         static_assert(kMaxCells <= std::numeric_limits<std::size_t>::max() / kCatalogBigintCellBytes);
         const auto bytes = cells.size() * kCatalogBigintCellBytes;
         account(bytes);
-        const auto previous = output_.size();
-        output_.resize(previous + bytes);
-        std::span<std::byte> output{output_.data() + previous, bytes};
+        std::span<std::byte> output = [&] {
+            if constexpr (Direct) {
+                return direct_bytes(bytes);
+            } else {
+                const auto previous = output_.size();
+                output_.resize(previous + bytes);
+                return std::span{output_}.subspan(previous, bytes);
+            }
+        }();
         for (const auto cell : cells) {
-            output.front() = static_cast<std::byte>(CellTag::bigint);
-            core::write_le<std::uint64_t>(output.subspan<kCatalogValueTagBytes, kCatalogBigintBytes>(),
-                                          std::bit_cast<std::uint64_t>(cell));
+            write_bigint(output.first<kCatalogBigintCellBytes>(), cell);
             output = output.subspan(kCatalogBigintCellBytes);
         }
     }
 
+    /// Dispatches a scalar to its tagged catalog encoding.
     void value(const Value& value) {
         if (const auto* integer_value = std::get_if<std::int64_t>(&value)) {
             bigint(*integer_value);
@@ -173,14 +224,23 @@ template <bool Emit> class Writer {
         }
     }
 
+    /// Checks the tentative extent before transferring the encoded output.
     std::vector<std::byte> take()
         requires Emit
     {
+        if constexpr (Direct) {
+            if (written_ != output_.size()) {
+                throw ExtentMismatch{};
+            }
+        }
         return std::move(output_);
     }
 
+    /// Reports bytes accounted for or written by the active mode.
     std::size_t size() const {
-        if constexpr (Emit) {
+        if constexpr (Direct) {
+            return written_;
+        } else if constexpr (Emit) {
             return output_.size();
         } else {
             return output_;
@@ -188,15 +248,38 @@ template <bool Emit> class Writer {
     }
 
   private:
+    /// Stores one canonical tagged BIGINT cell into a fixed span.
+    static void write_bigint(std::span<std::byte, kCatalogBigintCellBytes> cell,
+                             std::int64_t value) noexcept {
+        cell.front() = static_cast<std::byte>(CellTag::bigint);
+        core::write_le<std::uint64_t>(cell.subspan<kCatalogValueTagBytes, kCatalogBigintBytes>(),
+                                      std::bit_cast<std::uint64_t>(value));
+    }
+
+    /// Claims an output subspan after checking the tentative extent.
+    [[nodiscard]] std::span<std::byte> direct_bytes(std::size_t bytes)
+        requires Direct
+    {
+        if (bytes > output_.size() - written_) {
+            throw ExtentMismatch{};
+        }
+        const auto destination = std::span{output_}.subspan(written_, bytes);
+        written_ += bytes;
+        return destination;
+    }
+
+    /// Writes a tagged signed coordinate without native layout dependencies.
     void coordinate(CellTag cell_tag, std::int64_t value) {
         tag(cell_tag);
         integer(std::bit_cast<std::uint64_t>(value), 8);
     }
 
+    /// Writes a single cell tag at the configured width.
     void tag(CellTag value) {
         integer(static_cast<std::uint8_t>(value), kCatalogValueTagBytes);
     }
 
+    /// Enforces the snapshot byte cap and advances counting mode.
     void account(std::size_t bytes) {
         if (bytes > kMaxSnapshotBytes - size()) {
             fail("catalog snapshot exceeds 64 MiB limit", ErrorCode::limit);
@@ -207,12 +290,15 @@ template <bool Emit> class Writer {
     }
 
     std::conditional_t<Emit, std::vector<std::byte>, std::size_t> output_{};
+    std::size_t written_ = 0;
 };
 
 class Reader {
   public:
+    /// Borrows the persisted byte span for checked traversal.
     explicit Reader(std::span<const std::byte> input) : input_(input) {}
 
+    /// Checks the available width and reconstructs a little-endian integer.
     std::uint64_t integer(std::size_t width) {
         require(width);
         std::uint64_t value = 0;
@@ -223,6 +309,7 @@ class Reader {
         return value;
     }
 
+    /// Validates the length and copies the encoded text into an owning string.
     std::string text(bool name = false) {
         const auto length = integer(4);
         if (length > kMaxTextBytes || (name && length == 0)) {
@@ -242,6 +329,7 @@ class Reader {
         return value;
     }
 
+    /// Decodes a scalar from its tag and checks type-specific persisted fields.
     Value value() {
         switch (static_cast<CellTag>(integer(kCatalogValueTagBytes))) {
         case CellTag::null:
@@ -299,6 +387,7 @@ class Reader {
 
     std::int64_t native_bigint(const Column& column);
 
+    /// Decodes the leading valid BIGINT cells and stops at the first differing tag.
     [[nodiscard]] std::size_t native_bigint_prefix(std::span<std::int64_t> cells) noexcept {
         if (cells.size() > remaining() / kCatalogBigintCellBytes) {
             return 0;
@@ -318,6 +407,7 @@ class Reader {
         return valid;
     }
 
+    /// Stages BIGINT pairs and advances the cursor only after every key increases.
     [[nodiscard]] std::optional<std::int64_t>
     ordered_bigint_pairs(std::span<Value> cells, std::size_t primary,
                          std::optional<std::int64_t> last) noexcept {
@@ -351,15 +441,18 @@ class Reader {
         return last;
     }
 
+    /// Reports the unchecked suffix length from the current cursor.
     std::size_t remaining() const {
         return input_.size() - cursor_;
     }
 
+    /// Reports the current cursor offset in the encoded payload.
     std::size_t position() const {
         return cursor_;
     }
 
   private:
+    /// Decodes a signed coordinate through the scalar type's checked factory.
     template <typename Scalar>
         requires requires(std::int64_t value) { Scalar::from_coordinate(value); }
     Value coordinate() {
@@ -371,6 +464,7 @@ class Reader {
         return std::move(*value);
     }
 
+    /// Rejects a read that crosses the input extent.
     void require(std::size_t bytes) const {
         if (bytes > remaining()) {
             fail("truncated catalog payload");
@@ -381,6 +475,7 @@ class Reader {
     std::size_t cursor_ = 0;
 };
 
+/// Checks a decoded value against the bound column type and constraints.
 void check_value(const Value& value, const Column& column) {
     if (std::holds_alternative<std::monostate>(value)) {
         if (!column.nullable || column.primary_key) {
@@ -409,6 +504,7 @@ void check_value(const Value& value, const Column& column) {
     }
 }
 
+/// Reads one BIGINT cell and reports a schema error through the ordinary decoder.
 std::int64_t Reader::native_bigint(const Column& column) {
     static_assert(kCatalogBigintBytes == sizeof(std::uint64_t) && kCatalogValueTagBytes == 1);
     if (remaining() >= kCatalogBigintCellBytes &&
@@ -423,6 +519,7 @@ std::int64_t Reader::native_bigint(const Column& column) {
     return std::get<std::int64_t>(decoded);
 }
 
+/// Validates column definitions and returns the primary column when present.
 std::optional<std::size_t> check_schema(const Table& table) {
     if (table.columns.empty() || table.columns.size() > kMaxColumns ||
         static_cast<std::uint8_t>(table.storage) > static_cast<std::uint8_t>(StorageMode::hybrid)) {
@@ -446,6 +543,7 @@ std::optional<std::size_t> check_schema(const Table& table) {
     return primary;
 }
 
+/// Bounds the minimum bytes needed for one row of the schema.
 std::size_t minimum_row_bytes(std::span<const Column> columns) {
     // Schema admission has bounded the column count and validated each type index.
     constexpr std::array<std::size_t, 12> minimum_non_null_bytes{9, 9, 5, 2, 5, 9, 10, 9, 9, 9, 9, 9};
@@ -456,6 +554,7 @@ std::size_t minimum_row_bytes(std::span<const Column> columns) {
     return bytes;
 }
 
+/// Checks the supported record width and admitted column definitions.
 bool valid_row_record_schema(std::span<const Column> columns) noexcept {
     return !columns.empty() && columns.size() <= kMaxColumns &&
            std::ranges::all_of(columns, [](const Column& column) noexcept {
@@ -464,6 +563,7 @@ bool valid_row_record_schema(std::span<const Column> columns) noexcept {
            });
 }
 
+/// Adds a row set to the catalog cell count after checking the remaining capacity.
 void account_cells(std::size_t rows, std::size_t columns, std::size_t& total_cells) {
     if (rows > kMaxRows || columns == 0 || rows > (kMaxCells - total_cells) / columns) {
         fail("catalog row or cell limit exceeded");
@@ -473,6 +573,7 @@ void account_cells(std::size_t rows, std::size_t columns, std::size_t& total_cel
 
 class PrimaryKeys {
   public:
+    /// Selects ordered integer or scalar admission for the bound key column.
     PrimaryKeys(const Table& table, std::optional<std::size_t> primary)
         : ordered_bigint_column_(primary && table.columns[*primary].type == SqlType::bigint ? primary
                                                                                             : std::nullopt),
@@ -510,10 +611,12 @@ class PrimaryKeys {
         }
     }
 
+    /// Reports whether strict physical BIGINT key order still holds.
     [[nodiscard]] bool ordered_bigint() const noexcept {
         return ordered_bigint_column_.has_value();
     }
 
+    /// Advances the key witness only after an entire pair span decodes in order.
     [[nodiscard]] bool decode_ordered_bigint_pairs(Reader& reader, std::span<Value> cells) noexcept {
         if (!ordered_bigint_column_) {
             return false;
@@ -528,6 +631,7 @@ class PrimaryKeys {
     }
 
   private:
+    /// Replays the validated base and delta prefix into the bounded membership check.
     void replay(const Table& table, std::size_t column) {
         const auto base =
             table.base ? std::span<const Value>(table.base->columns[column]) : std::span<const Value>{};
@@ -550,11 +654,13 @@ class PrimaryKeys {
     std::size_t prefix_size_ = 0;
 };
 
+/// Check that every column has a nonnullable BIGINT cell encoding.
 bool has_only_nonnullable_bigint_columns(std::span<const Column> columns) noexcept {
     return std::ranges::all_of(
         columns, [](const Column& column) { return column.type == SqlType::bigint && !column.nullable; });
 }
 
+/// Derives fixed-width row offsets for an eligible durable point layout.
 std::optional<FixedPointLayout> point_layout(const Table& table, std::optional<std::size_t> primary,
                                              std::size_t row_begin) {
     if (!primary || table.base ||
@@ -569,6 +675,7 @@ std::optional<FixedPointLayout> point_layout(const Table& table, std::optional<s
     return FixedPointLayout{row_begin, *stride, *primary};
 }
 
+/// Rebuilds base and delta rows while checking widths, tags and key uniqueness.
 void decode_table_rows(Reader& reader, Table& table, std::optional<std::size_t> primary,
                        std::size_t& total_cells) {
     const auto row_bytes = minimum_row_bytes(table.columns);
@@ -690,8 +797,9 @@ struct MemoryKeyValidation {
     std::optional<MemoryPrimaryKeyLookup> successor{};
 };
 
-template <bool Emit, bool PrepareMemory = false>
-[[nodiscard]] Result<void> traverse_catalog(const CatalogState& state, Writer<Emit>& writer,
+/// Traverses catalog entries in canonical order for encoding or validation.
+template <bool Emit, bool PrepareMemory = false, bool Direct = false>
+[[nodiscard]] Result<void> traverse_catalog(const CatalogState& state, Writer<Emit, Direct>& writer,
                                             std::span<EncodedTableWitness> witnesses = {},
                                             MemoryKeyValidation* memory_keys = nullptr) {
     try {
@@ -812,6 +920,7 @@ template <bool Emit, bool PrepareMemory = false>
     }
 }
 
+/// Encodes into a growing buffer using an optional capacity hint.
 [[nodiscard]] Result<std::vector<std::byte>>
 encode_catalog_bytes(const CatalogState& state, std::optional<std::size_t> capacity_hint,
                      std::span<EncodedTableWitness> witnesses = {}) {
@@ -824,17 +933,39 @@ encode_catalog_bytes(const CatalogState& state, std::optional<std::size_t> capac
     }
     return writer.take();
 }
+
+/// Tries the tentative direct extent before retrying with a growing writer.
+[[nodiscard]] Result<std::vector<std::byte>> encode_indexed_bytes(const CatalogState& state,
+                                                                  std::optional<std::size_t> capacity_hint,
+                                                                  std::span<EncodedTableWitness> witnesses) {
+    constexpr std::size_t kMinimumDirectExtent = 64 * 1024;
+    if (capacity_hint && *capacity_hint >= kMinimumDirectExtent && *capacity_hint <= kMaxSnapshotBytes) {
+        try {
+            Writer<true, true> writer(*capacity_hint);
+            if (auto encoded = traverse_catalog(state, writer, witnesses); !encoded) {
+                return std::unexpected(std::move(encoded.error()));
+            }
+            return writer.take();
+        } catch (const ExtentMismatch&) {
+            // Restart from the original owner after discarding the private output.
+            std::ranges::fill(witnesses, EncodedTableWitness{});
+        }
+    }
+    return encode_catalog_bytes(state, capacity_hint, witnesses);
+}
 } // namespace
 
+/// Encodes a catalog with its canonical growing-buffer writer.
 [[nodiscard]] Result<std::vector<std::byte>> encode_catalog(const CatalogState& state,
                                                             std::optional<std::size_t> capacity_hint) {
     return encode_catalog_bytes(state, capacity_hint);
 }
 
+/// Refresh file offsets and ordered-key witnesses only after encoding succeeds.
 [[nodiscard]] Result<std::vector<std::byte>>
 encode_indexed_catalog(CatalogState& state, std::optional<std::size_t> capacity_hint) {
     std::array<EncodedTableWitness, kMaxTables> witnesses{};
-    auto payload = encode_catalog_bytes(state, capacity_hint, witnesses);
+    auto payload = encode_indexed_bytes(state, capacity_hint, witnesses);
     if (payload) {
         std::size_t table_index = 0;
         for (auto& [name, table] : state.tables) {
@@ -850,6 +981,7 @@ encode_indexed_catalog(CatalogState& state, std::optional<std::size_t> capacity_
     return payload;
 }
 
+/// Checks catalog shape and counts bytes without producing a payload.
 [[nodiscard]] Result<std::size_t> validate_catalog(const CatalogState& state) {
     Writer<false> writer;
     if (auto validated = traverse_catalog(state, writer); !validated) {
@@ -858,6 +990,7 @@ encode_indexed_catalog(CatalogState& state, std::optional<std::size_t> capacity_
     return writer.size();
 }
 
+/// Checks a private catalog and installs the changed table's key witness.
 [[nodiscard]] Result<std::size_t> validate_memory_catalog(CatalogState& state,
                                                           std::string_view changed_table) try {
     const auto changed = std::ranges::find(state.tables, changed_table,
@@ -878,6 +1011,7 @@ encode_indexed_catalog(CatalogState& state, std::optional<std::size_t> capacity_
     return std::unexpected(Error{ErrorCode::limit, "insufficient memory to validate memory catalog"});
 }
 
+/// Counts only appended rows starting from the previous validated extent.
 [[nodiscard]] Result<std::size_t> measure_catalog_append(std::span<const Row> rows, std::size_t prior_bytes) {
     try {
         if (prior_bytes > kMaxSnapshotBytes) {
@@ -895,6 +1029,7 @@ encode_indexed_catalog(CatalogState& state, std::optional<std::size_t> capacity_
     }
 }
 
+/// Validates one row and encodes its bounded record image.
 [[nodiscard]] Result<std::vector<std::byte>>
 encode_row_record(std::span<const Value> values, std::span<const Column> columns, std::size_t max_bytes) {
     if (!valid_row_record_schema(columns) || values.size() != columns.size() ||
@@ -923,6 +1058,7 @@ encode_row_record(std::span<const Value> values, std::span<const Column> columns
     }
 }
 
+/// Decodes all row cells and rejects a trailing record suffix.
 [[nodiscard]] Result<Row> decode_row_record(std::span<const std::byte> encoded,
                                             std::span<const Column> columns) {
     if (!valid_row_record_schema(columns)) {
@@ -951,6 +1087,7 @@ encode_row_record(std::span<const Value> values, std::span<const Column> columns
     }
 }
 
+/// Decode owned schema and rows, rejecting duplicate table names and trailing bytes.
 [[nodiscard]] Result<CatalogState> decode_catalog(std::span<const std::byte> payload) {
     try {
         if (payload.size() > kMaxSnapshotBytes) {

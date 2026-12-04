@@ -31,10 +31,12 @@ struct TransactionState;
 
 inline constexpr std::size_t kMaxTextParameterBytes = 1024 * 1024;
 
+/// Forward the owned variant to the checked statement boundary.
 [[nodiscard]] inline Result<Value> parameter(Value value) {
     return value;
 }
 
+/// Check the borrowed text length before copying it into an owning parameter.
 template <typename T>
     requires std::convertible_to<T, std::string_view> && (!std::same_as<std::decay_t<T>, char*>) &&
              (!std::same_as<std::decay_t<T>, const char*>)
@@ -46,6 +48,7 @@ template <typename T>
     return Value(std::string(text));
 }
 
+/// Map a null pointer to NULL and bound the terminator scan.
 [[nodiscard]] inline Result<Value> parameter(const char* value) {
     if (!value) {
         return Value{};
@@ -57,6 +60,7 @@ template <typename T>
     return parameter(std::string_view(value, bytes));
 }
 
+/// Move admitted text into the parameter without another string copy.
 [[nodiscard]] inline Result<Value> parameter(std::string&& value) {
     if (value.size() > kMaxTextParameterBytes) {
         return std::unexpected(Error{ErrorCode::limit, "text parameter exceeds 1 MiB"});
@@ -64,14 +68,17 @@ template <typename T>
     return Value(std::move(value));
 }
 
+/// Encode a null pointer literal as the SQL NULL alternative.
 [[nodiscard]] inline Result<Value> parameter(std::nullptr_t) {
     return Value{};
 }
 
+/// Keep Boolean arguments distinct from integral arguments.
 [[nodiscard]] inline Result<Value> parameter(bool value) {
     return Value(value);
 }
 
+/// Check wider signed inputs before converting to the BIGINT coordinate.
 template <std::signed_integral T> [[nodiscard]] Result<Value> parameter(T value) {
     using Bigint = std::numeric_limits<std::int64_t>;
     if constexpr (std::numeric_limits<T>::digits > Bigint::digits) {
@@ -83,6 +90,7 @@ template <std::signed_integral T> [[nodiscard]] Result<Value> parameter(T value)
     return Value(static_cast<std::int64_t>(value));
 }
 
+/// Bound unsigned inputs by the positive BIGINT endpoint before conversion.
 template <std::unsigned_integral T>
     requires(!std::same_as<T, bool>)
 [[nodiscard]] Result<Value> parameter(T value) {
@@ -96,10 +104,12 @@ template <std::unsigned_integral T>
     return Value(static_cast<std::int64_t>(value));
 }
 
+/// Normalize approximate arguments to the DOUBLE alternative.
 template <std::floating_point T> [[nodiscard]] Result<Value> parameter(T value) {
     return Value(static_cast<double>(value));
 }
 
+/// Preserve the typed scalar alternative and coordinate.
 template <TypedScalar T> [[nodiscard]] Result<Value> parameter(T value) {
     return Value(value);
 }
@@ -110,6 +120,7 @@ concept Parameter =
     std::integral<std::remove_cvref_t<T>> || std::floating_point<std::remove_cvref_t<T>> ||
     TypedScalar<std::remove_cvref_t<T>> || std::convertible_to<T, std::string_view>;
 
+/// Own arguments in call order and retain the first conversion diagnostic.
 template <Parameter... Args> [[nodiscard]] Result<std::vector<Value>> parameters(Args&&... args) try {
     std::vector<Value> result;
     result.reserve(sizeof...(Args));
@@ -254,6 +265,7 @@ class Transaction {
 
   private:
     friend class Database;
+    /// Take exclusive ownership of the transaction's private state.
     explicit Transaction(std::unique_ptr<detail::TransactionState> state);
     std::unique_ptr<detail::TransactionState> state_;
 };
@@ -337,6 +349,7 @@ class Database {
     [[nodiscard]] Result<void> consolidate() const;
 
   private:
+    /// Share the database state created by the checked open factory.
     explicit Database(std::shared_ptr<detail::DatabaseState> state) : state_(std::move(state)) {}
 
     std::shared_ptr<detail::DatabaseState> state_;

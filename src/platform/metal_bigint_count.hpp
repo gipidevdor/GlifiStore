@@ -26,15 +26,20 @@ enum class MetalBigintCountPlacement { automatic, gpu_only };
 
 class MetalBigintCount {
   public:
+    /// Transfer ownership of the prepared buffers and pipelines.
     MetalBigintCount(MetalBigintCount&&) noexcept;
     MetalBigintCount& operator=(MetalBigintCount&&) noexcept;
+    /// Release buffers and pipelines once synchronous use has ended.
     ~MetalBigintCount();
 
+    /// Open with automatic placement for the requested threshold tiling.
     [[nodiscard]] static Result<MetalBigintCount>
     open(MetalBigintCountTiling tiling = MetalBigintCountTiling::single_threshold);
+    /// Reserve one context with explicit placement and threshold tiling.
     [[nodiscard]] static Result<MetalBigintCount> open(MetalBigintCountTiling tiling,
                                                        MetalBigintCountPlacement placement);
 
+    /// Report the reserved buffer footprint while this owner is active.
     [[nodiscard]] std::size_t storage_bytes() const noexcept;
 
     // The caller serializes operations, movement and destruction. Input columns are copied.
@@ -48,6 +53,7 @@ class MetalBigintCount {
                                      std::span<std::uint32_t> results);
 
   private:
+    /// Start without a native context before the checked factory acquires resources.
     MetalBigintCount() noexcept;
     struct State;
     std::unique_ptr<State> state_;

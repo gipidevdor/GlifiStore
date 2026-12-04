@@ -33,12 +33,14 @@ using glifistore::storage::detail::RecordSlotId;
 using glifistore::storage::detail::replace_row_record;
 using glifistore::storage::detail::RowRecordPageView;
 
+/// Raises the test diagnostic when the checked invariant fails.
 void require(bool condition, std::string_view message) {
     if (!condition) {
         throw std::runtime_error(std::string{message});
     }
 }
 
+/// Unwraps a successful result and preserves the engine diagnostic on failure.
 template <typename T> T take(Result<T> result) {
     if (!result) {
         throw std::runtime_error(result.error().message);
@@ -46,6 +48,7 @@ template <typename T> T take(Result<T> result) {
     return std::move(result).value();
 }
 
+/// Checks that header, slots, zero gap and descending suffix match the byte golden.
 void golden_bytes_and_corruption() {
     constexpr std::array first{std::byte{0x10}, std::byte{0x20}, std::byte{0x30}};
     constexpr std::array second{std::byte{0x80}, std::byte{0x00}};
@@ -108,6 +111,7 @@ void golden_bytes_and_corruption() {
     require(take(insert_row_record(page, first)) == 3, "insertion never reissues a tombstone");
 }
 
+/// Checks that full-page insertion rejection preserves the original bytes.
 void capacity_and_alias_rejection() {
     const std::array one{std::byte{0x83}};
     for (const std::size_t size : {4096U, 8192U, 16384U, 32768U}) {
@@ -152,6 +156,7 @@ void capacity_and_alias_rejection() {
             "tombstone-exhausted page cannot issue a slot without a whole record");
 }
 
+/// Checks that oracle matches every live byte range and tombstone.
 void matches_independent_slot_oracle() {
     std::minstd_rand random(310221);
     for (const std::size_t size : {4096U, 8192U, 16384U, 32768U}) {
@@ -218,6 +223,7 @@ void matches_independent_slot_oracle() {
 struct Scratch {
     std::filesystem::path directory;
 
+    /// Reserves a private directory for this fixture.
     Scratch() {
         const auto* proposed = std::getenv("GLIFISTORE_TEST_DIRECTORY");
         const auto root = proposed ? std::filesystem::path{proposed} : std::filesystem::temp_directory_path();
@@ -226,12 +232,14 @@ struct Scratch {
         require(std::filesystem::create_directories(directory), "create owned row-record scratch directory");
     }
 
+    /// Removes the private fixture directory after its handles are released.
     ~Scratch() {
         std::error_code ignored;
         std::filesystem::remove_all(directory, ignored);
     }
 };
 
+/// Checks that reopening a flushed pager preserves live bytes and tombstones.
 void persists_with_pin_and_reopen() {
     const Scratch scratch;
     const auto path = scratch.directory / "records.pages";
@@ -266,6 +274,7 @@ void persists_with_pin_and_reopen() {
 
 } // namespace
 
+/// Runs slot insertion, replacement and removal against a row oracle.
 int main() {
     try {
         golden_bytes_and_corruption();

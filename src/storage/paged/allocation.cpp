@@ -19,21 +19,25 @@ constexpr std::size_t kMaxRanges = (kPagePayloadBytes - kLeafHeader) / kRangeWid
 constexpr std::size_t kMaxRetired = (kPagePayloadBytes - kLeafHeader) / kRetiredWidth;
 constexpr std::uint16_t kLeafVersion = 1;
 
+/// Decode a little-endian allocation field from an admitted offset.
 template <core::UnsignedInteger T>
 [[nodiscard]] T load(std::span<const std::byte> bytes, std::size_t offset) noexcept {
     return core::read_le<T>(std::span<const std::byte, sizeof(T)>{bytes.data() + offset, sizeof(T)});
 }
 
+/// Write a fixed-width field into a checked ledger slot.
 template <core::UnsignedInteger T>
 void store(std::span<std::byte> bytes, std::size_t offset, T value) noexcept {
     core::write_le<T>(std::span<std::byte, sizeof(T)>{bytes.data() + offset, sizeof(T)}, value);
 }
 
+/// Check a reference against the owner's high-water mark, generation and identity.
 [[nodiscard]] bool in_scope(const Anchor& anchor, PageRef ref) noexcept {
     return anchor.high_water <= kMaxPageId && ref.id != 0 && ref.id <= anchor.high_water && ref.birth != 0 &&
            ref.birth <= anchor.generation && (anchor.identity.low != 0 || anchor.identity.high != 0);
 }
 
+/// Require nonempty, ordered, nonadjacent reusable ranges within the admitted extent.
 [[nodiscard]] bool valid_ranges(std::span<const ReusableRange> ranges, std::uint64_t high_water) noexcept {
     std::uint64_t previous_last = 0;
     for (const auto& range : ranges) {
@@ -46,6 +50,7 @@ void store(std::span<std::byte> bytes, std::size_t offset, T value) noexcept {
     return true;
 }
 
+/// Require ordered retired entries with bounded lifetimes and no leaf self-reference.
 [[nodiscard]] bool valid_retirement(std::span<const RetiredPage> entries, std::uint64_t high_water,
                                     PageRef leaf) noexcept {
     std::uint64_t previous = 0;
@@ -59,11 +64,13 @@ void store(std::span<std::byte> bytes, std::size_t offset, T value) noexcept {
     return true;
 }
 
+/// Write the version and entry count into the canonical ledger prefix.
 void write_leaf_header(std::span<std::byte> body, std::size_t entries) noexcept {
     store(body, 0, kLeafVersion);
     store(body, 4, static_cast<std::uint16_t>(entries));
 }
 
+/// Decode a ledger page and bound its slot count against the exact payload.
 [[nodiscard]] Result<std::span<const std::byte>> read_leaf(const Anchor& anchor, PageRef ref,
                                                            std::span<const std::byte> image, PageKind kind,
                                                            std::size_t width, std::size_t max_entries) {
@@ -85,6 +92,7 @@ void write_leaf_header(std::span<std::byte> body, std::size_t entries) noexcept 
     return body.subspan(kLeafHeader);
 }
 
+/// Binary-search the first reusable range whose upper endpoint could contain the page.
 [[nodiscard]] bool contains(std::span<const ReusableRange> ranges, std::uint64_t id) noexcept {
     const auto entry = std::ranges::lower_bound(ranges, id, {}, &ReusableRange::last);
     return entry != ranges.end() && entry->first <= id;
@@ -98,6 +106,7 @@ void write_leaf_header(std::span<std::byte> body, std::size_t entries) noexcept 
     return !ranges.empty() && ranges.front().first <= id;
 }
 
+/// Check reusable ranges, credits, retired pages and reserved roots for intersections.
 [[nodiscard]] bool disjoint(const Anchor& base, const RootSet& roots, std::span<const ReusableRange> reusable,
                             std::span<const RetiredPage> retirement) noexcept {
     const auto credits = std::span(roots.credits).first(roots.credit_count);
@@ -125,6 +134,7 @@ void write_leaf_header(std::span<std::byte> body, std::size_t entries) noexcept 
     return true;
 }
 
+/// Validate the base and the independent ledgers before admitting their joint partition.
 [[nodiscard]] bool valid_partition(const Anchor& base, const RootSet& roots,
                                    std::span<const ReusableRange> reusable,
                                    std::span<const RetiredPage> retirement) {
@@ -141,6 +151,7 @@ void write_leaf_header(std::span<std::byte> body, std::size_t entries) noexcept 
            disjoint(base, roots, reusable, retirement);
 }
 
+/// Coalesce the next adjacent range or append a new disjoint range.
 void merge_range(std::vector<ReusableRange>& result, ReusableRange range) {
     if (!result.empty() && result.back().last + 1 == range.first) {
         result.back().last = range.last;
@@ -151,6 +162,7 @@ void merge_range(std::vector<ReusableRange>& result, ReusableRange range) {
 
 } // namespace
 
+/// Encode the sorted reusable intervals with owner and extent checks.
 [[nodiscard]] Result<PageImage> encode_reusable_leaf(const Anchor& anchor, PageRef ref,
                                                      std::span<const ReusableRange> ranges) {
     if (ranges.size() > kMaxRanges) {
@@ -172,6 +184,7 @@ void merge_range(std::vector<ReusableRange>& result, ReusableRange range) {
     return encode_page(PageKind::reusable, ref, anchor.identity, std::span(body).first(offset));
 }
 
+/// Read exact reusable slots and reject noncanonical range geometry.
 [[nodiscard]] Result<std::vector<ReusableRange>> decode_reusable_leaf(const Anchor& anchor, PageRef ref,
                                                                       std::span<const std::byte> image) try {
     const auto records = read_leaf(anchor, ref, image, PageKind::reusable, kRangeWidth, kMaxRanges);
@@ -192,6 +205,7 @@ void merge_range(std::vector<ReusableRange>& result, ReusableRange range) {
     return std::unexpected(Error{ErrorCode::limit, "insufficient memory for paged reusable ranges"});
 }
 
+/// Encode a generation-stamped leaf of canonical retirement entries.
 [[nodiscard]] Result<PageImage> encode_retirement_leaf(const Anchor& anchor, PageRef ref,
                                                        std::span<const RetiredPage> entries) {
     if (entries.size() > kMaxRetired) {
@@ -213,6 +227,7 @@ void merge_range(std::vector<ReusableRange>& result, ReusableRange range) {
     return encode_page(PageKind::retirement, ref, anchor.identity, std::span(body).first(offset));
 }
 
+/// Decode retirement entries before validating their order and epoch bounds.
 [[nodiscard]] Result<std::vector<RetiredPage>> decode_retirement_leaf(const Anchor& anchor, PageRef ref,
                                                                       std::span<const std::byte> image) try {
     const auto records = read_leaf(anchor, ref, image, PageKind::retirement, kRetiredWidth, kMaxRetired);
@@ -234,6 +249,7 @@ void merge_range(std::vector<ReusableRange>& result, ReusableRange range) {
     return std::unexpected(Error{ErrorCode::limit, "insufficient memory for paged retirement entries"});
 }
 
+/// Consume credits, reusable ranges and then bounded append space in that order.
 [[nodiscard]] Result<AllocationPlan> plan_allocation(const Anchor& base, const RootSet& roots,
                                                      std::span<const ReusableRange> reusable,
                                                      std::span<const RetiredPage> retirement,
@@ -286,6 +302,7 @@ void merge_range(std::vector<ReusableRange>& result, ReusableRange range) {
     return std::unexpected(Error{ErrorCode::limit, "insufficient memory for paged allocation plan"});
 }
 
+/// Release drained pages at or before the reader, anchor and redo horizon and merge their ranges.
 [[nodiscard]] Result<ReclamationPlan> plan_reclamation(const Anchor& base, const RootSet& roots,
                                                        std::span<const ReusableRange> reusable,
                                                        std::span<const RetiredPage> retirement,

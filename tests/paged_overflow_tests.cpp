@@ -30,12 +30,14 @@ constexpr std::array kRefs{paged::PageRef{470, 7}, paged::PageRef{469, 8}};
 constexpr paged::OverflowOwner kOwner{37, 83, 0, paged::kOverflowChunkBytes + 5};
 constexpr std::array kTail{std::byte{1}, std::byte{2}, std::byte{3}, std::byte{4}, std::byte{5}};
 
+/// Raises the test diagnostic when the checked invariant fails.
 void require(bool condition, std::string_view message) {
     if (!condition) {
         throw std::runtime_error(std::string(message));
     }
 }
 
+/// Unwraps a successful result and preserves the engine diagnostic on failure.
 template <typename T> T take(Result<T> result) {
     if (!result) {
         throw std::runtime_error(result.error().message);
@@ -43,10 +45,12 @@ template <typename T> T take(Result<T> result) {
     return std::move(*result);
 }
 
+/// Requires the checked error code so a different failure does not satisfy the witness.
 template <typename T> void rejects(const Result<T>& result, ErrorCode code, std::string_view message) {
     require(!result && result.error().code == code, message);
 }
 
+/// Writes a fixed-width field into the independent wire fixture.
 template <typename T> void put(std::span<std::byte> bytes, std::size_t offset, T value) {
     static_assert(std::is_unsigned_v<T>);
     for (std::size_t index = 0; index < sizeof(T); ++index) {
@@ -55,6 +59,7 @@ template <typename T> void put(std::span<std::byte> bytes, std::size_t offset, T
     }
 }
 
+/// Assembles the independent overflow chunk prefix used by decoder tests.
 void prefix(std::span<std::byte> body, std::uint32_t count_or_ordinal) {
     put(body, 0, std::uint16_t{1});
     put(body, 4, count_or_ordinal);
@@ -64,6 +69,7 @@ void prefix(std::span<std::byte> body, std::uint32_t count_or_ordinal) {
     put(body, 32, kOwner.logical_bytes);
 }
 
+/// Checks that index prefix and ordinal references match independent bytes.
 void canonical_index() {
     const auto index = take(paged::encode_overflow_index(kIndex, kDatabase, kOwner, kRefs));
     std::array<std::byte, 72> body{};
@@ -116,6 +122,7 @@ void canonical_index() {
             "the next logical byte requires another leaf");
 }
 
+/// Checks that final short chunk matches independent bytes.
 void canonical_chunk() {
     const auto page = take(paged::encode_overflow_chunk(kRefs[1], kDatabase, kOwner, 1, kTail));
     std::array<std::byte, 45> body{};
@@ -141,6 +148,7 @@ void canonical_chunk() {
             "checksummed reserved bytes reject");
 }
 
+/// Checks range reads one complete chunk at a time.
 void range_reads() {
     const auto index = take(paged::encode_overflow_index(kIndex, kDatabase, kOwner, kRefs));
     const auto view = take(paged::OverflowIndexView::open(index, kIndex, kDatabase, kOwner));
@@ -196,6 +204,7 @@ void range_reads() {
 
 } // namespace
 
+/// Runs exact overflow traversal, address checks and budget boundaries.
 int main() {
     try {
         canonical_index();

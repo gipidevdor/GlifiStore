@@ -27,6 +27,7 @@ struct MemoryPointUpdate {
     std::size_t replaced_bytes{};
     std::size_t replacement_bytes{};
 
+    /// Borrow the row's replacements through one view over inline or vector storage.
     [[nodiscard]] std::span<MemoryPointCell> edits() noexcept {
         if (!row) {
             return {};

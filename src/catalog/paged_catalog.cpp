@@ -46,6 +46,7 @@ static_assert(kGenerationOffset == kCatalogGenerationOffset);
 static_assert(kGenerationOffset == kMagicPrefix.size() + 1);
 static_assert((kMaxPagedCatalogRecordPages + 2) * kPageBytes <= kMaxSnapshotBytes);
 
+/// Returns the format byte only after the catalog prefix matches.
 [[nodiscard]] std::byte catalog_version(std::span<const std::byte> payload) noexcept {
     if (payload.size() <= kMagicPrefix.size() ||
         !std::ranges::equal(payload.first(kMagicPrefix.size()), kMagicPrefix)) {
@@ -61,6 +62,7 @@ struct PagedCatalogHeader {
     storage::PageId root;
 };
 
+/// Checks the descriptor, embedded schema generation and canonical padding.
 [[nodiscard]] Result<PagedCatalogHeader> read_paged_header(std::span<const std::byte, kPageBytes> header) {
     const auto version = catalog_version(header);
     if (version != kSinglePageVersion && version != kMultipageVersion) {
@@ -96,6 +98,7 @@ struct PagedCatalogHeader {
     return PagedCatalogHeader{generation, schema_bytes, rows, root};
 }
 
+/// Finds the unique non-null BIGINT primary column in an eligible schema.
 [[nodiscard]] std::optional<std::size_t> bigint_primary(std::span<const Column> columns) noexcept {
     std::optional<std::size_t> primary;
     for (std::size_t index = 0; index < columns.size(); ++index) {
@@ -112,11 +115,13 @@ struct PagedCatalogHeader {
 
 } // namespace
 
+/// Recognizes one of the admitted paged catalog format bytes.
 bool is_paged_catalog(std::span<const std::byte> payload) noexcept {
     const auto version = catalog_version(payload);
     return version == kSinglePageVersion || version == kMultipageVersion;
 }
 
+/// Packs an eligible table into record pages with a checked primary leaf.
 Result<std::optional<EncodedPagedCatalog>> encode_paged_catalog(const CatalogState& state) {
     if (state.tables.size() != 1) {
         return std::nullopt;
@@ -232,6 +237,7 @@ Result<std::optional<EncodedPagedCatalog>> encode_paged_catalog(const CatalogSta
     }
 }
 
+/// Rebuilds rows from record pages and verifies the canonical schema and leaf.
 Result<CatalogState> decode_paged_catalog(std::span<const std::byte> payload) {
     if (payload.size() < kPageBytes) {
         return std::unexpected(Error{ErrorCode::corruption, "invalid paged catalog extent"});
@@ -316,6 +322,7 @@ Result<CatalogState> decode_paged_catalog(std::span<const std::byte> payload) {
     }
 }
 
+/// Checks root and generation before advancing both embedded generation fields.
 Result<void> advance_paged_catalog_generation(std::span<std::byte> header, std::uint64_t expected,
                                               std::uint64_t next, std::uint64_t root) {
     if (header.size() != kPageBytes) {

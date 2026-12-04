@@ -40,6 +40,7 @@ class RowPageView {
                                                   Identity identity, std::uint64_t table,
                                                   std::uint64_t schema_version);
 
+    /// Expose the admitted slot count used to bound direct record access.
     [[nodiscard]] std::size_t size() const noexcept {
         return count_;
     }
@@ -48,6 +49,7 @@ class RowPageView {
     [[nodiscard]] std::optional<RowRecordImage> record(std::uint16_t slot) const noexcept;
 
   private:
+    /// Keep the validated row payload borrowed and retain the decoded count.
     RowPageView(std::span<const std::byte> body, std::size_t count) noexcept : body_(body), count_(count) {}
 
     std::span<const std::byte> body_;
@@ -100,10 +102,12 @@ class RowDirectoryView {
     [[nodiscard]] static Result<RowDirectoryView> open(std::span<const std::byte> page, PageRef ref,
                                                        Identity identity, std::uint64_t table);
 
+    /// Expose the admitted directory count without scanning its keys.
     [[nodiscard]] std::size_t size() const noexcept {
         return count_;
     }
 
+    /// Expose the checked level used to select the wire slot format.
     [[nodiscard]] std::uint8_t height() const noexcept {
         return height_;
     }
@@ -116,6 +120,7 @@ class RowDirectoryView {
     [[nodiscard]] std::optional<RowDirectoryRoute> route(std::uint64_t row_id) const noexcept;
 
   private:
+    /// Borrow the admitted directory bytes with their validated binding and level.
     RowDirectoryView(std::span<const std::byte> body, PageRef ref, std::size_t count,
                      std::uint8_t height) noexcept
         : body_(body), ref_(ref), count_(count), height_(height) {}
@@ -140,6 +145,7 @@ concept RowPageReader = requires(Reader& reader, PageRef ref, PageKind kind, std
     { reader(ref, kind, output) } -> std::same_as<Result<void>>;
 };
 
+/// Adapt a caller-owned reader to the checked row-directory traversal.
 template <RowPageReader Reader>
 [[nodiscard]] Result<std::optional<RowDirectoryEntry>>
 lookup_row_directory(PageRef root, Identity identity, std::uint64_t table, std::uint64_t row_id,

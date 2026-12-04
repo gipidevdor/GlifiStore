@@ -27,6 +27,7 @@ endif()
 
 if(sqlite_reference_enabled)
     include(CheckCXXSourceCompiles)
+    # Checks that the selected reference engine exports the required resource-limit API.
     function(glifistore_verify_sqlite_reference)
         set(CMAKE_TRY_COMPILE_TARGET_TYPE EXECUTABLE)
         if(TARGET SQLite3::SQLite3)

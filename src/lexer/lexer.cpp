@@ -14,14 +14,17 @@ constexpr std::size_t kMaxSqlBytes = 1024 * 1024;
 constexpr std::size_t kMaxTokens = 65536;
 constexpr std::size_t kShortTokenCapacity = 16;
 
+/// Admit ASCII letters and underscore consistently across locales.
 bool identifier_start(char value) {
     return (value >= 'a' && value <= 'z') || (value >= 'A' && value <= 'Z') || value == '_';
 }
 
+/// Use the same ASCII digit range for identifiers, fractions and exponents.
 bool digit(char value) {
     return value >= '0' && value <= '9';
 }
 
+/// Prefer a complete two-byte operator and reject a lone exclamation mark.
 std::size_t symbol_bytes(std::string_view input, std::size_t cursor) noexcept {
     const char first = input[cursor];
     switch (first) {
@@ -52,6 +55,7 @@ std::size_t symbol_bytes(std::string_view input, std::size_t cursor) noexcept {
     }
 }
 
+/// Advance one bounded cursor and retain borrowed spans with original byte offsets.
 template <bool kAccelerateQuotes>
 [[nodiscard]] Result<std::vector<Token>> tokenize_impl(std::string_view input) {
     if (input.size() > kMaxSqlBytes) {
@@ -171,10 +175,12 @@ template <bool kAccelerateQuotes>
 }
 } // namespace
 
+/// Enable native quote search while sharing delimiter and offset rules.
 [[nodiscard]] Result<std::vector<Token>> tokenize(std::string_view input) {
     return tokenize_impl<true>(input);
 }
 
+/// Exercise scalar quote search through the same token emitter and guards.
 [[nodiscard]] Result<std::vector<Token>> detail::tokenize_scalar_quotes(std::string_view input) {
     return tokenize_impl<false>(input);
 }

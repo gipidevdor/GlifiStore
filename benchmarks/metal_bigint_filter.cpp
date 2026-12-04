@@ -23,6 +23,7 @@ using Clock = std::chrono::steady_clock;
 using Nanoseconds = std::chrono::nanoseconds;
 static_assert(Clock::is_steady);
 
+/// Checks the GPU mask against the scalar oracle and times both routes in alternating order.
 bool measure(MetalBigintFilter& filter, std::span<const std::int64_t> values,
              std::span<const std::uint8_t> validity) {
     constexpr std::int64_t threshold = -17;
@@ -64,6 +65,7 @@ bool measure(MetalBigintFilter& filter, std::span<const std::int64_t> values,
     return true;
 }
 
+/// Seeds signed columns and validity flags, then times setup and matching fixture sizes.
 bool run() {
     std::mt19937_64 random{324059};
     std::vector<std::int64_t> values(kMaxMetalBigintFilterRows);
@@ -92,6 +94,7 @@ bool run() {
 
 } // namespace
 
+/// Runs the filter campaign and reports setup or correctness failure.
 int main() {
     try {
         return run() ? 0 : 1;

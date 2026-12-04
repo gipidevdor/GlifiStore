@@ -23,12 +23,14 @@
 #include <vector>
 
 namespace {
+/// Raises the test diagnostic when the checked invariant fails.
 void require(bool condition, std::string_view message) {
     if (!condition) {
         throw std::runtime_error(std::string(message));
     }
 }
 
+/// Checks qualified ordered Row sort work.
 void ascending_row_sort_work_contract() {
     using glifistore::platform::ascending_row_sort_work;
     if (!ascending_row_sort_work(0)) {
@@ -55,6 +57,7 @@ void ascending_row_sort_work_contract() {
     }
 }
 
+/// Checks qualified compact sort accounts for every owning row comparison.
 void compact_row_sort_trace_contract() {
     if (!glifistore::platform::has_qualified_row_sort()) {
         return;
@@ -101,6 +104,7 @@ void compact_row_sort_trace_contract() {
     }
 }
 
+/// Updates CRC32C by applying the reflected polynomial to each input bit.
 std::uint32_t reference_crc32c_update(std::uint32_t remainder, std::span<const std::byte> input) {
     for (const auto byte : input) {
         remainder ^= std::to_integer<std::uint8_t>(byte);
@@ -115,10 +119,12 @@ std::uint32_t reference_crc32c_update(std::uint32_t remainder, std::span<const s
     return remainder;
 }
 
+/// Completes the bitwise CRC32C oracle with initial and final complements.
 std::uint32_t reference_crc32c(std::span<const std::byte> input) {
     return ~reference_crc32c_update(0xffffffffU, input);
 }
 
+/// Applies squared CRC transition matrices to advance across a zero suffix.
 std::uint32_t reference_crc32c_advance_zeroes(std::uint32_t state, std::size_t count) {
     // Columns describe the image of each input bit after one zero byte.
     constexpr std::array zero{std::byte{}};
@@ -147,6 +153,7 @@ std::uint32_t reference_crc32c_advance_zeroes(std::uint32_t state, std::size_t c
     return state;
 }
 
+/// Uses a deterministic xorshift sequence to fill the CRC fixtures.
 void fill_crc_input(std::span<std::byte> input, std::uint64_t& state) {
     for (auto& byte : input) {
         state ^= state << 13;
@@ -156,6 +163,7 @@ void fill_crc_input(std::span<std::byte> input, std::uint64_t& state) {
     }
 }
 
+/// Checks dynamic LE delegates to the same fixed-width contract.
 template <glifistore::core::UnsignedInteger T> void fixed_le_contract() {
     using namespace glifistore;
     std::array<std::byte, sizeof(T) + 2> output;
@@ -175,6 +183,7 @@ template <glifistore::core::UnsignedInteger T> void fixed_le_contract() {
             "rejected dynamic LE write preserves every byte");
 }
 
+/// Checks the constexpr little-endian round trip for a fixed-width integer.
 constexpr bool constexpr_fixed_le() {
     std::array<std::byte, sizeof(std::uint64_t)> output{};
     glifistore::core::write_le<std::uint64_t>(std::span(output), 0x0102030405060708ULL);
@@ -185,6 +194,7 @@ constexpr bool constexpr_fixed_le() {
 
 static_assert(constexpr_fixed_le());
 
+/// Checks that table CRC agrees with independent bitwise reference.
 void crc_contracts() {
     using namespace glifistore;
     require(core::crc32c({}) == 0, "empty CRC32C vector");
@@ -235,6 +245,7 @@ void crc_contracts() {
     }
 }
 
+/// Checks that selected storage CRC returns the exact unfinalized prefix checksum.
 void storage_checksum_contract() {
     using namespace glifistore;
     std::array<std::byte, 80> input{};
@@ -280,6 +291,7 @@ void storage_checksum_contract() {
             "selected storage CRC propagates the reference error on invalid length");
 }
 
+/// Checks that bulk storage CRC matches the bitwise oracle.
 void storage_checksum_bulk_contract() {
     using glifistore::storage::detail::storage_crc32c;
     using glifistore::storage::detail::storage_crc32c_zeroed;
@@ -326,6 +338,7 @@ void storage_checksum_bulk_contract() {
     }
 }
 
+/// Checks equal-length checksum complements and initial states cancel.
 void storage_checksum_difference_contract() {
     using glifistore::storage::detail::storage_crc32c;
     using glifistore::storage::detail::storage_crc32c_difference;
@@ -367,6 +380,7 @@ void storage_checksum_difference_contract() {
             "the two immutable operands can overlap through a full native group");
 }
 
+/// Checks storage CRC advances the raw state for the whole zero count.
 void storage_checksum_advance_contract() {
     using glifistore::storage::detail::storage_crc32c_advance_zeroes;
     constexpr std::array<std::byte, 4097> zeroes{};
@@ -392,6 +406,7 @@ void storage_checksum_advance_contract() {
     }
 }
 
+/// Checks that empty padding is canonical.
 void storage_padding_contract() {
     using glifistore::storage::detail::padding_is_zero;
     require(padding_is_zero({}), "empty padding is canonical");
@@ -412,6 +427,7 @@ void storage_padding_contract() {
 }
 } // namespace
 
+/// Runs arithmetic, byte-codec, checksum and algorithm equivalence witnesses.
 int main() {
     try {
         using namespace glifistore;

@@ -16,6 +16,7 @@
 
 namespace glifistore::platform::detail {
 
+/// Bound a portable unsigned coordinate by the target's signed offset width.
 template <std::signed_integral Offset> [[nodiscard]] constexpr std::uint64_t native_offset_limit() noexcept {
     if constexpr (std::numeric_limits<Offset>::digits >= std::numeric_limits<std::uint64_t>::digits) {
         return std::numeric_limits<std::uint64_t>::max();
@@ -24,6 +25,7 @@ template <std::signed_integral Offset> [[nodiscard]] constexpr std::uint64_t nat
     }
 }
 
+/// Use subtraction to admit the whole transfer without overflowing the end offset.
 template <std::signed_integral Offset>
 [[nodiscard]] Result<void> admit_native_range(std::uint64_t offset, std::size_t bytes) {
     constexpr auto maximum = native_offset_limit<Offset>();
@@ -33,6 +35,7 @@ template <std::signed_integral Offset>
     return {};
 }
 
+/// Reject empty or embedded-NUL paths before passing them to native C APIs.
 [[nodiscard]] inline Result<void> admit_native_path(const std::filesystem::path& path) {
     const auto& native = path.native();
     if (native.empty() || native.find(std::filesystem::path::value_type{}) != native.npos) {
@@ -42,6 +45,7 @@ template <std::signed_integral Offset>
     return {};
 }
 
+/// Refuse to replace an owned descriptor before validating the path.
 [[nodiscard]] inline Result<void> admit_native_open(bool owned, const std::filesystem::path& path) {
     if (owned) {
         return std::unexpected(Error{ErrorCode::invalid_argument, "native file already owns an open handle"});
@@ -49,6 +53,7 @@ template <std::signed_integral Offset>
     return admit_native_path(path);
 }
 
+/// Format the captured native number deterministically beside its error domain.
 template <std::integral NativeCode>
     requires(!std::same_as<NativeCode, bool>)
 [[nodiscard]] Error native_io_error(std::string_view operation, std::string_view domain,

@@ -81,12 +81,11 @@ host byte-order dependency. A word with any set high bit is resolved byte by
 byte until the first non-ASCII byte. The tail uses the same byte test.
 
 Each accepted ASCII byte is an entire UTF-8 scalar with one reference work
-unit. Charge that prefix in bulk and advance once. If input remains, use the
-ordinary scalar decoder for the entire suffix. This avoids repeated word
-probes in text with many multi-byte scalars. Each scalar either validates,
-reports the first malformed input, or rejects before reading another byte
-when the budget is exhausted. Escape and pattern validation still precede
-subject validation, and all subject validation still precedes matching.
+unit. Charge that prefix in bulk and advance once. If input remains, validate
+the suffix from that scalar boundary. Each scalar either validates, reports
+the first malformed input, or rejects before reading another byte when the
+budget is exhausted. Escape and pattern validation still precede subject
+validation, and all subject validation still precedes matching.
 Embedded zero bytes are ordinary ASCII scalars. Word inspection and suffix
 decoding have O(S) worst-case
 time and O(1) auxiliary space, including dense non-ASCII input and short or
@@ -95,7 +94,40 @@ each word position, invalid continuations, embedded zero, and valid and invalid
 inputs at the work limit. Include short, long ASCII and Unicode controls in
 paired native measurements.
 
-## Direct WHERE pattern reuse [P]
+## Bounded UTF-8 word validation [I]
+
+After the ASCII prefix, skip complete eight-byte words containing only
+ASCII bytes and valid two-byte UTF-8 scalars. Read a word only within the
+admitted prefix, with an unaligned-safe copy. Normalize its byte-lane order
+for the positional checks. A lead byte must be in C2–DF. Its immediate next
+lane must be a continuation byte. All continuation lanes must come from a
+lead byte in that word. Reject a lead in the final lane from this refinement
+because the next byte belongs to a subsequent word.
+
+| State and guard | Action and outcome |
+| --- | --- |
+| Validated prefix, full admitted word | Classify byte lanes as ASCII, leads or continuations. Check the lead range and equality of the actual continuation mask to the lead mask advanced by one byte lane. |
+| Word proved | Advance to the next scalar boundary. Charge one reference work unit per accepted byte. |
+| Unproved word or partial tail | Keep the current scalar boundary and settle only the proved prefix. Resume the charged scalar decoder through the remainder. It reports the first malformed scalar or the earlier work rejection. |
+| Whole subject validated | The anchored, literal and mixed matchers decode validated slices without repeating character validity checks. Charge each visited scalar's full byte width before comparing it or advancing its automaton state. |
+
+The matching reader requires a nonempty slice starting at a scalar boundary
+of the already validated subject. Prefix, suffix and island transitions
+preserve that bound. After successful whole-subject validation, lack of work
+is the only checked failure inside a repeated decode. Bulk charging a
+validated scalar therefore preserves the first diagnostic. Pattern and escape
+decoding continue to use the full checker.
+
+Valid and rejected inputs use O(S) time and O(1) temporary space in subject
+validation, including an unproved word followed by scalar fallback. Matching
+keeps its existing time and auxiliary space bounds. The refinement retains
+no per-subject state and performs no additional I/O or allocation. Verify
+unaligned starts, a scalar crossing a word boundary, mixed byte widths,
+malformed lead and continuation positions, tails and exact work exhaustion.
+Native controls include repeated Latin characters, dense three-byte and
+four-byte fallback, ASCII and mixed matches.
+
+## Direct WHERE pattern reuse [I]
 
 After ordinary binding, a SELECT admits a root WHERE LIKE or NOT LIKE with
 a direct TEXT column, a non-null literal or bound TEXT pattern of at most
@@ -120,7 +152,7 @@ Retain at most 32 atoms and constant metadata per invocation. Subject and
 island costs, logical work and I/O are as in the ordinary matcher. An empty
 scan or one that reaches only NULL subjects performs no pattern validation.
 
-## ASCII literal rejection runs [P]
+## ASCII literal rejection runs [I]
 
 Subject validation proves whether the complete input is ASCII. Only a
 literal island with this proof and an ASCII initial literal may skip a run

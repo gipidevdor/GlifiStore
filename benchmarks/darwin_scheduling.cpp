@@ -85,6 +85,7 @@ struct Options {
     std::size_t samples = 7;
 };
 
+/// Parses unique worker and sample settings within their measurement caps.
 [[nodiscard]] Result<Options> arguments(std::span<const char* const> args) {
     Options options;
     bool workers_seen = false;
@@ -125,6 +126,7 @@ struct Work {
     std::uint64_t salt;
 };
 
+/// Computes one disjoint chunk's deterministic polynomial sum.
 void chunk(const void* context, std::size_t index) noexcept {
     const auto& work = *static_cast<const Work*>(context);
     const auto first = index * work.grain;
@@ -142,6 +144,7 @@ std::uint64_t expected_prefix(std::uint64_t count) noexcept {
     return (count / kPeriod) * prefix(kPeriod) + prefix(count % kPeriod);
 }
 
+/// Checks every output chunk against the difference of two closed-form prefix sums.
 [[nodiscard]] Result<void> verify(const Work& work) {
     for (std::size_t index = 0; index < work.output.size(); ++index) {
         const auto first = static_cast<std::uint64_t>(index * work.grain);
@@ -155,6 +158,7 @@ std::uint64_t expected_prefix(std::uint64_t count) noexcept {
     return {};
 }
 
+/// Runs identical chunk work using the requested scheduler.
 [[nodiscard]] Result<void> invoke(Backend backend, ParallelExecutor& pool, std::size_t workers,
                                   const Work& work) {
     switch (backend) {
@@ -171,6 +175,7 @@ std::uint64_t expected_prefix(std::uint64_t count) noexcept {
     return std::unexpected(Error{ErrorCode::invalid_argument, "unknown scheduling backend"});
 }
 
+/// Times one scheduler invocation and verifies its exact output afterward.
 [[nodiscard]] Result<std::int64_t> measure(Backend backend, ParallelExecutor& pool, std::size_t workers,
                                            Work& work, std::uint64_t salt) {
     std::ranges::fill(work.output, kSentinel);
@@ -187,12 +192,14 @@ std::uint64_t expected_prefix(std::uint64_t count) noexcept {
     return elapsed;
 }
 
+/// Throws the self-test diagnostic when the scheduling invariant fails.
 void require(bool condition, std::string_view message) {
     if (!condition) {
         throw std::runtime_error(std::string(message));
     }
 }
 
+/// Checks scheduler equivalence, range coverage and callback bounds.
 void self_test() {
     require(dispatch_batch(0, 4, nullptr, nullptr).has_value(), "empty batch");
     const auto null = dispatch_batch(1, 4, nullptr, nullptr);
@@ -253,9 +260,11 @@ void self_test() {
                 auto& data = static_cast<const std::reference_wrapper<State>*>(context)->get();
                 struct Active {
                     std::atomic<int>& count;
+                    /// Registers one active callback before its measured body starts.
                     explicit Active(std::atomic<int>& value) : count(value) {
                         count.fetch_add(1);
                     }
+                    /// Removes the callback from the active count when its scope ends.
                     ~Active() {
                         count.fetch_sub(1);
                     }
@@ -277,6 +286,7 @@ void self_test() {
     std::cout << "Darwin scheduling adapter boundary and ownership checks passed\n";
 }
 
+/// Measures scheduler setup separately and rotates exact verified workload samples.
 [[nodiscard]] Result<void> run(const Options& options) {
     const auto setup_start = Clock::now();
     auto created = ParallelExecutor::create(options.workers);
@@ -346,6 +356,7 @@ void self_test() {
 
 } // namespace
 
+/// Dispatches the scheduler self-test or a validated benchmark configuration.
 int main(int argc, char** argv) {
     try {
         if (argc == 2 && std::string_view(argv[1]) == "--self-test") {

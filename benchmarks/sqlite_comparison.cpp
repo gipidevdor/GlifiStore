@@ -109,6 +109,7 @@ struct Sample {
     std::optional<PointTimings> point;
 };
 
+/// Parses a complete unsigned decimal option.
 [[nodiscard]] Result<std::size_t> number(std::string_view text) {
     std::size_t value = 0;
     const auto conversion = std::from_chars(text.data(), text.data() + text.size(), value);
@@ -118,6 +119,7 @@ struct Sample {
     return value;
 }
 
+/// Validates the comparison mode, workload, row count and sample count.
 [[nodiscard]] Result<Options> parse_arguments(std::span<const std::string_view> arguments) {
     Options options;
     if (arguments.size() == 1 && arguments[0] == "--help") {
@@ -181,6 +183,7 @@ struct Sample {
     return options;
 }
 
+/// Derives exact aggregate results from complete fixture cycles and their remainder.
 Expected expected(std::size_t rows) {
     // rows <= 100000; these products fit in signed 64 bits. Each full 997-value cycle sums to zero.
     const auto count = static_cast<std::int64_t>(rows);
@@ -188,6 +191,7 @@ Expected expected(std::size_t rows) {
     return {count, remainder * (remainder + 1) / 2 - 498 * remainder, count * (count + 1) / 2};
 }
 
+/// Builds bounded parameterized batches from the deterministic integer fixture.
 std::vector<Batch> batches(std::size_t rows) {
     std::vector<Batch> result;
     result.reserve((rows + kBatchRows - 1) / kBatchRows);
@@ -207,6 +211,7 @@ std::vector<Batch> batches(std::size_t rows) {
     return result;
 }
 
+/// Checks the aggregate column labels and exact typed results.
 [[nodiscard]] Result<void> verify(const QueryResult& result, const Expected& oracle) {
     if (result.rows.size() != 1 || result.rows.front().values.size() != 3) {
         return std::unexpected(Error{ErrorCode::corruption, "aggregate result shape does not match oracle"});
@@ -224,8 +229,10 @@ std::vector<Batch> batches(std::size_t rows) {
 
 class PointVerification {
   public:
+    /// Allocates one presence flag per expected key for the point-update oracle.
     explicit PointVerification(std::size_t rows) : seen_(rows), remaining_(rows) {}
 
+    /// Checks key bounds, uniqueness and the exact updated or original value.
     [[nodiscard]] bool accept(std::int64_t id, std::int64_t value) {
         if (id <= 0 || !std::in_range<std::size_t>(id) || static_cast<std::size_t>(id) > seen_.size()) {
             return false;
@@ -240,6 +247,7 @@ class PointVerification {
         return true;
     }
 
+    /// Checks that every expected key was seen once.
     [[nodiscard]] bool complete() const noexcept {
         return remaining_ == 0;
     }
@@ -249,6 +257,7 @@ class PointVerification {
     std::size_t remaining_;
 };
 
+/// Reads every projected row and checks it against the keyed update oracle.
 [[nodiscard]] Result<void> verify_point_glifistore(const Database& database, std::size_t rows) {
     auto result = database.query(kPointVerify);
     if (!result) {
@@ -275,11 +284,13 @@ class Scratch {
     struct Token {};
 
   public:
+    /// Records the exclusively created scratch path for ownership.
     Scratch(Token, std::filesystem::path directory) : directory_(std::move(directory)) {}
 
     Scratch(const Scratch&) = delete;
     Scratch& operator=(const Scratch&) = delete;
 
+    /// Attempts to remove only owned scratch files on a failure path.
     ~Scratch() {
         if (owns_) {
             std::error_code ignored;
@@ -288,6 +299,7 @@ class Scratch {
         }
     }
 
+    /// Creates a unique child within the existing benchmark scratch parent.
     [[nodiscard]] static Result<std::unique_ptr<Scratch>> create(const std::filesystem::path& parent) {
         std::error_code error;
         if (!std::filesystem::is_directory(parent, error) || error) {
@@ -309,10 +321,12 @@ class Scratch {
         return std::unexpected(Error{ErrorCode::busy, "cannot reserve a unique scratch child"});
     }
 
+    /// Borrows the path of the owned comparison directory.
     const std::filesystem::path& directory() const noexcept {
         return directory_;
     }
 
+    /// Removes the scratch directory and checks for cleanup errors.
     [[nodiscard]] Result<void> cleanup() {
         std::error_code error;
         std::filesystem::remove_all(directory_, error);
@@ -329,6 +343,7 @@ class Scratch {
 };
 
 struct SqliteCloser {
+    /// Closes a native database handle on exceptional cleanup paths.
     void operator()(sqlite3* database) const noexcept {
         // A failure path may still have an open transaction. SQLite owns rollback on close;
         // close_v2 is the non-throwing cleanup fallback after local statements are destroyed.
@@ -337,6 +352,7 @@ struct SqliteCloser {
 };
 
 struct StatementCloser {
+    /// Finalizes a native statement on exceptional cleanup paths.
     void operator()(sqlite3_stmt* statement) const noexcept {
         // Normal paths check finalize explicitly. Destruction is a best-effort failure fallback.
         static_cast<void>(sqlite3_finalize(statement));
@@ -346,10 +362,12 @@ struct StatementCloser {
 using SqliteOwner = std::unique_ptr<sqlite3, SqliteCloser>;
 using StatementOwner = std::unique_ptr<sqlite3_stmt, StatementCloser>;
 
+/// Attaches the native engine diagnostic to the failed operation.
 Error sqlite_error(sqlite3* database, std::string_view operation) {
     return Error{ErrorCode::execution, std::string(operation) + ": " + sqlite3_errmsg(database)};
 }
 
+/// Opens a reference connection in no-mutex mode from the encoded path.
 [[nodiscard]] Result<SqliteOwner> open_sqlite(const std::filesystem::path& path) {
     sqlite3* raw = nullptr;
     const auto encoded_name = path.u8string();
@@ -364,6 +382,7 @@ Error sqlite_error(sqlite3* database, std::string_view operation) {
     return owner;
 }
 
+/// Checks close and releases the handle only after the native call consumes it.
 [[nodiscard]] Result<void> close_sqlite(SqliteOwner& owner) {
     if (sqlite3_close(owner.get()) != SQLITE_OK) {
         return std::unexpected(sqlite_error(owner.get(), "SQLite close"));
@@ -372,6 +391,7 @@ Error sqlite_error(sqlite3* database, std::string_view operation) {
     return {};
 }
 
+/// Admits the statement length and prepares an owning native handle.
 [[nodiscard]] Result<StatementOwner> prepare(sqlite3* database, std::string_view sql) {
     if (!std::in_range<int>(sql.size())) {
         return std::unexpected(Error{ErrorCode::limit, "SQLite statement exceeds API length range"});
@@ -385,6 +405,7 @@ Error sqlite_error(sqlite3* database, std::string_view operation) {
     return statement;
 }
 
+/// Transfers the statement to native finalization and checks its status.
 [[nodiscard]] Result<void> finish(sqlite3* database, StatementOwner& statement) {
     const int status = sqlite3_finalize(statement.release());
     if (status != SQLITE_OK) {
@@ -393,6 +414,7 @@ Error sqlite_error(sqlite3* database, std::string_view operation) {
     return {};
 }
 
+/// Prepares and executes a statement that completes without result rows.
 [[nodiscard]] Result<void> execute(sqlite3* database, std::string_view sql) {
     auto statement = prepare(database, sql);
     if (!statement) {
@@ -404,6 +426,7 @@ Error sqlite_error(sqlite3* database, std::string_view operation) {
     return finish(database, *statement);
 }
 
+/// Reads one typed scalar setting and rejects missing or extra rows.
 [[nodiscard]] Result<Value> pragma(sqlite3* database, std::string_view sql) {
     auto statement = prepare(database, sql);
     if (!statement) {
@@ -434,6 +457,7 @@ Error sqlite_error(sqlite3* database, std::string_view operation) {
     return value;
 }
 
+/// Applies the requested file settings and verifies effective durability parameters.
 [[nodiscard]] Result<Settings> configure_sqlite(sqlite3* database, Mode mode) {
     if (mode == Mode::file) {
         const auto journal = pragma(database, "PRAGMA journal_mode=WAL");
@@ -480,6 +504,7 @@ Error sqlite_error(sqlite3* database, std::string_view operation) {
     return settings;
 }
 
+/// Runs a truncate checkpoint and checks that no WAL frames remain.
 [[nodiscard]] Result<void> checkpoint(sqlite3* database) {
     int log_frames = -1;
     int checkpointed_frames = -1;
@@ -493,6 +518,7 @@ Error sqlite_error(sqlite3* database, std::string_view operation) {
     return {};
 }
 
+/// Collects the reference aggregate result through its checked statement handle.
 [[nodiscard]] Result<QueryResult> aggregate_sqlite(sqlite3* database) {
     auto statement = prepare(database, kAggregate);
     if (!statement) {
@@ -521,6 +547,7 @@ Error sqlite_error(sqlite3* database, std::string_view operation) {
     return result;
 }
 
+/// Checks all reference keys and values against the point-update oracle.
 [[nodiscard]] Result<void> verify_point_sqlite(sqlite3* database, std::size_t rows) {
     auto statement = prepare(database, kPointVerify);
     if (!statement) {
@@ -547,6 +574,7 @@ Error sqlite_error(sqlite3* database, std::string_view operation) {
     return finish(database, *statement);
 }
 
+/// Binds BIGINT arguments, steps the mutation and checks the affected count.
 [[nodiscard]] Result<void> mutate_sqlite(sqlite3* database, std::string_view sql,
                                          std::span<const Value> parameters, std::size_t affected_rows,
                                          std::string_view operation) {
@@ -568,6 +596,7 @@ Error sqlite_error(sqlite3* database, std::string_view operation) {
     return finish(database, *statement);
 }
 
+/// Commits all reference insert batches and retires the WAL for file trials.
 [[nodiscard]] Result<void> insert_sqlite(sqlite3* database, std::span<const Batch> inputs, Mode mode) {
     if (auto begun = execute(database, "BEGIN"); !begun) {
         return begun;
@@ -584,10 +613,12 @@ Error sqlite_error(sqlite3* database, std::string_view operation) {
     return mode == Mode::file ? checkpoint(database) : Result<void>{};
 }
 
+/// Converts elapsed monotonic time from the supplied start to nanoseconds.
 std::int64_t elapsed(Clock::time_point start) {
     return std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - start).count();
 }
 
+/// Reads the engine-specific WAL extent, treating an absent sidecar as empty.
 [[nodiscard]] Result<std::uintmax_t> wal_size(const std::filesystem::path& path, bool sqlite) {
     std::error_code error;
     auto wal = path;
@@ -606,6 +637,7 @@ std::int64_t elapsed(Clock::time_point start) {
     return bytes;
 }
 
+/// Executes checked insert batches within one native transaction.
 [[nodiscard]] Result<void> insert_glifistore(const Database& database, std::span<const Batch> inputs) {
     auto transaction = database.begin_transaction();
     if (!transaction) {
@@ -625,6 +657,7 @@ std::int64_t elapsed(Clock::time_point start) {
 
 const std::array<Value, 2> kPointParameters{Value{kPointValue}, Value{kPointKey}};
 
+/// Measures native update preparation and commit, then observes the WAL extent.
 [[nodiscard]] Result<PointTimings> point_glifistore(const Database& database,
                                                     const std::filesystem::path& path, Mode mode) {
     PointTimings point;
@@ -658,6 +691,7 @@ const std::array<Value, 2> kPointParameters{Value{kPointValue}, Value{kPointKey}
     return point;
 }
 
+/// Measures reference update, commit and truncate checkpoint as separate phases.
 [[nodiscard]] Result<PointTimings> point_sqlite(sqlite3* database, const std::filesystem::path& path,
                                                 Mode mode) {
     PointTimings point;
@@ -698,6 +732,7 @@ const std::array<Value, 2> kPointParameters{Value{kPointValue}, Value{kPointKey}
     return point;
 }
 
+/// Times a native fixture and repeats exact verification after a file reopen.
 [[nodiscard]] Result<Sample> run_glifistore(const std::filesystem::path& path, const Options& options,
                                             std::span<const Batch> inputs, const Expected& oracle) {
     Sample sample;
@@ -760,6 +795,7 @@ const std::array<Value, 2> kPointParameters{Value{kPointValue}, Value{kPointKey}
     return sample;
 }
 
+/// Times one reference fixture with read-back settings and verifies the result.
 [[nodiscard]] Result<Sample> run_sqlite(const std::filesystem::path& path, const Options& options,
                                         std::span<const Batch> inputs, const Expected& oracle) {
     Sample sample;
@@ -837,6 +873,7 @@ const std::array<Value, 2> kPointParameters{Value{kPointValue}, Value{kPointKey}
     return sample;
 }
 
+/// Records final main and WAL extents before removing generated sidecars.
 [[nodiscard]] Result<void> inspect_and_remove(const std::filesystem::path& path, bool sqlite,
                                               Sample& sample) {
     std::error_code error;
@@ -862,6 +899,7 @@ const std::array<Value, 2> kPointParameters{Value{kPointValue}, Value{kPointKey}
     return {};
 }
 
+/// Quotes a JSON string and escapes control bytes and delimiters.
 std::string json_string(std::string_view text) {
     constexpr std::string_view hex = "0123456789abcdef";
     std::string result{"\""};
@@ -882,6 +920,7 @@ std::string json_string(std::string_view text) {
     return result;
 }
 
+/// Decodes the hexadecimal build-flag text into its original bytes.
 std::string decoded_flags(std::string_view hex) {
     const auto nibble = [](char value) { return value <= '9' ? value - '0' : value - 'a' + 10; };
     std::string result;
@@ -893,6 +932,7 @@ std::string decoded_flags(std::string_view hex) {
     return result;
 }
 
+/// Emits source, build, engine and effective configuration for the paired samples.
 [[nodiscard]] Result<void> print_configuration(const Options& options, const Settings& settings) {
     auto connection = open_sqlite(":memory:");
     if (!connection) {
@@ -999,6 +1039,7 @@ std::string decoded_flags(std::string_view hex) {
     return close_sqlite(*connection);
 }
 
+/// Writes an optional measurement as a number or JSON null.
 template <typename T> void print_optional_number(const std::optional<T>& value) {
     if (value) {
         std::cout << *value;
@@ -1007,6 +1048,7 @@ template <typename T> void print_optional_number(const std::optional<T>& value) 
     }
 }
 
+/// Emits one verified sample with phase timings and file observations.
 void print_sample(std::string_view backend, std::size_t index, const Sample& sample) {
     std::cout << "{\"record\":\"sample\",\"backend\":" << json_string(backend) << ",\"sample\":" << index + 1;
     if (sample.point) {
@@ -1026,6 +1068,7 @@ void print_sample(std::string_view backend, std::size_t index, const Sample& sam
               << ",\"wal_bytes_after_close\":" << sample.wal_bytes << ",\"verified\":true}\n";
 }
 
+/// Summarizes each time distribution and computes a ratio only for comparable phases.
 template <typename Select>
 void print_summary(std::span<const Sample> glifistore, std::span<const Sample> sqlite,
                    std::string_view workload, Select select, bool comparable = true) {
@@ -1055,6 +1098,7 @@ void print_summary(std::span<const Sample> glifistore, std::span<const Sample> s
                  ",\"performance_target_assessment\":\"not_evaluated\"}\n";
 }
 
+/// Alternates fresh engine trials, checks configuration consistency and emits matched results.
 [[nodiscard]] Result<void> run(const Options& options) {
     const auto inputs = batches(options.rows);
     const auto oracle = expected(options.rows);
@@ -1138,6 +1182,7 @@ void print_summary(std::span<const Sample> glifistore, std::span<const Sample> s
 
 } // namespace
 
+/// Parses comparison arguments and dispatches help or a checked run.
 int main(int argc, char** argv) {
     try {
         if (argc > 11) {

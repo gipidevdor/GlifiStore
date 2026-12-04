@@ -25,6 +25,7 @@ using glifistore::storage::detail::kBigintColumnBlockRows;
 constexpr unsigned kIterations = 16384;
 constexpr auto kUnsignedMax = std::numeric_limits<std::uint64_t>::max();
 
+/// Moves a successful result out or throws with its diagnostic.
 template <typename T> T take(glifistore::Result<T> result) {
     if (!result) {
         throw std::runtime_error(result.error().message);
@@ -32,10 +33,12 @@ template <typename T> T take(glifistore::Result<T> result) {
     return std::move(*result);
 }
 
+/// Maps the unsigned fixture delta into ordered signed coordinates.
 std::int64_t signed_value(std::uint64_t delta) noexcept {
     return std::bit_cast<std::int64_t>(delta ^ (std::uint64_t{1} << 63));
 }
 
+/// Mixes the selection bitmap words into a single workload witness.
 std::uint64_t digest(const BigintBlockSelection& selection) noexcept {
     std::uint64_t hash = 0xcbf2'9ce4'8422'2325ULL;
     for (const auto word : selection) {
@@ -50,6 +53,7 @@ struct Mode {
     bool mostly_null;
 };
 
+/// Builds a width-specific block, checks scalar masks and times repeated range selection.
 void measure(unsigned width, std::size_t rows, Mode mode) {
     const auto maximum = width == 64 ? kUnsignedMax : (std::uint64_t{1} << width) - 1;
     std::array<std::int64_t, kBigintColumnBlockRows> values{};
@@ -108,6 +112,7 @@ void measure(unsigned width, std::size_t rows, Mode mode) {
 
 } // namespace
 
+/// Measures the declared width, size and validity combinations.
 int main() {
     try {
         constexpr std::array modes{Mode{"dense", 1, false}, Mode{"nullable", 5, false},

@@ -4,6 +4,7 @@
 include(CheckCXXSourceCompiles)
 
 # Compile-only probes avoid executable/linker availability masking API diagnostics.
+# Reuses a passing result only when the compiler, public headers and probes match.
 function(glifistore_verify_cpp23)
     file(GLOB_RECURSE api_headers CONFIGURE_DEPENDS "${PROJECT_SOURCE_DIR}/include/*.hpp"
         "${PROJECT_SOURCE_DIR}/include/*.h" "${PROJECT_SOURCE_DIR}/include/*.hxx")

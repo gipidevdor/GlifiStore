@@ -59,6 +59,7 @@ constexpr std::array kComparisonBackends{Backend::metal,         Backend::tagged
 
 enum class MetalComparison { off, single_first, grouped_first };
 
+/// Names the selected scan, index or GPU count implementation.
 std::string_view backend_name(Backend backend) {
     switch (backend) {
     case Backend::tagged_scan:
@@ -76,6 +77,7 @@ std::string_view backend_name(Backend backend) {
     }
 }
 
+/// Moves a successful backend result out or throws with its diagnostic.
 template <typename T> T take(Result<T> result) {
     if (!result) {
         throw std::runtime_error(result.error().message);
@@ -83,6 +85,7 @@ template <typename T> T take(Result<T> result) {
     return *std::move(result);
 }
 
+/// Converts elapsed monotonic time to nanoseconds.
 Nanoseconds since(Clock::time_point start) noexcept {
     return std::chrono::duration_cast<Nanoseconds>(Clock::now() - start);
 }
@@ -92,10 +95,12 @@ struct Fixture {
     std::vector<Value> right;
 };
 
+/// Reinterprets all generator bits as a signed BIGINT fixture key.
 std::int64_t signed_key(std::mt19937_64& generator) {
     return std::bit_cast<std::int64_t>(static_cast<std::uint64_t>(generator()));
 }
 
+/// Builds seeded dense or nullable columns and injects signed extrema.
 Fixture make_fixture(std::size_t rows, bool nullable) {
     Fixture fixture{std::vector<Value>(rows), std::vector<Value>(rows)};
     std::mt19937_64 generator{kSeed};
@@ -119,6 +124,7 @@ Fixture make_fixture(std::size_t rows, bool nullable) {
     return fixture;
 }
 
+/// Generates seeded paired thresholds and includes signed limit controls.
 std::array<BigintCountThreshold, kMaxMetalBigintCountThresholds> make_thresholds(std::mt19937_64& generator,
                                                                                  bool nullable) {
     std::array<BigintCountThreshold, kMaxMetalBigintCountThresholds> thresholds{};
@@ -144,15 +150,18 @@ struct PackedColumn {
     std::vector<std::int64_t> values;
     std::vector<std::uint64_t> validity;
 
+    /// Borrows native integer values and their optional validity bitmap.
     ColumnVector<const std::int64_t> view() const noexcept {
         return {values, validity};
     }
 
+    /// Reports the bytes occupied by packed values and validity words.
     std::size_t bytes() const noexcept {
         return values.size() * sizeof(std::int64_t) + validity.size() * sizeof(std::uint64_t);
     }
 };
 
+/// Converts tagged values to native integers and a validity bitmap.
 PackedColumn pack_tagged(std::span<const Value> source, bool nullable) {
     PackedColumn column;
     column.values.reserve(source.size());
@@ -170,6 +179,7 @@ PackedColumn pack_tagged(std::span<const Value> source, bool nullable) {
     return column;
 }
 
+/// Counts exact threshold matches by scanning both tagged cells on each row.
 void count_tagged(const Fixture& fixture, std::span<const BigintCountThreshold> thresholds,
                   std::span<std::uint32_t> counts) noexcept {
     for (std::size_t query = 0; query < thresholds.size(); ++query) {
@@ -189,6 +199,7 @@ struct Timing {
     std::size_t calls;
 };
 
+/// Times the requested number of repeated count calls.
 template <typename Operation> Timing measure(std::size_t calls, Operation&& operation) {
     const auto start = Clock::now();
     for (std::size_t call = 0; call < calls; ++call) {
@@ -204,6 +215,7 @@ struct Preparation {
     std::size_t prepared_bytes;
 };
 
+/// Emits execution, preparation and storage measurements for a verified case.
 void report(Backend backend, Timing timing, Preparation preparation, std::size_t rows,
             std::size_t valid_pairs, bool nullable, std::size_t query_count, std::size_t sample,
             std::size_t packed_bytes) {
@@ -219,6 +231,7 @@ void report(Backend backend, Timing timing, Preparation preparation, std::size_t
               << ",\"prepared_bytes\":" << preparation.prepared_bytes << "}\n";
 }
 
+/// Rotates benchmark backends and checks every result against the tagged scalar oracle.
 void measure_fixture(MetalBigintCount& native, MetalBigintCount* grouped, std::size_t rows, bool nullable) {
     const auto fixture = make_fixture(rows, nullable);
     const auto backends =
@@ -312,6 +325,7 @@ void measure_fixture(MetalBigintCount& native, MetalBigintCount* grouped, std::s
     }
 }
 
+/// Measures GPU-only pipeline creation separately from preparation and counting.
 MetalBigintCount open_timed(MetalBigintCountTiling tiling) {
     const auto start = Clock::now();
     auto native =
@@ -324,6 +338,7 @@ MetalBigintCount open_timed(MetalBigintCountTiling tiling) {
     return native;
 }
 
+/// Builds the requested GPU tilings and measures dense and nullable fixture sizes.
 void run(MetalComparison compare) {
     std::optional<MetalBigintCount> grouped;
     if (compare == MetalComparison::grouped_first) {
@@ -341,6 +356,7 @@ void run(MetalComparison compare) {
 
 } // namespace
 
+/// Parses the GPU comparison order and runs the benchmark matrix.
 int main(int argc, char* argv[]) {
     try {
         if (argc == 1) {

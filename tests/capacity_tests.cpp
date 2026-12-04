@@ -25,12 +25,14 @@ namespace {
 
 constexpr std::size_t kColumnBoundary = 10000;
 
+/// Raises the test diagnostic when the checked invariant fails.
 void require(bool condition, std::string_view message) {
     if (!condition) {
         throw std::runtime_error(std::string(message));
     }
 }
 
+/// Unwraps a successful result and preserves the engine diagnostic on failure.
 template <typename T>
 T take(glifistore::Result<T> result, std::source_location location = std::source_location::current()) {
     if (!result) {
@@ -39,6 +41,7 @@ T take(glifistore::Result<T> result, std::source_location location = std::source
     return std::move(*result);
 }
 
+/// Converts an unexpected failure into a test diagnostic.
 void success(glifistore::Result<void> result) {
     if (!result) {
         throw std::runtime_error(result.error().message);
@@ -48,6 +51,7 @@ void success(glifistore::Result<void> result) {
 struct Scratch {
     std::filesystem::path directory;
 
+    /// Reserves a private directory for this fixture.
     Scratch() {
         const char* configured = std::getenv("GLIFISTORE_TEST_DIRECTORY");
         const char* home = std::getenv("HOME");
@@ -59,6 +63,7 @@ struct Scratch {
         require(std::filesystem::create_directories(directory), "create capacity scratch directory");
     }
 
+    /// Removes the private fixture directory after its handles are released.
     ~Scratch() {
         // Cleanup cannot report through a test destructor; failures leave only this bounded fixture.
         std::error_code ignored;
@@ -66,6 +71,7 @@ struct Scratch {
     }
 };
 
+/// Builds the table definition required by the fixture.
 std::string schema(std::string_view table, std::size_t columns) {
     std::string sql = "CREATE TABLE ";
     sql += table;
@@ -77,6 +83,7 @@ std::string schema(std::string_view table, std::size_t columns) {
     return sql;
 }
 
+/// Checks typed sparse endpoints survive wide storage.
 void check_sparse_rows(const glifistore::QueryResult& result) {
     require(result.columns.size() == kColumnBoundary && result.rows.size() == 2,
             "star projection retains the full wide schema and both rows");
@@ -98,6 +105,7 @@ void check_sparse_rows(const glifistore::QueryResult& result) {
     require(saw_first && saw_second, "wide results contain both distinct expected primary keys");
 }
 
+/// Checks that prepared wide INSERT shares the same target bindings.
 void wide_mutation_bindings(const glifistore::Database& database, std::string_view table) {
     using namespace glifistore;
     auto transaction = take(database.begin_transaction());
@@ -149,6 +157,7 @@ void wide_mutation_bindings(const glifistore::Database& database, std::string_vi
     transaction.rollback();
 }
 
+/// Checks that name resolution preserves physical ordinals and exact spelling on both sides of threshold.
 void name_lookup_threshold() {
     using namespace glifistore;
     for (const auto width : {256U, 257U}) {
@@ -172,6 +181,7 @@ void name_lookup_threshold() {
     }
 }
 
+/// Checks memory database enforces the same CREATE boundary.
 void memory_capacity_boundary() {
     using namespace glifistore;
     auto database = take(Database::open(":memory:", DatabaseOptions{.max_workers = 1}));
@@ -187,6 +197,7 @@ void memory_capacity_boundary() {
     wide_mutation_bindings(database, "memory_wide");
 }
 
+/// Checks corrected INSERT commits after rejected shape without losing earlier private work.
 void wide_insert_shape_boundary() {
     using namespace glifistore;
     auto database = take(Database::open(":memory:", DatabaseOptions{.max_workers = 1}));
@@ -218,6 +229,7 @@ void wide_insert_shape_boundary() {
             "corrected INSERT commits after rejected shape without losing earlier private work");
 }
 
+/// Checks wide WHERE and aggregate member evaluation share retained column bindings.
 void wide_select_bindings(const glifistore::Database& database) {
     const auto filtered = take(database.query("SELECT SUM(c9999), COUNT(*) FROM wide WHERE c0 > 10"));
     require(filtered.rows.size() == 1 && take(filtered.rows[0].get<std::int64_t>(0)).get() == 99 &&
@@ -242,6 +254,7 @@ void wide_select_bindings(const glifistore::Database& database) {
             "unknown quoted wide column is rejected before row evaluation");
 }
 
+/// Checks that wide ORDER BY preserves written order, repeated keys and all projected values.
 void wide_order_bindings(const glifistore::Database& database) {
     const auto reference = take(database.query("SELECT * FROM wide ORDER BY c9999 DESC"));
     std::string ordered = "SELECT * FROM wide ORDER BY c9999 DESC, c9999 ASC";
@@ -272,6 +285,7 @@ void wide_order_bindings(const glifistore::Database& database) {
             "wide ORDER BY reports the first ambiguity before a later missing key");
 }
 
+/// Checks that projection admission rejects an expansion of 2.56 million columns before evaluation.
 void projection_shape_boundary(const glifistore::Database& database) {
     using namespace glifistore;
     std::string oversized = "SELECT *";
@@ -308,6 +322,7 @@ void projection_shape_boundary(const glifistore::Database& database) {
             "a star still requires every expanded column in the group context");
 }
 
+/// Checks that 10000 ORDER BY keys bind within the independent expression-node budget.
 void sql_capacity_and_reopen(const Scratch& scratch) {
     using namespace glifistore;
     const auto path = scratch.directory / "wide.gsdb";
@@ -357,6 +372,7 @@ void sql_capacity_and_reopen(const Scratch& scratch) {
     require(std::filesystem::file_size(path) < 3 * 1024 * 1024, "wide-schema fixture remains below 3 MiB");
 }
 
+/// Checks that wide catalog roundtrip preserves canonical bytes.
 void catalog_capacity_roundtrip() {
     using namespace glifistore;
     using namespace glifistore::detail;
@@ -404,6 +420,7 @@ void catalog_capacity_roundtrip() {
 
 } // namespace
 
+/// Runs schema and SQL admission cases at the configured capacity limits.
 int main() {
     try {
         const Scratch scratch;

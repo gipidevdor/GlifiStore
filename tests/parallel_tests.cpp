@@ -33,6 +33,7 @@ using glifistore::concurrency::ParallelExecutor;
 
 std::atomic<unsigned> function_visits{0};
 
+/// Counts callback visits by work index with relaxed atomic counters.
 void count_index(std::size_t) {
     function_visits.fetch_add(1, std::memory_order_relaxed);
 }
@@ -45,12 +46,14 @@ concept AcceptedCallback = requires(ParallelExecutor& executor, Function&& funct
 static_assert(!AcceptedCallback<decltype(count_index)&>);
 static_assert(AcceptedCallback<decltype(&count_index)>);
 
+/// Raises the test diagnostic when the checked invariant fails.
 void require(bool condition, std::string_view message) {
     if (!condition) {
         throw std::runtime_error(std::string(message));
     }
 }
 
+/// Unwraps a successful result and preserves the engine diagnostic on failure.
 template <typename T> T take(glifistore::Result<T> result) {
     if (!result) {
         throw std::runtime_error(result.error().message);
@@ -58,12 +61,14 @@ template <typename T> T take(glifistore::Result<T> result) {
     return std::move(*result);
 }
 
+/// Converts an unexpected failure into a test diagnostic.
 void success(glifistore::Result<void> result) {
     if (!result) {
         throw std::runtime_error(result.error().message);
     }
 }
 
+/// Checks consolidation schedules agree on cells and row order.
 void require_same_rows(const glifistore::QueryResult& left, const glifistore::QueryResult& right) {
     require(left.columns == right.columns && left.rows.size() == right.rows.size(),
             "consolidation schedules agree on the result shape");
@@ -73,6 +78,7 @@ void require_same_rows(const glifistore::QueryResult& left, const glifistore::Qu
     }
 }
 
+/// Checks one-worker executor stays on the caller.
 void bounds_and_serial_path() {
     auto zero = ParallelExecutor::create(0);
     auto excessive = ParallelExecutor::create(17);
@@ -100,6 +106,7 @@ void bounds_and_serial_path() {
     require(maximum->worker_count() == 16, "maximum admitted worker count");
 }
 
+/// Checks caller-only allocation failure stops before the next index.
 void caller_only_faults_and_admission() {
     constexpr std::array configurations{std::pair<std::size_t, std::size_t>{1, 8},
                                         std::pair<std::size_t, std::size_t>{4, 1}};
@@ -131,6 +138,7 @@ void caller_only_faults_and_admission() {
     }
 }
 
+/// Checks caller and worker genuinely overlap.
 void concurrent_overlap_and_exactly_once() {
     auto executor = take(ParallelExecutor::create(2));
     std::barrier rendezvous(2);
@@ -153,6 +161,7 @@ void concurrent_overlap_and_exactly_once() {
     }
 }
 
+/// Checks move-only callable state survives all jobs.
 void move_only_callable_and_repeated_batches() {
     auto executor = take(ParallelExecutor::create(4));
     std::array<int, 8> values{};
@@ -175,6 +184,7 @@ void move_only_callable_and_repeated_batches() {
     }
 }
 
+/// Checks that const move-only lvalue callable is borrowed without copying.
 void borrowed_callable_forms() {
     auto executor = take(ParallelExecutor::create(3));
     std::array<int, 8> values{};
@@ -204,6 +214,7 @@ void borrowed_callable_forms() {
             "nonnull function pointer and wrapped function reference are supported");
 }
 
+/// Checks that recursive caller invocation rejects without deadlock.
 void overlapping_and_recursive_admission() {
     auto executor = take(ParallelExecutor::create(2));
     std::atomic<bool> entered{false};
@@ -237,13 +248,16 @@ void overlapping_and_recursive_admission() {
 struct CallbackFailure final : std::exception {
     int marker;
 
+    /// Constructs the typed exception used to test callback failure propagation.
     explicit CallbackFailure(int value) noexcept : marker(value) {}
 
+    /// Supplies the stable diagnostic for the injected callback exception.
     const char* what() const noexcept override {
         return "intentional parallel callback failure";
     }
 };
 
+/// Checks that reused batch visits once and cannot access the previous borrowed context.
 void controlled_exception_and_borrowed_context_lifetime() {
     constexpr std::size_t kItems = 128;
     constexpr unsigned kThrowing = 1;
@@ -266,6 +280,7 @@ void controlled_exception_and_borrowed_context_lifetime() {
     struct Callable {
         State& state;
 
+        /// Records whether the callable was destroyed during an active worker callback.
         ~Callable() {
             if (state.active.load(std::memory_order_acquire) != 0) {
                 state.premature_destruction.store(true, std::memory_order_relaxed);
@@ -273,6 +288,7 @@ void controlled_exception_and_borrowed_context_lifetime() {
             state.destroyed.store(true, std::memory_order_release);
         }
 
+        /// Marks each invocation and exposes the configured blocking and failure schedules.
         void operator()(std::size_t index) const {
             if (index >= state.hits.size()) {
                 state.invalid_index.store(true, std::memory_order_relaxed);
@@ -284,6 +300,7 @@ void controlled_exception_and_borrowed_context_lifetime() {
             struct Exit {
                 State& state;
 
+                /// Acknowledges callback completion and decrements active-worker ownership.
                 ~Exit() {
                     state.finished.fetch_add(1, std::memory_order_relaxed);
                     state.active.fetch_sub(1, std::memory_order_release);
@@ -320,6 +337,7 @@ void controlled_exception_and_borrowed_context_lifetime() {
     struct ReleasePeers {
         std::atomic<bool>& flag;
 
+        /// Unblocks waiting peers when the test leaves the scheduling scope.
         ~ReleasePeers() {
             flag.store(true, std::memory_order_release);
             flag.notify_all();
@@ -358,6 +376,7 @@ void controlled_exception_and_borrowed_context_lifetime() {
     }
 }
 
+/// Checks callback allocation failure maps to resource limit.
 void exceptions_quiesce_and_executor_reuses() {
     auto executor = take(ParallelExecutor::create(2));
     auto failed = executor->parallel_for(128, [](std::size_t) { throw CallbackFailure(73); });
@@ -381,6 +400,7 @@ void exceptions_quiesce_and_executor_reuses() {
     }
 }
 
+/// Checks that catalog-wide consolidation admits success or a losing generation conflict.
 void catalog_wide_consolidation() {
     using glifistore::Database;
     using glifistore::DatabaseOptions;
@@ -468,6 +488,7 @@ void catalog_wide_consolidation() {
     success(catalog_wide.consolidate());
 }
 
+/// Compares range consolidation across schedules, pinned snapshots and file reopen.
 void row_range_consolidation() {
     using glifistore::Database;
     using glifistore::DatabaseOptions;
@@ -476,11 +497,13 @@ void row_range_consolidation() {
     struct Scratch {
         std::filesystem::path directory;
 
+        /// Reserves a private directory for this fixture.
         explicit Scratch(std::filesystem::path path) : directory(std::move(path)) {
             require(std::filesystem::create_directories(directory),
                     "create range consolidation scratch directory");
         }
 
+        /// Removes the private fixture directory after its handles are released.
         ~Scratch() {
             std::error_code ignored;
             std::filesystem::remove_all(directory, ignored);
@@ -567,6 +590,7 @@ void row_range_consolidation() {
     }
 }
 
+/// Checks that default range consolidation and count scans preserve the exact integer results.
 void default_range_consolidation() {
     using glifistore::Database;
     using glifistore::DatabaseOptions;
@@ -603,6 +627,7 @@ void default_range_consolidation() {
             "default range consolidation and count scans preserve the exact integer results");
 }
 
+/// Checks that mixed layout includes its delta NULL.
 void consolidated_filtered_bigints() {
     using glifistore::Database;
     using glifistore::DatabaseOptions;
@@ -670,6 +695,7 @@ void consolidated_filtered_bigints() {
 
 } // namespace
 
+/// Runs batch ownership, worker admission and cancellation schedules.
 int main() {
     try {
         bounds_and_serial_path();

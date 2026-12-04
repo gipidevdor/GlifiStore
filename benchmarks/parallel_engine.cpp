@@ -46,23 +46,28 @@ struct Workload {
     std::size_t rows_per_table;
 };
 
+/// Derives the table name for the wide query or narrow consolidation fixture.
 std::string table_name(const Workload& workload, std::size_t index) {
     return workload.query ? "samples" : "narrow_" + std::to_string(index);
 }
 
+/// Maps each fixture row index to its sequential BIGINT key.
 std::int64_t id_at(std::size_t index) {
     // Every workload seeds at most 16,401 sequential IDs per table.
     return static_cast<std::int64_t>(index);
 }
 
+/// Derives a deterministic BIGINT amount from the fixture key.
 std::int64_t amount_at(std::size_t index) {
     return id_at(index) * 3 + 1;
 }
 
+/// Selects a repeated text byte from the fixture's alphabet cycle.
 char label_character(std::size_t index) {
     return static_cast<char>('a' + index % 26);
 }
 
+/// Binds deterministic rows in bounded batches and checks each affected count.
 [[nodiscard]] Result<void> insert_rows(Transaction& transaction, std::string_view table, bool wide,
                                        std::size_t first, std::size_t count) {
     const std::string prefix = "INSERT INTO " + std::string(table) + " VALUES ";
@@ -98,6 +103,7 @@ char label_character(std::size_t index) {
     return {};
 }
 
+/// Creates and seeds the selected in-memory tables in one transaction.
 [[nodiscard]] Result<void> seed_tables(const Database& database, const Workload& workload) {
     auto transaction = database.begin_transaction();
     if (!transaction) {
@@ -121,6 +127,7 @@ char label_character(std::size_t index) {
     return transaction->commit();
 }
 
+/// Sets the candidate schedule and creates a base-plus-delta query fixture.
 [[nodiscard]] Result<Database> prepare(const Workload& workload, bool enabled) {
     glifistore::DatabaseOptions options;
     options.max_workers = kWorkers;
@@ -154,6 +161,7 @@ char label_character(std::size_t index) {
     return database;
 }
 
+/// Checks periodic NULL labels or their exact repeated text payload.
 bool expected_label(const Value& value, std::size_t index) {
     if (index % 7 == 0) {
         return std::holds_alternative<std::monostate>(value);
@@ -164,6 +172,7 @@ bool expected_label(const Value& value, std::size_t index) {
            });
 }
 
+/// Checks returned columns and every typed value in fixture encounter order.
 [[nodiscard]] Result<void> verify_rows(const QueryResult& result, bool wide, std::size_t row_count) {
     constexpr std::array<std::string_view, 4> columns{"id", "amount", "label", "active"};
     const auto expected_columns = std::span<const std::string_view>(columns).first(wide ? columns.size() : 1);
@@ -183,6 +192,7 @@ bool expected_label(const Value& value, std::size_t index) {
     return {};
 }
 
+/// Times the SELECT call and verifies the owning result outside the interval.
 [[nodiscard]] Result<std::int64_t> measure_select(const Database& database, std::size_t rows) {
     const auto start = Clock::now();
     const auto selected = database.query(kSelect);
@@ -196,6 +206,7 @@ bool expected_label(const Value& value, std::size_t index) {
     return elapsed;
 }
 
+/// Times consolidation after fixture setup and checks every resulting narrow table.
 [[nodiscard]] Result<std::int64_t> measure_consolidation(const Workload& workload, bool enabled) {
     auto database = prepare(workload, enabled);
     if (!database) {
@@ -219,6 +230,7 @@ bool expected_label(const Value& value, std::size_t index) {
     return elapsed;
 }
 
+/// Warms both modes, alternates pair order and emits individual times and medians.
 template <typename Measure>
     requires std::same_as<std::invoke_result_t<Measure&, bool>, Result<std::int64_t>>
 [[nodiscard]] Result<void> run_pairs(const Workload& workload, std::size_t iterations, Measure measure) {
@@ -255,6 +267,7 @@ template <typename Measure>
     return {};
 }
 
+/// Measures SELECT and catalog consolidation over the declared sizes.
 [[nodiscard]] Result<void> run(std::size_t iterations) {
     std::cout << "operation,base_rows_per_table,delta_rows_per_table,tables,workers,mode,pair,position,"
                  "elapsed_ns,median_ns\n";
@@ -286,6 +299,7 @@ template <typename Measure>
     return {};
 }
 
+/// Parses the bounded odd sample count for the execution pairs.
 [[nodiscard]] Result<std::size_t> iterations_for(int argc, char** argv) {
     if (argc == 1) {
         return 5;
@@ -305,6 +319,7 @@ template <typename Measure>
 
 } // namespace
 
+/// Validates the sample count and runs the paired engine workloads.
 int main(int argc, char** argv) {
     try {
         const auto iterations = iterations_for(argc, argv);

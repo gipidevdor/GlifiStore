@@ -27,10 +27,12 @@ struct Replacement {
     std::array<std::byte, max_index_key_bytes(kMaxIndexPageBytes)> promoted;
     std::size_t promoted_size = 0;
 
+    /// Borrow the promoted separator from its staged image coordinates.
     [[nodiscard]] IndexKey separator() const noexcept {
         return std::span{promoted}.first(promoted_size);
     }
 
+    /// Record the image, offset and extent of the split separator.
     void split(PageId left_id, PageId right_id, IndexKey separator_key) noexcept {
         assert(!separator_key.empty() && separator_key.size() <= promoted.size());
         // A parent split can promote the same separator just carried by its child.
@@ -41,6 +43,7 @@ struct Replacement {
     }
 };
 
+/// Append one private checked image within the destination budget.
 [[nodiscard]] Result<std::span<std::byte>>
 append_image(IndexInsertPlan& plan, std::span<const PageId> reserved_ids, std::size_t page_bytes) {
     if (plan.images.size() == reserved_ids.size()) {
@@ -50,6 +53,7 @@ append_image(IndexInsertPlan& plan, std::span<const PageId> reserved_ids, std::s
     return std::span{plan.images.back().bytes};
 }
 
+/// Prepare a single updated leaf or split it and retain the promoted key.
 [[nodiscard]] Result<void> prepare_leaf(IndexKey source, IndexLeafEntry entry,
                                         std::span<const PageId> reserved_ids,
                                         std::span<const PageId> sorted_reservations, IndexInsertPlan& plan,
@@ -98,6 +102,7 @@ append_image(IndexInsertPlan& plan, std::span<const PageId> reserved_ids, std::s
     return {};
 }
 
+/// Reject branch paths into pages reserved for staging the successor.
 [[nodiscard]] Result<void> reject_reserved_children(const IndexBranchView& branch,
                                                     std::span<const PageId> sorted_reservations) {
     if (std::ranges::binary_search(sorted_reservations, branch.leftmost_child())) {
@@ -112,6 +117,7 @@ append_image(IndexInsertPlan& plan, std::span<const PageId> reserved_ids, std::s
     return {};
 }
 
+/// Replace the chosen child link and split the parent only if it cannot fit.
 [[nodiscard]] Result<void> prepare_parent(IndexKey source, PageId old_child,
                                           std::span<const PageId> reserved_ids, IndexInsertPlan& plan,
                                           Replacement& replacement) {
@@ -181,6 +187,7 @@ append_image(IndexInsertPlan& plan, std::span<const PageId> reserved_ids, std::s
     return {};
 }
 
+/// Trace the path, stage leaf and ancestor images, and grow the root on promotion.
 template <typename ReadPage>
     requires requires(ReadPage& read_page, PageId id) {
         { read_page(id)->bytes() } -> std::same_as<IndexKey>;
@@ -292,6 +299,7 @@ template <typename ReadPage>
 struct SnapshotIndexPage {
     IndexKey image;
 
+    /// Borrow the staged key slice used by the successor separator.
     [[nodiscard]] IndexKey bytes() const noexcept {
         return image;
     }
@@ -299,12 +307,14 @@ struct SnapshotIndexPage {
 
 } // namespace
 
+/// Trace the insertion path through frame pins owned by the buffer pool.
 Result<IndexInsertPlan> plan_index_insert(BufferPool& pool, PageId root, std::size_t height,
                                           IndexLeafEntry entry, std::span<const PageId> reserved_ids) {
     return plan_insert(root, height, entry, reserved_ids, std::numeric_limits<PageId>::max(),
                        [&](PageId id) { return pool.pin(id); });
 }
 
+/// Bind index path reads to one checked snapshot generation and its full pages.
 Result<IndexInsertPlan> plan_index_insert(const SnapshotFile& file, PageId root, std::size_t height,
                                           IndexLeafEntry entry, std::span<const PageId> reserved_ids,
                                           std::uint64_t generation) {

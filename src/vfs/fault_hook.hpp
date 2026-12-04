@@ -47,11 +47,13 @@ inline thread_local bool dispatching = false;
 /// Callbacks must not throw, reenter the VFS or change observer ownership.
 class ObserverScope {
   public:
+    /// Install a thread-local observer while retaining the preceding scope for restoration.
     explicit ObserverScope(Observer& observer) noexcept
         : previous_(std::exchange(current_observer, &observer)) {
         assert(!dispatching && observer.callback);
     }
 
+    /// Restore the preceding hook after ensuring dispatch has returned.
     ~ObserverScope() {
         assert(!dispatching);
         current_observer = previous_;
@@ -64,6 +66,7 @@ class ObserverScope {
     Observer* previous_;
 };
 
+/// Guard callback dispatch against reentry and leave observation disabled outside its scope.
 [[nodiscard]] inline Decision observe(const Event& event) noexcept {
     if (!current_observer) {
         return {};
@@ -75,6 +78,7 @@ class ObserverScope {
     return decision;
 }
 
+/// Map injected exhaustion and generic I/O to distinguishable test diagnostics.
 [[nodiscard]] inline Error injected_error(Effect effect) {
     return Error{ErrorCode::io, effect == Effect::fail_no_space ? "injected VFS no-space failure"
                                                                 : "injected VFS I/O failure"};

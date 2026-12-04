@@ -29,10 +29,12 @@ namespace {
 
 namespace paged = storage::paged;
 
+/// Returns a checked corruption diagnostic for a malformed catalog graph.
 [[nodiscard]] std::unexpected<Error> corrupt(std::string message) {
     return std::unexpected(Error{ErrorCode::corruption, std::move(message)});
 }
 
+/// Returns a checked resource limit diagnostic for traversal.
 [[nodiscard]] std::unexpected<Error> limit(std::string message) {
     return std::unexpected(Error{ErrorCode::limit, std::move(message)});
 }
@@ -40,6 +42,7 @@ namespace paged = storage::paged;
 /// Keeps ancestor bytes alive for borrowed fences and reuses pages across siblings.
 template <std::size_t MaxHeight> class TreePages {
   public:
+    /// Allocates and reuses a page image for each active tree depth.
     [[nodiscard]] paged::PageImage& at(std::size_t depth) {
         auto& page = pages_.at(depth);
         if (!page) {
@@ -58,6 +61,7 @@ template <typename Key> struct TreeEdge {
     std::optional<Key> upper;
 };
 
+/// Accumulates a scan count only if the total remains representable.
 bool add_count(std::uint64_t& total, std::uint64_t added) noexcept {
     if (added > std::numeric_limits<std::uint64_t>::max() - total) {
         return false;
@@ -66,11 +70,13 @@ bool add_count(std::uint64_t& total, std::uint64_t added) noexcept {
     return true;
 }
 
+/// Checks that a page reference belongs to the retained snapshot extent.
 bool reachable_ref(const paged::Anchor& anchor, paged::PageRef ref) noexcept {
     return ref.id > 0 && ref.id <= anchor.high_water && ref.id != anchor.root.id && ref.birth > 0 &&
            ref.birth <= anchor.generation;
 }
 
+/// Checks that the root set agrees with the retained anchor and generation.
 bool valid_catalog_snapshot(const paged::Anchor& anchor, const paged::RootSet& roots) noexcept {
     if (anchor.identity == paged::Identity{} || anchor.high_water > paged::kMaxPageId ||
         roots.generation != anchor.generation || roots.high_water != anchor.high_water) {
@@ -86,6 +92,7 @@ bool valid_catalog_snapshot(const paged::Anchor& anchor, const paged::RootSet& r
 
 class TableScan {
   public:
+    /// Binds a table scan to the admitted schema, page reader and visitor.
     TableScan(paged::Identity identity, const paged::TableDescriptor& table,
               const paged::SchemaDefinition& schema, const PagedCatalogReadLimits& limits,
               const PagedCatalogPageReader& reader, const PagedCatalogVisitor& visitor) noexcept
@@ -123,6 +130,7 @@ class TableScan {
     std::optional<paged::RowPageView> row_page_;
 };
 
+/// Check key and index compatibility, scan any row directory and optionally verify the index count.
 [[nodiscard]] Result<PagedCatalogTableSummary> TableScan::run() {
     const auto key = std::ranges::find(schema_.columns, true, &Column::primary_key);
     if (key != schema_.columns.end()) {
@@ -157,6 +165,7 @@ class TableScan {
     return counts_;
 }
 
+/// Walks row-directory nodes with height and key-fence checks.
 [[nodiscard]] Result<void> TableScan::walk_directory(paged::PageRef ref, TreeEdge<std::uint64_t> edge,
                                                      std::size_t depth,
                                                      TreePages<paged::kMaxRowDirectoryHeight>& pages) {
@@ -195,6 +204,7 @@ class TableScan {
     return {};
 }
 
+/// Checks the row locator, decodes its values and calls the visitor for a live row.
 [[nodiscard]] Result<void> TableScan::verify_row(const paged::RowDirectoryEntry& entry) {
     if (entry.row_id <= previous_row_ || entry.row_id > table_.row_id_high_water ||
         entry.version > table_.revision) {
@@ -238,6 +248,7 @@ class TableScan {
     return {};
 }
 
+/// Reads the owning record page and verifies the row identity at its slot.
 [[nodiscard]] Result<paged::RowRecordImage> TableScan::record(const paged::RowDirectoryEntry& entry,
                                                               const paged::RowRecordLocation& location) {
     if (location.page != row_ref_) {
@@ -259,6 +270,7 @@ class TableScan {
     return *borrowed;
 }
 
+/// Reads an overflow value through its checked owner and index.
 [[nodiscard]] Result<void> TableScan::read_overflow(paged::PageRef index, paged::OverflowOwner owner,
                                                     std::span<std::byte> bytes) const {
     paged::PageImage page;
@@ -272,6 +284,7 @@ class TableScan {
     return paged::read_overflow_into(*view, 0, bytes, read_);
 }
 
+/// Checks primary-node binding, height and separator fences.
 [[nodiscard]] Result<void>
 TableScan::check_index_node(const paged::PrimaryIndexView& node,
                             const TreeEdge<paged::PrimaryIndexKeyView>& edge) const {
@@ -314,6 +327,7 @@ TableScan::check_index_node(const paged::PrimaryIndexView& node,
     return {};
 }
 
+/// Check index edges and count leaf entries. Per-row lookups run in verify_row().
 [[nodiscard]] Result<void> TableScan::walk_index(paged::PageRef ref,
                                                  TreeEdge<paged::PrimaryIndexKeyView> edge, std::size_t depth,
                                                  TreePages<paged::kMaxPrimaryIndexHeight>& pages) {
@@ -351,6 +365,7 @@ TableScan::check_index_node(const paged::PrimaryIndexView& node,
 
 class CatalogScan {
   public:
+    /// Binds traversal to an anchor and routes page reads through snapshot checks.
     CatalogScan(const paged::Anchor& anchor, PagedCatalogReadLimits limits, PagedCatalogPageReader reader,
                 const PagedCatalogVisitor& visitor)
         : anchor_(anchor), limits_(limits), read_(std::move(reader)), visitor_(visitor),
@@ -360,6 +375,7 @@ class CatalogScan {
 
     [[nodiscard]] Result<void> run(const paged::RootSet& roots);
 
+    /// Returns the accumulated catalog and page counts.
     [[nodiscard]] PagedCatalogSummary summary() const noexcept {
         return counts_;
     }
@@ -385,6 +401,7 @@ class CatalogScan {
     TreePages<paged::kMaxCatalogNameHeight> pages_;
 };
 
+/// Validates the catalog root and walks its retained name tree.
 [[nodiscard]] Result<void> CatalogScan::run(const paged::RootSet& roots) {
     if (!read_ || !valid_catalog_snapshot(anchor_, roots)) {
         return std::unexpected(
@@ -418,6 +435,7 @@ class CatalogScan {
     return {};
 }
 
+/// Check reference coordinates against the anchor, then charge one read before calling the reader.
 [[nodiscard]] Result<void> CatalogScan::read_checked(paged::PageRef ref, paged::PageKind kind,
                                                      std::span<std::byte> bytes) {
     if (!reachable_ref(anchor_, ref) || bytes.size() != paged::kPageBytes) {
@@ -430,6 +448,7 @@ class CatalogScan {
     return read_(ref, kind, bytes);
 }
 
+/// Checks name-node height, inherited fences and exact overflow-backed keys.
 [[nodiscard]] Result<void> CatalogScan::check_name_node(const paged::CatalogNameView& node,
                                                         const TreeEdge<paged::CatalogNameKey>& edge) const {
     if (edge.height && node.height() != *edge.height) {
@@ -485,6 +504,7 @@ class CatalogScan {
     return {};
 }
 
+/// Reads a name node into depth-local scratch before traversing its image.
 [[nodiscard]] Result<void> CatalogScan::walk_names(paged::PageRef ref, TreeEdge<paged::CatalogNameKey> edge,
                                                    std::size_t depth) {
     auto& image = pages_.at(depth);
@@ -494,6 +514,7 @@ class CatalogScan {
     return walk_name_image(ref, edge, depth, image);
 }
 
+/// Visits catalog name slots in order and descends through their checked edges.
 [[nodiscard]] Result<void> CatalogScan::walk_name_image(paged::PageRef ref,
                                                         TreeEdge<paged::CatalogNameKey> edge,
                                                         std::size_t depth, std::span<const std::byte> image) {
@@ -527,6 +548,7 @@ class CatalogScan {
     return {};
 }
 
+/// Checks each table descriptor and schema before visiting its rows and updating counts.
 [[nodiscard]] Result<void> CatalogScan::read_table(const paged::CatalogNameSlot& slot) {
     if (counts_.table_id_high_water && slot.table_id > *counts_.table_id_high_water) {
         return corrupt("paged table ID exceeds its catalog counter");
@@ -589,6 +611,7 @@ class CatalogScan {
 
 } // namespace
 
+/// Verifies a retained catalog through the caller's page reader and visitor.
 [[nodiscard]] Result<PagedCatalogSummary>
 read_paged_catalog(const paged::Anchor& anchor, const paged::RootSet& roots, PagedCatalogReadLimits limits,
                    const PagedCatalogPageReader& reader, const PagedCatalogVisitor& visitor) try {
@@ -605,6 +628,7 @@ read_paged_catalog(const paged::Anchor& anchor, const paged::RootSet& roots, Pag
     return limit("cannot allocate paged catalog verification state");
 }
 
+/// Verifies one file snapshot and rechecks the anchor after traversal.
 [[nodiscard]] Result<PagedCatalogSummary> read_paged_catalog(const paged::File& file,
                                                              PagedCatalogReadLimits limits,
                                                              const PagedCatalogVisitor& visitor) try {

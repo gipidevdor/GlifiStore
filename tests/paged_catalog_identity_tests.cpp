@@ -33,12 +33,14 @@ constexpr paged::TableDescriptor kDescriptor{44, 2, 4, 0, StorageMode::hybrid, {
 constexpr TableIdentityWitness kObserved{kDescriptor.table_id, kDescriptor.schema_version,
                                          kDescriptor.revision};
 
+/// Raises the test diagnostic when the checked invariant fails.
 void require(bool condition, std::string_view message) {
     if (!condition) {
         throw std::runtime_error(std::string(message));
     }
 }
 
+/// Unwraps a successful result and preserves the engine diagnostic on failure.
 template <typename T> T take(Result<T> result) {
     if (!result) {
         throw std::runtime_error(result.error().message);
@@ -46,10 +48,12 @@ template <typename T> T take(Result<T> result) {
     return std::move(*result);
 }
 
+/// Requires the checked error code so a different failure does not satisfy the witness.
 template <typename T> void rejects(const Result<T>& result, ErrorCode code, std::string_view message) {
     require(!result && result.error().code == code, message);
 }
 
+/// Writes a fixed-width field into the independent wire fixture.
 template <typename T> void put(std::span<std::byte> bytes, std::size_t offset, T value) {
     static_assert(std::is_unsigned_v<T>);
     for (std::size_t i = 0; i < sizeof(T); ++i) {
@@ -58,6 +62,7 @@ template <typename T> void put(std::span<std::byte> bytes, std::size_t offset, T
     }
 }
 
+/// Assembles the identity checkpoint fields at canonical wire offsets.
 std::array<std::byte, 32> independent_body(PagedCatalogIdentityRoot root) {
     std::array<std::byte, 32> body{};
     constexpr std::string_view magic = "GVI3";
@@ -69,6 +74,7 @@ std::array<std::byte, 32> independent_body(PagedCatalogIdentityRoot root) {
     return body;
 }
 
+/// Checks that reader rejects invalid body inside an otherwise checked page.
 void checkpoint_body() {
     const auto golden = take(
         paged::encode_page(paged::PageKind::catalog, kCheckpoint, kDatabase, independent_body(kCatalog)));
@@ -121,6 +127,7 @@ void checkpoint_body() {
             ErrorCode::corruption, "same physical ID with a different birth is foreign");
 }
 
+/// Checks that an issuance range cannot wrap around.
 void issuance() {
     require(take(plan_table_ids({}, 3)) == TableIdRange{1, 3}, "first issued ID is one");
     require(take(plan_table_ids({49, {}}, 2)) == TableIdRange{50, 51},
@@ -136,6 +143,7 @@ void issuance() {
             "a contradicted counter cannot issue new identities");
 }
 
+/// Checks that stored table cannot exceed its durable counter.
 void observed_table() {
     const std::array slots{paged::CatalogNameEntry{"alpha", kDescriptor.table_id, kTable}};
     const auto names = take(paged::encode_catalog_name_leaf(kNames, kDatabase, slots));
@@ -186,6 +194,7 @@ void observed_table() {
 
 } // namespace
 
+/// Runs canonical catalog-identity and high-water witnesses.
 int main() try {
     checkpoint_body();
     issuance();

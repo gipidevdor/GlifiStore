@@ -40,12 +40,14 @@ using glifistore::storage::detail::insert_split_index_leaf;
 using glifistore::storage::detail::max_index_key_bytes;
 using glifistore::storage::detail::rebalance_index_leaves;
 
+/// Raises the test diagnostic when the checked invariant fails.
 void require(bool condition, std::string_view message) {
     if (!condition) {
         throw std::runtime_error(std::string{message});
     }
 }
 
+/// Unwraps a successful result and preserves the engine diagnostic on failure.
 template <typename T> T take(glifistore::Result<T> result) {
     if (!result) {
         throw std::runtime_error(result.error().message);
@@ -53,6 +55,7 @@ template <typename T> T take(glifistore::Result<T> result) {
     return std::move(*result);
 }
 
+/// Converts an unexpected failure into a test diagnostic.
 void success(glifistore::Result<void> result) {
     if (!result) {
         throw std::runtime_error(result.error().message);
@@ -62,6 +65,7 @@ void success(glifistore::Result<void> result) {
 struct Scratch {
     std::filesystem::path directory;
 
+    /// Reserves a private directory for this fixture.
     Scratch() {
         std::filesystem::path root;
         if (const char* configured = std::getenv("GLIFISTORE_TEST_DIRECTORY")) {
@@ -78,16 +82,19 @@ struct Scratch {
         require(std::filesystem::create_directories(directory), "create unique page test directory");
     }
 
+    /// Removes the private fixture directory after its handles are released.
     ~Scratch() {
         std::error_code ignored;
         std::filesystem::remove_all(directory, ignored);
     }
 
+    /// Builds a database path under the fixture’s private directory.
     std::filesystem::path path(std::string_view name) const {
         return directory / (std::string{name} + ".gsdb");
     }
 };
 
+/// Checks allocation and page contents reopen.
 void pager_sizes_allocation_and_reopen(const Scratch& scratch) {
     for (const std::uint32_t page_bytes : {4096U, 8192U, 16384U, 32768U}) {
         const auto path = scratch.path("size-" + std::to_string(page_bytes));
@@ -146,6 +153,7 @@ void pager_sizes_allocation_and_reopen(const Scratch& scratch) {
     require(!PageFile::open(scratch.path("bad-limit"), 4096, 65537), "unbounded allocation map rejected");
 }
 
+/// Checks allocation selects the first free bit from a dense prefix.
 void pager_bitmap_selection_and_wire(const Scratch& scratch) {
     using namespace glifistore;
     constexpr std::uint32_t page_bytes = 4096;
@@ -215,6 +223,7 @@ void pager_bitmap_selection_and_wire(const Scratch& scratch) {
             "reopen checks the highest set bit across a partial byte and a hole");
 }
 
+/// Seeds fragmented allocation roots, reuses the lowest free pages and checks both durable roots.
 void pager_fragmented_free_groups(const Scratch& scratch) {
     using namespace glifistore;
     constexpr std::uint32_t page_bytes = 4096;
@@ -290,6 +299,7 @@ void pager_fragmented_free_groups(const Scratch& scratch) {
     }
 }
 
+/// Checks that flush rejects active pins.
 void pool_pins_eviction_flush_and_lifetime(const Scratch& scratch) {
     const auto path = scratch.path("buffer");
     auto file = take(PageFile::open(path, 4096, 4));
@@ -345,6 +355,7 @@ void pool_pins_eviction_flush_and_lifetime(const Scratch& scratch) {
     require(take(file->read(three))[0] == std::byte{0x33}, "flushed buffered data survives reopen");
 }
 
+/// Checks rejected replacement did not write the dirty victim.
 void rejected_miss_preserves_dirty_victim(const Scratch& scratch) {
     const auto path = scratch.path("staged-replacement");
     auto file = take(PageFile::open(path, 4096, 2));
@@ -388,6 +399,7 @@ void rejected_miss_preserves_dirty_victim(const Scratch& scratch) {
             "both repeatedly staged pages survive flush and reopen");
 }
 
+/// Checks staging failure did not write the unrelated dirty page.
 void corrupt_staged_read_preserves_disk_victim(const Scratch& scratch) {
     const auto path = scratch.path("corrupt-staged-read");
     auto file = take(PageFile::open(path, 4096, 2));
@@ -418,6 +430,7 @@ void corrupt_staged_read_preserves_disk_victim(const Scratch& scratch) {
     require(take(file->read(one)) == zero, "staging failure did not write the unrelated dirty page");
 }
 
+/// Damages a page header and checks that the initial error and subsequent poison preserve caller bytes.
 void corrupt_header_preserves_borrowed_buffer(const Scratch& scratch) {
     const auto path = scratch.path("corrupt-header");
     auto file = take(PageFile::open(path, 4096, 1));
@@ -441,6 +454,7 @@ void corrupt_header_preserves_borrowed_buffer(const Scratch& scratch) {
             "invalid header and poisoned rejection leave caller bytes untouched");
 }
 
+/// Checks corrupt page poisons the pager.
 void corrupt_page_and_metadata_fail_closed(const Scratch& scratch) {
     const auto path = scratch.path("corrupt-page");
     auto file = take(PageFile::open(path, 4096, 2));
@@ -481,6 +495,7 @@ void corrupt_page_and_metadata_fail_closed(const Scratch& scratch) {
             "both invalid metadata roots reject open");
 }
 
+/// Checks that slotted leaf has the exact canonical little-endian bytes.
 void index_leaf_golden_and_corruption() {
     std::vector<std::byte> page(4096);
     constexpr auto next = UINT64_C(0x0807060504030201);
@@ -535,6 +550,7 @@ void index_leaf_golden_and_corruption() {
             "reject unsupported truncated geometry");
 }
 
+/// Checks ordered mutations maintain count and sibling link.
 void index_leaf_ordered_mutations() {
     using Key = std::array<std::byte, 2>;
     for (const std::size_t size : {4096U, 8192U, 16384U, 32768U}) {
@@ -576,12 +592,14 @@ void index_leaf_ordered_mutations() {
     }
 }
 
+/// Constructs a maximum-width key with a distinct byte for exact node checks.
 std::vector<std::byte> full_width_index_key(std::size_t page_bytes, unsigned first) {
     auto key = std::vector<std::byte>(max_index_key_bytes(page_bytes), std::byte{0x9c});
     key.front() = static_cast<std::byte>(first);
     return key;
 }
 
+/// Checks that an empty leaf cannot split one entry across nonempty outputs.
 void index_leaf_split_redistribute_merge() {
     std::vector<std::byte> left(4096);
     std::vector<std::byte> right(left.size(), std::byte{0x75});
@@ -654,6 +672,7 @@ void index_leaf_split_redistribute_merge() {
             "merge preserves sorted records, bypasses its sibling and empties the retired frame");
 }
 
+/// Checks split balances variable bytes instead of balancing only slot counts.
 void index_leaf_split_balances_bytes() {
     for (const std::size_t size : {4096U, 8192U, 16384U, 32768U}) {
         std::vector<std::byte> left(size);
@@ -678,6 +697,7 @@ void index_leaf_split_balances_bytes() {
     }
 }
 
+/// Checks that pin-owned checked leaves preserve split entries and successor across explicit pager reopen.
 void index_leaves_reopen_through_pager(const Scratch& scratch) {
     const auto path = scratch.directory / "index-leaves.pages";
     constexpr std::uint32_t size = 4096;
@@ -717,6 +737,7 @@ void index_leaves_reopen_through_pager(const Scratch& scratch) {
 
 } // namespace
 
+/// Runs page-file, buffer-pool and record-boundary witnesses.
 int main() {
     try {
         const Scratch scratch;

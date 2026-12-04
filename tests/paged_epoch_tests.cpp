@@ -19,12 +19,14 @@ using glifistore::ErrorCode;
 namespace paged = glifistore::storage::paged;
 constexpr paged::Identity kIdentity{5, 6};
 
+/// Raises the test diagnostic when the checked invariant fails.
 void require(bool condition, std::string_view message) {
     if (!condition) {
         throw std::runtime_error(std::string(message));
     }
 }
 
+/// Unwraps a successful result and preserves the engine diagnostic on failure.
 template <typename T> T take(glifistore::Result<T> result) {
     if (!result) {
         throw std::runtime_error(result.error().message);
@@ -37,12 +39,14 @@ struct Root {
     paged::RootSet roots;
 };
 
+/// Derives a unique anchor and root reference from the requested generation.
 Root named_root(std::uint64_t generation) {
     const auto high_water = generation + 10;
     return {{generation, high_water, kIdentity, {high_water, generation}},
             {.generation = generation, .high_water = high_water, .catalog = {1, generation}}};
 }
 
+/// Checks identity and budget admission and verifies rejected registrations leave no live epoch.
 void admission_and_lifetime() {
     const auto no_identity = paged::EpochRegistry::create({}, 4);
     const auto empty_limit = paged::EpochRegistry::create(kIdentity, 0);
@@ -90,6 +94,7 @@ void admission_and_lifetime() {
             "a retained root descriptor outlives the registry");
 }
 
+/// Checks that retained readers keep the previous epoch registered after publication.
 void publication_keeps_registered_roots() {
     using Publication = glifistore::concurrency::ImmutablePublication<paged::RootEpoch, 2>;
     const auto registry = take(paged::EpochRegistry::create(kIdentity, 2));
@@ -120,6 +125,7 @@ void publication_keeps_registered_roots() {
             "a cancelled preparation releases the registration slot for retry");
 }
 
+/// Checks concurrent release permits either serial floor observation.
 void concurrent_release_preserves_floor() {
     const auto registry = take(paged::EpochRegistry::create(kIdentity, 2));
     const auto later = named_root(9);
@@ -154,6 +160,7 @@ void concurrent_release_preserves_floor() {
 
 } // namespace
 
+/// Runs reader registration and retirement eligibility across generations.
 int main() {
     try {
         admission_and_lifetime();

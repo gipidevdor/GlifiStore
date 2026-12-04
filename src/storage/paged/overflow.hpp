@@ -37,14 +37,17 @@ class OverflowIndexView {
     [[nodiscard]] static Result<OverflowIndexView> open(std::span<const std::byte> page, PageRef ref,
                                                         Identity identity, OverflowOwner owner);
 
+    /// Expose the checked value coordinate shared by every chunk.
     [[nodiscard]] OverflowOwner owner() const noexcept {
         return owner_;
     }
 
+    /// Expose the database identity against which fragments must be opened.
     [[nodiscard]] Identity identity() const noexcept {
         return identity_;
     }
 
+    /// Return the admitted chunk count for the logical value.
     [[nodiscard]] std::size_t size() const noexcept {
         return count_;
     }
@@ -52,6 +55,7 @@ class OverflowIndexView {
     [[nodiscard]] std::optional<PageRef> chunk(std::size_t ordinal) const noexcept;
 
   private:
+    /// Keep the validated directory bytes borrowed and its ownership tuple by value.
     OverflowIndexView(std::span<const std::byte> body, OverflowOwner owner, Identity identity,
                       std::size_t count) noexcept
         : body_(body), owner_(owner), identity_(identity), count_(count) {}

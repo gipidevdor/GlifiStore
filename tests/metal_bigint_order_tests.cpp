@@ -31,12 +31,14 @@ constexpr auto kSentinel = std::numeric_limits<std::uint32_t>::max();
 constexpr auto kMinimum = std::numeric_limits<std::int64_t>::min();
 constexpr auto kMaximum = std::numeric_limits<std::int64_t>::max();
 
+/// Raises the test diagnostic when the checked invariant fails.
 void require(bool condition, const char* message) {
     if (!condition) {
         throw std::runtime_error(message);
     }
 }
 
+/// Checks that row bound is checked before native allocation or dispatch.
 void errors_and_moves(MetalBigintOrder& native) {
     const std::array<Value, 3> invalid{kMinimum, true, kMaximum};
     std::array output{kSentinel, kSentinel, kSentinel};
@@ -64,6 +66,7 @@ void errors_and_moves(MetalBigintOrder& native) {
     native = std::move(moved);
 }
 
+/// Checks descending with nulls first and stable duplicate order.
 void exact_orders(MetalBigintOrder& native) {
     const std::array<Value, 7> values{kMinimum,         std::int64_t{-1}, Value{},        kMaximum,
                                       std::int64_t{-1}, Value{},          std::int64_t{0}};
@@ -76,6 +79,7 @@ void exact_orders(MetalBigintOrder& native) {
     require(desc && output == descending, "descending with nulls first and stable duplicate order");
 }
 
+/// Checks that an invalid late tag preserves automatic output.
 void automatic_orders() {
     auto native = MetalBigintOrder::open();
     require(native.has_value(), "automatic control opens on an admitted device");
@@ -112,6 +116,7 @@ void automatic_orders() {
             "an inversion at the last row dispatches with all keys present");
 }
 
+/// Checks that native ordering matches signed stable oracle.
 void sizes_and_distributions(MetalBigintOrder& native) {
     constexpr std::array<std::size_t, 10> sizes{1,    31,   511,  512,    513,
                                                 1023, 1024, 1025, 65'537, kMaxMetalBigintOrderRows};
@@ -155,6 +160,7 @@ void sizes_and_distributions(MetalBigintOrder& native) {
 
 } // namespace
 
+/// Runs supported placement and reference ordering cases on native inputs.
 int main() {
     try {
         const auto unknown = MetalBigintOrder::open(static_cast<MetalBigintOrderPlacement>(-1));

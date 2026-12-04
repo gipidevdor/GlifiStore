@@ -27,51 +27,61 @@ constexpr std::size_t kRootBodyBytes = 72;
 constexpr std::size_t kMaxRootBodyBytes = kRootBodyBytes + kRootCreditLimit * sizeof(std::uint64_t);
 static_assert(kMaxRootBodyBytes <= kPagePayloadBytes);
 
+/// Decode a fixed-width field from admitted little-endian wire bytes.
 template <core::UnsignedInteger T, std::size_t Offset, std::size_t Extent>
 [[nodiscard]] T get(std::span<const std::byte, Extent> bytes) noexcept {
     static_assert(Extent != std::dynamic_extent && Offset + sizeof(T) <= Extent);
     return core::read_le<T>(bytes.template subspan<Offset, sizeof(T)>());
 }
 
+/// Write a fixed-width field within an admitted wire image.
 template <core::UnsignedInteger T, std::size_t Offset, std::size_t Extent>
 void put(std::span<std::byte, Extent> bytes, T value) noexcept {
     static_assert(Extent != std::dynamic_extent && Offset + sizeof(T) <= Extent);
     core::write_le<T>(bytes.template subspan<Offset, sizeof(T)>(), value);
 }
 
+/// Decode the page ID and birth fields as a single reference.
 template <std::size_t Offset, std::size_t Extent>
 [[nodiscard]] PageRef get_ref(std::span<const std::byte, Extent> bytes) noexcept {
     return {get<std::uint64_t, Offset>(bytes), get<std::uint64_t, Offset + 8>(bytes)};
 }
 
+/// Emit the reference's page ID and birth at adjacent offsets.
 template <std::size_t Offset, std::size_t Extent>
 void put_ref(std::span<std::byte, Extent> bytes, PageRef ref) noexcept {
     put<std::uint64_t, Offset>(bytes, ref.id);
     put<std::uint64_t, Offset + 8>(bytes, ref.birth);
 }
 
+/// Convert the literal signature to an equally sized byte array.
 [[nodiscard]] std::span<const std::byte> magic_bytes(std::string_view magic) noexcept {
     return std::as_bytes(std::span{magic.data(), magic.size()});
 }
 
+/// Compare the format prefix before interpreting structural fields.
 [[nodiscard]] bool has_magic(std::span<const std::byte> bytes, std::string_view magic) noexcept {
     return bytes.size() >= magic.size() && std::ranges::equal(bytes.first(magic.size()), magic_bytes(magic));
 }
 
+/// Compute the image CRC with its stored checksum field treated as zero.
 [[nodiscard]] bool checksum_valid(std::span<const std::byte> bytes, std::size_t offset) {
     const auto stored = core::read_le<std::uint32_t>(bytes, offset);
     const auto computed = detail::storage_crc32c_zeroed(bytes, offset, sizeof(std::uint32_t));
     return stored && computed && *stored == *computed;
 }
 
+/// Reject the reserved all-zero database identity.
 [[nodiscard]] bool valid_identity(Identity identity) noexcept {
     return identity.low != 0 || identity.high != 0;
 }
 
+/// Check whether a nonnull reference belongs to the given generation and extent.
 [[nodiscard]] bool valid_ref(PageRef ref, std::uint64_t high_water, std::uint64_t generation) noexcept {
     return ref.id != 0 && ref.id <= high_water && ref.birth != 0 && ref.birth <= generation;
 }
 
+/// Validate the root witness and canonical initial empty generation.
 [[nodiscard]] bool valid_anchor(const Anchor& anchor) noexcept {
     if (!valid_identity(anchor.identity) || anchor.high_water > kMaxPageId) {
         return false;
@@ -83,6 +93,7 @@ void put_ref(std::span<std::byte, Extent> bytes, PageRef ref) noexcept {
            anchor.root.birth == anchor.generation;
 }
 
+/// Check page identity, role, reference and payload extent before encoding.
 [[nodiscard]] bool valid_page(const PageHeader& page) noexcept {
     return page.kind >= PageKind::root_set && page.kind <= PageKind::column_directory &&
            valid_ref(page.ref, kMaxPageId, std::numeric_limits<std::uint64_t>::max()) &&
@@ -90,6 +101,7 @@ void put_ref(std::span<std::byte, Extent> bytes, PageRef ref) noexcept {
            (page.kind != PageKind::reserve || page.payload_size == 0);
 }
 
+/// Check matching root generation, role references and the ordered bounded Reserve set.
 [[nodiscard]] bool valid_root_set(const Anchor& anchor, const RootSet& root) noexcept {
     if (!valid_anchor(anchor) || anchor.generation == 0 || root.generation != anchor.generation ||
         root.high_water != anchor.high_water || root.credit_count > root.credits.size()) {
@@ -115,10 +127,12 @@ void put_ref(std::span<std::byte, Extent> bytes, PageRef ref) noexcept {
     return true;
 }
 
+/// Reject a frame count outside the supported WAL capacity.
 [[nodiscard]] bool valid_frame_count(std::uint64_t count) noexcept {
     return count != 0 && count <= kMaxWalFrames;
 }
 
+/// Validate both anchors, consecutive generations and bounded ordered-redo geometry.
 [[nodiscard]] bool valid_wal_header(const WalHeader& header) noexcept {
     return valid_anchor(header.base) && valid_anchor(header.target) &&
            header.base.identity == header.target.identity &&
@@ -129,6 +143,7 @@ void put_ref(std::span<std::byte, Extent> bytes, PageRef ref) noexcept {
            header.frame_count >= header.target.high_water - header.base.high_water;
 }
 
+/// Bind each candidate frame to the successor identity, birth and high-water mark.
 [[nodiscard]] bool frame_matches_target(const PageHeader& page, const Anchor& target) noexcept {
     return valid_anchor(target) && page.identity == target.identity && page.ref.birth == target.generation &&
            page.ref.id <= target.high_water;
@@ -136,6 +151,7 @@ void put_ref(std::span<std::byte, Extent> bytes, PageRef ref) noexcept {
 
 } // namespace
 
+/// Convert a bounded logical page ID into the checked main-file offset.
 Result<std::uint64_t> page_offset(std::uint64_t id) {
     if (id == 0) {
         return std::unexpected(Error{ErrorCode::invalid_argument, "invalid paged page ID"});
@@ -146,6 +162,7 @@ Result<std::uint64_t> page_offset(std::uint64_t id) {
     return kDataOffset + (id - 1) * kPageBytes;
 }
 
+/// Derive the physical extent from the admitted highest page.
 Result<std::uint64_t> main_extent(std::uint64_t high_water) {
     if (high_water > kMaxPageId) {
         return std::unexpected(Error{ErrorCode::limit, "paged main extent exceeds signed file offsets"});
@@ -153,6 +170,7 @@ Result<std::uint64_t> main_extent(std::uint64_t high_water) {
     return kDataOffset + high_water * kPageBytes;
 }
 
+/// Compute the complete WAL extent with checked frame and footer arithmetic.
 Result<std::uint64_t> wal_extent(std::uint64_t frame_count) {
     if (frame_count == 0) {
         return std::unexpected(Error{ErrorCode::invalid_argument, "a paged WAL requires a frame"});
@@ -163,6 +181,7 @@ Result<std::uint64_t> wal_extent(std::uint64_t frame_count) {
     return kWalHeaderBytes + frame_count * kWalFrameBytes + kWalFooterBytes;
 }
 
+/// Map an admitted WAL frame ordinal to its checked byte position.
 Result<std::uint64_t> wal_frame_offset(std::uint64_t ordinal) {
     if (ordinal >= kMaxWalFrames) {
         return std::unexpected(Error{ErrorCode::limit, "paged WAL frame exceeds signed file offsets"});
@@ -170,6 +189,7 @@ Result<std::uint64_t> wal_frame_offset(std::uint64_t ordinal) {
     return kWalHeaderBytes + ordinal * kWalFrameBytes;
 }
 
+/// Write the canonical anchor fields and checksum into a zeroed page.
 Result<PageImage> encode_anchor(const Anchor& anchor) {
     if (!valid_anchor(anchor)) {
         return std::unexpected(Error{ErrorCode::invalid_argument, "invalid paged anchor descriptor"});
@@ -188,6 +208,7 @@ Result<PageImage> encode_anchor(const Anchor& anchor) {
     return bytes;
 }
 
+/// Check signature, version, checksum and reserved bytes before accepting an anchor.
 Result<Anchor> decode_anchor(std::span<const std::byte> bytes) {
     if (bytes.size() != kPageBytes || !has_magic(bytes, kMainMagic)) {
         return std::unexpected(Error{ErrorCode::corruption, "invalid paged anchor extent or magic"});
@@ -205,6 +226,7 @@ Result<Anchor> decode_anchor(std::span<const std::byte> bytes) {
     return anchor;
 }
 
+/// Encode the qualified page header and payload, then seal the complete image.
 Result<PageImage> encode_page(PageKind kind, PageRef ref, Identity identity,
                               std::span<const std::byte> payload) {
     if (payload.size() > kPagePayloadBytes) {
@@ -226,6 +248,7 @@ Result<PageImage> encode_page(PageKind kind, PageRef ref, Identity identity,
     return bytes;
 }
 
+/// Check the page checksum and reject noncanonical payload extent or padding.
 Result<PageHeader> decode_page(std::span<const std::byte> bytes) {
     if (bytes.size() != kPageBytes || !has_magic(bytes, kPageMagic)) {
         return std::unexpected(Error{ErrorCode::corruption, "invalid paged page extent or magic"});
@@ -244,6 +267,7 @@ Result<PageHeader> decode_page(std::span<const std::byte> bytes) {
     return page;
 }
 
+/// Encode the root graph boundary and its sorted credit witness.
 Result<PageImage> encode_root_set(const Anchor& anchor, const RootSet& root) {
     if (!valid_root_set(anchor, root)) {
         return std::unexpected(Error{ErrorCode::invalid_argument, "invalid paged RootSet descriptor"});
@@ -265,6 +289,7 @@ Result<PageImage> encode_root_set(const Anchor& anchor, const RootSet& root) {
                        out.first(kRootBodyBytes + root.credit_count * sizeof(std::uint64_t)));
 }
 
+/// Decode the root graph boundary and bind it to the supplied anchor.
 Result<RootSet> decode_root_set(std::span<const std::byte> bytes, const Anchor& anchor) {
     const auto page = decode_page(bytes);
     if (!page) {
@@ -295,6 +320,7 @@ Result<RootSet> decode_root_set(std::span<const std::byte> bytes, const Anchor& 
     return root;
 }
 
+/// Encode the WAL's base and target anchor descriptors with a protected frame count.
 Result<WalHeaderImage> encode_wal_header(const WalHeader& header) {
     if (!valid_wal_header(header)) {
         return std::unexpected(Error{ErrorCode::invalid_argument, "invalid paged WAL descriptor"});
@@ -317,6 +343,7 @@ Result<WalHeaderImage> encode_wal_header(const WalHeader& header) {
     return bytes;
 }
 
+/// Check the WAL header's CRC and admit only consistent consecutive anchors.
 Result<WalHeader> decode_wal_header(std::span<const std::byte> bytes) {
     if (bytes.size() != kWalHeaderBytes || !has_magic(bytes, kWalMagic)) {
         return std::unexpected(Error{ErrorCode::corruption, "invalid paged WAL header extent or magic"});
@@ -335,6 +362,7 @@ Result<WalHeader> decode_wal_header(std::span<const std::byte> bytes) {
     return header;
 }
 
+/// Validate and embed the target page image as one canonical redo frame.
 Result<WalFrameImage> encode_wal_frame(std::span<const std::byte> image, const Anchor& target) {
     const auto page = decode_page(image);
     if (!page) {
@@ -347,6 +375,7 @@ Result<WalFrameImage> encode_wal_frame(std::span<const std::byte> image, const A
     return encode_prepared_wal_frame(image.first<kPageBytes>(), page->ref);
 }
 
+/// Fill the frame prefix around an admitted page image using its prepared checksum.
 WalFrameImage encode_prepared_wal_frame(std::span<const std::byte, kPageBytes> image, PageRef ref) noexcept {
     WalFrameImage bytes;
     const auto out = std::span{bytes};
@@ -358,6 +387,7 @@ WalFrameImage encode_prepared_wal_frame(std::span<const std::byte, kPageBytes> i
     return bytes;
 }
 
+/// Validate frame CRC and prove its embedded page belongs to the target.
 Result<PageHeader> decode_wal_frame(std::span<const std::byte> bytes, const Anchor& target) {
     if (bytes.size() != kWalFrameBytes) {
         return std::unexpected(Error{ErrorCode::corruption, "invalid paged WAL frame extent"});
@@ -377,6 +407,7 @@ Result<PageHeader> decode_wal_frame(std::span<const std::byte> bytes, const Anch
     return page;
 }
 
+/// Seal the ordered frame count and successor generation in the footer.
 Result<WalFooterImage> encode_wal_footer(const WalFooter& footer) {
     if (footer.generation == 0 || !valid_frame_count(footer.frame_count)) {
         return std::unexpected(Error{ErrorCode::invalid_argument, "invalid paged WAL footer"});
@@ -391,6 +422,7 @@ Result<WalFooterImage> encode_wal_footer(const WalFooter& footer) {
     return bytes;
 }
 
+/// Validate footer geometry, checksum and reserved bytes before returning its witness.
 Result<WalFooter> decode_wal_footer(std::span<const std::byte> bytes) {
     if (bytes.size() != kWalFooterBytes || !has_magic(bytes, kFooterMagic)) {
         return std::unexpected(Error{ErrorCode::corruption, "invalid paged WAL footer extent or magic"});

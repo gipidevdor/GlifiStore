@@ -51,12 +51,14 @@ constexpr std::uint64_t kPageLimit = 64;
 using WideKey = std::array<std::byte, kKeyBytes>;
 using PageBytes = std::array<std::byte, kPageBytes>;
 
+/// Raises the test diagnostic when the checked invariant fails.
 void require(bool condition, std::string_view message) {
     if (!condition) {
         throw std::runtime_error(std::string{message});
     }
 }
 
+/// Unwraps a successful result and preserves the engine diagnostic on failure.
 template <typename T> T take(Result<T> result) {
     if (!result) {
         throw std::runtime_error(result.error().message);
@@ -66,10 +68,12 @@ template <typename T> T take(Result<T> result) {
     }
 }
 
+/// Compares the returned diagnostic with the error expected by the fixture.
 void expect_error(const Result<IndexInsertPlan>& plan, ErrorCode code, std::string_view description) {
     require(!plan && plan.error().code == code, description);
 }
 
+/// Encodes a fixture ordinal as an ordered index key.
 WideKey key_for(unsigned number) {
     WideKey result{};
     result[0] = static_cast<std::byte>(number / 256);
@@ -78,6 +82,7 @@ WideKey key_for(unsigned number) {
 }
 
 struct ScratchDirectory {
+    /// Creates a private scratch directory for the insertion fixture.
     ScratchDirectory() {
         const auto* environment = std::getenv("GLIFISTORE_TEST_DIRECTORY");
         const auto base = environment != nullptr ? std::filesystem::path{environment}
@@ -87,6 +92,7 @@ struct ScratchDirectory {
         require(std::filesystem::create_directories(path), "create owned insertion test scratch directory");
     }
 
+    /// Removes the private fixture directory after its handles are released.
     ~ScratchDirectory() {
         std::error_code ignored;
         std::filesystem::remove_all(path, ignored);
@@ -95,6 +101,7 @@ struct ScratchDirectory {
     std::filesystem::path path;
 };
 
+/// Fills a leaf to force the insertion planner through a split.
 PageId make_full_leaf(PageFile& file, unsigned base, PageId next = 0) {
     const auto leaf = take(file.allocate());
     PageBytes bytes{};
@@ -107,6 +114,7 @@ PageId make_full_leaf(PageFile& file, unsigned base, PageId next = 0) {
     return leaf;
 }
 
+/// Allocates the fresh destination IDs consumed by an insertion plan.
 template <std::size_t Size> std::array<PageId, Size> reserve_pages(PageFile& file) {
     std::array<PageId, Size> ids{};
     for (auto& id : ids) {
@@ -115,6 +123,7 @@ template <std::size_t Size> std::array<PageId, Size> reserve_pages(PageFile& fil
     return ids;
 }
 
+/// Writes the staged index images into the fixture file.
 void install(PageFile& file, const IndexInsertPlan& plan) {
     for (const auto& image : plan.images) {
         take(file.write(image.id, image.bytes));
@@ -122,6 +131,7 @@ void install(PageFile& file, const IndexInsertPlan& plan) {
     take(file.sync());
 }
 
+/// Checks that old tree agrees with the previously published point oracle after reopening.
 void verifies_cascading_split(const std::filesystem::path& path) {
     auto file = take(PageFile::open(path, kPageBytes, kPageLimit));
     constexpr unsigned kFanout = 5;
@@ -210,6 +220,7 @@ void verifies_cascading_split(const std::filesystem::path& path) {
     }
 }
 
+/// Checks that the fitted promotion preserves the split pair and right-inclusive fence.
 void verifies_fit_and_rejections(const std::filesystem::path& path) {
     auto file = take(PageFile::open(path, kPageBytes, kPageLimit));
     const auto leaf = take(file->allocate());
@@ -305,6 +316,7 @@ void verifies_fit_and_rejections(const std::filesystem::path& path) {
             "installing the fitted branch leaves old root valid");
 }
 
+/// Checks that stale snapshot generation rejects before interpreting page identifiers.
 void verifies_snapshot_reader(const std::filesystem::path& directory) {
     constexpr PageId kPartialPage = 7;
     constexpr PageId kRoot = 1;
@@ -395,6 +407,7 @@ void verifies_snapshot_reader(const std::filesystem::path& directory) {
 
 } // namespace
 
+/// Runs staged insertion, split propagation and root growth cases.
 int main() {
     try {
         const ScratchDirectory scratch;

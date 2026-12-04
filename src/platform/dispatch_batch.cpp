@@ -24,9 +24,11 @@ struct Batch {
     std::atomic_flag exception_claimed = ATOMIC_FLAG_INIT;
     std::exception_ptr exception;
 
+    /// Borrow the synchronous callback context and keep bounded claims in the batch.
     Batch(std::size_t item_count, const void* borrowed_context, void (*callable)(const void*, std::size_t))
         : count(item_count), context(borrowed_context), invoke(callable) {}
 
+    /// Signal cancellation after callback failure and let one lane retain an exception.
     void run(std::size_t index) noexcept {
         try {
             invoke(context, index);
@@ -38,6 +40,7 @@ struct Batch {
         }
     }
 
+    /// Claim indices atomically and recheck cancellation immediately before invocation.
     void drain() noexcept {
         while (!cancelled.load(std::memory_order_acquire)) {
             // The admitted count plus at most 16 terminal claims cannot overflow.
@@ -50,6 +53,7 @@ struct Batch {
     }
 };
 
+/// Drain one lane, then acknowledge its outputs with a release operation.
 void dispatch_lane(void* context, std::size_t) noexcept {
     auto& batch = *static_cast<Batch*>(context);
     batch.drain();
@@ -57,6 +61,7 @@ void dispatch_lane(void* context, std::size_t) noexcept {
     batch.completed.fetch_add(1, std::memory_order_release);
 }
 
+/// Convert the selected callback exception into the checked batch diagnostic.
 [[nodiscard]] Result<void> outcome(const Batch& batch) {
     if (batch.exception) {
         try {
@@ -72,6 +77,7 @@ void dispatch_lane(void* context, std::size_t) noexcept {
 
 } // namespace
 
+/// Validate limits, run the first callback and acknowledge all native lanes before returning.
 [[nodiscard]] Result<void> dispatch_batch(std::size_t count, std::size_t worker_limit, const void* context,
                                           void (*invoke)(const void*, std::size_t)) {
     if (count > kMaximumDispatchItems) {

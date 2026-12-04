@@ -80,10 +80,12 @@ constexpr int kAdditivePower = 5;
 constexpr int kMultiplicativePower = 6;
 constexpr int kUnaryPower = 7;
 
+/// Fold ASCII letters without locale-dependent character conversion.
 constexpr char ascii_lower(char character) noexcept {
     return character >= 'A' && character <= 'Z' ? static_cast<char>(character - 'A' + 'a') : character;
 }
 
+/// Own the folded identifier before releasing the token input.
 std::string lower(std::string_view value) {
     std::string result(value);
     for (auto& character : result) {
@@ -92,6 +94,7 @@ std::string lower(std::string_view value) {
     return result;
 }
 
+/// Reject impossible reserved words by the initial letter's length mask.
 bool could_be_reserved(std::string_view name) noexcept {
     // The lexer admits a nonempty ASCII word on this path.
     return name.size() >= std::numeric_limits<std::uint32_t>::digits ||
@@ -99,12 +102,14 @@ bool could_be_reserved(std::string_view name) noexcept {
             (std::uint32_t{1} << name.size())) != 0;
 }
 
+/// Recognize the signed minimum magnitude after ignoring leading zeroes.
 bool is_minimum_bigint_magnitude(std::string_view number) noexcept {
     constexpr std::string_view kMagnitude = "9223372036854775808";
     // A numeric token may carry extra leading zeroes, but no other prefix or suffix.
     return number.ends_with(kMagnitude) && number.find_first_not_of('0') == number.size() - kMagnitude.size();
 }
 
+/// Copy runs between sparse doubled delimiters and emit one byte per pair.
 std::size_t copy_sparse_escaped_suffix(char* output, std::string_view suffix, char quote,
                                        std::size_t pairs) noexcept {
     std::size_t written = 0;
@@ -126,6 +131,7 @@ std::size_t copy_sparse_escaped_suffix(char* output, std::string_view suffix, ch
     return written + suffix.size();
 }
 
+/// Allocate the exact decoded extent and choose sparse or dense delimiter collapse.
 std::string unquote(std::string_view input) {
     const auto body = input.substr(1, input.size() - 2);
     const char quote = input.front();
@@ -160,8 +166,10 @@ std::string unquote(std::string_view input) {
 
 class Parser {
   public:
+    /// Borrow the token stream only for the lifetime of the parser.
     explicit Parser(const std::vector<Token>& tokens) : tokens_(tokens) {}
 
+    /// Dispatch the leading verb and require the end marker after one statement.
     Statement run() {
         Statement statement;
         if (take("create")) {
@@ -185,14 +193,17 @@ class Parser {
     }
 
   private:
+    /// Borrow the cursor token from the end-terminated stream.
     const Token& current() const {
         return tokens_[cursor_];
     }
 
+    /// Attach the current token's original byte offset to the diagnostic.
     [[noreturn]] void fail(std::string message, ErrorCode code = ErrorCode::syntax) const {
         throw ParseFailure{Error{code, std::move(message), current().offset}};
     }
 
+    /// Compare equal-length unquoted tokens in ASCII without allocating a folded copy.
     static bool matches(const Token& token, std::string_view text) {
         if (token.kind == TokenKind::quoted_identifier || token.text.size() != text.size()) {
             return false;
@@ -205,10 +216,12 @@ class Parser {
         return difference == 0;
     }
 
+    /// Compare the cursor token without advancing the stream.
     bool matches(std::string_view text) const {
         return matches(current(), text);
     }
 
+    /// Advance exactly one token on a successful match.
     bool take(std::string_view text) {
         if (matches(text)) {
             ++cursor_;
@@ -217,12 +230,14 @@ class Parser {
         return false;
     }
 
+    /// Require the token at the current cursor and retain its offset on failure.
     void expect(std::string_view text) {
         if (!take(text)) {
             fail("expected '" + std::string(text) + "'");
         }
     }
 
+    /// Decode quoted names or fold unquoted names before the contextual keyword check.
     std::string identifier() {
         if (current().kind == TokenKind::quoted_identifier) {
             auto name = unquote(current().text);
@@ -244,6 +259,7 @@ class Parser {
         return name;
     }
 
+    /// Split the optional leading qualifier from its identifier.
     ScopedName scoped_name() {
         auto name = identifier();
         if (take(".")) {
@@ -252,6 +268,7 @@ class Parser {
         return {std::move(name), {}};
     }
 
+    /// Retain a relation qualifier only in the SELECT column grammar.
     ParsedExpression column_prefix() {
         if (!select_columns_) {
             return {node(Expression::Kind::column, identifier())};
@@ -264,10 +281,12 @@ class Parser {
         return {std::move(column)};
     }
 
+    /// Recognize the admitted aliases through the same DECIMAL type path.
     bool take_decimal_type_name() {
         return take("decimal") || take("dec") || take("numeric");
     }
 
+    /// Consume an entire unsigned token before applying the declared precision bounds.
     [[nodiscard]] std::uint8_t type_precision(std::uint8_t minimum, std::uint8_t maximum,
                                               std::string_view diagnostic) {
         const auto token = current();
@@ -284,6 +303,7 @@ class Parser {
         return static_cast<std::uint8_t>(value);
     }
 
+    /// Default to full precision and constrain an explicit scale by the parsed precision.
     [[nodiscard]] DecimalType decimal_type() {
         DecimalType type;
         if (take("(")) {
@@ -296,11 +316,13 @@ class Parser {
         return type;
     }
 
+    /// Limit fractional precision to the microsecond representation.
     [[nodiscard]] std::uint8_t fractional_seconds_precision() {
         return type_precision(0, detail::kMaximumFractionalSecondsPrecision,
                               "fractional seconds precision must be 0..6");
     }
 
+    /// Resolve optional fractional precision and zone spelling to the concrete clock type.
     void datetime_type(Column& column, bool time) {
         if (take("(")) {
             column.fractional_seconds_precision = fractional_seconds_precision();
@@ -318,6 +340,7 @@ class Parser {
         }
     }
 
+    /// Map admitted field names to the ordered interval field domain.
     [[nodiscard]] IntervalField interval_field() {
         for (std::size_t index = 0; index < kIntervalFields.size(); ++index) {
             if (take(kIntervalFields[index])) {
@@ -327,6 +350,7 @@ class Parser {
         fail("expected INTERVAL field YEAR, MONTH, DAY, HOUR, MINUTE or SECOND");
     }
 
+    /// Read leading precision before checking the optional same-family trailing field.
     [[nodiscard]] IntervalType interval_qualifier() {
         const auto first = interval_field();
         IntervalType type{.fields = {first, first}};
@@ -353,6 +377,7 @@ class Parser {
         return type;
     }
 
+    /// Store the full interval span implicitly and keep explicit narrower endpoints.
     void interval_type(Column& column) {
         const auto [fields, fraction] = interval_qualifier();
         column.type =
@@ -365,6 +390,7 @@ class Parser {
         }
     }
 
+    /// Build columns in declaration order and check the table's optional storage clause.
     CreateTable create_table() {
         expect("table");
         CreateTable result;
@@ -464,6 +490,7 @@ class Parser {
         return result;
     }
 
+    /// Transfer the checked scalar into the AST or attach its diagnostic to the cursor.
     template <typename T>
         requires std::constructible_from<Value, T>
     [[nodiscard]] Value scalar_value(Result<T> value) {
@@ -473,6 +500,7 @@ class Parser {
         return std::move(*value);
     }
 
+    /// Distinguish civil and zoned forms from the suffix beyond the fixed fields.
     [[nodiscard]] Value temporal_value(bool date, bool time, std::string_view body) {
         if (date) {
             return scalar_value(Date::parse(body));
@@ -492,6 +520,7 @@ class Parser {
         return scalar_value(Timestamp::parse(body));
     }
 
+    /// Parse the borrowed token body as a typed literal and then advance the cursor.
     [[nodiscard]] ParsedExpression temporal_literal() {
         const bool date = take("date");
         const bool time = !date && take("time");
@@ -506,6 +535,7 @@ class Parser {
         return {std::move(result)};
     }
 
+    /// Require a quoted body after the contextual INTERVAL token and optional sign.
     [[nodiscard]] bool interval_literal_ahead() const {
         const auto& next = tokens_[cursor_ + 1];
         return next.kind == TokenKind::string ||
@@ -513,6 +543,7 @@ class Parser {
                 tokens_[cursor_ + 2].kind == TokenKind::string);
     }
 
+    /// Consume the leading unsigned field without copying its suffix.
     [[nodiscard]] std::uint64_t interval_digits(std::string_view& body) {
         std::uint64_t value = 0;
         const auto conversion = std::from_chars(body.data(), body.data() + body.size(), value);
@@ -523,6 +554,7 @@ class Parser {
         return value;
     }
 
+    /// Accumulate checked field units in order and scale the admitted fractional tail.
     [[nodiscard]] std::int64_t interval_coordinate(std::string_view body, IntervalField first,
                                                    IntervalField last, bool negative) {
         constexpr auto kMaxMagnitude = static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max());
@@ -571,6 +603,7 @@ class Parser {
         return negative ? -coordinate : coordinate;
     }
 
+    /// Accept one sign, then validate the qualifier and coordinate before storing the typed literal.
     [[nodiscard]] ParsedExpression interval_literal() {
         expect("interval");
         bool negative = take("-");
@@ -599,6 +632,7 @@ class Parser {
         return {std::move(result)};
     }
 
+    /// Parse the operand before reading the destination precision and scale.
     [[nodiscard]] ParsedExpression cast_decimal() {
         expect("cast");
         expect("(");
@@ -615,6 +649,7 @@ class Parser {
         return with_child(std::move(cast), std::move(child));
     }
 
+    /// Preserve the value and optional scale as children of one checked expression.
     [[nodiscard]] ParsedExpression round_decimal() {
         expect("round");
         expect("(");
@@ -633,6 +668,7 @@ class Parser {
         return {std::move(round), height};
     }
 
+    /// Collect supplied VALUES rows in order and bound reservations by the preceding row width.
     Insert insert() {
         expect("into");
         Insert result;
@@ -662,6 +698,7 @@ class Parser {
         return result;
     }
 
+    /// Consume a quantifier only when lookahead rules out using its word as a projection.
     bool distinct_projection() {
         const bool distinct = matches("distinct");
         if (!distinct && !matches("all")) {
@@ -683,11 +720,13 @@ class Parser {
         return distinct;
     }
 
+    /// Recognize the three-token qualified wildcard without consuming it.
     bool qualified_star_ahead() const {
         return (current().kind == TokenKind::identifier || current().kind == TokenKind::quoted_identifier) &&
                matches(tokens_[cursor_ + 1], ".") && matches(tokens_[cursor_ + 2], "*");
     }
 
+    /// Distinguish a bare alias from recognized clause and relation boundaries.
     bool implicit_table_alias() const {
         if (current().kind == TokenKind::quoted_identifier) {
             return true;
@@ -702,6 +741,7 @@ class Parser {
         return std::ranges::none_of(clause_starts, [&](std::string_view word) { return matches(word); });
     }
 
+    /// Parse projections and subsequent clauses in SQL order while preserving aliases.
     Select select() {
         Select result;
         select_columns_ = true;
@@ -793,6 +833,7 @@ class Parser {
         return result;
     }
 
+    /// Admit only an integral token or placeholder as a pagination count.
     Expr row_count() {
         if (!matches("?") && (current().kind != TokenKind::number ||
                               current().text.find_first_of(".eE") != std::string_view::npos)) {
@@ -801,12 +842,14 @@ class Parser {
         return prefix(kUnaryPower).tree;
     }
 
+    /// Accept either standard spelling of the row unit.
     void row_unit() {
         if (!take("row")) {
             expect("rows");
         }
     }
 
+    /// Retain target assignments and the optional predicate in encounter order.
     Update update() {
         Update result;
         result.table = identifier();
@@ -822,6 +865,7 @@ class Parser {
         return result;
     }
 
+    /// Parse the source relation name before the optional predicate.
     Delete erase() {
         expect("from");
         Delete result;
@@ -832,6 +876,7 @@ class Parser {
         return result;
     }
 
+    /// Charge the global expression node cap before allocating each node.
     Expr node(Expression::Kind kind, std::string name = {}) {
         if (++node_count_ > 8192) {
             fail("SQL exceeds 8192 expression nodes", ErrorCode::limit);
@@ -842,6 +887,7 @@ class Parser {
         return value;
     }
 
+    /// Select binding powers with bounded lookahead for compound predicates.
     InfixOperation infix() const {
         const auto& token = current();
         if (token.kind == TokenKind::identifier) {
@@ -902,6 +948,7 @@ class Parser {
         return {};
     }
 
+    /// Reject an overheight child before constructing the parent height.
     std::size_t parent_height(std::size_t child_height) const {
         if (child_height >= kMaxExpressionDepth) {
             fail("SQL expression nesting exceeds 128", ErrorCode::limit);
@@ -909,16 +956,19 @@ class Parser {
         return child_height + 1;
     }
 
+    /// Move one child into the parent and carry its checked height.
     ParsedExpression with_child(Expr parent, ParsedExpression child) {
         const auto height = parent_height(child.height);
         parent->children.push_back(std::move(child.tree));
         return {std::move(parent), height};
     }
 
+    /// Start precedence climbing at the weakest supported binding power.
     Expr expression() {
         return expression(1).tree;
     }
 
+    /// Canonicalize the truth literal and guard unparenthesized predicate chaining.
     ParsedExpression truth_test(ParsedExpression operand) {
         auto test = node(Expression::Kind::truth_test, take("not") ? "is not" : "is");
         if (take("true")) {
@@ -934,6 +984,7 @@ class Parser {
         return with_child(std::move(test), std::move(operand));
     }
 
+    /// Retain the tested value and candidates in order while bounding the combined AST height.
     ParsedExpression in_list_expression(ParsedExpression value, InfixOperation operation) {
         if (operation.name == "not in") {
             expect("in");
@@ -951,6 +1002,7 @@ class Parser {
         return {std::move(predicate), height};
     }
 
+    /// Bind each range bound above comparison precedence to reserve AND as the separator.
     ParsedExpression between_expression(ParsedExpression value, InfixOperation operation) {
         const bool negated = operation.name == "not between";
         if (negated) {
@@ -975,6 +1027,7 @@ class Parser {
         return {std::move(range), height};
     }
 
+    /// Bind the pattern and optional ESCAPE above comparison precedence.
     ParsedExpression like_expression(ParsedExpression subject, InfixOperation operation) {
         if (operation.name == "not like") {
             expect("like");
@@ -993,6 +1046,7 @@ class Parser {
         return {std::move(predicate), parent_height(height)};
     }
 
+    /// Climb precedence while separately bounding recursive depth, AST height and predicate chains.
     ParsedExpression expression(int minimum_power) {
         if (++expression_depth_ > kMaxExpressionDepth) {
             fail("SQL expression nesting exceeds 128", ErrorCode::limit);
@@ -1063,6 +1117,7 @@ class Parser {
         return left;
     }
 
+    /// Prefer a complete BIGINT token and otherwise admit only a finite complete DOUBLE.
     ParsedExpression number_literal() {
         auto result = node(Expression::Kind::literal);
         const auto text = current().text;
@@ -1088,12 +1143,14 @@ class Parser {
         return {std::move(result)};
     }
 
+    /// Parse one operand at the unary binding power before constructing the parent.
     ParsedExpression unary_prefix(std::string_view operation, int power) {
         ++cursor_;
         auto result = node(Expression::Kind::unary, std::string(operation));
         return with_child(std::move(result), expression(power));
     }
 
+    /// Resolve groups, positional parameters and the signed minimum before general unary parsing.
     ParsedExpression symbol_prefix() {
         const auto symbol = current().text;
         if (symbol.size() == 1) {
@@ -1129,6 +1186,7 @@ class Parser {
         fail("expected SQL expression");
     }
 
+    /// Distinguish the star operand from a scalar expression inside the call.
     ParsedExpression aggregate_prefix(std::string_view operation) {
         auto result = node(Expression::Kind::call, std::string(operation));
         ++cursor_;
@@ -1139,6 +1197,7 @@ class Parser {
         return call;
     }
 
+    /// Rule out delimiters and compound predicates before treating CASE as a construct.
     bool case_expression_ahead(const Token& next) const {
         if (next.kind == TokenKind::symbol) {
             return next.text == "(" || next.text == "?" || next.text == "+" || next.text == "-";
@@ -1159,6 +1218,7 @@ class Parser {
         return std::ranges::none_of(delimiters, [&](std::string_view word) { return matches(next, word); });
     }
 
+    /// Select simple or searched CASE and preserve arm order with an implicit NULL fallback.
     ParsedExpression case_expression() {
         expect("case");
         const bool searched = matches("when");
@@ -1187,6 +1247,7 @@ class Parser {
         return {std::move(result), parent_height(longest_child)};
     }
 
+    /// Dispatch contextual prefixes by lookahead and fall back to a column reference.
     ParsedExpression word_prefix(int minimum_power) {
         const auto& next = tokens_[cursor_ + 1];
         switch (ascii_lower(current().text.front())) {
@@ -1261,6 +1322,7 @@ class Parser {
         return column_prefix();
     }
 
+    /// Dispatch the next token by kind before consuming its typed leaf or nested expression.
     ParsedExpression prefix(int minimum_power) {
         switch (current().kind) {
         case TokenKind::number:
@@ -1292,6 +1354,7 @@ class Parser {
 };
 } // namespace
 
+/// Keep borrowed tokens live through AST construction and return the first diagnostic.
 [[nodiscard]] Result<Statement> parse(std::string_view input) {
     auto tokens = tokenize(input);
     if (!tokens) {

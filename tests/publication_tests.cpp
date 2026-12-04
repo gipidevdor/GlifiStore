@@ -26,11 +26,14 @@ namespace glifistore::concurrency::detail {
 struct ImmutablePublicationTestAccess {
     template <typename T, std::size_t Readers, std::size_t Attempts> class Guard {
       public:
+        /// Owns the reader slot until the guard transfers or releases it.
         Guard(ImmutablePublication<T, Readers, Attempts>& owner, std::size_t index) noexcept
             : owner_(&owner), index_(index) {}
 
+        /// Owns the reader slot until the guard transfers or releases it.
         Guard(Guard&& other) noexcept : owner_(std::exchange(other.owner_, nullptr)), index_(other.index_) {}
 
+        /// Releases this guard before transferring the other reader slot.
         Guard& operator=(Guard&& other) noexcept {
             if (this != &other) {
                 release();
@@ -40,6 +43,7 @@ struct ImmutablePublicationTestAccess {
             return *this;
         }
 
+        /// Releases the reader slot at the end of the guard’s lifetime.
         ~Guard() {
             release();
         }
@@ -47,10 +51,12 @@ struct ImmutablePublicationTestAccess {
         Guard(const Guard&) = delete;
         Guard& operator=(const Guard&) = delete;
 
+        /// Reads the object protected by the guard’s current hazard slot.
         const T& value() const {
             return ImmutablePublicationTestAccess::protected_value(*owner_, index_);
         }
 
+        /// Clears the reader’s hazard and releases its claimed slot.
         void release() noexcept {
             if (owner_) {
                 ImmutablePublicationTestAccess::release(*owner_, index_);
@@ -63,6 +69,7 @@ struct ImmutablePublicationTestAccess {
         std::size_t index_;
     };
 
+    /// Claims the specified reader slot for a deterministic hazard schedule.
     template <typename T, std::size_t Readers, std::size_t Attempts>
     static Guard<T, Readers, Attempts> claim(ImmutablePublication<T, Readers, Attempts>& owner,
                                              std::size_t index) {
@@ -78,11 +85,13 @@ struct ImmutablePublicationTestAccess {
         return Guard<T, Readers, Attempts>(owner, index);
     }
 
+    /// Loads the currently published candidate at the selected memory order.
     template <typename T, std::size_t Readers, std::size_t Attempts>
     static auto load_candidate(ImmutablePublication<T, Readers, Attempts>& owner) noexcept {
         return owner.published_.load(std::memory_order_seq_cst);
     }
 
+    /// Publishes the candidate through this reader’s hazard slot.
     template <typename T, std::size_t Readers, std::size_t Attempts>
     static void store_candidate(ImmutablePublication<T, Readers, Attempts>& owner, std::size_t index,
                                 void* candidate) noexcept {
@@ -91,6 +100,7 @@ struct ImmutablePublicationTestAccess {
             std::memory_order_seq_cst);
     }
 
+    /// Rechecks the current publication after installing the hazard pointer.
     template <typename T, std::size_t Readers, std::size_t Attempts>
     static auto validate_candidate(ImmutablePublication<T, Readers, Attempts>& owner,
                                    const void* candidate) noexcept {
@@ -98,6 +108,7 @@ struct ImmutablePublicationTestAccess {
         return candidate == current ? current : nullptr;
     }
 
+    /// Loops until the claimed slot protects a still-current candidate.
     template <typename T, std::size_t Readers, std::size_t Attempts>
     static Guard<T, Readers, Attempts> protect(ImmutablePublication<T, Readers, Attempts>& owner,
                                                std::size_t index) {
@@ -111,12 +122,14 @@ struct ImmutablePublicationTestAccess {
     }
 
   private:
+    /// Clears the reader’s hazard and releases its claimed slot.
     template <typename T, std::size_t Readers, std::size_t Attempts>
     static void release(ImmutablePublication<T, Readers, Attempts>& owner, std::size_t index) noexcept {
         owner.hazards_[index].pointer.store(nullptr, std::memory_order_seq_cst);
         owner.hazards_[index].claimed.store(false, std::memory_order_seq_cst);
     }
 
+    /// Loads the protected publication from the selected hazard slot.
     template <typename T, std::size_t Readers, std::size_t Attempts>
     static const T& protected_value(ImmutablePublication<T, Readers, Attempts>& owner, std::size_t index) {
         return *owner.hazards_[index].pointer.load(std::memory_order_seq_cst)->value;
@@ -127,6 +140,7 @@ struct ImmutablePublicationTestAccess {
 
 namespace {
 
+/// Raises the test diagnostic when the checked invariant fails.
 void require(bool condition, std::string_view message) {
     if (!condition) {
         throw std::runtime_error(std::string(message));
@@ -138,10 +152,12 @@ struct Generation {
     const std::uint64_t sequence;
     const std::array<std::uint64_t, 4> check;
 
+    /// Initializes the sentinel values and counts the live generation.
     explicit Generation(std::uint64_t value) : sequence(value), check{value, value, value, value} {
         live.fetch_add(1, std::memory_order_relaxed);
     }
 
+    /// Updates the live-generation count on destruction.
     ~Generation() {
         live.fetch_sub(1, std::memory_order_relaxed);
     }
@@ -157,6 +173,7 @@ static_assert(!std::is_copy_constructible_v<Publication::Prepared>);
 static_assert(std::is_nothrow_move_constructible_v<Publication::Prepared>);
 static_assert(noexcept(std::declval<Publication&>().publish(std::declval<Publication::Prepared&&>())));
 
+/// Unwraps a successful result and preserves the engine diagnostic on failure.
 template <typename T> T take(glifistore::Result<T> result) {
     if (!result) {
         throw std::runtime_error(result.error().message);
@@ -164,6 +181,7 @@ template <typename T> T take(glifistore::Result<T> result) {
     return std::move(*result);
 }
 
+/// Checks every sentinel against the same published generation.
 bool coherent(const Generation& value) {
     for (const auto element : value.check) {
         if (element != value.sequence) {
@@ -175,6 +193,7 @@ bool coherent(const Generation& value) {
 
 class StepGate {
   public:
+    /// Advances the test sequence by compare-and-exchange and wakes waiting participants.
     bool advance(unsigned before, unsigned next) noexcept {
         const bool advanced =
             step_.compare_exchange_strong(before, next, std::memory_order_acq_rel, std::memory_order_acquire);
@@ -186,6 +205,7 @@ class StepGate {
         return true;
     }
 
+    /// Waits for the requested sequence value or cancellation.
     bool wait_for(unsigned target) const noexcept {
         auto current = step_.load(std::memory_order_acquire);
         while (current < target) {
@@ -195,6 +215,7 @@ class StepGate {
         return current != kCancelled;
     }
 
+    /// Publishes cancellation and notifies the waiting participants.
     void cancel() noexcept {
         step_.store(kCancelled, std::memory_order_release);
         step_.notify_all();
@@ -208,6 +229,7 @@ class StepGate {
 struct ReleaseGate {
     StepGate& gate;
 
+    /// Cancels the synchronization gate during test cleanup.
     ~ReleaseGate() {
         gate.cancel();
     }
@@ -215,6 +237,7 @@ struct ReleaseGate {
 
 enum class ReaderPause { before_hazard, before_validation, before_copy };
 
+/// Pauses acquisition at three boundaries and admits only the already validated old owner.
 void controlled_acquisition(ReaderPause pause) {
     using SmallPublication = glifistore::concurrency::ImmutablePublication<Generation, 1>;
     using Access = glifistore::concurrency::detail::ImmutablePublicationTestAccess;
@@ -296,6 +319,7 @@ void controlled_acquisition(ReaderPause pause) {
     require(old_value.expired(), "the final owning snapshot release reclaims the old value");
 }
 
+/// Checks clearing a claimed/null slot restores public acquisition admission.
 void claimed_null_slot_admission_and_reuse() {
     using SmallPublication = glifistore::concurrency::ImmutablePublication<Generation, 2>;
     using Access = glifistore::concurrency::detail::ImmutablePublicationTestAccess;
@@ -321,6 +345,7 @@ void claimed_null_slot_admission_and_reuse() {
     require(reused.value().sequence == 22, "the same hazard slot can protect a later generation");
 }
 
+/// Checks prepared ownership transfer, bounded retirement and snapshots surviving publisher destruction.
 void ownership_and_terminal_lifetime() {
     require(Generation::live.load() == 0, "generation lifetime starts empty");
     std::shared_ptr<const Generation> retained;
@@ -366,6 +391,7 @@ void ownership_and_terminal_lifetime() {
     require(Generation::live.load() == 0, "last snapshot release destroys the value");
 }
 
+/// Checks that barrier-controlled readers retain old and acquire new generations.
 void barrier_controlled_readers() {
     constexpr std::size_t kReaders = 8;
     Publication publication;
@@ -400,6 +426,7 @@ void barrier_controlled_readers() {
     require(!failed.load(), "barrier-controlled readers retain old and acquire new generations");
 }
 
+/// Checks that two distinct paused hazards retain two retired nodes.
 void paused_hazards_and_bounded_retirement() {
     using SmallPublication = glifistore::concurrency::ImmutablePublication<Generation, 2>;
     using Access = glifistore::concurrency::detail::ImmutablePublicationTestAccess;
@@ -436,6 +463,7 @@ void paused_hazards_and_bounded_retirement() {
             "all retired nodes are reclaimed after their hazards leave");
 }
 
+/// Checks membership reclaims only the unprotected node and honors duplicate hazards.
 void dense_hazard_membership_and_selective_reclamation() {
     using Access = glifistore::concurrency::detail::ImmutablePublicationTestAccess;
     constexpr std::size_t kRetired = 65;
@@ -477,6 +505,7 @@ void dense_hazard_membership_and_selective_reclamation() {
     }
 }
 
+/// Checks concurrent snapshots stay valid, coherent and monotone.
 void concurrent_publication_and_reclamation() {
     constexpr std::size_t kReaders = 8;
     constexpr std::uint64_t kGenerations = 10000;
@@ -524,6 +553,7 @@ void concurrent_publication_and_reclamation() {
 
 } // namespace
 
+/// Runs retained-candidate, hazard and publication race schedules.
 int main() {
     try {
         ownership_and_terminal_lifetime();

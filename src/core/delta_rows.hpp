@@ -34,12 +34,15 @@ class DeltaRows {
 
     DeltaRows() noexcept = default;
 
+    /// Starts an empty delta owner in the selected cell representation.
     explicit DeltaRows(Format format) noexcept : format_(format) {}
 
+    /// Installs the supplied rows through the checked append path.
     explicit DeltaRows(std::vector<Row> rows, Format format = Format::values) : format_(format) {
         append(rows);
     }
 
+    /// Shares the row directory and freezes it against further in-place modification.
     DeltaRows(const DeltaRows& source) noexcept : directory_(source.directory_), format_(source.format_) {
         if (directory_) {
             // An owner transfer synchronizes separately. This flag only forbids further edits.
@@ -47,6 +50,7 @@ class DeltaRows {
         }
     }
 
+    /// Transfers shared ownership through a frozen copy of the source directory.
     DeltaRows& operator=(const DeltaRows& source) noexcept {
         if (this != &source) {
             DeltaRows copy(source);
@@ -58,6 +62,7 @@ class DeltaRows {
     DeltaRows(DeltaRows&&) noexcept = default;
     DeltaRows& operator=(DeltaRows&&) noexcept = default;
 
+    /// Admits packed storage only for non-null BIGINT schemas without a primary key.
     [[nodiscard]] static Format format_for_schema(std::span<const Column> columns) noexcept {
         return !columns.empty() && std::ranges::all_of(columns,
                                                        [](const Column& column) {
@@ -68,18 +73,22 @@ class DeltaRows {
                    : Format::values;
     }
 
+    /// Reports the cell representation selected for this row owner.
     [[nodiscard]] Format format() const noexcept {
         return format_;
     }
 
+    /// Tests whether blocks contain native BIGINT cells.
     [[nodiscard]] bool stores_bigints() const noexcept {
         return format_ == Format::bigints;
     }
 
+    /// Reports the logical row extent of the shared directory.
     [[nodiscard]] std::size_t size() const noexcept {
         return directory_ ? directory_->size : 0;
     }
 
+    /// Tests whether the owner contains any logical rows.
     [[nodiscard]] bool empty() const noexcept {
         return size() == 0;
     }
@@ -90,6 +99,7 @@ class DeltaRows {
         return directory_->row_at<Value>(index);
     }
 
+    /// Borrows one row from its native integer block.
     [[nodiscard]] std::span<const std::int64_t> bigints_at(std::size_t index) const noexcept {
         assert(stores_bigints() && index < size());
         return directory_->row_at<std::int64_t>(index);
@@ -114,6 +124,7 @@ class DeltaRows {
         return (*this)[row][column];
     }
 
+    /// Copies one logical row and boxes native BIGINT cells when needed.
     void copy_row(std::size_t index, std::vector<Value>& output) const {
         if (stores_bigints()) {
             const auto integers = bigints_at(index);
@@ -128,6 +139,7 @@ class DeltaRows {
         }
     }
 
+    /// Borrows the last row in the generic cell representation.
     [[nodiscard]] std::span<const Value> back() const noexcept {
         assert(!empty());
         return (*this)[size() - 1];
@@ -178,6 +190,7 @@ class DeltaRows {
         }
     }
 
+    /// Appends one owning row through the batch append path.
     void push_back(Row row) {
         append(std::span<Row>(&row, 1));
     }
@@ -240,6 +253,7 @@ class DeltaRows {
         return append_decode_row<Value>(width);
     }
 
+    /// Reserves one writable packed row for catalog decoding.
     [[nodiscard]] std::span<std::int64_t> append_bigints_row(std::size_t width) {
         return append_decode_row<std::int64_t>(width);
     }
@@ -250,22 +264,26 @@ class DeltaRows {
         return append_decode_block<Value>(remaining_rows, width);
     }
 
+    /// Reserves the next aligned packed block for catalog decoding.
     [[nodiscard]] std::span<std::int64_t> append_bigints_block(std::size_t remaining_rows,
                                                                std::size_t width) {
         return append_decode_block<std::int64_t>(remaining_rows, width);
     }
 
+    /// Releases this owner's reference to its row directory.
     void clear() noexcept {
         directory_.reset();
     }
 
   private:
+    /// Prepares one private row and returns its writable cell span.
     template <typename Cell> [[nodiscard]] std::span<Cell> append_decode_row(std::size_t width) {
         assert((stores_bigints() == std::same_as<Cell, std::int64_t>));
         auto& target = prepare_append(1, layout_for(width));
         return target.writable_row<Cell>(target.size++);
     }
 
+    /// Prepares an aligned decoder block before attaching its newly allocated owners.
     template <typename Cell>
     [[nodiscard]] std::span<Cell> append_decode_block(std::size_t remaining_rows, std::size_t width) {
         assert((stores_bigints() == std::same_as<Cell, std::int64_t>) && remaining_rows != 0);
@@ -302,22 +320,27 @@ class DeltaRows {
         std::size_t width;
         int shift;
 
+        /// Derives the power-of-two row count of a block from its geometry.
         [[nodiscard]] std::size_t rows() const noexcept {
             return std::size_t{1} << shift;
         }
 
+        /// Maps a logical row ordinal to its block index.
         [[nodiscard]] std::size_t block(std::size_t ordinal) const noexcept {
             return ordinal >> shift;
         }
 
+        /// Masks a logical ordinal to obtain its slot within the block.
         [[nodiscard]] std::size_t slot(std::size_t ordinal) const noexcept {
             return ordinal & (rows() - 1);
         }
 
+        /// Converts an ordinal's block-local slot to its cell offset.
         [[nodiscard]] std::size_t offset(std::size_t ordinal) const noexcept {
             return slot(ordinal) * width;
         }
 
+        /// Rounds the logical row count up to the number of occupied blocks.
         [[nodiscard]] std::size_t block_count(std::size_t count) const noexcept {
             return block(count) + (slot(count) != 0 ? 1U : 0U);
         }
@@ -326,6 +349,7 @@ class DeltaRows {
     struct Block {
         using Cells = std::variant<std::vector<Value>, std::vector<std::int64_t>>;
 
+        /// Allocates a full block using the selected cell representation.
         Block(Layout layout, Format format)
             : cells(format == Format::bigints
                         ? Cells(std::in_place_type<std::vector<std::int64_t>>, layout.rows() * layout.width)
@@ -337,10 +361,12 @@ class DeltaRows {
     template <typename Child, std::size_t Count, std::unsigned_integral Mask>
         requires(Count > 0 && Count <= std::numeric_limits<Mask>::digits)
     struct ChildSlots {
+        /// Reads the local ownership bit for a child slot.
         [[nodiscard]] bool editable(std::size_t index) const noexcept {
             return (editable_bits & bit(index)) != 0;
         }
 
+        /// Installs a child owner and marks the slot writable by this directory.
         void attach(std::size_t index, std::shared_ptr<Child> child) noexcept {
             children[index] = std::move(child);
             editable_bits |= bit(index);
@@ -349,6 +375,7 @@ class DeltaRows {
         std::array<std::shared_ptr<Child>, Count> children;
 
       private:
+        /// Builds the ownership bit mask for a checked slot index.
         [[nodiscard]] static Mask bit(std::size_t index) noexcept {
             assert(index < Count);
             return static_cast<Mask>(Mask{1} << index);
@@ -366,20 +393,24 @@ class DeltaRows {
     };
 
     struct Directory {
+        /// Fixes the block geometry for this row directory.
         explicit Directory(Layout geometry) noexcept : layout(geometry) {}
 
+        /// Resolves a block reference through section, group and block indices.
         [[nodiscard]] const Block& block_at(std::size_t block) const noexcept {
             const auto group = block / kBlocksPerGroup;
             const auto& section = *sections[group / kGroupsPerSection].section;
             return *section.children[group % kGroupsPerSection]->children[block % kBlocksPerGroup];
         }
 
+        /// Installs a group in an exclusively owned section.
         void attach_group(std::size_t index, std::shared_ptr<Group> child) noexcept {
             auto& slot = sections[index / kGroupsPerSection];
             assert(slot.editable);
             slot.section->attach(index % kGroupsPerSection, std::move(child));
         }
 
+        /// Installs a block under exclusively owned section and group nodes.
         void attach_block(std::size_t index, std::shared_ptr<Block> child) noexcept {
             const auto group = index / kBlocksPerGroup;
             auto& slot = sections[group / kGroupsPerSection];
@@ -388,12 +419,14 @@ class DeltaRows {
                                                                       std::move(child));
         }
 
+        /// Borrows the typed cell span for a logical row.
         template <typename Cell>
         [[nodiscard]] std::span<const Cell> row_at(std::size_t ordinal) const noexcept {
             const auto& cells = std::get<std::vector<Cell>>(block_at(layout.block(ordinal)).cells);
             return std::span{cells}.subspan(layout.offset(ordinal), layout.width);
         }
 
+        /// Borrows the writable block suffix after checking private ownership.
         template <typename Cell>
         [[nodiscard]] std::span<Cell> writable_block_tail(std::size_t ordinal) noexcept {
             const auto block = layout.block(ordinal);
@@ -407,6 +440,7 @@ class DeltaRows {
             return std::span{cells}.subspan(layout.offset(ordinal));
         }
 
+        /// Restricts a writable block suffix to one row.
         template <typename Cell> [[nodiscard]] std::span<Cell> writable_row(std::size_t ordinal) noexcept {
             return writable_block_tail<Cell>(ordinal).first(layout.width);
         }
@@ -417,14 +451,17 @@ class DeltaRows {
         std::atomic<bool> frozen{false};
     };
 
+    /// Rounds the number of occupied blocks up to the group count.
     [[nodiscard]] static constexpr std::size_t group_count(std::size_t blocks) noexcept {
         return blocks / kBlocksPerGroup + (blocks % kBlocksPerGroup != 0 ? 1U : 0U);
     }
 
+    /// Rounds the number of occupied groups up to the section count.
     [[nodiscard]] static constexpr std::size_t section_count(std::size_t groups) noexcept {
         return groups / kGroupsPerSection + (groups % kGroupsPerSection != 0 ? 1U : 0U);
     }
 
+    /// Rejects any cell that cannot enter a native BIGINT block.
     static void check_bigints(std::span<const Value> values) {
         if (!std::ranges::all_of(
                 values, [](const Value& value) { return std::holds_alternative<std::int64_t>(value); })) {
@@ -432,6 +469,7 @@ class DeltaRows {
         }
     }
 
+    /// Validates the width and chooses the largest permitted power-of-two block extent.
     [[nodiscard]] Layout layout_for(std::size_t width) const {
         if (width == 0 || (directory_ && directory_->layout.width != width)) {
             throw std::invalid_argument("invalid delta row width");
@@ -445,6 +483,7 @@ class DeltaRows {
         return {width, std::countr_zero(std::bit_floor(rows))};
     }
 
+    /// Creates a private directory when needed, sharing any frozen section owners.
     [[nodiscard]] std::shared_ptr<Directory> detach_directory(Layout layout, std::size_t required) const {
         if (directory_ && !directory_->frozen.load(std::memory_order_relaxed)) {
             return {};
@@ -460,6 +499,7 @@ class DeltaRows {
         return detached;
     }
 
+    /// Copies child references when the section is borrowed.
     [[nodiscard]] static std::shared_ptr<Section> detach_section(const SectionSlot& slot) {
         if (slot.editable) {
             return {};
@@ -469,6 +509,7 @@ class DeltaRows {
         return detached;
     }
 
+    /// Copies block references when the group is borrowed.
     [[nodiscard]] static std::shared_ptr<Group> detach_group(const Section& section, std::size_t index) {
         if (section.editable(index)) {
             return {};
@@ -478,6 +519,7 @@ class DeltaRows {
         return detached;
     }
 
+    /// Detaches only the directory path to the row's writable block.
     [[nodiscard]] Directory& detach_row(std::size_t index) {
         assert(index < size());
         const auto layout = directory_->layout;
@@ -507,6 +549,7 @@ class DeltaRows {
         return target;
     }
 
+    /// Stages all tail detaches and new block owners before installing an append.
     [[nodiscard]] Directory& prepare_append(std::size_t count, Layout layout) {
         const auto old_size = size();
         if (count > std::numeric_limits<std::size_t>::max() - old_size) {

@@ -31,6 +31,7 @@ include(cmake/VerifyCpp23.cmake)
 include(cmake/VerifySqlGrammar.cmake)
 include(cmake/Formatting.cmake)
 
+# Requires formatting and applies the native C++23, warning and instrumentation policies.
 function(glifistore_native target)
     add_dependencies(${target} glifistore_format_check)
     target_compile_features(${target} PUBLIC cxx_std_23)

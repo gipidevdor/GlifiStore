@@ -32,16 +32,19 @@ constexpr std::size_t kBitmapBytesPerWord = kBitmapGroupBytes * kGroupsPerWord;
 constexpr std::size_t kGroupWords = (kMaxBitmapBytes + kBitmapBytesPerWord - 1) / kBitmapBytesPerWord;
 static_assert(kGroupWords == 2);
 
+/// Transfer the diagnostic text into the pager result.
 Error failure(ErrorCode code, std::string message) {
     return Error{code, std::move(message)};
 }
 
+/// Write a bounded little-endian field one byte at a time.
 void store(std::span<std::byte> bytes, std::size_t offset, std::uint64_t value, std::size_t width = 8) {
     for (std::size_t index = 0; index != width; ++index) {
         bytes[offset + index] = static_cast<std::byte>((value >> (index * 8)) & 255U);
     }
 }
 
+/// Assemble a bounded little-endian field without an unaligned typed load.
 std::uint64_t load(std::span<const std::byte> bytes, std::size_t offset, std::size_t width = 8) {
     std::uint64_t value = 0;
     for (std::size_t index = 0; index != width; ++index) {
@@ -50,12 +53,14 @@ std::uint64_t load(std::span<const std::byte> bytes, std::size_t offset, std::si
     return value;
 }
 
+/// Write the exact format signature before encoding its fixed fields.
 void magic(std::span<std::byte> bytes, std::string_view text) {
     for (std::size_t index = 0; index != text.size(); ++index) {
         bytes[index] = static_cast<std::byte>(text[index]);
     }
 }
 
+/// Check the expected signature bytewise before interpreting the record.
 bool has_magic(std::span<const std::byte> bytes, std::string_view text) {
     for (std::size_t index = 0; index != text.size(); ++index) {
         if (bytes[index] != static_cast<std::byte>(text[index])) {
@@ -65,12 +70,14 @@ bool has_magic(std::span<const std::byte> bytes, std::string_view text) {
     return true;
 }
 
+/// Verify the CRC with its encoded checksum field treated as zero.
 bool valid_checksum(std::span<const std::byte> bytes, std::size_t offset) {
     const auto stored = core::read_le<std::uint32_t>(bytes, offset);
     const auto actual = detail::storage_crc32c_zeroed(bytes, offset, sizeof(std::uint32_t));
     return stored && actual && *stored == *actual;
 }
 
+/// Admit only one of the four supported physical page payload sizes.
 bool valid_page_bytes(std::uint32_t bytes) {
     return bytes == 4096 || bytes == 8192 || bytes == 16384 || bytes == kMaxPageBytes;
 }
@@ -90,12 +97,14 @@ struct Metadata {
     std::vector<std::byte> bitmap;
     std::array<std::uint64_t, kGroupWords> free_groups{};
 
+    /// Check the page range before probing its allocation bit.
     bool contains(PageId id) const {
         return id != 0 && id <= max_pages &&
                (std::to_integer<unsigned>(bitmap[static_cast<std::size_t>((id - 1) / 8)]) &
                 (1U << ((id - 1) % 8))) != 0;
     }
 
+    /// Compute the next bitmap byte and generation without mutating the current map.
     [[nodiscard]] AllocationChange prepare(PageId id, bool allocated_value) const noexcept {
         const auto index = static_cast<std::size_t>((id - 1) / 8);
         const auto mask = static_cast<std::byte>(1U << ((id - 1) % 8));
@@ -103,6 +112,7 @@ struct Metadata {
         return {index, value, generation + 1, allocated_value ? allocated + 1 : allocated - 1};
     }
 
+    /// Scan one bitmap group and mask out non-addressable bits at the file limit.
     [[nodiscard]] PageId first_free_in_group(std::size_t group) const noexcept {
         const auto start = group * kBitmapGroupBytes;
         const auto bytes =
@@ -119,12 +129,14 @@ struct Metadata {
         return id <= max_pages ? id : 0;
     }
 
+    /// Set or clear the free-space summary bit for the changed group.
     void set_group(std::size_t group, bool any_free) noexcept {
         auto& word = free_groups[group / kGroupsPerWord];
         const auto mask = std::uint64_t{1} << (group % kGroupsPerWord);
         word = any_free ? word | mask : word & ~mask;
     }
 
+    /// Build the free-space summary from the admitted allocation bitmap.
     void initialize_free_groups() noexcept {
         const auto groups = (bitmap.size() + kBitmapGroupBytes - 1) / kBitmapGroupBytes;
         for (std::size_t group = 0; group < groups; ++group) {
@@ -132,6 +144,7 @@ struct Metadata {
         }
     }
 
+    /// Adopt the new allocation state and refresh its affected summary group.
     void adopt(const AllocationChange& change) noexcept {
         generation = change.generation;
         allocated = change.allocated;
@@ -143,6 +156,7 @@ struct Metadata {
                   std::to_integer<unsigned>(change.value) != full_byte || first_free_in_group(group) != 0);
     }
 
+    /// Use the lowest populated summary bit to locate the first free page.
     [[nodiscard]] PageId first_free() const noexcept {
         const auto word = free_groups[0] != 0 ? 0U : 1U;
         assert(free_groups[word] != 0);
@@ -150,6 +164,7 @@ struct Metadata {
         return first_free_in_group(word * kGroupsPerWord + bit);
     }
 
+    /// Scan the bitmap backward and locate the highest set allocation bit.
     [[nodiscard]] PageId last_allocated() const noexcept {
         for (std::size_t remaining = bitmap.size(); remaining != 0; --remaining) {
             const auto byte = std::to_integer<std::uint8_t>(bitmap[remaining - 1]);
@@ -162,6 +177,7 @@ struct Metadata {
     }
 };
 
+/// Encode the bitmap and optional single-byte successor with its checksum.
 std::array<std::byte, kMetadataBytes> encode(const Metadata& metadata,
                                              const AllocationChange* change = nullptr) {
     std::array<std::byte, kMetadataBytes> bytes{};
@@ -181,6 +197,7 @@ std::array<std::byte, kMetadataBytes> encode(const Metadata& metadata,
     return bytes;
 }
 
+/// Validate header geometry, allocation count, padding and checksum before adopting metadata.
 std::optional<Metadata> decode(std::span<const std::byte> bytes) {
     if (!has_magic(bytes, "GLIFP001") || load(bytes, 8, 4) != 1 || load(bytes, 12, 4) != kMetadataBytes ||
         !valid_checksum(bytes, 44) || load(bytes, 48) != 0 || load(bytes, 56) != 0) {
@@ -211,6 +228,7 @@ std::optional<Metadata> decode(std::span<const std::byte> bytes) {
     return metadata;
 }
 
+/// Map a checked page ID to its record header's physical offset.
 std::uint64_t record_offset(const Metadata& metadata, PageId id) {
     // Both operands are admitted by the validated 65536-page / 32 KiB limits.
     return kDataOffset + (id - 1) * (metadata.page_bytes + kRecordHeaderBytes);
@@ -223,6 +241,7 @@ struct PageFile::Impl {
     Metadata metadata;
     bool poisoned = false;
 
+    /// Reject access until a poisoned pager is closed and reopened.
     [[nodiscard]] Result<void> available() const {
         if (poisoned) {
             return std::unexpected(
@@ -231,6 +250,7 @@ struct PageFile::Impl {
         return {};
     }
 
+    /// Check pager health and the requested page's current allocation.
     [[nodiscard]] Result<void> validate(PageId id) const {
         if (auto healthy = available(); !healthy) {
             return healthy;
@@ -241,12 +261,14 @@ struct PageFile::Impl {
         return {};
     }
 
+    /// Preserve the cause while invalidating access after an uncertain I/O effect.
     [[nodiscard]] Result<void> poison(const Error& reason) {
         poisoned = true;
         return std::unexpected(
             failure(ErrorCode::indeterminate, "page I/O outcome requires reopen: " + reason.message));
     }
 
+    /// Synchronize both metadata slots before adopting the allocation change in memory.
     [[nodiscard]] Result<void> publish(const AllocationChange& next,
                                        std::span<const std::byte, kMetadataBytes> bytes) {
         const auto first = next.generation % 2;
@@ -262,6 +284,7 @@ struct PageFile::Impl {
         return {};
     }
 
+    /// Verify the allocated record's identity and header CRC before exposing its payload checksum.
     [[nodiscard]] Result<std::uint32_t> read_record_header(PageId id) {
         std::array<std::byte, kRecordHeaderBytes> header{};
         if (auto read = file.read(record_offset(metadata, id), header); !read) {
@@ -277,6 +300,7 @@ struct PageFile::Impl {
         return static_cast<std::uint32_t>(load(header, 20, 4));
     }
 
+    /// Read exactly one admitted payload and poison the pager on I/O or CRC failure.
     [[nodiscard]] Result<void> read_record_payload(PageId id, std::span<std::byte> destination,
                                                    std::uint32_t expected_crc) {
         if (auto read = file.read(record_offset(metadata, id) + kRecordHeaderBytes, destination); !read) {
@@ -290,6 +314,7 @@ struct PageFile::Impl {
         return {};
     }
 
+    /// Write the checksummed record header first, followed by its exact payload.
     [[nodiscard]] Result<void> write_record(PageId id, std::span<const std::byte> payload) {
         std::array<std::byte, kRecordHeaderBytes> header{};
         magic(header, "GLIFD001");
@@ -308,10 +333,12 @@ struct PageFile::Impl {
     }
 };
 
+/// Retain the native pager state created by the checked factory.
 PageFile::PageFile(ConstructionToken, std::unique_ptr<Impl> impl) : impl_(std::move(impl)) {}
 
 PageFile::~PageFile() = default;
 
+/// Lock the native file, initialize or select metadata, and check its physical extent.
 [[nodiscard]] Result<std::shared_ptr<PageFile>>
 PageFile::open(const std::filesystem::path& path, std::uint32_t page_bytes, std::uint64_t max_pages) {
     if (path.empty() || !valid_page_bytes(page_bytes) || max_pages == 0 || max_pages > kMaxPages) {
@@ -394,6 +421,7 @@ PageFile::open(const std::filesystem::path& path, std::uint32_t page_bytes, std:
     }
 }
 
+/// Initialize and synchronize the lowest free page before publishing its allocation bit.
 [[nodiscard]] Result<PageId> PageFile::allocate() {
     if (auto healthy = impl_->available(); !healthy) {
         return std::unexpected(healthy.error());
@@ -425,6 +453,7 @@ PageFile::open(const std::filesystem::path& path, std::uint32_t page_bytes, std:
     }
 }
 
+/// Publish the cleared allocation bit and leave old bytes outside the live map.
 [[nodiscard]] Result<void> PageFile::deallocate(PageId id) {
     if (auto valid = impl_->validate(id); !valid) {
         return valid;
@@ -442,6 +471,7 @@ PageFile::open(const std::filesystem::path& path, std::uint32_t page_bytes, std:
     }
 }
 
+/// Validate the record header before allocating and verifying the owning payload.
 [[nodiscard]] Result<std::vector<std::byte>> PageFile::read(PageId id) {
     if (auto valid = impl_->validate(id); !valid) {
         return std::unexpected(valid.error());
@@ -461,6 +491,7 @@ PageFile::open(const std::filesystem::path& path, std::uint32_t page_bytes, std:
     }
 }
 
+/// Require exact destination geometry and verify the header before writing caller storage.
 [[nodiscard]] Result<void> PageFile::read_into(PageId id, std::span<std::byte> destination) {
     try {
         if (auto valid = impl_->validate(id); !valid) {
@@ -481,6 +512,7 @@ PageFile::open(const std::filesystem::path& path, std::uint32_t page_bytes, std:
     }
 }
 
+/// Check page allocation and exact payload size before updating the record.
 [[nodiscard]] Result<void> PageFile::write(PageId id, std::span<const std::byte> payload) {
     if (auto valid = impl_->validate(id); !valid) {
         return valid;
@@ -492,6 +524,7 @@ PageFile::open(const std::filesystem::path& path, std::uint32_t page_bytes, std:
     return impl_->write_record(id, payload);
 }
 
+/// Synchronize only a healthy file and poison it if synchronization fails.
 [[nodiscard]] Result<void> PageFile::sync() {
     if (auto healthy = impl_->available(); !healthy) {
         return healthy;
@@ -502,14 +535,17 @@ PageFile::open(const std::filesystem::path& path, std::uint32_t page_bytes, std:
     return {};
 }
 
+/// Expose the fixed payload size from the admitted metadata.
 std::uint32_t PageFile::page_bytes() const noexcept {
     return impl_->metadata.page_bytes;
 }
 
+/// Return the number of allocated pages from the current bitmap metadata.
 std::uint64_t PageFile::page_count() const noexcept {
     return impl_->metadata.allocated;
 }
 
+/// Expose the admitted logical allocation capacity independently of current usage.
 std::uint64_t PageFile::max_pages() const noexcept {
     return impl_->metadata.max_pages;
 }

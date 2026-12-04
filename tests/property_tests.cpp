@@ -32,12 +32,14 @@ constexpr std::size_t kCodecCasesPerWidth = 512;
 constexpr std::size_t kNumericCases = 4096;
 constexpr std::size_t kArbitrarySqlCases = 512;
 
+/// Raises the test diagnostic when the checked invariant fails.
 void require(bool condition, std::string_view message) {
     if (!condition) {
         throw std::runtime_error(std::string(message));
     }
 }
 
+/// Unwraps a successful result and preserves the engine diagnostic on failure.
 template <typename T> T take(glifistore::Result<T> result) {
     if (!result) {
         throw std::runtime_error(result.error().message);
@@ -45,12 +47,14 @@ template <typename T> T take(glifistore::Result<T> result) {
     return std::move(*result);
 }
 
+/// Converts an unexpected failure into a test diagnostic.
 void success(glifistore::Result<void> result) {
     if (!result) {
         throw std::runtime_error(result.error().message);
     }
 }
 
+/// Compares little-endian bytes with an independent oracle and checks errors preserve the buffer.
 template <glifistore::core::UnsignedInteger Integer> void codec_properties(std::mt19937_64& random) {
     for (std::size_t iteration = 0; iteration < kCodecCasesPerWidth; ++iteration) {
         const auto value = static_cast<Integer>(random());
@@ -85,6 +89,7 @@ template <glifistore::core::UnsignedInteger Integer> void codec_properties(std::
     }
 }
 
+/// Compares checked addition and multiplication against an exact wider integer oracle.
 void arithmetic_properties(std::mt19937_64& random) {
     constexpr auto maximum = std::numeric_limits<std::uint32_t>::max();
     for (std::size_t iteration = 0; iteration < kNumericCases; ++iteration) {
@@ -108,6 +113,7 @@ void arithmetic_properties(std::mt19937_64& random) {
     }
 }
 
+/// Checks DECIMAL comparison against exact common-scale integers and verifies text round trips.
 void decimal_properties(std::mt19937_64& random) {
     constexpr std::array<std::int64_t, 7> powers{1, 10, 100, 1000, 10000, 100000, 1000000};
     for (std::size_t iteration = 0; iteration < kNumericCases; ++iteration) {
@@ -130,6 +136,7 @@ void decimal_properties(std::mt19937_64& random) {
     }
 }
 
+/// Checks repeatable parser results and verifies lexer tokens borrow their exact source intervals.
 void inspect_frontend(std::string_view input) {
     const auto first = glifistore::sql::parse(input);
     const auto second = glifistore::sql::parse(input);
@@ -167,6 +174,7 @@ void inspect_frontend(std::string_view input) {
             "end token must describe the exact input boundary");
 }
 
+/// Exercises mutated SQL and verifies parsed literals survive changes to the source buffer.
 void frontend_properties(std::mt19937_64& random) {
     constexpr std::array<std::string_view, 8> corpus{
         "SELECT id, SUM(amount) FROM samples WHERE id >= ? GROUP BY id",
@@ -210,6 +218,7 @@ struct ModelRow {
     std::optional<std::int64_t> amount;
 };
 
+/// Recomputes filtered counts and SUM, which returns NULL when no non-null value contributes.
 template <typename Reader>
 void verify_aggregates(Reader& reader, std::span<const ModelRow> model, std::int64_t threshold) {
     std::int64_t rows = 0;
@@ -239,6 +248,7 @@ void verify_aggregates(Reader& reader, std::span<const ModelRow> model, std::int
     }
 }
 
+/// Filters, sorts and slices the independent row model to check the SQL page exactly.
 template <typename Reader>
 void verify_ordered_page(Reader& reader, std::span<const ModelRow> model, std::int64_t threshold,
                          std::size_t offset, std::size_t count) {
@@ -271,6 +281,7 @@ void verify_ordered_page(Reader& reader, std::span<const ModelRow> model, std::i
     }
 }
 
+/// Checks aggregates, ordered windows, snapshot visibility and atomic duplicate rejection across layouts.
 void relational_properties(std::mt19937_64& random) {
     constexpr std::array<std::string_view, 3> storage_modes{"ROW", "COLUMN", "HYBRID"};
     constexpr std::array<std::size_t, 2> worker_counts{1, 4};
@@ -331,6 +342,7 @@ void relational_properties(std::mt19937_64& random) {
     }
 }
 
+/// Uses dynamic programming over subject positions as an independent ASCII LIKE oracle.
 bool like_ascii_oracle(std::string_view subject, std::string_view pattern) {
     std::vector<std::uint8_t> previous(subject.size() + 1);
     std::vector<std::uint8_t> current(subject.size() + 1);
@@ -347,6 +359,7 @@ bool like_ascii_oracle(std::string_view subject, std::string_view pattern) {
     return previous.back() != 0;
 }
 
+/// Checks LIKE reports a malformed pattern before a malformed subject in either buffer mode.
 void like_preparation_properties() {
     using glifistore::ErrorCode;
     using glifistore::Value;
@@ -406,6 +419,7 @@ void like_preparation_properties() {
     }
 }
 
+/// Checks that LIKE subject validation preserves byte-level work and the first diagnostic.
 void like_subject_validation_properties() {
     using glifistore::ErrorCode;
     using glifistore::Value;
@@ -439,6 +453,37 @@ void like_subject_validation_properties() {
             require(!result && result.error().code == ErrorCode::invalid_argument &&
                         result.error().message == "LIKE requires valid UTF-8",
                     "LIKE validates malformed subject tails across ASCII word boundaries before matching");
+        }
+    }
+
+    const std::array<std::string_view, 4> unicode_suffixes{
+        "\xc2\x80\xdf\xbf"
+        "éøß",
+        std::string_view{"é\x7f\0xøz", 8},
+        "éabcdeéz",
+        "é漢😀êéa",
+    };
+    for (const auto offset : offsets) {
+        const std::string prefix(offset, 'a');
+        for (const auto input : unicode_suffixes) {
+            std::string subject = prefix;
+            subject.append(input).append(input);
+            const std::array args{Value{subject}, Value{"%" + std::string(input)}};
+            const auto result = take(database.query(sql, args));
+            require(result.rows.front().values.front() == Value{true},
+                    "UTF-8 word validation preserves unaligned starts, mixed bytes and suffix scalar widths");
+        }
+    }
+
+    for (std::size_t position = 0; position < 8; ++position) {
+        for (const auto invalid : {0xc0, 0xc1, 0xf5}) {
+            std::string subject = "éééééééééééé";
+            subject[8 + position] = static_cast<char>(invalid);
+            const std::array args{Value{std::move(subject)}, Value{std::string{"é%"}}};
+            const auto result = database.query(sql, args);
+            require(!result && result.error().code == ErrorCode::invalid_argument &&
+                        result.error().message == "LIKE requires valid UTF-8",
+                    "UTF-8 word validation rejects a malformed byte in every lane");
         }
     }
 
@@ -480,8 +525,31 @@ void like_subject_validation_properties() {
                     "LIKE admits a valid subject at the exact remaining work limit");
         }
     }
+
+    std::string unicode_prefix;
+    for (std::size_t pair = 0; pair < 16; ++pair) {
+        unicode_prefix += "é";
+    }
+    for (const auto& [extra, expected] :
+         std::array{std::pair{std::string_view{"z"}, std::optional<ErrorCode>{}},
+                    std::pair{std::string_view{"zz"}, std::optional{ErrorCode::limit}},
+                    std::pair{std::string_view{"\xc0"}, std::optional{ErrorCode::invalid_argument}},
+                    std::pair{std::string_view{"z\xc0"}, std::optional{ErrorCode::limit}}}) {
+        auto& last_subject = std::get<std::string>(parameters.front());
+        last_subject = unicode_prefix;
+        last_subject.append(extra);
+        const auto result = database.query(budget_sql, parameters);
+        if (expected) {
+            require(!result && result.error().code == *expected,
+                    "whole UTF-8 word charging preserves the first diagnostic at the work limit");
+        } else {
+            require(result && result->rows.size() == 11 && result->rows.back().values.front() == Value{false},
+                    "whole UTF-8 word charging accepts exactly the available budget");
+        }
+    }
 }
 
+/// Checks that direct LIKE scan agrees with ordinary evaluation on case, rebinding and binary text.
 void like_scan_properties() {
     using glifistore::ErrorCode;
     using glifistore::Value;
@@ -577,6 +645,7 @@ void like_scan_properties() {
 
 } // namespace
 
+/// Runs deterministic property cases against independent SQL and storage oracles.
 int main() {
     try {
         std::mt19937_64 random(kSeed);

@@ -23,6 +23,7 @@
 
 namespace glifistore::platform::detail {
 
+/// Retain the captured errno with the failed operation in one diagnostic.
 inline Error io_error(std::string_view operation, int native_code) {
     return native_io_error(operation, "errno ", native_code);
 }
@@ -31,6 +32,7 @@ class DarwinFile {
   public:
     DarwinFile() = default;
 
+    /// Close the descriptor if acquisition completed before destruction.
     ~DarwinFile() {
         if (descriptor_ >= 0) {
             ::close(descriptor_);
@@ -42,18 +44,22 @@ class DarwinFile {
     DarwinFile(DarwinFile&&) = delete;
     DarwinFile& operator=(DarwinFile&&) = delete;
 
+    /// Use the positive off_t range to bound on-disk positions.
     [[nodiscard]] static constexpr std::uint64_t maximum_offset() noexcept {
         return native_offset_limit<off_t>();
     }
 
+    /// Treat a nonnegative descriptor as the ownership witness.
     [[nodiscard]] bool is_open() const noexcept {
         return descriptor_ >= 0;
     }
 
+    /// Check both single-descriptor ownership and native path admissibility.
     [[nodiscard]] Result<void> admit_open(const std::filesystem::path& path) const {
         return admit_native_open(is_open(), path);
     }
 
+    /// Reject operations whose descriptor has never been acquired.
     [[nodiscard]] Result<void> admit_owned() const {
         if (!is_open()) {
             return std::unexpected(Error{ErrorCode::closed, "native file is not open"});
@@ -61,6 +67,7 @@ class DarwinFile {
         return {};
     }
 
+    /// Check ownership and the representable end position before native I/O.
     [[nodiscard]] Result<void> admit_transfer(std::uint64_t offset, std::size_t bytes) const {
         if (auto admitted = admit_owned(); !admitted) {
             return admitted;
@@ -68,6 +75,7 @@ class DarwinFile {
         return admit_native_range<off_t>(offset, bytes);
     }
 
+    /// Reject a requested extent that cannot be passed to ftruncate.
     [[nodiscard]] Result<void> admit_resize(std::uint64_t bytes) const {
         if (auto admitted = admit_owned(); !admitted) {
             return admitted;
@@ -78,6 +86,7 @@ class DarwinFile {
         return {};
     }
 
+    /// Attempt exclusive creation first and open an existing path only on EEXIST.
     [[nodiscard]] Result<bool> open(const std::filesystem::path& path) {
         if (auto admitted = admit_open(path); !admitted) {
             return std::unexpected(std::move(admitted.error()));
@@ -98,6 +107,7 @@ class DarwinFile {
         return false;
     }
 
+    /// Open without following the last symlink and distinguish absence from failure.
     [[nodiscard]] Result<bool> open_existing(const std::filesystem::path& path) {
         if (auto admitted = admit_open(path); !admitted) {
             return std::unexpected(std::move(admitted.error()));
@@ -113,6 +123,7 @@ class DarwinFile {
         return std::unexpected(io_error("open existing database file", native_code));
     }
 
+    /// Acquire a nonblocking exclusive lock and map contention to busy.
     [[nodiscard]] Result<void> lock() {
         if (auto admitted = admit_owned(); !admitted) {
             return admitted;
@@ -127,6 +138,7 @@ class DarwinFile {
         return {};
     }
 
+    /// Read the current descriptor extent and reject a negative size.
     [[nodiscard]] Result<std::uint64_t> size() const {
         if (auto admitted = admit_owned(); !admitted) {
             return std::unexpected(std::move(admitted.error()));
@@ -142,6 +154,7 @@ class DarwinFile {
         return static_cast<std::uint64_t>(status.st_size);
     }
 
+    /// Loop over bounded positional reads and distinguish an interrupted call from early EOF.
     [[nodiscard]] Result<void> read(std::uint64_t offset, std::span<std::byte> bytes) const {
         if (auto admitted = admit_transfer(offset, bytes.size()); !admitted) {
             return admitted;
@@ -170,6 +183,7 @@ class DarwinFile {
         return {};
     }
 
+    /// Loop over bounded positional writes and require each successful call to advance.
     [[nodiscard]] Result<void> write(std::uint64_t offset, std::span<const std::byte> bytes) {
         if (auto admitted = admit_transfer(offset, bytes.size()); !admitted) {
             return admitted;
@@ -198,6 +212,7 @@ class DarwinFile {
         return {};
     }
 
+    /// Validate the target extent before requesting a checked truncate.
     [[nodiscard]] Result<void> resize(std::uint64_t bytes) {
         if (auto admitted = admit_resize(bytes); !admitted) {
             return admitted;
@@ -209,6 +224,7 @@ class DarwinFile {
         return {};
     }
 
+    /// Retry interrupted full synchronization and report any terminal error.
     [[nodiscard]] Result<void> sync() {
         if (auto admitted = admit_owned(); !admitted) {
             return admitted;
@@ -228,6 +244,7 @@ class DarwinFile {
     int descriptor_ = -1;
 };
 
+/// Install the staged inode by linking only to a new destination name.
 [[nodiscard]] inline Result<void> darwin_install_new(const std::filesystem::path& staged,
                                                      const std::filesystem::path& target) {
     if (auto admitted = admit_native_path(staged); !admitted) {
@@ -246,6 +263,7 @@ class DarwinFile {
     return {};
 }
 
+/// Open and synchronize the containing directory, preserving the terminal error through close.
 [[nodiscard]] inline Result<void> darwin_sync_parent(const std::filesystem::path& path) {
     if (auto admitted = admit_native_path(path); !admitted) {
         return admitted;

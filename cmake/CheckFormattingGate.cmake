@@ -67,6 +67,7 @@ add_custom_command(TARGET format_gate_native POST_BUILD
     COMMAND "${CMAKE_COMMAND}" -E touch "${CMAKE_BINARY_DIR}/native-built.marker")
 ]=])
 
+# Requires command success or rejection with the requested diagnostic.
 function(expect_result name expected diagnostic)
     execute_process(COMMAND ${ARGN}
         RESULT_VARIABLE status OUTPUT_VARIABLE output ERROR_VARIABLE error TIMEOUT 120)
@@ -80,6 +81,7 @@ function(expect_result name expected diagnostic)
     endif()
 endfunction()
 
+# Compares file hashes to detect any change to the checked source.
 function(assert_unchanged path expected_hash name)
     file(SHA256 "${path}" actual_hash)
     if(NOT actual_hash STREQUAL expected_hash)

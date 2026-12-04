@@ -40,22 +40,26 @@ constexpr std::array kThresholds{BigintCountThreshold{kMin, kMin}, BigintCountTh
                                  BigintCountThreshold{0, 0},       BigintCountThreshold{kMax, kMin},
                                  BigintCountThreshold{kMin, kMax}, BigintCountThreshold{kMax - 1, kMax - 1}};
 
+/// Raises the test diagnostic when the checked invariant fails.
 void require(bool condition, std::string_view message) {
     if (!condition) {
         throw std::runtime_error(std::string(message));
     }
 }
 
+/// Converts an unexpected failure into a test diagnostic.
 void require_success(const Result<void>& outcome) {
     if (!outcome) {
         throw std::runtime_error(outcome.error().message);
     }
 }
 
+/// Reads the packed validity bit for a nullable BIGINT operand.
 bool valid(Bigints column, std::size_t row) {
     return column.validity.empty() || (column.validity[row / 64] & (std::uint64_t{1} << (row % 64))) != 0;
 }
 
+/// Scans values and validity bits to count the scalar matches.
 std::uint32_t reference_count(Bigints left, Bigints right, BigintCountThreshold threshold) {
     std::uint32_t count = 0;
     for (std::size_t row = 0; row < left.values.size(); ++row) {
@@ -67,6 +71,7 @@ std::uint32_t reference_count(Bigints left, Bigints right, BigintCountThreshold 
     return count;
 }
 
+/// Compares exact threshold counts with the CPU oracle and checks adjacent sentinels.
 void verify_counts(MetalBigintCount& native, Bigints left, Bigints right,
                    std::span<const BigintCountThreshold> thresholds) {
     std::vector<std::uint32_t> actual(thresholds.size() + 2, kSentinel);
@@ -79,6 +84,7 @@ void verify_counts(MetalBigintCount& native, Bigints left, Bigints right,
     }
 }
 
+/// Checks preparation and count admission, preserving prior prepared data and output sentinels.
 void verify_transition_guards(MetalBigintCount& native) {
     std::array output{kSentinel, kSentinel};
     const auto thresholds = std::span(kThresholds).first(2);
@@ -117,6 +123,7 @@ void verify_transition_guards(MetalBigintCount& native) {
     verify_counts(native, {}, {}, {});
 }
 
+/// Compares native and portable count outputs across null and length boundaries.
 void verify_native_equivalence(MetalBigintCount& native) {
     constexpr std::array<std::size_t, 13> extents{
         1, 31, 32, 33, 63, 64, 65, 128, 129, 1023, 1024, 1025, kMaxMetalBigintCountRows};
@@ -169,6 +176,7 @@ void verify_native_equivalence(MetalBigintCount& native) {
     }
 }
 
+/// Compares sparse native counts across compacted tile boundaries.
 void verify_compacted_tile_boundaries(MetalBigintCount& native) {
     constexpr std::size_t rows = 3601;
     constexpr std::size_t words = (rows + 63) / 64;
@@ -201,6 +209,7 @@ void verify_compacted_tile_boundaries(MetalBigintCount& native) {
     }
 }
 
+/// Checks each single threshold on a five-row nullable fixture with the requested GPU-only tiling.
 void verify_gpu_only_single_pair(MetalBigintCountTiling tiling) {
     auto native = MetalBigintCount::open(tiling, MetalBigintCountPlacement::gpu_only);
     require(native.has_value(), "GPU-only control opens on the admitted device");
@@ -212,6 +221,7 @@ void verify_gpu_only_single_pair(MetalBigintCountTiling tiling) {
     }
 }
 
+/// Checks prepared batch owns values and combined validity.
 void verify_owned_batch_and_movement(MetalBigintCount& native) {
     {
         std::array<std::int64_t, 3> left{10, 11, 12};
@@ -246,6 +256,7 @@ void verify_owned_batch_and_movement(MetalBigintCount& native) {
 
 } // namespace
 
+/// Compares native and portable nullable BIGINT counts at boundary shapes.
 int main() {
     try {
         const auto invalid = MetalBigintCount::open(static_cast<MetalBigintCountTiling>(-1));

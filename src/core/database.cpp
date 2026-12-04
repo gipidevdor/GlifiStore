@@ -35,6 +35,7 @@
 namespace glifistore {
 namespace {
 
+/// Acquires a catalog snapshot and rechecks poison after pinning its owner.
 [[nodiscard]] Result<std::shared_ptr<const detail::CatalogState>> pin_catalog(detail::DatabaseState* state) {
     if (!state) {
         return std::unexpected(Error{ErrorCode::closed, "database was moved"});
@@ -52,6 +53,7 @@ namespace {
     return snapshot;
 }
 
+/// Clears the transaction's private catalog, snapshot and dependency sets.
 void terminate(detail::TransactionState& transaction) {
     transaction.active = false;
     transaction.working.reset();
@@ -61,6 +63,7 @@ void terminate(detail::TransactionState& transaction) {
     transaction.written_tables.clear();
 }
 
+/// Records the first use of a table within the dependency cap.
 [[nodiscard]] Result<void> observe(detail::TransactionState& transaction, const std::string& table) {
     if (transaction.observed_tables.contains(table)) {
         return {};
@@ -72,6 +75,7 @@ void terminate(detail::TransactionState& transaction) {
     return {};
 }
 
+/// Compares observed table existence and revisions with the current generation.
 [[nodiscard]] bool dependencies_match(const detail::TransactionState& transaction,
                                       const detail::CatalogState& current) {
     for (const auto& name : transaction.observed_tables) {
@@ -88,9 +92,11 @@ void terminate(detail::TransactionState& transaction) {
 }
 
 struct CommitMetadataGuard {
+    /// Saves the generation before commit metadata changes.
     explicit CommitMetadataGuard(detail::CatalogState& candidate)
         : catalog(candidate), generation(catalog.generation) {}
 
+    /// Restores the original generation and changed revisions on failure.
     ~CommitMetadataGuard() noexcept {
         if (armed) {
             catalog.generation = generation;
@@ -111,6 +117,7 @@ struct CommitMetadataGuard {
     bool armed = true;
 };
 
+/// Encodes the previous and replacement values as little-endian patch bytes.
 storage::SnapshotPatch fixed_patch(std::size_t offset, std::uint64_t before, std::uint64_t after) {
     storage::SnapshotPatch patch{offset, {}, {}};
     core::write_le<std::uint64_t>(patch.before, before);
@@ -120,6 +127,7 @@ storage::SnapshotPatch fixed_patch(std::size_t offset, std::uint64_t before, std
 
 constexpr std::size_t kMaximumPointEdits = 16;
 
+/// Publishes fixed-width edits through checked byte patches or touched page images.
 [[nodiscard]] Result<void> commit_points(storage::SnapshotFile& file, std::uint64_t generation,
                                          std::uint64_t target_generation,
                                          std::span<const detail::FixedPointMutation> edits) {
@@ -187,6 +195,7 @@ constexpr std::size_t kMaximumPointEdits = 16;
     return file.commit_page_images(updates, target_generation);
 }
 
+/// Checks the new catalog extent after removing and adding encoded bytes.
 [[nodiscard]] Result<std::size_t> replace_catalog_bytes(std::size_t extent, std::size_t removed,
                                                         std::size_t added) {
     if (extent > detail::kMaxSnapshotBytes || removed > extent) {
@@ -199,6 +208,7 @@ constexpr std::size_t kMaximumPointEdits = 16;
     return retained + added;
 }
 
+/// Merges compatible writes and persists file-backed changes before publishing the next catalog.
 [[nodiscard]] Result<void> publish(detail::TransactionState& transaction) {
     const auto owner = transaction.database;
     auto& database = *owner;
@@ -353,6 +363,7 @@ constexpr std::size_t kMaximumPointEdits = 16;
     return {};
 }
 
+/// Checks the appended bytes against the catalog cap before installing the batch.
 [[nodiscard]] Result<std::optional<QueryResult>> append_to_working(detail::TransactionState& transaction,
                                                                    const sql::Insert& insert,
                                                                    std::span<const Value> parameters) {
@@ -422,6 +433,7 @@ constexpr std::size_t kMaximumPointEdits = 16;
     return result;
 }
 
+/// Coalesces a fixed-width file edit by offset before installing the staged row.
 [[nodiscard]] Result<std::optional<QueryResult>> stage_point(detail::TransactionState& transaction,
                                                              const detail::CatalogState& visible,
                                                              const sql::Update& update,
@@ -474,6 +486,7 @@ constexpr std::size_t kMaximumPointEdits = 16;
     return result;
 }
 
+/// Stages a keyed edit and updates the catalog byte extent from the changed cells.
 [[nodiscard]] Result<std::optional<QueryResult>> stage_logical_point(detail::TransactionState& transaction,
                                                                      const detail::CatalogState& visible,
                                                                      const sql::Update& update,
@@ -537,6 +550,7 @@ struct PreparedStatement {
     std::reference_wrapper<const sql::Statement> statement;
     std::shared_ptr<const CachedStatement> retained;
 
+    /// Borrows the prepared syntax while its local or cached owner remains live.
     [[nodiscard]] const sql::Statement& get() const noexcept {
         return statement.get();
     }
@@ -547,6 +561,7 @@ struct StatementCache {
     std::optional<std::size_t> last_parse;
 };
 
+/// Reuses an exact SQL cache hit or parses syntax for local or cached ownership.
 [[nodiscard]] Result<PreparedStatement> prepare_statement(const detail::DatabaseState& database,
                                                           std::string_view input, bool read_only,
                                                           std::optional<sql::Statement>& local_owner) {
@@ -590,6 +605,7 @@ struct StatementCache {
     return PreparedStatement{local_owner.emplace(std::move(*statement)), {}};
 }
 
+/// Selects the available scan and pager paths for the borrowed catalog.
 [[nodiscard]] Result<QueryResult> read_catalog(detail::DatabaseState& database,
                                                const detail::CatalogState& visible, const sql::Select& select,
                                                std::span<const Value> parameters, bool published) {
@@ -601,6 +617,7 @@ struct StatementCache {
                               scan_workers, published_file);
 }
 
+/// Binds the statement to a transaction view and stages only validated mutations.
 [[nodiscard]] Result<QueryResult> evaluate(detail::TransactionState* transaction, std::string_view input,
                                            std::span<const Value> parameters, bool read_only) {
     if (!transaction || !transaction->active) {
@@ -665,6 +682,7 @@ struct StatementCache {
     return result;
 }
 
+/// Visits the requested column range in base-then-delta order.
 template <typename Visit>
     requires std::invocable<Visit&, std::size_t, const Value&>
 void visit_consolidation_cells(const detail::Table& table, std::size_t column, detail::WorkRange range,
@@ -682,6 +700,7 @@ void visit_consolidation_cells(const detail::Table& table, std::size_t column, d
 
 } // namespace
 
+/// Reuses or creates the worker pool under its owner mutex.
 [[nodiscard]] Result<concurrency::ParallelExecutor*>
 detail::acquire_executor(detail::DatabaseState& database) {
     const std::lock_guard lock(database.executor_mutex);
@@ -695,6 +714,7 @@ detail::acquire_executor(detail::DatabaseState& database) {
     return database.executor.get();
 }
 
+/// Admits optional parallel preparation before transferring the snapshot to storage.
 [[nodiscard]] Result<void> detail::DatabaseState::commit_snapshot(storage::Snapshot&& next) {
     storage::SnapshotFile::ParallelPreparation preparation;
     if (max_workers > 1) {
@@ -736,10 +756,12 @@ detail::acquire_executor(detail::DatabaseState& database) {
     return file->commit_owned_with_executor(std::move(next), preparation);
 }
 
+/// Opens a database using the standard option set.
 [[nodiscard]] Result<Database> Database::open(const std::filesystem::path& path) {
     return open(path, DatabaseOptions{});
 }
 
+/// Validates options, recovers durable state when present and publishes the initial catalog.
 [[nodiscard]] Result<Database> Database::open(const std::filesystem::path& path, DatabaseOptions options) {
     if (path.empty()) {
         return std::unexpected(Error{ErrorCode::invalid_argument, "database path is empty"});
@@ -811,6 +833,7 @@ detail::acquire_executor(detail::DatabaseState& database) {
     return Database(std::move(state));
 }
 
+/// Pins the current catalog for a new private transaction.
 [[nodiscard]] Result<Transaction> Database::begin_transaction() const {
     auto snapshot = pin_catalog(state_.get());
     if (!snapshot) {
@@ -822,6 +845,7 @@ detail::acquire_executor(detail::DatabaseState& database) {
     return Transaction(std::move(transaction));
 }
 
+/// Executes and commits one statement within a scoped transaction.
 [[nodiscard]] Result<QueryResult> Database::execute(std::string_view input,
                                                     std::span<const Value> parameters) const {
     auto transaction = begin_transaction();
@@ -839,6 +863,7 @@ detail::acquire_executor(detail::DatabaseState& database) {
     return result;
 }
 
+/// Runs read-only syntax against a pinned publication.
 [[nodiscard]] Result<QueryResult> Database::query(std::string_view input,
                                                   std::span<const Value> parameters) const {
     auto snapshot = pin_catalog(state_.get());
@@ -853,6 +878,7 @@ detail::acquire_executor(detail::DatabaseState& database) {
     return read_catalog(*state_, **snapshot, std::get<sql::Select>(statement->get()), parameters, true);
 }
 
+/// Builds column segments for eligible tables and publishes them in one transaction.
 [[nodiscard]] Result<void> Database::consolidate() const {
     auto transaction = begin_transaction();
     if (!transaction) {
@@ -863,6 +889,7 @@ detail::acquire_executor(detail::DatabaseState& database) {
         detail::Table& table;
         std::shared_ptr<detail::ColumnSegment> segment;
 
+        /// Checks the combined row extent and allocates the destination segment.
         [[nodiscard]] static Result<Plan> prepare(detail::Table& table) {
             const auto base_rows = table.base ? table.base->row_count : 0;
             const auto combined = core::checked_add(base_rows, table.delta.size());
@@ -876,6 +903,7 @@ detail::acquire_executor(detail::DatabaseState& database) {
             return Plan{table, std::move(segment)};
         }
 
+        /// Copies one complete column and accumulates its bounds in input order.
         void build_column(std::size_t column) const {
             auto& output = segment->columns[column];
             output.reserve(segment->row_count);
@@ -889,6 +917,7 @@ detail::acquire_executor(detail::DatabaseState& database) {
                                       });
         }
 
+        /// Writes a disjoint column slice and records its local value bounds.
         void build_range(std::size_t column, detail::WorkRange range,
                          detail::BigintColumnBounds& summary) const {
             auto& output = segment->columns[column];
@@ -901,12 +930,14 @@ detail::acquire_executor(detail::DatabaseState& database) {
             });
         }
 
+        /// Folds one range summary into its destination column bounds.
         void merge_range_bounds(std::size_t column, const detail::BigintColumnBounds& summary) const {
             if (auto* bounds = segment->build_bounds(column, table.columns[column].type)) {
                 bounds->merge(summary);
             }
         }
 
+        /// Records an ordered key witness when verified, then installs the new column base.
         void install() {
             const auto primary = std::ranges::find(table.columns, true, &Column::primary_key);
             if (primary != table.columns.end() && primary->type == SqlType::bigint) {
@@ -1130,22 +1161,26 @@ detail::acquire_executor(detail::DatabaseState& database) {
     return transaction->commit();
 }
 
+/// Takes ownership of the private transaction state.
 Transaction::Transaction(std::unique_ptr<detail::TransactionState> state) : state_(std::move(state)) {}
 
 Transaction::Transaction(Transaction&&) noexcept = default;
 Transaction& Transaction::operator=(Transaction&&) noexcept = default;
 Transaction::~Transaction() = default;
 
+/// Executes one statement within the transaction view and write set.
 [[nodiscard]] Result<QueryResult> Transaction::execute(std::string_view input,
                                                        std::span<const Value> parameters) {
     return evaluate(state_.get(), input, parameters, false);
 }
 
+/// Evaluates read-only syntax within the transaction view.
 [[nodiscard]] Result<QueryResult> Transaction::query(std::string_view input,
                                                      std::span<const Value> parameters) {
     return evaluate(state_.get(), input, parameters, true);
 }
 
+/// Rejects an inactive transaction and publishes its admitted working state.
 [[nodiscard]] Result<void> Transaction::commit() {
     if (!state_ || !state_->active) {
         return std::unexpected(Error{ErrorCode::closed, "transaction is inactive"});
@@ -1153,6 +1188,7 @@ Transaction::~Transaction() = default;
     return publish(*state_);
 }
 
+/// Drops the private state and releases its snapshot borrow.
 void Transaction::rollback() noexcept {
     state_.reset();
 }

@@ -43,8 +43,11 @@ class Arena final : public std::pmr::memory_resource {
     void reset() noexcept;
 
   private:
+    /// Align the bump cursor within the fixed backing extent before advancing it.
     void* do_allocate(std::size_t bytes, std::size_t alignment) override;
+    /// Retain individual allocations until the whole monotonic arena is reset.
     void do_deallocate(void*, std::size_t, std::size_t) override;
+    /// Treat only the identical memory resource as interchangeable.
     bool do_is_equal(const std::pmr::memory_resource& other) const noexcept override;
     std::vector<std::byte> buffer_;
     std::size_t used_bytes_ = 0;

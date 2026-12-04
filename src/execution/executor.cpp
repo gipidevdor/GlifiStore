@@ -46,6 +46,7 @@ struct ExecutionFailure {
     Error error;
 };
 
+/// Stop the private execution path with a diagnostic for the outer Result boundary.
 [[noreturn]] void fail(std::string message, ErrorCode code = ErrorCode::invalid_argument) {
     throw ExecutionFailure{Error{code, std::move(message)}};
 }
@@ -76,10 +77,12 @@ constexpr auto kDecimalPowers = [] {
     return powers;
 }();
 
+/// Use the shared type ordinals to classify the active Value alternative.
 Type value_type(const Value& value) {
     return static_cast<Type>(value.index());
 }
 
+/// Translate only admitted schema tags and diagnose an unknown stored tag as corruption.
 Type column_type(SqlType type) {
     switch (type) {
     case SqlType::bigint:
@@ -110,20 +113,24 @@ Type column_type(SqlType type) {
     fail("invalid column type", ErrorCode::corruption);
 }
 
+/// Drop the evaluator's leading NULL ordinal when addressing schema types.
 constexpr SqlType sql_type(Type type) noexcept {
     assert(type != Type::null);
     // Both maps follow the Value ordinals. SqlType omits the leading NULL.
     return static_cast<SqlType>(std::to_underlying(type) - 1);
 }
 
+/// Classify clocks and dates after excluding the untyped NULL sentinel.
 constexpr bool temporal(Type type) noexcept {
     return type != Type::null && is_temporal(sql_type(type));
 }
 
+/// Classify interval operands before accessing the schema type range.
 constexpr bool interval(Type type) noexcept {
     return type != Type::null && is_interval(sql_type(type));
 }
 
+/// Infer an untyped NULL operand only when the permitted substitutions agree.
 Type bind_temporal_binary(Type left, Type right, char operation) {
     if (left != Type::null && right != Type::null) {
         if (const auto result = temporal_arithmetic_type(sql_type(left), sql_type(right), operation)) {
@@ -157,26 +164,32 @@ Type bind_temporal_binary(Type left, Type right, char operation) {
     fail("invalid temporal arithmetic operands");
 }
 
+/// Select the integral and floating arithmetic domain.
 bool numeric(Type type) {
     return type == Type::integer || type == Type::real;
 }
 
+/// Admit untyped NULL alongside the integral and floating domain during binding.
 bool nullable_numeric(Type type) {
     return numeric(type) || type == Type::null;
 }
 
+/// Keep an untyped NULL predicate admissible until evaluation.
 bool nullable_boolean(Type type) {
     return type == Type::boolean || type == Type::null;
 }
 
+/// Restrict DECIMAL operations to the exact decimal domain plus NULL.
 bool nullable_decimal(Type type) {
     return type == Type::decimal || type == Type::null;
 }
 
+/// Bound declared precision and reject scales wider than that precision.
 bool valid_decimal_type(std::uint8_t precision, std::uint8_t scale) noexcept {
     return precision != 0 && precision <= kDecimalDigits && scale <= precision;
 }
 
+/// Require exact division when lowering scale and check the coefficient before multiplying.
 [[nodiscard]] Result<Decimal> rescale_decimal(std::int64_t coefficient, std::uint8_t source_scale,
                                               std::uint8_t precision, std::uint8_t scale) {
     if (!valid_decimal_type(precision, scale)) {
@@ -197,6 +210,7 @@ bool valid_decimal_type(std::uint8_t precision, std::uint8_t scale) noexcept {
     return Decimal::from_parts(coefficient * multiplier, scale);
 }
 
+/// Normalize exact numeric and parsed text operands through one scaling check.
 [[nodiscard]] Result<Decimal> cast_decimal(const Value& value, std::uint8_t precision, std::uint8_t scale) {
     if (const auto* decimal = std::get_if<Decimal>(&value)) {
         return rescale_decimal(decimal->coefficient(), decimal->scale(), precision, scale);
@@ -220,15 +234,18 @@ constexpr auto kDecimalRadix = static_cast<std::uint64_t>(kDecimalPowers[kDecima
 static_assert(kDecimalCoefficientLimit <= std::numeric_limits<std::uint64_t>::max() / 10);
 static_assert(kDecimalRadix * kDecimalRadix <= std::numeric_limits<std::uint64_t>::max() / 2);
 
+/// Negate only within the admitted symmetric coefficient domain.
 std::uint64_t decimal_magnitude(const Decimal& value) noexcept {
     const auto coefficient = value.coefficient();
     return static_cast<std::uint64_t>(coefficient < 0 ? -coefficient : coefficient);
 }
 
+/// Use one precision-limit diagnostic across decimal arithmetic.
 Error decimal_arithmetic_overflow() {
     return {ErrorCode::limit, "DECIMAL arithmetic exceeds 18 digits"};
 }
 
+/// Check room for the rounding increment before applying the sign.
 [[nodiscard]] Result<Decimal> rounded_decimal(std::uint64_t magnitude, std::uint8_t scale, bool negative,
                                               bool round_up) {
     if (magnitude > kDecimalCoefficientLimit - static_cast<unsigned>(round_up)) {
@@ -238,6 +255,7 @@ Error decimal_arithmetic_overflow() {
     return Decimal::from_parts(negative ? -coefficient : coefficient, scale);
 }
 
+/// Compare the remainder with its complement to avoid doubling.
 bool round_half_away(std::uint64_t remainder, std::uint64_t divisor) noexcept {
     return remainder >= divisor - remainder;
 }
@@ -263,6 +281,7 @@ std::uint64_t discard_decimal_places(std::array<std::uint64_t, 4>& limbs, std::s
     return remainder;
 }
 
+/// Multiply in base 1e9 limbs, round to admitted scale and discard only exact trailing zeros.
 [[nodiscard]] Result<Decimal> multiply_decimal(const Decimal& left, const Decimal& right) {
     const auto first = decimal_magnitude(left);
     const auto second = decimal_magnitude(right);
@@ -305,6 +324,7 @@ std::uint64_t discard_decimal_places(std::array<std::uint64_t, 4>& limbs, std::s
                            (left.coefficient() < 0) != (right.coefficient() < 0), false);
 }
 
+/// Extend the quotient by decimal long division and round the final remainder away from zero.
 [[nodiscard]] Result<Decimal> divide_decimal(const Decimal& left, const Decimal& right) {
     const auto denominator = decimal_magnitude(right);
     if (denominator == 0) {
@@ -328,6 +348,7 @@ std::uint64_t discard_decimal_places(std::array<std::uint64_t, 4>& limbs, std::s
                            round_half_away(remainder, denominator));
 }
 
+/// Use exact scaling for added places and half-away rounding for discarded places.
 [[nodiscard]] Result<Decimal> round_decimal(const Decimal& value, std::int64_t requested_scale) {
     if (requested_scale < 0 || requested_scale > kDecimalDigits) {
         return std::unexpected(Error{ErrorCode::invalid_argument, "ROUND scale must be between 0 and 18"});
@@ -342,6 +363,7 @@ std::uint64_t discard_decimal_places(std::array<std::uint64_t, 4>& limbs, std::s
                            round_half_away(magnitude % divisor, divisor));
 }
 
+/// Move a successful result out and propagate its owned diagnostic on failure.
 template <std::move_constructible T> T checked_result(Result<T> result) {
     if (!result) {
         throw ExecutionFailure{std::move(result.error())};
@@ -349,6 +371,7 @@ template <std::move_constructible T> T checked_result(Result<T> result) {
     return std::move(*result);
 }
 
+/// Align scales with cancellation headroom before the checked signed operation.
 Decimal add_or_subtract_decimal(const Decimal& left, const Decimal& right, bool subtract = false) {
     const auto scale = std::max(left.scale(), right.scale());
     constexpr auto limit = 2 * (kDecimalPowers.back() - 1);
@@ -371,6 +394,7 @@ struct ExpressionBindings {
     std::map<std::string_view, NamedZone, std::less<>> zones;
     std::string_view relation_name;
 
+    /// Resolve each distinct named zone once within the statement limit.
     void bind_zone(std::string_view name) {
         if (zones.contains(name)) {
             return;
@@ -381,6 +405,7 @@ struct ExpressionBindings {
         zones.emplace(name, checked_result(NamedZone::load(name)));
     }
 
+    /// Borrow the already resolved zone and guard the binding invariant.
     [[nodiscard]] const NamedZone& zone(std::string_view name) const {
         const auto bound = zones.find(name);
         if (bound == zones.end()) {
@@ -390,12 +415,14 @@ struct ExpressionBindings {
     }
 };
 
+/// Accept an omitted qualifier or the single active relation name.
 void validate_qualifier(std::string_view qualifier, std::string_view relation) {
     if (!qualifier.empty() && qualifier != relation) {
         fail("unknown relation qualifier: " + std::string(qualifier));
     }
 }
 
+/// Resolve the schema's column ordinal before accessing cells.
 std::size_t find_column(const Table& table, std::string_view name) {
     if (const auto ordinal = table.columns.find_ordinal(name)) {
         return *ordinal;
@@ -403,6 +430,7 @@ std::size_t find_column(const Table& table, std::string_view name) {
     fail("unknown column: " + std::string(name));
 }
 
+/// Check the qualifier before resolving the referenced column.
 std::size_t bind_column(const Table& table, const sql::Expression& reference, std::string_view relation) {
     if (reference.qualifier) {
         validate_qualifier(*reference.qualifier, relation);
@@ -410,6 +438,7 @@ std::size_t bind_column(const Table& table, const sql::Expression& reference, st
     return find_column(table, reference.name);
 }
 
+/// Borrow the mutable table from the transaction-private catalog.
 Table& find_table(CatalogState& state, const std::string& name) {
     const auto found = state.tables.find(name);
     if (found == state.tables.end()) {
@@ -418,6 +447,7 @@ Table& find_table(CatalogState& state, const std::string& name) {
     return found->second;
 }
 
+/// Borrow the table from the pinned catalog without copying its rows.
 const Table& find_table(const CatalogState& state, const std::string& name) {
     const auto found = state.tables.find(name);
     if (found == state.tables.end()) {
@@ -426,6 +456,7 @@ const Table& find_table(const CatalogState& state, const std::string& name) {
     return found->second;
 }
 
+/// Reject valueless variants, oversized text and nonfinite doubles at the input boundary.
 void validate_value(const Value& value) {
     if (value.valueless_by_exception()) {
         fail("SQL value has no active alternative");
@@ -438,6 +469,7 @@ void validate_value(const Value& value) {
     }
 }
 
+/// Check scalar admissibility before applying nullability, type and declared column limits.
 void validate_column_value(const Value& value, const Column& column) {
     validate_value(value);
     if (std::holds_alternative<std::monostate>(value)) {
@@ -464,6 +496,7 @@ void validate_column_value(const Value& value, const Column& column) {
     }
 }
 
+/// Promote BIGINT to DOUBLE or rescale exact DECIMAL values before final admission.
 Value coerce(Value value, const Column& column) {
     if (column.type == SqlType::real && std::holds_alternative<std::int64_t>(value)) {
         value = static_cast<double>(std::get<std::int64_t>(value));
@@ -480,6 +513,7 @@ Value coerce(Value value, const Column& column) {
     return value;
 }
 
+/// Require compatible domains while allowing the explicit mixed numeric comparison.
 void bind_comparison_operands(Type left, Type right) {
     if ((left == Type::decimal || right == Type::decimal) &&
         (!nullable_decimal(left) || !nullable_decimal(right))) {
@@ -490,6 +524,7 @@ void bind_comparison_operands(Type left, Type right) {
     }
 }
 
+/// Accumulate one comparison domain while ignoring untyped NULL candidates.
 void bind_comparison_domain(Type& domain, Type type) {
     bind_comparison_operands(domain, type);
     if (domain == Type::null) {
@@ -497,6 +532,7 @@ void bind_comparison_domain(Type& domain, Type type) {
     }
 }
 
+/// Bind recursively in operand order and check parameter, depth and aggregate restrictions.
 Type bind_expression(const sql::Expr& expression, const Table* table, std::span<const Value> parameters,
                      std::size_t& parameter_count, ExpressionBindings& bindings, bool aggregates,
                      bool inside_aggregate = false, std::size_t depth = 0) {
@@ -732,6 +768,7 @@ Type bind_expression(const sql::Expr& expression, const Table* table, std::span<
     return Type::boolean;
 }
 
+/// Bound each signed operand before adding.
 std::int64_t checked_add(std::int64_t left, std::int64_t right) {
     if ((right > 0 && left > std::numeric_limits<std::int64_t>::max() - right) ||
         (right < 0 && left < std::numeric_limits<std::int64_t>::min() - right)) {
@@ -740,6 +777,7 @@ std::int64_t checked_add(std::int64_t left, std::int64_t right) {
     return left + right;
 }
 
+/// Check signed quotient bounds and the asymmetric minimum before multiplying.
 std::int64_t checked_multiply(std::int64_t left, std::int64_t right) {
     if (left == 0 || right == 0) {
         return 0;
@@ -756,6 +794,7 @@ std::int64_t checked_multiply(std::int64_t left, std::int64_t right) {
     return left * right;
 }
 
+/// Promote checked integral values only on the approximate arithmetic path.
 double as_double(const Value& value) {
     if (const auto* integer = std::get_if<std::int64_t>(&value)) {
         return static_cast<double>(*integer);
@@ -763,6 +802,7 @@ double as_double(const Value& value) {
     return std::get<double>(value);
 }
 
+/// Check the double against BIGINT bounds before comparing its truncated integer and fraction.
 int compare_integer_real(std::int64_t integer, double real) {
     // Avoid rounding BIGINT to DOUBLE before comparison above the exact 53-bit range.
     if (real >= 9223372036854775808.0) {
@@ -779,6 +819,7 @@ int compare_integer_real(std::int64_t integer, double real) {
     return converted < real ? -1 : converted > real ? 1 : 0;
 }
 
+/// Handle mixed integral and approximate operands before the ordinary value ordering.
 int compare(const Value& left, const Value& right) {
     if (const auto* integer = std::get_if<std::int64_t>(&left)) {
         if (const auto* real = std::get_if<double>(&right)) {
@@ -799,19 +840,24 @@ struct InputRows {
     const DeltaRows* delta = nullptr;
     std::span<const Row> materialized{};
 
+    /// Borrow the base and delta while retaining their encounter order.
     InputRows(const ColumnSegment* column_base, const DeltaRows& rows) noexcept
         : base(column_base), delta(&rows) {}
 
+    /// Borrow the materialized rows as one contiguous delta range.
     explicit InputRows(std::span<const Row> rows) noexcept : base(nullptr), materialized(rows) {}
 
+    /// Use zero base rows when the active input has no column segment.
     [[nodiscard]] std::size_t base_size() const noexcept {
         return base ? base->row_count : 0;
     }
 
+    /// Resolve the live row count from the delta or the materialized span.
     [[nodiscard]] std::size_t delta_size() const noexcept {
         return delta ? delta->size() : materialized.size();
     }
 
+    /// Use the active row representation to determine the projection width.
     [[nodiscard]] std::size_t delta_row_width(std::size_t ordinal) const noexcept {
         if (!delta) {
             return materialized[ordinal].values.size();
@@ -839,6 +885,7 @@ struct GroupRows {
     std::size_t count;
     DatabaseState* scan_workers = nullptr;
 
+    /// Translate explicit group membership or use the identity mapping for a full scan.
     [[nodiscard]] std::size_t row(std::size_t position) const noexcept {
         return members.empty() ? position : members[position];
     }
@@ -854,6 +901,7 @@ struct Evaluation {
     const ExpressionBindings* bindings = nullptr;
 };
 
+/// Reject a charge before subtracting so the remaining work cannot underflow.
 void consume_work(std::size_t& budget, std::size_t units) {
     if (units > budget) {
         fail("statement exceeds 10 million execution steps", ErrorCode::limit);
@@ -863,10 +911,12 @@ void consume_work(std::size_t& budget, std::size_t units) {
 
 constexpr std::size_t kTextBytesPerWorkUnit = 64;
 
+/// Charge text comparison in complete units of the shorter byte length.
 std::size_t text_comparison_units(const std::string& left, const std::string& right) noexcept {
     return std::min(left.size(), right.size()) / kTextBytesPerWorkUnit;
 }
 
+/// Apply the text-specific work charge before comparing bound compatible operands.
 int compare_expression_operands(const Value& left, const Value& right, std::size_t* work_budget) {
     if (const auto* left_text = std::get_if<std::string>(&left)) {
         // Binding admitted a compatible pair and expression evaluation has excluded NULL.
@@ -886,12 +936,19 @@ constexpr std::size_t kLikeWordBits = std::numeric_limits<std::uint64_t>::digits
 constexpr std::size_t kLikeInlineAtoms = 32;
 static_assert(kMaxTextBytes <= std::numeric_limits<std::uint32_t>::max());
 
+/// Debit the statement when the matcher runs with a work counter.
 void charge_like(std::size_t* work_budget, std::size_t units = 1) {
     if (work_budget) {
         consume_work(*work_budget, units);
     }
 }
 
+/// Classify a non-ASCII byte's candidate width before checking lead-byte legality.
+constexpr std::size_t like_non_ascii_width(unsigned char first) noexcept {
+    return first < 0xe0 ? 2 : first < 0xf0 ? 3 : 4;
+}
+
+/// Validate UTF-8 in charged byte order and reject invalid scalar encodings.
 LikeScalar take_like_scalar(std::string_view& text, std::size_t* work_budget) {
     assert(!text.empty());
     charge_like(work_budget);
@@ -900,7 +957,7 @@ LikeScalar take_like_scalar(std::string_view& text, std::size_t* work_budget) {
         text.remove_prefix(1);
         return first;
     }
-    const std::size_t width = first < 0xe0 ? 2 : first < 0xf0 ? 3 : 4;
+    const auto width = like_non_ascii_width(first);
     if (first < 0xc2 || first > 0xf4 || text.size() < width) {
         fail("LIKE requires valid UTF-8");
     }
@@ -921,6 +978,28 @@ LikeScalar take_like_scalar(std::string_view& text, std::size_t* work_budget) {
     return scalar;
 }
 
+// Matching visits only scalar-aligned slices of a subject already validated in full.
+LikeScalar take_validated_like_scalar(std::string_view& text, std::size_t* work_budget) {
+    assert(!text.empty());
+    const auto first = static_cast<unsigned char>(text.front());
+    if (first < 0x80) {
+        charge_like(work_budget);
+        text.remove_prefix(1);
+        return first;
+    }
+    const auto width = like_non_ascii_width(first);
+    assert(width <= text.size());
+    charge_like(work_budget, width);
+    auto scalar = static_cast<LikeScalar>(first & (0x7fU >> width));
+    for (std::size_t index = 1; index < width; ++index) {
+        const auto continuation = static_cast<unsigned char>(text[index]);
+        scalar = (scalar << 6) | (continuation & 0x3fU);
+    }
+    text.remove_prefix(width);
+    return scalar;
+}
+
+/// Skip high-bit-free words and resolve the remaining ASCII bytes individually.
 std::size_t like_ascii_prefix(std::string_view text) noexcept {
     constexpr std::uint64_t high_bits = 0x8080'8080'8080'8080ULL;
     std::size_t bytes = 0;
@@ -938,6 +1017,35 @@ std::size_t like_ascii_prefix(std::string_view text) noexcept {
     return bytes;
 }
 
+/// Prove complete one- and two-byte scalars from bounded lead and continuation masks.
+std::size_t like_one_and_two_byte_prefix(std::string_view admitted) noexcept {
+    constexpr std::uint64_t high_bits = 0x8080'8080'8080'8080ULL;
+    constexpr std::uint64_t payload_bits = 0x1e1e'1e1e'1e1e'1e1eULL;
+    constexpr std::uint64_t nonzero_bias = 0x7f7f'7f7f'7f7f'7f7fULL;
+    constexpr auto last_lane = std::uint64_t{1} << 63U;
+    std::size_t bytes = 0;
+    while (admitted.size() - bytes >= sizeof(std::uint64_t)) {
+        std::uint64_t word;
+        std::memcpy(&word, admitted.data() + bytes, sizeof(word));
+        if constexpr (std::endian::native == std::endian::big) {
+            word = std::byteswap(word);
+        }
+        const auto non_ascii = word & high_bits;
+        const auto leads = non_ascii & (word << 1U);
+        const auto continuations = non_ascii ^ leads;
+        // A lead must have bit five clear and a nonzero payload in bits one through four.
+        // Adding at most 0x1e to 0x7f cannot carry between byte lanes.
+        const auto invalid = (word << 2U) | ~((word & payload_bits) + nonzero_bias) | last_lane;
+        if ((leads & invalid) != 0 || (leads << 8U) != continuations) {
+            break;
+        }
+        bytes += sizeof(word);
+    }
+    return bytes;
+}
+
+/// Charge proved prefixes in bulk and validate the remainder in byte order.
+/// Return true only if the entire subject is ASCII.
 bool validate_like_subject(std::string_view subject, std::size_t* work_budget) {
     if (subject.empty()) {
         return true;
@@ -949,12 +1057,16 @@ bool validate_like_subject(std::string_view subject, std::size_t* work_budget) {
     if (subject.empty()) {
         return true;
     }
+    const auto word_bytes = like_one_and_two_byte_prefix(admitted.substr(ascii_bytes));
+    charge_like(work_budget, word_bytes);
+    subject.remove_prefix(word_bytes);
     while (!subject.empty()) {
         static_cast<void>(take_like_scalar(subject, work_budget));
     }
     return false;
 }
 
+/// Decode charged scalars, honoring escapes and coalescing unescaped percent runs.
 template <std::invocable<LikeScalar> Append>
 void decode_like_pattern(std::string_view pattern, std::optional<LikeScalar> escape, std::size_t* work_budget,
                          Append append) {
@@ -982,19 +1094,22 @@ void decode_like_pattern(std::string_view pattern, std::optional<LikeScalar> esc
     }
 }
 
+/// Match underscore against any one validated scalar and literals by equality.
 bool like_atom_matches(LikeScalar atom, LikeScalar scalar) noexcept {
     return atom == kLikeOne || atom == scalar;
 }
 
+/// Consume the leading anchored atoms without crossing the remaining subject boundary.
 bool like_prefix(std::span<const LikeScalar> prefix, std::string_view& subject, std::size_t* work_budget) {
     for (const auto atom : prefix) {
-        if (subject.empty() || !like_atom_matches(atom, take_like_scalar(subject, work_budget))) {
+        if (subject.empty() || !like_atom_matches(atom, take_validated_like_scalar(subject, work_budget))) {
             return false;
         }
     }
     return true;
 }
 
+/// Walk backward to each validated scalar boundary and remove the anchored tail in place.
 bool like_suffix(std::span<const LikeScalar> suffix, std::string_view& subject, std::size_t* work_budget) {
     for (std::size_t end = suffix.size(); end != 0; --end) {
         if (subject.empty()) {
@@ -1006,7 +1121,7 @@ bool like_suffix(std::span<const LikeScalar> suffix, std::string_view& subject, 
             --start;
         }
         auto character = subject.substr(start);
-        if (!like_atom_matches(suffix[end - 1], take_like_scalar(character, work_budget))) {
+        if (!like_atom_matches(suffix[end - 1], take_validated_like_scalar(character, work_budget))) {
             return false;
         }
         subject.remove_suffix(subject.size() - start);
@@ -1014,6 +1129,7 @@ bool like_suffix(std::span<const LikeScalar> suffix, std::string_view& subject, 
     return true;
 }
 
+/// Follow prefix failure links while charging each candidate comparison.
 std::size_t like_literal_transition(std::span<const LikeScalar> pattern,
                                     std::span<const std::uint32_t> prefix, std::size_t matched,
                                     LikeScalar scalar, std::size_t* work_budget) {
@@ -1029,6 +1145,7 @@ std::size_t like_literal_transition(std::span<const LikeScalar> pattern,
     }
 }
 
+/// Search by prefix transitions and skip proved ASCII rejection runs within the work bound.
 bool find_like_literal(std::span<const LikeScalar> pattern, std::string_view& subject, bool ascii_subject,
                        std::size_t* work_budget) {
     charge_like(work_budget, pattern.size());
@@ -1060,8 +1177,8 @@ bool find_like_literal(std::span<const LikeScalar> pattern, std::string_view& su
                 return false;
             }
         }
-        matched = like_literal_transition(pattern, prefix, matched, take_like_scalar(subject, work_budget),
-                                          work_budget);
+        const auto scalar = take_validated_like_scalar(subject, work_budget);
+        matched = like_literal_transition(pattern, prefix, matched, scalar, work_budget);
         if (matched == pattern.size()) {
             return true;
         }
@@ -1075,10 +1192,12 @@ struct LikeLiteralMask {
     std::uint64_t bits;
 };
 
+/// Address a scalar-position bit inside its current mask word.
 std::uint64_t like_bit(std::size_t index) noexcept {
     return std::uint64_t{1} << (index % kLikeWordBits);
 }
 
+/// Advance bit-parallel island state using ordered sparse literal masks and wildcard masks.
 bool find_like_mixed(std::span<const LikeScalar> pattern, std::string_view& subject,
                      std::size_t* work_budget) {
     const auto words = (pattern.size() - 1) / kLikeWordBits + 1;
@@ -1113,7 +1232,7 @@ bool find_like_mixed(std::span<const LikeScalar> pattern, std::string_view& subj
     }
     masks.resize(occupied);
     while (!subject.empty()) {
-        const auto scalar = take_like_scalar(subject, work_budget);
+        const auto scalar = take_validated_like_scalar(subject, work_budget);
         auto literal = std::lower_bound(masks.begin(), masks.end(), scalar,
                                         [&](const LikeLiteralMask& mask, LikeScalar sought) {
                                             charge_like(work_budget);
@@ -1138,6 +1257,7 @@ bool find_like_mixed(std::span<const LikeScalar> pattern, std::string_view& subj
     return false;
 }
 
+/// Dispatch a middle island by wildcard composition after its byte-extent check.
 bool find_like_island(std::span<const LikeScalar> island, std::string_view& subject, bool ascii_subject,
                       std::size_t* work_budget) {
     assert(!island.empty());
@@ -1156,6 +1276,7 @@ bool find_like_island(std::span<const LikeScalar> island, std::string_view& subj
     return find_like_mixed(island, subject, work_budget);
 }
 
+/// Validate the full subject before consuming anchors and earliest matching middle islands.
 bool match_like(std::span<const LikeScalar> atoms, std::string_view subject, std::size_t* work_budget) {
     const bool ascii_subject = validate_like_subject(subject, work_budget);
     if (atoms.empty()) {
@@ -1184,6 +1305,7 @@ bool match_like(std::span<const LikeScalar> atoms, std::string_view subject, std
     return true;
 }
 
+/// Validate escape and pattern before the subject and keep short atom buffers inline.
 Value evaluate_like(std::string_view operation, const Value& subject_value, const Value& pattern_value,
                     const Value* escape_value, std::size_t* work_budget) {
     const auto* subject = std::get_if<std::string>(&subject_value);
@@ -1228,8 +1350,9 @@ struct BoundTextWhere {
     std::size_t count = 0;
     bool prepared = false;
 
+    /// Skip string work for NULL subjects and lazily prepare and charge admitted LIKE patterns.
     [[nodiscard]] bool matches(const Evaluation& evaluation) {
-        // The root and both leaves are evaluated before any NULL or character check.
+        // Charge the original root and leaf visits before inspecting the bound subject.
         consume_work(*evaluation.work_budget, 3);
         Value scratch;
         const auto* subject =
@@ -1283,6 +1406,7 @@ struct BoundTextWhere {
                           like ? name == "not like" : not_equal};
 }
 
+/// Compare both available bounds and preserve the ordinary and symmetric NULL rules.
 Value evaluate_between(std::string_view operation, const Value& value, const Value& lower, const Value& upper,
                        std::size_t* work_budget) {
     if (std::holds_alternative<std::monostate>(value)) {
@@ -1311,12 +1435,14 @@ Value evaluate_between(std::string_view operation, const Value& value, const Val
     return first && last ? Value{!negated} : Value{};
 }
 
+/// Share the active statement budget across recursive evaluation contexts.
 void consume_work(const Evaluation& context, std::size_t units = 1) {
     if (context.work_budget) {
         consume_work(*context.work_budget, units);
     }
 }
 
+/// Charge the node visit before applying the expression nesting guard.
 const sql::Expression& checked_expression(const sql::Expr& expression, const Evaluation& context,
                                           std::size_t depth) {
     consume_work(context);
@@ -1326,6 +1452,7 @@ const sql::Expression& checked_expression(const sql::Expr& expression, const Eva
     return *expression;
 }
 
+/// Borrow literal, parameter and row cells where their owners outlive the visit.
 const Value* borrow_leaf(const sql::Expression& node, const Evaluation& context, Value& scratch) {
     using Kind = sql::Expression::Kind;
     if (node.kind == Kind::literal) {
@@ -1345,6 +1472,7 @@ const Value* borrow_leaf(const sql::Expression& node, const Evaluation& context,
 
 Value evaluate_node(const sql::Expression& node, const Evaluation& context, std::size_t depth);
 
+/// Borrow a leaf or place a computed operand in caller-owned scratch.
 const Value& evaluate_operand(const sql::Expr& expression, const Evaluation& context, std::size_t depth,
                               Value& temporary) {
     const auto& node = checked_expression(expression, context, depth);
@@ -1355,6 +1483,7 @@ const Value& evaluate_operand(const sql::Expr& expression, const Evaluation& con
     return temporary;
 }
 
+/// Return an owning scalar while sharing the checked leaf and node paths.
 Value evaluate(const sql::Expr& expression, const Evaluation& context, std::size_t depth = 0) {
     const auto& node = checked_expression(expression, context, depth);
     Value scratch;
@@ -1364,6 +1493,7 @@ Value evaluate(const sql::Expr& expression, const Evaluation& context, std::size
     return evaluate_node(node, context, depth);
 }
 
+/// Count a range across column and row layouts without changing logical row positions.
 template <typename Matches>
     requires std::is_nothrow_invocable_r_v<bool, const Matches&, const Value&>
 std::size_t count_matching_rows(const InputRows& input, std::size_t column, WorkRange rows,
@@ -1395,11 +1525,13 @@ std::size_t count_matching_rows(const InputRows& input, std::size_t column, Work
 constexpr std::size_t kSelectTasksPerWorker = 4;
 constexpr std::size_t kMaxSelectTasks = 64;
 
+/// Admit only ranges large enough for the configured multiworker scan threshold.
 bool admits_parallel_scan(const DatabaseState* workers, std::size_t size) noexcept {
     return workers && workers->max_workers > 1 && size > 1 &&
            size >= workers->parallel_thresholds.select_scan_min_rows;
 }
 
+/// Partition private work into bounded ranges and acknowledge the completed batch.
 template <typename Fill>
     requires std::invocable<const Fill&, std::size_t, WorkRange>
 [[nodiscard]] std::size_t try_select_batch(DatabaseState& workers, std::size_t size, const Fill& fill) {
@@ -1419,6 +1551,7 @@ template <typename Fill>
     return 0;
 }
 
+/// Reduce initialized private subtotals after completion or replay the serial range.
 template <typename Count>
     requires std::is_nothrow_invocable_r_v<std::size_t, const Count&, WorkRange>
 std::size_t reduce_select_count(DatabaseState* workers, std::size_t size, const Count& count) {
@@ -1436,6 +1569,7 @@ std::size_t reduce_select_count(DatabaseState* workers, std::size_t size, const 
     return count({0, size});
 }
 
+/// Translate task-relative ranges back to the admitted column interval.
 template <typename Matches>
     requires std::is_nothrow_invocable_r_v<bool, const Matches&, const Value&>
 std::size_t count_column(const InputRows& input, std::size_t column, WorkRange rows, DatabaseState* workers,
@@ -1446,6 +1580,7 @@ std::size_t count_column(const InputRows& input, std::size_t column, WorkRange r
     });
 }
 
+/// Charge the whole group before using nullability or scanning borrowed members.
 std::int64_t count_direct_column(const sql::Expression& operand, const Evaluation& context) {
     constexpr std::size_t kWorkPerRow = 2;
     static_assert(kMaxRows <= std::numeric_limits<std::size_t>::max() / kWorkPerRow);
@@ -1479,6 +1614,7 @@ std::int64_t count_direct_column(const sql::Expression& operand, const Evaluatio
 
 constexpr std::size_t kSumWorkPerRow = 2;
 
+/// Prove every signed prefix fits before using the stored modular subtotal.
 std::optional<Value> sum_complete_bigint_column(const BigintColumnBounds& bounds, std::size_t rows,
                                                 std::size_t* work_budget) {
     static_assert(kMaxRows <= std::numeric_limits<std::size_t>::max() / kSumWorkPerRow);
@@ -1496,6 +1632,7 @@ std::optional<Value> sum_complete_bigint_column(const BigintColumnBounds& bounds
     return bounds.has_value ? Value{std::bit_cast<std::int64_t>(bounds.modular_sum)} : Value{};
 }
 
+/// Accumulate packed blocks after a prefix bound or replay checked rows in order.
 template <std::size_t Stride>
     requires(Stride == 1 || Stride == 2)
 std::int64_t sum_bigint_blocks(const DeltaRows& delta, std::size_t row_count, std::size_t column,
@@ -1544,6 +1681,7 @@ std::int64_t sum_bigint_blocks(const DeltaRows& delta, std::size_t row_count, st
     return total;
 }
 
+/// Use contiguous one- or two-column blocks and preserve charged member order otherwise.
 std::int64_t sum_packed_bigint_delta(const DeltaRows& delta, const GroupRows& group, std::size_t width,
                                      std::size_t column, std::size_t* work_budget) {
     if (group.members.empty()) {
@@ -1565,6 +1703,7 @@ std::int64_t sum_packed_bigint_delta(const DeltaRows& delta, const GroupRows& gr
     return total;
 }
 
+/// Evaluate scalar branches in source order and borrow eligible operands.
 Value evaluate_node(const sql::Expression& node, const Evaluation& context, std::size_t depth) {
     using Kind = sql::Expression::Kind;
     if (node.kind == Kind::simple_case || node.kind == Kind::searched_case) {
@@ -1870,6 +2009,7 @@ Value evaluate_node(const sql::Expression& node, const Evaluation& context, std:
 
 enum class PredicateContext { where, having };
 
+/// Choose the predicate's aggregate permission before checking its Boolean domain.
 void bind_predicate(const sql::Expr& predicate, const Table& table, std::span<const Value> parameters,
                     std::size_t& parameter_count, ExpressionBindings& bindings,
                     PredicateContext context = PredicateContext::where) {
@@ -1880,6 +2020,7 @@ void bind_predicate(const sql::Expr& predicate, const Table& table, std::span<co
     }
 }
 
+/// Treat only TRUE as selected and use an absent predicate as the identity.
 bool selected(const sql::Expr& predicate, const Evaluation& context) {
     if (!predicate) {
         return true;
@@ -1911,11 +2052,13 @@ struct BoundBigintWhere {
     BigintMatch match;
     std::int64_t key = 0;
 
+    /// Count the original node visits for presence tests and binary comparisons.
     [[nodiscard]] std::size_t work() const noexcept {
         return match == BigintMatch::is_null || match == BigintMatch::present ? 2 : kComparisonPredicateWork;
     }
 };
 
+/// Check the row-count product before charging the bound predicate.
 void consume_bigint_predicate_work(std::size_t& budget, std::size_t rows, const BoundBigintWhere& where) {
     const auto work = core::checked_multiply(rows, where.work());
     if (!work) {
@@ -1924,6 +2067,7 @@ void consume_bigint_predicate_work(std::size_t& budget, std::size_t rows, const 
     consume_work(budget, *work);
 }
 
+/// Reverse directional comparisons when the column appears on the right operand.
 std::optional<BigintMatch> bind_bigint_comparison(std::string_view operation, bool reversed) noexcept {
     if (operation == "=") {
         return BigintMatch::equal;
@@ -1987,6 +2131,7 @@ bind_bigint_where(const Table& table, const sql::Expr& predicate, std::span<cons
     return std::nullopt;
 }
 
+/// Skip the base only where its bounds and nullability rule out every match.
 bool excludes_base(const BigintColumnBounds& bounds, const BoundBigintWhere& where) noexcept {
     switch (where.match) {
     case BigintMatch::is_null:
@@ -2011,6 +2156,7 @@ bool excludes_base(const BigintColumnBounds& bounds, const BoundBigintWhere& whe
     std::unreachable();
 }
 
+/// Build a typed row predicate or settle the known-empty branch.
 template <typename Scan, typename NoMatch>
     requires std::invocable<Scan&, bool (*)(const Value&) noexcept> && std::invocable<NoMatch&>
 decltype(auto) with_bigint_matcher(const BoundBigintWhere& where, Scan&& scan, NoMatch&& no_match) {
@@ -2043,6 +2189,7 @@ decltype(auto) with_bigint_matcher(const BoundBigintWhere& where, Scan&& scan, N
     std::unreachable();
 }
 
+/// Count signed comparisons directly on admitted contiguous packed blocks.
 template <std::size_t Stride, typename Compare>
     requires((Stride == 1 || Stride == 2) && std::predicate<Compare, std::int64_t, std::int64_t>)
 std::size_t count_native_bigint_blocks(const DeltaRows& delta, WorkRange rows,
@@ -2062,6 +2209,7 @@ std::size_t count_native_bigint_blocks(const DeltaRows& delta, WorkRange rows,
     return count;
 }
 
+/// Read nullable variant cells and apply the chosen signed comparison to present integers.
 template <typename Compare>
     requires std::predicate<Compare, std::int64_t, std::int64_t>
 std::size_t count_base_bigints(std::span<const Value> cells, std::int64_t key) noexcept {
@@ -2075,6 +2223,7 @@ std::size_t count_base_bigints(std::span<const Value> cells, std::int64_t key) n
     return count;
 }
 
+/// Select a concrete comparison outside the native scan loop.
 template <typename Select>
     requires std::invocable<Select&, std::equal_to<>>
 auto select_native_bigint_count(BigintMatch match, Select select) noexcept {
@@ -2099,6 +2248,7 @@ auto select_native_bigint_count(BigintMatch match, Select select) noexcept {
     std::unreachable();
 }
 
+/// Accept a whole base only when its bounds and nullability prove every row matches.
 bool includes_base(const BigintColumnBounds& bounds, const BoundBigintWhere& where) noexcept {
     switch (where.match) {
     case BigintMatch::present:
@@ -2117,6 +2267,7 @@ bool includes_base(const BigintColumnBounds& bounds, const BoundBigintWhere& whe
     }
 }
 
+/// Count by base metadata, native blocks or the checked segmented scan.
 std::size_t count_filtered_bigints(const InputRows& input, std::size_t width, const BoundBigintWhere& where,
                                    WorkRange rows, DatabaseState* workers) {
     const auto size = rows.end - rows.begin;
@@ -2155,6 +2306,7 @@ std::size_t count_filtered_bigints(const InputRows& input, std::size_t width, co
         []() noexcept { return std::size_t{0}; });
 }
 
+/// Fill disjoint private match bytes for later ordered work settlement.
 template <typename Matches>
     requires std::is_nothrow_invocable_r_v<bool, const Matches&, const Value&>
 [[nodiscard]] std::vector<std::uint8_t> mark_bigint_matches(const InputRows& input, std::size_t column,
@@ -2181,6 +2333,7 @@ template <typename Matches>
     return {};
 }
 
+/// Validate each row's cells before checking its key, indexing the prefix only on an inversion.
 void validate_rows(const Table& table, const InputRows& rows) {
     const auto base_rows = rows.base_size();
     const auto row_count = core::checked_add(base_rows, rows.delta_size());
@@ -2237,6 +2390,7 @@ void validate_rows(const Table& table, const InputRows& rows) {
     }
 }
 
+/// Detect aggregate calls recursively for projection binding.
 bool contains_aggregate(const sql::Expr& expression) {
     if (expression->kind == sql::Expression::Kind::call) {
         return true;
@@ -2244,6 +2398,7 @@ bool contains_aggregate(const sql::Expr& expression) {
     return std::ranges::any_of(expression->children, contains_aggregate);
 }
 
+/// Require every nonaggregate column reference to belong to the group key.
 void grouped_columns(const sql::Expr& expression, const std::set<std::string>& group_by,
                      const char* diagnostic) {
     if (expression->kind == sql::Expression::Kind::call) {
@@ -2257,6 +2412,7 @@ void grouped_columns(const sql::Expr& expression, const std::set<std::string>& g
     }
 }
 
+/// Derive stable output names from simple expressions and label computed results.
 std::string projection_name(const sql::Expr& expression) {
     if (expression->kind == sql::Expression::Kind::column) {
         return expression->name;
@@ -2271,6 +2427,7 @@ std::string projection_name(const sql::Expr& expression) {
     return "expression";
 }
 
+/// Bind and evaluate a nonnegative pagination count without a row context.
 std::uint64_t bind_row_count(const sql::Expr& expression, std::span<const Value> parameters,
                              std::size_t& parameter_count, ExpressionBindings& bindings) {
     if (bind_expression(expression, nullptr, parameters, parameter_count, bindings, false) != Type::integer) {
@@ -2297,6 +2454,7 @@ struct SelectProjection {
     std::size_t column = 0;
 };
 
+/// Resolve order keys to projected columns or aliases before visiting candidate rows.
 std::vector<BoundSortKey> bind_sort_keys(std::span<const sql::SortKey> keys,
                                          std::span<const std::string_view> projected_names,
                                          std::span<const SelectProjection> projections, const Table& table,
@@ -2362,6 +2520,7 @@ std::vector<BoundSortKey> bind_sort_keys(std::span<const sql::SortKey> keys,
     });
 }
 
+/// Charge one key comparison plus an allowance for the shorter text operand.
 void charge_key_comparison(std::size_t& work_budget, const std::string* left, const std::string* right) {
     const auto text_units = left && right ? text_comparison_units(*left, *right) : 0;
     consume_work(work_budget, 1 + text_units);
@@ -2372,6 +2531,7 @@ struct DistinctRowOrder {
     const std::vector<Row>& rows;
     std::size_t& work_budget;
 
+    /// Establish DISTINCT equivalence by lexicographic value comparison with work accounting.
     bool operator()(const Row& left, const Row& right) const {
         for (std::size_t column = 0; column < left.values.size(); ++column) {
             const auto& lhs = left.values[column];
@@ -2386,19 +2546,23 @@ struct DistinctRowOrder {
         return false;
     }
 
+    /// Look up both result rows by ordinal before comparing their values.
     bool operator()(std::size_t left, std::size_t right) const {
         return (*this)(rows[left], rows[right]);
     }
 
+    /// Compare an owned result row with an uninserted lookup candidate.
     bool operator()(std::size_t left, const Row& right) const {
         return (*this)(rows[left], right);
     }
 
+    /// Compare a lookup candidate with an owned row without inserting it.
     bool operator()(const Row& left, std::size_t right) const {
         return (*this)(left, rows[right]);
     }
 };
 
+/// Traverse sort keys in order and apply each key's direction and NULL placement.
 bool ordered_before(const Row& left_row, const Row& right_row, std::span<const BoundSortKey> keys,
                     std::size_t& work_budget) {
     for (const auto& key : keys) {
@@ -2423,6 +2587,7 @@ bool ordered_before(const Row& left_row, const Row& right_row, std::span<const B
     return false;
 }
 
+/// Sort charged candidates before discarding the offset and trimming the fetch window.
 void order_and_slice(std::vector<Row>& rows, std::span<const BoundSortKey> keys, std::uint64_t offset,
                      const std::optional<std::uint64_t>& fetch, std::size_t& work_budget) {
     if (offset >= rows.size()) {
@@ -2439,6 +2604,7 @@ void order_and_slice(std::vector<Row>& rows, std::span<const BoundSortKey> keys,
     rows.erase(rows.begin(), rows.begin() + static_cast<std::ptrdiff_t>(skip));
 }
 
+/// Build an owning row by gathering one coordinate from each immutable column.
 void copy_base_row(Row& row, const ColumnSegment& base, std::size_t index) {
     row.values.reserve(base.columns.size());
     for (const auto& column : base.columns) {
@@ -2446,6 +2612,7 @@ void copy_base_row(Row& row, const ColumnSegment& base, std::size_t index) {
     }
 }
 
+/// Fill private materialized rows in bounded batches before borrowing the result for a scan.
 [[nodiscard]] Result<std::optional<std::vector<Row>>> materialize_select(const Table& table,
                                                                          DatabaseState& workers) {
     constexpr std::size_t kTasksPerWorker = 4;
@@ -2536,6 +2703,7 @@ struct BigintOrderCandidate {
     std::size_t ordinal;
 };
 
+/// Order compact integer keys, account for the original sort work and gather only the retained rows.
 std::optional<std::vector<Row>>
 compact_bigint_order_window(const Table& table, const InputRows& input, std::size_t row_count,
                             std::span<const SelectProjection> projections, std::span<const BoundSortKey> keys,
@@ -2624,6 +2792,138 @@ compact_bigint_order_window(const Table& table, const InputRows& input, std::siz
     return result;
 }
 
+/// Admit guarded filters, order compact matching keys and materialize the bounded output.
+std::optional<std::vector<Row>>
+compact_filtered_bigint_order_window(const Table& table, const InputRows& input, WorkRange rows,
+                                     std::span<const SelectProjection> projections,
+                                     std::span<const BoundSortKey> keys, const sql::Expr& predicate,
+                                     const std::optional<BoundBigintWhere>& bigint_where,
+                                     std::uint64_t offset, std::uint64_t fetch, std::size_t& work_budget) {
+    constexpr std::size_t kMinimumRows = 64;
+    constexpr std::size_t kMaxWindowRows = 64;
+    const auto row_count = rows.end - rows.begin;
+    if (predicate->kind == sql::Expression::Kind::literal &&
+        std::holds_alternative<bool>(predicate->literal) && std::get<bool>(predicate->literal)) {
+        // Literal TRUE cannot prune the base and consumes one unit per input row.
+        assert(rows.begin == 0);
+        if (row_count > work_budget) {
+            return std::nullopt;
+        }
+        auto available = work_budget - row_count;
+        auto window =
+            compact_bigint_order_window(table, input, row_count, projections, keys, offset, fetch, available);
+        if (window) {
+            work_budget = available;
+        }
+        return window;
+    }
+    if (row_count < kMinimumRows || keys.empty() || keys.size() > 2 || fetch > kMaxWindowRows ||
+        offset > kMaxWindowRows - fetch || row_count > kMaxRows ||
+        row_count > kMaxCells / projections.size() || !platform::has_qualified_row_sort()) {
+        return std::nullopt;
+    }
+    if (std::ranges::any_of(projections,
+                            [&](const SelectProjection& projection) {
+                                return projection.expression ||
+                                       table.columns[projection.column].type == SqlType::text;
+                            }) ||
+        std::ranges::any_of(keys, [&](const BoundSortKey& key) {
+            const auto& column = table.columns[projections[key.index].column];
+            return column.type != SqlType::bigint || column.nullable;
+        })) {
+        return std::nullopt;
+    }
+    static_assert(kMaxCells <= kMaxSnapshotBytes / kDecimalCellBytes);
+    const auto predicate_work = row_count * (bigint_where ? bigint_where->work() : 1U);
+    const auto cell_bound = row_count * projections.size();
+    if (predicate_work > work_budget || cell_bound > work_budget - predicate_work) {
+        return std::nullopt;
+    }
+    if (!bigint_where) {
+        // The remaining admitted literals are FALSE and NULL.
+        consume_work(work_budget, predicate_work);
+        return std::vector<Row>{};
+    }
+    const auto first_key = keys.front();
+    const bool two_keys = keys.size() == 2;
+    const auto second_key = keys.back();
+    const auto first_column = projections[first_key.index].column;
+    const auto second_column = projections[second_key.index].column;
+    const std::int64_t first_mask = first_key.descending ? -1 : 0;
+    const std::int64_t second_mask = second_key.descending ? -1 : 0;
+
+    std::vector<BigintOrderCandidate> candidates;
+    const auto collect = [&](std::size_t row, std::int64_t first, std::int64_t second) {
+        // Bitwise complement reverses the signed order, including both endpoints.
+        candidates.push_back({first ^ first_mask, second ^ second_mask, row});
+    };
+    const auto scan = [&](const auto& accepts) {
+        if (!input.base && input.delta && input.delta->stores_bigints()) {
+            const auto width = table.columns.size();
+            for (auto row = rows.begin; row < rows.end;) {
+                const auto block = input.delta->bigint_block_at(row);
+                for (std::size_t position = 0; position < block.size(); position += width, ++row) {
+                    if (accepts([&](std::size_t column) -> Value { return block[position + column]; })) {
+                        collect(row, block[position + first_column], block[position + second_column]);
+                    }
+                }
+            }
+            return;
+        }
+        for (auto row = rows.begin; row < rows.end; ++row) {
+            Value scratch;
+            const auto cell_at = [&](std::size_t column) -> const Value& {
+                return input.value(row, column, scratch);
+            };
+            if (accepts(cell_at)) {
+                const auto first = std::get<std::int64_t>(cell_at(first_column));
+                const auto second = std::get<std::int64_t>(cell_at(second_column));
+                collect(row, first, second);
+            }
+        }
+    };
+    const auto column = bigint_where->column;
+    with_bigint_matcher(
+        *bigint_where,
+        [&](const auto& matches) { scan([&](const auto& cell_at) { return matches(cell_at(column)); }); },
+        [] {});
+
+    // Admission bounds every presort prefix, so these charges can be combined.
+    consume_work(work_budget, predicate_work + candidates.size() * projections.size());
+    if (offset >= candidates.size()) {
+        return std::vector<Row>{};
+    }
+
+    // Both record types enter the same comparison-driven libc++ sort. Account
+    // for the original key prefix before returning its exact comparison.
+    std::ranges::sort(candidates, [&](const BigintOrderCandidate& left, const BigintOrderCandidate& right) {
+        consume_work(work_budget, 1);
+        if (left.first != right.first) {
+            return left.first < right.first;
+        }
+        if (two_keys) {
+            consume_work(work_budget, 1);
+            return left.second < right.second;
+        }
+        return false;
+    });
+
+    const auto begin = static_cast<std::size_t>(offset);
+    const auto end = std::min(static_cast<std::size_t>(offset + fetch), candidates.size());
+    std::vector<Row> result;
+    result.reserve(end - begin);
+    for (auto index = begin; index < end; ++index) {
+        auto& row = result.emplace_back();
+        row.values.reserve(projections.size());
+        for (const auto& projection : projections) {
+            Value scratch;
+            row.values.push_back(input.value(candidates[index].ordinal, projection.column, scratch));
+        }
+    }
+    return result;
+}
+
+/// Account for each result cell's typed payload before acquiring output ownership.
 std::size_t result_cell_bytes(const Value& value) noexcept {
     if (const auto* text = std::get_if<std::string>(&value)) {
         return text->size() + kCatalogValueTagBytes + sizeof(std::uint32_t);
@@ -2638,6 +2938,7 @@ std::size_t result_cell_bytes(const Value& value) noexcept {
     return kCatalogBigintCellBytes;
 }
 
+/// Copy fixed-width projected cells into disjoint exact-sized result rows.
 [[nodiscard]] std::vector<Row> project_fixed_width(const Table& table, const InputRows& input,
                                                    std::span<const SelectProjection> projections,
                                                    WorkRange rows, std::size_t& work_budget,
@@ -2681,6 +2982,7 @@ std::size_t result_cell_bytes(const Value& value) noexcept {
     return {};
 }
 
+/// Borrow only literals and present bound arguments as fixed point keys.
 const Value* point_key_expression(const sql::Expression& constant,
                                   std::span<const Value> parameters) noexcept {
     using Kind = sql::Expression::Kind;
@@ -2693,6 +2995,7 @@ const Value* point_key_expression(const sql::Expression& constant,
     return nullptr;
 }
 
+/// Admit equality on the primary-key column in either operand order.
 const Value* memory_point_key(const Table& table, const sql::Expr& predicate,
                               std::span<const Value> parameters) {
     using Kind = sql::Expression::Kind;
@@ -2726,11 +3029,13 @@ const Value* memory_point_key(const Table& table, const sql::Expr& predicate,
     return key;
 }
 
+/// Resolve a NULL argument as an admitted miss without probing the index.
 MemoryPrimaryKeyProbe probe_nullable_memory_primary_key(const Table& table, const Value& key) noexcept {
     return std::holds_alternative<std::monostate>(key) ? MemoryPrimaryKeyProbe{true, {}}
                                                        : probe_memory_primary_key(table, key);
 }
 
+/// Admit an ordered BIGINT key only from the active data and generation witness.
 std::optional<std::size_t> ordered_bigint_primary_column(const Table& table, bool published_file) noexcept {
     if (table.base) {
         return table.delta.empty() ? table.base->ordered_bigint_primary : std::nullopt;
@@ -2751,6 +3056,7 @@ std::optional<std::size_t> ordered_bigint_primary_column(const Table& table, boo
     return std::nullopt;
 }
 
+/// Compute a bounded key ordinal arithmetically for dense keys or by binary search.
 std::size_t ordered_bigint_bound(const Table& table, std::size_t column, std::int64_t key,
                                  bool upper_bound = false) noexcept {
     const auto bound = [&](auto rows, auto key_at) {
@@ -2781,6 +3087,7 @@ std::size_t ordered_bigint_bound(const Table& table, std::size_t column, std::in
                  [column](std::span<const Value> row) { return std::get<std::int64_t>(row[column]); });
 }
 
+/// Recognize a single COUNT star or column operand for the cardinality shortcut.
 const sql::Expression* direct_count_operand(const sql::Expr& projection) noexcept {
     using Kind = sql::Expression::Kind;
     if (projection->kind != Kind::call || projection->name != "count") {
@@ -2797,6 +3104,7 @@ struct OrderedPrimaryWindow {
     std::size_t sort_work;
 };
 
+/// Prove the key window and reference work before gathering its surviving rows.
 std::optional<OrderedPrimaryWindow>
 ordered_primary_window(const Table& table, bool published_file, const BoundBigintWhere& where,
                        std::span<const SelectProjection> projections, std::span<const BoundSortKey> keys,
@@ -2844,6 +3152,7 @@ ordered_primary_window(const Table& table, bool published_file, const BoundBigin
     return OrderedPrimaryWindow{{start, start + size}, (count - size) * projections.size(), *sort_work};
 }
 
+/// Bind first, then select among guarded index, scan, grouping and ordering paths.
 QueryResult select(const sql::Select& statement, const Table& table, std::span<const Value> parameters,
                    std::size_t& parameter_count, DatabaseState* materialization_workers = nullptr,
                    std::optional<PagedSelectSource> paged = std::nullopt,
@@ -3135,6 +3444,15 @@ QueryResult select(const sql::Select& statement, const Table& table, std::span<c
                 return result;
             }
         }
+        if (!statement.distinct && !streaming && remaining && statement.where &&
+            (bigint_where || statement.where->kind == Kind::literal)) {
+            if (auto window = compact_filtered_bigint_order_window(
+                    table, input, {first_row, *row_count}, projections, sort_keys, statement.where,
+                    bigint_where, offset, *remaining, work_budget)) {
+                result.rows = std::move(*window);
+                return result;
+            }
+        }
         if (!statement.distinct && offset != 0 && streaming && !statement.where) {
             // These rows would be discarded before any cell access or logical work.
             first_row = offset < *row_count ? static_cast<std::size_t>(offset) : *row_count;
@@ -3293,6 +3611,7 @@ QueryResult select(const sql::Select& statement, const Table& table, std::span<c
     return result;
 }
 
+/// Check catalog capacity, unique names and column constraints before acquiring a new table.
 QueryResult create(CatalogState& state, const sql::CreateTable& statement) {
     if (state.tables.contains(statement.table)) {
         fail("table already exists", ErrorCode::constraint);
@@ -3332,6 +3651,7 @@ QueryResult create(CatalogState& state, const sql::CreateTable& statement) {
     return {};
 }
 
+/// Resolve destination ordinals and coerce each admitted row before passing it to the caller.
 template <typename Append>
     requires std::invocable<Append&, Row&&>
 void evaluate_insert_rows(const sql::Insert& statement, const Table& table, std::span<const Value> parameters,
@@ -3382,6 +3702,7 @@ void evaluate_insert_rows(const sql::Insert& statement, const Table& table, std:
     }
 }
 
+/// Append owned rows to the private delta and validate the resulting table constraints.
 QueryResult insert(const sql::Insert& statement, Table& table, std::span<const Value> parameters,
                    std::size_t& parameter_count) {
     evaluate_insert_rows(statement, table, parameters, parameter_count,
@@ -3392,6 +3713,7 @@ QueryResult insert(const sql::Insert& statement, Table& table, std::span<const V
     return result;
 }
 
+/// Bind the predicate first and resolve unique assignment targets in source order.
 template <typename AddTarget>
     requires std::invocable<AddTarget&, std::size_t>
 void bind_update(const sql::Update& statement, const Table& table, std::span<const Value> parameters,
@@ -3409,6 +3731,7 @@ void bind_update(const sql::Update& statement, const Table& table, std::span<con
     }
 }
 
+/// Evaluate and coerce a replacement before reserving its retained text bytes.
 Value evaluate_update_value(const sql::Assignment& assignment, const Column& column,
                             const Evaluation& context, std::size_t& replacement_text_budget) {
     auto value = coerce(evaluate(assignment.value, context), column);
@@ -3436,6 +3759,7 @@ std::size_t encoded_cell_bytes(const Value& value) noexcept {
     return result_cell_bytes(value);
 }
 
+/// Own all replacements for a row before editing it and validate before replacing the base.
 QueryResult update(const sql::Update& statement, Table& table, std::span<const Value> parameters,
                    std::size_t& parameter_count) {
     std::size_t work_budget = kStatementWorkBudget;
@@ -3484,6 +3808,7 @@ QueryResult update(const sql::Update& statement, Table& table, std::span<const V
     return result;
 }
 
+/// Find the first deletion, then gather survivors without revisiting earlier predicates.
 QueryResult erase(const sql::Delete& statement, Table& table, std::span<const Value> parameters,
                   std::size_t& parameter_count) {
     std::size_t work_budget = kStatementWorkBudget;
@@ -3541,6 +3866,7 @@ QueryResult erase(const sql::Delete& statement, Table& table, std::span<const Va
 }
 } // namespace
 
+/// Gather base coordinates before delta rows into one owning row sequence.
 std::vector<Row> materialize(const Table& table) {
     std::vector<Row> rows;
     rows.reserve(table.delta.size() + (table.base ? table.base->row_count : 0));
@@ -3555,6 +3881,7 @@ std::vector<Row> materialize(const Table& table) {
     return rows;
 }
 
+/// Validate arguments, evaluate the supplied catalog view and settle the final parameter count.
 [[nodiscard]] Result<QueryResult> run_select(const CatalogState& state, const sql::Select& statement,
                                              std::span<const Value> parameters,
                                              DatabaseState* materialization_workers,
@@ -3578,6 +3905,7 @@ std::vector<Row> materialize(const Table& table) {
     }
 }
 
+/// Resolve a fixed-width point by key and stage its checked encoded byte offset.
 [[nodiscard]] Result<std::optional<FixedPointMutation>>
 prepare_fixed_point(const Table& table, const sql::Update& statement, std::span<const Value> parameters) {
     using Kind = sql::Expression::Kind;
@@ -3651,6 +3979,7 @@ prepare_fixed_point(const Table& table, const sql::Update& statement, std::span<
     }
 }
 
+/// Bind a keyed row edit and own its replacements and encoded size totals.
 [[nodiscard]] Result<std::optional<MemoryPointUpdate>>
 prepare_memory_point(const Table& table, const sql::Update& statement,
                      std::span<const Value> parameters) try {
@@ -3727,6 +4056,7 @@ prepare_memory_point(const Table& table, const sql::Update& statement,
 
 namespace {
 
+/// Pack only consecutive integral arguments with checked row geometry.
 std::optional<std::vector<std::int64_t>>
 prepare_bigint_append(const sql::Insert& statement, std::span<const Value> parameters, std::size_t width) {
     // The checked geometry bounds the multiplication and each leaf charges one step.
@@ -3757,6 +4087,7 @@ prepare_bigint_append(const sql::Insert& statement, std::span<const Value> param
 
 } // namespace
 
+/// Stage rows whose keys extend the ordered prefix, or pack an admitted unkeyed batch.
 [[nodiscard]] Result<std::optional<AppendBatch>> prepare_catalog_append(const Table& table,
                                                                         const sql::Insert& statement,
                                                                         std::span<const Value> parameters,
@@ -3819,6 +4150,7 @@ prepare_bigint_append(const sql::Insert& statement, std::span<const Value> param
     }
 }
 
+/// Validate arguments before dispatching and convert private execution failures to Results.
 [[nodiscard]] Result<QueryResult> run_statement(CatalogState& state, const sql::Statement& statement,
                                                 std::span<const Value> parameters) {
     try {

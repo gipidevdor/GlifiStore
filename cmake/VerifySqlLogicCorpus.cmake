@@ -23,6 +23,7 @@ if(NOT revision_length EQUAL 40 OR NOT revision MATCHES "^[0-9a-f]+$")
     message(FATAL_ERROR "SQL corpus requires a pinned full SQLite commit SHA")
 endif()
 
+# Confines the manifest path to the corpus before checking its size and digest.
 function(verify_corpus_file relative expected_hash expected_size)
     if(IS_ABSOLUTE "${relative}" OR relative MATCHES "(^|/)\\.\\.(/|$)"
        OR NOT relative MATCHES "^[A-Za-z0-9_./-]+$")

@@ -16,6 +16,7 @@ class StorageCrc32c {
   public:
     void update(std::span<const std::byte> bytes) noexcept;
 
+    /// Return the complement of the accumulated reflected remainder.
     [[nodiscard]] std::uint32_t checksum() const noexcept {
         return ~state_;
     }

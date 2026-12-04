@@ -30,12 +30,14 @@ using glifistore::storage::PageFile;
 using glifistore::storage::PageId;
 using glifistore::storage::PagePin;
 
+/// Raises the test diagnostic when the checked invariant fails.
 void require(bool condition, std::string_view description) {
     if (!condition) {
         throw std::runtime_error(std::string(description));
     }
 }
 
+/// Unwraps a successful result and preserves the engine diagnostic on failure.
 template <typename T> T take(glifistore::Result<T> result) {
     if (!result) {
         throw std::runtime_error(result.error().message);
@@ -43,6 +45,7 @@ template <typename T> T take(glifistore::Result<T> result) {
     return std::move(*result);
 }
 
+/// Converts an unexpected failure into a test diagnostic.
 void success(glifistore::Result<void> result) {
     if (!result) {
         throw std::runtime_error(result.error().message);
@@ -51,6 +54,7 @@ void success(glifistore::Result<void> result) {
 
 class Scratch {
   public:
+    /// Reserves a private directory for this fixture.
     Scratch()
         : path_(std::filesystem::temp_directory_path() /
                 ("glifistore-buffer-index-" +
@@ -58,11 +62,13 @@ class Scratch {
         require(std::filesystem::create_directory(path_), "create unique buffer test directory");
     }
 
+    /// Removes the private fixture directory after its handles are released.
     ~Scratch() {
         std::error_code ignored;
         std::filesystem::remove_all(path_, ignored);
     }
 
+    /// Allocates fixture pages and checks that their IDs follow file order.
     [[nodiscard]] std::shared_ptr<PageFile> create(std::string_view name, std::size_t pages) const {
         auto file = take(PageFile::open(path_ / name, 4096, pages + 1));
         for (PageId id = 1; id <= pages; ++id) {
@@ -75,6 +81,7 @@ class Scratch {
     std::filesystem::path path_;
 };
 
+/// Checks invalidation discarded the dirty bytes of the erased page.
 void wrapped_directory_erase(const Scratch& scratch) {
     auto file = scratch.create("wrapped.pages", 76);
     auto pool = take(BufferPool::create(file, 11));
@@ -102,6 +109,7 @@ void wrapped_directory_erase(const Scratch& scratch) {
             "erasing an interior entry retains the next page");
 }
 
+/// Fills, edits and drains the sparse directory while checking every resident frame ordinal.
 void full_sparse_directory() {
     using glifistore::storage::detail::BufferFrame;
     using glifistore::storage::detail::FrameOrdinal;
@@ -144,6 +152,7 @@ void full_sparse_directory() {
     require(index.lookup(kMaximumId, frames) == 17, "last-branch release permits empty-root reuse");
 }
 
+/// Checks that replacement uses the last successful pin time regardless of release and rejection order.
 void last_pin_not_release(const Scratch& scratch) {
     auto file = scratch.create("release-order.pages", 13);
     auto pool = take(BufferPool::create(file, 12));
@@ -181,8 +190,10 @@ struct OraclePin {
 
 class LinearOracle {
   public:
+    /// Initializes a linear reference cache backed by the supplied disk state.
     LinearOracle(std::size_t capacity, std::size_t pages) : frames(capacity), disk(pages + 1) {}
 
+    /// Finds the resident entry or evicts the least-recently pinned available frame.
     [[nodiscard]] std::expected<OraclePin, ErrorCode> pin(PageId id) {
         if (id == 0 || id > disk.size()) {
             return std::unexpected(ErrorCode::invalid_argument);
@@ -213,6 +224,7 @@ class LinearOracle {
         return OraclePin{selected, written};
     }
 
+    /// Writes dirty frames only when every borrowed frame has been released.
     [[nodiscard]] bool flush() {
         if (std::ranges::any_of(frames, [](const auto& frame) { return frame.pins != 0; })) {
             return false;
@@ -223,6 +235,7 @@ class LinearOracle {
         return true;
     }
 
+    /// Drops an unpinned resident frame while keeping borrowed frames intact.
     [[nodiscard]] bool invalidate(PageId id) {
         for (auto& frame : frames) {
             if (frame.id == id) {
@@ -240,6 +253,7 @@ class LinearOracle {
     std::vector<std::byte> disk;
 
   private:
+    /// Copies a dirty frame to its backing page and counts that write.
     [[nodiscard]] PageId writeback(OracleFrame& frame) {
         if (!frame.dirty) {
             return 0;
@@ -252,6 +266,7 @@ class LinearOracle {
     std::uint64_t clock_ = 0;
 };
 
+/// Compares randomized cache commands and dirty-page contents with a linear oracle.
 void compare_randomized_linear_oracle(const Scratch& scratch, std::size_t capacity) {
     constexpr std::size_t kPages = 43;
     auto file = scratch.create("oracle-" + std::to_string(capacity) + ".pages", kPages);
@@ -338,6 +353,7 @@ void compare_randomized_linear_oracle(const Scratch& scratch, std::size_t capaci
 
 } // namespace
 
+/// Runs sparse-directory, pin-order and randomized replacement-policy witnesses.
 int main() {
     try {
         const Scratch scratch;

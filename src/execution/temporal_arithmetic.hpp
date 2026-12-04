@@ -15,16 +15,19 @@
 
 namespace glifistore::detail {
 
+/// Identify the two interval families before selecting coordinate arithmetic.
 constexpr bool is_interval(SqlType type) noexcept {
     return type == SqlType::year_month_interval || type == SqlType::day_time_interval;
 }
 
 namespace temporal_arithmetic_detail {
 
+/// Identify clock types that wrap within one day.
 constexpr bool is_clock(SqlType type) noexcept {
     return type == SqlType::time || type == SqlType::time_with_zone;
 }
 
+/// Recognize civil and zoned values that represent a date or clock.
 constexpr bool is_datetime(SqlType type) noexcept {
     return is_clock(type) || type == SqlType::date || type == SqlType::timestamp ||
            type == SqlType::timestamp_with_zone;
@@ -32,10 +35,12 @@ constexpr bool is_datetime(SqlType type) noexcept {
 
 } // namespace temporal_arithmetic_detail
 
+/// Admit the interval and datetime types used by the arithmetic binder.
 constexpr bool is_temporal(SqlType type) noexcept {
     return is_interval(type) || temporal_arithmetic_detail::is_datetime(type);
 }
 
+/// Normalize commutative operands and infer only the supported temporal result types.
 constexpr std::optional<SqlType> temporal_arithmetic_type(SqlType left, SqlType right,
                                                           char operation) noexcept {
     using namespace temporal_arithmetic_detail;
@@ -74,6 +79,7 @@ constexpr auto kFirstYear = 1;
 constexpr auto kLastYear = 9999;
 constexpr std::int64_t kLastMonth = (kLastYear - kFirstYear) * 12 + 11;
 
+/// Check the available signed headroom before adding temporal coordinates.
 [[nodiscard]] inline Result<std::int64_t> checked_sum(std::int64_t value, std::int64_t delta) {
     constexpr auto minimum = std::numeric_limits<std::int64_t>::min();
     constexpr auto maximum = std::numeric_limits<std::int64_t>::max();
@@ -83,10 +89,12 @@ constexpr std::int64_t kLastMonth = (kLastYear - kFirstYear) * 12 + 11;
     return value + delta;
 }
 
+/// Convert absolute magnitude through a representable negation at the signed minimum.
 constexpr std::uint64_t magnitude(std::int64_t value) noexcept {
     return value < 0 ? static_cast<std::uint64_t>(-(value + 1)) + 1 : static_cast<std::uint64_t>(value);
 }
 
+/// Require exact interval division and bound product magnitude before multiplication.
 [[nodiscard]] inline Result<std::int64_t> scale_interval(std::int64_t value, std::int64_t factor,
                                                          char operation) {
     if (operation == '/') {
@@ -108,6 +116,7 @@ constexpr std::uint64_t magnitude(std::int64_t value) noexcept {
     return value * factor;
 }
 
+/// Shift a bounded month ordinal and clamp the day to the target month.
 [[nodiscard]] inline Result<std::int64_t> shift_calendar_months(std::int64_t value, std::int64_t months) {
     using namespace std::chrono;
     const sys_time<microseconds> time{microseconds{value}};
@@ -150,6 +159,7 @@ inline std::int64_t coordinate(SqlType type, const Value& value) {
     }
 }
 
+/// Lift a checked scalar into Value while preserving its owned diagnostic.
 template <typename Scalar>
     requires std::constructible_from<Value, Scalar>
 [[nodiscard]] Result<Value> wrap_scalar(Result<Scalar> result) {
@@ -159,6 +169,7 @@ template <typename Scalar>
     return Value{*result};
 }
 
+/// Validate the arithmetic coordinate through the inferred result type's factory.
 [[nodiscard]] inline Result<Value> make_value(SqlType type, Result<std::int64_t> result) {
     if (!result) {
         return std::unexpected(std::move(result.error()));
@@ -222,6 +233,7 @@ template <typename Scalar>
     return make_value(*result_type, checked_sum(first, delta));
 }
 
+/// Reuse multiplication by minus one to keep the interval range check.
 [[nodiscard]] inline Result<Value> negate_interval(SqlType type, const Value& value) {
     return temporal_arithmetic(type, value, SqlType::bigint, Value{std::int64_t{-1}}, '*');
 }

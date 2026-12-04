@@ -17,24 +17,29 @@ constexpr std::array kMagic{std::byte{'G'}, std::byte{'V'}, std::byte{'T'}, std:
 constexpr std::size_t kBodyBytes = 104;
 constexpr std::uint16_t kVersion = 1;
 
+/// Read an admitted descriptor field in little-endian order.
 template <core::UnsignedInteger T> T get(std::span<const std::byte> bytes, std::size_t offset) noexcept {
     return core::read_le<T>(bytes.subspan(offset).first<sizeof(T)>());
 }
 
+/// Write a fixed-width descriptor field at its checked position.
 template <core::UnsignedInteger T>
 void put(std::span<std::byte> bytes, std::size_t offset, T value) noexcept {
     core::write_le<T>(bytes.subspan(offset).first<sizeof(T)>(), value);
 }
 
+/// Decode both coordinates of a qualified child reference.
 PageRef get_ref(std::span<const std::byte> bytes, std::size_t offset) noexcept {
     return {get<std::uint64_t>(bytes, offset), get<std::uint64_t>(bytes, offset + 8)};
 }
 
+/// Encode the adjacent page ID and birth fields.
 void put_ref(std::span<std::byte> bytes, std::size_t offset, PageRef ref) noexcept {
     put(bytes, offset, ref.id);
     put(bytes, offset + 8, ref.birth);
 }
 
+/// Map the admitted table layout to its stable wire tag.
 std::optional<std::byte> layout_tag(StorageMode mode) noexcept {
     switch (mode) {
     case StorageMode::row:
@@ -49,6 +54,7 @@ std::optional<std::byte> layout_tag(StorageMode mode) noexcept {
     return std::nullopt;
 }
 
+/// Reject unsupported layout tags before interpreting descriptor semantics.
 std::optional<StorageMode> layout_from(std::byte tag) noexcept {
     switch (tag) {
     case std::byte{1}:
@@ -62,10 +68,12 @@ std::optional<StorageMode> layout_from(std::byte tag) noexcept {
     }
 }
 
+/// Require a nonzero page and database identity for the descriptor.
 bool valid_owner(PageRef page, Identity identity, std::uint64_t table) noexcept {
     return page.id > 0 && page.id <= kMaxPageId && page.birth > 0 && identity != Identity{} && table > 0;
 }
 
+/// Validate schema, revision, row-ID bounds and qualified child links.
 bool valid_body(PageRef page, const TableDescriptor& table) noexcept {
     if (table.schema.is_null() || table.schema_version == 0 || table.revision == 0 ||
         table.revision > page.birth) {
@@ -98,6 +106,7 @@ bool valid_body(PageRef page, const TableDescriptor& table) noexcept {
 
 } // namespace
 
+/// Write the checked table envelope and its ordered child references.
 [[nodiscard]] Result<PageImage> encode_table_descriptor(PageRef ref, Identity identity,
                                                         const TableDescriptor& table) {
     const auto tag = layout_tag(table.requested_layout);
@@ -121,6 +130,7 @@ bool valid_body(PageRef page, const TableDescriptor& table) noexcept {
     return encode_page(PageKind::catalog, ref, identity, body);
 }
 
+/// Check the descriptor's page and table binding before accepting its typed metadata.
 [[nodiscard]] Result<TableDescriptor> decode_table_descriptor(std::span<const std::byte> page, PageRef ref,
                                                               Identity identity,
                                                               std::uint64_t expected_table_id) {
@@ -161,6 +171,7 @@ bool valid_body(PageRef page, const TableDescriptor& table) noexcept {
     return table;
 }
 
+/// Reserve a consecutive logical row-ID interval and check exhaustion before advancing it.
 [[nodiscard]] Result<RowIdRange> plan_row_ids(std::uint64_t high_water, std::uint64_t count) {
     if (count == 0) {
         return std::unexpected(Error{ErrorCode::invalid_argument, "paged RowId issuance requires rows"});

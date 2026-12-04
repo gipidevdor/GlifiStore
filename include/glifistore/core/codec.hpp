@@ -105,6 +105,7 @@ template <UnsignedInteger T>
 
 namespace detail {
 
+/// Generate the byte recurrence by stepping the reflected polynomial eight times.
 consteval std::array<std::uint32_t, 256> make_crc32c_table() {
     std::array<std::uint32_t, 256> table{};
     for (std::size_t index = 0; index < table.size(); ++index) {
@@ -119,11 +120,13 @@ consteval std::array<std::uint32_t, 256> make_crc32c_table() {
 
 inline constexpr auto kCrc32cTable = make_crc32c_table();
 
+/// Fold one byte through the low-byte table and shift the surviving state.
 [[nodiscard]] constexpr std::uint32_t crc32c_step(std::uint32_t state, std::uint8_t byte) noexcept {
     const auto index = static_cast<std::uint8_t>(state ^ byte);
     return kCrc32cTable[index] ^ (state >> 8);
 }
 
+/// Apply the raw recurrence in byte order without finalizing the remainder.
 [[nodiscard]] constexpr std::uint32_t crc32c_update(std::uint32_t state,
                                                     std::span<const std::byte> bytes) noexcept {
     for (const auto byte : bytes) {

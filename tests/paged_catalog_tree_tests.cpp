@@ -4,6 +4,8 @@
 #include "platform/private_scratch.hpp"
 #include "storage/paged/catalog_tree.hpp"
 #include "storage/paged/file.hpp"
+#include "storage/paged/row_update.hpp"
+#include "storage/paged/row_values.hpp"
 #include "storage/paged/schema.hpp"
 
 #include <algorithm>
@@ -33,12 +35,14 @@ constexpr paged::Anchor kAnchor{12, 100, kDatabase, {100, 12}};
 constexpr paged::PageRef kLeaf{10, 11};
 constexpr std::string_view kBinaryName{"alpha\0\x80", 7};
 
+/// Raises the test diagnostic when the checked invariant fails.
 void require(bool condition, std::string_view message) {
     if (!condition) {
         throw std::runtime_error(std::string(message));
     }
 }
 
+/// Unwraps a successful result and preserves the engine diagnostic on failure.
 template <typename T> T take(Result<T> result) {
     if (!result) {
         throw std::runtime_error(result.error().message);
@@ -46,16 +50,19 @@ template <typename T> T take(Result<T> result) {
     return std::move(*result);
 }
 
+/// Converts an unexpected failure into a test diagnostic.
 void success(Result<void> result) {
     if (!result) {
         throw std::runtime_error(result.error().message);
     }
 }
 
+/// Requires the checked error code so a different failure does not satisfy the witness.
 template <typename T> void rejects(const Result<T>& result, ErrorCode code, std::string_view message) {
     require(!result && result.error().code == code, message);
 }
 
+/// Assembles the canonical leaf bytes independently of the encoder.
 std::array<std::byte, 43> leaf_body() {
     std::array<std::byte, 43> body{};
     const std::string_view magic = "GVC3";
@@ -73,6 +80,7 @@ std::array<std::byte, 43> leaf_body() {
     return body;
 }
 
+/// Checks branch fences must fit their combined exact slot and byte extents.
 void exact_cells_and_extent() {
     constexpr std::array entries{paged::CatalogNameEntry{kBinaryName, 0x0100000000000708ULL, {26, 11}}};
     const auto body = leaf_body();
@@ -157,6 +165,7 @@ void exact_cells_and_extent() {
             "branch fences must fit their combined exact slot and byte extents");
 }
 
+/// Checks that a decoded node rejects hidden aliases even across distinct incarnations.
 void corrupted_cells() {
     const auto leaf = take(paged::encode_page(paged::PageKind::catalog, kLeaf, kDatabase, leaf_body()));
     rejects(paged::CatalogNameView::open(leaf, {kLeaf.id, kLeaf.birth - 1}, kAnchor), ErrorCode::corruption,
@@ -193,6 +202,7 @@ void corrupted_cells() {
             "a decoded node rejects hidden aliases even across distinct incarnations");
 }
 
+/// Checks height-two revision copies the canonical path and exact sibling fences.
 void inherited_edges_and_descriptor() {
     constexpr paged::PageRef root{1, 12};
     constexpr paged::PageRef lower_branch{2, 12};
@@ -202,8 +212,9 @@ void inherited_edges_and_descriptor() {
                                   paged::CatalogNameChild{"Z", {21, 12}}};
     constexpr std::array grandchildren{paged::CatalogNameChild{"A", {22, 12}},
                                        paged::CatalogNameChild{"M", right_leaf}};
-    constexpr std::array leaf_entries{paged::CatalogNameEntry{"M", 5, descriptor_ref}};
-    constexpr paged::TableDescriptor descriptor{5, 1, 12, 0, StorageMode::row, {23, 12}, {}, {}, {}};
+    constexpr std::array leaf_entries{paged::CatalogNameEntry{"M", 5, descriptor_ref},
+                                      paged::CatalogNameEntry{"N", 6, {6, 12}}};
+    constexpr paged::TableDescriptor descriptor{5, 1, 12, 1, StorageMode::row, {23, 12}, {7, 12}, {}, {}};
 
     std::array pages{take(paged::encode_catalog_name_branch(root, kDatabase, 2, children)),
                      take(paged::encode_catalog_name_branch(lower_branch, kDatabase, 1, grandchildren)),
@@ -219,12 +230,49 @@ void inherited_edges_and_descriptor() {
 
     require(take(paged::lookup_catalog_table(kAnchor, root, "M", read)) == descriptor,
             "a height-two path resolves its typed descriptor");
+    constexpr paged::PageRef next_directory{101, 13};
+    constexpr std::array<paged::PageRef, 4> destinations{{{102, 13}, {103, 13}, {104, 13}, {105, 13}}};
+    constexpr paged::CatalogNameBinding expected{5, descriptor_ref};
+    const auto revised = take(
+        paged::plan_catalog_row_revision(kAnchor, root, "M", expected, next_directory, destinations, read));
+    auto next = descriptor;
+    next.revision = 13;
+    next.row_directory = next_directory;
+    auto next_children = children;
+    auto next_grandchildren = grandchildren;
+    auto next_entries = leaf_entries;
+    next_children[0].page = destinations[2];
+    next_grandchildren[1].page = destinations[3];
+    next_entries[0].descriptor = destinations[0];
+    require(revised.catalog == destinations[1] &&
+                revised.displaced ==
+                    std::vector<paged::PageRef>{descriptor_ref, root, lower_branch, right_leaf} &&
+                revised.images ==
+                    std::vector{
+                        take(paged::encode_table_descriptor(destinations[0], kDatabase, next)),
+                        take(paged::encode_catalog_name_branch(destinations[1], kDatabase, 2, next_children)),
+                        take(paged::encode_catalog_name_branch(destinations[2], kDatabase, 1,
+                                                               next_grandchildren)),
+                        take(paged::encode_catalog_name_leaf(destinations[3], kDatabase, next_entries))},
+            "height-two revision copies the canonical path and exact sibling fences");
+    rejects(paged::plan_catalog_row_revision(kAnchor, root, "M", {5, {25, 12}}, next_directory, destinations,
+                                             read),
+            ErrorCode::conflict, "stale descriptor binding cannot be replaced");
+    rejects(paged::plan_catalog_row_revision(kAnchor, root, "M", expected, next_directory,
+                                             std::span(destinations).first<3>(), read),
+            ErrorCode::limit, "catalog path length is admitted against the checked height");
+    rejects(paged::plan_catalog_row_revision(kAnchor, root, "M", expected, destinations.back(), destinations,
+                                             read),
+            ErrorCode::invalid_argument, "catalog and row images cannot share a destination");
 
     const auto good_leaf = pages[2];
     constexpr std::array crosses_upper{leaf_entries.front(), paged::CatalogNameEntry{"Z", 6, {6, 12}}};
     pages[2] = take(paged::encode_catalog_name_leaf(right_leaf, kDatabase, crosses_upper));
     rejects(paged::lookup_catalog_table(kAnchor, root, "M", read), ErrorCode::corruption,
             "the final child inherits its ancestor's exclusive upper fence");
+    rejects(
+        paged::plan_catalog_row_revision(kAnchor, root, "M", expected, next_directory, destinations, read),
+        ErrorCode::corruption, "catalog revision checks the same inherited fence");
     constexpr std::array wrong_lower{paged::CatalogNameEntry{"N", 5, descriptor_ref}};
     pages[2] = take(paged::encode_catalog_name_leaf(right_leaf, kDatabase, wrong_lower));
     rejects(paged::lookup_catalog_table(kAnchor, root, "M", read), ErrorCode::corruption,
@@ -257,6 +305,11 @@ void inherited_edges_and_descriptor() {
     require(!failed && failed.error().code == ErrorCode::io &&
                 failed.error().message == "injected catalog read failure",
             "lookup preserves reader errors");
+    const auto revision_failed = paged::plan_catalog_row_revision(kAnchor, root, "M", expected,
+                                                                  next_directory, destinations, failed_read);
+    require(!revision_failed && revision_failed.error().code == failed.error().code &&
+                revision_failed.error().message == failed.error().message,
+            "revision propagates the same checked reader failure");
     rejects(paged::lookup_catalog_table(kAnchor, root, "", failed_read), ErrorCode::invalid_argument,
             "empty canonical names reject before I/O");
     rejects(paged::lookup_catalog_table(kAnchor, {1, 13}, "M", failed_read), ErrorCode::invalid_argument,
@@ -266,6 +319,7 @@ void inherited_edges_and_descriptor() {
 struct Scratch {
     std::filesystem::path directory;
 
+    /// Reserves a private directory for this fixture.
     Scratch() {
         const char* configured = std::getenv("GLIFISTORE_TEST_DIRECTORY");
         const auto parent =
@@ -274,12 +328,14 @@ struct Scratch {
         directory = take(glifistore::platform::create_private_scratch(parent));
     }
 
+    /// Removes the private fixture directory after its handles are released.
     ~Scratch() {
         std::error_code ignored;
         std::filesystem::remove_all(directory, ignored);
     }
 };
 
+/// Checks staged reader reaches only catalog path pages and descriptor in its own generation.
 void staged_and_reopened_owner() {
     constexpr paged::Anchor target{1, 8, kDatabase, {8, 1}};
     constexpr paged::PageRef name_root{7, 1};
@@ -350,6 +406,7 @@ void staged_and_reopened_owner() {
             "reopened file resolves the same exact bindings as the staged candidate");
 }
 
+/// Checks staged lookup finds both typed names through ordered schema-backed fences.
 void schema_backed_names() {
     std::string first(paged::kSchemaChunkBytes + 37, 'c');
     first[3] = '\0';
@@ -361,11 +418,11 @@ void schema_backed_names() {
     constexpr std::size_t kPageBudget = 80;
     constexpr std::size_t kDefinitionBudget = paged::kMaxCatalogNameBytes + 128;
     constexpr std::uint64_t kGeneration = 1;
+    const std::array columns{glifistore::Column{"value", glifistore::SqlType::bigint}};
     std::vector<paged::PageImage> pages;
     pages.reserve(kPageBudget);
     const auto next = [&] { return paged::PageRef{pages.size() + 1, kGeneration}; };
     const auto append_schema = [&](std::string_view name, paged::SchemaOwner owner) {
-        const std::array columns{glifistore::Column{"value", glifistore::SqlType::bigint}};
         const auto definition = take(paged::encode_schema_definition(name, columns, kDefinitionBudget));
         const auto root = next();
         const auto input = std::span{definition};
@@ -385,8 +442,25 @@ void schema_backed_names() {
 
     const auto append_table = [&](std::string_view name, paged::SchemaOwner owner) {
         const auto schema = append_schema(name, owner);
-        const paged::TableDescriptor descriptor{
-            owner.table_id, owner.schema_version, kGeneration, 0, StorageMode::row, schema, {}, {}, {}};
+        const auto row = next();
+        const std::array values{glifistore::Value{std::int64_t{13}}};
+        const auto encoded = take(paged::encode_row_values(values, columns, row, {}, std::nullopt, 1024));
+        const std::array records{paged::RowRecordImage{1, kGeneration, encoded.record}};
+        pages.push_back(
+            take(paged::encode_row_page(row, kDatabase, owner.table_id, owner.schema_version, records)));
+        const auto directory = next();
+        const std::array entries{paged::RowDirectoryEntry{1, kGeneration, paged::RowRecordLocation{row, 1}}};
+        pages.push_back(
+            take(paged::encode_row_directory_leaf(directory, kDatabase, owner.table_id, entries)));
+        const paged::TableDescriptor descriptor{owner.table_id,
+                                                owner.schema_version,
+                                                kGeneration,
+                                                1,
+                                                StorageMode::row,
+                                                schema,
+                                                directory,
+                                                {},
+                                                {}};
         const auto ref = next();
         pages.push_back(take(paged::encode_table_descriptor(ref, kDatabase, descriptor)));
         const auto witness = paged::CatalogNameOverflow{schema, owner.table_id, owner.schema_version};
@@ -522,10 +596,41 @@ void schema_backed_names() {
                 take(paged::lookup_catalog_table(live_anchor, live_roots.catalog, largest, reopened)) ==
                     exact_largest,
             "schema-backed exact names agree through the candidate and reopened file");
+
+    const std::array<paged::PageRef, 2> row_destinations{{{root_set.id + 1, 2}, {root_set.id + 2, 2}}};
+    const std::array<paged::PageRef, 3> name_destinations{
+        {{root_set.id + 3, 2}, {root_set.id + 4, 2}, {root_set.id + 5, 2}}};
+    const std::array replacement{glifistore::Value{std::int64_t{29}}};
+    const auto encoded = take(
+        paged::encode_row_values(replacement, columns, row_destinations.front(), {}, std::nullopt, 1024));
+    auto row = take(paged::plan_row_update(live_anchor, exact_largest->row_directory, 8, 3, 1, 1,
+                                           encoded.record, row_destinations, reopened));
+    auto revised =
+        take(paged::plan_catalog_row_revision(live_anchor, live_roots.catalog, largest, {8, descriptor_ref},
+                                              row.directory_root, name_destinations, reopened));
+    const paged::PageRef target_root{root_set.id + 6, 2};
+    const paged::Anchor target{2, target_root.id, kDatabase, target_root};
+    for (auto& image : revised.images) {
+        row.images.push_back(std::move(image));
+    }
+    row.images.push_back(take(paged::encode_root_set(target, {2, target_root.id, revised.catalog})));
+    success(file->commit(target, row.images));
+    file.reset();
+    file = take(paged::File::open(path));
+    auto revised_table = *exact_largest;
+    revised_table.revision = 2;
+    revised_table.row_directory = row.directory_root;
+    require(take(file->anchor()) == target &&
+                take(paged::lookup_catalog_table(target, revised.catalog, first, reopened)) == exact_first &&
+                take(paged::lookup_catalog_table(target, revised.catalog, largest, reopened)) ==
+                    revised_table &&
+                take(paged::lookup_catalog_table(live_anchor, root, largest, reopened)) == exact_largest,
+            "the maximum-name path and old descriptor survive the atomic composed revision");
 }
 
 } // namespace
 
+/// Runs exact name routing, path copying and durable reopen cases.
 int main() {
     try {
         exact_cells_and_extent();

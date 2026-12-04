@@ -25,15 +25,18 @@ static_assert(kMaxSchemaDefinitionBytes ==
               kDefinitionPrefixBytes + kMaxSchemaNameBytes +
                   std::uint64_t{kMaxSchemaColumns} * (kColumnPrefixBytes + kMaxSchemaNameBytes));
 
+/// Decode a little-endian field within the admitted definition or chunk.
 template <core::UnsignedInteger T> T get(std::span<const std::byte> bytes, std::size_t offset) noexcept {
     return core::read_le<T>(bytes.subspan(offset).first<sizeof(T)>());
 }
 
+/// Write the fixed-width field into a checked output span.
 template <core::UnsignedInteger T>
 void put(std::span<std::byte> bytes, std::size_t offset, T value) noexcept {
     core::write_le<T>(bytes.subspan(offset).first<sizeof(T)>(), value);
 }
 
+/// Map each admitted SQL type to a stable persisted type tag.
 std::optional<std::uint8_t> type_tag(SqlType type) noexcept {
     switch (type) {
     case SqlType::bigint:
@@ -64,6 +67,7 @@ std::optional<std::uint8_t> type_tag(SqlType type) noexcept {
     return std::nullopt;
 }
 
+/// Decode a supported wire tag before interpreting its attributes.
 std::optional<SqlType> decode_type(std::uint8_t tag) noexcept {
     switch (tag) {
     case 1:
@@ -95,11 +99,13 @@ std::optional<SqlType> decode_type(std::uint8_t tag) noexcept {
     }
 }
 
+/// Require qualified page, database and table schema identities.
 bool valid_owner(PageRef page, Identity identity, SchemaOwner owner) noexcept {
     return page.id > 0 && page.id <= kMaxPageId && page.birth > 0 && identity != Identity{} &&
            owner.table_id > 0 && owner.schema_version > 0;
 }
 
+/// Check the chunk's exact length and continuation against its logical extent.
 bool valid_extent(PageRef ref, std::uint64_t total, std::uint64_t offset, PageRef next,
                   std::size_t bytes) noexcept {
     if (total < kMinDefinitionBytes || total > kMaxSchemaDefinitionBytes || offset >= total ||
@@ -117,6 +123,7 @@ bool valid_extent(PageRef ref, std::uint64_t total, std::uint64_t offset, PageRe
            next.birth <= ref.birth;
 }
 
+/// Validate modifiers and primary-key nullability before admitting a column.
 bool valid_constraints(const Column& column, bool seen_primary_key) noexcept {
     return detail::valid_column_attribute(column) &&
            (!column.primary_key || (!column.nullable && !seen_primary_key));
@@ -124,9 +131,11 @@ bool valid_constraints(const Column& column, bool seen_primary_key) noexcept {
 
 class DefinitionInput {
   public:
+    /// Borrow the exact-read callback to consume an admitted definition extent.
     DefinitionInput(std::uint64_t extent, void* context, schema_detail::ByteReader* reader) noexcept
         : remaining_(extent), context_(context), reader_(reader) {}
 
+    /// Read one bounded fragment and advance the remaining definition count.
     [[nodiscard]] Result<void> read(std::span<std::byte> bytes) {
         if (bytes.size() > remaining_) {
             return std::unexpected(Error{ErrorCode::corruption, "truncated paged schema definition"});
@@ -138,6 +147,7 @@ class DefinitionInput {
         return {};
     }
 
+    /// Return the unread definition extent without making another read.
     [[nodiscard]] std::uint64_t remaining() const noexcept {
         return remaining_;
     }
@@ -148,6 +158,7 @@ class DefinitionInput {
     schema_detail::ByteReader* reader_;
 };
 
+/// Admit the length and copy exactly one nonempty identifier.
 [[nodiscard]] Result<std::string> read_name(DefinitionInput& input, std::uint32_t bytes) {
     if (bytes == 0 || bytes > kMaxSchemaNameBytes || bytes > input.remaining()) {
         return std::unexpected(Error{ErrorCode::corruption, "invalid paged schema name length"});
@@ -161,6 +172,7 @@ class DefinitionInput {
 
 } // namespace
 
+/// Validate column metadata and key constraints before writing the owning schema bytes.
 [[nodiscard]] Result<std::vector<std::byte>> encode_schema_definition(std::string_view table,
                                                                       std::span<const Column> columns,
                                                                       std::size_t byte_budget) try {
@@ -214,6 +226,7 @@ class DefinitionInput {
     return std::unexpected(Error{ErrorCode::limit, "cannot allocate paged schema definition"});
 }
 
+/// Encode an admitted definition fragment with its logical offset and continuation.
 [[nodiscard]] Result<PageImage> encode_schema_chunk(PageRef ref, Identity identity, SchemaOwner owner,
                                                     std::uint64_t total, std::uint64_t offset, PageRef next,
                                                     std::span<const std::byte> bytes) {
@@ -241,6 +254,7 @@ class DefinitionInput {
     return encode_page(PageKind::catalog, ref, identity, output.first(kChunkPrefixBytes + bytes.size()));
 }
 
+/// Check chunk owner, geometry and continuation before lending the fragment.
 [[nodiscard]] Result<SchemaChunkView> decode_schema_chunk(std::span<const std::byte> page, PageRef ref,
                                                           Identity identity, SchemaOwner owner) {
     if (!valid_owner(ref, identity, owner)) {
@@ -268,6 +282,7 @@ class DefinitionInput {
     return chunk;
 }
 
+/// Read the bounded definition in order and validate all columns and trailing bytes.
 [[nodiscard]] Result<SchemaDefinition> schema_detail::decode_definition(std::uint64_t total, void* context,
                                                                         ByteReader* read_bytes) try {
     if (total < kMinDefinitionBytes || total > kMaxSchemaDefinitionBytes) {

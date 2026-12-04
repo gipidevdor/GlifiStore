@@ -10,6 +10,7 @@ if(NOT CMAKE_CXX_COMPILER_LOADED)
     message(FATAL_ERROR "GlifiStore requires an enabled C++23 compiler")
 endif()
 include(CheckCXXSourceCompiles)
+# Compiles against the consumer SDK to require an unambiguous native macOS target.
 function(glifistore_verify_installed_target)
     set(CMAKE_TRY_COMPILE_TARGET_TYPE STATIC_LIBRARY)
     set(CMAKE_REQUIRED_QUIET TRUE)

@@ -24,6 +24,7 @@ message(STATUS
     "GlifiStore target: ${GLIFISTORE_TARGET_OS}; architecture(s): ${platform_architectures}; VFS: ${GLIFISTORE_TARGET_BACKEND}; ${platform_priority}")
 
 include(CheckCXXSourceCompiles)
+# Checks that the configured platform matches the real compiler and SDK target.
 function(glifistore_verify_platform)
     set(CMAKE_TRY_COMPILE_TARGET_TYPE STATIC_LIBRARY)
     set(CMAKE_REQUIRED_INCLUDES "${PROJECT_SOURCE_DIR}/src")

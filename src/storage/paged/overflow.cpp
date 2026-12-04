@@ -17,25 +17,30 @@ constexpr std::size_t kRefBytes = 16;
 static_assert(kOverflowChunkBytes == kPagePayloadBytes - kBodyPrefixBytes);
 static_assert(kMaxOverflowChunks == (kPagePayloadBytes - kBodyPrefixBytes) / kRefBytes);
 
+/// Read an overflow field at an already checked wire offset.
 template <core::UnsignedInteger T> T get(std::span<const std::byte> bytes, std::size_t offset) noexcept {
     return core::read_le<T>(bytes.subspan(offset).first<sizeof(T)>());
 }
 
+/// Write an overflow field in canonical little-endian order.
 template <core::UnsignedInteger T>
 void put(std::span<std::byte> bytes, std::size_t offset, T value) noexcept {
     core::write_le<T>(bytes.subspan(offset).first<sizeof(T)>(), value);
 }
 
+/// Require a qualified page and nonempty value bound to a table and row.
 bool valid_owner(PageRef ref, Identity identity, OverflowOwner owner) noexcept {
     return ref.id > 0 && ref.id <= kMaxPageId && ref.birth > 0 && identity != Identity{} && owner.table > 0 &&
            owner.row > 0 && owner.logical_bytes > 0;
 }
 
+/// Round the admitted nonempty logical value up to whole chunks.
 std::size_t chunk_count(OverflowOwner owner) noexcept {
     // The caller has admitted an extent that fits this leaf profile.
     return static_cast<std::size_t>((owner.logical_bytes - 1) / kOverflowChunkBytes + 1);
 }
 
+/// Return the full chunk size or the exact final remainder for an admitted ordinal.
 std::size_t chunk_size(OverflowOwner owner, std::uint32_t ordinal) noexcept {
     if (ordinal >= chunk_count(owner)) {
         return 0;
@@ -44,11 +49,13 @@ std::size_t chunk_size(OverflowOwner owner, std::uint32_t ordinal) noexcept {
     return static_cast<std::size_t>(std::min<std::uint64_t>(kOverflowChunkBytes, remaining));
 }
 
+/// Read the qualified chunk reference at its fixed directory position.
 PageRef get_ref(std::span<const std::byte> body, std::size_t ordinal) noexcept {
     const auto offset = kBodyPrefixBytes + ordinal * kRefBytes;
     return {get<std::uint64_t>(body, offset), get<std::uint64_t>(body, offset + 8)};
 }
 
+/// Reject out-of-epoch references and sort their IDs to detect aliases.
 template <typename Accessor>
     requires std::is_nothrow_invocable_r_v<PageRef, Accessor&, std::size_t>
 bool checked_references(PageRef index, std::size_t count, Accessor&& reference) noexcept {
@@ -66,6 +73,7 @@ bool checked_references(PageRef index, std::size_t count, Accessor&& reference) 
     return std::ranges::adjacent_find(used) == used.end();
 }
 
+/// Write the common version, ordinal or count, and complete owner tuple.
 void put_prefix(std::span<std::byte> body, OverflowOwner owner, std::uint32_t count_or_ordinal) noexcept {
     put(body, 0, std::uint16_t{1});
     put(body, 4, count_or_ordinal);
@@ -75,6 +83,7 @@ void put_prefix(std::span<std::byte> body, OverflowOwner owner, std::uint32_t co
     put(body, 32, owner.logical_bytes);
 }
 
+/// Check the page envelope and bound the payload to the expected value coordinates.
 [[nodiscard]] Result<std::span<const std::byte>> checked_body(std::span<const std::byte> page, PageRef ref,
                                                               Identity identity, OverflowOwner owner,
                                                               PageKind kind) {
@@ -99,6 +108,7 @@ void put_prefix(std::span<std::byte> body, OverflowOwner owner, std::uint32_t co
 
 } // namespace
 
+/// Encode the complete checked chunk directory for the given logical value.
 [[nodiscard]] Result<PageImage> encode_overflow_index(PageRef ref, Identity identity, OverflowOwner owner,
                                                       std::span<const PageRef> chunks) {
     if (!valid_owner(ref, identity, owner)) {
@@ -124,6 +134,7 @@ void put_prefix(std::span<std::byte> body, OverflowOwner owner, std::uint32_t co
     return encode_page(PageKind::overflow_index, ref, identity, body.first(offset));
 }
 
+/// Verify ordinal and exact chunk extent before encoding the owned fragment.
 [[nodiscard]] Result<PageImage> encode_overflow_chunk(PageRef ref, Identity identity, OverflowOwner owner,
                                                       std::uint32_t ordinal,
                                                       std::span<const std::byte> bytes) {
@@ -146,6 +157,7 @@ void put_prefix(std::span<std::byte> body, OverflowOwner owner, std::uint32_t co
     return encode_page(PageKind::overflow_chunk, ref, identity, body.first(kBodyPrefixBytes + bytes.size()));
 }
 
+/// Check owner, count, geometry and unique child references before exposing an index.
 [[nodiscard]] Result<OverflowIndexView> OverflowIndexView::open(std::span<const std::byte> page, PageRef ref,
                                                                 Identity identity, OverflowOwner owner) {
     if (!valid_owner(ref, identity, owner) || owner.logical_bytes > kMaxOverflowBytes) {
@@ -165,6 +177,7 @@ void put_prefix(std::span<std::byte> body, OverflowOwner owner, std::uint32_t co
     return OverflowIndexView{*body, owner, identity, count};
 }
 
+/// Return the qualified chunk location only for an admitted ordinal.
 std::optional<PageRef> OverflowIndexView::chunk(std::size_t ordinal) const noexcept {
     if (ordinal >= count_) {
         return std::nullopt;
@@ -172,6 +185,7 @@ std::optional<PageRef> OverflowIndexView::chunk(std::size_t ordinal) const noexc
     return get_ref(body_, ordinal);
 }
 
+/// Verify page ownership and exact ordinal geometry before borrowing the fragment.
 [[nodiscard]] Result<std::span<const std::byte>> decode_overflow_chunk(std::span<const std::byte> page,
                                                                        PageRef ref, Identity identity,
                                                                        OverflowOwner owner,

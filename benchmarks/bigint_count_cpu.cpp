@@ -23,10 +23,12 @@ static_assert(kMaxMetalBigintCountRows <= std::numeric_limits<std::uint32_t>::ma
 static_assert(kMaxMetalBigintCountRows <=
               std::numeric_limits<std::size_t>::max() / ((kMaxIndexLevels + 1) * sizeof(std::int64_t)));
 
+/// Rounds the row count up to its number of validity words.
 std::size_t bitmap_words(std::size_t rows) noexcept {
     return (rows + kWordBits - 1) / kWordBits;
 }
 
+/// Checks row caps, matched column lengths and optional bitmap extents.
 [[nodiscard]] Result<void> check_column_extents(ColumnVector<const std::int64_t> left,
                                                 ColumnVector<const std::int64_t> right) {
     const auto rows = left.values.size();
@@ -41,6 +43,7 @@ std::size_t bitmap_words(std::size_t rows) noexcept {
     return {};
 }
 
+/// Intersects validity words and masks the unused bits in the last word.
 std::uint64_t joint_validity(ColumnVector<const std::int64_t> left, ColumnVector<const std::int64_t> right,
                              std::size_t word) noexcept {
     const auto left_word = left.validity.empty() ? kAllValid : left.validity[word];
@@ -49,6 +52,7 @@ std::uint64_t joint_validity(ColumnVector<const std::int64_t> left, ColumnVector
     return (left_word & right_word) & (kAllValid >> (kWordBits - used_bits));
 }
 
+/// Checks the threshold cap and the matching result extent.
 [[nodiscard]] Result<void> check_result_extent(std::size_t requested, std::size_t supplied) {
     if (requested > kMaxMetalBigintCountThresholds) {
         return std::unexpected(Error{ErrorCode::limit, "BIGINT count threshold limit exceeded"});
@@ -59,12 +63,14 @@ std::uint64_t joint_validity(ColumnVector<const std::int64_t> left, ColumnVector
     return {};
 }
 
+/// Combines strict signed comparisons into a count contribution.
 std::uint32_t matches(std::int64_t left, std::int64_t right, BigintCountThreshold threshold) noexcept {
     const auto left_matches = static_cast<std::uint32_t>(left > threshold.left_min);
     const auto right_matches = static_cast<std::uint32_t>(right > threshold.right_min);
     return left_matches & right_matches;
 }
 
+/// Accumulates each threshold's count over adjacent dense column pairs.
 void count_dense(std::span<const std::int64_t> left, std::span<const std::int64_t> right,
                  std::span<const BigintCountThreshold> thresholds, std::span<std::uint32_t> counts) noexcept {
     for (std::size_t query = 0; query < thresholds.size(); ++query) {
@@ -79,6 +85,7 @@ void count_dense(std::span<const std::int64_t> left, std::span<const std::int64_
 
 } // namespace
 
+/// Counts borrowed pairs directly, visiting only jointly valid bits when needed.
 [[nodiscard]] Result<void> count_borrowed_bigints(ColumnVector<const std::int64_t> left,
                                                   ColumnVector<const std::int64_t> right,
                                                   std::span<const BigintCountThreshold> thresholds,
@@ -109,6 +116,7 @@ void count_dense(std::span<const std::int64_t> left, std::span<const std::int64_
     return {};
 }
 
+/// Compacts jointly valid pairs into two contiguous column spans.
 [[nodiscard]] Result<BigintCountRows> BigintCountRows::prepare(ColumnVector<const std::int64_t> left,
                                                                ColumnVector<const std::int64_t> right) {
     if (auto checked = check_column_extents(left, right); !checked) {
@@ -146,6 +154,7 @@ void count_dense(std::span<const std::int64_t> left, std::span<const std::int64_
     }
 }
 
+/// Runs the dense counting kernel on the compact owned pairs.
 [[nodiscard]] Result<void> BigintCountRows::count(std::span<const BigintCountThreshold> thresholds,
                                                   std::span<std::uint32_t> counts) const {
     if (const auto checked = check_result_extent(thresholds.size(), counts.size()); !checked) {
@@ -156,14 +165,17 @@ void count_dense(std::span<const std::int64_t> left, std::span<const std::int64_
     return {};
 }
 
+/// Reports the number of packed pairs across the two columns.
 std::size_t BigintCountRows::size() const noexcept {
     return values_.size() / 2;
 }
 
+/// Reports the bytes occupied by the packed values.
 std::size_t BigintCountRows::storage_bytes() const noexcept {
     return values_.size() * sizeof(std::int64_t);
 }
 
+/// Builds sorted left keys and successive merge levels for the right keys.
 [[nodiscard]] Result<IndexedBigintCounts> IndexedBigintCounts::prepare(const BigintCountRows& points) {
     const auto rows = points.size();
     try {
@@ -210,6 +222,7 @@ std::size_t BigintCountRows::storage_bytes() const noexcept {
     }
 }
 
+/// Searches the left suffix and counts right-key matches in aligned sorted blocks.
 [[nodiscard]] Result<void> IndexedBigintCounts::count(std::span<const BigintCountThreshold> thresholds,
                                                       std::span<std::uint32_t> counts) const {
     if (const auto checked = check_result_extent(thresholds.size(), counts.size()); !checked) {
@@ -241,6 +254,7 @@ std::size_t BigintCountRows::storage_bytes() const noexcept {
     return {};
 }
 
+/// Reports the bytes occupied by keys and sorted right-key levels.
 std::size_t IndexedBigintCounts::storage_bytes() const noexcept {
     return (sorted_left_.size() + right_levels_.size()) * sizeof(std::int64_t);
 }

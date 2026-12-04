@@ -34,6 +34,7 @@ constexpr std::string_view kUsage = "usage: glifistore [database.gsdb]\n"
 
 enum class Command { sql, begin, commit, rollback, consolidate, help };
 
+/// Classifies recognized dot commands and defaults to SQL.
 Command command_for(std::string_view line) {
     if (line == ".begin") {
         return Command::begin;
@@ -53,6 +54,7 @@ Command command_for(std::string_view line) {
     return Command::sql;
 }
 
+/// Reads one bounded line, drains oversized input and normalizes a terminal carriage return.
 [[nodiscard]] Result<std::optional<std::string_view>> read_line(std::string& buffer) {
     auto& input = std::cin;
     input.getline(buffer.data(), static_cast<std::streamsize>(buffer.size()));
@@ -82,6 +84,7 @@ Command command_for(std::string_view line) {
     return line;
 }
 
+/// Formats each scalar by type, using enough digits to round-trip DOUBLE.
 void print(const glifistore::Value& value) {
     std::visit(
         [](const auto& item) {
@@ -113,6 +116,7 @@ void print(const glifistore::Value& value) {
         value);
 }
 
+/// Prints the checked diagnostic with optional source offset and indeterminate outcome context.
 void report(const Error& error, bool include_offset = false) {
     if (error.code == ErrorCode::indeterminate) {
         std::cerr << "Indeterminate outcome. Close and reopen the database. ";
@@ -124,6 +128,7 @@ void report(const Error& error, bool include_offset = false) {
     std::cerr << '\n';
 }
 
+/// Flushes buffered result output and converts stream failures into I/O errors.
 [[nodiscard]] Result<void> flush_output() {
     if (!std::cout.flush() || std::ferror(stdout)) {
         return std::unexpected(Error{ErrorCode::io, "could not write standard output"});
@@ -131,6 +136,7 @@ void report(const Error& error, bool include_offset = false) {
     return {};
 }
 
+/// Routes a session command or SQL statement through the current transaction owner.
 [[nodiscard]] Result<void> dispatch(Command command, std::string_view line, const Database& database,
                                     std::optional<Transaction>& transaction) {
     switch (command) {
@@ -187,6 +193,7 @@ void report(const Error& error, bool include_offset = false) {
     return {};
 }
 
+/// Runs the bounded line loop and rolls back an unfinished transaction on exit.
 int run_session(const Database& database) {
     std::string buffer(kMaxLineBytes + 2, '\0');
     std::optional<Transaction> transaction;
@@ -232,6 +239,7 @@ int run_session(const Database& database) {
 
 } // namespace
 
+/// Opens the requested database, runs the CLI session and maps failures to exit status.
 int main(int argc, char** argv) {
     if (argc > 2) {
         std::cerr << kUsage;

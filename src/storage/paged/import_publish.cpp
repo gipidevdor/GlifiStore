@@ -17,20 +17,24 @@ namespace {
 
 using vfs::detail::NativeFile;
 
+/// Require a filename and reject embedded native NUL bytes.
 bool valid_name(const std::filesystem::path& path) {
     return path.has_filename() && path.native().find(std::filesystem::path::value_type{}) ==
                                       std::filesystem::path::string_type::npos;
 }
 
+/// Resolve paths without a parent component relative to the working directory.
 std::filesystem::path parent(const std::filesystem::path& path) {
     return path.has_parent_path() ? path.parent_path() : std::filesystem::path{"."};
 }
 
+/// Append the sidecar suffix to the staged main-file name.
 std::filesystem::path wal_name(std::filesystem::path main) {
     main += ".wal";
     return main;
 }
 
+/// Require a private staging directory directly beneath the destination directory.
 bool private_stage_directory(const std::filesystem::path& staged_main,
                              const std::filesystem::path& destination) {
     const auto stage_parent = std::filesystem::canonical(parent(staged_main));
@@ -43,6 +47,7 @@ bool private_stage_directory(const std::filesystem::path& staged_main,
            std::filesystem::equivalent(stage_parent.parent_path(), destination_parent);
 }
 
+/// Inspect the entry without following symbolic links and preserve absence as a result.
 [[nodiscard]] Result<std::filesystem::file_status> entry_status(const std::filesystem::path& path) {
     std::error_code failure;
     const auto status = std::filesystem::symlink_status(path, failure);
@@ -52,6 +57,7 @@ bool private_stage_directory(const std::filesystem::path& staged_main,
     return status;
 }
 
+/// Lock an existing regular staged file and reject aliased names.
 [[nodiscard]] Result<bool> open_private_stage_file(const std::filesystem::path& path, NativeFile& file) {
     auto status = entry_status(path);
     if (!status) {
@@ -79,6 +85,7 @@ bool private_stage_directory(const std::filesystem::path& staged_main,
     return true;
 }
 
+/// Match the physical size and both root slots against the verified anchor.
 [[nodiscard]] Result<void> check_stage_extent_and_anchors(const NativeFile& main, const Anchor& expected) {
     auto target_extent = main_extent(expected.high_water);
     if (!target_extent) {
@@ -111,6 +118,7 @@ bool private_stage_directory(const std::filesystem::path& staged_main,
 
 } // namespace
 
+/// Reverify staged ownership, synchronize files, then install the destination without replacement.
 [[nodiscard]] Result<void> publish_verified_import_stage(const std::filesystem::path& staged_main,
                                                          const std::filesystem::path& destination,
                                                          const Anchor& verified_anchor) {

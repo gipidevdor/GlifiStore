@@ -14,6 +14,7 @@
 
 namespace glifistore::platform {
 
+/// Skip full whitespace vectors and resolve the first nonspace lane or scalar tail.
 std::size_t sql_ascii_space_prefix(std::string_view input) noexcept {
     std::size_t offset = 0;
 #if defined(__APPLE__) && defined(__aarch64__) && defined(__ARM_NEON) && defined(__AARCH64EL__)

@@ -49,6 +49,7 @@ struct BigintColumnBounds {
     bool has_null = false;
     bool has_value = false;
 
+    /// Updates extrema, modular sum and NULL presence from one cell.
     void include(const Value& value) noexcept {
         if (const auto* integer = std::get_if<std::int64_t>(&value)) {
             minimum = has_value ? std::min(minimum, *integer) : *integer;
@@ -60,6 +61,7 @@ struct BigintColumnBounds {
         }
     }
 
+    /// Combines extrema, modular sums and NULL presence from two ranges.
     void merge(const BigintColumnBounds& other) noexcept {
         if (other.has_value) {
             minimum = has_value ? std::min(minimum, other.minimum) : other.minimum;
@@ -78,6 +80,7 @@ struct ColumnSegment {
     // Strict signed order of the validated BIGINT primary column in this segment.
     std::optional<std::size_t> ordered_bigint_primary;
 
+    /// Allocates bound slots for eligible segments with BIGINT columns.
     void prepare_bounds(std::span<const Column> schema) {
         constexpr std::size_t kMinimumRows = 256;
         if (row_count >= kMinimumRows && std::ranges::any_of(schema, [](const Column& column) {
@@ -87,6 +90,7 @@ struct ColumnSegment {
         }
     }
 
+    /// Returns a mutable bound slot for a BIGINT column during segment construction.
     [[nodiscard]] BigintColumnBounds* build_bounds(std::size_t column, SqlType type) noexcept {
         return !bigint_bounds.empty() && type == SqlType::bigint ? &bigint_bounds[column] : nullptr;
     }

@@ -35,12 +35,14 @@ constexpr paged::TableDescriptor kTable{0x0102030405060708ULL,
                                         {135, 20},
                                         {136, 25}};
 
+/// Raises the test diagnostic when the checked invariant fails.
 void require(bool condition, std::string_view message) {
     if (!condition) {
         throw std::runtime_error(std::string(message));
     }
 }
 
+/// Unwraps a successful result and preserves the engine diagnostic on failure.
 template <typename T> T take(Result<T> result) {
     if (!result) {
         throw std::runtime_error(result.error().message);
@@ -48,10 +50,12 @@ template <typename T> T take(Result<T> result) {
     return std::move(*result);
 }
 
+/// Requires the checked error code so a different failure does not satisfy the witness.
 template <typename T> void rejects(const Result<T>& result, ErrorCode code, std::string_view message) {
     require(!result && result.error().code == code, message);
 }
 
+/// Writes a fixed-width field into the independent wire fixture.
 template <typename T> void put(std::span<std::byte> bytes, std::size_t offset, T value) {
     static_assert(std::is_unsigned_v<T>);
     for (std::size_t index = 0; index < sizeof(T); ++index) {
@@ -60,6 +64,7 @@ template <typename T> void put(std::span<std::byte> bytes, std::size_t offset, T
     }
 }
 
+/// Builds the exact descriptor body from independent little-endian fields.
 std::array<std::byte, 104> oracle(std::byte tag) {
     std::array<std::byte, 104> bytes{};
     const std::string_view magic = "GVT3";
@@ -81,6 +86,7 @@ std::array<std::byte, 104> oracle(std::byte tag) {
     return bytes;
 }
 
+/// Checks every requested storage intent round trips.
 void table_round_trip() {
     const std::array layouts{std::pair{StorageMode::row, std::byte{1}},
                              std::pair{StorageMode::column, std::byte{2}},
@@ -117,6 +123,7 @@ void table_round_trip() {
             "reclaiming all rows preserves the full high-water value");
 }
 
+/// Checks that a valid page for another table cannot satisfy a binding.
 void rejected_fields() {
     auto table = kTable;
     table.schema = {};
@@ -180,6 +187,7 @@ void rejected_fields() {
             ErrorCode::corruption, "body extent is exact");
 }
 
+/// Checks that an issuance plan requires a positive count.
 void row_id_issuance() {
     const auto first = take(paged::plan_row_ids(0, 3));
     require(first == paged::RowIdRange{1, 3} &&
@@ -197,6 +205,7 @@ void row_id_issuance() {
 
 } // namespace
 
+/// Runs exact descriptor encoding and link-admission cases.
 int main() {
     try {
         table_round_trip();

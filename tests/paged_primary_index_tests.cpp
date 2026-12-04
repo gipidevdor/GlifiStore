@@ -30,12 +30,14 @@ constexpr paged::PageRef kRoot{303, 9};
 constexpr paged::Identity kDatabase{67, 83};
 constexpr paged::PrimaryIndexBinding kBigint{0x0102030405060708ULL, 2, SqlType::bigint};
 
+/// Raises the test diagnostic when the checked invariant fails.
 void require(bool condition, std::string_view message) {
     if (!condition) {
         throw std::runtime_error(std::string(message));
     }
 }
 
+/// Unwraps a successful result and preserves the engine diagnostic on failure.
 template <typename T> T take(Result<T> result) {
     if (!result) {
         throw std::runtime_error(result.error().message);
@@ -43,10 +45,12 @@ template <typename T> T take(Result<T> result) {
     return std::move(*result);
 }
 
+/// Requires the checked error code so a different failure does not satisfy the witness.
 template <typename T> void rejects(const Result<T>& result, ErrorCode code, std::string_view message) {
     require(!result && result.error().code == code, message);
 }
 
+/// Writes a fixed-width field into the independent wire fixture.
 template <typename T> void put(std::span<std::byte> bytes, std::size_t offset, T value) {
     static_assert(std::is_unsigned_v<T>);
     for (std::size_t index = 0; index < sizeof(T); ++index) {
@@ -55,6 +59,7 @@ template <typename T> void put(std::span<std::byte> bytes, std::size_t offset, T
     }
 }
 
+/// Changes the supplied payload field and reseals the envelope for decoder tests.
 template <typename Edit>
 paged::PageImage edit_payload(const paged::PageImage& image, paged::PageRef ref, Edit edit) {
     const auto header = take(paged::decode_page(image));
@@ -64,6 +69,7 @@ paged::PageImage edit_payload(const paged::PageImage& image, paged::PageRef ref,
     return take(paged::encode_page(paged::PageKind::index, ref, kDatabase, body));
 }
 
+/// Checks that typed comparison is independent of little-endian byte order.
 void bigint_wire_order() {
     const Value minimum{std::numeric_limits<std::int64_t>::min()};
     const Value minus_one{std::int64_t{-1}};
@@ -116,6 +122,7 @@ void bigint_wire_order() {
             "the index comparator has one admitted type");
 }
 
+/// Checks that TEXT uses full unsigned byte ordering with prefixes, NUL and non-ASCII bytes.
 void real_text_and_boolean() {
     auto binding = kBigint;
     binding.key_type = SqlType::real;
@@ -182,6 +189,7 @@ void real_text_and_boolean() {
             "noncanonical stored BOOLEAN is corrupt");
 }
 
+/// Checks temporal page keys use stable codes, signed little-endian bytes and scalar order.
 void temporal_and_decimal_order() {
     using glifistore::Date;
     using glifistore::Decimal;
@@ -230,6 +238,7 @@ void temporal_and_decimal_order() {
             ErrorCode::corruption, "stored decimal keys require a reduced coefficient and scale");
 }
 
+/// Checks new paged key tags, bytes and signed coordinate order agree.
 void time_and_interval_key_order() {
     using namespace glifistore;
     const auto verify_key = [](SqlType type, std::byte tag, const Value& first, const Value& second,
@@ -279,6 +288,7 @@ void time_and_interval_key_order() {
                       take(TimestampWithZone::parse("1970-01-01 01:00:00+01:00")), TimestampWithZone{});
 }
 
+/// Checks four maximum TEXT fences and incarnations fill the page.
 void capacity_and_node_checks() {
     constexpr paged::PrimaryIndexBinding binding{kBigint.table_id, kBigint.schema_version, SqlType::text};
     const Value text_a{std::string(paged::kMaxInlinePrimaryKeyBytes, 'a')};
@@ -331,6 +341,7 @@ void capacity_and_node_checks() {
             "a self alias is corruption");
 }
 
+/// Checks admission and packing agree for full-width borrowed keys.
 void full_width_text() {
     constexpr paged::PrimaryIndexBinding binding{kBigint.table_id, kBigint.schema_version, SqlType::text, 7};
     constexpr paged::PrimaryIndexOverflow left_owner{17, {1000, 6}};
@@ -478,6 +489,7 @@ void full_width_text() {
             "full verification reads the decisive tail");
 }
 
+/// Checks that the reader receives the exact incarnation and preserves failure.
 void point_lookup() {
     const Value minus_nine{std::int64_t{-9}};
     const Value minus_four{std::int64_t{-4}};
@@ -559,6 +571,7 @@ void point_lookup() {
 
 } // namespace
 
+/// Runs typed primary-key comparisons, lookup and malformed page cases.
 int main() {
     try {
         bigint_wire_order();

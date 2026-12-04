@@ -24,6 +24,7 @@ struct Fixture {
     std::size_t rows;
 };
 
+/// Builds SQL fixtures for mixed syntax, typed inserts and quoted text.
 Fixture make_fixture(std::string_view name) {
     if (name == "mixed_select") {
         return {"SeLeCt CouNt(*) As ToTal FrOm ReCordS WhErE VaLue >= ? OR NoT EnaBleD "
@@ -67,6 +68,7 @@ Fixture make_fixture(std::string_view name) {
     return fixture;
 }
 
+/// Checks the parsed statement shape, literal text and exact temporal coordinates.
 bool matches_fixture(const Statement& result, const Fixture& fixture, std::string_view name) {
     if (fixture.rows == 0) {
         const auto* select = std::get_if<glifistore::sql::Select>(&result);
@@ -98,6 +100,7 @@ bool matches_fixture(const Statement& result, const Fixture& fixture, std::strin
     return true;
 }
 
+/// Verifies one warm parse, then times repeated successful parses of the same input.
 bool run(std::string_view name) {
     const auto fixture = make_fixture(name);
     const auto warm = glifistore::sql::parse(fixture.input);
@@ -122,6 +125,7 @@ bool run(std::string_view name) {
 
 } // namespace
 
+/// Selects one admitted parser fixture and reports errors.
 int main(int argc, const char* const* argv) {
     try {
         if (argc == 2) {

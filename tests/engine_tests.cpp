@@ -31,12 +31,14 @@
 
 namespace {
 
+/// Raises the test diagnostic when the checked invariant fails.
 void require(bool condition, std::string_view message) {
     if (!condition) {
         throw std::runtime_error(std::string(message));
     }
 }
 
+/// Unwraps a successful result and preserves the engine diagnostic on failure.
 template <typename T>
 T take(glifistore::Result<T> result, std::source_location location = std::source_location::current()) {
     if (!result) {
@@ -45,6 +47,7 @@ T take(glifistore::Result<T> result, std::source_location location = std::source
     return std::move(*result);
 }
 
+/// Converts an unexpected failure into a test diagnostic.
 void success(glifistore::Result<void> result) {
     if (!result) {
         throw std::runtime_error(result.error().message);
@@ -54,6 +57,7 @@ void success(glifistore::Result<void> result) {
 struct Scratch {
     std::filesystem::path directory;
 
+    /// Reserves a private directory for this fixture.
     Scratch() {
         const char* configured = std::getenv("GLIFISTORE_TEST_DIRECTORY");
         const char* home = std::getenv("HOME");
@@ -65,12 +69,14 @@ struct Scratch {
         require(std::filesystem::create_directories(directory), "create test scratch");
     }
 
+    /// Removes the private fixture directory after its handles are released.
     ~Scratch() {
         std::error_code ignored;
         std::filesystem::remove_all(directory, ignored);
     }
 };
 
+/// Checks grouped and empty aggregates, snapshot visibility, rollback and atomic rejection.
 void relational_and_transactions() {
     using namespace glifistore;
     auto database = take(Database::open(":memory:"));
@@ -140,6 +146,7 @@ void relational_and_transactions() {
     require(!database.query("SELECT SUM(n) FROM overflow"), "SUM overflow fails explicitly");
 }
 
+/// Consolidates and reopens stored rows, then checks the update and exclusive-handle lifetime.
 void persistence(const Scratch& scratch) {
     using namespace glifistore;
     const auto path = scratch.directory / "database.gsdb";
@@ -174,6 +181,7 @@ void persistence(const Scratch& scratch) {
             "committed handle is inactive and releases file owner");
 }
 
+/// Checks native SUM reports prefix overflow before a compensating value.
 void native_bigint_delta(const Scratch& scratch) {
     using namespace glifistore;
     const auto path = scratch.directory / "native-bigint-delta.gsdb";
@@ -238,6 +246,7 @@ void native_bigint_delta(const Scratch& scratch) {
             "native SUM reports prefix overflow before a compensating value");
 }
 
+/// Checks that native batch preserves schema order across a block boundary.
 void staged_native_bigint_batch(const Scratch& scratch) {
     using namespace glifistore;
     const auto path = scratch.directory / "native-bigint-batch.gsdb";
@@ -283,6 +292,7 @@ void staged_native_bigint_batch(const Scratch& scratch) {
     verify_tail(reopened);
 }
 
+/// Checks dense and ordinal-list SUM report signed prefix overflow before compensation.
 void dense_native_bigint_sum() {
     using namespace glifistore;
     auto database = take(Database::open(":memory:", DatabaseOptions{.max_workers = 1}));
@@ -352,6 +362,7 @@ void dense_native_bigint_sum() {
             "budget fallback reports an admitted prefix overflow before exhausting work");
 }
 
+/// Checks that a cached SUM charges all logical work and a fallback keeps prefix overflow precedence.
 void consolidated_bigint_sum(const Scratch& scratch) {
     using namespace glifistore;
     const auto path = scratch.directory / "consolidated-bigint-sum.gsdb";
@@ -420,6 +431,7 @@ void consolidated_bigint_sum(const Scratch& scratch) {
     verify(reopened, expected + 17);
 }
 
+/// Checks that duplicate key rejection remains atomic after publishing a paged generation.
 void durable_paged_point_queries(const Scratch& scratch) {
     using namespace glifistore;
     const auto path = scratch.directory / "paged-point-queries.gsdb";
@@ -528,6 +540,7 @@ void durable_paged_point_queries(const Scratch& scratch) {
             "an ineligible new catalog reopens with both tables and ordinary row storage");
 }
 
+/// Checks that ordinary point read resolves the physical row and projected alias.
 void ordinary_file_point_queries(const Scratch& scratch) {
     using namespace glifistore;
     const auto path = scratch.directory / "ordinary-point-queries.gsdb";
@@ -588,6 +601,7 @@ void ordinary_file_point_queries(const Scratch& scratch) {
     expect(pinned, smallest, 10);
 }
 
+/// Checks that the point index returns the full typed row across record pages.
 void multipage_catalog_point_queries(const Scratch& scratch) {
     using namespace glifistore;
     const auto path = scratch.directory / "multipage-point-queries.gsdb";
@@ -657,6 +671,7 @@ void multipage_catalog_point_queries(const Scratch& scratch) {
     check_point(reopened, 3, 94);
 }
 
+/// Checks concurrent reader stays pinned.
 void concurrent_snapshots() {
     auto database = take(glifistore::Database::open(":memory:"));
     take(database.execute("CREATE TABLE concurrent (id BIGINT PRIMARY KEY)"));
@@ -682,6 +697,7 @@ void concurrent_snapshots() {
         "published all rows");
 }
 
+/// Checks scalar and range parameter overloads.
 void parameter_contract() {
     using namespace glifistore;
     auto database = take(Database::open(":memory:"));
@@ -704,6 +720,7 @@ void parameter_contract() {
     require(take(values.rows[0].get<std::int64_t>(0)).get() == 5, "scalar and range parameter overloads");
 }
 
+/// Checks that parameter rejection preserves its code and first diagnostic.
 void rejected_parameter_contract() {
     using namespace glifistore;
 
@@ -711,6 +728,7 @@ void rejected_parameter_contract() {
         std::size_t& calls;
         bool allocation_failure;
 
+        /// Counts conversion attempts and injects the configured conversion failure.
         operator std::string_view() const {
             ++calls;
             if (allocation_failure) {
@@ -769,6 +787,7 @@ void rejected_parameter_contract() {
             "successful NULL and maximum TEXT binds survive all subsequent rejected statements");
 }
 
+/// Checks repeated syntax binds the column in the current database.
 void repeated_statement_syntax() {
     using namespace glifistore;
     auto numbers = take(Database::open(":memory:"));
@@ -802,6 +821,7 @@ void repeated_statement_syntax() {
             "cached mutation retains the SELECT-only diagnostic before binding");
 }
 
+/// Checks CASE reports the first checked failure, including skipped bindings.
 void sql_case_contract() {
     using namespace glifistore;
     auto database = take(Database::open(":memory:"));
@@ -876,6 +896,7 @@ void sql_case_contract() {
             "a rejected CASE assignment rolls back earlier rows in the statement");
 }
 
+/// Checks small LIKE results agree with the independent dynamic-programming oracle.
 void sql_character_like_contract() {
     using namespace glifistore;
     auto database = take(Database::open(":memory:"));
@@ -985,6 +1006,7 @@ void sql_character_like_contract() {
             "a bounded LIKE predicate reads a consolidated value");
 }
 
+/// Checks a bounded DISTINCT prefix stops after its first representative.
 void select_distinct_quantifier() {
     using namespace glifistore;
     auto database = take(Database::open(":memory:"));
@@ -1068,6 +1090,7 @@ void select_distinct_quantifier() {
         "a bounded DISTINCT prefix stops after its first representative");
 }
 
+/// Checks that invalid scope rejects before SELECT execution.
 void select_relation_scope(const Scratch& scratch) {
     using namespace glifistore;
     const auto path = scratch.directory / "scoped.gsdb";
@@ -1134,6 +1157,7 @@ void select_relation_scope(const Scratch& scratch) {
             "reopened source scope uses the original catalog name");
 }
 
+/// Checks that unfiltered OFFSET preserves the first retained projection failure.
 void select_result_windows() {
     using namespace glifistore;
     auto database = take(Database::open(":memory:"));
@@ -1207,6 +1231,7 @@ void select_result_windows() {
             "window binding still checks required arguments, exact arity and projection names");
 }
 
+/// Checks WHERE, projected alias ordering, second key and paging compose.
 void select_ordering(const Scratch& scratch) {
     using namespace glifistore;
     const auto path = scratch.directory / "ordering.gsdb";
@@ -1295,6 +1320,7 @@ void select_ordering(const Scratch& scratch) {
             "total key gives the same ordered page after reopen");
 }
 
+/// Checks that compact ordering matches every exact cell of the owning full sort.
 void compact_bigint_order_windows() {
     using namespace glifistore;
     auto database = take(Database::open(":memory:"));
@@ -1313,13 +1339,22 @@ void compact_bigint_order_windows() {
     }
     take(database.execute(insert, std::span<const Value>{values}));
 
-    const auto verify = [&](auto& source, std::string_view order, std::int64_t offset, std::int64_t fetch) {
-        const auto full_sql =
-            std::string{"SELECT id, score AS ranking FROM ordering_rows ORDER BY "} + std::string{order};
-        const auto full = take(source.query(full_sql));
-        const std::array<Value, 2> window{offset, fetch};
-        const auto page = take(source.query(full_sql + " OFFSET ? ROWS FETCH NEXT ? ROWS ONLY", window));
-        const auto begin = static_cast<std::size_t>(offset);
+    const auto verify = [&](auto& source, std::string_view order, std::int64_t offset, std::int64_t fetch,
+                            std::string_view predicate = {}, std::span<const Value> parameters = {}) {
+        std::string full_sql = "SELECT id, score AS ranking FROM ordering_rows";
+        if (!predicate.empty()) {
+            full_sql += " WHERE ";
+            full_sql += predicate;
+        }
+        full_sql += " ORDER BY ";
+        full_sql += order;
+        const auto full = take(source.query(full_sql, parameters));
+        std::vector<Value> window(parameters.begin(), parameters.end());
+        window.emplace_back(offset);
+        window.emplace_back(fetch);
+        const auto page = take(
+            source.query(full_sql + " OFFSET ? ROWS FETCH NEXT ? ROWS ONLY", std::span<const Value>{window}));
+        const auto begin = std::min(static_cast<std::size_t>(offset), full.rows.size());
         const auto end = std::min(full.rows.size(), begin + static_cast<std::size_t>(fetch));
         require(page.columns == full.columns && page.rows.size() == end - begin,
                 "compact ordering owns the same metadata and bounded slice");
@@ -1333,6 +1368,15 @@ void compact_bigint_order_windows() {
     verify(database, "id DESC", 0, 4);
     verify(database, "ranking", 0, 16);
     verify(database, "ranking, id", 1, 64);
+    verify(database, "ranking DESC NULLS FIRST, id DESC", 1, 16, "TRUE");
+    verify(database, "ranking, id", 1, 2, "FALSE");
+    verify(database, "ranking DESC, id", 0, 16, "NULL");
+    const std::array<Value, 1> threshold{std::int64_t{3}};
+    const std::array<Value, 1> absent{Value{}};
+    verify(database, "ranking DESC, id", 1, 16, "? <= score", threshold);
+    verify(database, "ranking DESC, id", 0, 16, "score >= ?", absent);
+    verify(database, "ranking DESC, id", 3, 16, "id = 3");
+    verify(database, "ranking DESC, id", 0, 16, "score IS NOT NULL");
 
     auto pinned = take(database.begin_transaction());
     success(database.consolidate());
@@ -1347,6 +1391,10 @@ void compact_bigint_order_windows() {
         database.query("SELECT id, 1/id FROM ordering_rows ORDER BY id DESC FETCH FIRST ROW ONLY");
     require(!error && error.error().message == "invalid BIGINT division",
             "an unreturned failing projection remains observable");
+    const auto predicate = database.query(
+        "SELECT id, score FROM ordering_rows WHERE 1/id > 0 ORDER BY score FETCH FIRST ROW ONLY");
+    require(!predicate && predicate.error().message == "invalid BIGINT division",
+            "an unsupported failing predicate remains observable");
 
     std::string wide = "SELECT id AS projected_id";
     for (std::size_t column = 0; column < 8'000; ++column) {
@@ -1356,8 +1404,46 @@ void compact_bigint_order_windows() {
         database.query(wide + " FROM ordering_rows ORDER BY projected_id FETCH FIRST ROW ONLY");
     require(!cells && cells.error().message == "query result exceeds row or cell limit",
             "candidate cell limit precedes a small ordered window");
+    const auto sparse_wide = take(database.query(
+        wide + " FROM ordering_rows WHERE id = 128 ORDER BY projected_id FETCH FIRST ROW ONLY"));
+    require(sparse_wide.rows.size() == 1 && sparse_wide.rows.front().values.size() == 8'001,
+            "a conservative compact admission decline leaves selective wide queries to ordinary execution");
+
+    take(database.execute("CREATE TABLE ordering_nullable (id BIGINT NOT NULL, score BIGINT NOT NULL, "
+                          "selector BIGINT)"));
+    std::string nullable_seed = "INSERT INTO ordering_nullable VALUES (?, ?, ?)";
+    std::vector<Value> nullable_values;
+    for (std::int64_t id = 0; id < 128; ++id) {
+        if (id > 0) {
+            nullable_seed += ", (?, ?, ?)";
+        }
+        nullable_values.emplace_back(id);
+        nullable_values.emplace_back(id % 5);
+        nullable_values.push_back(id % 2 == 0 ? Value{} : Value{id});
+        values[static_cast<std::size_t>(id * 2)] = id + 256;
+        values[static_cast<std::size_t>(id * 2 + 1)] = id + 1024;
+    }
+    take(database.execute(nullable_seed, std::span<const Value>{nullable_values}));
+    const auto nulls = take(database.query(
+        "SELECT id, score FROM ordering_nullable WHERE selector IS NULL ORDER BY score DESC, id "
+        "FETCH FIRST 2 ROWS ONLY"));
+    require(nulls.rows.size() == 2 &&
+                nulls.rows[0].values == std::vector<Value>{std::int64_t{4}, std::int64_t{4}} &&
+                nulls.rows[1].values == std::vector<Value>{std::int64_t{14}, std::int64_t{4}},
+            "a nullable BIGINT predicate can select exact matches on ordinary rows");
+    const auto nullable_order = take(database.query(
+        "SELECT id, selector FROM ordering_nullable WHERE TRUE ORDER BY selector NULLS FIRST, id DESC "
+        "FETCH FIRST 2 ROWS ONLY"));
+    require(nullable_order.rows.size() == 2 &&
+                nullable_order.rows[0].values == std::vector<Value>{std::int64_t{126}, Value{}} &&
+                nullable_order.rows[1].values == std::vector<Value>{std::int64_t{124}, Value{}},
+            "a nullable sort key retains its ordinary placement and secondary key");
+    take(database.execute(insert, std::span<const Value>{values}));
+    verify(database, "ranking DESC, id", 0, 16, "score >= 1024");
+    verify(pinned, "ranking DESC, id", 0, 16, "score >= 1024");
 }
 
+/// Checks that ordered BIGINT window keeps aliases, projected types and requested rows.
 void ordered_bigint_range_reads(const Scratch& scratch) {
     using namespace glifistore;
     constexpr auto smallest = std::numeric_limits<std::int64_t>::min();
@@ -1465,6 +1551,7 @@ void ordered_bigint_range_reads(const Scratch& scratch) {
             "a private file row order change falls back while the retained snapshot stays ordered");
 }
 
+/// Checks equivalent long TEXT keys consume the shared work budget before sorting completes.
 void select_ordering_budget() {
     using namespace glifistore;
     auto database = take(Database::open(":memory:"));
@@ -1493,6 +1580,7 @@ void select_ordering_budget() {
             "failed ordered query discards only its own scratch results");
 }
 
+/// Checks grouped TEXT key work draws from the aggregate work budget.
 void grouping_comparison_budget() {
     using namespace glifistore;
     auto database = take(Database::open(":memory:"));
@@ -1528,6 +1616,7 @@ void grouping_comparison_budget() {
             "a later grouped query sees the same base and delta after work rejection");
 }
 
+/// Checks that HAVING preserves ordered-prefix overflow on BIGINT SUM.
 void select_having_groups(const Scratch& scratch) {
     using namespace glifistore;
     constexpr std::string_view kGroupedPage =
@@ -1624,6 +1713,7 @@ void select_having_groups(const Scratch& scratch) {
             "HAVING preserves ordered-prefix overflow on BIGINT SUM");
 }
 
+/// Checks that no-match DELETE retains its write conflict observation.
 void borrowed_delete_input() {
     using namespace glifistore;
     auto database = take(Database::open(":memory:"));
@@ -1662,6 +1752,7 @@ void borrowed_delete_input() {
             "DELETE of all rows publishes an empty table");
 }
 
+/// Checks parallel SELECT sees the transaction's private delta only in that transaction.
 void parallel_select_materialization(const Scratch& scratch) {
     using namespace glifistore;
     constexpr std::int64_t base_rows = 1031;
@@ -1765,6 +1856,7 @@ void parallel_select_materialization(const Scratch& scratch) {
                 take(reopened.query("SELECT id FROM companion")));
 }
 
+/// Checks typed references borrow result-owned values after database lifetime.
 void result_value_ownership() {
     using namespace glifistore;
     QueryResult result;
@@ -1782,6 +1874,7 @@ void result_value_ownership() {
             "typed references borrow result-owned values after database lifetime");
 }
 
+/// Checks that borrowed TEXT comparison preserves NULL and full bytewise comparison.
 void borrowed_expression_operands() {
     using namespace glifistore;
     std::string label(96, 'q');
@@ -1842,6 +1935,7 @@ void borrowed_expression_operands() {
             "projected TEXT remains owned after inputs and the database are destroyed");
 }
 
+/// Checks keyed updates, simultaneous assignments and preservation of the prior row on failure.
 void memory_primary_key_updates() {
     using namespace glifistore;
     auto db = take(Database::open(":memory:"));
@@ -1953,6 +2047,7 @@ void memory_primary_key_updates() {
         "REAL equality admits both zeros and preserves exact comparison with BIGINT");
 }
 
+/// Checks that dense key resolves the final row at both signed bounds and across zero.
 void dense_memory_primary_keys() {
     using namespace glifistore;
     constexpr auto smallest = std::numeric_limits<std::int64_t>::min();
@@ -1992,6 +2087,7 @@ void dense_memory_primary_keys() {
             "a sequence spanning the signed domain requires ordered search");
 }
 
+/// Checks that a non-null decimal key count keeps point cardinality for a hit and NULL.
 void memory_primary_key_reads() {
     using namespace glifistore;
     auto db = take(Database::open(":memory:"));
@@ -2046,6 +2142,7 @@ void memory_primary_key_reads() {
             "a non-null decimal key count keeps point cardinality for a hit and NULL");
 }
 
+/// Checks that the next size-changing point write uses the rebased extent and preserves the old snapshot.
 void memory_point_extent_rebase() {
     using namespace glifistore;
     const std::string larger(8192, 'g');
@@ -2105,6 +2202,7 @@ void memory_point_extent_rebase() {
     }
 }
 
+/// Checks that contiguous COUNT reports when the remaining budget cannot cover the next projection.
 void contiguous_column_count_budget(glifistore::DatabaseOptions options) {
     using namespace glifistore;
     auto database = take(Database::open(":memory:", options));
@@ -2145,6 +2243,7 @@ void contiguous_column_count_budget(glifistore::DatabaseOptions options) {
             "contiguous COUNT reports when the remaining budget cannot cover the next projection");
 }
 
+/// Checks that parallel consolidation retains older snapshots.
 void parallel_consolidation() {
     using namespace glifistore;
     require(!Database::open(":memory:", DatabaseOptions{17}), "worker limit is explicit");
@@ -2193,6 +2292,7 @@ void parallel_consolidation() {
             "moved text retained exactly");
 }
 
+/// Checks that pruning retains delta ordinal with ordering and row window.
 void column_statistics_pruning(const Scratch& scratch) {
     using namespace glifistore;
     const auto path = scratch.directory / "column-bounds.gsdb";
@@ -2279,6 +2379,7 @@ void column_statistics_pruning(const Scratch& scratch) {
         take(Database::open(path, DatabaseOptions{.max_workers = 1, .enable_parallel_queries = true})));
 }
 
+/// Checks virtual base scan consumes the ordinary WHERE work budget.
 void pruned_where_work_budget() {
     using namespace glifistore;
     auto db = take(Database::open(":memory:"));
@@ -2307,6 +2408,7 @@ void pruned_where_work_budget() {
             "virtual base scan consumes the ordinary WHERE work budget");
 }
 
+/// Checks a filtered count over empty input still yields one zero.
 void filtered_bigint_count() {
     using namespace glifistore;
     const auto verify = [](Database& db) {
@@ -2395,6 +2497,7 @@ void filtered_bigint_count() {
     }
 }
 
+/// Checks that scalar filtered counts match exact nullable and nonnullable reference results.
 void filtered_scalar_cardinality() {
     using namespace glifistore;
     const std::string filter = " FROM states AS p WHERE p.label = ? AND p.approved IS TRUE";
@@ -2460,6 +2563,7 @@ void filtered_scalar_cardinality() {
     }
 }
 
+/// Checks that scalar COUNT(column) charges the additional column visit for every match.
 void filtered_scalar_cardinality_budget() {
     using namespace glifistore;
     // At 2,151 rows, 4,649 work units per match plus one aggregate visit equal the statement cap.
@@ -2494,6 +2598,7 @@ void filtered_scalar_cardinality_budget() {
             "scalar COUNT(column) succeeds exactly at the statement work cap");
 }
 
+/// Checks that a nullable comparison parameter matches no native BIGINT rows.
 void dense_native_bigint_filtered_count() {
     using namespace glifistore;
     for (const std::size_t participants : {1U, 2U}) {
@@ -2554,6 +2659,7 @@ void dense_native_bigint_filtered_count() {
     }
 }
 
+/// Checks counts through execute cover nullable BIGINT and TEXT across base and delta.
 void parallel_select_counts() {
     using namespace glifistore;
     constexpr DatabaseOptions defaults;
@@ -2645,6 +2751,7 @@ void parallel_select_counts() {
     contiguous_column_count_budget(budget);
 }
 
+/// Checks serial and parallel SELECT values and encounter order agree.
 void parallel_select_outputs() {
     using namespace glifistore;
     DatabaseOptions workers{.max_workers = 4};
@@ -2726,6 +2833,7 @@ void parallel_select_outputs() {
     same_result(take(serial.query(grouped)), take(std::move(other)));
 }
 
+/// Checks an ordered SELECT evaluates all matching projections before its result slice.
 void filtered_bigint_select_windows() {
     using namespace glifistore;
     auto db = take(Database::open(":memory:", DatabaseOptions{.max_workers = 1}));
@@ -2763,6 +2871,7 @@ void filtered_bigint_select_windows() {
         "reversed NULL comparison retains ordered metadata and skips every potentially failing projection");
 }
 
+/// Checks new predicates use exact mixed integer comparison and canonical temporal ordering.
 void scalar_comparison_predicates() {
     using namespace glifistore;
     auto db = take(Database::open(":memory:", DatabaseOptions{.max_workers = 1}));
@@ -2831,6 +2940,7 @@ void scalar_comparison_predicates() {
             "a late BETWEEN operand error discards earlier candidate updates");
 }
 
+/// Checks that IN uses exact numeric and canonical typed equality.
 void scalar_in_lists() {
     using namespace glifistore;
     auto db = take(Database::open(":memory:", DatabaseOptions{.max_workers = 1}));
@@ -2887,6 +2997,7 @@ void scalar_in_lists() {
             "a late list evaluation error rolls back private candidate mutations");
 }
 
+/// Checks that IN retains TEXT work charges for each comparison after finding a match.
 void scalar_in_work_budget() {
     using namespace glifistore;
     auto db = take(Database::open(":memory:", DatabaseOptions{.max_workers = 1}));
@@ -2913,6 +3024,7 @@ void scalar_in_work_budget() {
             "IN retains TEXT work charges for each comparison after finding a match");
 }
 
+/// Checks truth test produces the expected non-NULL Boolean.
 void boolean_truth_predicates() {
     using namespace glifistore;
     auto db = take(Database::open(":memory:", DatabaseOptions{.max_workers = 1}));
@@ -2955,6 +3067,7 @@ void boolean_truth_predicates() {
             "truth tests preserve checked failures of the evaluated operand");
 }
 
+/// Checks symmetric ranges reuse both TEXT comparison signs within the statement budget.
 void text_predicate_comparison_budget() {
     using namespace glifistore;
     auto db = take(Database::open(":memory:", DatabaseOptions{.max_workers = 1}));
@@ -3002,6 +3115,7 @@ void text_predicate_comparison_budget() {
             "symmetric ranges charge the TEXT prefix of each distinct comparison");
 }
 
+/// Checks that rejected TEXT UPDATE preserves the exact earlier private row and published snapshot.
 void mutation_staging_bounds() {
     using namespace glifistore;
     auto db = take(Database::open(":memory:", DatabaseOptions{.max_workers = 1}));
@@ -3061,6 +3175,7 @@ void mutation_staging_bounds() {
     success(writer.commit());
 }
 
+/// Checks Gregorian month clamping, negative epochs, DATE promotion and UTC calendar arithmetic.
 void temporal_arithmetic_contract() {
     using namespace glifistore;
     auto database = take(Database::open(":memory:"));
@@ -3162,6 +3277,7 @@ void temporal_arithmetic_contract() {
             "interval SUM reports overflow in encounter order even when a later row cancels it");
 }
 
+/// Checks that DECIMAL rejects overflow, invalid scales, mixed arithmetic and inexact casts.
 void decimal_arithmetic_contract() {
     using namespace glifistore;
     auto database = take(Database::open(":memory:"));
@@ -3247,6 +3363,7 @@ void decimal_arithmetic_contract() {
             "DECIMAL division by zero rolls back statement rows evaluated earlier");
 }
 
+/// Checks typed paged row updates and the exact values read after file reopen.
 void typed_scalar_contract(const Scratch& scratch) {
     using namespace glifistore;
     const auto early = take(Date::parse("1969-12-31"));
@@ -3362,6 +3479,7 @@ void typed_scalar_contract(const Scratch& scratch) {
             "paged v2 typed row update and reopen preserve exact values");
 }
 
+/// Checks that concurrent named zone bindings preserve exact result values.
 void named_zone_contract() {
     using namespace glifistore;
     auto database = take(Database::open(":memory:"));
@@ -3432,6 +3550,7 @@ void named_zone_contract() {
             "concurrent named zone bindings preserve exact result values");
 }
 
+/// Checks fixed-offset primary key duplicate and lookup use normalized identity.
 void fixed_offset_and_interval_contract(const Scratch& scratch) {
     using namespace glifistore;
     const auto clock = take(Time::parse("23:59:59.999999"));
@@ -3506,6 +3625,7 @@ void fixed_offset_and_interval_contract(const Scratch& scratch) {
             "fixed-offset primary key duplicate and lookup use normalized identity");
 }
 
+/// Checks that rejected precision leaves the earlier row set.
 void temporal_precision_contract(const Scratch& scratch) {
     using namespace glifistore;
     const auto path = scratch.directory / "temporal-precision.gsdb";
@@ -3568,6 +3688,7 @@ void temporal_precision_contract(const Scratch& scratch) {
     }
 }
 
+/// Checks min and max stay contextual column names.
 void sql_min_max_contract() {
     using namespace glifistore;
     auto database = take(Database::open(":memory:"));
@@ -3657,6 +3778,7 @@ void sql_min_max_contract() {
             "extrema reject once TEXT comparisons exceed the statement allowance");
 }
 
+/// Checks typed predicates, grouping and HAVING precede the ordered result window.
 void typed_query_and_rollback(const Scratch& scratch) {
     using namespace glifistore;
     const auto path = scratch.directory / "typed-query-and-rollback.gsdb";
@@ -3727,6 +3849,7 @@ void typed_query_and_rollback(const Scratch& scratch) {
 
 } // namespace
 
+/// Runs the public SQL execution, transaction and result-ownership cases.
 int main() {
     try {
         Scratch scratch;

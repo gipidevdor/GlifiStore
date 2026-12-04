@@ -29,12 +29,14 @@ constexpr std::size_t kPageBytes = 4096;
 constexpr PageId kWorkingSet = 512;
 constexpr PageId kFixtureSize = kWorkingSet + 1;
 
+/// Throws the fixture or result diagnostic when the workload invariant fails.
 void require(bool condition, std::string_view description) {
     if (!condition) {
         throw std::runtime_error(std::string(description));
     }
 }
 
+/// Moves a successful result out or throws with its diagnostic.
 template <typename T> T take(glifistore::Result<T> result) {
     if (!result) {
         throw std::runtime_error(result.error().message);
@@ -42,12 +44,14 @@ template <typename T> T take(glifistore::Result<T> result) {
     return std::move(*result);
 }
 
+/// Throws with the diagnostic from a failed setup or storage operation.
 void success(glifistore::Result<void> result) {
     if (!result) {
         throw std::runtime_error(result.error().message);
     }
 }
 
+/// Seeds a fresh synced page file with little-endian page identities.
 void seed(const std::filesystem::path& path) {
     require(!std::filesystem::exists(path), "seed requires a fresh fixture path");
     auto file = take(PageFile::open(path, kPageBytes, kFixtureSize));
@@ -61,11 +65,13 @@ void seed(const std::filesystem::path& path) {
     success(file->sync());
 }
 
+/// Reads the page identity stored at the front of a pinned image.
 [[nodiscard]] PageId witness(const PagePin& pin) {
     const auto bytes = pin.bytes();
     return std::to_integer<PageId>(bytes[0]) + (std::to_integer<PageId>(bytes[1]) << 8);
 }
 
+/// Writes one elapsed-time and workload-witness record.
 void emit(std::string_view workload, std::size_t capacity, std::size_t operations, Clock::duration elapsed,
           std::uint64_t witness_sum) {
     std::cout << workload << ',' << capacity << ',' << operations << ','
@@ -73,6 +79,7 @@ void emit(std::string_view workload, std::size_t capacity, std::size_t operation
               << '\n';
 }
 
+/// Times warmed pins in a permuted cycle and checks the page identity sum.
 void hot_hits(const std::shared_ptr<PageFile>& file, std::size_t capacity, std::size_t operations) {
     auto buffer = take(BufferPool::create(file, capacity));
     for (PageId id = 1; id <= capacity; ++id) {
@@ -90,6 +97,7 @@ void hot_hits(const std::shared_ptr<PageFile>& file, std::size_t capacity, std::
     emit("hot", capacity, operations, elapsed, checksum);
 }
 
+/// Times clean evictions across a cycle larger than cache capacity.
 void clean_churn(const std::shared_ptr<PageFile>& file) {
     constexpr std::size_t kCapacity = 256;
     constexpr std::size_t kOperations = 8 * kWorkingSet;
@@ -109,6 +117,7 @@ void clean_churn(const std::shared_ptr<PageFile>& file) {
     emit("churn", kCapacity, kOperations, elapsed, checksum);
 }
 
+/// Holds every frame pinned and checks that every timed extra pin is busy.
 void all_pinned(const std::shared_ptr<PageFile>& file) {
     constexpr std::size_t kCapacity = kWorkingSet;
     constexpr std::size_t kOperations = 65'536;
@@ -133,6 +142,7 @@ void all_pinned(const std::shared_ptr<PageFile>& file) {
 
 } // namespace
 
+/// Seeds a fresh fixture or measures the three cache workloads on an existing fixture.
 int main(int argc, char** argv) {
     try {
         require(argc == 3, "usage: buffer_index seed|run fixture.pages");

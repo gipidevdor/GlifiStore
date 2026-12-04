@@ -27,26 +27,31 @@ constexpr std::size_t kMaximumNodes = 100000;
 constexpr std::size_t kMaximumDepth = 128;
 constexpr std::size_t kMaximumAttributeBytes = 4096;
 
+/// Recognizes XML's permitted whitespace bytes.
 bool xml_space(char character) {
     return character == ' ' || character == '\t' || character == '\r' || character == '\n';
 }
 
+/// Recognizes a valid initial character in the admitted XML name subset.
 bool name_start(char character) {
     return (character >= 'A' && character <= 'Z') || (character >= 'a' && character <= 'z') ||
            character == '_';
 }
 
+/// Extends XML names with the additional admitted continuation characters.
 bool name_part(char character) {
     return name_start(character) || (character >= '0' && character <= '9') || character == '-' ||
            character == '.' || character == ':';
 }
 
+/// Checks a decoded scalar against XML's permitted character ranges.
 bool xml_character(std::uint32_t codepoint) {
     return codepoint == 9 || codepoint == 10 || codepoint == 13 ||
            (codepoint >= 0x20 && codepoint <= 0xd7ff) || (codepoint >= 0xe000 && codepoint <= 0xfffd) ||
            (codepoint >= 0x10000 && codepoint <= 0x10ffff);
 }
 
+/// Encodes one checked scalar into its canonical UTF-8 bytes.
 void append_utf8(std::string& output, std::uint32_t codepoint) {
     if (codepoint < 0x80) {
         output += static_cast<char>(codepoint);
@@ -65,6 +70,7 @@ void append_utf8(std::string& output, std::uint32_t codepoint) {
     }
 }
 
+/// Checks UTF-8 length, continuation bytes and XML scalar admission before parsing.
 void validate_utf8(std::string_view input) {
     for (std::size_t offset = 0; offset < input.size();) {
         const auto first = static_cast<unsigned char>(input[offset++]);
@@ -107,6 +113,7 @@ struct Reference {
     std::string part;
     std::string standard;
 
+    /// Orders reference coordinates lexicographically for deterministic inventory output.
     bool operator<(const Reference& other) const {
         return std::tie(name, part, standard) < std::tie(other.name, other.part, other.standard);
     }
@@ -163,6 +170,7 @@ constexpr auto kVocabulary = std::to_array<std::pair<std::string_view, std::stri
 
 static_assert(kVocabulary.size() == static_cast<std::size_t>(NodeKind::opaque_text) + 1);
 
+/// Maps an admitted grammar element name to its IR node kind.
 std::optional<NodeKind> node_kind(std::string_view tag) {
     for (std::size_t ordinal = 0; ordinal < kVocabulary.size() - 1; ++ordinal) {
         if (kVocabulary[ordinal].first == tag) {
@@ -185,6 +193,7 @@ struct Node {
 /// DTD declarations never alter parsing rules and no resource resolver or entity table exists.
 class Reader {
   public:
+    /// Binds the XML cursor to the input and optional structure output.
     explicit Reader(std::string_view input, std::vector<Node>* structure = nullptr)
         : input_(input), structure_(structure) {
         if (input.size() > kMaximumInputBytes) {
@@ -193,6 +202,7 @@ class Reader {
         validate_utf8(input);
     }
 
+    /// Reads the prolog, one grammar tree and the allowed trailing contents.
     Inventory parse() {
         if (input_.starts_with("\xef\xbb\xbf")) {
             offset_ = 3;
@@ -217,14 +227,17 @@ class Reader {
     }
 
   private:
+    /// Reports the current XML byte offset with a checked parsing diagnostic.
     [[noreturn]] void fail(std::string_view message) const {
         throw std::runtime_error(std::string(message) + " at byte " + std::to_string(offset_));
     }
 
+    /// Tests the remaining input for the requested token prefix.
     bool starts(std::string_view value) const {
         return input_.substr(offset_).starts_with(value);
     }
 
+    /// Advances the XML cursor only when the token prefix matches.
     bool take(std::string_view value) {
         if (!starts(value)) {
             return false;
@@ -233,12 +246,14 @@ class Reader {
         return true;
     }
 
+    /// Requires a structural token at the XML cursor.
     void require(std::string_view value) {
         if (!take(value)) {
             fail("unexpected XML token");
         }
     }
 
+    /// Consumes XML whitespace and reports whether it separated two tokens.
     bool space() {
         const auto before = offset_;
         while (offset_ < input_.size() && xml_space(input_[offset_])) {
@@ -247,6 +262,7 @@ class Reader {
         return before != offset_;
     }
 
+    /// Reads the admitted initial and continuation characters of one XML name.
     std::string name() {
         if (offset_ == input_.size() || !name_start(input_[offset_])) {
             fail("expected ASCII XML vocabulary name");
@@ -261,6 +277,7 @@ class Reader {
         return std::string(input_.substr(start, offset_ - start));
     }
 
+    /// Decodes a supported entity and checks the resulting scalar.
     std::uint32_t entity() {
         require("&");
         const auto end = input_.find(';', offset_);
@@ -302,6 +319,7 @@ class Reader {
         return codepoint;
     }
 
+    /// Reads a quoted attribute, normalizes whitespace and expands admitted entities.
     std::string attribute_value() {
         if (offset_ == input_.size() || (input_[offset_] != '\'' && input_[offset_] != '"')) {
             fail("XML attribute must be quoted");
@@ -336,6 +354,7 @@ class Reader {
         return result;
     }
 
+    /// Collects unique attributes until the caller's tag terminator.
     Attributes attributes(std::string_view terminator) {
         Attributes result;
         while (true) {
@@ -357,6 +376,7 @@ class Reader {
         }
     }
 
+    /// Checks the supported XML declaration fields before document parsing.
     void declaration() {
         require("<?xml");
         const auto values = attributes("?>");
@@ -379,6 +399,7 @@ class Reader {
         }
     }
 
+    /// Skips one XML comment after checking its delimiter rules.
     void comment() {
         require("<!--");
         const auto end = input_.find("-->", offset_);
@@ -390,6 +411,7 @@ class Reader {
         offset_ = end + 3;
     }
 
+    /// Consumes whitespace and comments allowed between document structures.
     void miscellaneous() {
         while (true) {
             space();
@@ -400,6 +422,7 @@ class Reader {
         }
     }
 
+    /// Checks one admitted DTD declaration within the bounded grammar subset.
     void dtd_declaration(std::string_view prefix) {
         require(prefix);
         if (!space()) {
@@ -440,6 +463,7 @@ class Reader {
         fail("unterminated internal DTD declaration");
     }
 
+    /// Reads the admitted doctype and processes its internal declarations.
     void doctype() {
         require("<!DOCTYPE");
         if (!space() || name() != "grammar") {
@@ -471,6 +495,7 @@ class Reader {
         }
     }
 
+    /// Checks child element types against the grammar vocabulary.
     static bool child_allowed(std::string_view parent, std::string_view child) {
         if (parent.empty()) {
             return child == "grammar";
@@ -498,10 +523,12 @@ class Reader {
         return false;
     }
 
+    /// Identifies elements represented by attributes without nested grammar content.
     static bool empty_element(std::string_view tag) {
         return tag == "BNF" || tag == "allAltsFrom" || tag == "repeat" || tag == "seeTheRules";
     }
 
+    /// Checks an attribute name against the vocabulary for its element type.
     static bool attribute_allowed(std::string_view tag, std::string_view attribute) {
         return (tag == "BNFdef" && (attribute == "name" || attribute == "predicative")) ||
                (tag == "BNF" && (attribute == "name" || attribute == "part" || attribute == "standard")) ||
@@ -509,6 +536,7 @@ class Reader {
                (tag == "terminalsymbol" && attribute == "unicode");
     }
 
+    /// Fetches an attribute and reports its absence at the current cursor.
     std::string required_attribute(const Attributes& values, const std::string& key) const {
         const auto found = values.find(key);
         if (found == values.end() || found->second.empty()) {
@@ -517,11 +545,13 @@ class Reader {
         return found->second;
     }
 
+    /// Returns an optional attribute value or an empty string.
     static std::string optional_attribute(const Attributes& values, const std::string& key) {
         const auto found = values.find(key);
         return found == values.end() ? std::string{} : found->second;
     }
 
+    /// Records definitions and references under the current grammar rule owner.
     void inventory(std::string_view tag, const Attributes& values, std::string_view owner) {
         for (const auto& [key, value] : values) {
             if (!attribute_allowed(tag, key) || value.empty()) {
@@ -554,6 +584,7 @@ class Reader {
         }
     }
 
+    /// Accumulates text and entity data and emits the corresponding IR spans.
     void text(std::string_view tag, NodeKind kind, std::size_t parent) {
         const auto begin = offset_;
         const bool lexical = kind == NodeKind::terminal || kind == NodeKind::keyword ||
@@ -599,6 +630,7 @@ class Reader {
         }
     }
 
+    /// Parses one nested grammar element and preserves its parent and source extent.
     void element(std::string_view parent, std::string_view owner, std::size_t depth, std::size_t parent_id) {
         if (depth >= kMaximumDepth || ++nodes_ > kMaximumNodes) {
             fail("XML node or nesting limit exceeded");
@@ -661,6 +693,7 @@ class Reader {
     std::vector<Node>* structure_;
 };
 
+/// Escapes control bytes and delimiters for deterministic JSON strings.
 std::string json_string(std::string_view value) {
     constexpr std::string_view digits = "0123456789abcdef";
     std::string result = "\"";
@@ -681,15 +714,18 @@ std::string json_string(std::string_view value) {
     return result;
 }
 
+/// Classifies a grammar reference by its standard and part coordinates.
 bool external(std::string_view part, std::string_view standard) {
     return (!part.empty() && part != "2") || (!standard.empty() && standard != "9075");
 }
 
+/// Borrows a recorded attribute for report and IR emission.
 std::string_view attribute(const Attributes& values, const std::string& name) {
     const auto found = values.find(name);
     return found != values.end() ? std::string_view(found->second) : std::string_view{};
 }
 
+/// Writes the sorted per-name counts as a JSON object.
 void name_counts(std::ostream& output, const std::map<std::string, std::size_t>& counts) {
     output << '[';
     bool first = true;
@@ -701,6 +737,7 @@ void name_counts(std::ostream& output, const std::map<std::string, std::size_t>&
     output << (first ? "]" : "\n  ]");
 }
 
+/// Writes the ordered reference counts with their grammar coordinates.
 void reference_counts(std::ostream& output, const std::map<Reference, std::size_t>& counts) {
     output << '[';
     bool first = true;
@@ -714,6 +751,7 @@ void reference_counts(std::ostream& output, const std::map<Reference, std::size_
     output << (first ? "]" : "\n  ]");
 }
 
+/// Renders definition, reference and coverage counts for auditing.
 std::string report(const Inventory& inventory) {
     std::size_t internal_count = 0;
     std::size_t external_count = 0;
@@ -762,6 +800,7 @@ std::string report(const Inventory& inventory) {
     return output.str();
 }
 
+/// Emits one JSON Lines record per IR node with source and parent coordinates.
 void write_ir(std::ostream& output, std::span<const Node> nodes, const Inventory& inventory,
               std::size_t source_bytes) {
     output.imbue(std::locale::classic());
@@ -816,6 +855,7 @@ void write_ir(std::ostream& output, std::span<const Node> nodes, const Inventory
     }
 }
 
+/// Reads a bounded grammar XML source before parsing.
 std::string read_file(const char* path) {
     std::ifstream input(path, std::ios::binary);
     if (!input) {
@@ -834,16 +874,19 @@ std::string read_file(const char* path) {
     return source;
 }
 
+/// Stops the auditor self-test on an unexpected outcome.
 void check(bool condition, std::string_view message) {
     if (!condition) {
         throw std::runtime_error(std::string(message));
     }
 }
 
+/// Wraps a test body in the supported grammar document structure.
 std::string document(std::string_view body) {
     return "<grammar><BNFdef name=\"root\"><rhs>" + std::string(body) + "</rhs></BNFdef></grammar>";
 }
 
+/// Checks parsed IR structure, source spans and deterministic emission.
 void ir_self_test() {
     const auto input = document("<alt><group><opt><kw>A</kw></opt><repeat/>"
                                 "<terminalsymbol unicode=\"0026\">&amp;&#x3a9;\r\n &#13;</terminalsymbol>"
@@ -900,6 +943,7 @@ void ir_self_test() {
     check(report(inventory) == report(Reader(input).parse()), "IR recording changed the structural audit");
 }
 
+/// Exercises XML acceptance, reference accounting and malformed document rejection.
 void self_test() {
     ir_self_test();
     const auto input = document("<BNF name=\"root\"/><BNF name=\"absent\"/><BNF name=\"remote\" part=\"14\"/>"
@@ -994,6 +1038,7 @@ void self_test() {
 
 } // namespace
 
+/// Runs self-tests or emits the inventory and optional structural IR.
 int main(int argc, char** argv) {
     try {
         if (argc == 2 && std::string_view(argv[1]) == "--self-test") {

@@ -13,6 +13,7 @@ if(EXISTS "${WORK}")
     message(FATAL_ERROR "Grammar generation workspace already exists")
 endif()
 file(MAKE_DIRECTORY "${WORK}/first" "${WORK}/second")
+# Removes the owned audit workspace before reporting the failure.
 function(generation_failed DETAIL)
     file(REMOVE_RECURSE "${WORK}")
     message(FATAL_ERROR "${DETAIL}")

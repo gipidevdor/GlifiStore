@@ -31,6 +31,7 @@ constexpr std::size_t kHeaderBytes = 44;
 constexpr std::size_t kLocalTimeTypeBytes = 6;
 
 struct CoreFoundationRelease {
+    /// Release the retained Core Foundation reference when its unique owner ends.
     void operator()(CFTypeRef ref) const noexcept {
         CFRelease(ref);
     }
@@ -39,6 +40,7 @@ struct CoreFoundationRelease {
 template <std::convertible_to<CFTypeRef> Ref>
 using CFHandle = std::unique_ptr<std::remove_pointer_t<Ref>, CoreFoundationRelease>;
 
+/// Admit UTC or bounded ASCII region identifiers with nonempty path components.
 bool valid_name(std::string_view name) noexcept {
     if (name == "UTC") {
         return true;
@@ -51,10 +53,12 @@ bool valid_name(std::string_view name) noexcept {
            });
 }
 
+/// Restrict native offsets to the signed seconds domain admitted by the converter.
 bool valid_offset(std::int32_t seconds) noexcept {
     return seconds >= kMinOffsetSeconds && seconds <= kMaxOffsetSeconds;
 }
 
+/// Report unsupported or malformed rules through the shared native diagnostic.
 Error bad_zone_rules() {
     return {ErrorCode::unsupported, "unsupported native time zone rules"};
 }
@@ -73,6 +77,7 @@ struct TzifBlock {
     std::string_view tail;
 };
 
+/// Check header counts and byte extent before borrowing the type records and tail.
 [[nodiscard]] Result<TzifBlock> tzif_block(std::string_view bytes, std::size_t time_width) {
     if (bytes.size() < kHeaderBytes || !bytes.starts_with("TZif")) {
         return std::unexpected(bad_zone_rules());
@@ -97,14 +102,17 @@ struct TzifBlock {
     return TzifBlock{bytes.substr(type_start, type_bytes), bytes.substr(end)};
 }
 
+/// Recognize the ASCII letters used by unquoted zone abbreviations.
 bool ascii_alpha(char byte) noexcept {
     return (byte >= 'A' && byte <= 'Z') || (byte >= 'a' && byte <= 'z');
 }
 
+/// Recognize decimal digits without consulting locale.
 bool ascii_digit(char byte) noexcept {
     return byte >= '0' && byte <= '9';
 }
 
+/// Consume an admitted bracketed or bare designation from the rule prefix.
 bool take_designation(std::string_view& text) noexcept {
     if (text.starts_with('<')) {
         const auto end = text.find('>');
@@ -123,6 +131,7 @@ bool take_designation(std::string_view& text) noexcept {
     return size >= 3;
 }
 
+/// Read one or two offset digits and leave the remaining rule borrowed.
 std::optional<std::int32_t> take_field(std::string_view& text) noexcept {
     if (text.empty() || !ascii_digit(text.front())) {
         return std::nullopt;
@@ -136,6 +145,7 @@ std::optional<std::int32_t> take_field(std::string_view& text) noexcept {
     return value;
 }
 
+/// Parse bounded clock fields and reverse the POSIX offset sign.
 std::optional<std::int32_t> take_offset(std::string_view& text) noexcept {
     // POSIX TZ signs describe the adjustment from local time to UTC.
     const bool positive = text.starts_with('-');
@@ -161,6 +171,7 @@ std::optional<std::int32_t> take_offset(std::string_view& text) noexcept {
     return positive ? seconds : -seconds;
 }
 
+/// Extract standard and daylight offsets from the footer and leave recurrence to Core Foundation.
 [[nodiscard]] Result<void> append_footer_offsets(std::string_view footer,
                                                  std::vector<std::int32_t>& offsets) {
     if (footer.size() < 2 || !footer.starts_with('\n') || !footer.ends_with('\n')) {
@@ -195,6 +206,7 @@ std::optional<std::int32_t> take_offset(std::string_view& text) noexcept {
     return {};
 }
 
+/// Collect admitted offsets from the selected TZif block and footer, then sort and deduplicate.
 [[nodiscard]] Result<std::vector<std::int32_t>> possible_offsets(CFTimeZoneRef zone) {
     const auto data = CFTimeZoneGetData(zone);
     if (!data) {
@@ -246,10 +258,12 @@ std::optional<std::int32_t> take_offset(std::string_view& text) noexcept {
     return offsets;
 }
 
+/// Floor negative epoch microseconds to their containing whole second.
 std::int64_t floor_seconds(std::int64_t microseconds) noexcept {
     return std::chrono::floor<std::chrono::seconds>(std::chrono::microseconds(microseconds)).count();
 }
 
+/// Validate the native offset and verify it occurs in the admitted candidate set.
 [[nodiscard]] Result<std::int32_t> native_offset(CFTimeZoneRef zone, std::span<const std::int32_t> offsets,
                                                  std::int64_t utc_seconds) {
     // The full Gregorian timestamp range plus any admitted offset has fewer than 2^53 seconds.
@@ -272,12 +286,14 @@ struct NamedZone::State {
     std::vector<std::int32_t> offsets;
 };
 
+/// Own the checked native zone and its sorted offsets as immutable state.
 NamedZone::NamedZone(std::unique_ptr<const State> state) noexcept : state_(std::move(state)) {}
 
 NamedZone::NamedZone(NamedZone&&) noexcept = default;
 NamedZone& NamedZone::operator=(NamedZone&&) noexcept = default;
 NamedZone::~NamedZone() = default;
 
+/// Admit the name, resolve the native zone and derive its checked offsets.
 [[nodiscard]] Result<NamedZone> NamedZone::load(std::string_view name) {
     if (!valid_name(name)) {
         return std::unexpected(Error{ErrorCode::invalid_argument, "invalid named time zone"});
@@ -299,10 +315,12 @@ NamedZone::~NamedZone() = default;
     return NamedZone(std::make_unique<const State>(State{std::move(zone), std::move(*offsets)}));
 }
 
+/// Expose the candidate count used to charge civil-time inversion.
 std::size_t NamedZone::offset_candidate_count() const noexcept {
     return state_->offsets.size();
 }
 
+/// Round-trip each admitted offset and require exactly one matching UTC instant.
 [[nodiscard]] Result<TimestampWithZone> NamedZone::to_instant(const Timestamp& civil) const {
     const auto microseconds = civil.microseconds_since_epoch();
     const auto seconds = floor_seconds(microseconds);
@@ -328,6 +346,7 @@ std::size_t NamedZone::offset_candidate_count() const noexcept {
     return TimestampWithZone::from_coordinate(microseconds - std::int64_t{*match} * kMicrosecondsPerSecond);
 }
 
+/// Resolve the native offset at the instant and recheck the resulting civil coordinate.
 [[nodiscard]] Result<Timestamp> NamedZone::to_civil(const TimestampWithZone& instant) const {
     const auto offset =
         native_offset(state_->zone.get(), state_->offsets, floor_seconds(instant.coordinate()));

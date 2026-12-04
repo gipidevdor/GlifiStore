@@ -47,6 +47,7 @@ constexpr std::size_t kMaxColumns = 256;
 constexpr std::size_t kMaxResultBytes = 64 * 1024 * 1024;
 constexpr std::size_t kMaxDiagnosticBytes = 512;
 
+/// Attaches the source line to a checked script failure when one is available.
 [[nodiscard]] Error failure(std::string message, std::size_t line = 0) {
     if (message.size() > kMaxDiagnosticBytes) {
         message.resize(kMaxDiagnosticBytes);
@@ -54,6 +55,7 @@ constexpr std::size_t kMaxDiagnosticBytes = 512;
     return {ErrorCode::invalid_argument, std::move(message), line};
 }
 
+/// Borrows the input between its leading and trailing whitespace runs.
 [[nodiscard]] std::string_view trim(std::string_view text) {
     while (!text.empty() && (text.front() == ' ' || text.front() == '\t' || text.front() == '\r')) {
         text.remove_prefix(1);
@@ -64,6 +66,7 @@ constexpr std::size_t kMaxDiagnosticBytes = 512;
     return text;
 }
 
+/// Normalizes ASCII control words for case-insensitive script commands.
 [[nodiscard]] std::string lower(std::string_view text) {
     std::string result(text);
     for (auto& value : result) {
@@ -74,6 +77,7 @@ constexpr std::size_t kMaxDiagnosticBytes = 512;
     return result;
 }
 
+/// Splits a trimmed control line into nonempty whitespace-delimited tokens.
 [[nodiscard]] std::vector<std::string> words(std::string_view text) {
     std::vector<std::string> result;
     while (!(text = trim(text)).empty()) {
@@ -108,6 +112,7 @@ struct Record {
 
 using Script = std::vector<Record>;
 
+/// Parses bounded script records, their engine conditions and expected results.
 [[nodiscard]] Result<Script> parse(std::string_view input) {
     if (input.size() > kMaxScriptBytes) {
         return std::unexpected(failure("script exceeds 16 MiB"));
@@ -268,6 +273,7 @@ using Script = std::vector<Record>;
     return script;
 }
 
+/// Formats one typed result using the comparison corpus's canonical form.
 [[nodiscard]] Result<std::string> canonical(const Value& value, char type) {
     if (std::holds_alternative<std::monostate>(value)) {
         return std::string("NULL");
@@ -324,6 +330,7 @@ using Script = std::vector<Record>;
     return std::unexpected(failure("unknown result type"));
 }
 
+/// Checks column count, renders cells and applies the record's sort mode.
 [[nodiscard]] Result<std::vector<std::string>> render(const QueryResult& result, const Record& record) {
     if (result.columns.size() != record.types.size()) {
         return std::unexpected(failure("query column count differs from type string", record.line));
@@ -379,8 +386,10 @@ class Adapter {
 
 class GlifiStoreAdapter final : public Adapter {
   public:
+    /// Takes ownership of the database used for this script run.
     explicit GlifiStoreAdapter(glifistore::Database database) : database_(std::move(database)) {}
 
+    /// Executes a statement and checks its command outcome.
     [[nodiscard]] Result<void> statement(std::string_view sql) override {
         auto result = database_.execute(sql);
         if (!result) {
@@ -392,6 +401,7 @@ class GlifiStoreAdapter final : public Adapter {
         return {};
     }
 
+    /// Returns the native engine's owning result for script comparison.
     [[nodiscard]] Result<QueryResult> query(std::string_view sql) override {
         return database_.query(sql);
     }
@@ -402,12 +412,14 @@ class GlifiStoreAdapter final : public Adapter {
 
 #if GLIFISTORE_SQLITE_REFERENCE
 struct CloseDatabase {
+    /// Closes the independently owned reference database handle.
     void operator()(sqlite3* database) const {
         static_cast<void>(sqlite3_close(database));
     }
 };
 
 struct FinalizeStatement {
+    /// Finalizes the independently owned reference statement.
     void operator()(sqlite3_stmt* statement) const {
         static_cast<void>(sqlite3_finalize(statement));
     }
@@ -416,6 +428,7 @@ struct FinalizeStatement {
 using SqliteDatabase = std::unique_ptr<sqlite3, CloseDatabase>;
 using SqliteStatement = std::unique_ptr<sqlite3_stmt, FinalizeStatement>;
 
+/// Initializes the external reference library in the required threading configuration.
 [[nodiscard]] Result<void> initialize_sqlite() {
     static const auto initialized = []() -> Result<void> {
         if (sqlite3_config(SQLITE_CONFIG_MEMSTATUS, 1) != SQLITE_OK) {
@@ -435,12 +448,14 @@ class SqliteHeapBudget {
     SqliteHeapBudget(const SqliteHeapBudget&) = delete;
     SqliteHeapBudget& operator=(const SqliteHeapBudget&) = delete;
 
+    /// Transfers responsibility for restoring the previous reference heap limits.
     SqliteHeapBudget(SqliteHeapBudget&& other) noexcept
         : previous_hard_(other.previous_hard_), previous_soft_(other.previous_soft_),
           active_(std::exchange(other.active_, false)) {}
 
     SqliteHeapBudget& operator=(SqliteHeapBudget&&) = delete;
 
+    /// Restores the previous heap limits when the reference session ends.
     ~SqliteHeapBudget() {
         if (active_) {
             static_cast<void>(sqlite3_hard_heap_limit64(previous_hard_));
@@ -448,6 +463,7 @@ class SqliteHeapBudget {
         }
     }
 
+    /// Captures the current limits and installs the script's hard and soft heap bounds.
     [[nodiscard]] static Result<SqliteHeapBudget> create() {
         SqliteHeapBudget budget;
         budget.previous_hard_ = sqlite3_hard_heap_limit64(-1);
@@ -471,6 +487,7 @@ class SqliteHeapBudget {
     bool active_ = false;
 };
 
+/// Admits only the reference operations and database names supported by this runner.
 int reference_authorizer(void*, int action, const char*, const char*, const char* database_name,
                          const char*) {
     if (database_name && std::string_view(database_name) == "temp") {
@@ -496,6 +513,7 @@ int reference_authorizer(void*, int action, const char*, const char*, const char
 
 class SqliteAdapter final : public Adapter {
   public:
+    /// Owns the reference database and installs its per-query execution controls.
     SqliteAdapter(SqliteHeapBudget budget, SqliteDatabase database)
         : heap_budget_(std::move(budget)), database_(std::move(database)) {
         sqlite3_progress_handler(database_.get(), 1000, progress, &progress_calls_);
@@ -507,10 +525,12 @@ class SqliteAdapter final : public Adapter {
         static_cast<void>(sqlite3_limit(database_.get(), SQLITE_LIMIT_ATTACHED, 0));
     }
 
+    /// Detaches the execution control callback before releasing the reference owner.
     ~SqliteAdapter() override {
         sqlite3_progress_handler(database_.get(), 0, nullptr, nullptr);
     }
 
+    /// Prepares and steps one reference statement under the execution cap.
     [[nodiscard]] Result<void> statement(std::string_view sql) override {
         auto prepared = prepare(sql);
         if (!prepared) {
@@ -526,6 +546,7 @@ class SqliteAdapter final : public Adapter {
         return {};
     }
 
+    /// Materializes reference rows with checked type, cardinality and byte limits.
     [[nodiscard]] Result<QueryResult> query(std::string_view sql) override {
         auto prepared = prepare(sql);
         if (!prepared) {
@@ -601,12 +622,14 @@ class SqliteAdapter final : public Adapter {
     }
 
   private:
+    /// Stops reference execution when its remaining progress allowance reaches zero.
     static int progress(void* context) {
         auto& calls = *static_cast<std::size_t*>(context);
         ++calls;
         return calls > 100000 ? 1 : 0;
     }
 
+    /// Maps the reference's failure category to the runner's checked diagnostic.
     [[nodiscard]] Error sqlite_error(std::string_view operation) const {
         auto error = failure(std::string(operation) + ": " + sqlite3_errmsg(database_.get()));
         switch (sqlite3_errcode(database_.get())) {
@@ -637,6 +660,7 @@ class SqliteAdapter final : public Adapter {
         return error;
     }
 
+    /// Prepares one reference statement after checking SQL size and trailing text.
     [[nodiscard]] Result<SqliteStatement> prepare(std::string_view sql) {
         if (sql.empty() || sql.size() > kMaxSqlBytes) {
             return std::unexpected(failure("SQLite SQL size limit"));
@@ -678,6 +702,7 @@ class SqliteAdapter final : public Adapter {
 };
 #endif
 
+/// Opens the selected in-memory engine with the runner's resource limits.
 [[nodiscard]] Result<std::unique_ptr<Adapter>> connect(std::string_view engine) {
     if (engine == "glifistore") {
         auto database = glifistore::Database::open(":memory:");
@@ -726,6 +751,7 @@ struct Counts {
     std::size_t skipped = 0;
 };
 
+/// Applies record conditions and compares checked statements and canonical query results.
 [[nodiscard]] Result<Counts> execute(const Script& script, std::string_view engine) {
     auto adapter = connect(engine);
     if (!adapter) {
@@ -791,6 +817,7 @@ struct Counts {
     return counts;
 }
 
+/// Reads the complete test script under the runner's input-size cap.
 [[nodiscard]] Result<std::string> read_script(const std::filesystem::path& path) {
     std::ifstream input(path, std::ios::binary);
     if (!input) {
@@ -812,6 +839,7 @@ struct Counts {
     return text;
 }
 
+/// Exercises script parsing, engine limits and exact comparison outcomes.
 [[nodiscard]] Result<void> self_test() {
     const auto require = [](bool condition, std::string_view description) -> Result<void> {
         if (!condition) {
@@ -1019,6 +1047,7 @@ struct Counts {
 }
 } // namespace
 
+/// Selects the runner mode, executes the script and reports checked totals.
 int main(int argc, char** argv) {
     try {
         if (argc == 2 && std::string_view(argv[1]) == "--self-test") {

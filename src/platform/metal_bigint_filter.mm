@@ -39,6 +39,7 @@ kernel void bigint_greater_than(device const long* values [[buffer(0)]],
 }
 )metal";
 
+/// Check the row bound and matching validity and selection extents before filtering.
 [[nodiscard]] Result<void> check_batch(std::size_t values, std::size_t validity, std::size_t selection) {
     if (values > kMaxMetalBigintFilterRows) {
         return std::unexpected(Error{ErrorCode::limit, "BIGINT filter exceeds the batch row limit"});
@@ -49,6 +50,7 @@ kernel void bigint_greater_than(device const long* values [[buffer(0)]],
     return {};
 }
 
+/// Emit one Boolean byte per row and mask out invalid rows when validity is supplied.
 void filter_scalar(std::span<const std::int64_t> values, std::span<const std::uint8_t> validity,
                    std::int64_t threshold, std::span<std::uint8_t> selection) noexcept {
     if (validity.empty()) {
@@ -64,6 +66,7 @@ void filter_scalar(std::span<const std::int64_t> values, std::span<const std::ui
     }
 }
 
+/// Attach the supplied native description to the caller's operation.
 [[nodiscard]] Error compilation_error(const char* operation, NSError* error) {
     std::string message(operation);
     if (const char* detail = error.localizedDescription.UTF8String) {
@@ -83,6 +86,7 @@ struct MetalBigintFilter::State {
     std::size_t capacity = 0;
     NSUInteger threadgroup_width = 0;
 
+    /// Stage inputs, dispatch one comparison per row and copy the mask after successful completion.
     [[nodiscard]] bool dispatch(std::span<const std::int64_t> values, std::span<const std::uint8_t> validity,
                                 std::int64_t threshold, std::span<std::uint8_t> selection) const {
         @autoreleasepool {
@@ -121,6 +125,7 @@ struct MetalBigintFilter::State {
     }
 };
 
+/// Admit the extents before filling the disjoint scalar selection span.
 [[nodiscard]] Result<void> bigint_greater_than_scalar(std::span<const std::int64_t> values,
                                                       std::span<const std::uint8_t> validity,
                                                       std::int64_t threshold,
@@ -137,6 +142,7 @@ MetalBigintFilter::MetalBigintFilter(MetalBigintFilter&&) noexcept = default;
 MetalBigintFilter& MetalBigintFilter::operator=(MetalBigintFilter&&) noexcept = default;
 MetalBigintFilter::~MetalBigintFilter() = default;
 
+/// Check capacity and supported unified memory before preparing the pipeline and buffers.
 [[nodiscard]] Result<MetalBigintFilter> MetalBigintFilter::open(std::size_t capacity) {
     if (capacity == 0 || capacity > kMaxMetalBigintFilterRows) {
         return std::unexpected(
@@ -201,6 +207,7 @@ MetalBigintFilter::~MetalBigintFilter() = default;
     }
 }
 
+/// Dispatch an eligible batch and retire a failed GPU context before scalar replay.
 [[nodiscard]] Result<BigintFilterBackend> MetalBigintFilter::filter(std::span<const std::int64_t> values,
                                                                     std::span<const std::uint8_t> validity,
                                                                     std::int64_t threshold,

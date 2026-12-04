@@ -41,12 +41,14 @@ static_assert(platform::kFileSync == platform::SyncPrimitive::full_fsync);
 static_assert(platform::kDirectorySync == platform::DirectorySync::fsync);
 static_assert(platform::kOffsetIo == platform::OffsetIo::positional);
 
+/// Raises the test diagnostic when the checked invariant fails.
 void require(bool condition, std::string_view message) {
     if (!condition) {
         throw std::runtime_error(std::string(message));
     }
 }
 
+/// Unwraps a successful result and preserves the engine diagnostic on failure.
 template <typename T> T take(glifistore::Result<T> result) {
     if (!result) {
         throw std::runtime_error(result.error().message);
@@ -54,6 +56,7 @@ template <typename T> T take(glifistore::Result<T> result) {
     return std::move(*result);
 }
 
+/// Converts an unexpected failure into a test diagnostic.
 void success(glifistore::Result<void> result) {
     if (!result) {
         throw std::runtime_error(result.error().message);
@@ -63,6 +66,7 @@ void success(glifistore::Result<void> result) {
 struct Scratch {
     std::filesystem::path directory;
 
+    /// Reserves a private directory for this fixture.
     Scratch() {
         const char* configured = std::getenv("GLIFISTORE_TEST_DIRECTORY");
         const char* home = std::getenv("HOME");
@@ -74,12 +78,14 @@ struct Scratch {
         require(std::filesystem::create_directories(directory), "create unique VFS scratch");
     }
 
+    /// Removes the private fixture directory after its handles are released.
     ~Scratch() {
         std::error_code ignored;
         std::filesystem::remove_all(directory, ignored);
     }
 };
 
+/// Checks that a second owner cannot acquire the nonblocking exclusive lock.
 void exclusive_ownership(const std::filesystem::path& path) {
     {
         NativeFile owner;
@@ -99,6 +105,7 @@ void exclusive_ownership(const std::filesystem::path& path) {
     success(reopened.lock());
 }
 
+/// Checks empty transfers do not extend the file.
 void transfers_and_resize(const std::filesystem::path& path) {
     NativeFile file;
     require(take(file.open(path)), "create transfer fixture");
@@ -145,6 +152,7 @@ void transfers_and_resize(const std::filesystem::path& path) {
     // These calls establish observed native return values, not physical durability.
 }
 
+/// Requires the native I/O error when opening below a missing parent directory.
 void failed_open(const std::filesystem::path& root) {
     NativeFile file;
     const auto opened = file.open(root / "missing-parent" / "file.dat");
@@ -153,6 +161,7 @@ void failed_open(const std::filesystem::path& root) {
     require(!synced && synced.error().code == ErrorCode::io, "missing directory cannot report sync success");
 }
 
+/// Checks that repeated open preserves the original owner instead of replacing its handle.
 void admission_and_owner_preservation(const std::filesystem::path& root) {
     std::array<std::byte, 2> canary{std::byte{0xa1}, std::byte{0xb2}};
     const auto unchanged = canary;
@@ -232,6 +241,7 @@ void admission_and_owner_preservation(const std::filesystem::path& root) {
 }
 
 #ifdef GLIFISTORE_VFS_FAULT_TESTING
+/// Checks that known closed requests reject before an armed fault observer.
 void instrumented_admission(const std::filesystem::path& root) {
     namespace fault = glifistore::vfs::detail::testing;
 
@@ -241,6 +251,7 @@ void instrumented_admission(const std::filesystem::path& root) {
         bool correct_path = true;
         fault::Effect effect = fault::Effect::fail_io;
 
+        /// Counts fault events and returns the fixture’s configured write prefix.
         static fault::Decision observe(void* context, const fault::Event& event) noexcept {
             auto& self = *static_cast<Trace*>(context);
             ++self.events;
@@ -292,6 +303,7 @@ void instrumented_admission(const std::filesystem::path& root) {
 
 } // namespace
 
+/// Runs native file admission, ownership and positional I/O witnesses.
 int main() {
     try {
         const Scratch scratch;

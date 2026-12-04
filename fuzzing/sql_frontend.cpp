@@ -13,6 +13,7 @@ namespace {
 
 constexpr std::size_t kMaximumInputBytes = 4096;
 
+/// Throws when the lexer or parser violates a checked fuzz invariant.
 void require(bool condition) {
     if (!condition) {
         throw std::logic_error("SQL frontend fuzz invariant violated");

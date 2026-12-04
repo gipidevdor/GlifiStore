@@ -32,12 +32,14 @@ constexpr paged::RootSet kRoot{9, 64, {60, 8}, {61, 8}, {62, 9}, {4, 8}, 2};
 constexpr std::array kReusable{paged::ReusableRange{10, 12}, paged::ReusableRange{16, 16}};
 constexpr std::array kRetirement{paged::RetiredPage{{14, 3}, 7}, paged::RetiredPage{{25, 4}, 9}};
 
+/// Raises the test diagnostic when the checked invariant fails.
 void require(bool condition, std::string_view message) {
     if (!condition) {
         throw std::runtime_error(std::string(message));
     }
 }
 
+/// Unwraps a successful result and preserves the engine diagnostic on failure.
 template <typename T> T take(Result<T> result) {
     if (!result) {
         throw std::runtime_error(result.error().message);
@@ -45,10 +47,12 @@ template <typename T> T take(Result<T> result) {
     return std::move(*result);
 }
 
+/// Checks that allocation fails with the particular error required by the fixture.
 template <typename T> void reject(const Result<T>& result, ErrorCode code, std::string_view message) {
     require(!result && result.error().code == code, message);
 }
 
+/// Checks that allocation leaf bodies match independent canonical fixtures.
 void leaf_images() {
     const auto reusable = take(paged::encode_reusable_leaf(kAnchor, kRoot.reusable, kReusable));
     const auto retired = take(paged::encode_retirement_leaf(kAnchor, kRoot.retirement, kRetirement));
@@ -115,6 +119,7 @@ void leaf_images() {
         ErrorCode::invalid_argument, "a retirement page cannot declare its own address pending");
 }
 
+/// Checks an empty database starts with the bounded tail at page one.
 void private_claims() {
     constexpr paged::AllocationBudget budget{80, 10};
     const auto partial = take(paged::plan_allocation(kAnchor, kRoot, kReusable, kRetirement, 4, budget));
@@ -168,6 +173,7 @@ void private_claims() {
            ErrorCode::limit, "a positive generation cannot wrap");
 }
 
+/// Checks the exact retired page becomes eligible at its first omitted generation.
 void private_reclamation() {
     constexpr std::array ranges{paged::ReusableRange{10, 12}, paged::ReusableRange{14, 16}};
     constexpr std::array pending{paged::RetiredPage{{13, 3}, 7}, paged::RetiredPage{{25, 4}, 9}};
@@ -213,6 +219,7 @@ void private_reclamation() {
            ErrorCode::limit, "a nonempty reclamation cannot wrap the final committed generation");
 }
 
+/// Checks interleaved ordered ranges and sparse witnesses produce the exact bounded successor.
 void interleaved_reclamation() {
     constexpr paged::Anchor anchor{9, 3005, kIdentity, {3005, 9}};
     constexpr paged::RootSet root{9, 3005, {3002, 8}, {3003, 8}, {3004, 9}, {4, 8}, 2};
@@ -271,6 +278,7 @@ void interleaved_reclamation() {
             "advancing credit checks still reject late reusable overlaps");
 }
 
+/// Checks registered historical root protects its later retirement entries.
 void epoch_protects_reclamation() {
     auto registry = take(paged::EpochRegistry::create(kIdentity, 2));
     constexpr paged::Anchor historical{6, 32, kIdentity, {32, 6}};
@@ -290,6 +298,7 @@ void epoch_protects_reclamation() {
 
 } // namespace
 
+/// Runs reserved address, allocation leaf and reclamation planning cases.
 int main() try {
     leaf_images();
     private_claims();

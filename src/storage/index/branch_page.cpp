@@ -26,24 +26,29 @@ constexpr std::size_t kSlotChildOffset = 4;
 
 static_assert(32768 <= std::numeric_limits<std::uint16_t>::max());
 
+/// Decode a fixed-width field after branch geometry admission.
 template <core::UnsignedInteger Field>
 Field read_field(std::span<const std::byte> page, std::size_t offset) noexcept {
     return core::read_le<Field>(page.subspan(offset).first<sizeof(Field)>());
 }
 
+/// Encode an admitted branch field in little-endian order.
 template <core::UnsignedInteger Field>
 void write_field(std::span<std::byte> page, std::size_t offset, Field value) noexcept {
     core::write_le<Field>(page.subspan(offset).first<sizeof(Field)>(), value);
 }
 
+/// Locate the fixed directory slot preceding the packed keys.
 constexpr std::size_t slot_offset(std::size_t index) noexcept {
     return kIndexPageHeaderBytes + index * kSlotBytes;
 }
 
+/// Account for both a separator's directory slot and packed key.
 constexpr std::size_t occupied_bytes(const BranchSeparator& separator) noexcept {
     return kSlotBytes + separator.key.size();
 }
 
+/// Check count, key order, references and output aliasing before reserving space.
 [[nodiscard]] Result<std::size_t> inspect_separators(std::span<const BranchSeparator> separators,
                                                      IndexKey left, IndexKey right) {
     const auto available = left.size() - kIndexPageHeaderBytes;
@@ -74,6 +79,7 @@ constexpr std::size_t occupied_bytes(const BranchSeparator& separator) noexcept 
     return total;
 }
 
+/// Pack the ordered keys at the end and zero the unused directory gap.
 void write_branch(std::span<std::byte> page, PageId leftmost, std::span<const BranchSeparator> separators,
                   std::size_t total) noexcept {
     std::ranges::fill(page, std::byte{});
@@ -95,9 +101,11 @@ void write_branch(std::span<std::byte> page, PageId leftmost, std::span<const Br
 
 } // namespace
 
+/// Borrow the branch bytes with an admitted count and leftmost reference.
 IndexBranchView::IndexBranchView(std::span<const std::byte> page, std::size_t count, PageId leftmost) noexcept
     : page_(page), count_(count), leftmost_(leftmost) {}
 
+/// Validate the header, ordered slots and canonical packing before exposing separators.
 Result<IndexBranchView> IndexBranchView::open(std::span<const std::byte> page) {
     if (!index_page_extent(page.size())) {
         return std::unexpected(Error{ErrorCode::invalid_argument, "unsupported index branch page extent"});
@@ -138,14 +146,17 @@ Result<IndexBranchView> IndexBranchView::open(std::span<const std::byte> page) {
     return IndexBranchView{page, count, leftmost};
 }
 
+/// Return the admitted separator count, excluding the leftmost link.
 std::size_t IndexBranchView::size() const noexcept {
     return count_;
 }
 
+/// Expose the child used below the first separator.
 PageId IndexBranchView::leftmost_child() const noexcept {
     return leftmost_;
 }
 
+/// Borrow the packed key and read its paired right-child reference.
 BranchSeparator IndexBranchView::operator[](std::size_t index) const noexcept {
     assert(index < count_);
     const auto slot = slot_offset(index);
@@ -154,12 +165,14 @@ BranchSeparator IndexBranchView::operator[](std::size_t index) const noexcept {
             read_field<PageId>(page_, slot + kSlotChildOffset)};
 }
 
+/// Binary-search the first greater separator and select the preceding child.
 PageId IndexBranchView::child_for(IndexKey key) const noexcept {
     const auto first = partition_ordinal(
         count_, [&](std::size_t ordinal) { return compare_index_keys((*this)[ordinal].key, key) <= 0; });
     return first == 0 ? leftmost_ : (*this)[first - 1].right_child;
 }
 
+/// Validate geometry, aliases and total capacity before emitting a branch.
 Result<void> build_index_branch(std::span<std::byte> output, PageId leftmost,
                                 std::span<const BranchSeparator> separators) {
     if (!index_page_extent(output.size()) || leftmost == 0) {
@@ -177,6 +190,7 @@ Result<void> build_index_branch(std::span<std::byte> output, PageId leftmost,
     return {};
 }
 
+/// Choose a size-balanced pivot and promote its separator between the two pages.
 Result<std::size_t> split_index_branch(std::span<std::byte> left, std::span<std::byte> right, PageId leftmost,
                                        std::span<const BranchSeparator> separators) {
     if (!index_page_extent(left.size()) || right.size() != left.size() || leftmost == 0 ||

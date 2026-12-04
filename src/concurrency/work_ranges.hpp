@@ -18,6 +18,7 @@ struct WorkRanges {
     std::size_t items;
     std::size_t count;
 
+    /// Maps a partition index to its contiguous item range.
     // At most one extra item per range. Intermediate endpoints are bounded by items.
     [[nodiscard]] constexpr WorkRange range(std::size_t index) const noexcept {
         assert(count <= items && index < count);

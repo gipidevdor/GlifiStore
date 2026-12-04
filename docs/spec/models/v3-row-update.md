@@ -55,7 +55,8 @@ before publishing changes to the SQL-visible descriptor and catalog.
 
 The native witness verifies a two-level replacement with changed-width typed
 bytes, exact old images and untouched branches, shared old records, stale
-versions, insufficient or unsafe placements and read failure. It publishes
-the after-images and a new catalog and RootSet through the file owner, then
-reopens and resolves both old and new typed records. SQL admission and
-retirement still require their corresponding composed transition witnesses.
+versions, insufficient or unsafe placements and read failure. It composes
+the after-images with the [name tree revision](paged-catalog-row-revision.md)
+and publishes the resulting root set through the file owner. After reopen,
+both old and new typed records resolve. Live SQL admission and retirement
+still require their corresponding composed transition witnesses.

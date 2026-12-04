@@ -63,12 +63,14 @@ using glifistore::storage::detail::insert_row_record;
 using glifistore::storage::detail::insert_split_index_leaf;
 using glifistore::storage::detail::split_index_branch;
 
+/// Raises the test diagnostic when the checked invariant fails.
 void require(bool condition, std::string_view message) {
     if (!condition) {
         throw std::runtime_error(std::string{message});
     }
 }
 
+/// Unwraps a successful result and preserves the engine diagnostic on failure.
 template <typename T> T take(glifistore::Result<T> result) {
     if (!result) {
         throw std::runtime_error(result.error().message);
@@ -78,10 +80,12 @@ template <typename T> T take(glifistore::Result<T> result) {
     }
 }
 
+/// Encodes a fixture ordinal as an ordered index key.
 std::array<std::byte, 2> key_for(unsigned number) {
     return {static_cast<std::byte>(number / 256), static_cast<std::byte>(number % 256)};
 }
 
+/// Checks that branch has the expected little-endian bytes and zero padding.
 void canonical_bytes_and_corruption() {
     std::array<std::byte, 4096> expected{};
     const std::array header{std::byte{'G'}, std::byte{'S'},  std::byte{'B'},  std::byte{'1'}, std::byte{1},
@@ -123,6 +127,7 @@ void canonical_bytes_and_corruption() {
             "branch extent must be an admitted geometry");
 }
 
+/// Checks that binary branch route matches linear oracle.
 void routes_against_linear_reference() {
     std::array<std::array<std::byte, 2>, 128> keys;
     std::array<BranchSeparator, 128> separators;
@@ -152,6 +157,7 @@ void routes_against_linear_reference() {
     }
 }
 
+/// Checks leaf and branch agree with unsigned linear comparison.
 void fixed_key_routing_matches_unsigned_reference() {
     using glifistore::storage::detail::IndexKey;
     constexpr auto high_bit = std::uint64_t{1} << 63U;
@@ -209,6 +215,7 @@ void fixed_key_routing_matches_unsigned_reference() {
     verify(above_maximum);
 }
 
+/// Checks promotion minimizes occupied byte imbalance.
 void split_matches_occupied_byte_reference() {
     std::array<std::vector<std::byte>, 8> key_storage;
     std::array<BranchSeparator, 8> separators;
@@ -294,6 +301,7 @@ void split_matches_occupied_byte_reference() {
 struct Scratch {
     std::filesystem::path directory;
 
+    /// Reserves a private directory for this fixture.
     Scratch() {
         const auto* configured = std::getenv("GLIFISTORE_TEST_DIRECTORY");
         const auto root = configured == nullptr ? std::filesystem::temp_directory_path()
@@ -303,12 +311,14 @@ struct Scratch {
         require(std::filesystem::create_directories(directory), "create owned branch scratch directory");
     }
 
+    /// Removes the private fixture directory after its handles are released.
     ~Scratch() {
         std::error_code ignored;
         std::filesystem::remove_all(directory, ignored);
     }
 };
 
+/// Checks that reopened branch and leaf reject absent keys.
 void reopened_pager_branch_routes_to_split_leaves() {
     const Scratch scratch;
     const auto path = scratch.directory / "branch.pages";
@@ -370,6 +380,7 @@ void reopened_pager_branch_routes_to_split_leaves() {
     }
 }
 
+/// Checks that typed records and index changes reopen under one generation.
 void same_snapshot_owner_persists_index_and_typed_record_images() {
     const Scratch scratch;
     const auto snapshot_path = scratch.directory / "records.gsdb";
@@ -519,6 +530,7 @@ void same_snapshot_owner_persists_index_and_typed_record_images() {
             "returned rows and TEXT survive page scratch and file owners");
 }
 
+/// Checks the sparse after-images reproduce complete canonical encoding byte for byte.
 void sparse_row_replacements_match_complete_encoding() {
     using namespace glifistore;
     using namespace glifistore::detail;
@@ -636,6 +648,7 @@ void sparse_row_replacements_match_complete_encoding() {
 
 } // namespace
 
+/// Runs branch routing and split invariants through checked page images.
 int main() {
     try {
         canonical_bytes_and_corruption();

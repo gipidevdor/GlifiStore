@@ -42,12 +42,14 @@ constexpr std::uint64_t kGeneration = 1;
 constexpr std::uint64_t kSchemaVersion = 4;
 constexpr std::size_t kBytes = 2 * 1024 * 1024;
 
+/// Raises the test diagnostic when the checked invariant fails.
 void require(bool condition, std::string_view message) {
     if (!condition) {
         throw std::runtime_error(std::string(message));
     }
 }
 
+/// Unwraps a successful result and preserves the engine diagnostic on failure.
 template <typename T> T take(Result<T> result) {
     if (!result) {
         throw std::runtime_error(result.error().message);
@@ -55,10 +57,12 @@ template <typename T> T take(Result<T> result) {
     return std::move(*result);
 }
 
+/// Requires the checked error code so a different failure does not satisfy the witness.
 template <typename T> void rejects(const Result<T>& result, ErrorCode code, std::string_view message) {
     require(!result && result.error().code == code, message);
 }
 
+/// Converts an unexpected failure into a test diagnostic.
 void success(Result<void> result) {
     if (!result) {
         throw std::runtime_error(result.error().message);
@@ -90,16 +94,19 @@ struct Fixture {
     std::size_t index_page_reads{};
     std::size_t page_reads{};
 
+    /// Computes the next page reference from the fixture’s current image count.
     [[nodiscard]] paged::PageRef next() const noexcept {
         return {pages.size() + 1U, kGeneration};
     }
 
+    /// Appends one canonical page and returns the reference used to address it.
     [[nodiscard]] paged::PageRef add(Result<paged::PageImage> image) {
         const auto ref = next();
         pages.push_back(take(std::move(image)));
         return ref;
     }
 
+    /// Binds the anchor to the next fixture reference and installs the root set there.
     void root(paged::PageRef catalog) {
         const auto ref = next();
         anchor = {kGeneration, ref.id, kDatabase, ref};
@@ -109,6 +116,7 @@ struct Fixture {
         require(add(paged::encode_root_set(anchor, roots)) == ref, "root lands at its planned reference");
     }
 
+    /// Loads the fixture’s checked images through the bounded catalog reader.
     [[nodiscard]] Result<PagedCatalogSummary> read(PagedCatalogReadLimits limits = {},
                                                    const PagedCatalogVisitor& visitor = {}) {
         const PagedCatalogPageReader loader = [this](paged::PageRef ref, paged::PageKind kind,
@@ -126,6 +134,7 @@ struct Fixture {
     }
 };
 
+/// Builds a linked overflow stream and records the chunk references.
 paged::PageRef overflow(Fixture& fixture, paged::OverflowOwner owner, std::span<const std::byte> bytes) {
     std::vector<paged::PageRef> chunks;
     for (std::size_t offset = 0; offset < bytes.size();) {
@@ -137,6 +146,7 @@ paged::PageRef overflow(Fixture& fixture, paged::OverflowOwner owner, std::span<
     return fixture.add(paged::encode_overflow_index(fixture.next(), kDatabase, owner, chunks));
 }
 
+/// Builds the table definition required by the fixture.
 paged::PageRef schema(Fixture& fixture, std::string_view name, std::span<const Column> columns,
                       std::uint64_t table) {
     const auto definition = take(paged::encode_schema_definition(name, columns, kBytes));
@@ -155,12 +165,14 @@ paged::PageRef schema(Fixture& fixture, std::string_view name, std::span<const C
     return root;
 }
 
+/// Creates a name spanning more than one overflow chunk.
 std::string long_label() {
     std::string label(paged::kOverflowChunkBytes + 33, 't');
     label.back() = '\0';
     return label;
 }
 
+/// Builds a catalog fixture with shared row-page slots, overflow text and optional injected flaws.
 Fixture fixture_for(Flaw flaw = Flaw::none, std::optional<std::uint64_t> table_id_high_water = std::nullopt) {
     Fixture fixture;
     constexpr std::uint64_t table = 1;
@@ -255,6 +267,7 @@ Fixture fixture_for(Flaw flaw = Flaw::none, std::optional<std::uint64_t> table_i
     return fixture;
 }
 
+/// Checks that second row includes exact text from multiple checked overflow chunks.
 void verify_visitor(const std::function<Result<PagedCatalogSummary>(const PagedCatalogVisitor&)>& verify) {
     std::vector<std::string> seen_tables;
     std::vector<std::uint64_t> seen_rows;
@@ -304,6 +317,7 @@ void verify_visitor(const std::function<Result<PagedCatalogSummary>(const PagedC
             "traverse names and sparse rows in order and preserve requested layouts");
 }
 
+/// Checks that durable high water survives file reopen and can exceed live IDs.
 void local_and_persisted() {
     auto fixture = fixture_for();
     verify_visitor([&](const PagedCatalogVisitor& visitor) -> Result<PagedCatalogSummary> {
@@ -323,6 +337,7 @@ void local_and_persisted() {
     struct Scratch {
         std::filesystem::path root;
 
+        /// Removes the private fixture directory after its handles are released.
         ~Scratch() {
             std::error_code ignored;
             std::filesystem::remove_all(root, ignored);
@@ -343,6 +358,7 @@ void local_and_persisted() {
     });
 }
 
+/// Checks branch fences compare exact names sharing a prefix beyond one page.
 void external_names_and_key() {
     std::string first_name(paged::kMaxInlineCatalogNameBytes + 100, 'n');
     std::string second_name = first_name;
@@ -415,6 +431,7 @@ void external_names_and_key() {
     }
 }
 
+/// Checks page budget limits graph reads before invoking the next callback.
 void errors_and_limits() {
     for (const auto flaw : {Flaw::name_fence, Flaw::name_schema, Flaw::duplicate_table, Flaw::row_fence,
                             Flaw::row_high_water, Flaw::row_slot, Flaw::row_schema, Flaw::key_extra,
@@ -471,6 +488,7 @@ void errors_and_limits() {
 
 } // namespace
 
+/// Runs bounded catalog traversal, typed row and malformed-link witnesses.
 int main() try {
     local_and_persisted();
     external_names_and_key();

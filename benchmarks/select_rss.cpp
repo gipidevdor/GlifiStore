@@ -65,23 +65,28 @@ struct Sample {
     Nanoseconds elapsed;
 };
 
+/// Maps a fixture index to its exact signed key.
 std::int64_t identifier(std::size_t index) {
     // Both fixtures enumerate indices within 0..32,784.
     return static_cast<std::int64_t>(index);
 }
 
+/// Generates an amount from the bounded signed fixture cycle.
 std::int64_t amount(std::size_t index) {
     return static_cast<std::int64_t>(index % 1000) - 500;
 }
 
+/// Selects a repeated fixture text character from the alphabet cycle.
 char letter(std::size_t index) {
     return static_cast<char>('a' + index % 26);
 }
 
+/// Identifies the rows whose large text bodies are present.
 bool body_present(std::size_t index) {
     return index % kBodyNullStride != 0;
 }
 
+/// Mixes the row index into reproducible signed and NULL fixture bits.
 std::uint64_t mixed_amount_bits(std::size_t index) noexcept {
     // Deterministic modulo-2^64 mixing gives both signs and irregular NULL tags.
     auto bits = (static_cast<std::uint64_t>(index) + 1) * 0x9e3779b97f4a7c15ULL;
@@ -90,15 +95,18 @@ std::uint64_t mixed_amount_bits(std::size_t index) noexcept {
     return bits ^ (bits >> 31);
 }
 
+/// Recognizes a present nonnegative amount in the mixed fixture.
 bool nonnegative_mixed_amount(std::size_t index) noexcept {
     const auto bits = mixed_amount_bits(index);
     return bits % 8 != 0 && bits >> 63 == 0;
 }
 
+/// Recognizes the mixed fixture's NULL marker.
 bool null_mixed_amount(std::size_t index) noexcept {
     return mixed_amount_bits(index) % 8 == 0;
 }
 
+/// Constructs one typed row with deterministic scalar, text and NULL patterns.
 std::array<Value, kColumns> select_values(std::size_t index, bool nullable_body, bool mix_amount) {
     const auto bits = mix_amount ? mixed_amount_bits(index) : 0;
     const auto cell = mix_amount ? (bits % 8 == 0 ? Value{} : Value(std::bit_cast<std::int64_t>(bits)))
@@ -113,6 +121,7 @@ std::array<Value, kColumns> select_values(std::size_t index, bool nullable_body,
             index % 2 == 0};
 }
 
+/// Builds the row-delta and consolidated-column segments for the SELECT fixture.
 CatalogState select_fixture(bool nullable_body = false, bool mix_amount = false) {
     Table table;
     table.storage = StorageMode::hybrid;
@@ -152,17 +161,20 @@ CatalogState select_fixture(bool nullable_body = false, bool mix_amount = false)
     return catalog;
 }
 
+/// Checks that a result cell is text with the exact fixture length and fill byte.
 bool repeated_text(const Value& value, std::size_t length, char character) {
     const auto* text = std::get_if<std::string>(&value);
     return text && text->size() == length &&
            std::ranges::all_of(*text, [character](char actual) { return actual == character; });
 }
 
+/// Checks result labels, cardinality and zero affected rows.
 bool matches_shape(const QueryResult& result, std::span<const std::string_view> columns, std::size_t rows) {
     return result.rows.size() == rows && result.affected_rows == 0 &&
            std::ranges::equal(result.columns, columns);
 }
 
+/// Checks a one-row BIGINT count and its result label.
 bool matches_count_value(const QueryResult& result, std::size_t count) {
     constexpr std::array<std::string_view, 1> columns{"n"};
     if (!matches_shape(result, columns, 1)) {
@@ -172,10 +184,12 @@ bool matches_count_value(const QueryResult& result, std::size_t count) {
     return values.size() == 1 && values.front() == Value(identifier(count));
 }
 
+/// Checks COUNT against the complete base and delta row extent.
 bool matches_count(const QueryResult& result) {
     return matches_count_value(result, kBaseRows + kDeltaRows);
 }
 
+/// Recounts exact matching text bodies from fixture indices.
 bool matches_text_filter(const QueryResult& result) {
     std::size_t count = 0;
     for (std::size_t id = 0; id < kBaseRows + kDeltaRows; ++id) {
@@ -186,12 +200,14 @@ bool matches_text_filter(const QueryResult& result) {
     return matches_count_value(result, count);
 }
 
+/// Computes the expected count of non-null text bodies arithmetically.
 bool matches_count_text(const QueryResult& result) {
     constexpr auto rows = kBaseRows + kDeltaRows;
     constexpr auto nulls = 1 + (rows - 1) / kBodyNullStride;
     return matches_count_value(result, rows - nulls);
 }
 
+/// Checks the count of present nonnegative amounts against a scalar fixture scan.
 bool matches_count_bigint_mixed(const QueryResult& result) {
     std::size_t count = 0;
     for (std::size_t row = 0; row < kBaseRows + kDeltaRows; ++row) {
@@ -200,6 +216,7 @@ bool matches_count_bigint_mixed(const QueryResult& result) {
     return matches_count_value(result, count);
 }
 
+/// Checks the count of NULL amounts against the fixture's marker bits.
 bool matches_count_bigint_null(const QueryResult& result) {
     std::size_t count = 0;
     for (std::size_t row = 0; row < kBaseRows + kDeltaRows; ++row) {
@@ -208,6 +225,7 @@ bool matches_count_bigint_null(const QueryResult& result) {
     return matches_count_value(result, count);
 }
 
+/// Recomputes the filtered count and integer sum from the fixture values.
 bool matches_aggregate(const QueryResult& result) {
     constexpr std::array<std::string_view, 2> columns{"matches", "total"};
     if (!matches_shape(result, columns, 1)) {
@@ -227,6 +245,7 @@ bool matches_aggregate(const QueryResult& result) {
     return values.size() == 2 && values[0] == Value(count) && values[1] == Value(sum);
 }
 
+/// Scans the reference membership order, skips OFFSET and checks each returned row.
 bool matches_filtered_page(const QueryResult& result, std::size_t offset,
                            std::predicate<std::size_t> auto matches) {
     constexpr std::array<std::string_view, 2> columns{"id", "label"};
@@ -255,18 +274,22 @@ bool matches_filtered_page(const QueryResult& result, std::size_t offset,
     return returned == kPageRows;
 }
 
+/// Checks the paged result after the sequential-key lower bound.
 bool matches_page(const QueryResult& result) {
     return matches_filtered_page(result, kPageOffset, [](auto id) { return id >= kFilterStart; });
 }
 
+/// Checks the paged result over present nonnegative mixed amounts.
 bool matches_mixed_page(const QueryResult& result) {
     return matches_filtered_page(result, kMixedPageOffset, nonnegative_mixed_amount);
 }
 
+/// Checks the paged result over NULL mixed amounts.
 bool matches_null_page(const QueryResult& result) {
     return matches_filtered_page(result, kNullPageOffset, null_mixed_amount);
 }
 
+/// Times bound SELECT execution after fixture setup and parsing, then verifies its output.
 [[nodiscard]] Result<Sample> measure_select(std::string_view workload) {
     const bool nullable_body = workload == "text_filter" || workload == "count_text";
     const bool mix_amount = workload == "count_bigint_mixed" || workload == "count_bigint_null" ||
@@ -346,6 +369,7 @@ bool matches_null_page(const QueryResult& result) {
     return Sample{kBaseRows, kDeltaRows, kColumns, result->rows.size(), elapsed};
 }
 
+/// Computes the canonical payload extent from independent fixture field widths.
 std::size_t fixture_payload_extent(std::string_view table_name, const Table& table) {
     // Header, table name, storage mode, column count and both row counts.
     std::size_t extent = 8 + 8 + 4 + (4 + table_name.size()) + 1 + 4 + 8 + 8;
@@ -363,8 +387,10 @@ std::size_t fixture_payload_extent(std::string_view table_name, const Table& tab
 
 class PayloadOracle {
   public:
+    /// Borrows the encoded payload for sequential verification.
     explicit PayloadOracle(std::span<const std::byte> payload) : remaining_(payload) {}
 
+    /// Checks the next raw byte sequence and advances past it.
     bool bytes(std::string_view expected) {
         const auto bytes = std::as_bytes(std::span(expected));
         if (bytes.size() > remaining_.size() || !std::ranges::equal(bytes, remaining_.first(bytes.size()))) {
@@ -374,6 +400,7 @@ class PayloadOracle {
         return true;
     }
 
+    /// Checks a fixed-width little-endian field against the expected integer.
     bool number(std::uint64_t expected, std::size_t width) {
         if (width > remaining_.size()) {
             return false;
@@ -388,10 +415,12 @@ class PayloadOracle {
         return expected == 0;
     }
 
+    /// Checks the encoded text length before comparing its contents.
     bool text(std::string_view expected) {
         return number(expected.size(), 4) && bytes(expected);
     }
 
+    /// Checks the variant tag and its exact canonical scalar payload.
     bool cell(const Value& expected) {
         if (!number(expected.index(), 1)) {
             return false;
@@ -411,6 +440,7 @@ class PayloadOracle {
         return std::holds_alternative<std::monostate>(expected);
     }
 
+    /// Checks whether every byte in the original payload was consumed.
     [[nodiscard]] bool complete() const noexcept {
         return remaining_.empty();
     }
@@ -419,6 +449,7 @@ class PayloadOracle {
     std::span<const std::byte> remaining_;
 };
 
+/// Checks the complete encoded fixture against schema, row and scalar expectations.
 bool matches_payload(const CatalogState& catalog, std::span<const std::byte> payload) {
     const auto& [name, table] = *catalog.tables.begin();
     PayloadOracle wire(payload);
@@ -449,6 +480,7 @@ bool matches_payload(const CatalogState& catalog, std::span<const std::byte> pay
     return wire.complete();
 }
 
+/// Uses the fixture extent with encoders that accept a capacity hint.
 template <std::same_as<CatalogState> State>
 [[nodiscard]] Result<std::vector<std::byte>> encode_with_extent(const State& state, std::size_t extent) {
     if constexpr (requires { encode_catalog(state, extent); }) {
@@ -458,6 +490,7 @@ template <std::same_as<CatalogState> State>
     }
 }
 
+/// Times snapshot encoding and verifies the full payload against the byte oracle.
 [[nodiscard]] Result<Sample> measure_encode() {
     const auto catalog = select_fixture();
     const auto& [name, table] = *catalog.tables.begin();
@@ -474,6 +507,7 @@ template <std::same_as<CatalogState> State>
     return Sample{kBaseRows, kDeltaRows, kColumns, payload->size(), elapsed};
 }
 
+/// Seeds keyed rows with large stable text payloads and zero version counters.
 [[nodiscard]] Result<void> seed_update(Database& database) {
     auto transaction = database.begin_transaction();
     if (!transaction) {
@@ -506,6 +540,7 @@ template <std::same_as<CatalogState> State>
     return transaction->commit();
 }
 
+/// Times one keyed UPDATE and checks every row's payload and version afterward.
 [[nodiscard]] Result<Sample> measure_update() {
     auto database = Database::open(":memory:", glifistore::DatabaseOptions{.max_workers = 1});
     if (!database) {
@@ -543,6 +578,7 @@ template <std::same_as<CatalogState> State>
     return Sample{0, kUpdateRows, kUpdateColumns, 1, elapsed};
 }
 
+/// Dispatches the update, encoding or SELECT measurement mode.
 [[nodiscard]] Result<Sample> measure(std::string_view workload) {
     if (workload == "memory_update") {
         return measure_update();
@@ -555,6 +591,7 @@ template <std::same_as<CatalogState> State>
 
 } // namespace
 
+/// Validates the requested workload and emits its verified sample.
 int main(int argc, char** argv) {
     try {
         const std::string_view workload = argc == 2 ? argv[1] : "";

@@ -31,12 +31,14 @@ constexpr std::uint64_t kPageBytes = 16384;
 constexpr std::size_t kWalHeaderBytes = 128;
 constexpr std::size_t kFrameBytes = 16400;
 
+/// Raises the test diagnostic when the checked invariant fails.
 void require(bool condition, std::string_view message) {
     if (!condition) {
         throw std::runtime_error(std::string{message});
     }
 }
 
+/// Unwraps a successful result and preserves the engine diagnostic on failure.
 template <typename T> T take(glifistore::Result<T> result) {
     if (!result) {
         throw std::runtime_error(result.error().message);
@@ -44,6 +46,7 @@ template <typename T> T take(glifistore::Result<T> result) {
     return std::move(*result);
 }
 
+/// Converts an unexpected failure into a test diagnostic.
 void success(glifistore::Result<void> result) {
     if (!result) {
         throw std::runtime_error(result.error().message);
@@ -53,6 +56,7 @@ void success(glifistore::Result<void> result) {
 struct Scratch {
     std::filesystem::path directory;
 
+    /// Reserves a private directory for this fixture.
     Scratch() {
         std::filesystem::path root;
         if (const char* configured = std::getenv("GLIFISTORE_TEST_DIRECTORY")) {
@@ -69,16 +73,19 @@ struct Scratch {
         require(std::filesystem::create_directories(directory), "create unique storage test directory");
     }
 
+    /// Removes the private fixture directory after its handles are released.
     ~Scratch() {
         std::error_code ignored;
         std::filesystem::remove_all(directory, ignored);
     }
 
+    /// Builds a database path under the fixture’s private directory.
     std::filesystem::path path(std::string_view name) const {
         return directory / (std::string{name} + ".gsdb");
     }
 };
 
+/// Creates the byte sequence used by the fixture comparisons.
 std::vector<std::byte> bytes(std::string_view text) {
     std::vector<std::byte> result;
     for (const char character : text) {
@@ -87,6 +94,7 @@ std::vector<std::byte> bytes(std::string_view text) {
     return result;
 }
 
+/// Loads the persisted image as raw bytes for comparison.
 std::vector<std::byte> read_file(const std::filesystem::path& path) {
     const auto length = std::filesystem::file_size(path);
     require(length <= 2 * 1024 * 1024, "test reads stay bounded");
@@ -97,12 +105,14 @@ std::vector<std::byte> read_file(const std::filesystem::path& path) {
     return result;
 }
 
+/// Writes the exact bytes selected by the fixture.
 void write_file(const std::filesystem::path& path, std::span<const std::byte> data) {
     std::ofstream stream{path, std::ios::binary | std::ios::trunc};
     stream.write(reinterpret_cast<const char*>(data.data()), static_cast<std::streamsize>(data.size()));
     require(stream.good(), "write test file");
 }
 
+/// Assembles a little-endian fixture field from its bytes.
 std::uint64_t load(std::span<const std::byte> data, std::size_t offset, std::size_t width = 8) {
     std::uint64_t result = 0;
     for (std::size_t index = 0; index != width; ++index) {
@@ -112,6 +122,7 @@ std::uint64_t load(std::span<const std::byte> data, std::size_t offset, std::siz
     return result;
 }
 
+/// Stores a little-endian fixture field one byte at a time.
 void store(std::span<std::byte> data, std::size_t offset, std::uint64_t value, std::size_t width = 8) {
     for (std::size_t index = 0; index != width; ++index) {
         data[offset + index] = static_cast<std::byte>(value & 255U);
@@ -119,6 +130,7 @@ void store(std::span<std::byte> data, std::size_t offset, std::uint64_t value, s
     }
 }
 
+/// Computes the independent CRC byte by byte for comparison with the native path.
 std::uint32_t checksum(std::span<const std::byte> data) {
     std::uint32_t crc = ~std::uint32_t{0};
     for (const auto byte : data) {
@@ -130,6 +142,7 @@ std::uint32_t checksum(std::span<const std::byte> data) {
     return ~crc;
 }
 
+/// Assembles checked fixture WAL bytes from the supplied snapshot payload.
 std::vector<std::byte> make_wal(std::span<const std::byte> main, std::uint64_t generation,
                                 std::span<const std::byte> payload) {
     const auto count = (payload.size() + kPageBytes - 1) / kPageBytes;
@@ -165,11 +178,13 @@ std::vector<std::byte> make_wal(std::span<const std::byte> main, std::uint64_t g
     return wal;
 }
 
+/// Adds the WAL suffix to address the sidecar of this fixture.
 std::filesystem::path wal_path(std::filesystem::path path) {
     path += ".wal";
     return path;
 }
 
+/// Recomputes the WAL metadata checksum after a controlled edit.
 void reseal_wal(std::vector<std::byte>& wal) {
     store(wal, 80, 0, 4);
     store(wal, 80, checksum(std::span{wal}.first(kWalHeaderBytes)), 4);
@@ -179,12 +194,14 @@ void reseal_wal(std::vector<std::byte>& wal) {
     store(footer, 28, checksum(footer), 4);
 }
 
+/// Recomputes the checksum of the modified fixture frame.
 void reseal_frame(std::vector<std::byte>& wal, std::size_t index) {
     auto frame = std::span{wal}.subspan(kWalHeaderBytes + index * kFrameBytes, kFrameBytes);
     store(frame, 8, 0, 4);
     store(frame, 8, checksum(frame), 4);
 }
 
+/// Builds a WAL variant containing the selected original frames.
 std::vector<std::byte> select_frames(std::span<const std::byte> original,
                                      std::initializer_list<std::size_t> selected) {
     std::vector<std::byte> result(kWalHeaderBytes + selected.size() * kFrameBytes + 32);
@@ -202,6 +219,7 @@ std::vector<std::byte> select_frames(std::span<const std::byte> original,
     return result;
 }
 
+/// Checks exclusive open, mirrored root bytes and successive snapshot commits against an independent fixture.
 void round_trip_and_exclusive_lock(const Scratch& scratch) {
     const auto path = scratch.path("round-trip");
     auto database = take(SnapshotFile::open(path));
@@ -249,6 +267,7 @@ void round_trip_and_exclusive_lock(const Scratch& scratch) {
             "empty committed payload has a valid generation");
 }
 
+/// Checks that committed payload corruption is rejected instead of falling back.
 void redundant_superblock_and_payload_corruption(const Scratch& scratch) {
     const auto path = scratch.path("redundant");
     auto database = take(SnapshotFile::open(path));
@@ -267,6 +286,7 @@ void redundant_superblock_and_payload_corruption(const Scratch& scratch) {
             "committed payload corruption is rejected instead of falling back");
 }
 
+/// Checks complete WAL recovers the successor.
 void complete_wal_recovery_and_idempotence(const Scratch& scratch) {
     const auto path = scratch.path("replay");
     auto database = take(SnapshotFile::open(path));
@@ -285,6 +305,7 @@ void complete_wal_recovery_and_idempotence(const Scratch& scratch) {
     require(std::filesystem::file_size(wal_path(path)) == 0, "recovery retires WAL after checkpoint");
 }
 
+/// Checks replay installs all full batches and the short final batch.
 void complete_wal_recovery_checks_all_batches(const Scratch& scratch) {
     const auto path = scratch.path("replay-many-frames");
     take(SnapshotFile::open(path)).reset();
@@ -318,6 +339,7 @@ void complete_wal_recovery_checks_all_batches(const Scratch& scratch) {
             "replay installs all full batches and the short final batch");
 }
 
+/// Retires incomplete WAL only when it binds the selected base and preserves rejected files.
 void incomplete_wal_is_uncommitted(const Scratch& scratch) {
     const auto path = scratch.path("incomplete");
     take(SnapshotFile::open(path)).reset();
@@ -357,6 +379,7 @@ void incomplete_wal_is_uncommitted(const Scratch& scratch) {
     }
 }
 
+/// Checks that damaged complete commit marker fails closed.
 void damaged_complete_wal_fails_closed(const Scratch& scratch) {
     const auto path = scratch.path("damaged-wal");
     auto database = take(SnapshotFile::open(path));
@@ -400,6 +423,7 @@ void damaged_complete_wal_fails_closed(const Scratch& scratch) {
             "unknown WAL format preserves both files");
 }
 
+/// Checks that foreign database identity is rejected.
 void foreign_or_divergent_wal_fails_closed(const Scratch& scratch) {
     const auto path = scratch.path("foreign-wal");
     const auto foreign_path = scratch.path("foreign-database");
@@ -419,6 +443,7 @@ void foreign_or_divergent_wal_fails_closed(const Scratch& scratch) {
             "same-generation disagreement is rejected");
 }
 
+/// Checks that preexisting empty file is not initialized.
 void malformed_main_files_and_limits(const Scratch& scratch) {
     auto result = SnapshotFile::open({});
     require(!result && result.error().code == ErrorCode::invalid_argument, "empty path is rejected");
@@ -440,6 +465,7 @@ void malformed_main_files_and_limits(const Scratch& scratch) {
             "truncated committed payload is rejected");
 }
 
+/// Checks that generation wrap is rejected.
 void generation_overflow_is_rejected(const Scratch& scratch) {
     const auto path = scratch.path("overflow");
     auto database = take(SnapshotFile::open(path));
@@ -458,6 +484,7 @@ void generation_overflow_is_rejected(const Scratch& scratch) {
     require(!result && result.error().code == ErrorCode::conflict, "generation wrap is rejected");
 }
 
+/// Checks that valid-CRC invalid extent must reject before unsafe indexing or allocation.
 void checksum_valid_extent_boundaries(const Scratch& scratch) {
     const auto path = scratch.path("extent-boundaries");
     {
@@ -495,6 +522,7 @@ void checksum_valid_extent_boundaries(const Scratch& scratch) {
     }
 }
 
+/// Checks new all-zero logical page never inherits stale retained tail bytes.
 void incremental_pages_and_retained_tail(const Scratch& scratch) {
     const auto path = scratch.path("incremental-pages");
     auto database = take(SnapshotFile::open(path));
@@ -532,6 +560,7 @@ void incremental_pages_and_retained_tail(const Scratch& scratch) {
             "empty snapshot retains bounded capacity and reopens");
 }
 
+/// Checks that owned shrink restores canonical padding and reopens.
 void owned_commit_preserves_input_and_canonical_padding(const Scratch& scratch) {
     const auto path = scratch.path("owned-commit");
     auto database = take(SnapshotFile::open(path));
@@ -570,6 +599,7 @@ void owned_commit_preserves_input_and_canonical_padding(const Scratch& scratch) 
             "owned shrink restores canonical padding and reopens");
 }
 
+/// Checks acknowledged fixed patch publishes exact payload and empties WAL.
 void fixed_commit_matches_full_payload(const Scratch& scratch) {
     const auto path = scratch.path("fixed-patch");
     const auto reference_path = scratch.path("fixed-patch-reference");
@@ -645,6 +675,7 @@ void fixed_commit_matches_full_payload(const Scratch& scratch) {
     require(recovered.generation == 4 && recovered.payload == target, "fixed patch checkpoint reopens");
 }
 
+/// Checks page read produces exact logical data and canonical padding.
 void page_images_match_full_payload(const Scratch& scratch) {
     const auto path = scratch.path("same-extent-pages");
     const auto reference_path = scratch.path("same-extent-reference");
@@ -747,6 +778,7 @@ void page_images_match_full_payload(const Scratch& scratch) {
             "same-extent result reopens through the existing legacy recovery authority");
 }
 
+/// Checks committed WAL repairs an old-CRC-invalid, unaligned partial main before root validation.
 void reconstruct_before_replay_and_old_crc(const Scratch& scratch) {
     const auto path = scratch.path("partial-main-replay");
     std::vector<std::byte> old_payload(2 * kPageBytes, std::byte{0x42});
@@ -788,6 +820,7 @@ void reconstruct_before_replay_and_old_crc(const Scratch& scratch) {
             "same-target descriptor replays sparse frames idempotently");
 }
 
+/// Checks base gaps around both frames reconstruct the exact payload with a partial final page.
 void reconstruct_unframed_runs_and_partial_padding(const Scratch& scratch) {
     const auto path = scratch.path("unframed-runs");
     std::vector<std::byte> base(7 * kPageBytes + 37);
@@ -827,6 +860,7 @@ void reconstruct_unframed_runs_and_partial_padding(const Scratch& scratch) {
             "replayed logical bytes and full final padding remain canonical");
 }
 
+/// Checks that complete WAL validation precedes all replay mutation and preserves evidence.
 void invalid_sparse_wal_never_mutates_main(const Scratch& scratch) {
     const auto path = scratch.path("sparse-wal-validation");
     std::vector<std::byte> base(3 * kPageBytes, std::byte{0x45});
@@ -922,6 +956,7 @@ void invalid_sparse_wal_never_mutates_main(const Scratch& scratch) {
             "every newly logical page requires an explicit frame even when zero-filled");
 }
 
+/// Checks that root rejection preserves both files exactly.
 void current_root_admission_preserves_user_files(const Scratch& scratch) {
     const auto path = scratch.path("current-root-admission");
     const auto payload = bytes("preserve database bytes");
@@ -962,6 +997,7 @@ void current_root_admission_preserves_user_files(const Scratch& scratch) {
 
 } // namespace
 
+/// Runs checked snapshot, WAL recovery and file ownership cases.
 int main() {
     try {
         const Scratch scratch;

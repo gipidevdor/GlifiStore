@@ -31,6 +31,7 @@ class RowRecordPageView {
     [[nodiscard]] bool can_insert_record(std::size_t record_bytes) const noexcept;
 
   private:
+    /// Retain the verified borrowed page and its usable directory and gap bounds.
     RowRecordPageView(std::span<const std::byte> page, std::size_t slot_count,
                       std::size_t free_bytes) noexcept
         : page_(page), slot_count_(slot_count), free_bytes_(free_bytes) {}

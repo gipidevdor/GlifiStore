@@ -26,12 +26,14 @@
 
 namespace {
 
+/// Raises the test diagnostic when the checked invariant fails.
 void require(bool condition, std::string_view message) {
     if (!condition) {
         throw std::runtime_error(std::string(message));
     }
 }
 
+/// Unwraps a successful result and preserves the engine diagnostic on failure.
 template <typename T>
 T take(glifistore::Result<T> result, std::source_location location = std::source_location::current()) {
     if (!result) {
@@ -40,17 +42,20 @@ T take(glifistore::Result<T> result, std::source_location location = std::source
     return std::move(*result);
 }
 
+/// Converts an unexpected failure into a test diagnostic.
 void success(glifistore::Result<void> result) {
     if (!result) {
         throw std::runtime_error(result.error().message);
     }
 }
 
+/// Requires the checked error code so a different failure does not satisfy the witness.
 template <typename T>
 void rejects(const glifistore::Result<T>& result, glifistore::ErrorCode code, std::string_view message) {
     require(!result && result.error().code == code, message);
 }
 
+/// Extracts the single BIGINT result after checking the scalar shape.
 template <typename Session> std::int64_t scalar(Session& session, std::string_view sql) {
     const auto result = take(session.query(sql));
     require(result.rows.size() == 1 && result.rows[0].values.size() == 1, "scalar query shape");
@@ -60,6 +65,7 @@ template <typename Session> std::int64_t scalar(Session& session, std::string_vi
 struct Scratch {
     std::filesystem::path directory;
 
+    /// Reserves a private directory for this fixture.
     Scratch() {
         directory = std::filesystem::temp_directory_path() /
                     ("glifistore-table-writers-" +
@@ -67,6 +73,7 @@ struct Scratch {
         require(std::filesystem::create_directory(directory), "create bounded writer test scratch");
     }
 
+    /// Removes the private fixture directory after its handles are released.
     ~Scratch() {
         // Cleanup is best effort during stack unwinding; no user files are stored here.
         std::error_code ignored;
@@ -74,6 +81,7 @@ struct Scratch {
     }
 };
 
+/// Creates two independently writable tables with deterministic seed rows.
 void create_pair(glifistore::Database& database) {
     take(database.execute("CREATE TABLE left_table (id BIGINT PRIMARY KEY, value BIGINT)"));
     take(database.execute("CREATE TABLE right_table (id BIGINT PRIMARY KEY, value BIGINT)"));
@@ -81,6 +89,7 @@ void create_pair(glifistore::Database& database) {
     take(database.execute("INSERT INTO right_table VALUES (1, 0)"));
 }
 
+/// Checks same-snapshot disjoint writers both survive publication.
 void disjoint_same_snapshot(const std::filesystem::path& path) {
     using namespace glifistore;
     auto database = take(Database::open(path));
@@ -106,6 +115,7 @@ void disjoint_same_snapshot(const std::filesystem::path& path) {
             "committed writer releases its snapshot");
 }
 
+/// Checks that cross-table read/write cycle rejects a writer.
 void same_table_and_dependency_conflicts() {
     using namespace glifistore;
     auto database = take(Database::open(":memory:"));
@@ -138,6 +148,7 @@ void same_table_and_dependency_conflicts() {
     rejects(stale.commit(), ErrorCode::conflict, "change-and-revert retains a revision conflict");
 }
 
+/// Checks that first out-of-range unsigned parameter rejects before applying the statement.
 void integral_parameter_domains() {
     using namespace glifistore;
     auto database = take(Database::open(":memory:"));
@@ -172,20 +183,24 @@ void integral_parameter_domains() {
     }
 }
 
+/// Checks typed text, C strings and boundary-size owners round-trip exactly.
 void text_parameter_domains() {
     using namespace glifistore;
 
     struct TextWithOtherConversions {
         std::string_view text;
 
+        /// Supplies borrowed text for the preferred parameter conversion.
         operator std::string_view() const noexcept {
             return text;
         }
 
+        /// Supplies a distinct owning value to distinguish the conversion branches.
         operator std::string() const {
             return "owning conversion";
         }
 
+        /// Raises a diagnostic if a TEXT conversion reaches the Boolean overload.
         operator bool() const {
             throw std::runtime_error("TEXT parameter called the Boolean conversion");
         }
@@ -228,12 +243,14 @@ void text_parameter_domains() {
             "typed text, C strings and boundary-size owners round-trip exactly");
 }
 
+/// Checks that one-shot client conversion failure uses the recoverable error channel.
 void parameter_conversion_failures() {
     using namespace glifistore;
 
     struct ThrowingText {
         bool allocation_failure;
 
+        /// Injects allocation failure or a conversion exception during parameter preparation.
         operator std::string_view() const {
             if (allocation_failure) {
                 throw std::bad_alloc{};
@@ -265,10 +282,12 @@ void parameter_conversion_failures() {
             "only the successful statement reaches publication");
 }
 
+/// Checks that the typed append continuation also rejects an untyped parameter.
 void valueless_parameter_admission() {
     using namespace glifistore;
 
     struct FailingText {
+        /// Throws during string construction to exercise a valueless parameter.
         operator std::string() const {
             throw std::runtime_error("intentional variant construction failure");
         }
@@ -312,6 +331,7 @@ void valueless_parameter_admission() {
             "an active NULL alternative is successful on both rows");
 }
 
+/// Checks that one-shot reads return an owning result and explicit reads retain their prior snapshot.
 void one_shot_read_admission(const Scratch& scratch) {
     using namespace glifistore;
     const auto path = scratch.directory / "one-shot-reads.gsdb";
@@ -348,6 +368,7 @@ void one_shot_read_admission(const Scratch& scratch) {
     success(reader.commit());
 }
 
+/// Checks fixed-width UPDATE affects exactly one row.
 void fixed_width_point_commits(const Scratch& scratch) {
     using namespace glifistore;
     const auto path = scratch.directory / "fixed-width-point.gsdb";
@@ -412,6 +433,7 @@ void fixed_width_point_commits(const Scratch& scratch) {
             "reopened point update preserves its exact target");
 }
 
+/// Checks that variable-width writes keep table conflict semantics.
 void variable_width_point_commits(const Scratch& scratch) {
     using namespace glifistore;
     const auto path = scratch.directory / "variable-width-point.gsdb";
@@ -474,6 +496,7 @@ void variable_width_point_commits(const Scratch& scratch) {
             "only the accepted replacements are visible");
 }
 
+/// Checks that ordinary fallback before commit preserves every preceding point.
 void point_batch_limit_falls_back(const Scratch& scratch) {
     using namespace glifistore;
     const auto path = scratch.directory / "point-limit.gsdb";
@@ -500,6 +523,7 @@ void point_batch_limit_falls_back(const Scratch& scratch) {
             "ordinary fallback before commit preserves every preceding point");
 }
 
+/// Checks that reopen preserves the consolidated rows.
 void blocked_rows_survive_consolidation(const Scratch& scratch) {
     using namespace glifistore;
     constexpr auto boundary = static_cast<std::int64_t>(detail::DeltaRows::kRowsPerBlock);
@@ -562,6 +586,7 @@ void blocked_rows_survive_consolidation(const Scratch& scratch) {
     }
 }
 
+/// Checks the disjoint commit and append merge each publish once.
 void validated_appends_reopen_and_merge(const Scratch& scratch) {
     using namespace glifistore;
     const auto path = scratch.directory / "validated-appends.gsdb";
@@ -619,6 +644,7 @@ void validated_appends_reopen_and_merge(const Scratch& scratch) {
             "append merge retains the disjoint commit that shifted the encoding");
 }
 
+/// Checks read-your-writes joins base and appended rows.
 void validated_appends_with_base() {
     using namespace glifistore;
     auto database = take(Database::open(":memory:"));
@@ -643,6 +669,7 @@ void validated_appends_with_base() {
     success(writer.commit());
 }
 
+/// Checks distinct new tables are merged without losing another creation.
 void absent_observations_and_creation() {
     using namespace glifistore;
     auto database = take(Database::open(":memory:"));
@@ -674,6 +701,7 @@ void absent_observations_and_creation() {
             "distinct new tables are merged without losing another creation");
 }
 
+/// Checks observation overflow did not discard an earlier valid statement.
 void failed_statements_and_observation_bound() {
     using namespace glifistore;
     auto database = take(Database::open(":memory:"));
@@ -706,6 +734,7 @@ void failed_statements_and_observation_bound() {
             "observation overflow did not discard an earlier valid statement");
 }
 
+/// Checks that merged admission failure preserves the preceding successful commit.
 void merged_catalog_admission() {
     using namespace glifistore;
     auto database = take(Database::open(":memory:"));
@@ -731,6 +760,7 @@ void merged_catalog_admission() {
             "over-limit merge was never published");
 }
 
+/// Checks decoding resets revisions for a new live authority.
 void revisions_are_not_persisted() {
     using namespace glifistore;
     detail::CatalogState catalog;
@@ -748,6 +778,7 @@ void revisions_are_not_persisted() {
             "decoding resets revisions for a new live authority");
 }
 
+/// Checks consolidation revisions invalidate prior table writers.
 void consolidation_dependencies() {
     using namespace glifistore;
     auto database = take(Database::open(":memory:"));
@@ -775,6 +806,7 @@ void consolidation_dependencies() {
     success(creator.commit());
 }
 
+/// Checks that no-op consolidation retains pinned rows, the pending write and the column base.
 void no_op_consolidation(const Scratch& scratch) {
     using namespace glifistore;
     for (const bool catalog_wide : {false, true}) {
@@ -806,6 +838,7 @@ void no_op_consolidation(const Scratch& scratch) {
     }
 }
 
+/// Starts disjoint writers together and checks every committed table against its owner.
 void threaded_disjoint_writers(const std::filesystem::path& path) {
     using namespace glifistore;
     constexpr std::size_t workers = 4;
@@ -858,6 +891,7 @@ void threaded_disjoint_writers(const std::filesystem::path& path) {
     }
 }
 
+/// Checks that file reopen preserves both merged commits despite retained terminal handle.
 void file_reopen_and_terminal_ownership(const Scratch& scratch) {
     using namespace glifistore;
     const auto path = scratch.directory / "reopen.gsdb";
@@ -889,6 +923,7 @@ void file_reopen_and_terminal_ownership(const Scratch& scratch) {
 
 } // namespace
 
+/// Runs snapshot visibility, write conflicts and durable transaction cases.
 int main() {
     try {
         const Scratch scratch;

@@ -30,6 +30,7 @@ constexpr std::size_t kMaxCacheFrames = 64U * 1024U * 1024U / kPageBytes;
 constexpr std::size_t kMaxCachePins = 4096;
 constexpr std::size_t kSmallCacheFrames = 16;
 
+/// Bound physical file, WAL, cache frame and pin capacities before opening.
 [[nodiscard]] Result<void> admit_owner(Limits limits) {
     if (limits.main_bytes < kDataOffset || limits.main_bytes > kMaxFileOffset || limits.wal_bytes == 0 ||
         limits.wal_bytes > kMaxFileOffset || limits.cache_frames == 0 ||
@@ -40,10 +41,12 @@ constexpr std::size_t kSmallCacheFrames = 16;
     return {};
 }
 
+/// Admit only nonzero page coordinates within the current root's extent and generation.
 bool valid_page_ref(const Anchor& current, PageRef ref) noexcept {
     return ref.id != 0 && ref.id <= current.high_water && ref.birth != 0 && ref.birth <= current.generation;
 }
 
+/// Read a checked main page and reject an unexpected role.
 [[nodiscard]] Result<void> read_typed_main_page(const NativeFile& main, const Anchor& current, PageRef ref,
                                                 PageKind kind, std::span<std::byte, kPageBytes> image) {
     const auto page = read_main_page(main, current, ref, image);
@@ -56,12 +59,14 @@ bool valid_page_ref(const Anchor& current, PageRef ref) noexcept {
     return {};
 }
 
+/// Derive the sidecar name by appending the WAL suffix.
 std::filesystem::path wal_name(const std::filesystem::path& main) {
     auto result = main;
     result += ".wal";
     return result;
 }
 
+/// Preserve the diagnostic but classify the effects as requiring reconciliation.
 std::unexpected<Error> indeterminate(Error error) {
     error.code = ErrorCode::indeterminate;
     return std::unexpected(std::move(error));
@@ -71,6 +76,7 @@ struct StagedName {
     const std::filesystem::path& path;
     bool owned = false;
 
+    /// Remove the still-owned staging name on scope exit.
     ~StagedName() {
         if (owned) {
             std::error_code ignored;
@@ -79,6 +85,7 @@ struct StagedName {
     }
 };
 
+/// Read both root slots independently and require at least one valid anchor.
 [[nodiscard]] Result<Anchors> read_anchors(const NativeFile& main) {
     Anchors anchors{};
     PageImage bytes;
@@ -97,6 +104,7 @@ struct StagedName {
     return anchors;
 }
 
+/// Decode the root set and verify the immediate page roles it names.
 template <typename Read>
     requires requires(Read& read, PageRef ref, std::span<std::byte, kPageBytes> bytes) {
         { read(ref, bytes) } -> std::same_as<Result<PageHeader>>;
@@ -131,20 +139,24 @@ template <typename Read>
     return roots;
 }
 
+/// Resolve a root boundary using the admitted main-file reader.
 [[nodiscard]] Result<RootSet> read_main_boundary(const NativeFile& file, const Anchor& anchor) {
     return read_boundary(anchor, [&](PageRef ref, std::span<std::byte, kPageBytes> bytes) {
         return read_main_page(file, anchor, ref, bytes);
     });
 }
 
+/// Detect profiles that name reusable or retirement ledgers.
 bool uses_allocation_ledgers(const RootSet& roots) noexcept {
     return !roots.reusable.is_null() || !roots.retirement.is_null();
 }
 
+/// Borrow only the credits counted by the checked root record.
 std::span<const std::uint64_t> credits(const RootSet& roots) noexcept {
     return std::span{roots.credits}.first(roots.credit_count);
 }
 
+/// Verify that credits outside the overwritten set still name canonical Reserve pages.
 [[nodiscard]] Result<void> verify_reserve_pages(const NativeFile& main, const Anchor& owner,
                                                 std::span<const std::uint64_t> reserved,
                                                 std::span<const std::uint64_t> overwritten = {}) {
@@ -171,6 +183,7 @@ std::span<const std::uint64_t> credits(const RootSet& roots) noexcept {
     return {};
 }
 
+/// Require all overwritten old pages to belong to the base credit set.
 [[nodiscard]] Result<void> verify_consumed_credits(const RootSet& base, const WalFrameLocations& locations,
                                                    ErrorCode error) {
     if (!std::ranges::includes(credits(base), locations.reused())) {
@@ -179,6 +192,7 @@ std::span<const std::uint64_t> credits(const RootSet& roots) noexcept {
     return {};
 }
 
+/// Check the target credit sequence after removing consumed entries and appending fresh ones.
 [[nodiscard]] Result<void> verify_target_credits(const RootSet& base, const RootSet& target,
                                                  const WalFrameLocations& locations, ErrorCode error) {
     if (uses_allocation_ledgers(target)) {
@@ -206,6 +220,7 @@ std::span<const std::uint64_t> credits(const RootSet& roots) noexcept {
     return {};
 }
 
+/// Inspect ordered frame destinations and record reused and newly reserved addresses.
 [[nodiscard]] Result<WalFrameLocations> locate_commit_frames(const WalHeader& header,
                                                              std::span<const PageImage> images) {
     WalFrameLocations locations{};
@@ -249,6 +264,7 @@ std::span<const std::uint64_t> credits(const RootSet& roots) noexcept {
     return locations;
 }
 
+/// Acquire the WAL if needed, then synchronize the handle and its parent.
 [[nodiscard]] Result<void> bind_wal(NativeFile& wal, const std::filesystem::path& path, bool already_open) {
     if (!already_open) {
         const auto opened = wal.open(path);
@@ -274,11 +290,13 @@ struct PagePin::Budget {
     std::atomic_size_t active{0};
 };
 
+/// Retain an immutable page image and charge one shared pin credit.
 PagePin::PagePin(std::shared_ptr<const PageImage> image, std::shared_ptr<Budget> budget) noexcept
     : image_(std::move(image)), budget_(std::move(budget)) {
     budget_->active.fetch_add(1, std::memory_order_relaxed);
 }
 
+/// Return the current credit before taking the incoming image and budget.
 PagePin& PagePin::operator=(PagePin&& other) noexcept {
     if (this != &other) {
         release();
@@ -288,10 +306,12 @@ PagePin& PagePin::operator=(PagePin&& other) noexcept {
     return *this;
 }
 
+/// Release the pin credit when its owning handle is destroyed.
 PagePin::~PagePin() {
     release();
 }
 
+/// Drop the image and return one pin credit to the shared budget.
 void PagePin::release() noexcept {
     if (const auto budget = std::move(budget_)) {
         image_.reset();
@@ -299,6 +319,7 @@ void PagePin::release() noexcept {
     }
 }
 
+/// Borrow immutable bytes while this pin retains its image owner.
 std::span<const std::byte> PagePin::bytes() const noexcept {
     return image_ ? std::span<const std::byte>{*image_} : std::span<const std::byte>{};
 }
@@ -311,6 +332,7 @@ struct File::Impl {
     };
 
     struct RefLess {
+        /// Order cache keys by page ID and then by birth.
         bool operator()(PageRef left, PageRef right) const noexcept {
             return std::pair{left.id, left.birth} < std::pair{right.id, right.birth};
         }
@@ -328,10 +350,12 @@ struct File::Impl {
     std::map<PageRef, Cache::iterator, RefLess> cache_index;
     std::shared_ptr<PagePin::Budget> pin_budget;
 
+    /// Use ordered cache metadata only beyond the bounded linear capacity.
     [[nodiscard]] bool indexed_cache() const noexcept {
         return limits.cache_frames > kSmallCacheFrames;
     }
 
+    /// Find the exact page and birth through the list or ordered index.
     [[nodiscard]] Cache::iterator cached(PageRef ref) {
         if (!indexed_cache()) {
             return std::ranges::find(cache, ref, &CacheEntry::ref);
@@ -340,6 +364,7 @@ struct File::Impl {
         return found == cache_index.end() ? cache.end() : found->second;
     }
 
+    /// Install the new entry and index before removing the chosen victim.
     void insert_cached(CacheEntry entry, Cache::iterator victim) {
         cache.push_back(std::move(entry));
         if (indexed_cache()) {
@@ -358,6 +383,7 @@ struct File::Impl {
         }
     }
 
+    /// Detach all cache entries for overwritten IDs while preserving issued pins.
     void unpublish_reused(std::span<const std::uint64_t> ids) {
         if (ids.empty()) {
             return;
@@ -376,6 +402,7 @@ struct File::Impl {
         }
     }
 
+    /// Apply redo, synchronize both anchors and retire the WAL before adopting the root.
     [[nodiscard]] Result<void> install(const WalHeader& header, const RootSet& target_roots,
                                        const WalFrameLocations& locations, const PageImage& anchor_bytes,
                                        std::size_t first_slot) {
@@ -404,6 +431,7 @@ struct File::Impl {
         return {};
     }
 
+    /// Bind redo to the admitted anchors and validate the target boundary before installation.
     [[nodiscard]] Result<void> recover(const Anchors& anchors, const WalHeader& header,
                                        const WalFrameLocations& locations, std::uint64_t physical_bytes,
                                        const std::filesystem::path& path) {
@@ -467,10 +495,12 @@ struct File::Impl {
     }
 };
 
+/// Retain the exclusively opened native implementation returned by the factory.
 File::File(ConstructionToken, std::unique_ptr<Impl> impl) noexcept : impl_(std::move(impl)) {}
 
 File::~File() = default;
 
+/// Initialize a private staged file and install its empty anchor pair.
 Result<std::unique_ptr<File>> File::create(const std::filesystem::path& path, Identity identity,
                                            Limits limits) {
     if (auto admitted = admit_owner(limits); !admitted) {
@@ -544,6 +574,7 @@ Result<std::unique_ptr<File>> File::create(const std::filesystem::path& path, Id
     }
 }
 
+/// Acquire the existing file, admit its root boundary and reconcile any bound WAL.
 Result<std::unique_ptr<File>> File::open(const std::filesystem::path& path, Limits limits) {
     if (auto admitted = admit_owner(limits); !admitted) {
         return std::unexpected(std::move(admitted.error()));
@@ -634,6 +665,7 @@ Result<std::unique_ptr<File>> File::open(const std::filesystem::path& path, Limi
     }
 }
 
+/// Return the current anchor only while the owner remains determinate.
 Result<Anchor> File::anchor() const {
     if (impl_->poisoned) {
         return std::unexpected(Error{ErrorCode::indeterminate, "paged file must be reopened"});
@@ -641,6 +673,7 @@ Result<Anchor> File::anchor() const {
     return impl_->current;
 }
 
+/// Return the roots paired with the current healthy anchor.
 Result<RootSet> File::root_set() const {
     if (impl_->poisoned) {
         return std::unexpected(Error{ErrorCode::indeterminate, "paged file must be reopened"});
@@ -648,6 +681,7 @@ Result<RootSet> File::root_set() const {
     return impl_->roots;
 }
 
+/// Verify ownership, extent and role in scratch before copying to the caller.
 Result<void> File::read_page(PageRef ref, PageKind kind, std::span<std::byte> destination) const {
     const auto current = anchor();
     if (!current) {
@@ -668,6 +702,7 @@ Result<void> File::read_page(PageRef ref, PageKind kind, std::span<std::byte> de
     return {};
 }
 
+/// Check the pin budget and cache role, then install a verified miss before eviction.
 Result<PagePin> File::pin_page(PageRef ref, PageKind kind) try {
     const auto current = anchor();
     if (!current) {
@@ -720,6 +755,7 @@ Result<PagePin> File::pin_page(PageRef ref, PageKind kind) try {
     return std::unexpected(Error{ErrorCode::limit, "insufficient memory for paged page cache"});
 }
 
+/// Validate successor images and credits before arming and durably installing the WAL.
 Result<void> File::commit(const Anchor& target, std::span<const PageImage> images) try {
     auto& state = *impl_;
     if (state.poisoned) {

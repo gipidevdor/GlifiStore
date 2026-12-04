@@ -117,9 +117,13 @@ plans. [ADR 0031](adr/0031-verify-and-install-v3-import.md) connects private
 source recovery to staged conversion, catalog-wide typed comparison and atomic
 installation. Schema and text overflow preserve the full admitted name and key
 extents. [ADR 0032](adr/0032-v3-durable-reserve-credits.md) admits noncontiguous
-reuse of durable reserved addresses through the existing WAL. The live cutover
-gate still requires SQL mutation integration and reclaiming retired content
-under its reader and recovery horizons.
+reuse of durable reserved addresses through the existing WAL. The
+[catalog row revision planner](spec/models/paged-catalog-row-revision.md)
+composes a checked replacement row directory with a fresh descriptor and name
+path. It preserves the previous root and schema-backed names through
+publication and reopen. The live cutover gate still requires SQL mutation
+integration and reclaiming retired content under its reader and recovery
+horizons.
 
 | Gate | Implementation order | Required witnesses |
 | --- | --- | --- |

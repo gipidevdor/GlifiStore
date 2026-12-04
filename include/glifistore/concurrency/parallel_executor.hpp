@@ -97,6 +97,7 @@ class ParallelExecutor {
     [[nodiscard]] bool index_atomics_are_lock_free() const noexcept;
 
   private:
+    /// Dispatch borrowed callable state and wait for every admitted worker to finish.
     [[nodiscard]] Result<void> parallel_for_impl(std::size_t count, const void* context,
                                                  void (*invoke)(const void*, std::size_t));
     std::unique_ptr<Impl> impl_;

@@ -28,11 +28,13 @@ template <typename Hash = std::hash<Value>>
 class BoundedBorrowedKeys {
   public:
     // Called once, at the inversion, with the admitted prefix and current key.
+    /// Allocates power-of-two hash slots for the validated prefix and first inversion.
     void start(std::size_t count) {
         assert(count > 0 && count <= kMaxRows && slots_.empty() && tree_.empty());
         slots_.resize(std::bit_ceil(2 * count));
     }
 
+    /// Uses bounded hash probes and promotes to ordered lookup when probes fail.
     [[nodiscard]] bool insert(const Value& key) {
         if (slots_.empty()) {
             return tree_.insert(key).second;
@@ -61,11 +63,13 @@ class BoundedBorrowedKeys {
     using BorrowedKey = std::reference_wrapper<const Value>;
 
     struct KeyLess {
+        /// Compares stable borrowed key values for the ordered fallback.
         bool operator()(BorrowedKey left, BorrowedKey right) const {
             return left.get() < right.get();
         }
     };
 
+    /// Probes a bounded sequence using an odd stride and detects matching keys.
     static Slot* probe(std::span<Slot> slots, const Slot& entry, bool check_duplicate) {
         constexpr std::size_t kMaxProbes = 32;
         const auto mask = slots.size() - 1;
@@ -82,6 +86,7 @@ class BoundedBorrowedKeys {
         return nullptr;
     }
 
+    /// Reinserts all occupied slots into a larger table before swapping it in.
     [[nodiscard]] bool grow() {
         // The admitted row count bounds both this size and every replacement allocation.
         std::vector<Slot> grown(2 * slots_.size());
@@ -98,6 +103,7 @@ class BoundedBorrowedKeys {
         return true;
     }
 
+    /// Moves borrowed key references into the ordered set and releases hash slots.
     void promote() {
         for (const auto& entry : slots_) {
             if (entry.key != nullptr) {

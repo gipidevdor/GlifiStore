@@ -92,6 +92,7 @@ template <typename T, std::size_t Capacity> class SpscQueue {
     }
 
   private:
+    /// Wrap the ring over its usable slots and the extra slot that separates full from empty.
     [[nodiscard]] static constexpr std::size_t next(std::size_t position) noexcept {
         // A spare slot distinguishes full from empty, with no monotonic-counter wrap assumptions.
         return position == Capacity ? 0 : position + 1;

@@ -42,10 +42,12 @@ struct Token {
     std::size_t offset;
 };
 
+/// Reports a grammar diagnostic at the original source offset.
 [[noreturn]] void error(std::string message, std::size_t offset) {
     throw std::runtime_error(std::move(message) + " at byte " + std::to_string(offset));
 }
 
+/// Scans the grammar into identifiers, literals and punctuation with source offsets.
 std::vector<Token> tokenize(std::string_view source) {
     if (source.size() > 1024 * 1024) {
         throw std::runtime_error("grammar exceeds 1 MiB limit");
@@ -118,9 +120,11 @@ std::vector<Token> tokenize(std::string_view source) {
 
 class GrammarParser {
   public:
+    /// Tokenizes the source and borrows the shared rule-name index.
     GrammarParser(std::string_view source, std::map<std::string, std::size_t>& indices)
         : tokens_(tokenize(source)), indices_(indices) {}
 
+    /// Parses complete named productions and checks the entry rule.
     std::vector<Rule> run() {
         while (current().kind != Token::Kind::end) {
             if (current().kind != Token::Kind::identifier || current().text.starts_with("_ebnf_")) {
@@ -141,10 +145,12 @@ class GrammarParser {
     }
 
   private:
+    /// Borrows the token at the grammar cursor.
     const Token& current() const {
         return tokens_[cursor_];
     }
 
+    /// Consumes the current token when its spelling matches.
     bool take(std::string_view token) {
         if (current().kind == Token::Kind::punctuation && current().text == token) {
             ++cursor_;
@@ -153,12 +159,14 @@ class GrammarParser {
         return false;
     }
 
+    /// Requires a grammar token and reports its source offset on failure.
     void expect(std::string_view token) {
         if (!take(token)) {
             error("expected '" + std::string(token) + "'", current().offset);
         }
     }
 
+    /// Registers one production and rejects a duplicate rule name.
     std::size_t add_rule(std::string name, std::vector<Sequence> alternatives) {
         if (rules_.size() >= 2048) {
             error("grammar exceeds 2048 expanded productions", current().offset);
@@ -170,6 +178,7 @@ class GrammarParser {
         return rules_.size() - 1;
     }
 
+    /// Parses each sequence in a grammar choice until the enclosing delimiter.
     std::vector<Sequence> choice() {
         if (++depth_ > 128) {
             error("grammar nesting exceeds 128", current().offset);
@@ -187,6 +196,7 @@ class GrammarParser {
         return alternatives;
     }
 
+    /// Parses a symbol or lowers an EBNF group into an internal production.
     Symbol atom() {
         if (current().kind == Token::Kind::identifier || current().kind == Token::Kind::terminal) {
             Symbol symbol{current().kind == Token::Kind::terminal, current().text};
@@ -224,6 +234,7 @@ struct Analysis {
     std::vector<std::set<std::string>> first;
     std::vector<std::set<std::string>> follow;
 
+    /// Unions FIRST terminals through the nullable prefix of a sequence.
     std::pair<std::set<std::string>, bool> sequence_first(const Sequence& sequence) const {
         std::set<std::string> result;
         for (const auto& symbol : sequence) {
@@ -240,6 +251,7 @@ struct Analysis {
         return {result, true};
     }
 
+    /// Adds FOLLOW terminals to a prediction set when the sequence can be empty.
     std::set<std::string> predict(std::size_t rule, const Sequence& sequence) const {
         auto [result, empty] = sequence_first(sequence);
         if (empty) {
@@ -253,6 +265,7 @@ using Dependencies = std::vector<std::vector<std::size_t>>;
 constexpr std::size_t kAnalysisBudget = 16 * 1024 * 1024;
 constexpr std::size_t kFactOverheadWeight = 64;
 
+/// Computes nullable rules by advancing a worklist as dependencies become nullable.
 void find_nullable_rules(Analysis& analysis) {
     struct Pending {
         std::size_t parent;
@@ -295,9 +308,11 @@ void find_nullable_rules(Analysis& analysis) {
 
 class SetPropagation {
   public:
+    /// Binds destination sets to the shared propagation work budget.
     SetPropagation(std::vector<std::set<std::string>>& sets, std::size_t& remaining)
         : sets_(sets), remaining_(remaining), dependents_(sets.size()) {}
 
+    /// Inserts a new terminal once and queues propagation to dependent rules.
     void add(std::size_t rule, const std::string& terminal) {
         auto& set = sets_[rule];
         const auto position = set.lower_bound(terminal);
@@ -313,12 +328,14 @@ class SetPropagation {
         remaining_ -= weight;
     }
 
+    /// Records a dependency edge for later terminal propagation.
     void connect(std::size_t source, std::size_t target) {
         if (source != target) {
             dependents_[source].push_back(target);
         }
     }
 
+    /// Propagates queued terminals along dependencies until the worklist is empty.
     void run() {
         while (!ready_.empty()) {
             const auto [source, terminal] = ready_.front();
@@ -336,6 +353,7 @@ class SetPropagation {
     std::deque<std::pair<std::size_t, const std::string*>> ready_;
 };
 
+/// Seeds FIRST sets and links the terminals of successive nullable symbols.
 void find_first_sets(Analysis& analysis, std::size_t& budget) {
     SetPropagation facts(analysis.first, budget);
     for (std::size_t parent = 0; parent < analysis.rules.size(); ++parent) {
@@ -356,6 +374,7 @@ void find_first_sets(Analysis& analysis, std::size_t& budget) {
     facts.run();
 }
 
+/// Seeds FOLLOW sets from suffix FIRST sets and propagates through nullable suffixes.
 void find_follow_sets(Analysis& analysis, std::size_t& budget) {
     SetPropagation facts(analysis.follow, budget);
     facts.add(0, "$end");
@@ -388,6 +407,7 @@ void find_follow_sets(Analysis& analysis, std::size_t& budget) {
     facts.run();
 }
 
+/// Links grammar references, solves analysis sets and detects conflicting predictions.
 Analysis analyze(std::string_view source) {
     Analysis analysis;
     std::map<std::string, std::size_t> indices;
@@ -456,6 +476,7 @@ Analysis analyze(std::string_view source) {
     return analysis;
 }
 
+/// Escapes terminal text for deterministic C++ source emission.
 std::string quote(std::string_view text) {
     std::string result = "\"";
     for (const char source_character : text) {
@@ -477,6 +498,7 @@ std::string quote(std::string_view text) {
     return result;
 }
 
+/// Writes a sorted terminal set as a generated array.
 void write_array(std::ostream& output, std::string_view name, const std::set<std::string>& values) {
     output << "inline constexpr std::array<std::string_view, " << values.size() << "> " << name << " = {";
     for (const auto& value : values) {
@@ -485,6 +507,7 @@ void write_array(std::ostream& output, std::string_view name, const std::set<std
     output << "};\n";
 }
 
+/// Emits the checked grammar metadata and terminal tables used by the parser.
 void generate(const Analysis& analysis, std::ostream& output) {
     output << "// SPDX-FileCopyrightText: 2026 GlifiStore contributors\n"
               "// SPDX-License-Identifier: BSD-3-Clause\n\n"
@@ -564,6 +587,7 @@ void generate(const Analysis& analysis, std::ostream& output) {
               "} // namespace glifistore::sql::generated\n";
 }
 
+/// Exercises grammar lowering, propagation and rejected productions.
 void self_test() {
     const auto example = analyze("start = [\"x\"] tail ; tail = {\"z\"} \"y\" ;");
     if (example.nullable[0] || !example.first[0].contains("x") || !example.first[0].contains("y") ||
@@ -607,6 +631,7 @@ void self_test() {
     std::cout << "grammar compiler self-tests passed\n";
 }
 
+/// Reads a grammar source under the compiler's input-size limit.
 std::string read_source(const std::filesystem::path& path) {
     std::ifstream input(path, std::ios::binary);
     if (!input) {
@@ -627,6 +652,7 @@ std::string read_source(const std::filesystem::path& path) {
 }
 } // namespace
 
+/// Runs the self-test or compiles a bounded grammar into a generated header.
 int main(int argc, char** argv) {
     try {
         if (argc == 2 && std::string_view(argv[1]) == "--self-test") {

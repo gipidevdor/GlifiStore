@@ -10,6 +10,7 @@
 
 namespace glifistore::platform {
 
+/// Gate comparison counts on the measured architecture, compiler, SDK and libc++ sort configuration.
 bool has_qualified_row_sort() noexcept {
 #if defined(__aarch64__) && __apple_build_version__ == 21000401 && _LIBCPP_VERSION == 220106
 #if !defined(_LIBCPP_DEBUG_RANDOMIZE_UNSPECIFIED_STABILITY)
@@ -19,6 +20,7 @@ bool has_qualified_row_sort() noexcept {
     return false;
 }
 
+/// Compute the qualified ascending-sort comparison count for the admitted row extent.
 std::optional<std::size_t> ascending_row_sort_work(std::uint32_t count) noexcept {
     if (!has_qualified_row_sort()) {
         return std::nullopt;

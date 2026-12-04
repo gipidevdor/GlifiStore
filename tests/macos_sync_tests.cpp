@@ -82,6 +82,7 @@ int attempt(Request request, int descriptor, bool valid_command = true) {
     return script.outcomes[index].returned;
 }
 
+/// Raises the test diagnostic when the checked invariant fails.
 void require(bool condition, std::string_view message) {
     if (!condition) {
         throw std::runtime_error(std::string(message));
@@ -91,6 +92,7 @@ void require(bool condition, std::string_view message) {
 struct Scratch {
     std::filesystem::path directory;
 
+    /// Reserves a private directory for this fixture.
     Scratch() {
         const char* configured = std::getenv("GLIFISTORE_TEST_DIRECTORY");
         const char* home = std::getenv("HOME");
@@ -102,6 +104,7 @@ struct Scratch {
         require(std::filesystem::create_directories(directory), "create unique sync scratch");
     }
 
+    /// Removes the private fixture directory after its handles are released.
     ~Scratch() {
         // A test teardown failure must not replace its original assertion result.
         std::error_code ignored;
@@ -109,6 +112,7 @@ struct Scratch {
     }
 };
 
+/// Checks sync consumes exactly the expected native call sequence on one live descriptor.
 void verify_script(std::size_t full_calls, std::size_t ordinary_calls) {
     require(!script.unexpected && script.calls == script.outcomes.size(),
             "sync consumes exactly the expected native call sequence on one live descriptor");
@@ -116,6 +120,7 @@ void verify_script(std::size_t full_calls, std::size_t ordinary_calls) {
             "sync does not substitute a weaker request or issue redundant calls");
 }
 
+/// Checks EINTR repeats the full request until success.
 void full_request_contract(const std::filesystem::path& path) {
     glifistore::platform::detail::DarwinFile file;
     const auto opened = file.open(path);
@@ -157,6 +162,7 @@ void full_request_contract(const std::filesystem::path& path) {
     verify_script(2, 0);
 }
 
+/// Checks that directory sync failure remains a checked contextual I/O error.
 void directory_contract(const std::filesystem::path& path) {
     const std::array outcomes{Outcome{Request::file_sync, -1, EINTR}, Outcome{Request::file_sync, 0, 0}};
     script = Script{outcomes};
@@ -179,14 +185,17 @@ void directory_contract(const std::filesystem::path& path) {
 
 } // namespace
 
+/// Routes an intercepted full-sync request into the fault script.
 int glifistore_test_fcntl(int descriptor, int command, ...) {
     return attempt(Request::full_sync, descriptor, command == F_FULLFSYNC);
 }
 
+/// Routes an intercepted ordinary sync request into the fault script.
 int glifistore_test_fsync(int descriptor) {
     return attempt(Request::file_sync, descriptor);
 }
 
+/// Runs full synchronization, interruption and native diagnostic witnesses.
 int main() {
     try {
         const Scratch scratch;

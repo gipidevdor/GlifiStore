@@ -37,10 +37,12 @@ struct Batch {
     std::atomic_flag exception_claimed = ATOMIC_FLAG_INIT;
     std::exception_ptr exception;
 
+    /// Binds the caller-owned callback and bounds the indices available to claim.
     Batch(std::size_t item_count, std::size_t width, const void* borrowed_context,
           void (*callable)(const void*, std::size_t))
         : count(item_count), claim_width(width), context(borrowed_context), invoke(callable) {}
 
+    /// Signals cancellation and records one callback exception.
     void capture_exception() noexcept {
         cancelled.store(true, std::memory_order_release);
         if (!exception_claimed.test_and_set(std::memory_order_relaxed)) {
@@ -49,6 +51,7 @@ struct Batch {
     }
 };
 
+/// Claims disjoint index ranges and checks cancellation before each invocation.
 template <bool Grouped> void execute_claims(Batch& batch) noexcept {
     const auto width = Grouped ? batch.claim_width : std::size_t{1};
     while (!batch.cancelled.load(std::memory_order_acquire)) {
@@ -71,6 +74,7 @@ template <bool Grouped> void execute_claims(Batch& batch) noexcept {
     }
 }
 
+/// Selects the scalar claim loop for one item per claim.
 void execute(Batch& batch) noexcept {
     if (batch.claim_width == 1) {
         execute_claims<false>(batch);
@@ -82,8 +86,10 @@ void execute(Batch& batch) noexcept {
 struct BatchJob {
     Batch* batch;
 
+    /// Borrows the batch which stays live until the worker acknowledges completion.
     explicit BatchJob(Batch* borrowed) noexcept : batch(borrowed) {}
 
+    /// Transfers the queue entry's batch borrow to its next owner.
     BatchJob(BatchJob&& other) noexcept : batch(std::exchange(other.batch, nullptr)) {}
 
     BatchJob(const BatchJob&) = delete;
@@ -98,15 +104,18 @@ struct Worker {
     std::atomic<bool> protocol_failed{false};
     std::jthread thread;
 
+    /// Joins the thread before destroying the channel or wake state.
     ~Worker() {
         stop();
     }
 
+    /// Publishes readiness before notifying the worker.
     void wake() noexcept {
         ready.store(true, std::memory_order_release);
         ready.notify_one();
     }
 
+    /// Requests stop, wakes any waiter and joins the started thread.
     void stop() noexcept {
         if (thread.joinable()) {
             thread.request_stop();
@@ -115,6 +124,7 @@ struct Worker {
         }
     }
 
+    /// Consumes posted jobs and acknowledges only after releasing each batch borrow.
     void start() {
         thread = std::jthread([this](std::stop_token stop_token) {
             while (true) {
@@ -139,6 +149,7 @@ struct Worker {
         });
     }
 
+    /// Acquires the worker acknowledgement before the caller can release the batch.
     void wait_done() const noexcept {
         while (!done.load(std::memory_order_acquire)) {
             done.wait(false, std::memory_order_acquire);
@@ -148,8 +159,10 @@ struct Worker {
 
 class Admission {
   public:
+    /// Guards the caller's already-acquired admission flag.
     explicit Admission(std::atomic_flag& gate) noexcept : gate_(gate) {}
 
+    /// Releases the batch gate after all admitted work is quiescent.
     ~Admission() {
         gate_.clear(std::memory_order_release);
     }
@@ -169,6 +182,7 @@ struct ParallelExecutor::Impl {
     bool poisoned = false;
     std::vector<std::unique_ptr<Worker>> workers;
 
+    /// Owns all background wake states before starting their threads.
     explicit Impl(std::size_t maximum_workers) : worker_count(maximum_workers) {
         workers.reserve(maximum_workers - 1);
         for (std::size_t index = 1; index < maximum_workers; ++index) {
@@ -181,10 +195,12 @@ struct ParallelExecutor::Impl {
     }
 };
 
+/// Takes ownership of the validated worker pool.
 ParallelExecutor::ParallelExecutor(ConstructionToken, std::unique_ptr<Impl> impl) : impl_(std::move(impl)) {}
 
 ParallelExecutor::~ParallelExecutor() = default;
 
+/// Bounds the pool size and maps construction failures to checked errors.
 [[nodiscard]] Result<std::unique_ptr<ParallelExecutor>> ParallelExecutor::create(std::size_t max_workers) {
     if (max_workers == 0 || max_workers > kMaximumWorkers) {
         return std::unexpected(
@@ -200,10 +216,12 @@ ParallelExecutor::~ParallelExecutor() = default;
     }
 }
 
+/// Runs the admission path for an empty batch or a missing callback.
 [[nodiscard]] Result<void> ParallelExecutor::parallel_for(std::size_t count) {
     return parallel_for_impl(count, nullptr, nullptr);
 }
 
+/// Runs an admitted batch on the caller and any selected workers, then reports failures after they finish.
 [[nodiscard]] Result<void> ParallelExecutor::parallel_for_impl(std::size_t count, const void* context,
                                                                void (*invoke)(const void*, std::size_t)) {
     if (count > kMaximumItems) {
@@ -277,10 +295,12 @@ ParallelExecutor::~ParallelExecutor() = default;
     return {};
 }
 
+/// Reports the participant limit including the caller.
 std::size_t ParallelExecutor::worker_count() const noexcept {
     return impl_->worker_count;
 }
 
+/// Requires always-lock-free index atomics and checks each live worker channel.
 bool ParallelExecutor::index_atomics_are_lock_free() const noexcept {
     if constexpr (!std::atomic<std::size_t>::is_always_lock_free) {
         return false;

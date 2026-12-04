@@ -23,12 +23,14 @@ namespace glifistore::storage::detail {
 #if defined(__APPLE__) && defined(__aarch64__) && defined(__ARM_FEATURE_CRC32) && defined(__AARCH64EL__)
 namespace {
 
+/// Load one unaligned word without changing the native byte representation.
 template <core::UnsignedInteger Word> [[nodiscard]] inline Word read_word(const std::byte* ptr) noexcept {
     Word word = 0;
     std::memcpy(&word, ptr, sizeof(word));
     return word;
 }
 
+/// Load a word and optionally XOR its peer before the CRC step.
 template <bool Difference, core::UnsignedInteger Word>
 [[nodiscard]] inline Word crc_word(const std::byte* bytes, const std::byte* other,
                                    std::size_t offset = 0) noexcept {
@@ -43,6 +45,7 @@ template <bool Difference, core::UnsignedInteger Word>
 constexpr std::size_t kLargeLaneBytes = 256;
 constexpr std::size_t kSmallLaneBytes = 64;
 
+/// Precompute the reflected CRC factor for a lane's suffix distance.
 [[nodiscard]] consteval std::uint32_t fold_factor(std::size_t suffix_bytes) noexcept {
     std::uint32_t state = 1;
     for (std::size_t i = sizeof(std::uint64_t); i < suffix_bytes; ++i) {
@@ -51,6 +54,7 @@ constexpr std::size_t kSmallLaneBytes = 64;
     return state;
 }
 
+/// Compute four independent remainders and reduce their shifted contributions once.
 template <bool Difference, std::size_t LaneBytes>
 [[nodiscard]] inline std::uint32_t crc_group(std::uint32_t first, const std::byte* data,
                                              const std::byte* other) noexcept {
@@ -72,6 +76,7 @@ template <bool Difference, std::size_t LaneBytes>
 }
 #endif
 
+/// Fuse optional XOR differences with folded groups, whole words and the exact tail.
 template <bool Difference = false>
 [[nodiscard]] inline std::uint32_t update_snapshot_crc(std::uint32_t state, std::span<const std::byte> bytes,
                                                        std::span<const std::byte> other = {}) noexcept {
@@ -109,6 +114,7 @@ template <bool Difference = false>
     return state;
 }
 
+/// Advance the native remainder over virtual zero words and smaller tail units.
 [[nodiscard]] inline std::uint32_t update_snapshot_crc_zeroes(std::uint32_t state,
                                                               std::size_t count) noexcept {
     while (count >= sizeof(std::uint64_t)) {
@@ -129,10 +135,12 @@ template <bool Difference = false>
 
 } // namespace
 
+/// Continue the running raw checksum through the native word recurrence.
 void StorageCrc32c::update(std::span<const std::byte> bytes) noexcept {
     state_ = update_snapshot_crc(state_, bytes);
 }
 
+/// Settle the prefix, virtual zero region and suffix in canonical byte order.
 [[nodiscard]] Result<std::uint32_t> storage_crc32c_zeroed(std::span<const std::byte> bytes,
                                                           std::size_t offset, std::size_t count) {
     if (offset > bytes.size() || count > bytes.size() - offset) {
@@ -143,22 +151,26 @@ void StorageCrc32c::update(std::span<const std::byte> bytes) noexcept {
     return ~update_snapshot_crc(state, bytes.subspan(offset + count));
 }
 #else
+/// Continue the running raw checksum with the portable byte recurrence.
 void StorageCrc32c::update(std::span<const std::byte> bytes) noexcept {
     state_ = core::detail::crc32c_update(state_, bytes);
 }
 
+/// Apply the checked zero-region contract using the portable codec.
 [[nodiscard]] Result<std::uint32_t> storage_crc32c_zeroed(std::span<const std::byte> bytes,
                                                           std::size_t offset, std::size_t count) {
     return core::crc32c_zeroed(bytes, offset, count);
 }
 #endif
 
+/// Initialize the storage recurrence, consume the span and finalize the complement.
 [[nodiscard]] std::uint32_t storage_crc32c(std::span<const std::byte> bytes) noexcept {
     StorageCrc32c crc;
     crc.update(bytes);
     return crc.checksum();
 }
 
+/// Compute the linear raw remainder over the bytewise difference of equal extents.
 [[nodiscard]] std::uint32_t storage_crc32c_difference(std::span<const std::byte> before,
                                                       std::span<const std::byte> after) noexcept {
     assert(before.size() == after.size());
@@ -174,6 +186,7 @@ void StorageCrc32c::update(std::span<const std::byte> bytes) noexcept {
 #endif
 }
 
+/// Reduce padding vectors where available and check remaining bytes individually.
 [[nodiscard]] bool padding_is_zero(std::span<const std::byte> bytes) noexcept {
 #if defined(__APPLE__) && defined(__aarch64__) && defined(__ARM_NEON)
     constexpr std::size_t kVectorBytes = 16;

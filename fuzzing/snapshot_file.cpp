@@ -36,12 +36,14 @@ constexpr std::size_t kWalFooterBytes = 32;
 constexpr std::uint64_t kFixtureIdentityLow = 0x736565642d736667ULL;
 constexpr std::uint64_t kFixtureIdentityHigh = 0x66757a7a2d763230ULL;
 
+/// Throws with the failed invariant so the fuzzer can retain the input.
 void require(bool condition, const char* message) {
     if (!condition) {
         throw std::logic_error(message);
     }
 }
 
+/// Unwraps a required successful fixture operation before fuzzing continues.
 template <typename T> T take(glifistore::Result<T> result) {
     if (!result) {
         throw std::runtime_error(result.error().message);
@@ -49,6 +51,7 @@ template <typename T> T take(glifistore::Result<T> result) {
     return std::move(*result);
 }
 
+/// Fails immediately if an operation expected to succeed returns a diagnostic.
 void success(glifistore::Result<void> result) {
     if (!result) {
         throw std::runtime_error(result.error().message);
@@ -57,6 +60,7 @@ void success(glifistore::Result<void> result) {
 
 class Scratch {
   public:
+    /// Creates bounded private scratch storage for the reusable main and WAL fixtures.
     Scratch() {
         const char* configured = std::getenv("GLIFISTORE_TEST_DIRECTORY");
         const char* home = std::getenv("HOME");
@@ -81,6 +85,7 @@ class Scratch {
         throw std::runtime_error("snapshot fuzz scratch names exhausted");
     }
 
+    /// Removes the private harness directory at the end of its lifetime.
     ~Scratch() {
         std::error_code ignored;
         std::filesystem::remove_all(directory_, ignored);
@@ -89,6 +94,7 @@ class Scratch {
     Scratch(const Scratch&) = delete;
     Scratch& operator=(const Scratch&) = delete;
 
+    /// Borrows the directory owned by the harness for fixture paths.
     [[nodiscard]] const std::filesystem::path& directory() const noexcept {
         return directory_;
     }
@@ -97,6 +103,7 @@ class Scratch {
     std::filesystem::path directory_;
 };
 
+/// Checks and returns the physical extent of a harness input file.
 [[nodiscard]] std::uintmax_t file_bytes(const std::filesystem::path& path) {
     std::error_code status;
     const auto bytes = std::filesystem::file_size(path, status);
@@ -104,6 +111,7 @@ class Scratch {
     return bytes;
 }
 
+/// Reads a complete bounded image for exact comparison after open.
 [[nodiscard]] std::vector<std::byte> read_image(const std::filesystem::path& path) {
     const auto bytes = file_bytes(path);
     require(bytes <= kMaximumPairBytes, "snapshot fuzz seed image exceeds its bound");
@@ -117,6 +125,7 @@ class Scratch {
     return image;
 }
 
+/// Writes a raw fixture image at its exact checked extent.
 void write_image(const std::filesystem::path& path, std::span<const std::byte> bytes) {
     require(bytes.size() <= kMaximumPairBytes, "snapshot fuzz output image exceeds its bound");
     std::ofstream stream(path, std::ios::binary | std::ios::trunc);
@@ -139,6 +148,7 @@ struct SeedObserver {
     bool wal_synchronized = false;
     bool hit = false;
 
+    /// Records the WAL sync and interrupts the commit before the first main-file write.
     static fault::Decision observe(void* context, const fault::Event& event) noexcept {
         auto& self = *static_cast<SeedObserver*>(context);
         if (event.path == self.wal_path && event.operation == fault::Operation::sync &&
@@ -154,15 +164,18 @@ struct SeedObserver {
     }
 };
 
+/// Reads one mutation control byte or contributes zero past the input.
 [[nodiscard]] std::uint8_t byte_at(std::span<const std::uint8_t> input, std::size_t index) noexcept {
     return index < input.size() ? input[index] : std::uint8_t{0};
 }
 
+/// Builds a little-endian extent selector from two optional input bytes.
 [[nodiscard]] std::size_t length_at(std::span<const std::uint8_t> input, std::size_t index) noexcept {
     return static_cast<std::size_t>(byte_at(input, index)) |
            (static_cast<std::size_t>(byte_at(input, index + 1)) << 8);
 }
 
+/// Recomputes each complete root checksum after a fuzzed byte edit.
 void repair_roots(std::span<std::byte> main) {
     for (std::size_t offset = 0; offset != 2 * kPageBytes; offset += kPageBytes) {
         if (offset > main.size() || kPageBytes > main.size() - offset) {
@@ -174,6 +187,7 @@ void repair_roots(std::span<std::byte> main) {
     }
 }
 
+/// Normalizes the fixture identity in both roots and the WAL, then reseals their checksums.
 void canonicalize_seed(Pair& pair) {
     require(pair.main.size() >= 2 * kPageBytes, "snapshot fuzz seed lacks complete roots");
     auto main = std::span(pair.main);
@@ -209,6 +223,7 @@ void canonicalize_seed(Pair& pair) {
 
 class Harness {
   public:
+    /// Seeds representative main and WAL states and verifies their expected generations.
     Harness() : main_path_(scratch_.directory() / "input.gsdb"), wal_path_(main_path_) {
         wal_path_ += ".wal";
         std::vector<std::byte> old(kPageBytes);
@@ -249,6 +264,7 @@ class Harness {
         verify_seed(successor_, 2, next);
     }
 
+    /// Mutates a bounded file pair and checks that any accepted recovery stays exact on reopen.
     void inspect(std::span<const std::uint8_t> input) {
         require(fault::current_observer == nullptr, "snapshot fuzz observer escaped seed setup");
         const auto control = byte_at(input, 0);
@@ -303,6 +319,7 @@ class Harness {
     }
 
   private:
+    /// Opens one seed and checks the exact generation and snapshot payload.
     void verify_seed(const Pair& pair, std::uint64_t generation, std::span<const std::byte> payload) const {
         write_image(main_path_, pair.main);
         write_image(wal_path_, pair.wal);
@@ -315,11 +332,13 @@ class Harness {
         require(file_bytes(wal_path_) == 0, "snapshot fuzz seed recovery did not retire WAL");
     }
 
+    /// Captures the current main and WAL images as one owning pair.
     [[nodiscard]] Pair capture() const {
         check_extent();
         return {read_image(main_path_), read_image(wal_path_)};
     }
 
+    /// Checks that native operations left both fixture extents within the harness caps.
     void check_extent() const {
         const auto main = file_bytes(main_path_);
         const auto wal = file_bytes(wal_path_);

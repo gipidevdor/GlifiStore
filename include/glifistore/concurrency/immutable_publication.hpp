@@ -41,6 +41,7 @@ template <typename T, std::size_t MaxReaders = 128, std::size_t MaxAttempts = 16
     static_assert(MaxAttempts > 0);
 
     struct Node {
+        /// Own the immutable payload separately from its publication address.
         explicit Node(std::shared_ptr<const T> snapshot) : value(std::move(snapshot)) {}
 
         const std::shared_ptr<const T> value;
@@ -53,8 +54,10 @@ template <typename T, std::size_t MaxReaders = 128, std::size_t MaxAttempts = 16
 
     class HazardGuard {
       public:
+        /// Associate scope exit with the reader's already claimed slot.
         explicit HazardGuard(HazardSlot& slot) noexcept : slot_(slot) {}
 
+        /// Clear the published hazard before making its slot available again.
         ~HazardGuard() {
             slot_.pointer.store(nullptr, std::memory_order_seq_cst);
             slot_.claimed.store(false, std::memory_order_seq_cst);
@@ -93,6 +96,7 @@ template <typename T, std::size_t MaxReaders = 128, std::size_t MaxAttempts = 16
         }
 
       private:
+        /// Accept the unique node produced by the preparation factory.
         explicit Prepared(std::unique_ptr<Node> node) noexcept : node_(std::move(node)) {}
 
         std::unique_ptr<Node> node_;
@@ -220,6 +224,7 @@ template <typename T, std::size_t MaxReaders = 128, std::size_t MaxAttempts = 16
     }
 
   private:
+    /// Collect published hazard pointers and choose a membership check for the observed sizes.
     void collect() noexcept {
         if (retired_count_ == 0) {
             return;
@@ -245,6 +250,7 @@ template <typename T, std::size_t MaxReaders = 128, std::size_t MaxAttempts = 16
         }
     }
 
+    /// Release unprotected nodes and compact the remaining owners in place.
     template <typename ContainsAddress> void reclaim_unprotected(ContainsAddress contains) noexcept {
         std::size_t retained = 0;
         for (std::size_t index = 0; index < retired_count_; ++index) {

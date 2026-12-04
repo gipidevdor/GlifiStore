@@ -29,6 +29,7 @@ struct Fixture {
 
 constexpr std::string_view kPrefix = "SELECT ";
 
+/// Checks token kinds, borrowed text spans and byte offsets against the fixture.
 bool verify(Tokenize tokenize, std::string_view input, std::size_t literal_bytes) {
     const auto tokens = tokenize(input);
     if (!tokens || tokens->size() != 3) {
@@ -43,6 +44,7 @@ bool verify(Tokenize tokenize, std::string_view input, std::size_t literal_bytes
            end.text.empty() && end.offset == input.size();
 }
 
+/// Times repeated successful tokenization and emits the paired observation.
 bool sample(Tokenize tokenize, std::string_view backend, Fixture fixture, std::string_view input,
             std::size_t pair) {
     const auto start = Clock::now();
@@ -61,6 +63,7 @@ bool sample(Tokenize tokenize, std::string_view backend, Fixture fixture, std::s
     return true;
 }
 
+/// Builds quote and comment fixtures and alternates scalar and selected scanner measurements.
 bool run() {
     constexpr std::array fixtures{Fixture{8, 100'000},
                                   Fixture{32, 100'000},
@@ -104,6 +107,7 @@ bool run() {
 
 } // namespace
 
+/// Runs the quote scanner campaign and reports verification failure.
 int main() {
     try {
         if (run()) {

@@ -95,6 +95,7 @@ kernel void order_cross_tile(device uint4* entries [[buffer(0)]],
 }
 )metal";
 
+/// Attach the available native error description to the failed ordering stage.
 Error order_failure(const char* operation, NSError* error) {
     std::string message(operation);
     if (const auto* detail = error.localizedDescription.UTF8String) {
@@ -118,10 +119,12 @@ MetalBigintOrder::MetalBigintOrder(MetalBigintOrder&&) noexcept = default;
 MetalBigintOrder& MetalBigintOrder::operator=(MetalBigintOrder&&) noexcept = default;
 MetalBigintOrder::~MetalBigintOrder() = default;
 
+/// Choose automatic placement through the checked ordering factory.
 [[nodiscard]] Result<MetalBigintOrder> MetalBigintOrder::open() {
     return open(MetalBigintOrderPlacement::automatic);
 }
 
+/// Compile the local and cross-tile stages and admit their limits before allocating scratch.
 [[nodiscard]] Result<MetalBigintOrder> MetalBigintOrder::open(MetalBigintOrderPlacement placement) {
     if (placement != MetalBigintOrderPlacement::automatic &&
         placement != MetalBigintOrderPlacement::gpu_only) {
@@ -191,6 +194,7 @@ MetalBigintOrder::~MetalBigintOrder() = default;
     }
 }
 
+/// Validate and pack stable keys, then use an ordered witness or run the bounded bitonic network.
 [[nodiscard]] Result<MetalBigintOrderTiming> MetalBigintOrder::order(std::span<const Value> values,
                                                                      BigintOrdering ordering,
                                                                      std::span<std::uint32_t> ordinals) {

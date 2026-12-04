@@ -11,7 +11,7 @@ GlifiStore is an architectural prototype. Certification: none. DAL: unassigned.
 | --- | --- | --- |
 | GFS-FINAL-PAGED-HTAP-001 | Final v3 paged catalog, snapshot ownership and bounded HTAP execution | planned |
 | GFS-V3-OFFLINE-IMPORT-001 | Verified offline catalog conversion and durable table identities | locally_verified |
-| GFS-V3-ROW-MUTATION-COW-001 | Checked row replacement with directory path copying | locally_verified |
+| GFS-V3-ROW-MUTATION-COW-001 | Checked row replacement with directory and name path copying | locally_verified |
 | GFS-V3-DURABLE-CREDITS-001 | Durable reserved-page credit transitions and incarnation-aware replay | locally_verified |
 | GFS-V3-CUTOVER-PREP-001 | Checked v3 typed pages, snapshot ownership and atomic staging publication | locally_verified |
 | GFS-V3-FILE-FOUNDATION-001 | V3 canonical file envelopes, root-only open and bounded append-only redo | locally_verified |
@@ -85,6 +85,7 @@ GlifiStore is an architectural prototype. Certification: none. DAL: unassigned.
 
 ## Evidence
 
+- **GFS-EVID-NATIVE-PAGED-SQL-20261204** passed on macOS 27.2.1 (26B131) arm64, Apple M4, Apple Clang 21.0.0, SDK 27.2, C++23; [record](../engineering/evidence/native-paged-sql-local-2026-12-04/README.md).
 - **GFS-EVID-NATIVE-HOT-PATHS-20261204** passed on macOS 27.2.1 (26B131) arm64, Apple M4, Apple Clang 21.0.0, SDK 27.2, C++23; [record](../engineering/evidence/native-hot-paths-local-2026-12-04/README.md).
 - **GFS-EVID-NATIVE-REFERENCE-COMPARISON-20261202** passed on macOS 27.2.1 (26B131) arm64, Apple M4, Apple Clang 21.0.0, SDK 27.2, C++23; [record](../engineering/evidence/native-reference-comparison-local-2026-12-02/README.md).
 - **GFS-EVID-NATIVE-SQL-SCAN-20261202** passed on macOS 27.2.1 (26B131) arm64, Apple M4, Apple Clang 21.0.0, SDK 27.2, C++23; [record](../engineering/evidence/native-sql-scan-local-2026-12-02/README.md).

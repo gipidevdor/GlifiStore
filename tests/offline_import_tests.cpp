@@ -40,12 +40,14 @@ using vfs::detail::NativeFile;
 namespace fault = vfs::detail::testing;
 namespace paged = storage::paged;
 
+/// Raises the test diagnostic when the checked invariant fails.
 void require(bool condition, std::string_view message) {
     if (!condition) {
         throw std::runtime_error(std::string(message));
     }
 }
 
+/// Unwraps a successful result and preserves the engine diagnostic on failure.
 template <typename T> T take(Result<T> result) {
     if (!result) {
         throw std::runtime_error(result.error().message);
@@ -53,17 +55,20 @@ template <typename T> T take(Result<T> result) {
     return std::move(*result);
 }
 
+/// Converts an unexpected failure into a test diagnostic.
 void success(Result<void> result) {
     if (!result) {
         throw std::runtime_error(result.error().message);
     }
 }
 
+/// Adds the WAL suffix to address the sidecar of this fixture.
 std::filesystem::path wal_name(std::filesystem::path path) {
     path += ".wal";
     return path;
 }
 
+/// Creates the byte sequence used by the fixture comparisons.
 std::vector<std::byte> bytes(const std::filesystem::path& path, std::size_t limit = 512 * 1024) {
     NativeFile file;
     require(take(file.open_existing(path)), "fixture exists");
@@ -78,6 +83,7 @@ struct Scratch {
     std::filesystem::path root;
     std::filesystem::path staging;
 
+    /// Reserves a private directory for this fixture.
     Scratch() {
         const char* configured = std::getenv("GLIFISTORE_TEST_DIRECTORY");
         const auto parent =
@@ -87,12 +93,14 @@ struct Scratch {
         staging = take(platform::create_private_scratch(root));
     }
 
+    /// Removes the private fixture directory after its handles are released.
     ~Scratch() {
         std::error_code ignored;
         std::filesystem::remove_all(root, ignored);
     }
 };
 
+/// Builds the typed source catalog used by offline conversion witnesses.
 CatalogState catalog(std::uint64_t generation, StorageMode mode, std::size_t rows, std::size_t text_bytes) {
     CatalogState state;
     state.generation = generation;
@@ -109,6 +117,7 @@ CatalogState catalog(std::uint64_t generation, StorageMode mode, std::size_t row
     return state;
 }
 
+/// Checks that import preserves storage intent, schema, generation and ordered typed values.
 void logical_equal(const CatalogState& expected, const CatalogState& observed) {
     require(take(detail::encode_catalog(expected)) == take(detail::encode_catalog(observed)),
             "import preserves storage intent, schema, generation and ordered typed values");
@@ -119,6 +128,7 @@ void logical_equal(const CatalogState& expected, const CatalogState& observed) {
             "import preserves exact REAL bits");
 }
 
+/// Checks source bytes and absent sidecar are preserved.
 void empty_and_missing_source(const Scratch& scratch) {
     const auto missing = scratch.root / "missing.gsdb";
     const auto rejected = LegacyImportSource::open(missing, scratch.staging, 512 * 1024);
@@ -148,6 +158,7 @@ void empty_and_missing_source(const Scratch& scratch) {
     take(SnapshotFile::open(path)).reset();
 }
 
+/// Checks that both paged fixtures preserve complete source bytes.
 void paged_variants(const Scratch& scratch) {
     for (const bool multipage : {false, true}) {
         const auto path = scratch.root / (multipage ? "multipage.gsdb" : "one-page.gsdb");
@@ -166,6 +177,7 @@ void paged_variants(const Scratch& scratch) {
     }
 }
 
+/// Checks that a valid envelope with mismatching catalog generation is rejected and source remains unchanged.
 void source_pair_conflict_and_generation(const Scratch& scratch) {
     const auto path = scratch.root / "conflict.gsdb";
     const auto wal = wal_name(path);
@@ -199,6 +211,7 @@ struct RejectNativeOperation {
     const std::filesystem::path& path;
     fault::Operation operation;
 
+    /// Injects the selected conversion or publication failure at its event ordinal.
     static fault::Decision on_event(void* context, const fault::Event& event) noexcept {
         const auto& state = *static_cast<RejectNativeOperation*>(context);
         if (event.operation == state.operation && event.boundary == fault::Boundary::before &&
@@ -209,6 +222,7 @@ struct RejectNativeOperation {
     }
 };
 
+/// Checks that durable replay stays in scratch and does not change original names or bytes.
 void durable_wal_recovery(const Scratch& scratch) {
     const auto path = scratch.root / "unapplied.gsdb";
     const auto wal = wal_name(path);
@@ -243,6 +257,7 @@ void durable_wal_recovery(const Scratch& scratch) {
             "durable replay stays in scratch and does not change original names or bytes");
 }
 
+/// Commits a private stage and verifies its anchor on an independent reopen.
 paged::Anchor build_verified_stage(const std::filesystem::path& path, paged::Identity identity) {
     const paged::Anchor anchor{1, 1, identity, {1, 1}};
     {
@@ -257,11 +272,13 @@ paged::Anchor build_verified_stage(const std::filesystem::path& path, paged::Ide
     return anchor;
 }
 
+/// Removes the owned staged main file and any sidecar.
 void clean_test_stage(const std::filesystem::path& stage) {
     require(std::filesystem::remove(stage), "remove owned staged main name");
     static_cast<void>(std::filesystem::remove(wal_name(stage)));
 }
 
+/// Checks publication names exact main bytes and no destination sidecar.
 void publication_namespaces(const Scratch& scratch) {
     const auto stage = scratch.staging / "publication-stage.gsdb";
     const auto anchor = build_verified_stage(stage, {12, 31});
@@ -323,6 +340,7 @@ void publication_namespaces(const Scratch& scratch) {
             "destination stays intact and opens after owned staging cleanup");
 }
 
+/// Checks that parent sync failure follows installation and retains the complete candidate.
 void publication_sync_outcomes(const Scratch& scratch) {
     const auto stage = scratch.staging / "fault-stage.gsdb";
     const auto destination = scratch.root / "uncertain.gsdb";
@@ -352,6 +370,7 @@ void publication_sync_outcomes(const Scratch& scratch) {
             "the indeterminate target stays inspectable after staging cleanup");
 }
 
+/// Reopens the converted graph and checks its anchor, table and row counts.
 void verify_converted_file(const std::filesystem::path& destination, paged::Anchor anchor, std::size_t tables,
                            std::size_t rows, const detail::PagedCatalogVisitor& visitor = {}) {
     require(!std::filesystem::exists(wal_name(destination)), "install only the clean converted main");
@@ -362,6 +381,7 @@ void verify_converted_file(const std::filesystem::path& destination, paged::Anch
             "reopen and verify the installed graph");
 }
 
+/// Checks single-page and multipage conversions preserve generation and both source files.
 void convert_paged_sources(const Scratch& scratch) {
     for (const bool multipage : {false, true}) {
         const auto legacy = scratch.root / (multipage ? "multipage.gsdb" : "one-page.gsdb");
@@ -376,6 +396,7 @@ void convert_paged_sources(const Scratch& scratch) {
     }
 }
 
+/// Checks that converted BIGINT base and native delta retain values and order.
 void convert_full_extent_and_base_rows(const Scratch& scratch) {
     constexpr std::size_t large_text = 1024 * 1024;
     constexpr std::size_t small_rows = 1000;
@@ -464,6 +485,7 @@ void convert_full_extent_and_base_rows(const Scratch& scratch) {
             "typed conversion of a multipage graph never modifies legacy bytes");
 }
 
+/// Verifies exact temporal and DECIMAL values and key order after conversion and reopen.
 void convert_temporal_and_decimal(const Scratch& scratch) {
     const auto source = scratch.root / "scalar-legacy.gsdb";
     const auto target = scratch.root / "scalar-paged.gsdb";
@@ -561,6 +583,7 @@ void convert_temporal_and_decimal(const Scratch& scratch) {
     require(bytes(source) == initial, "typed offline import retains the legacy source bytes");
 }
 
+/// Checks empty import, rejection before installation and recovery after an indeterminate install.
 void convert_empty_and_failure_outcomes(const Scratch& scratch) {
     const auto empty = scratch.root / "empty-import.gsdb";
     take(SnapshotFile::open(empty)).reset();
@@ -614,6 +637,7 @@ void convert_empty_and_failure_outcomes(const Scratch& scratch) {
 
 } // namespace
 
+/// Runs staged conversion, identity preservation and atomic installation cases.
 int main() try {
     const Scratch scratch;
     empty_and_missing_source(scratch);

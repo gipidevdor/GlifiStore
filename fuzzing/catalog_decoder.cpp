@@ -16,12 +16,14 @@ namespace {
 
 constexpr std::size_t kMaximumInputBytes = 4096;
 
+/// Throws when the catalog codec violates a checked fuzz invariant.
 void require(bool condition) {
     if (!condition) {
         throw std::logic_error("catalog decoder fuzz invariant violated");
     }
 }
 
+/// Encodes a reusable seed with typed cells in both base and delta layouts.
 const std::vector<std::byte>& valid_seed() {
     static const auto seed = [] {
         using namespace glifistore;
@@ -45,6 +47,7 @@ const std::vector<std::byte>& valid_seed() {
     return seed;
 }
 
+/// Checks decode determinism, canonical re-encoding and exact restored rows.
 void inspect(std::span<const std::byte> input) {
     const auto first = glifistore::detail::decode_catalog(input);
     const auto second = glifistore::detail::decode_catalog(input);

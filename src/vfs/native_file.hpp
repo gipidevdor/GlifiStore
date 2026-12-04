@@ -29,15 +29,18 @@ class NativeFile {
     NativeFile(NativeFile&&) = delete;
     NativeFile& operator=(NativeFile&&) = delete;
 
+    /// Open through the backend with exclusive creation attempted first.
     [[nodiscard]] Result<bool> open(const std::filesystem::path& path) {
         return open_path(path, false);
     }
 
+    /// Require an existing path and report absence without creating an entry.
     [[nodiscard]] Result<bool> open_existing(const std::filesystem::path& path) {
         return open_path(path, true);
     }
 
   private:
+    /// Capture the observed path before opening and retain it only for an acquired handle.
     [[nodiscard]] Result<bool> open_path(const std::filesystem::path& path, bool existing_only) {
 #ifdef GLIFISTORE_VFS_FAULT_TESTING
         if (auto admitted = backend_.admit_open(path); !admitted) {
@@ -60,18 +63,22 @@ class NativeFile {
     }
 
   public:
+    /// Delegate exclusive nonblocking lock admission to the native handle.
     [[nodiscard]] Result<void> lock() {
         return backend_.lock();
     }
 
+    /// Read the current extent from the acquired descriptor.
     [[nodiscard]] Result<std::uint64_t> size() const {
         return backend_.size();
     }
 
+    /// Delegate exact transfer with the backend's checked offset and completion loop.
     [[nodiscard]] Result<void> read(std::uint64_t offset, std::span<std::byte> bytes) const {
         return backend_.read(offset, bytes);
     }
 
+    /// Check the range before hooks, then expose a completed transfer or an injected prefix failure.
     [[nodiscard]] Result<void> write(std::uint64_t offset, std::span<const std::byte> bytes) {
 #ifdef GLIFISTORE_VFS_FAULT_TESTING
         if (auto admitted = backend_.admit_transfer(offset, bytes.size()); !admitted) {
@@ -108,6 +115,7 @@ class NativeFile {
         return {};
     }
 
+    /// Expose hook boundaries around native truncation after checking the target extent.
     [[nodiscard]] Result<void> resize(std::uint64_t bytes) {
 #ifdef GLIFISTORE_VFS_FAULT_TESTING
         if (auto admitted = backend_.admit_resize(bytes); !admitted) {
@@ -134,6 +142,7 @@ class NativeFile {
         return {};
     }
 
+    /// Expose hook boundaries around the backend's required full-file synchronization.
     [[nodiscard]] Result<void> sync() {
 #ifdef GLIFISTORE_VFS_FAULT_TESTING
         if (auto admitted = backend_.admit_owned(); !admitted) {
@@ -167,6 +176,7 @@ class NativeFile {
     platform::NativeFileBackend backend_;
 };
 
+/// Expose failure cuts before and after the parent's directory synchronization.
 [[nodiscard]] inline Result<void> sync_parent(const std::filesystem::path& path) {
 #ifdef GLIFISTORE_VFS_FAULT_TESTING
     if (auto admitted = platform::detail::admit_native_path(path); !admitted) {
@@ -193,11 +203,13 @@ class NativeFile {
     return {};
 }
 
+/// Delegate non-replacing publication to the platform's native installation primitive.
 [[nodiscard]] inline Result<void> install_new(const std::filesystem::path& staged,
                                               const std::filesystem::path& target) {
     return platform::backend_install_new(staged, target);
 }
 
+/// Create a platform-owned scratch directory beneath the admitted parent.
 [[nodiscard]] inline Result<std::filesystem::path>
 create_private_scratch(const std::filesystem::path& parent) {
     return platform::create_private_scratch(parent);
