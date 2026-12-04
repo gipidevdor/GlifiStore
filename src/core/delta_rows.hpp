@@ -244,7 +244,8 @@ class DeltaRows {
         return append_decode_row<std::int64_t>(width);
     }
 
-    /// A private decoder fills this tail and discards the table on failure.
+    /// Begin the next aligned block in an exclusively owned decoder directory
+    /// whose section references were reserved for all admitted rows.
     [[nodiscard]] std::span<Value> append_empty_block(std::size_t remaining_rows, std::size_t width) {
         return append_decode_block<Value>(remaining_rows, width);
     }
@@ -268,10 +269,28 @@ class DeltaRows {
     template <typename Cell>
     [[nodiscard]] std::span<Cell> append_decode_block(std::size_t remaining_rows, std::size_t width) {
         assert((stores_bigints() == std::same_as<Cell, std::int64_t>) && remaining_rows != 0);
-        const auto layout = layout_for(width);
-        const auto rows = std::min(remaining_rows, layout.rows() - layout.slot(size()));
-        auto& target = prepare_append(rows, layout);
-        const auto cells = target.writable_block_tail<Cell>(target.size).first(rows * layout.width);
+        assert(directory_ && !directory_->frozen.load(std::memory_order_relaxed));
+        auto& target = *directory_;
+        const auto layout = target.layout;
+        assert(layout.width == width && layout.slot(target.size) == 0);
+        const auto rows = std::min(remaining_rows, layout.rows());
+        assert(rows <= std::numeric_limits<std::size_t>::max() - target.size);
+        const auto block = layout.block(target.size);
+        const auto group = block / kBlocksPerGroup;
+        const auto section = group / kGroupsPerSection;
+        auto block_owner = std::make_shared<Block>(layout, format_);
+        const auto cells = std::span{std::get<std::vector<Cell>>(block_owner->cells)}.first(rows * width);
+        auto group_owner = block % kBlocksPerGroup == 0 ? std::make_shared<Group>() : nullptr;
+        auto section_owner = section == target.sections.size() ? std::make_shared<Section>() : nullptr;
+
+        if (section_owner) {
+            assert(section < target.sections.capacity() && group_owner);
+            target.sections.push_back({std::move(section_owner), true});
+        }
+        if (group_owner) {
+            target.attach_group(group, std::move(group_owner));
+        }
+        target.attach_block(block, std::move(block_owner));
         target.size += rows;
         return cells;
     }

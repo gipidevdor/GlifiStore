@@ -46,6 +46,9 @@ optimizer, query SIMD and AUTO policy remain open.
 | 06 Columns | [Nullable BIGINT block codec](spec/models/bigint-column-block.md) with packed deltas, exact ranges and grouped seven-bit partial selection | Compressed SQL segment integration and engine-shaped measurements |
 | 09 Optimization | [Fixed-width point batches](spec/models/fixed-width-point-batches.md), [ordered key validation](spec/models/catalog-ordered-bigint-keys.md), [indexed buffer metadata](spec/models/buffer-pool-index.md) and faster checked BIGINT block reads | Wider SQL admission, page-backed catalog ownership and compressed segment execution |
 | 09 Optimization | [NEON quoted-token scanning, bound BIGINT SELECT filtering and portable contiguous COUNT](development/macos-optimization.md), with opt-in Metal filter, ordering and batched-count experiments | Typed vector inputs and engine-shaped measurements for analytical kernels |
+| 09 Optimization | [Compact BIGINT ordering windows](spec/models/compact-bigint-order-window.md) defer owning projection until after sorting and preserve checked comparison work | Bounded selection with a checked work contract for additional query shapes |
+| 09 Optimization | [Bound TEXT scans](spec/models/sql-like.md) reuse eligible LIKE pattern preparation and direct TEXT predicate binding | Additional shapes, typed vector inputs and measured column execution |
+| 09 Optimization | [Ordinary file point preparation](spec/models/catalog-size-reuse.md) stages non-key replacement cells through the checked BIGINT key and canonical extent witnesses. [Aligned decode](spec/models/catalog-codec-bounds.md) attaches private blocks directly | Variable-size paged updates and lazy snapshot open |
 
 The opt-in path persists up to eight record pages for one ROW table and can
 route point SELECT through the current root. A sparse replacement stages the

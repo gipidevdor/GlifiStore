@@ -1295,6 +1295,69 @@ void select_ordering(const Scratch& scratch) {
             "total key gives the same ordered page after reopen");
 }
 
+void compact_bigint_order_windows() {
+    using namespace glifistore;
+    auto database = take(Database::open(":memory:"));
+    take(database.execute("CREATE TABLE ordering_rows (id BIGINT NOT NULL, score BIGINT NOT NULL)"));
+    constexpr auto smallest = std::numeric_limits<std::int64_t>::min();
+    constexpr auto largest = std::numeric_limits<std::int64_t>::max();
+    take(database.execute("INSERT INTO ordering_rows VALUES (?, 9), (?, -9)", smallest, largest));
+    std::string insert = "INSERT INTO ordering_rows VALUES (?, ?)";
+    std::vector<Value> values;
+    for (std::int64_t id = 0; id < 128; ++id) {
+        if (id > 0) {
+            insert += ", (?, ?)";
+        }
+        values.emplace_back(id);
+        values.emplace_back(((id * 73) % 17) - 8);
+    }
+    take(database.execute(insert, std::span<const Value>{values}));
+
+    const auto verify = [&](auto& source, std::string_view order, std::int64_t offset, std::int64_t fetch) {
+        const auto full_sql =
+            std::string{"SELECT id, score AS ranking FROM ordering_rows ORDER BY "} + std::string{order};
+        const auto full = take(source.query(full_sql));
+        const std::array<Value, 2> window{offset, fetch};
+        const auto page = take(source.query(full_sql + " OFFSET ? ROWS FETCH NEXT ? ROWS ONLY", window));
+        const auto begin = static_cast<std::size_t>(offset);
+        const auto end = std::min(full.rows.size(), begin + static_cast<std::size_t>(fetch));
+        require(page.columns == full.columns && page.rows.size() == end - begin,
+                "compact ordering owns the same metadata and bounded slice");
+        for (auto index = begin; index < end; ++index) {
+            require(page.rows[index - begin].values == full.rows[index].values,
+                    "compact ordering matches every exact cell of the owning full sort");
+        }
+    };
+    verify(database, "ranking DESC NULLS FIRST, id DESC", 1, 16);
+    verify(database, "ranking, id", 7, 57);
+    verify(database, "id DESC", 0, 4);
+    verify(database, "ranking", 0, 16);
+    verify(database, "ranking, id", 1, 64);
+
+    auto pinned = take(database.begin_transaction());
+    success(database.consolidate());
+    take(database.execute("INSERT INTO ordering_rows VALUES (128, 9)"));
+    verify(database, "ranking DESC, id", 0, 16);
+    verify(pinned, "ranking DESC, id", 0, 16);
+    require(take(pinned.query("SELECT id, score FROM ordering_rows ORDER BY score FETCH FIRST 0 ROWS ONLY"))
+                .rows.empty(),
+            "zero window binds aliases and returns without visiting the input");
+
+    const auto error =
+        database.query("SELECT id, 1/id FROM ordering_rows ORDER BY id DESC FETCH FIRST ROW ONLY");
+    require(!error && error.error().message == "invalid BIGINT division",
+            "an unreturned failing projection remains observable");
+
+    std::string wide = "SELECT id AS projected_id";
+    for (std::size_t column = 0; column < 8'000; ++column) {
+        wide += ",id";
+    }
+    const auto cells =
+        database.query(wide + " FROM ordering_rows ORDER BY projected_id FETCH FIRST ROW ONLY");
+    require(!cells && cells.error().message == "query result exceeds row or cell limit",
+            "candidate cell limit precedes a small ordered window");
+}
+
 void ordered_bigint_range_reads(const Scratch& scratch) {
     using namespace glifistore;
     constexpr auto smallest = std::numeric_limits<std::int64_t>::min();
@@ -3687,6 +3750,7 @@ int main() {
         select_relation_scope(scratch);
         select_result_windows();
         select_ordering(scratch);
+        compact_bigint_order_windows();
         ordered_bigint_range_reads(scratch);
         select_ordering_budget();
         grouping_comparison_budget();

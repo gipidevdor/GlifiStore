@@ -1,0 +1,1086 @@
+diff --git a/src/catalog/catalog_codec.cpp b/src/catalog/catalog_codec.cpp
+index f9c1385..342edf7 100644
+--- a/src/catalog/catalog_codec.cpp
++++ b/src/catalog/catalog_codec.cpp
+@@ -674,9 +674,17 @@ void decode_table_rows(Reader& reader, Table& table, std::optional<std::size_t>
+     }
+     if (keys.ordered_bigint()) {
+         table.fixed_point_layout = point_layout(table, primary, row_begin);
++        if (!table.base) {
++            record_ordered_memory_primary_key(table);
++        }
+     }
+ }
+
++struct EncodedTableWitness {
++    std::optional<FixedPointLayout> fixed_point_layout;
++    bool ordered_delta_key = false;
++};
++
+ struct MemoryKeyValidation {
+     const Table* table;
+     std::optional<MemoryPrimaryKeyLookup> successor{};
+@@ -684,7 +692,7 @@ struct MemoryKeyValidation {
+
+ template <bool Emit, bool PrepareMemory = false>
+ [[nodiscard]] Result<void> traverse_catalog(const CatalogState& state, Writer<Emit>& writer,
+-                                            std::span<std::optional<FixedPointLayout>> layouts = {},
++                                            std::span<EncodedTableWitness> witnesses = {},
+                                             MemoryKeyValidation* memory_keys = nullptr) {
+     try {
+         if (state.tables.size() > kMaxTables) {
+@@ -791,9 +799,11 @@ template <bool Emit, bool PrepareMemory = false>
+                 }
+                 memory_keys->successor = std::move(*lookup);
+             }
+-            if (!layouts.empty()) {
+-                layouts[table_index++] =
+-                    keys.ordered_bigint() ? point_layout(table, primary, row_begin) : std::nullopt;
++            if (!witnesses.empty()) {
++                auto& witness = witnesses[table_index++];
++                if (!table.base && keys.ordered_bigint()) {
++                    witness = {point_layout(table, primary, row_begin), true};
++                }
+             }
+         }
+         return {};
+@@ -804,12 +814,12 @@ template <bool Emit, bool PrepareMemory = false>
+
+ [[nodiscard]] Result<std::vector<std::byte>>
+ encode_catalog_bytes(const CatalogState& state, std::optional<std::size_t> capacity_hint,
+-                     std::span<std::optional<FixedPointLayout>> layouts = {}) {
++                     std::span<EncodedTableWitness> witnesses = {}) {
+     Writer<true> writer;
+     if (capacity_hint && *capacity_hint <= kMaxSnapshotBytes) {
+         writer.reserve(*capacity_hint);
+     }
+-    if (auto encoded = traverse_catalog(state, writer, layouts); !encoded) {
++    if (auto encoded = traverse_catalog(state, writer, witnesses); !encoded) {
+         return std::unexpected(std::move(encoded.error()));
+     }
+     return writer.take();
+@@ -823,12 +833,18 @@ encode_catalog_bytes(const CatalogState& state, std::optional<std::size_t> capac
+
+ [[nodiscard]] Result<std::vector<std::byte>>
+ encode_indexed_catalog(CatalogState& state, std::optional<std::size_t> capacity_hint) {
+-    std::array<std::optional<FixedPointLayout>, kMaxTables> layouts{};
+-    auto payload = encode_catalog_bytes(state, capacity_hint, layouts);
++    std::array<EncodedTableWitness, kMaxTables> witnesses{};
++    auto payload = encode_catalog_bytes(state, capacity_hint, witnesses);
+     if (payload) {
+         std::size_t table_index = 0;
+         for (auto& [name, table] : state.tables) {
+-            table.fixed_point_layout = layouts[table_index++];
++            const auto& witness = witnesses[table_index++];
++            table.fixed_point_layout = witness.fixed_point_layout;
++            if (witness.ordered_delta_key) {
++                record_ordered_memory_primary_key(table);
++            } else {
++                table.memory_primary_key.reset();
++            }
+         }
+     }
+     return payload;
+diff --git a/src/core/database.cpp b/src/core/database.cpp
+index 596d05c..8aef5fd 100644
+--- a/src/core/database.cpp
++++ b/src/core/database.cpp
+@@ -228,9 +228,9 @@ constexpr std::size_t kMaximumPointEdits = 16;
+     auto merged = unchanged ? working.catalog : std::make_shared<detail::CatalogState>(*current);
+     auto validated_extent = unchanged ? working.validated_extent : std::nullopt;
+     if (!database.file && !unchanged && working.memory_point_only) {
+-        const auto base = transaction.snapshot->memory_catalog_extent;
++        const auto base = transaction.snapshot->canonical_catalog_extent;
+         const auto target = working.validated_extent;
+-        const auto latest = current->memory_catalog_extent;
++        const auto latest = current->canonical_catalog_extent;
+         if (!base || !target || !latest) {
+             return std::unexpected(Error{ErrorCode::execution, "missing memory catalog extent proof"});
+         }
+@@ -296,9 +296,12 @@ constexpr std::size_t kMaximumPointEdits = 16;
+             if (!payload) {
+                 return std::unexpected(std::move(payload.error()));
+             }
++            validated_extent = payload->size();
+             encoded = std::move(*payload);
+         }
+-    } else if (!database.file) {
++    } else if (database.file) {
++        validated_extent = current->canonical_catalog_extent;
++    } else {
+         if (!validated_extent) {
+             auto valid = detail::validate_catalog(*merged);
+             if (!valid) {
+@@ -316,9 +319,6 @@ constexpr std::size_t kMaximumPointEdits = 16;
+     if (!prepared) {
+         return std::unexpected(prepared.error());
+     }
+-    if (!database.file) {
+-        merged->memory_catalog_extent = *validated_extent;
+-    }
+     if (database.file) {
+         const auto committed = [&]() -> Result<void> {
+             if (!paged_images.empty()) {
+@@ -343,6 +343,7 @@ constexpr std::size_t kMaximumPointEdits = 16;
+         }
+     }
+     merged->paged_root = paged_root;
++    merged->canonical_catalog_extent = paged_root ? std::nullopt : validated_extent;
+     if (paged_root) {
+         merged->tables.begin()->second.fixed_point_layout.reset();
+     }
+@@ -411,9 +412,7 @@ constexpr std::size_t kMaximumPointEdits = 16;
+         throw;
+     }
+     table.fixed_point_layout.reset();
+-    if (!transaction.database->file) {
+-        detail::record_ordered_memory_primary_key(table);
+-    }
++    detail::record_ordered_memory_primary_key(table);
+     working.validated_extent = *extent;
+     working.point_updates.clear();
+     working.append_order_table = &table;
+@@ -475,12 +474,14 @@ constexpr std::size_t kMaximumPointEdits = 16;
+     return result;
+ }
+
+-[[nodiscard]] Result<std::optional<QueryResult>> stage_memory_point(detail::TransactionState& transaction,
+-                                                                    const detail::CatalogState& visible,
+-                                                                    const sql::Update& update,
+-                                                                    std::span<const Value> parameters) try {
+-    const auto extent =
+-        transaction.working ? transaction.working->validated_extent : visible.memory_catalog_extent;
++[[nodiscard]] Result<std::optional<QueryResult>> stage_logical_point(detail::TransactionState& transaction,
++                                                                     const detail::CatalogState& visible,
++                                                                     const sql::Update& update,
++                                                                     std::span<const Value> parameters) try {
++    // Fixed staged edits preserve the copied catalog extent.
++    const auto extent = transaction.working && transaction.working->point_updates.empty()
++                            ? transaction.working->validated_extent
++                            : visible.canonical_catalog_extent;
+     const auto found = visible.tables.find(update.table);
+     if (!extent || found == visible.tables.end()) {
+         return std::nullopt;
+@@ -498,7 +499,8 @@ constexpr std::size_t kMaximumPointEdits = 16;
+         return std::unexpected(next_extent.error());
+     }
+
+-    const bool point_only = !transaction.working || transaction.working->memory_point_only;
++    const bool point_only =
++        !transaction.database->file && (!transaction.working || transaction.working->memory_point_only);
+     auto candidate =
+         transaction.working ? transaction.working->catalog : std::make_shared<detail::CatalogState>(visible);
+     const auto [entry, inserted] = transaction.written_tables.insert(found->first);
+@@ -628,9 +630,12 @@ struct StatementCache {
+         }
+     }
+     if (const auto* update = std::get_if<sql::Update>(&parsed)) {
+-        auto staged = transaction->database->file
+-                          ? stage_point(*transaction, visible, *update, parameters)
+-                          : stage_memory_point(*transaction, visible, *update, parameters);
++        const auto& database = *transaction->database;
++        auto staged = database.file ? stage_point(*transaction, visible, *update, parameters)
++                                    : stage_logical_point(*transaction, visible, *update, parameters);
++        if (database.file && !database.enable_paged_bigint_rows && staged && !*staged) {
++            staged = stage_logical_point(*transaction, visible, *update, parameters);
++        }
+         if (!staged) {
+             return std::unexpected(std::move(staged.error()));
+         }
+@@ -645,8 +650,12 @@ struct StatementCache {
+     if (!result) {
+         return result;
+     }
+-    auto valid = transaction->database->file ? detail::validate_catalog(*candidate)
+-                                             : detail::validate_memory_catalog(*candidate, table);
++    const bool on_file = static_cast<bool>(transaction->database->file);
++    if (on_file) {
++        candidate->tables.find(table)->second.memory_primary_key.reset();
++    }
++    auto valid =
++        on_file ? detail::validate_catalog(*candidate) : detail::validate_memory_catalog(*candidate, table);
+     if (!valid) {
+         return std::unexpected(std::move(valid.error()));
+     }
+@@ -769,15 +778,18 @@ detail::acquire_executor(detail::DatabaseState& database) {
+             return std::unexpected(file.error());
+         }
+         if (const auto& snapshot = (*file)->opened_snapshot(); !snapshot.payload.empty()) {
+-            auto decoded = detail::is_paged_catalog(snapshot.payload)
+-                               ? detail::decode_paged_catalog(snapshot.payload)
+-                               : detail::decode_catalog(snapshot.payload);
++            const bool paged = detail::is_paged_catalog(snapshot.payload);
++            auto decoded = paged ? detail::decode_paged_catalog(snapshot.payload)
++                                 : detail::decode_catalog(snapshot.payload);
+             if (!decoded) {
+                 return std::unexpected(decoded.error());
+             }
+             if (decoded->generation != snapshot.generation) {
+                 return std::unexpected(Error{ErrorCode::corruption, "catalog generation mismatch"});
+             }
++            if (!paged) {
++                decoded->canonical_catalog_extent = snapshot.payload.size();
++            }
+             *catalog = std::move(*decoded);
+         } else if (snapshot.generation != 0) {
+             return std::unexpected(Error{ErrorCode::corruption, "missing catalog payload"});
+@@ -789,7 +801,7 @@ detail::acquire_executor(detail::DatabaseState& database) {
+         if (!extent) {
+             return std::unexpected(extent.error());
+         }
+-        catalog->memory_catalog_extent = *extent;
++        catalog->canonical_catalog_extent = *extent;
+     }
+     auto prepared = concurrency::ImmutablePublication<detail::CatalogState>::prepare(std::move(catalog));
+     if (!prepared) {
+diff --git a/src/core/delta_rows.hpp b/src/core/delta_rows.hpp
+index 03e31ac..7b4bec4 100644
+--- a/src/core/delta_rows.hpp
++++ b/src/core/delta_rows.hpp
+@@ -244,7 +244,8 @@ class DeltaRows {
+         return append_decode_row<std::int64_t>(width);
+     }
+
+-    /// A private decoder fills this tail and discards the table on failure.
++    /// Begin the next aligned block in an exclusively owned decoder directory
++    /// whose section references were reserved for all admitted rows.
+     [[nodiscard]] std::span<Value> append_empty_block(std::size_t remaining_rows, std::size_t width) {
+         return append_decode_block<Value>(remaining_rows, width);
+     }
+@@ -268,10 +269,28 @@ class DeltaRows {
+     template <typename Cell>
+     [[nodiscard]] std::span<Cell> append_decode_block(std::size_t remaining_rows, std::size_t width) {
+         assert((stores_bigints() == std::same_as<Cell, std::int64_t>) && remaining_rows != 0);
+-        const auto layout = layout_for(width);
+-        const auto rows = std::min(remaining_rows, layout.rows() - layout.slot(size()));
+-        auto& target = prepare_append(rows, layout);
+-        const auto cells = target.writable_block_tail<Cell>(target.size).first(rows * layout.width);
++        assert(directory_ && !directory_->frozen.load(std::memory_order_relaxed));
++        auto& target = *directory_;
++        const auto layout = target.layout;
++        assert(layout.width == width && layout.slot(target.size) == 0);
++        const auto rows = std::min(remaining_rows, layout.rows());
++        assert(rows <= std::numeric_limits<std::size_t>::max() - target.size);
++        const auto block = layout.block(target.size);
++        const auto group = block / kBlocksPerGroup;
++        const auto section = group / kGroupsPerSection;
++        auto block_owner = std::make_shared<Block>(layout, format_);
++        const auto cells = std::span{std::get<std::vector<Cell>>(block_owner->cells)}.first(rows * width);
++        auto group_owner = block % kBlocksPerGroup == 0 ? std::make_shared<Group>() : nullptr;
++        auto section_owner = section == target.sections.size() ? std::make_shared<Section>() : nullptr;
++
++        if (section_owner) {
++            assert(section < target.sections.capacity() && group_owner);
++            target.sections.push_back({std::move(section_owner), true});
++        }
++        if (group_owner) {
++            target.attach_group(group, std::move(group_owner));
++        }
++        target.attach_block(block, std::move(block_owner));
+         target.size += rows;
+         return cells;
+     }
+diff --git a/src/core/state.hpp b/src/core/state.hpp
+index 8f7dcdd..d513128 100644
+--- a/src/core/state.hpp
++++ b/src/core/state.hpp
+@@ -124,8 +124,8 @@ struct CatalogState {
+     std::map<std::string, Table> tables;
+     // Usable only with the file owner and generation of this published catalog.
+     std::optional<std::uint64_t> paged_root{};
+-    // Exact catalog byte extent of a published in-memory owner.
+-    std::optional<std::size_t> memory_catalog_extent{};
++    // Exact canonical byte extent of this published ordinary catalog.
++    std::optional<std::size_t> canonical_catalog_extent{};
+ };
+
+ struct DatabaseState {
+diff --git a/src/execution/executor.cpp b/src/execution/executor.cpp
+index 7393c6d..1150f67 100644
+--- a/src/execution/executor.cpp
++++ b/src/execution/executor.cpp
+@@ -938,17 +938,21 @@ std::size_t like_ascii_prefix(std::string_view text) noexcept {
+     return bytes;
+ }
+
+-void validate_like_subject(std::string_view subject, std::size_t* work_budget) {
++bool validate_like_subject(std::string_view subject, std::size_t* work_budget) {
+     if (subject.empty()) {
+-        return;
++        return true;
+     }
+     const auto admitted = work_budget ? subject.substr(0, *work_budget) : subject;
+     const auto ascii_bytes = like_ascii_prefix(admitted);
+     charge_like(work_budget, ascii_bytes);
+     subject.remove_prefix(ascii_bytes);
++    if (subject.empty()) {
++        return true;
++    }
+     while (!subject.empty()) {
+         static_cast<void>(take_like_scalar(subject, work_budget));
+     }
++    return false;
+ }
+
+ template <std::invocable<LikeScalar> Append>
+@@ -1025,7 +1029,7 @@ std::size_t like_literal_transition(std::span<const LikeScalar> pattern,
+     }
+ }
+
+-bool find_like_literal(std::span<const LikeScalar> pattern, std::string_view& subject,
++bool find_like_literal(std::span<const LikeScalar> pattern, std::string_view& subject, bool ascii_subject,
+                        std::size_t* work_budget) {
+     charge_like(work_budget, pattern.size());
+     std::array<std::uint32_t, kLikeInlineAtoms> small_prefix;
+@@ -1043,7 +1047,19 @@ bool find_like_literal(std::span<const LikeScalar> pattern, std::string_view& su
+         prefix[index] = static_cast<std::uint32_t>(matched);
+     }
+     matched = 0;
++    const bool skip_rejections = ascii_subject && pattern.front() < 0x80;
++    const auto first = static_cast<char>(pattern.front() & 0x7fU);
+     while (!subject.empty()) {
++        if (skip_rejections && matched == 0 && subject.size() >= 16 && subject.front() != first) {
++            const auto admitted = work_budget ? subject.substr(0, *work_budget / 2) : subject;
++            const auto found = admitted.find(first);
++            const auto rejected = found == std::string_view::npos ? admitted.size() : found;
++            charge_like(work_budget, rejected * 2);
++            subject.remove_prefix(rejected);
++            if (subject.empty()) {
++                return false;
++            }
++        }
+         matched = like_literal_transition(pattern, prefix, matched, take_like_scalar(subject, work_budget),
+                                           work_budget);
+         if (matched == pattern.size()) {
+@@ -1122,7 +1138,7 @@ bool find_like_mixed(std::span<const LikeScalar> pattern, std::string_view& subj
+     return false;
+ }
+
+-bool find_like_island(std::span<const LikeScalar> island, std::string_view& subject,
++bool find_like_island(std::span<const LikeScalar> island, std::string_view& subject, bool ascii_subject,
+                       std::size_t* work_budget) {
+     assert(!island.empty());
+     if (island.size() > subject.size()) {
+@@ -1135,12 +1151,13 @@ bool find_like_island(std::span<const LikeScalar> island, std::string_view& subj
+         return like_prefix(island, subject, work_budget);
+     }
+     if (ones == 0) {
+-        return find_like_literal(island, subject, work_budget);
++        return find_like_literal(island, subject, ascii_subject, work_budget);
+     }
+     return find_like_mixed(island, subject, work_budget);
+ }
+
+ bool match_like(std::span<const LikeScalar> atoms, std::string_view subject, std::size_t* work_budget) {
++    const bool ascii_subject = validate_like_subject(subject, work_budget);
+     if (atoms.empty()) {
+         return subject.empty();
+     }
+@@ -1159,7 +1176,7 @@ bool match_like(std::span<const LikeScalar> atoms, std::string_view subject, std
+     auto start = first + 1;
+     while (start != last) {
+         const auto end = std::find(start, last, kLikeMany);
+-        if (!find_like_island({start, end}, subject, work_budget)) {
++        if (!find_like_island({start, end}, subject, ascii_subject, work_budget)) {
+             return false;
+         }
+         start = end + 1;
+@@ -1199,10 +1216,73 @@ Value evaluate_like(std::string_view operation, const Value& subject_value, cons
+                             [&](LikeScalar atom) { long_atoms.push_back(atom); });
+         atoms = long_atoms;
+     }
+-    validate_like_subject(*subject, work_budget);
+     return match_like(atoms, *subject, work_budget) != (operation == "not like");
+ }
+
++struct BoundTextWhere {
++    std::size_t column;
++    const std::string& constant;
++    bool like;
++    bool negated;
++    std::array<LikeScalar, kLikeInlineAtoms> atoms{};
++    std::size_t count = 0;
++    bool prepared = false;
++
++    [[nodiscard]] bool matches(const Evaluation& evaluation) {
++        // The root and both leaves are evaluated before any NULL or character check.
++        consume_work(*evaluation.work_budget, 3);
++        Value scratch;
++        const auto* subject =
++            std::get_if<std::string>(&evaluation.rows->value(evaluation.row, column, scratch));
++        if (!subject) {
++            return false;
++        }
++        if (!like) {
++            consume_work(*evaluation.work_budget, text_comparison_units(*subject, constant));
++            return (*subject == constant) != negated;
++        }
++        if (prepared) {
++            charge_like(evaluation.work_budget, constant.size());
++        } else {
++            decode_like_pattern(constant, std::nullopt, evaluation.work_budget,
++                                [&](LikeScalar atom) { atoms[count++] = atom; });
++            prepared = true;
++        }
++        return match_like(std::span(atoms).first(count), *subject, evaluation.work_budget) != negated;
++    }
++};
++
++// Ordinary predicate binding has already checked the column, parameter and operand types.
++[[nodiscard]] std::optional<BoundTextWhere> bind_text_where(const Table& table, const sql::Expr& predicate,
++                                                            std::span<const Value> parameters) {
++    using Kind = sql::Expression::Kind;
++    if (!predicate || predicate->children.size() != 2) {
++        return std::nullopt;
++    }
++    const bool like = predicate->kind == Kind::like;
++    const auto& name = predicate->name;
++    const bool not_equal = name == "<>" || name == "!=";
++    if (!like && (predicate->kind != Kind::binary || (name != "=" && !not_equal))) {
++        return std::nullopt;
++    }
++    const auto& left = *predicate->children[0];
++    const auto& right = *predicate->children[1];
++    const bool reversed = !like && left.kind != Kind::column;
++    const auto& column = reversed ? right : left;
++    const auto& constant = reversed ? left : right;
++    if (column.kind != Kind::column || (constant.kind != Kind::literal && constant.kind != Kind::parameter)) {
++        return std::nullopt;
++    }
++    const auto& value =
++        constant.kind == Kind::literal ? constant.literal : parameters[constant.parameter_index];
++    const auto* text = std::get_if<std::string>(&value);
++    if (!text || (like && text->size() > kLikeInlineAtoms)) {
++        return std::nullopt;
++    }
++    return BoundTextWhere{find_column(table, column.name), *text, like,
++                          like ? name == "not like" : not_equal};
++}
++
+ Value evaluate_between(std::string_view operation, const Value& value, const Value& lower, const Value& upper,
+                        std::size_t* work_budget) {
+     if (std::holds_alternative<std::monostate>(value)) {
+@@ -2450,6 +2530,100 @@ try_paged_point(const PagedSelectSource& source, const Table& table, std::int64_
+ constexpr auto kDateCellBytes = kCatalogValueTagBytes + sizeof(std::int32_t);
+ constexpr auto kDecimalCellBytes = kCatalogBigintCellBytes + 1;
+
++struct BigintOrderCandidate {
++    std::int64_t first;
++    std::int64_t second;
++    std::size_t ordinal;
++};
++
++std::optional<std::vector<Row>>
++compact_bigint_order_window(const Table& table, const InputRows& input, std::size_t row_count,
++                            std::span<const SelectProjection> projections, std::span<const BoundSortKey> keys,
++                            std::uint64_t offset, std::uint64_t fetch, std::size_t& work_budget) {
++    constexpr std::size_t kMinimumRows = 64;
++    constexpr std::size_t kMaxWindowRows = 64;
++    if (row_count < kMinimumRows || keys.empty() || keys.size() > 2 || fetch > kMaxWindowRows ||
++        offset > kMaxWindowRows - fetch || row_count > kMaxRows ||
++        row_count > kMaxCells / projections.size() || !platform::has_qualified_row_sort()) {
++        return std::nullopt;
++    }
++    if (std::ranges::any_of(projections,
++                            [&](const SelectProjection& projection) {
++                                return projection.expression ||
++                                       table.columns[projection.column].type == SqlType::text;
++                            }) ||
++        std::ranges::any_of(keys, [&](const BoundSortKey& key) {
++            const auto& column = table.columns[projections[key.index].column];
++            return column.type != SqlType::bigint || column.nullable;
++        })) {
++        return std::nullopt;
++    }
++    static_assert(kMaxCells <= kMaxSnapshotBytes / kDecimalCellBytes);
++    const auto cells = row_count * projections.size();
++    if (cells > work_budget) {
++        return std::nullopt;
++    }
++    const auto first_key = keys.front();
++    const bool two_keys = keys.size() == 2;
++    const auto second_key = keys.back();
++    const auto first_column = projections[first_key.index].column;
++    const auto second_column = projections[second_key.index].column;
++    const std::int64_t first_mask = first_key.descending ? -1 : 0;
++    const std::int64_t second_mask = second_key.descending ? -1 : 0;
++
++    consume_work(work_budget, cells);
++    std::vector<BigintOrderCandidate> candidates;
++    candidates.reserve(row_count);
++    const auto collect = [&](std::size_t row, std::int64_t first, std::int64_t second) {
++        // Bitwise complement reverses the signed order, including both endpoints.
++        candidates.push_back({first ^ first_mask, second ^ second_mask, row});
++    };
++    if (!input.base && input.delta && input.delta->stores_bigints()) {
++        const auto width = table.columns.size();
++        for (std::size_t row = 0; row < row_count;) {
++            const auto block = input.delta->bigint_block_at(row);
++            for (std::size_t position = 0; position < block.size(); position += width) {
++                collect(row++, block[position + first_column], block[position + second_column]);
++            }
++        }
++    } else {
++        for (std::size_t row = 0; row < row_count; ++row) {
++            Value scratch;
++            const auto first = std::get<std::int64_t>(input.value(row, first_column, scratch));
++            const auto second = std::get<std::int64_t>(input.value(row, second_column, scratch));
++            collect(row, first, second);
++        }
++    }
++
++    // Both record types enter the same comparison-driven libc++ sort. Account
++    // for the original key prefix before returning its exact comparison.
++    std::ranges::sort(candidates, [&](const BigintOrderCandidate& left, const BigintOrderCandidate& right) {
++        consume_work(work_budget, 1);
++        if (left.first != right.first) {
++            return left.first < right.first;
++        }
++        if (two_keys) {
++            consume_work(work_budget, 1);
++            return left.second < right.second;
++        }
++        return false;
++    });
++
++    const auto begin = static_cast<std::size_t>(offset);
++    const auto end = std::min(static_cast<std::size_t>(offset + fetch), row_count);
++    std::vector<Row> result;
++    result.reserve(end - begin);
++    for (auto index = begin; index < end; ++index) {
++        auto& row = result.emplace_back();
++        row.values.reserve(projections.size());
++        for (const auto& projection : projections) {
++            Value scratch;
++            row.values.push_back(input.value(candidates[index].ordinal, projection.column, scratch));
++        }
++    }
++    return result;
++}
++
+ std::size_t result_cell_bytes(const Value& value) noexcept {
+     if (const auto* text = std::get_if<std::string>(&value)) {
+         return text->size() + kCatalogValueTagBytes + sizeof(std::uint32_t);
+@@ -2809,6 +2983,10 @@ QueryResult select(const sql::Select& statement, const Table& table, std::span<c
+         (ordinary_rows && statement.where) || filtered_count || (!materialize && has_bounds)
+             ? bind_bigint_where(table, statement.where, parameters)
+             : std::nullopt;
++    auto text_where = bigint_where ? std::nullopt : bind_text_where(table, statement.where, parameters);
++    const auto matches_where = [&](const Evaluation& evaluation) {
++        return text_where ? text_where->matches(evaluation) : selected(statement.where, evaluation);
++    };
+     const bool materialize_input = materialize && !(scan_workers && filtered_star && bigint_where);
+     std::vector<Row> materialized;
+     InputRows input{table.base.get(), table.delta};
+@@ -2826,6 +3004,13 @@ QueryResult select(const sql::Select& statement, const Table& table, std::span<c
+     if (!row_count) {
+         throw ExecutionFailure{row_count.error()};
+     }
++    if (ordinary_rows && !statement.distinct && !statement.where && !streaming && remaining) {
++        if (auto window = compact_bigint_order_window(table, input, *row_count, projections, sort_keys,
++                                                      offset, *remaining, work_budget)) {
++            result.rows = std::move(*window);
++            return result;
++        }
++    }
+     if (!statement.distinct && scan_workers && scan_workers->max_workers > 1 && !materialization_workers &&
+         ordinary_rows && streaming && !statement.where && offset < *row_count) {
+         // The comparison bounds conversion by the admitted table extent.
+@@ -3038,7 +3223,7 @@ QueryResult select(const sql::Select& statement, const Table& table, std::span<c
+                 },
+                 [&] { consume_bigint_predicate_work(work_budget, *row_count - first_row, *bigint_where); });
+         } else {
+-            scan([&](const Evaluation& evaluation) { return selected(statement.where, evaluation); });
++            scan(matches_where);
+         }
+     } else if (filtered_count) {
+         const auto count = [&] {
+@@ -3053,8 +3238,8 @@ QueryResult select(const sql::Select& statement, const Table& table, std::span<c
+             }
+             std::size_t matched = 0;
+             for (std::size_t row = first_row; row < *row_count; ++row) {
+-                matched += selected(statement.where, Evaluation{&table, &input, parameters, nullptr,
+-                                                                &work_budget, row, bindings});
++                matched += matches_where(
++                    Evaluation{&table, &input, parameters, nullptr, &work_budget, row, bindings});
+             }
+             return matched;
+         }();
+@@ -3086,8 +3271,7 @@ QueryResult select(const sql::Select& statement, const Table& table, std::span<c
+             groups.try_emplace(kNoRow);
+         }
+         for (std::size_t row = first_row; row < *row_count; ++row) {
+-            if (selected(statement.where,
+-                         Evaluation{&table, &input, parameters, nullptr, &work_budget, row, bindings})) {
++            if (matches_where(Evaluation{&table, &input, parameters, nullptr, &work_budget, row, bindings})) {
+                 groups[row].push_back(row);
+             }
+         }
+diff --git a/src/execution/ordered_sort_work.hpp b/src/execution/ordered_sort_work.hpp
+index c682607..11fd8dd 100644
+--- a/src/execution/ordered_sort_work.hpp
++++ b/src/execution/ordered_sort_work.hpp
+@@ -9,6 +9,9 @@
+
+ namespace glifistore::platform {
+
++/// Whether non-branchless Row and compact record sorts share the reviewed comparison sequence.
++[[nodiscard]] bool has_qualified_row_sort() noexcept;
++
+ /// Exact work for an increasing Row range with a single BIGINT comparator.
+ /// An unavailable count leaves the ordinary sort in charge.
+ [[nodiscard]] std::optional<std::size_t> ascending_row_sort_work(std::uint32_t count) noexcept;
+diff --git a/src/platform/ordered_sort_work.cpp b/src/platform/ordered_sort_work.cpp
+index fd6464a..754a82c 100644
+--- a/src/platform/ordered_sort_work.cpp
++++ b/src/platform/ordered_sort_work.cpp
+@@ -10,23 +10,24 @@
+
+ namespace glifistore::platform {
+
+-// Exact for an increasing Row range with a single BIGINT comparator on the
+-// qualified libc++ implementation. Other toolchains perform the ordinary sort.
+-std::optional<std::size_t> ascending_row_sort_work(std::uint32_t count) noexcept {
++bool has_qualified_row_sort() noexcept {
+ #if defined(__aarch64__) && __apple_build_version__ == 21000401 && _LIBCPP_VERSION == 220106
+ #if !defined(_LIBCPP_DEBUG_RANDOMIZE_UNSPECIFIED_STABILITY)
+-    if constexpr (__MAC_OS_X_VERSION_MAX_ALLOWED == 270200 &&
+-                  _LIBCPP_HARDENING_MODE != _LIBCPP_HARDENING_MODE_DEBUG) {
+-        if (count < 24) {
+-            return count == 0 ? 0 : count - 1;
+-        }
+-        // Pivot selection, one complete partition and two successful insertion checks.
+-        return 2 * static_cast<std::size_t>(count) + (count > 128 ? 6 : 1);
+-    }
++    return __MAC_OS_X_VERSION_MAX_ALLOWED == 270200 && _LIBCPP_HARDENING_MODE != _LIBCPP_HARDENING_MODE_DEBUG;
+ #endif
+ #endif
+-    static_cast<void>(count);
+-    return std::nullopt;
++    return false;
++}
++
++std::optional<std::size_t> ascending_row_sort_work(std::uint32_t count) noexcept {
++    if (!has_qualified_row_sort()) {
++        return std::nullopt;
++    }
++    if (count < 24) {
++        return count == 0 ? 0 : count - 1;
++    }
++    // Pivot selection, one complete partition and two successful insertion checks.
++    return 2 * static_cast<std::size_t>(count) + (count > 128 ? 6 : 1);
+ }
+
+ } // namespace glifistore::platform
+diff --git a/tests/catalog_tests.cpp b/tests/catalog_tests.cpp
+index 86da89b..ac093ba 100644
+--- a/tests/catalog_tests.cpp
++++ b/tests/catalog_tests.cpp
+@@ -1728,6 +1728,59 @@ void blocked_value_catalog_reopen() {
+     }
+ }
+
++void decoded_delta_directory_boundary() {
++    using namespace glifistore;
++    using namespace glifistore::detail;
++
++    constexpr auto section_edge = 8 * 32 * DeltaRows::kRowsPerBlock;
++    constexpr auto rows = section_edge + 1;
++    constexpr auto row_bytes = 2 * kCatalogBigintCellBytes;
++    for (const bool keyed : {false, true}) {
++        CatalogState state;
++        auto& table = state.tables["samples"];
++        table.columns = {{"id", SqlType::bigint, keyed, false}, {"value", SqlType::bigint, false, false}};
++        table.delta = DeltaRows(DeltaRows::format_for_schema(table.columns));
++        std::vector<Row> records;
++        records.reserve(rows);
++        for (std::size_t row = 0; row < rows; ++row) {
++            const auto key = static_cast<std::int64_t>(row);
++            records.push_back(Row{{key, -key}});
++        }
++        table.delta.append(records);
++        const auto bytes = take(encode_catalog(state));
++        auto opened = take(decode_catalog(bytes));
++        auto& decoded = opened.tables.at("samples").delta;
++        require(decoded.size() == rows && decoded.stores_bigints() != keyed &&
++                    take(encode_catalog(opened)) == bytes,
++                "reopen across a directory section preserves the representation and wire bytes");
++        Value scratch;
++        for (std::size_t row = 0; row < rows; ++row) {
++            const auto key = static_cast<std::int64_t>(row);
++            require(decoded.read_cell(row, 0, scratch) == Value{key} &&
++                        decoded.read_cell(row, 1, scratch) == Value{-key},
++                    "every reopened cell retains its ordinal across the section boundary");
++        }
++        const auto private_key = static_cast<std::int64_t>(rows);
++        decoded.push_back(Row{{private_key, -private_key}});
++        const auto retained = decoded;
++        const auto next_key = private_key + 1;
++        decoded.push_back(Row{{next_key, -next_key}});
++        require(decoded.size() == rows + 2 && retained.size() == rows + 1 &&
++                    retained.read_cell(section_edge, 1, scratch) ==
++                        Value{-static_cast<std::int64_t>(section_edge)} &&
++                    retained.read_cell(rows, 1, scratch) == Value{-private_key} &&
++                    decoded.read_cell(rows + 1, 1, scratch) == Value{-next_key},
++                "the ordinary append can fill the reopened private and shared tails");
++
++        auto malformed = bytes;
++        malformed[malformed.size() - row_bytes] = std::byte{0xff};
++        const auto rejected = decode_catalog(malformed);
++        require(!rejected && rejected.error().code == ErrorCode::corruption &&
++                    rejected.error().message == "invalid persisted value tag",
++                "a malformed first cell in a new directory section has the usual diagnostic");
++    }
++}
++
+ void shared_delta_row_blocks() {
+     using namespace glifistore;
+     using namespace glifistore::detail;
+@@ -1903,6 +1956,7 @@ int main() {
+         consolidated_primary_key_order_is_derived();
+         ordered_bigint_catalog_keys();
+         blocked_value_catalog_reopen();
++        decoded_delta_directory_boundary();
+         shared_delta_row_blocks();
+         shared_delta_directory_groups();
+         wide_delta_row_blocks();
+diff --git a/tests/concurrent_writer_tests.cpp b/tests/concurrent_writer_tests.cpp
+index 544fd7b..cee6aad 100644
+--- a/tests/concurrent_writer_tests.cpp
++++ b/tests/concurrent_writer_tests.cpp
+@@ -412,6 +412,68 @@ void fixed_width_point_commits(const Scratch& scratch) {
+             "reopened point update preserves its exact target");
+ }
+
++void variable_width_point_commits(const Scratch& scratch) {
++    using namespace glifistore;
++    const auto path = scratch.directory / "variable-width-point.gsdb";
++    constexpr auto point = "UPDATE a_entries SET payload = ? WHERE id = ?";
++    const auto payload = [](auto& session, std::int64_t key) {
++        const std::array<Value, 1> parameters{key};
++        return take(session.query("SELECT payload FROM a_entries WHERE id = ?", parameters))
++            .rows.at(0)
++            .values.at(0);
++    };
++    const std::string expanded = "a distinctly longer UTF-8 value";
++    {
++        auto database = take(Database::open(path));
++        take(database.execute(
++            "CREATE TABLE a_entries (id BIGINT PRIMARY KEY, payload TEXT NOT NULL, flag BIGINT NOT NULL)"));
++        take(database.execute("CREATE TABLE z_other (id BIGINT PRIMARY KEY, n BIGINT NOT NULL)"));
++        take(database.execute("INSERT INTO a_entries VALUES (1, 'seed', 0), (3, 'keep', 0)"));
++        take(database.execute("INSERT INTO z_other VALUES (1, 10)"));
++
++        auto pinned = take(database.begin_transaction());
++        auto writer = take(database.begin_transaction());
++        require(take(writer.execute(point, expanded, 1)).affected_rows == 1,
++                "growing point assignment stages exactly one row");
++        const auto failed =
++            writer.execute("UPDATE a_entries SET payload = 'wrong', flag = 1 / 0 WHERE id = 1");
++        const auto ordinary =
++            writer.execute("UPDATE a_entries SET payload = 'wrong', flag = 1 / 0 WHERE id + 0 = 1");
++        require(!failed && !ordinary && failed.error().code == ordinary.error().code &&
++                    failed.error().message == ordinary.error().message &&
++                    payload(writer, 1) == Value{expanded},
++                "a later assignment error agrees with ordinary evaluation and preserves the earlier write");
++        require(take(writer.execute("UPDATE a_entries SET flag = 1 / 0 WHERE id = 2")).affected_rows == 0,
++                "a checked miss skips row-dependent assignments");
++        take(database.execute("UPDATE z_other SET n = 20 WHERE id = 1"));
++        success(writer.commit());
++        require(payload(pinned, 1) == Value{std::string{"seed"}} && payload(database, 1) == Value{expanded},
++                "disjoint merge publishes the grown value while a reader retains the old row");
++        success(pinned.commit());
++        take(database.execute("UPDATE z_other SET n = 30 WHERE id = 1"));
++    }
++
++    auto reopened = take(Database::open(path));
++    require(payload(reopened, 1) == Value{expanded} && scalar(reopened, "SELECT n FROM z_other") == 30,
++            "reopening preserves the grown row and the fixed-width table after its coordinates move");
++    auto writer = take(reopened.begin_transaction());
++    auto conflicting = take(reopened.begin_transaction());
++    take(writer.execute("UPDATE z_other SET n = 40 WHERE id = 1"));
++    require(take(writer.execute(point, "x", 1)).affected_rows == 1,
++            "reopened catalog admits contraction after a staged fixed-width update");
++    take(writer.execute("UPDATE a_entries SET id = 4 WHERE id = 1"));
++    require(take(writer.execute(point, "new key", 4)).affected_rows == 1 &&
++                take(writer.execute(point, "missing", 1)).affected_rows == 0,
++            "a private key mutation retires the superseded lookup");
++    take(conflicting.execute(point, "competing", 3));
++    success(writer.commit());
++    rejects(conflicting.commit(), ErrorCode::conflict, "variable-width writes keep table conflict semantics");
++    require(payload(reopened, 4) == Value{std::string{"new key"}} &&
++                payload(reopened, 3) == Value{std::string{"keep"}} &&
++                scalar(reopened, "SELECT n FROM z_other") == 40,
++            "only the accepted replacements are visible");
++}
++
+ void point_batch_limit_falls_back(const Scratch& scratch) {
+     using namespace glifistore;
+     const auto path = scratch.directory / "point-limit.gsdb";
+@@ -833,6 +895,7 @@ int main() {
+         disjoint_same_snapshot(":memory:");
+         disjoint_same_snapshot(scratch.directory / "disjoint.gsdb");
+         fixed_width_point_commits(scratch);
++        variable_width_point_commits(scratch);
+         point_batch_limit_falls_back(scratch);
+         blocked_rows_survive_consolidation(scratch);
+         validated_appends_reopen_and_merge(scratch);
+diff --git a/tests/engine_tests.cpp b/tests/engine_tests.cpp
+index 2d155c9..8053ffd 100644
+--- a/tests/engine_tests.cpp
++++ b/tests/engine_tests.cpp
+@@ -1295,6 +1295,69 @@ void select_ordering(const Scratch& scratch) {
+             "total key gives the same ordered page after reopen");
+ }
+
++void compact_bigint_order_windows() {
++    using namespace glifistore;
++    auto database = take(Database::open(":memory:"));
++    take(database.execute("CREATE TABLE ordering_rows (id BIGINT NOT NULL, score BIGINT NOT NULL)"));
++    constexpr auto smallest = std::numeric_limits<std::int64_t>::min();
++    constexpr auto largest = std::numeric_limits<std::int64_t>::max();
++    take(database.execute("INSERT INTO ordering_rows VALUES (?, 9), (?, -9)", smallest, largest));
++    std::string insert = "INSERT INTO ordering_rows VALUES (?, ?)";
++    std::vector<Value> values;
++    for (std::int64_t id = 0; id < 128; ++id) {
++        if (id > 0) {
++            insert += ", (?, ?)";
++        }
++        values.emplace_back(id);
++        values.emplace_back(((id * 73) % 17) - 8);
++    }
++    take(database.execute(insert, std::span<const Value>{values}));
++
++    const auto verify = [&](auto& source, std::string_view order, std::int64_t offset, std::int64_t fetch) {
++        const auto full_sql =
++            std::string{"SELECT id, score AS ranking FROM ordering_rows ORDER BY "} + std::string{order};
++        const auto full = take(source.query(full_sql));
++        const std::array<Value, 2> window{offset, fetch};
++        const auto page = take(source.query(full_sql + " OFFSET ? ROWS FETCH NEXT ? ROWS ONLY", window));
++        const auto begin = static_cast<std::size_t>(offset);
++        const auto end = std::min(full.rows.size(), begin + static_cast<std::size_t>(fetch));
++        require(page.columns == full.columns && page.rows.size() == end - begin,
++                "compact ordering owns the same metadata and bounded slice");
++        for (auto index = begin; index < end; ++index) {
++            require(page.rows[index - begin].values == full.rows[index].values,
++                    "compact ordering matches every exact cell of the owning full sort");
++        }
++    };
++    verify(database, "ranking DESC NULLS FIRST, id DESC", 1, 16);
++    verify(database, "ranking, id", 7, 57);
++    verify(database, "id DESC", 0, 4);
++    verify(database, "ranking", 0, 16);
++    verify(database, "ranking, id", 1, 64);
++
++    auto pinned = take(database.begin_transaction());
++    success(database.consolidate());
++    take(database.execute("INSERT INTO ordering_rows VALUES (128, 9)"));
++    verify(database, "ranking DESC, id", 0, 16);
++    verify(pinned, "ranking DESC, id", 0, 16);
++    require(take(pinned.query("SELECT id, score FROM ordering_rows ORDER BY score FETCH FIRST 0 ROWS ONLY"))
++                .rows.empty(),
++            "zero window binds aliases and returns without visiting the input");
++
++    const auto error =
++        database.query("SELECT id, 1/id FROM ordering_rows ORDER BY id DESC FETCH FIRST ROW ONLY");
++    require(!error && error.error().message == "invalid BIGINT division",
++            "an unreturned failing projection remains observable");
++
++    std::string wide = "SELECT id AS projected_id";
++    for (std::size_t column = 0; column < 8'000; ++column) {
++        wide += ",id";
++    }
++    const auto cells =
++        database.query(wide + " FROM ordering_rows ORDER BY projected_id FETCH FIRST ROW ONLY");
++    require(!cells && cells.error().message == "query result exceeds row or cell limit",
++            "candidate cell limit precedes a small ordered window");
++}
++
+ void ordered_bigint_range_reads(const Scratch& scratch) {
+     using namespace glifistore;
+     constexpr auto smallest = std::numeric_limits<std::int64_t>::min();
+@@ -3687,6 +3750,7 @@ int main() {
+         select_relation_scope(scratch);
+         select_result_windows();
+         select_ordering(scratch);
++        compact_bigint_order_windows();
+         ordered_bigint_range_reads(scratch);
+         select_ordering_budget();
+         grouping_comparison_budget();
+diff --git a/tests/foundation_tests.cpp b/tests/foundation_tests.cpp
+index 8826d34..ee00c2f 100644
+--- a/tests/foundation_tests.cpp
++++ b/tests/foundation_tests.cpp
+@@ -55,6 +55,52 @@ void ascending_row_sort_work_contract() {
+     }
+ }
+
++void compact_row_sort_trace_contract() {
++    if (!glifistore::platform::has_qualified_row_sort()) {
++        return;
++    }
++
++    struct CompactRow {
++        std::int64_t first;
++        std::int64_t second;
++        std::int64_t ordinal;
++    };
++
++    using Comparison = std::array<std::int64_t, 2>;
++    using glifistore::Row;
++    const auto value_at = [](const Row& row, std::size_t column) {
++        return std::get<std::int64_t>(row.values[column]);
++    };
++    for (const auto count : {23, 24, 128, 129, 2'048}) {
++        std::vector<Row> rows;
++        std::vector<CompactRow> compact;
++        for (std::int64_t row = 0; row < count; ++row) {
++            const auto first = (row * 73) % 17;
++            const auto second = (row * 29) % 39;
++            rows.push_back({{first, second, row}});
++            compact.push_back({~first, second, row});
++        }
++        std::vector<Comparison> trace;
++        std::ranges::sort(rows, [&](const Row& left, const Row& right) {
++            trace.push_back({value_at(left, 2), value_at(right, 2)});
++            if (value_at(left, 0) != value_at(right, 0)) {
++                return value_at(left, 0) > value_at(right, 0);
++            }
++            return value_at(left, 1) < value_at(right, 1);
++        });
++        std::size_t examined = 0;
++        std::ranges::sort(compact, [&](const CompactRow& left, const CompactRow& right) {
++            require(examined < trace.size() && trace[examined++] == Comparison{left.ordinal, right.ordinal},
++                    "qualified compact sort compares the same candidate pair at each step");
++            if (left.first != right.first) {
++                return left.first < right.first;
++            }
++            return left.second < right.second;
++        });
++        require(examined == trace.size(), "qualified compact sort accounts for every owning row comparison");
++    }
++}
++
+ std::uint32_t reference_crc32c_update(std::uint32_t remainder, std::span<const std::byte> input) {
+     for (const auto byte : input) {
+         remainder ^= std::to_integer<std::uint8_t>(byte);
+@@ -380,6 +426,7 @@ int main() {
+         storage_checksum_advance_contract();
+         storage_padding_contract();
+         ascending_row_sort_work_contract();
++        compact_row_sort_trace_contract();
+         std::array<std::byte, 8> bytes{};
+         require(core::write_le<std::uint64_t>(bytes, 0, 0x0102030405060708ULL).has_value(), "write LE");
+         require(bytes[0] == std::byte{8} && bytes[7] == std::byte{1}, "LE exact bytes");
+diff --git a/tests/property_tests.cpp b/tests/property_tests.cpp
+index 2b3a466..913b8af 100644
+--- a/tests/property_tests.cpp
++++ b/tests/property_tests.cpp
+@@ -482,6 +482,99 @@ void like_subject_validation_properties() {
+     }
+ }
+
++void like_scan_properties() {
++    using glifistore::ErrorCode;
++    using glifistore::Value;
++    auto database = take(glifistore::Database::open(":memory:"));
++    take(database.execute("CREATE TABLE fixture (id BIGINT PRIMARY KEY, body TEXT)"));
++    take(database.execute("INSERT INTO fixture VALUES (1, NULL), (2, 'abaaba'), "
++                          "(3, 'éaba'), (4, 'zzzzzzzzzzzzzzzzzzzzzzzzaba')"));
++    constexpr auto admitted = "SELECT id FROM fixture WHERE body LIKE ? ORDER BY id";
++    constexpr auto ordinary = "SELECT id FROM fixture WHERE (body LIKE ?) IS TRUE ORDER BY id";
++    const std::string zero_subject{"zzzzzzzzzzzzzzzzzzzzzz\0aba", 26};
++    take(database.execute("INSERT INTO fixture VALUES (5, ?)", zero_subject));
++    const std::array patterns{
++        std::string{"%aba%"},      std::string{"%a_a%"}, std::string{"aba%"},  std::string{"%é%"},
++        std::string{"%\0aba%", 6}, std::string(32, '%'), std::string(33, '%'), std::string{},
++    };
++    const auto verify = [&] {
++        for (const auto& pattern : patterns) {
++            const std::array parameters{Value{pattern}};
++            const auto admitted_rows = take(database.query(admitted, parameters));
++            const auto ordinary_rows = take(database.query(ordinary, parameters));
++            require(std::ranges::equal(admitted_rows.rows, ordinary_rows.rows, {}, &glifistore::Row::values,
++                                       &glifistore::Row::values),
++                    "direct LIKE scan agrees with ordinary evaluation on case, rebinding and binary text");
++        }
++        require(take(database.query("SELECT COUNT(*) FROM fixture WHERE body NOT LIKE 'aba%'"))
++                        .rows.front()
++                        .values.front() == Value{std::int64_t{3}},
++                "direct NOT LIKE complements only non-NULL results");
++    };
++    verify();
++    success(database.consolidate());
++    verify();
++    const auto malformed = std::string{"\xc0"};
++    const std::array malformed_parameters{Value{malformed}};
++    const std::array zero_parameters{Value{zero_subject}};
++    require(take(database.query("SELECT id FROM fixture WHERE body LIKE ? FETCH FIRST 0 ROWS ONLY",
++                                malformed_parameters))
++                .rows.empty(),
++            "an unvisited LIKE scan never validates its pattern");
++    const auto rejected = database.query(admitted, malformed_parameters);
++    require(!rejected && rejected.error().code == ErrorCode::invalid_argument &&
++                rejected.error().message == "LIKE requires valid UTF-8",
++            "the first reached non-NULL row validates the bound pattern");
++    take(database.execute("INSERT INTO fixture VALUES (6, ?)", malformed));
++    require(take(database.query("SELECT COUNT(*) FROM fixture WHERE body = ?", zero_parameters))
++                        .rows.front()
++                        .values.front() == Value{std::int64_t{1}} &&
++                take(database.query("SELECT COUNT(*) + 0 FROM fixture WHERE ? = body", malformed_parameters))
++                        .rows.front()
++                        .values.front() == Value{std::int64_t{1}} &&
++                take(database.query("SELECT COUNT(*) FROM fixture WHERE body <> ?", malformed_parameters))
++                        .rows.front()
++                        .values.front() == Value{std::int64_t{4}},
++            "direct TEXT equality, reversal and inequality preserve binary text and NULL behavior");
++
++    take(database.execute("CREATE TABLE budget (id BIGINT PRIMARY KEY, body TEXT NOT NULL)"));
++    const std::string common = std::string(303'010, 'z') + "needle";
++    for (std::int64_t row = 1; row <= 10; ++row) {
++        const std::array parameters{Value{row}, Value{common}};
++        take(database.execute("INSERT INTO budget VALUES (?, ?)", parameters));
++    }
++    constexpr auto counted = "SELECT COUNT(*) FROM budget WHERE body LIKE '%needle%'";
++    // Each admitted row costs 54 + 3*prefix bytes, including pattern replay and the literal island.
++    // COUNT charges the row count plus one call node. These prefixes use 9,999,999 work units.
++    const std::string last = std::string(303'031, 'z') + "needle";
++    take(database.execute("INSERT INTO budget VALUES (11, ?)", last));
++    require(take(database.query(counted)).rows.front().values.front() == Value{std::int64_t{11}},
++            "ASCII rejection-run and prepared pattern charges fit the reference work bound");
++    take(database.execute("UPDATE budget SET body = ? WHERE id = 11", 'z' + last));
++    const auto exhausted = database.query(counted);
++    require(!exhausted && exhausted.error().code == ErrorCode::limit &&
++                exhausted.error().message == "statement exceeds 10 million execution steps",
++            "ASCII rejection-run and prepared pattern charges reject just over the work bound");
++
++    take(database.execute("CREATE TABLE equality (id BIGINT, body TEXT NOT NULL)"));
++    std::array equality_parameters{Value{std::string(38, 'z')}, Value{std::string(999'950, 'z')},
++                                   Value{std::string(2048, 'x')}};
++    for (std::int64_t row = 1; row <= 11; ++row) {
++        const std::array row_values{Value{row}, equality_parameters.back()};
++        take(database.execute("INSERT INTO equality VALUES (?, ?)", row_values));
++    }
++    // The equality uses three node visits and 32 TEXT comparison units on every row.
++    // The projection visits seven nodes per row and spends one unit per LIKE subject byte.
++    constexpr auto equality = "SELECT CASE WHEN id = 11 THEN ? LIKE '' ELSE ? LIKE '' END "
++                              "FROM equality WHERE body = ?";
++    require(take(database.query(equality, equality_parameters)).rows.size() == 11,
++            "direct TEXT comparison preserves the exact accepted work boundary");
++    std::get<std::string>(equality_parameters.front()) += 'z';
++    const auto rejected_equality = database.query(equality, equality_parameters);
++    require(!rejected_equality && rejected_equality.error().code == ErrorCode::limit,
++            "direct TEXT comparison charges the shorter text length before evaluating SELECT");
++}
++
+ } // namespace
+
+ int main() {
+@@ -497,6 +590,7 @@ int main() {
+         relational_properties(random);
+         like_preparation_properties();
+         like_subject_validation_properties();
++        like_scan_properties();
+         std::cout << "Deterministic properties passed; seed=" << kSeed
+                   << ", codec_cases=2048, arithmetic_pairs=4096, decimal_pairs=4096, arbitrary_sql=512, "
+                      "relational_models=6, ordered_windows=30, like_oracle_pairs=180\n";

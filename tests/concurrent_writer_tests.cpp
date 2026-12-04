@@ -412,6 +412,68 @@ void fixed_width_point_commits(const Scratch& scratch) {
             "reopened point update preserves its exact target");
 }
 
+void variable_width_point_commits(const Scratch& scratch) {
+    using namespace glifistore;
+    const auto path = scratch.directory / "variable-width-point.gsdb";
+    constexpr auto point = "UPDATE a_entries SET payload = ? WHERE id = ?";
+    const auto payload = [](auto& session, std::int64_t key) {
+        const std::array<Value, 1> parameters{key};
+        return take(session.query("SELECT payload FROM a_entries WHERE id = ?", parameters))
+            .rows.at(0)
+            .values.at(0);
+    };
+    const std::string expanded = "a distinctly longer UTF-8 value";
+    {
+        auto database = take(Database::open(path));
+        take(database.execute(
+            "CREATE TABLE a_entries (id BIGINT PRIMARY KEY, payload TEXT NOT NULL, flag BIGINT NOT NULL)"));
+        take(database.execute("CREATE TABLE z_other (id BIGINT PRIMARY KEY, n BIGINT NOT NULL)"));
+        take(database.execute("INSERT INTO a_entries VALUES (1, 'seed', 0), (3, 'keep', 0)"));
+        take(database.execute("INSERT INTO z_other VALUES (1, 10)"));
+
+        auto pinned = take(database.begin_transaction());
+        auto writer = take(database.begin_transaction());
+        require(take(writer.execute(point, expanded, 1)).affected_rows == 1,
+                "growing point assignment stages exactly one row");
+        const auto failed =
+            writer.execute("UPDATE a_entries SET payload = 'wrong', flag = 1 / 0 WHERE id = 1");
+        const auto ordinary =
+            writer.execute("UPDATE a_entries SET payload = 'wrong', flag = 1 / 0 WHERE id + 0 = 1");
+        require(!failed && !ordinary && failed.error().code == ordinary.error().code &&
+                    failed.error().message == ordinary.error().message &&
+                    payload(writer, 1) == Value{expanded},
+                "a later assignment error agrees with ordinary evaluation and preserves the earlier write");
+        require(take(writer.execute("UPDATE a_entries SET flag = 1 / 0 WHERE id = 2")).affected_rows == 0,
+                "a checked miss skips row-dependent assignments");
+        take(database.execute("UPDATE z_other SET n = 20 WHERE id = 1"));
+        success(writer.commit());
+        require(payload(pinned, 1) == Value{std::string{"seed"}} && payload(database, 1) == Value{expanded},
+                "disjoint merge publishes the grown value while a reader retains the old row");
+        success(pinned.commit());
+        take(database.execute("UPDATE z_other SET n = 30 WHERE id = 1"));
+    }
+
+    auto reopened = take(Database::open(path));
+    require(payload(reopened, 1) == Value{expanded} && scalar(reopened, "SELECT n FROM z_other") == 30,
+            "reopening preserves the grown row and the fixed-width table after its coordinates move");
+    auto writer = take(reopened.begin_transaction());
+    auto conflicting = take(reopened.begin_transaction());
+    take(writer.execute("UPDATE z_other SET n = 40 WHERE id = 1"));
+    require(take(writer.execute(point, "x", 1)).affected_rows == 1,
+            "reopened catalog admits contraction after a staged fixed-width update");
+    take(writer.execute("UPDATE a_entries SET id = 4 WHERE id = 1"));
+    require(take(writer.execute(point, "new key", 4)).affected_rows == 1 &&
+                take(writer.execute(point, "missing", 1)).affected_rows == 0,
+            "a private key mutation retires the superseded lookup");
+    take(conflicting.execute(point, "competing", 3));
+    success(writer.commit());
+    rejects(conflicting.commit(), ErrorCode::conflict, "variable-width writes keep table conflict semantics");
+    require(payload(reopened, 4) == Value{std::string{"new key"}} &&
+                payload(reopened, 3) == Value{std::string{"keep"}} &&
+                scalar(reopened, "SELECT n FROM z_other") == 40,
+            "only the accepted replacements are visible");
+}
+
 void point_batch_limit_falls_back(const Scratch& scratch) {
     using namespace glifistore;
     const auto path = scratch.directory / "point-limit.gsdb";
@@ -833,6 +895,7 @@ int main() {
         disjoint_same_snapshot(":memory:");
         disjoint_same_snapshot(scratch.directory / "disjoint.gsdb");
         fixed_width_point_commits(scratch);
+        variable_width_point_commits(scratch);
         point_batch_limit_falls_back(scratch);
         blocked_rows_survive_consolidation(scratch);
         validated_appends_reopen_and_merge(scratch);

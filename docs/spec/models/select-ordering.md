@@ -122,6 +122,8 @@ route and measures small and wide shapes before selecting the crossover.
 Candidate results use the existing 100,000-row, 1,000,000-cell and 64 MiB
 accounted-byte caps before slicing. Sort stores key indices and reorders those
 rows in place. A returned page can retain the candidate vector's capacity.
+The [compact BIGINT window](compact-bigint-order-window.md) orders admitted
+fixed-width candidates before constructing the requested rows.
 Result caps do not estimate total process memory. Retaining evaluated output
 once avoids reevaluating expressions during comparisons. Each examined sort key
 consumes one unit of the existing 10-million-unit SELECT work budget. A TEXT

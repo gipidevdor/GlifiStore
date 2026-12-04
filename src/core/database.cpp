@@ -228,9 +228,9 @@ constexpr std::size_t kMaximumPointEdits = 16;
     auto merged = unchanged ? working.catalog : std::make_shared<detail::CatalogState>(*current);
     auto validated_extent = unchanged ? working.validated_extent : std::nullopt;
     if (!database.file && !unchanged && working.memory_point_only) {
-        const auto base = transaction.snapshot->memory_catalog_extent;
+        const auto base = transaction.snapshot->canonical_catalog_extent;
         const auto target = working.validated_extent;
-        const auto latest = current->memory_catalog_extent;
+        const auto latest = current->canonical_catalog_extent;
         if (!base || !target || !latest) {
             return std::unexpected(Error{ErrorCode::execution, "missing memory catalog extent proof"});
         }
@@ -296,9 +296,12 @@ constexpr std::size_t kMaximumPointEdits = 16;
             if (!payload) {
                 return std::unexpected(std::move(payload.error()));
             }
+            validated_extent = payload->size();
             encoded = std::move(*payload);
         }
-    } else if (!database.file) {
+    } else if (database.file) {
+        validated_extent = current->canonical_catalog_extent;
+    } else {
         if (!validated_extent) {
             auto valid = detail::validate_catalog(*merged);
             if (!valid) {
@@ -315,9 +318,6 @@ constexpr std::size_t kMaximumPointEdits = 16;
     auto prepared = concurrency::ImmutablePublication<detail::CatalogState>::prepare(merged);
     if (!prepared) {
         return std::unexpected(prepared.error());
-    }
-    if (!database.file) {
-        merged->memory_catalog_extent = *validated_extent;
     }
     if (database.file) {
         const auto committed = [&]() -> Result<void> {
@@ -343,6 +343,7 @@ constexpr std::size_t kMaximumPointEdits = 16;
         }
     }
     merged->paged_root = paged_root;
+    merged->canonical_catalog_extent = paged_root ? std::nullopt : validated_extent;
     if (paged_root) {
         merged->tables.begin()->second.fixed_point_layout.reset();
     }
@@ -411,9 +412,7 @@ constexpr std::size_t kMaximumPointEdits = 16;
         throw;
     }
     table.fixed_point_layout.reset();
-    if (!transaction.database->file) {
-        detail::record_ordered_memory_primary_key(table);
-    }
+    detail::record_ordered_memory_primary_key(table);
     working.validated_extent = *extent;
     working.point_updates.clear();
     working.append_order_table = &table;
@@ -475,12 +474,14 @@ constexpr std::size_t kMaximumPointEdits = 16;
     return result;
 }
 
-[[nodiscard]] Result<std::optional<QueryResult>> stage_memory_point(detail::TransactionState& transaction,
-                                                                    const detail::CatalogState& visible,
-                                                                    const sql::Update& update,
-                                                                    std::span<const Value> parameters) try {
-    const auto extent =
-        transaction.working ? transaction.working->validated_extent : visible.memory_catalog_extent;
+[[nodiscard]] Result<std::optional<QueryResult>> stage_logical_point(detail::TransactionState& transaction,
+                                                                     const detail::CatalogState& visible,
+                                                                     const sql::Update& update,
+                                                                     std::span<const Value> parameters) try {
+    // Fixed staged edits preserve the copied catalog extent.
+    const auto extent = transaction.working && transaction.working->point_updates.empty()
+                            ? transaction.working->validated_extent
+                            : visible.canonical_catalog_extent;
     const auto found = visible.tables.find(update.table);
     if (!extent || found == visible.tables.end()) {
         return std::nullopt;
@@ -498,7 +499,8 @@ constexpr std::size_t kMaximumPointEdits = 16;
         return std::unexpected(next_extent.error());
     }
 
-    const bool point_only = !transaction.working || transaction.working->memory_point_only;
+    const bool point_only =
+        !transaction.database->file && (!transaction.working || transaction.working->memory_point_only);
     auto candidate =
         transaction.working ? transaction.working->catalog : std::make_shared<detail::CatalogState>(visible);
     const auto [entry, inserted] = transaction.written_tables.insert(found->first);
@@ -628,9 +630,12 @@ struct StatementCache {
         }
     }
     if (const auto* update = std::get_if<sql::Update>(&parsed)) {
-        auto staged = transaction->database->file
-                          ? stage_point(*transaction, visible, *update, parameters)
-                          : stage_memory_point(*transaction, visible, *update, parameters);
+        const auto& database = *transaction->database;
+        auto staged = database.file ? stage_point(*transaction, visible, *update, parameters)
+                                    : stage_logical_point(*transaction, visible, *update, parameters);
+        if (database.file && !database.enable_paged_bigint_rows && staged && !*staged) {
+            staged = stage_logical_point(*transaction, visible, *update, parameters);
+        }
         if (!staged) {
             return std::unexpected(std::move(staged.error()));
         }
@@ -645,8 +650,12 @@ struct StatementCache {
     if (!result) {
         return result;
     }
-    auto valid = transaction->database->file ? detail::validate_catalog(*candidate)
-                                             : detail::validate_memory_catalog(*candidate, table);
+    const bool on_file = static_cast<bool>(transaction->database->file);
+    if (on_file) {
+        candidate->tables.find(table)->second.memory_primary_key.reset();
+    }
+    auto valid =
+        on_file ? detail::validate_catalog(*candidate) : detail::validate_memory_catalog(*candidate, table);
     if (!valid) {
         return std::unexpected(std::move(valid.error()));
     }
@@ -769,14 +778,17 @@ detail::acquire_executor(detail::DatabaseState& database) {
             return std::unexpected(file.error());
         }
         if (const auto& snapshot = (*file)->opened_snapshot(); !snapshot.payload.empty()) {
-            auto decoded = detail::is_paged_catalog(snapshot.payload)
-                               ? detail::decode_paged_catalog(snapshot.payload)
-                               : detail::decode_catalog(snapshot.payload);
+            const bool paged = detail::is_paged_catalog(snapshot.payload);
+            auto decoded = paged ? detail::decode_paged_catalog(snapshot.payload)
+                                 : detail::decode_catalog(snapshot.payload);
             if (!decoded) {
                 return std::unexpected(decoded.error());
             }
             if (decoded->generation != snapshot.generation) {
                 return std::unexpected(Error{ErrorCode::corruption, "catalog generation mismatch"});
+            }
+            if (!paged) {
+                decoded->canonical_catalog_extent = snapshot.payload.size();
             }
             *catalog = std::move(*decoded);
         } else if (snapshot.generation != 0) {
@@ -789,7 +801,7 @@ detail::acquire_executor(detail::DatabaseState& database) {
         if (!extent) {
             return std::unexpected(extent.error());
         }
-        catalog->memory_catalog_extent = *extent;
+        catalog->canonical_catalog_extent = *extent;
     }
     auto prepared = concurrency::ImmutablePublication<detail::CatalogState>::prepare(std::move(catalog));
     if (!prepared) {

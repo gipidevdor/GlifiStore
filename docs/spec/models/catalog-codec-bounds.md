@@ -190,3 +190,35 @@ timings with the previous source, including short, unkeyed, wider and
 disordered controls. Exercise competing malformed tags and duplicate keys,
 including an inversion followed by a duplicate from before that block.
 [Historical native OLTP results](https://github.com/gipidevdor/GlifiStore/blob/8313d2e3eea3cd78dfa2559aefedeeca3f20eb91/engineering/evidence/native-oltp-reads-local-2026-12-02/README.md)
+
+## Private aligned decoder append
+
+Status [I] implemented after prior review.
+
+The existing block routes for native BIGINT and Value cells exclusively
+own their empty delta at admission. They reserve section references for the
+checked row count before entering the block loop. The short-row route and
+general delta append retain their existing editable and shared modes.
+
+| State and event | Guard, transition and outcome |
+| --- | --- |
+| Reserved, prepare next block | The private decoder is at a block boundary with a positive remaining row count. The reserved directory can accommodate any new section reference. Prepare one block owner and, only at their boundaries, one group and one section owner. |
+| Prepared, attach | Attach all prepared owners along the private editable path, then admit exactly the lesser of the remaining rows and block capacity. The returned initialized span contains only the admitted rows. |
+| Attached, decode cells | Use the current block decoder, including any ordinary cell fallback. Every earlier cell address remains stable. |
+| Any active state, reject | Discard the private table. Preserve the current checked byte, schema and key diagnostics and the enclosing allocation failure contract. |
+
+Section capacity and ownership are established by the private decoder before
+block preparation. No allocation can occur during attachment. The logical block
+boundaries, short last block, buffer initialization, row addresses and post-open
+copy-on-write path are unchanged. The prepared owners are held in a fixed number
+of local slots, eliminating the temporary vector allocation for each one-block
+append. For admitted row count `N`, width `W` and block capacity `R`, allocation
+and attachment cost is `O(ceil(N/R))` excluding cell initialization. Cell
+initialization, decode and retained storage remain `O(N*W)` on fixed-width
+inputs. Text transfers and disordered-key fallback retain their existing bounds.
+
+Verify a partial tail across a directory section boundary, checked failures at
+that boundary, re-encoded bytes, and later appends to both private and shared
+opened copies. Compare native Release decode against the prior source for large
+native and keyed inputs, with a small control. File reopen measurements include
+the unchanged snapshot and catalog admission phases.

@@ -1728,6 +1728,59 @@ void blocked_value_catalog_reopen() {
     }
 }
 
+void decoded_delta_directory_boundary() {
+    using namespace glifistore;
+    using namespace glifistore::detail;
+
+    constexpr auto section_edge = 8 * 32 * DeltaRows::kRowsPerBlock;
+    constexpr auto rows = section_edge + 1;
+    constexpr auto row_bytes = 2 * kCatalogBigintCellBytes;
+    for (const bool keyed : {false, true}) {
+        CatalogState state;
+        auto& table = state.tables["samples"];
+        table.columns = {{"id", SqlType::bigint, keyed, false}, {"value", SqlType::bigint, false, false}};
+        table.delta = DeltaRows(DeltaRows::format_for_schema(table.columns));
+        std::vector<Row> records;
+        records.reserve(rows);
+        for (std::size_t row = 0; row < rows; ++row) {
+            const auto key = static_cast<std::int64_t>(row);
+            records.push_back(Row{{key, -key}});
+        }
+        table.delta.append(records);
+        const auto bytes = take(encode_catalog(state));
+        auto opened = take(decode_catalog(bytes));
+        auto& decoded = opened.tables.at("samples").delta;
+        require(decoded.size() == rows && decoded.stores_bigints() != keyed &&
+                    take(encode_catalog(opened)) == bytes,
+                "reopen across a directory section preserves the representation and wire bytes");
+        Value scratch;
+        for (std::size_t row = 0; row < rows; ++row) {
+            const auto key = static_cast<std::int64_t>(row);
+            require(decoded.read_cell(row, 0, scratch) == Value{key} &&
+                        decoded.read_cell(row, 1, scratch) == Value{-key},
+                    "every reopened cell retains its ordinal across the section boundary");
+        }
+        const auto private_key = static_cast<std::int64_t>(rows);
+        decoded.push_back(Row{{private_key, -private_key}});
+        const auto retained = decoded;
+        const auto next_key = private_key + 1;
+        decoded.push_back(Row{{next_key, -next_key}});
+        require(decoded.size() == rows + 2 && retained.size() == rows + 1 &&
+                    retained.read_cell(section_edge, 1, scratch) ==
+                        Value{-static_cast<std::int64_t>(section_edge)} &&
+                    retained.read_cell(rows, 1, scratch) == Value{-private_key} &&
+                    decoded.read_cell(rows + 1, 1, scratch) == Value{-next_key},
+                "the ordinary append can fill the reopened private and shared tails");
+
+        auto malformed = bytes;
+        malformed[malformed.size() - row_bytes] = std::byte{0xff};
+        const auto rejected = decode_catalog(malformed);
+        require(!rejected && rejected.error().code == ErrorCode::corruption &&
+                    rejected.error().message == "invalid persisted value tag",
+                "a malformed first cell in a new directory section has the usual diagnostic");
+    }
+}
+
 void shared_delta_row_blocks() {
     using namespace glifistore;
     using namespace glifistore::detail;
@@ -1903,6 +1956,7 @@ int main() {
         consolidated_primary_key_order_is_derived();
         ordered_bigint_catalog_keys();
         blocked_value_catalog_reopen();
+        decoded_delta_directory_boundary();
         shared_delta_row_blocks();
         shared_delta_directory_groups();
         wide_delta_row_blocks();

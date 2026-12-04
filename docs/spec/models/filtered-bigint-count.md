@@ -128,3 +128,28 @@ and full matches, NULL predicates, mixed and materialized inputs, pinned
 snapshots, output windows, the first predicate error and the exact aggregate
 work boundary. Pair native Release runs on the same predicate and projection
 with full-match, no-match and small-input controls.
+
+## Direct TEXT equality [P]
+
+After ordinary binding, a root WHERE equality or inequality between a direct
+TEXT column and a non-NULL TEXT literal or parameter may use a bound ordinal
+and borrowed constant. The same selection step applies to ordinary SELECT
+rows, scalar-predicate cardinality and the existing grouping path. Computed,
+nested or untyped operands retain their ordinary evaluation.
+
+| State and guard | Transition and outcome |
+| --- | --- |
+| Bound, row reached | Charge the root and two leaf visits and read the bound cell. A NULL cell yields no match. |
+| Bound, TEXT cell read | Charge the ordinary shorter operand length divided by 64 before testing exact byte equality. Apply inequality's complement to this checked Boolean. |
+| Bound, budget insufficient | Return the ordinary work diagnostic before comparison. Preserve encounter order, the projection boundary and the prior result visibility rules. |
+| Scan complete or rejected | Release borrowed operands with the statement; retain no pattern state or result cache. |
+
+The constant and immutable cell are the same operands used by ordinary
+comparison. Equal byte sequences are exactly the strings with ordinary
+lexicographic comparison result zero, including embedded NUL or malformed UTF-8.
+Binding resolves the column once. A scan of N visited rows and C compared bytes
+takes O(N + C) worst-case time with constant scratch and no new allocation,
+retained state, I/O or participants. Verify reversal, NULLs, binary texts,
+read layouts, parameter rebinding, first work failure and an exact budget
+boundary. Compare prior and candidate on present and absent TEXT filters with
+both direct and computed count shapes.

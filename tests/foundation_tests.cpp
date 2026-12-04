@@ -55,6 +55,52 @@ void ascending_row_sort_work_contract() {
     }
 }
 
+void compact_row_sort_trace_contract() {
+    if (!glifistore::platform::has_qualified_row_sort()) {
+        return;
+    }
+
+    struct CompactRow {
+        std::int64_t first;
+        std::int64_t second;
+        std::int64_t ordinal;
+    };
+
+    using Comparison = std::array<std::int64_t, 2>;
+    using glifistore::Row;
+    const auto value_at = [](const Row& row, std::size_t column) {
+        return std::get<std::int64_t>(row.values[column]);
+    };
+    for (const auto count : {23, 24, 128, 129, 2'048}) {
+        std::vector<Row> rows;
+        std::vector<CompactRow> compact;
+        for (std::int64_t row = 0; row < count; ++row) {
+            const auto first = (row * 73) % 17;
+            const auto second = (row * 29) % 39;
+            rows.push_back({{first, second, row}});
+            compact.push_back({~first, second, row});
+        }
+        std::vector<Comparison> trace;
+        std::ranges::sort(rows, [&](const Row& left, const Row& right) {
+            trace.push_back({value_at(left, 2), value_at(right, 2)});
+            if (value_at(left, 0) != value_at(right, 0)) {
+                return value_at(left, 0) > value_at(right, 0);
+            }
+            return value_at(left, 1) < value_at(right, 1);
+        });
+        std::size_t examined = 0;
+        std::ranges::sort(compact, [&](const CompactRow& left, const CompactRow& right) {
+            require(examined < trace.size() && trace[examined++] == Comparison{left.ordinal, right.ordinal},
+                    "qualified compact sort compares the same candidate pair at each step");
+            if (left.first != right.first) {
+                return left.first < right.first;
+            }
+            return left.second < right.second;
+        });
+        require(examined == trace.size(), "qualified compact sort accounts for every owning row comparison");
+    }
+}
+
 std::uint32_t reference_crc32c_update(std::uint32_t remainder, std::span<const std::byte> input) {
     for (const auto byte : input) {
         remainder ^= std::to_integer<std::uint8_t>(byte);
@@ -380,6 +426,7 @@ int main() {
         storage_checksum_advance_contract();
         storage_padding_contract();
         ascending_row_sort_work_contract();
+        compact_row_sort_trace_contract();
         std::array<std::byte, 8> bytes{};
         require(core::write_le<std::uint64_t>(bytes, 0, 0x0102030405060708ULL).has_value(), "write LE");
         require(bytes[0] == std::byte{8} && bytes[7] == std::byte{1}, "LE exact bytes");

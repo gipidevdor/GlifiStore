@@ -4,6 +4,23 @@
   "ordering": "Newest accepted campaign publication first; directory modification times are not authoritative",
   "campaigns": [
     {
+      "evidence_id": "GFS-EVID-NATIVE-HOT-PATHS-20261204",
+      "directory": "engineering/evidence/native-hot-paths-local-2026-12-04",
+      "accepted_source_manifest": "SOURCE_SHA256SUMS",
+      "results": [
+        "order/raw.jsonl",
+        "order/summary.json",
+        "reopen/paired-reopen.jsonl",
+        "reopen/reopen-summary.csv",
+        "text/paired.jsonl",
+        "text/peak.csv",
+        "text/summary.csv",
+        "transaction/variable-width.jsonl",
+        "transaction/variable-width-summary.csv"
+      ],
+      "accepted_source": "sha256:a8edce4d1d9266128774c2ba92cc892cb4ad66738e00b9f9a8c751fcc2c8039e"
+    },
+    {
       "evidence_id": "GFS-EVID-NATIVE-REFERENCE-COMPARISON-20261202",
       "directory": "engineering/evidence/native-reference-comparison-local-2026-12-02",
       "accepted_source_manifest": "SOURCE_SHA256SUMS",
@@ -42,17 +59,6 @@
         "stock/stock-summary.csv"
       ],
       "accepted_source": "sha256:6e873a9725b8c9fbaa8758f52b947ede9a54f1aa7a05ed7c7c6d0cfa127f08ee"
-    },
-    {
-      "evidence_id": "GFS-EVID-NATIVE-SQL-SCAN-20261202",
-      "directory": "engineering/evidence/native-sql-scan-local-2026-12-02",
-      "accepted_source_manifest": "SOURCE_SHA256SUMS",
-      "results": [
-        "paired.csv",
-        "peak.csv",
-        "summary.csv"
-      ],
-      "accepted_source": "sha256:886673d407507cc209941679858768fe66e4bdaeec73fda24aa0a68631c604ab"
     }
   ]
 }

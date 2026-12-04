@@ -52,11 +52,11 @@ workloads use TEXT equality to exclude the BIGINT and LIKE fast paths.
 | Generic computed COUNT control | 4.445 ms | 4.322 ms | −2.1% |
 
 For one row the paired median moved by −6.5% for the ASCII prefix and +1.2%
-for the Unicode prefix. [Matched observations](paired.csv) and [full ranges](summary.csv)
+for the Unicode prefix. [Matched observations](https://github.com/gipidevdor/GlifiStore/blob/6a864164088a649081a316f6b6d54b14a7b21f28/engineering/evidence/native-sql-scan-local-2026-12-02/paired.csv) and [full ranges](https://github.com/gipidevdor/GlifiStore/blob/6a864164088a649081a316f6b6d54b14a7b21f28/engineering/evidence/native-sql-scan-local-2026-12-02/summary.csv)
 record the variability of all cases. Nine alternating process pairs were run in
 each of three modes, producing 153 paired timing observations and 54 process peaks.
 
-The [isolated count process](peak.csv) measured a median of 13,533,184 bytes
+The [isolated count process](https://github.com/gipidevdor/GlifiStore/blob/6a864164088a649081a316f6b6d54b14a7b21f28/engineering/evidence/native-sql-scan-local-2026-12-02/peak.csv) measured a median of 13,533,184 bytes
 before and 13,172,736 bytes after, a reduction of 352 KiB. That process includes
 fixture setup and repeated checks of the same count. The 32,768-row process with
 all cases moved from 13,615,104 to 13,598,720 bytes. The one-row process moved

@@ -674,8 +674,16 @@ void decode_table_rows(Reader& reader, Table& table, std::optional<std::size_t> 
     }
     if (keys.ordered_bigint()) {
         table.fixed_point_layout = point_layout(table, primary, row_begin);
+        if (!table.base) {
+            record_ordered_memory_primary_key(table);
+        }
     }
 }
+
+struct EncodedTableWitness {
+    std::optional<FixedPointLayout> fixed_point_layout;
+    bool ordered_delta_key = false;
+};
 
 struct MemoryKeyValidation {
     const Table* table;
@@ -684,7 +692,7 @@ struct MemoryKeyValidation {
 
 template <bool Emit, bool PrepareMemory = false>
 [[nodiscard]] Result<void> traverse_catalog(const CatalogState& state, Writer<Emit>& writer,
-                                            std::span<std::optional<FixedPointLayout>> layouts = {},
+                                            std::span<EncodedTableWitness> witnesses = {},
                                             MemoryKeyValidation* memory_keys = nullptr) {
     try {
         if (state.tables.size() > kMaxTables) {
@@ -791,9 +799,11 @@ template <bool Emit, bool PrepareMemory = false>
                 }
                 memory_keys->successor = std::move(*lookup);
             }
-            if (!layouts.empty()) {
-                layouts[table_index++] =
-                    keys.ordered_bigint() ? point_layout(table, primary, row_begin) : std::nullopt;
+            if (!witnesses.empty()) {
+                auto& witness = witnesses[table_index++];
+                if (!table.base && keys.ordered_bigint()) {
+                    witness = {point_layout(table, primary, row_begin), true};
+                }
             }
         }
         return {};
@@ -804,12 +814,12 @@ template <bool Emit, bool PrepareMemory = false>
 
 [[nodiscard]] Result<std::vector<std::byte>>
 encode_catalog_bytes(const CatalogState& state, std::optional<std::size_t> capacity_hint,
-                     std::span<std::optional<FixedPointLayout>> layouts = {}) {
+                     std::span<EncodedTableWitness> witnesses = {}) {
     Writer<true> writer;
     if (capacity_hint && *capacity_hint <= kMaxSnapshotBytes) {
         writer.reserve(*capacity_hint);
     }
-    if (auto encoded = traverse_catalog(state, writer, layouts); !encoded) {
+    if (auto encoded = traverse_catalog(state, writer, witnesses); !encoded) {
         return std::unexpected(std::move(encoded.error()));
     }
     return writer.take();
@@ -823,12 +833,18 @@ encode_catalog_bytes(const CatalogState& state, std::optional<std::size_t> capac
 
 [[nodiscard]] Result<std::vector<std::byte>>
 encode_indexed_catalog(CatalogState& state, std::optional<std::size_t> capacity_hint) {
-    std::array<std::optional<FixedPointLayout>, kMaxTables> layouts{};
-    auto payload = encode_catalog_bytes(state, capacity_hint, layouts);
+    std::array<EncodedTableWitness, kMaxTables> witnesses{};
+    auto payload = encode_catalog_bytes(state, capacity_hint, witnesses);
     if (payload) {
         std::size_t table_index = 0;
         for (auto& [name, table] : state.tables) {
-            table.fixed_point_layout = layouts[table_index++];
+            const auto& witness = witnesses[table_index++];
+            table.fixed_point_layout = witness.fixed_point_layout;
+            if (witness.ordered_delta_key) {
+                record_ordered_memory_primary_key(table);
+            } else {
+                table.memory_primary_key.reset();
+            }
         }
     }
     return payload;

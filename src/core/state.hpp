@@ -124,8 +124,8 @@ struct CatalogState {
     std::map<std::string, Table> tables;
     // Usable only with the file owner and generation of this published catalog.
     std::optional<std::uint64_t> paged_root{};
-    // Exact catalog byte extent of a published in-memory owner.
-    std::optional<std::size_t> memory_catalog_extent{};
+    // Exact canonical byte extent of this published ordinary catalog.
+    std::optional<std::size_t> canonical_catalog_extent{};
 };
 
 struct DatabaseState {

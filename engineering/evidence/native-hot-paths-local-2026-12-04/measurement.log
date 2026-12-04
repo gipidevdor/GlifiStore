@@ -1,0 +1,11 @@
+transaction 2026-12-04T16:03:07Z
+variable-width 1000: 9 exact triples
+variable-width 100000: 9 exact triples
+order 2026-12-04T16:03:12Z
+direct-32: 9 exact pairs
+direct-1000: 9 exact pairs
+direct-100000: 9 exact pairs
+filtered-100000: 9 exact pairs
+text 2026-12-04T16:03:28Z
+reopen 2026-12-04T16:03:42Z
+complete 2026-12-04T16:03:45Z

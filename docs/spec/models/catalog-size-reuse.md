@@ -80,3 +80,48 @@ path passes the extent as a capacity hint for the existing encoder or reuses
 successful validation for in-memory publication. The codec counts bytes and
 encodes through the same checked traversal. [Transaction code](../../../src/core/database.cpp) ·
 [Catalog codec](../../../src/catalog/catalog_codec.cpp) · [Catalog tests](../../../tests/catalog_tests.cpp)
+
+## Ordinary file point preparation
+
+This refinement reuses [point planning and block-local installation](memory-point-update-transactions.md)
+on the default ordinary file catalog. The published immutable owner can carry
+its exact canonical payload extent and, for delta-only ordered BIGINT keys, a
+key-order witness. Full ordinary decode and successful ordinary encoding
+establish both witnesses on their own row sequence. The key witness is
+constant size and adds no key scan or allocation to the codec. The file
+authority, persistent format, changed-page discovery and synchronization
+sequence retain their existing contracts.
+
+| State and guard | Action and successor |
+| --- | --- |
+| Clean ordinary owner or validated private owner | Prefer the existing fixed-width persistence plan. Otherwise check the exact extent, key witness, predicate and assignment shapes required by the logical point planner. Opt-in paged, unordered, mixed and unsupported owners proceed through ordinary statement execution. |
+| Point plan admitted | Resolve the ordinal or checked miss. Charge logical predicate work in encounter order around all assignment evaluation. Prepare owned non-key values with ordinary type and text bounds and account for their canonical byte difference. |
+| Preparation or byte admission rejected | Return the first checked outcome. Keep the prior private owner, witnessed extent, write set and published generation. |
+| Prepared | Prepare the write-set entry and copy-on-write path before transferring the owned cells. Preserve row count, key sequence and schema. Retain the adjusted exact extent for ordinary file encoding. |
+| Ordinary private mutation or append | Retire the mutated table's lookup unless the append proves strict extension. Fixed persistence staging retains its separate payload-coordinate rules. |
+| Commit or rebase | Use the established file commit or rebase. Ordinary encoding checks the entire catalog, refreshes the lookup from its validation and establishes the payload extent for the new generation. Fixed-width commit leaves the extent unchanged. Publish only after successful storage publication. |
+
+Within the guard, every prior catalog dimension is validated. Changed non-key
+cells pass ordinary expression and type checks, and the total canonical byte
+count is checked before modifying the private row. No additional uniqueness
+or schema check can fail. The exact extent belongs to the validated ordinary
+catalog representation; it is not inferred from physical file size, padded
+pages or an inner schema in a paged catalog. Replacing a key takes the ordinary
+path and retires the prior key witness before the private owner is exposed.
+
+Preparation costs key lookup, evaluated expressions and the touched row block
+and directory path, plus descriptor copies on first write. Dense BIGINT lookup
+is constant time and strict sparse order is logarithmic in rows. Catalog
+descriptor copies scale with the table count, and a detached block must copy
+its resident values including text bytes. The fast path skips whole-table
+evaluation and whole-catalog count validation. A rejected optimization shape
+adds bounded binding or witness checks before ordinary execution. Encoding,
+page comparison and WAL work at commit remain independently bounded by the
+ordinary catalog and storage contracts. The refinement introduces no new I/O
+at statement time.
+
+Witnesses exercise growth, contraction, misses, competing errors, pinned
+generations, same-table revision conflicts, disjoint commits, private key
+replacement and reopen. A paired native observation measures statement
+preparation and commit separately on the same variable-width fixture and
+verifies all rows after reopen.

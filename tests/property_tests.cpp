@@ -482,6 +482,99 @@ void like_subject_validation_properties() {
     }
 }
 
+void like_scan_properties() {
+    using glifistore::ErrorCode;
+    using glifistore::Value;
+    auto database = take(glifistore::Database::open(":memory:"));
+    take(database.execute("CREATE TABLE fixture (id BIGINT PRIMARY KEY, body TEXT)"));
+    take(database.execute("INSERT INTO fixture VALUES (1, NULL), (2, 'abaaba'), "
+                          "(3, 'éaba'), (4, 'zzzzzzzzzzzzzzzzzzzzzzzzaba')"));
+    constexpr auto admitted = "SELECT id FROM fixture WHERE body LIKE ? ORDER BY id";
+    constexpr auto ordinary = "SELECT id FROM fixture WHERE (body LIKE ?) IS TRUE ORDER BY id";
+    const std::string zero_subject{"zzzzzzzzzzzzzzzzzzzzzz\0aba", 26};
+    take(database.execute("INSERT INTO fixture VALUES (5, ?)", zero_subject));
+    const std::array patterns{
+        std::string{"%aba%"},      std::string{"%a_a%"}, std::string{"aba%"},  std::string{"%é%"},
+        std::string{"%\0aba%", 6}, std::string(32, '%'), std::string(33, '%'), std::string{},
+    };
+    const auto verify = [&] {
+        for (const auto& pattern : patterns) {
+            const std::array parameters{Value{pattern}};
+            const auto admitted_rows = take(database.query(admitted, parameters));
+            const auto ordinary_rows = take(database.query(ordinary, parameters));
+            require(std::ranges::equal(admitted_rows.rows, ordinary_rows.rows, {}, &glifistore::Row::values,
+                                       &glifistore::Row::values),
+                    "direct LIKE scan agrees with ordinary evaluation on case, rebinding and binary text");
+        }
+        require(take(database.query("SELECT COUNT(*) FROM fixture WHERE body NOT LIKE 'aba%'"))
+                        .rows.front()
+                        .values.front() == Value{std::int64_t{3}},
+                "direct NOT LIKE complements only non-NULL results");
+    };
+    verify();
+    success(database.consolidate());
+    verify();
+    const auto malformed = std::string{"\xc0"};
+    const std::array malformed_parameters{Value{malformed}};
+    const std::array zero_parameters{Value{zero_subject}};
+    require(take(database.query("SELECT id FROM fixture WHERE body LIKE ? FETCH FIRST 0 ROWS ONLY",
+                                malformed_parameters))
+                .rows.empty(),
+            "an unvisited LIKE scan never validates its pattern");
+    const auto rejected = database.query(admitted, malformed_parameters);
+    require(!rejected && rejected.error().code == ErrorCode::invalid_argument &&
+                rejected.error().message == "LIKE requires valid UTF-8",
+            "the first reached non-NULL row validates the bound pattern");
+    take(database.execute("INSERT INTO fixture VALUES (6, ?)", malformed));
+    require(take(database.query("SELECT COUNT(*) FROM fixture WHERE body = ?", zero_parameters))
+                        .rows.front()
+                        .values.front() == Value{std::int64_t{1}} &&
+                take(database.query("SELECT COUNT(*) + 0 FROM fixture WHERE ? = body", malformed_parameters))
+                        .rows.front()
+                        .values.front() == Value{std::int64_t{1}} &&
+                take(database.query("SELECT COUNT(*) FROM fixture WHERE body <> ?", malformed_parameters))
+                        .rows.front()
+                        .values.front() == Value{std::int64_t{4}},
+            "direct TEXT equality, reversal and inequality preserve binary text and NULL behavior");
+
+    take(database.execute("CREATE TABLE budget (id BIGINT PRIMARY KEY, body TEXT NOT NULL)"));
+    const std::string common = std::string(303'010, 'z') + "needle";
+    for (std::int64_t row = 1; row <= 10; ++row) {
+        const std::array parameters{Value{row}, Value{common}};
+        take(database.execute("INSERT INTO budget VALUES (?, ?)", parameters));
+    }
+    constexpr auto counted = "SELECT COUNT(*) FROM budget WHERE body LIKE '%needle%'";
+    // Each admitted row costs 54 + 3*prefix bytes, including pattern replay and the literal island.
+    // COUNT charges the row count plus one call node. These prefixes use 9,999,999 work units.
+    const std::string last = std::string(303'031, 'z') + "needle";
+    take(database.execute("INSERT INTO budget VALUES (11, ?)", last));
+    require(take(database.query(counted)).rows.front().values.front() == Value{std::int64_t{11}},
+            "ASCII rejection-run and prepared pattern charges fit the reference work bound");
+    take(database.execute("UPDATE budget SET body = ? WHERE id = 11", 'z' + last));
+    const auto exhausted = database.query(counted);
+    require(!exhausted && exhausted.error().code == ErrorCode::limit &&
+                exhausted.error().message == "statement exceeds 10 million execution steps",
+            "ASCII rejection-run and prepared pattern charges reject just over the work bound");
+
+    take(database.execute("CREATE TABLE equality (id BIGINT, body TEXT NOT NULL)"));
+    std::array equality_parameters{Value{std::string(38, 'z')}, Value{std::string(999'950, 'z')},
+                                   Value{std::string(2048, 'x')}};
+    for (std::int64_t row = 1; row <= 11; ++row) {
+        const std::array row_values{Value{row}, equality_parameters.back()};
+        take(database.execute("INSERT INTO equality VALUES (?, ?)", row_values));
+    }
+    // The equality uses three node visits and 32 TEXT comparison units on every row.
+    // The projection visits seven nodes per row and spends one unit per LIKE subject byte.
+    constexpr auto equality = "SELECT CASE WHEN id = 11 THEN ? LIKE '' ELSE ? LIKE '' END "
+                              "FROM equality WHERE body = ?";
+    require(take(database.query(equality, equality_parameters)).rows.size() == 11,
+            "direct TEXT comparison preserves the exact accepted work boundary");
+    std::get<std::string>(equality_parameters.front()) += 'z';
+    const auto rejected_equality = database.query(equality, equality_parameters);
+    require(!rejected_equality && rejected_equality.error().code == ErrorCode::limit,
+            "direct TEXT comparison charges the shorter text length before evaluating SELECT");
+}
+
 } // namespace
 
 int main() {
@@ -497,6 +590,7 @@ int main() {
         relational_properties(random);
         like_preparation_properties();
         like_subject_validation_properties();
+        like_scan_properties();
         std::cout << "Deterministic properties passed; seed=" << kSeed
                   << ", codec_cases=2048, arithmetic_pairs=4096, decimal_pairs=4096, arbitrary_sql=512, "
                      "relational_models=6, ordered_windows=30, like_oracle_pairs=180\n";

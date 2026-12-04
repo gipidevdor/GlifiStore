@@ -13,7 +13,8 @@ and reject. Parsing owns two scalar expressions and the optional escape
 expression in source order. The caller owns its SQL expression, bound
 parameters, immutable snapshot or statement-private input, work counter, and
 any local automaton state. The matcher holds only synchronous views of the
-evaluated text. No state persists across rows or SQL calls.
+evaluated text. A direct scan may reuse its validated pattern within one
+invocation as specified below. No matcher state persists across SQL calls.
 
 | From | Guard | Action and outcome |
 | --- | --- | --- |
@@ -93,6 +94,51 @@ unaligned tails. It adds no retained state or I/O. Verify a high-bit byte at
 each word position, invalid continuations, embedded zero, and valid and invalid
 inputs at the work limit. Include short, long ASCII and Unicode controls in
 paired native measurements.
+
+## Direct WHERE pattern reuse [P]
+
+After ordinary binding, a SELECT admits a root WHERE LIKE or NOT LIKE with
+a direct TEXT column, a non-null literal or bound TEXT pattern of at most
+32 bytes, and no ESCAPE clause. The scan owns the inline atom buffer and
+borrows the admitted pattern from the immutable syntax or current parameters
+until that SELECT returns. Resolve the column ordinal on the bound table.
+Other expression shapes, long patterns and NULL patterns keep ordinary
+evaluation. No pattern validation or allocation occurs during admission.
+
+| State and guard | Transition and outcome |
+| --- | --- |
+| Unprepared, row reached | Charge the predicate and two leaf visits and read the bound column. A NULL subject returns no match without validating or charging the pattern. |
+| Unprepared, non-NULL subject | Decode the pattern with the existing charged decoder. A malformed pattern or exhausted budget rejects at that row before subject validation. Retain the completed atom count only after successful decoding. |
+| Prepared, non-NULL subject | Charge the same number of pattern bytes as the successful decoder. A valid pattern charges one unit per byte, including escapes when present in the ordinary path and folded percent runs. Any rejected replay reports the same budget diagnostic before processing the subject. |
+| Subject available | Validate and match with the ordinary subject and island rules. Evaluate the result in encounter order and preserve pagination and first rejection. |
+| Scan complete or rejected | Discard the local buffer and borrowed view. Rebinding or reusing the parsed SQL starts with an unprepared matcher. |
+
+This removes repeated pattern decoding and column resolution in the admitted
+scan. For an admitted pattern of P bytes, validation costs O(P) on the first
+non-NULL row and its charge replay costs O(1) on subsequent non-NULL rows.
+Retain at most 32 atoms and constant metadata per invocation. Subject and
+island costs, logical work and I/O are as in the ordinary matcher. An empty
+scan or one that reaches only NULL subjects performs no pattern validation.
+
+## ASCII literal rejection runs [P]
+
+Subject validation proves whether the complete input is ASCII. Only a
+literal island with this proof and an ASCII initial literal may skip a run
+of absent first literals when the prefix-function state is zero. Search an
+admitted prefix of at most half the remaining work budget for the first
+literal. Each skipped byte is one decoded scalar and one failed transition
+from state zero. Charge two units per skipped byte and leave the first
+possible match or non-admitted byte to the existing transition. If no byte
+can be skipped, continue the scalar path.
+
+The searched and skipped prefix stays within validated input and the available
+work. Matching after a partial prefix or on a non-ASCII subject uses the
+ordinary transition. Success, first matching end and the exact exhaustion
+diagnostic are identical. Consecutive searches skip disjoint runs. The
+worst case remains O(S + P) for the island, with O(1) extra space and no
+new I/O. Review exact work boundaries, repeated prefixes, short tails,
+non-ASCII fallback, scan NULLs and malformed patterns against the ordinary
+matcher.
 
 Native refinement checks exercise UTF-8 scalar boundaries, exact case and
 normalization behavior, NULL operands, escape errors, pattern precedence,

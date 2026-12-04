@@ -1,0 +1,5 @@
+rows,backend,pairs,median_bytes
+1,prior,9,6176768
+1,candidate,9,6160384
+32768,prior,9,13778944
+32768,candidate,9,13910016
