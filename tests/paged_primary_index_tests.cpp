@@ -3,6 +3,7 @@
 
 #include "storage/paged/overflow.hpp"
 #include "storage/paged/primary_index.hpp"
+#include "storage/paged/primary_insert.hpp"
 
 #include <algorithm>
 #include <array>
@@ -569,6 +570,135 @@ void point_lookup() {
             ErrorCode::corruption, "the last child of a branch must still honor its ancestor's upper fence");
 }
 
+/// Stage the first key from an empty index and retain unused destinations.
+void insert_empty_index() {
+    constexpr paged::Anchor base{0, 0, kDatabase, {}};
+    constexpr std::array destinations{paged::PageRef{1, 1}, paged::PageRef{2, 1}};
+    const paged::PrimaryIndexPageReader unused = [](paged::PageRef, paged::PageKind,
+                                                    std::span<std::byte>) -> Result<void> {
+        return std::unexpected(Error{ErrorCode::io, "empty index must not read"});
+    };
+    const auto plan =
+        take(paged::plan_bigint_primary_insert(base, {}, kBigint, -42, 17, destinations, unused));
+    require(plan.index_root == destinations.front() && plan.images.size() == 1 &&
+                plan.displaced_index.empty(),
+            "an empty index consumes one new leaf");
+    const auto node =
+        take(paged::PrimaryIndexView::open(plan.images.front(), plan.index_root, base.identity, kBigint));
+    require(node.height() == 0 && node.size() == 1 && node.row_id(0) == 17 &&
+                take(paged::decode_primary_key(SqlType::bigint, node.key(0).inline_bytes)) ==
+                    Value{std::int64_t{-42}},
+            "the first private leaf owns the exact signed key and row");
+    rejects(paged::plan_bigint_primary_insert(base, {}, kBigint, -42, 17, {}, unused), ErrorCode::limit,
+            "the first insert requires a reserved destination");
+}
+
+/// Split a full leaf and parent, verifying immutable lookups and signed propagation to a new root.
+void insert_split_root() {
+    constexpr std::size_t leaf_count = paged::kMaxBigintPrimaryIndexLeafEntries;
+    constexpr std::size_t branch_count = paged::kMaxBigintPrimaryIndexBranchEntries;
+    constexpr std::int64_t minimum = -1000;
+    constexpr auto inserted = std::numeric_limits<std::int64_t>::min();
+    constexpr paged::PageRef first_child{1, 7};
+    constexpr paged::PageRef index_root{900, 8};
+    constexpr paged::Anchor base{9, 1000, kDatabase, {1000, 9}};
+    constexpr std::array destinations{paged::PageRef{1001, 10}, paged::PageRef{1002, 10},
+                                      paged::PageRef{1003, 10}, paged::PageRef{1004, 10},
+                                      paged::PageRef{1005, 10}, paged::PageRef{1006, 10}};
+    std::vector<Value> keys;
+    std::vector<paged::PrimaryIndexEntry> entries;
+    keys.reserve(leaf_count);
+    entries.reserve(leaf_count);
+    for (std::size_t ordinal = 0; ordinal < leaf_count; ++ordinal) {
+        keys.emplace_back(minimum + static_cast<std::int64_t>(ordinal));
+        entries.push_back({std::cref(keys.back()), ordinal + 1});
+    }
+    const auto leaf = take(paged::encode_primary_index_leaf(first_child, base.identity, kBigint, entries));
+    std::vector<Value> minima;
+    std::vector<paged::PrimaryIndexChild> children;
+    minima.reserve(branch_count);
+    children.reserve(branch_count);
+    for (std::size_t ordinal = 0; ordinal < branch_count; ++ordinal) {
+        minima.emplace_back(ordinal == 0 ? minimum : static_cast<std::int64_t>(ordinal) * 1000);
+        children.push_back({std::cref(minima.back()), {ordinal + 1, first_child.birth}});
+    }
+    const auto original =
+        take(paged::encode_primary_index_branch(index_root, base.identity, kBigint, 1, children));
+    const paged::PageImage* root_page = &original;
+    std::size_t reads = 0;
+    const paged::PrimaryIndexPageReader reader = [&](paged::PageRef ref, paged::PageKind kind,
+                                                     std::span<std::byte> output) -> Result<void> {
+        require(kind == paged::PageKind::index && output.size() == paged::kPageBytes,
+                "read a full base index image only");
+        ++reads;
+        if (ref == index_root) {
+            std::ranges::copy(*root_page, output.begin());
+        } else if (ref == first_child) {
+            std::ranges::copy(leaf, output.begin());
+        } else {
+            return std::unexpected(Error{ErrorCode::io, "unexpected index child read"});
+        }
+        return {};
+    };
+    const auto plan = take(
+        paged::plan_bigint_primary_insert(base, index_root, kBigint, inserted, 900, destinations, reader));
+    require(reads == 2 && plan.images.size() == 5 && plan.index_root == destinations[4] &&
+                plan.displaced_index == std::vector{first_child, index_root},
+            "full leaf and root split with one read each and five ordered after-images");
+    for (std::size_t index = 0; index < plan.images.size(); ++index) {
+        require(take(paged::decode_page(plan.images[index])).ref == destinations[index],
+                "private images consume the exact reserved prefix");
+    }
+    const auto successor =
+        take(paged::PrimaryIndexView::open(plan.images.back(), plan.index_root, base.identity, kBigint));
+    require(successor.height() == 2 && successor.size() == 2 &&
+                take(paged::decode_primary_key(SqlType::bigint, successor.key(0).inline_bytes)) ==
+                    Value{inserted},
+            "root growth propagates the new signed minimum");
+    const paged::PrimaryIndexPageReader overlay = [&](paged::PageRef ref, paged::PageKind kind,
+                                                      std::span<std::byte> output) -> Result<void> {
+        const auto emitted = std::span(destinations).first(plan.images.size());
+        if (auto match = std::ranges::find(emitted, ref); match != emitted.end()) {
+            const auto index = static_cast<std::size_t>(match - emitted.begin());
+            std::ranges::copy(plan.images[index], output.begin());
+            return {};
+        }
+        return reader(ref, kind, output);
+    };
+    require(!take(paged::lookup_primary_index(index_root, base.identity, kBigint, Value{inserted}, reader)),
+            "the old root still proves absence");
+    require(take(paged::lookup_primary_index(plan.index_root, base.identity, kBigint, Value{inserted},
+                                             overlay)) == 900,
+            "the new root finds the inserted key");
+    require(take(paged::lookup_primary_index(plan.index_root, base.identity, kBigint, keys.back(),
+                                             overlay)) == leaf_count,
+            "the upper half still resolves every retained route boundary");
+    rejects(paged::plan_bigint_primary_insert(base, index_root, kBigint, inserted, 900,
+                                              std::span(destinations).first<4>(), reader),
+            ErrorCode::limit, "a root split needs all five destinations");
+    rejects(paged::plan_bigint_primary_insert(base, index_root, kBigint, minimum, 900, {}, reader),
+            ErrorCode::constraint, "the duplicate key precedes the destination exhaustion");
+    const auto wrong_height =
+        take(paged::encode_primary_index_branch(index_root, base.identity, kBigint, 2, children));
+    root_page = &wrong_height;
+    rejects(paged::plan_bigint_primary_insert(base, index_root, kBigint, inserted, 900, destinations, reader),
+            ErrorCode::corruption, "wrong child level is rejected before planning");
+    const Value stale_minimum{minimum + 1};
+    children.front().minimum = std::cref(stale_minimum);
+    const auto wrong_minimum =
+        take(paged::encode_primary_index_branch(index_root, base.identity, kBigint, 1, children));
+    root_page = &wrong_minimum;
+    rejects(paged::plan_bigint_primary_insert(base, index_root, kBigint, inserted, 900, destinations, reader),
+            ErrorCode::corruption, "wrong inherited lower fence is rejected before planning");
+    children.front().minimum = std::cref(minima.front());
+    children[1].page = first_child;
+    const auto alias =
+        take(paged::encode_primary_index_branch(index_root, base.identity, kBigint, 1, children));
+    root_page = &alias;
+    rejects(paged::plan_bigint_primary_insert(base, index_root, kBigint, inserted, 900, destinations, reader),
+            ErrorCode::corruption, "copied branch edges cannot alias the same child");
+}
+
 } // namespace
 
 /// Runs typed primary-key comparisons, lookup and malformed page cases.
@@ -581,6 +711,8 @@ int main() {
         capacity_and_node_checks();
         full_width_text();
         point_lookup();
+        insert_empty_index();
+        insert_split_root();
         std::cout << "paged primary index tests passed\n";
     } catch (const std::exception& error) {
         std::cerr << "paged primary index tests failed: " << error.what() << '\n';

@@ -12,7 +12,9 @@
 #include <exception>
 #include <iostream>
 #include <limits>
+#include <memory>
 #include <optional>
+#include <span>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -30,6 +32,8 @@ using glifistore::Result;
 using glifistore::Transaction;
 
 constexpr std::size_t kMaxLineBytes = 1024 * 1024;
+constexpr std::size_t kShortBufferBytes = 4096;
+constexpr std::size_t kLongBufferBytes = kMaxLineBytes + 2;
 constexpr std::string_view kUsageHeading = "usage: glifistore [database.gsdb]\n"
                                            "One SQL statement per input line.\n";
 constexpr std::string_view kCommandSeparator = ", ";
@@ -81,34 +85,48 @@ constexpr std::string_view kUsage{kUsageBytes.data(), kUsageBytes.size()};
     return Command::sql;
 }
 
-/// Reads one bounded line, drains oversized input and normalizes a terminal carriage return.
-[[nodiscard]] Result<std::optional<std::string_view>> read_line(std::string& buffer) {
+/// Read short lines in place and continue a full first segment in the reusable long buffer.
+[[nodiscard]] Result<std::optional<std::string_view>> read_line(std::span<char> short_buffer,
+                                                                std::unique_ptr<char[]>& long_buffer) {
     auto& input = std::cin;
-    input.getline(buffer.data(), static_cast<std::streamsize>(buffer.size()));
-    if (input.bad() || std::ferror(stdin)) {
-        return std::unexpected(Error{ErrorCode::io, "could not read standard input"});
-    }
-    const auto count = static_cast<std::size_t>(input.gcount());
-    if (input.eof() && count == 0) {
-        return std::nullopt;
-    }
-    if (input.fail()) {
-        input.clear();
-        input.ignore(std::numeric_limits<std::streamsize>::max(), '\n');
+    auto buffer = long_buffer ? std::span{long_buffer.get(), kLongBufferBytes} : short_buffer;
+    std::size_t prefix = 0;
+    while (true) {
+        input.getline(buffer.data() + prefix, static_cast<std::streamsize>(buffer.size() - prefix));
         if (input.bad() || std::ferror(stdin)) {
             return std::unexpected(Error{ErrorCode::io, "could not read standard input"});
         }
-        return std::unexpected(Error{ErrorCode::limit, "input line exceeds 1 MiB limit"});
+        const auto count = static_cast<std::size_t>(input.gcount());
+        if (input.eof() && count == 0 && prefix == 0) {
+            return std::nullopt;
+        }
+        if (input.fail() && !input.eof()) {
+            input.clear();
+            if (!long_buffer) {
+                // The short read filled its payload without consuming a delimiter.
+                long_buffer = std::make_unique_for_overwrite<char[]>(kLongBufferBytes);
+                std::copy_n(buffer.data(), count, long_buffer.get());
+                buffer = std::span{long_buffer.get(), kLongBufferBytes};
+                prefix = count;
+                continue;
+            }
+            input.ignore(std::numeric_limits<std::streamsize>::max(), '\n');
+            if (input.bad() || std::ferror(stdin)) {
+                return std::unexpected(Error{ErrorCode::io, "could not read standard input"});
+            }
+            break;
+        }
+        // getline counts a consumed delimiter without storing it.
+        std::string_view line(buffer.data(), prefix + (input.eof() ? count : count - 1));
+        if (line.ends_with('\r')) {
+            line.remove_suffix(1);
+        }
+        if (line.size() <= kMaxLineBytes) {
+            return line;
+        }
+        break;
     }
-    // getline counts the delimiter when it finds one; the delimiter is not stored.
-    std::string_view line(buffer.data(), input.eof() ? count : count - 1);
-    if (line.ends_with('\r')) {
-        line.remove_suffix(1);
-    }
-    if (line.size() > kMaxLineBytes) {
-        return std::unexpected(Error{ErrorCode::limit, "input line exceeds 1 MiB limit"});
-    }
-    return line;
+    return std::unexpected(Error{ErrorCode::limit, "input line exceeds 1 MiB limit"});
 }
 
 /// Recognize a single scalar in a nonempty terminal byte span.
@@ -291,11 +309,12 @@ void report(const Error& error, bool terminal, bool include_offset = false) {
 
 /// Runs the bounded line loop and rolls back an unfinished transaction on exit.
 int run_session(const Database& database, bool terminal_output, bool terminal_errors) {
-    std::string buffer(kMaxLineBytes + 2, '\0');
+    std::array<char, kShortBufferBytes> short_buffer;
+    std::unique_ptr<char[]> long_buffer;
     std::optional<Transaction> transaction;
     bool failed = false;
     while (true) {
-        const auto input = read_line(buffer);
+        const auto input = read_line(short_buffer, long_buffer);
         if (!input) {
             report(input.error(), terminal_errors);
             failed = true;

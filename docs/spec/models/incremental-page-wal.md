@@ -155,7 +155,8 @@ and identity guards still govern reopening an unowned WAL.
 
 ## Descriptors and bounds
 
-Let `B=16384`, `A=32768`, `Lmax=64 MiB`, `P(L)=ceil(L/B)` with `P(0)=0`.
+Let `B=16384`, `A=32768`, `Lmax=320 MiB`, `P(L)=ceil(L/B)` with `P(0)=0`.
+The [default v2 capacity model](default-v2-capacity.md) establishes the extent.
 A descriptor is `H=(identity,generation,length,payload_crc)`; the fixed payload
 address is `A`. Generation zero requires zero length and checksum. `0<=length<=Lmax`.
 Zero-based logical page `p` starts at `A+p*B`; all arithmetic is checked before

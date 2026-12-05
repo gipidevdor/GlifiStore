@@ -10,6 +10,8 @@ The refinement uses `M=(Q,D,Sigma,->,Q0,Inv,Out)` from the
 [wide-column refinement](wide-column-capacity.md) broadens admitted schemas
 without changing field representation; old readers reject the newly admitted
 wide-schema subset as described in [ADR 0011](../../adr/0011-wide-column-capacity.md).
+The [default V2 capacity model](default-v2-capacity.md) governs current row,
+cell and image bounds.
 
 `Q={admit,schema,base_guard,base,delta_guard,delta,finish,accepted,rejected}`.
 `Q0={admit}` with a live, stable catalog or byte span and a private, empty result.
@@ -21,7 +23,7 @@ indexed encoding use the same allocation-failure transition.
 
 | Transition | Guard, effect and outcome |
 | --- | --- |
-| Encode text field | Require a text length up to 1 MiB and sufficient space in the 64 MiB output budget. Write the existing four-byte count followed by exactly that many character bytes. Zero length emits the count and no character bytes. |
+| Encode text field | Require a text length up to 1 MiB and sufficient space in the 320 MiB output budget. Write the existing four-byte count followed by exactly that many character bytes. Zero length emits the count and no character bytes. |
 | Decode text field | Check the four-byte count against the text limit, optional nonempty name guard and remaining span. Consume exactly that count and construct owning text from those bytes. Zero length produces empty text. |
 | Validate schema | Check column names for uniqueness using views borrowed from the stable column vector while this check runs. Validate type indices before calculating row widths. Destroy the temporary views before the schema is moved or mutated. |
 | Decode `schema -> base_guard -> base` | Check the row/cell limits. Before allocating a nonempty base, verify that the remaining bytes can contain its cells and the mandatory eight-byte delta-row count. Reject an insufficient span as `corruption`. For an empty base, the subsequent count read checks its own extent. |
@@ -81,8 +83,8 @@ quantitative speed gains and exhaustive format equivalence remain open.
 
 ## Checked direct native BIGINT decoding
 
-After delta extent admission, an unkeyed, all-BIGINT, non-nullable
-schema constructs a native integer delta. Each cell begins with the
+After delta extent admission, an all-BIGINT, non-nullable schema
+constructs a native integer delta. Each cell begins with the
 current cursor and a live, private destination slot. If at least nine
 bytes remain and the first byte is the BIGINT tag, read the next eight
 bytes in little-endian order as a signed 64-bit bit pattern. Consume
@@ -101,10 +103,44 @@ Use signed endpoints and malformed tags with later failures to witness
 the same check order. Full catalog row-bound checks still precede row
 allocation.
 
+## Dense BIGINT catalog base columns
+
+Status [I] implemented after prior review. A consolidated base may own non-key
+BIGINT NOT NULL cells as signed 64-bit words. Its ordinary cell vectors
+remain authoritative for all other columns, including primary keys. An
+already owning ordinary base with no dense directory is also admitted.
+The [column bound model](column-statistics-pruning.md) continues to govern
+the derived extrema, modular sum and NULL metadata.
+
+| State and event | Guard, transition and outcome |
+| --- | --- |
+| `base_guard`, prepare | After the existing schema, count and minimum wire extent checks pass, prepare the private base directories. Choose the dense slot only for a non-key BIGINT NOT NULL column. |
+| `base`, decode dense column | Reserve only its admitted row count. At each visit decode the existing BIGINT tag and little-endian word into the dense slot, then update the same statistics. A non-BIGINT tag takes the ordinary reader to preserve malformed, truncated and schema diagnostics at that visit. |
+| Encode or count a dense base | Require the dense directory to match the schema extent. At each column visit require a dense slot of exactly the base row count with an empty ordinary slot for the admitted kind, or an empty dense slot for an ordinary column. Write the usual tag and signed bits in column order. Count the same checked byte extent without reading integer contents. |
+| Any active state, reject | Discard private directories and any temporary output. Retain the existing checked failure and allocation-error outcomes. Key checks still visit only admitted ordinary slots in their prior order. |
+| `finish`, accept | Return the existing owning catalog after all tables and trailing bytes are checked. The byte span stays borrowed through the operation and no view of it is retained. |
+
+For `R` admitted base rows, `C` columns and `K` dense columns, the dense
+payload holds `R*K` signed words in place of that many variants. Directory
+entries cost `O(C)` space and every dense column uses its row count as
+the allocation request. The decoder reads each admitted cell once in
+canonical order with constant dense-cell scratch and no extra I/O. It
+adds no retries. Encoding reads each dense word once and counting needs
+constant work per dense column after schema and shape checks. Ordinary
+key replay, checks, bytes, errors and memory bounds retain their existing
+contracts. No storage format or publication transition changes.
+
+The [catalog witness](../../../tests/catalog_tests.cpp) verifies ordinary-to-dense
+decoding for a mixed base with signed extrema, derived bounds and a disordered
+primary sequence. It re-encodes and counts the same canonical payload, rejects
+invalid dense shapes on encoding and checks the first of competing malformed
+tags and duplicate keys on decoding. Native Release reopen and peak RSS
+observations use the previous ordinary representation as the reference.
+
 ## Native BIGINT block reopen
 
 An admitted native delta of at least 64 rows can fill one private
-block tail at a time. Its schema has only non-nullable unkeyed BIGINT
+block tail at a time. Its schema has only non-nullable BIGINT
 columns. Each iteration borrows the occupied tail of the block prepared
 for the next row, clipped by the remaining logical row count. The
 decoder's catalog owner is private throughout this operation.
@@ -115,9 +151,10 @@ bounded span, check each tag in row and column order and decode its
 payload with the existing explicit little-endian representation. The
 reader advances by the extent of the valid prefix. An unexpected tag
 stops that prefix before the mismatched cell. An insufficient byte
-extent admits an empty prefix. In both cases the ordinary native cell
-reader resumes at the same cursor and column and retains its exact
-malformed-value, truncation or schema diagnostic.
+extent admits an empty prefix. The decoder admits every key in the valid
+prefix in encounter order before processing a later mismatched cell.
+The ordinary native cell reader resumes at the same cursor and column
+with its exact malformed-value, truncation or schema diagnostic.
 
 The prepared tail contains at least one complete row and has the same
 bounded block capacity as ordinary append. The prior row and cell
@@ -169,41 +206,15 @@ must yield the duplicate diagnostic. A malformed cell before a later
 duplicate must yield its own diagnostic. Compare Release timings with
 short and unrelated native delta controls.
 
-## Ordered BIGINT pair block reopen
+## Packed BIGINT block reopen
 
-Status [I] implemented after prior review.
-
-The private decoder can accept an entire block of BIGINT pairs when a
-delta-only schema has exactly two non-nullable BIGINT columns, an admitted
-primary key and at least 64 delta rows. The primary key can occupy either
-column. This route uses the existing Value destination for a keyed table.
-The existing ordered key state applies at the start of each block.
-
-The prepared destination contains only complete rows. Divide the remaining
-wire extent by the fixed cell length before borrowing the corresponding
-bytes. Treat the block as a candidate and inspect both tags and the signed
-key for each pair. The key must be strictly greater than the previous key
-when a predecessor exists. Copy each admitted pair into the private Value
-slots using exact little-endian reads. The first signed minimum has no
-predecessor when it is the first key. If the entire candidate passes, advance
-the cursor, add the admitted rows to the checked key prefix and retain the
-last key. The existing final layout check then sees the same key state.
-
-If the candidate extent, any tag or any strict-order comparison fails,
-the ordinary reader restarts at the beginning of that block. The reader
-cursor and key state at that boundary still describe exactly the earlier
-blocks. The ordinary reader overwrites any speculative values before using
-them as keys. An earlier failing cell or duplicate therefore retains its
-original diagnostic, including in the same row. The original inversion
-replay uses only already accepted keys and chooses the ordinary membership
-route afterward. No candidate block allocates auxiliary storage or changes
-row ownership, canonical bytes, key order or failure publication.
-
-Verify canonical bytes, signed endpoints, both key ordinals, exact block
-boundaries and partial tails. Pair native Release codec and file reopen
-timings with the previous source, including short, unkeyed, wider and
-disordered controls. Exercise competing malformed tags and duplicate keys,
-including an inversion followed by a duplicate from before that block.
+The [packed keyed delta refinement](catalog-ordered-bigint-keys.md#packed-keyed-delta-cells)
+admits any all-nonnullable BIGINT width and validates primary keys from its
+native slots. For a block, inspect up to the available canonical BIGINT
+extent, then consume the admitted keys in encounter order before processing
+the first differing tag through the ordinary reader. An admitted key or
+type failure still discards the private catalog. This replaces the earlier
+specialization that decoded ordered BIGINT pairs into boxed `Value` cells.
 [Historical native OLTP results](https://github.com/gipidevdor/GlifiStore/blob/8313d2e3eea3cd78dfa2559aefedeeca3f20eb91/engineering/evidence/native-oltp-reads-local-2026-12-02/README.md)
 
 ## Private aligned decoder append

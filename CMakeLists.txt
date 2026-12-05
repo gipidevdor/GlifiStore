@@ -111,7 +111,8 @@ set(paged_storage_sources src/storage/paged/wire.cpp src/storage/paged/replay.cp
     src/storage/paged/allocation.cpp src/storage/paged/epochs.cpp src/storage/paged/rows.cpp
     src/storage/paged/overflow.cpp src/storage/paged/table_descriptor.cpp src/storage/paged/import_publish.cpp
     src/storage/paged/catalog_tree.cpp src/storage/paged/row_values.cpp src/storage/paged/schema.cpp
-    src/storage/paged/primary_index.cpp src/storage/paged/row_update.cpp)
+    src/storage/paged/primary_index.cpp src/storage/paged/primary_insert.cpp
+    src/storage/paged/row_append.cpp src/storage/paged/row_update.cpp)
 set(storage_checksum_sources src/platform/snapshot_checksum.cpp src/platform/crc32c_shift.cpp)
 add_library(glifistore_storage ${storage_checksum_sources} src/platform/byte_delta_selection.cpp src/storage/snapshot_file.cpp
     ${paged_row_storage_sources} ${paged_storage_sources} src/storage/column/bigint_column_block.cpp)

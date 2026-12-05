@@ -628,19 +628,21 @@ void count_only_validation() {
     keys.tables.at("keys").delta.mutable_at(0)[0] = std::string(256, 'a');
     require_rejection_parity(keys, "duplicate persisted PRIMARY KEY");
 
-    // Fixed format accounting for 64 tables with four-byte names and one one-byte column name.
+    // Account for 64 tables with four-byte names, one one-byte column name and five TEXT rows each.
     constexpr std::size_t header_bytes = 8 + 8 + 4;
-    constexpr std::size_t table_bytes = (4 + 4) + (1 + 4) + (4 + 1 + 1 + 1 + 4) + 8 + (1 + 4) + 8;
+    constexpr std::size_t table_metadata = (4 + 4) + (1 + 4) + (4 + 1 + 1 + 1 + 4) + 8 + 8;
     constexpr std::size_t table_count = 64;
-    constexpr std::size_t last_text_bytes =
-        kMaxSnapshotBytes - header_bytes - table_count * table_bytes - (table_count - 1) * kMaxTextBytes;
+    constexpr std::size_t text_rows = 5;
+    constexpr std::size_t table_bytes = table_metadata + text_rows * (1 + 4);
+    constexpr std::size_t last_text_bytes = kMaxSnapshotBytes - header_bytes - table_count * table_bytes -
+                                            (table_count * text_rows - 1) * kMaxTextBytes;
     static_assert(last_text_bytes > 0 && last_text_bytes < kMaxTextBytes);
     auto full = std::make_shared<ColumnSegment>();
-    full->row_count = 1;
-    full->columns = {{std::string(kMaxTextBytes, 'x')}};
-    auto last = std::make_shared<ColumnSegment>();
-    last->row_count = 1;
-    last->columns = {{std::string(last_text_bytes, 'x')}};
+    full->row_count = text_rows;
+    full->columns.emplace_back(text_rows, std::string(kMaxTextBytes, 'x'));
+    auto last = std::make_shared<ColumnSegment>(*full);
+    auto& last_text = std::get<std::string>(last->columns.front().back());
+    last_text.resize(last_text_bytes);
     CatalogState bounded;
     for (std::size_t index = 0; index < table_count; ++index) {
         Table entry;
@@ -649,17 +651,17 @@ void count_only_validation() {
         bounded.tables.emplace("t" + std::to_string(100 + index), std::move(entry));
     }
     const auto full_extent = validate_catalog(bounded);
-    require(full_extent && *full_extent == kMaxSnapshotBytes, "count-only accepts the exact 64 MiB cap");
-    std::get<std::string>(last->columns[0][0]).push_back('x');
+    require(full_extent && *full_extent == kMaxSnapshotBytes, "count-only accepts the exact 320 MiB cap");
+    last_text.push_back('x');
     const auto oversized = validate_catalog(bounded);
     require(!oversized && oversized.error().code == ErrorCode::limit &&
-                oversized.error().message == "catalog snapshot exceeds 64 MiB limit",
+                oversized.error().message == "catalog snapshot exceeds 320 MiB limit",
             "count-only rejects one byte beyond the cap using shared input storage");
 
     constexpr std::size_t native_rows = 64;
-    constexpr auto native_extent = table_bytes - (1 + 4) + native_rows * kCatalogBigintCellBytes;
+    constexpr auto native_extent = table_metadata + native_rows * kCatalogBigintCellBytes;
     static_assert(last_text_bytes > native_extent);
-    std::get<std::string>(last->columns[0][0]).resize(last_text_bytes - native_extent + 1);
+    last_text.resize(last_text_bytes - native_extent + 1);
     Table native;
     native.columns = {{"v", SqlType::bigint, false, false}};
     native.delta = DeltaRows(DeltaRows::Format::bigints);
@@ -669,8 +671,39 @@ void count_only_validation() {
     bounded.tables.emplace("t200", std::move(native));
     const auto rejected_span = encode_catalog(bounded, kMaxSnapshotBytes);
     require(!rejected_span && rejected_span.error().code == ErrorCode::limit &&
-                rejected_span.error().message == "catalog snapshot exceeds 64 MiB limit",
+                rejected_span.error().message == "catalog snapshot exceeds 320 MiB limit",
             "native BIGINT emission retains the canonical rejection one byte over the cap");
+}
+
+/// Count identical physical cells once for each table that encodes them.
+void catalog_cell_limit_across_tables() {
+    using namespace glifistore;
+    using namespace glifistore::detail;
+
+    constexpr auto table_count = kMaxCells / kMaxRows;
+    static_assert(table_count > 1 && table_count < kMaxTables && kMaxCells % kMaxRows == 0);
+    Table table;
+    table.columns = {{"v", SqlType::bigint, false, false}};
+    auto shared = std::make_shared<ColumnSegment>();
+    shared->row_count = kMaxRows;
+    shared->prepare_columns(table.columns);
+    shared->dense_bigints.front().resize(kMaxRows, 7);
+    table.base = std::move(shared);
+
+    CatalogState catalog;
+    for (std::size_t index = 0; index < table_count; ++index) {
+        catalog.tables.emplace("t" + std::to_string(index), table);
+    }
+    auto& excess = catalog.tables["z"];
+    excess.columns = table.columns;
+    const auto exact = validate_catalog(catalog);
+    require(exact && *exact < kMaxSnapshotBytes,
+            "the exact global cell allowance fits below the independent snapshot byte cap");
+
+    excess.delta.push_back(Row{{std::int64_t{1}}});
+    const auto rejected = validate_catalog(catalog);
+    require(!rejected && rejected.error().code == ErrorCode::limit,
+            "one additional cell in a separate table exhausts the global cell allowance");
 }
 
 /// Parses and applies one statement directly to the fixture catalog.
@@ -1789,6 +1822,91 @@ void consolidated_primary_key_order_is_derived() {
             "decoder keeps the ordinary path for an out-of-order consolidated key column");
 }
 
+/// Checks compact base ownership, wire equivalence and ordered diagnostics.
+void dense_bigint_catalog_base() {
+    using namespace glifistore;
+    using namespace glifistore::detail;
+
+    constexpr std::size_t rows = 4'096;
+    constexpr auto minimum = std::numeric_limits<std::int64_t>::min();
+    constexpr auto maximum = std::numeric_limits<std::int64_t>::max();
+    CatalogState source;
+    auto& table = source.tables["mixed"];
+    table.columns = {{"value", SqlType::bigint, false, false},
+                     {"key", SqlType::bigint, true, false},
+                     {"nullable", SqlType::bigint, false, true}};
+    auto base = std::make_shared<ColumnSegment>();
+    base->row_count = rows;
+    base->columns.resize(table.columns.size());
+    std::vector<std::int64_t> expected;
+    std::uint64_t sum = 0;
+    for (std::size_t row = 0; row < rows; ++row) {
+        const auto value = row == 0 ? minimum : row + 1 == rows ? maximum : -static_cast<std::int64_t>(row);
+        expected.push_back(value);
+        sum += static_cast<std::uint64_t>(value);
+        base->columns[0].emplace_back(value);
+        base->columns[1].emplace_back(static_cast<std::int64_t>(row < 2 ? 1 - row : row));
+        base->columns[2].emplace_back(std::monostate{});
+    }
+    table.base = std::move(base);
+    table.delta.push_back(Row{{std::int64_t{17}, static_cast<std::int64_t>(rows), std::monostate{}}});
+
+    const auto payload = take(encode_catalog(source));
+    auto decoded = take(decode_catalog(payload));
+    const auto& segment = *decoded.tables.at("mixed").base;
+    const auto& bounds = segment.bigint_bounds[0];
+    require(segment.columns[0].empty() && std::ranges::equal(segment.bigint_cells(0), expected) &&
+                segment.bigint_cells(1).empty() && segment.columns[1].size() == rows &&
+                segment.bigint_cells(2).empty() && segment.columns[2].size() == rows &&
+                !segment.ordered_bigint_primary,
+            "only the non-key, non-nullable column uses signed-word storage");
+    require(bounds.has_value && !bounds.has_null && bounds.minimum == minimum && bounds.maximum == maximum &&
+                bounds.modular_sum == sum && segment.bigint_bounds[2].has_null &&
+                !segment.bigint_bounds[2].has_value,
+            "dense and nullable columns retain their reference statistics");
+    require(take(validate_catalog(decoded)) == payload.size() && take(encode_catalog(decoded)) == payload &&
+                take(encode_indexed_catalog(decoded, payload.size())) == payload,
+            "both encoders and count-only validation preserve the canonical catalog");
+
+    const auto reject_shape = [&](const auto& corrupt, std::string_view message) {
+        auto candidate = decoded;
+        auto invalid = std::make_shared<ColumnSegment>(segment);
+        corrupt(*invalid);
+        candidate.tables.at("mixed").base = std::move(invalid);
+        const auto rejected = encode_catalog(candidate);
+        require(!rejected && rejected.error().code == ErrorCode::corruption &&
+                    rejected.error().message == message,
+                "encoding rejects mismatched compact dimensions and ownership");
+    };
+    reject_shape([](auto& invalid) { invalid.dense_bigints.pop_back(); },
+                 "invalid column segment dimensions");
+    reject_shape([](auto& invalid) { invalid.dense_bigints[0].pop_back(); },
+                 "invalid dense BIGINT column segment");
+    reject_shape([](auto& invalid) { invalid.dense_bigints[1].push_back(0); },
+                 "invalid dense BIGINT column segment");
+    reject_shape([](auto& invalid) { invalid.columns[0].push_back(std::int64_t{0}); },
+                 "invalid dense BIGINT column segment");
+
+    constexpr std::size_t row_bytes = 2 * kCatalogBigintCellBytes + 1;
+    constexpr std::size_t delta_suffix = 8 + row_bytes;
+    const auto base_begin = payload.size() - delta_suffix - rows * row_bytes;
+    const auto key_begin = base_begin + rows * kCatalogBigintCellBytes;
+    auto damaged = payload;
+    auto damaged_keys = std::span{damaged}.subspan(key_begin);
+    std::ranges::copy(damaged_keys.first(kCatalogBigintCellBytes),
+                      damaged_keys.begin() + kCatalogBigintCellBytes);
+    damaged[key_begin + rows * kCatalogBigintCellBytes] = std::byte{0xff};
+    const auto duplicate = decode_catalog(damaged);
+    require(!duplicate && duplicate.error().code == ErrorCode::corruption &&
+                duplicate.error().message == "duplicate persisted PRIMARY KEY",
+            "duplicate base keys precede a later malformed column");
+    damaged[base_begin] = std::byte{0};
+    const auto bad_tag = decode_catalog(damaged);
+    require(!bad_tag && bad_tag.error().code == ErrorCode::corruption &&
+                bad_tag.error().message == "persisted NULL violates schema",
+            "malformed dense cells precede a later duplicate key");
+}
+
 /// Checks that catalog replay retains primary encounter order.
 void ordered_bigint_catalog_keys() {
     using namespace glifistore;
@@ -1883,8 +2001,8 @@ void ordered_bigint_catalog_keys() {
     duplicate(late_disorder, 5, 5);
 }
 
-/// Checks that reopen retains Value geometry, key-order witness and canonical bytes.
-void blocked_value_catalog_reopen() {
+/// Checks native keyed geometry, the key-order witness and canonical bytes across blocks.
+void blocked_keyed_catalog_reopen() {
     using namespace glifistore;
     using namespace glifistore::detail;
 
@@ -1922,11 +2040,13 @@ void blocked_value_catalog_reopen() {
             const auto reopened = take(decode_catalog(bytes));
             const auto& opened_table = reopened.tables.at("keyed");
             const auto& delta = opened_table.delta;
-            require(delta.size() == row_count && opened_table.fixed_point_layout.has_value() == !inverted &&
+            require(delta.stores_bigints() && delta.size() == row_count &&
+                        opened_table.fixed_point_layout.has_value() == !inverted &&
                         take(encode_catalog(reopened)) == bytes,
-                    "reopen retains Value geometry, key-order witness and canonical bytes");
+                    "reopen retains native geometry, key-order witness and canonical bytes");
             for (std::size_t row = 0; row < row_count; ++row) {
-                require(std::ranges::equal(delta[row], table.delta[row]),
+                require(delta.bigint_cell_at(row, primary) == key(row, inverted) &&
+                            delta.bigint_cell_at(row, 1 - primary) == -static_cast<std::int64_t>(row),
                         "reopen preserves pairs through a partial final block");
             }
             const auto row_begin =
@@ -1947,6 +2067,38 @@ void blocked_value_catalog_reopen() {
                     "same-row competing failures follow cell order across a block boundary");
         }
     }
+}
+
+/// Credits an earlier base key while checking native delta keys after inversion.
+void packed_catalog_base_delta_keys() {
+    using namespace glifistore;
+    using namespace glifistore::detail;
+    CatalogState source;
+    auto& table = source.tables["keyed"];
+    table.columns = {{"key", SqlType::bigint, true, false}, {"payload", SqlType::bigint, false, false}};
+    auto base = std::make_shared<ColumnSegment>();
+    base->row_count = 2;
+    base->columns = {{std::int64_t{-20}, std::int64_t{10}}, {std::int64_t{1}, std::int64_t{2}}};
+    table.base = std::move(base);
+    table.delta.push_back(Row{{std::int64_t{0}, std::int64_t{3}}});
+    table.delta.push_back(Row{{std::int64_t{20}, std::int64_t{4}}});
+    auto payload = take(encode_catalog(source));
+    const auto decoded = take(decode_catalog(payload));
+    const auto& opened = decoded.tables.at("keyed");
+    require(opened.delta.stores_bigints() && opened.delta.bigint_cell_at(0, 0) == 0 &&
+                opened.delta.bigint_cell_at(1, 0) == 20 &&
+                take(validate_catalog(decoded)) == payload.size() && take(encode_catalog(decoded)) == payload,
+            "inversion between generic base keys and native delta keys preserves bytes");
+
+    constexpr auto row_bytes = 2 * kCatalogBigintCellBytes;
+    const auto first_key = payload.size() - 2 * row_bytes;
+    require(core::write_le<std::uint64_t>(payload, first_key + kCatalogValueTagBytes, 10).has_value(),
+            "stage a duplicate of the final base key");
+    payload[first_key + kCatalogBigintCellBytes] = std::byte{0xff};
+    const auto rejected = decode_catalog(payload);
+    require(!rejected && rejected.error().code == ErrorCode::corruption &&
+                rejected.error().message == "duplicate persisted PRIMARY KEY",
+            "the earlier duplicate wins over a later malformed packed cell");
 }
 
 /// Checks that a malformed first cell in a new directory section has the usual diagnostic.
@@ -1972,8 +2124,7 @@ void decoded_delta_directory_boundary() {
         const auto bytes = take(encode_catalog(state));
         auto opened = take(decode_catalog(bytes));
         auto& decoded = opened.tables.at("samples").delta;
-        require(decoded.size() == rows && decoded.stores_bigints() != keyed &&
-                    take(encode_catalog(opened)) == bytes,
+        require(decoded.size() == rows && decoded.stores_bigints() && take(encode_catalog(opened)) == bytes,
                 "reopen across a directory section preserves the representation and wire bytes");
         Value scratch;
         for (std::size_t row = 0; row < rows; ++row) {
@@ -2172,7 +2323,7 @@ void shared_delta_deletion_gaps() {
     edited.append(tail);
     verify();
     require(before_append.size() + 2 == edited.size() && before_append[1].data() == edited[1].data() &&
-                before_append.back().data() != edited[before_append.size() - 1].data(),
+                before_append[before_append.size() - 1].data() != edited[before_append.size() - 1].data(),
             "append detaches the physical partial tail and shares an untouched block");
 
     for (std::size_t removed = 4; removed < 64; ++removed) {
@@ -2199,10 +2350,19 @@ void shared_delta_deletion_gaps() {
             "append after empty uses a fresh map");
 
     DeltaRows packed(DeltaRows::Format::bigints);
-    constexpr std::array<std::int64_t, 1> values{42};
+    constexpr std::array<std::int64_t, 6> values{10, 20, 30, 40, 50, 60};
     packed.append_bigints(values, 1);
-    require(!packed.can_erase_one() && !packed.erase_one(0) && packed.bigints_at(0).front() == 42,
-            "packed unkeyed blocks retain their contiguous representation");
+    const auto packed_snapshot = packed;
+    require(packed.erase_one(2) && packed.erase_one(2) && packed.size() == 4,
+            "packed deletion supports consecutive physical rows at one logical gap boundary");
+    constexpr std::array<std::int64_t, 2> packed_tail{50, 60};
+    require(packed.bigint_block_at(0).data() == packed_snapshot.bigint_block_at(0).data() &&
+                std::ranges::equal(packed.bigint_block_at(0), std::span{values}.first(2)) &&
+                std::ranges::equal(packed.bigint_block_at(2), packed_tail),
+            "each native run is truncated at a gap and shares untouched storage");
+    packed.mutable_bigints_at(2).front() = 510;
+    require(packed.bigint_cell_at(2, 0) == 510 && packed_snapshot.bigint_cell_at(4, 0) == 50,
+            "packed point mutation detaches only the physically translated block");
 }
 
 /// Check that scalar deletions share blocks until a later write needs private cells.
@@ -2239,7 +2399,7 @@ void shared_scalar_delta_deletions() {
     edited.append(added);
     require(edited.size() == count && before_append.size() == count - 2 &&
                 edited[deleted].data() == before_append[deleted].data() &&
-                edited[count - 3].data() != before_append.back().data() &&
+                edited[count - 3].data() != before_append[before_append.size() - 1].data() &&
                 edited[count - 3][0] == Value{static_cast<std::int64_t>(count - 1)} &&
                 edited[count - 2][0] == Value{static_cast<std::int64_t>(count)} &&
                 edited[count - 1][0] == Value{static_cast<std::int64_t>(count + 1)},
@@ -2306,6 +2466,7 @@ int main() {
         shared_table_columns();
         malformed_state();
         count_only_validation();
+        catalog_cell_limit_across_tables();
         typed_row_access();
         typed_inline_row_record();
         durable_paged_catalog_codec();
@@ -2325,8 +2486,10 @@ int main() {
         bounded_catalog_key_probe();
         disordered_decimal_and_temporal_catalog_keys();
         consolidated_primary_key_order_is_derived();
+        dense_bigint_catalog_base();
         ordered_bigint_catalog_keys();
-        blocked_value_catalog_reopen();
+        blocked_keyed_catalog_reopen();
+        packed_catalog_base_delta_keys();
         decoded_delta_directory_boundary();
         shared_delta_row_blocks();
         shared_delta_directory_groups();

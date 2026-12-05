@@ -3,9 +3,9 @@
 
 #include "storage/paged/primary_index.hpp"
 
-#include "glifistore/core/codec.hpp"
 #include "storage/index/page_keys.hpp"
 #include "storage/paged/row_values.hpp"
+#include "storage/paged/wire_fields.hpp"
 #include "storage/scalar_codec.hpp"
 
 #include <algorithm>
@@ -28,16 +28,8 @@ static_assert(kMaxPrimaryKeyBytes == kMaxRowValueTextBytes);
 static_assert(kMaxPrimaryKeyBytes <= kMaxOverflowBytes);
 static_assert(kMaxRowValueColumns <= kExternalSlot);
 
-/// Read a fixed-width field from admitted index bytes.
-template <core::UnsignedInteger T> T get(std::span<const std::byte> bytes, std::size_t offset) noexcept {
-    return core::read_le<T>(bytes.subspan(offset).first<sizeof(T)>());
-}
-
-/// Write a fixed-width field into a checked index slot.
-template <core::UnsignedInteger T>
-void put(std::span<std::byte> bytes, std::size_t offset, T value) noexcept {
-    core::write_le<T>(bytes.subspan(offset).first<sizeof(T)>(), value);
-}
+using wire_fields::get;
+using wire_fields::put;
 
 /// Map each admitted SQL type to its stable primary-key wire tag.
 std::uint8_t type_tag(SqlType type) noexcept {

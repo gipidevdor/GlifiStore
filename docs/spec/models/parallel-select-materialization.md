@@ -30,7 +30,13 @@ Modes are borrowed base and delta input and an explicitly enabled worker path.
 `DatabaseOptions::enable_parallel_queries` is
 false by default. A worker path also requires `max_workers > 1`, at least two
 input rows, and the configured base row and cell cutoffs, which default to 256
-and 4,096. The single per-database executor is shared under
+and 4,096. The optional copy uses the [query materialization bounds](default-v2-capacity.md).
+Before acquiring workers, prove its payload bound with a fixed-width allowance
+per cell and the schema's admitted TEXT byte limits. If the schema bound cannot
+prove admission, borrow the relevant TEXT lengths without copying their
+payload. This pass visits at most the checked row and cell counts, uses constant
+scratch and has no SQL evaluation effects. An unproven copy selects the
+ordinary borrowed path. The single per-database executor is shared under
 its established pool-owner mutex and single-batch admission. The mutex protects
 discovery and allocation of the pool, with no wait for a batch under that lock.
 
@@ -57,9 +63,10 @@ are handled by the executor's existing quiescence and error conversion contract.
 
 - **PSM-01:** index `i` in `[0, base_rows)` reads the corresponding cell in every
   base column. Index `i` in `[base_rows, total_rows)` copies delta row
-  `i - base_rows`. The immutable catalog guarantees consistent geometry and a
-  total of at most 100,000 rows and 1,000,000 table cells. Each row index belongs
-  to one block, and each task writes only the elements assigned to it.
+  `i - base_rows`. The immutable catalog guarantees consistent geometry.
+  Copy admission checks a total of at most 100,000 rows, 1,000,000 cells and
+  64 MiB of accounted payload. Each row index belongs to one block, and each
+  task writes only the elements assigned to it.
 - **PSM-02:** start and completion of the batch follow the executor's release and
   acquire protocol. All lifetime-sensitive worker accesses finish before the row
   span is consumed or reclaimed. A failed operation leaves the source, transaction

@@ -50,7 +50,7 @@ constexpr auto kKeywordLengthsByInitial = [] {
     return masks;
 }();
 constexpr std::size_t kMaxExpressionDepth = 128;
-constexpr std::size_t kMaxJoinSources = 16;
+constexpr std::size_t kMaxJoinSources = 64;
 constexpr std::size_t kMaxJoinParentheses = 16;
 constexpr std::size_t kMaxJoinColumnNames = 10'000;
 constexpr std::uint8_t kMaxDecimalPrecision = 18;
@@ -771,7 +771,7 @@ class Parser {
     /// Charge each leaf before parsing an independent operand or allocating its names.
     void admit_join_source(std::size_t& sources) const {
         if (sources == kMaxJoinSources) {
-            fail("JOIN exceeds 16 sources", ErrorCode::limit);
+            fail("JOIN exceeds " + std::to_string(kMaxJoinSources) + " sources", ErrorCode::limit);
         }
         ++sources;
     }
@@ -834,7 +834,7 @@ class Parser {
     }
 
     /// Create a binary tree node, preserving both operands' namespaces for execution.
-    static TableReference joined(TableReference left, Join join, TableReference right) {
+    static TableReference joined(TableReference&& left, Join&& join, TableReference&& right) {
         return {.kind = TableReference::Kind::joined,
                 .left = std::make_shared<const TableReference>(std::move(left)),
                 .right = std::make_shared<const TableReference>(std::move(right)),
@@ -864,32 +864,45 @@ class Parser {
         return result;
     }
 
-    /// Qualified operators can nest on the right before their trailing condition. Each
-    /// recursive call follows an admitted left operand, so the leaf cap bounds this nesting.
-    TableReference table_reference(std::size_t& sources, std::size_t depth,
-                                   bool join_condition_pending = false) {
-        auto left = table_factor(sources, depth, join_condition_pending);
-        while (matches("join") || matches("inner") || matches("left") || matches("right") ||
-               matches("full") || matches("cross") || matches("natural")) {
-            auto join = join_operator();
-            const bool qualified = join.kind != Join::Kind::cross && !join.natural;
-            auto right = qualified ? table_reference(sources, depth, true)
-                                   : table_factor(sources, depth, join_condition_pending);
-            if (qualified) {
-                if (take("using")) {
-                    expect("(");
-                    join.using_columns = join_column_names();
-                    if (take("as")) {
-                        join.using_alias = identifier();
-                    }
+    /// Delay each qualified operator until its right operand and trailing condition are read.
+    TableReference table_reference(std::size_t& sources, std::size_t depth) {
+        struct PendingJoin {
+            TableReference left;
+            Join join;
+        };
+
+        std::vector<PendingJoin> pending;
+        auto left = table_factor(sources, depth, false);
+        for (;;) {
+            if (matches("join") || matches("inner") || matches("left") || matches("right") ||
+                matches("full") || matches("cross") || matches("natural")) {
+                auto join = join_operator();
+                if (join.kind != Join::Kind::cross && !join.natural) {
+                    pending.emplace_back(std::move(left), std::move(join));
+                    left = table_factor(sources, depth, true);
                 } else {
-                    expect("on");
-                    join.on = expression();
+                    auto right = table_factor(sources, depth, !pending.empty());
+                    left = joined(std::move(left), std::move(join), std::move(right));
                 }
+                continue;
             }
-            left = joined(std::move(left), std::move(join), std::move(right));
+            if (pending.empty()) {
+                return left;
+            }
+            auto& parent = pending.back();
+            if (take("using")) {
+                expect("(");
+                parent.join.using_columns = join_column_names();
+                if (take("as")) {
+                    parent.join.using_alias = identifier();
+                }
+            } else {
+                expect("on");
+                parent.join.on = expression();
+            }
+            left = joined(std::move(parent.left), std::move(parent.join), std::move(left));
+            pending.pop_back();
         }
-        return left;
     }
 
     /// Commas cross complete explicit joined operands and therefore have lower precedence.

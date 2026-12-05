@@ -28,7 +28,7 @@ or quoted aliases resolve before testing for a trailing condition.
 
 | From | Guard and action | Outcome |
 | --- | --- | --- |
-| Parse | Read a named table, a parenthesized joined table, or a parenthesized SELECT with a correlation name. An explicit join takes precedence over a comma. Parentheses and pending ON/USING clauses determine nested operand boundaries. | A checked tree owns ordered operands, conditions and aliases. An ON/USING-free CROSS or NATURAL join forms immediately. An explicit USING list is nonempty and contains only column names. A list alias is introduced by AS. |
+| Parse | Read a named table, a parenthesized joined table, or a parenthesized SELECT with a correlation name. Charge each named or derived leaf against the current block's 64-source bound before parsing the leaf or allocating its names. Aliases count separately even when they name one catalog table. Parentheses group existing leaves and a derived SELECT starts its own block. An explicit join takes precedence over a comma. Parentheses and pending ON/USING clauses determine nested operand boundaries. | A checked tree owns ordered operands, conditions and aliases. A 65th leaf returns `limit` before binding or evaluating any source. An ON/USING-free CROSS or NATURAL join forms immediately. An explicit USING list is nonempty and contains only column names. A list alias is introduced by AS. |
 | Observe | A transaction starts to evaluate the statement. Visit the FROM tree left operand first. A derived operand visits its own SELECT at that position. Then visit each expression SELECT in parser encounter order, including expressions that may be skipped. | Register each base table name against the current transaction view under the existing dependency cap and prefix contract. A derived correlation name never supplies a catalog key. |
 | Describe | Bind children before their parent, even for empty inputs. Resolve a named table against the catalog and a derived SELECT in its own scope. Apply an optional derived column list of exactly the input width and distinct names. Resolve each ON against the two immediate operands and check Boolean or unknown type. | A private descriptor maps visible output and relation-qualified names to typed input ordinals. Describe obtains derived labels and types without evaluating rows. Subsequent SELECT clauses bind to the completed FROM descriptor before pair evaluation. |
 | Prepare named keys | In USING order, resolve each key to exactly one visible column on each side and validate equality domains. For NATURAL, take the common visible names in left schema order. Repeated USING names, a missing USING name or an ambiguous common name fail during description. | The join has ordered pairs of typed equality keys. A NATURAL join with no common names uses TRUE for each candidate pair and retains the NULL extension of its join mode. |
@@ -74,12 +74,21 @@ grouping, windows, ordering and pagination.
 
 ## Resource bounds and refinement
 
-Admit at most 16 operand sources and 16 levels of table parentheses per SELECT
+Admit at most 64 operand sources and 16 levels of table parentheses per SELECT
 block. Retain the statement's token and expression bounds and its limit of
-16 nested SELECTs and four nested SELECT levels. Repeated parentheses without
-additional leaves and right-associated chains both have bounded depth. Private
-widths, including hidden source slots and merged keys, are checked against
-10,000 columns. A materialized
+16 nested SELECTs and four nested SELECT levels. Each block with `S` sources
+has at most `2S - 1` relation nodes. The parser saves a pending qualified join
+only after admitting its left operand. It parses the right operand before
+reading the saved join's condition, then restores the caller's contextual
+condition state. Pending joins use `O(S)` private slots per block, shared
+across that block's active parenthesis levels because each slot follows a
+distinct leaf. A guard checks table parentheses before descending. With
+`D <= 5` active SELECT blocks and `P <= 16` table parentheses per block,
+table-reference parsing adds `O(D(P + 1))` call frames to the existing
+expression frames. Binding, observation, materialization and destruction
+follow the checked tree with `O(DS)` relation call frames. Private widths,
+including hidden source slots and merged keys, are checked against 10,000
+columns. A materialized
 join stage admits 100,000 rows, one million cells and 64 MiB of typed payload.
 Live prepared FROM plans share a 64 MiB byte allowance for their owned
 projection labels and rewritten aliases. Debit name bytes before copying them,
@@ -120,8 +129,15 @@ ordinary candidate traversal needs only constant temporary row ordinals in
 addition to its descriptors, flags and output. A depth-first evaluation retains
 at most one completed sibling per ancestor plus the current inputs and
 output. Retained row space is bounded by the sum of those admitted stage
-extents and the expression subquery retention limits. The plan retains the
-descriptors of all source nodes for its lifetime. A node with C physical
+extents and the expression subquery retention limits. A successful join
+emission debits one work unit per physical output cell plus one per full
+64 bytes of that cell's accounted payload. Across all stages and dependent
+invocations, `W <= 10,000,000` shared work units therefore bound aggregate
+join output to `W` copied cells and `64W` accounted payload bytes. Live storage
+also includes bounded row blocks, derived SELECT results and temporary query
+representations. The plan retains the descriptors of all source nodes for
+its lifetime. With `N` such nodes, at most `N * 10,000` physical column slots
+can be described, independently of admitted result size. A node with C physical
 columns and Q exposed qualifiers requires O(C log(C+1) + Q log(Q+1)) name
 comparisons to describe its schema and scopes, with each comparison bounded
 by the compared identifier lengths. Expression and projection binding add

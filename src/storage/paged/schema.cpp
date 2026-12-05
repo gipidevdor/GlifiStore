@@ -3,7 +3,7 @@
 
 #include "storage/paged/schema.hpp"
 
-#include "glifistore/core/codec.hpp"
+#include "storage/paged/wire_fields.hpp"
 #include "storage/scalar_codec.hpp"
 
 #include <array>
@@ -25,16 +25,8 @@ static_assert(kMaxSchemaDefinitionBytes ==
               kDefinitionPrefixBytes + kMaxSchemaNameBytes +
                   std::uint64_t{kMaxSchemaColumns} * (kColumnPrefixBytes + kMaxSchemaNameBytes));
 
-/// Decode a little-endian field within the admitted definition or chunk.
-template <core::UnsignedInteger T> T get(std::span<const std::byte> bytes, std::size_t offset) noexcept {
-    return core::read_le<T>(bytes.subspan(offset).first<sizeof(T)>());
-}
-
-/// Write the fixed-width field into a checked output span.
-template <core::UnsignedInteger T>
-void put(std::span<std::byte> bytes, std::size_t offset, T value) noexcept {
-    core::write_le<T>(bytes.subspan(offset).first<sizeof(T)>(), value);
-}
+using wire_fields::get;
+using wire_fields::put;
 
 /// Map each admitted SQL type to a stable persisted type tag.
 std::optional<std::uint8_t> type_tag(SqlType type) noexcept {

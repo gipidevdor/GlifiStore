@@ -24,7 +24,8 @@ static_assert(kMaxColumns <= std::numeric_limits<std::uint32_t>::max());
 bool valid_primary(const Table& table, std::size_t column) noexcept {
     return !table.base && table.delta.size() <= kMaxRows && table.columns.size() <= kMaxColumns &&
            column < table.columns.size() && table.columns[column].primary_key &&
-           !table.columns[column].nullable && table.columns[column].type <= SqlType::day_time_interval;
+           !table.columns[column].nullable && table.columns[column].type <= SqlType::day_time_interval &&
+           (!table.delta.stores_bigints() || table.columns[column].type == SqlType::bigint);
 }
 
 /// Detects a dense BIGINT span from the retained endpoints of a strictly ordered sequence.
@@ -34,9 +35,8 @@ MemoryPrimaryKeyLookup make_ordered_lookup(const Table& table, std::size_t colum
     bool dense_bigint = false;
     if (rows != 0 && table.columns[column].type == SqlType::bigint) {
         const auto last_ordinal = table.delta.size() - 1;
-        const auto first = std::get<std::int64_t>(table.delta[removed == 0 ? 1 : 0][column]);
-        const auto last =
-            std::get<std::int64_t>(table.delta[last_ordinal - (removed == last_ordinal)][column]);
+        const auto first = table.delta.bigint_cell_at(removed == 0 ? 1 : 0, column);
+        const auto last = table.delta.bigint_cell_at(last_ordinal - (removed == last_ordinal), column);
         dense_bigint = bigint_key_distance(first, last) == rows - 1;
     }
     return {static_cast<std::uint32_t>(column), static_cast<std::uint32_t>(rows), {}, dense_bigint};
@@ -70,9 +70,17 @@ Result<MemoryPrimaryKeyLookup> build_memory_primary_key(const Table& table, std:
 
     auto order = std::make_shared<std::vector<std::uint32_t>>(rows);
     std::iota(order->begin(), order->end(), std::uint32_t{0});
-    const auto key_at = [&](std::uint32_t row) -> const Value& { return table.delta[row][column]; };
-    std::ranges::sort(*order, {}, key_at);
-    if (std::ranges::adjacent_find(*order, {}, key_at) != order->end()) {
+    const auto duplicate = [&](const auto& key_at) {
+        std::ranges::sort(*order, {}, key_at);
+        return std::ranges::adjacent_find(*order, {}, key_at) != order->end();
+    };
+    const auto repeated =
+        table.columns[column].type == SqlType::bigint
+            ? duplicate([&](std::uint32_t row) -> const std::int64_t& {
+                  return table.delta.bigint_cell_at(row, column);
+              })
+            : duplicate([&](std::uint32_t row) -> const Value& { return table.delta[row][column]; });
+    if (repeated) {
         return std::unexpected(Error{ErrorCode::corruption, "duplicate persisted PRIMARY KEY"});
     }
     return MemoryPrimaryKeyLookup{static_cast<std::uint32_t>(column), static_cast<std::uint32_t>(rows),
@@ -95,11 +103,16 @@ Result<MemoryPrimaryKeyLookup> prepare_primary_key_after_delete(const Table& tab
     }
 
     const auto order = std::span<const std::uint32_t>{*lookup->order};
-    const auto key_at = [&](std::size_t ordinal) -> const Value& {
-        return table.delta[ordinal][lookup->column];
+    const auto find = [&](const auto& key_at) {
+        return std::ranges::lower_bound(order, key_at(row), {}, key_at);
     };
     const auto removed = static_cast<std::uint32_t>(row);
-    const auto found = std::ranges::lower_bound(order, key_at(row), {}, key_at);
+    const auto found =
+        table.columns[lookup->column].type == SqlType::bigint
+            ? find([&](std::size_t ordinal) -> const std::int64_t& {
+                  return table.delta.bigint_cell_at(ordinal, lookup->column);
+              })
+            : find([&](std::size_t ordinal) -> const Value& { return table.delta[ordinal][lookup->column]; });
     if (found == order.end() || *found != removed) {
         return std::unexpected(Error{ErrorCode::execution, "missing row in primary-key lookup"});
     }
@@ -131,7 +144,7 @@ void record_ordered_memory_primary_key(Table& table) noexcept {
     table.memory_primary_key.reset();
 }
 
-/// Checks that the current witness orders physical BIGINT rows directly.
+/// Check that the current witness orders visible BIGINT rows directly.
 bool has_ordered_memory_primary_key(const Table& table) noexcept {
     const auto* lookup = checked_lookup(table);
     return lookup && !lookup->order && table.columns[lookup->column].type == SqlType::bigint;
@@ -144,7 +157,7 @@ MemoryPrimaryKeyProbe probe_memory_primary_key(const Table& table, const Value& 
         return {};
     }
     if (lookup->dense_bigint) {
-        const auto first = std::get<std::int64_t>(table.delta[0][lookup->column]);
+        const auto first = table.delta.bigint_cell_at(0, lookup->column);
         const auto probe = std::get<std::int64_t>(key);
         if (probe >= first) {
             const auto offset = bigint_key_distance(first, probe);
@@ -157,20 +170,27 @@ MemoryPrimaryKeyProbe probe_memory_primary_key(const Table& table, const Value& 
     if (const auto* real = std::get_if<double>(&key); real && !std::isfinite(*real)) {
         return {};
     }
-    const auto key_at = [&](std::size_t row) -> const Value& { return table.delta[row][lookup->column]; };
-    if (lookup->order) {
-        const auto row = std::ranges::lower_bound(*lookup->order, key, {}, key_at);
-        if (row != lookup->order->end() && key_at(*row) == key) {
-            return {true, *row};
+    const auto locate = [&](const auto& value, const auto& key_at) -> MemoryPrimaryKeyProbe {
+        if (lookup->order) {
+            const auto row = std::ranges::lower_bound(*lookup->order, value, {}, key_at);
+            if (row != lookup->order->end() && key_at(*row) == value) {
+                return {true, *row};
+            }
+        } else {
+            const auto rows = std::views::iota(std::size_t{0}, lookup->row_count);
+            const auto row = std::ranges::lower_bound(rows, value, {}, key_at);
+            if (row != rows.end() && key_at(*row) == value) {
+                return {true, *row};
+            }
         }
-    } else {
-        const auto rows = std::views::iota(std::size_t{0}, lookup->row_count);
-        const auto row = std::ranges::lower_bound(rows, key, {}, key_at);
-        if (row != rows.end() && key_at(*row) == key) {
-            return {true, *row};
-        }
+        return {true, std::nullopt};
+    };
+    if (const auto* integer = std::get_if<std::int64_t>(&key)) {
+        return locate(*integer, [&](std::size_t row) -> const std::int64_t& {
+            return table.delta.bigint_cell_at(row, lookup->column);
+        });
     }
-    return {true, std::nullopt};
+    return locate(key, [&](std::size_t row) -> const Value& { return table.delta[row][lookup->column]; });
 }
 
 } // namespace glifistore::detail

@@ -27,3 +27,13 @@ query timings.
 Peak RSS is a high-water mark spanning the process. Current RSS is sampled
 after each phase on a live owner. The driver serializes trials, bounds runtime,
 keeps output from verified trials and removes isolated scratch data.
+
+The optional `--capacity` run exercises the [default V2 capacity](default-v2-capacity.md).
+It loads 1,000,000 rows and 30 columns in one native `.gsdb` opened with default
+options. After loading, the next row must fail before value evaluation and the
+private count must remain one million. The run commits, checks `COUNT(*)` and
+the complete 30-column primary-key result, observes a private point update,
+rolls it back, then closes and reopens the same database. Count and point
+checks gate emission of the record. The capacity witness runs either directly
+on the delta or after consolidation and uses the same bind batch shape and
+phase accounting as the scale comparison.

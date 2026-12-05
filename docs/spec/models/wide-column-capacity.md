@@ -26,10 +26,12 @@ catalog encode/decode, memory database and file database. Modes do not change
 inside a call. The current transaction and database retain the same lifetime,
 thread-confinement and commit authority as the engine model.
 
-The only new admission constant is `Cmax=10000`. The existing global ceilings
-remain 128 tables, 100,000 base-plus-delta rows per table, 1,000,000 cells across
+The column admission constant is `Cmax=10000`. At ADR 0011 adoption the
+global ceilings remained 128 tables, 100,000 base-plus-delta rows per table, 1,000,000 cells across
 all tables, 1 MiB per text value and 64 MiB per serialized catalog. Existing SQL
 input, token, expression-node, recursion and execution-work guards remain active.
+The [default V2 capacity model](default-v2-capacity.md) supersedes the
+historical row, catalog-cell and image bounds below.
 
 ## Guarded transitions
 

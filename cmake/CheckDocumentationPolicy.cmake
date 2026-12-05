@@ -36,6 +36,8 @@ file(WRITE "${fixture}/.tools/vendor.md" "${external_name}\n")
 expect_result(excluded_technical_inputs 0 "1 source files checked" ${check})
 
 foreach(relative IN ITEMS
+        ".current.MD"
+        "..current.MD"
         ".hidden/current.MD"
         "site/index.html"
         "site/styles/layout.CSS"
@@ -57,6 +59,12 @@ foreach(relative IN ITEMS
     endif()
     file(REMOVE "${input}")
 endforeach()
+
+# These paths have the reverse order in the recursive walk and in the final inventory.
+file(WRITE "${fixture}/site/first.md" "${external_name}\n")
+file(WRITE "${fixture}/site/first/nested.md" "${external_name}\n")
+expect_result(first_policy_error 1 "generically: site/first[.]md" ${check})
+file(REMOVE "${fixture}/site/first.md" "${fixture}/site/first/nested.md")
 
 set(bad_name "${fixture}/site/${external_name}.html")
 file(WRITE "${bad_name}" "<p>External reference engine</p>\n")

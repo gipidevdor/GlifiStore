@@ -101,9 +101,10 @@ Compare point staging and bulk insert with the matching native baseline.
 
 ## Native BIGINT cells
 
-An admitted schema with a positive width, only `BIGINT NOT NULL` columns
-and no primary key selects integer blocks when SQL creates the table or
-when the V2 decoder admits its schema. Other schemas select `Value` blocks.
+An admitted schema with a positive width and only `BIGINT NOT NULL` columns
+selects integer blocks when SQL creates the table or when the V2 decoder
+admits its schema. An admitted primary key shares this layout. Other schemas
+select `Value` blocks.
 A delta retains its selected cell type across copying, clearing, and
 replacement by SQL. The selected cell type covers only the delta. An
 existing consolidated column segment keeps its own storage. File, memory,
@@ -119,7 +120,9 @@ all rows are deleted.
 | empty or filled delta → extended delta | INSERT has coerced and validated every detached row. Prepare the ownership path and all required blocks before moving `Value` cells or copying signed integers. Advance the row count after population. A preparation rejection leaves row contents and staged input intact. |
 | decode-local delta → filling integer row | Validate the count, extent and schema. Obtain a privately owned initialized slot. Read and check each wire cell in its original order before installing its signed value. Failure discards the private catalog. |
 | immutable or private delta → borrowed read | An in-bounds scalar load borrows a generic cell or fills caller-owned `Value` scratch for an integer. The caller retains independent scratch for simultaneously live operands. A row is copied into owning storage at a result, materialization or encoding boundary that requests `Value` cells. |
+| immutable or private delta → typed key borrow | Resolve the live ordinal under the retained directory. With a checked BIGINT shape, borrow the signed object directly, including a signed object inside a generic cell. Membership checks may retain these borrows while the source stays immutable. No boxed key is retained for an ordinary native index. |
 | private candidate → row updated | Complete binding, predicate evaluation, and all right-hand sides before obtaining writable storage. Prepare copies of any inherited ownership nodes. Install the already-admitted replacements and preserve simultaneous assignment semantics. |
+| private candidate → native point DELETE | Prepare the bounded gap map and any detached directory. Signed cells own no separate resources. Install the successor logical sequence without copying or clearing the masked block. Borrowed native slices end at the next gap or the block boundary. |
 | private candidate → delta replaced or cleared | DELETE and UPDATE rebuilding from a column base construct replacement rows in the selected cell type. Consolidation clears row owners after completing the output segment. A retained catalog keeps its older blocks. |
 
 A block owns one array, either `Value` or `std::int64_t`. Both use the same
@@ -143,10 +146,13 @@ separation and immutable publication rules.
 
 The V2 writer emits the same BIGINT tag and explicit little-endian 64-bit
 payload for each integer. V2 decoding accepts and diagnoses the same wire
-values in encounter order. Primary key membership keeps its stable generic
-cell references. Offline V2 import can expand one integer row into reusable
-scratch for the row codec. Paged point and keyed paths require keyed schemas
-and therefore use generic blocks.
+values in encounter order. Signed primary-key membership borrows stable
+integers and ordinary key domains keep their stable generic cells. For width
+`C` and `R` occupied native slots the block payload is `8 R C` bytes.
+An unfragmented block view uses constant work. A fragmented one uses at most
+one binary search of the bounded gaps and never exposes removed values.
+Paged record construction can expand one integer row into reusable scratch.
+No native row shape or gap coordinate is persisted.
 
 Refinement requires exact signed extrema, value and NULL diagnostics, stable
 readers across writes, and bounded append and detach at block and group edges.

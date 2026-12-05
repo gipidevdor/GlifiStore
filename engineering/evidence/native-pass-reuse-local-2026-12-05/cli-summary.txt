@@ -1,0 +1,6 @@
+quit {'prior': {'median_us': 5378.958, 'median_rss_kib': 6288.0}, 'candidate': {'median_us': 5316.083, 'median_rss_kib': 5248.0}}
+short_sql {'prior': {'median_us': 5618.75, 'median_rss_kib': 6768.0}, 'candidate': {'median_us': 5475.438, 'median_rss_kib': 5728.0}}
+4095_lf {'prior': {'median_us': 5827.875, 'median_rss_kib': 6768.0}, 'candidate': {'median_us': 5710.125, 'median_rss_kib': 5728.0}}
+4096_crlf {'prior': {'median_us': 5851.48, 'median_rss_kib': 6768.0}, 'candidate': {'median_us': 5714.855, 'median_rss_kib': 5776.0}}
+limit_crlf {'prior': {'median_us': 91315.458, 'median_rss_kib': 6768.0}, 'candidate': {'median_us': 91341.125, 'median_rss_kib': 6800.0}}
+over_limit_then_query {'prior': {'median_us': 92518.667, 'median_rss_kib': 6768.0}, 'candidate': {'median_us': 92497.729, 'median_rss_kib': 6800.0}}

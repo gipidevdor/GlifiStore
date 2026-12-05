@@ -27,6 +27,11 @@ enforce local invariants. The consumer checks cross-page links as it traverses.
 All role fields are explicit little-endian integers. Offsets below are relative
 to the role body following the 64-byte v3 page header. The envelope declares
 the exact role length and checks its reserved bytes, padding and checksum.
+Roles share fixed-width wire field and qualified-reference primitives after
+checking their own span geometry. The primitives borrow only the admitted
+bytes and perform constant work with no allocation. They take no role or
+owner authority. Each codec keeps its own envelope, identity and extent
+checks in the same order.
 
 ## Row role
 

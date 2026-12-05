@@ -48,6 +48,8 @@ constexpr std::int64_t kBatchRows = 32;
 constexpr std::int64_t kPageRows = 128;
 constexpr std::int64_t kJoinRows = 16;
 constexpr std::size_t kWarmRuns = 5;
+constexpr std::size_t kCountWorkload = 0;
+constexpr std::size_t kPointWorkload = 3;
 constexpr std::string_view kCount = "SELECT COUNT(*) FROM sample";
 constexpr std::string_view kSum = "SELECT SUM(v1) FROM sample WHERE v1 >= ?";
 constexpr std::string_view kGroups = "SELECT v2, COUNT(*) FROM sample GROUP BY v2 ORDER BY v2";
@@ -69,6 +71,7 @@ struct Options {
     std::int64_t rows;
     std::int64_t columns;
     std::string_view prefix;
+    bool capacity_witness;
 };
 
 struct Phase {
@@ -128,14 +131,21 @@ std::int64_t number(std::string_view text, std::int64_t minimum, std::int64_t ma
 }
 
 Options options(int argc, char** argv) {
-    require(argc == 7, "expected engine mode layout rows columns scratch-prefix");
+    require(argc == 7 || (argc == 8 && std::string_view{argv[7]} == "--capacity"),
+            "expected engine mode layout rows columns scratch-prefix [--capacity]");
     const Options result{
-        argv[1], argv[2], argv[3], number(argv[4], 1, kMaxRows), number(argv[5], 3, kMaxColumns), argv[6]};
+        argv[1], argv[2],  argv[3], number(argv[4], 1, kMaxRows), number(argv[5], 3, kMaxColumns),
+        argv[6], argc == 8};
     require(result.engine == "delta" || result.engine == "consolidated" || result.engine == "reference",
             "unknown benchmark engine");
     require(result.mode == "memory" || result.mode == "durable", "unknown benchmark medium");
     require(result.layout == "single" || result.layout == "partitioned", "unknown benchmark layout");
     require(!result.prefix.empty(), "scratch prefix is empty");
+    if (result.capacity_witness) {
+        require(result.engine != "reference" && result.mode == "durable" && result.layout == "single" &&
+                    result.rows == kMaxRows && result.columns == kMaxColumns,
+                "capacity witness requires the native single durable 1000000 by 30 fixture");
+    }
     return result;
 }
 
@@ -371,13 +381,17 @@ QueryFixture fixture(const Options& scenario, std::int64_t shard_rows) {
                         shard_rows,
                         {}};
     result.join_end = std::min(result.join_start + kJoinRows, scenario.rows + 1);
+    result.expected[kCountWorkload] = {scenario.rows};
+    append_row(result.expected[kPointWorkload], point, scenario.columns);
+    if (scenario.capacity_witness) {
+        return result;
+    }
     std::int64_t sum = 0;
     std::array<std::int64_t, 8> groups{};
     for (std::int64_t id = 1; id <= scenario.rows; ++id) {
         sum += std::max<std::int64_t>(0, cell(id, 1));
         ++groups[static_cast<std::size_t>(id % 8)];
     }
-    result.expected[0] = {scenario.rows};
     result.expected[1] = {sum};
     for (std::size_t group = 0; group < groups.size(); ++group) {
         if (groups[group] != 0) {
@@ -385,7 +399,6 @@ QueryFixture fixture(const Options& scenario, std::int64_t shard_rows) {
             result.expected[2].push_back(groups[group]);
         }
     }
-    append_row(result.expected[3], point, scenario.columns);
     for (auto id = page_start; id < result.page_end; ++id) {
         append_row(result.expected[4], id, scenario.columns);
     }
@@ -473,11 +486,19 @@ std::vector<std::int64_t> read_workload(std::span<Engine> owners, const QueryFix
     return values;
 }
 
+bool includes_workload(const Options& scenario, std::size_t workload) noexcept {
+    return !scenario.capacity_witness || workload == kCountWorkload || workload == kPointWorkload;
+}
+
 template <class Engine>
-void read_queries(std::span<Engine> owners, const QueryFixture& data, Observation& observation) {
+void read_queries(std::span<Engine> owners, const Options& scenario, const QueryFixture& data,
+                  Observation& observation) {
     const auto columns = static_cast<std::size_t>(data.columns);
     const std::array widths{std::size_t{1}, std::size_t{1}, std::size_t{2}, columns, columns, std::size_t{2}};
     for (std::size_t workload = 0; workload < kWorkloads.size(); ++workload) {
+        if (!includes_workload(scenario, workload)) {
+            continue;
+        }
         auto& estimate = observation.queries[workload];
         for (auto& sample : estimate.ns) {
             const auto started = Clock::now();
@@ -517,8 +538,9 @@ template <class Engine> Observation observe(const Options& scenario) {
     paths.reserve(static_cast<std::size_t>(shards));
     const auto create = schema(scenario.columns);
     for (std::int64_t shard = 0; shard < shards; ++shard) {
-        const auto path =
-            durable ? std::string(scenario.prefix) + "-" + std::to_string(shard) + ".db" : ":memory:";
+        const auto path = durable ? std::string(scenario.prefix) + "-" + std::to_string(shard) +
+                                        (scenario.capacity_witness ? ".gsdb" : ".db")
+                                  : ":memory:";
         require(!durable || !std::filesystem::exists(path), "benchmark needs a fresh scratch database");
         paths.push_back(path);
         auto started = Clock::now();
@@ -538,6 +560,7 @@ template <class Engine> Observation observe(const Options& scenario) {
         auto rejected = load(owner, first, count, scenario.columns, capacity, accepted);
         stamp(observation.load, started);
         if (rejected) {
+            require(!scenario.capacity_witness, *rejected);
             observation.accepted_before_rejection = accepted;
             observation.limit_reason = std::move(*rejected);
             started = Clock::now();
@@ -546,6 +569,14 @@ template <class Engine> Observation observe(const Options& scenario) {
             require(scalar(take(owner.query(kCount))) == 0, "rejected insert retained committed rows");
             observation.memory = take(glifistore::platform::benchmark_resident_memory());
             return observation;
+        }
+        if (scenario.capacity_witness) {
+            const std::array<Value, 1> extra{count + 1};
+            const auto overflow = owner.execute("INSERT INTO sample (id) VALUES (?)", extra);
+            require(!overflow && overflow.error().code == ErrorCode::limit &&
+                        overflow.error().message == "table exceeds row limit",
+                    "million-row fixture must reject the next row before evaluating its values");
+            require(scalar(take(owner.query(kCount))) == count, "rejected row changed the transaction count");
         }
         started = Clock::now();
         take(commit(owner));
@@ -569,16 +600,23 @@ template <class Engine> Observation observe(const Options& scenario) {
         }
     }
     const auto data = fixture(scenario, shard_rows);
-    read_queries(std::span(owners), data, observation);
+    read_queries(std::span(owners), scenario, data, observation);
     auto& owner = owners[static_cast<std::size_t>((data.point - 1) / shard_rows)];
     const auto started = Clock::now();
     take(begin(owner));
     const std::array<Value, 2> change{std::int64_t{-1'000'000}, data.point};
     take(owner.execute(kUpdate, change));
     require(owner.changes() == 1, "rollback witness must stage exactly one change");
+    if (scenario.capacity_witness) {
+        auto expected = data.expected[kPointWorkload];
+        expected[1] = std::get<std::int64_t>(change[0]);
+        require(read_workload(std::span(owners), data, kPointWorkload) == expected,
+                "transaction SELECT must observe its staged update");
+    }
     take(rollback(owner));
     stamp(observation.rollback, started);
-    require(read_workload(std::span(owners), data, 3) == data.expected[3], "rollback changed the point");
+    require(read_workload(std::span(owners), data, kPointWorkload) == data.expected[kPointWorkload],
+            "rollback changed the point");
     if (durable) {
         for (const auto& path : paths) {
             observation.main_bytes += size_if_present(path);
@@ -592,7 +630,7 @@ template <class Engine> Observation observe(const Options& scenario) {
         }
         stamp(observation.reopen, reopen_started);
         require(total_rows(std::span(owners)) == scenario.rows &&
-                    read_workload(std::span(owners), data, 3) == data.expected[3],
+                    read_workload(std::span(owners), data, kPointWorkload) == data.expected[kPointWorkload],
                 "reopened database differs from its fixture");
     }
     observation.memory = take(glifistore::platform::benchmark_resident_memory());
@@ -642,6 +680,9 @@ void emit(const Options& scenario, const Observation& result) {
     const bool rejected = result.accepted_before_rejection.has_value();
     std::cout << ",\"status\":";
     emit_text(rejected ? "limit" : "ok");
+    if (scenario.capacity_witness) {
+        std::cout << ",\"capacity_witness\":true,\"rejected_next_row\":true";
+    }
     if (rejected) {
         std::cout << ",\"accepted_before_rejection\":" << *result.accepted_before_rejection
                   << ",\"limit_reason\":";
@@ -680,8 +721,12 @@ void emit(const Options& scenario, const Observation& result) {
     emit_phase("reopen", result.reopen);
     std::cout << "},\"queries\":{";
     if (!rejected) {
+        bool first = true;
         for (std::size_t workload = 0; workload < kWorkloads.size(); ++workload) {
-            if (workload != 0) {
+            if (!includes_workload(scenario, workload)) {
+                continue;
+            }
+            if (!std::exchange(first, false)) {
                 std::cout << ',';
             }
             emit_text(kWorkloads[workload]);

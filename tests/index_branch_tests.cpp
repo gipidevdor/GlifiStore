@@ -52,15 +52,18 @@ using glifistore::storage::SnapshotFile;
 using glifistore::storage::SnapshotPageUpdate;
 using glifistore::storage::detail::BranchSeparator;
 using glifistore::storage::detail::build_index_branch;
+using glifistore::storage::detail::encode_ordered_index_leaf;
 using glifistore::storage::detail::erase_row_record;
 using glifistore::storage::detail::find_index_record;
 using glifistore::storage::detail::IndexBranchView;
+using glifistore::storage::detail::IndexLeafEntry;
 using glifistore::storage::detail::IndexLeafView;
 using glifistore::storage::detail::initialize_index_leaf;
 using glifistore::storage::detail::initialize_row_record_page;
 using glifistore::storage::detail::insert_index_leaf;
 using glifistore::storage::detail::insert_row_record;
 using glifistore::storage::detail::insert_split_index_leaf;
+using glifistore::storage::detail::max_fixed_index_leaf_entries;
 using glifistore::storage::detail::split_index_branch;
 
 /// Raises the test diagnostic when the checked invariant fails.
@@ -628,6 +631,160 @@ void sparse_row_replacements_match_complete_encoding() {
     }
 }
 
+/// Checks complete leaf output and keeps rejected entry sequences out of the destination.
+void complete_leaf_encoder() {
+    std::array<std::byte, 4096> page;
+    page.fill(std::byte{0x91});
+    const auto prior = page;
+    constexpr auto count = max_fixed_index_leaf_entries(page.size(), 2);
+    std::array<std::array<std::byte, 2>, count + 1> keys;
+    std::array<IndexLeafEntry, count + 1> entries;
+    for (std::size_t index = 0; index < keys.size(); ++index) {
+        keys[index] = key_for(static_cast<unsigned>(index));
+        entries[index] = {keys[index], index + 1};
+    }
+    const auto too_many = encode_ordered_index_leaf(page, entries);
+    require(!too_many && too_many.error().code == ErrorCode::limit && page == prior,
+            "excess entries leave the replacement image untouched");
+    const std::array reversed{entries[1], entries[0]};
+    const auto inverted = encode_ordered_index_leaf(page, reversed);
+    const std::array overlapping{IndexLeafEntry{std::span{page}.first<2>(), 1}};
+    const auto aliased = encode_ordered_index_leaf(page, overlapping);
+    require(!inverted && inverted.error().code == ErrorCode::invalid_argument && !aliased &&
+                aliased.error().code == ErrorCode::invalid_argument && page == prior,
+            "unordered and aliased inputs preserve the entire page");
+
+    take(encode_ordered_index_leaf(page, std::span{entries}.first<count>(), 51));
+    std::array<std::byte, 4096> incremental;
+    take(initialize_index_leaf(incremental, 51));
+    for (const auto& entry : std::span{entries}.first<count>() | std::views::reverse) {
+        take(insert_index_leaf(incremental, entry));
+    }
+    require(page == incremental, "full ordered emission matches reverse incremental insertion exactly");
+}
+
+/// Compares every locator and leaf byte for ordered and inverted full-catalog inputs.
+void paged_full_catalog_leaf_matches_incremental() {
+    using namespace glifistore;
+    using namespace glifistore::detail;
+    using storage::detail::RowRecordPageView;
+    for (const std::size_t row_count : {17U, 512U}) {
+        for (const bool inverted : {false, true}) {
+            CatalogState state;
+            state.generation = 1;
+            auto& table = state.tables["items"];
+            table.storage = StorageMode::row;
+            table.columns = {{"id", SqlType::bigint, true, false}, {"label", SqlType::text, false}};
+            for (std::size_t ordinal = 0; ordinal < row_count; ++ordinal) {
+                const auto rank = inverted ? (5 * ordinal + 1) % row_count : ordinal;
+                // In token order, adjacent ranks share the low byte and differ at the sign bit.
+                const auto bits =
+                    static_cast<std::uint64_t>(rank / 2) | (static_cast<std::uint64_t>(rank % 2) << 63U);
+                table.delta.push_back(
+                    Row{{std::bit_cast<std::int64_t>(bits), std::string(143 + ordinal % 13, 'q')}});
+            }
+            const auto encoded = take(encode_paged_catalog(state));
+            require(encoded && (row_count == 17 ? encoded->root == 3 : encoded->root > 3),
+                    "test reaches both admitted paged catalog layouts");
+            const auto image = std::span{encoded->payload};
+            std::array<std::byte, kSnapshotPageBytes> incremental;
+            take(initialize_index_leaf(incremental));
+            std::size_t ordinal = 0;
+            for (std::size_t page = 2; page < encoded->root; ++page) {
+                const auto record_page = take(RowRecordPageView::open(
+                    image.subspan((page - 1) * kSnapshotPageBytes, kSnapshotPageBytes)));
+                for (std::size_t slot = 1; slot <= record_page.slot_count(); ++slot) {
+                    require(ordinal < table.delta.size(), "no extra locator in the record pages");
+                    const auto key = paged_bigint_key(std::get<std::int64_t>(table.delta[ordinal++][0]));
+                    const auto locator = take(pack_paged_row_locator(page, static_cast<std::uint16_t>(slot)));
+                    take(insert_index_leaf(incremental, {key, locator}));
+                }
+            }
+            require(ordinal == row_count && std::ranges::equal(image.last<kSnapshotPageBytes>(), incremental),
+                    "full catalog leaf binds each key to its original locator with identical bytes");
+            const auto reopened = take(decode_paged_catalog(image));
+            require(reopened.tables.at("items").delta.size() == row_count,
+                    "the checked catalog decoder admits the equivalent image");
+        }
+    }
+}
+
+/// Checks that duplicate admission stays after its own record and before every subsequent row.
+void paged_full_catalog_key_error_order() {
+    using namespace glifistore;
+    using namespace glifistore::detail;
+    constexpr std::string_view duplicate = "duplicate persisted PRIMARY KEY";
+    const auto state_with_keys = [](std::span<const std::int64_t> keys) {
+        CatalogState state;
+        state.generation = 1;
+        auto& table = state.tables["items"];
+        table.storage = StorageMode::row;
+        table.columns = {{"id", SqlType::bigint, true, false}, {"label", SqlType::text, false}};
+        for (const auto key : keys) {
+            table.delta.push_back(Row{{key, std::string{"row"}}});
+        }
+        return state;
+    };
+
+    for (const auto& keys : {std::array<std::int64_t, 4>{2, 5, 6, 6}, std::array<std::int64_t, 4>{2, 5, 6, 2},
+                             std::array<std::int64_t, 4>{2, 5, 1, 2}}) {
+        auto state = state_with_keys(keys);
+        state.tables.at("items").delta.push_back(Row{{false, std::string{"invalid key type"}}});
+        const auto rejected = encode_paged_catalog(state);
+        require(!rejected && rejected.error().code == ErrorCode::corruption &&
+                    rejected.error().message == duplicate,
+                "the encounter-ordered duplicate wins over a later malformed row");
+    }
+    auto state = state_with_keys(std::array<std::int64_t, 1>{2});
+    state.tables.at("items").delta.push_back(Row{{std::int64_t{2}, std::string(kSnapshotPageBytes, 'x')}});
+    const auto fallback = encode_paged_catalog(state);
+    require(fallback && !*fallback, "record-capacity fallback wins over the same row's duplicate key");
+}
+
+/// Compares packed v2 full encoding, sparse updates and checked point reads with the reference image.
+void packed_paged_row_roundtrip() {
+    using namespace glifistore;
+    using namespace glifistore::detail;
+    CatalogState source;
+    source.generation = 1;
+    auto& table = source.tables["items"];
+    table.storage = StorageMode::row;
+    table.columns = {{"id", SqlType::bigint, true, false}, {"payload", SqlType::bigint, false, false}};
+    for (const std::int64_t key : {8, -3, 5, 0}) {
+        table.delta.push_back(Row{{key, -key}});
+    }
+    const auto legacy = take(encode_paged_catalog(source));
+    require(legacy.has_value(), "boxed reference uses the paged format");
+    const auto current = take(decode_paged_catalog(legacy->payload));
+    const auto canonical = take(encode_paged_catalog(current));
+    require(current.tables.at("items").delta.stores_bigints() && canonical &&
+                canonical->payload == legacy->payload,
+            "packed paged reopen emits the identical wire image");
+
+    source.generation = 2;
+    table.delta.mutable_at(1)[1] = std::int64_t{72};
+    const auto target = take(decode_catalog(take(encode_catalog(source))));
+    const auto expected = take(encode_paged_catalog(source));
+    require(expected.has_value(), "boxed reference encodes the successor");
+
+    const Scratch scratch;
+    const auto file = take(SnapshotFile::open(scratch.path() / "packed-sparse.gsdb"));
+    take(file->commit(legacy->payload, current.generation));
+    const auto planned = take(plan_paged_row_replacements(*file, current, target));
+    require(planned && planned->size() == 2, "packed sparse replacement stages header and touched record");
+    std::vector<SnapshotPageUpdate> updates;
+    for (const auto& image : *planned) {
+        updates.push_back({image.id - 1, image.bytes});
+    }
+    take(file->commit_page_images(updates, target.generation));
+    const auto reopened = take(file->read());
+    require(reopened.payload == expected->payload, "packed sparse commit equals the complete legacy image");
+    const auto found =
+        take(find_paged_bigint_row(*file, {expected->root, 1, target.generation}, table.columns, -3));
+    require(found && std::get<std::int64_t>(found->values[1]) == 72,
+            "checked file lookup reads the exact updated packed row");
+}
+
 } // namespace
 
 /// Runs branch routing and split invariants through checked page images.
@@ -640,6 +797,10 @@ int main() {
         reopened_pager_branch_routes_to_split_leaves();
         same_snapshot_owner_persists_index_and_typed_record_images();
         sparse_row_replacements_match_complete_encoding();
+        complete_leaf_encoder();
+        paged_full_catalog_leaf_matches_incremental();
+        paged_full_catalog_key_error_order();
+        packed_paged_row_roundtrip();
         std::cout << "Index branch encoding, routing, split and leaf composition passed\n";
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';

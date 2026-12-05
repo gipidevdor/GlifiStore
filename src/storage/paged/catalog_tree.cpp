@@ -3,8 +3,8 @@
 
 #include "storage/paged/catalog_tree.hpp"
 
-#include "glifistore/core/codec.hpp"
 #include "storage/paged/schema.hpp"
+#include "storage/paged/wire_fields.hpp"
 
 #include <algorithm>
 #include <array>
@@ -34,21 +34,9 @@ static_assert(kMaxCatalogNameBytes == kMaxSchemaNameBytes);
 static_assert((kDefinitionPrefixBytes + kMaxCatalogNameBytes + kSchemaChunkBytes - 1) / kSchemaChunkBytes ==
               65);
 
-/// Decode a little-endian field within the already admitted node bytes.
-template <core::UnsignedInteger T> T get(std::span<const std::byte> bytes, std::size_t offset) noexcept {
-    return core::read_le<T>(bytes.subspan(offset).first<sizeof(T)>());
-}
-
-/// Write a little-endian field to a checked wire offset.
-template <core::UnsignedInteger T>
-void put(std::span<std::byte> bytes, std::size_t offset, T value) noexcept {
-    core::write_le<T>(bytes.subspan(offset).first<sizeof(T)>(), value);
-}
-
-/// Read the page ID and birth generation as a single reference.
-PageRef get_ref(std::span<const std::byte> cell, std::size_t offset) noexcept {
-    return {get<std::uint64_t>(cell, offset), get<std::uint64_t>(cell, offset + 8)};
-}
+using wire_fields::get;
+using wire_fields::get_ref;
+using wire_fields::put;
 
 /// Check both parts of the reference against the owner's bounds.
 bool within(PageRef ref, std::uint64_t high_water, std::uint64_t generation) noexcept {
@@ -829,11 +817,13 @@ Result<std::optional<TableDescriptor>> catalog_tree_detail::lookup(const Anchor&
     return std::move(*descriptor);
 }
 
-/// Copy one checked name path and retarget it to the successor row directory.
-Result<CatalogRowRevisionPlan>
-catalog_tree_detail::plan_row_revision(const Anchor& owner, PageRef root, std::string_view canonical_name,
-                                       CatalogNameBinding expected, PageRef row_directory,
-                                       std::span<const PageRef> destinations, PageReader reader) try {
+namespace {
+
+/// Copy the checked name path and encode the descriptor for a row change.
+[[nodiscard]] Result<CatalogRowRevisionPlan>
+plan_row_change(const Anchor& owner, PageRef root, std::string_view canonical_name,
+                CatalogNameBinding expected, PageRef row_directory, const CatalogPrimaryInsert* insert,
+                std::span<const PageRef> destinations, PageReader reader) try {
     constexpr auto kMaxImages = static_cast<std::size_t>(kMaxCatalogNameHeight) + 2;
     if (canonical_name.empty() || !valid_catalog_name_root(owner, root) || expected.table_id == 0 ||
         !valid_link(owner.root, expected.descriptor, owner.high_water)) {
@@ -851,6 +841,11 @@ catalog_tree_detail::plan_row_revision(const Anchor& owner, PageRef root, std::s
     };
     if (!fresh(row_directory)) {
         return std::unexpected(Error{ErrorCode::invalid_argument, "invalid successor row directory"});
+    }
+    if (insert && (insert->row_id == 0 || !fresh(insert->primary_index) ||
+                   insert->primary_index.id == row_directory.id ||
+                   std::max(row_directory.id, insert->primary_index.id) >= destinations.front().id)) {
+        return std::unexpected(Error{ErrorCode::invalid_argument, "invalid paged catalog insert placement"});
     }
     auto previous = owner.high_water;
     for (const auto destination : destinations) {
@@ -897,7 +892,17 @@ catalog_tree_detail::plan_row_revision(const Anchor& owner, PageRef root, std::s
     if (!descriptor) {
         return std::unexpected(std::move(descriptor.error()));
     }
-    if (descriptor->row_directory.is_null()) {
+    if (insert) {
+        const auto next = plan_row_ids(descriptor->row_id_high_water, 1);
+        if (!next) {
+            return std::unexpected(next.error());
+        }
+        if (next->first != insert->row_id) {
+            return std::unexpected(Error{ErrorCode::conflict, "paged catalog insert RowId changed"});
+        }
+        descriptor->row_id_high_water = next->last;
+        descriptor->primary_index = insert->primary_index;
+    } else if (descriptor->row_directory.is_null()) {
         return std::unexpected(Error{ErrorCode::conflict, "paged catalog table has no row directory"});
     }
     descriptor->revision = generation;
@@ -923,7 +928,27 @@ catalog_tree_detail::plan_row_revision(const Anchor& owner, PageRef root, std::s
     return plan;
 } catch (const std::bad_alloc&) {
 
-    return std::unexpected(Error{ErrorCode::limit, "cannot allocate paged catalog row revision plan"});
+    return std::unexpected(Error{ErrorCode::limit, {}});
+}
+
+} // namespace
+
+/// Revise one existing row directory through the shared name-path planner.
+Result<CatalogRowRevisionPlan>
+catalog_tree_detail::plan_row_revision(const Anchor& owner, PageRef root, std::string_view canonical_name,
+                                       CatalogNameBinding expected, PageRef row_directory,
+                                       std::span<const PageRef> destinations, PageReader reader) {
+    return plan_row_change(owner, root, canonical_name, expected, row_directory, nullptr, destinations,
+                           reader);
+}
+
+/// Revise the directory, primary index and stable identity counter together.
+Result<CatalogRowRevisionPlan>
+catalog_tree_detail::plan_primary_insert(const Anchor& owner, PageRef root, std::string_view canonical_name,
+                                         CatalogNameBinding expected, CatalogPrimaryInsert insert,
+                                         std::span<const PageRef> destinations, PageReader reader) {
+    return plan_row_change(owner, root, canonical_name, expected, insert.row_directory, &insert, destinations,
+                           reader);
 }
 
 } // namespace glifistore::storage::paged

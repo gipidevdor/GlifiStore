@@ -20,7 +20,7 @@ struct Table;
 struct MemoryPrimaryKeyLookup {
     std::uint32_t column;
     std::uint32_t row_count;
-    // A null order witnesses strict physical order. Otherwise each ordinal occurs once.
+    // A null order witnesses strict encounter order. Otherwise each visible ordinal occurs once.
     std::shared_ptr<const std::vector<std::uint32_t>> order;
     bool dense_bigint = false;
 };
@@ -36,7 +36,7 @@ struct MemoryPrimaryKeyProbe {
 }
 
 /// Build from a checked row sequence after every key has passed schema admission.
-/// The ordered flag witnesses strictly increasing homogeneous keys in physical order.
+/// The ordered flag witnesses strictly increasing homogeneous keys in encounter order.
 [[nodiscard]] Result<MemoryPrimaryKeyLookup> build_memory_primary_key(const Table& table, std::size_t column,
                                                                       bool ordered);
 

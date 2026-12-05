@@ -1,7 +1,10 @@
 # GlifiStore e motore SQL di riferimento fino a 1.000.000 × 30
 
-[RAPPORTO INTERATTIVO](rapporto.html) · [Tabella completa](summary.csv) ·
-[Tutti i campioni](raw.jsonl) · [Ambiente e libreria collegata](environment.json)
+[RAPPORTO INTERATTIVO](https://github.com/gipidevdor/GlifiStore/blob/c1ca723b68ca4cdd66ef6e0628f6855620498768/engineering/evidence/native-reference-scale-local-2026-12-05/rapporto.html) · [Tabella completa](https://github.com/gipidevdor/GlifiStore/blob/c1ca723b68ca4cdd66ef6e0628f6855620498768/engineering/evidence/native-reference-scale-local-2026-12-05/summary.csv) ·
+[Cartella di lavoro](https://github.com/gipidevdor/GlifiStore/blob/c1ca723b68ca4cdd66ef6e0628f6855620498768/engineering/evidence/native-reference-scale-local-2026-12-05/risultati-completi.xlsx) ·
+[Tutti i campioni](https://github.com/gipidevdor/GlifiStore/blob/c1ca723b68ca4cdd66ef6e0628f6855620498768/engineering/evidence/native-reference-scale-local-2026-12-05/raw.jsonl) · [Ambiente e libreria collegata](environment.json)
+
+I risultati originali sono archiviati nella revisione immutabile collegata.
 
 Misure native Release su Apple M4 con 16 GiB, macOS 27.2.1 arm64 e Apple Clang
 21.0.0. La libreria di riferimento collegata è alla versione 3.54.1.
@@ -73,7 +76,7 @@ La campagna conserva 282 esecuzioni riuscite, otto prove di soglia e 24
 combinazioni fuori limite dedotte dal contratto. Tutte le 10.152
 esecuzioni dei sei carichi di lettura hanno eguagliato l'oracolo
 della fixture. I risultati si possono esplorare per scala, modalità,
-layout e operazione nel [rapporto interattivo](rapporto.html).
+layout e operazione nel [rapporto interattivo](https://github.com/gipidevdor/GlifiStore/blob/c1ca723b68ca4cdd66ef6e0628f6855620498768/engineering/evidence/native-reference-scale-local-2026-12-05/rapporto.html).
 
 ## Metodo e interpretazione
 

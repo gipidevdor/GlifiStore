@@ -65,10 +65,11 @@ assumes a finite catalog read and finite allowed allocations and computations.
 
 ## Bounds
 
-Each block follows the existing limits of 16 sources, 16 table parentheses,
+Each block admits 64 sources, 16 table parentheses,
 10,000 physical columns and the statement-wide bound on expression depth.
-Lateral SELECT nodes count toward the existing 16 nested SELECTs and four
-nested SELECT levels. Admit the call before evaluating work proportional to a
+Each lateral derived operand consumes one source in its enclosing block and
+starts its own bounded SELECT block. Lateral SELECT nodes count toward the
+16 nested SELECTs and four nested SELECT levels. Admit the call before evaluating work proportional to a
 row or opening a new dependent result. Charge every invocation to the shared
 work counter, including those returning no rows. The existing per-stage and
 per-result limits of 100,000 rows, one million cells and 64 MiB of typed payload

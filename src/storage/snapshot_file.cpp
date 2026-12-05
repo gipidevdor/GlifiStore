@@ -7,6 +7,7 @@
 #include "glifistore/concurrency/parallel_executor.hpp"
 #include "glifistore/core/codec.hpp"
 #include "storage/snapshot_checksum.hpp"
+#include "storage/snapshot_limits.hpp"
 #include "vfs/native_file.hpp"
 
 #include <algorithm>
@@ -27,9 +28,10 @@ namespace {
 
 constexpr std::uint64_t kPageBytes = kSnapshotPageBytes;
 constexpr std::uint64_t kDataOffset = 2 * kPageBytes;
-constexpr std::uint64_t kMaxPayloadBytes = 64 * 1024 * 1024;
 constexpr std::uint64_t kMaxFileBytes = 1024 * 1024 * 1024;
-constexpr std::uint64_t kMaxPages = kMaxPayloadBytes / kPageBytes;
+constexpr std::uint64_t kMaxPages = kMaxSnapshotImageBytes / kPageBytes;
+static_assert(kMaxSnapshotImageBytes % kPageBytes == 0);
+static_assert(kDataOffset + kMaxPages * kPageBytes <= kMaxFileBytes);
 constexpr std::size_t kMaxFixedPatches = 2;
 constexpr std::size_t kMaxFixedPatchPages = 2 * kMaxFixedPatches;
 constexpr std::size_t kWalHeaderBytes = 128;
@@ -108,7 +110,7 @@ bool checksum_valid(std::span<const std::byte> bytes, std::size_t checksum_offse
 
 /// Round an admitted logical extent up to complete pages.
 std::uint64_t page_count(std::uint64_t length) {
-    // All callers first admit length <= kMaxPayloadBytes.
+    // All callers first admit length <= kMaxSnapshotImageBytes.
     return (length + kPageBytes - 1) / kPageBytes;
 }
 
@@ -122,7 +124,8 @@ struct Header {
 
 /// Bound the extent and require canonical generation-zero and empty payload fields.
 bool valid_descriptor(const Header& header) {
-    return header.length <= kMaxPayloadBytes && (header.identity_low != 0 || header.identity_high != 0) &&
+    return header.length <= kMaxSnapshotImageBytes &&
+           (header.identity_low != 0 || header.identity_high != 0) &&
            (header.generation != 0 || (header.length == 0 && header.payload_crc == 0)) &&
            (header.length != 0 || header.payload_crc == 0);
 }
@@ -748,8 +751,8 @@ SnapshotFile::~SnapshotFile() = default;
     if (poisoned) {
         return poisoned_snapshot();
     }
-    if (size > kMaxPayloadBytes) {
-        return std::unexpected(error(ErrorCode::limit, "snapshot payload exceeds 64 MiB"));
+    if (size > kMaxSnapshotImageBytes) {
+        return std::unexpected(error(ErrorCode::limit, "snapshot payload exceeds 320 MiB"));
     }
     if (header.generation == std::numeric_limits<std::uint64_t>::max() ||
         next_generation != header.generation + 1) {

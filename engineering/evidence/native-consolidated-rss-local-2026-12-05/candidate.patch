@@ -1,0 +1,932 @@
+--- a/src/core/state.hpp
++++ b/src/core/state.hpp
+@@ -49,13 +49,18 @@
+     bool has_null = false;
+     bool has_value = false;
+ 
++    /// Updates extrema and the modular sum directly from a present BIGINT.
++    void include(std::int64_t integer) noexcept {
++        minimum = has_value ? std::min(minimum, integer) : integer;
++        maximum = has_value ? std::max(maximum, integer) : integer;
++        modular_sum += static_cast<std::uint64_t>(integer);
++        has_value = true;
++    }
++
+     /// Updates extrema, modular sum and NULL presence from one cell.
+     void include(const Value& value) noexcept {
+         if (const auto* integer = std::get_if<std::int64_t>(&value)) {
+-            minimum = has_value ? std::min(minimum, *integer) : *integer;
+-            maximum = has_value ? std::max(maximum, *integer) : *integer;
+-            modular_sum += static_cast<std::uint64_t>(*integer);
+-            has_value = true;
++            include(*integer);
+         } else {
+             has_null = true;
+         }
+@@ -75,10 +80,41 @@
+ 
+ struct ColumnSegment {
+     std::vector<std::vector<Value>> columns;
++    // Dense ordinals leave their ordinary column empty. Key borrows stay in ordinary storage.
++    std::vector<std::vector<std::int64_t>> dense_bigints;
+     std::size_t row_count = 0;
+     std::vector<BigintColumnBounds> bigint_bounds;
+     // Strict signed order of the validated BIGINT primary column in this segment.
+     std::optional<std::size_t> ordered_bigint_primary;
++
++    /// Admit unboxed storage when the schema excludes NULL and stable key borrows.
++    [[nodiscard]] static bool stores_dense_bigints(const Column& column) noexcept {
++        return column.type == SqlType::bigint && !column.nullable && !column.primary_key;
++    }
++
++    /// Prepare schema-indexed column slots before any parallel job borrows their shape.
++    void prepare_columns(std::span<const Column> schema) {
++        columns.resize(schema.size());
++        if (std::ranges::any_of(schema, stores_dense_bigints)) {
++            dense_bigints.resize(schema.size());
++        }
++        prepare_bounds(schema);
++    }
++
++    /// Borrow the typed cells of one dense column, or return an empty span for an ordinary column.
++    [[nodiscard]] std::span<const std::int64_t> bigint_cells(std::size_t column) const noexcept {
++        return dense_bigints.empty() ? std::span<const std::int64_t>{} : dense_bigints[column];
++    }
++
++    /// Borrow an ordinary cell or expose a dense integer through the caller's scratch.
++    [[nodiscard]] const Value& read_cell(std::size_t row, std::size_t column, Value& scratch) const noexcept {
++        const auto integers = bigint_cells(column);
++        if (integers.empty()) {
++            return columns[column][row];
++        }
++        scratch = integers[row];
++        return scratch;
++    }
+ 
+     /// Allocates bound slots for eligible segments with BIGINT columns.
+     void prepare_bounds(std::span<const Column> schema) {
+--- a/src/core/database.cpp
++++ b/src/core/database.cpp
+@@ -848,12 +848,44 @@
+                                Visit visit) {
+     const auto base_rows = table.base ? table.base->row_count : 0;
+     const auto base_end = std::min(range.end, base_rows);
++    Value scratch;
+     for (auto index = range.begin; index < base_end; ++index) {
+-        visit(index, table.base->columns[column][index]);
+-    }
+-    Value scratch;
++        visit(index, table.base->read_cell(index, column, scratch));
++    }
+     for (auto index = std::max(range.begin, base_rows); index < range.end; ++index) {
+         visit(index, table.delta.read_cell(index - base_rows, column, scratch));
++    }
++}
++
++/// Visits a checked NOT NULL BIGINT without boxing an already dense source cell.
++template <typename Visit>
++    requires std::invocable<Visit&, std::size_t, std::int64_t>
++void visit_consolidation_bigints(const detail::Table& table, std::size_t column, detail::WorkRange range,
++                                 Visit visit) {
++    const auto base_rows = table.base ? table.base->row_count : 0;
++    const auto base_end = std::min(range.end, base_rows);
++    if (range.begin < base_end) {
++        const auto integers = table.base->bigint_cells(column);
++        if (integers.empty()) {
++            const auto& cells = table.base->columns[column];
++            for (auto index = range.begin; index < base_end; ++index) {
++                visit(index, std::get<std::int64_t>(cells[index]));
++            }
++        } else {
++            for (auto index = range.begin; index < base_end; ++index) {
++                visit(index, integers[index]);
++            }
++        }
++    }
++    const auto delta_begin = std::max(range.begin, base_rows);
++    if (table.delta.stores_bigints()) {
++        for (auto index = delta_begin; index < range.end; ++index) {
++            visit(index, table.delta.bigints_at(index - base_rows)[column]);
++        }
++    } else {
++        for (auto index = delta_begin; index < range.end; ++index) {
++            visit(index, std::get<std::int64_t>(table.delta[index - base_rows][column]));
++        }
+     }
+ }
+ 
+@@ -1064,36 +1096,67 @@
+             }
+             auto segment = std::make_shared<detail::ColumnSegment>();
+             segment->row_count = *combined;
+-            segment->columns.resize(table.columns.size());
+-            segment->prepare_bounds(table.columns);
++            segment->prepare_columns(table.columns);
+             return Plan{table, std::move(segment)};
+         }
+ 
+         /// Copies one complete column and accumulates its bounds in input order.
+         void build_column(std::size_t column) const {
+-            auto& output = segment->columns[column];
+-            output.reserve(segment->row_count);
+-            auto* bounds = segment->build_bounds(column, table.columns[column].type);
+-            visit_consolidation_cells(table, column, {0, segment->row_count},
+-                                      [&](std::size_t, const Value& value) {
+-                                          output.push_back(value);
+-                                          if (bounds) {
+-                                              bounds->include(value);
+-                                          }
+-                                      });
++            const auto& descriptor = table.columns[column];
++            auto* bounds = segment->build_bounds(column, descriptor.type);
++            const detail::WorkRange rows{0, segment->row_count};
++            if (detail::ColumnSegment::stores_dense_bigints(descriptor)) {
++                auto& output = segment->dense_bigints[column];
++                output.reserve(segment->row_count);
++                visit_consolidation_bigints(table, column, rows, [&](std::size_t, std::int64_t value) {
++                    output.push_back(value);
++                    if (bounds) {
++                        bounds->include(value);
++                    }
++                });
++            } else {
++                auto& output = segment->columns[column];
++                output.reserve(segment->row_count);
++                visit_consolidation_cells(table, column, rows, [&](std::size_t, const Value& value) {
++                    output.push_back(value);
++                    if (bounds) {
++                        bounds->include(value);
++                    }
++                });
++            }
++        }
++
++        /// Size the selected representation before dispatching disjoint writes.
++        void resize_column(std::size_t column, std::size_t size) const {
++            if (detail::ColumnSegment::stores_dense_bigints(table.columns[column])) {
++                segment->dense_bigints[column].resize(size);
++            } else {
++                segment->columns[column].resize(size);
++            }
+         }
+ 
+         /// Writes a disjoint column slice and records its local value bounds.
+         void build_range(std::size_t column, detail::WorkRange range,
+                          detail::BigintColumnBounds& summary) const {
+-            auto& output = segment->columns[column];
+-            const auto collect_bounds = segment->build_bounds(column, table.columns[column].type) != nullptr;
+-            visit_consolidation_cells(table, column, range, [&](std::size_t index, const Value& value) {
+-                output[index] = value;
+-                if (collect_bounds) {
+-                    summary.include(value);
+-                }
+-            });
++            const auto& descriptor = table.columns[column];
++            const auto collect_bounds = segment->build_bounds(column, descriptor.type) != nullptr;
++            if (detail::ColumnSegment::stores_dense_bigints(descriptor)) {
++                auto& output = segment->dense_bigints[column];
++                visit_consolidation_bigints(table, column, range, [&](std::size_t index, std::int64_t value) {
++                    output[index] = value;
++                    if (collect_bounds) {
++                        summary.include(value);
++                    }
++                });
++            } else {
++                auto& output = segment->columns[column];
++                visit_consolidation_cells(table, column, range, [&](std::size_t index, const Value& value) {
++                    output[index] = value;
++                    if (collect_bounds) {
++                        summary.include(value);
++                    }
++                });
++            }
+         }
+ 
+         /// Folds one range summary into its destination column bounds.
+@@ -1139,8 +1202,11 @@
+                              [&](const auto& entry) { return eligible(entry.second); })) {
+         return {};
+     }
++    // Consolidation preserves the ordinary file's canonical width: the same cells
++    // move between two segments whose row counts both occupy fixed-width fields.
++    const auto extent = database.file ? context.snapshot->canonical_catalog_extent : std::nullopt;
+     auto& working = context.working.emplace(detail::TransactionState::WorkingCatalog{
+-        std::make_shared<detail::CatalogState>(*context.snapshot), std::nullopt});
++        std::make_shared<detail::CatalogState>(*context.snapshot), extent});
+     for (const auto& [name, table] : working.catalog->tables) {
+         // The merge may retain a newer version of any table outside this plan.
+         if (!eligible(table)) {
+@@ -1193,7 +1259,7 @@
+                 const bool reset = ranges_prepared && range_count(plan) > 1;
+                 for (std::size_t column = 0; column < plan.table.columns.size(); ++column) {
+                     if (reset) {
+-                        plan.segment->columns[column].clear();
++                        plan.resize_column(column, 0);
+                     }
+                     plan.build_column(column);
+                 }
+@@ -1223,7 +1289,7 @@
+                     jobs.push_back({plan, column});
+                     continue;
+                 }
+-                plan.segment->columns[column].resize(plan.segment->row_count);
++                plan.resize_column(column, plan.segment->row_count);
+                 for (std::size_t index = 0; index < ranges.count; ++index) {
+                     jobs.push_back({plan, column, ranges.range(index)});
+                 }
+--- a/src/execution/executor.cpp
++++ b/src/execution/executor.cpp
+@@ -1193,7 +1193,7 @@
+         const auto base_rows = base_size();
+         if (row < base_rows) {
+             assert(base != nullptr);
+-            return base->columns[column][row];
++            return base->read_cell(row, column, scratch);
+         }
+         const auto ordinal = row - base_rows;
+         return delta ? delta->read_cell(ordinal, column, scratch) : materialized[ordinal].values[column];
+@@ -2612,9 +2612,19 @@
+     const auto base_end = std::min(rows.end, base_rows);
+     std::size_t count = 0;
+     if (rows.begin < base_end) {
+-        const auto cells = std::span(input.base->columns[column]).subspan(rows.begin, base_end - rows.begin);
+-        for (const auto& cell : cells) {
+-            count += matches(cell);
++        const auto integers = input.base->bigint_cells(column);
++        if (integers.empty()) {
++            const auto cells =
++                std::span(input.base->columns[column]).subspan(rows.begin, base_end - rows.begin);
++            for (const auto& cell : cells) {
++                count += matches(cell);
++            }
++        } else {
++            Value scratch;
++            for (const auto integer : integers.subspan(rows.begin, base_end - rows.begin)) {
++                scratch = integer;
++                count += matches(scratch);
++            }
+         }
+     }
+     const auto begin = std::max(rows.begin, base_rows) - base_rows;
+@@ -2791,6 +2801,22 @@
+     return total;
+ }
+ 
++/// Fold a typed group in encounter order with the ordinary per-cell work and overflow checks.
++template <typename Read>
++    requires std::invocable<const Read&, std::size_t> &&
++             std::same_as<std::invoke_result_t<const Read&, std::size_t>, std::int64_t>
++std::int64_t sum_bigint_members(const GroupRows& group, std::size_t* work_budget, const Read& read) {
++    std::int64_t total = 0;
++    for (std::size_t position = 0; position < group.count; ++position) {
++        // The aggregate visit and its bound column expression each charge one unit.
++        if (work_budget) {
++            consume_work(*work_budget, kSumWorkPerRow);
++        }
++        total = checked_add(total, read(group.row(position)));
++    }
++    return total;
++}
++
+ /// Use contiguous one- or two-column blocks and preserve charged member order otherwise.
+ std::int64_t sum_packed_bigint_delta(const DeltaRows& delta, const GroupRows& group, std::size_t width,
+                                      std::size_t column, std::size_t* work_budget) {
+@@ -2802,15 +2828,8 @@
+             return sum_bigint_blocks<2>(delta, group.count, column, work_budget);
+         }
+     }
+-    std::int64_t total = 0;
+-    for (std::size_t position = 0; position < group.count; ++position) {
+-        // The aggregate visit and its bound column expression each charge one unit.
+-        if (work_budget) {
+-            consume_work(*work_budget, kSumWorkPerRow);
+-        }
+-        total = checked_add(total, delta.bigints_at(group.row(position))[column]);
+-    }
+-    return total;
++    return sum_bigint_members(group, work_budget,
++                              [&](std::size_t row) { return delta.bigints_at(row)[column]; });
+ }
+ 
+ struct PeriodCoordinates {
+@@ -2952,20 +2971,24 @@
+             const auto& input = *context.rows;
+             const auto& group = *context.group;
+             const bool packed_delta = input.base_size() == 0 && input.delta && input.delta->stores_bigints();
+-            const bool complete_base = input.base && !input.base->bigint_bounds.empty() &&
+-                                       group.members.empty() && group.count == input.base_size() &&
+-                                       input.delta_size() == 0;
+-            if (packed_delta || complete_base) {
++            const auto* base_only = input.delta_size() == 0 ? input.base : nullptr;
++            if (packed_delta || base_only) {
+                 const auto column = find_column(*context.table, operand.name);
+                 if (packed_delta) {
+                     return sum_packed_bigint_delta(*input.delta, group, context.table->columns.size(), column,
+                                                    context.work_budget);
+                 }
+-                if (context.table->columns[column].type == SqlType::bigint) {
+-                    if (const auto total = sum_complete_bigint_column(input.base->bigint_bounds[column],
++                if (!base_only->bigint_bounds.empty() && group.members.empty() &&
++                    group.count == input.base_size() &&
++                    context.table->columns[column].type == SqlType::bigint) {
++                    if (const auto total = sum_complete_bigint_column(base_only->bigint_bounds[column],
+                                                                       group.count, context.work_budget)) {
+                         return *total;
+                     }
++                }
++                if (const auto integers = base_only->bigint_cells(column); !integers.empty()) {
++                    return sum_bigint_members(group, context.work_budget,
++                                              [&](std::size_t row) { return integers[row]; });
+                 }
+             }
+         }
+@@ -3458,6 +3481,17 @@
+     return count;
+ }
+ 
++/// Count a dense signed span with the comparison specialized before scanning.
++template <typename Compare>
++std::size_t count_dense_bigints(std::span<const std::int64_t> cells, std::int64_t key) noexcept {
++    constexpr Compare compare;
++    std::size_t count = 0;
++    for (const auto integer : cells) {
++        count += compare(integer, key);
++    }
++    return count;
++}
++
+ /// Select a concrete comparison outside the native scan loop.
+ template <typename Select>
+     requires std::invocable<Select&, std::equal_to<>>
+@@ -3515,6 +3549,16 @@
+             return size;
+         }
+         if (size >= DeltaRows::kRowsPerBlock) {
++            if (const auto integers = input.base->bigint_cells(where.column); !integers.empty()) {
++                const auto select = []<typename Compare>(Compare) { return count_dense_bigints<Compare>; };
++                if (const auto count = select_native_bigint_count(where.match, select)) {
++                    return reduce_select_count(workers, size, [&](WorkRange range) noexcept {
++                        return count(integers.subspan(rows.begin + range.begin, range.end - range.begin),
++                                     where.key);
++                    });
++                }
++                return where.match == BigintMatch::present ? size : 0;
++            }
+             const auto select = []<typename Compare>(Compare) { return count_base_bigints<Compare>; };
+             if (const auto count = select_native_bigint_count(where.match, select)) {
+                 const auto cells = std::span(input.base->columns[where.column]).subspan(rows.begin, size);
+@@ -3940,8 +3984,9 @@
+ /// Build an owning row by gathering one coordinate from each immutable column.
+ void copy_base_row(Row& row, const ColumnSegment& base, std::size_t index) {
+     row.values.reserve(base.columns.size());
+-    for (const auto& column : base.columns) {
+-        row.values.push_back(column[index]);
++    Value scratch;
++    for (std::size_t column = 0; column < base.columns.size(); ++column) {
++        row.values.push_back(base.read_cell(index, column, scratch));
+     }
+ }
+ 
+@@ -5529,7 +5574,14 @@
+         const GroupRows group{{}, *row_count, direct_counts ? scan_workers : nullptr};
+         append_group(group, *row_count == 0 ? kNoRow : 0);
+     } else {
++        const auto dense_group_key = group_indices.size() == 1 && input.base && input.delta_size() == 0
++                                         ? input.base->bigint_cells(group_indices.front())
++                                         : std::span<const std::int64_t>{};
+         const auto key_less = [&](std::size_t left, std::size_t right) {
++            if (!dense_group_key.empty()) {
++                charge_key_comparison(work_budget, nullptr, nullptr);
++                return dense_group_key[left] < dense_group_key[right];
++            }
+             Value first_scratch;
+             Value second_scratch;
+             for (const auto column : group_indices) {
+@@ -6759,6 +6811,23 @@
+     return result_cell_bytes(value);
+ }
+ 
++/// Copy a borrowed row directly into its unpublished successor block.
++void append_rebuilt_row(DeltaRows& successor, const InputRows& input, std::size_t ordinal,
++                        std::size_t width) {
++    Value scratch;
++    if (successor.stores_bigints()) {
++        auto cells = successor.append_bigints_row(width);
++        for (std::size_t column = 0; column < width; ++column) {
++            cells[column] = std::get<std::int64_t>(input.value(ordinal, column, scratch));
++        }
++    } else {
++        auto cells = successor.append_empty_row(width);
++        for (std::size_t column = 0; column < width; ++column) {
++            cells[column] = input.value(ordinal, column, scratch);
++        }
++    }
++}
++
+ /// Own all replacements for a row before editing it and validate before replacing the base.
+ QueryResult update(const sql::Update& statement, Table& table, std::span<const Value> parameters,
+                    std::size_t& parameter_count) {
+@@ -6768,20 +6837,26 @@
+     bind_update(statement, table, parameters, parameter_count, bindings,
+                 [&indices](std::size_t index) { indices.push_back(index); });
+     const bool has_base = static_cast<bool>(table.base);
+-    auto materialized = has_base ? materialize(table) : std::vector<Row>{};
++    const InputRows input{table.base.get(), table.delta};
++    const auto row_count = core::checked_add(input.base_size(), input.delta_size());
++    if (!row_count) {
++        throw ExecutionFailure{row_count.error()};
++    }
++    const auto width = table.columns.size();
++    DeltaRows rebuilt(table.delta.format());
++    if (has_base) {
++        rebuilt.reserve(*row_count, width);
++    }
++    auto& output = has_base ? rebuilt : table.delta;
+     QueryResult result;
+     auto replacement_text_budget = kMaxSnapshotBytes;
+-    {
+-        const auto input = has_base ? InputRows{materialized} : InputRows{nullptr, table.delta};
+-        std::vector<Value> prepared;
+-        prepared.reserve(indices.size());
+-        static_assert(std::is_nothrow_move_assignable_v<Value>);
+-        const auto row_count = input.delta_size();
+-        for (std::size_t ordinal = 0; ordinal < row_count; ++ordinal) {
+-            const Evaluation context{&table, &input, parameters, nullptr, &work_budget, ordinal, &bindings};
+-            if (!selected(statement.where, context)) {
+-                continue;
+-            }
++    std::vector<Value> prepared;
++    prepared.reserve(indices.size());
++    static_assert(std::is_nothrow_move_assignable_v<Value>);
++    for (std::size_t ordinal = 0; ordinal < *row_count; ++ordinal) {
++        const Evaluation context{&table, &input, parameters, nullptr, &work_budget, ordinal, &bindings};
++        const auto matches = selected(statement.where, context);
++        if (matches) {
+             // Own every RHS value before detaching the selected block or changing any cell.
+             prepared.clear();
+             for (std::size_t index = 0; index < indices.size(); ++index) {
+@@ -6789,20 +6864,18 @@
+                                                          table.columns[indices[index]], context,
+                                                          replacement_text_budget));
+             }
+-            if (has_base) {
+-                auto& cells = materialized[ordinal].values;
+-                for (std::size_t index = 0; index < indices.size(); ++index) {
+-                    cells[indices[index]] = std::move(prepared[index]);
+-                }
+-            } else {
+-                table.delta.update_row(ordinal, indices, prepared);
+-            }
++        }
++        if (has_base) {
++            append_rebuilt_row(rebuilt, input, ordinal, width);
++        }
++        if (matches) {
++            output.update_row(ordinal, indices, prepared);
+             ++result.affected_rows;
+         }
+-        validate_rows(table, input);
+-    }
++    }
++    validate_rows(table, InputRows{nullptr, output});
+     if (has_base) {
+-        table.delta = DeltaRows(std::move(materialized), table.delta.format());
++        table.delta = std::move(rebuilt);
+         table.base.reset();
+     }
+     return result;
+@@ -6829,35 +6902,24 @@
+         ++first_deleted;
+     }
+     QueryResult result;
+-    if (first_deleted == *row_count) {
+-        if (input.base) {
+-            auto retained = DeltaRows(materialize(table), table.delta.format());
+-            table.base.reset();
+-            table.delta = std::move(retained);
+-        }
++    if (first_deleted == *row_count && !input.base) {
+         return result;
+     }
+ 
+     DeltaRows remaining(table.delta.format());
+-    remaining.reserve(first_deleted, table.columns.size());
+-    const auto append_survivor = [&](std::size_t ordinal) {
+-        Row row;
+-        if (ordinal < base_rows) {
+-            copy_base_row(row, *input.base, ordinal);
+-        } else {
+-            table.delta.copy_row(ordinal - base_rows, row.values);
+-        }
+-        remaining.push_back(std::move(row));
+-    };
++    const auto width = table.columns.size();
++    remaining.reserve(first_deleted, width);
+     for (std::size_t ordinal = 0; ordinal < first_deleted; ++ordinal) {
+-        append_survivor(ordinal);
+-    }
+-    result.affected_rows = 1;
+-    for (std::size_t ordinal = first_deleted + 1; ordinal < *row_count; ++ordinal) {
+-        if (matches(ordinal)) {
+-            ++result.affected_rows;
+-        } else {
+-            append_survivor(ordinal);
++        append_rebuilt_row(remaining, input, ordinal, width);
++    }
++    if (first_deleted < *row_count) {
++        result.affected_rows = 1;
++        for (std::size_t ordinal = first_deleted + 1; ordinal < *row_count; ++ordinal) {
++            if (matches(ordinal)) {
++                ++result.affected_rows;
++            } else {
++                append_rebuilt_row(remaining, input, ordinal, width);
++            }
+         }
+     }
+     table.base.reset();
+--- a/src/catalog/catalog_codec.cpp
++++ b/src/catalog/catalog_codec.cpp
+@@ -698,14 +698,25 @@
+         }
+         auto segment = std::make_shared<ColumnSegment>();
+         segment->row_count = static_cast<std::size_t>(base_rows);
+-        segment->columns.resize(table.columns.size());
+-        segment->prepare_bounds(table.columns);
++        segment->prepare_columns(table.columns);
+         table.base = segment;
+         for (std::size_t column = 0; column < table.columns.size(); ++column) {
+             const auto& descriptor = table.columns[column];
++            auto* bounds = segment->build_bounds(column, descriptor.type);
++            if (ColumnSegment::stores_dense_bigints(descriptor)) {
++                auto& cells = segment->dense_bigints[column];
++                cells.reserve(segment->row_count);
++                for (std::size_t row = 0; row < segment->row_count; ++row) {
++                    const auto value = reader.native_bigint(descriptor);
++                    cells.push_back(value);
++                    if (bounds) {
++                        bounds->include(value);
++                    }
++                }
++                continue;
++            }
+             auto& cells = segment->columns[column];
+             cells.reserve(segment->row_count);
+-            auto* bounds = segment->build_bounds(column, descriptor.type);
+             const bool key_column = primary == column;
+             const auto admit = [&] {
+                 if (key_column) {
+@@ -844,7 +855,9 @@
+             const auto base_rows = table.base ? table.base->row_count : 0;
+             if (base_rows > kMaxRows || table.delta.size() > kMaxRows - base_rows ||
+                 (table.base &&
+-                 (table.base->columns.size() != table.columns.size() || table.storage == StorageMode::row))) {
++                 (table.base->columns.size() != table.columns.size() || table.storage == StorageMode::row ||
++                  (!table.base->dense_bigints.empty() &&
++                   table.base->dense_bigints.size() != table.columns.size())))) {
+                 fail("invalid column segment dimensions");
+             }
+             account_cells(base_rows + table.delta.size(), table.columns.size(), total_cells);
+@@ -868,11 +881,29 @@
+             if (table.base) {
+                 for (std::size_t column_index = 0; column_index < table.columns.size(); ++column_index) {
+                     const auto& column = table.base->columns[column_index];
++                    const auto& descriptor = table.columns[column_index];
++                    if (!table.base->dense_bigints.empty()) {
++                        const auto dense = table.base->bigint_cells(column_index);
++                        if (ColumnSegment::stores_dense_bigints(descriptor)) {
++                            if (!column.empty() || dense.size() != base_rows) {
++                                fail("invalid dense BIGINT column segment");
++                            }
++                            if constexpr (Emit) {
++                                writer.native_bigints(dense);
++                            } else {
++                                writer.account_native_bigints(dense.size());
++                            }
++                            continue;
++                        }
++                        if (!dense.empty()) {
++                            fail("invalid dense BIGINT column segment");
++                        }
++                    }
+                     if (column.size() != base_rows) {
+                         fail("ragged column segment");
+                     }
+                     for (const auto& value : column) {
+-                        check_value(value, table.columns[column_index]);
++                        check_value(value, descriptor);
+                         if (primary && *primary == column_index) {
+                             keys.check(value, table);
+                         }
+--- a/src/catalog/offline_catalog_import.cpp
++++ b/src/catalog/offline_catalog_import.cpp
+@@ -314,8 +314,9 @@
+     [[nodiscard]] std::span<const Value> values(std::size_t row) {
+         if (row < base_rows_) {
+             row_values_.clear();
+-            for (const auto& column : table_.base->columns) {
+-                row_values_.push_back(column[row]);
++            Value scratch;
++            for (std::size_t column = 0; column < table_.columns.size(); ++column) {
++                row_values_.push_back(table_.base->read_cell(row, column, scratch));
+             }
+         } else if (table_.delta.stores_bigints()) {
+             table_.delta.copy_row(row - base_rows_, row_values_);
+--- a/tests/catalog_tests.cpp
++++ b/tests/catalog_tests.cpp
+@@ -1787,6 +1787,91 @@
+     require(disordered_table.base && !disordered_table.base->ordered_bigint_primary &&
+                 take(encode_catalog(reopened_disordered)) == disordered,
+             "decoder keeps the ordinary path for an out-of-order consolidated key column");
++}
++
++/// Checks compact base ownership, wire equivalence and ordered diagnostics.
++void dense_bigint_catalog_base() {
++    using namespace glifistore;
++    using namespace glifistore::detail;
++
++    constexpr std::size_t rows = 4'096;
++    constexpr auto minimum = std::numeric_limits<std::int64_t>::min();
++    constexpr auto maximum = std::numeric_limits<std::int64_t>::max();
++    CatalogState source;
++    auto& table = source.tables["mixed"];
++    table.columns = {{"value", SqlType::bigint, false, false},
++                     {"key", SqlType::bigint, true, false},
++                     {"nullable", SqlType::bigint, false, true}};
++    auto base = std::make_shared<ColumnSegment>();
++    base->row_count = rows;
++    base->columns.resize(table.columns.size());
++    std::vector<std::int64_t> expected;
++    std::uint64_t sum = 0;
++    for (std::size_t row = 0; row < rows; ++row) {
++        const auto value = row == 0 ? minimum : row + 1 == rows ? maximum : -static_cast<std::int64_t>(row);
++        expected.push_back(value);
++        sum += static_cast<std::uint64_t>(value);
++        base->columns[0].emplace_back(value);
++        base->columns[1].emplace_back(static_cast<std::int64_t>(row < 2 ? 1 - row : row));
++        base->columns[2].emplace_back(std::monostate{});
++    }
++    table.base = std::move(base);
++    table.delta.push_back(Row{{std::int64_t{17}, static_cast<std::int64_t>(rows), std::monostate{}}});
++
++    const auto payload = take(encode_catalog(source));
++    auto decoded = take(decode_catalog(payload));
++    const auto& segment = *decoded.tables.at("mixed").base;
++    const auto& bounds = segment.bigint_bounds[0];
++    require(segment.columns[0].empty() && std::ranges::equal(segment.bigint_cells(0), expected) &&
++                segment.bigint_cells(1).empty() && segment.columns[1].size() == rows &&
++                segment.bigint_cells(2).empty() && segment.columns[2].size() == rows &&
++                !segment.ordered_bigint_primary,
++            "only the non-key, non-nullable column uses signed-word storage");
++    require(bounds.has_value && !bounds.has_null && bounds.minimum == minimum && bounds.maximum == maximum &&
++                bounds.modular_sum == sum && segment.bigint_bounds[2].has_null &&
++                !segment.bigint_bounds[2].has_value,
++            "dense and nullable columns retain their reference statistics");
++    require(take(validate_catalog(decoded)) == payload.size() && take(encode_catalog(decoded)) == payload &&
++                take(encode_indexed_catalog(decoded, payload.size())) == payload,
++            "both encoders and count-only validation preserve the canonical catalog");
++
++    const auto reject_shape = [&](const auto& corrupt, std::string_view message) {
++        auto candidate = decoded;
++        auto invalid = std::make_shared<ColumnSegment>(segment);
++        corrupt(*invalid);
++        candidate.tables.at("mixed").base = std::move(invalid);
++        const auto rejected = encode_catalog(candidate);
++        require(!rejected && rejected.error().code == ErrorCode::corruption &&
++                    rejected.error().message == message,
++                "encoding rejects mismatched compact dimensions and ownership");
++    };
++    reject_shape([](auto& invalid) { invalid.dense_bigints.pop_back(); },
++                 "invalid column segment dimensions");
++    reject_shape([](auto& invalid) { invalid.dense_bigints[0].pop_back(); },
++                 "invalid dense BIGINT column segment");
++    reject_shape([](auto& invalid) { invalid.dense_bigints[1].push_back(0); },
++                 "invalid dense BIGINT column segment");
++    reject_shape([](auto& invalid) { invalid.columns[0].push_back(std::int64_t{0}); },
++                 "invalid dense BIGINT column segment");
++
++    constexpr std::size_t row_bytes = 2 * kCatalogBigintCellBytes + 1;
++    constexpr std::size_t delta_suffix = 8 + row_bytes;
++    const auto base_begin = payload.size() - delta_suffix - rows * row_bytes;
++    const auto key_begin = base_begin + rows * kCatalogBigintCellBytes;
++    auto damaged = payload;
++    auto damaged_keys = std::span{damaged}.subspan(key_begin);
++    std::ranges::copy(damaged_keys.first(kCatalogBigintCellBytes),
++                      damaged_keys.begin() + kCatalogBigintCellBytes);
++    damaged[key_begin + rows * kCatalogBigintCellBytes] = std::byte{0xff};
++    const auto duplicate = decode_catalog(damaged);
++    require(!duplicate && duplicate.error().code == ErrorCode::corruption &&
++                duplicate.error().message == "duplicate persisted PRIMARY KEY",
++            "duplicate base keys precede a later malformed column");
++    damaged[base_begin] = std::byte{0};
++    const auto bad_tag = decode_catalog(damaged);
++    require(!bad_tag && bad_tag.error().code == ErrorCode::corruption &&
++                bad_tag.error().message == "persisted NULL violates schema",
++            "malformed dense cells precede a later duplicate key");
+ }
+ 
+ /// Checks that catalog replay retains primary encounter order.
+@@ -2325,6 +2410,7 @@
+         bounded_catalog_key_probe();
+         disordered_decimal_and_temporal_catalog_keys();
+         consolidated_primary_key_order_is_derived();
++        dense_bigint_catalog_base();
+         ordered_bigint_catalog_keys();
+         blocked_value_catalog_reopen();
+         decoded_delta_directory_boundary();
+--- a/tests/parallel_tests.cpp
++++ b/tests/parallel_tests.cpp
+@@ -4,6 +4,7 @@
+ #include "allocation_failure.hpp"
+ #include "glifistore/concurrency/parallel_executor.hpp"
+ #include "glifistore/database.hpp"
++#include "glifistore/storage/snapshot_file.hpp"
+ #include "scratch_directory.hpp"
+ 
+ #include <algorithm>
+@@ -494,6 +495,50 @@
+     }
+ }
+ 
++/// A durable consolidation uses an exact output allocation and preserves row ownership.
++void durable_consolidation_exact_extent() {
++    using glifistore::Database;
++    using glifistore::storage::SnapshotFile;
++    const glifistore::DatabaseOptions options{.max_workers = 1};
++    const glifistore::test::ScratchDirectory scratch;
++    const auto path = scratch.path() / "consolidation-extent.gsdb";
++    constexpr std::string_view select = "SELECT id, label FROM samples ORDER BY id";
++    {
++        const auto database = take(Database::open(path, options));
++        take(database.execute("CREATE TABLE samples (id BIGINT PRIMARY KEY, label TEXT) STORAGE HYBRID"));
++        take(database.execute("INSERT INTO samples VALUES (1, NULL), (2, 'base row')"));
++        success(database.consolidate());
++        auto delta = take(database.begin_transaction());
++        const std::string label(2048, 'x');
++        for (std::int64_t id = 3; id <= 51; ++id) {
++            take(delta.execute("INSERT INTO samples VALUES (?, ?)", id,
++                               std::string_view{label}.substr(static_cast<std::size_t>(id % 3))));
++        }
++        success(delta.commit());
++    }
++    const auto before = take(take(SnapshotFile::open(path))->layout());
++    require(before.payload_bytes > 64 * 1024, "fixture admits the direct indexed encoder");
++    glifistore::QueryResult expected;
++    {
++        const auto database = take(Database::open(path, options));
++        auto pinned = take(database.begin_transaction());
++        expected = take(pinned.query(select));
++        const auto consolidated = [&] {
++            const glifistore::test::AllocationFailure bounded{
++                glifistore::test::AllocationLimits{.maximum_bytes = before.payload_bytes}};
++            return database.consolidate();
++        }();
++        require(consolidated.has_value(), "consolidation fits one exact-size encoded allocation");
++        require_same_rows(expected, take(database.query(select)));
++        require_same_rows(expected, take(pinned.query(select)));
++    }
++    const auto after = take(take(SnapshotFile::open(path))->layout());
++    require(after.generation == before.generation + 1 && after.payload_bytes == before.payload_bytes,
++            "consolidation advances the generation and preserves the exact payload extent");
++    const auto reopened = take(Database::open(path, options));
++    require_same_rows(expected, take(reopened.query(select)));
++}
++
+ /// Checks that catalog-wide consolidation admits success or a losing generation conflict.
+ void catalog_wide_consolidation() {
+     using glifistore::Database;
+@@ -783,6 +828,7 @@
+         exceptions_quiesce_and_executor_reuses();
+         checked_executor_diagnostics();
+         consolidation_allocation_cuts();
++        durable_consolidation_exact_extent();
+         catalog_wide_consolidation();
+         row_range_consolidation();
+         default_range_consolidation();
+--- a/tests/engine_tests.cpp
++++ b/tests/engine_tests.cpp
+@@ -533,6 +533,19 @@
+         require(result.rows.size() == 1 &&
+                     result.rows.front().values == std::vector<Value>{expected, Value{}},
+                 "consolidated SUM preserves signed, nullable and all-NULL values");
++        const auto grouped =
++            take(reader.query("SELECT edge, SUM(edge), COUNT(*) FROM column_sums WHERE edge <> 0 "
++                              "GROUP BY edge ORDER BY edge"));
++        constexpr std::array keys{std::int64_t{-1}, std::int64_t{1},
++                                  std::numeric_limits<std::int64_t>::max()};
++        require(grouped.rows.size() == keys.size(), "filtered BIGINT grouping keeps each distinct key");
++        for (std::size_t row = 0; row < keys.size(); ++row) {
++            require(grouped.rows[row].values == std::vector<Value>{keys[row], keys[row], std::int64_t{1}},
++                    "filtered BIGINT grouping, SUM and counts agree across layouts");
++        }
++        const auto overflowing = reader.query("SELECT SUM(edge) FROM column_sums WHERE edge <> 0");
++        require(!overflowing && overflowing.error().message == "BIGINT overflow",
++                "filtered BIGINT SUM rejects the earlier overflowing prefix before cancellation");
+     };
+     std::int64_t expected = 0;
+     {
+@@ -4156,6 +4169,97 @@
+                 take(db.query("SELECT id FROM text_write WHERE body IS NOT NULL")).rows.empty(),
+             "rejected TEXT UPDATE preserves the exact earlier private row and published snapshot");
+     success(writer.commit());
++}
++
++/// Verify wide base-and-delta mutations under a cap that excludes whole-row staging.
++void wide_base_mutation_rebuild() {
++    using namespace glifistore;
++    constexpr std::size_t width = 30;
++    constexpr std::int64_t base_rows = 1536;
++    constexpr std::int64_t batch_rows = 32;
++    constexpr auto rows = base_rows + batch_rows;
++    constexpr std::size_t block_limit = 512 * sizeof(Value);
++    static_assert(static_cast<std::size_t>(base_rows) * sizeof(Row) > block_limit);
++
++    std::string pattern = "(?";
++    for (std::size_t column = 1; column < width; ++column) {
++        pattern += ", ?";
++    }
++    pattern += ')';
++    std::string insert = "INSERT INTO wide_rebuild VALUES " + pattern;
++    for (std::int64_t row = 1; row < batch_rows; ++row) {
++        insert += ", " + pattern;
++    }
++    const auto parameters = [](std::int64_t first) {
++        std::vector<Value> values;
++        values.reserve(static_cast<std::size_t>(batch_rows) * width);
++        for (auto row = first; row < first + batch_rows; ++row) {
++            for (std::size_t column = 0; column < width; ++column) {
++                values.emplace_back(row + static_cast<std::int64_t>(column));
++            }
++        }
++        return values;
++    };
++    constexpr auto boundary_rows = "SELECT id, v1, v2 FROM wide_rebuild WHERE id IN (1, ?) ORDER BY id";
++    constexpr auto update = "UPDATE wide_rebuild SET v1 = v2, v2 = v1 WHERE id IN (1, ?)";
++    const auto same_rows = [](std::span<const Row> left, std::span<const Row> right) {
++        return std::ranges::equal(left, right, {}, &Row::values, &Row::values);
++    };
++    for (const bool keyed : {false, true}) {
++        auto db = take(Database::open(":memory:", DatabaseOptions{.max_workers = 1}));
++        std::string schema = keyed ? "CREATE TABLE wide_rebuild (id BIGINT PRIMARY KEY NOT NULL"
++                                   : "CREATE TABLE wide_rebuild (id BIGINT NOT NULL";
++        for (std::size_t column = 1; column < width; ++column) {
++            schema += ", v" + std::to_string(column) + " BIGINT NOT NULL";
++        }
++        take(db.execute(schema + ')'));
++        auto seed = take(db.begin_transaction());
++        for (std::int64_t first = 0; first < base_rows; first += batch_rows) {
++            const auto bound = parameters(first);
++            take(seed.execute(insert, std::span<const Value>{bound}));
++        }
++        success(seed.commit());
++        success(db.consolidate());
++        const auto bound = parameters(base_rows);
++        take(db.execute(insert, std::span<const Value>{bound}));
++
++        constexpr auto last = rows - 1;
++        const std::array<Value, 1> boundary{last};
++        auto pinned = take(db.begin_transaction());
++        auto writer = take(db.begin_transaction());
++        const auto initial = take(pinned.query(boundary_rows, boundary));
++        const auto rejected =
++            writer.execute("UPDATE wide_rebuild SET v1 = 1 / (id - ?) WHERE id >= ?", last, last - 1);
++        require(!rejected && rejected.error().message == "invalid BIGINT division" &&
++                    same_rows(take(writer.query(boundary_rows, boundary)).rows, initial.rows),
++                "failure on a later delta row preserves the base and delta values");
++
++        Result<QueryResult> changed;
++        {
++            const test::AllocationFailure cut(test::AllocationLimits{.maximum_bytes = block_limit});
++            changed = writer.execute(update, last);
++        }
++        require(take(std::move(changed)).affected_rows == 2,
++                "wide UPDATE builds final blocks without a full temporary row vector");
++        auto expected = initial.rows;
++        for (auto& row : expected) {
++            std::swap(row.values[1], row.values[2]);
++        }
++        require(same_rows(take(writer.query(boundary_rows, boundary)).rows, expected) &&
++                    same_rows(take(pinned.query(boundary_rows, boundary)).rows, initial.rows),
++                "wide UPDATE uses original RHS cells across both layouts and keeps the pinned reader");
++        success(writer.commit());
++        success(db.consolidate());
++        {
++            const test::AllocationFailure cut(test::AllocationLimits{.maximum_bytes = block_limit});
++            changed = db.execute("DELETE FROM wide_rebuild WHERE id < 0");
++        }
++        require(take(std::move(changed)).affected_rows == 0 &&
++                    same_rows(take(db.query(boundary_rows, boundary)).rows, expected) &&
++                    take(db.query("SELECT COUNT(*) FROM wide_rebuild")).rows.front().values ==
++                        std::vector<Value>{rows},
++                "no-match DELETE rebuilds the base through final blocks and preserves every row");
++    }
+ }
+ 
+ /// Check the detached and ordinary INSERT paths at the retained TEXT boundary.
+@@ -5092,6 +5196,7 @@
+         bound_select_ranges();
+         text_predicate_comparison_budget();
+         mutation_staging_bounds();
++        wide_base_mutation_rebuild();
+         insert_retained_text_bounds();
+         temporal_overlaps_predicates();
+         temporal_arithmetic_contract();

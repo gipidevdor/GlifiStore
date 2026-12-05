@@ -133,15 +133,14 @@ template <typename T, std::size_t MaxReaders = 128, std::size_t MaxAttempts = 16
      */
     void publish(Prepared&& prepared) noexcept {
         assert(prepared.node_);
-        collect();
         Node* const next = prepared.node_.get();
         [[maybe_unused]] Node* const previous = published_.exchange(next, std::memory_order_seq_cst);
         assert(previous == current_.get());
         auto previous_owner = std::move(current_);
         current_ = std::move(prepared.node_);
         if (previous_owner) {
-            // collect() retained at most one distinct node per hazard slot. This extra slot
-            // accommodates the generation retired by the exchange without allocating.
+            // The preceding publisher boundary retained at most one node per hazard slot.
+            // The spare slot holds this retirement until the single post-exchange collection.
             assert(retired_count_ < retired_.size());
             retired_[retired_count_++] = std::move(previous_owner);
         }

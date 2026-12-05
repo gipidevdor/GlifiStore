@@ -533,6 +533,19 @@ void consolidated_bigint_sum(const Scratch& scratch) {
         require(result.rows.size() == 1 &&
                     result.rows.front().values == std::vector<Value>{expected, Value{}},
                 "consolidated SUM preserves signed, nullable and all-NULL values");
+        const auto grouped =
+            take(reader.query("SELECT edge, SUM(edge), COUNT(*) FROM column_sums WHERE edge <> 0 "
+                              "GROUP BY edge ORDER BY edge"));
+        constexpr std::array keys{std::int64_t{-1}, std::int64_t{1},
+                                  std::numeric_limits<std::int64_t>::max()};
+        require(grouped.rows.size() == keys.size(), "filtered BIGINT grouping keeps each distinct key");
+        for (std::size_t row = 0; row < keys.size(); ++row) {
+            require(grouped.rows[row].values == std::vector<Value>{keys[row], keys[row], std::int64_t{1}},
+                    "filtered BIGINT grouping, SUM and counts agree across layouts");
+        }
+        const auto overflowing = reader.query("SELECT SUM(edge) FROM column_sums WHERE edge <> 0");
+        require(!overflowing && overflowing.error().message == "BIGINT overflow",
+                "filtered BIGINT SUM rejects the earlier overflowing prefix before cancellation");
     };
     std::int64_t expected = 0;
     {
@@ -1622,6 +1635,16 @@ void select_distinct_quantifier() {
                 borrowed.rows.front().values == std::vector<Value>{text, text} &&
                 borrowed.rows.back().values == std::vector<Value>{std::monostate{}, std::monostate{}},
             "borrowed DISTINCT retains independent binary TEXT and NULLs across base and delta");
+
+    take(database.execute("CREATE TABLE distinct_dense (id BIGINT PRIMARY KEY, b BIGINT NOT NULL, "
+                          "c BIGINT NOT NULL)"));
+    take(database.execute("INSERT INTO distinct_dense VALUES (1, 1, 2), (2, 3, 2), (3, 1, 2)"));
+    success(database.consolidate());
+    const auto dense = take(database.query("SELECT DISTINCT b, c FROM distinct_dense ORDER BY b, c"));
+    require(dense.rows.size() == 2 &&
+                dense.rows.front().values == std::vector<Value>{std::int64_t{1}, std::int64_t{2}} &&
+                dense.rows.back().values == std::vector<Value>{std::int64_t{3}, std::int64_t{2}},
+            "borrowed DISTINCT keeps a separate value for each projected compact column");
 }
 
 /// Checks that invalid scope rejects before SELECT execution.
@@ -1822,6 +1845,29 @@ void select_subquery_contract() {
                                              parameters));
     require(parameterized.rows.front().values.front() == Value{std::int64_t{18}},
             "nested query markers follow global source order");
+    constexpr auto sliced = "SELECT (SELECT DISTINCT m.k FROM members m WHERE m.k >= ? ORDER BY k "
+                            "OFFSET ? ROWS FETCH NEXT ? ROWS ONLY) FROM outer_rows";
+    for (const auto offset : {std::int64_t{0}, std::int64_t{1}}) {
+        const std::array<Value, 3> slice{std::int64_t{7}, offset, std::int64_t{1}};
+        const auto result = take(db.query(sliced, slice));
+        require(result.rows.size() == 1 &&
+                    result.rows.front().values ==
+                        std::vector<Value>{offset == 0 ? std::int64_t{7} : std::int64_t{9007199254740993}},
+                "bound subquery ordering and pagination use each call's parameters");
+    }
+    one("SELECT (SELECT k FROM (SELECT k FROM members) AS copies WHERE k > 7) FROM outer_rows",
+        {std::int64_t{9007199254740993}});
+    const auto binding_error =
+        db.query("SELECT CASE WHEN TRUE THEN v ELSE (SELECT missing FROM members WHERE absent IS NULL) END "
+                 "FROM outer_rows");
+    require(!binding_error && binding_error.error().message == "unknown column: missing",
+            "an unvisited inner projection binds before its inner predicate");
+    const auto evaluation_error =
+        db.query("SELECT (SELECT 1 / 0 FROM members WHERE k = 7), 9223372036854775807 + 1 FROM outer_rows");
+    require(!evaluation_error && evaluation_error.error().message == "invalid BIGINT division",
+            "demanded evaluation errors precede the next projection's error");
+    one("SELECT CASE WHEN TRUE THEN v ELSE (SELECT SUM(k) FROM members) END FROM outer_rows",
+        {std::int64_t{1}});
     const auto empty_type = db.query("SELECT (SELECT tag FROM members WHERE FALSE) + 1 FROM outer_rows");
     require(!empty_type, "an empty scalar result retains its TEXT binding domain");
     auto observed = take(db.begin_transaction());
@@ -2360,6 +2406,8 @@ void select_having_groups(const Scratch& scratch) {
         take(database.execute("CREATE TABLE grouped_sales (g BIGINT, amount BIGINT, having BIGINT)"));
         verify_one(database.query("SELECT COUNT(*) FROM grouped_sales HAVING COUNT(*) = 0"), std::int64_t{0},
                    "HAVING sees an empty implicit group");
+        verify_one(database.query("SELECT CASE WHEN TRUE THEN 23 ELSE SUM(amount) END FROM grouped_sales"),
+                   std::int64_t{23}, "an aggregate in an unchosen arm establishes the empty global group");
         require(take(database.query("SELECT COUNT(*) FROM grouped_sales GROUP BY g HAVING COUNT(*) = 0"))
                     .rows.empty(),
                 "empty input creates no explicit groups");
@@ -2836,6 +2884,69 @@ void memory_primary_key_deletes() {
     indirect.rollback();
     require(take(db.query("SELECT label FROM indirect_delete")).rows.size() == 4,
             "rollback retains all indirect key entries and rows");
+}
+
+/// Exercises ordered, gapped and disordered native primary keys through ordinary SQL.
+void packed_bigint_primary_key_mutations() {
+    using namespace glifistore;
+    auto db = take(Database::open(":memory:", DatabaseOptions{.max_workers = 1}));
+    take(db.execute("CREATE TABLE native_keys (score BIGINT NOT NULL, id BIGINT PRIMARY KEY)"));
+    std::string insert = "INSERT INTO native_keys VALUES (?, ?)";
+    std::vector<Value> arguments;
+    std::int64_t sum = 0;
+    for (std::int64_t row = 1; row <= 130; ++row) {
+        if (row != 1) {
+            insert += ", (?, ?)";
+        }
+        arguments.emplace_back(row * 6);
+        arguments.emplace_back(row * 2);
+        sum += row * 6;
+    }
+    take(db.execute(insert, std::span<const Value>{arguments}));
+    auto pinned = take(db.begin_transaction());
+    require(
+        take(db.execute("DELETE FROM native_keys WHERE id = ?", 128)).affected_rows == 1 &&
+            take(db.execute("DELETE FROM native_keys WHERE id = ?", 130)).affected_rows == 1 &&
+            take(db.execute("UPDATE native_keys SET score = score + 1 WHERE id = ?", 132)).affected_rows ==
+                1 &&
+            take(db.execute("INSERT INTO native_keys VALUES (?, ?)", 789, 262)).affected_rows == 1,
+        "packed keys support point mutation and append across logical gaps");
+    const auto window = take(
+        db.query("SELECT id, score FROM native_keys WHERE id >= 126 ORDER BY id FETCH FIRST 3 ROWS ONLY"));
+    require(window.rows.size() == 3 &&
+                window.rows[0].values == std::vector<Value>{std::int64_t{126}, std::int64_t{378}} &&
+                window.rows[1].values == std::vector<Value>{std::int64_t{132}, std::int64_t{397}} &&
+                window.rows[2].values == std::vector<Value>{std::int64_t{134}, std::int64_t{402}},
+            "ordered windows use the survivors' logical ordinals");
+    require(take(db.query("SELECT COUNT(*), SUM(score) FROM native_keys")).rows.front().values ==
+                    std::vector<Value>{std::int64_t{129}, sum - 384 - 390 + 1 + 789} &&
+                take(pinned.query("SELECT score FROM native_keys WHERE id = 128")).rows.front().values ==
+                    std::vector<Value>{std::int64_t{384}},
+            "packed block reductions skip deleted rows and the pinned owner retains them");
+
+    const auto duplicate = db.execute("INSERT INTO native_keys VALUES (1, 129), (1, 132)");
+    require(!duplicate && duplicate.error().code == ErrorCode::constraint &&
+                duplicate.error().message == "duplicate PRIMARY KEY" &&
+                take(db.query("SELECT id FROM native_keys WHERE id = 129")).rows.empty(),
+            "inversion replay rejects a duplicate in the native prefix and rolls back the batch");
+    take(db.execute("INSERT INTO native_keys VALUES (11, 129)"));
+    const auto late_error = db.execute("INSERT INTO native_keys VALUES (1, 132), (1 / 0, 9999)");
+    require(!late_error && late_error.error().message == "invalid BIGINT division",
+            "a later VALUES error still precedes candidate key validation");
+    const auto key_update = db.execute("UPDATE native_keys SET id = 132 WHERE id = 129");
+    require(!key_update && key_update.error().code == ErrorCode::constraint &&
+                take(db.query("SELECT score FROM native_keys WHERE id = 129")).rows.front().values ==
+                    std::vector<Value>{std::int64_t{11}},
+            "a rejected key update preserves the indirect packed lookup");
+
+    success(db.consolidate());
+    const auto cross_segment = db.execute("INSERT INTO native_keys VALUES (22, 129)");
+    require(!cross_segment && cross_segment.error().code == ErrorCode::constraint &&
+                cross_segment.error().message == "duplicate PRIMARY KEY" &&
+                take(db.execute("INSERT INTO native_keys VALUES (33, 131)")).affected_rows == 1 &&
+                take(db.query("SELECT score FROM native_keys WHERE id = 131")).rows.front().values ==
+                    std::vector<Value>{std::int64_t{33}},
+            "a packed delta checks stable keys from the consolidated base");
 }
 
 /// Checks that dense key resolves the final row at both signed bounds and across zero.
@@ -4103,8 +4214,8 @@ void mutation_staging_bounds() {
     using namespace glifistore;
     auto db = take(Database::open(":memory:", DatabaseOptions{.max_workers = 1}));
 
-    constexpr std::size_t wide_columns = 1024;
-    constexpr std::size_t wide_row_limit = 1'000'000 / wide_columns;
+    constexpr std::size_t wide_columns = 10'000;
+    constexpr std::size_t wide_row_limit = 30'000'000 / wide_columns;
     std::string schema = "CREATE TABLE wide_write (id BIGINT PRIMARY KEY";
     for (std::size_t column = 1; column < wide_columns; ++column) {
         schema += ", c" + std::to_string(column) + " BIGINT";
@@ -4140,15 +4251,15 @@ void mutation_staging_bounds() {
     writer = take(db.begin_transaction());
     const std::string payload(1024 * 1024, 'x');
     require(take(writer.execute("UPDATE text_write SET body = ? WHERE id = 0", payload)).affected_rows == 1,
-            "selected 1 MiB replacement fits the catalog allowance");
+            "selected 1 MiB replacement fits the statement staging allowance");
     const auto earlier_error = writer.execute("UPDATE text_write SET body = ?, score = 1 / id", payload);
     require(!earlier_error && earlier_error.error().message == "invalid BIGINT division",
             "assignment evaluation errors retain precedence before TEXT exhaustion");
     const auto rejected_update =
         writer.execute("UPDATE text_write SET body = ?, score = 1 / (65 - id)", payload);
     require(!rejected_update && rejected_update.error().code == ErrorCode::limit &&
-                rejected_update.error().message == "catalog snapshot exceeds 64 MiB limit",
-            "retained TEXT bytes prove an UPDATE will exceed the catalog bound before its last row");
+                rejected_update.error().message == "statement TEXT staging exceeds 64 MiB limit",
+            "retained TEXT bytes exhaust the statement staging bound before the last row");
     const auto changed = take(writer.query("SELECT id, body, score FROM text_write WHERE body IS NOT NULL"));
     require(changed.rows.size() == 1 && take(changed.rows.front().get<std::int64_t>(0)).get() == 0 &&
                 take(changed.rows.front().get<std::string>(1)).get() == payload &&
@@ -4156,6 +4267,97 @@ void mutation_staging_bounds() {
                 take(db.query("SELECT id FROM text_write WHERE body IS NOT NULL")).rows.empty(),
             "rejected TEXT UPDATE preserves the exact earlier private row and published snapshot");
     success(writer.commit());
+}
+
+/// Verify wide base-and-delta mutations under a cap that excludes whole-row staging.
+void wide_base_mutation_rebuild() {
+    using namespace glifistore;
+    constexpr std::size_t width = 30;
+    constexpr std::int64_t base_rows = 1536;
+    constexpr std::int64_t batch_rows = 32;
+    constexpr auto rows = base_rows + batch_rows;
+    constexpr std::size_t block_limit = 512 * sizeof(Value);
+    static_assert(static_cast<std::size_t>(base_rows) * sizeof(Row) > block_limit);
+
+    std::string pattern = "(?";
+    for (std::size_t column = 1; column < width; ++column) {
+        pattern += ", ?";
+    }
+    pattern += ')';
+    std::string insert = "INSERT INTO wide_rebuild VALUES " + pattern;
+    for (std::int64_t row = 1; row < batch_rows; ++row) {
+        insert += ", " + pattern;
+    }
+    const auto parameters = [](std::int64_t first) {
+        std::vector<Value> values;
+        values.reserve(static_cast<std::size_t>(batch_rows) * width);
+        for (auto row = first; row < first + batch_rows; ++row) {
+            for (std::size_t column = 0; column < width; ++column) {
+                values.emplace_back(row + static_cast<std::int64_t>(column));
+            }
+        }
+        return values;
+    };
+    constexpr auto boundary_rows = "SELECT id, v1, v2 FROM wide_rebuild WHERE id IN (1, ?) ORDER BY id";
+    constexpr auto update = "UPDATE wide_rebuild SET v1 = v2, v2 = v1 WHERE id IN (1, ?)";
+    const auto same_rows = [](std::span<const Row> left, std::span<const Row> right) {
+        return std::ranges::equal(left, right, {}, &Row::values, &Row::values);
+    };
+    for (const bool keyed : {false, true}) {
+        auto db = take(Database::open(":memory:", DatabaseOptions{.max_workers = 1}));
+        std::string schema = keyed ? "CREATE TABLE wide_rebuild (id BIGINT PRIMARY KEY NOT NULL"
+                                   : "CREATE TABLE wide_rebuild (id BIGINT NOT NULL";
+        for (std::size_t column = 1; column < width; ++column) {
+            schema += ", v" + std::to_string(column) + " BIGINT NOT NULL";
+        }
+        take(db.execute(schema + ')'));
+        auto seed = take(db.begin_transaction());
+        for (std::int64_t first = 0; first < base_rows; first += batch_rows) {
+            const auto bound = parameters(first);
+            take(seed.execute(insert, std::span<const Value>{bound}));
+        }
+        success(seed.commit());
+        success(db.consolidate());
+        const auto bound = parameters(base_rows);
+        take(db.execute(insert, std::span<const Value>{bound}));
+
+        constexpr auto last = rows - 1;
+        const std::array<Value, 1> boundary{last};
+        auto pinned = take(db.begin_transaction());
+        auto writer = take(db.begin_transaction());
+        const auto initial = take(pinned.query(boundary_rows, boundary));
+        const auto rejected =
+            writer.execute("UPDATE wide_rebuild SET v1 = 1 / (id - ?) WHERE id >= ?", last, last - 1);
+        require(!rejected && rejected.error().message == "invalid BIGINT division" &&
+                    same_rows(take(writer.query(boundary_rows, boundary)).rows, initial.rows),
+                "failure on a later delta row preserves the base and delta values");
+
+        Result<QueryResult> changed;
+        {
+            const test::AllocationFailure cut(test::AllocationLimits{.maximum_bytes = block_limit});
+            changed = writer.execute(update, last);
+        }
+        require(take(std::move(changed)).affected_rows == 2,
+                "wide UPDATE builds final blocks without a full temporary row vector");
+        auto expected = initial.rows;
+        for (auto& row : expected) {
+            std::swap(row.values[1], row.values[2]);
+        }
+        require(same_rows(take(writer.query(boundary_rows, boundary)).rows, expected) &&
+                    same_rows(take(pinned.query(boundary_rows, boundary)).rows, initial.rows),
+                "wide UPDATE uses original RHS cells across both layouts and keeps the pinned reader");
+        success(writer.commit());
+        success(db.consolidate());
+        {
+            const test::AllocationFailure cut(test::AllocationLimits{.maximum_bytes = block_limit});
+            changed = db.execute("DELETE FROM wide_rebuild WHERE id < 0");
+        }
+        require(take(std::move(changed)).affected_rows == 0 &&
+                    same_rows(take(db.query(boundary_rows, boundary)).rows, expected) &&
+                    take(db.query("SELECT COUNT(*) FROM wide_rebuild")).rows.front().values ==
+                        std::vector<Value>{rows},
+                "no-match DELETE rebuilds the base through final blocks and preserves every row");
+    }
 }
 
 /// Check the detached and ordinary INSERT paths at the retained TEXT boundary.
@@ -4196,7 +4398,7 @@ void insert_retained_text_bounds() {
     for (const auto& prefix : {staged, insert_prefix("fallback_text")}) {
         const auto rejected = writer.execute(prefix + "(66, ?, 0), (67, NULL, 1 / 0)", bound);
         require(!rejected && rejected.error().code == ErrorCode::limit &&
-                    rejected.error().message == "catalog snapshot exceeds 64 MiB limit",
+                    rejected.error().message == "statement TEXT staging exceeds 64 MiB limit",
                 "INSERT rejects the first impossible complete row before evaluating later rows");
     }
 
@@ -5011,14 +5213,38 @@ void select_join_limits() {
     const auto clean = take(transaction.query("SELECT k FROM join_input WHERE k=316"));
     require(clean.rows.size() == 1 && take(clean.rows[0].get<std::int64_t>(0)).get() == 316,
             "join rejection preserves the live transaction");
-    std::string sources = "SELECT a0.k FROM join_input a0";
-    for (std::size_t source = 1; source <= 16; ++source) {
-        sources += " CROSS JOIN join_input a" + std::to_string(source);
+    take(transaction.execute("CREATE TABLE join_singleton (k BIGINT NOT NULL)"));
+    take(transaction.execute("INSERT INTO join_singleton VALUES (7)"));
+    std::string sources = "SELECT a0.k, a63.k FROM join_singleton a0";
+    for (std::size_t source = 1; source < 64; ++source) {
+        sources += " CROSS JOIN join_singleton a" + std::to_string(source);
     }
-    const auto excess = transaction.query(sources);
+    const auto boundary = take(transaction.query(sources));
+    require(boundary.rows.size() == 1 &&
+                boundary.rows.front().values == std::vector<Value>{std::int64_t{7}, std::int64_t{7}},
+            "admit 64 independently qualified sources of the same table");
+    const auto excess = transaction.query(sources + " CROSS JOIN missing_join_source a64");
     require(!excess && excess.error().code == ErrorCode::limit &&
-                excess.error().message == "JOIN exceeds 16 sources",
+                excess.error().message == "JOIN exceeds 64 sources",
             "reject excess source before binding or materializing");
+
+    std::string nested;
+    for (std::size_t block = 0; block != 5; ++block) {
+        std::string qualified = "SELECT a0.k AS k FROM " + std::string(16, '(') + "join_singleton a0";
+        for (std::size_t source = 1; source < 63; ++source) {
+            qualified += " JOIN join_singleton a" + std::to_string(source);
+        }
+        qualified += nested.empty() ? " JOIN join_singleton a63" : " JOIN (" + nested + ") a63";
+        for (std::size_t right = 63; right > 0; --right) {
+            qualified += " ON a" + std::to_string(right - 1) + ".k=a" + std::to_string(right) + ".k";
+        }
+        qualified += std::string(16, ')');
+        nested = std::move(qualified);
+    }
+    const auto nested_result = take(transaction.query(nested));
+    require(nested_result.rows.size() == 1 &&
+                nested_result.rows.front().values == std::vector<Value>{std::int64_t{7}},
+            "admit 64 qualified sources and 16 table parentheses at each allowed SELECT depth");
 }
 
 } // namespace
@@ -5069,6 +5295,7 @@ int main() {
         borrowed_expression_operands();
         memory_primary_key_updates();
         memory_primary_key_deletes();
+        packed_bigint_primary_key_mutations();
         dense_memory_primary_keys();
         memory_primary_key_reads();
         memory_point_extent_rebase();
@@ -5092,6 +5319,7 @@ int main() {
         bound_select_ranges();
         text_predicate_comparison_budget();
         mutation_staging_bounds();
+        wide_base_mutation_rebuild();
         insert_retained_text_bounds();
         temporal_overlaps_predicates();
         temporal_arithmetic_contract();

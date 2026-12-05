@@ -42,13 +42,16 @@ defaults to 32,768 total rows and preserves the whole-column admission guard.
   implies `R >= 1` and validated schemas imply `C >= 1`.
 - Source catalog objects, column bases and delta rows remain immutable for
   every worker borrow. Candidate destinations are private. Split-column jobs
-  modify distinct preexisting `Value` elements of each destination vector and
-  the private summary in each job record. Dispatch cannot resize a shared
-  vector. Whole-column jobs own and size their individual output vectors.
+  modify distinct preexisting elements of each destination vector and the
+  private summary in each job record. The schema selects ordinary `Value`
+  or [dense BIGINT storage](consolidated-bigint-columns.md) before dispatch.
+  Dispatch cannot resize a shared vector. Whole-column jobs own and size
+  their individual output vectors.
 - Each job accounts for one or more distinct logical cells. Existing catalog
-  validation bounds all jobs by one million cells. Split outputs use the same
-  number of `Value` elements as whole-column outputs. A split batch has fewer
-  than 32 jobs since `C < W <= 16` and `C * ceil(W / C) <= W + C - 1`.
+  validation bounds all jobs by the admitted catalog cell limit. Split outputs
+  use the same storage and count of elements as whole-column outputs. A split
+  batch has fewer than 32 jobs since `C < W <= 16` and
+  `C * ceil(W / C) <= W + C - 1`.
 - Logical ordinal `i` maps to base row `i` if present there, then to delta row
   `i - base_rows`. This mapping is independent of scheduler and completion
   order. Whole-column and split jobs use the same synchronous traversal of

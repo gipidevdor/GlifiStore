@@ -351,15 +351,15 @@ Source inputs must remain alive and unmodified during the call.
 | Mode and transition | Guard, action and outcome |
 | --- | --- |
 | Encode `admit -> header` | Reject more than 128 tables with `limit`; emit `GSCAT001`, generation and table count into private bytes. |
-| Encode `schema -> base -> delta` | Validate nonempty/unique column names, supported type/storage tags, column widths, nullability/primary-key schema, row/segment dimensions and values. Enforce at most 10,000 columns/table, 100,000 base-plus-delta rows/table and 1,000,000 cells/catalog; validate primary-key uniqueness across both stores. Process every table before finish. |
-| Encode rejection | Schema/dimension/value/key failures return `corruption`; writer text above 1 MiB or output above 64 MiB returns `limit`. Discard private output; the input catalog is unchanged. |
-| Decode `admit -> header` | Reject payload above 64 MiB, truncation or wrong magic with `corruption`; read generation and bounded table count using explicit little-endian fields. |
+| Encode `schema -> base -> delta` | Validate nonempty/unique column names, supported type/storage tags, column widths, nullability/primary-key schema, row/segment dimensions and values. Enforce at most 10,000 columns/table, 1,000,000 base-plus-delta rows/table and 30,000,000 cells/catalog. Validate primary-key uniqueness across both stores. Process every table before finish. |
+| Encode rejection | Invalid schema, dimensions, values or keys return `corruption`. Aggregate cell exhaustion, writer text above 1 MiB or output above 320 MiB returns `limit`. Discard private output. The input catalog is unchanged. |
+| Decode `admit -> header` | Reject payload above 320 MiB, truncation or wrong magic with `corruption`. Read generation and bounded table count using explicit little-endian fields. |
 | Decode `schema -> base -> delta` | Check field availability before consumption, nonempty names, schema/flags/tags and the same row/cell/value/key predicates. Decode strings and rows into owned storage; create an immutable base owner only for a nonzero base-row count. |
 | Decode `finish -> accepted` | Require unique table names and no trailing bytes; return the privately constructed owning catalog. Rejected payloads return `corruption` and expose no partial candidate; borrowed input bytes are unchanged. |
 | Exceptional exit | Transfer a `CodecFailure` diagnostic into the result. Translate `std::bad_alloc` at the operation boundary without constructing a message. The private output or candidate is discarded and no partial result is returned. |
 
 **FE-CODEC-1.** Cursor advancement follows a remaining-byte check. Output growth
-uses the 64 MiB admission bound; cell accounting checks division bounds before
+uses the 320 MiB admission bound. Cell accounting checks division bounds before
 multiplication. These are representation bounds, not a total allocator/RSS budget.
 **FE-CODEC-2.** Non-NULL values match the exact stored schema type; DOUBLE values
 must be finite, BOOLEAN bytes must be 0/1, text respects its declared byte limit,

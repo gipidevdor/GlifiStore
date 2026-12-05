@@ -54,3 +54,31 @@ planner performs no durable write or retries.
 Verify old and successor exact data through the file authority, untouched
 siblings among branches and within a leaf, stale descriptors, bad extents,
 corrupt inherited fences, checked reader failures and schema-backed names.
+
+## One primary-key insertion [I]
+
+The writer prepares one row, a successor row-directory root and a successor
+primary-index root using its own schema and stable-ID proofs. It borrows the
+same immutable base reader for each plan. The supplied roots are distinct fresh
+tail references from that writer's successor generation. The writer reserves
+the descriptor and name path after them.
+
+| State and guard | Action and result |
+| --- | --- |
+| Input | Check row identity, base name binding, the two distinct successor roots and all descriptor/path destinations. Reject invalid placement before any read. |
+| Descending | Reuse the checked name-path traversal and exact destination count. Require the current descriptor reference to equal the expected binding. |
+| Witnessed | Derive the only valid next RowId from the decoded descriptor. Exhaustion returns `limit`, and a different proposed RowId returns `conflict`. An empty table is admitted. |
+| Prepared | Encode one successor descriptor that retains the schema and placement intent, advances the revision and RowId high water, and points to the new directory and primary index together. Copy the checked name path and return the images privately. |
+| Rejected | Release all temporary images. The base catalog and its children remain unchanged. Preserve checked read and corruption errors. An allocation failure returns `limit` without allocating a diagnostic. |
+
+The writer proves the prepared directory and primary roots correspond to the
+same keyed row and retained schema. The descriptor preserves the segment root.
+Only the existing File commit may publish these images together with the row,
+index and root-set images. Required name-path reads, retained space, and image
+count have the same bounds as row replacement. Each operation has one attempt
+and no background work. The existing base and recovery horizons govern reuse
+of displaced pages.
+
+Verify a keyed append through one File commit, exact lookup through the old
+and successor roots after reopen, the new high-water mark, stale and skipped
+RowIds, aliased roots and pre-read placement rejection.

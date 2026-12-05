@@ -125,6 +125,32 @@ precedence. Compare native process peak RSS and reopen time against the owning
 set on the same persistent fixtures. Allocation exhaustion and formal C++
 lifetime refinement remain open.
 
+## Packed keyed delta cells
+
+An all-nonnullable BIGINT schema can keep its checked delta keys in native
+integer slots with the other cells. The BIGINT membership state borrows
+`int64_t` cells directly from the checked base or delta owner. A boxed BIGINT
+keys its contained integer, and a packed BIGINT keys its native slot. The
+same ordered-prefix and inversion state applies across both storage modes.
+The ordered path needs constant scratch. The disordered path borrows one
+integer per admitted key and keeps the existing bounded probe and tree fallback.
+
+| State and event | Guard, transition and outcome |
+| --- | --- |
+| Decode a packed block | Decode only the valid tagged prefix into private native slots. Before processing the first rejected tag through the ordinary reader, check keys in that prefix in encounter order. Short or truncated input uses the ordinary per-cell checks for cells outside the valid prefix. |
+| Encode an admitted packed block | If the full block fits the remaining output budget, visit its keys in encounter order and emit the same canonical BIGINT tags and bytes in a single block. Otherwise validate and emit per cell so that the first checked byte-bound or key error keeps its original order. |
+| Count an admitted packed block | Charge its exact canonical size once when it fits. If it crosses the bound, use the same per-cell checks to preserve the first error. |
+| Inversion | Reconstruct membership using only the admitted base and logical delta key prefix. Packed storage and blocked decoding lend no reference to a reserved or deleted slot. |
+| Finish | Authorize fixed-width and ordered-memory witnesses under their existing conditions. Discard borrowed membership before destroying or moving its owners. |
+
+Packing changes neither the canonical field order nor the number of fields.
+No typed key reference outlives codec admission. A scan of a full valid block
+visits each input and output cell once and adds one key comparison per row in
+the ordered route. `O(rows log(rows + 1))` membership work and `O(rows)`
+bounded scratch cover a disordered sequence. Verification exercises both key
+ordinals, signed endpoints, base-to-delta inversion, a duplicate competing
+with an invalid subsequent tag and the exact encoded byte image.
+
 ## Ordered validation for other scalar keys
 
 The ordered mode also admits finite DOUBLE, TEXT, BOOLEAN, DATE, decimal,
@@ -191,8 +217,8 @@ length plus one byte, bounded by the admitted cell limit. Ordered validation
 remains linear in keys and text bytes with no membership allocation.
 
 Each probe slot contains a borrowed pointer and one native hash. Capacity is
-at most the next power of two at twice the admitted 100,000 rows. Growth
-holds the old and new arrays together for at most 393,216 slots. A promotion
+at most the next power of two at twice the admitted 1,000,000 rows. Growth
+holds the old and new arrays together for at most 3,145,728 slots. A promotion
 holds at most one probe array and one node per admitted key. Partially built
 replacement storage is discarded before creating tree nodes. There are no
 copied TEXT buffers or persisted hash values. An allocation failure destroys

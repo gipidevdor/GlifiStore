@@ -11,6 +11,12 @@
 
 namespace glifistore::detail {
 
+class DeltaRows;
+
+/// Borrow the generic row or box one native row into scratch until the next scratch reuse.
+[[nodiscard]] std::span<const Value> borrow_catalog_row(const DeltaRows& rows, std::size_t ordinal,
+                                                        std::vector<Value>& scratch);
+
 inline constexpr std::size_t kMaxEncodedRowRecordBytes = 32 * 1024;
 
 /// Encode one positional row as the catalog's canonical delta cells, bounded by max_bytes.

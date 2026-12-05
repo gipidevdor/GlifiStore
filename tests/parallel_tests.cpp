@@ -4,6 +4,7 @@
 #include "allocation_failure.hpp"
 #include "glifistore/concurrency/parallel_executor.hpp"
 #include "glifistore/database.hpp"
+#include "glifistore/storage/snapshot_file.hpp"
 #include "scratch_directory.hpp"
 
 #include <algorithm>
@@ -494,6 +495,50 @@ void consolidation_allocation_cuts() {
     }
 }
 
+/// A durable consolidation uses an exact output allocation and preserves row ownership.
+void durable_consolidation_exact_extent() {
+    using glifistore::Database;
+    using glifistore::storage::SnapshotFile;
+    const glifistore::DatabaseOptions options{.max_workers = 1};
+    const glifistore::test::ScratchDirectory scratch;
+    const auto path = scratch.path() / "consolidation-extent.gsdb";
+    constexpr std::string_view select = "SELECT id, label FROM samples ORDER BY id";
+    {
+        const auto database = take(Database::open(path, options));
+        take(database.execute("CREATE TABLE samples (id BIGINT PRIMARY KEY, label TEXT) STORAGE HYBRID"));
+        take(database.execute("INSERT INTO samples VALUES (1, NULL), (2, 'base row')"));
+        success(database.consolidate());
+        auto delta = take(database.begin_transaction());
+        const std::string label(2048, 'x');
+        for (std::int64_t id = 3; id <= 51; ++id) {
+            take(delta.execute("INSERT INTO samples VALUES (?, ?)", id,
+                               std::string_view{label}.substr(static_cast<std::size_t>(id % 3))));
+        }
+        success(delta.commit());
+    }
+    const auto before = take(take(SnapshotFile::open(path))->layout());
+    require(before.payload_bytes > 64 * 1024, "fixture admits the direct indexed encoder");
+    glifistore::QueryResult expected;
+    {
+        const auto database = take(Database::open(path, options));
+        auto pinned = take(database.begin_transaction());
+        expected = take(pinned.query(select));
+        const auto consolidated = [&] {
+            const glifistore::test::AllocationFailure bounded{
+                glifistore::test::AllocationLimits{.maximum_bytes = before.payload_bytes}};
+            return database.consolidate();
+        }();
+        require(consolidated.has_value(), "consolidation fits one exact-size encoded allocation");
+        require_same_rows(expected, take(database.query(select)));
+        require_same_rows(expected, take(pinned.query(select)));
+    }
+    const auto after = take(take(SnapshotFile::open(path))->layout());
+    require(after.generation == before.generation + 1 && after.payload_bytes == before.payload_bytes,
+            "consolidation advances the generation and preserves the exact payload extent");
+    const auto reopened = take(Database::open(path, options));
+    require_same_rows(expected, take(reopened.query(select)));
+}
+
 /// Checks that catalog-wide consolidation admits success or a losing generation conflict.
 void catalog_wide_consolidation() {
     using glifistore::Database;
@@ -783,6 +828,7 @@ int main() {
         exceptions_quiesce_and_executor_reuses();
         checked_executor_diagnostics();
         consolidation_allocation_cuts();
+        durable_consolidation_exact_extent();
         catalog_wide_consolidation();
         row_range_consolidation();
         default_range_consolidation();

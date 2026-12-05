@@ -20,11 +20,11 @@
 
 namespace glifistore::detail {
 
-// Admitted keys are validated, non-null values with stable owners. Variant order
-// and equality agree on this domain, including the alternative index.
-template <typename Hash = std::hash<Value>>
-    requires std::default_initializable<Hash> && std::invocable<Hash, const Value&> &&
-             std::same_as<std::invoke_result_t<Hash, const Value&>, std::size_t>
+// Admitted keys have stable owners and consistent hash, order and equality.
+template <typename Hash = std::hash<Value>, typename Key = Value>
+    requires std::totally_ordered<Key> && std::default_initializable<Hash> &&
+             std::invocable<Hash, const Key&> &&
+             std::same_as<std::invoke_result_t<Hash, const Key&>, std::size_t>
 class BoundedBorrowedKeys {
   public:
     // Called once, at the inversion, with the admitted prefix and current key.
@@ -35,7 +35,7 @@ class BoundedBorrowedKeys {
     }
 
     /// Uses bounded hash probes and promotes to ordered lookup when probes fail.
-    [[nodiscard]] bool insert(const Value& key) {
+    [[nodiscard]] bool insert(const Key& key) {
         if (slots_.empty()) {
             return tree_.insert(key).second;
         }
@@ -56,11 +56,11 @@ class BoundedBorrowedKeys {
 
   private:
     struct Slot {
-        const Value* key = nullptr;
+        const Key* key = nullptr;
         std::size_t hash = 0;
     };
 
-    using BorrowedKey = std::reference_wrapper<const Value>;
+    using BorrowedKey = std::reference_wrapper<const Key>;
 
     struct KeyLess {
         /// Compares stable borrowed key values for the ordered fallback.

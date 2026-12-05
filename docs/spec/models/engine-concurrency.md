@@ -345,7 +345,7 @@ creates `Owning` without changing `P`.
 | `prepare(value)` | Node allocation throws `bad_alloc` | `err(limit)` with an empty diagnostic |
 | Move prepared token | Valid live tokens | Transfer node owner; source becomes `Empty` |
 | Destroy prepared token | Any token state | Release an unpublished node if owned |
-| `publish(token)` | Nonempty token and exclusive publisher ownership | Collect, exchange `P`, transfer node ownership to `O`, retire previous owner, collect; consume token; become/remain `Published` |
+| `publish(token)` | Nonempty token and exclusive publisher ownership | Exchange `P`, transfer node ownership to `O`, retire previous owner, collect once; consume token; become/remain `Published` |
 | `current_for_writer` / retirement inspection | Publisher serialization held | Borrow current shared owner / inspect count; no ownership transfer |
 | Destroy publication | All its operations quiescent | Release nodes; independently retained shared values can remain alive |
 
@@ -353,13 +353,16 @@ Publishing an empty token or overlapping publishers is a precondition violation,
 not an `err` transition. Debug assertions are not a runtime error-handling API.
 At public publisher-operation boundaries, `O` owns `P`, and at most `R` retired
 nodes remain; the internal retirement array has `R + 1` positions to accommodate
-the new retirement before collection. The `P` exchange temporarily precedes the
-owning-pointer transfer, while the prepared token still keeps the new node alive.
-Collection over empty `Ret` is a no-op. The serialized publisher can skip reading
-hazards in that case because there is no candidate to reclaim. A nonempty set
-still requires the same sequentially consistent scan, including after every
-exchange that retires a previous node. Verification exercises empty collection
-before exchange and protected retired nodes during successive publications.
+the new retirement before collection. Initially there are zero retirees.
+Each finished scan retains at most one distinct node per observed non-null
+hazard slot, so the preceding publisher boundary always leaves room for
+another retirement. The `P` exchange temporarily precedes the owning-pointer
+transfer, while the prepared token still keeps the new node alive. Collect
+after the exchange only, and skip reading hazards when `Ret` is empty.
+Reader admission, validating load, release ordering and bounded protection
+are unchanged. Reclamation uses the serialized publisher thread after the
+new pointer is visible. Verify startup, saturated retirement across successive
+exchanges, selective hazard release and a validated reader's owning copy.
 
 For a nonempty retirement set, the publisher can compact the same observations
 into an initialized prefix containing only non-null hazard pointers. A retired
@@ -386,9 +389,9 @@ chooses the existing linear membership test when either `P` or `R` is below 64,
 with at most `63 * max(P, R)` comparisons. Otherwise the sort and lookup bound is
 `O(H + P log P + R log P)`, including the slot scan. The dense route
 uses the existing `H`-position scratch array and the native heap-free
-in-place sort. Neither route changes the order or number of sequentially
-consistent observations, reclamation phases, retirement capacity, or
-snapshot outcomes. Verify both sides of the crossover, sparse and
+in-place sort. Both routes use one scan of sequentially consistent hazard
+loads and preserve retirement capacity and snapshot outcomes. Verify both
+sides of the crossover, sparse and
 saturated controls, duplicate hazards and selective release.
 
 An acquisition has transient control states
@@ -633,8 +636,10 @@ Creation starts in `Empty`. Transient private layout states are `Materializing`,
 | Consolidate eligible non-ROW table | Build a new private column segment from existing base rows followed by delta rows, then install it and clear delta |
 
 Catalog acceptance requires the checked schema/codec/execution invariants, including
-at most 128 tables, 10,000 columns per table, 100,000 rows per table, 1,000,000 cells
-across the catalog, 1 MiB text bounds and 64 MiB encoded snapshot bounds. Every
+at most 128 tables, 10,000 columns per table, 1,000,000 rows per table, 30,000,000
+cells across the catalog, 1 MiB text bounds and 320 MiB encoded snapshot bounds.
+The [capacity model](default-v2-capacity.md) defines separate query and statement
+limits. Every
 base column has its segment row count; delta rows match schema width; primary keys
 are non-null and unique over base plus delta. Persisted/validated real values must
 be finite. These are acceptance conditions, not assumptions about arbitrary

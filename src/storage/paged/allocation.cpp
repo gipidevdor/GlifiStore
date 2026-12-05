@@ -3,7 +3,7 @@
 
 #include "storage/paged/allocation.hpp"
 
-#include "glifistore/core/codec.hpp"
+#include "storage/paged/wire_fields.hpp"
 
 #include <algorithm>
 #include <limits>
@@ -19,17 +19,8 @@ constexpr std::size_t kMaxRanges = (kPagePayloadBytes - kLeafHeader) / kRangeWid
 constexpr std::size_t kMaxRetired = (kPagePayloadBytes - kLeafHeader) / kRetiredWidth;
 constexpr std::uint16_t kLeafVersion = 1;
 
-/// Decode a little-endian allocation field from an admitted offset.
-template <core::UnsignedInteger T>
-[[nodiscard]] T load(std::span<const std::byte> bytes, std::size_t offset) noexcept {
-    return core::read_le<T>(std::span<const std::byte, sizeof(T)>{bytes.data() + offset, sizeof(T)});
-}
-
-/// Write a fixed-width field into a checked ledger slot.
-template <core::UnsignedInteger T>
-void store(std::span<std::byte> bytes, std::size_t offset, T value) noexcept {
-    core::write_le<T>(std::span<std::byte, sizeof(T)>{bytes.data() + offset, sizeof(T)}, value);
-}
+using wire_fields::get;
+using wire_fields::put;
 
 /// Check a reference against the owner's high-water mark, generation and identity.
 [[nodiscard]] bool in_scope(const Anchor& anchor, PageRef ref) noexcept {
@@ -66,8 +57,8 @@ void store(std::span<std::byte> bytes, std::size_t offset, T value) noexcept {
 
 /// Write the version and entry count into the canonical ledger prefix.
 void write_leaf_header(std::span<std::byte> body, std::size_t entries) noexcept {
-    store(body, 0, kLeafVersion);
-    store(body, 4, static_cast<std::uint16_t>(entries));
+    put(body, 0, kLeafVersion);
+    put(body, 4, static_cast<std::uint16_t>(entries));
 }
 
 /// Decode a ledger page and bound its slot count against the exact payload.
@@ -83,9 +74,9 @@ void write_leaf_header(std::span<std::byte> body, std::size_t entries) noexcept 
         return std::unexpected(Error{ErrorCode::corruption, "paged allocation leaf binding mismatch"});
     }
     const auto body = image.subspan(kPageHeaderBytes, header->payload_size);
-    const auto count = load<std::uint16_t>(body, 4);
-    if (load<std::uint16_t>(body, 0) != kLeafVersion || load<std::uint16_t>(body, 2) != 0 ||
-        load<std::uint16_t>(body, 6) != 0 || count == 0 || count > max_entries ||
+    const auto count = get<std::uint16_t>(body, 4);
+    if (get<std::uint16_t>(body, 0) != kLeafVersion || get<std::uint16_t>(body, 2) != 0 ||
+        get<std::uint16_t>(body, 6) != 0 || count == 0 || count > max_entries ||
         body.size() != kLeafHeader + count * width) {
         return std::unexpected(Error{ErrorCode::corruption, "invalid paged allocation leaf body"});
     }
@@ -177,8 +168,8 @@ void merge_range(std::vector<ReusableRange>& result, ReusableRange range) {
     write_leaf_header(body, ranges.size());
     std::size_t offset = kLeafHeader;
     for (const auto& range : ranges) {
-        store(body, offset, range.first);
-        store(body, offset + 8, range.last);
+        put(body, offset, range.first);
+        put(body, offset + 8, range.last);
         offset += kRangeWidth;
     }
     return encode_page(PageKind::reusable, ref, anchor.identity, std::span(body).first(offset));
@@ -194,7 +185,7 @@ void merge_range(std::vector<ReusableRange>& result, ReusableRange range) {
     std::vector<ReusableRange> ranges;
     ranges.reserve(records->size() / kRangeWidth);
     for (std::size_t offset = 0; offset < records->size(); offset += kRangeWidth) {
-        ranges.push_back({load<std::uint64_t>(*records, offset), load<std::uint64_t>(*records, offset + 8)});
+        ranges.push_back({get<std::uint64_t>(*records, offset), get<std::uint64_t>(*records, offset + 8)});
     }
     if (!valid_ranges(ranges, anchor.high_water) || contains(ranges, ref.id)) {
         return std::unexpected(Error{ErrorCode::corruption, "invalid paged reusable ranges"});
@@ -219,9 +210,9 @@ void merge_range(std::vector<ReusableRange>& result, ReusableRange range) {
     write_leaf_header(body, entries.size());
     std::size_t offset = kLeafHeader;
     for (const auto& entry : entries) {
-        store(body, offset, entry.ref.id);
-        store(body, offset + 8, entry.ref.birth);
-        store(body, offset + 16, entry.retired);
+        put(body, offset, entry.ref.id);
+        put(body, offset + 8, entry.ref.birth);
+        put(body, offset + 16, entry.retired);
         offset += kRetiredWidth;
     }
     return encode_page(PageKind::retirement, ref, anchor.identity, std::span(body).first(offset));
@@ -237,8 +228,8 @@ void merge_range(std::vector<ReusableRange>& result, ReusableRange range) {
     std::vector<RetiredPage> entries;
     entries.reserve(records->size() / kRetiredWidth);
     for (std::size_t offset = 0; offset < records->size(); offset += kRetiredWidth) {
-        entries.push_back({{load<std::uint64_t>(*records, offset), load<std::uint64_t>(*records, offset + 8)},
-                           load<std::uint64_t>(*records, offset + 16)});
+        entries.push_back({{get<std::uint64_t>(*records, offset), get<std::uint64_t>(*records, offset + 8)},
+                           get<std::uint64_t>(*records, offset + 16)});
     }
     if (!valid_retirement(entries, anchor.high_water, ref)) {
         return std::unexpected(Error{ErrorCode::corruption, "invalid paged retirement entries"});

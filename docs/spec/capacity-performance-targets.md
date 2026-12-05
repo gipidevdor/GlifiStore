@@ -21,6 +21,7 @@ must not be interchanged: `1 MiB=1048576` bytes,
 | Resource | External reference profile | GlifiStore target and interpretation |
 | --- | --- | --- |
 | Columns | Default 2000; configurable ceiling 32767 | First milestone 10000 = 5x default. Full ceiling parity still requires at least 32767. |
+| Sources per join | 64 | Admit 64 sources per SELECT block under the [join resource model](models/relational-joins.md#resource-bounds-and-refinement). |
 | String/BLOB and encoded row bytes | Default 1000000000; string/BLOB ceiling 2147483645 | At least the reference ceiling; 5000000000-byte practical stretch profile requires wider lengths and overflow storage. BLOB support is separate work. |
 | SQL text bytes | Default 1000000000 | Minimum 1000000000; stretch 5000000000 with bounded streaming parsing/admission. |
 | Host parameter numbers | Current default 32766 | At least this profile; stretch 163830, with independently bounded allocation and expression representation. |
@@ -37,6 +38,12 @@ approximately 1.407 PB. These are representation/design targets, not allocations
 to perform in routine tests or a statement that the local filesystem supports
 such files. The filesystem, device and configured quota remain independent bounds.
 
+The [current V2 SQL envelope](models/default-v2-capacity.md) admits 1,000,000
+stored rows per table, 30,000,000 stored cells per catalog and a 320 MiB
+encoded catalog. Query execution has separate work and materialization bounds.
+The [single-file native witness](../../engineering/evidence/native-default-v2-capacity-local-2026-12-05/README.md)
+exercises a table at both row and cell bounds.
+
 A release may describe a narrower tested envelope precisely. An unqualified
 capacity-parity claim requires reviewing both the default profile and
 applicable configurable ceilings, not selecting only the easier reference.
@@ -46,6 +53,9 @@ bounded open and streaming redo. The [integration gates](../roadmap.md#final-int
 require independent evidence for the declared logical, host and measured limits.
 
 ## Capacity acceptance
+
+The reference capacity floor must be attained on ordinary database opens and
+SQL calls using the standard defaults.
 
 Capacity acceptance requires all of the following for the declared envelope:
 
@@ -103,7 +113,7 @@ and reading them back does not qualify equivalent physical power-loss behavior.
 
 1. Establish an executable reference comparison and reviewed limit matrix. Remove
    independently addressable small ceilings with boundary evidence; the first
-   column milestone is 10000, subject to the unchanged aggregate resource limits.
+   column milestone is 10000, subject to the current aggregate resource limits.
 2. Replace full-catalog resident snapshots/serialization as the capacity boundary
    with transactional paged records, lazy catalog access, overflow values and a
    bounded integrated buffer manager. Preserve one catalog and commit authority.

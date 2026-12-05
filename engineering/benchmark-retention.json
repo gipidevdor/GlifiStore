@@ -4,28 +4,26 @@
   "ordering": "Newest accepted campaign publication first; directory modification times are not authoritative",
   "campaigns": [
     {
-      "evidence_id": "GFS-EVID-NATIVE-REFERENCE-SCALE-20261205",
-      "directory": "engineering/evidence/native-reference-scale-local-2026-12-05",
+      "evidence_id": "GFS-EVID-NATIVE-PASS-REUSE-20261205",
+      "directory": "engineering/evidence/native-pass-reuse-local-2026-12-05",
       "accepted_source_manifest": "SOURCE_SHA256SUMS",
       "results": [
-        "raw.jsonl",
-        "summary.csv",
-        "rapporto.html",
-        "risultati-completi.xlsx"
+        "core-raw.csv",
+        "core-summary.csv",
+        "cli-observations.jsonl",
+        "cli-summary.txt"
       ],
-      "accepted_source": "sha256:0820c53b724cf74b46f35a53a52ca8f20ed091c15db322ac3f214616b222558a"
+      "accepted_source": "sha256:edc221fc09ce37781b46aedf63ecb5067bdf4bb7ebf24503bd6d0a6dd4acbf29"
     },
     {
-      "evidence_id": "GFS-EVID-NATIVE-LATERAL-20261205",
-      "directory": "engineering/evidence/native-lateral-local-2026-12-05",
+      "evidence_id": "GFS-EVID-NATIVE-CONSOLIDATED-RSS-20261205",
+      "directory": "engineering/evidence/native-consolidated-rss-local-2026-12-05",
       "accepted_source_manifest": "SOURCE_SHA256SUMS",
       "results": [
         "summary.csv",
-        "raw.jsonl",
-        "kernel-summary.csv",
-        "kernel-raw.jsonl"
+        "raw.jsonl"
       ],
-      "accepted_source": "sha256:df4459bd6f90664d50c5b446e918b941fc23766f0595032d28776994483aa80f"
+      "accepted_source": "sha256:c72df3469cde746a3c20780ce73122e1000d842edcbb400418c4cad803ac1e15"
     }
   ]
 }

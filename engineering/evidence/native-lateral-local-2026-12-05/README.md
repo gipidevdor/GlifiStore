@@ -1,5 +1,7 @@
 # Correlated LATERAL native verification
 
+The historical campaign links to immutable observations in the measured revision.
+
 GFS-EVID-NATIVE-LATERAL-20261205 covers GFS-SQL-001, GFS-SQL-VERIFY-001 and
 GFS-TX-TABLE-001. Observations ran on Apple M4 arm64, macOS 27.2.1 (26B131),
 SDK 27.2, Apple Clang 21.0.0 (clang-2100.4.1.1), CMake 4.5.1 and Ninja 1.13.2.
@@ -17,7 +19,7 @@ checked afterward against an independent enumeration of ordered typed rows.
 Five fresh process pairs per workload alternate version order. The table
 shows medians of the process medians in microseconds and the median of paired
 warm speedups.
-[Raw query observations](raw.jsonl) · [Complete summary](summary.csv)
+[Raw query observations](https://github.com/gipidevdor/GlifiStore/blob/c1ca723b68ca4cdd66ef6e0628f6855620498768/engineering/evidence/native-lateral-local-2026-12-05/raw.jsonl) · [Complete summary](https://github.com/gipidevdor/GlifiStore/blob/c1ca723b68ca4cdd66ef6e0628f6855620498768/engineering/evidence/native-lateral-local-2026-12-05/summary.csv)
 
 | Workload | Left × right rows | Prior warm (µs) | Accepted warm (µs) | Paired speedup |
 | --- | ---: | ---: | ---: | ---: |
@@ -60,7 +62,7 @@ enumerated bits and five alternating fresh process pairs per workload. The
 full aligned sparse and dense inputs both measure 20.61 ns scalar and
 10.68–10.69 ns NEON per mask (1.93× paired). The 63-value unaligned control
 measures 18.22 ns and 11.17 ns per mask (1.63× paired). The seven-value tail
-measures 5.77 ns and 5.32 ns. [Raw mask observations](kernel-raw.jsonl) · [Kernel summary](kernel-summary.csv)
+measures 5.77 ns and 5.32 ns. [Raw mask observations](https://github.com/gipidevdor/GlifiStore/blob/c1ca723b68ca4cdd66ef6e0628f6855620498768/engineering/evidence/native-lateral-local-2026-12-05/kernel-raw.jsonl) · [Kernel summary](https://github.com/gipidevdor/GlifiStore/blob/c1ca723b68ca4cdd66ef6e0628f6855620498768/engineering/evidence/native-lateral-local-2026-12-05/kernel-summary.csv)
 
 The [native integration test](../../../tests/relational_integration_tests.cpp)
 also checks every mask extent through 64 cells at two alignments and five

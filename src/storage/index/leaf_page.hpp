@@ -18,6 +18,16 @@ struct IndexLeafEntry {
     std::uint64_t record_id;
 };
 
+inline constexpr std::size_t kIndexLeafEntryOverhead = 2 * sizeof(std::uint16_t) + sizeof(std::uint64_t);
+
+/// Bound the number of entries of a common admitted width in one leaf.
+[[nodiscard]] constexpr std::size_t max_fixed_index_leaf_entries(std::size_t page_bytes,
+                                                                 std::size_t key_bytes) noexcept {
+    return key_bytes != 0 && key_bytes <= max_index_key_bytes(page_bytes)
+               ? (page_bytes - kIndexPageHeaderBytes) / (kIndexLeafEntryOverhead + key_bytes)
+               : 0;
+}
+
 /// Borrows an immutable checked page. Every mutation invalidates the view and its keys.
 class IndexLeafView {
   public:
@@ -54,6 +64,11 @@ class IndexLeafView {
 /// The caller exclusively owns writable page spans for the operation.
 /// Inserted key bytes and two-page destinations must be disjoint.
 [[nodiscard]] Result<void> initialize_index_leaf(std::span<std::byte> page, PageId next_page = 0);
+/// Emit one leaf after checking the complete ordered sequence. Entries and their keys must be disjoint
+/// from the page. A rejection leaves the destination unchanged.
+[[nodiscard]] Result<void> encode_ordered_index_leaf(std::span<std::byte> page,
+                                                     std::span<const IndexLeafEntry> entries,
+                                                     PageId next_page = 0);
 /// Reject an existing key or insufficient space before changing the exclusive page.
 [[nodiscard]] Result<void> insert_index_leaf(std::span<std::byte> page, IndexLeafEntry entry);
 /// Return false if the key is absent and preserve the successor link on deletion.

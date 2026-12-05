@@ -114,6 +114,9 @@ The former key-value server and its evidence do not describe this implementation
   same work on more threads. Review ordinary paths, accelerated paths, small
   inputs, empty inputs, mixed layouts and fallbacks. Remove unreachable code
   after checking runtime dispatch, callers, build profiles and tests.
+- Reuse a result when its checked input and owning generation are unchanged.
+  Fuse repeated traversals when their effects and first-error order permit it.
+  Document the separate obligation served by a retained second pass.
 - Bind and validate once when the checked result can be reused. Borrow token
   text and typed cells for synchronous reads. Resolve direct column ordinals
   before traversal. Use schema, index, range or NULL facts to skip proven work.

@@ -12,6 +12,7 @@ GlifiStore is an architectural prototype. Certification: none. DAL: unassigned.
 | GFS-FINAL-PAGED-HTAP-001 | Final v3 paged catalog, snapshot ownership and bounded HTAP execution | planned |
 | GFS-V3-OFFLINE-IMPORT-001 | Verified offline catalog conversion and durable table identities | locally_verified |
 | GFS-V3-ROW-MUTATION-COW-001 | Checked row replacement with directory and name path copying | locally_verified |
+| GFS-V3-KEYED-INSERT-PLAN-001 | Checked V3 BIGINT row insertion and catalog path publication | locally_verified |
 | GFS-V3-DURABLE-CREDITS-001 | Durable reserved-page credit transitions and incarnation-aware replay | locally_verified |
 | GFS-V3-CUTOVER-PREP-001 | Checked v3 typed pages, snapshot ownership and atomic staging publication | locally_verified |
 | GFS-V3-FILE-FOUNDATION-001 | V3 canonical file envelopes, root-only open and bounded append-only redo | locally_verified |
@@ -31,6 +32,7 @@ GlifiStore is an architectural prototype. Certification: none. DAL: unassigned.
 | GFS-TX-TABLE-001 | Concurrent disjoint-table writers with validated read/write dependencies | locally_verified |
 | GFS-SQL-VERIFY-001 | Bounded owned SLT runner, selected public-domain SQL test cases and optional independent reference | locally_verified |
 | GFS-REFERENCE-001 | Capacity and measured performance baseline with fivefold stretch targets | planned |
+| GFS-REFERENCE-CATALOG-001 | Default V2 SQL admission of one million rows with thirty BIGINT columns in one file | locally_verified |
 | GFS-REFERENCE-WIDE-001 | Bounded 10000-column schemas with checked codec and reopen behavior | locally_verified |
 | GFS-REFERENCE-BENCH-001 | Optional paired C++23 reference engine comparison with exact result and configuration checks | locally_verified |
 | GFS-PAGE-WAL-001 | Changed-page redo persistence with fixed logical addresses | locally_verified |
@@ -85,6 +87,11 @@ GlifiStore is an architectural prototype. Certification: none. DAL: unassigned.
 
 ## Evidence
 
+- **GFS-EVID-NATIVE-DEFAULT-V2-CAPACITY-20261205** passed on macOS 27.2.1 (26B131) arm64, Apple M4, 16 GiB, Apple Clang 21.0.0, SDK 27.2, C++23 Release; [record](../engineering/evidence/native-default-v2-capacity-local-2026-12-05/README.md).
+- **GFS-EVID-NATIVE-V3-KEYED-INSERT-20261205** passed on macOS 27.2.1 (26B131) arm64, Apple M4, Apple Clang 21.0.0, SDK 27.2, C++23; [record](../engineering/evidence/native-v3-keyed-insert-local-2026-12-05/README.md).
+- **GFS-EVID-NATIVE-PACKED-PRIMARY-20261205** passed on macOS 27.2.1 (26B131) arm64, Apple M4, C++23; [record](../engineering/evidence/native-packed-primary-review-local-2026-12-05/README.md).
+- **GFS-EVID-NATIVE-PASS-REUSE-20261205** passed on macOS 27.2.1 (26B131) arm64, Apple M4, C++23 Release; [record](../engineering/evidence/native-pass-reuse-local-2026-12-05/README.md).
+- **GFS-EVID-NATIVE-CONSOLIDATED-RSS-20261205** passed on macOS 27.2.1 (26B131) arm64, Apple M4, C++23 Release; [record](../engineering/evidence/native-consolidated-rss-local-2026-12-05/README.md).
 - **GFS-EVID-NATIVE-REFERENCE-SCALE-20261205** passed on macOS 27.2.1 (26B131) arm64, Apple M4, 16 GiB, Apple Clang 21.0.0, SDK 27.2, C++23 Release; [record](../engineering/evidence/native-reference-scale-local-2026-12-05/README.md).
 - **GFS-EVID-REPOSITORY-ROBUSTNESS-20261205** passed on macOS 27.2.1 (26B131) arm64, Apple M4, Apple Clang 21.0.0, SDK 27.2, C++23; [record](../engineering/evidence/native-repository-robustness-local-2026-12-05/README.md).
 - **GFS-EVID-NATIVE-LATERAL-ADMISSION-20261205** passed on macOS 27.2.1 (26B131) arm64, Apple M4, C++23; [record](../engineering/evidence/native-lateral-admission-review-local-2026-12-05/README.md).

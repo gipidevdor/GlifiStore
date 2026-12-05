@@ -408,7 +408,7 @@ int main() {
         wide_insert_shape_boundary();
         catalog_capacity_roundtrip();
         sql_capacity_and_reopen(scratch);
-        std::cout << "Wide-column capacity tests passed (10000 columns; unchanged cell/byte budgets)\n";
+        std::cout << "SQL capacity tests passed (10000 columns; 30000000 catalog cells; 320 MiB catalog)\n";
         return 0;
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';

@@ -155,6 +155,15 @@ template <bool Emit, bool Direct = false> class Writer {
         account(cells * kCatalogBigintCellBytes);
     }
 
+    /// Check whether whole-run admission preserves the per-cell output bounds.
+    [[nodiscard]] bool fits_native_bigints(std::size_t cells) const {
+        auto budget = kMaxSnapshotBytes - size();
+        if constexpr (Direct) {
+            budget = std::min(budget, output_.size() - size());
+        }
+        return cells <= budget / kCatalogBigintCellBytes;
+    }
+
     /// Writes large integer runs into one contiguous destination span.
     void native_bigints(std::span<const std::int64_t> cells)
         requires Emit
@@ -282,7 +291,7 @@ template <bool Emit, bool Direct = false> class Writer {
     /// Enforces the snapshot byte cap and advances counting mode.
     void account(std::size_t bytes) {
         if (bytes > kMaxSnapshotBytes - size()) {
-            fail("catalog snapshot exceeds 64 MiB limit", ErrorCode::limit);
+            fail("catalog snapshot exceeds 320 MiB limit", ErrorCode::limit);
         }
         if constexpr (!Emit) {
             output_ += bytes;
@@ -405,40 +414,6 @@ class Reader {
         }
         cursor_ += valid * kCatalogBigintCellBytes;
         return valid;
-    }
-
-    /// Constructs BIGINT pairs in reserved slots and advances only after every key increases.
-    [[nodiscard]] std::optional<std::int64_t>
-    ordered_bigint_pairs(std::vector<Value>& cells, std::size_t count, std::size_t primary,
-                         std::optional<std::int64_t> last) noexcept {
-        assert(cells.empty() && count != 0 && count % 2 == 0 && count <= cells.capacity() && primary < 2);
-        if (count > remaining() / kCatalogBigintCellBytes) {
-            return std::nullopt;
-        }
-        const auto bytes = count * kCatalogBigintCellBytes;
-        auto encoded = input_.subspan(cursor_, bytes);
-        constexpr auto kTag = static_cast<std::byte>(CellTag::bigint);
-        constexpr auto kPairBytes = 2 * kCatalogBigintCellBytes;
-        for (std::size_t cell = 0; cell < count; cell += 2) {
-            const auto pair = encoded.first<kPairBytes>();
-            if (pair[0] != kTag || pair[kCatalogBigintCellBytes] != kTag) {
-                return std::nullopt;
-            }
-            const auto first = std::bit_cast<std::int64_t>(
-                core::read_le<std::uint64_t>(pair.subspan<kCatalogValueTagBytes, kCatalogBigintBytes>()));
-            const auto second = std::bit_cast<std::int64_t>(core::read_le<std::uint64_t>(
-                pair.subspan<kCatalogBigintCellBytes + kCatalogValueTagBytes, kCatalogBigintBytes>()));
-            const auto key = primary == 0 ? first : second;
-            if (last && *last >= key) {
-                return std::nullopt;
-            }
-            cells.emplace_back(std::in_place_type<std::int64_t>, first);
-            cells.emplace_back(std::in_place_type<std::int64_t>, second);
-            last = key;
-            encoded = encoded.subspan(kPairBytes);
-        }
-        cursor_ += bytes;
-        return last;
     }
 
     /// Reports the unchecked suffix length from the current cursor.
@@ -564,9 +539,10 @@ bool valid_row_record_schema(std::span<const Column> columns) noexcept {
 }
 
 /// Adds a row set to the catalog cell count after checking the remaining capacity.
-void account_cells(std::size_t rows, std::size_t columns, std::size_t& total_cells) {
+void account_cells(std::size_t rows, std::size_t columns, std::size_t& total_cells,
+                   ErrorCode excess = ErrorCode::corruption) {
     if (rows > kMaxRows || columns == 0 || rows > (kMaxCells - total_cells) / columns) {
-        fail("catalog row or cell limit exceeded");
+        fail("catalog row or cell limit exceeded", excess);
     }
     total_cells += rows * columns;
 }
@@ -575,25 +551,16 @@ class PrimaryKeys {
   public:
     /// Selects ordered integer or scalar admission for the bound key column.
     PrimaryKeys(const Table& table, std::optional<std::size_t> primary)
-        : ordered_bigint_column_(primary && table.columns[*primary].type == SqlType::bigint ? primary
-                                                                                            : std::nullopt),
-          ordered_scalar_column_(ordered_bigint_column_ ? std::nullopt : primary) {}
+        : bigint_column_(primary && table.columns[*primary].type == SqlType::bigint ? primary : std::nullopt),
+          ordered_scalar_column_(bigint_column_ ? std::nullopt : primary) {}
 
     // The current cell has passed schema admission. All admitted cells retain stable owners.
     void check(const Value& value, const Table& table) {
-        if (ordered_bigint_column_) {
-            const auto key = std::get<std::int64_t>(value);
-            if (!last_integer_ || key > *last_integer_) {
-                last_integer_ = key;
-                ++prefix_size_;
-                return;
-            }
-            if (key == *last_integer_) {
-                fail("duplicate persisted PRIMARY KEY");
-            }
-            replay(table, *ordered_bigint_column_);
-            ordered_bigint_column_.reset();
-        } else if (ordered_scalar_column_) {
+        if (bigint_column_) {
+            check_bigint(std::get<std::int64_t>(value), table);
+            return;
+        }
+        if (ordered_scalar_column_) {
             const auto order = last_scalar_ ? *last_scalar_ <=> value : std::partial_ordering::less;
             if (order < 0) {
                 last_scalar_ = std::addressof(value);
@@ -603,70 +570,81 @@ class PrimaryKeys {
             if (order == 0) {
                 fail("duplicate persisted PRIMARY KEY");
             }
-            replay(table, *ordered_scalar_column_);
+            replay(table, *ordered_scalar_column_, scalar_keys_);
             ordered_scalar_column_.reset();
         }
-        if (!keys_.insert(value)) {
+        if (!scalar_keys_.insert(value)) {
+            fail("duplicate persisted PRIMARY KEY");
+        }
+    }
+
+    /// Check a BIGINT in its stable native slot or boxed cell.
+    void check_bigint(const std::int64_t& key, const Table& table) {
+        assert(bigint_column_.has_value());
+        if (bigint_ordered_) {
+            if (!last_integer_ || key > *last_integer_) {
+                last_integer_ = key;
+                ++prefix_size_;
+                return;
+            }
+            if (key == *last_integer_) {
+                fail("duplicate persisted PRIMARY KEY");
+            }
+            replay(table, *bigint_column_, bigint_keys_);
+            bigint_ordered_ = false;
+        }
+        if (!bigint_keys_.insert(key)) {
             fail("duplicate persisted PRIMARY KEY");
         }
     }
 
     /// Reports whether strict physical BIGINT key order still holds.
     [[nodiscard]] bool ordered_bigint() const noexcept {
-        return ordered_bigint_column_.has_value();
-    }
-
-    /// Advances the key witness only after an entire pair span decodes in order.
-    [[nodiscard]] bool decode_ordered_bigint_pairs(Reader& reader, std::vector<Value>& cells,
-                                                   std::size_t count) noexcept {
-        if (!ordered_bigint_column_) {
-            return false;
-        }
-        const auto last = reader.ordered_bigint_pairs(cells, count, *ordered_bigint_column_, last_integer_);
-        if (!last) {
-            return false;
-        }
-        last_integer_ = last;
-        prefix_size_ += count / 2;
-        return true;
+        return bigint_column_.has_value() && bigint_ordered_;
     }
 
   private:
     /// Replays the validated base and delta prefix into the bounded membership check.
-    void replay(const Table& table, std::size_t column) {
+    template <typename Hash, typename Key>
+    void replay(const Table& table, std::size_t column, BoundedBorrowedKeys<Hash, Key>& keys) {
         const auto base =
             table.base ? std::span<const Value>(table.base->columns[column]) : std::span<const Value>{};
         const auto base_prefix = std::min(base.size(), prefix_size_);
-        keys_.start(prefix_size_ + 1);
+        keys.start(prefix_size_ + 1);
         // The admitted prefix is strictly increasing across both segments.
-        for (const auto& value : base.first(base_prefix)) {
-            static_cast<void>(keys_.insert(value));
-        }
-        for (std::size_t row = 0; row < prefix_size_ - base_prefix; ++row) {
-            static_cast<void>(keys_.insert(table.delta[row][column]));
+        if constexpr (std::is_same_v<Key, std::int64_t>) {
+            for (const auto& value : base.first(base_prefix)) {
+                static_cast<void>(keys.insert(std::get<std::int64_t>(value)));
+            }
+            for (std::size_t row = 0; row < prefix_size_ - base_prefix; ++row) {
+                static_cast<void>(keys.insert(table.delta.bigint_cell_at(row, column)));
+            }
+        } else {
+            for (const auto& value : base.first(base_prefix)) {
+                static_cast<void>(keys.insert(value));
+            }
+            for (std::size_t row = 0; row < prefix_size_ - base_prefix; ++row) {
+                static_cast<void>(keys.insert(table.delta[row][column]));
+            }
         }
     }
 
-    BoundedBorrowedKeys<> keys_;
-    std::optional<std::size_t> ordered_bigint_column_;
+    BoundedBorrowedKeys<> scalar_keys_;
+    BoundedBorrowedKeys<std::hash<std::int64_t>, std::int64_t> bigint_keys_;
+    std::optional<std::size_t> bigint_column_;
+    bool bigint_ordered_ = true;
     std::optional<std::size_t> ordered_scalar_column_;
     std::optional<std::int64_t> last_integer_;
     const Value* last_scalar_ = nullptr;
     std::size_t prefix_size_ = 0;
 };
 
-/// Check that every column has a nonnullable BIGINT cell encoding.
-bool has_only_nonnullable_bigint_columns(std::span<const Column> columns) noexcept {
-    return std::ranges::all_of(
-        columns, [](const Column& column) { return column.type == SqlType::bigint && !column.nullable; });
-}
-
 /// Derives fixed-width row offsets for an eligible durable point layout.
 std::optional<FixedPointLayout> point_layout(const Table& table, std::optional<std::size_t> primary,
                                              std::size_t row_begin) {
     if (!primary || table.base ||
         (table.storage != StorageMode::row && table.storage != StorageMode::hybrid) ||
-        !has_only_nonnullable_bigint_columns(table.columns)) {
+        DeltaRows::format_for_schema(table.columns) != DeltaRows::Format::bigints) {
         return std::nullopt;
     }
     const auto stride = core::checked_multiply(table.columns.size(), kCatalogBigintCellBytes);
@@ -698,14 +676,25 @@ void decode_table_rows(Reader& reader, Table& table, std::optional<std::size_t> 
         }
         auto segment = std::make_shared<ColumnSegment>();
         segment->row_count = static_cast<std::size_t>(base_rows);
-        segment->columns.resize(table.columns.size());
-        segment->prepare_bounds(table.columns);
+        segment->prepare_columns(table.columns);
         table.base = segment;
         for (std::size_t column = 0; column < table.columns.size(); ++column) {
             const auto& descriptor = table.columns[column];
+            auto* bounds = segment->build_bounds(column, descriptor.type);
+            if (ColumnSegment::stores_dense_bigints(descriptor)) {
+                auto& cells = segment->dense_bigints[column];
+                cells.reserve(segment->row_count);
+                for (std::size_t row = 0; row < segment->row_count; ++row) {
+                    const auto value = reader.native_bigint(descriptor);
+                    cells.push_back(value);
+                    if (bounds) {
+                        bounds->include(value);
+                    }
+                }
+                continue;
+            }
             auto& cells = segment->columns[column];
             cells.reserve(segment->row_count);
-            auto* bounds = segment->build_bounds(column, descriptor.type);
             const bool key_column = primary == column;
             const auto admit = [&] {
                 if (key_column) {
@@ -746,58 +735,43 @@ void decode_table_rows(Reader& reader, Table& table, std::optional<std::size_t> 
     const auto width = table.columns.size();
     table.delta.reserve(static_cast<std::size_t>(delta_rows), width);
     constexpr std::size_t kMinimumBlockDecodeRows = 64;
-    if (table.delta.stores_bigints()) {
-        if (delta_rows < kMinimumBlockDecodeRows) {
-            for (std::size_t row = 0; row < delta_rows; ++row) {
-                const auto cells = table.delta.append_bigints_row(width);
-                for (std::size_t column = 0; column < width; ++column) {
-                    cells[column] = reader.native_bigint(table.columns[column]);
-                }
-            }
-        } else {
-            for (auto remaining = static_cast<std::size_t>(delta_rows); remaining != 0;) {
-                const auto cells = table.delta.append_bigints_block(remaining, width);
-                const auto valid = reader.native_bigint_prefix(cells);
-                for (auto cell = valid; cell < cells.size(); ++cell) {
-                    cells[cell] = reader.native_bigint(table.columns[cell % width]);
-                }
-                remaining -= cells.size() / width;
-            }
-        }
-        return;
-    }
     const bool block_decode = delta_rows >= kMinimumBlockDecodeRows;
-    const bool direct_bigint = block_decode && has_only_nonnullable_bigint_columns(table.columns);
-    const bool ordered_pairs = direct_bigint && !table.base && width == 2;
-    for (auto remaining = static_cast<std::size_t>(delta_rows); remaining != 0;) {
-        if (ordered_pairs && keys.ordered_bigint()) {
-            const auto admitted = table.delta.try_append_decoded_pairs(
-                remaining, [&keys, &reader](std::vector<Value>& candidate, std::size_t count) noexcept {
-                    return keys.decode_ordered_bigint_pairs(reader, candidate, count);
-                });
-            if (admitted != 0) {
-                remaining -= admitted;
-                continue;
+    if (table.delta.stores_bigints()) {
+        for (auto remaining = static_cast<std::size_t>(delta_rows); remaining != 0;) {
+            const auto cells = block_decode ? table.delta.append_bigints_block(remaining, width)
+                                            : table.delta.append_bigints_row(width);
+            const auto valid = block_decode ? reader.native_bigint_prefix(cells) : 0;
+            if (primary) {
+                for (auto cell = *primary; cell < valid; cell += width) {
+                    keys.check_bigint(cells[cell], table);
+                }
             }
+            // Report the earlier admitted key even when a later tag leaves a partial row.
+            for (auto cell = valid; cell < cells.size(); ++cell) {
+                const auto column = cell % width;
+                cells[cell] = reader.native_bigint(table.columns[column]);
+                if (primary == column) {
+                    keys.check_bigint(cells[cell], table);
+                }
+            }
+            remaining -= cells.size() / width;
         }
-        // A failed probe retains the cursor and key prefix at the beginning of the block.
-        auto cells = block_decode ? table.delta.append_empty_block(remaining, width)
-                                  : table.delta.append_empty_row(width);
-        remaining -= cells.size() / width;
-        while (!cells.empty()) {
-            for (std::size_t column = 0; column < width; ++column) {
-                if (direct_bigint) {
-                    cells[column] = reader.native_bigint(table.columns[column]);
-                } else {
+    } else {
+        for (auto remaining = static_cast<std::size_t>(delta_rows); remaining != 0;) {
+            auto cells = block_decode ? table.delta.append_empty_block(remaining, width)
+                                      : table.delta.append_empty_row(width);
+            remaining -= cells.size() / width;
+            while (!cells.empty()) {
+                for (std::size_t column = 0; column < width; ++column) {
                     auto value = reader.value();
                     check_value(value, table.columns[column]);
                     cells[column] = std::move(value);
+                    if (primary == column) {
+                        keys.check(cells[column], table);
+                    }
                 }
-                if (primary && *primary == column) {
-                    keys.check(cells[column], table);
-                }
+                cells = cells.subspan(width);
             }
-            cells = cells.subspan(width);
         }
     }
     if (keys.ordered_bigint()) {
@@ -844,10 +818,13 @@ template <bool Emit, bool PrepareMemory = false, bool Direct = false>
             const auto base_rows = table.base ? table.base->row_count : 0;
             if (base_rows > kMaxRows || table.delta.size() > kMaxRows - base_rows ||
                 (table.base &&
-                 (table.base->columns.size() != table.columns.size() || table.storage == StorageMode::row))) {
+                 (table.base->columns.size() != table.columns.size() || table.storage == StorageMode::row ||
+                  (!table.base->dense_bigints.empty() &&
+                   table.base->dense_bigints.size() != table.columns.size())))) {
                 fail("invalid column segment dimensions");
             }
-            account_cells(base_rows + table.delta.size(), table.columns.size(), total_cells);
+            account_cells(base_rows + table.delta.size(), table.columns.size(), total_cells,
+                          ErrorCode::limit);
             writer.text(name);
             writer.integer(static_cast<std::uint8_t>(table.storage), 1);
             writer.integer(table.columns.size(), 4);
@@ -868,11 +845,29 @@ template <bool Emit, bool PrepareMemory = false, bool Direct = false>
             if (table.base) {
                 for (std::size_t column_index = 0; column_index < table.columns.size(); ++column_index) {
                     const auto& column = table.base->columns[column_index];
+                    const auto& descriptor = table.columns[column_index];
+                    if (!table.base->dense_bigints.empty()) {
+                        const auto dense = table.base->bigint_cells(column_index);
+                        if (ColumnSegment::stores_dense_bigints(descriptor)) {
+                            if (!column.empty() || dense.size() != base_rows) {
+                                fail("invalid dense BIGINT column segment");
+                            }
+                            if constexpr (Emit) {
+                                writer.native_bigints(dense);
+                            } else {
+                                writer.account_native_bigints(dense.size());
+                            }
+                            continue;
+                        }
+                        if (!dense.empty()) {
+                            fail("invalid dense BIGINT column segment");
+                        }
+                    }
                     if (column.size() != base_rows) {
                         fail("ragged column segment");
                     }
                     for (const auto& value : column) {
-                        check_value(value, table.columns[column_index]);
+                        check_value(value, descriptor);
                         if (primary && *primary == column_index) {
                             keys.check(value, table);
                         }
@@ -887,14 +882,50 @@ template <bool Emit, bool PrepareMemory = false, bool Direct = false>
                 if (!table.delta.empty() && table.delta.bigints_at(0).size() != width) {
                     fail("invalid delta record dimensions");
                 }
-                if constexpr (Emit) {
+                if constexpr (!Emit) {
+                    if (!primary) {
+                        writer.account_native_bigints(table.delta.size() * width);
+                    }
+                }
+                if (primary || Emit) {
+                    const std::int64_t* previous_native_key = nullptr;
+                    const auto admit_key = [&](const std::int64_t& key) {
+                        if (!checked_memory) {
+                            keys.check_bigint(key, table);
+                        } else if (ordered_memory_keys) {
+                            if (previous_native_key) {
+                                if (key == *previous_native_key) {
+                                    fail("duplicate persisted PRIMARY KEY");
+                                }
+                                ordered_memory_keys = *previous_native_key < key;
+                            }
+                            previous_native_key = std::addressof(key);
+                        }
+                    };
                     for (std::size_t ordinal = 0; ordinal < table.delta.size();) {
                         const auto block = table.delta.bigint_block_at(ordinal);
-                        writer.native_bigints(block);
                         ordinal += block.size() / width;
+                        if (primary && !writer.fits_native_bigints(block.size())) {
+                            // Preserve the key versus byte-bound order on the first nonfitting cell.
+                            for (std::size_t column = 0; column < block.size(); ++column) {
+                                if (column % width == *primary) {
+                                    admit_key(block[column]);
+                                }
+                                writer.bigint(block[column]);
+                            }
+                            continue;
+                        }
+                        if (primary) {
+                            for (auto cell = *primary; cell < block.size(); cell += width) {
+                                admit_key(block[cell]);
+                            }
+                        }
+                        if constexpr (Emit) {
+                            writer.native_bigints(block);
+                        } else {
+                            writer.account_native_bigints(block.size());
+                        }
                     }
-                } else {
-                    writer.account_native_bigints(table.delta.size() * width);
                 }
             } else {
                 for (const auto row : table.delta.view()) {
@@ -1045,7 +1076,7 @@ encode_indexed_catalog(CatalogState& state, std::optional<std::size_t> capacity_
 [[nodiscard]] Result<std::size_t> measure_catalog_append(std::span<const Row> rows, std::size_t prior_bytes) {
     try {
         if (prior_bytes > kMaxSnapshotBytes) {
-            fail("catalog snapshot exceeds 64 MiB limit", ErrorCode::limit);
+            fail("catalog snapshot exceeds 320 MiB limit", ErrorCode::limit);
         }
         Writer<false> writer(prior_bytes);
         for (const auto& row : rows) {
@@ -1059,6 +1090,15 @@ encode_indexed_catalog(CatalogState& state, std::optional<std::size_t> capacity_
     } catch (const std::bad_alloc&) {
         return std::unexpected(Error{ErrorCode::limit, {}});
     }
+}
+
+std::span<const Value> borrow_catalog_row(const DeltaRows& rows, std::size_t ordinal,
+                                          std::vector<Value>& scratch) {
+    if (!rows.stores_bigints()) {
+        return rows[ordinal];
+    }
+    rows.copy_row(ordinal, scratch);
+    return scratch;
 }
 
 /// Validates one row and encodes its bounded record image.
@@ -1121,7 +1161,7 @@ encode_row_record(std::span<const Value> values, std::span<const Column> columns
 [[nodiscard]] Result<CatalogState> decode_catalog(std::span<const std::byte> payload) {
     try {
         if (payload.size() > kMaxSnapshotBytes) {
-            fail("catalog payload exceeds 64 MiB limit");
+            fail("catalog payload exceeds 320 MiB limit");
         }
         Reader reader(payload);
         for (const auto byte : kMagic) {

@@ -66,11 +66,14 @@ limits and one database-owned executor.
   candidate. The selected set fits the existing observation limit.
 
 Let `T` be captured tables and `E` the eligible subset size. Eligibility is a
-constant-time check per table. Set preparation takes `O(T + E log(E + 1))` table
-visits and key comparisons with `O(E)` name metadata, excluding the existing
+constant-time check per table. The first eligible entry admits the clone.
+Continue checking the remaining entries once on the clone and retain the
+selected table addresses in catalog order. Both schedules use these bounded
+addresses and the catalog map retains them through installation. Set
+preparation costs `O(T + E log(E + 1))` visits and key comparisons with
+`O(E)` name metadata and at most 128 table addresses, excluding the
 `O(T)` catalog metadata copy. Name comparisons read at most the shorter
-identifier's bytes. This changes neither the per-cell transformation cost nor
-the full catalog validation and encoding required by the ordinary file commit.
+identifier's bytes. The ordinary file commit still validates while encoding.
 
 Correspondence requires matching catalog state, eligibility, work dimensions,
 base/delta order and failure successors between both schedules. The executor

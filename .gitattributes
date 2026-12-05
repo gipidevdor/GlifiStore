@@ -60,6 +60,9 @@ engineering/evidence/native-robustness-review-local-2026-12-05/inventory.tsv whi
 engineering/evidence/native-relational-queries-local-2026-12-05/fuzz-results.log whitespace=-blank-at-eol
 engineering/evidence/native-lateral-local-2026-12-05/*.patch -whitespace
 engineering/evidence/native-lateral-local-2026-12-05/*.csv -text whitespace=blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol
+engineering/evidence/native-consolidated-rss-local-2026-12-05/*.patch -whitespace
+engineering/evidence/native-packed-primary-review-local-2026-12-05/*.patch -whitespace
+engineering/evidence/native-pass-reuse-local-2026-12-05/*.patch -whitespace
 
 # Product presentation and editable design deliverables.
 site/** linguist-documentation

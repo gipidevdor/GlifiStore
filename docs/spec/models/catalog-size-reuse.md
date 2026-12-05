@@ -32,8 +32,9 @@ success or error.
 | Execute a read | Read the current snapshot or private working catalog. Keep the working value and extent. |
 | Execute a write | Enter `Editing` with a separate candidate. On successful execution and count-only catalog traversal, install the candidate and exact extent together and enter `Validated`. |
 | Write parsing, execution or validation fails | Release the separate candidate. Keep the preceding working owner and extent, or the absence of a working value. Return the original failure. |
-| Start fresh explicit consolidation | Create a working catalog with no extent and enter `Pending`. Transform and join private segments through the existing consolidation path. |
+| Start fresh explicit consolidation | Clone the pinned catalog. A published memory or ordinary file owner can lend its exact extent to the private candidate. Transform and join private segments through the existing consolidation path. Without a source extent, enter `Pending`. |
 | Request publication | Apply existing database health, generation and conflict guards. After admission set the next generation and enter `Preparing`. This change preserves a recorded extent because the generation occupies an eight-byte field and imposes no catalog traversal guard. |
+| Consolidation rebases on a later published catalog | Keep the existing table dependency checks and merge. Drop the captured extent because the unrelated table changes may change the merged byte count. |
 | `Preparing` in file mode | For a recorded extent, request that capacity once before encoding. Then run the full checked encoding traversal. A pending catalog uses the existing growing encoder. Prepare in-memory publication and use the existing file commit sequence. |
 | `Preparing` in memory mode | Reuse the already successful catalog validation in `Validated`. Count and validate through the full traversal for `Pending`, then record its extent. Prepare and publish through the existing writer authority. |
 | Retryable rejection after entering `Preparing` | Preserve the latest private working value and its extent. The only permitted preceding mutation is the fixed-width generation update. Follow the existing retry behavior. |
@@ -55,8 +56,18 @@ buffer, just as it may while growing a buffer. No hint is persisted.
 - A generation update writes the same number of canonical bytes for every
   possible value. It does not change schema, row contents, limits, constraints
   or key equality. Validation of the unchanged working owner therefore remains
-  applicable when committing in memory. Pending consolidation has no such
-  witness and uses complete validation before publication.
+  applicable when committing in memory. Consolidation without a published
+  extent still uses complete validation before publication.
+- Successful consolidation keeps the schema and every typed cell. Reordering
+  the same encoded cells from row-major delta storage to a column-major base
+  preserves their total byte length, including variable-length text and NULL.
+  Both per-table row counts always occupy the same fixed-width fields. The
+  pinned memory or ordinary file extent therefore remains exact throughout
+  a successful transform. Catalog dimensions and the per-table logical row
+  order remain valid. Worker construction exhausts each selected column and
+  joins before replacing the private base. Extent admission takes constant
+  work and space. Memory publication of the same captured generation reuses
+  it. File publication still uses the full checked encoding traversal.
 - A capacity request is bounded by the catalog cap. A correctly sized request
   supplies room for all emitted bytes without further growth. Capacity does not
   enter the writer's canonical byte accounting. Reserved and growing encoders
@@ -71,6 +82,12 @@ mixed layouts, check that hints retain encoded bytes and malformed input
 diagnostics, and witness cap behavior and failed-statement preservation before
 publication, including file reopen. Native Release evidence should compare
 matched hinted and growing encodes and report workload and metric scope.
+The consolidation regression constrains individual allocations to the exact
+payload length for a durable base with a variable-length delta, then checks
+the pinned generation, merged rows, payload extent and reopen. The controlled
+disjoint-writer fixture covers the rebase path with a changed encoded extent.
+The same-generation memory case covers mixed layouts, signed and NULL cells
+and an older pinned catalog. No-op consolidation retains the original owner.
 Allocator behavior, out-of-memory schedules and platform measurements outside
 the recorded fixtures remain separate obligations.
 

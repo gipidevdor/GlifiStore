@@ -3,7 +3,7 @@
 
 #include "storage/paged/rows.hpp"
 
-#include "glifistore/core/codec.hpp"
+#include "storage/paged/wire_fields.hpp"
 #include "storage/snapshot_checksum.hpp"
 
 #include <algorithm>
@@ -21,32 +21,11 @@ static_assert(kPagePayloadBytes <= std::numeric_limits<std::uint16_t>::max());
 
 enum class LocationTag : std::uint8_t { tombstone, record, segment };
 
-/// Decode a fixed-width field after row-page geometry admission.
-template <core::UnsignedInteger T> T get(std::span<const std::byte> bytes, std::size_t offset) noexcept {
-    return core::read_le<T>(bytes.subspan(offset).first<sizeof(T)>());
-}
-
-/// Write the field at its checked little-endian wire offset.
-template <core::UnsignedInteger T>
-void put(std::span<std::byte> bytes, std::size_t offset, T value) noexcept {
-    core::write_le<T>(bytes.subspan(offset).first<sizeof(T)>(), value);
-}
-
-/// Read both coordinates of the qualified storage reference.
-PageRef get_ref(std::span<const std::byte> bytes, std::size_t offset) noexcept {
-    return {get<std::uint64_t>(bytes, offset), get<std::uint64_t>(bytes, offset + 8)};
-}
-
-/// Emit the page ID and birth in adjacent wire fields.
-void put_ref(std::span<std::byte> bytes, std::size_t offset, PageRef ref) noexcept {
-    put(bytes, offset, ref.id);
-    put(bytes, offset + 8, ref.birth);
-}
-
-/// Check the nonzero table, page and database identities before encoding.
-bool valid_owner(PageRef ref, Identity identity, std::uint64_t table) noexcept {
-    return ref.id > 0 && ref.id <= kMaxPageId && ref.birth > 0 && identity != Identity{} && table > 0;
-}
+using wire_fields::get;
+using wire_fields::get_ref;
+using wire_fields::put;
+using wire_fields::put_ref;
+using wire_fields::valid_table_owner;
 
 /// Reject self-links and births newer than the containing page.
 bool valid_child(PageRef parent, PageRef child) noexcept {
@@ -148,7 +127,7 @@ bool write_location(std::span<std::byte> entry, PageRef directory, const RowDire
 [[nodiscard]] Result<PageImage> encode_row_page(PageRef ref, Identity identity, std::uint64_t table,
                                                 std::uint64_t schema_version,
                                                 std::span<const RowRecordImage> records) {
-    if (!valid_owner(ref, identity, table) || schema_version == 0 || records.empty()) {
+    if (!valid_table_owner(ref, identity, table) || schema_version == 0 || records.empty()) {
         return std::unexpected(Error{ErrorCode::invalid_argument, "invalid paged row-page descriptor"});
     }
     if (records.size() > kMaxRowSlots) {
@@ -189,7 +168,7 @@ bool write_location(std::span<std::byte> entry, PageRef directory, const RowDire
 [[nodiscard]] Result<RowPageView> RowPageView::open(std::span<const std::byte> page, PageRef ref,
                                                     Identity identity, std::uint64_t table,
                                                     std::uint64_t schema_version) {
-    if (!valid_owner(ref, identity, table) || schema_version == 0) {
+    if (!valid_table_owner(ref, identity, table) || schema_version == 0) {
         return std::unexpected(Error{ErrorCode::invalid_argument, "invalid expected paged row-page owner"});
     }
     const auto checked = checked_body(page, ref, identity, PageKind::row);
@@ -242,7 +221,7 @@ std::optional<RowRecordImage> RowPageView::record(std::uint16_t slot) const noex
 /// Encode ordered row IDs and checked records or tombstones at height zero.
 [[nodiscard]] Result<PageImage> encode_row_directory_leaf(PageRef ref, Identity identity, std::uint64_t table,
                                                           std::span<const RowDirectoryEntry> entries) {
-    if (!valid_owner(ref, identity, table) || entries.empty()) {
+    if (!valid_table_owner(ref, identity, table) || entries.empty()) {
         return std::unexpected(
             Error{ErrorCode::invalid_argument, "invalid paged row-directory leaf descriptor"});
     }
@@ -273,7 +252,7 @@ std::optional<RowRecordImage> RowPageView::record(std::uint16_t slot) const noex
 [[nodiscard]] Result<PageImage> encode_row_directory_branch(PageRef ref, Identity identity,
                                                             std::uint64_t table, std::uint8_t height,
                                                             std::span<const RowDirectoryChild> children) {
-    if (!valid_owner(ref, identity, table) || height == 0 || height > kMaxRowDirectoryHeight ||
+    if (!valid_table_owner(ref, identity, table) || height == 0 || height > kMaxRowDirectoryHeight ||
         children.size() < 2) {
         return std::unexpected(
             Error{ErrorCode::invalid_argument, "invalid paged row-directory branch descriptor"});
@@ -302,7 +281,7 @@ std::optional<RowRecordImage> RowPageView::record(std::uint16_t slot) const noex
 /// Check directory ownership, level, slot extent and key order before traversal.
 [[nodiscard]] Result<RowDirectoryView> RowDirectoryView::open(std::span<const std::byte> page, PageRef ref,
                                                               Identity identity, std::uint64_t table) {
-    if (!valid_owner(ref, identity, table)) {
+    if (!valid_table_owner(ref, identity, table)) {
         return std::unexpected(
             Error{ErrorCode::invalid_argument, "invalid expected paged row-directory owner"});
     }

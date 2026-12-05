@@ -56,6 +56,7 @@ only the selected section and group after the root, with edit permissions
 packed into fixed-width bitmaps. Each directory retains its own visible row
 count.
 
-For the admitted unkeyed `BIGINT NOT NULL` schema, each block can own
-contiguous signed integers. The [delta row model](../spec/models/delta-row-ownership.md)
-specifies schema admission, typed reads and storage refinement.
+For `BIGINT NOT NULL` schemas, each block can own contiguous signed
+integers. This refinement originally applied to unkeyed tables. The
+[delta row model](../spec/models/delta-row-ownership.md) specifies current
+schema admission, typed reads and storage refinement.

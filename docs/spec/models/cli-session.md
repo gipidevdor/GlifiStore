@@ -9,7 +9,7 @@ The command line accepts one optional database path. The default is `:memory:`.
 
 `Q = {Arguments, Opening, Reading, Dispatching, Flushing, Reporting, Closing, Done}` and
 `Q0 = {Arguments}`. Data state includes an owning database, at most one owning
-transaction, one reusable input buffer and a sticky failure flag. Modes are
+transaction, its line input storage and a sticky failure flag. Modes are
 file or memory storage, and autocommit or explicit transaction. The latter mode
 is determined by whether the CLI owns an open transaction. Standard output and
 standard error each select terminal or byte-stream presentation at startup.
@@ -75,10 +75,21 @@ SQL and the existing EOF, quit, active rollback and closed-pipe outcomes.
   itself. Other empty messages report an operation failure. Nonempty messages,
   SQL offsets and the session's transition after an error keep their existing
   meaning. Reporting does not construct an owning message to fill the gap.
-- The active input buffer retains at most 1 MiB plus two bytes for the optional
-  CR and the stream terminator. Draining may wait for more input, but it does not
-  retain the remainder of an oversized line. There are no background workers or
-  shell-owned disk writes.
+- A new session reads into 4 KiB of stack storage. An input segment may use one
+  byte for the stream terminator. If the first read fills this storage before
+  reaching LF or EOF, allocate the long buffer, copy only the extracted bytes
+  and continue from the same stream position. Subsequent lines use that owner
+  directly. If allocation fails, the session exits through the checked outer
+  exception boundary and releases its active transaction.
+- The long owner has room for 1 MiB plus the optional CR and stream terminator.
+  The input loop makes at most two bounded reads per line and copies at most
+  4,095 bytes once in a session. The first stream failure takes precedence over
+  length classification at either read or during draining. The reader counts
+  the delimiter only when consumed, normalizes one trailing CR at LF or EOF
+  and borrows the completed line until the next call. Oversized input drains to
+  LF or EOF without further retained bytes. For a received line of `L` bytes,
+  input work is `O(L)` with constant temporary state. Short sessions use the
+  bounded stack storage alone for line input.
 - Finite DOUBLE output uses a locale-independent decimal spelling that parses
   back to the same DOUBLE, including the sign of zero. Convert into bounded
   temporary storage before sending the cell to stdout. A conversion failure

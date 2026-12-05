@@ -3,6 +3,8 @@
 
 #include "storage/paged/catalog_tree.hpp"
 #include "storage/paged/file.hpp"
+#include "storage/paged/primary_insert.hpp"
+#include "storage/paged/row_append.hpp"
 #include "storage/paged/row_update.hpp"
 #include "storage/paged/row_values.hpp"
 #include "storage/paged/schema.hpp"
@@ -13,9 +15,11 @@
 #include <array>
 #include <filesystem>
 #include <iostream>
+#include <limits>
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace {
 
@@ -198,12 +202,172 @@ void publishes_two_level_update() {
     }
 }
 
+/// Composes a fresh record, checked directory and index changes, and a single catalog publication.
+void publishes_primary_insert() {
+    const Scratch scratch;
+    const auto path = scratch.directory / "insert.gsdb";
+    auto file = take(paged::File::create(path, kDatabase));
+    const std::array columns{Column{"id", SqlType::bigint, true, false}, Column{"measure", SqlType::real}};
+    const auto schema = take(paged::encode_schema_definition("tracked", columns, 1024));
+    const paged::Anchor empty{1, 4, kDatabase, {4, 1}};
+    const paged::TableDescriptor empty_table{kTable, kSchema, 1, 0, StorageMode::hybrid, {1, 1}, {}, {}, {}};
+    const std::array names{paged::CatalogNameEntry{"tracked", kTable, {2, 1}}};
+    const std::array initial{
+        take(paged::encode_schema_chunk({1, 1}, kDatabase, {kTable, kSchema}, schema.size(), 0, {}, schema)),
+        take(paged::encode_table_descriptor({2, 1}, kDatabase, empty_table)),
+        take(paged::encode_catalog_name_leaf({3, 1}, kDatabase, names)),
+        take(paged::encode_root_set(empty, {1, 4, {3, 1}, {}, {}})),
+    };
+    success(file->commit(empty, initial));
+
+    std::size_t reads = 0;
+    const paged::RowUpdatePageReader read = [&](paged::PageRef ref, paged::PageKind kind,
+                                                std::span<std::byte> bytes) {
+        ++reads;
+        return file->read_page(ref, kind, bytes);
+    };
+    const paged::PrimaryIndexBinding binding{kTable, kSchema, SqlType::bigint};
+    auto insert = [&](const paged::Anchor& base, paged::PageRef catalog, paged::PageRef descriptor_ref,
+                      const paged::TableDescriptor& table, std::int64_t key, double measure) {
+        const auto generation = base.generation + 1;
+        const auto row_id = table.row_id_high_water + 1;
+        std::vector<paged::PageImage> images;
+        auto reserve = [&](std::size_t count) {
+            std::vector<paged::PageRef> refs;
+            refs.reserve(count);
+            for (std::size_t ordinal = 0; ordinal < count; ++ordinal) {
+                refs.push_back({base.high_water + images.size() + ordinal + 1, generation});
+            }
+            return refs;
+        };
+        auto append = [&](std::vector<paged::PageImage>& tail) {
+            for (auto& image : tail) {
+                images.push_back(std::move(image));
+            }
+        };
+        const auto row_page = reserve(1).front();
+        const std::array values{Value{key}, Value{measure}};
+        const auto encoded =
+            take(paged::encode_row_values(values, columns, row_page, {}, std::nullopt, 1024));
+        const paged::RowRecordImage record{row_id, generation, encoded.record};
+        images.push_back(
+            take(paged::encode_row_page(row_page, kDatabase, kTable, kSchema, std::span(&record, 1))));
+        const paged::RowDirectoryEntry entry{row_id, generation, paged::RowRecordLocation{row_page, 1}};
+        auto directory = take(paged::plan_row_directory_append(
+            base, table.row_directory, kTable, entry, reserve(paged::kMaxRowDirectoryAppendImages), read));
+        append(directory.images);
+        auto primary =
+            take(paged::plan_bigint_primary_insert(base, table.primary_index, binding, key, row_id,
+                                                   reserve(paged::kMaxPrimaryIndexInsertImages), read));
+        append(primary.images);
+
+        const paged::CatalogNameBinding previous{kTable, descriptor_ref};
+        const auto destinations = reserve(2);
+        const paged::CatalogPrimaryInsert prepared{row_id, directory.directory_root, primary.index_root};
+        const auto before_rejection = reads;
+        rejects(paged::plan_catalog_primary_insert(base, catalog, "tracked", previous,
+                                                   {row_id, prepared.row_directory, prepared.row_directory},
+                                                   destinations, read),
+                ErrorCode::invalid_argument);
+        rejects(paged::plan_catalog_primary_insert(base, catalog, "tracked", previous,
+                                                   {row_id, prepared.row_directory, destinations.front()},
+                                                   destinations, read),
+                ErrorCode::invalid_argument);
+        rejects(paged::plan_catalog_primary_insert(base, catalog, "tracked", previous,
+                                                   {0, prepared.row_directory, prepared.primary_index},
+                                                   destinations, read),
+                ErrorCode::invalid_argument);
+        require(reads == before_rejection, "aliasing successor roots are rejected before catalog reads");
+        rejects(paged::plan_catalog_primary_insert(base, catalog, "tracked", {kTable + 1, descriptor_ref},
+                                                   prepared, destinations, read),
+                ErrorCode::conflict);
+        rejects(paged::plan_catalog_primary_insert(
+                    base, catalog, "tracked", previous,
+                    {row_id + 1, prepared.row_directory, prepared.primary_index}, destinations, read),
+                ErrorCode::conflict);
+        if (table.row_id_high_water != 0) {
+            rejects(paged::plan_catalog_primary_insert(
+                        base, catalog, "tracked", previous,
+                        {table.row_id_high_water, prepared.row_directory, prepared.primary_index},
+                        destinations, read),
+                    ErrorCode::conflict);
+        } else {
+            auto exhausted = table;
+            exhausted.row_id_high_water = std::numeric_limits<std::uint64_t>::max();
+            const auto sealed = take(paged::encode_table_descriptor(descriptor_ref, kDatabase, exhausted));
+            auto read_exhausted = [&](paged::PageRef ref, paged::PageKind kind,
+                                      std::span<std::byte> out) -> Result<void> {
+                if (ref == descriptor_ref && kind == paged::PageKind::catalog) {
+                    std::ranges::copy(sealed, out.begin());
+                    return {};
+                }
+                return read(ref, kind, out);
+            };
+            rejects(paged::plan_catalog_primary_insert(base, catalog, "tracked", previous, prepared,
+                                                       destinations, read_exhausted),
+                    ErrorCode::limit);
+        }
+        auto revised = take(paged::plan_catalog_primary_insert(base, catalog, "tracked", previous, prepared,
+                                                               destinations, read));
+        append(revised.images);
+        const auto root = reserve(1).front();
+        const paged::Anchor target{generation, root.id, kDatabase, root};
+        images.push_back(
+            take(paged::encode_root_set(target, {generation, root.id, revised.catalog, {}, {}})));
+        require(take(file->anchor()) == base, "prepared names, directory and keys are private before commit");
+        success(file->commit(target, images));
+        return destinations.front();
+    };
+
+    const auto first_descriptor = insert(empty, {3, 1}, {2, 1}, empty_table, 27, -6.5);
+    const auto first = take(file->anchor());
+    const auto first_root = take(file->root_set()).catalog;
+    const auto first_table = take(paged::lookup_catalog_table(first, first_root, "tracked", read));
+    require(first_table && first_table->row_id_high_water == 1, "first insert advances the durable RowId");
+    insert(first, first_root, first_descriptor, *first_table, -12, 35.25);
+    file.reset();
+    file = take(paged::File::open(path));
+    const auto latest = take(file->anchor());
+    const auto latest_root = take(file->root_set()).catalog;
+    const auto latest_table = take(paged::lookup_catalog_table(latest, latest_root, "tracked", read));
+    require(latest_table && latest_table->row_id_high_water == 2 &&
+                latest_table->schema == empty_table.schema &&
+                latest_table->requested_layout == StorageMode::hybrid,
+            "reopened descriptor binds both prepared roots, original schema and new high water");
+    require(!take(paged::lookup_primary_index(first_table->primary_index, kDatabase, binding,
+                                              Value{std::int64_t{-12}}, read)),
+            "old snapshot does not contain the new signed key");
+    require(take(paged::lookup_catalog_table(first, first_root, "tracked", read)) == first_table &&
+                take(paged::lookup_catalog_table(empty, {3, 1}, "tracked", read)) == empty_table,
+            "previous named descriptors survive both commits and reopen");
+
+    paged::PageImage scratch_page;
+    auto read_value = [&](std::int64_t key, std::uint64_t expected_id) {
+        const auto row_id = take(
+            paged::lookup_primary_index(latest_table->primary_index, kDatabase, binding, Value{key}, read));
+        require(row_id == expected_id, "primary order is independent of monotone RowIds");
+        const auto location =
+            take(paged::lookup_row_directory(latest_table->row_directory, kDatabase, kTable, *row_id, read));
+        require(location.has_value(), "indexed RowId resolves in the same successor directory");
+        const auto row =
+            take(paged::resolve_row_record(*location, kDatabase, kTable, kSchema, scratch_page, read));
+        const auto page = std::get<paged::RowRecordLocation>(location->location).page;
+        const auto values =
+            take(paged::decode_row_values(row.bytes, columns, page, kTable, *row_id, 1024, {}));
+        require(values.values[0] == Value{key}, "index and record carry the exact same key");
+        return std::get<double>(values.values[1]);
+    };
+    require(read_value(27, 1) == -6.5 && read_value(-12, 2) == 35.25,
+            "both committed rows preserve their exact typed values");
+}
+
 } // namespace
 
 /// Runs atomic composition and reopen of copied row and catalog paths.
 int main() {
     try {
         publishes_two_level_update();
+        publishes_primary_insert();
         std::cout << "paged row update tests passed\n";
     } catch (const std::exception& error) {
         std::cerr << "paged row update tests failed: " << error.what() << '\n';

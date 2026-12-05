@@ -13,6 +13,7 @@
 #include <fstream>
 #include <iostream>
 #include <limits>
+#include <memory>
 #include <span>
 #include <stdexcept>
 #include <string>
@@ -30,6 +31,7 @@ using glifistore::storage::SnapshotPatch;
 constexpr std::uint64_t kPageBytes = 16384;
 constexpr std::size_t kWalHeaderBytes = 128;
 constexpr std::size_t kFrameBytes = 16400;
+constexpr std::size_t kMaximumPayloadBytes = 320 * 1024 * 1024;
 
 /// Raises the test diagnostic when the checked invariant fails.
 void require(bool condition, std::string_view message) {
@@ -431,9 +433,16 @@ void malformed_main_files_and_limits(const Scratch& scratch) {
             "preexisting empty file is not initialized");
     std::filesystem::remove(path);
     auto database = take(SnapshotFile::open(path));
-    std::vector<std::byte> oversized(64 * 1024 * 1024 + 1);
-    const auto rejected = database->commit(oversized, 1);
-    require(!rejected && rejected.error().code == ErrorCode::limit, "oversized payload rejected before I/O");
+    const auto baseline = read_file(path);
+    {
+        // The rejected size must be checked before accessing any payload byte.
+        const auto oversized = std::make_unique_for_overwrite<std::byte[]>(kMaximumPayloadBytes + 1);
+        const auto rejected = database->commit(std::span(oversized.get(), kMaximumPayloadBytes + 1), 2);
+        require(!rejected && rejected.error().code == ErrorCode::limit,
+                "oversized payload is rejected before checking generation or starting I/O");
+    }
+    require(read_file(path) == baseline && std::filesystem::file_size(wal_path(path)) == 0,
+            "payload rejection preserves the main file and WAL");
     success(database->commit(bytes("x"), 1));
     database.reset();
     std::filesystem::resize_file(path, 2 * kPageBytes);
@@ -470,14 +479,13 @@ void checksum_valid_extent_boundaries(const Scratch& scratch) {
     }
     const auto baseline = read_file(path);
     constexpr std::uint64_t maximum_file = 1024 * 1024 * 1024;
-    constexpr std::uint64_t maximum_payload = 64 * 1024 * 1024;
     const std::array<std::pair<std::uint64_t, std::uint64_t>, 9> invalid_extents{
         {{0, 15},
          {2 * kPageBytes - 1, 15},
          {2 * kPageBytes + 1, 15},
          {maximum_file + kPageBytes, 15},
          {std::numeric_limits<std::uint64_t>::max() - (kPageBytes - 1), 15},
-         {2 * kPageBytes, maximum_payload + 1},
+         {2 * kPageBytes, kMaximumPayloadBytes + 1},
          {maximum_file, 1},
          {2 * kPageBytes, std::numeric_limits<std::uint64_t>::max()},
          {3 * kPageBytes, 15}}};
@@ -497,6 +505,58 @@ void checksum_valid_extent_boundaries(const Scratch& scratch) {
         require(read_file(path) == malformed && std::filesystem::file_size(wal_path(path)) == 0,
                 "rejected extent preserves main evidence and the empty WAL");
     }
+}
+
+/// Checks the highest admitted WAL extent before reading frames or allocating a target.
+void checksum_valid_wal_extent_boundaries(const Scratch& scratch) {
+    const auto path = scratch.path("wal-extent-boundaries");
+    const auto sidecar = wal_path(path);
+    const auto payload = bytes("committed base");
+    {
+        auto file = take(SnapshotFile::open(path));
+        success(file->commit(payload, 1));
+    }
+    const auto baseline = read_file(path);
+    constexpr auto maximum_pages = kMaximumPayloadBytes / kPageBytes;
+    constexpr auto maximum_wal_bytes = kWalHeaderBytes + maximum_pages * kFrameBytes + 32;
+    auto wal = make_wal(baseline, 2, bytes("pending target"));
+    store(wal, 40, kMaximumPayloadBytes);
+    store(wal, 56, maximum_pages);
+    reseal_wal(wal);
+    write_file(sidecar, std::span{wal}.first(kWalHeaderBytes));
+    std::filesystem::resize_file(sidecar, maximum_wal_bytes - 1);
+    {
+        auto file = take(SnapshotFile::open(path));
+        const auto recovered = take(file->read());
+        require(recovered.generation == 1 && recovered.payload == payload,
+                "the maximum-sized descriptor with an incomplete WAL retains the base");
+    }
+    require(read_file(path) == baseline && std::filesystem::file_size(sidecar) == 0,
+            "the admitted incomplete WAL retires without changing the main file");
+
+    constexpr std::array invalid_fields{std::pair<std::size_t, std::uint64_t>{40, kMaximumPayloadBytes + 1},
+                                        std::pair<std::size_t, std::uint64_t>{56, maximum_pages + 1}};
+    for (const auto& [offset, oversized] : invalid_fields) {
+        auto malformed = wal;
+        store(malformed, offset, oversized);
+        reseal_wal(malformed);
+        malformed.resize(kWalHeaderBytes);
+        write_file(sidecar, malformed);
+        const auto opened = SnapshotFile::open(path);
+        require(!opened && opened.error().code == ErrorCode::corruption,
+                "a checksummed WAL header beyond the payload or frame bound is rejected");
+        require(read_file(path) == baseline && read_file(sidecar) == malformed,
+                "the rejected WAL descriptor preserves both files");
+    }
+
+    write_file(sidecar, std::span{wal}.first(kWalHeaderBytes));
+    std::filesystem::resize_file(sidecar, maximum_wal_bytes + 1);
+    const auto opened = SnapshotFile::open(path);
+    require(!opened && opened.error().code == ErrorCode::corruption &&
+                opened.error().message == "WAL exceeds the page format limit",
+            "a WAL one byte above its physical bound is rejected before reading the header");
+    require(read_file(path) == baseline && std::filesystem::file_size(sidecar) == maximum_wal_bytes + 1,
+            "the oversized WAL is preserved");
 }
 
 /// Checks new all-zero logical page never inherits stale retained tail bytes.
@@ -988,6 +1048,7 @@ int main() {
         malformed_main_files_and_limits(scratch);
         generation_overflow_is_rejected(scratch);
         checksum_valid_extent_boundaries(scratch);
+        checksum_valid_wal_extent_boundaries(scratch);
         incremental_pages_and_retained_tail(scratch);
         owned_commit_preserves_input_and_canonical_padding(scratch);
         fixed_commit_matches_full_payload(scratch);

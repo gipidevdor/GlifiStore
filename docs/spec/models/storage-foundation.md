@@ -94,7 +94,7 @@ listed below, plus failed factory result `NoHandle`. `Q0 = {Opening}`, before a
 handle is returned. `D`
 contains in-memory header `H`, owning snapshot `S`, main/WAL bytes, prepared
 candidate `N` and native-I/O history. Modes fix format version 1, 16 KiB main
-header slots, nonzero database identity, a 64 MiB payload bound and 1 GiB main-file
+header slots, nonzero database identity, a 320 MiB payload bound and 1 GiB main-file
 bound. Access to a returned object requires external serialization / its enclosing
 single-writer authority; this class supplies no internal mutex.
 

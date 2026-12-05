@@ -34,10 +34,14 @@ The enclosing publication and owner-transfer rules synchronize access. The
 monotone freeze flag only forbids edits to a shared directory.
 
 Point edits detach at most one section, one group and one block after the
-root. The current engine bounds admit at most 3,891 row blocks without gaps.
-The deletion map retains at most one block's worth of gaps, for a total of
-at most 3,892 blocks, 122 groups and 16 sections per table. The physical directory lookup has constant depth and
-preserves the original cell span and lifetime rules. The decoder owns its
+root. For `R` live rows, `B` rows per block and `G ≤ B` retained gaps, the
+directory holds `ceil((R + G) / B)` blocks, grouped by 32 and sectioned by
+eight groups. Physical lookup has constant depth. The gap search resolves a
+visible row and the next gap boundary together. A typed block borrow ends
+before that logical boundary even if more physical cells remain in the block.
+When no deletions precede the row and its next gap is inline, the borrow
+requires no search. Native point deletion installs logical gaps without
+detaching cell storage. The decoder owns its
 directory exclusively and retains existing cell addresses through appends.
 The section and group bitmaps have no persisted fields. Catalog validation,
 visible row order, SQL outcomes and encoded bytes refine the original dense

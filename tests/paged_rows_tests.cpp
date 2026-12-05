@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 GlifiStore contributors
 // SPDX-License-Identifier: BSD-3-Clause
 
+#include "storage/paged/row_append.hpp"
 #include "storage/paged/rows.hpp"
 
 #include <algorithm>
@@ -250,6 +251,168 @@ void lookup_and_resolution() {
             "incorrect child minimum rejects during traversal");
 }
 
+/// Verify an empty append performs no reads and non-full appends copy only the right edge.
+void directory_append() {
+    constexpr paged::Anchor base{7, 83, kIdentity, {82, 7}};
+    constexpr paged::RowDirectoryEntry added{71, 8, paged::RowRecordLocation{{84, 8}, 1}};
+    constexpr std::array<paged::PageRef, 3> destinations{{{85, 8}, {86, 8}, {87, 8}}};
+    const auto empty = take(paged::plan_row_directory_append(base, {}, kTable, added, destinations, {}));
+    require(empty.directory_root == destinations[0] && empty.images.size() == 1 &&
+                empty.displaced_directory.empty() &&
+                take(paged::RowDirectoryView::open(empty.images[0], destinations[0], kIdentity, kTable))
+                        .find(71) == added,
+            "an empty append uses one prefix address and no reader");
+
+    constexpr std::array old_right{paged::RowDirectoryEntry{50, 6, paged::RowTombstone{}}};
+    auto right = take(paged::encode_row_directory_leaf(kRight, kIdentity, kTable, old_right));
+    const auto branch = take(paged::encode_row_directory_branch(kRoot, kIdentity, kTable, 1, kChildren));
+    std::size_t reads = 0;
+    const paged::RowUpdatePageReader reader = [&](paged::PageRef ref, paged::PageKind kind,
+                                                  std::span<std::byte> output) -> Result<void> {
+        ++reads;
+        if (kind == paged::PageKind::row_directory && (ref == kRoot || ref == kRight)) {
+            std::ranges::copy(ref == kRoot ? branch : right, output.begin());
+            return {};
+        }
+        return std::unexpected(Error{ErrorCode::io, "unexpected directory append read"});
+    };
+    auto other = destinations;
+    other[0] = {84, 8};
+    rejects(paged::plan_row_directory_append(base, kRoot, kTable, added, other, reader),
+            ErrorCode::invalid_argument, "destination cannot alias the supplied row page");
+    require(reads == 0, "bad destinations reject before touching the directory");
+    const auto plan =
+        take(paged::plan_row_directory_append(base, kRoot, kTable, added, destinations, reader));
+    require(reads == 2 && plan.images.size() == 2 && plan.directory_root == destinations[1] &&
+                plan.displaced_directory == std::vector<paged::PageRef>{kRoot, kRight},
+            "non-full append reads each page once and reports just its displaced path");
+    const auto leaf = take(paged::RowDirectoryView::open(plan.images[0], destinations[0], kIdentity, kTable));
+    const auto parent =
+        take(paged::RowDirectoryView::open(plan.images[1], destinations[1], kIdentity, kTable));
+    require(leaf.find(50) == old_right.front() && leaf.find(71) == added && parent.child(0) == kChildren[0] &&
+                parent.child(1) == paged::RowDirectoryChild{50, destinations[0]},
+            "copied path preserves the old tombstone and the untouched child");
+    auto backdated = added;
+    backdated.row_id = 50;
+    rejects(paged::plan_row_directory_append(base, kRoot, kTable, backdated, destinations, reader),
+            ErrorCode::conflict, "a tombstoned terminal RowId cannot be appended again");
+    rejects(paged::plan_row_directory_append(base, kRoot, kTable, added, std::span(destinations).first(1),
+                                             reader),
+            ErrorCode::limit, "a partial destination prefix cannot describe a complete path");
+    right = take(paged::encode_row_directory_leaf(
+        kRight, kIdentity, kTable, std::array{paged::RowDirectoryEntry{51, 6, paged::RowTombstone{}}}));
+    rejects(paged::plan_row_directory_append(base, kRoot, kTable, added, destinations, reader),
+            ErrorCode::corruption, "an admitted leaf with a wrong inherited minimum rejects");
+    rejects(paged::plan_row_directory_append(base, kLeft, kTable, added, destinations, reader), ErrorCode::io,
+            "reader failure keeps its checked code");
+}
+
+/// Grow the root by splitting a full branch while sharing the unchanged full leaf.
+void directory_append_split() {
+    constexpr paged::Anchor base{7, 902, kIdentity, {902, 7}};
+    constexpr paged::PageRef directory{900, 7};
+    constexpr paged::PageRef old_leaf{901, 7};
+    constexpr paged::PageRef record{850, 7};
+    constexpr std::array<paged::PageRef, 5> destinations{{{904, 8}, {905, 8}, {906, 8}, {907, 8}, {908, 8}}};
+    std::vector<paged::RowDirectoryChild> children(paged::kMaxRowDirectoryBranchEntries);
+    for (std::size_t index = 0; index < children.size(); ++index) {
+        children[index] = {static_cast<std::uint64_t>(10 + index),
+                           {static_cast<std::uint64_t>(index + 1), 7}};
+    }
+    children.back().page = old_leaf;
+    std::vector<paged::RowDirectoryEntry> entries(paged::kMaxRowDirectoryLeafEntries);
+    for (std::size_t index = 0; index < entries.size(); ++index) {
+        entries[index] = {children.back().minimum + index, 7, paged::RowRecordLocation{record, 1}};
+    }
+    const auto branch = take(paged::encode_row_directory_branch(directory, kIdentity, kTable, 1, children));
+    const auto leaf = take(paged::encode_row_directory_leaf(old_leaf, kIdentity, kTable, entries));
+    const paged::RowDirectoryEntry added{entries.back().row_id + 1, 8, paged::RowRecordLocation{{903, 8}, 1}};
+    std::size_t reads = 0;
+    const paged::RowUpdatePageReader reader = [&](paged::PageRef ref, paged::PageKind kind,
+                                                  std::span<std::byte> output) -> Result<void> {
+        ++reads;
+        if (kind == paged::PageKind::row_directory && (ref == directory || ref == old_leaf)) {
+            std::ranges::copy(ref == directory ? branch : leaf, output.begin());
+            return {};
+        }
+        return std::unexpected(Error{ErrorCode::io, "append split read outside the right edge"});
+    };
+    const auto plan =
+        take(paged::plan_row_directory_append(base, directory, kTable, added, destinations, reader));
+    require(reads == 2 && plan.images.size() == 4 && plan.directory_root == destinations[3] &&
+                plan.displaced_directory == std::vector<paged::PageRef>{directory},
+            "unchanged full leaf stays shared when the parent overflows and root grows");
+    const auto singleton =
+        take(paged::RowDirectoryView::open(plan.images[0], destinations[0], kIdentity, kTable));
+    const auto left = take(paged::RowDirectoryView::open(plan.images[1], destinations[1], kIdentity, kTable));
+    const auto right =
+        take(paged::RowDirectoryView::open(plan.images[2], destinations[2], kIdentity, kTable));
+    const auto grown =
+        take(paged::RowDirectoryView::open(plan.images[3], destinations[3], kIdentity, kTable));
+    require(singleton.find(added.row_id) == added && left.size() == children.size() - 1 &&
+                left.child(left.size() - 1) == children[children.size() - 2] && right.size() == 2 &&
+                right.child(0) == children.back() &&
+                right.child(1) == paged::RowDirectoryChild{added.row_id, destinations[0]} &&
+                grown.height() == 2 && grown.child(0) == paged::RowDirectoryChild{10, destinations[1]} &&
+                grown.child(1) == paged::RowDirectoryChild{children.back().minimum, destinations[2]},
+            "split outputs preserve the exact sibling fences and add a single newly visible RowId");
+}
+
+/// Check the maximum branch depth with one generated page per visited spine address.
+void directory_append_height_limit() {
+    constexpr paged::Anchor base{7, 40001, kIdentity, {40001, 7}};
+    constexpr paged::PageRef directory{39000, 7};
+    constexpr auto height = static_cast<std::size_t>(paged::kMaxRowDirectoryHeight);
+    constexpr auto fanout = paged::kMaxRowDirectoryBranchEntries;
+    constexpr auto leaf_count = paged::kMaxRowDirectoryLeafEntries;
+    std::array<paged::PageRef, paged::kMaxRowDirectoryAppendImages> destinations;
+    for (std::size_t index = 0; index < destinations.size(); ++index) {
+        destinations[index] = {base.high_water + index + 2, 8};
+    }
+    bool full_root = true;
+    std::size_t reads = 0;
+    const paged::RowUpdatePageReader reader = [&](paged::PageRef ref, paged::PageKind kind,
+                                                  std::span<std::byte> output) -> Result<void> {
+        const auto depth = reads++;
+        require(depth <= height && kind == paged::PageKind::row_directory &&
+                    ref == paged::PageRef{directory.id + depth, 7},
+                "the bounded planner reads only the rightmost spine in order");
+        const auto minimum = 1 + depth * (fanout - 1) - static_cast<std::size_t>(depth > 0 && !full_root);
+        if (depth == height) {
+            std::array<paged::RowDirectoryEntry, leaf_count> entries;
+            for (std::size_t index = 0; index < entries.size(); ++index) {
+                entries[index] = {minimum + index, 7, paged::RowTombstone{}};
+            }
+            std::ranges::copy(take(paged::encode_row_directory_leaf(ref, kIdentity, kTable, entries)),
+                              output.begin());
+        } else {
+            std::array<paged::RowDirectoryChild, fanout> children;
+            const auto used = fanout - static_cast<std::size_t>(depth == 0 && !full_root);
+            for (std::size_t index = 0; index < used; ++index) {
+                children[index] = {minimum + index, {1 + depth * fanout + index, 7}};
+            }
+            children[used - 1].page = {ref.id + 1, 7};
+            const auto branch = take(paged::encode_row_directory_branch(
+                ref, kIdentity, kTable, static_cast<std::uint8_t>(height - depth),
+                std::span(children).first(used)));
+            std::ranges::copy(branch, output.begin());
+        }
+        return {};
+    };
+    constexpr paged::RowDirectoryEntry added{1 + height * (fanout - 1) + leaf_count, 8,
+                                             paged::RowRecordLocation{{base.high_water + 1, 8}, 1}};
+    rejects(paged::plan_row_directory_append(base, directory, kTable, added, destinations, reader),
+            ErrorCode::limit, "a split above the maximum height is rejected");
+    require(reads == height + 1, "maximum-height rejection visits just the checked spine");
+    full_root = false;
+    reads = 0;
+    const auto plan =
+        take(paged::plan_row_directory_append(base, directory, kTable, added, destinations, reader));
+    require(reads == height + 1 && plan.images.size() == destinations.size() &&
+                plan.directory_root == destinations.back() && plan.displaced_directory.size() == height,
+            "the maximum successful append uses exactly the bounded image count");
+}
+
 } // namespace
 
 /// Runs row-directory routing, version checks and slot decoding cases.
@@ -258,6 +421,9 @@ int main() {
         row_pages();
         directory_pages();
         lookup_and_resolution();
+        directory_append();
+        directory_append_split();
+        directory_append_height_limit();
         std::cout << "paged row page and directory checks passed\n";
         return 0;
     } catch (const std::exception& error) {

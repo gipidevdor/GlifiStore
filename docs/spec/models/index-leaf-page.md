@@ -58,6 +58,7 @@ checks its extent or derives it from a checked page or capacity plan.
 | From | Event, guard and effects | Outcome and successor |
 | --- | --- | --- |
 | Unverified | Initialize a writable page of supported size with a caller-provided next id. Clear the page and write the empty header. | `ok` → Checked. Unsupported extent gives `invalid_argument` with bytes unchanged. |
+| Unverified | Plan a complete leaf in an exclusively owned output span from a disjoint, strictly ordered entry sequence. Check geometry, borrowing, key and record validity, order and remaining bytes before writing. | `ok` → Checked with canonical bytes and supplied next id. Invalid inputs give `invalid_argument` and excess extent gives `limit`. Rejection leaves the destination unchanged. |
 | Unverified | Validate extent, tag, directory bounds, cells, unsigned key ordering and free-space zeroes. | Checked view or `corruption` with bytes unchanged. Unsupported extent gives `invalid_argument`. |
 | Checked | Binary lower-bound on a key and optional exact-key lookup. A checked view also permits indexed entry borrows with an in-range ordinal precondition. | Ordinal or optional record id, no page mutation. |
 | Unverified | Insert into a validated page. Admit nonempty disjoint key within the shared bound and nonzero id. Reject existing equal key, then check total cell and slot extent. Shift the private prefix and affected directory entries to install the ordered cell and update the header. | `ok` → Checked. Duplicate gives `constraint`, oversized keys and insufficient space give `limit`. Bad arguments or malformed page preserve every byte. |
@@ -88,6 +89,13 @@ until its owner unlinks references, invalidates pins and deallocates it.
 Validation is linear in the page extent. Lookup on a retained checked view
 has logarithmic comparisons in the slot count. Single-leaf writes use one
 linear page validation, bounded movement, and constant auxiliary storage.
+Whole-leaf encoding uses one entry admission traversal and one output write,
+including the zero-filled free space. For output extent `P` and admitted key
+bytes `K`, work is `O(P + K)` and auxiliary space is constant. The encoder
+borrows stable entries and keys throughout the synchronous call. The write
+phase starts only after every entry and the full extent have been admitted,
+and produces the same bytes as incremental insertion into an initialized leaf
+with the same successor.
 Two-leaf planning and output each use linear work and fixed scratch bounded
 by two maximum-size pages. There is no wait, background operation, retry or
 native I/O in the component. Result error diagnostics can allocate. These

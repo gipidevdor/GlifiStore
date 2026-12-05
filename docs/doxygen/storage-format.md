@@ -20,7 +20,7 @@ payload has its own layout within the container.
 A root begins with `GLIFR002` and records the database identity, generation,
 logical payload extent and CRC32C. The root also has its own CRC32C. Integers
 are encoded explicitly in little-endian order. A logical payload uses no more
-than 64 MiB. Any unused bytes in its last page are zero padding. Complete
+than 320 MiB. Any unused bytes in its last page are zero padding. Complete
 retained pages beyond the selected page count can remain allocated after a
 shrink and lie outside the logical payload.
 

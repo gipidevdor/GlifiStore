@@ -121,7 +121,7 @@ class SnapshotFile {
     [[nodiscard]] Result<void> read_page(std::uint64_t index, std::uint64_t expected_generation,
                                          std::span<std::byte> destination) const;
 
-    /** @brief Commit a copy of a complete logical payload up to 64 MiB.
+    /** @brief Commit a copy of a complete logical payload up to 320 MiB.
      *  @param payload Logical bytes borrowed for the synchronous call.
      *  @param next_generation Generation immediately following the current one.
      */

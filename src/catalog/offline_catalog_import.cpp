@@ -6,6 +6,7 @@
 #include "catalog/legacy_import_source.hpp"
 #include "catalog/paged_catalog_identity.hpp"
 #include "catalog/paged_catalog_reader.hpp"
+#include "catalog/row_record_codec.hpp"
 #include "core/state.hpp"
 #include "storage/paged/catalog_tree.hpp"
 #include "storage/paged/import_publish.hpp"
@@ -304,23 +305,35 @@ class SourceRows {
         return base_rows_ + table_.delta.size();
     }
 
-    /// Borrows the primary key from the source row's owning segment.
-    [[nodiscard]] const Value& primary_key(std::size_t row, std::size_t column) const noexcept {
-        // A validated primary key belongs to a base segment or a generic delta block.
-        return row < base_rows_ ? table_.base->columns[column][row] : table_.delta[row - base_rows_][column];
+    /// Reserve stable owners for native delta keys borrowed by the index builder.
+    void reserve_keys() {
+        if (table_.delta.stores_bigints()) {
+            native_keys_.reserve(table_.delta.size());
+        }
+    }
+
+    /// Borrows each primary key once in row order through the final index build.
+    [[nodiscard]] const Value& primary_key(std::size_t row, std::size_t column) {
+        if (row < base_rows_) {
+            return table_.base->columns[column][row];
+        }
+        const auto delta_row = row - base_rows_;
+        if (table_.delta.stores_bigints()) {
+            return native_keys_.emplace_back(table_.delta.bigint_cell_at(delta_row, column));
+        }
+        return table_.delta[delta_row][column];
     }
 
     /// Recovers row schema order through a direct borrow or owned scratch.
     [[nodiscard]] std::span<const Value> values(std::size_t row) {
         if (row < base_rows_) {
             row_values_.clear();
-            for (const auto& column : table_.base->columns) {
-                row_values_.push_back(column[row]);
+            Value scratch;
+            for (std::size_t column = 0; column < table_.columns.size(); ++column) {
+                row_values_.push_back(table_.base->read_cell(row, column, scratch));
             }
-        } else if (table_.delta.stores_bigints()) {
-            table_.delta.copy_row(row - base_rows_, row_values_);
         } else {
-            return table_.delta[row - base_rows_];
+            return borrow_catalog_row(table_.delta, row - base_rows_, row_values_);
         }
         return row_values_;
     }
@@ -329,6 +342,7 @@ class SourceRows {
     const Table& table_;
     const std::size_t base_rows_;
     std::vector<Value> row_values_;
+    std::vector<Value> native_keys_;
 };
 
 /// Builds the staged row-directory tree from ordered row locations.
@@ -541,6 +555,7 @@ class PackedRows {
     std::vector<paged::PrimaryIndexEntry> keys;
     if (primary != table.columns.end()) {
         keys.reserve(rows.size());
+        rows.reserve_keys();
     }
     std::vector<paged::RowValueOverflow> refs;
     for (std::size_t position = 0; position < rows.size(); ++position) {

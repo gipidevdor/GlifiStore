@@ -12,6 +12,7 @@
 
 #include <algorithm>
 #include <array>
+#include <map>
 #include <new>
 #include <utility>
 #include <variant>
@@ -19,6 +20,7 @@
 namespace glifistore::detail {
 namespace {
 
+using storage::detail::IndexLeafEntry;
 using storage::detail::IndexLeafView;
 using storage::detail::RecordSlotId;
 using storage::detail::RowRecordPageView;
@@ -45,6 +47,32 @@ constexpr std::uint32_t kTreeHeight = 1;
 static_assert(kGenerationOffset == kCatalogGenerationOffset);
 static_assert(kGenerationOffset == kMagicPrefix.size() + 1);
 static_assert((kMaxPagedCatalogRecordPages + 2) * kPageBytes <= kMaxSnapshotBytes);
+static_assert(kMaximumRows <=
+              storage::detail::max_fixed_index_leaf_entries(kPageBytes, sizeof(std::uint64_t)));
+
+using PackedKey = decltype(paged_bigint_key(std::int64_t{}));
+
+struct LeafRow {
+    PackedKey key;
+    std::uint64_t locator;
+};
+
+/// Admit the next row key at its original encounter, without reopening any generated page.
+[[nodiscard]] bool admit_key(std::span<const LeafRow> prefix, const LeafRow& row,
+                             std::map<PackedKey, std::uint64_t>& membership) {
+    if (membership.empty()) {
+        if (prefix.empty() || prefix.back().key < row.key) {
+            return true;
+        }
+        if (prefix.back().key == row.key) {
+            return false;
+        }
+        for (const auto& [key, locator] : prefix) {
+            membership.emplace_hint(membership.end(), key, locator);
+        }
+    }
+    return membership.try_emplace(row.key, row.locator).second;
+}
 
 /// Returns the format byte only after the catalog prefix matches.
 [[nodiscard]] std::byte catalog_version(std::span<const std::byte> payload) noexcept {
@@ -167,16 +195,17 @@ Result<std::optional<EncodedPagedCatalog>> encode_paged_catalog(const CatalogSta
 
         std::vector<std::byte> bytes(2 * kPageBytes);
         const auto record_page = [&bytes]() noexcept { return std::span{bytes}.last<kPageBytes>(); };
-        std::array<std::byte, kPageBytes> leaf;
         if (auto initialized = storage::detail::initialize_row_record_page(record_page()); !initialized) {
             return std::unexpected(std::move(initialized.error()));
         }
-        if (auto initialized = storage::detail::initialize_index_leaf(leaf); !initialized) {
-            return std::unexpected(std::move(initialized.error()));
-        }
+        std::array<LeafRow, kMaximumRows> leaf_rows;
+        std::map<PackedKey, std::uint64_t> membership;
+        std::size_t row_count = 0;
         std::size_t record_pages = 1;
         bool page_has_rows = false;
-        for (const auto row : table.delta.view()) {
+        std::vector<Value> row_scratch;
+        for (std::size_t ordinal = 0; ordinal < table.delta.size(); ++ordinal) {
+            const auto row = borrow_catalog_row(table.delta, ordinal, row_scratch);
             const auto encoded = encode_row_record(row, table.columns, kPageBytes);
             if (!encoded) {
                 if (encoded.error().code == ErrorCode::limit) {
@@ -207,15 +236,32 @@ Result<std::optional<EncodedPagedCatalog>> encode_paged_catalog(const CatalogSta
             if (!locator) {
                 return std::unexpected(locator.error());
             }
-            if (auto indexed = storage::detail::insert_index_leaf(leaf, {key, *locator}); !indexed) {
-                if (indexed.error().code == ErrorCode::constraint) {
-                    return std::unexpected(Error{ErrorCode::corruption, "duplicate persisted PRIMARY KEY"});
-                }
-                return std::unexpected(std::move(indexed.error()));
+            const LeafRow entry{key, *locator};
+            if (!admit_key(std::span{leaf_rows}.first(row_count), entry, membership)) {
+                return std::unexpected(Error{ErrorCode::corruption, "duplicate persisted PRIMARY KEY"});
             }
+            leaf_rows[row_count++] = entry;
         }
 
-        bytes.insert(bytes.end(), leaf.begin(), leaf.end());
+        std::array<IndexLeafEntry, kMaximumRows> leaf_entries;
+        auto entries = std::span{leaf_entries}.first(row_count);
+        const auto prepare_entries = [entries](const auto& ordered_rows) {
+            auto output = entries.begin();
+            for (const auto& [key, locator] : ordered_rows) {
+                *output++ = IndexLeafEntry{key, locator};
+            }
+        };
+        if (membership.empty()) {
+            prepare_entries(std::span{leaf_rows}.first(row_count));
+        } else {
+            prepare_entries(membership);
+        }
+        bytes.resize((record_pages + 2) * kPageBytes);
+        if (auto indexed =
+                storage::detail::encode_ordered_index_leaf(std::span{bytes}.last<kPageBytes>(), entries);
+            !indexed) {
+            return std::unexpected(std::move(indexed.error()));
+        }
         const auto header = std::span{bytes}.first<kPageBytes>();
         const bool single = record_pages == 1 && table.delta.size() <= kLegacyMaximumRows;
         const auto root = static_cast<storage::PageId>(record_pages + kFirstRecordPage);

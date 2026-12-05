@@ -14,6 +14,7 @@
 #include <limits>
 #include <new>
 #include <span>
+#include <type_traits>
 #include <utility>
 #include <variant>
 
@@ -47,6 +48,32 @@ bool same_stored_value(const Value& left, const Value& right) {
     return left == right;
 }
 
+/// Compare one logical row and report whether it is eligible for sparse replacement.
+template <typename Cell>
+[[nodiscard]] std::optional<bool> row_changed(std::span<const Cell> previous,
+                                              std::span<const Cell> replacement, std::size_t width,
+                                              std::size_t key_column) {
+    if (previous.data() == replacement.data()) {
+        return false;
+    }
+    if (previous.size() != width || replacement.size() != width) {
+        return std::nullopt;
+    }
+    if constexpr (std::is_same_v<Cell, std::int64_t>) {
+        if (previous[key_column] != replacement[key_column]) {
+            return std::nullopt;
+        }
+        return !std::ranges::equal(previous, replacement);
+    } else {
+        const auto* previous_key = std::get_if<std::int64_t>(&previous[key_column]);
+        const auto* replacement_key = std::get_if<std::int64_t>(&replacement[key_column]);
+        if (!previous_key || !replacement_key || *previous_key != *replacement_key) {
+            return std::nullopt;
+        }
+        return !std::ranges::equal(previous, replacement, same_stored_value);
+    }
+}
+
 } // namespace
 
 /// Plans bounded record changes and falls back when layout or keys differ.
@@ -70,31 +97,28 @@ plan_paged_row_replacements(const storage::SnapshotFile& file, const CatalogStat
     }
     const auto key_column = static_cast<std::size_t>(primary - before.columns.begin());
 
-    std::array<std::size_t, kMaxChangedRows> edits{};
-    std::size_t edit_count = 0;
-    for (std::size_t ordinal = 0; ordinal < before.delta.size(); ++ordinal) {
-        const auto previous = before.delta[ordinal];
-        const auto replacement = after.delta[ordinal];
-        if (previous.data() == replacement.data()) {
-            continue;
-        }
-        if (previous.size() != before.columns.size() || replacement.size() != before.columns.size()) {
-            return std::nullopt;
-        }
-        const auto* previous_key = std::get_if<std::int64_t>(&previous[key_column]);
-        const auto* replacement_key = std::get_if<std::int64_t>(&replacement[key_column]);
-        if (!previous_key || !replacement_key || *previous_key != *replacement_key) {
-            return std::nullopt;
-        }
-        if (!std::ranges::equal(previous, replacement, same_stored_value)) {
-            if (edit_count == edits.size()) {
+    try {
+        std::vector<Value> previous_scratch;
+        std::vector<Value> replacement_scratch;
+        const auto width = before.columns.size();
+        const bool both_packed = before.delta.stores_bigints() && after.delta.stores_bigints();
+        std::array<std::size_t, kMaxChangedRows> edits{};
+        std::size_t edit_count = 0;
+        for (std::size_t ordinal = 0; ordinal < before.delta.size(); ++ordinal) {
+            const auto changed =
+                both_packed ? row_changed(before.delta.bigints_at(ordinal), after.delta.bigints_at(ordinal),
+                                          width, key_column)
+                            : row_changed(borrow_catalog_row(before.delta, ordinal, previous_scratch),
+                                          borrow_catalog_row(after.delta, ordinal, replacement_scratch),
+                                          width, key_column);
+            if (!changed || (*changed && edit_count == edits.size())) {
                 return std::nullopt;
             }
-            edits[edit_count++] = ordinal;
+            if (*changed) {
+                edits[edit_count++] = ordinal;
+            }
         }
-    }
 
-    try {
         const auto layout = file.layout();
         if (!layout) {
             return std::unexpected(layout.error());
@@ -138,7 +162,7 @@ plan_paged_row_replacements(const storage::SnapshotFile& file, const CatalogStat
         }
 
         for (const auto ordinal : std::span(edits).first(edit_count)) {
-            const auto previous = before.delta[ordinal];
+            const auto previous = borrow_catalog_row(before.delta, ordinal, previous_scratch);
             const auto token = paged_bigint_key(std::get<std::int64_t>(previous[key_column]));
             const auto locator = leaf->find(token);
             if (!locator) {
@@ -175,7 +199,8 @@ plan_paged_row_replacements(const storage::SnapshotFile& file, const CatalogStat
                 }
                 stored_size = record->size();
             }
-            const auto replacement = encode_row_record(after.delta[ordinal], before.columns, kPageBytes);
+            const auto replacement = encode_row_record(
+                borrow_catalog_row(after.delta, ordinal, replacement_scratch), before.columns, kPageBytes);
             if (!replacement) {
                 if (replacement.error().code == ErrorCode::limit) {
                     return std::nullopt;

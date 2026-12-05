@@ -42,6 +42,10 @@ client-partitioned layouts have separate result series.
 See the [scale model](../spec/models/native-reference-scale.md) and the
 [campaign with commands and results](../../engineering/evidence/native-reference-scale-local-2026-12-05/README.md).
 
+That campaign records the limits of its original source. See the [default V2
+capacity witness](../../engineering/evidence/native-default-v2-capacity-local-2026-12-05/README.md)
+for the subsequent single-file, million-row SQL verification.
+
 ## Workload and measurements
 
 Each sample creates a fresh table with two non-null BIGINT columns, `id` and

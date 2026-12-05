@@ -15,7 +15,7 @@ transaction reads a pinned generation plus any accepted private changes.
 | Catalog generation | Generation number and a map from table names to table owners. |
 | Table | Ordered column schema, storage mode, current row delta and optional column base. |
 | Column | Name, SQL type, nullability and primary-key flag. The type can also carry a byte limit, decimal precision and scale, or a temporal precision or interval qualifier. |
-| Row delta | Rows outside the column base, with cells in schema order. Unchanged blocks and directory sections can be shared by snapshots. Native BIGINT backing is admitted for a schema of non-null BIGINT columns without a primary key. |
+| Row delta | Rows outside the column base, with cells in schema order. Unchanged blocks and directory sections can be shared by snapshots. A schema of non-null BIGINT columns uses native signed backing, including for its primary key. |
 | Column base | An immutable set of columns sharing one row count. Explicit consolidation can build this representation for eligible tables. |
 | Live metadata | Table revisions for writer dependencies and layout or key witnesses for eligible paths. These belong to their checked owners. |
 
@@ -24,8 +24,8 @@ and unique across its visible rows. Each logical row has one cell per schema
 column, including any NULL cells. @ref glifistore::Column describes a field and
 @ref glifistore::Value owns a cell returned through the public API.
 
-The current engine caps a catalog at 128 tables and 1,000,000 cells. A table
-may have up to 10,000 columns and 100,000 rows, subject to that shared cell
+The current engine caps a catalog at 128 tables and 30,000,000 cells. A table
+may have up to 10,000 columns and 1,000,000 rows, subject to that shared cell
 budget. A text value is limited to 1 MiB and any tighter column limit. A
 file-backed catalog must also fit the extent in @ref storage_format.
 

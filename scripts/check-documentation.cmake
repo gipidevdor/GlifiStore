@@ -16,10 +16,8 @@ set(DOC_POLICY_EXCLUDED_NAME "sqlite")
 # Traverse one directory at a time so excluded generated/dependency trees are
 # never inventoried. Exact raw source and provenance remain technical evidence.
 function(doc_policy_collect directory output)
-    file(GLOB entries LIST_DIRECTORIES true
-        "${directory}/*" "${directory}/.[!.]*" "${directory}/..?*")
-    list(REMOVE_DUPLICATES entries)
-    list(SORT entries)
+    # CMake globs include dot-prefixed entries and return sorted, unique paths.
+    file(GLOB entries LIST_DIRECTORIES true "${directory}/*")
     set(documents)
     foreach(entry IN LISTS entries)
         file(RELATIVE_PATH relative "${DOC_POLICY_ROOT}" "${entry}")

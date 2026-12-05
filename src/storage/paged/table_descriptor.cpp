@@ -3,7 +3,7 @@
 
 #include "storage/paged/table_descriptor.hpp"
 
-#include "glifistore/core/codec.hpp"
+#include "storage/paged/wire_fields.hpp"
 
 #include <algorithm>
 #include <array>
@@ -17,27 +17,11 @@ constexpr std::array kMagic{std::byte{'G'}, std::byte{'V'}, std::byte{'T'}, std:
 constexpr std::size_t kBodyBytes = 104;
 constexpr std::uint16_t kVersion = 1;
 
-/// Read an admitted descriptor field in little-endian order.
-template <core::UnsignedInteger T> T get(std::span<const std::byte> bytes, std::size_t offset) noexcept {
-    return core::read_le<T>(bytes.subspan(offset).first<sizeof(T)>());
-}
-
-/// Write a fixed-width descriptor field at its checked position.
-template <core::UnsignedInteger T>
-void put(std::span<std::byte> bytes, std::size_t offset, T value) noexcept {
-    core::write_le<T>(bytes.subspan(offset).first<sizeof(T)>(), value);
-}
-
-/// Decode both coordinates of a qualified child reference.
-PageRef get_ref(std::span<const std::byte> bytes, std::size_t offset) noexcept {
-    return {get<std::uint64_t>(bytes, offset), get<std::uint64_t>(bytes, offset + 8)};
-}
-
-/// Encode the adjacent page ID and birth fields.
-void put_ref(std::span<std::byte> bytes, std::size_t offset, PageRef ref) noexcept {
-    put(bytes, offset, ref.id);
-    put(bytes, offset + 8, ref.birth);
-}
+using wire_fields::get;
+using wire_fields::get_ref;
+using wire_fields::put;
+using wire_fields::put_ref;
+using wire_fields::valid_table_owner;
 
 /// Map the admitted table layout to its stable wire tag.
 std::optional<std::byte> layout_tag(StorageMode mode) noexcept {
@@ -66,11 +50,6 @@ std::optional<StorageMode> layout_from(std::byte tag) noexcept {
     default:
         return std::nullopt;
     }
-}
-
-/// Require a nonzero page and database identity for the descriptor.
-bool valid_owner(PageRef page, Identity identity, std::uint64_t table) noexcept {
-    return page.id > 0 && page.id <= kMaxPageId && page.birth > 0 && identity != Identity{} && table > 0;
 }
 
 /// Validate schema, revision, row-ID bounds and qualified child links.
@@ -110,7 +89,7 @@ bool valid_body(PageRef page, const TableDescriptor& table) noexcept {
 [[nodiscard]] Result<PageImage> encode_table_descriptor(PageRef ref, Identity identity,
                                                         const TableDescriptor& table) {
     const auto tag = layout_tag(table.requested_layout);
-    if (!tag || !valid_owner(ref, identity, table.table_id) || !valid_body(ref, table)) {
+    if (!tag || !valid_table_owner(ref, identity, table.table_id) || !valid_body(ref, table)) {
         return std::unexpected(Error{ErrorCode::invalid_argument, "invalid paged table descriptor"});
     }
 
@@ -134,7 +113,7 @@ bool valid_body(PageRef page, const TableDescriptor& table) noexcept {
 [[nodiscard]] Result<TableDescriptor> decode_table_descriptor(std::span<const std::byte> page, PageRef ref,
                                                               Identity identity,
                                                               std::uint64_t expected_table_id) {
-    if (!valid_owner(ref, identity, expected_table_id)) {
+    if (!valid_table_owner(ref, identity, expected_table_id)) {
         return std::unexpected(Error{ErrorCode::invalid_argument, "invalid expected paged table owner"});
     }
     const auto header = decode_page(page);

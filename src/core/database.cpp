@@ -21,6 +21,7 @@
 #include <bit>
 #include <concepts>
 #include <functional>
+#include <iterator>
 #include <limits>
 #include <memory>
 #include <mutex>
@@ -80,13 +81,15 @@ void terminate(detail::TransactionState& transaction) {
 
 /// Records the first use of a table within the dependency cap.
 [[nodiscard]] Result<void> observe(detail::TransactionState& transaction, const std::string& table) {
-    if (transaction.observed_tables.contains(table)) {
+    auto& observed = transaction.observed_tables;
+    const auto position = observed.lower_bound(table);
+    if (position != observed.end() && *position == table) {
         return {};
     }
-    if (transaction.observed_tables.size() >= detail::kMaxObservedTables) {
+    if (observed.size() >= detail::kMaxObservedTables) {
         return std::unexpected(Error{ErrorCode::limit, "transaction table observation limit exceeded"});
     }
-    transaction.observed_tables.insert(table);
+    observed.emplace_hint(position, table);
     return {};
 }
 
@@ -254,7 +257,7 @@ constexpr std::size_t kMaximumPointEdits = 16;
     }
     const auto retained = extent - removed;
     if (added > detail::kMaxSnapshotBytes - retained) {
-        return std::unexpected(Error{ErrorCode::limit, "catalog snapshot exceeds 64 MiB limit"});
+        return std::unexpected(Error{ErrorCode::limit, "catalog snapshot exceeds 320 MiB limit"});
     }
     return retained + added;
 }
@@ -431,8 +434,14 @@ constexpr std::size_t kMaximumPointEdits = 16;
                                                               std::span<const Value> parameters) {
     const auto& working = transaction.working;
     const auto prior_extent = working ? working->validated_extent : visible.canonical_catalog_extent;
-    const auto found = visible.tables.find(insert.table);
-    if (!prior_extent || found == visible.tables.end()) {
+    if (!prior_extent) {
+        return std::nullopt;
+    }
+    // A private lookup already identifies the writable table if this append is admitted.
+    const auto editable =
+        working ? working->catalog->tables.find(insert.table) : decltype(working->catalog->tables.begin()){};
+    const auto found = working ? editable : visible.tables.find(insert.table);
+    if (found == visible.tables.end()) {
         return std::nullopt;
     }
     const auto& table = found->second;
@@ -453,13 +462,20 @@ constexpr std::size_t kMaximumPointEdits = 16;
     const auto row_count = insert.rows.size();
     const auto* native_cells = std::get_if<std::span<const Value>>(&batch);
 
-    // The complete prior validation bounds every factor and their sum.
-    std::size_t cells = 0;
-    for (const auto& [name, existing] : visible.tables) {
-        const auto base_rows = existing.base ? existing.base->row_count : 0;
-        cells += (base_rows + existing.delta.size()) * existing.columns.size();
-    }
-    if (row_count > (detail::kMaxCells - cells) / table.columns.size()) {
+    const auto remaining_cells = [&] {
+        if (working && working->append_remaining_cells) {
+            return *working->append_remaining_cells;
+        }
+        // Prior validation bounds all logical dimensions and their sum.
+        std::size_t occupied = 0;
+        for (const auto& [name, existing] : visible.tables) {
+            const auto base_rows = existing.base ? existing.base->row_count : 0;
+            occupied += (base_rows + existing.delta.size()) * existing.columns.size();
+        }
+        return detail::kMaxCells - occupied;
+    }();
+    const auto width = table.columns.size();
+    if (row_count > remaining_cells / width) {
         return std::nullopt;
     }
     static_assert(detail::kMaxCells <=
@@ -473,11 +489,11 @@ constexpr std::size_t kMaximumPointEdits = 16;
     }
 
     auto candidate = working ? working->catalog : std::make_shared<detail::CatalogState>(visible);
-    auto& target = candidate->tables.find(found->first)->second;
+    auto& target = working ? editable->second : candidate->tables.find(found->first)->second;
     const auto [entry, inserted] = transaction.written_tables.insert(found->first);
     try {
         if (native_cells) {
-            target.delta.append_checked_bigints(*native_cells, table.columns.size());
+            target.delta.append_checked_bigints(*native_cells, width);
         } else {
             target.delta.append(std::get<std::vector<Row>>(batch));
         }
@@ -490,7 +506,10 @@ constexpr std::size_t kMaximumPointEdits = 16;
     target.fixed_point_layout.reset();
     detail::record_ordered_memory_primary_key(target);
     transaction.working.emplace(detail::TransactionState::WorkingCatalog{
-        .catalog = std::move(candidate), .validated_extent = *extent, .append_order_table = &target});
+        .catalog = std::move(candidate),
+        .validated_extent = *extent,
+        .append_order_table = &target,
+        .append_remaining_cells = remaining_cells - row_count * width});
     QueryResult result;
     result.affected_rows = row_count;
     return result;
@@ -535,7 +554,11 @@ constexpr std::size_t kMaximumPointEdits = 16;
     auto& delta = candidate->tables.find(found->first)->second.delta;
     const auto [entry, inserted] = transaction.written_tables.insert(found->first);
     try {
-        std::get<std::int64_t>(delta.mutable_at(point.row)[point.column]) = point.after;
+        if (delta.stores_bigints()) {
+            delta.mutable_bigints_at(point.row)[point.column] = point.after;
+        } else {
+            std::get<std::int64_t>(delta.mutable_at(point.row)[point.column]) = point.after;
+        }
     } catch (...) {
         if (inserted) {
             transaction.written_tables.erase(entry);
@@ -582,10 +605,18 @@ constexpr std::size_t kMaximumPointEdits = 16;
     const auto [entry, inserted] = transaction.written_tables.insert(found->first);
     try {
         if (edit.row) {
-            const auto cells = candidate->tables.find(found->first)->second.delta.mutable_at(*edit.row);
-            static_assert(std::is_nothrow_move_assignable_v<Value>);
-            for (auto& replacement : edit.edits()) {
-                cells[replacement.column] = std::move(replacement.value);
+            auto& delta = candidate->tables.find(found->first)->second.delta;
+            if (delta.stores_bigints()) {
+                const auto cells = delta.mutable_bigints_at(*edit.row);
+                for (const auto& replacement : edit.edits()) {
+                    cells[replacement.column] = std::get<std::int64_t>(replacement.value);
+                }
+            } else {
+                const auto cells = delta.mutable_at(*edit.row);
+                static_assert(std::is_nothrow_move_assignable_v<Value>);
+                for (auto& replacement : edit.edits()) {
+                    cells[replacement.column] = std::move(replacement.value);
+                }
             }
         }
     } catch (...) {
@@ -848,12 +879,44 @@ void visit_consolidation_cells(const detail::Table& table, std::size_t column, d
                                Visit visit) {
     const auto base_rows = table.base ? table.base->row_count : 0;
     const auto base_end = std::min(range.end, base_rows);
-    for (auto index = range.begin; index < base_end; ++index) {
-        visit(index, table.base->columns[column][index]);
-    }
     Value scratch;
+    for (auto index = range.begin; index < base_end; ++index) {
+        visit(index, table.base->read_cell(index, column, scratch));
+    }
     for (auto index = std::max(range.begin, base_rows); index < range.end; ++index) {
         visit(index, table.delta.read_cell(index - base_rows, column, scratch));
+    }
+}
+
+/// Visits a checked NOT NULL BIGINT without boxing an already dense source cell.
+template <typename Visit>
+    requires std::invocable<Visit&, std::size_t, std::int64_t>
+void visit_consolidation_bigints(const detail::Table& table, std::size_t column, detail::WorkRange range,
+                                 Visit visit) {
+    const auto base_rows = table.base ? table.base->row_count : 0;
+    const auto base_end = std::min(range.end, base_rows);
+    if (range.begin < base_end) {
+        const auto integers = table.base->bigint_cells(column);
+        if (integers.empty()) {
+            const auto& cells = table.base->columns[column];
+            for (auto index = range.begin; index < base_end; ++index) {
+                visit(index, std::get<std::int64_t>(cells[index]));
+            }
+        } else {
+            for (auto index = range.begin; index < base_end; ++index) {
+                visit(index, integers[index]);
+            }
+        }
+    }
+    const auto delta_begin = std::max(range.begin, base_rows);
+    if (table.delta.stores_bigints()) {
+        for (auto index = delta_begin; index < range.end; ++index) {
+            visit(index, table.delta.bigints_at(index - base_rows)[column]);
+        }
+    } else {
+        for (auto index = delta_begin; index < range.end; ++index) {
+            visit(index, std::get<std::int64_t>(table.delta[index - base_rows][column]));
+        }
     }
 }
 
@@ -1064,36 +1127,67 @@ namespace {
             }
             auto segment = std::make_shared<detail::ColumnSegment>();
             segment->row_count = *combined;
-            segment->columns.resize(table.columns.size());
-            segment->prepare_bounds(table.columns);
+            segment->prepare_columns(table.columns);
             return Plan{table, std::move(segment)};
         }
 
         /// Copies one complete column and accumulates its bounds in input order.
         void build_column(std::size_t column) const {
-            auto& output = segment->columns[column];
-            output.reserve(segment->row_count);
-            auto* bounds = segment->build_bounds(column, table.columns[column].type);
-            visit_consolidation_cells(table, column, {0, segment->row_count},
-                                      [&](std::size_t, const Value& value) {
-                                          output.push_back(value);
-                                          if (bounds) {
-                                              bounds->include(value);
-                                          }
-                                      });
+            const auto& descriptor = table.columns[column];
+            auto* bounds = segment->build_bounds(column, descriptor.type);
+            const detail::WorkRange rows{0, segment->row_count};
+            if (detail::ColumnSegment::stores_dense_bigints(descriptor)) {
+                auto& output = segment->dense_bigints[column];
+                output.reserve(segment->row_count);
+                visit_consolidation_bigints(table, column, rows, [&](std::size_t, std::int64_t value) {
+                    output.push_back(value);
+                    if (bounds) {
+                        bounds->include(value);
+                    }
+                });
+            } else {
+                auto& output = segment->columns[column];
+                output.reserve(segment->row_count);
+                visit_consolidation_cells(table, column, rows, [&](std::size_t, const Value& value) {
+                    output.push_back(value);
+                    if (bounds) {
+                        bounds->include(value);
+                    }
+                });
+            }
+        }
+
+        /// Size the selected representation before dispatching disjoint writes.
+        void resize_column(std::size_t column, std::size_t size) const {
+            if (detail::ColumnSegment::stores_dense_bigints(table.columns[column])) {
+                segment->dense_bigints[column].resize(size);
+            } else {
+                segment->columns[column].resize(size);
+            }
         }
 
         /// Writes a disjoint column slice and records its local value bounds.
         void build_range(std::size_t column, detail::WorkRange range,
                          detail::BigintColumnBounds& summary) const {
-            auto& output = segment->columns[column];
-            const auto collect_bounds = segment->build_bounds(column, table.columns[column].type) != nullptr;
-            visit_consolidation_cells(table, column, range, [&](std::size_t index, const Value& value) {
-                output[index] = value;
-                if (collect_bounds) {
-                    summary.include(value);
-                }
-            });
+            const auto& descriptor = table.columns[column];
+            const auto collect_bounds = segment->build_bounds(column, descriptor.type) != nullptr;
+            if (detail::ColumnSegment::stores_dense_bigints(descriptor)) {
+                auto& output = segment->dense_bigints[column];
+                visit_consolidation_bigints(table, column, range, [&](std::size_t index, std::int64_t value) {
+                    output[index] = value;
+                    if (collect_bounds) {
+                        summary.include(value);
+                    }
+                });
+            } else {
+                auto& output = segment->columns[column];
+                visit_consolidation_cells(table, column, range, [&](std::size_t index, const Value& value) {
+                    output[index] = value;
+                    if (collect_bounds) {
+                        summary.include(value);
+                    }
+                });
+            }
         }
 
         /// Folds one range summary into its destination column bounds.
@@ -1132,25 +1226,32 @@ namespace {
     };
 
     auto& database = *context.database;
-    const auto eligible = [](const detail::Table& table) {
-        return table.storage != StorageMode::row && !table.delta.empty();
+    const auto eligible = [](const auto& entry) {
+        return entry.second.storage != StorageMode::row && !entry.second.delta.empty();
     };
-    if (std::ranges::none_of(context.snapshot->tables,
-                             [&](const auto& entry) { return eligible(entry.second); })) {
+    const auto first_eligible = std::ranges::find_if(context.snapshot->tables, eligible);
+    if (first_eligible == context.snapshot->tables.end()) {
         return {};
     }
-    auto& working = context.working.emplace(detail::TransactionState::WorkingCatalog{
-        std::make_shared<detail::CatalogState>(*context.snapshot), std::nullopt});
-    for (const auto& [name, table] : working.catalog->tables) {
+    // Consolidation preserves the catalog's canonical width: the same cells
+    // move between two segments whose row counts both occupy fixed-width fields.
+    auto& working = context.working.emplace(
+        detail::TransactionState::WorkingCatalog{std::make_shared<detail::CatalogState>(*context.snapshot),
+                                                 context.snapshot->canonical_catalog_extent});
+    auto& tables = working.catalog->tables;
+    std::array<detail::Table*, detail::kMaxTables> selection;
+    std::size_t selected_count = 0;
+    for (auto entry = tables.find(first_eligible->first); entry != tables.end();
+         entry = std::find_if(std::next(entry), tables.end(), eligible)) {
+        auto& [name, table] = *entry;
         // The merge may retain a newer version of any table outside this plan.
-        if (!eligible(table)) {
-            continue;
-        }
         if (auto observed = observe(context, name); !observed) {
             return std::unexpected(std::move(observed.error()));
         }
         context.written_tables.insert(name);
+        selection[selected_count++] = &table;
     }
+    const auto selected = std::span(selection).first(selected_count);
     const auto run = [&database] [[nodiscard]] (std::size_t count, bool parallel,
                                                 const auto& callback) -> Result<void> {
         if (parallel) {
@@ -1193,7 +1294,7 @@ namespace {
                 const bool reset = ranges_prepared && range_count(plan) > 1;
                 for (std::size_t column = 0; column < plan.table.columns.size(); ++column) {
                     if (reset) {
-                        plan.segment->columns[column].clear();
+                        plan.resize_column(column, 0);
                     }
                     plan.build_column(column);
                 }
@@ -1223,7 +1324,7 @@ namespace {
                     jobs.push_back({plan, column});
                     continue;
                 }
-                plan.segment->columns[column].resize(plan.segment->row_count);
+                plan.resize_column(column, plan.segment->row_count);
                 for (std::size_t index = 0; index < ranges.count; ++index) {
                     jobs.push_back({plan, column, ranges.range(index)});
                 }
@@ -1257,15 +1358,12 @@ namespace {
         std::vector<Plan> plans;
         std::vector<ColumnJob> jobs;
         std::size_t cell_count = 0;
-        for (auto& [name, table] : working.catalog->tables) {
-            if (!eligible(table)) {
-                continue;
-            }
-            auto plan = Plan::prepare(table);
+        for (auto* table : selected) {
+            auto plan = Plan::prepare(*table);
             if (!plan) {
                 return std::unexpected(std::move(plan.error()));
             }
-            const auto cells = core::checked_multiply(plan->segment->row_count, table.columns.size());
+            const auto cells = core::checked_multiply(plan->segment->row_count, table->columns.size());
             if (!cells) {
                 return std::unexpected(cells.error());
             }
@@ -1274,7 +1372,7 @@ namespace {
                 return std::unexpected(combined.error());
             }
             cell_count = *combined;
-            for (std::size_t column = 0; column < table.columns.size(); ++column) {
+            for (std::size_t column = 0; column < table->columns.size(); ++column) {
                 jobs.push_back({plans.size(), column});
             }
             plans.push_back(std::move(*plan));
@@ -1299,24 +1397,21 @@ namespace {
         return {};
     }
 
-    for (auto& [name, table] : working.catalog->tables) {
-        if (!eligible(table)) {
-            continue;
-        }
-        auto plan = Plan::prepare(table);
+    for (auto* table : selected) {
+        auto plan = Plan::prepare(*table);
         if (!plan) {
             return std::unexpected(std::move(plan.error()));
         }
-        auto ranged = run_ranges(std::span(&*plan, 1), table.columns.size());
+        const auto columns = table->columns.size();
+        auto ranged = run_ranges(std::span(&*plan, 1), columns);
         if (!ranged) {
             return std::unexpected(std::move(ranged.error()));
         }
         if (!*ranged) {
             const bool parallel =
-                database.max_workers > 1 && table.columns.size() > 1 &&
+                database.max_workers > 1 && columns > 1 &&
                 plan->segment->row_count >= database.parallel_thresholds.consolidation_min_rows;
-            auto completed =
-                run(table.columns.size(), parallel, [&](std::size_t column) { plan->build_column(column); });
+            auto completed = run(columns, parallel, [&](std::size_t column) { plan->build_column(column); });
             if (!completed) {
                 return std::unexpected(std::move(completed.error()));
             }

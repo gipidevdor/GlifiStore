@@ -7,8 +7,8 @@
 
 `Q = {Unavailable, Dense, Ordered, Permuted, Found, Absent}`. A lookup belongs to one
 validated in-memory table's logical sequence of delta primary keys. It binds
-the primary column and row count. It owns either the physical order witness
-or a shared immutable vector of one `u32` physical ordinal per row. The vector
+the primary column and row count. It owns either the encounter order witness
+or a shared immutable vector of one `u32` visible ordinal per row. The vector
 orders exact homogeneous keys and contains each ordinal once. A table with an
 immutable column base uses ordinary execution. The physical key bytes remain in
 the table's own row blocks. Each probe retains the table owner for its entire
@@ -23,6 +23,13 @@ execution. Discovery neither coerces values nor evaluates a
 predicate or assignment. It cannot change a SQL error, unique-key rule or
 snapshot dependency.
 
+Packed and generic BIGINT rows expose the same signed key through a
+representation-aware borrow. Permutation building and lookup compare the
+stored integers directly when the whole delta is packed. Gap translation
+is part of every packed ordinal access. Point DELETE remaps visible
+ordinals as before. Point UPDATE writes the already validated signed value
+through its detached block, preserving key position and owner lifetime.
+
 For a nonempty, strictly increasing BIGINT sequence, a distance of
 `row_count - 1` between its endpoints proves that each step is exactly one.
 Compute the distance by subtracting the converted unsigned 64-bit endpoints.
@@ -35,8 +42,8 @@ in the row owner.
 
 | Source and guard | Action and result |
 | --- | --- |
-| Private checked memory mutation, eligible row-only table | Validate the table's cells and logical extent. Observe adjacent keys in physical order. If keys strictly ascend, record the column and count without allocating a vector. |
-| Eligible checked sequence with an inversion | Sort bounded physical ordinals while borrowing checked row cells. Check adjacent equal keys in the sorted order. Install the immutable vector only after validation succeeds. |
+| Private checked memory mutation, eligible row-only table | Validate the table's cells and logical extent. Observe adjacent keys in encounter order. If keys strictly ascend, record the column and count without allocating a vector. |
+| Eligible checked sequence with an inversion | Sort bounded visible ordinals while borrowing checked row cells. Check adjacent equal keys in the sorted order. Install the immutable vector only after validation succeeds. |
 | Validated memory candidate with no primary key or a column base | Keep the lookup unavailable. The ordinary key check validates the candidate. |
 | Strictly increasing, nonempty BIGINT keys with exact endpoint distance | Mark the order witness `Dense`. A successful ascending append recomputes the endpoint guard and can leave either `Dense` or `Ordered`. |
 | Proven ascending BIGINT append | After a successful private append with the exact catalog extent, record its new column and row count under the same ordered or dense guard. |

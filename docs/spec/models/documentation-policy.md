@@ -33,6 +33,16 @@ original contents. The root-relative paths and textual contents in the published
 source inventory must describe the external reference engine generically.
 Match its excluded product name without case distinction.
 
+Visit each directory with one CMake glob and apply exclusions before descending.
+The minimum CMake release matches dot-prefixed names with `*` and omits the
+special entries `.` and `..`. The per-directory results are already unique and
+lexicographically ordered. Keep the final global sort because recursive
+encounter order can differ from the diagnostic order. Verify single-dot and
+double-dot prefixes, hidden subdirectories and competing diagnostics.
+[CMake file command](https://cmake.org/cmake/help/v3.25/command/file.html#filesystem) ·
+[CMake 3.25 glob implementation](https://github.com/Kitware/CMake/blob/v3.25.0/Source/kwsys/Glob.cxx) ·
+[Sorting and deduplication](https://github.com/Kitware/CMake/blob/v3.25.0/Source/cmFileCommand.cxx#L764-L766)
+
 | Event and guard | Effect and successor |
 | --- | --- |
 | Request with an existing directory root | Resolve the root and enumerate admitted paths; enter `inventory`. |

@@ -5,6 +5,11 @@
   [canonical primary-key validation](catalog-ordered-bigint-keys.md)
 - Scope: private materialization of ordinary catalog bytes during reopen.
 
+This is the historical boxed-pair decoder model. Native delta storage for
+keyed non-null BIGINT schemas superseded that specialization. The
+[current catalog decoder model](catalog-codec-bounds.md) defines the signed
+block and key admission now used on reopen.
+
 `M = (Q, D, Σ, →, Q0, Inv, Out)` refines the transition from
 admitted delta extent to completed block. States are `Ready`,
 `Constructing`, `Attach`, `Ordinary` and `Rejected`, with `Ready`

@@ -46,7 +46,7 @@ marks the current row as impossible to stage. Its remaining expressions still
 bind and evaluate in written order, then its column coercions run in schema
 order. A discarded TEXT value follows the same type and extent validation
 using its size. Once that row has no earlier checked error, reject it with
-the catalog byte limit. No later row or speculative append retry is needed.
+the statement TEXT staging limit. No later row or speculative append retry is needed.
 Row limits, parameter validation and canonical catalog measurement keep
 their separate admission points.
 
@@ -55,7 +55,7 @@ their separate admission points.
 | visible → ordinary preparation | No checked extent, target absent, unsupported key shape or prefix order, or append outside admitted row, cell or byte bounds. Use the complete candidate path for its result and error precedence. Neither catalog has changed. |
 | working → detached append | Use the ordinary parameter checks, `VALUES` binding, evaluation, work budget and column coercion. Retain admitted rows in temporary owning storage. If the current row crosses the staged TEXT allowance, complete its ordered checks before rejecting it. Check strict key extension when applicable. A non-admitted key order selects ordinary preparation. |
 | detached append → admitted | Verify the existing table's row and cell bounds and preserve the existing extra-parameter check after value coercion and primary-key checks. Verify aggregate geometry and count only new canonical encoded value bytes from the known extent using the current codec. The delta-count field has fixed width and the schema is unchanged. |
-| visible → checked integer view | A native unkeyed delta or a keyed schema consisting of BIGINT columns admits the proof. In one pass, validate each row width, parameter index and exact BIGINT value. An unqualified value shape uses the ordinary append. An inversion uses complete preparation. |
+| visible → checked integer view | A native delta or a generic keyed schema consisting of BIGINT columns admits the proof. In one pass, validate each row width, parameter index and exact BIGINT value. An unqualified value shape uses the ordinary append. An inversion uses complete preparation. |
 | checked integer view → admitted | Check the same global cell and snapshot bounds. Each admitted signed cell adds the existing fixed tag and payload width. Check the calculation before installing the batch. |
 | admitted → extended working | Create the private catalog for a first write, prepare the write-set entry and allocate any directory, tail copy and new [delta blocks](delta-row-ownership.md). Extend the candidate with the staged rows, update the encoded extent and install the applicable key-order witness. Clear any earlier fixed-point plan and transient persisted-coordinate metadata for the modified layout. Return the appended row count. |
 | working/detached append/admitted → rejected | Recoverable errors follow the ordinary outcome. If allocation throws during append, remove the write-set entry newly inserted by this statement. The temporary rows are discarded and the previously accepted candidate rows, extent and writes remain observable. |
@@ -66,8 +66,21 @@ admission retains existing limits. Both modes use the same v2 encoding and
 commit authority. The append count refinement follows from adding the canonical
 sizes of the appended values and preserving every earlier encoded field width.
 
-For `T` tables, `R` existing rows, `N` added rows and width `C`, a witnessed
-append prepares `O(N C + T)` work. The exact BIGINT path needs constant
+The candidate may carry its exact remaining global cell allowance. On the first
+admitted append without this fact, sum the checked logical dimensions of all
+tables. Subsequent fast appends on the same candidate subtract the installed
+cell count after checking the available allowance. Reads and rejected
+statements preserve the fact. A successful write through any other route
+creates a new working value without it. It is local to the transaction and
+has no authority over a rebased catalog. This reuses the same global admission
+point without scanning unrelated table descriptors again. On a private
+owner the table lookup also supplies the writable position used after
+admission. A first append to a pinned snapshot resolves its copied table
+on the new owner.
+
+For `T` tables, `N` added rows and width `C`, an append with a witnessed
+key sequence takes `O(N C + T)` on its first admission, then `O(N C)` while
+its candidate retains the allowance. The exact BIGINT path needs constant
 temporary space before directory and block preparation. Ordinary detached
 rows need `O(N C)` cells and at most 64 MiB of newly retained TEXT payload
 plus one active scalar evaluation and its bounded recursive temporaries.

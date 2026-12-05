@@ -1,5 +1,0 @@
-workload,scalar_ns_per_mask,neon_ns_per_mask,paired_speedup
-aligned_sparse,20.610,10.681,1.930
-aligned_dense,20.610,10.691,1.929
-unaligned_tail,18.219,11.169,1.631
-unaligned_short,5.768,5.320,1.084

@@ -57,6 +57,13 @@ struct CatalogRowRevisionPlan {
     std::vector<PageRef> displaced;
 };
 
+/// Successor roots proved by the writer for the same schema and inserted row.
+struct CatalogPrimaryInsert {
+    std::uint64_t row_id;
+    PageRef row_directory;
+    PageRef primary_index;
+};
+
 struct CatalogNameChild {
     std::string_view minimum;
     PageRef page;
@@ -177,6 +184,10 @@ lookup(const Anchor& owner, PageRef root, std::string_view canonical_name, PageR
 plan_row_revision(const Anchor& owner, PageRef root, std::string_view canonical_name,
                   CatalogNameBinding expected, PageRef row_directory, std::span<const PageRef> destinations,
                   PageReader reader);
+[[nodiscard]] Result<CatalogRowRevisionPlan>
+plan_primary_insert(const Anchor& owner, PageRef root, std::string_view canonical_name,
+                    CatalogNameBinding expected, CatalogPrimaryInsert insert,
+                    std::span<const PageRef> destinations, PageReader reader);
 [[nodiscard]] Result<std::strong_ordering> compare(const Anchor& owner, CatalogNameKey left,
                                                    CatalogNameKey right, PageReader reader);
 [[nodiscard]] Result<std::string> read_name(const Anchor& owner, CatalogNameKey key, std::size_t byte_budget,
@@ -208,6 +219,22 @@ plan_catalog_row_revision(const Anchor& owner, PageRef root, std::string_view ca
     };
     return catalog_tree_detail::plan_row_revision(owner, root, canonical_name, expected, row_directory,
                                                   destinations, catalog_tree_detail::borrow_reader(callback));
+}
+
+/// Prepare the descriptor and name path that adopt both checked roots and the next stable RowId.
+/// The writer has proved the keyed schema, new row and index entry. Its fresh
+/// descriptor and name-path destinations follow both successor roots in the private tail.
+template <CatalogPageReader Reader>
+[[nodiscard]] Result<CatalogRowRevisionPlan>
+plan_catalog_primary_insert(const Anchor& owner, PageRef root, std::string_view canonical_name,
+                            CatalogNameBinding expected, CatalogPrimaryInsert insert,
+                            std::span<const PageRef> destinations, Reader&& read_page) {
+    auto callback = [&read_page](PageRef ref, PageKind kind, std::span<std::byte> scratch) {
+        return read_page(ref, kind, scratch);
+    };
+    return catalog_tree_detail::plan_primary_insert(owner, root, canonical_name, expected, insert,
+                                                    destinations,
+                                                    catalog_tree_detail::borrow_reader(callback));
 }
 
 /// Adapt a caller-owned reader for checked name comparison.

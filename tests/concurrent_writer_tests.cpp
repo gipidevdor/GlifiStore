@@ -636,7 +636,11 @@ void validated_appends_with_base() {
     success(database.consolidate());
     auto writer = take(database.begin_transaction());
     take(writer.execute("INSERT INTO entries VALUES (2, NULL, 'x', FALSE)"));
+    take(writer.execute("CREATE TABLE other_entries (id BIGINT NOT NULL, flag BOOLEAN)"));
+    take(writer.execute("INSERT INTO other_entries VALUES (11, TRUE), (12, NULL)"));
     take(writer.execute("INSERT INTO entries VALUES (3, -0.5, NULL, TRUE), (4, 1.25, 'xyz', NULL)"));
+    require(scalar(writer, "SELECT COUNT(*) FROM other_entries") == 2,
+            "a new private owner and successive appends to both tables retain their geometry");
     const auto result = take(writer.query("SELECT id, weight, label, flag FROM entries ORDER BY id"));
     const std::array<std::vector<Value>, 4> expected{{
         {std::int64_t{1}, 1.5, std::string{"seed"}, true},
@@ -973,6 +977,47 @@ void file_reopen_and_terminal_ownership(const Scratch& scratch) {
             "transient revision initialization after reopen admits disjoint writers");
 }
 
+/// Check that packed deletes, sparse point edits and reopen use the same visible row coordinates.
+void packed_primary_file_gaps(const Scratch& scratch) {
+    using namespace glifistore;
+    const auto path = scratch.path() / "packed-primary-gaps.gsdb";
+    {
+        const auto database = take(Database::open(path));
+        take(database.execute("CREATE TABLE sample (score BIGINT NOT NULL, id BIGINT PRIMARY KEY)"));
+        auto writer = take(database.begin_transaction());
+        for (std::int64_t id = 0; id < 130; ++id) {
+            take(writer.execute("INSERT INTO sample VALUES (?, ?)", 10 * id, id));
+        }
+        success(writer.commit());
+    }
+    {
+        const auto database = take(Database::open(path));
+        auto pinned = take(database.begin_transaction());
+        auto writer = take(database.begin_transaction());
+        require(take(writer.execute("DELETE FROM sample WHERE id = 63")).affected_rows == 1 &&
+                    take(writer.execute("DELETE FROM sample WHERE id = 64")).affected_rows == 1 &&
+                    take(writer.execute("UPDATE sample SET score = 671 WHERE id = 65")).affected_rows == 1,
+                "packed point edits translate gaps across an integer block boundary");
+        take(writer.execute("INSERT INTO sample VALUES (1300, 130)"));
+        success(writer.commit());
+        require(take(database.execute("UPDATE sample SET score = 902 WHERE id = 65")).affected_rows == 1,
+                "a fixed persisted offset still resolves the surviving packed row");
+        require(scalar(pinned, "SELECT COUNT(*) FROM sample") == 130 &&
+                    scalar(pinned, "SELECT score FROM sample WHERE id = 65") == 650,
+                "packed mutation preserves the pinned row values");
+    }
+    const auto reopened = take(Database::open(path));
+    const auto result = take(reopened.query("SELECT id, score FROM sample ORDER BY id"));
+    require(result.rows.size() == 129, "encoding skips both masked native rows");
+    for (std::size_t row = 0; row < result.rows.size(); ++row) {
+        const auto id = static_cast<std::int64_t>(row + (row >= 63 ? 2 : 0));
+        const auto score = id == 65 ? 902 : 10 * id;
+        require(take(result.rows[row].get<std::int64_t>(0)).get() == id &&
+                    take(result.rows[row].get<std::int64_t>(1)).get() == score,
+                "reopen preserves every packed key and the patched scalar");
+    }
+}
+
 } // namespace
 
 /// Runs snapshot visibility, write conflicts and durable transaction cases.
@@ -1003,6 +1048,7 @@ int main() {
         threaded_disjoint_writers(":memory:");
         threaded_disjoint_writers(scratch.path() / "threaded.gsdb");
         file_reopen_and_terminal_ownership(scratch);
+        packed_primary_file_gaps(scratch);
         std::cout << "concurrent table writer tests passed\n";
         return 0;
     } catch (const std::exception& failure) {

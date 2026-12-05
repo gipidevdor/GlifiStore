@@ -58,7 +58,9 @@ snapshot. A writing transaction subsequently validates every observed name at
 its ordinary commit boundary. Read-only completion retains its existing rule.
 
 For S source occurrences, D distinct observed names and maximum name length B,
-lookup and insertion take O(S B log(D+1)) worst-case time. The table set owns
+lookup and insertion take O(S B log(D+1)) worst-case time. Resolve the
+insertion position during that lookup and insert at the known position only
+after admitting a new name. The table set owns
 at most 256 names. Observation uses stack proportional to the sum of FROM-tree
 depths on the bounded chain of nested SELECTs and performs no I/O. Required
 witnesses include changes to a joined table, a

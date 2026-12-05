@@ -448,14 +448,19 @@ void convert_full_extent_and_base_rows(const Scratch& scratch) {
     wide.columns = std::move(wide_columns);
     wide.delta.push_back(std::move(wide_row));
 
-    const std::array integer_values{std::int64_t{-17}, std::int64_t{29}};
+    std::vector<std::int64_t> integer_values{-17};
+    for (std::int64_t key = 640; key != 0; --key) {
+        integer_values.push_back(key);
+    }
     auto& integers = input.tables["native_bigints"];
-    integers.columns = {{"n", SqlType::bigint, false, false}};
+    integers.columns = {{"n", SqlType::bigint, true, false}};
     auto integer_base = std::make_shared<detail::ColumnSegment>();
     integer_base->row_count = 1;
     integer_base->columns = {{integer_values.front()}};
     integers.base = std::move(integer_base);
-    integers.delta.push_back(Row{{integer_values.back()}});
+    for (const auto key : std::span{integer_values}.subspan(1)) {
+        integers.delta.push_back(Row{{key}});
+    }
 
     {
         const auto writer = take(SnapshotFile::open(source));
@@ -476,6 +481,7 @@ void convert_full_extent_and_base_rows(const Scratch& scratch) {
                      const paged::SchemaDefinition& schema) -> Result<void> {
             if (schema.table_name == "native_bigints") {
                 integer_table = table.table_id;
+                require(!table.primary_index.is_null(), "converted packed keys have a live index");
             }
             return {};
         },
@@ -491,8 +497,9 @@ void convert_full_extent_and_base_rows(const Scratch& scratch) {
             return {};
         },
         .finish_table = {}};
-    verify_converted_file(destination, anchor, input.tables.size(), small_rows + 14, visitor);
-    require(observed == integer_values.size(), "converted BIGINT table emits both rows");
+    verify_converted_file(destination, anchor, input.tables.size(), small_rows + 12 + integer_values.size(),
+                          visitor);
+    require(observed == integer_values.size(), "converted BIGINT table emits each indexed row");
     require(bytes(source, 5 * large_text) == before && bytes(wal_name(source)) == wal_before,
             "typed conversion of a multipage graph never modifies legacy bytes");
 }

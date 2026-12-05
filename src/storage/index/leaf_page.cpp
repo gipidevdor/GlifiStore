@@ -24,9 +24,9 @@ constexpr std::size_t kStartOffset = 6;
 constexpr std::size_t kNextOffset = 8;
 constexpr std::size_t kSlotBytes = sizeof(std::uint16_t);
 constexpr std::size_t kCellHeaderBytes = sizeof(std::uint16_t) + sizeof(std::uint64_t);
-constexpr std::size_t kEntryOverhead = kSlotBytes + kCellHeaderBytes;
 
 static_assert(kMaxIndexPageBytes <= std::numeric_limits<std::uint16_t>::max());
+static_assert(kIndexLeafEntryOverhead == kSlotBytes + kCellHeaderBytes);
 
 /// Decode an admitted fixed-width leaf field in little-endian order.
 template <core::UnsignedInteger T> [[nodiscard]] T number_at(IndexKey page, std::size_t offset) noexcept {
@@ -114,7 +114,7 @@ template <LeafEntries Access>
     auto best_difference = std::numeric_limits<std::size_t>::max();
     std::size_t prefix = 0;
     for (std::size_t cut = 1; cut < count; ++cut) {
-        prefix += kEntryOverhead + entry_at(cut - 1).key.size();
+        prefix += kIndexLeafEntryOverhead + entry_at(cut - 1).key.size();
         const auto suffix = total - prefix;
         if (prefix <= capacity && suffix <= capacity) {
             const auto difference = std::max(prefix, suffix) - std::min(prefix, suffix);
@@ -242,6 +242,33 @@ Result<void> initialize_index_leaf(std::span<std::byte> page, PageId next_page) 
     return {};
 }
 
+/// Plan the leaf before touching the destination, then emit each cell and slot once.
+Result<void> encode_ordered_index_leaf(std::span<std::byte> page, std::span<const IndexLeafEntry> entries,
+                                       PageId next_page) {
+    if (!index_page_extent(page.size()) || index_page_spans_overlap(page, std::as_bytes(entries))) {
+        return std::unexpected(Error{ErrorCode::invalid_argument, "invalid ordered index leaf destination"});
+    }
+    auto remaining = page.size() - kIndexPageHeaderBytes;
+    IndexKey previous;
+    for (const auto& entry : entries) {
+        if (auto admitted = admit_entry(page, entry); !admitted) {
+            return admitted;
+        }
+        if (!previous.empty() && compare_index_keys(previous, entry.key) >= 0) {
+            return std::unexpected(Error{ErrorCode::invalid_argument, "index leaf keys are not ordered"});
+        }
+        const auto required = kIndexLeafEntryOverhead + entry.key.size();
+        if (required > remaining) {
+            return std::unexpected(Error{ErrorCode::limit, "index leaf has insufficient space"});
+        }
+        remaining -= required;
+        previous = entry.key;
+    }
+    write_entries(page, 0, entries.size(), next_page,
+                  [entries](std::size_t index) { return entries[index]; });
+    return {};
+}
+
 /// Check uniqueness and capacity, then shift the packed region and directory.
 Result<void> insert_index_leaf(std::span<std::byte> page, IndexLeafEntry entry) {
     const auto view = IndexLeafView::open(page);
@@ -335,7 +362,7 @@ Result<void> insert_split_index_leaf(std::span<std::byte> left, std::span<std::b
         return (*view)[ordinal - (ordinal > index ? 1 : 0)];
     };
     const auto count = view->size() + 1;
-    const auto total = view->used_bytes() + kEntryOverhead + entry.key.size();
+    const auto total = view->used_bytes() + kIndexLeafEntryOverhead + entry.key.size();
     const auto cut = choose_cut(count, total, left.size() - kIndexPageHeaderBytes, entry_at);
     if (!cut) {
         return std::unexpected(Error{ErrorCode::limit, "cannot split index leaf into two nonempty pages"});

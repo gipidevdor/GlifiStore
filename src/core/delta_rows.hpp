@@ -66,12 +66,12 @@ class DeltaRows {
     DeltaRows(DeltaRows&&) noexcept = default;
     DeltaRows& operator=(DeltaRows&&) noexcept = default;
 
-    /// Admits packed storage only for non-null BIGINT schemas without a primary key.
+    /// Admits packed storage when every column contains a non-null BIGINT.
     [[nodiscard]] static Format format_for_schema(std::span<const Column> columns) noexcept {
         return !columns.empty() && std::ranges::all_of(columns,
                                                        [](const Column& column) {
                                                            return column.type == SqlType::bigint &&
-                                                                  !column.nullable && !column.primary_key;
+                                                                  !column.nullable;
                                                        })
                    ? Format::bigints
                    : Format::values;
@@ -106,17 +106,22 @@ class DeltaRows {
     /// Borrows one row from its native integer block.
     [[nodiscard]] std::span<const std::int64_t> bigints_at(std::size_t index) const noexcept {
         assert(stores_bigints() && index < size());
-        return directory_->row_at<std::int64_t>(index);
+        return directory_->row_at<std::int64_t>(directory_->physical_row(index));
+    }
+
+    /// Borrow an admitted non-null BIGINT from either representation while the row owner stays stable.
+    [[nodiscard]] const std::int64_t& bigint_cell_at(std::size_t row, std::size_t column) const noexcept {
+        return stores_bigints() ? bigints_at(row)[column] : std::get<std::int64_t>((*this)[row][column]);
     }
 
     /// Borrow the remaining logical rows in the integer block that contains index.
     [[nodiscard]] std::span<const std::int64_t> bigint_block_at(std::size_t index) const noexcept {
         assert(stores_bigints() && index < size());
+        const auto [physical, available] = directory_->block_run(index);
         const auto& layout = directory_->layout;
         const auto& cells =
-            std::get<std::vector<std::int64_t>>(directory_->block_at(layout.block(index)).cells);
-        const auto available = std::min(layout.rows() - layout.slot(index), size() - index);
-        return std::span{cells}.subspan(layout.offset(index), available * layout.width);
+            std::get<std::vector<std::int64_t>>(directory_->block_at(layout.block(physical)).cells);
+        return std::span{cells}.subspan(layout.offset(physical), available * layout.width);
     }
 
     /// In integer mode, the returned reference is valid until the caller reuses scratch.
@@ -143,12 +148,6 @@ class DeltaRows {
         }
     }
 
-    /// Borrows the last row in the generic cell representation.
-    [[nodiscard]] std::span<const Value> back() const noexcept {
-        assert(!empty());
-        return (*this)[size() - 1];
-    }
-
     /// A row or range borrow ends before the owner is edited or moved.
     [[nodiscard]] auto view() const& noexcept {
         return std::views::iota(std::size_t{0}, size()) |
@@ -164,11 +163,17 @@ class DeltaRows {
         return detach_row(physical).writable_row<Value>(physical);
     }
 
-    /// Admit a bounded deletion in a nonempty Value directory.
+    /// Borrow writable signed cells after detaching the resolved physical block.
+    [[nodiscard]] std::span<std::int64_t> mutable_bigints_at(std::size_t index) {
+        assert(stores_bigints() && index < size());
+        const auto physical = directory_->physical_row(index);
+        return detach_row(physical).writable_row<std::int64_t>(physical);
+    }
+
+    /// Admit a bounded deletion in either row representation.
     [[nodiscard]] bool can_erase_one() const noexcept {
-        return !empty() && !stores_bigints() &&
-               (size() == 1 || (directory_->gap_count() < directory_->layout.rows() &&
-                                std::in_range<std::uint32_t>(directory_->physical_size() - 1)));
+        return !empty() && (size() == 1 || (directory_->gap_count() < directory_->layout.rows() &&
+                                            std::in_range<std::uint32_t>(directory_->physical_size() - 1)));
     }
 
     /// Prepare the gap before masking a scalar row or releasing TEXT in a private block.
@@ -186,9 +191,9 @@ class DeltaRows {
         auto next = directory_->prepare_deletion_gaps(boundary);
 
         auto* target = directory_.get();
-        const auto row = target->row_at<Value>(physical);
-        if (std::ranges::any_of(
-                row, [](const Value& cell) { return std::holds_alternative<std::string>(cell); })) {
+        if (!stores_bigints() && std::ranges::any_of(target->row_at<Value>(physical), [](const Value& cell) {
+                return std::holds_alternative<std::string>(cell);
+            })) {
             target = &detach_row(physical, true);
             static_assert(std::is_nothrow_assignable_v<Value&, std::monostate>);
             for (auto& cell : target->writable_row<Value>(physical)) {
@@ -209,7 +214,7 @@ class DeltaRows {
         assert(columns.size() == replacements.size());
         if (stores_bigints()) {
             check_bigints(replacements);
-            const auto cells = detach_row(index).writable_row<std::int64_t>(index);
+            const auto cells = mutable_bigints_at(index);
             for (std::size_t i = 0; i < columns.size(); ++i) {
                 cells[columns[i]] = std::get<std::int64_t>(replacements[i]);
             }
@@ -300,32 +305,6 @@ class DeltaRows {
     /// whose section references were reserved for all admitted rows.
     [[nodiscard]] std::span<Value> append_empty_block(std::size_t remaining_rows, std::size_t width) {
         return append_decode_block<Value>(remaining_rows, width);
-    }
-
-    /// Constructs checked pairs in reserved storage before attaching the private decoder block.
-    template <typename Decode>
-        requires requires(const Decode& decode, std::vector<Value>& cells, std::size_t count) {
-            { decode(cells, count) } -> std::same_as<bool>;
-        }
-    [[nodiscard]] std::size_t try_append_decoded_pairs(std::size_t remaining_rows, const Decode& decode) {
-        assert(!stores_bigints() && remaining_rows != 0);
-        assert(directory_ && !directory_->frozen.load(std::memory_order_relaxed));
-        auto& target = *directory_;
-        const auto layout = target.layout;
-        assert(layout.width == 2 && target.first_gap == kNoDeletionGap && layout.slot(target.size) == 0);
-        const auto rows = std::min(remaining_rows, layout.rows());
-        std::vector<Value> cells;
-        const auto capacity = layout.rows() * layout.width;
-        const auto occupied = rows * layout.width;
-        cells.reserve(capacity);
-        if (!decode(cells, occupied)) {
-            return 0;
-        }
-        assert(cells.size() == occupied);
-        // Future appends may use the unwritten slots in the last block.
-        cells.resize(capacity);
-        attach_decode_block(target, std::make_shared<Block>(std::move(cells)), rows);
-        return rows;
     }
 
     /// Reserves the next aligned packed block for catalog decoding.
@@ -429,9 +408,6 @@ class DeltaRows {
                         ? Cells(std::in_place_type<std::vector<std::int64_t>>, layout.rows() * layout.width)
                         : Cells(std::in_place_type<std::vector<Value>>, layout.rows() * layout.width)) {}
 
-        /// Owns the final cells constructed by the ordered-pair decoder.
-        explicit Block(std::vector<Value> values) : cells(std::move(values)) {}
-
         Cells cells;
     };
 
@@ -517,6 +493,24 @@ class DeltaRows {
             }
             const auto upper = std::ranges::upper_bound(*deletions, index);
             return index + static_cast<std::size_t>(upper - deletions->begin());
+        }
+
+        /// Find the physical row and the extent to the next gap or block boundary.
+        [[nodiscard]] std::pair<std::size_t, std::size_t> block_run(std::size_t index) const noexcept {
+            auto physical = index;
+            auto end = size;
+            if (index < first_gap) {
+                end = std::min(end, first_gap);
+            } else if (!deletions) {
+                ++physical;
+            } else {
+                const auto upper = std::ranges::upper_bound(*deletions, index);
+                physical += static_cast<std::size_t>(upper - deletions->begin());
+                if (upper != deletions->end()) {
+                    end = *upper;
+                }
+            }
+            return {physical, std::min(end - index, layout.rows() - layout.slot(physical))};
         }
 
         /// Resolves a block reference through section, group and block indices.

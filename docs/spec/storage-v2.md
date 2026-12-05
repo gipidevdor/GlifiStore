@@ -16,6 +16,8 @@ defines the additive temporal and exact numeric catalog encodings.
 clock time, normalized fixed offsets and both interval families.
 [ADR 0036](../adr/0036-temporal-column-modifiers.md) defines the temporal
 precision and interval qualifier attributes.
+[ADR 0042](../adr/0042-default-v2-catalog-capacity.md) raises the default
+logical image bound within the existing page and WAL layouts.
 
 The [original v2 campaign](../../engineering/evidence/page-wal-v2-local-2026-11-29/README.md)
 retains source `54b5bbdc78adc8ba04bdbf7135ca17991240a1f7`, tests and declared limits.
@@ -33,10 +35,10 @@ persisted. CRC32C uses reflected Castagnoli polynomial `0x82f63b78`, initial sta
 and final XOR `0xffffffff`; `123456789` gives `0xe3069283`. A checksum's own
 four-byte field is zero while calculating it. Reserved bytes must be zero.
 
-`B=16384`, fixed data address `A=32768`, maximum logical payload `Lmax=67108864`
-bytes and maximum logical page count `4096`. `P(L)=ceil(L/B)`, with `P(0)=0`.
+`B=16384`, fixed data address `A=32768`, maximum logical payload `Lmax=335544320`
+bytes (320 MiB) and maximum logical page count `20480`. `P(L)=ceil(L/B)`, with `P(0)=0`.
 Main extent admission is between `32768` and `1073741824` bytes;
-normal v2 writes need at most `67141632` bytes. Stable checkpoints are page
+normal v2 writes need at most `335577088` bytes. Stable checkpoints are page
 aligned, but an interrupted extending frame can leave an unaligned extent that
 a complete WAL repairs; do not reject that extent before WAL classification.
 Its high-water tail may exceed the selected logical extent after shrink and is ignored. It
@@ -62,7 +64,7 @@ Superblocks occupy offsets `0` and `16384`; each has the following representatio
 | 12 | 4 | Page bytes, 16384 |
 | 16 | 8 | Committed generation |
 | 24 | 8 | Fixed payload address, 32768, including generation zero |
-| 32 | 8 | Logical payload length, at most 67108864 |
+| 32 | 8 | Logical payload length, at most 335544320 |
 | 40 | 4 | CRC32C of exactly the logical payload bytes |
 | 44 | 4 | CRC32C of all 16384 superblock bytes |
 | 48 | 8 | Database identity, low word |
@@ -97,7 +99,7 @@ An empty WAL means no pending transaction. A nonempty complete WAL contains a
 | 40 | 8 | Target logical payload length |
 | 48 | 4 | Base logical payload CRC32C |
 | 52 | 4 | Target logical payload CRC32C |
-| 56 | 8 | Frame count, between 0 and `P(target_length)`, at most 4096 |
+| 56 | 8 | Frame count, between 0 and `P(target_length)`, at most 20480 |
 | 64 | 8 | Database identity, low word |
 | 72 | 8 | Database identity, high word |
 | 80 | 4 | Whole-header CRC32C |
@@ -139,7 +141,7 @@ The footer begins at `128+frame_count*16400`:
 | 28 | 4 | Whole-footer CRC32C |
 
 The total complete WAL length is exactly `160+frame_count*16400`, at most
-`67174560` bytes. No trailing bytes are allowed. A WAL shorter than 128 bytes,
+`335872160` bytes. No trailing bytes are allowed. A WAL shorter than 128 bytes,
 or an admitted header whose declared frame/footer extent is incomplete, is
 uncommitted. A complete header on an incomplete WAL must bind the selected
 checkpoint exactly to its base descriptor. A complete invalid header, frame, footer, binding or

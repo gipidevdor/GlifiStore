@@ -49,6 +49,24 @@ across mixed input, paged point queries, aliases, grouping and pagination.
 Paired native measurements can isolate repeated direct projection lookup
 by holding the input geometry and returned cells fixed.
 
+### Aggregate classification during binding
+
+Status [I] implemented refinement. During the existing ordered binding of
+projection expressions, record whether the binder has visited a supported
+aggregate node in the current SELECT block. A newly bound subquery has its
+own bindings. An aggregate in that block cannot classify the caller as
+grouped. After projection and WHERE binding, use the collected fact or
+the presence of HAVING to select the ordinary aggregation mode. Row
+grouping validation and HAVING binding follow at their prior positions.
+
+The fact adds constant auxiliary space per binding and constant work at each
+admitted aggregate visit. The former classification pass could revisit every
+projection node. Qualifiers, errors in skipped expressions and the original
+execution work charges remain checked at the same boundaries. The
+[engine witnesses](../../../tests/engine_tests.cpp) exercise an unchosen
+CASE arm establishing a global group on empty input and a scalar subquery's
+aggregate leaving its outer SELECT ungrouped.
+
 ## Guarded transitions
 
 | From and guard | Action and successor |
@@ -58,7 +76,7 @@ by holding the input geometry and returned cells fixed.
 | `ChooseInput`, eligible opt-in batch can start | Reuse the existing parallel materializer and wait for all callbacks. On success view the joined row vector. Propagate the documented non-admission errors. |
 | `ChooseInput`, startup returns `busy` or `limit`, or batch admission returns `busy` before callbacks | Use the direct view. Busy batch admission may transiently allocate private row descriptors before the attempt. No cell copies are required for fallback. |
 | `Scan`, ordinary SELECT | Visit logical ordinals in order, evaluate WHERE, advance OFFSET only for selected rows, then emit or stop after the last unordered FETCH row. |
-| `Scan → Group` | Evaluate WHERE in ordinal order. Grouped queries charge then compare borrowed key cells in GROUP BY column order and store member ordinals. Preserve the first selected ordinal as the representative of equivalent keys. |
+| `Scan → Group` | Evaluate WHERE in ordinal order. Grouped queries charge then compare borrowed key cells in GROUP BY column order and store member ordinals. A base-only input with one dense BIGINT key compares signed native cells in the same map comparator, with the same per-comparison work. Preserve the first selected ordinal as the representative of equivalent keys. |
 | `Scan → Group`, aggregate without GROUP BY | Keep the single aggregate bucket, including for empty input. Key comparison has zero columns and never accesses a representative cell. |
 | `Group → Emit` | Iterate groups in the same lexicographic Value order as owned vector keys. Evaluate aggregate members in input order. An empty aggregate bucket has no current row. |
 | `Emit → Sort → Done` | Retain existing owning projection, result bounds, ORDER BY comparison/work accounting and slice behavior. Return no borrowed cells. |
@@ -153,11 +171,31 @@ contract. The DELETE refinement below defines its separate scan and install step
 | --- | --- |
 | `Bound → Validate`, INSERT | Complete existing VALUES evaluation, coercion and delta append. Borrow the stable base and candidate delta via `InputRows`. |
 | `Bound → Scan`, UPDATE with no base | Resolve the private candidate's delta through a row-only view. Its row shape and count stay stable during the scan. |
-| `Bound → Scan`, UPDATE with a base | Materialize private rows in the existing order. The immutable base and candidate delta remain visible to the executor only as input for that materialization. |
-| `Scan → Scan`, UPDATE | Visit one logical ordinal. Use the existing WHERE and work charge. For a selected row, evaluate and own every coerced assignment from the original row, detach its block if inherited, and move the staged values into that private row. |
+| `Bound → Scan`, UPDATE with a base | Check the combined row extent and reserve the directory of an empty private successor delta. Borrow the original base and delta while preparing that successor. |
+| `Scan → Scan`, UPDATE | Visit one logical ordinal. Use the existing WHERE and work charge. For a selected row, evaluate and own every coerced assignment from the original row. With a base, copy that ordinal's cells directly into its successor block and install the staged values there. With delta-only input, detach its block if inherited and move the staged values into that private row. |
 | `Scan → Validate`, UPDATE | Check the completed private row view after evaluating all predicates and assignments. |
-| `Validate → Accepted` | Check existing row/cell bounds, then row widths, values and primary-key uniqueness in the existing row-major order. A base-backed UPDATE installs the validated materialization as delta and releases its base. A delta-only UPDATE retains the same delta owner. INSERT keeps its base and delta layout. Return the existing affected count. |
+| `Validate → Accepted` | Check existing row/cell bounds, then row widths, values and primary-key uniqueness in the existing row-major order. A base-backed UPDATE installs the validated successor delta and releases its base. A delta-only UPDATE retains the same delta owner. INSERT keeps its base and delta layout. Return the existing affected count. |
 | `Bound/Scan/Validate → Rejected` | Return the existing checked error or follow the existing exceptional exit. Destroy all borrowed views and staged values. A delta-only UPDATE may have changed earlier rows in this private candidate. The Database discards a rejected candidate and retains the transaction's last successful catalog. |
+
+A base-backed UPDATE owns its successor delta privately until validation. Its
+expressions read cells from the current input ordinal, and each ordinal is
+visited once. Earlier replacements therefore do not supply input to later
+rows. A native BIGINT slot takes its checked signed value directly, and a
+generic slot copies the corresponding input cell. Such borrows expire inside
+the copy. The successor remains local while partially filled and disappears
+on rejection or allocation failure. Each visited row retains the old work
+charge, assignment order and final constraint-validation order. Allocation
+failure can occur at a different point because the complete temporary row
+array is eliminated.
+
+For `N` input rows, `C` columns and `S` encoded input TEXT bytes, rebuilding
+the complete row layout writes `Ω(N C)` cells. Direct successor construction
+copies `O(N C + S)` input data and owns `O(N C + S + S_new)` retained cell data,
+where `S_new` is the admitted replacement text. Additional staging consists
+of legal assignment values, one cell scratch and directory/block preparation,
+bounded by the schema and existing snapshot limits. It performs no file I/O.
+Predicate and assignment evaluation, final primary-key validation including
+its membership fallback, and pinned earlier owners retain their existing bounds.
 
 The mutable owner, borrowed row view and staged assignments remain local to
 one synchronous execution. Predicate and assignment code accesses the current
@@ -180,7 +218,7 @@ executor borrows its values and caller parameters for the call.
 
 | State and guard | Transition and outcome |
 | --- | --- |
-| `Bound`, INSERT column names resolved and the existing per-table row check passed | Compare submitted rows with the remaining per-table cell allowance divided by schema width. Every inserted row retains one cell per schema column, including unspecified NULLs. A batch that would exceed 1,000,000 cells returns `limit` before allocating or evaluating a row. Otherwise enter the existing row evaluation and validation states. |
+| `Bound`, INSERT column names resolved and the existing per-table row check passed | Compare submitted rows with the remaining per-table cell allowance divided by schema width. Every inserted row retains one cell per schema column, including unspecified NULLs. A batch that would exceed 30,000,000 cells returns `limit` before allocating or evaluating a row. Otherwise enter the existing row evaluation and validation states. |
 | `Scan`, UPDATE has evaluated and coerced a selected assignment | Keep a private counter of the raw TEXT bytes retained by assignments to the current and earlier rows. If adding a TEXT value would exceed 64 MiB, return `limit` before installing it and before any further assignment or row. Otherwise account for the value and complete normal row staging. |
 | `Validate`, accepted geometry and staging | Apply existing schema, key, catalog byte and catalog-wide cell checks before installing a working catalog. |
 | `Rejected` | Discard the candidate and any borrowed views. Earlier successful statements, published rows and file bytes retain their existing visibility and lifetime. |
@@ -232,14 +270,18 @@ of base followed by delta. Its row scan visits and charges WHERE once per
 ordinal in the same order as eager materialization. Before the first selected
 row, advance over the retained prefix without owning any cells. When the scan
 finds a deletion, prepare local survivor rows in their original order. Copy
-cells only for survivors and append them to a private delta. Complete all
-borrowed reads before installing that delta and releasing the base.
+each survivor's cells directly into its private successor delta block. Complete
+all borrowed reads before installing that delta and releasing the base.
 
 If a delta-only input has no selection, return zero affected rows with its
 already admitted delta owner. A retained base still follows the existing
 successful DELETE layout transition and installs survivors as a row delta,
-including when no row is selected. With a retained base and no deletion, use
-the existing materializer to stage and append every survivor in one batch.
+including when no row is selected. With a retained base and no deletion, the
+entire input is the survivor prefix and goes directly into the successor.
+For `K` survivors with `C` columns and `S_kept` TEXT bytes the copy takes
+`O(K C + S_kept)` time and retains that much cell data, in addition to the
+ordered predicate scan. Storage preparation retains one cell scratch and the
+admitted directory/block metadata. No file I/O occurs in the rebuild.
 The empty survivor set needs no row allocation. An evaluation or allocation
 failure discards local survivors and
 leaves the candidate's old inputs intact. Public write-set registration,

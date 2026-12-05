@@ -56,3 +56,34 @@ Verification covers duplicate and NULL membership, empty relations, cardinality
 after slicing, lazy CASE and EXISTS projections, correlation rejection, type
 errors, group scope, shared parameter ordinals, nesting limits and snapshot
 dependencies. No on-disk representation or publication transition changes.
+
+## Reuse of a named source binding
+
+Status [I] implemented refinement of Describe and Bound for an uncorrelated
+expression subquery with an ordinary named source. Retain the checked SELECT
+preparation and a borrow of its table until first demand or statement exit.
+The enclosing call owns the syntax and immutable catalog view, and its
+parameters remain available throughout. Joined and derived sources continue
+using their existing description and demand transitions.
+
+| From | Guard and action | Outcome |
+| --- | --- | --- |
+| Describe | Check the named table and bind its complete block in ordinary SQL order. Prepare offset, fetch and the usual scalar or EXISTS demand cap. Verify scalar and membership width. Release labels after their existing checks. | Retain only the checked preparation and its table borrow. |
+| Bound | An enclosing branch skips the expression. | Release the preparation at statement exit without executing rows. |
+| Bound | A scalar, existence or membership expression first demands this occurrence. The preparation belongs to the same AST, catalog and parameters. | Consume the preparation once, with the current shared execution work. Apply the existing result and indexing guards. |
+| Any active state | Binding, demand or allocation fails. | Return the first reached checked failure and destroy the private state. No retry or partial result escapes. |
+
+This removes one full preparation on each demanded named block. If the
+first bind takes `B` work and holds `P` bytes of preparation, the removed
+second bind saves `B` work. Describe retains `P` bytes until demand or exit.
+At most 16 nested occurrences, with at most four active evaluation levels,
+bound this retention under the existing token, schema and plan limits.
+Completed and skipped queries perform no additional row traversals or I/O.
+An admitted named zone remains bound to its checked rule handle through
+demand under the [temporal model](temporal-operations.md). Execution does not
+repeat the zone lookup. No logical SQL work charge belongs to preparation.
+
+The [engine witnesses](../../../tests/engine_tests.cpp) cover parameterized
+slicing, grouping, exact diagnostic precedence through a skipped branch, and
+shared work across distinct subquery occurrences. A derived source exercises
+the fallback.

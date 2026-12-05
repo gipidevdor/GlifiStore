@@ -49,6 +49,37 @@ readable. No page ID in an unchecked header can address a file read.
 | `Preparing → Persisting`, sparse mode | Copy the metadata page, verify its persisted root and source generation, and advance both catalog generation fields. Submit the sorted distinct full after-images of that page and the changed record pages through the existing same-extent commit. Key order, slot extents, leaf and all other record pages retain their committed bytes. A no-op at the row level submits only metadata. |
 | `Persisting → Visible` or `Indeterminate` | Publish the target catalog and root only after the existing commit acknowledges success. Definite rejection restores private metadata. An armed failure preserves poison and the existing reopen outcome. |
 
+### Complete leaf emission
+
+In full mode, carry an encounter-ordered list of admitted fixed-width BIGINT
+keys and row locators. Each row still passes record encoding, packing and
+locator admission before testing its own key. The 512-row bound and fixed
+key width fit the existing leaf geometry, so an earlier row cannot have an
+independent leaf capacity failure. Check strict growth on the initial prefix.
+An adjacent duplicate rejects at its original encounter. A descending key
+switches to ordered membership with the admitted prefix replayed once. Each
+subsequent row checks that set before the next row is evaluated. A duplicate
+therefore retains `corruption` and its precedence over later row errors or
+fallbacks, including on an inverted input.
+
+After the final row, borrow the strictly ordered prefix or traverse the
+ordered membership structure, and encode one terminal leaf into the private
+payload. The sorted keys keep the exact locators assigned during record
+packing. The empty-page initialization,
+repeated checked leaf scans and cell relocation are replaced by one checked
+leaf encoding. Other mutation and decode routes still validate their input
+pages. For `R` rows and leaf extent `P`, leaf planning and emission take
+`O(R + P)` time for an ordered sequence and `O(R log(R + 1) + P)` after
+inversion, with `O(R)` bounded temporary metadata and no I/O. Sequential record
+encoding, page preparation, and their failure/fallback work retain separate
+bounds. A membership allocation failure discards the private work. No changed
+bytes enter the file before existing commit admission. Compare the full leaf
+to the incremental reference for ordered and inverted keys, all slots and
+supported record-page counts, and check duplicate rejection against competing
+row errors and ordinary fallback.
+
+## Ownership and native verification
+
 All planning borrows live source and target catalogs and owns temporary
 bytes. No prepared bytes or record views can survive as a file-cache borrow.
 The same-length replacement preserves canonical packing and makes the sparse
@@ -57,6 +88,13 @@ page bound limits image memory and the change cap bounds encoding work. The
 plan may scan the small immutable row view, but encodes only changed rows
 and reads only metadata, the index leaf and touched record pages. There is
 no automatic retry, page recycling, promise of latency or new writer.
+
+When a table owns packed BIGINT records, the complete encoder lends one
+reusable boxed row to the existing checked record codec. The sparse planner
+compares both packed layouts directly in their logical row order and lends
+temporary boxed rows only for records it must encode. A mixed representation
+uses the original checked cell comparison and two reusable scratch rows.
+Checked page lookups still use the published header, leaf and record bytes.
 
 Native witnesses compare sparse plans byte for byte with full encoding.
 Exercise same-page and different-page updates, missing keys, bitwise signed

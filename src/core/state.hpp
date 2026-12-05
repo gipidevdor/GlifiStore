@@ -12,6 +12,7 @@
 #include "glifistore/sql/ast.hpp"
 #include "glifistore/storage/snapshot_file.hpp"
 #include "glifistore/types.hpp"
+#include "storage/snapshot_limits.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -32,10 +33,14 @@
 namespace glifistore::detail {
 
 inline constexpr std::size_t kMaxTables = 128;
-inline constexpr std::size_t kMaxRows = 100000;
+inline constexpr std::size_t kMaxRows = 1'000'000;
+inline constexpr std::size_t kMaxCells = 30'000'000;
 inline constexpr std::size_t kMaxTextBytes = 1024 * 1024;
-inline constexpr std::size_t kMaxSnapshotBytes = 64 * 1024 * 1024;
-inline constexpr std::size_t kMaxCells = 1000000;
+inline constexpr std::size_t kMaxSnapshotBytes = storage::kMaxSnapshotImageBytes;
+inline constexpr std::size_t kMaxQueryRows = 100'000;
+inline constexpr std::size_t kMaxQueryCells = 1'000'000;
+inline constexpr std::size_t kMaxQueryBytes = 64 * 1024 * 1024;
+inline constexpr std::size_t kMaxStatementTextBytes = 64 * 1024 * 1024;
 inline constexpr std::size_t kMaxObservedTables = 256;
 inline constexpr std::size_t kCatalogGenerationOffset = 8;
 inline constexpr std::size_t kCatalogValueTagBytes = 1;
@@ -49,13 +54,18 @@ struct BigintColumnBounds {
     bool has_null = false;
     bool has_value = false;
 
+    /// Updates extrema and the modular sum directly from a present BIGINT.
+    void include(std::int64_t integer) noexcept {
+        minimum = has_value ? std::min(minimum, integer) : integer;
+        maximum = has_value ? std::max(maximum, integer) : integer;
+        modular_sum += static_cast<std::uint64_t>(integer);
+        has_value = true;
+    }
+
     /// Updates extrema, modular sum and NULL presence from one cell.
     void include(const Value& value) noexcept {
         if (const auto* integer = std::get_if<std::int64_t>(&value)) {
-            minimum = has_value ? std::min(minimum, *integer) : *integer;
-            maximum = has_value ? std::max(maximum, *integer) : *integer;
-            modular_sum += static_cast<std::uint64_t>(*integer);
-            has_value = true;
+            include(*integer);
         } else {
             has_null = true;
         }
@@ -75,10 +85,41 @@ struct BigintColumnBounds {
 
 struct ColumnSegment {
     std::vector<std::vector<Value>> columns;
+    // Dense ordinals leave their ordinary column empty. Key borrows stay in ordinary storage.
+    std::vector<std::vector<std::int64_t>> dense_bigints;
     std::size_t row_count = 0;
     std::vector<BigintColumnBounds> bigint_bounds;
     // Strict signed order of the validated BIGINT primary column in this segment.
     std::optional<std::size_t> ordered_bigint_primary;
+
+    /// Admit unboxed storage when the schema excludes NULL and stable key borrows.
+    [[nodiscard]] static bool stores_dense_bigints(const Column& column) noexcept {
+        return column.type == SqlType::bigint && !column.nullable && !column.primary_key;
+    }
+
+    /// Prepare schema-indexed column slots before any parallel job borrows their shape.
+    void prepare_columns(std::span<const Column> schema) {
+        columns.resize(schema.size());
+        if (std::ranges::any_of(schema, stores_dense_bigints)) {
+            dense_bigints.resize(schema.size());
+        }
+        prepare_bounds(schema);
+    }
+
+    /// Borrow the typed cells of one dense column, or return an empty span for an ordinary column.
+    [[nodiscard]] std::span<const std::int64_t> bigint_cells(std::size_t column) const noexcept {
+        return dense_bigints.empty() ? std::span<const std::int64_t>{} : dense_bigints[column];
+    }
+
+    /// Borrow an ordinary cell or expose a dense integer through the caller's scratch.
+    [[nodiscard]] const Value& read_cell(std::size_t row, std::size_t column, Value& scratch) const noexcept {
+        const auto integers = bigint_cells(column);
+        if (integers.empty()) {
+            return columns[column][row];
+        }
+        scratch = integers[row];
+        return scratch;
+    }
 
     /// Allocates bound slots for eligible segments with BIGINT columns.
     void prepare_bounds(std::span<const Column> schema) {
@@ -162,6 +203,8 @@ struct TransactionState {
         std::vector<FixedPointMutation> point_updates{};
         // An ascending primary-key witness belongs only to this private candidate.
         const Table* append_order_table{};
+        // Exact remaining catalog cells after a successful checked append to this owner.
+        std::optional<std::size_t> append_remaining_cells{};
         // The only persisted change is the generation if the original snapshot still owns the file.
         bool file_delete_misses_only = false;
         bool memory_point_only = false;

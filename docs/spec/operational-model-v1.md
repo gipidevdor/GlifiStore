@@ -85,6 +85,7 @@ source line, allocation failure or memory-model interleaving has been verified.
 | Table dependency validation and disjoint writer merge | [Concurrent table writers](models/concurrent-table-writers.md); `src/core/database.cpp`, `src/core/state.hpp` |
 | Owned SLT runner and optional external test reference | [SQL logic verification](models/sql-logic-tests.md); `tools/sqllogictest/main.cpp`, `tests/sql_logic/` |
 | Catalog, tables, delta/base and explicit consolidation | [Engine/concurrency](models/engine-concurrency.md); `src/core/state.hpp` |
+| Default V2 catalog and query capacity | [Default V2 capacity](models/default-v2-capacity.md); `src/core/state.hpp`, `src/catalog/catalog_codec.cpp`, `src/storage/snapshot_file.cpp` |
 | Delta row directory and visible ordinal ownership | [Copy-on-write delta directory](models/delta-row-directory.md); `src/core/delta_rows.hpp` |
 | Immutable column definitions shared across catalog generations | [Shared table columns](models/shared-table-columns.md); `src/core/table_columns.hpp` |
 | Result rows and borrowed typed access | [Engine/concurrency](models/engine-concurrency.md); `include/glifistore/types.hpp` |
@@ -120,6 +121,7 @@ source line, allocation failure or memory-model interleaving has been verified.
 | Reuse of validated catalog extent | [Catalog size reuse](models/catalog-size-reuse.md); `src/catalog/catalog_codec.cpp`, `src/core/database.cpp` |
 | Opt-in catalog-wide consolidation | [Catalog-wide consolidation](models/catalog-wide-consolidation.md); `src/core/database.cpp` |
 | Parallel consolidation ranges | [Parallel consolidation ranges](models/parallel-consolidation-ranges.md); `src/core/database.cpp` |
+| Dense consolidated BIGINT columns | [Consolidated BIGINT columns](models/consolidated-bigint-columns.md); `src/core/state.hpp`, `src/core/database.cpp`, `src/catalog/catalog_codec.cpp` |
 | Native file/VFS and platform modes | [Storage/foundation](models/storage-foundation.md); `src/vfs/native_file.hpp` |
 | Native target admission and static platform adapters | [Platform boundary](models/platform-boundary.md); `cmake/Platform.cmake`, `src/platform/` |
 | Isolated snapshot interruption observation and oracles | [Fault model](snapshot-fault-model-v1.md); `src/vfs/fault_hook.hpp`, `tests/fault_tests.cpp` |
@@ -156,6 +158,7 @@ source line, allocation failure or memory-model interleaving has been verified.
 | Offline typed conversion and catalog comparison | [Offline conversion](models/v3-offline-import.md), [Catalog reader](models/v3-catalog-reader.md), [Catalog identity](models/v3-catalog-identity.md) |
 | Durable reserved page credits | [Credit transitions and redo](models/v3-durable-reserved-credits.md) |
 | Private checked row replacement and directory path copying | [Row replacement](models/v3-row-update.md) |
+| Private checked keyed insert with directory and index splits | [Directory append](models/v3-row-directory-append.md), [BIGINT index insertion](models/v3-primary-index-insert.md), [catalog publication plan](models/paged-catalog-row-revision.md#one-primary-key-insertion-i) |
 | Bounded nullable BIGINT compression | [Column blocks](models/bigint-column-block.md); `src/storage/column/` |
 | Arena and PMR allocation | [Storage/foundation](models/storage-foundation.md); `src/memory/arena.cpp` |
 | Checked arithmetic, LE codec and CRC32C | [Storage/foundation](models/storage-foundation.md); `include/glifistore/core/codec.hpp` |

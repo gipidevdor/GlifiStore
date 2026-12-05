@@ -63,6 +63,12 @@ check_session(quit_rollback ".begin\nINSERT INTO ledger VALUES (5, 50);\n.quit\r
 set(query "SELECT COUNT(*), SUM(amount) FROM ledger;")
 check_session(exact_dot_command ".quit \n${query}\n.quit\n${query}\n" 1 "3\t60\n" "^[^\n]+ at 0\n$")
 string(LENGTH "${query}" query_size)
+math(EXPR short_padding_size "4095 - ${query_size}")
+string(REPEAT " " ${short_padding_size} short_padding)
+check_session(short_buffer_boundary "${query}${short_padding}\n${query}${short_padding}\r\n${query}\n"
+    0 "3\t60\n3\t60\n3\t60\n" "^$")
+check_session(short_buffer_exact_eof "${query}${short_padding}" 0 "3\t60\n" "^$")
+check_session(short_buffer_spill_eof "${query}${short_padding} " 0 "3\t60\n" "^$")
 math(EXPR padding_size "1048576 - ${query_size}")
 string(REPEAT " " ${padding_size} exact_padding)
 check_session(exact_line "${query}${exact_padding}\r\n${query}${exact_padding}" 0 "3\t60\n3\t60\n" "^$")

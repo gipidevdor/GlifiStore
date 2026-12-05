@@ -3,7 +3,7 @@
 
 #include "storage/paged/overflow.hpp"
 
-#include "glifistore/core/codec.hpp"
+#include "storage/paged/wire_fields.hpp"
 
 #include <algorithm>
 #include <array>
@@ -17,21 +17,13 @@ constexpr std::size_t kRefBytes = 16;
 static_assert(kOverflowChunkBytes == kPagePayloadBytes - kBodyPrefixBytes);
 static_assert(kMaxOverflowChunks == (kPagePayloadBytes - kBodyPrefixBytes) / kRefBytes);
 
-/// Read an overflow field at an already checked wire offset.
-template <core::UnsignedInteger T> T get(std::span<const std::byte> bytes, std::size_t offset) noexcept {
-    return core::read_le<T>(bytes.subspan(offset).first<sizeof(T)>());
-}
-
-/// Write an overflow field in canonical little-endian order.
-template <core::UnsignedInteger T>
-void put(std::span<std::byte> bytes, std::size_t offset, T value) noexcept {
-    core::write_le<T>(bytes.subspan(offset).first<sizeof(T)>(), value);
-}
+using wire_fields::get;
+using wire_fields::put;
 
 /// Require a qualified page and nonempty value bound to a table and row.
 bool valid_owner(PageRef ref, Identity identity, OverflowOwner owner) noexcept {
-    return ref.id > 0 && ref.id <= kMaxPageId && ref.birth > 0 && identity != Identity{} && owner.table > 0 &&
-           owner.row > 0 && owner.logical_bytes > 0;
+    return wire_fields::valid_table_owner(ref, identity, owner.table) && owner.row > 0 &&
+           owner.logical_bytes > 0;
 }
 
 /// Round the admitted nonempty logical value up to whole chunks.
@@ -52,7 +44,7 @@ std::size_t chunk_size(OverflowOwner owner, std::uint32_t ordinal) noexcept {
 /// Read the qualified chunk reference at its fixed directory position.
 PageRef get_ref(std::span<const std::byte> body, std::size_t ordinal) noexcept {
     const auto offset = kBodyPrefixBytes + ordinal * kRefBytes;
-    return {get<std::uint64_t>(body, offset), get<std::uint64_t>(body, offset + 8)};
+    return wire_fields::get_ref(body, offset);
 }
 
 /// Reject out-of-epoch references and sort their IDs to detect aliases.

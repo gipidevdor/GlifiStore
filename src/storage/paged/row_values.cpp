@@ -3,7 +3,7 @@
 
 #include "storage/paged/row_values.hpp"
 
-#include "glifistore/core/codec.hpp"
+#include "storage/paged/wire_fields.hpp"
 #include "storage/scalar_codec.hpp"
 
 #include <algorithm>
@@ -91,15 +91,8 @@ struct Descriptor {
     PageRef ref;
 };
 
-/// Decode an admitted stream field in little-endian order.
-template <core::UnsignedInteger T> T get(std::span<const std::byte> bytes, std::size_t offset) noexcept {
-    return core::read_le<T>(bytes.subspan(offset).first<sizeof(T)>());
-}
-
-/// Write the leading fixed-width field into a checked byte span.
-template <core::UnsignedInteger T> void put(std::span<std::byte> bytes, T value) noexcept {
-    core::write_le(bytes.first<sizeof(T)>(), value);
-}
+using wire_fields::get;
+using wire_fields::put;
 
 /// Require a nonzero page address and birth within the wire domain.
 bool valid_ref(PageRef ref) noexcept {

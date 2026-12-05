@@ -19,11 +19,15 @@ summary exists.
 The admission check uses the validated segment owner and proves that each
 direct operand access and each ordered prefix succeeds. The single charge
 therefore produces the same result or execution-step error as the ordinary
-pair of work charges per row. A filtered group, mixed layout, short segment,
-materialized input, other operand or uncertain extrema continues through its
-established path. The ordered fallback detects an overflowing prefix before
-a later cancelling value. Approximate values follow their original
-evaluation order.
+pair of work charges per row. A nonempty group on a base-only input may
+instead read a [dense BIGINT column](consolidated-bigint-columns.md) directly.
+Visit the same member ordinals in encounter order and charge two units before
+each checked addition. Every prefix before adding the current cell is identical
+to the scalar sequence. If only one of its two work units remains, the
+statement fails before arithmetic in either path. Mixed layouts, ordinary
+filtered columns, materialized input and other operands retain the scalar
+path. Both ordered paths detect an overflowing prefix before a later
+cancelling value. Approximate values keep their original evaluation order.
 
 The metadata adds one 64-bit word per previously admitted bounds slot and
 one unsigned addition per present cell within the existing setup and decode

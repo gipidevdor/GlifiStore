@@ -28,9 +28,11 @@ predicates and the compact selection visits only the remaining rows. A
 BOOLEAN or NULL literal consumes one unit per visited row and selects every
 row only for TRUE. The typed predicate uses the existing BIGINT matcher and
 its reference work for NULL, present and absent values. These bound
-predicates have no data-dependent checked error. The unfiltered entry
-continues to use its original collector and comparator. Literal TRUE uses
-that collector with the predicate work deducted from a private budget.
+predicates have no data-dependent checked error. Both entry paths use one
+shape admission, key binding, charged comparator and output gather.
+Their collectors retain the appropriate matching and reservation strategy.
+Literal TRUE uses the full collector with predicate work deducted from a
+private budget.
 An admission decline restores the original budget before ordinary
 execution. Typed predicates collect separately and retain only matches.
 
