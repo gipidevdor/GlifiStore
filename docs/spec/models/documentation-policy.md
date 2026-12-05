@@ -2,23 +2,36 @@
 
 - Status: **[P] reviewed contract**, recorded before the publication check on
   2026-11-29. Review accepts DOC-1 through DOC-3 and rejection before generation.
+- Scope refinement: include the owned textual inputs to the branded site and
+  Doxygen in the same prepublication check. Review follows the files read,
+  copied and rendered by the Pages script and its Doxygen configuration.
+- Requirements: GFS-VERIFY-001, GFS-MODEL-001.
 - Authority: maintainer documentation direction and `AGENTS.md`.
 - Implementation: `scripts/check-documentation.cmake` and
   `scripts/build-pages.cmake`.
+- Tests: `documentation_policy` runs `cmake/CheckDocumentationPolicy.cmake`.
 
 ## State, scope and transitions
 
-The single invocation owns a resolved repository root, a sorted Markdown path
+The single invocation owns a resolved repository root, a sorted source path
 inventory and transient file contents. Its states are `requested`, `inventory`,
 `checking`, `accepted` and `rejected`; it has only a read-only check mode.
 
 Inventory all current Markdown files, including untracked files and hidden
-documentation directories. Exclude only root `.git`, `build` and `.tools` trees
-and the retained `tests/sql_logic/upstream` source tree. Raw captured logs,
-native source and provenance JSON are separate technical inputs. Their original
-contents are not rewritten by this policy. Root-relative documentation paths and
-Markdown text must omit the excluded external reference-engine product name,
-matched without case distinction. Describe that engine generically.
+documentation directories. The same inventory includes these publication inputs:
+
+- HTML and CSS under `site/`.
+- The stylesheet, Doxygen pages and diagram sources under `docs/doxygen/`.
+- SVG under `docs/assets/` and the Doxygen configuration template.
+- Public `.hpp` headers under `include/`, which Doxygen renders into the API
+  guide and source browser.
+
+Match extensions without case distinction. Exclude root `.git`, `build` and
+`.tools` trees and the retained `tests/sql_logic/upstream` source tree. Raw
+logs, private native source, binary assets and provenance JSON keep their
+original contents. The root-relative paths and textual contents in the published
+source inventory must describe the external reference engine generically.
+Match its excluded product name without case distinction.
 
 | Event and guard | Effect and successor |
 | --- | --- |
@@ -37,13 +50,21 @@ matched without case distinction. Describe that engine generically.
   ignore file or switch that weakens the prohibited-name match.
 - **DOC-3:** generation cannot proceed after a rejected check. A previous pass
   is not cached as authority for later changed document contents.
+- **DOC-4:** each declared text input to the branded site or Doxygen is checked
+  under the same filename and contents rule as Markdown.
 
 Review maps inventory exclusions and path admission to DOC-1, read-only matching
-to DOC-2, and the leading Pages dependency to DOC-3. Verification should witness
-clean text; mixed-case prohibited text and filenames; untracked nested documents;
-excluded raw inputs; empty input and unsafe symlink rejection. Successful bounded
-witnesses are not a formal refinement proof or qualified tool evidence.
+to DOC-2, and the leading Pages dependency to DOC-3. Match the declared
+publication paths against the Pages and Doxygen input lists for DOC-4.
+Verification witnesses include clean text, mixed-case prohibited text and
+filenames, untracked nested documents, excluded raw inputs, empty inventory,
+unsafe symlinks, and preserved output on rejected publication. Successful
+bounded witnesses are not a formal refinement proof or qualified tool evidence.
 
-The source tree must remain stable during an invocation. Inventory and work grow
-with its finite size; no process-memory or wall-clock bound is claimed. This
-editorial check neither verifies SQL behavior nor qualifies recorded evidence.
+The source tree must remain stable during an invocation. The extended filter
+adds only a fixed set of path tests to the existing inventory traversal. For
+`P` bytes of admitted paths and `T` bytes of their text, matching takes
+`O(P + T)` time after the sorted inventory is built. Successful checking must
+read all admitted text. The check retains one file's contents at a time in
+addition to the sorted path inventory. The source check does not interpret
+HTML entities or assert equivalence with every possible generated document.

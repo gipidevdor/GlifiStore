@@ -77,6 +77,26 @@ if(COUNT EQUAL 0)
     message(FATAL_ERROR "No owned native sources found under ${ROOT}")
 endif()
 
+# The first two SPDX lines always fit within this prefix. Check every source
+# before probing the tool so explicit formatting performs no writes on rejection.
+set(YEAR "[1-9][0-9][0-9][0-9]")
+set(COPYRIGHT_LINE "// SPDX-FileCopyrightText: (${YEAR})(-(${YEAR}))? GlifiStore contributors")
+set(LICENSE_LINE "// SPDX-License-Identifier: BSD-3-Clause")
+foreach(SOURCE IN LISTS SOURCES)
+    file(SIZE "${SOURCE}" SIZE)
+    # Reject empty sources and zero-size special files before opening them.
+    if(SIZE EQUAL 0)
+        message(FATAL_ERROR "Missing native SPDX notices in zero-size input: ${SOURCE}")
+    endif()
+    file(READ "${SOURCE}" NOTICE LIMIT 128)
+    if(NOT NOTICE MATCHES "^${COPYRIGHT_LINE}\r?\n${LICENSE_LINE}\r?\n")
+        message(FATAL_ERROR "Missing or invalid native SPDX notices: ${SOURCE}")
+    endif()
+    if(CMAKE_MATCH_3 AND CMAKE_MATCH_3 LESS CMAKE_MATCH_1)
+        message(FATAL_ERROR "Invalid native SPDX copyright year range: ${SOURCE}")
+    endif()
+endforeach()
+
 execute_process(COMMAND "${CMAKE_COMMAND}" -E env PYTHONDONTWRITEBYTECODE=1 "${FORMATTER}" --version
     OUTPUT_VARIABLE VERSION_RESULT ERROR_VARIABLE VERSION_ERROR RESULT_VARIABLE STATUS TIMEOUT 10)
 if(NOT "${STATUS}" STREQUAL "0" OR

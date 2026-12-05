@@ -1753,6 +1753,22 @@ class SimilarCompiler {
     SimilarProgram program_;
 };
 
+/// Decode exactly one optional escape scalar before examining the pattern.
+std::optional<LikeScalar> decode_text_escape(const std::string* escape, std::size_t* work_budget,
+                                             std::string_view predicate) {
+    if (!escape) {
+        return std::nullopt;
+    }
+    std::string_view characters = *escape;
+    if (!characters.empty()) {
+        const auto scalar = take_like_scalar(characters, work_budget, predicate);
+        if (characters.empty()) {
+            return scalar;
+        }
+    }
+    fail(std::string(predicate) + " ESCAPE requires exactly one character");
+}
+
 /// Validate escape and pattern before the subject, reusing LIKE for equivalent syntax.
 Value evaluate_text_pattern(std::string_view operation, const Value& subject_value,
                             const Value& pattern_value, const Value* escape_value, std::size_t* work_budget) {
@@ -1765,17 +1781,7 @@ Value evaluate_text_pattern(std::string_view operation, const Value& subject_val
     const bool similar = operation.ends_with("similar to");
     const auto predicate = similar ? "SIMILAR TO" : "LIKE";
     const bool negated = operation.starts_with("not ");
-    std::optional<LikeScalar> escape;
-    if (escape_text) {
-        std::string_view characters = *escape_text;
-        if (characters.empty()) {
-            fail(std::string(predicate) + " ESCAPE requires exactly one character");
-        }
-        escape = take_like_scalar(characters, work_budget, predicate);
-        if (!characters.empty()) {
-            fail(std::string(predicate) + " ESCAPE requires exactly one character");
-        }
-    }
+    const auto escape = decode_text_escape(escape_text, work_budget, predicate);
     if (similar) {
         if (pattern->size() > kMaxSimilarBytes) {
             fail("SIMILAR TO exceeds 1024 pattern bytes", ErrorCode::limit);
@@ -1808,16 +1814,17 @@ struct BoundTextWhere {
     const std::string& constant;
     TextWhereMode mode;
     bool negated;
+    const std::string* escape;
     std::array<LikeScalar, kLikeInlineAtoms> atoms{};
     std::size_t count = 0;
-    bool prepared = false;
     std::unique_ptr<SimilarProgram> automaton{};
-    std::size_t preparation_work = 0;
+    std::optional<std::size_t> preparation_work{};
 
     /// Skip string work for NULL subjects and cache each successful constant preparation.
     [[nodiscard]] bool matches(const Evaluation& evaluation) {
         // Charge the original root and leaf visits before inspecting the bound subject.
-        consume_work(*evaluation.work_budget, 3);
+        auto& work = *evaluation.work_budget;
+        consume_work(work, escape ? 4 : 3);
         Value scratch;
         const auto* subject =
             std::get_if<std::string>(&evaluation.rows->value(evaluation.row, column, scratch));
@@ -1825,39 +1832,49 @@ struct BoundTextWhere {
             return false;
         }
         if (mode == TextWhereMode::comparison) {
-            consume_work(*evaluation.work_budget, text_comparison_units(*subject, constant));
+            consume_work(work, text_comparison_units(*subject, constant));
             return (*subject == constant) != negated;
         }
-        if (mode == TextWhereMode::similar_automaton) {
-            if (automaton) {
-                consume_work(*evaluation.work_budget, preparation_work);
-            } else {
-                const auto before = *evaluation.work_budget;
-                automaton = std::make_unique<SimilarProgram>(
-                    SimilarCompiler::compile(constant, std::nullopt, evaluation.work_budget));
-                preparation_work = before - *evaluation.work_budget;
-            }
-            return automaton->matches(*subject, evaluation.work_budget) != negated;
-        }
-        const auto predicate = mode == TextWhereMode::similar_like ? "SIMILAR TO" : "LIKE";
-        if (prepared) {
-            charge_like(evaluation.work_budget, constant.size());
+        const auto predicate = mode == TextWhereMode::like ? "LIKE" : "SIMILAR TO";
+        if (preparation_work) {
+            consume_work(work, *preparation_work);
         } else {
-            decode_like_pattern(
-                constant, std::nullopt, evaluation.work_budget,
-                [&](LikeScalar atom) { atoms[count++] = atom; }, predicate);
-            prepared = true;
+            const auto before = work;
+            const auto scalar = decode_text_escape(escape, &work, predicate);
+            if (mode == TextWhereMode::similar_automaton) {
+                automaton =
+                    std::make_unique<SimilarProgram>(SimilarCompiler::compile(constant, scalar, &work));
+            } else {
+                decode_like_pattern(
+                    constant, scalar, &work, [&](LikeScalar atom) { atoms[count++] = atom; }, predicate);
+            }
+            preparation_work = before - work;
         }
-        return match_like(std::span(atoms).first(count), *subject, evaluation.work_budget, predicate) !=
-               negated;
+        const auto matched = automaton
+                                 ? automaton->matches(*subject, &work)
+                                 : match_like(std::span(atoms).first(count), *subject, &work, predicate);
+        return matched != negated;
     }
 };
+
+/// Borrow SQL literals and available arguments through their existing owners.
+const Value* borrow_constant_operand(const sql::Expression& constant,
+                                     std::span<const Value> parameters) noexcept {
+    using Kind = sql::Expression::Kind;
+    if (constant.kind == Kind::literal) {
+        return &constant.literal;
+    }
+    if (constant.kind == Kind::parameter && constant.parameter_index < parameters.size()) {
+        return &parameters[constant.parameter_index];
+    }
+    return nullptr;
+}
 
 // Ordinary predicate binding has already checked the column, parameter and operand types.
 [[nodiscard]] std::optional<BoundTextWhere> bind_text_where(const Table& table, const sql::Expr& predicate,
                                                             std::span<const Value> parameters) {
     using Kind = sql::Expression::Kind;
-    if (!predicate || predicate->children.size() != 2) {
+    if (!predicate || predicate->children.size() < 2) {
         return std::nullopt;
     }
     const bool like = predicate->kind == Kind::like;
@@ -1866,17 +1883,25 @@ struct BoundTextWhere {
     if (!like && (predicate->kind != Kind::binary || (name != "=" && !not_equal))) {
         return std::nullopt;
     }
+    const std::string* escape = nullptr;
+    if (predicate->children.size() != 2) {
+        if (!like || predicate->children.size() != 3) {
+            return std::nullopt;
+        }
+        escape = std::get_if<std::string>(borrow_constant_operand(*predicate->children[2], parameters));
+        if (!escape) {
+            return std::nullopt;
+        }
+    }
     const auto& left = *predicate->children[0];
     const auto& right = *predicate->children[1];
     const bool reversed = !like && left.kind != Kind::column;
     const auto& column = reversed ? right : left;
     const auto& constant = reversed ? left : right;
-    if (column.kind != Kind::column || (constant.kind != Kind::literal && constant.kind != Kind::parameter)) {
+    if (column.kind != Kind::column) {
         return std::nullopt;
     }
-    const auto& value =
-        constant.kind == Kind::literal ? constant.literal : parameters[constant.parameter_index];
-    const auto* text = std::get_if<std::string>(&value);
+    const auto* text = std::get_if<std::string>(borrow_constant_operand(constant, parameters));
     if (!text) {
         return std::nullopt;
     }
@@ -1885,14 +1910,15 @@ struct BoundTextWhere {
         if (text->size() > kMaxSimilarBytes) {
             return std::nullopt;
         }
-        mode = has_similar_operators(*text) ? TextWhereMode::similar_automaton : TextWhereMode::similar_like;
+        mode = escape || has_similar_operators(*text) ? TextWhereMode::similar_automaton
+                                                      : TextWhereMode::similar_like;
     }
     if ((mode == TextWhereMode::like || mode == TextWhereMode::similar_like) &&
         text->size() > kLikeInlineAtoms) {
         return std::nullopt;
     }
     return BoundTextWhere{find_column(table, column.name), *text, mode,
-                          like ? name.starts_with("not ") : not_equal};
+                          like ? name.starts_with("not ") : not_equal, escape};
 }
 
 /// Reduce both ordering signs under the ordinary and symmetric NULL rules.
@@ -3717,19 +3743,6 @@ std::size_t result_cell_bytes(const Value& value) noexcept {
         // No partially filled row escapes an optional batch.
     }
     return {};
-}
-
-/// Borrow SQL literals and available arguments through their existing owners.
-const Value* borrow_constant_operand(const sql::Expression& constant,
-                                     std::span<const Value> parameters) noexcept {
-    using Kind = sql::Expression::Kind;
-    if (constant.kind == Kind::literal) {
-        return &constant.literal;
-    }
-    if (constant.kind == Kind::parameter && constant.parameter_index < parameters.size()) {
-        return &parameters[constant.parameter_index];
-    }
-    return nullptr;
 }
 
 struct BoundBigintRowField {

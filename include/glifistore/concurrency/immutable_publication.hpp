@@ -112,7 +112,7 @@ template <typename T, std::size_t MaxReaders = 128, std::size_t MaxAttempts = 16
      *  @param value Non-null shared owner of the payload.
      *  @pre Keep the payload immutable while it is prepared, published or held by readers.
      *  @return A prepared generation, `ErrorCode::invalid_argument` for a null owner, or
-     *  `ErrorCode::limit` on allocation failure. Constructing the error message can allocate.
+     *  `ErrorCode::limit` with an empty diagnostic when allocating the node fails.
      */
     [[nodiscard]] static Result<Prepared> prepare(std::shared_ptr<const T> value) {
         if (!value) {
@@ -122,7 +122,7 @@ template <typename T, std::size_t MaxReaders = 128, std::size_t MaxAttempts = 16
         try {
             return Prepared(std::make_unique<Node>(std::move(value)));
         } catch (const std::bad_alloc&) {
-            return std::unexpected(Error{ErrorCode::limit, "immutable publication allocation failed"});
+            return std::unexpected(Error{ErrorCode::limit, {}});
         }
     }
 

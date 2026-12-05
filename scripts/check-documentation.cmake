@@ -12,7 +12,7 @@ endif()
 file(REAL_PATH "${ROOT}" DOC_POLICY_ROOT)
 set(DOC_POLICY_EXCLUDED_NAME "sqlite")
 
-# Enumerate current files directly, including untracked and hidden documents.
+# Enumerate current files directly, including untracked and hidden sources.
 # Traverse one directory at a time so excluded generated/dependency trees are
 # never inventoried. Exact raw source and provenance remain technical evidence.
 function(doc_policy_collect directory output)
@@ -36,7 +36,13 @@ function(doc_policy_collect directory output)
             list(APPEND documents ${nested_documents})
         else()
             string(TOLOWER "${relative}" lower_relative)
-            if(lower_relative MATCHES "\\.md$")
+            # Include the textual sources served or rendered by Pages and Doxygen.
+            if(lower_relative MATCHES "\\.md$" OR
+                    lower_relative MATCHES "^site/.+\\.(html|css)$" OR
+                    lower_relative MATCHES "^docs/doxygen/.+\\.(css|dox|dot)$" OR
+                    lower_relative MATCHES "^docs/assets/.+\\.svg$" OR
+                    lower_relative STREQUAL "docs/doxyfile.in" OR
+                    lower_relative MATCHES "^include/.+\\.hpp$")
                 list(APPEND documents "${entry}")
             endif()
         endif()
@@ -65,4 +71,4 @@ foreach(document IN LISTS DOC_POLICY_DOCUMENTS)
         message(FATAL_ERROR "Documentation must describe the reference generically: ${relative}")
     endif()
 endforeach()
-message(STATUS "Documentation policy passed: ${DOC_POLICY_COUNT} Markdown files checked")
+message(STATUS "Documentation policy passed: ${DOC_POLICY_COUNT} source files checked")

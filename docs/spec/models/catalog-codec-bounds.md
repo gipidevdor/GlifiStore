@@ -16,8 +16,8 @@ wide-schema subset as described in [ADR 0011](../../adr/0011-wide-column-capacit
 `Modes={encode,decode}`. `D` extends FE-CODEC with the minimum encoded row width
 for the validated schema and the bytes required after the base segment. `Sigma`
 includes schema validation, checked byte transfers, segment admission and result
-return. `Out` is an owning result, an existing checked error class, or an
-uncovered allocation exception as described by FE-CODEC.
+return. `Out` is an owning result or a checked error. Count-only validation and
+indexed encoding use the same allocation-failure transition.
 
 | Transition | Guard, effect and outcome |
 | --- | --- |
@@ -27,7 +27,22 @@ uncovered allocation exception as described by FE-CODEC.
 | Decode `schema -> base_guard -> base` | Check the row/cell limits. Before allocating a nonempty base, verify that the remaining bytes can contain its cells and the mandatory eight-byte delta-row count. Reject an insufficient span as `corruption`. For an empty base, the subsequent count read checks its own extent. |
 | Decode `base -> delta_guard -> delta` | Check the row/cell limits and verify that the remaining bytes can contain the delta cells. Reject an insufficient span as `corruption` before reserving row storage. |
 | Decode `base` or `delta` | Continue field availability, tag, type, schema and key checks for every value. Sufficient lower-bound bytes permit allocation and parsing without authenticating any field. |
-| Either mode on failure | Discard the private output or candidate. Preserve the source and the existing distinction between checked failures and escaping standard allocation failures. |
+| Either mode on checked failure | Discard the private output or candidate. Move the diagnostic into the result without copying its text. |
+| Either mode on allocation failure | Discard private state and return `limit` with an empty diagnostic when `std::bad_alloc` prevents preparation or diagnostic construction. Return the error without a further allocation. |
+| Indexed encode success | Install the staged offset and key witnesses after the complete checked payload is available. These assignments allocate no memory. |
+
+The allocation-failure transition adds constant work and auxiliary space for
+the result itself. Unwinding drops only the owners created by that attempt,
+bounded by the existing preparation and candidate-size limits. A rejected
+indexed encode or memory validation leaves the previous witnesses intact.
+Row-record encode, row-record decode and append measurement share the same
+resource-error rule and retain their existing admission and validation order.
+
+The catalog allocation witness in [catalog tests](../../../tests/catalog_tests.cpp)
+sweeps ordinary allocating operations on a small validated catalog, and checks
+that allocation remains unavailable while forming each error. The indexed witness
+crosses a rejected direct extent and a successful growing encode, and compares
+canonical bytes and staged key metadata across the cuts.
 
 **FE-BOUND-1.** A validated schema has between one and 10,000 columns. Each nullable
 column requires at least one byte per cell for its tag. For non-nullable BIGINT,

@@ -41,7 +41,8 @@ struct Token {
 /// @return Owned vector of token records with borrowed text views. It ends with
 /// one TokenKind::end record whose text is empty and whose offset is the input
 /// size. Invalid lexical input returns ErrorCode::syntax. A size or token
-/// budget violation returns ErrorCode::limit.
+/// budget violation returns ErrorCode::limit. An allocation failure returns
+/// ErrorCode::limit with an empty diagnostic.
 [[nodiscard]] Result<std::vector<Token>> tokenize(std::string_view input);
 
 } // namespace glifistore::sql

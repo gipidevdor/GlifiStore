@@ -27,6 +27,15 @@ constexpr std::size_t kMaximumClaimWidth = 32;
 static_assert(kMaximumItems <=
               std::numeric_limits<std::size_t>::max() - (kMaximumWorkers + 1) * kMaximumClaimWidth);
 
+/// Keeps the selected executor outcome when its diagnostic cannot allocate.
+[[nodiscard]] std::unexpected<Error> executor_failure(ErrorCode code, const char* message) noexcept {
+    try {
+        return std::unexpected(Error{code, message});
+    } catch (const std::bad_alloc&) {
+        return std::unexpected(Error{code, {}});
+    }
+}
+
 struct Batch {
     std::size_t count;
     std::size_t claim_width;
@@ -203,16 +212,16 @@ ParallelExecutor::~ParallelExecutor() = default;
 /// Bounds the pool size and maps construction failures to checked errors.
 [[nodiscard]] Result<std::unique_ptr<ParallelExecutor>> ParallelExecutor::create(std::size_t max_workers) {
     if (max_workers == 0 || max_workers > kMaximumWorkers) {
-        return std::unexpected(
-            Error{ErrorCode::invalid_argument, "executor requires 1..16 workers including the caller"});
+        return executor_failure(ErrorCode::invalid_argument,
+                                "executor requires 1..16 workers including the caller");
     }
     try {
         auto impl = std::make_unique<Impl>(max_workers);
         return std::make_unique<ParallelExecutor>(ConstructionToken{}, std::move(impl));
     } catch (const std::bad_alloc&) {
-        return std::unexpected(Error{ErrorCode::limit, "insufficient memory to create parallel executor"});
+        return executor_failure(ErrorCode::limit, "insufficient memory to create parallel executor");
     } catch (const std::system_error&) {
-        return std::unexpected(Error{ErrorCode::busy, "cannot start parallel executor workers"});
+        return executor_failure(ErrorCode::busy, "cannot start parallel executor workers");
     }
 }
 
@@ -225,21 +234,21 @@ ParallelExecutor::~ParallelExecutor() = default;
 [[nodiscard]] Result<void> ParallelExecutor::parallel_for_impl(std::size_t count, const void* context,
                                                                void (*invoke)(const void*, std::size_t)) {
     if (count > kMaximumItems) {
-        return std::unexpected(Error{ErrorCode::limit, "parallel batch exceeds 1,000,000 items"});
+        return executor_failure(ErrorCode::limit, "parallel batch exceeds 1,000,000 items");
     }
     if (impl_->admitted.test_and_set(std::memory_order_acquire)) {
-        return std::unexpected(Error{ErrorCode::busy, "parallel executor already has an admitted batch"});
+        return executor_failure(ErrorCode::busy, "parallel executor already has an admitted batch");
     }
     const Admission admission(impl_->admitted);
     if (impl_->poisoned) {
-        return std::unexpected(
-            Error{ErrorCode::closed, "parallel executor requires recreation after a channel failure"});
+        return executor_failure(ErrorCode::closed,
+                                "parallel executor requires recreation after a channel failure");
     }
     if (count == 0) {
         return {};
     }
     if (invoke == nullptr) {
-        return std::unexpected(Error{ErrorCode::invalid_argument, "parallel batch requires a callable"});
+        return executor_failure(ErrorCode::invalid_argument, "parallel batch requires a callable");
     }
     const auto background_count = std::min(count - 1, impl_->workers.size());
     try {
@@ -284,13 +293,12 @@ ParallelExecutor::~ParallelExecutor() = default;
             std::rethrow_exception(batch.exception);
         }
     } catch (const std::bad_alloc&) {
-        return std::unexpected(Error{ErrorCode::limit, "parallel callback exhausted memory"});
+        return executor_failure(ErrorCode::limit, "parallel callback exhausted memory");
     } catch (...) {
-        return std::unexpected(Error{ErrorCode::execution, "parallel callback failed"});
+        return executor_failure(ErrorCode::execution, "parallel callback failed");
     }
     if (impl_->poisoned) {
-        return std::unexpected(
-            Error{ErrorCode::closed, "parallel executor channel failed; recreate the executor"});
+        return executor_failure(ErrorCode::closed, "parallel executor channel failed; recreate the executor");
     }
     return {};
 }

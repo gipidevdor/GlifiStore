@@ -29,6 +29,13 @@ indeterminate outcomes. A conflict means the optimistic write snapshot cannot be
 committed. An indeterminate persistence error requires reopen/reconciliation; retry
 must not assume the first commit rolled back.
 
+Allocation exhaustion during open, transaction creation, statement evaluation or
+the private merge of disjoint writes returns `limit`. Statement rejection keeps
+earlier private writes. A rejected merge keeps the transaction active for retry
+or rollback. The diagnostic may be empty when memory for it is unavailable.
+Once the authority observes an indeterminate commit, its reopen requirement
+keeps the `indeterminate` code even when memory is exhausted.
+
 A mutation may return `limit` as soon as the remaining statement cannot fit the
 admitted catalog. An INSERT checks its target cell count after column and row
 admission and before allocating its VALUES rows. An UPDATE checks the bytes of
@@ -106,6 +113,8 @@ manufacture a new write generation.
 Explicit consolidation depends on the `COLUMN` and `HYBRID` tables with a
 nonempty delta in its captured snapshot. It publishes their new layouts
 together. Other tables retain their revisions, so disjoint writers can commit.
+If allocation fails during consolidation preparation, it returns `limit` and
+discards the private column segments before entering commit.
 Successful commit, conflict rollback and explicit rollback release snapshot and
 database ownership. Keeping an inactive transaction handle alive therefore does
 not by itself retain an old generation or the file lock. Result rows remain owning

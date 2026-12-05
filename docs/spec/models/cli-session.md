@@ -66,6 +66,11 @@ SQL and the existing EOF, quit, active rollback and closed-pipe outcomes.
   keeps the original message and identifies indeterminate persistence explicitly,
   with a close-and-reopen diagnostic. Later commands pass through the engine's
   health checks.
+- Reporting an empty engine message uses static text. A resource limit reports
+  that limit, and an indeterminate outcome reports the recovery instruction by
+  itself. Other empty messages report an operation failure. Nonempty messages,
+  SQL offsets and the session's transition after an error keep their existing
+  meaning. Reporting does not construct an owning message to fill the gap.
 - The active input buffer retains at most 1 MiB plus two bytes for the optional
   CR and the stream terminator. Draining may wait for more input, but it does not
   retain the remainder of an oversized line. There are no background workers or

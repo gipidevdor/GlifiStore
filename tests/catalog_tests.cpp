@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 GlifiStore contributors
 // SPDX-License-Identifier: BSD-3-Clause
 
+#include "allocation_failure.hpp"
 #include "catalog/paged_catalog.hpp"
 #include "catalog/paged_rows.hpp"
 #include "catalog/row_record_codec.hpp"
@@ -100,6 +101,74 @@ void round_trip() {
     auto bad_magic = *encoded;
     bad_magic[0] = std::byte{0};
     require(!decode_catalog(bad_magic), "unknown catalog format accepted");
+}
+
+/// Confirms bounded codec cuts return a resource error and leave witnesses private.
+void codec_allocation_failure() {
+    using namespace glifistore;
+    using namespace glifistore::detail;
+
+    auto state = sample();
+    auto& first = state.tables["ordered"];
+    first.columns = {{"id", SqlType::bigint, true, false}};
+    first.delta.push_back(Row{{std::int64_t{1}}});
+    const auto canonical = encode_catalog(state);
+    require(canonical.has_value(), "encode the allocation fixture");
+
+    const auto check_cuts = [](const auto& operation, const auto& verify) {
+        constexpr std::size_t max_cuts = 128;
+        for (std::size_t cut = 0; cut != max_cuts; ++cut) {
+            const auto checked = [&] {
+                const test::AllocationFailure exhausted{cut};
+                return operation();
+            }();
+            verify(checked);
+            if (checked) {
+                require(cut > 0, "the allocation fixture must exercise at least one cut");
+                return;
+            }
+            require(checked.error().code == ErrorCode::limit && checked.error().message.empty(),
+                    "the codec reports allocation failure without allocating a diagnostic");
+        }
+        require(false, "the small fixture must succeed after its bounded allocation prefix");
+    };
+
+    check_cuts([&] { return encode_catalog(state); },
+               [&](const auto& encoded) {
+                   require(!encoded || *encoded == *canonical, "encoding retry preserves canonical bytes");
+               });
+    check_cuts([&] { return decode_catalog(*canonical); },
+               [&](const auto& decoded) {
+                   if (decoded) {
+                       const auto reencoded = encode_catalog(*decoded);
+                       require(reencoded && *reencoded == *canonical,
+                               "decode retry restores the same catalog");
+                   }
+               });
+    check_cuts([&] { return validate_catalog(state); },
+               [&](const auto& size) {
+                   require(!size || *size == canonical->size(), "counting retry matches canonical bytes");
+               });
+
+    // The oversized tentative extent traverses the catalog before retrying with a growing writer.
+    constexpr std::size_t stale_extent = 64 * 1024;
+    check_cuts([&] { return encode_indexed_catalog(state, stale_extent); },
+               [&](const auto& indexed) {
+                   if (indexed) {
+                       require(*indexed == *canonical && first.fixed_point_layout && first.memory_primary_key,
+                               "successful retry installs the ordered witnesses and exact payload");
+                   } else {
+                       require(!first.fixed_point_layout && !first.memory_primary_key,
+                               "allocation rejection must not install a witness from an earlier table");
+                   }
+               });
+
+    const auto bad_row = [&] {
+        const test::AllocationFailure exhausted;
+        return encode_row_record({}, first.columns, 0);
+    }();
+    require(!bad_row && bad_row.error().code == ErrorCode::limit && bad_row.error().message.empty(),
+            "allocation failure while reporting invalid arguments uses the same checked boundary");
 }
 
 /// Checks derived statistics do not change canonical legacy bytes.
@@ -2227,6 +2296,7 @@ int main() {
     try {
         generic_dml_primary_key_validation();
         round_trip();
+        codec_allocation_failure();
         column_bounds_are_derived();
         golden_catalog_bytes_and_segment_bounds();
         golden_native_bigint_delta();

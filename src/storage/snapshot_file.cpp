@@ -49,6 +49,16 @@ Error error(ErrorCode code, std::string message) {
     return Error{code, std::move(message)};
 }
 
+/// Keep indeterminate observable even when formatting the message is impossible.
+[[nodiscard]] std::unexpected<Error> poisoned_snapshot() noexcept {
+    try {
+        return std::unexpected(
+            error(ErrorCode::indeterminate, "snapshot file must be reopened after commit failure"));
+    } catch (const std::bad_alloc&) {
+        return std::unexpected(Error{ErrorCode::indeterminate, {}});
+    }
+}
+
 using detail::padding_is_zero;
 using detail::storage_crc32c;
 using vfs::detail::NativeFile;
@@ -672,10 +682,14 @@ SnapshotFile::~SnapshotFile() = default;
         }
         return std::make_unique<SnapshotFile>(ConstructionToken{}, std::move(impl));
     } catch (const std::bad_alloc&) {
-        return std::unexpected(error(ErrorCode::limit, "insufficient memory to open snapshot"));
+        return std::unexpected(Error{ErrorCode::limit, {}});
     } catch (const std::exception& exception) {
-        return std::unexpected(
-            error(ErrorCode::io, std::string{"snapshot open failed: "} + exception.what()));
+        try {
+            return std::unexpected(
+                error(ErrorCode::io, std::string{"snapshot open failed: "} + exception.what()));
+        } catch (const std::bad_alloc&) {
+            return std::unexpected(Error{ErrorCode::io, {}});
+        }
     }
 }
 
@@ -688,28 +702,26 @@ SnapshotFile::~SnapshotFile() = default;
 /// Return an independent copy after checking the indeterminate-state guard.
 [[nodiscard]] Result<Snapshot> SnapshotFile::read() {
     if (impl_->poisoned) {
-        return std::unexpected(
-            error(ErrorCode::indeterminate, "snapshot file must be reopened after commit failure"));
+        return poisoned_snapshot();
     }
     try {
         return impl_->snapshot;
     } catch (const std::bad_alloc&) {
-        return std::unexpected(error(ErrorCode::limit, "insufficient memory to read snapshot"));
+        return std::unexpected(Error{ErrorCode::limit, {}});
     }
 }
 
 /// Report only the verified logical extent and generation without copying payload bytes.
 [[nodiscard]] Result<SnapshotLayout> SnapshotFile::layout() const {
     if (impl_->poisoned) {
-        return std::unexpected(
-            error(ErrorCode::indeterminate, "snapshot file must be reopened after commit failure"));
+        return poisoned_snapshot();
     }
     return SnapshotLayout{impl_->snapshot.generation, impl_->snapshot.payload.size()};
 }
 
 /// Validate generation and page geometry before copying and zero-filling the destination.
 [[nodiscard]] Result<void> SnapshotFile::read_page(std::uint64_t index, std::uint64_t expected_generation,
-                                                   std::span<std::byte> destination) const {
+                                                   std::span<std::byte> destination) const try {
     auto current = layout();
     if (!current) {
         return std::unexpected(std::move(current.error()));
@@ -725,14 +737,16 @@ SnapshotFile::~SnapshotFile() = default;
     std::ranges::copy(source, destination.begin());
     std::ranges::fill(destination.subspan(source.size()), std::byte{});
     return {};
+} catch (const std::bad_alloc&) {
+
+    return std::unexpected(Error{ErrorCode::limit, {}});
 }
 
 /// Reject a poisoned owner, excessive payload or nonconsecutive generation before staging.
 [[nodiscard]] Result<void> SnapshotFile::Impl::admit_commit(std::size_t size,
-                                                            std::uint64_t next_generation) const {
+                                                            std::uint64_t next_generation) const try {
     if (poisoned) {
-        return std::unexpected(
-            error(ErrorCode::indeterminate, "snapshot file must be reopened after commit failure"));
+        return poisoned_snapshot();
     }
     if (size > kMaxPayloadBytes) {
         return std::unexpected(error(ErrorCode::limit, "snapshot payload exceeds 64 MiB"));
@@ -742,6 +756,9 @@ SnapshotFile::~SnapshotFile() = default;
         return std::unexpected(error(ErrorCode::conflict, "snapshot generation is not the next generation"));
     }
     return {};
+} catch (const std::bad_alloc&) {
+
+    return std::unexpected(Error{ErrorCode::limit, {}});
 }
 
 /// Arm the owner before WAL effects, synchronize redo, publish roots and retire the WAL.
@@ -803,8 +820,7 @@ SnapshotFile::~SnapshotFile() = default;
         }
         return {};
     } catch (const std::bad_alloc&) {
-        return std::unexpected(error(poisoned ? ErrorCode::indeterminate : ErrorCode::limit,
-                                     "insufficient memory during snapshot commit"));
+        return std::unexpected(Error{poisoned ? ErrorCode::indeterminate : ErrorCode::limit, {}});
     }
 }
 
@@ -895,14 +911,13 @@ SnapshotFile::~SnapshotFile() = default;
         poisoned = false;
         return {};
     } catch (const std::bad_alloc&) {
-        return std::unexpected(error(poisoned ? ErrorCode::indeterminate : ErrorCode::limit,
-                                     "insufficient memory during snapshot commit"));
+        return std::unexpected(Error{poisoned ? ErrorCode::indeterminate : ErrorCode::limit, {}});
     }
 }
 
 /// Validate the expected bytes, stage bounded page images and apply the CRC differences.
 [[nodiscard]] Result<void> SnapshotFile::Impl::commit_patches(std::span<const SnapshotPatch> patches,
-                                                              std::uint64_t next_generation) {
+                                                              std::uint64_t next_generation) try {
     if (patches.empty() || patches.size() > kMaxFixedPatches) {
         return std::unexpected(error(ErrorCode::invalid_argument, "invalid snapshot patch count"));
     }
@@ -964,12 +979,15 @@ SnapshotFile::~SnapshotFile() = default;
     snapshot.generation = target.generation;
     poisoned = false;
     return {};
+} catch (const std::bad_alloc&) {
+
+    return std::unexpected(Error{poisoned ? ErrorCode::indeterminate : ErrorCode::limit, {}});
 }
 
 /// Validate ordered images and padding, then commit changed pages and adopt their bytes.
 [[nodiscard]] Result<void>
 SnapshotFile::Impl::commit_after_images(std::span<const SnapshotPageUpdate> updates,
-                                        std::uint64_t next_generation) {
+                                        std::uint64_t next_generation) try {
     const auto logical_pages = page_count(header.length);
     if (updates.empty() || updates.size() > logical_pages) {
         return std::unexpected(error(ErrorCode::invalid_argument, "invalid snapshot page update count"));
@@ -992,13 +1010,8 @@ SnapshotFile::Impl::commit_after_images(std::span<const SnapshotPageUpdate> upda
 
     std::vector<std::uint64_t> pages;
     std::vector<std::span<const std::byte>> views;
-    try {
-        pages.reserve(updates.size());
-        views.reserve(updates.size());
-    } catch (const std::bad_alloc&) {
-        return std::unexpected(
-            error(ErrorCode::limit, "insufficient memory to prepare snapshot page images"));
-    }
+    pages.reserve(updates.size());
+    views.reserve(updates.size());
 
     auto checksum = header.payload_crc;
     for (const auto& update : updates) {
@@ -1024,6 +1037,9 @@ SnapshotFile::Impl::commit_after_images(std::span<const SnapshotPageUpdate> upda
     snapshot.generation = target.generation;
     poisoned = false;
     return {};
+} catch (const std::bad_alloc&) {
+
+    return std::unexpected(Error{poisoned ? ErrorCode::indeterminate : ErrorCode::limit, {}});
 }
 
 /// Admit the request before copying the borrowed bytes into an owning candidate.
@@ -1036,7 +1052,7 @@ SnapshotFile::Impl::commit_after_images(std::span<const SnapshotPageUpdate> upda
     try {
         next.payload.assign(payload.begin(), payload.end());
     } catch (const std::bad_alloc&) {
-        return std::unexpected(error(ErrorCode::limit, "insufficient memory during snapshot commit"));
+        return std::unexpected(Error{ErrorCode::limit, {}});
     }
     return impl_->commit_snapshot(next, {});
 }

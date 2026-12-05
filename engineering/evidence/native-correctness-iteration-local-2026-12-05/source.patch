@@ -1,0 +1,1886 @@
+--- a/.github/ISSUE_TEMPLATE/bug_report.yml
++++ b/.github/ISSUE_TEMPLATE/bug_report.yml
+@@ -1,3 +1,6 @@
++# SPDX-FileCopyrightText: 2026 GlifiStore contributors
++# SPDX-License-Identifier: BSD-3-Clause
++
+ name: Bug report
+ description: Report incorrect behavior with a reproducible case.
+ title: "[Bug]: "
+--- a/.github/ISSUE_TEMPLATE/config.yml
++++ b/.github/ISSUE_TEMPLATE/config.yml
+@@ -1,3 +1,6 @@
++# SPDX-FileCopyrightText: 2026 GlifiStore contributors
++# SPDX-License-Identifier: BSD-3-Clause
++
+ blank_issues_enabled: true
+ contact_links:
+   - name: Security vulnerability
+--- a/.github/ISSUE_TEMPLATE/feature_request.yml
++++ b/.github/ISSUE_TEMPLATE/feature_request.yml
+@@ -1,3 +1,6 @@
++# SPDX-FileCopyrightText: 2026 GlifiStore contributors
++# SPDX-License-Identifier: BSD-3-Clause
++
+ name: Feature request
+ description: Propose a capability, tooling improvement, or documentation change.
+ title: "[Feature]: "
+--- a/.github/ISSUE_TEMPLATE/question.yml
++++ b/.github/ISSUE_TEMPLATE/question.yml
+@@ -1,3 +1,6 @@
++# SPDX-FileCopyrightText: 2026 GlifiStore contributors
++# SPDX-License-Identifier: BSD-3-Clause
++
+ name: Question
+ description: Ask about the prototype, supported behavior, or development workflow.
+ title: "[Question]: "
+--- a/.github/dependabot.yml
++++ b/.github/dependabot.yml
+@@ -1,3 +1,6 @@
++# SPDX-FileCopyrightText: 2026 GlifiStore contributors
++# SPDX-License-Identifier: BSD-3-Clause
++
+ version: 2
+ updates:
+   - package-ecosystem: github-actions
+--- a/.github/release.yml
++++ b/.github/release.yml
+@@ -1,3 +1,6 @@
++# SPDX-FileCopyrightText: 2026 GlifiStore contributors
++# SPDX-License-Identifier: BSD-3-Clause
++
+ changelog:
+   categories:
+     - title: Features and improvements
+--- a/cli/main.cpp
++++ b/cli/main.cpp
+@@ -143,12 +143,20 @@
+         value);
+ }
+ 
+-/// Prints the checked diagnostic with optional source offset and indeterminate outcome context.
++/// Prints the checked diagnostic and uses static text when the engine omits a message.
+ void report(const Error& error, bool include_offset = false) {
++    std::string_view message = error.message;
+     if (error.code == ErrorCode::indeterminate) {
+-        std::cerr << "Indeterminate outcome. Close and reopen the database. ";
+-    }
+-    std::cerr << error.message;
++        constexpr std::string_view recovery = "Indeterminate outcome. Close and reopen the database.";
++        if (message.empty()) {
++            message = recovery;
++        } else {
++            std::cerr << recovery << ' ';
++        }
++    } else if (message.empty()) {
++        message = error.code == ErrorCode::limit ? "resource limit reached" : "operation failed";
++    }
++    std::cerr << message;
+     if (include_offset) {
+         std::cerr << " at " << error.offset;
+     }
+--- a/cmake/CheckFormattingGate.cmake
++++ b/cmake/CheckFormattingGate.cmake
+@@ -49,8 +49,11 @@
+ set(wrong_version "${CMAKE_MATCH_1}.${CMAKE_MATCH_2}.${wrong_patch}")
+ set(main_source "${source}/src/main.cpp")
+ set(marker "${build}/native-built.marker")
+-file(WRITE "${main_source}" "int main(){return 0;}\n")
+-file(WRITE "${source}/src/library.cpp" "int helper() {\n    return 0;\n}\n")
++set(copyright_notice "// SPDX-FileCopyrightText: 2026 GlifiStore contributors\n")
++set(license_notice "// SPDX-License-Identifier: BSD-3-Clause\n")
++set(notices "${copyright_notice}${license_notice}\n")
++file(WRITE "${main_source}" "${notices}int main(){return 0;}\n")
++file(WRITE "${source}/src/library.cpp" "${notices}int helper() {\n    return 0;\n}\n")
+ file(WRITE "${source}/CMakeLists.txt" [=[
+ cmake_minimum_required(VERSION 3.25)
+ project(GlifiStoreFormattingFixture LANGUAGES CXX)
+@@ -106,6 +109,16 @@
+ expect_result(configure success "" ${environment} ${configure})
+ 
+ file(SHA256 "${main_source}" malformed_hash)
++set(notice_source "${source}/src/00-notice.hpp")
++file(WRITE "${notice_source}" "${license_notice}\n")
++file(SHA256 "${notice_source}" missing_notice_hash)
++expect_result(explicit_native_without_notice failure "invalid native SPDX notices"
++    ${environment} ${build_command} --target format_gate_native)
++expect_result(format_without_notice failure "invalid native SPDX notices" ${environment} ${write_command})
++assert_unchanged("${notice_source}" "${missing_notice_hash}" "Notice rejection")
++assert_unchanged("${main_source}" "${malformed_hash}" "Notice rejection before formatting")
++file(REMOVE "${notice_source}")
++
+ expect_result(explicit_native_target failure "[Ff]ormat" ${environment} ${build_command} --target format_gate_native)
+ assert_unchanged("${main_source}" "${malformed_hash}" "Build check")
+ file(GLOB_RECURSE native_objects LIST_DIRECTORIES false
+@@ -130,7 +143,7 @@
+ file(MAKE_DIRECTORY "${work}/timestamp-reference")
+ file(COPY "${main_source}" DESTINATION "${work}/timestamp-reference")
+ file(TIMESTAMP "${main_source}" original_timestamp "%s" UTC)
+-file(WRITE "${main_source}" "int main(){return 1;}\n")
++file(WRITE "${main_source}" "${notices}int main(){return 1;}\n")
+ expect_result(restore_timestamp success "" "${touch_command}" -r "${work}/timestamp-reference/main.cpp" "${main_source}")
+ file(TIMESTAMP "${main_source}" restored_timestamp "%s" UTC)
+ if(NOT original_timestamp STREQUAL restored_timestamp)
+@@ -142,7 +155,7 @@
+ file(WRITE "${main_source}" "${accepted_main}")
+ 
+ set(added_header "${source}/src/added.hxx")
+-file(WRITE "${added_header}" "struct Added{int value;};\n")
++file(WRITE "${added_header}" "${notices}struct Added{int value;};\n")
+ file(SHA256 "${added_header}" added_hash)
+ expect_result(new_header failure "[Ff]ormat" ${environment} ${build_command} --target format_gate_library)
+ assert_unchanged("${added_header}" "${added_hash}" "New-header check")
+@@ -151,7 +164,7 @@
+ 
+ foreach(extension IN ITEMS c cc cpp cxx h hh hpp hxx inl ipp ixx cppm mm)
+     set(extension_source "${source}/src/inventory.${extension}")
+-    file(WRITE "${extension_source}" "struct Inventory{int value;};\n")
++    file(WRITE "${extension_source}" "${notices}struct Inventory{int value;};\n")
+     file(SHA256 "${extension_source}" extension_hash)
+     expect_result("inventory_${extension}" failure "[Ff]ormat" ${environment} ${check_command})
+     assert_unchanged("${extension_source}" "${extension_hash}" "Native-extension check")
+@@ -160,11 +173,39 @@
+ 
+ file(MAKE_DIRECTORY "${source}/src/nested")
+ file(WRITE "${source}/src/nested/.clang-format" "DisableFormat: true\n")
+-file(WRITE "${source}/src/nested/override.hpp" "struct Override{int value;};\n")
++file(WRITE "${source}/src/nested/override.hpp" "${notices}struct Override{int value;};\n")
+ file(SHA256 "${source}/src/nested/override.hpp" nested_hash)
+ expect_result(nested_style_override failure "[Ff]ormat" ${environment} ${check_command})
+ assert_unchanged("${source}/src/nested/override.hpp" "${nested_hash}" "Root-style check")
+ file(REMOVE_RECURSE "${source}/src/nested")
++
++# A malformed prefix fails admission without relying on the formatter's output.
++function(check_notice name contents diagnostic)
++    file(WRITE "${notice_source}" "${contents}")
++    file(SHA256 "${notice_source}" original_hash)
++    expect_result("${name}" failure "${diagnostic}"
++        "${CMAKE_COMMAND}" -E env "CLANG_FORMAT=${work}/missing-clang-format" ${check_command})
++    assert_unchanged("${notice_source}" "${original_hash}" "Source notice check")
++endfunction()
++
++check_notice(misplaced_notice "\n${notices}" "invalid native SPDX notices")
++check_notice(wrong_license "${copyright_notice}// SPDX-License-Identifier: MIT\n"
++    "invalid native SPDX notices")
++check_notice(reversed_year_range
++    "// SPDX-FileCopyrightText: 2027-2026 GlifiStore contributors\n${license_notice}"
++    "Invalid native SPDX copyright year range")
++check_notice(empty_source "" "Missing native SPDX notices in zero-size input")
++if(CMAKE_HOST_SYSTEM_NAME STREQUAL "Darwin")
++    file(REMOVE "${notice_source}")
++    find_program(mkfifo_command NAMES mkfifo REQUIRED)
++    expect_result(pipe_fixture success "" "${mkfifo_command}" "${notice_source}")
++    expect_result(pipe_rejection failure "Missing native SPDX notices in zero-size input"
++        ${environment} ${check_command})
++    file(REMOVE "${notice_source}")
++endif()
++file(WRITE "${notice_source}" "// SPDX-FileCopyrightText: 2026-2027 GlifiStore contributors\n${license_notice}")
++expect_result(valid_year_range success "" ${environment} ${check_command})
++file(REMOVE "${notice_source}")
+ 
+ # Explicit file arguments still honor clang-format ignore files. Reject every
+ # owned or ancestor ignore entry before probing the tool or touching sources.
+@@ -198,7 +239,7 @@
+ endfunction()
+ 
+ set(ignore_candidate "${source}/src/ignore-candidate.hxx")
+-file(WRITE "${ignore_candidate}" "struct IgnoreCandidate{int value;};\n")
++file(WRITE "${ignore_candidate}" "${notices}struct IgnoreCandidate{int value;};\n")
+ expect_ignore_rejection(root_ignore "${source}/.clang-format-ignore" "${ignore_candidate}")
+ expect_ignore_rejection(nested_ignore "${source}/src/.clang-format-ignore" "${ignore_candidate}")
+ expect_ignore_rejection(ancestor_ignore "${work}/.clang-format-ignore" "${ignore_candidate}")
+@@ -275,4 +316,4 @@
+ assert_unchanged("${main_source}" "${accepted_hash}" "Final native-source check")
+ 
+ file(REMOVE_RECURSE "${work}")
+-message(STATUS "Mandatory formatting gate, explicit repair, inventory, toolchain and path guards passed")
++message(STATUS "Mandatory formatting gate, SPDX notices, explicit repair, inventory, toolchain and path guards passed")
+--- a/docs/spec/client-semantics-v1.md
++++ b/docs/spec/client-semantics-v1.md
+@@ -28,6 +28,13 @@
+ indeterminate outcomes. A conflict means the optimistic write snapshot cannot be
+ committed. An indeterminate persistence error requires reopen/reconciliation; retry
+ must not assume the first commit rolled back.
++
++Allocation exhaustion during open, transaction creation, statement evaluation or
++the private merge of disjoint writes returns `limit`. Statement rejection keeps
++earlier private writes. A rejected merge keeps the transaction active for retry
++or rollback. The diagnostic may be empty when memory for it is unavailable.
++Once the authority observes an indeterminate commit, its reopen requirement
++keeps the `indeterminate` code even when memory is exhausted.
+ 
+ A mutation may return `limit` as soon as the remaining statement cannot fit the
+ admitted catalog. An INSERT checks its target cell count after column and row
+--- a/docs/spec/models/catalog-codec-bounds.md
++++ b/docs/spec/models/catalog-codec-bounds.md
+@@ -16,8 +16,8 @@
+ `Modes={encode,decode}`. `D` extends FE-CODEC with the minimum encoded row width
+ for the validated schema and the bytes required after the base segment. `Sigma`
+ includes schema validation, checked byte transfers, segment admission and result
+-return. `Out` is an owning result, an existing checked error class, or an
+-uncovered allocation exception as described by FE-CODEC.
++return. `Out` is an owning result or a checked error. Count-only validation and
++indexed encoding use the same allocation-failure transition.
+ 
+ | Transition | Guard, effect and outcome |
+ | --- | --- |
+@@ -27,7 +27,22 @@
+ | Decode `schema -> base_guard -> base` | Check the row/cell limits. Before allocating a nonempty base, verify that the remaining bytes can contain its cells and the mandatory eight-byte delta-row count. Reject an insufficient span as `corruption`. For an empty base, the subsequent count read checks its own extent. |
+ | Decode `base -> delta_guard -> delta` | Check the row/cell limits and verify that the remaining bytes can contain the delta cells. Reject an insufficient span as `corruption` before reserving row storage. |
+ | Decode `base` or `delta` | Continue field availability, tag, type, schema and key checks for every value. Sufficient lower-bound bytes permit allocation and parsing without authenticating any field. |
+-| Either mode on failure | Discard the private output or candidate. Preserve the source and the existing distinction between checked failures and escaping standard allocation failures. |
++| Either mode on checked failure | Discard the private output or candidate. Move the diagnostic into the result without copying its text. |
++| Either mode on allocation failure | Discard private state and return `limit` with an empty diagnostic when `std::bad_alloc` prevents preparation or diagnostic construction. Return the error without a further allocation. |
++| Indexed encode success | Install the staged offset and key witnesses after the complete checked payload is available. These assignments allocate no memory. |
++
++The allocation-failure transition adds constant work and auxiliary space for
++the result itself. Unwinding drops only the owners created by that attempt,
++bounded by the existing preparation and candidate-size limits. A rejected
++indexed encode or memory validation leaves the previous witnesses intact.
++Row-record encode, row-record decode and append measurement share the same
++resource-error rule and retain their existing admission and validation order.
++
++The catalog allocation witness in [catalog tests](../../../tests/catalog_tests.cpp)
++sweeps ordinary allocating operations on a small validated catalog, and checks
++that allocation remains unavailable while forming each error. The indexed witness
++crosses a rejected direct extent and a successful growing encode, and compares
++canonical bytes and staged key metadata across the cuts.
+ 
+ **FE-BOUND-1.** A validated schema has between one and 10,000 columns. Each nullable
+ column requires at least one byte per cell for its tag. For non-nullable BIGINT,
+--- a/docs/spec/models/cli-session.md
++++ b/docs/spec/models/cli-session.md
+@@ -66,6 +66,11 @@
+   keeps the original message and identifies indeterminate persistence explicitly,
+   with a close-and-reopen diagnostic. Later commands pass through the engine's
+   health checks.
++- Reporting an empty engine message uses static text. A resource limit reports
++  that limit, and an indeterminate outcome reports the recovery instruction by
++  itself. Other empty messages report an operation failure. Nonempty messages,
++  SQL offsets and the session's transition after an error keep their existing
++  meaning. Reporting does not construct an owning message to fill the gap.
+ - The active input buffer retains at most 1 MiB plus two bytes for the optional
+   CR and the stream terminator. Draining may wait for more input, but it does not
+   retain the remainder of an oversized line. There are no background workers or
+--- a/docs/spec/models/engine-concurrency.md
++++ b/docs/spec/models/engine-concurrency.md
+@@ -88,6 +88,7 @@
+ | `Opening / native capability check` | Publication or health metadata atomics fail the required native lock-free check | Return `err(unsupported)` | `NoHandle` |
+ | `Opening / load` | File mode | Open/read storage, decode nonempty catalog and match catalog/storage generations; propagate storage/decode error, or `corruption` for a mismatch/missing nonzero-generation payload | Continue initialization, or `NoHandle` |
+ | `Opening / initial publication` | Valid initial catalog and checked prepared node | Publish the initial catalog, retain authority and return `ok(Database)` | `Bound`, authority `Healthy` |
++| `Opening / allocation failure` | Initialization throws `std::bad_alloc` before returning a handle | Unwind local owners and return `err(limit)` with no allocated diagnostic | `NoHandle` |
+ | `Bound` or `Empty / move` | Neither source nor destination handle is concurrently used | Transfer its shared owner if present; move assignment releases the destination's former owner | Source `Empty`; destination `Bound` iff an owner was transferred, otherwise `Empty` |
+ | `Empty / begin, query, execute, consolidate` | Core span-taking API path | `begin_transaction` returns `err(closed)`; wrappers propagate it | `Empty` |
+ | `Bound` or `Empty / destroy` | No concurrent use of that handle | Release this handle's strong owner if present | Handle `Destroyed`; authority may remain alive |
+@@ -107,6 +108,7 @@
+ - **DB-INV-2:** a published `C_g` is immutable; no public reader sees a private
+   candidate before successful publication.
+ - **DB-INV-3:** observing `p = true` at a health check produces `indeterminate`.
++  The code remains `indeterminate` if allocating its diagnostic fails.
+   Already running operations are not retroactively cancelled. Acquire/release
+   observations must be justified under the C++ memory model, not a wall-clock
+   assumption that every load observes the latest store.
+@@ -119,6 +121,13 @@
+ writer may publish another generation before `begin_transaction` returns; the
+ returned generation remains a valid earlier committed snapshot. This is not a
+ guarantee of reading the latest generation at return time.
++
++If transaction-context allocation fails after pinning, release the temporary
++pin and return `limit` without creating a transaction. A direct database query
++unwinds its temporary syntax, result and snapshot owners if an allocation
++throws during admission or evaluation. Query workers must acknowledge completion
++before their borrowed objects can unwind. Memory exhaustion at these boundaries
++uses an empty message so the error path does not need another allocation.
+ 
+ ## 3. Transaction and commit protocol [I]
+ 
+@@ -152,6 +161,7 @@
+ | `query` or `execute` | `Empty` or `Terminal` | Core evaluation returns `err(closed)` | Unchanged |
+ | Evaluation health check | Active, observes poisoned authority | Return `err(indeterminate)`; retain transaction owners | Same active state |
+ | Parse/bind/validate | Active; parse, unsupported feature, argument, constraint or budget error | Return the supplied error; do not install a candidate | Same active state and prior SQL-visible data |
++| Evaluation allocation failure | Active; an allocation throws during statement admission, reads or private mutation preparation | Unwind temporary owners and return `err(limit)` without allocating a diagnostic | Same active state and prior SQL-visible data |
+ | `query(non-SELECT)` | Statement parses successfully | Return `err(invalid_argument)` | Unchanged |
+ | `SELECT` through either method | Active, checks succeed | Evaluate `V` as const; return an owning result without creating `W` | Same active state |
+ | Successful ordinary DML | Active | Clone `V` into a private statement candidate, validate the statement and encoded catalog, and install it as `W` | `ActiveWrite` |
+@@ -166,6 +176,16 @@
+ universal error-priority rule across different overloads. Internal statement
+ candidates can be partially modified and then discarded; the atomicity property
+ concerns the installed transaction state, not every temporary object.
++
++Allocation failure before the observation is recorded leaves the read set
++unchanged. One recorded before a later failure can remain as a conservative
++dependency. A reused append candidate must unwind its staged suffix and remove
++any newly inserted write dependency on allocation failure, as specified by the
++[append model](transaction-append.md). The boundary does not include commit or
++reinterpret the outcome of persistence I/O. Verify a rejected statement after a
++previous write, its eventual commit, and a successful retry after the injected
++failure is cleared. The added guards use constant auxiliary space and keep the
++ordinary operation's allocation and traversal bounds.
+ 
+ The scalar adapter begins in `Binding` with a private vector and borrowed call
+ arguments. For an integral argument other than `bool`, signedness and the number
+@@ -211,7 +231,8 @@
+ | `ActiveWrite / Checking` | An observed table's existence or transient revision differs from `S` | Discard private state and owners; return `err(conflict)` | `Terminal` |
+ | `ActiveWrite / Checking` | Current generation is `uint64_t` maximum | `err(limit)`; retain private state | `ActiveWrite` |
+ | `ActiveWrite / Encoding` | Dependencies match and generation can advance | Privately merge written tables into current catalog, or guarded reuse of `W` when generations match; validate/encode the next candidate | Continue, or return encoding error with private state retained |
+-| `ActiveWrite / Preparing` | Encoding succeeded | Prepare the next candidate's owning publication node before any storage commit | Continue, or return preparation error with private state retained |
++| `ActiveWrite / Encoding` | Allocation fails during a disjoint merge | Destroy the unpublished merge and return `err(limit)` without allocating a diagnostic | `ActiveWrite` |
++| `ActiveWrite / Preparing` | Encoding succeeded | Prepare the next candidate's owning publication node before any storage commit. If node allocation fails, report `limit` without allocating a diagnostic | Continue, or return preparation error with private state retained |
+ | `ActiveWrite / Persisting` | Memory mode | No storage call | `Publishing` |
+ | `ActiveWrite / Persisting` | File mode, known storage rejection | Discard unpublished prepared owner; propagate error; retain `W`, `S` and authority | `ActiveWrite` |
+ | `ActiveWrite / Persisting` | File mode, storage returns `indeterminate` | Poison authority, discard this transaction's owners; propagate error | `Terminal` |
+@@ -220,9 +241,15 @@
+ A retained candidate following an encoding/preparation/known persistence rejection
+ keeps its private logical SQL data. Guarded reuse restores attempted generation
+ and table revisions on failure; a stale disjoint merge uses a separate candidate.
++Commit and implicit execution transfer the error returned from persistence without
++copying its diagnostic. An indeterminate result must reach the caller even if
++allocating another copy of that diagnostic would fail after poisoning the owner.
+ Retry rechecks original table dependencies, so it can subsequently conflict with
+ another writer of a depended-on table. [Concurrent table writers](concurrent-table-writers.md)
+ specifies the read/write sets, transient revisions and merge admission in detail.
++Check an allocation rejection with two disjoint writers and retry the retained
++candidate. This uses the same catalog copy and per-table transfers as the
++ordinary merge, with constant extra auxiliary space for the failure boundary.
+ 
+ The const prepared owner temporarily aliases a private candidate. **TX-INV-1:** no
+ mutation occurs while that prepared alias participates in commit; after successful
+--- a/docs/spec/models/frontend-tooling.md
++++ b/docs/spec/models/frontend-tooling.md
+@@ -338,7 +338,7 @@
+ `D` includes the borrowed source catalog or byte span, private output/candidate,
+ reader cursor, table/column/row counts, cumulative cell count and per-table key set.
+ `Modes={encode,decode}`; events are invocation, field/value processing and return.
+-`Out` is an owning checked result or an escaping uncovered allocation exception.
++`Out` is an owning checked result, with allocation failure reported as `limit`.
+ Source inputs must remain alive and unmodified during the call.
+ 
+ | Mode and transition | Guard, action and outcome |
+@@ -349,7 +349,7 @@
+ | Decode `admit -> header` | Reject payload above 64 MiB, truncation or wrong magic with `corruption`; read generation and bounded table count using explicit little-endian fields. |
+ | Decode `schema -> base -> delta` | Check field availability before consumption, nonempty names, schema/flags/tags and the same row/cell/value/key predicates. Decode strings and rows into owned storage; create an immutable base owner only for a nonzero base-row count. |
+ | Decode `finish -> accepted` | Require unique table names and no trailing bytes; return the privately constructed owning catalog. Rejected payloads return `corruption` and expose no partial candidate; borrowed input bytes are unchanged. |
+-| Exceptional exit | Only `CodecFailure` is translated by these entry points. Standard allocation/container failures are not universally converted to an expected error; no partial result is returned on such an exception. |
++| Exceptional exit | Transfer a `CodecFailure` diagnostic into the result. Translate `std::bad_alloc` at the operation boundary without constructing a message. The private output or candidate is discarded and no partial result is returned. |
+ 
+ **FE-CODEC-1.** Cursor advancement follows a remaining-byte check. Output growth
+ uses the 64 MiB admission bound; cell accounting checks division bounds before
+--- a/docs/spec/models/incremental-page-wal.md
++++ b/docs/spec/models/incremental-page-wal.md
+@@ -307,6 +307,15 @@
+ | healthy -> healthy | Read returns the cached owned snapshot copy. A failed copy returns admission error without changing health. Generation/admission rejection does not arm the WAL. |
+ | poisoned -> poisoned | Read/commit return `indeterminate` without attempting fresh persistence. |
+ | any live state -> destroyed | Owner destruction releases native handles once; best-effort close is not an acknowledged commit or qualified durability event. |
++
++Allocation failure cannot require a second allocation to report the outcome.
++If preparation or a checked diagnostic cannot allocate before arming, return
++`limit` with an empty message. After arming, retain poison and return
++`indeterminate` with an empty message if needed. The same allocation-free
++outcome is available at the poisoned read and mutation guards. This contingency
++adds constant work and space and issues no further I/O. It preserves the
++publication authority's ability to retire the uncertain transaction and poison
++the database owner even while diagnostics cannot allocate.
+ 
+ An abrupt process exit is not a returned error. A fresh open classifies the bytes
+ left by the admitted interruption model; injected observation must be detached
+@@ -366,6 +375,10 @@
+ SQL values, checking poison and reopening twice with injection detached. The
+ retained local result is 702 injected cases: 392 returned errors plus 310 abrupt
+ process exits. Its 328 sampled-prefix cases are a subset of those 702.
++The diagnostic-exhaustion witness cuts allocation before borrowed preparation
++and after a successful WAL synchronization for both storage and SQL commits.
++It checks the healthy pre-arm result, the poisoned owner under continued
++exhaustion and the exact recovery target after reopening.
+ 
+ | Historical successful baseline from the five-sync commit protocol | Logical before/after events |
+ | --- | ---: |
+--- a/docs/spec/models/native-formatting-gate.md
++++ b/docs/spec/models/native-formatting-gate.md
+@@ -16,6 +16,9 @@
+   specified below. An explicit root style alone does not prevent silent file
+   exemptions; the reviewed guards preserve FMT-1 and FMT-2, including filesystem
+   aliases of ignore names. Bounded witnesses do not prove complete correspondence.
++- Source-notice refinement: validate the first two lines of each admitted file
++  before invoking the formatter. This uses the existing owned inventory and
++  rejects incorrect notices before either check or write can proceed.
+ - Requirements: GFS-CPP-POLICY-001, GFS-VERIFY-001, GFS-MODEL-001.
+ - Authority: [C++23 policy](../../development/cpp23-policy.md),
+   [code style](../../development/code-style.md), `.clang-format` and
+@@ -27,7 +30,7 @@
+ 
+ Use `M=(Q,D,Sigma,->,Q0,Inv,Out)` from the
+ [operational-model discipline](../operational-model-v1.md).
+-`Q={requested,configuration,inventory,tool-validation,checking,writing,accepted,rejected}` and
++`Q={requested,configuration,inventory,source-notices,tool-validation,checking,writing,accepted,rejected}` and
+ `Q0={requested}`. `D` owns the resolved repository/style paths, required formatter
+ version, selected executable, a sorted source-path inventory, child process status
+ and diagnostics. Source/configuration files and the formatter executable are
+@@ -85,12 +88,24 @@
+ that scope; reject an input whose safe in-scope ownership cannot be established.
+ An unexpectedly empty inventory is an error rather than a successful empty check.
+ 
++After inventory admission, visit the files in sorted order. The first two lines
++must carry the GlifiStore contributors copyright and BSD-3-Clause SPDX notices
++using native line comments, with a four-digit year or a nondecreasing range of
++four-digit years. Match complete lines with LF or CRLF endings. Read at most
++128 bytes per file, which includes both lines for every admitted notice. Reject
++zero-size entries before opening them, including named pipes on the admitted
++platform. A read failure or first invalid notice rejects the request before the
++formatter probe or any writes. The gate checks year syntax and range order.
++Review establishes which years apply and checks licenses for generated, upstream
++and non-native inputs.
++
+ ## Guarded transitions
+ 
+ | State / event | Guard and effect | Outcome and successor |
+ | --- | --- | --- |
+ | `requested -> configuration` | Admit only a known mode; read root style and required version; reject ignore entries in the checkout root and its explicit ancestor chain; resolve the selected executable without installation | Continue on valid inputs -> `inventory`; otherwise diagnostic/nonzero status -> `rejected`, without source writes or formatter invocation |
+-| `inventory` | Enumerate the complete owned scope, reject nested ignore entries outside the excluded upstream corpus, validate path containment, sort and deduplicate | Nonempty valid inventory -> `tool-validation`; discovery or ignore-policy failure -> `rejected`, without source writes or formatter invocation |
++| `inventory` | Enumerate the complete owned scope, reject nested ignore entries outside the excluded upstream corpus, validate path containment, sort and deduplicate | Nonempty valid inventory -> `source-notices`; discovery or ignore-policy failure -> `rejected`, without source writes or formatter invocation |
++| `source-notices` | Check bounded prefixes for the prescribed notices and valid year syntax | All files admitted -> `tool-validation`; first read or notice failure -> `rejected`, without source writes or formatter invocation |
+ | `tool-validation`, version probe | Run the executable with a finite timeout and check both completion status and exact version | Matching success -> `checking` or `writing`; missing/wrong/hung tool -> `rejected`, without source writes |
+ | `checking`, each source/batch | Invoke pinned clang-format with the explicit root style in dry-run/error mode; check process completion and status | Continue only on success; formatting differences, tool failure or timeout -> `rejected` |
+ | `checking`, inventory complete | Every admitted file passed the selected check | Emit checked count/version/mode; return zero -> `accepted` |
+@@ -126,6 +141,8 @@
+ - **FMT-6:** profile success requires actual execution on that profile's inputs.
+   A formatter installed for another matrix job or a prior checkout is not a
+   substitute for supplying the tool to the current job.
++- **FMT-7:** admitted owned native files have checked SPDX notices at the start
++  of the file. Neither mode creates or changes a notice on admission failure.
+ 
+ Project-owned normal, static-analysis, race, coverage, fuzz, optional benchmark and
+ native-tool targets are within the dependency obligation. Generated and vendored
+@@ -140,6 +157,10 @@
+ mode. Work and inventory memory scale with the finite discovered source set; no
+ process-wide CPU, wall-clock or memory guarantee follows. CI still has its normal
+ job timeout. Temporary fixtures and build/cache artifacts are removed at handoff.
++Checking notices requires an observation of each of the `F` source files.
++It adds at most `F` size queries and `128F` bytes of prefix reads, with one
++constant-size prefix live at a time and no additional retained inventory.
++Formatting separately reads the file bodies.
+ 
+ Required witnesses include a clean repository; deterministic write/check
+ idempotence; an unformatted owned file rejected without mutation; missing/wrong
+@@ -147,8 +168,10 @@
+ source removal and configuration/version changes; vendored exclusion and unsafe
+ path rejection; root, ancestor and nested-owned ignore entries rejected before
+ formatter invocation without mutation; ignore entries confined to the excluded
+-upstream corpus; explicit-target and testing-disabled build rejection; and CTest
+-and CI profile execution. Negative fixtures must be isolated from user sources.
++upstream corpus; complete notices with a year or range and rejection of missing,
++misplaced or invalid notices without mutation; explicit-target and
++testing-disabled build rejection; and CTest and CI profile execution. Negative
++fixtures must be isolated from user sources.
+ 
+ Formatting is not SQL/database correctness, a semantic-equivalence proof, static
+ analysis, structural coverage or qualified assurance tooling. Token-preserving
+--- a/docs/spec/models/sql-like.md
++++ b/docs/spec/models/sql-like.md
+@@ -131,26 +131,32 @@
+ 
+ After ordinary binding, a SELECT admits a root WHERE LIKE or NOT LIKE with
+ a direct TEXT column, a non-null literal or bound TEXT pattern of at most
+-32 bytes, and no ESCAPE clause. The scan owns the inline atom buffer and
+-borrows the admitted pattern from the immutable syntax or current parameters
+-until that SELECT returns. Resolve the column ordinal on the bound table.
+-Other expression shapes, long patterns and NULL patterns keep ordinary
+-evaluation. No pattern validation or allocation occurs during admission.
++32 bytes, and an omitted ESCAPE or non-null literal or bound TEXT escape.
++The scan owns the inline atom buffer and borrows the admitted pattern and
++optional escape from the immutable syntax or current parameters until that
++SELECT returns. Resolve the column ordinal on the bound table. Other
++expression shapes, long patterns, NULL constants and nonconstant escapes keep
++ordinary evaluation. No character validation or allocation occurs during
++admission.
+ 
+ | State and guard | Transition and outcome |
+ | --- | --- |
+-| Unprepared, row reached | Charge the predicate and two leaf visits and read the bound column. A NULL subject returns no match without validating or charging the pattern. |
+-| Unprepared, non-NULL subject | Decode the pattern with the existing charged decoder. A malformed pattern or exhausted budget rejects at that row before subject validation. Retain the completed atom count only after successful decoding. |
+-| Prepared, non-NULL subject | Charge the same number of pattern bytes as the successful decoder. A valid pattern charges one unit per byte, including escapes when present in the ordinary path and folded percent runs. Any rejected replay reports the same budget diagnostic before processing the subject. |
++| Row reached | Charge the predicate and all leaf visits before reading the bound column. A NULL subject returns no match without validating or charging the escape or pattern. The admitted leaves have no checked evaluation failure apart from the shared work limit. |
++| Unprepared, non-NULL subject | Validate the escape and decode the pattern in source order using the ordinary charged decoders. Malformed input or an exhausted budget rejects at that row before subject validation. Retain the completed atom count and observed preparation charge only after successful preparation. |
++| Prepared, non-NULL subject | Recharge the entire preparation. A valid escape and pattern charge one unit per byte, including quoted characters and folded percent runs. If work runs out, no other checked failure could have intervened during this already validated preparation. |
+ | Subject available | Validate and match with the ordinary subject and island rules. Evaluate the result in encounter order and preserve pagination and first rejection. |
+ | Scan complete or rejected | Discard the local buffer and borrowed view. Rebinding or reusing the parsed SQL starts with an unprepared matcher. |
+ 
+-This removes repeated pattern decoding and column resolution in the admitted
+-scan. For an admitted pattern of P bytes, validation costs O(P) on the first
+-non-NULL row and its charge replay costs O(1) on subsequent non-NULL rows.
+-Retain at most 32 atoms and constant metadata per invocation. Subject and
+-island costs, logical work and I/O are as in the ordinary matcher. An empty
+-scan or one that reaches only NULL subjects performs no pattern validation.
++This removes repeated constant decoding and column resolution in the
++admitted scan. Preparation costs O(P) for P pattern bytes and a checked
++escape of at most four bytes. Charge replay costs O(1) on subsequent non-NULL
++rows. Retain at most 32 atoms and constant metadata per invocation. Subject
++and island costs, logical work and I/O are as in the ordinary matcher. An
++empty scan or one that reaches only NULL subjects performs no character
++validation. Nonconstant escapes and private mutation paths retain the
++ordinary matcher. Verify a multibyte escape, lazy malformed input rejection,
++NULLs, distinct parameter values on rebinding and exact budget boundaries
++against the ordinary evaluator.
+ 
+ ## ASCII literal rejection runs [I]
+ 
+--- a/docs/spec/models/sql-similar.md
++++ b/docs/spec/models/sql-similar.md
+@@ -20,7 +20,7 @@
+ | AdmitPattern, no escape and bounded classification proves LIKE equivalence | Reuse the scalar LIKE matcher and its work accounting. A constant pattern admitted for direct SELECT may use the existing lazy, statement-local LIKE preparation. |
+ | AdmitPattern, literals, wildcards, grouping, alternation, quantification or an explicit character enumeration | Compile one anchored position automaton, with at most 64 consuming positions, 64 explicit ranges and 32 nested groups. Admit `%`, `_`, `*`, `+`, `?`, alternation, ordinary characters, grouped patterns, and bracket enumerations with inclusion, complement or exclusion. Empty top-level input matches empty text. |
+ | AdmitPattern, braces or a named set | Report unsupported for brace quantifiers and named character sets. Malformed patterns, dangling escapes and limit failures yield their checked outcomes. |
+-| Ready, constant automaton admitted for direct SELECT | Keep the statement-local program and recharge its preparation for each later non-NULL row. |
++| Ready, constant automaton admitted for direct SELECT | A direct TEXT column with a non-NULL literal or bound pattern and an omitted or constant non-NULL escape borrows those values through the statement. Validate the escape and compile on the first non-NULL subject. Keep the statement-local program and recharge its preparation, including escape decoding, for each later non-NULL row. |
+ | ValidateSubject, compiled pattern | Validate the entire UTF-8 subject using the shared word and scalar paths before matching. |
+ | Match, validated subject | Each set bit names an eligible consuming position for the next scalar. Visit set bits, combine the follow sets of matching positions, and accept if the final consumed scalar reaches a final position. The initial result follows the empty-word flag. |
+ | Match, ASCII scalar with several active positions and no active character enumeration | Charge one unit per active position using its population count. Intersect the active set with the admitted scalar's literal mask and the wildcard mask. Follow only the accepting positions and determine finality from the same accepting set. |
+@@ -56,7 +56,12 @@
+ admission caps and group stack. No subject copies, file I/O or participant
+ state are needed. Charges precede token decoding, followed position updates,
+ matching tests and range inspections. A cached direct preparation recharges
+-its accepted work before subject validation. Compile failure is never cached.
++its accepted escape and compile work before subject validation. The original
++three or four node visits are charged per input row, including NULL subjects.
++Empty and all-NULL scans never prepare the constants and preparation failure
++is never cached. Nonconstant escapes and non-root predicates continue through
++the ordinary evaluator. Caching removes repeated preparation without changing
++the sequential dependency between automaton positions.
+ 
+ The ASCII mask index occupies 128 words, one wildcard word and one
+ enumeration word. Initialization has constant cost and each appended
+--- a/include/glifistore/concurrency/immutable_publication.hpp
++++ b/include/glifistore/concurrency/immutable_publication.hpp
+@@ -112,7 +112,7 @@
+      *  @param value Non-null shared owner of the payload.
+      *  @pre Keep the payload immutable while it is prepared, published or held by readers.
+      *  @return A prepared generation, `ErrorCode::invalid_argument` for a null owner, or
+-     *  `ErrorCode::limit` on allocation failure. Constructing the error message can allocate.
++     *  `ErrorCode::limit` with an empty diagnostic when allocating the node fails.
+      */
+     [[nodiscard]] static Result<Prepared> prepare(std::shared_ptr<const T> value) {
+         if (!value) {
+@@ -122,7 +122,7 @@
+         try {
+             return Prepared(std::make_unique<Node>(std::move(value)));
+         } catch (const std::bad_alloc&) {
+-            return std::unexpected(Error{ErrorCode::limit, "immutable publication allocation failed"});
++            return std::unexpected(Error{ErrorCode::limit, {}});
+         }
+     }
+ 
+--- a/scripts/format.cmake
++++ b/scripts/format.cmake
+@@ -77,6 +77,26 @@
+     message(FATAL_ERROR "No owned native sources found under ${ROOT}")
+ endif()
+ 
++# The first two SPDX lines always fit within this prefix. Check every source
++# before probing the tool so explicit formatting performs no writes on rejection.
++set(YEAR "[1-9][0-9][0-9][0-9]")
++set(COPYRIGHT_LINE "// SPDX-FileCopyrightText: (${YEAR})(-(${YEAR}))? GlifiStore contributors")
++set(LICENSE_LINE "// SPDX-License-Identifier: BSD-3-Clause")
++foreach(SOURCE IN LISTS SOURCES)
++    file(SIZE "${SOURCE}" SIZE)
++    # Reject empty sources and zero-size special files before opening them.
++    if(SIZE EQUAL 0)
++        message(FATAL_ERROR "Missing native SPDX notices in zero-size input: ${SOURCE}")
++    endif()
++    file(READ "${SOURCE}" NOTICE LIMIT 128)
++    if(NOT NOTICE MATCHES "^${COPYRIGHT_LINE}\r?\n${LICENSE_LINE}\r?\n")
++        message(FATAL_ERROR "Missing or invalid native SPDX notices: ${SOURCE}")
++    endif()
++    if(CMAKE_MATCH_3 AND CMAKE_MATCH_3 LESS CMAKE_MATCH_1)
++        message(FATAL_ERROR "Invalid native SPDX copyright year range: ${SOURCE}")
++    endif()
++endforeach()
++
+ execute_process(COMMAND "${CMAKE_COMMAND}" -E env PYTHONDONTWRITEBYTECODE=1 "${FORMATTER}" --version
+     OUTPUT_VARIABLE VERSION_RESULT ERROR_VARIABLE VERSION_ERROR RESULT_VARIABLE STATUS TIMEOUT 10)
+ if(NOT "${STATUS}" STREQUAL "0" OR
+--- a/src/catalog/catalog_codec.cpp
++++ b/src/catalog/catalog_codec.cpp
+@@ -936,8 +936,8 @@
+             }
+         }
+         return {};
+-    } catch (const CodecFailure& failure) {
+-        return std::unexpected(failure.error);
++    } catch (CodecFailure& failure) {
++        return std::unexpected(std::move(failure.error));
+     }
+ }
+ 
+@@ -978,13 +978,16 @@
+ 
+ /// Encodes a catalog with its canonical growing-buffer writer.
+ [[nodiscard]] Result<std::vector<std::byte>> encode_catalog(const CatalogState& state,
+-                                                            std::optional<std::size_t> capacity_hint) {
++                                                            std::optional<std::size_t> capacity_hint) try {
+     return encode_catalog_bytes(state, capacity_hint);
++} catch (const std::bad_alloc&) {
++
++    return std::unexpected(Error{ErrorCode::limit, {}});
+ }
+ 
+ /// Refresh file offsets and ordered-key witnesses only after encoding succeeds.
+ [[nodiscard]] Result<std::vector<std::byte>>
+-encode_indexed_catalog(CatalogState& state, std::optional<std::size_t> capacity_hint) {
++encode_indexed_catalog(CatalogState& state, std::optional<std::size_t> capacity_hint) try {
+     std::array<EncodedTableWitness, kMaxTables> witnesses{};
+     auto payload = encode_indexed_bytes(state, capacity_hint, witnesses);
+     if (payload) {
+@@ -1000,15 +1003,21 @@
+         }
+     }
+     return payload;
++} catch (const std::bad_alloc&) {
++
++    return std::unexpected(Error{ErrorCode::limit, {}});
+ }
+ 
+ /// Checks catalog shape and counts bytes without producing a payload.
+-[[nodiscard]] Result<std::size_t> validate_catalog(const CatalogState& state) {
++[[nodiscard]] Result<std::size_t> validate_catalog(const CatalogState& state) try {
+     Writer<false> writer;
+     if (auto validated = traverse_catalog(state, writer); !validated) {
+         return std::unexpected(std::move(validated.error()));
+     }
+     return writer.size();
++} catch (const std::bad_alloc&) {
++
++    return std::unexpected(Error{ErrorCode::limit, {}});
+ }
+ 
+ /// Checks a private catalog and installs the changed table's key witness.
+@@ -1029,7 +1038,7 @@
+     return writer.size();
+ } catch (const std::bad_alloc&) {
+ 
+-    return std::unexpected(Error{ErrorCode::limit, "insufficient memory to validate memory catalog"});
++    return std::unexpected(Error{ErrorCode::limit, {}});
+ }
+ 
+ /// Counts only appended rows starting from the previous validated extent.
+@@ -1045,67 +1054,67 @@
+             }
+         }
+         return writer.size();
+-    } catch (const CodecFailure& failure) {
+-        return std::unexpected(failure.error);
++    } catch (CodecFailure& failure) {
++        return std::unexpected(std::move(failure.error));
++    } catch (const std::bad_alloc&) {
++        return std::unexpected(Error{ErrorCode::limit, {}});
+     }
+ }
+ 
+ /// Validates one row and encodes its bounded record image.
+ [[nodiscard]] Result<std::vector<std::byte>>
+-encode_row_record(std::span<const Value> values, std::span<const Column> columns, std::size_t max_bytes) {
++encode_row_record(std::span<const Value> values, std::span<const Column> columns, std::size_t max_bytes) try {
+     if (!valid_row_record_schema(columns) || values.size() != columns.size() ||
+         max_bytes > kMaxEncodedRowRecordBytes) {
+         return std::unexpected(Error{ErrorCode::invalid_argument, "invalid row-record schema or extent"});
+     }
+-    try {
+-        Writer<false> counted;
+-        for (std::size_t index = 0; index < values.size(); ++index) {
+-            check_value(values[index], columns[index]);
+-            counted.value(values[index]);
+-            if (counted.size() > max_bytes) {
+-                return std::unexpected(Error{ErrorCode::limit, "row record exceeds its byte allowance"});
+-            }
+-        }
+-        Writer<true> writer;
+-        writer.reserve(counted.size());
+-        for (const auto& value : values) {
+-            writer.value(value);
+-        }
+-        return writer.take();
+-    } catch (CodecFailure& failure) {
+-        return std::unexpected(std::move(failure.error));
+-    } catch (const std::bad_alloc&) {
+-        return std::unexpected(Error{ErrorCode::limit, "cannot allocate row record"});
+-    }
++    Writer<false> counted;
++    for (std::size_t index = 0; index < values.size(); ++index) {
++        check_value(values[index], columns[index]);
++        counted.value(values[index]);
++        if (counted.size() > max_bytes) {
++            return std::unexpected(Error{ErrorCode::limit, "row record exceeds its byte allowance"});
++        }
++    }
++    Writer<true> writer;
++    writer.reserve(counted.size());
++    for (const auto& value : values) {
++        writer.value(value);
++    }
++    return writer.take();
++} catch (CodecFailure& failure) {
++
++    return std::unexpected(std::move(failure.error));
++} catch (const std::bad_alloc&) {
++    return std::unexpected(Error{ErrorCode::limit, {}});
+ }
+ 
+ /// Decodes all row cells and rejects a trailing record suffix.
+ [[nodiscard]] Result<Row> decode_row_record(std::span<const std::byte> encoded,
+-                                            std::span<const Column> columns) {
++                                            std::span<const Column> columns) try {
+     if (!valid_row_record_schema(columns)) {
+         return std::unexpected(Error{ErrorCode::invalid_argument, "invalid row-record schema"});
+     }
+     if (encoded.size() < minimum_row_bytes(columns) || encoded.size() > kMaxEncodedRowRecordBytes) {
+         return std::unexpected(Error{ErrorCode::corruption, "invalid encoded row-record extent"});
+     }
+-    try {
+-        Reader reader(encoded);
+-        Row row;
+-        row.values.reserve(columns.size());
+-        for (const auto& column : columns) {
+-            auto value = reader.value();
+-            check_value(value, column);
+-            row.values.push_back(std::move(value));
+-        }
+-        if (reader.remaining() != 0) {
+-            return std::unexpected(Error{ErrorCode::corruption, "trailing row-record bytes"});
+-        }
+-        return row;
+-    } catch (CodecFailure& failure) {
+-        return std::unexpected(std::move(failure.error));
+-    } catch (const std::bad_alloc&) {
+-        return std::unexpected(Error{ErrorCode::limit, "cannot allocate decoded row"});
+-    }
++    Reader reader(encoded);
++    Row row;
++    row.values.reserve(columns.size());
++    for (const auto& column : columns) {
++        auto value = reader.value();
++        check_value(value, column);
++        row.values.push_back(std::move(value));
++    }
++    if (reader.remaining() != 0) {
++        return std::unexpected(Error{ErrorCode::corruption, "trailing row-record bytes"});
++    }
++    return row;
++} catch (CodecFailure& failure) {
++
++    return std::unexpected(std::move(failure.error));
++} catch (const std::bad_alloc&) {
++    return std::unexpected(Error{ErrorCode::limit, {}});
+ }
+ 
+ /// Decode owned schema and rows, rejecting duplicate table names and trailing bytes.
+@@ -1168,8 +1177,10 @@
+             fail("trailing catalog payload bytes");
+         }
+         return state;
+-    } catch (const CodecFailure& failure) {
+-        return std::unexpected(failure.error);
++    } catch (CodecFailure& failure) {
++        return std::unexpected(std::move(failure.error));
++    } catch (const std::bad_alloc&) {
++        return std::unexpected(Error{ErrorCode::limit, {}});
+     }
+ }
+ 
+--- a/src/core/database.cpp
++++ b/src/core/database.cpp
+@@ -39,20 +39,29 @@
+ namespace glifistore {
+ namespace {
+ 
++/// Keeps the reopen outcome when its diagnostic cannot be allocated.
++[[nodiscard]] Error reopen_required(std::string_view message) noexcept {
++    try {
++        return {ErrorCode::indeterminate, std::string(message)};
++    } catch (const std::bad_alloc&) {
++        return {ErrorCode::indeterminate, {}};
++    }
++}
++
+ /// Acquires a catalog snapshot and rechecks poison after pinning its owner.
+ [[nodiscard]] Result<std::shared_ptr<const detail::CatalogState>> pin_catalog(detail::DatabaseState* state) {
+     if (!state) {
+         return std::unexpected(Error{ErrorCode::closed, "database was moved"});
+     }
+     if (state->poisoned.load(std::memory_order_acquire)) {
+-        return std::unexpected(Error{ErrorCode::indeterminate, "database requires close and reopen"});
++        return std::unexpected(reopen_required("database requires close and reopen"));
+     }
+     auto snapshot = state->current.snapshot();
+     if (!snapshot) {
+         return snapshot;
+     }
+     if (state->poisoned.load(std::memory_order_acquire)) {
+-        return std::unexpected(Error{ErrorCode::indeterminate, "database requires close and reopen"});
++        return std::unexpected(reopen_required("database requires close and reopen"));
+     }
+     return snapshot;
+ }
+@@ -197,7 +206,7 @@
+             }
+         }
+     } catch (const std::bad_alloc&) {
+-        return std::unexpected(Error{ErrorCode::limit, "insufficient memory to stage point edit pages"});
++        return std::unexpected(Error{ErrorCode::limit, {}});
+     }
+     return file.commit_page_images(updates, target_generation);
+ }
+@@ -221,16 +230,14 @@
+     auto& database = *owner;
+     if (!transaction.working) {
+         if (database.poisoned.load(std::memory_order_acquire)) {
+-            return std::unexpected(
+-                Error{ErrorCode::indeterminate, "database requires close and reopen after I/O failure"});
++            return std::unexpected(reopen_required("database requires close and reopen after I/O failure"));
+         }
+         terminate(transaction);
+         return {};
+     }
+     const std::lock_guard lock(database.commit_mutex);
+     if (database.poisoned.load(std::memory_order_acquire)) {
+-        return std::unexpected(
+-            Error{ErrorCode::indeterminate, "database requires close and reopen after I/O failure"});
++        return std::unexpected(reopen_required("database requires close and reopen after I/O failure"));
+     }
+     const auto& current = database.current.current_for_writer();
+     const bool unchanged = current == transaction.snapshot;
+@@ -242,7 +249,6 @@
+         return std::unexpected(Error{ErrorCode::limit, "generation exhausted"});
+     }
+     auto& working = *transaction.working;
+-    auto merged = unchanged ? working.catalog : std::make_shared<detail::CatalogState>(*current);
+     auto validated_extent = unchanged ? working.validated_extent : std::nullopt;
+     const bool patch_generation = unchanged && database.file && working.file_delete_misses_only;
+     if (!database.file && !unchanged && working.memory_point_only) {
+@@ -262,13 +268,21 @@
+     }
+     const auto points = unchanged ? std::span<const detail::FixedPointMutation>{working.point_updates}
+                                   : std::span<const detail::FixedPointMutation>{};
+-    if (!unchanged) {
+-        for (const auto& name : transaction.written_tables) {
+-            const auto source = transaction.working->catalog->tables.find(name);
+-            if (source == transaction.working->catalog->tables.end()) {
+-                return std::unexpected(Error{ErrorCode::execution, "missing private written table"});
+-            }
+-            merged->tables.insert_or_assign(name, source->second);
++    std::shared_ptr<detail::CatalogState> merged;
++    if (unchanged) {
++        merged = working.catalog;
++    } else {
++        try {
++            merged = std::make_shared<detail::CatalogState>(*current);
++            for (const auto& name : transaction.written_tables) {
++                const auto source = working.catalog->tables.find(name);
++                if (source == working.catalog->tables.end()) {
++                    return std::unexpected(Error{ErrorCode::execution, "missing private written table"});
++                }
++                merged->tables.insert_or_assign(name, source->second);
++            }
++        } catch (const std::bad_alloc&) {
++            return std::unexpected(Error{ErrorCode::limit, {}});
+         }
+     }
+     // Populate bounded restoration metadata before mutating the reused private catalog.
+@@ -335,10 +349,10 @@
+     // catalog has one mutable local owner; after publication it is only accessed as const.
+     auto prepared = concurrency::ImmutablePublication<detail::CatalogState>::prepare(merged);
+     if (!prepared) {
+-        return std::unexpected(prepared.error());
++        return std::unexpected(std::move(prepared.error()));
+     }
+     if (database.file) {
+-        const auto committed = [&]() -> Result<void> {
++        auto committed = [&]() -> Result<void> {
+             if (!paged_images.empty()) {
+                 std::array<storage::SnapshotPageUpdate, detail::kMaxPagedRowReplacementImages> updates{};
+                 const auto batch = std::span{updates}.first(paged_images.size());
+@@ -357,7 +371,8 @@
+                 database.poisoned.store(true, std::memory_order_release);
+                 terminate(transaction);
+             }
+-            return std::unexpected(committed.error());
++            // Return the existing diagnostic without allocating after persistence.
++            return std::unexpected(std::move(committed.error()));
+         }
+     }
+     merged->paged_root = paged_root;
+@@ -654,7 +669,7 @@
+                                                           std::string_view input, bool read_only,
+                                                           std::optional<sql::Statement>& local_owner) {
+     if (database.poisoned.load(std::memory_order_acquire)) {
+-        return std::unexpected(Error{ErrorCode::indeterminate, "database requires close and reopen"});
++        return std::unexpected(reopen_required("database requires close and reopen"));
+     }
+     constexpr std::size_t kMaxRetainedSqlBytes = 1024;
+     StatementCache* cache = nullptr;
+@@ -709,7 +724,7 @@
+ 
+ /// Binds the statement to a transaction view and stages only validated mutations.
+ [[nodiscard]] Result<QueryResult> evaluate(detail::TransactionState* transaction, std::string_view input,
+-                                           std::span<const Value> parameters, bool read_only) {
++                                           std::span<const Value> parameters, bool read_only) try {
+     if (!transaction || !transaction->active) {
+         return std::unexpected(Error{ErrorCode::closed, "transaction is inactive"});
+     }
+@@ -779,6 +794,9 @@
+     transaction->written_tables.insert(table);
+     transaction->working.emplace(detail::TransactionState::WorkingCatalog{std::move(candidate), *valid});
+     return result;
++} catch (const std::bad_alloc&) {
++
++    return std::unexpected(Error{ErrorCode::limit, {}});
+ }
+ 
+ /// Visits the requested column range in base-then-delta order.
+@@ -861,7 +879,8 @@
+ }
+ 
+ /// Validates options, recovers durable state when present and publishes the initial catalog.
+-[[nodiscard]] Result<Database> Database::open(const std::filesystem::path& path, DatabaseOptions options) {
++[[nodiscard]] Result<Database> Database::open(const std::filesystem::path& path,
++                                              DatabaseOptions options) try {
+     if (path.empty()) {
+         return std::unexpected(Error{ErrorCode::invalid_argument, "database path is empty"});
+     }
+@@ -930,10 +949,13 @@
+     }
+     state->current.publish(std::move(*prepared));
+     return Database(std::move(state));
++} catch (const std::bad_alloc&) {
++
++    return std::unexpected(Error{ErrorCode::limit, {}});
+ }
+ 
+ /// Pins the current catalog for a new private transaction.
+-[[nodiscard]] Result<Transaction> Database::begin_transaction() const {
++[[nodiscard]] Result<Transaction> Database::begin_transaction() const try {
+     auto snapshot = pin_catalog(state_.get());
+     if (!snapshot) {
+         return std::unexpected(std::move(snapshot.error()));
+@@ -942,6 +964,9 @@
+     transaction->database = state_;
+     transaction->snapshot = std::move(*snapshot);
+     return Transaction(std::move(transaction));
++} catch (const std::bad_alloc&) {
++
++    return std::unexpected(Error{ErrorCode::limit, {}});
+ }
+ 
+ /// Executes and commits one statement within a scoped transaction.
+@@ -949,22 +974,22 @@
+                                                     std::span<const Value> parameters) const {
+     auto transaction = begin_transaction();
+     if (!transaction) {
+-        return std::unexpected(transaction.error());
++        return std::unexpected(std::move(transaction.error()));
+     }
+     auto result = transaction->execute(input, parameters);
+     if (!result) {
+         return result;
+     }
+-    const auto committed = transaction->commit();
++    auto committed = transaction->commit();
+     if (!committed) {
+-        return std::unexpected(committed.error());
++        return std::unexpected(std::move(committed.error()));
+     }
+     return result;
+ }
+ 
+ /// Runs read-only syntax against a pinned publication.
+ [[nodiscard]] Result<QueryResult> Database::query(std::string_view input,
+-                                                  std::span<const Value> parameters) const {
++                                                  std::span<const Value> parameters) const try {
+     auto snapshot = pin_catalog(state_.get());
+     if (!snapshot) {
+         return std::unexpected(std::move(snapshot.error()));
+@@ -975,6 +1000,9 @@
+         return std::unexpected(std::move(statement.error()));
+     }
+     return read_catalog(*state_, **snapshot, std::get<sql::Select>(statement->get()), parameters, true);
++} catch (const std::bad_alloc&) {
++
++    return std::unexpected(Error{ErrorCode::limit, {}});
+ }
+ 
+ /// Builds column segments for eligible tables and publishes them in one transaction.
+--- a/src/execution/executor.cpp
++++ b/src/execution/executor.cpp
+@@ -1753,6 +1753,22 @@
+     SimilarProgram program_;
+ };
+ 
++/// Decode exactly one optional escape scalar before examining the pattern.
++std::optional<LikeScalar> decode_text_escape(const std::string* escape, std::size_t* work_budget,
++                                             std::string_view predicate) {
++    if (!escape) {
++        return std::nullopt;
++    }
++    std::string_view characters = *escape;
++    if (!characters.empty()) {
++        const auto scalar = take_like_scalar(characters, work_budget, predicate);
++        if (characters.empty()) {
++            return scalar;
++        }
++    }
++    fail(std::string(predicate) + " ESCAPE requires exactly one character");
++}
++
+ /// Validate escape and pattern before the subject, reusing LIKE for equivalent syntax.
+ Value evaluate_text_pattern(std::string_view operation, const Value& subject_value,
+                             const Value& pattern_value, const Value* escape_value, std::size_t* work_budget) {
+@@ -1765,17 +1781,7 @@
+     const bool similar = operation.ends_with("similar to");
+     const auto predicate = similar ? "SIMILAR TO" : "LIKE";
+     const bool negated = operation.starts_with("not ");
+-    std::optional<LikeScalar> escape;
+-    if (escape_text) {
+-        std::string_view characters = *escape_text;
+-        if (characters.empty()) {
+-            fail(std::string(predicate) + " ESCAPE requires exactly one character");
+-        }
+-        escape = take_like_scalar(characters, work_budget, predicate);
+-        if (!characters.empty()) {
+-            fail(std::string(predicate) + " ESCAPE requires exactly one character");
+-        }
+-    }
++    const auto escape = decode_text_escape(escape_text, work_budget, predicate);
+     if (similar) {
+         if (pattern->size() > kMaxSimilarBytes) {
+             fail("SIMILAR TO exceeds 1024 pattern bytes", ErrorCode::limit);
+@@ -1808,16 +1814,17 @@
+     const std::string& constant;
+     TextWhereMode mode;
+     bool negated;
++    const std::string* escape;
+     std::array<LikeScalar, kLikeInlineAtoms> atoms{};
+     std::size_t count = 0;
+-    bool prepared = false;
+     std::unique_ptr<SimilarProgram> automaton{};
+-    std::size_t preparation_work = 0;
++    std::optional<std::size_t> preparation_work{};
+ 
+     /// Skip string work for NULL subjects and cache each successful constant preparation.
+     [[nodiscard]] bool matches(const Evaluation& evaluation) {
+         // Charge the original root and leaf visits before inspecting the bound subject.
+-        consume_work(*evaluation.work_budget, 3);
++        auto& work = *evaluation.work_budget;
++        consume_work(work, escape ? 4 : 3);
+         Value scratch;
+         const auto* subject =
+             std::get_if<std::string>(&evaluation.rows->value(evaluation.row, column, scratch));
+@@ -1825,39 +1832,49 @@
+             return false;
+         }
+         if (mode == TextWhereMode::comparison) {
+-            consume_work(*evaluation.work_budget, text_comparison_units(*subject, constant));
++            consume_work(work, text_comparison_units(*subject, constant));
+             return (*subject == constant) != negated;
+         }
+-        if (mode == TextWhereMode::similar_automaton) {
+-            if (automaton) {
+-                consume_work(*evaluation.work_budget, preparation_work);
++        const auto predicate = mode == TextWhereMode::like ? "LIKE" : "SIMILAR TO";
++        if (preparation_work) {
++            consume_work(work, *preparation_work);
++        } else {
++            const auto before = work;
++            const auto scalar = decode_text_escape(escape, &work, predicate);
++            if (mode == TextWhereMode::similar_automaton) {
++                automaton =
++                    std::make_unique<SimilarProgram>(SimilarCompiler::compile(constant, scalar, &work));
+             } else {
+-                const auto before = *evaluation.work_budget;
+-                automaton = std::make_unique<SimilarProgram>(
+-                    SimilarCompiler::compile(constant, std::nullopt, evaluation.work_budget));
+-                preparation_work = before - *evaluation.work_budget;
+-            }
+-            return automaton->matches(*subject, evaluation.work_budget) != negated;
+-        }
+-        const auto predicate = mode == TextWhereMode::similar_like ? "SIMILAR TO" : "LIKE";
+-        if (prepared) {
+-            charge_like(evaluation.work_budget, constant.size());
+-        } else {
+-            decode_like_pattern(
+-                constant, std::nullopt, evaluation.work_budget,
+-                [&](LikeScalar atom) { atoms[count++] = atom; }, predicate);
+-            prepared = true;
+-        }
+-        return match_like(std::span(atoms).first(count), *subject, evaluation.work_budget, predicate) !=
+-               negated;
++                decode_like_pattern(
++                    constant, scalar, &work, [&](LikeScalar atom) { atoms[count++] = atom; }, predicate);
++            }
++            preparation_work = before - work;
++        }
++        const auto matched = automaton
++                                 ? automaton->matches(*subject, &work)
++                                 : match_like(std::span(atoms).first(count), *subject, &work, predicate);
++        return matched != negated;
+     }
+ };
++
++/// Borrow SQL literals and available arguments through their existing owners.
++const Value* borrow_constant_operand(const sql::Expression& constant,
++                                     std::span<const Value> parameters) noexcept {
++    using Kind = sql::Expression::Kind;
++    if (constant.kind == Kind::literal) {
++        return &constant.literal;
++    }
++    if (constant.kind == Kind::parameter && constant.parameter_index < parameters.size()) {
++        return &parameters[constant.parameter_index];
++    }
++    return nullptr;
++}
+ 
+ // Ordinary predicate binding has already checked the column, parameter and operand types.
+ [[nodiscard]] std::optional<BoundTextWhere> bind_text_where(const Table& table, const sql::Expr& predicate,
+                                                             std::span<const Value> parameters) {
+     using Kind = sql::Expression::Kind;
+-    if (!predicate || predicate->children.size() != 2) {
++    if (!predicate || predicate->children.size() < 2) {
+         return std::nullopt;
+     }
+     const bool like = predicate->kind == Kind::like;
+@@ -1866,17 +1883,25 @@
+     if (!like && (predicate->kind != Kind::binary || (name != "=" && !not_equal))) {
+         return std::nullopt;
+     }
++    const std::string* escape = nullptr;
++    if (predicate->children.size() != 2) {
++        if (!like || predicate->children.size() != 3) {
++            return std::nullopt;
++        }
++        escape = std::get_if<std::string>(borrow_constant_operand(*predicate->children[2], parameters));
++        if (!escape) {
++            return std::nullopt;
++        }
++    }
+     const auto& left = *predicate->children[0];
+     const auto& right = *predicate->children[1];
+     const bool reversed = !like && left.kind != Kind::column;
+     const auto& column = reversed ? right : left;
+     const auto& constant = reversed ? left : right;
+-    if (column.kind != Kind::column || (constant.kind != Kind::literal && constant.kind != Kind::parameter)) {
++    if (column.kind != Kind::column) {
+         return std::nullopt;
+     }
+-    const auto& value =
+-        constant.kind == Kind::literal ? constant.literal : parameters[constant.parameter_index];
+-    const auto* text = std::get_if<std::string>(&value);
++    const auto* text = std::get_if<std::string>(borrow_constant_operand(constant, parameters));
+     if (!text) {
+         return std::nullopt;
+     }
+@@ -1885,14 +1910,15 @@
+         if (text->size() > kMaxSimilarBytes) {
+             return std::nullopt;
+         }
+-        mode = has_similar_operators(*text) ? TextWhereMode::similar_automaton : TextWhereMode::similar_like;
++        mode = escape || has_similar_operators(*text) ? TextWhereMode::similar_automaton
++                                                      : TextWhereMode::similar_like;
+     }
+     if ((mode == TextWhereMode::like || mode == TextWhereMode::similar_like) &&
+         text->size() > kLikeInlineAtoms) {
+         return std::nullopt;
+     }
+     return BoundTextWhere{find_column(table, column.name), *text, mode,
+-                          like ? name.starts_with("not ") : not_equal};
++                          like ? name.starts_with("not ") : not_equal, escape};
+ }
+ 
+ /// Reduce both ordering signs under the ordinary and symmetric NULL rules.
+@@ -3717,19 +3743,6 @@
+         // No partially filled row escapes an optional batch.
+     }
+     return {};
+-}
+-
+-/// Borrow SQL literals and available arguments through their existing owners.
+-const Value* borrow_constant_operand(const sql::Expression& constant,
+-                                     std::span<const Value> parameters) noexcept {
+-    using Kind = sql::Expression::Kind;
+-    if (constant.kind == Kind::literal) {
+-        return &constant.literal;
+-    }
+-    if (constant.kind == Kind::parameter && constant.parameter_index < parameters.size()) {
+-        return &parameters[constant.parameter_index];
+-    }
+-    return nullptr;
+ }
+ 
+ struct BoundBigintRowField {
+--- a/src/storage/snapshot_file.cpp
++++ b/src/storage/snapshot_file.cpp
+@@ -47,6 +47,16 @@
+ /// Transfer the diagnostic text into the storage error.
+ Error error(ErrorCode code, std::string message) {
+     return Error{code, std::move(message)};
++}
++
++/// Keep indeterminate observable even when formatting the message is impossible.
++[[nodiscard]] std::unexpected<Error> poisoned_snapshot() noexcept {
++    try {
++        return std::unexpected(
++            error(ErrorCode::indeterminate, "snapshot file must be reopened after commit failure"));
++    } catch (const std::bad_alloc&) {
++        return std::unexpected(Error{ErrorCode::indeterminate, {}});
++    }
+ }
+ 
+ using detail::padding_is_zero;
+@@ -672,10 +682,14 @@
+         }
+         return std::make_unique<SnapshotFile>(ConstructionToken{}, std::move(impl));
+     } catch (const std::bad_alloc&) {
+-        return std::unexpected(error(ErrorCode::limit, "insufficient memory to open snapshot"));
++        return std::unexpected(Error{ErrorCode::limit, {}});
+     } catch (const std::exception& exception) {
+-        return std::unexpected(
+-            error(ErrorCode::io, std::string{"snapshot open failed: "} + exception.what()));
++        try {
++            return std::unexpected(
++                error(ErrorCode::io, std::string{"snapshot open failed: "} + exception.what()));
++        } catch (const std::bad_alloc&) {
++            return std::unexpected(Error{ErrorCode::io, {}});
++        }
+     }
+ }
+ 
+@@ -688,28 +702,26 @@
+ /// Return an independent copy after checking the indeterminate-state guard.
+ [[nodiscard]] Result<Snapshot> SnapshotFile::read() {
+     if (impl_->poisoned) {
+-        return std::unexpected(
+-            error(ErrorCode::indeterminate, "snapshot file must be reopened after commit failure"));
++        return poisoned_snapshot();
+     }
+     try {
+         return impl_->snapshot;
+     } catch (const std::bad_alloc&) {
+-        return std::unexpected(error(ErrorCode::limit, "insufficient memory to read snapshot"));
++        return std::unexpected(Error{ErrorCode::limit, {}});
+     }
+ }
+ 
+ /// Report only the verified logical extent and generation without copying payload bytes.
+ [[nodiscard]] Result<SnapshotLayout> SnapshotFile::layout() const {
+     if (impl_->poisoned) {
+-        return std::unexpected(
+-            error(ErrorCode::indeterminate, "snapshot file must be reopened after commit failure"));
++        return poisoned_snapshot();
+     }
+     return SnapshotLayout{impl_->snapshot.generation, impl_->snapshot.payload.size()};
+ }
+ 
+ /// Validate generation and page geometry before copying and zero-filling the destination.
+ [[nodiscard]] Result<void> SnapshotFile::read_page(std::uint64_t index, std::uint64_t expected_generation,
+-                                                   std::span<std::byte> destination) const {
++                                                   std::span<std::byte> destination) const try {
+     auto current = layout();
+     if (!current) {
+         return std::unexpected(std::move(current.error()));
+@@ -725,14 +737,16 @@
+     std::ranges::copy(source, destination.begin());
+     std::ranges::fill(destination.subspan(source.size()), std::byte{});
+     return {};
++} catch (const std::bad_alloc&) {
++
++    return std::unexpected(Error{ErrorCode::limit, {}});
+ }
+ 
+ /// Reject a poisoned owner, excessive payload or nonconsecutive generation before staging.
+ [[nodiscard]] Result<void> SnapshotFile::Impl::admit_commit(std::size_t size,
+-                                                            std::uint64_t next_generation) const {
++                                                            std::uint64_t next_generation) const try {
+     if (poisoned) {
+-        return std::unexpected(
+-            error(ErrorCode::indeterminate, "snapshot file must be reopened after commit failure"));
++        return poisoned_snapshot();
+     }
+     if (size > kMaxPayloadBytes) {
+         return std::unexpected(error(ErrorCode::limit, "snapshot payload exceeds 64 MiB"));
+@@ -742,6 +756,9 @@
+         return std::unexpected(error(ErrorCode::conflict, "snapshot generation is not the next generation"));
+     }
+     return {};
++} catch (const std::bad_alloc&) {
++
++    return std::unexpected(Error{ErrorCode::limit, {}});
+ }
+ 
+ /// Arm the owner before WAL effects, synchronize redo, publish roots and retire the WAL.
+@@ -803,8 +820,7 @@
+         }
+         return {};
+     } catch (const std::bad_alloc&) {
+-        return std::unexpected(error(poisoned ? ErrorCode::indeterminate : ErrorCode::limit,
+-                                     "insufficient memory during snapshot commit"));
++        return std::unexpected(Error{poisoned ? ErrorCode::indeterminate : ErrorCode::limit, {}});
+     }
+ }
+ 
+@@ -895,14 +911,13 @@
+         poisoned = false;
+         return {};
+     } catch (const std::bad_alloc&) {
+-        return std::unexpected(error(poisoned ? ErrorCode::indeterminate : ErrorCode::limit,
+-                                     "insufficient memory during snapshot commit"));
++        return std::unexpected(Error{poisoned ? ErrorCode::indeterminate : ErrorCode::limit, {}});
+     }
+ }
+ 
+ /// Validate the expected bytes, stage bounded page images and apply the CRC differences.
+ [[nodiscard]] Result<void> SnapshotFile::Impl::commit_patches(std::span<const SnapshotPatch> patches,
+-                                                              std::uint64_t next_generation) {
++                                                              std::uint64_t next_generation) try {
+     if (patches.empty() || patches.size() > kMaxFixedPatches) {
+         return std::unexpected(error(ErrorCode::invalid_argument, "invalid snapshot patch count"));
+     }
+@@ -964,12 +979,15 @@
+     snapshot.generation = target.generation;
+     poisoned = false;
+     return {};
++} catch (const std::bad_alloc&) {
++
++    return std::unexpected(Error{poisoned ? ErrorCode::indeterminate : ErrorCode::limit, {}});
+ }
+ 
+ /// Validate ordered images and padding, then commit changed pages and adopt their bytes.
+ [[nodiscard]] Result<void>
+ SnapshotFile::Impl::commit_after_images(std::span<const SnapshotPageUpdate> updates,
+-                                        std::uint64_t next_generation) {
++                                        std::uint64_t next_generation) try {
+     const auto logical_pages = page_count(header.length);
+     if (updates.empty() || updates.size() > logical_pages) {
+         return std::unexpected(error(ErrorCode::invalid_argument, "invalid snapshot page update count"));
+@@ -992,13 +1010,8 @@
+ 
+     std::vector<std::uint64_t> pages;
+     std::vector<std::span<const std::byte>> views;
+-    try {
+-        pages.reserve(updates.size());
+-        views.reserve(updates.size());
+-    } catch (const std::bad_alloc&) {
+-        return std::unexpected(
+-            error(ErrorCode::limit, "insufficient memory to prepare snapshot page images"));
+-    }
++    pages.reserve(updates.size());
++    views.reserve(updates.size());
+ 
+     auto checksum = header.payload_crc;
+     for (const auto& update : updates) {
+@@ -1024,6 +1037,9 @@
+     snapshot.generation = target.generation;
+     poisoned = false;
+     return {};
++} catch (const std::bad_alloc&) {
++
++    return std::unexpected(Error{poisoned ? ErrorCode::indeterminate : ErrorCode::limit, {}});
+ }
+ 
+ /// Admit the request before copying the borrowed bytes into an owning candidate.
+@@ -1036,7 +1052,7 @@
+     try {
+         next.payload.assign(payload.begin(), payload.end());
+     } catch (const std::bad_alloc&) {
+-        return std::unexpected(error(ErrorCode::limit, "insufficient memory during snapshot commit"));
++        return std::unexpected(Error{ErrorCode::limit, {}});
+     }
+     return impl_->commit_snapshot(next, {});
+ }
+--- /dev/null
++++ b/tests/allocation_failure.hpp
+@@ -0,0 +1,82 @@
++// SPDX-FileCopyrightText: 2026 GlifiStore contributors
++// SPDX-License-Identifier: BSD-3-Clause
++
++#pragma once
++
++#include <cassert>
++#include <cstddef>
++#include <cstdlib>
++#include <new>
++#include <optional>
++
++namespace glifistore::test {
++namespace detail {
++thread_local std::optional<std::size_t> allocations_before_failure;
++}
++
++/// Fail the current test thread's ordinary allocations after a successful prefix.
++class AllocationFailure {
++  public:
++    explicit AllocationFailure(std::size_t successful_allocations = 0) noexcept {
++        assert(!detail::allocations_before_failure);
++        detail::allocations_before_failure = successful_allocations;
++    }
++
++    AllocationFailure(const AllocationFailure&) = delete;
++    AllocationFailure& operator=(const AllocationFailure&) = delete;
++
++    /// Disarm before assertions or unrelated work can allocate.
++    ~AllocationFailure() {
++        detail::allocations_before_failure.reset();
++    }
++};
++
++namespace detail {
++/// Allocate through the native test process with the current thread's cut applied.
++[[nodiscard]] void* allocate(std::size_t size) {
++    if (allocations_before_failure) {
++        if (*allocations_before_failure == 0) {
++            throw std::bad_alloc{};
++        }
++        --*allocations_before_failure;
++    }
++    for (;;) {
++        if (auto* address = std::malloc(size == 0 ? 1 : size)) {
++            return address;
++        }
++        if (const auto handler = std::get_new_handler()) {
++            handler();
++        } else {
++            throw std::bad_alloc{};
++        }
++    }
++}
++} // namespace detail
++} // namespace glifistore::test
++
++// Include this helper in exactly one translation unit per test executable.
++void* operator new(std::size_t size) {
++    return glifistore::test::detail::allocate(size);
++}
++
++void* operator new[](std::size_t size) {
++    return glifistore::test::detail::allocate(size);
++}
++
++void operator delete(void* address) noexcept {
++    std::free(address);
++}
++
++void operator delete[](void* address) noexcept {
++    std::free(address);
++}
++
++#if defined(__cpp_sized_deallocation)
++void operator delete(void* address, std::size_t) noexcept {
++    std::free(address);
++}
++
++void operator delete[](void* address, std::size_t) noexcept {
++    std::free(address);
++}
++#endif
+--- a/tests/catalog_tests.cpp
++++ b/tests/catalog_tests.cpp
+@@ -1,6 +1,7 @@
+ // SPDX-FileCopyrightText: 2026 GlifiStore contributors
+ // SPDX-License-Identifier: BSD-3-Clause
+ 
++#include "allocation_failure.hpp"
+ #include "catalog/paged_catalog.hpp"
+ #include "catalog/paged_rows.hpp"
+ #include "catalog/row_record_codec.hpp"
+@@ -100,6 +101,74 @@
+     auto bad_magic = *encoded;
+     bad_magic[0] = std::byte{0};
+     require(!decode_catalog(bad_magic), "unknown catalog format accepted");
++}
++
++/// Confirms bounded codec cuts return a resource error and leave witnesses private.
++void codec_allocation_failure() {
++    using namespace glifistore;
++    using namespace glifistore::detail;
++
++    auto state = sample();
++    auto& first = state.tables["ordered"];
++    first.columns = {{"id", SqlType::bigint, true, false}};
++    first.delta.push_back(Row{{std::int64_t{1}}});
++    const auto canonical = encode_catalog(state);
++    require(canonical.has_value(), "encode the allocation fixture");
++
++    const auto check_cuts = [](const auto& operation, const auto& verify) {
++        constexpr std::size_t max_cuts = 128;
++        for (std::size_t cut = 0; cut != max_cuts; ++cut) {
++            const auto checked = [&] {
++                const test::AllocationFailure exhausted{cut};
++                return operation();
++            }();
++            verify(checked);
++            if (checked) {
++                require(cut > 0, "the allocation fixture must exercise at least one cut");
++                return;
++            }
++            require(checked.error().code == ErrorCode::limit && checked.error().message.empty(),
++                    "the codec reports allocation failure without allocating a diagnostic");
++        }
++        require(false, "the small fixture must succeed after its bounded allocation prefix");
++    };
++
++    check_cuts([&] { return encode_catalog(state); },
++               [&](const auto& encoded) {
++                   require(!encoded || *encoded == *canonical, "encoding retry preserves canonical bytes");
++               });
++    check_cuts([&] { return decode_catalog(*canonical); },
++               [&](const auto& decoded) {
++                   if (decoded) {
++                       const auto reencoded = encode_catalog(*decoded);
++                       require(reencoded && *reencoded == *canonical,
++                               "decode retry restores the same catalog");
++                   }
++               });
++    check_cuts([&] { return validate_catalog(state); },
++               [&](const auto& size) {
++                   require(!size || *size == canonical->size(), "counting retry matches canonical bytes");
++               });
++
++    // The oversized tentative extent traverses the catalog before retrying with a growing writer.
++    constexpr std::size_t stale_extent = 64 * 1024;
++    check_cuts([&] { return encode_indexed_catalog(state, stale_extent); },
++               [&](const auto& indexed) {
++                   if (indexed) {
++                       require(*indexed == *canonical && first.fixed_point_layout && first.memory_primary_key,
++                               "successful retry installs the ordered witnesses and exact payload");
++                   } else {
++                       require(!first.fixed_point_layout && !first.memory_primary_key,
++                               "allocation rejection must not install a witness from an earlier table");
++                   }
++               });
++
++    const auto bad_row = [&] {
++        const test::AllocationFailure exhausted;
++        return encode_row_record({}, first.columns, 0);
++    }();
++    require(!bad_row && bad_row.error().code == ErrorCode::limit && bad_row.error().message.empty(),
++            "allocation failure while reporting invalid arguments uses the same checked boundary");
+ }
+ 
+ /// Checks derived statistics do not change canonical legacy bytes.
+@@ -2227,6 +2296,7 @@
+     try {
+         generic_dml_primary_key_validation();
+         round_trip();
++        codec_allocation_failure();
+         column_bounds_are_derived();
+         golden_catalog_bytes_and_segment_bounds();
+         golden_native_bigint_delta();
+--- a/tests/engine_tests.cpp
++++ b/tests/engine_tests.cpp
+@@ -1,6 +1,7 @@
+ // SPDX-FileCopyrightText: 2026 GlifiStore contributors
+ // SPDX-License-Identifier: BSD-3-Clause
+ 
++#include "allocation_failure.hpp"
+ #include "glifistore/core/codec.hpp"
+ #include "glifistore/database.hpp"
+ #include "glifistore/sql/parser.hpp"
+@@ -54,6 +55,100 @@
+     if (!result) {
+         throw std::runtime_error(result.error().message);
+     }
++}
++
++/// Checks allocation rejection at public boundaries and across private append preparation.
++void checked_allocation_failures() {
++    using namespace glifistore;
++    const std::filesystem::path memory_path{":memory:"};
++    const auto rejected_open = [&] {
++        const test::AllocationFailure exhausted;
++        return Database::open(memory_path);
++    }();
++    require(!rejected_open && rejected_open.error().code == ErrorCode::limit, "open allocation failure");
++
++    auto database = take(Database::open(memory_path, {.max_workers = 1}));
++    take(database.execute("CREATE TABLE allocation_items (id BIGINT PRIMARY KEY, label TEXT)"));
++    const auto rejected_begin = [&] {
++        const test::AllocationFailure exhausted;
++        return database.begin_transaction();
++    }();
++    require(!rejected_begin && rejected_begin.error().code == ErrorCode::limit, "begin allocation failure");
++
++    constexpr std::string_view select = "SELECT id FROM allocation_items";
++    const auto rejected_query = [&] {
++        const test::AllocationFailure exhausted;
++        return database.query(select);
++    }();
++    require(!rejected_query && rejected_query.error().code == ErrorCode::limit, "query allocation failure");
++
++    constexpr std::string_view append =
++        "INSERT INTO allocation_items VALUES (2, 'retained row text exceeds a short string')";
++    // Keep SQL setup outside the fault, and sweep cuts through parse and append allocations.
++    std::size_t rejections = 0;
++    bool admitted = false;
++    for (std::size_t cut = 0; cut != 128; ++cut) {
++        auto transaction = take(database.begin_transaction());
++        take(transaction.execute("INSERT INTO allocation_items VALUES (1, 'earlier')"));
++        auto result = [&] {
++            const test::AllocationFailure exhausted{cut};
++            return transaction.execute(append);
++        }();
++        if (result) {
++            require(result->affected_rows == 1, "successful append count after allocation cuts");
++            admitted = true;
++            break;
++        }
++        require(result.error().code == ErrorCode::limit, "private append allocation failure");
++        const auto visible = take(transaction.query(select));
++        require(visible.rows.size() == 1 && take(visible.rows[0].get<std::int64_t>(0)).get() == 1,
++                "failed append retains exactly the earlier private row");
++        require(take(database.query(select)).rows.empty(), "failed append leaves published state untouched");
++        ++rejections;
++    }
++    require(rejections > 1 && admitted, "allocation sweep crosses a successful append boundary");
++
++    auto transaction = take(database.begin_transaction());
++    take(transaction.execute("INSERT INTO allocation_items VALUES (1, 'earlier')"));
++    const auto rejected_append = [&] {
++        const test::AllocationFailure exhausted;
++        return transaction.execute(append);
++    }();
++    require(!rejected_append && rejected_append.error().code == ErrorCode::limit, "allocation retry setup");
++    take(transaction.execute(append));
++    const auto rejected_publication = [&] {
++        const test::AllocationFailure exhausted;
++        return transaction.commit();
++    }();
++    require(!rejected_publication && rejected_publication.error().code == ErrorCode::limit &&
++                take(database.query(select)).rows.empty(),
++            "allocation failure before publication preserves the committed snapshot");
++    success(transaction.commit());
++    const auto published = take(database.query(select));
++    require(published.rows.size() == 2 && take(published.rows[0].get<std::int64_t>(0)).get() == 1 &&
++                take(published.rows[1].get<std::int64_t>(0)).get() == 2,
++            "successful retry publishes both private rows exactly once");
++
++    take(database.execute("CREATE TABLE other_items (id BIGINT)"));
++    auto later = take(database.begin_transaction());
++    take(later.execute("UPDATE allocation_items SET label = 'rebased' WHERE id = 2"));
++    take(database.execute("INSERT INTO other_items VALUES (7)"));
++    const auto rejected_merge = [&] {
++        const test::AllocationFailure exhausted;
++        return later.commit();
++    }();
++    require(!rejected_merge && rejected_merge.error().code == ErrorCode::limit, "merge allocation failure");
++    constexpr std::string_view label = "SELECT label FROM allocation_items WHERE id = 2";
++    require(take(take(later.query(label)).rows[0].get<std::string>(0)).get() == "rebased",
++            "failed disjoint merge retains the private edit");
++    require(take(take(database.query(label)).rows[0].get<std::string>(0)).get() ==
++                "retained row text exceeds a short string",
++            "failed disjoint merge preserves the published value");
++    success(later.commit());
++    require(take(take(database.query(label)).rows[0].get<std::string>(0)).get() == "rebased" &&
++                take(take(database.query("SELECT id FROM other_items")).rows[0].get<std::int64_t>(0)).get() ==
++                    7,
++            "retry publishes the edit and preserves the disjoint writer");
+ }
+ 
+ struct Scratch {
+@@ -1124,6 +1219,80 @@
+                 take(database.query("SELECT mark FROM patterns WHERE id=1")).rows[0].values[0] ==
+                     Value{std::int64_t{0}},
+             "full subject validation rejects a private mutation with an invalid suffix");
++}
++
++/// Compare prepared character predicates with the ordinary row-sourced escape path.
++void sql_constant_escape_scan_contract() {
++    using namespace glifistore;
++    auto database = take(Database::open(":memory:"));
++    take(database.execute("CREATE TABLE escaped (id BIGINT PRIMARY KEY, label TEXT, quote TEXT)"));
++    take(database.execute("INSERT INTO escaped VALUES (1, NULL, 'é'), (2, 'a_b', 'é'), (3, 'axb', 'é'), "
++                          "(4, 'a|b', 'é')"));
++    const auto equal_count = [&](std::string_view expression, std::string_view pattern, std::int64_t count) {
++        const auto with = "SELECT COUNT(*) FROM escaped WHERE label " + std::string(expression);
++        const std::array<Value, 2> constants{std::string(pattern), std::string("é")};
++        const auto cached = take(database.query(with + " ? ESCAPE ?", constants));
++        const auto ordinary = take(database.query(with + " ? ESCAPE quote", std::span{constants}.first(1)));
++        require(cached.rows.front().values == std::vector<Value>{count} &&
++                    cached.rows.front().values == ordinary.rows.front().values,
++                "constant and row-sourced escapes select identical rows");
++    };
++    const auto verify_matches = [&] {
++        equal_count("LIKE", "aé_b", 1);
++        equal_count("NOT LIKE", "aé_b", 2);
++        equal_count("SIMILAR TO", "(aé_b|aé|b)", 2);
++        equal_count("NOT SIMILAR TO", "(aé_b|aé|b)", 1);
++        equal_count("LIKE", "a_b", 3);
++    };
++    verify_matches();
++    success(database.consolidate());
++    verify_matches();
++    require(take(database.query("SELECT id FROM escaped WHERE label LIKE 'a!_b' ESCAPE '!'"))
++                    .rows.front()
++                    .values == std::vector<Value>{std::int64_t{2}},
++            "literal escape and new parameter bindings prepare independently");
++    take(database.execute("CREATE TABLE unseen (label TEXT)"));
++    take(database.execute("INSERT INTO unseen VALUES (NULL)"));
++    require(
++        take(database.query("SELECT label FROM unseen WHERE label SIMILAR TO '{' ESCAPE 'xx'"))
++                .rows.empty() &&
++            take(database.query("SELECT label FROM escaped WHERE label LIKE '%!' ESCAPE NULL")).rows.empty(),
++        "a NULL subject or escape suppresses later character validation");
++    take(database.execute("INSERT INTO escaped VALUES (5, ?, 'é')", std::string("\xff")));
++    require(take(database.query("SELECT id FROM escaped WHERE label SIMILAR TO 'aé_b' ESCAPE 'é' "
++                                "FETCH FIRST ROW ONLY"))
++                    .rows.front()
++                    .values == std::vector<Value>{std::int64_t{2}},
++            "a bounded scan skips character validation for unvisited rows");
++    const auto escape_error = database.query("SELECT id FROM escaped WHERE label SIMILAR TO '{' ESCAPE 'xx'");
++    const auto pattern_error = database.query("SELECT id FROM escaped WHERE label LIKE 'aé' ESCAPE 'é'");
++    const auto subject_error = database.query("SELECT id FROM escaped WHERE label LIKE 'aé_b' ESCAPE 'é'");
++    require(!escape_error &&
++                escape_error.error().message == "SIMILAR TO ESCAPE requires exactly one character" &&
++                !pattern_error &&
++                pattern_error.error().message == "LIKE pattern ends with its escape character" &&
++                !subject_error && subject_error.error().message == "LIKE requires valid UTF-8",
++            "lazy preparation preserves the escape, pattern and later subject diagnostics");
++
++    take(database.execute("CREATE TABLE escape_work (label TEXT, quote TEXT)"));
++    take(database.execute("INSERT INTO escape_work VALUES (?, 'é'), (?, 'é')", std::string(75'754, 'a'),
++                          std::string(75'755, 'a')));
++    std::string pattern = "(a";
++    for (std::size_t position = 1; position < 64; ++position) {
++        pattern += "|b";
++    }
++    pattern += ")*";
++    const std::array<Value, 1> parameters{std::move(pattern)};
++    // Each row charges 200 preparation and leaf visits and 66 units per subject byte.
++    // The aggregate, unary and binary nodes, and literal fill the remaining six units.
++    for (const auto* quote : {"'é'", "quote"}) {
++        const auto where = std::string(" FROM escape_work WHERE label SIMILAR TO ? ESCAPE ") + quote;
++        const auto complete = take(database.query("SELECT +COUNT(*) + 0" + where, parameters));
++        const auto exhausted = database.query("SELECT +COUNT(*) + 0, 0" + where, parameters);
++        require(complete.rows.front().values == std::vector<Value>{std::int64_t{2}} && !exhausted &&
++                    exhausted.error().code == ErrorCode::limit,
++                "preparation replay and the ordinary path agree at the exact work boundary");
++    }
+ }
+ 
+ /// Checks a bounded DISTINCT prefix stops after its first representative.
+@@ -4405,6 +4574,7 @@
+ int main() {
+     try {
+         Scratch scratch;
++        checked_allocation_failures();
+         relational_and_transactions();
+         persistence(scratch);
+         native_bigint_delta(scratch);
+@@ -4423,6 +4593,7 @@
+         sql_case_contract();
+         sql_character_like_contract();
+         sql_similar_contract();
++        sql_constant_escape_scan_contract();
+         select_distinct_quantifier();
+         select_relation_scope(scratch);
+         select_result_windows();
+--- a/tests/fault_tests.cpp
++++ b/tests/fault_tests.cpp
+@@ -1,6 +1,7 @@
+ // SPDX-FileCopyrightText: 2026 GlifiStore contributors
+ // SPDX-License-Identifier: BSD-3-Clause
+ 
++#include "allocation_failure.hpp"
+ #include "core/state.hpp"
+ #include "glifistore/core/codec.hpp"
+ #include "glifistore/database.hpp"
+@@ -492,9 +493,9 @@
+ }
+ 
+ /// Checks two SQL statements form one persisted commit.
+-Scenario database_scenario(const Scratch& scratch) {
++Scenario database_scenario(const Scratch& scratch, std::string name = "database") {
+     Scenario scenario;
+-    scenario.name = "database";
++    scenario.name = std::move(name);
+     scenario.seed = scratch.path(scenario.name);
+     scenario.database = true;
+     {
+@@ -518,6 +519,76 @@
+     verify_scenario(path, scenario, Expected::next);
+     std::cout << "database successful commit boundary events=" << scenario.trace.count << '\n';
+     return scenario;
++}
++
++/// Checks storage and SQL outcomes under sustained exhaustion at a synchronized WAL boundary.
++void snapshot_commit_diagnostic_failure(const Scratch& scratch) {
++    using glifistore::test::AllocationFailure;
++
++    std::optional<AllocationFailure> exhausted;
++    fault::Observer observer{&exhausted, [](void* context, const fault::Event& event) noexcept {
++                                 if (event.operation == fault::Operation::sync &&
++                                     event.boundary == fault::Boundary::after &&
++                                     event.path.native().ends_with(".wal")) {
++                                     static_cast<std::optional<AllocationFailure>*>(context)->emplace();
++                                     return fault::Decision{fault::Effect::fail_diagnostic_allocation};
++                                 }
++                                 return fault::Decision{};
++                             }};
++    const auto empty_indeterminate = [](const auto& result) {
++        return !result && result.error().code == ErrorCode::indeterminate && result.error().message.empty();
++    };
++
++    current_case = "snapshot allocation failure before WAL arm and after WAL sync";
++    const auto raw = raw_scenario(scratch, "snapshot-diagnostic-fixture", false);
++    {
++        auto file = take(SnapshotFile::open(raw.seed));
++        auto next = raw.next;
++        const auto rejected = [&] {
++            const AllocationFailure failure;
++            return file->commit(next.payload, next.generation);
++        }();
++        require(!rejected && rejected.error().code == ErrorCode::limit && rejected.error().message.empty() &&
++                    same(take(file->read()), raw.old) && std::filesystem::file_size(wal_path(raw.seed)) == 0,
++                "failed borrowed preparation preserves the healthy owner and empty WAL");
++        const auto blocked = [&] {
++            const fault::ObserverScope scope(observer);
++            const auto outcome = file->commit_owned(std::move(next));
++            const auto snapshot = file->read();
++            const auto layout = file->layout();
++            const auto retry = file->commit_owned(std::move(next));
++            return empty_indeterminate(outcome) && empty_indeterminate(snapshot) &&
++                   empty_indeterminate(layout) && empty_indeterminate(retry);
++        }();
++        const bool fired = exhausted.has_value();
++        exhausted.reset();
++        require(fired && blocked && same(next, raw.next),
++                "the armed commit and later guards report indeterminate without consuming the owned input");
++    }
++    verify_scenario(raw.seed, raw, Expected::next);
++
++    current_case = "SQL commit diagnostic allocation failure after WAL sync";
++    const auto sql = database_scenario(scratch, "database-diagnostic-fixture");
++    {
++        auto database = take(glifistore::Database::open(sql.seed));
++        auto reader = take(database.begin_transaction());
++        auto transaction = prepare_database_commit(database);
++        const auto blocked = [&] {
++            const fault::ObserverScope scope(observer);
++            const auto outcome = transaction.commit();
++            const auto selected = database.query("SELECT id FROM entries");
++            const auto started = database.begin_transaction();
++            const auto reader_commit = reader.commit();
++            return empty_indeterminate(outcome) && empty_indeterminate(selected) &&
++                   empty_indeterminate(started) && empty_indeterminate(reader_commit);
++        }();
++        const bool fired = exhausted.has_value();
++        exhausted.reset();
++        const auto terminal = transaction.query("SELECT id FROM entries");
++        require(fired && blocked && !terminal && terminal.error().code == ErrorCode::closed,
++                "the indeterminate storage result invalidates the database and ends the writer");
++    }
++    verify_scenario(sql.seed, sql, Expected::next);
+ }
+ 
+ /// Checks that point commit shares main synchronization with the first target root.
+@@ -2067,6 +2138,7 @@
+     pager_namespace_retry(scratch);
+     pager_allocation_publication_cuts(scratch);
+     pager_mutation_diagnostic_failure(scratch);
++    snapshot_commit_diagnostic_failure(scratch);
+     degraded_root_cuts(scratch);
+     raw_write_budgets(scratch);
+     same_extent_page_images_faults(executable, scratch);

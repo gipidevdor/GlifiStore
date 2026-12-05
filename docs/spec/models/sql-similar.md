@@ -20,7 +20,7 @@ these owners for one synchronous invocation.
 | AdmitPattern, no escape and bounded classification proves LIKE equivalence | Reuse the scalar LIKE matcher and its work accounting. A constant pattern admitted for direct SELECT may use the existing lazy, statement-local LIKE preparation. |
 | AdmitPattern, literals, wildcards, grouping, alternation, quantification or an explicit character enumeration | Compile one anchored position automaton, with at most 64 consuming positions, 64 explicit ranges and 32 nested groups. Admit `%`, `_`, `*`, `+`, `?`, alternation, ordinary characters, grouped patterns, and bracket enumerations with inclusion, complement or exclusion. Empty top-level input matches empty text. |
 | AdmitPattern, braces or a named set | Report unsupported for brace quantifiers and named character sets. Malformed patterns, dangling escapes and limit failures yield their checked outcomes. |
-| Ready, constant automaton admitted for direct SELECT | Keep the statement-local program and recharge its preparation for each later non-NULL row. |
+| Ready, constant automaton admitted for direct SELECT | A direct TEXT column with a non-NULL literal or bound pattern and an omitted or constant non-NULL escape borrows those values through the statement. Validate the escape and compile on the first non-NULL subject. Keep the statement-local program and recharge its preparation, including escape decoding, for each later non-NULL row. |
 | ValidateSubject, compiled pattern | Validate the entire UTF-8 subject using the shared word and scalar paths before matching. |
 | Match, validated subject | Each set bit names an eligible consuming position for the next scalar. Visit set bits, combine the follow sets of matching positions, and accept if the final consumed scalar reaches a final position. The initial result follows the empty-word flag. |
 | Match, ASCII scalar with several active positions and no active character enumeration | Charge one unit per active position using its population count. Intersect the active set with the admitted scalar's literal mask and the wildcard mask. Follow only the accepting positions and determine finality from the same accepting set. |
@@ -56,7 +56,12 @@ limits actual visits to active positions. Auxiliary capacity is bounded by the
 admission caps and group stack. No subject copies, file I/O or participant
 state are needed. Charges precede token decoding, followed position updates,
 matching tests and range inspections. A cached direct preparation recharges
-its accepted work before subject validation. Compile failure is never cached.
+its accepted escape and compile work before subject validation. The original
+three or four node visits are charged per input row, including NULL subjects.
+Empty and all-NULL scans never prepare the constants and preparation failure
+is never cached. Nonconstant escapes and non-root predicates continue through
+the ordinary evaluator. Caching removes repeated preparation without changing
+the sequential dependency between automaton positions.
 
 The ASCII mask index occupies 128 words, one wildcard word and one
 enumeration word. Initialization has constant cost and each appended

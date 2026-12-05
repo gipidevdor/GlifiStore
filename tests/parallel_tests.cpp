@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 GlifiStore contributors
 // SPDX-License-Identifier: BSD-3-Clause
 
+#include "allocation_failure.hpp"
 #include "glifistore/concurrency/parallel_executor.hpp"
 #include "glifistore/database.hpp"
 
@@ -400,6 +401,99 @@ void exceptions_quiesce_and_executor_reuses() {
     }
 }
 
+/// Keeps resource, validation and callback outcomes when a diagnostic cannot allocate.
+void checked_executor_diagnostics() {
+    using glifistore::test::AllocationFailure;
+    const auto invalid_owner = [] {
+        const AllocationFailure exhausted;
+        return ParallelExecutor::create(0);
+    }();
+    require(!invalid_owner && invalid_owner.error().code == ErrorCode::invalid_argument,
+            "exhaustion preserves the worker-count error");
+
+    std::size_t rejections = 0;
+    bool created = false;
+    for (std::size_t cut = 0; cut != 32; ++cut) {
+        auto candidate = [&] {
+            const AllocationFailure exhausted{cut};
+            return ParallelExecutor::create(4);
+        }();
+        if (candidate) {
+            success((*candidate)->parallel_for(16, [](std::size_t) {}));
+            created = true;
+            break;
+        }
+        require(candidate.error().code == ErrorCode::limit, "factory unwind preserves resource failure");
+        ++rejections;
+    }
+    require(rejections > 1 && created, "allocation cuts cross worker setup and a successful factory call");
+
+    auto executor = take(ParallelExecutor::create(4));
+    for (const auto count : {std::size_t{1}, std::size_t{19}}) {
+        const auto exhausted_callback = [&] {
+            const AllocationFailure exhausted;
+            return executor->parallel_for(count, [](std::size_t) { throw std::bad_alloc{}; });
+        }();
+        const auto failed_callback = [&] {
+            const AllocationFailure exhausted;
+            return executor->parallel_for(count, [](std::size_t) { throw 7; });
+        }();
+        require(!exhausted_callback && exhausted_callback.error().code == ErrorCode::limit &&
+                    !failed_callback && failed_callback.error().code == ErrorCode::execution,
+                "callback outcomes survive sustained diagnostic allocation failure");
+    }
+    bool busy = false;
+    success(executor->parallel_for(1, [&](std::size_t) {
+        const AllocationFailure exhausted;
+        const auto nested = executor->parallel_for(0);
+        busy = !nested && nested.error().code == ErrorCode::busy;
+    }));
+    require(busy, "nested admission remains busy with an exhausted allocator");
+    success(executor->parallel_for(16, [](std::size_t) {}));
+}
+
+/// Rejects allocation cuts before consolidation publishes any table revision.
+void consolidation_allocation_cuts() {
+    using glifistore::Database;
+    using glifistore::test::AllocationFailure;
+    constexpr std::string_view select = "SELECT id, label FROM samples ORDER BY id";
+    for (const auto workers : {std::size_t{1}, std::size_t{4}}) {
+        std::size_t rejections = 0;
+        bool completed = false;
+        for (std::size_t cut = 0; cut != 96; ++cut) {
+            auto database = take(Database::open(":memory:", {.max_workers = workers,
+                                                             .enable_catalog_wide_consolidation = true,
+                                                             .parallel_thresholds = {
+                                                                 .consolidation_min_rows = 1,
+                                                                 .catalog_consolidation_min_cells = 1,
+                                                                 .consolidation_range_min_rows = 1,
+                                                             }}));
+            take(database.execute("CREATE TABLE samples (id BIGINT PRIMARY KEY, label TEXT) STORAGE HYBRID"));
+            take(database.execute("INSERT INTO samples VALUES (1, 'a label longer than inline storage'), "
+                                  "(2, NULL), (3, 'third'), (4, 'fourth')"));
+            const auto prior = take(database.query(select));
+            auto writer = take(database.begin_transaction());
+            take(writer.execute("UPDATE samples SET label = 'writer' WHERE id = 1"));
+            const auto status = [&] {
+                const AllocationFailure exhausted{cut};
+                return database.consolidate();
+            }();
+            require_same_rows(prior, take(database.query(select)));
+            if (status) {
+                const auto conflict = writer.commit();
+                require(!conflict && conflict.error().code == ErrorCode::conflict,
+                        "successful consolidation publishes its selected table revision");
+                completed = true;
+                break;
+            }
+            require(status.error().code == ErrorCode::limit, "consolidation allocation cut returns limit");
+            success(writer.commit());
+            ++rejections;
+        }
+        require(rejections > 1 && completed, "cuts exercise private preparation and eventual publication");
+    }
+}
+
 /// Checks that catalog-wide consolidation admits success or a losing generation conflict.
 void catalog_wide_consolidation() {
     using glifistore::Database;
@@ -706,6 +800,8 @@ int main() {
         overlapping_and_recursive_admission();
         controlled_exception_and_borrowed_context_lifetime();
         exceptions_quiesce_and_executor_reuses();
+        checked_executor_diagnostics();
+        consolidation_allocation_cuts();
         catalog_wide_consolidation();
         row_range_consolidation();
         default_range_consolidation();

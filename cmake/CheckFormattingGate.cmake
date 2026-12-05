@@ -49,8 +49,11 @@ math(EXPR wrong_patch "${CMAKE_MATCH_3} + 1")
 set(wrong_version "${CMAKE_MATCH_1}.${CMAKE_MATCH_2}.${wrong_patch}")
 set(main_source "${source}/src/main.cpp")
 set(marker "${build}/native-built.marker")
-file(WRITE "${main_source}" "int main(){return 0;}\n")
-file(WRITE "${source}/src/library.cpp" "int helper() {\n    return 0;\n}\n")
+set(copyright_notice "// SPDX-FileCopyrightText: 2026 GlifiStore contributors\n")
+set(license_notice "// SPDX-License-Identifier: BSD-3-Clause\n")
+set(notices "${copyright_notice}${license_notice}\n")
+file(WRITE "${main_source}" "${notices}int main(){return 0;}\n")
+file(WRITE "${source}/src/library.cpp" "${notices}int helper() {\n    return 0;\n}\n")
 file(WRITE "${source}/CMakeLists.txt" [=[
 cmake_minimum_required(VERSION 3.25)
 project(GlifiStoreFormattingFixture LANGUAGES CXX)
@@ -106,6 +109,16 @@ set(write_command "${CMAKE_COMMAND}" "-DROOT=${source}" -DMODE=write -P "${sourc
 expect_result(configure success "" ${environment} ${configure})
 
 file(SHA256 "${main_source}" malformed_hash)
+set(notice_source "${source}/src/00-notice.hpp")
+file(WRITE "${notice_source}" "${license_notice}\n")
+file(SHA256 "${notice_source}" missing_notice_hash)
+expect_result(explicit_native_without_notice failure "invalid native SPDX notices"
+    ${environment} ${build_command} --target format_gate_native)
+expect_result(format_without_notice failure "invalid native SPDX notices" ${environment} ${write_command})
+assert_unchanged("${notice_source}" "${missing_notice_hash}" "Notice rejection")
+assert_unchanged("${main_source}" "${malformed_hash}" "Notice rejection before formatting")
+file(REMOVE "${notice_source}")
+
 expect_result(explicit_native_target failure "[Ff]ormat" ${environment} ${build_command} --target format_gate_native)
 assert_unchanged("${main_source}" "${malformed_hash}" "Build check")
 file(GLOB_RECURSE native_objects LIST_DIRECTORIES false
@@ -130,7 +143,7 @@ endif()
 file(MAKE_DIRECTORY "${work}/timestamp-reference")
 file(COPY "${main_source}" DESTINATION "${work}/timestamp-reference")
 file(TIMESTAMP "${main_source}" original_timestamp "%s" UTC)
-file(WRITE "${main_source}" "int main(){return 1;}\n")
+file(WRITE "${main_source}" "${notices}int main(){return 1;}\n")
 expect_result(restore_timestamp success "" "${touch_command}" -r "${work}/timestamp-reference/main.cpp" "${main_source}")
 file(TIMESTAMP "${main_source}" restored_timestamp "%s" UTC)
 if(NOT original_timestamp STREQUAL restored_timestamp)
@@ -142,7 +155,7 @@ assert_unchanged("${main_source}" "${same_timestamp_hash}" "Same-timestamp check
 file(WRITE "${main_source}" "${accepted_main}")
 
 set(added_header "${source}/src/added.hxx")
-file(WRITE "${added_header}" "struct Added{int value;};\n")
+file(WRITE "${added_header}" "${notices}struct Added{int value;};\n")
 file(SHA256 "${added_header}" added_hash)
 expect_result(new_header failure "[Ff]ormat" ${environment} ${build_command} --target format_gate_library)
 assert_unchanged("${added_header}" "${added_hash}" "New-header check")
@@ -151,7 +164,7 @@ expect_result(removed_header success "" ${environment} ${build_command} --target
 
 foreach(extension IN ITEMS c cc cpp cxx h hh hpp hxx inl ipp ixx cppm mm)
     set(extension_source "${source}/src/inventory.${extension}")
-    file(WRITE "${extension_source}" "struct Inventory{int value;};\n")
+    file(WRITE "${extension_source}" "${notices}struct Inventory{int value;};\n")
     file(SHA256 "${extension_source}" extension_hash)
     expect_result("inventory_${extension}" failure "[Ff]ormat" ${environment} ${check_command})
     assert_unchanged("${extension_source}" "${extension_hash}" "Native-extension check")
@@ -160,11 +173,39 @@ endforeach()
 
 file(MAKE_DIRECTORY "${source}/src/nested")
 file(WRITE "${source}/src/nested/.clang-format" "DisableFormat: true\n")
-file(WRITE "${source}/src/nested/override.hpp" "struct Override{int value;};\n")
+file(WRITE "${source}/src/nested/override.hpp" "${notices}struct Override{int value;};\n")
 file(SHA256 "${source}/src/nested/override.hpp" nested_hash)
 expect_result(nested_style_override failure "[Ff]ormat" ${environment} ${check_command})
 assert_unchanged("${source}/src/nested/override.hpp" "${nested_hash}" "Root-style check")
 file(REMOVE_RECURSE "${source}/src/nested")
+
+# A malformed prefix fails admission without relying on the formatter's output.
+function(check_notice name contents diagnostic)
+    file(WRITE "${notice_source}" "${contents}")
+    file(SHA256 "${notice_source}" original_hash)
+    expect_result("${name}" failure "${diagnostic}"
+        "${CMAKE_COMMAND}" -E env "CLANG_FORMAT=${work}/missing-clang-format" ${check_command})
+    assert_unchanged("${notice_source}" "${original_hash}" "Source notice check")
+endfunction()
+
+check_notice(misplaced_notice "\n${notices}" "invalid native SPDX notices")
+check_notice(wrong_license "${copyright_notice}// SPDX-License-Identifier: MIT\n"
+    "invalid native SPDX notices")
+check_notice(reversed_year_range
+    "// SPDX-FileCopyrightText: 2027-2026 GlifiStore contributors\n${license_notice}"
+    "Invalid native SPDX copyright year range")
+check_notice(empty_source "" "Missing native SPDX notices in zero-size input")
+if(CMAKE_HOST_SYSTEM_NAME STREQUAL "Darwin")
+    file(REMOVE "${notice_source}")
+    find_program(mkfifo_command NAMES mkfifo REQUIRED)
+    expect_result(pipe_fixture success "" "${mkfifo_command}" "${notice_source}")
+    expect_result(pipe_rejection failure "Missing native SPDX notices in zero-size input"
+        ${environment} ${check_command})
+    file(REMOVE "${notice_source}")
+endif()
+file(WRITE "${notice_source}" "// SPDX-FileCopyrightText: 2026-2027 GlifiStore contributors\n${license_notice}")
+expect_result(valid_year_range success "" ${environment} ${check_command})
+file(REMOVE "${notice_source}")
 
 # Explicit file arguments still honor clang-format ignore files. Reject every
 # owned or ancestor ignore entry before probing the tool or touching sources.
@@ -198,7 +239,7 @@ function(expect_ignore_rejection name ignore_file subject)
 endfunction()
 
 set(ignore_candidate "${source}/src/ignore-candidate.hxx")
-file(WRITE "${ignore_candidate}" "struct IgnoreCandidate{int value;};\n")
+file(WRITE "${ignore_candidate}" "${notices}struct IgnoreCandidate{int value;};\n")
 expect_ignore_rejection(root_ignore "${source}/.clang-format-ignore" "${ignore_candidate}")
 expect_ignore_rejection(nested_ignore "${source}/src/.clang-format-ignore" "${ignore_candidate}")
 expect_ignore_rejection(ancestor_ignore "${work}/.clang-format-ignore" "${ignore_candidate}")
@@ -275,4 +316,4 @@ assert_unchanged("${source}/vendor/ignored.cpp" "${outside_vendor_hash}" "Outsid
 assert_unchanged("${main_source}" "${accepted_hash}" "Final native-source check")
 
 file(REMOVE_RECURSE "${work}")
-message(STATUS "Mandatory formatting gate, explicit repair, inventory, toolchain and path guards passed")
+message(STATUS "Mandatory formatting gate, SPDX notices, explicit repair, inventory, toolchain and path guards passed")

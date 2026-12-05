@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 GlifiStore contributors
 // SPDX-License-Identifier: BSD-3-Clause
 
+#include "allocation_failure.hpp"
 #include "glifistore/core/codec.hpp"
 #include "glifistore/database.hpp"
 #include "glifistore/sql/parser.hpp"
@@ -54,6 +55,100 @@ void success(glifistore::Result<void> result) {
     if (!result) {
         throw std::runtime_error(result.error().message);
     }
+}
+
+/// Checks allocation rejection at public boundaries and across private append preparation.
+void checked_allocation_failures() {
+    using namespace glifistore;
+    const std::filesystem::path memory_path{":memory:"};
+    const auto rejected_open = [&] {
+        const test::AllocationFailure exhausted;
+        return Database::open(memory_path);
+    }();
+    require(!rejected_open && rejected_open.error().code == ErrorCode::limit, "open allocation failure");
+
+    auto database = take(Database::open(memory_path, {.max_workers = 1}));
+    take(database.execute("CREATE TABLE allocation_items (id BIGINT PRIMARY KEY, label TEXT)"));
+    const auto rejected_begin = [&] {
+        const test::AllocationFailure exhausted;
+        return database.begin_transaction();
+    }();
+    require(!rejected_begin && rejected_begin.error().code == ErrorCode::limit, "begin allocation failure");
+
+    constexpr std::string_view select = "SELECT id FROM allocation_items";
+    const auto rejected_query = [&] {
+        const test::AllocationFailure exhausted;
+        return database.query(select);
+    }();
+    require(!rejected_query && rejected_query.error().code == ErrorCode::limit, "query allocation failure");
+
+    constexpr std::string_view append =
+        "INSERT INTO allocation_items VALUES (2, 'retained row text exceeds a short string')";
+    // Keep SQL setup outside the fault, and sweep cuts through parse and append allocations.
+    std::size_t rejections = 0;
+    bool admitted = false;
+    for (std::size_t cut = 0; cut != 128; ++cut) {
+        auto transaction = take(database.begin_transaction());
+        take(transaction.execute("INSERT INTO allocation_items VALUES (1, 'earlier')"));
+        auto result = [&] {
+            const test::AllocationFailure exhausted{cut};
+            return transaction.execute(append);
+        }();
+        if (result) {
+            require(result->affected_rows == 1, "successful append count after allocation cuts");
+            admitted = true;
+            break;
+        }
+        require(result.error().code == ErrorCode::limit, "private append allocation failure");
+        const auto visible = take(transaction.query(select));
+        require(visible.rows.size() == 1 && take(visible.rows[0].get<std::int64_t>(0)).get() == 1,
+                "failed append retains exactly the earlier private row");
+        require(take(database.query(select)).rows.empty(), "failed append leaves published state untouched");
+        ++rejections;
+    }
+    require(rejections > 1 && admitted, "allocation sweep crosses a successful append boundary");
+
+    auto transaction = take(database.begin_transaction());
+    take(transaction.execute("INSERT INTO allocation_items VALUES (1, 'earlier')"));
+    const auto rejected_append = [&] {
+        const test::AllocationFailure exhausted;
+        return transaction.execute(append);
+    }();
+    require(!rejected_append && rejected_append.error().code == ErrorCode::limit, "allocation retry setup");
+    take(transaction.execute(append));
+    const auto rejected_publication = [&] {
+        const test::AllocationFailure exhausted;
+        return transaction.commit();
+    }();
+    require(!rejected_publication && rejected_publication.error().code == ErrorCode::limit &&
+                take(database.query(select)).rows.empty(),
+            "allocation failure before publication preserves the committed snapshot");
+    success(transaction.commit());
+    const auto published = take(database.query(select));
+    require(published.rows.size() == 2 && take(published.rows[0].get<std::int64_t>(0)).get() == 1 &&
+                take(published.rows[1].get<std::int64_t>(0)).get() == 2,
+            "successful retry publishes both private rows exactly once");
+
+    take(database.execute("CREATE TABLE other_items (id BIGINT)"));
+    auto later = take(database.begin_transaction());
+    take(later.execute("UPDATE allocation_items SET label = 'rebased' WHERE id = 2"));
+    take(database.execute("INSERT INTO other_items VALUES (7)"));
+    const auto rejected_merge = [&] {
+        const test::AllocationFailure exhausted;
+        return later.commit();
+    }();
+    require(!rejected_merge && rejected_merge.error().code == ErrorCode::limit, "merge allocation failure");
+    constexpr std::string_view label = "SELECT label FROM allocation_items WHERE id = 2";
+    require(take(take(later.query(label)).rows[0].get<std::string>(0)).get() == "rebased",
+            "failed disjoint merge retains the private edit");
+    require(take(take(database.query(label)).rows[0].get<std::string>(0)).get() ==
+                "retained row text exceeds a short string",
+            "failed disjoint merge preserves the published value");
+    success(later.commit());
+    require(take(take(database.query(label)).rows[0].get<std::string>(0)).get() == "rebased" &&
+                take(take(database.query("SELECT id FROM other_items")).rows[0].get<std::int64_t>(0)).get() ==
+                    7,
+            "retry publishes the edit and preserves the disjoint writer");
 }
 
 struct Scratch {
@@ -1124,6 +1219,80 @@ void sql_similar_contract() {
                 take(database.query("SELECT mark FROM patterns WHERE id=1")).rows[0].values[0] ==
                     Value{std::int64_t{0}},
             "full subject validation rejects a private mutation with an invalid suffix");
+}
+
+/// Compare prepared character predicates with the ordinary row-sourced escape path.
+void sql_constant_escape_scan_contract() {
+    using namespace glifistore;
+    auto database = take(Database::open(":memory:"));
+    take(database.execute("CREATE TABLE escaped (id BIGINT PRIMARY KEY, label TEXT, quote TEXT)"));
+    take(database.execute("INSERT INTO escaped VALUES (1, NULL, 'é'), (2, 'a_b', 'é'), (3, 'axb', 'é'), "
+                          "(4, 'a|b', 'é')"));
+    const auto equal_count = [&](std::string_view expression, std::string_view pattern, std::int64_t count) {
+        const auto with = "SELECT COUNT(*) FROM escaped WHERE label " + std::string(expression);
+        const std::array<Value, 2> constants{std::string(pattern), std::string("é")};
+        const auto cached = take(database.query(with + " ? ESCAPE ?", constants));
+        const auto ordinary = take(database.query(with + " ? ESCAPE quote", std::span{constants}.first(1)));
+        require(cached.rows.front().values == std::vector<Value>{count} &&
+                    cached.rows.front().values == ordinary.rows.front().values,
+                "constant and row-sourced escapes select identical rows");
+    };
+    const auto verify_matches = [&] {
+        equal_count("LIKE", "aé_b", 1);
+        equal_count("NOT LIKE", "aé_b", 2);
+        equal_count("SIMILAR TO", "(aé_b|aé|b)", 2);
+        equal_count("NOT SIMILAR TO", "(aé_b|aé|b)", 1);
+        equal_count("LIKE", "a_b", 3);
+    };
+    verify_matches();
+    success(database.consolidate());
+    verify_matches();
+    require(take(database.query("SELECT id FROM escaped WHERE label LIKE 'a!_b' ESCAPE '!'"))
+                    .rows.front()
+                    .values == std::vector<Value>{std::int64_t{2}},
+            "literal escape and new parameter bindings prepare independently");
+    take(database.execute("CREATE TABLE unseen (label TEXT)"));
+    take(database.execute("INSERT INTO unseen VALUES (NULL)"));
+    require(
+        take(database.query("SELECT label FROM unseen WHERE label SIMILAR TO '{' ESCAPE 'xx'"))
+                .rows.empty() &&
+            take(database.query("SELECT label FROM escaped WHERE label LIKE '%!' ESCAPE NULL")).rows.empty(),
+        "a NULL subject or escape suppresses later character validation");
+    take(database.execute("INSERT INTO escaped VALUES (5, ?, 'é')", std::string("\xff")));
+    require(take(database.query("SELECT id FROM escaped WHERE label SIMILAR TO 'aé_b' ESCAPE 'é' "
+                                "FETCH FIRST ROW ONLY"))
+                    .rows.front()
+                    .values == std::vector<Value>{std::int64_t{2}},
+            "a bounded scan skips character validation for unvisited rows");
+    const auto escape_error = database.query("SELECT id FROM escaped WHERE label SIMILAR TO '{' ESCAPE 'xx'");
+    const auto pattern_error = database.query("SELECT id FROM escaped WHERE label LIKE 'aé' ESCAPE 'é'");
+    const auto subject_error = database.query("SELECT id FROM escaped WHERE label LIKE 'aé_b' ESCAPE 'é'");
+    require(!escape_error &&
+                escape_error.error().message == "SIMILAR TO ESCAPE requires exactly one character" &&
+                !pattern_error &&
+                pattern_error.error().message == "LIKE pattern ends with its escape character" &&
+                !subject_error && subject_error.error().message == "LIKE requires valid UTF-8",
+            "lazy preparation preserves the escape, pattern and later subject diagnostics");
+
+    take(database.execute("CREATE TABLE escape_work (label TEXT, quote TEXT)"));
+    take(database.execute("INSERT INTO escape_work VALUES (?, 'é'), (?, 'é')", std::string(75'754, 'a'),
+                          std::string(75'755, 'a')));
+    std::string pattern = "(a";
+    for (std::size_t position = 1; position < 64; ++position) {
+        pattern += "|b";
+    }
+    pattern += ")*";
+    const std::array<Value, 1> parameters{std::move(pattern)};
+    // Each row charges 200 preparation and leaf visits and 66 units per subject byte.
+    // The aggregate, unary and binary nodes, and literal fill the remaining six units.
+    for (const auto* quote : {"'é'", "quote"}) {
+        const auto where = std::string(" FROM escape_work WHERE label SIMILAR TO ? ESCAPE ") + quote;
+        const auto complete = take(database.query("SELECT +COUNT(*) + 0" + where, parameters));
+        const auto exhausted = database.query("SELECT +COUNT(*) + 0, 0" + where, parameters);
+        require(complete.rows.front().values == std::vector<Value>{std::int64_t{2}} && !exhausted &&
+                    exhausted.error().code == ErrorCode::limit,
+                "preparation replay and the ordinary path agree at the exact work boundary");
+    }
 }
 
 /// Checks a bounded DISTINCT prefix stops after its first representative.
@@ -4405,6 +4574,7 @@ void typed_query_and_rollback(const Scratch& scratch) {
 int main() {
     try {
         Scratch scratch;
+        checked_allocation_failures();
         relational_and_transactions();
         persistence(scratch);
         native_bigint_delta(scratch);
@@ -4423,6 +4593,7 @@ int main() {
         sql_case_contract();
         sql_character_like_contract();
         sql_similar_contract();
+        sql_constant_escape_scan_contract();
         select_distinct_quantifier();
         select_relation_scope(scratch);
         select_result_windows();

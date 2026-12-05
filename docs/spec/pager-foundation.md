@@ -76,8 +76,10 @@ synchronized. There is no atomic multi-page transaction and no crash-safe page
 update guarantee. A write or sync error may be indeterminate and poisons the
 open pager, even when allocating the diagnostic fails. In that case the
 `indeterminate` error can carry an empty message. A corrupt page or read I/O
-failure also poisons the pager. Reopen is required for further operations and
-may itself reject damaged data. Deallocation leaves the file extent unchanged.
+failure also poisons the pager. If allocating its first read diagnostic fails,
+the read reports `indeterminate` with an empty message. Reopen is required for
+further operations and may itself reject damaged data. Deallocation leaves the
+file extent unchanged.
 
 ## Buffer ownership and synchronization
 

@@ -344,7 +344,8 @@ class Database {
     }
 
     /// @brief Consolidates eligible row deltas into column storage and commits the result.
-    /// @return Success or a consolidation or commit error. Existing transactions
+    /// @return Success or a consolidation or commit error. Allocation failure while
+    /// preparing column segments returns ErrorCode::limit. Existing transactions
     /// retain their pinned snapshots.
     [[nodiscard]] Result<void> consolidate() const;
 

@@ -136,7 +136,7 @@ append work, rollback, peak RSS and the catalog decoding phase of reopen.
 The follow-up isolates immediate rollback, repeated and unique DISTINCT
 tuples, and native decoding of consolidated BIGINT columns. It records
 the whole-process peaks separately from the query and codec intervals.
-[INSERT, DISTINCT and consolidated decoder evidence](../../engineering/evidence/native-insert-distinct-base-decode-local-2026-12-05/README.md)
+[INSERT, DISTINCT and consolidated decoder evidence](https://github.com/gipidevdor/GlifiStore/blob/e24157ee1dc2bc0248ad159ab8b5bab23587cb5e/engineering/evidence/native-insert-distinct-base-decode-local-2026-12-05/README.md)
 
 The December 5 native run covered 1,000 to 100,000 rows in the stock
 comparison. It included fixed-width and expanding TEXT updates, batched

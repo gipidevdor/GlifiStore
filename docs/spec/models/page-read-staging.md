@@ -27,13 +27,17 @@ page data unless the caller can satisfy the pool's ordinary mutation discipline.
 | `ReadingHeader` | Header is valid. Reserve a page for the owned result or use the caller span. | `ReadingPayload`; owned allocation failure is `limit` in `Ready`. |
 | `ReadingPayload` | Transfer the record payload into the destination and validate its checksum. | `Ready`, success with exactly one checked page. |
 | `ReadingPayload` | Native read or checksum validation fails. | `Poisoned`, first `io` or `corruption` error. Borrowed bytes may contain an incomplete or unverified transfer and may be used only after replacement or a successful read. An owned result is not returned. |
+| `Admitting` or owned preparation | Argument diagnostic or private payload cannot allocate. | `Ready`, `limit` with an empty message. No payload transfer has begun. |
+| `ReadingHeader` or `ReadingPayload` | The native transfer or record validation cannot construct its failure diagnostic. | `Poisoned`, `indeterminate` with an empty message. The same destination rules apply as for the ordinary failure at this stage. |
 
 **READ-01:** both modes use the same header, record identity, extent and checksum
 validation. Successful borrowed reads allocate no page payload. The result reflects
 the existing externally serialized file state at the read boundary.
-The usual allocation-failure translation applies when constructing a diagnostic.
-The borrowed API returns `indeterminate` if that failure occurs after poison was
-set. The owned API retains its existing `limit` translation, and poison stays set.
+A native transfer allocates only when constructing a failure diagnostic.
+Record validation sets poison before constructing its diagnostic. In either
+mode, the allocation-free result preserves poison even if the native transfer
+throws before it can return an error. The two guards add constant work and
+auxiliary space, with no additional transfer or buffer.
 
 ## Buffer-pool miss [I]
 
@@ -72,5 +76,7 @@ dirty writeback only after `read_into` succeeds. Witnesses in
 the supported geometries, preservation on rejected borrowed admission, failed
 miss preservation of a dirty victim, healthy retry after a non-I/O rejection,
 poisoning on corrupted requested pages, and exact results across repeated
-eviction/reopen. The checks do not establish general allocation-failure coverage
-or physical durability.
+eviction/reopen. Both read modes exercise sustained diagnostic allocation
+failure after partial header and payload transfers. The healthy owned-buffer
+failure is a control for the difference between rejection and poison. The
+checks do not establish general allocation-failure coverage or physical durability.

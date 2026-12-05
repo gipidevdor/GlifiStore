@@ -15,6 +15,7 @@
 #include <cstdint>
 #include <cstring>
 #include <limits>
+#include <new>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -1429,16 +1430,17 @@ class Parser {
 } // namespace
 
 /// Keep borrowed tokens live through AST construction and return the first diagnostic.
-[[nodiscard]] Result<Statement> parse(std::string_view input) {
+[[nodiscard]] Result<Statement> parse(std::string_view input) try {
     auto tokens = tokenize(input);
     if (!tokens) {
-        return std::unexpected(tokens.error());
+        return std::unexpected(std::move(tokens.error()));
     }
-    try {
-        return Parser(*tokens).run();
-    } catch (const ParseFailure& failure) {
-        return std::unexpected(failure.error);
-    }
+    return Parser(*tokens).run();
+} catch (ParseFailure& failure) {
+
+    return std::unexpected(std::move(failure.error));
+} catch (const std::bad_alloc&) {
+    return std::unexpected(Error{ErrorCode::limit, {}});
 }
 
 } // namespace glifistore::sql

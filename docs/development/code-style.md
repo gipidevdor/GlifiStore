@@ -39,6 +39,10 @@ selection is an error. CI supplies and checks the pinned tool in every native
 verification profile. Installed-package consumers do not inherit this repository
 tool requirement.
 
+Every owned native source must start with the two SPDX line comments specified
+in `AGENTS.md`. Both formatting modes check their presence, order and syntax
+before invoking clang-format. Add or correct a rejected notice explicitly.
+
 Do not add `.clang-format-ignore` exemptions. The gate rejects ignore entries in
 owned source trees, the checkout root or its parent directories because the tool
 can otherwise silently skip a file. Parent configuration is reported, never removed

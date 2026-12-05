@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 GlifiStore contributors
 // SPDX-License-Identifier: BSD-3-Clause
 
+#include "allocation_failure.hpp"
 #include "glifistore/sql/generated_grammar.hpp"
 #include "glifistore/sql/lexer.hpp"
 #include "glifistore/sql/parser.hpp"
@@ -44,6 +45,53 @@ void rejects(std::string_view text, glifistore::ErrorCode code = glifistore::Err
     const auto result = glifistore::sql::parse(text);
     require(!result, "invalid SQL was accepted");
     require(result.error().code == code, "incorrect parser error code");
+}
+
+/// Walk token and syntax allocations through their public checked return paths.
+void test_frontend_allocation_failures() {
+    using glifistore::ErrorCode;
+    const auto first_complete_cut = [](const auto& invoke, const auto& complete) {
+        for (std::size_t cut = 0; cut != 64; ++cut) {
+            const auto result = [&] {
+                const glifistore::test::AllocationFailure exhausted{cut};
+                return invoke();
+            }();
+            if (complete(result)) {
+                return cut;
+            }
+            require(!result && result.error().code == ErrorCode::limit && result.error().message.empty(),
+                    "frontend allocation failure returns an empty checked diagnostic");
+        }
+        throw std::runtime_error("frontend allocation sweep did not complete");
+    };
+    constexpr std::string_view input = "SELECT id + 2, 'retained text exceeds the short string size' FROM t";
+    const auto token_cut = first_complete_cut([&] { return glifistore::sql::tokenize(input); },
+                                              [](const auto& result) { return result.has_value(); });
+    const auto syntax_cut = first_complete_cut([&] { return glifistore::sql::parse(input); },
+                                               [](const auto& result) { return result.has_value(); });
+    require(token_cut > 0 && syntax_cut > token_cut, "the cut sweep reaches both token and syntax storage");
+
+    constexpr std::string_view unterminated = "  /* unterminated";
+    const auto lexical_error = [](const auto& result) {
+        return !result && result.error().code == ErrorCode::syntax && result.error().offset == 2 &&
+               result.error().message == "unterminated SQL comment";
+    };
+    const auto lexical_cut =
+        first_complete_cut([&] { return glifistore::sql::tokenize(unterminated); }, lexical_error);
+    require(first_complete_cut([&] { return glifistore::sql::parse(unterminated); }, lexical_error) ==
+                lexical_cut,
+            "forwarding a completed lexical diagnostic requires no extra allocation");
+
+    constexpr std::string_view suffix = "SELECT id FROM t; SELECT id FROM t";
+    const auto rejected_syntax = first_complete_cut(
+        [&] { return glifistore::sql::parse(suffix); },
+        [](const auto& result) {
+            return !result && result.error().code == ErrorCode::syntax && result.error().offset == 18 &&
+                   result.error().message == "only one SQL statement is accepted; unexpected trailing token";
+        });
+    require(rejected_syntax > 0, "syntax diagnostics survive allocation cuts");
+    require(std::get<glifistore::sql::Select>(parse(input)).projections.size() == 2,
+            "public parsing succeeds after previous allocation failures");
 }
 
 /// Checks that explicit NOT NULL agrees with PRIMARY KEY in either order.
@@ -1367,6 +1415,7 @@ void test_named_zone_expression() {
 /// Runs parser acceptance, AST shape and malformed statement cases.
 int main() {
     try {
+        test_frontend_allocation_failures();
         test_schema();
         test_scalar_types();
         test_temporal_modifiers();

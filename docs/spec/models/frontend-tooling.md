@@ -46,6 +46,7 @@ Authority: [`tokenize`](../../../src/lexer/lexer.cpp) and the
 | `scan -> emit -> scan` | Emit one supported symbol or supported two-byte comparison symbol; another byte rejects. |
 | `scan -> rejected` | The loop-entry token cap is reached, or a lexical error occurs; retain its offset. |
 | `scan -> accepted` | Cursor reaches input end; append exactly one empty end token at `input.size()`. |
+| Active state with allocation failure -> rejected | Drop the private token vector and return `limit` with an empty diagnostic and no byte position. This transition covers both token storage and creation of a lexical diagnostic. |
 
 **FE-LEX-1.** On successful return, non-end token slices are ordered,
 non-overlapping borrowed subviews of the same input; the final end token has an
@@ -85,6 +86,7 @@ Authority: [`Parser`/`parse`](../../../src/parser/parser.cpp),
 | `infix -> prefix/infix` | Current operator binding power meets the minimum; recursively parse its right operand at `power + 1`. `IS [NOT] NULL` constructs its dedicated binary form. |
 | `statement_body -> finish -> accepted` | Optionally consume one semicolon, then require the end token; return the owning statement variant. |
 | `dispatch/statement_body/prefix/infix/finish -> rejected` | A `ParseFailure` is raised and caught by `parse`; return its code/message/current-token offset. |
+| Active state with allocation failure -> rejected | Drop the private syntax tree and tokens. Return `limit` with an empty diagnostic and no byte position. |
 
 **FE-PARSE-1.** Normal success consumes one statement only. The implemented
 precedence is `OR < AND < comparisons/IS < +/- < */`; unary arithmetic uses a
@@ -146,11 +148,16 @@ and rejects an empty quoted identifier in the same state. Tests compare these
 paths against a reference expansion over dense and sparse escapes. Native
 measurement covers escaping and the unchanged no-escape cases.
 
-`ParseFailure` is an internal control mechanism. `parse` catches that type;
-`bad_alloc` and unrelated exceptions are not caught by this boundary. Evidence:
-[SQL](../../../tests/sql_tests.cpp), [catalog](../../../tests/catalog_tests.cpp),
-[property](../../../tests/property_tests.cpp) and
-[frontend fuzz](../../../fuzzing/sql_frontend.cpp) cases.
+`ParseFailure` is an internal control mechanism. Move a completed lexical or
+parser diagnostic into the rejection result to preserve its code, text and
+offset without allocating again. An allocation failure while preparing that
+diagnostic instead takes the `limit` transition. Both frontend entry points
+transfer failures without allocating and keep only their existing private
+state until return. The allocation handlers use constant auxiliary space and
+add no traversal, retry or I/O. Verify successive cuts through token and AST
+allocation, diagnostic preparation and transfer, followed by successful calls.
+[SQL](../../../tests/sql_tests.cpp) · [catalog](../../../tests/catalog_tests.cpp) ·
+[property](../../../tests/property_tests.cpp) · [frontend fuzz](../../../fuzzing/sql_frontend.cpp)
 
 ### SELECT result window contract [I]
 
@@ -338,7 +345,7 @@ or performs file I/O.
 `D` includes the borrowed source catalog or byte span, private output/candidate,
 reader cursor, table/column/row counts, cumulative cell count and per-table key set.
 `Modes={encode,decode}`; events are invocation, field/value processing and return.
-`Out` is an owning checked result or an escaping uncovered allocation exception.
+`Out` is an owning checked result, with allocation failure reported as `limit`.
 Source inputs must remain alive and unmodified during the call.
 
 | Mode and transition | Guard, action and outcome |
@@ -349,7 +356,7 @@ Source inputs must remain alive and unmodified during the call.
 | Decode `admit -> header` | Reject payload above 64 MiB, truncation or wrong magic with `corruption`; read generation and bounded table count using explicit little-endian fields. |
 | Decode `schema -> base -> delta` | Check field availability before consumption, nonempty names, schema/flags/tags and the same row/cell/value/key predicates. Decode strings and rows into owned storage; create an immutable base owner only for a nonzero base-row count. |
 | Decode `finish -> accepted` | Require unique table names and no trailing bytes; return the privately constructed owning catalog. Rejected payloads return `corruption` and expose no partial candidate; borrowed input bytes are unchanged. |
-| Exceptional exit | Only `CodecFailure` is translated by these entry points. Standard allocation/container failures are not universally converted to an expected error; no partial result is returned on such an exception. |
+| Exceptional exit | Transfer a `CodecFailure` diagnostic into the result. Translate `std::bad_alloc` at the operation boundary without constructing a message. The private output or candidate is discarded and no partial result is returned. |
 
 **FE-CODEC-1.** Cursor advancement follows a remaining-byte check. Output growth
 uses the 64 MiB admission bound; cell accounting checks division bounds before

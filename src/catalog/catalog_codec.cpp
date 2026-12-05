@@ -936,8 +936,8 @@ template <bool Emit, bool PrepareMemory = false, bool Direct = false>
             }
         }
         return {};
-    } catch (const CodecFailure& failure) {
-        return std::unexpected(failure.error);
+    } catch (CodecFailure& failure) {
+        return std::unexpected(std::move(failure.error));
     }
 }
 
@@ -978,13 +978,16 @@ encode_catalog_bytes(const CatalogState& state, std::optional<std::size_t> capac
 
 /// Encodes a catalog with its canonical growing-buffer writer.
 [[nodiscard]] Result<std::vector<std::byte>> encode_catalog(const CatalogState& state,
-                                                            std::optional<std::size_t> capacity_hint) {
+                                                            std::optional<std::size_t> capacity_hint) try {
     return encode_catalog_bytes(state, capacity_hint);
+} catch (const std::bad_alloc&) {
+
+    return std::unexpected(Error{ErrorCode::limit, {}});
 }
 
 /// Refresh file offsets and ordered-key witnesses only after encoding succeeds.
 [[nodiscard]] Result<std::vector<std::byte>>
-encode_indexed_catalog(CatalogState& state, std::optional<std::size_t> capacity_hint) {
+encode_indexed_catalog(CatalogState& state, std::optional<std::size_t> capacity_hint) try {
     std::array<EncodedTableWitness, kMaxTables> witnesses{};
     auto payload = encode_indexed_bytes(state, capacity_hint, witnesses);
     if (payload) {
@@ -1000,15 +1003,21 @@ encode_indexed_catalog(CatalogState& state, std::optional<std::size_t> capacity_
         }
     }
     return payload;
+} catch (const std::bad_alloc&) {
+
+    return std::unexpected(Error{ErrorCode::limit, {}});
 }
 
 /// Checks catalog shape and counts bytes without producing a payload.
-[[nodiscard]] Result<std::size_t> validate_catalog(const CatalogState& state) {
+[[nodiscard]] Result<std::size_t> validate_catalog(const CatalogState& state) try {
     Writer<false> writer;
     if (auto validated = traverse_catalog(state, writer); !validated) {
         return std::unexpected(std::move(validated.error()));
     }
     return writer.size();
+} catch (const std::bad_alloc&) {
+
+    return std::unexpected(Error{ErrorCode::limit, {}});
 }
 
 /// Checks a private catalog and installs the changed table's key witness.
@@ -1029,7 +1038,7 @@ encode_indexed_catalog(CatalogState& state, std::optional<std::size_t> capacity_
     return writer.size();
 } catch (const std::bad_alloc&) {
 
-    return std::unexpected(Error{ErrorCode::limit, "insufficient memory to validate memory catalog"});
+    return std::unexpected(Error{ErrorCode::limit, {}});
 }
 
 /// Counts only appended rows starting from the previous validated extent.
@@ -1045,67 +1054,67 @@ encode_indexed_catalog(CatalogState& state, std::optional<std::size_t> capacity_
             }
         }
         return writer.size();
-    } catch (const CodecFailure& failure) {
-        return std::unexpected(failure.error);
+    } catch (CodecFailure& failure) {
+        return std::unexpected(std::move(failure.error));
+    } catch (const std::bad_alloc&) {
+        return std::unexpected(Error{ErrorCode::limit, {}});
     }
 }
 
 /// Validates one row and encodes its bounded record image.
 [[nodiscard]] Result<std::vector<std::byte>>
-encode_row_record(std::span<const Value> values, std::span<const Column> columns, std::size_t max_bytes) {
+encode_row_record(std::span<const Value> values, std::span<const Column> columns, std::size_t max_bytes) try {
     if (!valid_row_record_schema(columns) || values.size() != columns.size() ||
         max_bytes > kMaxEncodedRowRecordBytes) {
         return std::unexpected(Error{ErrorCode::invalid_argument, "invalid row-record schema or extent"});
     }
-    try {
-        Writer<false> counted;
-        for (std::size_t index = 0; index < values.size(); ++index) {
-            check_value(values[index], columns[index]);
-            counted.value(values[index]);
-            if (counted.size() > max_bytes) {
-                return std::unexpected(Error{ErrorCode::limit, "row record exceeds its byte allowance"});
-            }
+    Writer<false> counted;
+    for (std::size_t index = 0; index < values.size(); ++index) {
+        check_value(values[index], columns[index]);
+        counted.value(values[index]);
+        if (counted.size() > max_bytes) {
+            return std::unexpected(Error{ErrorCode::limit, "row record exceeds its byte allowance"});
         }
-        Writer<true> writer;
-        writer.reserve(counted.size());
-        for (const auto& value : values) {
-            writer.value(value);
-        }
-        return writer.take();
-    } catch (CodecFailure& failure) {
-        return std::unexpected(std::move(failure.error));
-    } catch (const std::bad_alloc&) {
-        return std::unexpected(Error{ErrorCode::limit, "cannot allocate row record"});
     }
+    Writer<true> writer;
+    writer.reserve(counted.size());
+    for (const auto& value : values) {
+        writer.value(value);
+    }
+    return writer.take();
+} catch (CodecFailure& failure) {
+
+    return std::unexpected(std::move(failure.error));
+} catch (const std::bad_alloc&) {
+    return std::unexpected(Error{ErrorCode::limit, {}});
 }
 
 /// Decodes all row cells and rejects a trailing record suffix.
 [[nodiscard]] Result<Row> decode_row_record(std::span<const std::byte> encoded,
-                                            std::span<const Column> columns) {
+                                            std::span<const Column> columns) try {
     if (!valid_row_record_schema(columns)) {
         return std::unexpected(Error{ErrorCode::invalid_argument, "invalid row-record schema"});
     }
     if (encoded.size() < minimum_row_bytes(columns) || encoded.size() > kMaxEncodedRowRecordBytes) {
         return std::unexpected(Error{ErrorCode::corruption, "invalid encoded row-record extent"});
     }
-    try {
-        Reader reader(encoded);
-        Row row;
-        row.values.reserve(columns.size());
-        for (const auto& column : columns) {
-            auto value = reader.value();
-            check_value(value, column);
-            row.values.push_back(std::move(value));
-        }
-        if (reader.remaining() != 0) {
-            return std::unexpected(Error{ErrorCode::corruption, "trailing row-record bytes"});
-        }
-        return row;
-    } catch (CodecFailure& failure) {
-        return std::unexpected(std::move(failure.error));
-    } catch (const std::bad_alloc&) {
-        return std::unexpected(Error{ErrorCode::limit, "cannot allocate decoded row"});
+    Reader reader(encoded);
+    Row row;
+    row.values.reserve(columns.size());
+    for (const auto& column : columns) {
+        auto value = reader.value();
+        check_value(value, column);
+        row.values.push_back(std::move(value));
     }
+    if (reader.remaining() != 0) {
+        return std::unexpected(Error{ErrorCode::corruption, "trailing row-record bytes"});
+    }
+    return row;
+} catch (CodecFailure& failure) {
+
+    return std::unexpected(std::move(failure.error));
+} catch (const std::bad_alloc&) {
+    return std::unexpected(Error{ErrorCode::limit, {}});
 }
 
 /// Decode owned schema and rows, rejecting duplicate table names and trailing bytes.
@@ -1168,8 +1177,10 @@ encode_row_record(std::span<const Value> values, std::span<const Column> columns
             fail("trailing catalog payload bytes");
         }
         return state;
-    } catch (const CodecFailure& failure) {
-        return std::unexpected(failure.error);
+    } catch (CodecFailure& failure) {
+        return std::unexpected(std::move(failure.error));
+    } catch (const std::bad_alloc&) {
+        return std::unexpected(Error{ErrorCode::limit, {}});
     }
 }
 

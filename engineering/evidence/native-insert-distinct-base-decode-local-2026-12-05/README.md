@@ -1,5 +1,9 @@
 # Borrowed INSERT and DISTINCT with typed column decoding
 
+Historical campaign. The final measurements are stored at the immutable Git
+revision linked below. The reproduction sources and correctness records
+remain in this checkout.
+
 GFS-EVID-NATIVE-INSERT-DISTINCT-BASE-DECODE-20261205 compares the
 published revision `e01957ee387378040ed561adf8fd346290f8fde8` with the
 working source on Apple M4 arm64, macOS 27.2.1, SDK 27.2 and Apple Clang 21.
@@ -25,8 +29,8 @@ existing checked decoder at the original cursor.
 
 The 100,000-row keyed decoder improved 2.33×. The nullable control had a
 4.6% higher median. These observations measure catalog decode only.
-[Samples](base-decode/base-column-results.jsonl) ·
-[Summary](base-decode/base-column-summary.csv) ·
+[Samples](https://github.com/gipidevdor/GlifiStore/blob/e24157ee1dc2bc0248ad159ab8b5bab23587cb5e/engineering/evidence/native-insert-distinct-base-decode-local-2026-12-05/base-decode/base-column-results.jsonl) ·
+[Summary](https://github.com/gipidevdor/GlifiStore/blob/e24157ee1dc2bc0248ad159ab8b5bab23587cb5e/engineering/evidence/native-insert-distinct-base-decode-local-2026-12-05/base-decode/base-column-summary.csv) ·
 [Reproduction](base-decode/reproduce-base-column.sh)
 
 ## INSERT preparation and immediate rollback
@@ -49,7 +53,7 @@ reduced it by 80 KiB. The positional BIGINT path keeps a checked view of
 the caller's values until installation, with constant auxiliary space for
 staging the arguments. These measurements show a memory gain and higher
 staging medians in the single-row, large-batch and mixed controls.
-[Samples](append/append.jsonl) · [Medians by phase](append/append.csv)
+[Samples](https://github.com/gipidevdor/GlifiStore/blob/e24157ee1dc2bc0248ad159ab8b5bab23587cb5e/engineering/evidence/native-insert-distinct-base-decode-local-2026-12-05/append/append.jsonl) · [Medians by phase](https://github.com/gipidevdor/GlifiStore/blob/e24157ee1dc2bc0248ad159ab8b5bab23587cb5e/engineering/evidence/native-insert-distinct-base-decode-local-2026-12-05/append/append.csv)
 
 To reproduce, compile the [probe](append/append-probe.cpp) with
 `xcrun clang++ -O3 -std=c++23`, the project include directory and native
@@ -74,8 +78,8 @@ variant order and compare exact result labels, rows and value bytes.
 
 Whole-process peak for the repeated 100,000-row fixture increased by 32 KiB.
 That measure includes seeding, output ownership and verification. The
-result-copy reduction is tied to duplicate tuples. [Samples](distinct/raw.jsonl) ·
-[Medians](distinct/summary.csv) · [Method](distinct/distinct-method.md) ·
+result-copy reduction is tied to duplicate tuples. [Samples](https://github.com/gipidevdor/GlifiStore/blob/e24157ee1dc2bc0248ad159ab8b5bab23587cb5e/engineering/evidence/native-insert-distinct-base-decode-local-2026-12-05/distinct/raw.jsonl) ·
+[Medians](https://github.com/gipidevdor/GlifiStore/blob/e24157ee1dc2bc0248ad159ab8b5bab23587cb5e/engineering/evidence/native-insert-distinct-base-decode-local-2026-12-05/distinct/summary.csv) · [Method](distinct/distinct-method.md) ·
 [Measured binaries](distinct/binaries.sha256)
 
 ## Correctness and source identity

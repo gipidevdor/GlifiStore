@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 GlifiStore contributors
 // SPDX-License-Identifier: BSD-3-Clause
 
+#include "allocation_failure.hpp"
 #include "glifistore/core/codec.hpp"
 #include "glifistore/storage/buffer_pool.hpp"
 #include "glifistore/storage/page_file.hpp"
@@ -517,6 +518,62 @@ void corrupt_header_preserves_borrowed_buffer(const Scratch& scratch) {
             "invalid header and poisoned rejection leave caller bytes untouched");
 }
 
+/// Confirms transfer failure poisons either read mode when its diagnostic cannot allocate.
+void truncated_page_diagnostic_failure(const Scratch& scratch) {
+    using glifistore::test::AllocationFailure;
+
+    constexpr std::uint32_t page_bytes = 4096;
+    constexpr std::size_t record_start = 32768;
+    constexpr std::size_t header_bytes = 32;
+    constexpr std::size_t prefix_bytes = 13;
+    constexpr auto marker = std::byte{0x42};
+
+    const auto reported_poison = [](const auto& result) {
+        return !result && result.error().code == ErrorCode::indeterminate && result.error().message.empty();
+    };
+    for (const bool owned : {false, true}) {
+        for (const bool in_header : {false, true}) {
+            const auto path = scratch.path(std::string("pager-failed-") + (owned ? "owned-" : "borrowed-") +
+                                           (in_header ? "header" : "payload"));
+            auto file = take(PageFile::open(path, page_bytes, 1));
+            const auto id = take(file->allocate());
+            std::filesystem::resize_file(path, record_start + (in_header ? 0 : header_bytes) + prefix_bytes);
+            std::array<std::byte, page_bytes> destination;
+            destination.fill(marker);
+            const bool poisoned = [&] {
+                const AllocationFailure exhausted{owned && !in_header ? std::size_t{1} : std::size_t{0}};
+                const auto first = owned ? reported_poison(file->read(id))
+                                         : reported_poison(file->read_into(id, destination));
+                const auto next = file->read_into(0, destination);
+                return first && reported_poison(next);
+            }();
+            require(poisoned, "a partial record read poisons both modes despite diagnostic exhaustion");
+            const auto copied = !owned && !in_header ? prefix_bytes : 0;
+            const auto output = std::span{destination};
+            require(
+                std::ranges::all_of(output.first(copied), [](auto byte) { return byte == std::byte{}; }) &&
+                    std::ranges::all_of(output.subspan(copied), [](auto byte) { return byte == marker; }),
+                "only the borrowed payload transfer can expose its partial prefix");
+            file.reset();
+            const auto reopened = PageFile::open(path, page_bytes, 1);
+            require(!reopened && reopened.error().code == ErrorCode::corruption,
+                    "reopen still checks the allocated record extent");
+        }
+    }
+
+    const auto healthy_path = scratch.path("pager-read-payload-exhaustion");
+    const auto healthy = take(PageFile::open(healthy_path, page_bytes, 1));
+    const auto healthy_id = take(healthy->allocate());
+    const auto rejected = [&] {
+        const AllocationFailure exhausted;
+        return healthy->read(healthy_id);
+    }();
+    require(!rejected && rejected.error().code == ErrorCode::limit && rejected.error().message.empty(),
+            "a private payload allocation failure reports limit");
+    require(take(healthy->read(healthy_id)) == std::vector<std::byte>(page_bytes),
+            "a private allocation failure leaves the pager healthy");
+}
+
 /// Checks corrupt page poisons the pager.
 void corrupt_page_and_metadata_fail_closed(const Scratch& scratch) {
     const auto path = scratch.path("corrupt-page");
@@ -812,6 +869,7 @@ int main() {
         rejected_miss_preserves_dirty_victim(scratch);
         corrupt_staged_read_preserves_disk_victim(scratch);
         corrupt_header_preserves_borrowed_buffer(scratch);
+        truncated_page_diagnostic_failure(scratch);
         corrupt_page_and_metadata_fail_closed(scratch);
         index_leaf_golden_and_corruption();
         index_leaf_ordered_mutations();

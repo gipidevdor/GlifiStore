@@ -52,6 +52,8 @@ engineering/evidence/native-append-ranges-reopen-local-2026-12-05/append/append.
 engineering/evidence/native-append-ranges-reopen-local-2026-12-05/reopen/summary.csv -text whitespace=blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol
 engineering/evidence/native-insert-distinct-base-decode-local-2026-12-05/**/*.patch -whitespace
 engineering/evidence/native-sql-predicates-local-2026-12-05/**/*.patch -whitespace
+engineering/evidence/native-constant-escape-local-2026-12-05/source.patch -whitespace
+engineering/evidence/native-correctness-iteration-local-2026-12-05/source.patch -whitespace
 engineering/evidence/native-robustness-review-local-2026-12-05/fuzz-*.log whitespace=-blank-at-eol
 engineering/evidence/native-robustness-review-local-2026-12-05/inventory.tsv whitespace=-blank-at-eol
 

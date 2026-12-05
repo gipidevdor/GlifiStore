@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 GlifiStore contributors
 // SPDX-License-Identifier: BSD-3-Clause
 
+#include "allocation_failure.hpp"
 #include "core/state.hpp"
 #include "glifistore/core/codec.hpp"
 #include "glifistore/database.hpp"
@@ -492,9 +493,9 @@ Scenario raw_scenario(const Scratch& scratch, std::string name, bool empty) {
 }
 
 /// Checks two SQL statements form one persisted commit.
-Scenario database_scenario(const Scratch& scratch) {
+Scenario database_scenario(const Scratch& scratch, std::string name = "database") {
     Scenario scenario;
-    scenario.name = "database";
+    scenario.name = std::move(name);
     scenario.seed = scratch.path(scenario.name);
     scenario.database = true;
     {
@@ -518,6 +519,76 @@ Scenario database_scenario(const Scratch& scratch) {
     verify_scenario(path, scenario, Expected::next);
     std::cout << "database successful commit boundary events=" << scenario.trace.count << '\n';
     return scenario;
+}
+
+/// Checks storage and SQL outcomes under sustained exhaustion at a synchronized WAL boundary.
+void snapshot_commit_diagnostic_failure(const Scratch& scratch) {
+    using glifistore::test::AllocationFailure;
+
+    std::optional<AllocationFailure> exhausted;
+    fault::Observer observer{&exhausted, [](void* context, const fault::Event& event) noexcept {
+                                 if (event.operation == fault::Operation::sync &&
+                                     event.boundary == fault::Boundary::after &&
+                                     event.path.native().ends_with(".wal")) {
+                                     static_cast<std::optional<AllocationFailure>*>(context)->emplace();
+                                     return fault::Decision{fault::Effect::fail_diagnostic_allocation};
+                                 }
+                                 return fault::Decision{};
+                             }};
+    const auto empty_indeterminate = [](const auto& result) {
+        return !result && result.error().code == ErrorCode::indeterminate && result.error().message.empty();
+    };
+
+    current_case = "snapshot allocation failure before WAL arm and after WAL sync";
+    const auto raw = raw_scenario(scratch, "snapshot-diagnostic-fixture", false);
+    {
+        auto file = take(SnapshotFile::open(raw.seed));
+        auto next = raw.next;
+        const auto rejected = [&] {
+            const AllocationFailure failure;
+            return file->commit(next.payload, next.generation);
+        }();
+        require(!rejected && rejected.error().code == ErrorCode::limit && rejected.error().message.empty() &&
+                    same(take(file->read()), raw.old) && std::filesystem::file_size(wal_path(raw.seed)) == 0,
+                "failed borrowed preparation preserves the healthy owner and empty WAL");
+        const auto blocked = [&] {
+            const fault::ObserverScope scope(observer);
+            const auto outcome = file->commit_owned(std::move(next));
+            const auto snapshot = file->read();
+            const auto layout = file->layout();
+            const auto retry = file->commit_owned(std::move(next));
+            return empty_indeterminate(outcome) && empty_indeterminate(snapshot) &&
+                   empty_indeterminate(layout) && empty_indeterminate(retry);
+        }();
+        const bool fired = exhausted.has_value();
+        exhausted.reset();
+        require(fired && blocked && same(next, raw.next),
+                "the armed commit and later guards report indeterminate without consuming the owned input");
+    }
+    verify_scenario(raw.seed, raw, Expected::next);
+
+    current_case = "SQL commit diagnostic allocation failure after WAL sync";
+    const auto sql = database_scenario(scratch, "database-diagnostic-fixture");
+    {
+        auto database = take(glifistore::Database::open(sql.seed));
+        auto reader = take(database.begin_transaction());
+        auto transaction = prepare_database_commit(database);
+        const auto blocked = [&] {
+            const fault::ObserverScope scope(observer);
+            const auto outcome = transaction.commit();
+            const auto selected = database.query("SELECT id FROM entries");
+            const auto started = database.begin_transaction();
+            const auto reader_commit = reader.commit();
+            return empty_indeterminate(outcome) && empty_indeterminate(selected) &&
+                   empty_indeterminate(started) && empty_indeterminate(reader_commit);
+        }();
+        const bool fired = exhausted.has_value();
+        exhausted.reset();
+        const auto terminal = transaction.query("SELECT id FROM entries");
+        require(fired && blocked && !terminal && terminal.error().code == ErrorCode::closed,
+                "the indeterminate storage result invalidates the database and ends the writer");
+    }
+    verify_scenario(sql.seed, sql, Expected::next);
 }
 
 /// Checks that point commit shares main synchronization with the first target root.
@@ -2067,6 +2138,7 @@ void run_fault_witnesses(const std::filesystem::path& executable, const Scratch&
     pager_namespace_retry(scratch);
     pager_allocation_publication_cuts(scratch);
     pager_mutation_diagnostic_failure(scratch);
+    snapshot_commit_diagnostic_failure(scratch);
     degraded_root_cuts(scratch);
     raw_write_budgets(scratch);
     same_extent_page_images_faults(executable, scratch);

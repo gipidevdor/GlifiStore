@@ -6,6 +6,7 @@
 #include "lexer/tokenize.hpp"
 
 #include <cctype>
+#include <new>
 #include <string>
 
 namespace glifistore::sql {
@@ -57,7 +58,7 @@ std::size_t symbol_bytes(std::string_view input, std::size_t cursor) noexcept {
 
 /// Advance one bounded cursor and retain borrowed spans with original byte offsets.
 template <bool kAccelerateQuotes>
-[[nodiscard]] Result<std::vector<Token>> tokenize_impl(std::string_view input) {
+[[nodiscard]] Result<std::vector<Token>> tokenize_impl(std::string_view input) try {
     if (input.size() > kMaxSqlBytes) {
         return std::unexpected(Error{ErrorCode::limit, "SQL exceeds 1 MiB limit"});
     }
@@ -172,6 +173,9 @@ template <bool kAccelerateQuotes>
     }
     tokens.push_back({TokenKind::end, {}, input.size()});
     return tokens;
+} catch (const std::bad_alloc&) {
+
+    return std::unexpected(Error{ErrorCode::limit, {}});
 }
 } // namespace
 

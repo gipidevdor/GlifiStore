@@ -342,6 +342,11 @@ if(TARGET glifistore_quick_checks)
 endif()
 
 if(BUILD_TESTING)
+    add_test(NAME documentation_policy COMMAND "${CMAKE_COMMAND}"
+        "-DROOT=${PROJECT_SOURCE_DIR}" "-DBINARY_DIR=${PROJECT_BINARY_DIR}"
+        -P "${PROJECT_SOURCE_DIR}/cmake/CheckDocumentationPolicy.cmake")
+    set_tests_properties(documentation_policy PROPERTIES LABELS "quick;tooling" TIMEOUT 30)
+
     add_test(NAME cli_session COMMAND "${CMAKE_COMMAND}"
         "-DCLI=$<TARGET_FILE:glifistore>" "-DWORK_DIRECTORY=${PROJECT_BINARY_DIR}"
         -P "${PROJECT_SOURCE_DIR}/cmake/CheckCliSession.cmake")

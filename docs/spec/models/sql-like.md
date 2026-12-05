@@ -131,26 +131,32 @@ four-byte fallback, ASCII and mixed matches.
 
 After ordinary binding, a SELECT admits a root WHERE LIKE or NOT LIKE with
 a direct TEXT column, a non-null literal or bound TEXT pattern of at most
-32 bytes, and no ESCAPE clause. The scan owns the inline atom buffer and
-borrows the admitted pattern from the immutable syntax or current parameters
-until that SELECT returns. Resolve the column ordinal on the bound table.
-Other expression shapes, long patterns and NULL patterns keep ordinary
-evaluation. No pattern validation or allocation occurs during admission.
+32 bytes, and an omitted ESCAPE or non-null literal or bound TEXT escape.
+The scan owns the inline atom buffer and borrows the admitted pattern and
+optional escape from the immutable syntax or current parameters until that
+SELECT returns. Resolve the column ordinal on the bound table. Other
+expression shapes, long patterns, NULL constants and nonconstant escapes keep
+ordinary evaluation. No character validation or allocation occurs during
+admission.
 
 | State and guard | Transition and outcome |
 | --- | --- |
-| Unprepared, row reached | Charge the predicate and two leaf visits and read the bound column. A NULL subject returns no match without validating or charging the pattern. |
-| Unprepared, non-NULL subject | Decode the pattern with the existing charged decoder. A malformed pattern or exhausted budget rejects at that row before subject validation. Retain the completed atom count only after successful decoding. |
-| Prepared, non-NULL subject | Charge the same number of pattern bytes as the successful decoder. A valid pattern charges one unit per byte, including escapes when present in the ordinary path and folded percent runs. Any rejected replay reports the same budget diagnostic before processing the subject. |
+| Row reached | Charge the predicate and all leaf visits before reading the bound column. A NULL subject returns no match without validating or charging the escape or pattern. The admitted leaves have no checked evaluation failure apart from the shared work limit. |
+| Unprepared, non-NULL subject | Validate the escape and decode the pattern in source order using the ordinary charged decoders. Malformed input or an exhausted budget rejects at that row before subject validation. Retain the completed atom count and observed preparation charge only after successful preparation. |
+| Prepared, non-NULL subject | Recharge the entire preparation. A valid escape and pattern charge one unit per byte, including quoted characters and folded percent runs. If work runs out, no other checked failure could have intervened during this already validated preparation. |
 | Subject available | Validate and match with the ordinary subject and island rules. Evaluate the result in encounter order and preserve pagination and first rejection. |
 | Scan complete or rejected | Discard the local buffer and borrowed view. Rebinding or reusing the parsed SQL starts with an unprepared matcher. |
 
-This removes repeated pattern decoding and column resolution in the admitted
-scan. For an admitted pattern of P bytes, validation costs O(P) on the first
-non-NULL row and its charge replay costs O(1) on subsequent non-NULL rows.
-Retain at most 32 atoms and constant metadata per invocation. Subject and
-island costs, logical work and I/O are as in the ordinary matcher. An empty
-scan or one that reaches only NULL subjects performs no pattern validation.
+This removes repeated constant decoding and column resolution in the
+admitted scan. Preparation costs O(P) for P pattern bytes and a checked
+escape of at most four bytes. Charge replay costs O(1) on subsequent non-NULL
+rows. Retain at most 32 atoms and constant metadata per invocation. Subject
+and island costs, logical work and I/O are as in the ordinary matcher. An
+empty scan or one that reaches only NULL subjects performs no character
+validation. Nonconstant escapes and private mutation paths retain the
+ordinary matcher. Verify a multibyte escape, lazy malformed input rejection,
+NULLs, distinct parameter values on rebinding and exact budget boundaries
+against the ordinary evaluator.
 
 ## ASCII literal rejection runs [I]
 

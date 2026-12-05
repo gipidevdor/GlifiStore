@@ -16,6 +16,9 @@
   specified below. An explicit root style alone does not prevent silent file
   exemptions; the reviewed guards preserve FMT-1 and FMT-2, including filesystem
   aliases of ignore names. Bounded witnesses do not prove complete correspondence.
+- Source-notice refinement: validate the first two lines of each admitted file
+  before invoking the formatter. This uses the existing owned inventory and
+  rejects incorrect notices before either check or write can proceed.
 - Requirements: GFS-CPP-POLICY-001, GFS-VERIFY-001, GFS-MODEL-001.
 - Authority: [C++23 policy](../../development/cpp23-policy.md),
   [code style](../../development/code-style.md), `.clang-format` and
@@ -27,7 +30,7 @@
 
 Use `M=(Q,D,Sigma,->,Q0,Inv,Out)` from the
 [operational-model discipline](../operational-model-v1.md).
-`Q={requested,configuration,inventory,tool-validation,checking,writing,accepted,rejected}` and
+`Q={requested,configuration,inventory,source-notices,tool-validation,checking,writing,accepted,rejected}` and
 `Q0={requested}`. `D` owns the resolved repository/style paths, required formatter
 version, selected executable, a sorted source-path inventory, child process status
 and diagnostics. Source/configuration files and the formatter executable are
@@ -85,12 +88,24 @@ Symlinks or other redirections must not permit write mode to modify a file outsi
 that scope; reject an input whose safe in-scope ownership cannot be established.
 An unexpectedly empty inventory is an error rather than a successful empty check.
 
+After inventory admission, visit the files in sorted order. The first two lines
+must carry the GlifiStore contributors copyright and BSD-3-Clause SPDX notices
+using native line comments, with a four-digit year or a nondecreasing range of
+four-digit years. Match complete lines with LF or CRLF endings. Read at most
+128 bytes per file, which includes both lines for every admitted notice. Reject
+zero-size entries before opening them, including named pipes on the admitted
+platform. A read failure or first invalid notice rejects the request before the
+formatter probe or any writes. The gate checks year syntax and range order.
+Review establishes which years apply and checks licenses for generated, upstream
+and non-native inputs.
+
 ## Guarded transitions
 
 | State / event | Guard and effect | Outcome and successor |
 | --- | --- | --- |
 | `requested -> configuration` | Admit only a known mode; read root style and required version; reject ignore entries in the checkout root and its explicit ancestor chain; resolve the selected executable without installation | Continue on valid inputs -> `inventory`; otherwise diagnostic/nonzero status -> `rejected`, without source writes or formatter invocation |
-| `inventory` | Enumerate the complete owned scope, reject nested ignore entries outside the excluded upstream corpus, validate path containment, sort and deduplicate | Nonempty valid inventory -> `tool-validation`; discovery or ignore-policy failure -> `rejected`, without source writes or formatter invocation |
+| `inventory` | Enumerate the complete owned scope, reject nested ignore entries outside the excluded upstream corpus, validate path containment, sort and deduplicate | Nonempty valid inventory -> `source-notices`; discovery or ignore-policy failure -> `rejected`, without source writes or formatter invocation |
+| `source-notices` | Check bounded prefixes for the prescribed notices and valid year syntax | All files admitted -> `tool-validation`; first read or notice failure -> `rejected`, without source writes or formatter invocation |
 | `tool-validation`, version probe | Run the executable with a finite timeout and check both completion status and exact version | Matching success -> `checking` or `writing`; missing/wrong/hung tool -> `rejected`, without source writes |
 | `checking`, each source/batch | Invoke pinned clang-format with the explicit root style in dry-run/error mode; check process completion and status | Continue only on success; formatting differences, tool failure or timeout -> `rejected` |
 | `checking`, inventory complete | Every admitted file passed the selected check | Emit checked count/version/mode; return zero -> `accepted` |
@@ -126,6 +141,8 @@ contents and must never repair a failure automatically.
 - **FMT-6:** profile success requires actual execution on that profile's inputs.
   A formatter installed for another matrix job or a prior checkout is not a
   substitute for supplying the tool to the current job.
+- **FMT-7:** admitted owned native files have checked SPDX notices at the start
+  of the file. Neither mode creates or changes a notice on admission failure.
 
 Project-owned normal, static-analysis, race, coverage, fuzz, optional benchmark and
 native-tool targets are within the dependency obligation. Generated and vendored
@@ -140,6 +157,10 @@ loop that changes version, skips a failed file or automatically switches to writ
 mode. Work and inventory memory scale with the finite discovered source set; no
 process-wide CPU, wall-clock or memory guarantee follows. CI still has its normal
 job timeout. Temporary fixtures and build/cache artifacts are removed at handoff.
+Checking notices requires an observation of each of the `F` source files.
+It adds at most `F` size queries and `128F` bytes of prefix reads, with one
+constant-size prefix live at a time and no additional retained inventory.
+Formatting separately reads the file bodies.
 
 Required witnesses include a clean repository; deterministic write/check
 idempotence; an unformatted owned file rejected without mutation; missing/wrong
@@ -147,8 +168,10 @@ formatter and invalid mode rejection; new untracked/header-extension discovery;
 source removal and configuration/version changes; vendored exclusion and unsafe
 path rejection; root, ancestor and nested-owned ignore entries rejected before
 formatter invocation without mutation; ignore entries confined to the excluded
-upstream corpus; explicit-target and testing-disabled build rejection; and CTest
-and CI profile execution. Negative fixtures must be isolated from user sources.
+upstream corpus; complete notices with a year or range and rejection of missing,
+misplaced or invalid notices without mutation; explicit-target and
+testing-disabled build rejection; and CTest and CI profile execution. Negative
+fixtures must be isolated from user sources.
 
 Formatting is not SQL/database correctness, a semantic-equivalence proof, static
 analysis, structural coverage or qualified assurance tooling. Token-preserving

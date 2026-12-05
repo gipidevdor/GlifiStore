@@ -88,6 +88,7 @@ substitute for storage-format validation.
 | `Opening / native capability check` | Publication or health metadata atomics fail the required native lock-free check | Return `err(unsupported)` | `NoHandle` |
 | `Opening / load` | File mode | Open/read storage, decode nonempty catalog and match catalog/storage generations; propagate storage/decode error, or `corruption` for a mismatch/missing nonzero-generation payload | Continue initialization, or `NoHandle` |
 | `Opening / initial publication` | Valid initial catalog and checked prepared node | Publish the initial catalog, retain authority and return `ok(Database)` | `Bound`, authority `Healthy` |
+| `Opening / allocation failure` | Initialization throws `std::bad_alloc` before returning a handle | Unwind local owners and return `err(limit)` with no allocated diagnostic | `NoHandle` |
 | `Bound` or `Empty / move` | Neither source nor destination handle is concurrently used | Transfer its shared owner if present; move assignment releases the destination's former owner | Source `Empty`; destination `Bound` iff an owner was transferred, otherwise `Empty` |
 | `Empty / begin, query, execute, consolidate` | Core span-taking API path | `begin_transaction` returns `err(closed)`; wrappers propagate it | `Empty` |
 | `Bound` or `Empty / destroy` | No concurrent use of that handle | Release this handle's strong owner if present | Handle `Destroyed`; authority may remain alive |
@@ -107,6 +108,7 @@ well as the handle, particularly after poison.
 - **DB-INV-2:** a published `C_g` is immutable; no public reader sees a private
   candidate before successful publication.
 - **DB-INV-3:** observing `p = true` at a health check produces `indeterminate`.
+  The code remains `indeterminate` if allocating its diagnostic fails.
   Already running operations are not retroactively cancelled. Acquire/release
   observations must be justified under the C++ memory model, not a wall-clock
   assumption that every load observes the latest store.
@@ -119,6 +121,13 @@ observation is the validated publication read defined in section 4. An interveni
 writer may publish another generation before `begin_transaction` returns; the
 returned generation remains a valid earlier committed snapshot. This is not a
 guarantee of reading the latest generation at return time.
+
+If transaction-context allocation fails after pinning, release the temporary
+pin and return `limit` without creating a transaction. A direct database query
+unwinds its temporary syntax, result and snapshot owners if an allocation
+throws during admission or evaluation. Query workers must acknowledge completion
+before their borrowed objects can unwind. Memory exhaustion at these boundaries
+uses an empty message so the error path does not need another allocation.
 
 ## 3. Transaction and commit protocol [I]
 
@@ -152,6 +161,7 @@ For an active transaction, its visible catalog is `V = W` if present, otherwise
 | `query` or `execute` | `Empty` or `Terminal` | Core evaluation returns `err(closed)` | Unchanged |
 | Evaluation health check | Active, observes poisoned authority | Return `err(indeterminate)`; retain transaction owners | Same active state |
 | Parse/bind/validate | Active; parse, unsupported feature, argument, constraint or budget error | Return the supplied error; do not install a candidate | Same active state and prior SQL-visible data |
+| Evaluation allocation failure | Active; an allocation throws during statement admission, reads or private mutation preparation | Unwind temporary owners and return `err(limit)` without allocating a diagnostic | Same active state and prior SQL-visible data |
 | `query(non-SELECT)` | Statement parses successfully | Return `err(invalid_argument)` | Unchanged |
 | `SELECT` through either method | Active, checks succeed | Evaluate `V` as const; return an owning result without creating `W` | Same active state |
 | Successful ordinary DML | Active | Clone `V` into a private statement candidate, validate the statement and encoded catalog, and install it as `W` | `ActiveWrite` |
@@ -166,6 +176,16 @@ binding error can consequently precede `closed` or poison checking. There is no
 universal error-priority rule across different overloads. Internal statement
 candidates can be partially modified and then discarded; the atomicity property
 concerns the installed transaction state, not every temporary object.
+
+Allocation failure before the observation is recorded leaves the read set
+unchanged. One recorded before a later failure can remain as a conservative
+dependency. A reused append candidate must unwind its staged suffix and remove
+any newly inserted write dependency on allocation failure, as specified by the
+[append model](transaction-append.md). The boundary does not include commit or
+reinterpret the outcome of persistence I/O. Verify a rejected statement after a
+previous write, its eventual commit, and a successful retry after the injected
+failure is cleared. The added guards use constant auxiliary space and keep the
+ordinary operation's allocation and traversal bounds.
 
 The scalar adapter begins in `Binding` with a private vector and borrowed call
 arguments. For an integral argument other than `bool`, signedness and the number
@@ -211,7 +231,8 @@ and `Publishing`. These are not additional externally selectable modes.
 | `ActiveWrite / Checking` | An observed table's existence or transient revision differs from `S` | Discard private state and owners; return `err(conflict)` | `Terminal` |
 | `ActiveWrite / Checking` | Current generation is `uint64_t` maximum | `err(limit)`; retain private state | `ActiveWrite` |
 | `ActiveWrite / Encoding` | Dependencies match and generation can advance | Privately merge written tables into current catalog, or guarded reuse of `W` when generations match; validate/encode the next candidate | Continue, or return encoding error with private state retained |
-| `ActiveWrite / Preparing` | Encoding succeeded | Prepare the next candidate's owning publication node before any storage commit | Continue, or return preparation error with private state retained |
+| `ActiveWrite / Encoding` | Allocation fails during a disjoint merge | Destroy the unpublished merge and return `err(limit)` without allocating a diagnostic | `ActiveWrite` |
+| `ActiveWrite / Preparing` | Encoding succeeded | Prepare the next candidate's owning publication node before any storage commit. If node allocation fails, report `limit` without allocating a diagnostic | Continue, or return preparation error with private state retained |
 | `ActiveWrite / Persisting` | Memory mode | No storage call | `Publishing` |
 | `ActiveWrite / Persisting` | File mode, known storage rejection | Discard unpublished prepared owner; propagate error; retain `W`, `S` and authority | `ActiveWrite` |
 | `ActiveWrite / Persisting` | File mode, storage returns `indeterminate` | Poison authority, discard this transaction's owners; propagate error | `Terminal` |
@@ -220,9 +241,15 @@ and `Publishing`. These are not additional externally selectable modes.
 A retained candidate following an encoding/preparation/known persistence rejection
 keeps its private logical SQL data. Guarded reuse restores attempted generation
 and table revisions on failure; a stale disjoint merge uses a separate candidate.
+Commit and implicit execution transfer the error returned from persistence without
+copying its diagnostic. An indeterminate result must reach the caller even if
+allocating another copy of that diagnostic would fail after poisoning the owner.
 Retry rechecks original table dependencies, so it can subsequently conflict with
 another writer of a depended-on table. [Concurrent table writers](concurrent-table-writers.md)
 specifies the read/write sets, transient revisions and merge admission in detail.
+Check an allocation rejection with two disjoint writers and retry the retained
+candidate. This uses the same catalog copy and per-table transfers as the
+ordinary merge, with constant extra auxiliary space for the failure boundary.
 
 The const prepared owner temporarily aliases a private candidate. **TX-INV-1:** no
 mutation occurs while that prepared alias participates in commit; after successful
@@ -272,7 +299,7 @@ creates `Owning` without changing `P`.
 | --- | --- | --- |
 | `prepare(null)` | No value supplied | `err(invalid_argument)`; no publication change |
 | `prepare(value)` | Non-null value; node allocation succeeds | `ok(Owning token)`; value must obey immutable-alias discipline |
-| `prepare(value)` | Node allocation throws `bad_alloc` | `err(limit)`, subject to error-construction exception boundary |
+| `prepare(value)` | Node allocation throws `bad_alloc` | `err(limit)` with an empty diagnostic |
 | Move prepared token | Valid live tokens | Transfer node owner; source becomes `Empty` |
 | Destroy prepared token | Any token state | Release an unpublished node if owned |
 | `publish(token)` | Nonempty token and exclusive publisher ownership | Collect, exchange `P`, transfer node ownership to `O`, retire previous owner, collect; consume token; become/remain `Published` |
@@ -418,9 +445,9 @@ and at most one borrowed stack batch. Resolved participant bound `w` is fixed in
 `1..16` and includes the caller; the executor is neither copyable nor movable.
 
 Create rejects out-of-range `w` with `invalid_argument`, maps allocation failure
-to `limit`, and worker startup `system_error` to `busy`, subject to residual error
-construction exceptions. Every worker object is owned before any worker starts;
-partial startup unwinds those owners and stops/joins started workers.
+to `limit`, and worker startup `system_error` to `busy`. Every worker object is
+owned before any worker starts. Partial startup unwinds those owners and
+stops and joins started workers.
 Successful creation enters `Idle`; a checked creation failure ends in
 `NoExecutor`, the factory outcome with no usable executor object.
 
@@ -506,6 +533,13 @@ with callbacks already performed. Neither case is silently converted to success.
 If an exception and protocol poison coexist, callback-error classification precedes
 the final poison check; subsequent batches still encounter `closed`.
 
+Worker creation, admission and completion keep their selected error code when
+allocating its message fails. The executor returns an empty diagnostic in that
+case. Diagnostic construction on the completion path occurs after all posted
+workers acknowledge the batch. The fallback needs constant auxiliary space and
+never retains callback state. Verify caller-only and worker-backed batches under
+sustained allocation failure, including rejection, exception mapping and pool reuse.
+
 **E-INV-1:** at most one admitted batch owns the worker channels.
 **E-INV-2:** on success, every index in `[0, count)` has exactly one callback
 invocation; on cancellation, claims need not equal invocations or cover that set.
@@ -579,14 +613,20 @@ delta. **L-INV-3:** within a column, base-then-delta row order is preserved; no 
 output-order promise follows from that implementation order. **L-INV-4:** publication
 still passes through the transaction generation check and persistent commit.
 
-If no table changes, consolidation returns success without commit or generation
-increment and discards its temporary transaction. Otherwise, it commits the
-captured eligible tables together. A revision conflict on any selected table
-rejects the whole operation. An error discards the private consolidation candidate;
-it does not undo another writer or prove rollback after indeterminate storage
-commit. Parallel callback-allocation errors use the executor's Result mapping;
-serial and other standard allocations can still escape through the documented
-exceptional-resource boundary.
+If no table changes, preparation returns success with no private catalog and
+the operation releases its temporary transaction without committing. Otherwise,
+allocation, transformation and installation into the private candidate all
+complete before entering the commit protocol. Allocation failure during that
+preparation returns `limit` after all posted work acknowledges completion. The
+caller discards the private candidate, including any earlier installed segments.
+There is no new traversal or retained state at the allocation boundary.
+
+Commit publishes all captured eligible tables together. A revision conflict on
+any selected table rejects the whole operation. Commit retains its own outcomes,
+including `indeterminate` after an uncertain storage result. Verify allocation
+cuts across caller-only and worker-backed preparation while a separate writer
+pins the original table revisions. Failed preparation preserves those revisions
+and the writer can subsequently commit its own edit.
 
 ## 8. Value, row and query-result ownership [I]
 

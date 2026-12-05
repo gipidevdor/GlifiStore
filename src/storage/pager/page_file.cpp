@@ -314,11 +314,23 @@ struct PageFile::Impl {
         return {};
     }
 
+    /// Poison on a failed transfer even if the native diagnostic could not allocate.
+    [[nodiscard]] Result<void> read_record_bytes(std::uint64_t offset, std::span<std::byte> destination) try {
+        auto read = file.read(offset, destination);
+        if (!read) {
+            poisoned = true;
+        }
+        return read;
+    } catch (const std::bad_alloc&) {
+
+        poisoned = true;
+        return std::unexpected(Error{ErrorCode::indeterminate, {}});
+    }
+
     /// Verify the allocated record's identity and header CRC before exposing its payload checksum.
     [[nodiscard]] Result<std::uint32_t> read_record_header(PageId id) {
         std::array<std::byte, kRecordHeaderBytes> header{};
-        if (auto read = file.read(record_offset(metadata, id), header); !read) {
-            poisoned = true;
+        if (auto read = read_record_bytes(record_offset(metadata, id), header); !read) {
             return std::unexpected(std::move(read.error()));
         }
         if (!has_magic(header, "GLIFD001") || load(header, 8) != id ||
@@ -333,8 +345,8 @@ struct PageFile::Impl {
     /// Read exactly one admitted payload and poison the pager on I/O or CRC failure.
     [[nodiscard]] Result<void> read_record_payload(PageId id, std::span<std::byte> destination,
                                                    std::uint32_t expected_crc) {
-        if (auto read = file.read(record_offset(metadata, id) + kRecordHeaderBytes, destination); !read) {
-            poisoned = true;
+        if (auto read = read_record_bytes(record_offset(metadata, id) + kRecordHeaderBytes, destination);
+            !read) {
             return read;
         }
         if (detail::storage_crc32c(destination) != expected_crc) {
@@ -495,44 +507,41 @@ PageFile::open(const std::filesystem::path& path, std::uint32_t page_bytes, std:
 }
 
 /// Validate the record header before allocating and verifying the owning payload.
-[[nodiscard]] Result<std::vector<std::byte>> PageFile::read(PageId id) {
+[[nodiscard]] Result<std::vector<std::byte>> PageFile::read(PageId id) try {
     if (auto valid = impl_->validate(id); !valid) {
         return std::unexpected(std::move(valid.error()));
     }
-    try {
-        auto expected_crc = impl_->read_record_header(id);
-        if (!expected_crc) {
-            return std::unexpected(std::move(expected_crc.error()));
-        }
-        std::vector<std::byte> payload(impl_->metadata.page_bytes);
-        if (auto read = impl_->read_record_payload(id, payload, *expected_crc); !read) {
-            return std::unexpected(std::move(read.error()));
-        }
-        return payload;
-    } catch (const std::bad_alloc&) {
-        return std::unexpected(failure(ErrorCode::limit, "insufficient memory to read page"));
+    auto expected_crc = impl_->read_record_header(id);
+    if (!expected_crc) {
+        return std::unexpected(std::move(expected_crc.error()));
     }
+    std::vector<std::byte> payload(impl_->metadata.page_bytes);
+    if (auto read = impl_->read_record_payload(id, payload, *expected_crc); !read) {
+        return std::unexpected(std::move(read.error()));
+    }
+    return payload;
+} catch (const std::bad_alloc&) {
+
+    return std::unexpected(Error{impl_->poisoned ? ErrorCode::indeterminate : ErrorCode::limit, {}});
 }
 
 /// Require exact destination geometry and verify the header before writing caller storage.
-[[nodiscard]] Result<void> PageFile::read_into(PageId id, std::span<std::byte> destination) {
-    try {
-        if (auto valid = impl_->validate(id); !valid) {
-            return valid;
-        }
-        if (destination.size() != impl_->metadata.page_bytes) {
-            return std::unexpected(
-                failure(ErrorCode::invalid_argument, "page read must have exactly page_bytes bytes"));
-        }
-        auto expected_crc = impl_->read_record_header(id);
-        if (!expected_crc) {
-            return std::unexpected(std::move(expected_crc.error()));
-        }
-        return impl_->read_record_payload(id, destination, *expected_crc);
-    } catch (const std::bad_alloc&) {
-        return std::unexpected(failure(impl_->poisoned ? ErrorCode::indeterminate : ErrorCode::limit,
-                                       "insufficient memory to report page read outcome"));
+[[nodiscard]] Result<void> PageFile::read_into(PageId id, std::span<std::byte> destination) try {
+    if (auto valid = impl_->validate(id); !valid) {
+        return valid;
     }
+    if (destination.size() != impl_->metadata.page_bytes) {
+        return std::unexpected(
+            failure(ErrorCode::invalid_argument, "page read must have exactly page_bytes bytes"));
+    }
+    auto expected_crc = impl_->read_record_header(id);
+    if (!expected_crc) {
+        return std::unexpected(std::move(expected_crc.error()));
+    }
+    return impl_->read_record_payload(id, destination, *expected_crc);
+} catch (const std::bad_alloc&) {
+
+    return std::unexpected(Error{impl_->poisoned ? ErrorCode::indeterminate : ErrorCode::limit, {}});
 }
 
 /// Check page allocation and exact payload size before updating the record.

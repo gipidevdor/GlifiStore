@@ -4,6 +4,16 @@
   "ordering": "Newest accepted campaign publication first; directory modification times are not authoritative",
   "campaigns": [
     {
+      "evidence_id": "GFS-EVID-NATIVE-CONSTANT-ESCAPE-20261205",
+      "directory": "engineering/evidence/native-constant-escape-local-2026-12-05",
+      "accepted_source_manifest": "SOURCE_SHA256SUMS",
+      "results": [
+        "summary.csv",
+        "raw.jsonl"
+      ],
+      "accepted_source": "sha256:03be1cb12d49d9e4c995b2798c40b7c806e34791c3be05f7629b82d7c10419e4"
+    },
+    {
       "evidence_id": "GFS-EVID-NATIVE-SQL-PREDICATES-20261205",
       "directory": "engineering/evidence/native-sql-predicates-local-2026-12-05",
       "accepted_source_manifest": "refinements/SOURCE_SHA256SUMS",
@@ -18,20 +28,6 @@
         "refinements/fixed-overlap/raw.jsonl"
       ],
       "accepted_source": "sha256:93cc2fd4be9994b15a94d17a348f05ca6d504109afd09148025b0af303adf6f5"
-    },
-    {
-      "evidence_id": "GFS-EVID-NATIVE-INSERT-DISTINCT-BASE-DECODE-20261205",
-      "directory": "engineering/evidence/native-insert-distinct-base-decode-local-2026-12-05",
-      "accepted_source_manifest": "SOURCE_SHA256SUMS",
-      "results": [
-        "append/append.csv",
-        "append/append.jsonl",
-        "distinct/raw.jsonl",
-        "distinct/summary.csv",
-        "base-decode/base-column-results.jsonl",
-        "base-decode/base-column-summary.csv"
-      ],
-      "accepted_source": "sha256:8514c7d9314bf3d45d7bd20bff7fc0d6ca068f452745fee17930988036c3050a"
     }
   ]
 }

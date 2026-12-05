@@ -143,12 +143,20 @@ void print(const glifistore::Value& value) {
         value);
 }
 
-/// Prints the checked diagnostic with optional source offset and indeterminate outcome context.
+/// Prints the checked diagnostic and uses static text when the engine omits a message.
 void report(const Error& error, bool include_offset = false) {
+    std::string_view message = error.message;
     if (error.code == ErrorCode::indeterminate) {
-        std::cerr << "Indeterminate outcome. Close and reopen the database. ";
+        constexpr std::string_view recovery = "Indeterminate outcome. Close and reopen the database.";
+        if (message.empty()) {
+            message = recovery;
+        } else {
+            std::cerr << recovery << ' ';
+        }
+    } else if (message.empty()) {
+        message = error.code == ErrorCode::limit ? "resource limit reached" : "operation failed";
     }
-    std::cerr << error.message;
+    std::cerr << message;
     if (include_offset) {
         std::cerr << " at " << error.offset;
     }

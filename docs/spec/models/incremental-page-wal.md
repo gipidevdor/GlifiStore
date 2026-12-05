@@ -308,6 +308,15 @@ durability qualification boundary.
 | poisoned -> poisoned | Read/commit return `indeterminate` without attempting fresh persistence. |
 | any live state -> destroyed | Owner destruction releases native handles once; best-effort close is not an acknowledged commit or qualified durability event. |
 
+Allocation failure cannot require a second allocation to report the outcome.
+If preparation or a checked diagnostic cannot allocate before arming, return
+`limit` with an empty message. After arming, retain poison and return
+`indeterminate` with an empty message if needed. The same allocation-free
+outcome is available at the poisoned read and mutation guards. This contingency
+adds constant work and space and issues no further I/O. It preserves the
+publication authority's ability to retire the uncertain transaction and poison
+the database owner even while diagnostics cannot allocate.
+
 An abrupt process exit is not a returned error. A fresh open classifies the bytes
 left by the admitted interruption model; injected observation must be detached
 unless recovery itself is the separately enumerated campaign. Native errors may
@@ -366,6 +375,10 @@ requiring each selected fault to fire, comparing exact generation/payload and
 SQL values, checking poison and reopening twice with injection detached. The
 retained local result is 702 injected cases: 392 returned errors plus 310 abrupt
 process exits. Its 328 sampled-prefix cases are a subset of those 702.
+The diagnostic-exhaustion witness cuts allocation before borrowed preparation
+and after a successful WAL synchronization for both storage and SQL commits.
+It checks the healthy pre-arm result, the poisoned owner under continued
+exhaustion and the exact recovery target after reopening.
 
 | Historical successful baseline from the five-sync commit protocol | Logical before/after events |
 | --- | ---: |

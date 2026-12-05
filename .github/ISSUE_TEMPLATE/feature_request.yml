@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2026 GlifiStore contributors
+# SPDX-License-Identifier: BSD-3-Clause
+
 name: Feature request
 description: Propose a capability, tooling improvement, or documentation change.
 title: "[Feature]: "

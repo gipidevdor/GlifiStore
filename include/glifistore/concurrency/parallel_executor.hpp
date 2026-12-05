@@ -23,6 +23,7 @@ namespace glifistore::concurrency {
  *
  *  The caller participates in admitted nonempty batches. An overlapping or recursive batch can
  *  return `ErrorCode::busy` before invoking callbacks. Batch completion and worker waits can block.
+ *  A failure retains its error code if there is insufficient memory for a diagnostic message.
  */
 class ParallelExecutor {
     struct Impl;
@@ -65,7 +66,6 @@ class ParallelExecutor {
      *  An exception requests cancellation and the call waits for started callbacks to finish.
      *  The first captured exception can depend on scheduling. `std::bad_alloc` maps to
      *  `ErrorCode::limit`. Other callback exceptions map to `ErrorCode::execution`.
-     *  Constructing the error message can allocate.
      */
     template <typename Function>
         requires std::is_object_v<std::remove_reference_t<Function>> &&

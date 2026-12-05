@@ -18,7 +18,8 @@ namespace glifistore::sql {
 /// @ingroup api_sql
 /// @param input SQL text borrowed for the call.
 /// @return A Statement owning the parsed syntax, or a lexical or parser error.
-/// Reported source positions use zero-based byte offsets.
+/// Reported source positions use zero-based byte offsets. An allocation failure
+/// returns ErrorCode::limit with an empty diagnostic.
 ///
 /// The parser decodes quoted text, folds unquoted identifiers to lowercase,
 /// and numbers positional parameters in their order of appearance. Table and
