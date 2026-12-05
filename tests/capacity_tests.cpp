@@ -4,8 +4,8 @@
 #include "core/state.hpp"
 #include "glifistore/core/codec.hpp"
 #include "glifistore/database.hpp"
+#include "scratch_directory.hpp"
 
-#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
@@ -48,28 +48,7 @@ void success(glifistore::Result<void> result) {
     }
 }
 
-struct Scratch {
-    std::filesystem::path directory;
-
-    /// Reserves a private directory for this fixture.
-    Scratch() {
-        const char* configured = std::getenv("GLIFISTORE_TEST_DIRECTORY");
-        const char* home = std::getenv("HOME");
-        require(configured || home, "set GLIFISTORE_TEST_DIRECTORY");
-        const auto root = configured ? std::filesystem::path(configured)
-                                     : std::filesystem::path(home) / ".cache/glifistore-tests";
-        directory = root / ("capacity-" +
-                            std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
-        require(std::filesystem::create_directories(directory), "create capacity scratch directory");
-    }
-
-    /// Removes the private fixture directory after its handles are released.
-    ~Scratch() {
-        // Cleanup cannot report through a test destructor; failures leave only this bounded fixture.
-        std::error_code ignored;
-        std::filesystem::remove_all(directory, ignored);
-    }
-};
+using Scratch = glifistore::test::ScratchDirectory;
 
 /// Builds the table definition required by the fixture.
 std::string schema(std::string_view table, std::size_t columns) {
@@ -325,7 +304,7 @@ void projection_shape_boundary(const glifistore::Database& database) {
 /// Checks that 10000 ORDER BY keys bind within the independent expression-node budget.
 void sql_capacity_and_reopen(const Scratch& scratch) {
     using namespace glifistore;
-    const auto path = scratch.directory / "wide.gsdb";
+    const auto path = scratch.path() / "wide.gsdb";
     {
         auto database = take(Database::open(path, DatabaseOptions{.max_workers = 1}));
         auto transaction = take(database.begin_transaction());

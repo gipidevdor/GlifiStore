@@ -5,11 +5,11 @@
 #include "glifistore/core/codec.hpp"
 #include "glifistore/storage/buffer_pool.hpp"
 #include "glifistore/storage/page_file.hpp"
+#include "scratch_directory.hpp"
 #include "storage/index/leaf_page.hpp"
 
 #include <algorithm>
 #include <array>
-#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
@@ -64,34 +64,11 @@ void success(glifistore::Result<void> result) {
 }
 
 struct Scratch {
-    std::filesystem::path directory;
-
-    /// Reserves a private directory for this fixture.
-    Scratch() {
-        std::filesystem::path root;
-        if (const char* configured = std::getenv("GLIFISTORE_TEST_DIRECTORY")) {
-            root = configured;
-        } else if (const char* home = std::getenv("HOME")) {
-            root = std::filesystem::path{home} / ".cache" / "glifistore-tests";
-        } else if (const char* local = std::getenv("LOCALAPPDATA")) {
-            root = std::filesystem::path{local} / "GlifiStore" / "tests";
-        } else {
-            throw std::runtime_error("set GLIFISTORE_TEST_DIRECTORY to a scratch directory");
-        }
-        const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
-        directory = root / ("pages-" + std::to_string(stamp));
-        require(std::filesystem::create_directories(directory), "create unique page test directory");
-    }
-
-    /// Removes the private fixture directory after its handles are released.
-    ~Scratch() {
-        std::error_code ignored;
-        std::filesystem::remove_all(directory, ignored);
-    }
+    glifistore::test::ScratchDirectory root;
 
     /// Builds a database path under the fixture’s private directory.
     std::filesystem::path path(std::string_view name) const {
-        return directory / (std::string{name} + ".gsdb");
+        return root.path() / (std::string{name} + ".gsdb");
     }
 };
 
@@ -864,7 +841,7 @@ void index_leaf_split_balances_bytes() {
 
 /// Checks that pin-owned checked leaves preserve split entries and successor across explicit pager reopen.
 void index_leaves_reopen_through_pager(const Scratch& scratch) {
-    const auto path = scratch.directory / "index-leaves.pages";
+    const auto path = scratch.root.path() / "index-leaves.pages";
     constexpr std::uint32_t size = 4096;
     auto file = take(PageFile::open(path, size, 2));
     const auto left = take(file->allocate());

@@ -2,11 +2,11 @@
 // SPDX-License-Identifier: BSD-3-Clause
 
 #include "glifistore/storage/buffer_pool.hpp"
+#include "scratch_directory.hpp"
 #include "storage/record/row_record_page.hpp"
 
 #include <algorithm>
 #include <array>
-#include <chrono>
 #include <cstddef>
 #include <cstdlib>
 #include <filesystem>
@@ -220,29 +220,12 @@ void matches_independent_slot_oracle() {
     }
 }
 
-struct Scratch {
-    std::filesystem::path directory;
-
-    /// Reserves a private directory for this fixture.
-    Scratch() {
-        const auto* proposed = std::getenv("GLIFISTORE_TEST_DIRECTORY");
-        const auto root = proposed ? std::filesystem::path{proposed} : std::filesystem::temp_directory_path();
-        const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
-        directory = root / ("row-record-page-" + std::to_string(stamp));
-        require(std::filesystem::create_directories(directory), "create owned row-record scratch directory");
-    }
-
-    /// Removes the private fixture directory after its handles are released.
-    ~Scratch() {
-        std::error_code ignored;
-        std::filesystem::remove_all(directory, ignored);
-    }
-};
+using Scratch = glifistore::test::ScratchDirectory;
 
 /// Checks that reopening a flushed pager preserves live bytes and tombstones.
 void persists_with_pin_and_reopen() {
     const Scratch scratch;
-    const auto path = scratch.directory / "records.pages";
+    const auto path = scratch.path() / "records.pages";
     constexpr std::array discarded{std::byte{0x10}, std::byte{0x22}};
     constexpr std::array retained{std::byte{0x99}, std::byte{0x00}, std::byte{0x84}};
     auto file = take(PageFile::open(path, 4096, 2));

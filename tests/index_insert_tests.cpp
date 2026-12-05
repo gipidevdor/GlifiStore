@@ -2,13 +2,13 @@
 // SPDX-License-Identifier: BSD-3-Clause
 
 #include "glifistore/storage/snapshot_file.hpp"
+#include "scratch_directory.hpp"
 #include "storage/index/branch_page.hpp"
 #include "storage/index/tree_insert.hpp"
 #include "storage/index/tree_lookup.hpp"
 
 #include <algorithm>
 #include <array>
-#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
@@ -81,25 +81,7 @@ WideKey key_for(unsigned number) {
     return result;
 }
 
-struct ScratchDirectory {
-    /// Creates a private scratch directory for the insertion fixture.
-    ScratchDirectory() {
-        const auto* environment = std::getenv("GLIFISTORE_TEST_DIRECTORY");
-        const auto base = environment != nullptr ? std::filesystem::path{environment}
-                                                 : std::filesystem::temp_directory_path();
-        const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
-        path = base / ("glifistore-index-insert-" + std::to_string(stamp));
-        require(std::filesystem::create_directories(path), "create owned insertion test scratch directory");
-    }
-
-    /// Removes the private fixture directory after its handles are released.
-    ~ScratchDirectory() {
-        std::error_code ignored;
-        std::filesystem::remove_all(path, ignored);
-    }
-
-    std::filesystem::path path;
-};
+using ScratchDirectory = glifistore::test::ScratchDirectory;
 
 /// Fills a leaf to force the insertion planner through a split.
 PageId make_full_leaf(PageFile& file, unsigned base, PageId next = 0) {
@@ -411,9 +393,9 @@ void verifies_snapshot_reader(const std::filesystem::path& directory) {
 int main() {
     try {
         const ScratchDirectory scratch;
-        verifies_cascading_split(scratch.path / "cascading.pages");
-        verifies_fit_and_rejections(scratch.path / "fitting.pages");
-        verifies_snapshot_reader(scratch.path);
+        verifies_cascading_split(scratch.path() / "cascading.pages");
+        verifies_fit_and_rejections(scratch.path() / "fitting.pages");
+        verifies_snapshot_reader(scratch.path());
         std::cout << "B+Tree insertion, ancestor promotions, legacy planning, rejection and reopen passed\n";
         return 0;
     } catch (const std::exception& error) {

@@ -15,6 +15,7 @@
 #include <string>
 #include <string_view>
 #include <utility>
+#include <vector>
 
 namespace {
 
@@ -307,6 +308,57 @@ void overflow_cells_and_stream() {
             ErrorCode::invalid_argument, "wide record requires an admitted reader");
 }
 
+/// Reject impossible external lengths before allocating or requesting the stream.
+void external_stream_schema_bound() {
+    constexpr std::size_t wide_columns = 16;
+    constexpr std::size_t text_bytes = wide_columns * paged::kInlineTextBytes + 3;
+    constexpr std::size_t stream_bytes = text_bytes + (wide_columns + 1) * 5 + 2;
+    constexpr std::size_t budget = stream_bytes + text_bytes;
+    constexpr paged::PageRef stream_index{8, 3};
+    std::vector<Column> columns;
+    std::vector<Value> values;
+    for (std::size_t ordinal = 0; ordinal < wide_columns; ++ordinal) {
+        columns.push_back({"text" + std::to_string(ordinal), SqlType::text});
+        values.emplace_back(std::string(paged::kInlineTextBytes, 'x'));
+    }
+    columns.push_back({"enabled", SqlType::boolean});
+    values.emplace_back(true);
+    columns.push_back({"label", SqlType::text, false, false, 3});
+    values.emplace_back(std::string{"end"});
+    const auto encoded =
+        take(paged::encode_row_values(values, columns, kRowPage, {}, stream_index, stream_bytes));
+    require(encoded.external_stream.size() == stream_bytes, "independent exact stream width");
+
+    std::size_t reads = 0;
+    const auto reader = [&](paged::PageRef index, paged::OverflowOwner owner,
+                            std::span<std::byte> destination) -> Result<void> {
+        ++reads;
+        if (index != stream_index || owner.logical_bytes != stream_bytes ||
+            destination.size() != stream_bytes) {
+            return std::unexpected(Error{ErrorCode::io, "unexpected external stream request"});
+        }
+        std::ranges::copy(encoded.external_stream, destination.begin());
+        return {};
+    };
+    const auto exact =
+        take(paged::decode_row_values(encoded.record, columns, kRowPage, kTable, kRow, budget, reader));
+    require(exact.values == values && reads == 1, "an exact schema-width stream reaches the reader");
+
+    auto excessive = encoded.record;
+    glifistore::core::write_le<std::uint64_t>(std::span(excessive).subspan(8).first<8>(), stream_bytes + 1);
+    rejects(paged::decode_row_values(excessive, columns, kRowPage, kTable, kRow, stream_bytes, reader),
+            ErrorCode::limit, "caller budget is checked before the schema-width bound");
+    rejects(paged::decode_row_values(excessive, columns, kRowPage, kTable, kRow, budget, reader),
+            ErrorCode::corruption, "one byte beyond the schema-width bound is rejected");
+    columns.back().max_length = 2;
+    rejects(paged::decode_row_values(encoded.record, columns, kRowPage, kTable, kRow, budget, reader),
+            ErrorCode::corruption, "the bound includes the declared TEXT limit");
+    const std::array narrow{Column{"key", SqlType::bigint}};
+    rejects(paged::decode_row_values(encoded.record, narrow, kRowPage, kTable, kRow, budget, reader),
+            ErrorCode::corruption, "a narrow schema cannot have an external stream");
+    require(reads == 1, "invalid extents must leave the overflow reader uncalled");
+}
+
 } // namespace
 
 /// Runs checked typed row encodings, including overflow and malformed values.
@@ -317,6 +369,7 @@ int main() {
         time_and_interval_cells();
         checked_temporal_row_modifiers();
         overflow_cells_and_stream();
+        external_stream_schema_bound();
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
         return 1;

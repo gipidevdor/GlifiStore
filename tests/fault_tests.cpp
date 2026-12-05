@@ -7,13 +7,13 @@
 #include "glifistore/database.hpp"
 #include "glifistore/storage/page_file.hpp"
 #include "glifistore/storage/snapshot_file.hpp"
+#include "scratch_directory.hpp"
 #include "vfs/fault_hook.hpp"
 #include "vfs/native_file.hpp"
 
 #include <algorithm>
 #include <array>
 #include <cerrno>
-#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
@@ -135,29 +135,11 @@ struct Trace {
 };
 
 struct Scratch {
-    std::filesystem::path directory;
-
-    /// Reserves a private directory for this fixture.
-    Scratch() {
-        const char* configured = std::getenv("GLIFISTORE_TEST_DIRECTORY");
-        const char* home = std::getenv("HOME");
-        require(configured || home, "configure test scratch location");
-        const auto root = configured ? std::filesystem::path(configured)
-                                     : std::filesystem::path(home) / ".cache/glifistore-tests";
-        directory = root / ("faults-" + std::to_string(::getpid()) + "-" +
-                            std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
-        require(std::filesystem::create_directories(directory), "create unique scratch directory");
-    }
-
-    /// Removes the private fixture directory after its handles are released.
-    ~Scratch() {
-        std::error_code ignored;
-        std::filesystem::remove_all(directory, ignored);
-    }
+    glifistore::test::ScratchDirectory root;
 
     /// Builds a database path under the fixture’s private directory.
     std::filesystem::path path(std::string_view name) const {
-        return directory / (std::string(name) + ".gsdb");
+        return root.path() / (std::string(name) + ".gsdb");
     }
 };
 

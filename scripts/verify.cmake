@@ -34,7 +34,14 @@ file(MAKE_DIRECTORY "${LOG_DIR}")
 function(run_step name seconds)
     set(log "${LOG_DIR}/${PROFILE}-${name}.log")
     message(STATUS "${PROFILE}: ${name} (log: ${log})")
-    string(JOIN " " invocation ${ARGN})
+    # Keep the same list expansion as the direct launch and protect each word in the replay.
+    # A literal apostrophe is emitted between two single-quoted segments.
+    string(REPLACE "'" "'\"'\"'" quoted_root "${ROOT}")
+    set(invocation "CDPATH= cd '${quoted_root}' && exec")
+    foreach(argument ${ARGN})
+        string(REPLACE "'" "'\"'\"'" quoted_argument "${argument}")
+        string(APPEND invocation " '${quoted_argument}'")
+    endforeach()
     file(WRITE "${log}.command" "${invocation}\n")
     execute_process(COMMAND ${ARGN} WORKING_DIRECTORY "${ROOT}"
         OUTPUT_FILE "${log}" ERROR_FILE "${log}"

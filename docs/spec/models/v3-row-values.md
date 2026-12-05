@@ -54,6 +54,22 @@ The text value limit is 1 MiB and the column may impose a tighter limit. The
 stream admits at most 10,000 cells. Its worst case fits one overflow leaf's
 capacity since each cell contributes at most 1,029 bytes.
 
+For an external stream, validate its descriptor and the caller's byte budget
+before deriving the largest encoding admitted by the schema. Each non-TEXT
+column contributes its fixed tagged width. A TEXT column contributes the tag,
+its four-byte length and its largest admissible inline value, capped at 1,024
+bytes. If the column admits overflow, the 25-byte reference fits within that
+column's inline maximum. NULL adds no larger alternative. Reject an extent
+above the sum as `corruption` before allocating a stream buffer or invoking
+the overflow reader. An extent within the bound still requires every checked
+cell and exact stream consumption.
+
+The schema-width bound adds `O(C)` time over the admitted column count `C`
+and constant auxiliary space. The format-wide bound on each contribution
+also bounds the sum, so it fits the stream extent type. The check performs no
+additional reads and does not apply to ordinary inline row decoding. A byte
+budget rejection keeps its existing priority over the schema-width check.
+
 ## Invariants and refinement
 
 The binding preserves NULL, signed BIGINT, BOOLEAN, exact finite REAL bits
@@ -69,6 +85,7 @@ ownership and retirement of the complete row and its distinct page graph.
 
 The [native checks](../../../tests/paged_row_values_tests.cpp) witness canonical
 bytes, finite domains and constraints, mixed inline and overflow records,
-limits and error propagation without partial output. The
+exact schema stream bounds, budget precedence and error propagation without
+partial output. The
 [import fixture](../../../tests/offline_import_tests.cpp) reads the values from the
 staged and reopened root.

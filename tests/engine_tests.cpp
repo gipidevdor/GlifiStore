@@ -6,12 +6,12 @@
 #include "glifistore/database.hpp"
 #include "glifistore/sql/parser.hpp"
 #include "glifistore/storage/snapshot_file.hpp"
+#include "scratch_directory.hpp"
 
 #include <algorithm>
 #include <array>
 #include <atomic>
 #include <bit>
-#include <chrono>
 #include <cstdint>
 #include <cstdlib>
 #include <filesystem>
@@ -188,27 +188,7 @@ void borrowed_value_parameter() {
             "borrowed parameters and published data retain their values");
 }
 
-struct Scratch {
-    std::filesystem::path directory;
-
-    /// Reserves a private directory for this fixture.
-    Scratch() {
-        const char* configured = std::getenv("GLIFISTORE_TEST_DIRECTORY");
-        const char* home = std::getenv("HOME");
-        require(configured || home, "set GLIFISTORE_TEST_DIRECTORY");
-        auto root = configured ? std::filesystem::path(configured)
-                               : std::filesystem::path(home) / ".cache/glifistore-tests";
-        directory =
-            root / ("engine-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
-        require(std::filesystem::create_directories(directory), "create test scratch");
-    }
-
-    /// Removes the private fixture directory after its handles are released.
-    ~Scratch() {
-        std::error_code ignored;
-        std::filesystem::remove_all(directory, ignored);
-    }
-};
+using Scratch = glifistore::test::ScratchDirectory;
 
 /// Checks grouped and empty aggregates, snapshot visibility, rollback and atomic rejection.
 void relational_and_transactions() {
@@ -283,7 +263,7 @@ void relational_and_transactions() {
 /// Consolidates and reopens stored rows, then checks the update and exclusive-handle lifetime.
 void persistence(const Scratch& scratch) {
     using namespace glifistore;
-    const auto path = scratch.directory / "database.gsdb";
+    const auto path = scratch.path() / "database.gsdb";
     {
         auto database = take(Database::open(path));
         take(database.execute(
@@ -303,7 +283,7 @@ void persistence(const Scratch& scratch) {
     require(take(take(database.query("SELECT nome FROM clienti")).rows[0].get<std::string>(0)).get() ==
                 "Luigi",
             "reopen update");
-    const auto released_path = scratch.directory / "released.gsdb";
+    const auto released_path = scratch.path() / "released.gsdb";
     std::optional<Transaction> completed;
     {
         auto temporary = take(Database::open(released_path));
@@ -318,7 +298,7 @@ void persistence(const Scratch& scratch) {
 /// Checks native SUM reports prefix overflow before a compensating value.
 void native_bigint_delta(const Scratch& scratch) {
     using namespace glifistore;
-    const auto path = scratch.directory / "native-bigint-delta.gsdb";
+    const auto path = scratch.path() / "native-bigint-delta.gsdb";
     const auto expect = [](const QueryResult& result,
                            std::initializer_list<std::initializer_list<std::int64_t>> expected,
                            std::string_view message) {
@@ -383,7 +363,7 @@ void native_bigint_delta(const Scratch& scratch) {
 /// Checks that native batch preserves schema order across a block boundary.
 void staged_native_bigint_batch(const Scratch& scratch) {
     using namespace glifistore;
-    const auto path = scratch.directory / "native-bigint-batch.gsdb";
+    const auto path = scratch.path() / "native-bigint-batch.gsdb";
     constexpr std::string_view tail = "SELECT a, b FROM batch WHERE a >= 62 ORDER BY a";
     const auto verify_tail = [&](auto& owner) {
         const auto result = take(owner.query(tail));
@@ -499,7 +479,7 @@ void dense_native_bigint_sum() {
 /// Checks that a cached SUM charges all logical work and a fallback keeps prefix overflow precedence.
 void consolidated_bigint_sum(const Scratch& scratch) {
     using namespace glifistore;
-    const auto path = scratch.directory / "consolidated-bigint-sum.gsdb";
+    const auto path = scratch.path() / "consolidated-bigint-sum.gsdb";
     const DatabaseOptions options{
         .max_workers = 4,
         .parallel_thresholds = {.consolidation_min_rows = 64, .consolidation_range_min_rows = 256}};
@@ -568,7 +548,7 @@ void consolidated_bigint_sum(const Scratch& scratch) {
 /// Checks that duplicate key rejection remains atomic after publishing a paged generation.
 void durable_paged_point_queries(const Scratch& scratch) {
     using namespace glifistore;
-    const auto path = scratch.directory / "paged-point-queries.gsdb";
+    const auto path = scratch.path() / "paged-point-queries.gsdb";
     const auto expect_layout = [&](std::byte version) {
         auto file = take(storage::SnapshotFile::open(path));
         const auto snapshot = take(file->read());
@@ -677,7 +657,7 @@ void durable_paged_point_queries(const Scratch& scratch) {
 /// Checks that ordinary point read resolves the physical row and projected alias.
 void ordinary_file_point_queries(const Scratch& scratch) {
     using namespace glifistore;
-    const auto path = scratch.directory / "ordinary-point-queries.gsdb";
+    const auto path = scratch.path() / "ordinary-point-queries.gsdb";
     constexpr auto smallest = std::numeric_limits<std::int64_t>::min();
     constexpr auto largest = std::numeric_limits<std::int64_t>::max();
     const auto expect = [](auto& reader, std::int64_t key, std::int64_t value) {
@@ -738,7 +718,7 @@ void ordinary_file_point_queries(const Scratch& scratch) {
 /// Checks that the point index returns the full typed row across record pages.
 void multipage_catalog_point_queries(const Scratch& scratch) {
     using namespace glifistore;
-    const auto path = scratch.directory / "multipage-point-queries.gsdb";
+    const auto path = scratch.path() / "multipage-point-queries.gsdb";
     constexpr std::size_t record_bytes = 8 * 1024;
     constexpr std::array<std::int64_t, 4> keys{-1, 256, 0, 512};
     const auto label = [](std::size_t row) {
@@ -1442,7 +1422,7 @@ void select_distinct_quantifier() {
 /// Checks that invalid scope rejects before SELECT execution.
 void select_relation_scope(const Scratch& scratch) {
     using namespace glifistore;
-    const auto path = scratch.directory / "scoped.gsdb";
+    const auto path = scratch.path() / "scoped.gsdb";
     {
         auto database = take(Database::open(path, DatabaseOptions{.max_workers = 2}));
         take(database.execute("CREATE TABLE scoped (id INTEGER PRIMARY KEY, category TEXT, score BIGINT, "
@@ -1583,7 +1563,7 @@ void select_result_windows() {
 /// Checks WHERE, projected alias ordering, second key and paging compose.
 void select_ordering(const Scratch& scratch) {
     using namespace glifistore;
-    const auto path = scratch.directory / "ordering.gsdb";
+    const auto path = scratch.path() / "ordering.gsdb";
     const auto ids = [](const QueryResult& result) {
         std::vector<std::int64_t> values;
         for (const auto& row : result.rows) {
@@ -1882,7 +1862,7 @@ void ordered_bigint_range_reads(const Scratch& scratch) {
                 take(typed.rows.front().get<Decimal>(1)).get().to_string() == "2.00" &&
                 std::holds_alternative<std::monostate>(typed.rows.front().values[2]),
             "a mixed fixed-width projection preserves the declared decimal scale and NULL");
-    const auto path = scratch.directory / "ordered-bigint-range.gsdb";
+    const auto path = scratch.path() / "ordered-bigint-range.gsdb";
     {
         auto file = take(Database::open(path));
         seed(file);
@@ -1988,7 +1968,7 @@ void select_having_groups(const Scratch& scratch) {
         require(!result && result.error().code == code, message);
     };
 
-    const auto path = scratch.directory / "grouped-sales.gsdb";
+    const auto path = scratch.path() / "grouped-sales.gsdb";
     {
         DatabaseOptions options{.max_workers = 2, .enable_parallel_queries = true};
         options.parallel_thresholds.select_materialization_min_rows = 1;
@@ -2109,7 +2089,7 @@ void parallel_select_materialization(const Scratch& scratch) {
                                       .enable_parallel_queries = true,
                                       .enable_catalog_wide_consolidation = true,
                                       .enable_parallel_select_scans = false};
-    const auto path = scratch.directory / "parallel-engine.gsdb";
+    const auto path = scratch.path() / "parallel-engine.gsdb";
     auto serial = take(Database::open(":memory:", DatabaseOptions{.max_workers = 1}));
     std::optional<Database> opened(take(Database::open(path, options)));
     auto& parallel = *opened;
@@ -2723,7 +2703,7 @@ void parallel_consolidation() {
 /// Checks that pruning retains delta ordinal with ordering and row window.
 void column_statistics_pruning(const Scratch& scratch) {
     using namespace glifistore;
-    const auto path = scratch.directory / "column-bounds.gsdb";
+    const auto path = scratch.path() / "column-bounds.gsdb";
     const auto read_count = [](auto& db, std::string_view predicate, std::span<const Value> parameters = {}) {
         std::string query = "SELECT COUNT(*) FROM samples WHERE ";
         query += predicate;
@@ -4131,7 +4111,7 @@ void typed_scalar_contract(const Scratch& scratch) {
     const auto amount = take(Decimal::parse("1.2"));
     const std::array before_parameters{Value{before_epoch}};
     const std::array early_parameters{Value{early}};
-    const auto path = scratch.directory / "typed-scalars.gsdb";
+    const auto path = scratch.path() / "typed-scalars.gsdb";
     for (const auto& owner : {std::filesystem::path{":memory:"}, path}) {
         DatabaseOptions options{.max_workers = 2};
         options.parallel_thresholds.select_projection_min_cells = 1;
@@ -4214,7 +4194,7 @@ void typed_scalar_contract(const Scratch& scratch) {
                 "consolidated temporal and decimal catalog reopens exactly");
     }
 
-    const auto paged_path = scratch.directory / "paged-typed-scalars.gsdb";
+    const auto paged_path = scratch.path() / "paged-typed-scalars.gsdb";
     {
         auto database = take(Database::open(paged_path, DatabaseOptions{.enable_paged_bigint_rows = true}));
         take(database.execute(
@@ -4316,7 +4296,7 @@ void fixed_offset_and_interval_contract(const Scratch& scratch) {
     const auto utc_stamp = take(TimestampWithZone::parse("1970-01-01 01:29:59.999999+01:30"));
     const auto months = take(YearMonthInterval::from_coordinate(-14));
     const auto duration = take(DayTimeInterval::from_coordinate(90061000001));
-    const auto path = scratch.directory / "fixed-offset-and-interval.gsdb";
+    const auto path = scratch.path() / "fixed-offset-and-interval.gsdb";
     {
         DatabaseOptions options{.max_workers = 2, .enable_paged_bigint_rows = true};
         options.parallel_thresholds.select_projection_min_cells = 1;
@@ -4386,7 +4366,7 @@ void fixed_offset_and_interval_contract(const Scratch& scratch) {
 /// Checks that rejected precision leaves the earlier row set.
 void temporal_precision_contract(const Scratch& scratch) {
     using namespace glifistore;
-    const auto path = scratch.directory / "temporal-precision.gsdb";
+    const auto path = scratch.path() / "temporal-precision.gsdb";
     const auto civil = take(Timestamp::from_microseconds(-1000));
     const auto instant = take(TimestampWithZone::from_coordinate(-100'000));
     const auto clock = take(Time::parse("12:00:00"));
@@ -4539,7 +4519,7 @@ void sql_min_max_contract() {
 /// Checks typed predicates, grouping and HAVING precede the ordered result window.
 void typed_query_and_rollback(const Scratch& scratch) {
     using namespace glifistore;
-    const auto path = scratch.directory / "typed-query-and-rollback.gsdb";
+    const auto path = scratch.path() / "typed-query-and-rollback.gsdb";
     const auto january = take(TimestampWithZone::parse("2025-01-15 11:00:00+00:00"));
     const auto february = take(TimestampWithZone::parse("2025-02-15 11:00:00+00:00"));
     const auto first_group = take(YearMonthInterval::from_coordinate(1));

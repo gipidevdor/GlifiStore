@@ -2,11 +2,11 @@
 // SPDX-License-Identifier: BSD-3-Clause
 
 #include "platform/target.hpp"
+#include "scratch_directory.hpp"
 #include "vfs/native_file.hpp"
 
 #include <algorithm>
 #include <array>
-#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
@@ -64,27 +64,26 @@ void success(glifistore::Result<void> result) {
     }
 }
 
-struct Scratch {
-    std::filesystem::path directory;
+using Scratch = glifistore::test::ScratchDirectory;
 
-    /// Reserves a private directory for this fixture.
-    Scratch() {
-        const char* configured = std::getenv("GLIFISTORE_TEST_DIRECTORY");
-        const char* home = std::getenv("HOME");
-        require(configured || home, "configure a native Mac test scratch directory");
-        const auto root = configured ? std::filesystem::path(configured)
-                                     : std::filesystem::path(home) / ".cache/glifistore-tests";
-        directory =
-            root / ("vfs-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
-        require(std::filesystem::create_directories(directory), "create unique VFS scratch");
+/// Checks that one fixture removes only its own child under a shared parent.
+void scratch_scopes_are_independent(const Scratch& retained) {
+    const auto marker = retained.path() / "owned.dat";
+    NativeFile retained_file;
+    require(take(retained_file.open(marker)), "create marker in retained scratch root");
+    std::filesystem::path removed_path;
+    {
+        const Scratch removed;
+        removed_path = removed.path();
+        require(removed_path != retained.path() &&
+                    removed_path.parent_path() == retained.path().parent_path(),
+                "fixtures acquire distinct roots under the same test parent");
+        NativeFile temporary_file;
+        require(take(temporary_file.open(removed_path / "temporary.dat")), "create temporary fixture file");
     }
-
-    /// Removes the private fixture directory after its handles are released.
-    ~Scratch() {
-        std::error_code ignored;
-        std::filesystem::remove_all(directory, ignored);
-    }
-};
+    require(!std::filesystem::exists(removed_path) && std::filesystem::is_regular_file(marker),
+            "one fixture removes its root and preserves the other owner's file");
+}
 
 /// Checks that a second owner cannot acquire the nonblocking exclusive lock.
 void exclusive_ownership(const std::filesystem::path& path) {
@@ -352,13 +351,14 @@ void instrumented_admission(const std::filesystem::path& root) {
 int main() {
     try {
         const Scratch scratch;
-        exclusive_ownership(scratch.directory / "ownership.dat");
-        transfers_and_resize(scratch.directory / "transfers.dat");
-        failed_open(scratch.directory);
-        admission_and_owner_preservation(scratch.directory);
-        existing_regular_file_admission(scratch.directory);
+        scratch_scopes_are_independent(scratch);
+        exclusive_ownership(scratch.path() / "ownership.dat");
+        transfers_and_resize(scratch.path() / "transfers.dat");
+        failed_open(scratch.path());
+        admission_and_owner_preservation(scratch.path());
+        existing_regular_file_admission(scratch.path());
 #ifdef GLIFISTORE_VFS_FAULT_TESTING
-        instrumented_admission(scratch.directory);
+        instrumented_admission(scratch.path());
 #endif
         std::cout << "Native VFS contract passed: target=" << platform::kOperatingSystemName
                   << ", backend=" << platform::kBackendFamilyName

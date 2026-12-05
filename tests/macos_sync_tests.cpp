@@ -10,7 +10,6 @@
 
 #include <array>
 #include <cerrno>
-#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
@@ -35,6 +34,9 @@ int glifistore_test_fsync(int descriptor);
 #include "platform/darwin_file.hpp"
 #undef fsync
 #undef fcntl
+
+// The scratch helper also includes the backend. Keep the intercepted definition first.
+#include "scratch_directory.hpp"
 
 namespace {
 
@@ -89,28 +91,7 @@ void require(bool condition, std::string_view message) {
     }
 }
 
-struct Scratch {
-    std::filesystem::path directory;
-
-    /// Reserves a private directory for this fixture.
-    Scratch() {
-        const char* configured = std::getenv("GLIFISTORE_TEST_DIRECTORY");
-        const char* home = std::getenv("HOME");
-        require(configured || home, "configure a native sync test directory");
-        const auto root = configured ? std::filesystem::path(configured)
-                                     : std::filesystem::path(home) / ".cache/glifistore-tests";
-        directory = root / ("macos-sync-" +
-                            std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
-        require(std::filesystem::create_directories(directory), "create unique sync scratch");
-    }
-
-    /// Removes the private fixture directory after its handles are released.
-    ~Scratch() {
-        // A test teardown failure must not replace its original assertion result.
-        std::error_code ignored;
-        std::filesystem::remove_all(directory, ignored);
-    }
-};
+using Scratch = glifistore::test::ScratchDirectory;
 
 /// Checks sync consumes exactly the expected native call sequence on one live descriptor.
 void verify_script(std::size_t full_calls, std::size_t ordinary_calls) {
@@ -199,8 +180,8 @@ int glifistore_test_fsync(int descriptor) {
 int main() {
     try {
         const Scratch scratch;
-        full_request_contract(scratch.directory / "file.gsdb");
-        directory_contract(scratch.directory / "file.gsdb");
+        full_request_contract(scratch.path() / "file.gsdb");
+        directory_contract(scratch.path() / "file.gsdb");
         std::cout << "macOS full-sync control-flow contract passed; synthetic native results only\n";
         return 0;
     } catch (const std::exception& error) {

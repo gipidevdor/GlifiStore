@@ -3,10 +3,10 @@
 
 #include "core/state.hpp"
 #include "glifistore/database.hpp"
+#include "scratch_directory.hpp"
 
 #include <array>
 #include <barrier>
-#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <exception>
@@ -62,24 +62,7 @@ template <typename Session> std::int64_t scalar(Session& session, std::string_vi
     return take(result.rows[0].template get<std::int64_t>(0)).get();
 }
 
-struct Scratch {
-    std::filesystem::path directory;
-
-    /// Reserves a private directory for this fixture.
-    Scratch() {
-        directory = std::filesystem::temp_directory_path() /
-                    ("glifistore-table-writers-" +
-                     std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
-        require(std::filesystem::create_directory(directory), "create bounded writer test scratch");
-    }
-
-    /// Removes the private fixture directory after its handles are released.
-    ~Scratch() {
-        // Cleanup is best effort during stack unwinding; no user files are stored here.
-        std::error_code ignored;
-        std::filesystem::remove_all(directory, ignored);
-    }
-};
+using Scratch = glifistore::test::ScratchDirectory;
 
 /// Creates two independently writable tables with deterministic seed rows.
 void create_pair(glifistore::Database& database) {
@@ -334,7 +317,7 @@ void valueless_parameter_admission() {
 /// Checks that one-shot reads return an owning result and explicit reads retain their prior snapshot.
 void one_shot_read_admission(const Scratch& scratch) {
     using namespace glifistore;
-    const auto path = scratch.directory / "one-shot-reads.gsdb";
+    const auto path = scratch.path() / "one-shot-reads.gsdb";
     {
         auto database = take(Database::open(path, DatabaseOptions{.enable_paged_bigint_rows = true}));
         take(database.execute("CREATE TABLE entries (id BIGINT PRIMARY KEY, value BIGINT) STORAGE ROW"));
@@ -371,7 +354,7 @@ void one_shot_read_admission(const Scratch& scratch) {
 /// Checks fixed-width UPDATE affects exactly one row.
 void fixed_width_point_commits(const Scratch& scratch) {
     using namespace glifistore;
-    const auto path = scratch.directory / "fixed-width-point.gsdb";
+    const auto path = scratch.path() / "fixed-width-point.gsdb";
     {
         auto database = take(Database::open(path));
         take(database.execute("CREATE TABLE a_prefix (id BIGINT PRIMARY KEY, value BIGINT NOT NULL)"));
@@ -436,7 +419,7 @@ void fixed_width_point_commits(const Scratch& scratch) {
 /// Checks that variable-width writes keep table conflict semantics.
 void variable_width_point_commits(const Scratch& scratch) {
     using namespace glifistore;
-    const auto path = scratch.directory / "variable-width-point.gsdb";
+    const auto path = scratch.path() / "variable-width-point.gsdb";
     constexpr auto point = "UPDATE a_entries SET payload = ? WHERE id = ?";
     const auto payload = [](auto& session, std::int64_t key) {
         const std::array<Value, 1> parameters{key};
@@ -499,7 +482,7 @@ void variable_width_point_commits(const Scratch& scratch) {
 /// Checks that ordinary fallback before commit preserves every preceding point.
 void point_batch_limit_falls_back(const Scratch& scratch) {
     using namespace glifistore;
-    const auto path = scratch.directory / "point-limit.gsdb";
+    const auto path = scratch.path() / "point-limit.gsdb";
     constexpr auto row_count = std::int64_t{19};
     {
         auto database = take(Database::open(path));
@@ -529,7 +512,7 @@ void blocked_rows_survive_consolidation(const Scratch& scratch) {
     constexpr auto boundary = static_cast<std::int64_t>(detail::DeltaRows::kRowsPerBlock);
     constexpr auto count = 4 * boundary + 1;
     constexpr std::int64_t replacement = -7;
-    const auto path = scratch.directory / "blocked-rows.gsdb";
+    const auto path = scratch.path() / "blocked-rows.gsdb";
     const auto at_boundary = "SELECT value FROM entries WHERE id = " + std::to_string(boundary);
     {
         auto database = take(Database::open(
@@ -589,7 +572,7 @@ void blocked_rows_survive_consolidation(const Scratch& scratch) {
 /// Checks the disjoint commit and append merge each publish once.
 void validated_appends_reopen_and_merge(const Scratch& scratch) {
     using namespace glifistore;
-    const auto path = scratch.directory / "validated-appends.gsdb";
+    const auto path = scratch.path() / "validated-appends.gsdb";
     {
         auto database = take(Database::open(path));
         take(database.execute("CREATE TABLE a_prefix (id BIGINT PRIMARY KEY)"));
@@ -812,7 +795,7 @@ void consolidation_skips_unselected_tables(const Scratch& scratch) {
     for (const bool catalog_wide : {false, true}) {
         for (const bool durable : {false, true}) {
             const auto path =
-                durable ? scratch.directory / (catalog_wide ? "eligible-wide.gsdb" : "eligible-table.gsdb")
+                durable ? scratch.path() / (catalog_wide ? "eligible-wide.gsdb" : "eligible-table.gsdb")
                         : std::filesystem::path{":memory:"};
             DatabaseOptions options{.max_workers = 4, .enable_catalog_wide_consolidation = catalog_wide};
             options.parallel_thresholds.catalog_consolidation_min_cells = 1;
@@ -879,7 +862,7 @@ void consolidation_skips_unselected_tables(const Scratch& scratch) {
 void no_op_consolidation(const Scratch& scratch) {
     using namespace glifistore;
     for (const bool catalog_wide : {false, true}) {
-        const auto path = scratch.directory / (catalog_wide ? "compact-wide.gsdb" : "compact-table.gsdb");
+        const auto path = scratch.path() / (catalog_wide ? "compact-wide.gsdb" : "compact-table.gsdb");
         {
             auto database = take(Database::open(
                 path, DatabaseOptions{.max_workers = 4, .enable_catalog_wide_consolidation = catalog_wide}));
@@ -963,7 +946,7 @@ void threaded_disjoint_writers(const std::filesystem::path& path) {
 /// Checks that file reopen preserves both merged commits despite retained terminal handle.
 void file_reopen_and_terminal_ownership(const Scratch& scratch) {
     using namespace glifistore;
-    const auto path = scratch.directory / "reopen.gsdb";
+    const auto path = scratch.path() / "reopen.gsdb";
     std::optional<Transaction> retained;
     {
         auto database = take(Database::open(path));
@@ -997,7 +980,7 @@ int main() {
     try {
         const Scratch scratch;
         disjoint_same_snapshot(":memory:");
-        disjoint_same_snapshot(scratch.directory / "disjoint.gsdb");
+        disjoint_same_snapshot(scratch.path() / "disjoint.gsdb");
         fixed_width_point_commits(scratch);
         variable_width_point_commits(scratch);
         point_batch_limit_falls_back(scratch);
@@ -1018,7 +1001,7 @@ int main() {
         consolidation_skips_unselected_tables(scratch);
         no_op_consolidation(scratch);
         threaded_disjoint_writers(":memory:");
-        threaded_disjoint_writers(scratch.directory / "threaded.gsdb");
+        threaded_disjoint_writers(scratch.path() / "threaded.gsdb");
         file_reopen_and_terminal_ownership(scratch);
         std::cout << "concurrent table writer tests passed\n";
         return 0;

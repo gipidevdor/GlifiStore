@@ -172,6 +172,10 @@ failure artifacts rather than complete build trees. Scheduled CI configurations
 and local successful checks do not establish that hosted jobs have run; check the
 actual run result before claiming hosted verification.
 
+The profile runner writes a companion `.command` file for each step log. Run it
+with `sh` to repeat the recorded arguments from the original checkout directory.
+Replay uses the tools, files and environment available at the time you run it.
+
 The [build guide](building.md) describes raw CMake commands and installed-package
 checks. [Generated status](../status.md) and the
 [project record](../../engineering/project.json) retain requirement and gate scope.

@@ -1293,13 +1293,19 @@ class Parser {
         constexpr std::array<std::string_view, 17> delimiters{
             "as",   "from", "where", "group", "having", "order",   "offset", "fetch", "then",
             "else", "end",  "and",   "or",    "is",     "between", "in",     "like"};
-        return std::ranges::none_of(delimiters, [&](std::string_view word) { return matches(next, word); });
+        if (std::ranges::none_of(delimiters, [&](std::string_view word) { return matches(next, word); })) {
+            return true;
+        }
+        // A period selects a qualified operand only when the delimiter is also an admitted name.
+        return select_columns_ && matches(tokens_[cursor_ + 2], ".") &&
+               std::ranges::any_of(kContextualKeywords,
+                                   [&](std::string_view word) { return matches(next, word); });
     }
 
     /// Select simple or searched CASE and preserve arm order with an implicit NULL fallback.
     ParsedExpression case_expression() {
         expect("case");
-        const bool searched = matches("when");
+        const bool searched = matches("when") && (!select_columns_ || !matches(tokens_[cursor_ + 1], "."));
         auto result = node(searched ? Expression::Kind::searched_case : Expression::Kind::simple_case);
         std::size_t longest_child = 0;
         const auto append_expression = [&] {

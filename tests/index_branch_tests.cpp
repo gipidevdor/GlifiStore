@@ -6,6 +6,7 @@
 #include "catalog/row_record_codec.hpp"
 #include "glifistore/storage/buffer_pool.hpp"
 #include "glifistore/storage/snapshot_file.hpp"
+#include "scratch_directory.hpp"
 #include "storage/index/branch_page.hpp"
 #include "storage/index/leaf_page.hpp"
 #include "storage/index/tree_lookup.hpp"
@@ -14,7 +15,6 @@
 #include <algorithm>
 #include <array>
 #include <bit>
-#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
@@ -298,30 +298,12 @@ void split_matches_occupied_byte_reference() {
             "unrepresentable split preserves both page images");
 }
 
-struct Scratch {
-    std::filesystem::path directory;
-
-    /// Reserves a private directory for this fixture.
-    Scratch() {
-        const auto* configured = std::getenv("GLIFISTORE_TEST_DIRECTORY");
-        const auto root = configured == nullptr ? std::filesystem::temp_directory_path()
-                                                : std::filesystem::path{configured};
-        const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
-        directory = root / ("index-branch-" + std::to_string(stamp));
-        require(std::filesystem::create_directories(directory), "create owned branch scratch directory");
-    }
-
-    /// Removes the private fixture directory after its handles are released.
-    ~Scratch() {
-        std::error_code ignored;
-        std::filesystem::remove_all(directory, ignored);
-    }
-};
+using Scratch = glifistore::test::ScratchDirectory;
 
 /// Checks that reopened branch and leaf reject absent keys.
 void reopened_pager_branch_routes_to_split_leaves() {
     const Scratch scratch;
-    const auto path = scratch.directory / "branch.pages";
+    const auto path = scratch.path() / "branch.pages";
     auto file = take(PageFile::open(path, 4096, 4));
     const auto branch_id = take(file->allocate());
     const auto left_id = take(file->allocate());
@@ -383,7 +365,7 @@ void reopened_pager_branch_routes_to_split_leaves() {
 /// Checks that typed records and index changes reopen under one generation.
 void same_snapshot_owner_persists_index_and_typed_record_images() {
     const Scratch scratch;
-    const auto snapshot_path = scratch.directory / "records.gsdb";
+    const auto snapshot_path = scratch.path() / "records.gsdb";
     constexpr std::size_t kPageSize = kSnapshotPageBytes;
     constexpr PagedRowTree original_tree{1, 2, 1};
     const std::array<glifistore::Column, 4> schema{{{"id", SqlType::bigint, true, false},
@@ -553,7 +535,7 @@ void sparse_row_replacements_match_complete_encoding() {
         const auto encoded = take(encode_paged_catalog(opened));
         require(encoded && encoded->root == (multipage ? 5U : 3U), "fixture writes both paged geometries");
         const auto current = take(decode_paged_catalog(encoded->payload));
-        const auto path = scratch.directory / (multipage ? "sparse-large.gsdb" : "sparse-small.gsdb");
+        const auto path = scratch.path() / (multipage ? "sparse-large.gsdb" : "sparse-small.gsdb");
         auto file = take(SnapshotFile::open(path));
         take(file->commit(encoded->payload, current.generation));
 
@@ -637,7 +619,7 @@ void sparse_row_replacements_match_complete_encoding() {
         require(take(storage::detail::erase_index_leaf(leaf, missing)), "prepare a missing live point key");
         take(insert_index_leaf(leaf, {foreign, take(pack_paged_row_locator(2, 1))}));
         auto bad_file = take(SnapshotFile::open(
-            scratch.directory / (multipage ? "bad-sparse-large.gsdb" : "bad-sparse-small.gsdb")));
+            scratch.path() / (multipage ? "bad-sparse-large.gsdb" : "bad-sparse-small.gsdb")));
         take(bad_file->commit(broken, current.generation));
         const auto invalid = plan_paged_row_replacements(*bad_file, current, target);
         require(!invalid && invalid.error().code == ErrorCode::corruption &&

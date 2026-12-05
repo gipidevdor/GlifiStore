@@ -643,6 +643,33 @@ void test_case_expression() {
                 inner.children[1]->kind == Kind::column && inner.children[1]->name == "case" &&
                 inner.children[2]->kind == Kind::column && inner.children[2]->name == "when",
             "nested simple and searched CASE preserve contextual column names in their arms");
+    for (const std::string alias : {"in", "like", "between", "when", "end"}) {
+        const auto suffix = ".id WHEN 1 THEN TRUE END FROM t AS " + alias;
+        const auto query = parse("SELECT CASE " + alias + suffix);
+        const auto quoted = parse("SELECT CASE \"" + alias + "\"" + suffix);
+        const auto& simple_case = *std::get<Select>(query).projections[0];
+        const auto& quoted_case = *std::get<Select>(quoted).projections[0];
+        require(simple_case.kind == Kind::simple_case && simple_case.children.size() == 4 &&
+                    quoted_case.kind == Kind::simple_case && quoted_case.children.size() == 4,
+                "the period establishes a simple CASE with one arm");
+        const auto& scope = *simple_case.children[0];
+        const auto& quoted_scope = *quoted_case.children[0];
+        require(scope.kind == Kind::column && scope.name == quoted_scope.name && scope.qualifier &&
+                    quoted_scope.qualifier && *scope.qualifier == alias &&
+                    *scope.qualifier == *quoted_scope.qualifier,
+                "a qualifier disambiguates the CASE operand with or without quotes");
+    }
+    const auto predicates = parse("SELECT case IN (1), case LIKE 'a', case BETWEEN 1 AND 2 FROM t");
+    const auto& tested = std::get<Select>(predicates).projections;
+    require(tested[0]->kind == Kind::in_list && tested[1]->kind == Kind::like &&
+                tested[2]->kind == Kind::between && tested[0]->children[0]->name == "case" &&
+                tested[1]->children[0]->name == "case" && tested[2]->children[0]->name == "case",
+            "actual predicates still accept a column named CASE");
+    constexpr std::string_view reserved = "SELECT CASE FROM.t";
+    const auto invalid_qualifier = glifistore::sql::parse(reserved);
+    require(!invalid_qualifier && invalid_qualifier.error().code == glifistore::ErrorCode::syntax &&
+                invalid_qualifier.error().offset == reserved.find('.'),
+            "a reserved clause word retains its original diagnostic before a period");
     rejects("SELECT CASE n ELSE 2 END FROM t");
     rejects("SELECT CASE WHEN TRUE 2 END FROM t");
     rejects("SELECT CASE WHEN TRUE THEN 2 ELSE 3 ELSE 4 END FROM t");

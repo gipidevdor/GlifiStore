@@ -231,7 +231,7 @@ if(BUILD_TESTING)
     target_include_directories(glifistore_vfs_tests PRIVATE "${PROJECT_SOURCE_DIR}/src")
     target_include_directories(glifistore_page_tests PRIVATE "${PROJECT_SOURCE_DIR}/src")
     target_include_directories(glifistore_index_branch_tests PRIVATE "${PROJECT_SOURCE_DIR}/src")
-    foreach(suite IN ITEMS buffer_index index_insert row_record column_block)
+    foreach(suite IN ITEMS buffer_index index_insert row_record column_block engine parallel storage)
         target_include_directories(glifistore_${suite}_tests PRIVATE "${PROJECT_SOURCE_DIR}/src")
     endforeach()
     set(paged_test_suites paged_wire paged_allocation paged_epoch paged_rows paged_overflow paged_table_descriptor
@@ -351,6 +351,11 @@ if(BUILD_TESTING)
         "-DROOT=${PROJECT_SOURCE_DIR}" "-DBINARY_DIR=${PROJECT_BINARY_DIR}"
         -P "${PROJECT_SOURCE_DIR}/cmake/CheckInstallSmokeLayout.cmake")
     set_tests_properties(install_smoke_layout PROPERTIES LABELS "quick;tooling" TIMEOUT 30)
+
+    add_test(NAME verification_command_record COMMAND "${CMAKE_COMMAND}"
+        "-DROOT=${PROJECT_SOURCE_DIR}" "-DBINARY_DIR=${PROJECT_BINARY_DIR}"
+        -P "${PROJECT_SOURCE_DIR}/cmake/CheckVerificationCommandRecord.cmake")
+    set_tests_properties(verification_command_record PROPERTIES LABELS "quick;tooling" TIMEOUT 30)
 
     add_test(NAME cli_session COMMAND "${CMAKE_COMMAND}"
         "-DCLI=$<TARGET_FILE:glifistore>" "-DWORK_DIRECTORY=${PROJECT_BINARY_DIR}"

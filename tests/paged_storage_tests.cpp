@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 GlifiStore contributors
 // SPDX-License-Identifier: BSD-3-Clause
 
+#include "scratch_directory.hpp"
 #include "storage/paged/file.hpp"
 
 #ifdef GLIFISTORE_VFS_FAULT_TESTING
@@ -10,7 +11,6 @@
 #include <algorithm>
 #include <array>
 #include <barrier>
-#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
@@ -64,34 +64,11 @@ void success(glifistore::Result<void> result) {
 }
 
 struct Scratch {
-    std::filesystem::path directory;
-
-    /// Reserves a private directory for this fixture.
-    Scratch() {
-        std::filesystem::path root;
-        if (const char* configured = std::getenv("GLIFISTORE_TEST_DIRECTORY")) {
-            root = configured;
-        } else if (const char* home = std::getenv("HOME")) {
-            root = std::filesystem::path{home} / ".cache" / "glifistore-tests";
-        } else if (const char* local = std::getenv("LOCALAPPDATA")) {
-            root = std::filesystem::path{local} / "GlifiStore" / "tests";
-        } else {
-            throw std::runtime_error("set GLIFISTORE_TEST_DIRECTORY to a scratch directory");
-        }
-        const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
-        directory = root / ("storage-paged-" + std::to_string(stamp));
-        require(std::filesystem::create_directories(directory), "create unique paged test directory");
-    }
-
-    /// Removes the private fixture directory after its handles are released.
-    ~Scratch() {
-        std::error_code ignored;
-        std::filesystem::remove_all(directory, ignored);
-    }
+    glifistore::test::ScratchDirectory root;
 
     /// Builds a database path under the fixture’s private directory.
     std::filesystem::path path(std::string_view name) const {
-        return directory / (std::string(name) + ".gsdb");
+        return root.path() / (std::string(name) + ".gsdb");
     }
 };
 

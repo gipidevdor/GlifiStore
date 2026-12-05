@@ -715,6 +715,21 @@ compiler selection; a changed compiler causes fresh CMake cache/object generatio
 in the same tree. Verification logs/tooling are retained. Raw preset invocation
 does not perform that compiler-selection transition. Runtime archives are not
 manually combined across compiler versions by this protocol.
+**TL-VERIFY-6.** Before running a step, write a POSIX shell replay of the
+admitted command to its companion `.command` file. The record carries the
+checkout working directory and preserves the same ordered arguments as the
+direct CMake launch. Quote each path or argument as one word, including embedded
+apostrophes, whitespace and shell metacharacters. A replay first changes to the
+recorded directory and launches the command only if that change succeeds.
+Recording does not invoke a shell. The caller chooses when to replay and supplies
+the current filesystem, environment and installed tools. The record describes the
+invocation even when the direct subprocess fails or times out.
+
+The admitted profiles have a fixed bound on the number of arguments per step.
+For `A` bytes of working directory and arguments, recording takes `O(A)` time,
+temporary bytes and output bytes. The replay regression compares the exact
+working directory and argument bytes observed by a direct tool and by the
+recorded step launched from another directory.
 
 ### TL-COV: fresh coverage collection [I]
 

@@ -19,6 +19,7 @@ one or more ordered WHEN/THEN arms and an optional ELSE.
 | Recognize | CASE begins a searched expression | Parse each WHEN and THEN in source order. Each WHEN owns one predicate and each THEN owns one scalar result. |
 | Recognize | CASE begins a simple expression | Parse the common value before the first WHEN, followed by ordered scalar key and result pairs. |
 | Recognize | CASE is followed by the contextual word AT | Inspect the next token. `CASE AT TIME ZONE` is the column `case` followed by the time-zone operator. Otherwise `at` can begin the value of a simple CASE, including an unquoted column followed by WHEN or arithmetic. |
+| Recognize | CASE begins a SELECT expression and a contextual identifier is immediately qualified by a period | If the name can delimit CASE or begin a predicate, the period identifies a qualified operand. Start simple CASE and let ordinary column reference parsing settle the name after the period. A qualified WHEN is a column operand in this mode. |
 | Recognize | A valid identifier context uses a delimiter word | Keep its ordinary name and quoting rules. At expression start, a CASE word before a unary sign denotes a CASE expression. Quote an existing column name to select arithmetic interpretation there. |
 | Recognize | ELSE omitted | Store an implicit NULL fallback. The ordinary limits count the CASE, its children and maximum depth. |
 | Bind | The next syntactic occurrence is present | Bind it in source order. Searched WHEN requires nullable Boolean. Simple WHEN keys use the engine's existing exact comparison domains for the common value and keys. Bind all result arms and the fallback. Require a common non-NULL result domain, with NULL compatible with every admitted domain. |
@@ -55,3 +56,8 @@ AT disambiguation reads at most two lookahead tokens without moving the cursor.
 The first token must be an identifier before reading past it, so the end sentinel
 bounds the second lookup. Verify simple CASE with `at`, a compound `at` operand,
 and the ordinary time-zone operator on a column named `case` in the same query.
+The qualified-operand test has the same two-token bound. The contextual keyword
+set is fixed and only inspected after a period is seen. Keep qualification under
+the SELECT scope guard. A predicate such as `case IN (...)` keeps its ordinary
+left column. Begin searched CASE when WHEN has no qualifying period. Verification
+compares both modes with the qualified `in`, `like`, `between` and `when` forms.

@@ -6,8 +6,8 @@
 #include "glifistore/core/codec.hpp"
 #include "glifistore/database.hpp"
 #include "glifistore/storage/snapshot_file.hpp"
+#include "scratch_directory.hpp"
 #include "vfs/fault_hook.hpp"
-#include "vfs/native_file.hpp"
 
 #include <algorithm>
 #include <array>
@@ -60,21 +60,8 @@ void success(glifistore::Result<void> result) {
     }
 }
 
-/// Uses the configured test root when supplied and creates only its missing parents.
-std::filesystem::path scratch_parent() {
-    if (const auto* configured = std::getenv("GLIFISTORE_TEST_DIRECTORY"); configured && *configured) {
-        const std::filesystem::path parent(configured);
-        std::filesystem::create_directories(parent);
-        return parent;
-    }
-    return std::filesystem::temp_directory_path();
-}
-
 struct Directory {
     std::filesystem::path path;
-
-    /// Acquires an exclusive root so two CTest invocations cannot share it.
-    Directory() : path(take(glifistore::vfs::detail::create_private_scratch(scratch_parent()))) {}
 
     /// Creates and owns a directory for one isolated fault case.
     explicit Directory(std::filesystem::path location) : path(std::move(location)) {
@@ -259,10 +246,11 @@ void verify_recovery(const std::filesystem::path& path, bool baseline) {
 }
 
 /// Records the baseline trace and exercises its eligible commit cuts.
-std::size_t run_scenario(const Directory& scratch, std::string_view name, bool stale_merge) {
+std::size_t run_scenario(const glifistore::test::ScratchDirectory& scratch, std::string_view name,
+                         bool stale_merge) {
     Trace baseline;
     {
-        const Directory fixture(scratch.path / (std::string(name) + "-baseline"));
+        const Directory fixture(scratch.path() / (std::string(name) + "-baseline"));
         const auto path = fixture.path / "database.gsdb";
         current_case = std::string(name) + " baseline";
         run_commit(path, stale_merge, baseline);
@@ -272,7 +260,7 @@ std::size_t run_scenario(const Directory& scratch, std::string_view name, bool s
             "baseline discovers a nonempty bounded commit trace");
     for (std::size_t ordinal = 0; ordinal < baseline.count; ++ordinal) {
         current_case = std::string(name) + " boundary=" + std::to_string(ordinal);
-        const Directory fixture(scratch.path / (std::string(name) + "-" + std::to_string(ordinal)));
+        const Directory fixture(scratch.path() / (std::string(name) + "-" + std::to_string(ordinal)));
         const auto path = fixture.path / "database.gsdb";
         Trace injected;
         injected.target = ordinal;
@@ -287,12 +275,12 @@ std::size_t run_scenario(const Directory& scratch, std::string_view name, bool s
 }
 
 /// A checked miss writes only the generation but still conflicts with an older writer.
-void delete_miss_commit(const Directory& scratch) {
+void delete_miss_commit(const glifistore::test::ScratchDirectory& scratch) {
     using namespace glifistore;
     Trace baseline;
     const auto run = [&](Trace& trace) {
         const auto successful = trace.target == kNoTarget;
-        const Directory fixture(scratch.path /
+        const Directory fixture(scratch.path() /
                                 (successful ? "delete-miss" : "delete-miss-" + std::to_string(trace.target)));
         const auto path = fixture.path / "database.gsdb";
         {
@@ -428,11 +416,11 @@ Placement read_placement(const std::filesystem::path& path) {
 }
 
 /// Forces a disjoint and a conflicting publication after selection in one scheduling mode.
-void run_consolidation_interleaving(const Directory& scratch, bool catalog_wide) {
+void run_consolidation_interleaving(const glifistore::test::ScratchDirectory& scratch, bool catalog_wide) {
     using namespace glifistore;
     current_case =
         catalog_wide ? "catalog-wide consolidation interleaving" : "per-table consolidation interleaving";
-    const Directory fixture(scratch.path / (catalog_wide ? "catalog-wide" : "per-table"));
+    const Directory fixture(scratch.path() / (catalog_wide ? "catalog-wide" : "per-table"));
     const auto path = fixture.path / "database.gsdb";
     const DatabaseOptions options{
         .max_workers = 4,
@@ -525,7 +513,7 @@ void run_consolidation_interleaving(const Directory& scratch, bool catalog_wide)
 /// Runs writer fault cuts or the explicit consolidation publication schedules.
 int main(int argc, char** argv) {
     try {
-        const Directory scratch;
+        const glifistore::test::ScratchDirectory scratch;
         if (argc == 2 && std::string_view(argv[1]) == "--consolidation-interleaving") {
             run_consolidation_interleaving(scratch, false);
             run_consolidation_interleaving(scratch, true);

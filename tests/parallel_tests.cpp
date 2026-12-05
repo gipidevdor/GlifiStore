@@ -4,12 +4,12 @@
 #include "allocation_failure.hpp"
 #include "glifistore/concurrency/parallel_executor.hpp"
 #include "glifistore/database.hpp"
+#include "scratch_directory.hpp"
 
 #include <algorithm>
 #include <array>
 #include <atomic>
 #include <barrier>
-#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
@@ -588,27 +588,8 @@ void row_range_consolidation() {
     using glifistore::DatabaseOptions;
     using glifistore::ParallelThresholds;
 
-    struct Scratch {
-        std::filesystem::path directory;
-
-        /// Reserves a private directory for this fixture.
-        explicit Scratch(std::filesystem::path path) : directory(std::move(path)) {
-            require(std::filesystem::create_directories(directory),
-                    "create range consolidation scratch directory");
-        }
-
-        /// Removes the private fixture directory after its handles are released.
-        ~Scratch() {
-            std::error_code ignored;
-            std::filesystem::remove_all(directory, ignored);
-        }
-    };
-
-    const auto* configured = std::getenv("GLIFISTORE_TEST_DIRECTORY");
-    const auto root = configured ? std::filesystem::path(configured) : std::filesystem::temp_directory_path();
-    const auto tick = std::chrono::steady_clock::now().time_since_epoch().count();
-    const Scratch scratch(root / ("parallel-ranges-" + std::to_string(tick)));
-    const auto path = scratch.directory / "ranges.gsdb";
+    const glifistore::test::ScratchDirectory scratch;
+    const auto path = scratch.path() / "ranges.gsdb";
 
     ParallelThresholds thresholds;
     thresholds.consolidation_min_rows = 128;

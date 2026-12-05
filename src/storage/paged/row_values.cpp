@@ -40,6 +40,16 @@ enum class Tag : std::uint8_t {
     day_time_interval = 13,
 };
 
+/// Return the tagged width and exclude only the variable inline TEXT bytes.
+constexpr std::size_t fixed_cell_bytes(Tag tag) noexcept {
+    constexpr std::array<std::size_t, 14> widths{
+        1, 9, 9, 1 + kTextPrefixBytes, 2, 1 + kDescriptorBytes, 5, 9, 10, 9, 9, 9, 9, 9};
+    static_assert(widths.size() == std::to_underlying(Tag::day_time_interval) + 1U);
+    return widths[std::to_underlying(tag)];
+}
+
+static_assert(fixed_cell_bytes(Tag::text) + kInlineTextBytes >= fixed_cell_bytes(Tag::overflow));
+
 /// Only used after schema admission. Tag 5 remains reserved for overflow TEXT.
 Tag scalar_tag(SqlType type) noexcept {
     switch (type) {
@@ -112,6 +122,21 @@ bool valid_schema(std::span<const Column> schema) noexcept {
 /// Check the global and declared TEXT size limits.
 bool valid_text(std::uint64_t size, const Column& column) noexcept {
     return size <= kMaxRowValueTextBytes && (column.max_length == 0 || size <= column.max_length);
+}
+
+/// Derive the largest possible stream from the admitted column types and TEXT limits.
+std::size_t maximum_stream_bytes(std::span<const Column> schema) noexcept {
+    std::size_t total = 0;
+    for (const auto& column : schema) {
+        const auto tag = scalar_tag(column.type);
+        total += fixed_cell_bytes(tag);
+        if (tag == Tag::text) {
+            // TEXT columns admitting overflow can also encode a longer inline representation.
+            total += column.max_length == 0 ? kInlineTextBytes
+                                            : std::min<std::size_t>(column.max_length, kInlineTextBytes);
+        }
+    }
+    return total;
 }
 
 /// Check nullability, scalar representation and declared value constraints.
@@ -322,43 +347,17 @@ template <typename CheckOverflow>
         if (!valid_value(value, schema[index])) {
             return std::unexpected(Error{ErrorCode::invalid_argument, "paged row value violates schema"});
         }
-        std::size_t size = 1;
-        switch (scalar_tag(value, schema[index].type)) {
-        case Tag::null:
-            break;
-        case Tag::bigint:
-        case Tag::real:
-        case Tag::timestamp:
-        case Tag::time:
-        case Tag::time_with_zone:
-        case Tag::timestamp_with_zone:
-        case Tag::year_month_interval:
-        case Tag::day_time_interval:
-            size += 8;
-            break;
-        case Tag::date:
-            size += 4;
-            break;
-        case Tag::decimal:
-            size += 9;
-            break;
-        case Tag::boolean:
-            ++size;
-            break;
-        case Tag::text: {
+        const auto tag = scalar_tag(value, schema[index].type);
+        auto size = fixed_cell_bytes(tag);
+        if (tag == Tag::text) {
             const auto length = std::get<std::string>(value).size();
             if (length <= kInlineTextBytes) {
-                size += kTextPrefixBytes + length;
-                break;
-            }
-            if (!check_overflow(index)) {
+                size += length;
+            } else if (!check_overflow(index)) {
                 return std::unexpected(Error{ErrorCode::invalid_argument, "invalid paged row overflow plan"});
+            } else {
+                size = fixed_cell_bytes(Tag::overflow);
             }
-            size += kDescriptorBytes;
-            break;
-        }
-        case Tag::overflow:
-            std::unreachable();
         }
         if (size > byte_budget - total) {
             return std::unexpected(byte_limit());
@@ -515,6 +514,9 @@ std::size_t put_value(std::span<std::byte> bytes, const Value& value, SqlType ty
         }
         if (descriptor.length > byte_budget) {
             return std::unexpected(byte_limit());
+        }
+        if (descriptor.length > maximum_stream_bytes(schema)) {
+            return std::unexpected(invalid_cell());
         }
         const OverflowOwner owner{table, row, kRowValueStreamOwnerColumn, 0};
         owned_stream.resize(static_cast<std::size_t>(descriptor.length));

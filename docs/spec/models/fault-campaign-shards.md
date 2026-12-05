@@ -27,7 +27,7 @@ runs in standalone mode and in the first shard.
 
 | State and guard | Transition and outcome |
 | --- | --- |
-| `Preparing`, supported invocation | Create an exclusive scratch directory using process identity and clock value. Build the baseline seed and record the successful trace. Enter `Enumerating`. |
+| `Preparing`, supported invocation | Acquire an exclusive [native test scratch directory](native-test-scratch.md). Build the baseline seed and record the successful trace. Enter `Enumerating`. |
 | `Preparing`, invalid invocation, scratch or baseline failure | Report failure and return nonzero. No scheduled case is counted as exercised. |
 | `Enumerating`, next case belongs to another shard | Advance the case cursor without copying, opening or mutating a case file. |
 | `Enumerating`, next case is assigned here | Copy the immutable seed to the process's own case path. Invoke the existing ordered native fault action, using a fresh child where the case requests process termination. Enter `Injecting`. |

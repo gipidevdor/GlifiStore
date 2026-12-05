@@ -3,11 +3,11 @@
 
 #include "glifistore/storage/buffer_pool.hpp"
 #include "glifistore/storage/page_file.hpp"
+#include "scratch_directory.hpp"
 #include "storage/buffer/resident_pages.hpp"
 
 #include <algorithm>
 #include <array>
-#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
@@ -54,23 +54,9 @@ void success(glifistore::Result<void> result) {
 
 class Scratch {
   public:
-    /// Reserves a private directory for this fixture.
-    Scratch()
-        : path_(std::filesystem::temp_directory_path() /
-                ("glifistore-buffer-index-" +
-                 std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()))) {
-        require(std::filesystem::create_directory(path_), "create unique buffer test directory");
-    }
-
-    /// Removes the private fixture directory after its handles are released.
-    ~Scratch() {
-        std::error_code ignored;
-        std::filesystem::remove_all(path_, ignored);
-    }
-
     /// Allocates fixture pages and checks that their IDs follow file order.
     [[nodiscard]] std::shared_ptr<PageFile> create(std::string_view name, std::size_t pages) const {
-        auto file = take(PageFile::open(path_ / name, 4096, pages + 1));
+        auto file = take(PageFile::open(root_.path() / name, 4096, pages + 1));
         for (PageId id = 1; id <= pages; ++id) {
             require(take(file->allocate()) == id, "fixture page allocation order");
         }
@@ -78,7 +64,7 @@ class Scratch {
     }
 
   private:
-    std::filesystem::path path_;
+    glifistore::test::ScratchDirectory root_;
 };
 
 /// Checks invalidation discarded the dirty bytes of the erased page.
