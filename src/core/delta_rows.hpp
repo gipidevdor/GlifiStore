@@ -92,6 +92,11 @@ class DeltaRows {
         return directory_ ? directory_->size : 0;
     }
 
+    /// Reports the stored row extent, including logically masked slots.
+    [[nodiscard]] std::size_t physical_row_count() const noexcept {
+        return directory_ ? directory_->physical_size() : 0;
+    }
+
     /// Tests whether the owner contains any logical rows.
     [[nodiscard]] bool empty() const noexcept {
         return size() == 0;
@@ -112,6 +117,20 @@ class DeltaRows {
     /// Borrow an admitted non-null BIGINT from either representation while the row owner stays stable.
     [[nodiscard]] const std::int64_t& bigint_cell_at(std::size_t row, std::size_t column) const noexcept {
         return stores_bigints() ? bigints_at(row)[column] : std::get<std::int64_t>((*this)[row][column]);
+    }
+
+    /// Borrow a BIGINT at a physical ordinal already proved to represent a live key.
+    [[nodiscard]] const std::int64_t& bigint_physical_key(std::size_t row,
+                                                          std::size_t column) const noexcept {
+        assert(row < physical_row_count() && column < directory_->layout.width);
+        return stores_bigints() ? directory_->row_at<std::int64_t>(row)[column]
+                                : std::get<std::int64_t>(directory_->row_at<Value>(row)[column]);
+    }
+
+    /// Borrow a boxed key whose physical ordinal the index already proved live.
+    [[nodiscard]] const Value& boxed_physical_key(std::size_t row, std::size_t column) const noexcept {
+        assert(!stores_bigints() && row < physical_row_count() && column < directory_->layout.width);
+        return directory_->row_at<Value>(row)[column];
     }
 
     /// Borrow the remaining logical rows in the integer block that contains index.

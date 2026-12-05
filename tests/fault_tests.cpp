@@ -549,6 +549,34 @@ void snapshot_commit_diagnostic_failure(const Scratch& scratch) {
     }
     verify_scenario(raw.seed, raw, Expected::next);
 
+    current_case = "same-extent borrowed commit keeps the cache through prepared and poisoned states";
+    auto borrowed = raw.next;
+    ++borrowed.generation;
+    borrowed.payload.back() ^= std::byte{1};
+    const auto expected = borrowed;
+    {
+        auto file = take(SnapshotFile::open(raw.seed));
+        const auto rejected = [&] {
+            const AllocationFailure failure;
+            return file->commit(borrowed.payload, borrowed.generation);
+        }();
+        require(!rejected && rejected.error().code == ErrorCode::limit && same(borrowed, expected) &&
+                    same(take(file->read()), raw.next) && std::filesystem::file_size(wal_path(raw.seed)) == 0,
+                "failed page discovery preserves the borrowed input and healthy cache");
+        const auto blocked = [&] {
+            const fault::ObserverScope scope(observer);
+            const auto outcome = file->commit(borrowed.payload, borrowed.generation);
+            const auto read = file->read();
+            const auto retry = file->commit(borrowed.payload, borrowed.generation);
+            return empty_indeterminate(outcome) && empty_indeterminate(read) && empty_indeterminate(retry);
+        }();
+        const bool fired = exhausted.has_value();
+        exhausted.reset();
+        require(fired && blocked && same(borrowed, expected),
+                "a borrowed commit fault preserves its input and poisons cache access");
+    }
+    static_cast<void>(verify_raw(raw.seed, raw.next, expected, Expected::next));
+
     current_case = "SQL commit diagnostic allocation failure after WAL sync";
     const auto sql = database_scenario(scratch, "database-diagnostic-fixture");
     {

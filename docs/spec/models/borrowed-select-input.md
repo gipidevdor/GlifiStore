@@ -76,7 +76,7 @@ aggregate leaving its outer SELECT ungrouped.
 | `ChooseInput`, eligible opt-in batch can start | Reuse the existing parallel materializer and wait for all callbacks. On success view the joined row vector. Propagate the documented non-admission errors. |
 | `ChooseInput`, startup returns `busy` or `limit`, or batch admission returns `busy` before callbacks | Use the direct view. Busy batch admission may transiently allocate private row descriptors before the attempt. No cell copies are required for fallback. |
 | `Scan`, ordinary SELECT | Visit logical ordinals in order, evaluate WHERE, advance OFFSET only for selected rows, then emit or stop after the last unordered FETCH row. |
-| `Scan → Group` | Evaluate WHERE in ordinal order. Grouped queries charge then compare borrowed key cells in GROUP BY column order and store member ordinals. A base-only input with one dense BIGINT key compares signed native cells in the same map comparator, with the same per-comparison work. Preserve the first selected ordinal as the representative of equivalent keys. |
+| `Scan → Group` | Evaluate WHERE in ordinal order. Grouped queries charge then compare borrowed key cells in GROUP BY column order and store member ordinals. An admitted single native BIGINT key may be read once per matching input ordinal and used as a signed map key. Preserve the first selected ordinal as the representative of equivalent keys. |
 | `Scan → Group`, aggregate without GROUP BY | Keep the single aggregate bucket, including for empty input. Key comparison has zero columns and never accesses a representative cell. |
 | `Group → Emit` | Iterate groups in the same lexicographic Value order as owned vector keys. Evaluate aggregate members in input order. An empty aggregate bucket has no current row. |
 | `Emit → Sort → Done` | Retain existing owning projection, result bounds, ORDER BY comparison/work accounting and slice behavior. Return no borrowed cells. |
@@ -261,6 +261,68 @@ keys pushes an otherwise admitted set of aggregates over budget. Compare
 accepted rows, NULL grouping, first representatives and member order with the
 existing scalar semantics. Preserve lookup errors before evaluation and zero
 FETCH after binding.
+
+### Native single-key grouping
+
+| From and guard | Action and successor |
+| --- | --- |
+| `Scan → Group`, reviewed native library configuration and one key column in a native row delta without a base or a dense signed base column without delta rows | Select a signed map key. Bind its ordinal once; shape admission is enforced by the retained owner. Empty inputs have no key reads. |
+| `Group`, predicate selects a logical row | Read that row's signed key once through the retained column or the delta's gap-aware row address. Insert through the existing map lookup and append the ordinal to the selected membership vector. Each comparison charges one unit at its existing position. |
+| `Group → Emit`, grouping completed | Iterate keys in signed order. Use the first surviving member as the representative and retain every member in encounter order. |
+| `Group → Error`, incomplete comparison budget or allocation | Discard the private groups and borrowed access. Preserve the checked diagnostic and immutable input. |
+
+The path uses the reviewed Apple arm64 machine, compiler, SDK and libc++
+configuration from the [ordering work witness](ordered-bigint-range-select.md#exact-sort-work-on-the-qualified-native-library).
+Both maps call `operator[](const key_type&)` with a nontransparent charged
+comparator. In the reviewed libc++ implementation this inserts through the
+same `__tree` search and rebalancing. These depend on comparator results and
+prior insertions. Signed key order and equality match the ordinary BIGINT
+cell comparison, so each selected row preserves the comparison sequence and
+checked budget. Reading an admitted native key has no checked effect before
+the first comparison. Other library configurations, mixed segments, nullable
+or boxed keys, materialized rows, and multiple key columns retain the
+ordinal-key map.
+
+For `M` matching rows, `G` groups and `H` gap intervals, a packed input
+resolves `M` keys in `O(M (1 + log(1 + H)))` worst-case work. A dense input
+reads keys in `O(M)` work. The native map carries out `O(M log(1 + G))`
+constant-size signed comparisons. The ordinary map may resolve both row
+locations at each comparison. Both maps retain `O(G)` keys and `O(M)` member
+ordinals with amortized geometric member storage. There is no extra input
+traversal, I/O or participant. Declined admission costs a fixed number of
+layout checks. Check fully signed extremes, skew, visible gaps and a pinned
+snapshot, mixed storage, and equality against the ordinary boxed path.
+The foundation test compares every ordered operand pair between the two map
+instantiations at several key cardinalities, including signed extremes.
+
+### A single global group after a filter
+
+An aggregate without grouping columns has exactly one group, including an
+empty group. Its state can own the member ordinals directly. The ordinary
+predicate visits rows in logical order and retains the same evaluation and
+diagnostic sequence before HAVING, projection and output.
+
+| State and guard | Action and successor |
+| --- | --- |
+| `Bound`, local filter comparison against an already bound BIGINT or NULL and a native row delta without a base | Admit the typed scan only when all existing predicate work fits. Bind the comparison and column once. Otherwise use ordinary predicate evaluation. |
+| `Scan`, admitted native filter | Charge the complete predicate traversal and borrow one native block run at a time. Compare signed cells in logical order across gaps. A NULL comparison or a non-nullable `IS NULL` excludes all rows. `IS NOT NULL` includes the whole delta. |
+| `Scan`, selected row continues the initial logical prefix | Increase the group count. Keep the identity member range implicit. |
+| `Scan`, selected row follows an excluded ordinal | Materialize the admitted prefix once, then append this and subsequent matches in encounter order. |
+| `Group` | Use the first match as the representative, or the empty-group sentinel. Supply the same ordered membership to HAVING, aggregates, ranking and output. |
+| `Rejected` | Discard private membership. Ordinary evaluation owns insufficient-work and predicate failures. Any later aggregate reports its existing first ordered arithmetic or work failure. |
+
+After binding, admitted native comparisons cannot raise a row diagnostic.
+Charging the proven available WHERE budget before traversing those cells
+therefore leaves all later charges at the same balance. An ineligible plan
+does constant admission work and retains the original predicate evaluation.
+For `R` rows, `M` matches, `B` visited native block runs and `H` deletion
+gaps, the scan takes `O(R + B * (1 + log(1 + H)))` worst-case work. A sparse
+result owns `O(M)` ordinals, with amortized geometric growth. A result
+forming an initial prefix takes constant auxiliary space. The native scan
+and ordinary predicate both finish before any aggregate evaluates. No extra
+participant, input traversal or I/O is required. Check signed limits, empty,
+prefix and sparse membership, gap boundaries, boxed fallback, and the first
+arithmetic failure with a later compensating member.
 
 ## Borrowed DELETE input [I]
 

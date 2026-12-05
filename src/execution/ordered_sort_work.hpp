@@ -9,8 +9,8 @@
 
 namespace glifistore::platform {
 
-/// Whether non-branchless Row and compact record sorts share the reviewed comparison sequence.
-[[nodiscard]] bool has_qualified_row_sort() noexcept;
+/// Whether the native sort and tree operations use the reviewed comparison sequences.
+[[nodiscard]] bool has_qualified_comparison_work() noexcept;
 
 /// Exact work for an increasing Row range with a single BIGINT comparator.
 /// An unavailable count leaves the ordinary sort in charge.

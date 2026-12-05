@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: BSD-3-Clause
 
 #include "allocation_failure.hpp"
+#include "catalog/native_bigint_block.hpp"
 #include "catalog/paged_catalog.hpp"
 #include "catalog/paged_rows.hpp"
 #include "catalog/row_record_codec.hpp"
@@ -1855,11 +1856,12 @@ void dense_bigint_catalog_base() {
     auto decoded = take(decode_catalog(payload));
     const auto& segment = *decoded.tables.at("mixed").base;
     const auto& bounds = segment.bigint_bounds[0];
+    const auto keys = segment.bigint_cells(1);
     require(segment.columns[0].empty() && std::ranges::equal(segment.bigint_cells(0), expected) &&
-                segment.bigint_cells(1).empty() && segment.columns[1].size() == rows &&
-                segment.bigint_cells(2).empty() && segment.columns[2].size() == rows &&
-                !segment.ordered_bigint_primary,
-            "only the non-key, non-nullable column uses signed-word storage");
+                segment.columns[1].empty() && keys.size() == rows && keys.front() == 1 && keys[1] == 0 &&
+                keys.back() == static_cast<std::int64_t>(rows - 1) && segment.bigint_cells(2).empty() &&
+                segment.columns[2].size() == rows && !segment.ordered_bigint_primary,
+            "both non-nullable columns, including the disordered key, use signed-word storage");
     require(bounds.has_value && !bounds.has_null && bounds.minimum == minimum && bounds.maximum == maximum &&
                 bounds.modular_sum == sum && segment.bigint_bounds[2].has_null &&
                 !segment.bigint_bounds[2].has_value,
@@ -1886,6 +1888,8 @@ void dense_bigint_catalog_base() {
                  "invalid dense BIGINT column segment");
     reject_shape([](auto& invalid) { invalid.columns[0].push_back(std::int64_t{0}); },
                  "invalid dense BIGINT column segment");
+    reject_shape([](auto& invalid) { invalid.columns[1].push_back(std::int64_t{0}); },
+                 "invalid dense BIGINT column segment");
 
     constexpr std::size_t row_bytes = 2 * kCatalogBigintCellBytes + 1;
     constexpr std::size_t delta_suffix = 8 + row_bytes;
@@ -1907,7 +1911,49 @@ void dense_bigint_catalog_base() {
             "malformed dense cells precede a later duplicate key");
 }
 
-/// Checks that catalog replay retains primary encounter order.
+/// Compares the bulk native reader with the canonical byte codec at every tile boundary.
+void native_bigint_prefix_tiles() {
+    constexpr auto tag = std::byte{1};
+    constexpr std::size_t cell_bytes = 9;
+    constexpr std::int64_t untouched = 53;
+    std::array<std::int64_t, 35> expected;
+    for (std::size_t i = 0; i < expected.size(); ++i) {
+        expected[i] = std::bit_cast<std::int64_t>(0x0123456789abcdefULL * i);
+    }
+    expected[0] = std::numeric_limits<std::int64_t>::min();
+    expected[1] = std::numeric_limits<std::int64_t>::max();
+    for (std::size_t offset = 0; offset < 16; ++offset) {
+        for (std::size_t count = 0; count <= expected.size(); ++count) {
+            std::vector<std::byte> input(offset + count * cell_bytes);
+            const auto payload = std::span(input).subspan(offset);
+            std::vector<std::int64_t> output(count, untouched);
+            for (std::size_t i = 0; i < count; ++i) {
+                const auto cell = payload.subspan(i * cell_bytes).first<cell_bytes>();
+                cell.front() = tag;
+                glifistore::core::write_le<std::uint64_t>(cell.subspan<1>(),
+                                                          std::bit_cast<std::uint64_t>(expected[i]));
+            }
+            require(glifistore::platform::decode_tagged_bigint_prefix(payload, output, tag) == count &&
+                        std::ranges::equal(output, std::span(expected).first(count)),
+                    "complete native BIGINT tiles preserve the exact portable values");
+            for (std::size_t rejected = 0; rejected < count; ++rejected) {
+                std::ranges::fill(output, untouched);
+                auto& bad_tag = payload[rejected * cell_bytes];
+                bad_tag = std::byte{0};
+                require(glifistore::platform::decode_tagged_bigint_prefix(payload, output, tag) == rejected &&
+                            std::ranges::equal(std::span(output).first(rejected),
+                                               std::span(expected).first(rejected)) &&
+                            std::ranges::all_of(std::span(output).subspan(rejected),
+                                                [](auto cell) { return cell == untouched; }),
+                        "native BIGINT tile rejection preserves the valid prefix and leaves the suffix "
+                        "untouched");
+                bad_tag = tag;
+            }
+        }
+    }
+}
+
+/// Verifies ordered key membership and checked fallback in the enclosing codec.
 void ordered_bigint_catalog_keys() {
     using namespace glifistore;
     using namespace glifistore::detail;
@@ -2483,6 +2529,7 @@ int main() {
         fixed_point_catalog_coordinates();
         borrowed_text_catalog_keys();
         ordered_double_catalog_keys();
+        native_bigint_prefix_tiles();
         bounded_catalog_key_probe();
         disordered_decimal_and_temporal_catalog_keys();
         consolidated_primary_key_order_is_derived();

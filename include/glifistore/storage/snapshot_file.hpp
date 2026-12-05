@@ -121,8 +121,8 @@ class SnapshotFile {
     [[nodiscard]] Result<void> read_page(std::uint64_t index, std::uint64_t expected_generation,
                                          std::span<std::byte> destination) const;
 
-    /** @brief Commit a copy of a complete logical payload up to 320 MiB.
-     *  @param payload Logical bytes borrowed for the synchronous call.
+    /** @brief Commit a complete logical payload up to 320 MiB.
+     *  @param payload Logical bytes borrowed and kept immutable for the synchronous call.
      *  @param next_generation Generation immediately following the current one.
      */
     [[nodiscard]] Result<void> commit(std::span<const std::byte> payload, std::uint64_t next_generation);
@@ -164,8 +164,13 @@ class SnapshotFile {
             nullptr;
     };
 
+    struct OpenedSnapshot {
+        std::uint64_t generation;
+        std::span<const std::byte> payload;
+    };
+
     /// Borrow only during database admission or private legacy import before publication.
-    [[nodiscard]] const Snapshot& opened_snapshot() const noexcept;
+    [[nodiscard]] OpenedSnapshot opened_snapshot() const noexcept;
     /// The caller retains the file and executor owners until all preparation callbacks join.
     [[nodiscard]] Result<void> commit_owned_with_executor(Snapshot&& next, ParallelPreparation preparation);
 

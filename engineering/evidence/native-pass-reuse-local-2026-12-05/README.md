@@ -38,7 +38,7 @@ checked identical windows of 14 lines with at least 300 characters. The two
 repeated regions it surfaced were the compact ordering paths and paged wire
 helpers. The final scan found zero matching windows at that threshold.
 
-## Matched Apple M4 observations
+## Historical Apple M4 observations
 
 | Workload | Prior | Candidate | Median paired speedup |
 | --- | ---: | ---: | ---: |
@@ -55,7 +55,7 @@ fixtures and times the operation with a pinned snapshot. Ordinary nullable
 columns force the boxed representation. Setup, commits outside the timed API
 and oracle checks are outside the timed region. The probe checks every
 returned row's ordinal and selected value and the pinned count.
-[Engine samples](core-raw.csv) · [Engine summary](core-summary.csv)
+[Engine samples](https://github.com/gipidevdor/GlifiStore/blob/e6312ff51983f2a51aaa45bb99a2561c0e19ef1e/engineering/evidence/native-pass-reuse-local-2026-12-05/core-raw.csv) · [Engine summary](https://github.com/gipidevdor/GlifiStore/blob/e6312ff51983f2a51aaa45bb99a2561c0e19ef1e/engineering/evidence/native-pass-reuse-local-2026-12-05/core-summary.csv)
 
 The CLI probe uses the published revision's same four Release libraries in
 both arms and compares the executable built from its stock CLI with the
@@ -65,7 +65,7 @@ candidate CLI. The prior and candidate CLI source SHA-256 values are
 Thirty alternating process pairs per case verify exact output and exit
 status. Median peak RSS drops by 1,040 KiB on quit and short SQL. At the
 1 MiB CRLF boundary it increases by 32 KiB.
-[CLI samples](cli-observations.jsonl) · [CLI summary](cli-summary.txt)
+[CLI samples](https://github.com/gipidevdor/GlifiStore/blob/e6312ff51983f2a51aaa45bb99a2561c0e19ef1e/engineering/evidence/native-pass-reuse-local-2026-12-05/cli-observations.jsonl) · [CLI summary](https://github.com/gipidevdor/GlifiStore/blob/e6312ff51983f2a51aaa45bb99a2561c0e19ef1e/engineering/evidence/native-pass-reuse-local-2026-12-05/cli-summary.txt)
 
 ## Replay and native checks
 

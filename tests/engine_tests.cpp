@@ -520,6 +520,76 @@ void dense_native_bigint_sum() {
             "budget fallback reports an admitted prefix overflow before exhausting work");
 }
 
+/// Verify that packed global filters retain the same ordered aggregate members as boxed storage.
+void packed_filtered_global_aggregate() {
+    using namespace glifistore;
+    auto database = take(Database::open(":memory:", DatabaseOptions{.max_workers = 1}));
+    take(database.execute("CREATE TABLE packed_group (id BIGINT PRIMARY KEY, flag BIGINT NOT NULL, "
+                          "amount BIGINT NOT NULL) STORAGE ROW"));
+    take(database.execute("CREATE TABLE boxed_group (id BIGINT PRIMARY KEY, flag BIGINT NOT NULL, "
+                          "amount BIGINT) STORAGE ROW"));
+    const auto flag = [](std::int64_t row) { return row % 7 == 4 ? std::int64_t{1} : std::int64_t{-1}; };
+    std::string tuples;
+    for (std::int64_t row = 0; row < 132; ++row) {
+        if (row != 0) {
+            tuples += ", ";
+        }
+        tuples += "(" + std::to_string(row) + ", " + std::to_string(flag(row)) + ", " +
+                  std::to_string(row - 65) + ")";
+    }
+    take(database.execute("INSERT INTO packed_group VALUES " + tuples));
+    take(database.execute("INSERT INTO boxed_group VALUES " + tuples));
+    auto pinned = take(database.begin_transaction());
+    for (const auto table : {"packed_group", "boxed_group"}) {
+        for (const auto id : {63, 64}) {
+            take(database.execute(std::string("DELETE FROM ") + table + " WHERE id = ?", id));
+        }
+    }
+    const auto verify = [&](std::string_view predicate, std::span<const Value> parameters,
+                            const auto& matches) {
+        const auto expected = [&](bool skip_deleted) {
+            std::int64_t sum = 0;
+            std::int64_t count = 0;
+            for (std::int64_t row = 0; row < 132; ++row) {
+                if ((!skip_deleted || (row != 63 && row != 64)) && matches(row)) {
+                    sum += row - 65;
+                    ++count;
+                }
+            }
+            return std::vector<Value>{count == 0 ? Value{} : Value{sum}, count};
+        };
+        const auto query = [&](std::string_view table) {
+            return "SELECT SUM(amount), COUNT(*) FROM " + std::string(table) + " WHERE " +
+                   std::string(predicate);
+        };
+        const auto native = take(database.query(query("packed_group"), parameters));
+        const auto boxed = take(database.query(query("boxed_group"), parameters));
+        const auto before = take(pinned.query(query("packed_group"), parameters));
+        require(native.rows.size() == 1 && native.rows.front().values == expected(true) &&
+                    boxed.rows.size() == 1 && boxed.rows.front().values == native.rows.front().values &&
+                    before.rows.size() == 1 && before.rows.front().values == expected(false),
+                "packed, boxed and pinned global aggregates preserve exact filtered members");
+    };
+    verify("flag IS NOT NULL", {}, [](std::int64_t) { return true; });
+    verify("flag IS NULL", {}, [](std::int64_t) { return false; });
+    const std::array end{Value{std::int64_t{68}}};
+    verify("? > id", end, [](std::int64_t row) { return row < 68; });
+    verify("flag < 0", {}, [&](std::int64_t row) { return flag(row) < 0; });
+    const std::array absent{Value{}};
+    verify("flag = ?", absent, [](std::int64_t) { return false; });
+
+    take(database.execute("CREATE TABLE edge_group (id BIGINT PRIMARY KEY, n BIGINT NOT NULL)"));
+    take(
+        database.execute("INSERT INTO edge_group VALUES (0, 9223372036854775807), (1, -1), (2, 2), (3, -2)"));
+    for (const auto predicate : {"id >= 0", "id <> 1"}) {
+        const auto overflow = database.query(std::string("SELECT SUM(n) FROM edge_group WHERE ") + predicate);
+        require(!overflow && overflow.error().message == "BIGINT overflow",
+                "the packed global filter retains the first overflowing prefix");
+    }
+    const auto skipped = take(database.query("SELECT SUM(n) FROM edge_group WHERE id <> 1 OFFSET 1 ROW"));
+    require(skipped.rows.empty(), "offset skips the filtered global projection and its overflow");
+}
+
 /// Checks that a cached SUM charges all logical work and a fallback keeps prefix overflow precedence.
 void consolidated_bigint_sum(const Scratch& scratch) {
     using namespace glifistore;
@@ -2126,12 +2196,17 @@ void compact_bigint_order_windows() {
     verify(database, "id DESC", 0, 4);
     verify(database, "ranking", 0, 16);
     verify(database, "ranking, id", 1, 64);
+    verify(database, "ranking, id", 25, 96);
+    verify(database, "ranking DESC, id", 98, 96, "id >= 0");
+    verify(database, "ranking, id", largest, 4'096);
+    verify(database, "ranking, id", 64, 4'097);
     verify(database, "ranking DESC NULLS FIRST, id DESC", 1, 16, "TRUE");
     verify(database, "ranking, id", 1, 2, "FALSE");
     verify(database, "ranking DESC, id", 0, 16, "NULL");
     const std::array<Value, 1> threshold{std::int64_t{3}};
     const std::array<Value, 1> absent{Value{}};
     verify(database, "ranking DESC, id", 1, 16, "? <= score", threshold);
+    verify(database, "ranking DESC, id", largest, 96, "score >= ?", threshold);
     verify(database, "ranking DESC, id", 0, 16, "score >= ?", absent);
     verify(database, "ranking DESC, id", 3, 16, "id = 3");
     verify(database, "ranking DESC, id", 0, 16, "score IS NOT NULL");
@@ -2141,6 +2216,9 @@ void compact_bigint_order_windows() {
     take(database.execute("INSERT INTO ordering_rows VALUES (128, 9)"));
     verify(database, "ranking DESC, id", 0, 16);
     verify(pinned, "ranking DESC, id", 0, 16);
+    verify(database, "ranking DESC, id", 80, 96);
+    verify(pinned, "ranking DESC, id", 80, 96);
+    verify(database, "ranking DESC, id", largest, 96, "score >= ?", threshold);
     require(take(pinned.query("SELECT id, score FROM ordering_rows ORDER BY score FETCH FIRST 0 ROWS ONLY"))
                 .rows.empty(),
             "zero window binds aliases and returns without visiting the input");
@@ -2162,6 +2240,12 @@ void compact_bigint_order_windows() {
         database.query(wide + " FROM ordering_rows ORDER BY projected_id FETCH FIRST ROW ONLY");
     require(!cells && cells.error().message == "query result exceeds row or cell limit",
             "candidate cell limit precedes a small ordered window");
+    const auto exhausted = database.query(wide + " FROM ordering_rows ORDER BY projected_id "
+                                                 "OFFSET 9223372036854775807 ROWS FETCH NEXT 96 ROWS ONLY");
+    require(!exhausted && exhausted.error().code == cells.error().code &&
+                exhausted.error().message == cells.error().message &&
+                exhausted.error().offset == cells.error().offset,
+            "exhausting the output window still validates the presort candidate extent");
     const auto sparse_wide = take(database.query(
         wide + " FROM ordering_rows WHERE id = 128 ORDER BY projected_id FETCH FIRST ROW ONLY"));
     require(sparse_wide.rows.size() == 1 && sparse_wide.rows.front().values.size() == 8'001,
@@ -2947,6 +3031,49 @@ void packed_bigint_primary_key_mutations() {
                 take(db.query("SELECT score FROM native_keys WHERE id = 131")).rows.front().values ==
                     std::vector<Value>{std::int64_t{33}},
             "a packed delta checks stable keys from the consolidated base");
+}
+
+/// Compare native grouping with the same keys in nullable boxed rows and pinned readers.
+void native_bigint_group_keys() {
+    using namespace glifistore;
+    auto db = take(Database::open(":memory:", DatabaseOptions{.max_workers = 1}));
+    take(db.execute("CREATE TABLE packed_groups (id BIGINT PRIMARY KEY, category BIGINT NOT NULL)"));
+    take(db.execute("CREATE TABLE boxed_groups (id BIGINT PRIMARY KEY, category BIGINT)"));
+    constexpr std::array keys{std::numeric_limits<std::int64_t>::max(), std::int64_t{-1},
+                              std::numeric_limits<std::int64_t>::min(), std::int64_t{0}};
+    std::string values;
+    std::vector<Value> arguments;
+    for (std::size_t row = 0; row < 139; ++row) {
+        values += row == 0 ? "(?, ?)" : ", (?, ?)";
+        arguments.emplace_back(static_cast<std::int64_t>(row));
+        arguments.emplace_back(keys[row % keys.size()]);
+    }
+    take(db.execute("INSERT INTO packed_groups VALUES " + values, std::span<const Value>{arguments}));
+    take(db.execute("INSERT INTO boxed_groups VALUES " + values, std::span<const Value>{arguments}));
+    auto pinned = take(db.begin_transaction());
+    const auto compare_groups = [](auto& owner) {
+        const auto actual = take(owner.query("SELECT category, COUNT(*), SUM(id) FROM packed_groups "
+                                             "WHERE id <> 0 GROUP BY category"));
+        const auto reference = take(owner.query("SELECT category, COUNT(*), SUM(id) FROM boxed_groups "
+                                                "WHERE id <> 0 GROUP BY category"));
+        require(actual.rows.size() == 4 &&
+                    std::ranges::equal(actual.rows, reference.rows, {}, &Row::values, &Row::values),
+                "signed grouping retains exact keys, ordered groups and visible members");
+        return actual;
+    };
+    const auto initial = compare_groups(pinned);
+    for (const auto id : {63, 64}) {
+        take(db.execute("DELETE FROM packed_groups WHERE id = ?", id));
+        take(db.execute("DELETE FROM boxed_groups WHERE id = ?", id));
+    }
+    const auto surviving = compare_groups(db);
+    const auto pinned_after = compare_groups(pinned);
+    success(db.consolidate());
+    const auto consolidated = compare_groups(db);
+    require(std::ranges::equal(initial.rows, pinned_after.rows, {}, &Row::values, &Row::values) &&
+                std::ranges::equal(surviving.rows, consolidated.rows, {}, &Row::values, &Row::values) &&
+                surviving.rows.back().values[1] != initial.rows.back().values[1],
+            "gapped and consolidated grouping remain isolated from the pinned input");
 }
 
 /// Checks that dense key resolves the final row at both signed bounds and across zero.
@@ -5260,6 +5387,7 @@ int main() {
         native_bigint_delta(scratch);
         staged_native_bigint_batch(scratch);
         dense_native_bigint_sum();
+        packed_filtered_global_aggregate();
         consolidated_bigint_sum(scratch);
         sql_min_max_contract();
         durable_paged_point_queries(scratch);
@@ -5296,6 +5424,7 @@ int main() {
         memory_primary_key_updates();
         memory_primary_key_deletes();
         packed_bigint_primary_key_mutations();
+        native_bigint_group_keys();
         dense_memory_primary_keys();
         memory_primary_key_reads();
         memory_point_extent_rebase();

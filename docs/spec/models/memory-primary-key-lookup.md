@@ -9,10 +9,11 @@
 validated in-memory table's logical sequence of delta primary keys. It binds
 the primary column and row count. It owns either the encounter order witness
 or a shared immutable vector of one `u32` visible ordinal per row. The vector
-orders exact homogeneous keys and contains each ordinal once. A table with an
-immutable column base uses ordinary execution. The physical key bytes remain in
-the table's own row blocks. Each probe retains the table owner for its entire
-borrow, including comparison against TEXT values.
+orders exact homogeneous keys and contains each ordinal of the sequence at
+construction once. A table with an immutable column base uses ordinary
+execution. The physical key bytes remain in the table's own row blocks.
+Each probe retains the table owner for its entire borrow, including
+comparison against TEXT values.
 
 A checked value domain contains nonnull BIGINT, finite REAL, TEXT, or BOOLEAN
 according to the one bound primary column. The order and equality use the
@@ -26,9 +27,9 @@ snapshot dependency.
 Packed and generic BIGINT rows expose the same signed key through a
 representation-aware borrow. Permutation building and lookup compare the
 stored integers directly when the whole delta is packed. Gap translation
-is part of every packed ordinal access. Point DELETE remaps visible
-ordinals as before. Point UPDATE writes the already validated signed value
-through its detached block, preserving key position and owner lifetime.
+is part of every packed ordinal access. Point UPDATE writes the already
+validated signed value through its detached block, preserving key position
+and owner lifetime.
 
 For a nonempty, strictly increasing BIGINT sequence, a distance of
 `row_count - 1` between its endpoints proves that each step is exactly one.
@@ -48,6 +49,9 @@ in the row owner.
 | Strictly increasing, nonempty BIGINT keys with exact endpoint distance | Mark the order witness `Dense`. A successful ascending append recomputes the endpoint guard and can leave either `Dense` or `Ordered`. |
 | Proven ascending BIGINT append | After a successful private append with the exact catalog extent, record its new column and row count under the same ordered or dense guard. |
 | Non-key update preserving row ordinals and key bytes | Reuse the lookup through copy-on-write. An observed table revision retains its existing conflict guard. |
+| Permuted, eligible point DELETE, no retained coordinates and at most 256 keys before the edit | Copy the bounded survivor permutation once, decrementing encounter ordinals above the removed row. The next lookup follows the direct ordinal search. |
+| Other permuted, eligible point DELETE with at least two survivors | Locate the live sorted rank and prepare the bounded successor deletion coordinates. Share the immutable original permutation with the predecessor. Install the coordinates only after the row removal succeeds. |
+| Permuted, eligible point DELETE leaving zero or one survivor | The survivor sequence is ordered. Prepare its witness directly and release the candidate's reference to the permutation. |
 | Generic mutation changing keys, ordinals or placement | Rebuild for the changed table as part of successful private validation. Publication of other tables keeps their existing owners and immutable metadata. |
 | Dense, eligible same-type probe | Reject keys below the first by signed comparison. Compute unsigned distance from the first and return it only when below the checked row count. |
 | Other ordered or permuted, eligible same-type probe | Binary search the bound row order. Return the exact ordinal on equality and `Absent` otherwise. |
@@ -60,6 +64,54 @@ encoding, decoding, validation and page plans retain the existing bytes and
 key validation. Lookup metadata is never persisted. A catalog of unchanged
 tables does not acquire new metadata as a side effect of another table's edit.
 
+### Bounded deletion coordinates
+
+For `H` removals since a permutation was built, keep `H` entries containing
+two independently sorted coordinates. The first is a boundary in live key
+order. If the removed original ranks are `p[i]` in ascending order, their
+stored boundaries are `p[i] - i`. The original rank for live rank `r` is
+`r + upper_bound(boundaries, r)`, where the upper bound denotes the number of
+boundaries at or below `r`. The second coordinate is the original encounter
+ordinal of a removed row. A retained original ordinal `o` maps to the live
+encounter ordinal `o - lower_bound(ordinals, o)`. The paired coordinates at
+the same index need not identify the same removed row. These transforms
+resolve live ranks without ever inspecting a removed key or its released
+TEXT cells.
+
+A deletion inserts its live key rank after equal boundaries, reducing every
+later boundary by one. It separately inserts its original encounter ordinal
+in increasing order. The new coordinates are immutable after staging. A
+failure leaves the previous coordinates and lookup intact. The enclosing
+row directory limits point deletions to one block of gaps, at most 64. Its
+fallback rebuilds the material row and key order when that limit is reached.
+Other mutations that change ordinals rebuild the lookup or install an
+independently checked ordered witness. No rank or ordinal metadata is
+persisted. An unfragmented permutation follows the direct ordinal search.
+
+After the first retained rank gap, a probe may borrow exact cells at original
+physical ordinals when the immutable permutation length equals the current
+physical row extent. At construction there were no pre-existing holes if
+these extents agree. The directory preserves its physical extent across
+eligible point removals and non-key updates. The rank translation supplies
+only surviving original ordinals. With this guard every comparison uses the
+admitted physical slot, and only an exact hit needs the original-to-live
+translation for the caller. A DELETE can use the same comparison route while
+its predecessor remains stable. If the permutation was built over already
+gapped rows, the original ordinals describe the live sequence at construction.
+That case translates through current encounter ordinals and the row directory.
+
+With `N` live keys and `H` retained gaps, binary search uses `O(log(1+N))`
+key comparisons and `O(log(1+N) log(2+H))` coordinate work. Key comparison
+may read the shorter TEXT key and each row lookup may independently resolve
+bounded row-directory gaps. Point preparation adds `O(H)` time and `O(H)`
+new bytes to stage the coordinate map. The direct branch copies at most 255
+surviving ordinals at an admitted small size. It avoids rank masking and
+coordinate searches on small lookups. The shared permutation retains four bytes per
+original row shared across pinned snapshots, and new coordinates retain
+eight bytes per removal plus owner metadata. Both paths use one participant
+and no I/O at this stage. Snapshot publication and the ordinary gap-limit
+fallback retain their existing resource bounds.
+
 ## Refinement obligations
 
 Exercise ordered and unsorted admitted keys across the bounded row range,
@@ -71,4 +123,8 @@ and gaps introduced by append or by removal. Compare the incoming statement and 
 file behavior with ordinary execution. Evaluate performance after correctness
 by checking in-memory point execution at varied row counts and preserving the
 compact memory bound of four ordinal bytes per unsorted row plus ownership
-metadata.
+metadata. For bounded deletion, exercise adjacent sorted and encounter ranks,
+front and tail removals, repeated misses, a rebuild at the gap limit, pinned
+snapshots and boxed TEXT cells whose storage is released by deletion. Compare
+physical and logical borrowing against exact hits and misses for permutations
+built before and after the first row-directory gap.

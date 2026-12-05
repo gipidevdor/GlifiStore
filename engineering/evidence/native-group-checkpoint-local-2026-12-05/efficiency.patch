@@ -1,0 +1,790 @@
+diff --git a/docs/spec/models/borrowed-select-input.md b/docs/spec/models/borrowed-select-input.md
+index 3611eda..29a6033 100644
+--- a/docs/spec/models/borrowed-select-input.md
++++ b/docs/spec/models/borrowed-select-input.md
+@@ -76,7 +76,7 @@ aggregate leaving its outer SELECT ungrouped.
+ | `ChooseInput`, eligible opt-in batch can start | Reuse the existing parallel materializer and wait for all callbacks. On success view the joined row vector. Propagate the documented non-admission errors. |
+ | `ChooseInput`, startup returns `busy` or `limit`, or batch admission returns `busy` before callbacks | Use the direct view. Busy batch admission may transiently allocate private row descriptors before the attempt. No cell copies are required for fallback. |
+ | `Scan`, ordinary SELECT | Visit logical ordinals in order, evaluate WHERE, advance OFFSET only for selected rows, then emit or stop after the last unordered FETCH row. |
+-| `Scan → Group` | Evaluate WHERE in ordinal order. Grouped queries charge then compare borrowed key cells in GROUP BY column order and store member ordinals. A base-only input with one dense BIGINT key compares signed native cells in the same map comparator, with the same per-comparison work. Preserve the first selected ordinal as the representative of equivalent keys. |
++| `Scan → Group` | Evaluate WHERE in ordinal order. Grouped queries charge then compare borrowed key cells in GROUP BY column order and store member ordinals. An admitted single native BIGINT key may be read once per matching input ordinal and used as a signed map key. Preserve the first selected ordinal as the representative of equivalent keys. |
+ | `Scan → Group`, aggregate without GROUP BY | Keep the single aggregate bucket, including for empty input. Key comparison has zero columns and never accesses a representative cell. |
+ | `Group → Emit` | Iterate groups in the same lexicographic Value order as owned vector keys. Evaluate aggregate members in input order. An empty aggregate bucket has no current row. |
+ | `Emit → Sort → Done` | Retain existing owning projection, result bounds, ORDER BY comparison/work accounting and slice behavior. Return no borrowed cells. |
+@@ -262,6 +262,39 @@ accepted rows, NULL grouping, first representatives and member order with the
+ existing scalar semantics. Preserve lookup errors before evaluation and zero
+ FETCH after binding.
+ 
++### Native single-key grouping
++
++| From and guard | Action and successor |
++| --- | --- |
++| `Scan → Group`, reviewed native library configuration and one key column in a native row delta without a base or a dense signed base column without delta rows | Select a signed map key. Bind its ordinal once; shape admission is enforced by the retained owner. Empty inputs have no key reads. |
++| `Group`, predicate selects a logical row | Read that row's signed key once through the retained column or the delta's gap-aware row address. Insert through the existing map lookup and append the ordinal to the selected membership vector. Each comparison charges one unit at its existing position. |
++| `Group → Emit`, grouping completed | Iterate keys in signed order. Use the first surviving member as the representative and retain every member in encounter order. |
++| `Group → Error`, incomplete comparison budget or allocation | Discard the private groups and borrowed access. Preserve the checked diagnostic and immutable input. |
++
++The path uses the reviewed Apple arm64 machine, compiler, SDK and libc++
++configuration from the [ordering work witness](ordered-bigint-range-select.md#exact-sort-work-on-the-qualified-native-library).
++Both maps call `operator[](const key_type&)` with a nontransparent charged
++comparator. In the reviewed libc++ implementation this inserts through the
++same `__tree` search and rebalancing. These depend on comparator results and
++prior insertions. Signed key order and equality match the ordinary BIGINT
++cell comparison, so each selected row preserves the comparison sequence and
++checked budget. Reading an admitted native key has no checked effect before
++the first comparison. Other library configurations, mixed segments, nullable
++or boxed keys, materialized rows, and multiple key columns retain the
++ordinal-key map.
++
++For `M` matching rows, `G` groups and `H` gap intervals, a packed input
++resolves `M` keys in `O(M (1 + log(1 + H)))` worst-case work. A dense input
++reads keys in `O(M)` work. The native map carries out `O(M log(1 + G))`
++constant-size signed comparisons. The ordinary map may resolve both row
++locations at each comparison. Both maps retain `O(G)` keys and `O(M)` member
++ordinals with amortized geometric member storage. There is no extra input
++traversal, I/O or participant. Declined admission costs a fixed number of
++layout checks. Check fully signed extremes, skew, visible gaps and a pinned
++snapshot, mixed storage, and equality against the ordinary boxed path.
++The foundation test compares every ordered operand pair between the two map
++instantiations at several key cardinalities, including signed extremes.
++
+ ## Borrowed DELETE input [I]
+ 
+ DELETE enters `Bound` after its existing predicate and parameter binding. It
+diff --git a/docs/spec/models/incremental-page-wal.md b/docs/spec/models/incremental-page-wal.md
+index 19fc416..2c127ad 100644
+--- a/docs/spec/models/incremental-page-wal.md
++++ b/docs/spec/models/incremental-page-wal.md
+@@ -85,6 +85,36 @@ Eligible full engine commits use [bounded parallel frame preparation](parallel-w
+ The preparation model preserves the same page IDs, frame bytes and checked
+ native call sequence described here.
+ 
++### Checkpoint and replay byte initialization
++
++Open prepares one private byte allocation of the already admitted logical
++extent. The allocation starts without an initialized payload. Checkpoint
++loading writes its entire extent through one exact VFS read. Complete WAL
++replay writes each ordered framed page and then the disjoint unframed
++ranges. The frame ranges and gaps partition the logical extent, clipping the
++last range at the target length. A rejection during either fill destroys
++the private owner without reading its unwritten bytes.
++
++| State and event | Guard, transition and outcome |
++| --- | --- |
++| classifying or reconstructing, extent and allocation admitted | Allocate precisely the logical extent. A zero extent has an empty allocation. Only checked I/O and writes to admitted payload ranges may access it until the fill is complete. |
++| classifying, checkpoint read succeeds | Every requested byte is initialized. Check the original checksum and final physical padding in the same order. Adopt the allocation only after the checks pass. |
++| reconstructing, last required range is written | The ordered frame and gap coverage witnesses imply complete initialization. Check the original checksum before any replay write. Adopt the allocation only after replay and retirement succeed. |
++| healthy, read or commit | Borrow fully initialized cached bytes under the existing exclusive owner. The generation is the healthy root header's generation. Sparse updates retain this owner and write their admitted ranges after retirement. A full commit takes the caller's existing vector after retirement. |
++| any allocation or fill failure | Preserve the existing `limit` or checked I/O outcome. Destroy an unpublished allocation without returning a span or a snapshot of its partial contents. |
++
++Both cache owners use linear retained space in logical bytes. Open writes
++each logical byte once through its filling ranges and reads it for the
++checksum, with no preceding initialization pass. Replay additionally
++validates the bounded frame stream and its physical padding as before.
++The public owning read still copies the verified bytes. The two factory
++callers borrow the verified read-only span synchronously. Allocation,
++checksum and I/O order, the first diagnostic and file changes refine the
++original checkpoint and replay rules. Verify complete and partial final
++pages, empty snapshots, alternating WAL frames and main gaps, rejection
++before complete initialization, post-replay cached reads, sparse mutation
++and full successor publication using the existing recovery and fault suites.
++
+ ### Fixed-width patches [I]
+ 
+ Fixed patch input is a third preparation mode for the same serialized owner.
+diff --git a/include/glifistore/storage/snapshot_file.hpp b/include/glifistore/storage/snapshot_file.hpp
+index 3b7a96d..17011d6 100644
+--- a/include/glifistore/storage/snapshot_file.hpp
++++ b/include/glifistore/storage/snapshot_file.hpp
+@@ -164,8 +164,13 @@ class SnapshotFile {
+             nullptr;
+     };
+ 
++    struct OpenedSnapshot {
++        std::uint64_t generation;
++        std::span<const std::byte> payload;
++    };
++
+     /// Borrow only during database admission or private legacy import before publication.
+-    [[nodiscard]] const Snapshot& opened_snapshot() const noexcept;
++    [[nodiscard]] OpenedSnapshot opened_snapshot() const noexcept;
+     /// The caller retains the file and executor owners until all preparation callbacks join.
+     [[nodiscard]] Result<void> commit_owned_with_executor(Snapshot&& next, ParallelPreparation preparation);
+ 
+diff --git a/src/catalog/legacy_import_source.cpp b/src/catalog/legacy_import_source.cpp
+index e19ad0a..ddb5309 100644
+--- a/src/catalog/legacy_import_source.cpp
++++ b/src/catalog/legacy_import_source.cpp
+@@ -21,7 +21,6 @@
+ namespace glifistore::detail {
+ namespace {
+ 
+-using storage::Snapshot;
+ using storage::SnapshotFile;
+ using vfs::detail::NativeFile;
+ 
+@@ -105,19 +104,19 @@ class ScratchDirectory {
+ }
+ 
+ /// Checks the recovered generation and clears source-specific physical witnesses.
+-[[nodiscard]] Result<CatalogState> decode_recovered(const Snapshot& snapshot) {
+-    if (snapshot.payload.empty()) {
+-        if (snapshot.generation != 0) {
++[[nodiscard]] Result<CatalogState> decode_recovered(std::uint64_t generation,
++                                                    std::span<const std::byte> payload) {
++    if (payload.empty()) {
++        if (generation != 0) {
+             return std::unexpected(Error{ErrorCode::corruption, "missing legacy catalog payload"});
+         }
+         return CatalogState{};
+     }
+-    auto decoded = is_paged_catalog(snapshot.payload) ? decode_paged_catalog(snapshot.payload)
+-                                                      : decode_catalog(snapshot.payload);
++    auto decoded = is_paged_catalog(payload) ? decode_paged_catalog(payload) : decode_catalog(payload);
+     if (!decoded) {
+         return decoded;
+     }
+-    if (decoded->generation != snapshot.generation) {
++    if (decoded->generation != generation) {
+         return std::unexpected(Error{ErrorCode::corruption, "legacy catalog generation mismatch"});
+     }
+     // Future storage owners must derive their coordinates from the destination format.
+@@ -212,7 +211,8 @@ LegacyImportSource::open(const std::filesystem::path& source, const std::filesys
+         }
+         return std::unexpected(std::move(error));
+     }
+-    auto catalog = decode_recovered((*recovered)->opened_snapshot());
++    const auto snapshot = (*recovered)->opened_snapshot();
++    auto catalog = decode_recovered(snapshot.generation, snapshot.payload);
+     recovered->reset();
+     if (!catalog) {
+         return std::unexpected(std::move(catalog.error()));
+diff --git a/src/core/database.cpp b/src/core/database.cpp
+index 3c281e4..b22a5b6 100644
+--- a/src/core/database.cpp
++++ b/src/core/database.cpp
+@@ -1022,7 +1022,7 @@ detail::acquire_executor(detail::DatabaseState& database) {
+         if (!file) {
+             return std::unexpected(file.error());
+         }
+-        if (const auto& snapshot = (*file)->opened_snapshot(); !snapshot.payload.empty()) {
++        if (const auto snapshot = (*file)->opened_snapshot(); !snapshot.payload.empty()) {
+             const bool paged = detail::is_paged_catalog(snapshot.payload);
+             auto decoded = paged ? detail::decode_paged_catalog(snapshot.payload)
+                                  : detail::decode_catalog(snapshot.payload);
+diff --git a/src/execution/executor.cpp b/src/execution/executor.cpp
+index 3e44927..af8db36 100644
+--- a/src/execution/executor.cpp
++++ b/src/execution/executor.cpp
+@@ -4149,7 +4149,7 @@ bool admits_compact_bigint_order(const Table& table, std::size_t row_count,
+     static_assert(kMaxQueryCells <= kMaxQueryBytes / kDecimalCellBytes);
+     if (row_count < kMinimumRows || keys.empty() || keys.size() > 2 || fetch > kMaxWindowRows ||
+         offset > kMaxWindowRows - fetch || row_count > kMaxQueryRows ||
+-        row_count > kMaxQueryCells / projections.size() || !platform::has_qualified_row_sort()) {
++        row_count > kMaxQueryCells / projections.size() || !platform::has_qualified_comparison_work()) {
+         return false;
+     }
+     return std::ranges::none_of(projections,
+@@ -5595,46 +5595,71 @@ QueryResult execute_select(const sql::Select& statement, const Table& table,
+         const GroupRows group{{}, *row_count, direct_counts ? scan_workers : nullptr};
+         append_group(group, *row_count == 0 ? kNoRow : 0);
+     } else {
+-        const auto dense_group_key = group_indices.size() == 1 && input.base && input.delta_size() == 0
+-                                         ? input.base->bigint_cells(group_indices.front())
+-                                         : std::span<const std::int64_t>{};
+-        const auto key_less = [&](std::size_t left, std::size_t right) {
+-            if (!dense_group_key.empty()) {
+-                charge_key_comparison(work_budget, nullptr, nullptr);
+-                return dense_group_key[left] < dense_group_key[right];
+-            }
+-            Value first_scratch;
+-            Value second_scratch;
+-            for (const auto column : group_indices) {
+-                const auto& first = input.value(left, column, first_scratch);
+-                const auto& second = input.value(right, column, second_scratch);
+-                charge_key_comparison(work_budget, std::get_if<std::string>(&first),
+-                                      std::get_if<std::string>(&second));
+-                const auto order = first <=> second;
+-                if (order != 0) {
+-                    return order < 0;
++        // Keep the map insertion, member ownership and output order shared by both key types.
++        const auto collect_groups = [&](auto empty_key, const auto& group_key, const auto& key_less) {
++            using Key = decltype(empty_key);
++            using Less = std::remove_cvref_t<decltype(key_less)>;
++            std::map<Key, std::vector<std::size_t>, Less> groups(key_less);
++            if (group_indices.empty()) {
++                groups.try_emplace(empty_key);
++            }
++            with_residual([&](const auto& matches) {
++                for (std::size_t row = first_row; row < *row_count; ++row) {
++                    if (matches(
++                            Evaluation{&table, &input, parameters, nullptr, &work_budget, row, bindings})) {
++                        const auto key = group_key(row);
++                        groups[key].push_back(row);
++                    }
++                }
++            });
++            for (auto& [key, members] : groups) {
++                const GroupRows group{members, members.size(), scan_workers};
++                append_group(group, members.empty() ? kNoRow : members.front(), &members);
++                if (remaining == std::uint64_t{0}) {
++                    break;
+                 }
+             }
+-            return false;
+         };
+-        std::map<std::size_t, std::vector<std::size_t>, decltype(key_less)> groups(key_less);
+-        if (group_indices.empty()) {
+-            // With no key columns the comparator never resolves this sentinel to a row.
+-            groups.try_emplace(kNoRow);
+-        }
+-        with_residual([&](const auto& matches) {
+-            for (std::size_t row = first_row; row < *row_count; ++row) {
+-                if (matches(Evaluation{&table, &input, parameters, nullptr, &work_budget, row, bindings})) {
+-                    groups[row].push_back(row);
++        const bool single_group_key = group_indices.size() == 1;
++        const auto dense_group_key = single_group_key && input.base && input.delta_size() == 0
++                                         ? input.base->bigint_cells(group_indices.front())
++                                         : std::span<const std::int64_t>{};
++        const auto* packed_groups =
++            single_group_key && !input.base && input.delta && input.delta->stores_bigints() ? input.delta
++                                                                                            : nullptr;
++        if ((packed_groups || !dense_group_key.empty()) && platform::has_qualified_comparison_work()) {
++            // Read each selected key once instead of resolving both row ordinals at every comparison.
++            const auto group_column = group_indices.front();
++            collect_groups(
++                std::int64_t{},
++                [&](std::size_t row) {
++                    return packed_groups ? packed_groups->bigints_at(row)[group_column]
++                                         : dense_group_key[row];
++                },
++                [&](std::int64_t left, std::int64_t right) {
++                    charge_key_comparison(work_budget, nullptr, nullptr);
++                    return left < right;
++                });
++        } else {
++            collect_groups(kNoRow, std::identity{}, [&](std::size_t left, std::size_t right) {
++                if (!dense_group_key.empty()) {
++                    charge_key_comparison(work_budget, nullptr, nullptr);
++                    return dense_group_key[left] < dense_group_key[right];
+                 }
+-            }
+-        });
+-        for (auto& [key, members] : groups) {
+-            const GroupRows group{members, members.size(), scan_workers};
+-            append_group(group, members.empty() ? kNoRow : members.front(), &members);
+-            if (remaining == std::uint64_t{0}) {
+-                break;
+-            }
++                Value first_scratch;
++                Value second_scratch;
++                for (const auto column : group_indices) {
++                    const auto& first = input.value(left, column, first_scratch);
++                    const auto& second = input.value(right, column, second_scratch);
++                    charge_key_comparison(work_budget, std::get_if<std::string>(&first),
++                                          std::get_if<std::string>(&second));
++                    const auto order = first <=> second;
++                    if (order != 0) {
++                        return order < 0;
++                    }
++                }
++                return false;
++            });
+         }
+     }
+     if (ranked) {
+diff --git a/src/execution/ordered_sort_work.hpp b/src/execution/ordered_sort_work.hpp
+index 11fd8dd..014a237 100644
+--- a/src/execution/ordered_sort_work.hpp
++++ b/src/execution/ordered_sort_work.hpp
+@@ -9,8 +9,8 @@
+ 
+ namespace glifistore::platform {
+ 
+-/// Whether non-branchless Row and compact record sorts share the reviewed comparison sequence.
+-[[nodiscard]] bool has_qualified_row_sort() noexcept;
++/// Whether the native sort and tree operations use the reviewed comparison sequences.
++[[nodiscard]] bool has_qualified_comparison_work() noexcept;
+ 
+ /// Exact work for an increasing Row range with a single BIGINT comparator.
+ /// An unavailable count leaves the ordinary sort in charge.
+diff --git a/src/platform/ordered_sort_work.cpp b/src/platform/ordered_sort_work.cpp
+index 9b706ae..5be0cb3 100644
+--- a/src/platform/ordered_sort_work.cpp
++++ b/src/platform/ordered_sort_work.cpp
+@@ -10,8 +10,8 @@
+ 
+ namespace glifistore::platform {
+ 
+-/// Gate comparison counts on the measured architecture, compiler, SDK and libc++ sort configuration.
+-bool has_qualified_row_sort() noexcept {
++/// Gate comparison counts on the reviewed architecture, compiler, SDK and libc++ configuration.
++bool has_qualified_comparison_work() noexcept {
+ #if defined(__aarch64__) && __apple_build_version__ == 21000401 && _LIBCPP_VERSION == 220106
+ #if !defined(_LIBCPP_DEBUG_RANDOMIZE_UNSPECIFIED_STABILITY)
+     return __MAC_OS_X_VERSION_MAX_ALLOWED == 270200 && _LIBCPP_HARDENING_MODE != _LIBCPP_HARDENING_MODE_DEBUG;
+@@ -22,7 +22,7 @@ bool has_qualified_row_sort() noexcept {
+ 
+ /// Compute the qualified ascending-sort comparison count for the admitted row extent.
+ std::optional<std::size_t> ascending_row_sort_work(std::uint32_t count) noexcept {
+-    if (!has_qualified_row_sort()) {
++    if (!has_qualified_comparison_work()) {
+         return std::nullopt;
+     }
+     if (count < 24) {
+diff --git a/src/storage/snapshot_file.cpp b/src/storage/snapshot_file.cpp
+index 8985f09..6d572f3 100644
+--- a/src/storage/snapshot_file.cpp
++++ b/src/storage/snapshot_file.cpp
+@@ -13,6 +13,7 @@
+ #include <algorithm>
+ #include <array>
+ #include <cassert>
++#include <concepts>
+ #include <cstring>
+ #include <limits>
+ #include <memory>
+@@ -22,6 +23,7 @@
+ #include <string>
+ #include <type_traits>
+ #include <utility>
++#include <variant>
+ 
+ namespace glifistore::storage {
+ namespace {
+@@ -335,16 +337,51 @@ std::uint32_t replacement_crc_difference(std::span<const std::byte> before, std:
+                                                  suffix_bytes);
+ }
+ 
++/// Own an exact extent whose bytes must be filled before it can enter the cache.
++struct RecoveredPayload {
++    std::unique_ptr<std::byte[]> owner;
++    std::size_t length;
++
++    explicit RecoveredPayload(std::size_t count)
++        : owner(count == 0 ? nullptr : std::make_unique_for_overwrite<std::byte[]>(count)), length(count) {}
++
++    /// Borrow the writable allocation during a complete fill or sparse update.
++    [[nodiscard]] std::byte* data() noexcept {
++        return owner.get();
++    }
++
++    /// Borrow the initialized allocation for a synchronized read.
++    [[nodiscard]] const std::byte* data() const noexcept {
++        return owner.get();
++    }
++
++    /// Report the admitted byte extent independently of allocation completion.
++    [[nodiscard]] std::size_t size() const noexcept {
++        return length;
++    }
++};
++
++using CachedPayload = std::variant<std::vector<std::byte>, RecoveredPayload>;
++
++/// Borrow the logical extent from whichever live cache owner supplied it.
++template <class Cache>
++    requires std::same_as<std::remove_const_t<Cache>, CachedPayload>
++[[nodiscard]] auto borrow_payload(Cache& cache) noexcept {
++    using Byte = std::conditional_t<std::is_const_v<Cache>, const std::byte, std::byte>;
++    return std::visit([](auto& owner) { return std::span<Byte>{owner.data(), owner.size()}; }, cache);
++}
++
+ } // namespace
+ 
+ struct SnapshotFile::Impl {
+-    static_assert(std::is_nothrow_move_assignable_v<Snapshot>);
++    static_assert(std::is_nothrow_assignable_v<CachedPayload&, std::vector<std::byte>&&>);
++    static_assert(std::is_nothrow_assignable_v<CachedPayload&, RecoveredPayload&&>);
+ 
+     NativeFile main;
+     NativeFile wal;
+     Header header;
+     std::optional<std::uint64_t> sole_matching_root;
+-    Snapshot snapshot;
++    CachedPayload cache;
+     bool poisoned = false;
+ 
+     [[nodiscard]] Result<void> admit_commit(std::size_t size, std::uint64_t next_generation) const;
+@@ -374,19 +411,19 @@ struct SnapshotFile::Impl {
+         if (*extent % kPageBytes != 0 || *extent < kDataOffset + page_count(header.length) * kPageBytes) {
+             return std::unexpected(error(ErrorCode::corruption, "checkpoint page extent is invalid"));
+         }
+-        Snapshot candidate{header.generation,
+-                           std::vector<std::byte>(static_cast<std::size_t>(header.length))};
+-        if (auto read = main.read(kDataOffset, candidate.payload); !read) {
++        RecoveredPayload candidate(static_cast<std::size_t>(header.length));
++        const std::span payload{candidate.data(), candidate.size()};
++        if (auto read = main.read(kDataOffset, payload); !read) {
+             return read;
+         }
+-        if (storage_crc32c(candidate.payload) != header.payload_crc) {
++        if (storage_crc32c(payload) != header.payload_crc) {
+             return std::unexpected(error(ErrorCode::corruption, "checkpoint payload checksum mismatch"));
+         }
+         if (auto padding = check_main_padding(main, header.length, "checkpoint page padding is nonzero");
+             !padding) {
+             return padding;
+         }
+-        snapshot = std::move(candidate);
++        cache = std::move(candidate);
+         return {};
+     }
+ 
+@@ -481,8 +518,8 @@ struct SnapshotFile::Impl {
+         if (!same_snapshot(header, transaction.base) && !same_snapshot(header, transaction.target)) {
+             return std::unexpected(error(ErrorCode::corruption, "WAL disagrees with base or target root"));
+         }
+-        Snapshot candidate{transaction.target.generation,
+-                           std::vector<std::byte>(static_cast<std::size_t>(transaction.target.length))};
++        RecoveredPayload candidate(static_cast<std::size_t>(transaction.target.length));
++        const std::span payload{candidate.data(), candidate.size()};
+         std::vector<std::uint64_t> pages;
+         pages.reserve(static_cast<std::size_t>(transaction.frame_count));
+         const auto target_pages = page_count(transaction.target.length);
+@@ -512,13 +549,12 @@ struct SnapshotFile::Impl {
+                 }
+                 const auto payload_offset = static_cast<std::size_t>(page * kPageBytes);
+                 const auto length =
+-                    std::min(static_cast<std::size_t>(kPageBytes), candidate.payload.size() - payload_offset);
++                    std::min(static_cast<std::size_t>(kPageBytes), payload.size() - payload_offset);
+                 const auto image = frame.subspan<kFrameHeaderBytes>();
+                 if (!padding_is_zero(image.subspan(length))) {
+                     return std::unexpected(error(ErrorCode::corruption, "WAL page padding is nonzero"));
+                 }
+-                std::copy_n(image.begin(), length,
+-                            candidate.payload.begin() + static_cast<std::ptrdiff_t>(payload_offset));
++                std::ranges::copy(image.first(length), payload.subspan(payload_offset).begin());
+                 pages.push_back(page);
+             }
+             if (!batch_read) {
+@@ -544,9 +580,7 @@ struct SnapshotFile::Impl {
+             // Ordered framed ordinals delimit immutable, disjoint gaps in the target.
+             const auto offset = static_cast<std::size_t>(first * kPageBytes);
+             const auto end = static_cast<std::size_t>(std::min(last * kPageBytes, transaction.target.length));
+-            if (auto read = main.read(kDataOffset + offset,
+-                                      std::span{candidate.payload}.subspan(offset, end - offset));
+-                !read) {
++            if (auto read = main.read(kDataOffset + offset, payload.subspan(offset, end - offset)); !read) {
+                 return read;
+             }
+             return {};
+@@ -570,7 +604,8 @@ struct SnapshotFile::Impl {
+                 return padding;
+             }
+         }
+-        if (storage_crc32c(candidate.payload) != transaction.target.payload_crc) {
++        // The ordered frame and gap ranges cover every logical byte before this check.
++        if (storage_crc32c(payload) != transaction.target.payload_crc) {
+             return std::unexpected(
+                 error(ErrorCode::corruption, "reconstructed WAL payload checksum mismatch"));
+         }
+@@ -579,13 +614,13 @@ struct SnapshotFile::Impl {
+             return synced;
+         }
+         // Main bytes may already be partly new. Only the validated reconstructed target is authoritative.
+-        if (auto published = publish({candidate.payload, {}}, pages, transaction.target); !published) {
++        if (auto published = publish({payload, {}}, pages, transaction.target); !published) {
+             return published;
+         }
+         if (auto cleared = clear_wal(); !cleared) {
+             return cleared;
+         }
+-        snapshot = std::move(candidate);
++        cache = std::move(candidate);
+         return {};
+     }
+ };
+@@ -697,9 +732,9 @@ SnapshotFile::~SnapshotFile() = default;
+ }
+ 
+ /// Borrow the verified cached generation while the private owner remains healthy.
+-[[nodiscard]] const Snapshot& SnapshotFile::opened_snapshot() const noexcept {
++[[nodiscard]] SnapshotFile::OpenedSnapshot SnapshotFile::opened_snapshot() const noexcept {
+     assert(!impl_->poisoned);
+-    return impl_->snapshot;
++    return {impl_->header.generation, borrow_payload(std::as_const(impl_->cache))};
+ }
+ 
+ /// Return an independent copy after checking the indeterminate-state guard.
+@@ -708,7 +743,10 @@ SnapshotFile::~SnapshotFile() = default;
+         return poisoned_snapshot();
+     }
+     try {
+-        return impl_->snapshot;
++        const auto payload = borrow_payload(std::as_const(impl_->cache));
++        auto copy = !payload.empty() ? std::vector<std::byte>{payload.begin(), payload.end()}
++                                     : std::vector<std::byte>{};
++        return Snapshot{impl_->header.generation, std::move(copy)};
+     } catch (const std::bad_alloc&) {
+         return std::unexpected(Error{ErrorCode::limit, {}});
+     }
+@@ -719,7 +757,7 @@ SnapshotFile::~SnapshotFile() = default;
+     if (impl_->poisoned) {
+         return poisoned_snapshot();
+     }
+-    return SnapshotLayout{impl_->snapshot.generation, impl_->snapshot.payload.size()};
++    return SnapshotLayout{impl_->header.generation, static_cast<std::size_t>(impl_->header.length)};
+ }
+ 
+ /// Validate generation and page geometry before copying and zero-filling the destination.
+@@ -736,7 +774,7 @@ SnapshotFile::~SnapshotFile() = default;
+         return std::unexpected(error(ErrorCode::invalid_argument, "invalid snapshot page read"));
+     }
+ 
+-    const auto source = logical_page(impl_->snapshot.payload, index);
++    const auto source = logical_page(borrow_payload(std::as_const(impl_->cache)), index);
+     std::ranges::copy(source, destination.begin());
+     std::ranges::fill(destination.subspan(source.size()), std::byte{});
+     return {};
+@@ -832,7 +870,7 @@ SnapshotFile::~SnapshotFile() = default;
+                                                                ParallelPreparation preparation) {
+     try {
+         const std::span<const std::byte> payload = next.payload;
+-        const std::span<const std::byte> previous = snapshot.payload;
++        const auto previous = borrow_payload(std::as_const(cache));
+         std::vector<std::uint64_t> pages;
+         const auto old_pages = page_count(header.length);
+         const auto new_pages = page_count(payload.size());
+@@ -910,7 +948,7 @@ SnapshotFile::~SnapshotFile() = default;
+         if (auto committed = commit_pages(target, pages, {payload, {}}, frame_executor); !committed) {
+             return committed;
+         }
+-        snapshot = std::move(next);
++        cache = std::move(next.payload);
+         poisoned = false;
+         return {};
+     } catch (const std::bad_alloc&) {
+@@ -924,7 +962,8 @@ SnapshotFile::~SnapshotFile() = default;
+     if (patches.empty() || patches.size() > kMaxFixedPatches) {
+         return std::unexpected(error(ErrorCode::invalid_argument, "invalid snapshot patch count"));
+     }
+-    const std::span<const std::byte> payload = snapshot.payload;
++    const auto bytes = borrow_payload(cache);
++    const std::span<const std::byte> payload = bytes;
+     std::size_t previous_end = 0;
+     for (const auto& patch : patches) {
+         if (patch.offset < previous_end || patch.offset > payload.size() ||
+@@ -977,9 +1016,8 @@ SnapshotFile::~SnapshotFile() = default;
+         return committed;
+     }
+     for (const auto& patch : patches) {
+-        std::ranges::copy(patch.after, std::span(snapshot.payload).subspan(patch.offset).begin());
++        std::ranges::copy(patch.after, bytes.subspan(patch.offset).begin());
+     }
+-    snapshot.generation = target.generation;
+     poisoned = false;
+     return {};
+ } catch (const std::bad_alloc&) {
+@@ -995,7 +1033,8 @@ SnapshotFile::Impl::commit_after_images(std::span<const SnapshotPageUpdate> upda
+     if (updates.empty() || updates.size() > logical_pages) {
+         return std::unexpected(error(ErrorCode::invalid_argument, "invalid snapshot page update count"));
+     }
+-    const std::span<const std::byte> payload = snapshot.payload;
++    const auto bytes = borrow_payload(cache);
++    const std::span<const std::byte> payload = bytes;
+     std::optional<std::uint64_t> previous;
+     for (const auto& update : updates) {
+         if (update.index >= logical_pages || (previous && update.index <= *previous) ||
+@@ -1035,9 +1074,8 @@ SnapshotFile::Impl::commit_after_images(std::span<const SnapshotPageUpdate> upda
+     }
+     for (std::size_t index = 0; index < pages.size(); ++index) {
+         const auto offset = static_cast<std::size_t>(pages[index] * kPageBytes);
+-        std::ranges::copy(views[index], std::span(snapshot.payload).subspan(offset).begin());
++        std::ranges::copy(views[index], bytes.subspan(offset).begin());
+     }
+-    snapshot.generation = target.generation;
+     poisoned = false;
+     return {};
+ } catch (const std::bad_alloc&) {
+@@ -1077,7 +1115,8 @@ SnapshotFile::Impl::commit_after_images(std::span<const SnapshotPageUpdate> upda
+ /// Keep the current payload extent while committing checked sparse replacements.
+ [[nodiscard]] Result<void> SnapshotFile::commit_fixed(std::span<const SnapshotPatch> patches,
+                                                       std::uint64_t next_generation) {
+-    if (auto admitted = impl_->admit_commit(impl_->snapshot.payload.size(), next_generation); !admitted) {
++    if (auto admitted = impl_->admit_commit(static_cast<std::size_t>(impl_->header.length), next_generation);
++        !admitted) {
+         return admitted;
+     }
+     return impl_->commit_patches(patches, next_generation);
+@@ -1086,7 +1125,8 @@ SnapshotFile::Impl::commit_after_images(std::span<const SnapshotPageUpdate> upda
+ /// Keep the current extent and delegate validated same-extent page publication.
+ [[nodiscard]] Result<void> SnapshotFile::commit_page_images(std::span<const SnapshotPageUpdate> updates,
+                                                             std::uint64_t next_generation) {
+-    if (auto admitted = impl_->admit_commit(impl_->snapshot.payload.size(), next_generation); !admitted) {
++    if (auto admitted = impl_->admit_commit(static_cast<std::size_t>(impl_->header.length), next_generation);
++        !admitted) {
+         return admitted;
+     }
+     return impl_->commit_after_images(updates, next_generation);
+diff --git a/tests/engine_tests.cpp b/tests/engine_tests.cpp
+index e550161..5859e37 100644
+--- a/tests/engine_tests.cpp
++++ b/tests/engine_tests.cpp
+@@ -2949,6 +2949,49 @@ void packed_bigint_primary_key_mutations() {
+             "a packed delta checks stable keys from the consolidated base");
+ }
+ 
++/// Compare native grouping with the same keys in nullable boxed rows and pinned readers.
++void native_bigint_group_keys() {
++    using namespace glifistore;
++    auto db = take(Database::open(":memory:", DatabaseOptions{.max_workers = 1}));
++    take(db.execute("CREATE TABLE packed_groups (id BIGINT PRIMARY KEY, category BIGINT NOT NULL)"));
++    take(db.execute("CREATE TABLE boxed_groups (id BIGINT PRIMARY KEY, category BIGINT)"));
++    constexpr std::array keys{std::numeric_limits<std::int64_t>::max(), std::int64_t{-1},
++                              std::numeric_limits<std::int64_t>::min(), std::int64_t{0}};
++    std::string values;
++    std::vector<Value> arguments;
++    for (std::size_t row = 0; row < 139; ++row) {
++        values += row == 0 ? "(?, ?)" : ", (?, ?)";
++        arguments.emplace_back(static_cast<std::int64_t>(row));
++        arguments.emplace_back(keys[row % keys.size()]);
++    }
++    take(db.execute("INSERT INTO packed_groups VALUES " + values, std::span<const Value>{arguments}));
++    take(db.execute("INSERT INTO boxed_groups VALUES " + values, std::span<const Value>{arguments}));
++    auto pinned = take(db.begin_transaction());
++    const auto compare_groups = [](auto& owner) {
++        const auto actual = take(owner.query("SELECT category, COUNT(*), SUM(id) FROM packed_groups "
++                                             "WHERE id <> 0 GROUP BY category"));
++        const auto reference = take(owner.query("SELECT category, COUNT(*), SUM(id) FROM boxed_groups "
++                                                "WHERE id <> 0 GROUP BY category"));
++        require(actual.rows.size() == 4 &&
++                    std::ranges::equal(actual.rows, reference.rows, {}, &Row::values, &Row::values),
++                "signed grouping retains exact keys, ordered groups and visible members");
++        return actual;
++    };
++    const auto initial = compare_groups(pinned);
++    for (const auto id : {63, 64}) {
++        take(db.execute("DELETE FROM packed_groups WHERE id = ?", id));
++        take(db.execute("DELETE FROM boxed_groups WHERE id = ?", id));
++    }
++    const auto surviving = compare_groups(db);
++    const auto pinned_after = compare_groups(pinned);
++    success(db.consolidate());
++    const auto consolidated = compare_groups(db);
++    require(std::ranges::equal(initial.rows, pinned_after.rows, {}, &Row::values, &Row::values) &&
++                std::ranges::equal(surviving.rows, consolidated.rows, {}, &Row::values, &Row::values) &&
++                surviving.rows.back().values[1] != initial.rows.back().values[1],
++            "gapped and consolidated grouping remain isolated from the pinned input");
++}
++
+ /// Checks that dense key resolves the final row at both signed bounds and across zero.
+ void dense_memory_primary_keys() {
+     using namespace glifistore;
+@@ -5296,6 +5339,7 @@ int main() {
+         memory_primary_key_updates();
+         memory_primary_key_deletes();
+         packed_bigint_primary_key_mutations();
++        native_bigint_group_keys();
+         dense_memory_primary_keys();
+         memory_primary_key_reads();
+         memory_point_extent_rebase();
+diff --git a/tests/foundation_tests.cpp b/tests/foundation_tests.cpp
+index e3f6901..06a9c9c 100644
+--- a/tests/foundation_tests.cpp
++++ b/tests/foundation_tests.cpp
+@@ -14,6 +14,7 @@
+ #include <cstdint>
+ #include <iostream>
+ #include <limits>
++#include <map>
+ #include <memory>
+ #include <memory_resource>
+ #include <new>
+@@ -108,7 +109,7 @@ void ascending_row_sort_work_contract() {
+ 
+ /// Checks qualified compact sort accounts for every owning row comparison.
+ void compact_row_sort_trace_contract() {
+-    if (!glifistore::platform::has_qualified_row_sort()) {
++    if (!glifistore::platform::has_qualified_comparison_work()) {
+         return;
+     }
+ 
+@@ -153,6 +154,45 @@ void compact_row_sort_trace_contract() {
+     }
+ }
+ 
++/// Verify that signed map keys preserve every comparison charged by ordinal keys.
++void native_group_key_trace_contract() {
++    if (!glifistore::platform::has_qualified_comparison_work()) {
++        return;
++    }
++    using Comparison = std::array<std::int64_t, 2>;
++    constexpr std::size_t count = 2'048;
++    for (const auto modulus : {std::int64_t{1}, std::int64_t{23}, std::int64_t{733}}) {
++        std::array<std::int64_t, count> keys;
++        for (std::size_t row = 0; row < count; ++row) {
++            keys[row] = (static_cast<std::int64_t>(row) * 73) % modulus - modulus / 2;
++        }
++        keys[0] = std::numeric_limits<std::int64_t>::min();
++        keys[1] = std::numeric_limits<std::int64_t>::max();
++
++        std::vector<Comparison> trace;
++        const auto compare_rows = [&](std::size_t left, std::size_t right) {
++            trace.push_back({keys[left], keys[right]});
++            return keys[left] < keys[right];
++        };
++        std::map<std::size_t, std::size_t, decltype(compare_rows)> rows(compare_rows);
++        for (std::size_t row = 0; row < count; ++row) {
++            ++rows[row];
++        }
++        std::size_t examined = 0;
++        const auto compare_keys = [&](std::int64_t left, std::int64_t right) {
++            require(examined < trace.size() && trace[examined++] == Comparison{left, right},
++                    "native grouping compares the same key pair at each insertion step");
++            return left < right;
++        };
++        std::map<std::int64_t, std::size_t, decltype(compare_keys)> groups(compare_keys);
++        for (const auto key : keys) {
++            ++groups[key];
++        }
++        require(examined == trace.size() && groups.size() == rows.size(),
++                "native grouping accounts for every charged comparison");
++    }
++}
++
+ /// Updates CRC32C by applying the reflected polynomial to each input bit.
+ std::uint32_t reference_crc32c_update(std::uint32_t remainder, std::span<const std::byte> input) {
+     for (const auto byte : input) {
+@@ -493,6 +533,7 @@ int main() {
+         storage_padding_contract();
+         ascending_row_sort_work_contract();
+         compact_row_sort_trace_contract();
++        native_group_key_trace_contract();
+         std::array<std::byte, 8> bytes{};
+         require(core::write_le<std::uint64_t>(bytes, 0, 0x0102030405060708ULL).has_value(), "write LE");
+         require(bytes[0] == std::byte{8} && bytes[7] == std::byte{1}, "LE exact bytes");
+diff --git a/tests/storage_tests.cpp b/tests/storage_tests.cpp
+index 76a591a..9ee1f30 100644
+--- a/tests/storage_tests.cpp
++++ b/tests/storage_tests.cpp
+@@ -886,7 +886,6 @@ void reconstruct_unframed_runs_and_partial_padding(const Scratch& scratch) {
+     write_file(path, checkpoint);
+     auto database = take(SnapshotFile::open(path));
+     const auto recovered = take(database->read());
+-    database.reset();
+     require(recovered.payload == target && recovered.generation == 2 && read_file(wal_path(path)).empty(),
+             "base gaps around both frames reconstruct the exact payload with a partial final page");
+     const auto result = read_file(path);
+@@ -895,6 +894,21 @@ void reconstruct_unframed_runs_and_partial_padding(const Scratch& scratch) {
+                 std::ranges::all_of(std::span{result}.subspan(2 * kPageBytes + target.size()),
+                                     [](auto byte) { return byte == std::byte{}; }),
+             "replayed logical bytes and full final padding remain canonical");
++
++    SnapshotPatch patch{kPageBytes - 3, {}, {}};
++    const auto position = std::span{target}.subspan(patch.offset, patch.before.size());
++    std::ranges::copy(position, patch.before.begin());
++    std::ranges::transform(patch.before, patch.after.begin(), [](auto byte) { return byte ^ std::byte{1}; });
++    success(database->commit_fixed(std::span{&patch, 1}, 3));
++    std::ranges::copy(patch.after, position.begin());
++    const auto modified = take(database->read());
++    require(modified.generation == 3 && modified.payload == target && recovered.payload != target,
++            "sparse mutation edits the recovered cache independently of earlier owning reads");
++
++    success(database->commit_owned(Snapshot{4, base}));
++    const auto replaced = take(database->read());
++    require(replaced.generation == 4 && replaced.payload == base && read_file(wal_path(path)).empty(),
++            "the next full commit replaces the recovered cache with its owned payload");
+ }
+ 
+ /// Checks that complete WAL validation precedes all replay mutation and preserves evidence.

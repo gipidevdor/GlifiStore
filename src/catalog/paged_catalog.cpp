@@ -14,6 +14,7 @@
 #include <array>
 #include <map>
 #include <new>
+#include <optional>
 #include <utility>
 #include <variant>
 
@@ -23,6 +24,7 @@ namespace {
 using storage::detail::IndexLeafEntry;
 using storage::detail::IndexLeafView;
 using storage::detail::RecordSlotId;
+using storage::detail::RowRecordPageBuilder;
 using storage::detail::RowRecordPageView;
 
 constexpr std::array kMagicPrefix{std::byte{'G'}, std::byte{'S'}, std::byte{'C'}, std::byte{'A'},
@@ -194,8 +196,16 @@ Result<std::optional<EncodedPagedCatalog>> encode_paged_catalog(const CatalogSta
         }
 
         std::vector<std::byte> bytes(2 * kPageBytes);
-        const auto record_page = [&bytes]() noexcept { return std::span{bytes}.last<kPageBytes>(); };
-        if (auto initialized = storage::detail::initialize_row_record_page(record_page()); !initialized) {
+        std::optional<RowRecordPageBuilder> page;
+        const auto start_page = [&]() -> Result<void> {
+            auto next = RowRecordPageBuilder::start(std::span{bytes}.last<kPageBytes>());
+            if (!next) {
+                return std::unexpected(std::move(next.error()));
+            }
+            page.emplace(std::move(*next));
+            return {};
+        };
+        if (auto initialized = start_page(); !initialized) {
             return std::unexpected(std::move(initialized.error()));
         }
         std::array<LeafRow, kMaximumRows> leaf_rows;
@@ -213,16 +223,16 @@ Result<std::optional<EncodedPagedCatalog>> encode_paged_catalog(const CatalogSta
                 }
                 return std::unexpected(encoded.error());
             }
-            auto slot = storage::detail::insert_row_record(record_page(), *encoded);
+            auto slot = page->append(*encoded);
             if (!slot && slot.error().code == ErrorCode::limit && page_has_rows &&
                 record_pages < kMaxPagedCatalogRecordPages) {
                 ++record_pages;
+                page.reset();
                 bytes.resize((record_pages + 1) * kPageBytes);
-                if (auto initialized = storage::detail::initialize_row_record_page(record_page());
-                    !initialized) {
+                if (auto initialized = start_page(); !initialized) {
                     return std::unexpected(std::move(initialized.error()));
                 }
-                slot = storage::detail::insert_row_record(record_page(), *encoded);
+                slot = page->append(*encoded);
             }
             if (!slot) {
                 if (slot.error().code == ErrorCode::limit) {
@@ -256,6 +266,7 @@ Result<std::optional<EncodedPagedCatalog>> encode_paged_catalog(const CatalogSta
         } else {
             prepare_entries(membership);
         }
+        page.reset();
         bytes.resize((record_pages + 2) * kPageBytes);
         if (auto indexed =
                 storage::detail::encode_ordered_index_leaf(std::span{bytes}.last<kPageBytes>(), entries);

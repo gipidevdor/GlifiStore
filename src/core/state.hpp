@@ -85,16 +85,16 @@ struct BigintColumnBounds {
 
 struct ColumnSegment {
     std::vector<std::vector<Value>> columns;
-    // Dense ordinals leave their ordinary column empty. Key borrows stay in ordinary storage.
+    // Dense ordinals leave their ordinary column empty.
     std::vector<std::vector<std::int64_t>> dense_bigints;
     std::size_t row_count = 0;
     std::vector<BigintColumnBounds> bigint_bounds;
     // Strict signed order of the validated BIGINT primary column in this segment.
     std::optional<std::size_t> ordered_bigint_primary;
 
-    /// Admit unboxed storage when the schema excludes NULL and stable key borrows.
+    /// Admit unboxed storage when the schema excludes NULL.
     [[nodiscard]] static bool stores_dense_bigints(const Column& column) noexcept {
-        return column.type == SqlType::bigint && !column.nullable && !column.primary_key;
+        return column.type == SqlType::bigint && !column.nullable;
     }
 
     /// Prepare schema-indexed column slots before any parallel job borrows their shape.
@@ -109,6 +109,12 @@ struct ColumnSegment {
     /// Borrow the typed cells of one dense column, or return an empty span for an ordinary column.
     [[nodiscard]] std::span<const std::int64_t> bigint_cells(std::size_t column) const noexcept {
         return dense_bigints.empty() ? std::span<const std::int64_t>{} : dense_bigints[column];
+    }
+
+    /// Borrow an admitted non-null BIGINT without using temporary boxed scratch.
+    [[nodiscard]] const std::int64_t& bigint_cell_at(std::size_t row, std::size_t column) const noexcept {
+        const auto integers = bigint_cells(column);
+        return integers.empty() ? std::get<std::int64_t>(columns[column][row]) : integers[row];
     }
 
     /// Borrow an ordinary cell or expose a dense integer through the caller's scratch.

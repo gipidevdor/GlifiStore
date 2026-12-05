@@ -126,6 +126,24 @@ bool valid_record(std::span<const std::byte> page, std::span<const std::byte> re
                                !before(page.data(), record.data() + record.size()));
 }
 
+/// Apply a checked append through either the inspected image or a private builder.
+[[nodiscard]] Result<RecordSlotId> append_record(std::span<std::byte> page, PageLayout& layout,
+                                                 std::span<const std::byte> record) {
+    if (!valid_record(page, record)) {
+        return std::unexpected(Error{ErrorCode::invalid_argument, "empty or aliased row record"});
+    }
+    if (!record_fits(layout.free_bytes(), record.size())) {
+        return std::unexpected(Error{ErrorCode::limit, "row-record page is full"});
+    }
+    ++layout.slot_count;
+    layout.payload_start -= record.size();
+    std::ranges::copy(record, page.subspan(layout.payload_start).begin());
+    write_slot(page, layout.slot_count, {layout.payload_start, record.size()});
+    write_field(page, kSlotCountOffset, layout.slot_count);
+    write_field(page, kPayloadStartOffset, layout.payload_start);
+    return static_cast<RecordSlotId>(layout.slot_count);
+}
+
 // All source extents, destination extents and net growth are admitted before mutation.
 void apply_record(std::span<std::byte> page, PageLayout layout, RecordSlotId slot, RecordExtent previous,
                   std::span<const std::byte> record) noexcept {
@@ -194,26 +212,38 @@ Result<void> initialize_row_record_page(std::span<std::byte> page) {
     return {};
 }
 
+/// Claim exclusive append access only after establishing the empty canonical image.
+Result<RowRecordPageBuilder> RowRecordPageBuilder::start(std::span<std::byte> page) {
+    if (auto initialized = initialize_row_record_page(page); !initialized) {
+        return std::unexpected(std::move(initialized.error()));
+    }
+    return RowRecordPageBuilder(page);
+}
+
+/// Transfer the borrow without leaving a second writer to the same image.
+RowRecordPageBuilder::RowRecordPageBuilder(RowRecordPageBuilder&& source) noexcept
+    : page_(std::exchange(source.page_, {})), slot_count_(source.slot_count_),
+      payload_start_(source.payload_start_) {}
+
+/// The retained coordinates describe only bytes already initialized by this builder.
+Result<RecordSlotId> RowRecordPageBuilder::append(std::span<const std::byte> record) {
+    if (page_.empty()) {
+        return std::unexpected(Error{ErrorCode::invalid_argument, "inactive row-record page builder"});
+    }
+    PageLayout layout{slot_count_, payload_start_};
+    auto appended = append_record(page_, layout, record);
+    slot_count_ = layout.slot_count;
+    payload_start_ = layout.payload_start;
+    return appended;
+}
+
 /// Append a stable slot and pack the new bytes without moving existing records.
 Result<RecordSlotId> insert_row_record(std::span<std::byte> page, std::span<const std::byte> record) {
     auto layout = inspect_page(page);
     if (!layout) {
         return std::unexpected(std::move(layout.error()));
     }
-    if (!valid_record(page, record)) {
-        return std::unexpected(Error{ErrorCode::invalid_argument, "empty or aliased row record"});
-    }
-    if (!record_fits(layout->free_bytes(), record.size())) {
-        return std::unexpected(Error{ErrorCode::limit, "row-record page is full"});
-    }
-
-    const auto slot = layout->slot_count + 1;
-    const auto start = layout->payload_start - record.size();
-    std::ranges::copy(record, page.subspan(start).begin());
-    write_slot(page, slot, {start, record.size()});
-    write_field(page, kSlotCountOffset, slot);
-    write_field(page, kPayloadStartOffset, start);
-    return static_cast<RecordSlotId>(slot);
+    return append_record(page, *layout, record);
 }
 
 /// Check net growth, then replace the record and compact only the affected prefix.

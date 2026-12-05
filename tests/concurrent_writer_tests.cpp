@@ -1018,6 +1018,116 @@ void packed_primary_file_gaps(const Scratch& scratch) {
     }
 }
 
+/// Verify unsorted point deletions preserve both encounter and key coordinates in each owner.
+void permuted_primary_deletions() {
+    using namespace glifistore;
+    constexpr std::size_t count = 521;
+    const auto database = take(Database::open(":memory:"));
+    take(database.execute("CREATE TABLE permuted (id BIGINT PRIMARY KEY, score BIGINT NOT NULL)"));
+    std::array<std::int64_t, count> scores{};
+    std::array<bool, count> present{};
+    std::string insert = "INSERT INTO permuted VALUES ";
+    std::vector<Value> values;
+    for (std::size_t row = 0; row < count; ++row) {
+        const auto key = (row * 37) % count;
+        scores[key] = static_cast<std::int64_t>(row);
+        present[key] = true;
+        if (row != 0) {
+            insert += ',';
+        }
+        insert += "(?, ?)";
+        values.emplace_back(static_cast<std::int64_t>(key));
+        values.emplace_back(scores[key]);
+    }
+    take(database.execute(insert, std::span<const Value>{values}));
+    auto pinned = take(database.begin_transaction());
+    auto writer = take(database.begin_transaction());
+    constexpr auto erase = "DELETE FROM permuted WHERE id = ?";
+    constexpr auto lookup = "SELECT score FROM permuted WHERE id = ?";
+    const auto remove = [&](std::size_t key) {
+        const std::array<Value, 1> arguments{static_cast<std::int64_t>(key)};
+        require(take(writer.execute(erase, std::span<const Value>{arguments})).affected_rows == 1,
+                "the live key is removed once");
+        present[key] = false;
+        require(take(writer.query(lookup, arguments)).rows.empty(),
+                "the removed key is absent in the private lookup");
+    };
+    for (const auto key : {0U, 1U, 2U, 520U, 519U, 37U, 74U, 111U}) {
+        remove(key);
+    }
+    require(take(writer.execute(erase, std::int64_t{1})).affected_rows == 0,
+            "a repeated deletion uses a checked miss");
+    for (std::size_t key = 0; key < count; ++key) {
+        const std::array<Value, 1> arguments{static_cast<std::int64_t>(key)};
+        const auto hit = take(writer.query(lookup, arguments));
+        require(!present[key] ? hit.rows.empty()
+                              : hit.rows.size() == 1 &&
+                                    take(hit.rows.front().get<std::int64_t>(0)).get() == scores[key],
+                "the fragmented permutation resolves exact survivors and misses");
+    }
+
+    std::size_t removed = 8;
+    for (std::size_t key = 3; removed <= detail::DeltaRows::kRowsPerBlock; ++key) {
+        if (present[key]) {
+            remove(key);
+            ++removed;
+        }
+    }
+    require(take(writer.execute("UPDATE permuted SET score = -1 WHERE id = 128")).affected_rows == 1,
+            "point edits after the gap-limit rebuild still find the surviving key");
+    success(writer.commit());
+    require(scalar(database, "SELECT COUNT(*) FROM permuted") == static_cast<std::int64_t>(count - removed) &&
+                scalar(database, "SELECT score FROM permuted WHERE id = 128") == -1 &&
+                scalar(pinned, "SELECT score FROM permuted WHERE id = 128") == scores[128] &&
+                scalar(pinned, "SELECT score FROM permuted WHERE id = 1") == scores[1],
+            "the successor and pinned predecessor retain their separate key order");
+}
+
+/// Verify physical borrowing and logical fallback when released TEXT rows mask original slots.
+void permuted_text_row_coordinates() {
+    using namespace glifistore;
+    constexpr std::size_t count = 271;
+    detail::Table original;
+    original.columns = {{"key", SqlType::text, true, false, 0}};
+    const auto key_at = [](std::size_t row) -> Value {
+        return "key whose owned bytes overflow inline text capacity " + std::to_string(count - row);
+    };
+    for (std::size_t row = 0; row < count; ++row) {
+        original.delta.push_back(Row{{key_at(row)}});
+    }
+    for (const bool initially_gapped : {false, true}) {
+        auto table = original;
+        if (initially_gapped) {
+            require(table.delta.erase_one(0), "remove a physical row before building the permutation");
+        }
+        table.memory_primary_key = take(detail::build_memory_primary_key(table, 0, false));
+        const auto pinned = table;
+        for (const auto original_row : {3U, 1U, 64U}) {
+            const auto key = key_at(original_row);
+            const auto found = detail::probe_memory_primary_key(table, key);
+            require(found.admitted && found.row, "the boxed key has a live deletion coordinate");
+            auto successor = take(detail::prepare_primary_key_after_delete(table, *found.row));
+            require(successor.order == pinned.memory_primary_key->order && successor.deletions,
+                    "the successor shares the permutation before masking the boxed key");
+            require(table.delta.erase_one(*found.row), "the removed TEXT slot releases its owned key");
+            table.memory_primary_key = std::move(successor);
+        }
+        std::size_t live = 0;
+        for (std::size_t row = 0; row < count; ++row) {
+            const auto key = key_at(row);
+            const auto found = detail::probe_memory_primary_key(table, key);
+            const auto old = detail::probe_memory_primary_key(pinned, key);
+            const bool missing = (initially_gapped && row == 0) || row == 1 || row == 3 || row == 64;
+            require(found.admitted && found.row == (missing ? std::nullopt : std::optional{live}) &&
+                        old.admitted &&
+                        old.row == (initially_gapped && row == 0 ? std::nullopt
+                                                                 : std::optional{row - initially_gapped}),
+                    "both boxed owners resolve exact positions without reading an erased key");
+            live += !missing;
+        }
+    }
+}
+
 } // namespace
 
 /// Runs snapshot visibility, write conflicts and durable transaction cases.
@@ -1049,6 +1159,8 @@ int main() {
         threaded_disjoint_writers(scratch.path() / "threaded.gsdb");
         file_reopen_and_terminal_ownership(scratch);
         packed_primary_file_gaps(scratch);
+        permuted_primary_deletions();
+        permuted_text_row_coordinates();
         std::cout << "concurrent table writer tests passed\n";
         return 0;
     } catch (const std::exception& failure) {

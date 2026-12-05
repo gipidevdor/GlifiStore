@@ -1,0 +1,9 @@
+case,metric,prior_median,candidate_median,median_paired_ratio
+large-identical,commit_ns,36768500,29057708,0.738423
+large-identical,peak_bytes,273743872,273727488,0.999940
+large-sparse,commit_ns,35970250,25722792,0.720187
+large-sparse,peak_bytes,273743872,273727488,0.999940
+dense,commit_ns,28176125,26498417,0.937849
+dense,peak_bytes,22102016,22085632,0.999259
+small,commit_ns,15499334,15824625,1.008301
+small,peak_bytes,5308416,5308416,1.000000

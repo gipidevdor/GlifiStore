@@ -59,3 +59,40 @@ Native foundation tests compare all serial tails, both fold group sizes,
 separately unaligned operands ending at allocation boundaries, overlap and
 identical operands. The compile-time portable fallback also passes the
 same suite when the CRC feature macro is disabled for that test build.
+
+## Bounded checksum reuse for a complete successor
+
+This refinement starts after complete-snapshot admission and page discovery
+under the exclusive file owner. At this point the live cache and healthy root
+describe the same logical payload. Discovery has either joined all page workers
+successfully or completed the serial comparison. Its ordered page list contains
+exactly the changed canonical images.
+
+| State and guard | Transition and outcome |
+| --- | --- |
+| `Discovered`, a parallel checksum completed successfully | Use its ordered fold as the prepared target checksum. |
+| `Discovered`, equal logical extents and no more than eight dirty pages whose full-page extent is at most one eighth of the payload | Borrow both admitted logical slices for each listed page. XOR their suffix-advanced differences into the cached root checksum. An empty list reuses that checksum directly. Enter `Prepared` with the resulting checksum. |
+| `Discovered`, any other extent or density without a completed checksum | Compute the ordinary CRC over the successor's logical bytes and enter `Prepared`. |
+| `Prepared` | Send the target descriptor and the existing ordered page list through the same WAL writer. The caller adopts the owned payload only after successful retirement. |
+
+With equal extents, equality of canonical images implies equality of their
+logical bytes. Thus every changed byte lies in one admitted page slice.
+Each slice ends at its own logical end, including a partial tail. The
+unchanged suffix length follows from the admitted successor extent minus
+that end. The equal-length XOR identity and linear suffix transform above
+then compose over disjoint page slices to produce the complete CRC. This
+uses the cache from the current healthy descriptor and reads the private
+successor only while its borrow is live. It introduces no allocations,
+executor submissions, file effects or new recoverable failures.
+
+Let `B` be the logical payload size, `P` the page size and `D` the number
+of changed pages. Without a trusted dirty hint, discovery must inspect both
+full payloads in the equal case. Reuse adds `O(D * (P + log B))` work to
+discovery and keeps the existing `O(D)` page list. Its guard caps additional
+logical slice reads at `B / 8` per operand. A declined attempt is a constant
+number of size comparisons and performs no delta work before the ordinary
+checksum. Retained space, ordered writes, WAL and recovery are those of the
+original commit. Verify independent whole-payload CRCs and exact reopened
+data for an unchanged commit, a sparse set with a partial tail, a dense set
+just above admission and an extent change. Measure the complete preparation
+and raw durable commit on matched bounded inputs.

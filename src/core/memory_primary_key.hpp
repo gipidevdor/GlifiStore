@@ -16,12 +16,19 @@ namespace glifistore::detail {
 
 struct Table;
 
+/// Each field is sorted independently in the immutable deletion coordinates.
+struct PermutedKeyDeletion {
+    std::uint32_t rank_boundary;
+    std::uint32_t original_ordinal;
+};
+
 /// Binds the key order to the validated row sequence of a table owner.
 struct MemoryPrimaryKeyLookup {
     std::uint32_t column;
     std::uint32_t row_count;
-    // A null order witnesses strict encounter order. Otherwise each visible ordinal occurs once.
+    // A null order witnesses strict encounter order. Otherwise each original ordinal occurs once.
     std::shared_ptr<const std::vector<std::uint32_t>> order;
+    std::shared_ptr<const std::vector<PermutedKeyDeletion>> deletions{};
     bool dense_bigint = false;
 };
 

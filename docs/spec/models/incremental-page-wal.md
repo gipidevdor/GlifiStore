@@ -59,9 +59,9 @@ publication before calling storage.
 | Transition | Guard, effects and outcome |
 | --- | --- |
 | healthy -> healthy | A payload over the bound or a generation other than the nonwrapping successor returns the existing known error before allocating or arming the WAL. Both input modes preserve the cached snapshot and files. |
-| healthy -> prepared | Admit generation and size. Borrowed input creates a private payload copy. Owned input uses the caller's vector as the stable image source. Prepare ordered page IDs, the target descriptor and WAL metadata before arming. A preparation allocation failure returns `limit` and leaves the owned input intact. |
+| healthy -> prepared | Admit generation and size. An extent-changing borrowed input creates a private payload copy. Same-extent borrowed input uses the caller's immutable span directly. Owned input uses the caller's vector as the stable image source. Prepare ordered page IDs, the target descriptor and WAL metadata before arming. A preparation allocation failure returns `limit` and leaves the owned input intact. |
 | prepared -> wal_armed -> wal_committed -> applying -> publishing -> retiring | Both input modes follow the same WAL and main transitions below. On a returned post-arm failure the file is poisoned and the caller's owned input remains intact. |
-| retiring -> healthy | After successful WAL retirement, move the prepared payload vector into the cache and acknowledge the commit. Owned input's vector remains valid in its moved-from state. |
+| retiring -> healthy | After successful WAL retirement, adopt the prepared vector or overwrite the changed logical bytes in the admitted same-extent cache. Acknowledge the commit after this nonallocating handoff. Owned input's vector remains valid in its moved-from state. |
 | poisoned -> poisoned | Both commit calls return `indeterminate` before input preparation and preserve the caller's owned input. |
 
 For a page present in both generations, compare the shared logical prefix and
@@ -84,6 +84,60 @@ view synchronously, while the fault observer records operation metadata.
 Eligible full engine commits use [bounded parallel frame preparation](parallel-wal-frame-preparation.md).
 The preparation model preserves the same page IDs, frame bytes and checked
 native call sequence described here.
+
+For a complete same-extent borrowed commit, the verified cache stays live
+and unchanged throughout comparison, CRC preparation, WAL and main writes.
+Public reads only return owning copies or copy to caller-supplied pages.
+Therefore the borrowed input cannot alias the cache, and its lifetime
+extends through this serialized call. After WAL retirement, the cache
+already has enough live writable storage for every logical page. Copy only
+the slices recorded in the changed page list, clipped to the logical tail.
+Equal extent and checked page comparison prove that every omitted page
+already matches the successor bytes. No caller buffer is retained. A
+post-arm failure retains the old cache behind the existing poison guard.
+
+For a payload of `B` bytes, page size `P` and `D` changed pages, discovery
+and checksum preparation retain their original bounds. Additional cache
+handoff work is proportional to the logical bytes in the changed pages, at
+most `D * P`. The admitted route uses the existing changed-page list and
+bounded WAL scratch, with constant extra byte storage. This removes one
+`B`-byte private allocation and its input copy. The retained cache extent,
+total WAL and main I/O, and number of participants retain their bounds.
+Verify both cache owner representations, no-op generation advances, a
+first-page edit and a partial last-page edit, rejected calls, returned
+failures, extent changes and exact complete reopen. Compare peak RSS and
+durable commit time for the same large borrowed payload, including unchanged,
+sparse, dense and small or extent-changing control inputs.
+
+### Checkpoint and replay byte initialization
+
+Open prepares one private byte allocation of the already admitted logical
+extent. The allocation starts without an initialized payload. Checkpoint
+loading writes its entire extent through one exact VFS read. Complete WAL
+replay writes each ordered framed page and then the disjoint unframed
+ranges. The frame ranges and gaps partition the logical extent, clipping the
+last range at the target length. A rejection during either fill destroys
+the private owner without reading its unwritten bytes.
+
+| State and event | Guard, transition and outcome |
+| --- | --- |
+| classifying or reconstructing, extent and allocation admitted | Allocate precisely the logical extent. A zero extent has an empty allocation. Only checked I/O and writes to admitted payload ranges may access it until the fill is complete. |
+| classifying, checkpoint read succeeds | Every requested byte is initialized. Check the original checksum and final physical padding in the same order. Adopt the allocation only after the checks pass. |
+| reconstructing, last required range is written | The ordered frame and gap coverage witnesses imply complete initialization. Check the original checksum before any replay write. Adopt the allocation only after replay and retirement succeed. |
+| healthy, read or commit | Borrow fully initialized cached bytes under the existing exclusive owner. The generation is the healthy root header's generation. Sparse updates retain this owner and write their admitted ranges after retirement. A full commit takes the caller's existing vector after retirement. |
+| any allocation or fill failure | Preserve the existing `limit` or checked I/O outcome. Destroy an unpublished allocation without returning a span or a snapshot of its partial contents. |
+
+Both cache owners use linear retained space in logical bytes. Open writes
+each logical byte once through its filling ranges and reads it for the
+checksum, with no preceding initialization pass. Replay additionally
+validates the bounded frame stream and its physical padding as before.
+The public owning read still copies the verified bytes. The two factory
+callers borrow the verified read-only span synchronously. Allocation,
+checksum and I/O order, the first diagnostic and file changes refine the
+original checkpoint and replay rules. Verify complete and partial final
+pages, empty snapshots, alternating WAL frames and main gaps, rejection
+before complete initialization, post-replay cached reads, sparse mutation
+and full successor publication using the existing recovery and fault suites.
 
 ### Fixed-width patches [I]
 

@@ -41,6 +41,28 @@ class RowRecordPageView {
     std::size_t free_bytes_;
 };
 
+/// Builds a fresh page through one exclusive, fixed-address borrow. End the borrow before relocation.
+class RowRecordPageBuilder {
+  public:
+    [[nodiscard]] static Result<RowRecordPageBuilder> start(std::span<std::byte> page);
+
+    RowRecordPageBuilder(const RowRecordPageBuilder&) = delete;
+    RowRecordPageBuilder& operator=(const RowRecordPageBuilder&) = delete;
+    RowRecordPageBuilder(RowRecordPageBuilder&& source) noexcept;
+    RowRecordPageBuilder& operator=(RowRecordPageBuilder&&) = delete;
+
+    /// Append to the initialized page. Rejection preserves the page and its coordinates.
+    [[nodiscard]] Result<RecordSlotId> append(std::span<const std::byte> record);
+
+  private:
+    explicit RowRecordPageBuilder(std::span<std::byte> page) noexcept
+        : page_(page), payload_start_(page.size()) {}
+
+    std::span<std::byte> page_;
+    std::size_t slot_count_ = 0;
+    std::size_t payload_start_;
+};
+
 /// Initialize a fresh page lifetime after all prior references have been retired.
 [[nodiscard]] Result<void> initialize_row_record_page(std::span<std::byte> page);
 

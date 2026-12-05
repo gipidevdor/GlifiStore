@@ -3500,7 +3500,7 @@ std::size_t count_dense_bigints(std::span<const std::int64_t> cells, std::int64_
 /// Select a concrete comparison outside the native scan loop.
 template <typename Select>
     requires std::invocable<Select&, std::equal_to<>>
-auto select_native_bigint_count(BigintMatch match, Select select) noexcept {
+auto select_native_bigint_comparison(BigintMatch match, Select select) noexcept {
     switch (match) {
     case BigintMatch::equal:
         return select(std::equal_to<>{});
@@ -3520,6 +3520,38 @@ auto select_native_bigint_count(BigintMatch match, Select select) noexcept {
         return decltype(select(std::equal_to<>{})){nullptr};
     }
     std::unreachable();
+}
+
+/// Keep an initial run implicit and allocate membership only after a gap in the selection.
+template <typename Compare>
+    requires std::predicate<Compare, std::int64_t, std::int64_t>
+std::size_t collect_native_bigint_group(const DeltaRows& delta, std::size_t width,
+                                        const BoundBigintWhere& where, std::vector<std::size_t>& members) {
+    constexpr Compare compare;
+    assert(members.empty() && where.column < width);
+    std::size_t count = 0;
+    for (std::size_t row = 0; row < delta.size();) {
+        const auto cells = delta.bigint_block_at(row);
+        const auto rows = cells.size() / width;
+        assert(rows != 0);
+        for (std::size_t position = 0; position < rows; ++position) {
+            if (!compare(cells[position * width + where.column], where.key)) {
+                continue;
+            }
+            const auto selected_row = row + position;
+            // After the first excluded row, every match has a higher ordinal than its group index.
+            if (selected_row != count) {
+                if (members.empty()) {
+                    members.resize(count);
+                    std::iota(members.begin(), members.end(), std::size_t{0});
+                }
+                members.push_back(selected_row);
+            }
+            ++count;
+        }
+        row += rows;
+    }
+    return count;
 }
 
 /// Accept a whole base only when its bounds and nullability prove every row matches.
@@ -3556,7 +3588,7 @@ std::size_t count_filtered_bigints(const InputRows& input, std::size_t width, co
         if (size >= DeltaRows::kRowsPerBlock) {
             if (const auto integers = input.base->bigint_cells(where.column); !integers.empty()) {
                 const auto select = []<typename Compare>(Compare) { return count_dense_bigints<Compare>; };
-                if (const auto count = select_native_bigint_count(where.match, select)) {
+                if (const auto count = select_native_bigint_comparison(where.match, select)) {
                     return reduce_select_count(workers, size, [&](WorkRange range) noexcept {
                         return count(integers.subspan(rows.begin + range.begin, range.end - range.begin),
                                      where.key);
@@ -3565,7 +3597,7 @@ std::size_t count_filtered_bigints(const InputRows& input, std::size_t width, co
                 return where.match == BigintMatch::present ? size : 0;
             }
             const auto select = []<typename Compare>(Compare) { return count_base_bigints<Compare>; };
-            if (const auto count = select_native_bigint_count(where.match, select)) {
+            if (const auto count = select_native_bigint_comparison(where.match, select)) {
                 const auto cells = std::span(input.base->columns[where.column]).subspan(rows.begin, size);
                 return reduce_select_count(workers, size, [&](WorkRange range) noexcept {
                     return count(cells.subspan(range.begin, range.end - range.begin), where.key);
@@ -3578,7 +3610,7 @@ std::size_t count_filtered_bigints(const InputRows& input, std::size_t width, co
             return width == 1 ? count_native_bigint_blocks<1, Compare>
                               : count_native_bigint_blocks<2, Compare>;
         };
-        if (const auto count = select_native_bigint_count(where.match, select)) {
+        if (const auto count = select_native_bigint_comparison(where.match, select)) {
             return reduce_select_count(workers, size, [&](WorkRange range) noexcept {
                 return count(*input.delta, {rows.begin + range.begin, rows.begin + range.end}, where);
             });
@@ -3694,11 +3726,11 @@ void validate_rows(const Table& table, const InputRows& rows) {
         if (ordinary_end < *row_count) {
             validate_row(ordinary_end);
         }
-    } else if (native) {
+    } else if (rows.delta && table.columns[*primary].type == SqlType::bigint) {
         validate_primary_keys<BoundedBorrowedKeys<std::hash<std::int64_t>, std::int64_t>>(
             *row_count, validate_row, [&](std::size_t row) -> const std::int64_t& {
                 if (row < base_rows) {
-                    return std::get<std::int64_t>(rows.base->columns[*primary][row]);
+                    return rows.base->bigint_cell_at(row, *primary);
                 }
                 return rows.delta->bigint_cell_at(row - base_rows, *primary);
             });
@@ -4142,14 +4174,13 @@ struct BigintOrderCandidate {
 /// Admit only the bounded projection and sort shape qualified by the native comparison oracle.
 bool admits_compact_bigint_order(const Table& table, std::size_t row_count,
                                  std::span<const SelectProjection> projections,
-                                 std::span<const BoundSortKey> keys, std::uint64_t offset,
-                                 std::uint64_t fetch) noexcept {
+                                 std::span<const BoundSortKey> keys, std::uint64_t fetch) noexcept {
     constexpr std::size_t kMinimumRows = 64;
-    constexpr std::size_t kMaxWindowRows = 64;
+    constexpr std::size_t kMaxWindowRows = 4'096;
     static_assert(kMaxQueryCells <= kMaxQueryBytes / kDecimalCellBytes);
     if (row_count < kMinimumRows || keys.empty() || keys.size() > 2 || fetch > kMaxWindowRows ||
-        offset > kMaxWindowRows - fetch || row_count > kMaxQueryRows ||
-        row_count > kMaxQueryCells / projections.size() || !platform::has_qualified_row_sort()) {
+        row_count > kMaxQueryRows || row_count > kMaxQueryCells / projections.size() ||
+        !platform::has_qualified_comparison_work()) {
         return false;
     }
     return std::ranges::none_of(projections,
@@ -4225,9 +4256,10 @@ std::vector<Row> finish_compact_bigint_order(const InputRows& input,
         return false;
     });
     const auto begin = static_cast<std::size_t>(offset);
-    const auto end = std::min(static_cast<std::size_t>(offset + fetch), candidates.size());
+    const auto count = std::min(static_cast<std::size_t>(fetch), candidates.size() - begin);
+    const auto end = begin + count;
     std::vector<Row> result;
-    result.reserve(end - begin);
+    result.reserve(count);
     Value scratch;
     for (auto index = begin; index < end; ++index) {
         auto& row = result.emplace_back();
@@ -4244,7 +4276,7 @@ std::optional<std::vector<Row>>
 compact_bigint_order_window(const Table& table, const InputRows& input, std::size_t row_count,
                             std::span<const SelectProjection> projections, std::span<const BoundSortKey> keys,
                             std::uint64_t offset, std::uint64_t fetch, std::size_t& work_budget) {
-    if (!admits_compact_bigint_order(table, row_count, projections, keys, offset, fetch)) {
+    if (!admits_compact_bigint_order(table, row_count, projections, keys, fetch)) {
         return std::nullopt;
     }
     const auto cells = row_count * projections.size();
@@ -4252,6 +4284,9 @@ compact_bigint_order_window(const Table& table, const InputRows& input, std::siz
         return std::nullopt;
     }
     consume_work(work_budget, cells);
+    if (offset >= row_count) {
+        return std::vector<Row>{};
+    }
     std::vector<BigintOrderCandidate> candidates;
     candidates.reserve(row_count);
     collect_bigint_order(input, table.columns.size(), {0, row_count}, projections, keys, candidates,
@@ -4283,7 +4318,7 @@ compact_filtered_bigint_order_window(const Table& table, const InputRows& input,
         }
         return window;
     }
-    if (!admits_compact_bigint_order(table, row_count, projections, keys, offset, fetch)) {
+    if (!admits_compact_bigint_order(table, row_count, projections, keys, fetch)) {
         return std::nullopt;
     }
     const auto predicate_work = row_count * (bigint_where ? bigint_where->work() : 1U);
@@ -4294,6 +4329,12 @@ compact_filtered_bigint_order_window(const Table& table, const InputRows& input,
     if (!bigint_where) {
         // The remaining admitted literals are FALSE and NULL.
         consume_work(work_budget, predicate_work);
+        return std::vector<Row>{};
+    }
+    if (offset >= row_count) {
+        // Even every matching row would be discarded. Settle its projection charge without retaining keys.
+        const auto count = count_filtered_bigints(input, table.columns.size(), *bigint_where, rows, nullptr);
+        consume_work(work_budget, predicate_work + count * projections.size());
         return std::vector<Row>{};
     }
     std::vector<BigintOrderCandidate> candidates;
@@ -4754,6 +4795,9 @@ std::size_t ordered_bigint_bound(const Table& table, std::size_t column, std::in
         return static_cast<std::size_t>(end - rows.begin());
     };
     if (table.base) {
+        if (const auto keys = table.base->bigint_cells(column); !keys.empty()) {
+            return bound(keys, std::identity{});
+        }
         return bound(std::span<const Value>{table.base->columns[column]},
                      [](const Value& value) { return std::get<std::int64_t>(value); });
     }
@@ -5149,10 +5193,12 @@ QueryResult execute_select(const sql::Select& statement, const Table& table,
     const bool direct_counts = scan_workers && group_query && !statement.where && !statement.having &&
                                group_indices.empty() &&
                                std::ranges::all_of(statement.projections, direct_count_operand);
+    const bool packed_group = group_query && statement.where && group_indices.empty() && !table.base &&
+                              table.delta.stores_bigints() && !bindings->correlation_rows;
     const bool materialize = materialization_workers && !direct_counts;
     const bool has_bounds = table.base && !table.base->bigint_bounds.empty();
     const auto bigint_where =
-        (ordinary_rows && statement.where) || filtered_count || (!materialize && has_bounds)
+        (ordinary_rows && statement.where) || filtered_count || packed_group || (!materialize && has_bounds)
             ? bind_bigint_where(table, statement.where, parameters, bindings)
             : std::nullopt;
     std::optional<ResidualWhere> local_residual;
@@ -5591,50 +5637,94 @@ QueryResult execute_select(const sql::Select& statement, const Table& table,
         // A star or bound non-nullable column needs only cardinality, with its ordinary charge.
         const GroupRows group{{}, count};
         append(Evaluation{&table, &input, parameters, &group, &work_budget, kNoRow, bindings});
-    } else if (group_indices.empty() && !statement.where) {
-        const GroupRows group{{}, *row_count, direct_counts ? scan_workers : nullptr};
-        append_group(group, *row_count == 0 ? kNoRow : 0);
+    } else if (group_indices.empty()) {
+        std::vector<std::size_t> members;
+        auto count = *row_count;
+        if (packed_group && bigint_where && *row_count <= work_budget / bigint_where->work()) {
+            // Admitted signed predicates cannot reject a row. Settle WHERE before subsequent aggregates.
+            consume_bigint_predicate_work(work_budget, *row_count, *bigint_where);
+            const auto select = []<typename Compare>(Compare) {
+                return collect_native_bigint_group<Compare>;
+            };
+            const auto collect = select_native_bigint_comparison(bigint_where->match, select);
+            count = collect ? collect(*input.delta, table.columns.size(), *bigint_where, members)
+                            : (bigint_where->match == BigintMatch::present ? *row_count : std::size_t{0});
+        } else if (statement.where) {
+            with_residual([&](const auto& matches) {
+                for (std::size_t row = first_row; row < *row_count; ++row) {
+                    if (matches(
+                            Evaluation{&table, &input, parameters, nullptr, &work_budget, row, bindings})) {
+                        members.push_back(row);
+                    }
+                }
+            });
+            count = members.size();
+        }
+        const GroupRows group{members, count, statement.where || direct_counts ? scan_workers : nullptr};
+        const auto representative = count == 0 ? kNoRow : members.empty() ? std::size_t{0} : members.front();
+        append_group(group, representative, statement.where ? &members : nullptr);
     } else {
-        const auto dense_group_key = group_indices.size() == 1 && input.base && input.delta_size() == 0
+        // Keep the map insertion, member ownership and output order shared by both key types.
+        const auto collect_groups = [&](const auto& group_key, const auto& key_less) {
+            using Key = std::remove_cvref_t<std::invoke_result_t<decltype(group_key), std::size_t>>;
+            using Less = std::remove_cvref_t<decltype(key_less)>;
+            std::map<Key, std::vector<std::size_t>, Less> groups(key_less);
+            with_residual([&](const auto& matches) {
+                for (std::size_t row = first_row; row < *row_count; ++row) {
+                    if (matches(
+                            Evaluation{&table, &input, parameters, nullptr, &work_budget, row, bindings})) {
+                        const auto key = group_key(row);
+                        groups[key].push_back(row);
+                    }
+                }
+            });
+            for (auto& [key, members] : groups) {
+                const GroupRows group{members, members.size(), scan_workers};
+                append_group(group, members.empty() ? kNoRow : members.front(), &members);
+                if (remaining == std::uint64_t{0}) {
+                    break;
+                }
+            }
+        };
+        const bool single_group_key = group_indices.size() == 1;
+        const auto dense_group_key = single_group_key && input.base && input.delta_size() == 0
                                          ? input.base->bigint_cells(group_indices.front())
                                          : std::span<const std::int64_t>{};
-        const auto key_less = [&](std::size_t left, std::size_t right) {
-            if (!dense_group_key.empty()) {
-                charge_key_comparison(work_budget, nullptr, nullptr);
-                return dense_group_key[left] < dense_group_key[right];
-            }
-            Value first_scratch;
-            Value second_scratch;
-            for (const auto column : group_indices) {
-                const auto& first = input.value(left, column, first_scratch);
-                const auto& second = input.value(right, column, second_scratch);
-                charge_key_comparison(work_budget, std::get_if<std::string>(&first),
-                                      std::get_if<std::string>(&second));
-                const auto order = first <=> second;
-                if (order != 0) {
-                    return order < 0;
+        const auto* packed_groups =
+            single_group_key && !input.base && input.delta && input.delta->stores_bigints() ? input.delta
+                                                                                            : nullptr;
+        if ((packed_groups || !dense_group_key.empty()) && platform::has_qualified_comparison_work()) {
+            // Read each selected key once instead of resolving both row ordinals at every comparison.
+            const auto group_column = group_indices.front();
+            collect_groups(
+                [&](std::size_t row) {
+                    return packed_groups ? packed_groups->bigints_at(row)[group_column]
+                                         : dense_group_key[row];
+                },
+                [&](std::int64_t left, std::int64_t right) {
+                    charge_key_comparison(work_budget, nullptr, nullptr);
+                    return left < right;
+                });
+        } else {
+            collect_groups(std::identity{}, [&](std::size_t left, std::size_t right) {
+                if (!dense_group_key.empty()) {
+                    charge_key_comparison(work_budget, nullptr, nullptr);
+                    return dense_group_key[left] < dense_group_key[right];
                 }
-            }
-            return false;
-        };
-        std::map<std::size_t, std::vector<std::size_t>, decltype(key_less)> groups(key_less);
-        if (group_indices.empty()) {
-            // With no key columns the comparator never resolves this sentinel to a row.
-            groups.try_emplace(kNoRow);
-        }
-        with_residual([&](const auto& matches) {
-            for (std::size_t row = first_row; row < *row_count; ++row) {
-                if (matches(Evaluation{&table, &input, parameters, nullptr, &work_budget, row, bindings})) {
-                    groups[row].push_back(row);
+                Value first_scratch;
+                Value second_scratch;
+                for (const auto column : group_indices) {
+                    const auto& first = input.value(left, column, first_scratch);
+                    const auto& second = input.value(right, column, second_scratch);
+                    charge_key_comparison(work_budget, std::get_if<std::string>(&first),
+                                          std::get_if<std::string>(&second));
+                    const auto order = first <=> second;
+                    if (order != 0) {
+                        return order < 0;
+                    }
                 }
-            }
-        });
-        for (auto& [key, members] : groups) {
-            const GroupRows group{members, members.size(), scan_workers};
-            append_group(group, members.empty() ? kNoRow : members.front(), &members);
-            if (remaining == std::uint64_t{0}) {
-                break;
-            }
+                return false;
+            });
         }
     }
     if (ranked) {

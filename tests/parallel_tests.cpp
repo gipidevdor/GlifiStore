@@ -652,7 +652,9 @@ void row_range_consolidation() {
                                 std::string_view{"SELECT n FROM tall WHERE n < -100"},
                                 std::string_view{"SELECT n FROM tall WHERE n > 9000"},
                                 std::string_view{"SELECT * FROM mixed"},
-                                std::string_view{"SELECT label FROM mixed WHERE n = 1017"}};
+                                std::string_view{"SELECT label FROM mixed WHERE n = 1017"},
+                                std::string_view{"SELECT n FROM mixed WHERE n >= 1500 ORDER BY n "
+                                                 "OFFSET 1 ROWS FETCH NEXT 3 ROWS ONLY"}};
     std::string initial = "INSERT INTO tall VALUES (NULL)";
     for (std::size_t index = 1; index < 255; ++index) {
         initial += index < 128 ? ", (NULL)" : ", (" + std::to_string(index) + ')';
@@ -689,8 +691,13 @@ void row_range_consolidation() {
         auto pinned_catalog = take(catalog.begin_transaction());
         for (auto* database : databases) {
             take(database->execute(more));
-            take(database->execute("CREATE TABLE mixed (n BIGINT, label TEXT) STORAGE HYBRID"));
+            take(database->execute("CREATE TABLE mixed (n BIGINT PRIMARY KEY, label TEXT) STORAGE HYBRID"));
             take(database->execute(mixed));
+            success(database->consolidate());
+            take(database->execute("INSERT INTO mixed VALUES (1517, NULL)"));
+            const auto duplicate = database->execute("INSERT INTO mixed VALUES (1017, 'duplicate')");
+            require(!duplicate && duplicate.error().code == glifistore::ErrorCode::constraint,
+                    "boxed delta insertion checks ownership of an existing dense base key");
             success(database->consolidate());
         }
         for (auto query : checks) {

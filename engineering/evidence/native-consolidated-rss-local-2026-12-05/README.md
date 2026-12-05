@@ -6,7 +6,7 @@ candidate reconstructed by [the candidate patch](candidate.patch).
 Both builds use Apple M4 arm64, macOS 27.2.1, the native SDK and Apple
 Clang. [Environment](environment.txt) · [Measured sources](SOURCE_SHA256SUMS)
 
-## Measured outcomes
+## Historical observations
 
 Medians of three fresh process pairs. The scale case contains 1,000,000 rows
 and 30 columns across 31 databases.
@@ -48,8 +48,8 @@ mark. Live and reserved heap are the sums of native malloc zones. A sample at
 Operating-system and allocator residency may outlast those objects. Warm
 query times are medians of five repetitions within each process, then
 medians across the three processes per revision. The measurements cover
-these shapes and scheduling conditions. [Raw observations](raw.jsonl) ·
-[Summary](summary.csv)
+these shapes and scheduling conditions. [Raw observations](https://github.com/gipidevdor/GlifiStore/blob/e6312ff51983f2a51aaa45bb99a2561c0e19ef1e/engineering/evidence/native-consolidated-rss-local-2026-12-05/raw.jsonl) ·
+[Summary](https://github.com/gipidevdor/GlifiStore/blob/e6312ff51983f2a51aaa45bb99a2561c0e19ef1e/engineering/evidence/native-consolidated-rss-local-2026-12-05/summary.csv)
 
 ## Reproduction
 
@@ -68,7 +68,7 @@ CoreFoundation framework and the same reference library recorded by the
 The probe uses the native engine in both arms. Run
 `python3 run.py PRIOR_PROBE CANDIDATE_PROBE RESULT_DIR --scratch SCRATCH_DIR`.
 Both directories must be writable and the driver creates the result directory.
-[Probe patch](probe.patch) · [Driver](run.py) · [Measured binaries](executables.sha256)
+[Probe patch](probe.patch) · [Driver](run.py) · [Measured binaries](https://github.com/gipidevdor/GlifiStore/blob/e6312ff51983f2a51aaa45bb99a2561c0e19ef1e/engineering/evidence/native-consolidated-rss-local-2026-12-05/executables.sha256)
 
 The native profiles use the patched baseline source with both reference-enabled
 test options for Release and ASan/UBSan. The separate ThreadSanitizer build

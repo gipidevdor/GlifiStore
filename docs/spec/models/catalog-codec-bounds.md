@@ -105,19 +105,20 @@ allocation.
 
 ## Dense BIGINT catalog base columns
 
-Status [I] implemented after prior review. A consolidated base may own non-key
-BIGINT NOT NULL cells as signed 64-bit words. Its ordinary cell vectors
-remain authoritative for all other columns, including primary keys. An
-already owning ordinary base with no dense directory is also admitted.
+Status [I] implemented after prior review. A consolidated base may own
+BIGINT NOT NULL cells as signed 64-bit words, including its primary key.
+Other columns use ordinary cell vectors. An already owning ordinary base
+with no dense directory, or a mixed base with an ordinary key column, is
+also admitted.
 The [column bound model](column-statistics-pruning.md) continues to govern
 the derived extrema, modular sum and NULL metadata.
 
 | State and event | Guard, transition and outcome |
 | --- | --- |
-| `base_guard`, prepare | After the existing schema, count and minimum wire extent checks pass, prepare the private base directories. Choose the dense slot only for a non-key BIGINT NOT NULL column. |
-| `base`, decode dense column | Reserve only its admitted row count. At each visit decode the existing BIGINT tag and little-endian word into the dense slot, then update the same statistics. A non-BIGINT tag takes the ordinary reader to preserve malformed, truncated and schema diagnostics at that visit. |
-| Encode or count a dense base | Require the dense directory to match the schema extent. At each column visit require a dense slot of exactly the base row count with an empty ordinary slot for the admitted kind, or an empty dense slot for an ordinary column. Write the usual tag and signed bits in column order. Count the same checked byte extent without reading integer contents. |
-| Any active state, reject | Discard private directories and any temporary output. Retain the existing checked failure and allocation-error outcomes. Key checks still visit only admitted ordinary slots in their prior order. |
+| `base_guard`, prepare | After the existing schema, count and minimum wire extent checks pass, prepare the private base directories. Choose the dense slot for BIGINT NOT NULL. Check primary keys from stable signed cells in arrival order. |
+| `base`, decode dense column | Reserve only its admitted row count. At each visit decode the existing BIGINT tag and little-endian word into the dense slot, admit the key when applicable, then update the same statistics. A non-BIGINT tag takes the ordinary reader to preserve malformed, truncated and schema diagnostics at that visit. |
+| Encode or count a dense base | Require the dense directory to match the schema extent. At each column visit require a dense slot of exactly the base row count with an empty ordinary slot for the admitted kind, or an empty dense slot for an ordinary column. Validate a dense key from its stable signed slots. If its whole extent does not fit, check each key and its bytes in turn to preserve the first rejection. Count-only ordinary dense columns need no integer reads. |
+| Any active state, reject | Discard private directories and any temporary output. Retain the existing checked failure and allocation-error outcomes. Key checks visit admitted slots in their prior order. |
 | `finish`, accept | Return the existing owning catalog after all tables and trailing bytes are checked. The byte span stays borrowed through the operation and no view of it is retained. |
 
 For `R` admitted base rows, `C` columns and `K` dense columns, the dense
@@ -125,10 +126,11 @@ payload holds `R*K` signed words in place of that many variants. Directory
 entries cost `O(C)` space and every dense column uses its row count as
 the allocation request. The decoder reads each admitted cell once in
 canonical order with constant dense-cell scratch and no extra I/O. It
-adds no retries. Encoding reads each dense word once and counting needs
-constant work per dense column after schema and shape checks. Ordinary
-key replay, checks, bytes, errors and memory bounds retain their existing
-contracts. No storage format or publication transition changes.
+adds no retries. Encoding visits each dense word. Counting needs constant
+work per dense non-key column after schema and shape checks. A dense key
+adds its existing membership checks with no boxed copy. Key replay, bytes,
+errors and memory bounds retain their existing contracts. No storage format
+or publication transition changes.
 
 The [catalog witness](../../../tests/catalog_tests.cpp) verifies ordinary-to-dense
 decoding for a mixed base with signed extrema, derived bounds and a disordered

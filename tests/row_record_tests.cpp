@@ -31,6 +31,7 @@ using glifistore::storage::detail::initialize_row_record_page;
 using glifistore::storage::detail::insert_row_record;
 using glifistore::storage::detail::RecordSlotId;
 using glifistore::storage::detail::replace_row_record;
+using glifistore::storage::detail::RowRecordPageBuilder;
 using glifistore::storage::detail::RowRecordPageView;
 
 /// Raises the test diagnostic when the checked invariant fails.
@@ -109,6 +110,43 @@ void golden_bytes_and_corruption() {
     require(!take(erase_row_record(page, 1)) && !take(replace_row_record(page, 1, first)) && page == expected,
             "tombstoned slot operations return absence and preserve every byte");
     require(take(insert_row_record(page, first)) == 3, "insertion never reissues a tombstone");
+}
+
+/// Compare fresh-page appends to checked ordinary insertion, including rejected prefixes.
+void private_builder_matches_ordinary() {
+    std::array<std::byte, 513> payload;
+    payload.fill(std::byte{0x71});
+    for (const std::size_t extent : {4096U, 8192U, 16384U, 32768U}) {
+        std::vector<std::byte> page(extent, std::byte{0xe7});
+        std::vector<std::byte> expected(extent);
+        take(initialize_row_record_page(expected));
+        {
+            auto source = take(RowRecordPageBuilder::start(page));
+            auto builder = std::move(source);
+            const auto inactive = source.append(std::span(payload).first(1));
+            require(!inactive && inactive.error().code == ErrorCode::invalid_argument && page == expected,
+                    "moving a builder retires its source without changing the page");
+            const auto alias = builder.append(std::span(page).first(1));
+            require(!alias && alias.error().code == ErrorCode::invalid_argument && page == expected,
+                    "a private builder rejects an aliased source before writing");
+            for (std::size_t slot = 1;; ++slot) {
+                const auto record = std::span(payload).first(17 + (slot * 83) % 491);
+                const auto inserted = insert_row_record(expected, record);
+                const auto appended = builder.append(record);
+                require(page == expected, "private builder writes the identical canonical image");
+                if (!inserted) {
+                    require(!appended && appended.error().code == inserted.error().code &&
+                                appended.error().message == inserted.error().message,
+                            "the next nonfitting record produces the same capacity error");
+                    break;
+                }
+                require(appended && *appended == *inserted && *appended == slot,
+                        "private builder issues the same slot in encounter order");
+            }
+        }
+        require(take(RowRecordPageView::open(page)).slot_count() > 0,
+                "the finished page passes ordinary validation");
+    }
 }
 
 /// Checks that full-page insertion rejection preserves the original bytes.
@@ -261,6 +299,7 @@ void persists_with_pin_and_reopen() {
 int main() {
     try {
         golden_bytes_and_corruption();
+        private_builder_matches_ordinary();
         capacity_and_alias_rejection();
         matches_independent_slot_oracle();
         persists_with_pin_and_reopen();

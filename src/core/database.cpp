@@ -1022,7 +1022,7 @@ detail::acquire_executor(detail::DatabaseState& database) {
         if (!file) {
             return std::unexpected(file.error());
         }
-        if (const auto& snapshot = (*file)->opened_snapshot(); !snapshot.payload.empty()) {
+        if (const auto snapshot = (*file)->opened_snapshot(); !snapshot.payload.empty()) {
             const bool paged = detail::is_paged_catalog(snapshot.payload);
             auto decoded = paged ? detail::decode_paged_catalog(snapshot.payload)
                                  : detail::decode_catalog(snapshot.payload);
@@ -1206,11 +1206,8 @@ namespace {
                     !table.base &&
                     (detail::has_ordered_memory_primary_key(table) ||
                      (table.fixed_point_layout && table.fixed_point_layout->primary == ordinal));
-                const auto& keys = segment->columns[ordinal];
-                const auto inversion = [](const Value& left, const Value& right) {
-                    return std::get<std::int64_t>(left) >= std::get<std::int64_t>(right);
-                };
-                if (ordered_delta || std::ranges::adjacent_find(keys, inversion) == keys.end()) {
+                const auto keys = segment->bigint_cells(ordinal);
+                if (ordered_delta || std::ranges::adjacent_find(keys, std::greater_equal<>{}) == keys.end()) {
                     segment->ordered_bigint_primary = ordinal;
                 }
             }

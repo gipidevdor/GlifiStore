@@ -455,10 +455,14 @@ void convert_full_extent_and_base_rows(const Scratch& scratch) {
     auto& integers = input.tables["native_bigints"];
     integers.columns = {{"n", SqlType::bigint, true, false}};
     auto integer_base = std::make_shared<detail::ColumnSegment>();
-    integer_base->row_count = 1;
-    integer_base->columns = {{integer_values.front()}};
+    constexpr std::size_t base_count = 128;
+    integer_base->row_count = base_count;
+    integer_base->columns.resize(1);
+    for (const auto key : std::span{integer_values}.first(base_count)) {
+        integer_base->columns.front().emplace_back(key);
+    }
     integers.base = std::move(integer_base);
-    for (const auto key : std::span{integer_values}.subspan(1)) {
+    for (const auto key : std::span{integer_values}.subspan(base_count)) {
         integers.delta.push_back(Row{{key}});
     }
 

@@ -21,7 +21,6 @@
 namespace glifistore::detail {
 namespace {
 
-using storage::Snapshot;
 using storage::SnapshotFile;
 using vfs::detail::NativeFile;
 
@@ -105,19 +104,19 @@ class ScratchDirectory {
 }
 
 /// Checks the recovered generation and clears source-specific physical witnesses.
-[[nodiscard]] Result<CatalogState> decode_recovered(const Snapshot& snapshot) {
-    if (snapshot.payload.empty()) {
-        if (snapshot.generation != 0) {
+[[nodiscard]] Result<CatalogState> decode_recovered(std::uint64_t generation,
+                                                    std::span<const std::byte> payload) {
+    if (payload.empty()) {
+        if (generation != 0) {
             return std::unexpected(Error{ErrorCode::corruption, "missing legacy catalog payload"});
         }
         return CatalogState{};
     }
-    auto decoded = is_paged_catalog(snapshot.payload) ? decode_paged_catalog(snapshot.payload)
-                                                      : decode_catalog(snapshot.payload);
+    auto decoded = is_paged_catalog(payload) ? decode_paged_catalog(payload) : decode_catalog(payload);
     if (!decoded) {
         return decoded;
     }
-    if (decoded->generation != snapshot.generation) {
+    if (decoded->generation != generation) {
         return std::unexpected(Error{ErrorCode::corruption, "legacy catalog generation mismatch"});
     }
     // Future storage owners must derive their coordinates from the destination format.
@@ -212,7 +211,8 @@ LegacyImportSource::open(const std::filesystem::path& source, const std::filesys
         }
         return std::unexpected(std::move(error));
     }
-    auto catalog = decode_recovered((*recovered)->opened_snapshot());
+    const auto snapshot = (*recovered)->opened_snapshot();
+    auto catalog = decode_recovered(snapshot.generation, snapshot.payload);
     recovered->reset();
     if (!catalog) {
         return std::unexpected(std::move(catalog.error()));

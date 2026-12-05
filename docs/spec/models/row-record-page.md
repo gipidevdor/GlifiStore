@@ -88,6 +88,33 @@ interruption and durability across writes are outside this model.
 
 ## Refinement and evidence
 
+### Private sequential page construction
+
+A builder starts only by initializing a freshly owned page. It borrows that
+fixed live span exclusively until it is destroyed or moved. Each successful
+append owns the next two checked coordinates, issued slots and payload start.
+It uses the same nonempty, disjoint source and capacity checks as ordinary
+insertion. A rejected record preserves the coordinates and every page byte.
+The move transfers access and leaves the source inactive. The caller ends
+the builder before moving or exposing its page storage. This mode does not
+admit externally supplied contents, replacement or erasure.
+
+Every append preserves the checked geometry, zero free bytes and original
+slot order. Earlier output was produced by the same builder and no other
+writer has access, so rescanning it before the next append contributes no
+new check. With `P` page bytes, `R` appended records and `B` emitted record
+bytes, construction takes `O(P + R + B)` time and constant scratch, with
+no I/O. The ordinary route bounds each validation separately for external
+or independently mutated page images. The catalog ends the old builder
+before growing its vector and creates the next builder only for a fresh
+page. A record-capacity failure can carry the already validated record into
+that new page in the same encounter position. Compare exact canonical bytes,
+slot ordinals, alias and capacity failures against ordinary insertion on
+all four page sizes. Measure complete paged catalog encoding independently
+from commit and filesystem scheduling.
+
+### Validation of borrowed images
+
 Once the slot directory and packed record suffix are admitted, validation
 checks exactly the intervening free extent with the shared storage
 zero-padding adapter. The selected backend may reduce full vector groups

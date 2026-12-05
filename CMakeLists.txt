@@ -127,7 +127,8 @@ set(engine_catalog_sources src/core/database.cpp src/core/memory_primary_key.cpp
     src/catalog/paged_row_replacements.cpp src/catalog/legacy_import_source.cpp
     src/catalog/paged_catalog_reader.cpp src/catalog/paged_catalog_identity.cpp
     src/catalog/offline_catalog_import.cpp src/execution/executor.cpp src/execution/json_predicate.cpp src/platform/named_zone.cpp
-    src/platform/ordered_sort_work.cpp src/platform/fulltext_word.cpp src/platform/packed_bigint_match.cpp)
+    src/platform/ordered_sort_work.cpp src/platform/fulltext_word.cpp src/platform/packed_bigint_match.cpp
+    src/platform/native_bigint_block.cpp)
 add_library(glifistore_engine ${engine_catalog_sources})
 add_library(GlifiStore::Engine ALIAS glifistore_engine)
 target_link_libraries(glifistore_engine PUBLIC glifistore_storage glifistore_grammar

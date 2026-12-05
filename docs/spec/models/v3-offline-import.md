@@ -46,11 +46,13 @@ metadata sized by the admitted table row counts and checks deterministic
 ordering before encoding. The comparison reader operates on one immutable
 file and retains each expected source row only during comparison.
 
-When a legacy delta stores native BIGINT keys, reserve one scalar owner
-per delta row before making primary index entries. Each entry borrows its
-boxed key from that stable reserve through sorting, leaf writes and branch
-writes. The row encoder uses separate scratch that expires after each
-row. Base and generic delta keys continue to borrow their existing owners.
+When a legacy base or delta stores native BIGINT keys, reserve one scalar
+owner per packed key before making primary index entries. Each entry borrows
+its boxed key from that stable reserve through sorting, leaf writes and
+branch writes. The row encoder uses separate scratch that expires after each
+row. Generic base and delta keys borrow their existing owners. Reservation
+uses the admitted row count in each packed owner, so no adapter reference
+can be invalidated while the index is being built.
 
 ## Invariants and refinement
 

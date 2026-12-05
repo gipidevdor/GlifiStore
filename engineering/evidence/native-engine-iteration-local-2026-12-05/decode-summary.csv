@@ -1,0 +1,9 @@
+case,metric,prior_median,candidate_median,median_paired_ratio
+wide,decode_ns,932666,674500,0.723196
+wide,peak_bytes,41730048,41746432,0.999607
+narrow,decode_ns,325417,285917,0.871163
+narrow,peak_bytes,10420224,10338304,0.993711
+small,decode_ns,1500,1458,0.971213
+small,peak_bytes,5406720,5373952,0.993939
+late_malformed,decode_ns,1057458,795042,0.753284
+late_malformed,peak_bytes,41959424,41779200,0.996094

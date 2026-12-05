@@ -143,6 +143,30 @@ integer per admitted key and keeps the existing bounded probe and tree fallback.
 | Inversion | Reconstruct membership using only the admitted base and logical delta key prefix. Packed storage and blocked decoding lend no reference to a reserved or deleted slot. |
 | Finish | Authorize fixed-width and ordered-memory witnesses under their existing conditions. Discard borrowed membership before destroying or moving its owners. |
 
+### Native decoding of complete tagged tiles
+
+The private decoder admits the wire extent before lending a tile reader
+the paired byte and cell spans. On little-endian Apple ARM64, a tile has
+four nine-byte cells. Three overlapping 16-byte loads cover precisely tile
+bytes 0 through 35. A byte lookup selects the four tags. Proceed only when
+every tag is BIGINT. A lookup for each pair of cells selects the 16 payload
+bytes in wire order and stores them as two signed lanes. Source and
+destination owners are distinct, and the destination has four live slots.
+
+When a tile has a differing tag, advance neither span and use canonical
+scalar traversal at the start of that tile. A short tail or unsupported
+ISA also uses scalar traversal. The reader advances by nine bytes per
+accepted cell. The enclosing catalog continues to check only keys in the
+accepted prefix before handling any later malformed tag. The tile reader
+does not allocate, report diagnostics or publish rows.
+
+For `C` cells, decoding takes `O(C)` time and constant scratch, with only
+one failed tile attempt before fallback. Verify offsets that are unaligned
+to the native register and to the cell width, exact extent boundaries,
+signed extrema, malformed tags in every lane, and untouched output after
+the first differing tag. Compare block and full catalog decoding against
+the previous native Release codec before enabling native dispatch.
+
 Packing changes neither the canonical field order nor the number of fields.
 No typed key reference outlives codec admission. A scan of a full valid block
 visits each input and output cell once and adds one key comparison per row in

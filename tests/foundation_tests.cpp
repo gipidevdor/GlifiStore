@@ -14,6 +14,7 @@
 #include <cstdint>
 #include <iostream>
 #include <limits>
+#include <map>
 #include <memory>
 #include <memory_resource>
 #include <new>
@@ -108,7 +109,7 @@ void ascending_row_sort_work_contract() {
 
 /// Checks qualified compact sort accounts for every owning row comparison.
 void compact_row_sort_trace_contract() {
-    if (!glifistore::platform::has_qualified_row_sort()) {
+    if (!glifistore::platform::has_qualified_comparison_work()) {
         return;
     }
 
@@ -150,6 +151,45 @@ void compact_row_sort_trace_contract() {
             return left.second < right.second;
         });
         require(examined == trace.size(), "qualified compact sort accounts for every owning row comparison");
+    }
+}
+
+/// Verify that signed map keys preserve every comparison charged by ordinal keys.
+void native_group_key_trace_contract() {
+    if (!glifistore::platform::has_qualified_comparison_work()) {
+        return;
+    }
+    using Comparison = std::array<std::int64_t, 2>;
+    constexpr std::size_t count = 2'048;
+    for (const auto modulus : {std::int64_t{1}, std::int64_t{23}, std::int64_t{733}}) {
+        std::array<std::int64_t, count> keys;
+        for (std::size_t row = 0; row < count; ++row) {
+            keys[row] = (static_cast<std::int64_t>(row) * 73) % modulus - modulus / 2;
+        }
+        keys[0] = std::numeric_limits<std::int64_t>::min();
+        keys[1] = std::numeric_limits<std::int64_t>::max();
+
+        std::vector<Comparison> trace;
+        const auto compare_rows = [&](std::size_t left, std::size_t right) {
+            trace.push_back({keys[left], keys[right]});
+            return keys[left] < keys[right];
+        };
+        std::map<std::size_t, std::size_t, decltype(compare_rows)> rows(compare_rows);
+        for (std::size_t row = 0; row < count; ++row) {
+            ++rows[row];
+        }
+        std::size_t examined = 0;
+        const auto compare_keys = [&](std::int64_t left, std::int64_t right) {
+            require(examined < trace.size() && trace[examined++] == Comparison{left, right},
+                    "native grouping compares the same key pair at each insertion step");
+            return left < right;
+        };
+        std::map<std::int64_t, std::size_t, decltype(compare_keys)> groups(compare_keys);
+        for (const auto key : keys) {
+            ++groups[key];
+        }
+        require(examined == trace.size() && groups.size() == rows.size(),
+                "native grouping accounts for every charged comparison");
     }
 }
 
@@ -493,6 +533,7 @@ int main() {
         storage_padding_contract();
         ascending_row_sort_work_contract();
         compact_row_sort_trace_contract();
+        native_group_key_trace_contract();
         std::array<std::byte, 8> bytes{};
         require(core::write_le<std::uint64_t>(bytes, 0, 0x0102030405060708ULL).has_value(), "write LE");
         require(bytes[0] == std::byte{8} && bytes[7] == std::byte{1}, "LE exact bytes");

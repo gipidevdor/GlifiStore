@@ -4,26 +4,32 @@
   "ordering": "Newest accepted campaign publication first; directory modification times are not authoritative",
   "campaigns": [
     {
-      "evidence_id": "GFS-EVID-NATIVE-PASS-REUSE-20261205",
-      "directory": "engineering/evidence/native-pass-reuse-local-2026-12-05",
+      "evidence_id": "GFS-EVID-NATIVE-ENGINE-ITERATION-20261205",
+      "directory": "engineering/evidence/native-engine-iteration-local-2026-12-05",
       "accepted_source_manifest": "SOURCE_SHA256SUMS",
       "results": [
-        "core-raw.csv",
-        "core-summary.csv",
-        "cli-observations.jsonl",
-        "cli-summary.txt"
+        "aggregate-raw.jsonl",
+        "aggregate-summary.csv",
+        "decode-raw.csv",
+        "decode-summary.csv",
+        "delete-raw.jsonl",
+        "delete-summary.csv",
+        "sparse-commit-raw.csv",
+        "sparse-commit-summary.csv"
       ],
-      "accepted_source": "sha256:edc221fc09ce37781b46aedf63ecb5067bdf4bb7ebf24503bd6d0a6dd4acbf29"
+      "accepted_source": "sha256:664a45a91b743a1ddd2b77515a9ad84a699e928d4e4578794d90e67e8b0a0c9e"
     },
     {
-      "evidence_id": "GFS-EVID-NATIVE-CONSOLIDATED-RSS-20261205",
-      "directory": "engineering/evidence/native-consolidated-rss-local-2026-12-05",
+      "evidence_id": "GFS-EVID-NATIVE-GROUP-CHECKPOINT-20261205",
+      "directory": "engineering/evidence/native-group-checkpoint-local-2026-12-05",
       "accepted_source_manifest": "SOURCE_SHA256SUMS",
       "results": [
-        "summary.csv",
-        "raw.jsonl"
+        "grouping-raw.jsonl",
+        "grouping-summary.csv",
+        "checkpoint-raw.csv",
+        "checkpoint-summary.csv"
       ],
-      "accepted_source": "sha256:c72df3469cde746a3c20780ce73122e1000d842edcbb400418c4cad803ac1e15"
+      "accepted_source": "sha256:a27911607066be40837eadc48fcfb7177f0778f46f6dcad648cbbf5d478c2751"
     }
   ]
 }

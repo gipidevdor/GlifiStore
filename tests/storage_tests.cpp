@@ -636,6 +636,79 @@ void owned_commit_preserves_input_and_canonical_padding(const Scratch& scratch) 
             "owned shrink restores canonical padding and reopens");
 }
 
+/// Checks borrowed retirement against both live cache representations and exact reopened bytes.
+void borrowed_same_extent_cache(const Scratch& scratch) {
+    const auto path = scratch.path("borrowed-same-extent-cache");
+    auto file = take(SnapshotFile::open(path));
+    std::vector<std::byte> payload(3 * kPageBytes + 19, std::byte{0x24});
+    success(file->commit_owned(Snapshot{1, payload}));
+    success(file->commit(payload, 2));
+    const auto unchanged = take(file->read());
+    require(unchanged.generation == 2 && unchanged.payload == payload,
+            "an unchanged borrowed commit advances the generation");
+
+    payload.front() = std::byte{0x56};
+    payload.back() = std::byte{0x7f};
+    success(file->commit(payload, 3));
+    const auto sparse = take(file->read());
+    require(sparse.generation == 3 && sparse.payload == payload &&
+                unchanged.payload.front() == std::byte{0x24} && unchanged.payload.back() == std::byte{0x24},
+            "borrowed sparse retirement affects the cache and leaves earlier owning reads intact");
+
+    file.reset();
+    file = take(SnapshotFile::open(path));
+    std::ranges::fill(payload, std::byte{0xe2});
+    const auto rejected = file->commit(payload, 5);
+    require(!rejected && rejected.error().code == ErrorCode::conflict &&
+                take(file->read()).payload == sparse.payload,
+            "a stale borrowed request cannot change the recovered cache");
+    success(file->commit(payload, 4));
+    auto expected = payload;
+    payload.back() = std::byte{0x3d};
+    require(take(file->read()).payload == expected, "borrowed retirement retains no caller buffer");
+    file.reset();
+    const auto reread = take(take(SnapshotFile::open(path))->read());
+    require(reread.generation == 4 && reread.payload == expected &&
+                std::filesystem::file_size(wal_path(path)) == 0,
+            "recovered-cache replacement reopens at exactly the retired generation and payload");
+}
+
+/// Compares bounded checksum reuse and full-checksum fallback with an independent CRC.
+void full_snapshot_sparse_checksum(const Scratch& scratch) {
+    const auto path = scratch.path("full-snapshot-sparse-checksum");
+    auto database = take(SnapshotFile::open(path));
+    std::vector<std::byte> payload(24 * kPageBytes + 29, std::byte{0x3c});
+
+    const auto commit_and_reopen = [&](std::uint64_t generation) {
+        success(database->commit_owned(Snapshot{generation, payload}));
+        const auto raw = read_file(path);
+        const auto expected_crc = checksum(payload);
+        require(load(raw, 40, 4) == expected_crc && load(raw, kPageBytes + 40, 4) == expected_crc &&
+                    std::filesystem::file_size(wal_path(path)) == 0,
+                "the retired checkpoint mirrors the independently computed target checksum");
+        database.reset();
+        database = take(SnapshotFile::open(path));
+        const auto reopened = take(database->read());
+        require(reopened.generation == generation && reopened.payload == payload,
+                "the checkpoint reopens at the exact acknowledged generation and payload");
+    };
+
+    commit_and_reopen(1);
+    commit_and_reopen(2);
+    payload[3] = std::byte{0x11};
+    payload[7 * kPageBytes] = std::byte{0x22};
+    payload.back() = std::byte{0x33};
+    commit_and_reopen(3);
+
+    // Four modified pages exceed the three-page allowance for this extent.
+    for (std::size_t page = 1; page <= 4; ++page) {
+        payload[page * kPageBytes + 1] = std::byte{0x44};
+    }
+    commit_and_reopen(4);
+    payload.push_back(std::byte{});
+    commit_and_reopen(5);
+}
+
 /// Checks acknowledged fixed patch publishes exact payload and empties WAL.
 void fixed_commit_matches_full_payload(const Scratch& scratch) {
     const auto path = scratch.path("fixed-patch");
@@ -886,7 +959,6 @@ void reconstruct_unframed_runs_and_partial_padding(const Scratch& scratch) {
     write_file(path, checkpoint);
     auto database = take(SnapshotFile::open(path));
     const auto recovered = take(database->read());
-    database.reset();
     require(recovered.payload == target && recovered.generation == 2 && read_file(wal_path(path)).empty(),
             "base gaps around both frames reconstruct the exact payload with a partial final page");
     const auto result = read_file(path);
@@ -895,6 +967,21 @@ void reconstruct_unframed_runs_and_partial_padding(const Scratch& scratch) {
                 std::ranges::all_of(std::span{result}.subspan(2 * kPageBytes + target.size()),
                                     [](auto byte) { return byte == std::byte{}; }),
             "replayed logical bytes and full final padding remain canonical");
+
+    SnapshotPatch patch{kPageBytes - 3, {}, {}};
+    const auto position = std::span{target}.subspan(patch.offset, patch.before.size());
+    std::ranges::copy(position, patch.before.begin());
+    std::ranges::transform(patch.before, patch.after.begin(), [](auto byte) { return byte ^ std::byte{1}; });
+    success(database->commit_fixed(std::span{&patch, 1}, 3));
+    std::ranges::copy(patch.after, position.begin());
+    const auto modified = take(database->read());
+    require(modified.generation == 3 && modified.payload == target && recovered.payload != target,
+            "sparse mutation edits the recovered cache independently of earlier owning reads");
+
+    success(database->commit_owned(Snapshot{4, base}));
+    const auto replaced = take(database->read());
+    require(replaced.generation == 4 && replaced.payload == base && read_file(wal_path(path)).empty(),
+            "the next full commit replaces the recovered cache with its owned payload");
 }
 
 /// Checks that complete WAL validation precedes all replay mutation and preserves evidence.
@@ -1051,6 +1138,8 @@ int main() {
         checksum_valid_wal_extent_boundaries(scratch);
         incremental_pages_and_retained_tail(scratch);
         owned_commit_preserves_input_and_canonical_padding(scratch);
+        borrowed_same_extent_cache(scratch);
+        full_snapshot_sparse_checksum(scratch);
         fixed_commit_matches_full_payload(scratch);
         page_images_match_full_payload(scratch);
         reconstruct_before_replay_and_old_crc(scratch);

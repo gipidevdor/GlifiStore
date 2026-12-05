@@ -89,6 +89,9 @@ GlifiStore is an architectural prototype. Certification: none. DAL: unassigned.
 
 - **GFS-EVID-NATIVE-DEFAULT-V2-CAPACITY-20261205** passed on macOS 27.2.1 (26B131) arm64, Apple M4, 16 GiB, Apple Clang 21.0.0, SDK 27.2, C++23 Release; [record](../engineering/evidence/native-default-v2-capacity-local-2026-12-05/README.md).
 - **GFS-EVID-NATIVE-V3-KEYED-INSERT-20261205** passed on macOS 27.2.1 (26B131) arm64, Apple M4, Apple Clang 21.0.0, SDK 27.2, C++23; [record](../engineering/evidence/native-v3-keyed-insert-local-2026-12-05/README.md).
+- **GFS-EVID-NATIVE-RSS-ROUND-20261205** passed on macOS 27.2.1 (26B131) arm64, Apple M4, C++23 Release; [record](../engineering/evidence/native-rss-round-review-local-2026-12-05/README.md).
+- **GFS-EVID-NATIVE-ENGINE-ITERATION-20261205** passed on macOS 27.2.1 (26B131) arm64, Apple M4, C++23 Release; [record](../engineering/evidence/native-engine-iteration-local-2026-12-05/README.md).
+- **GFS-EVID-NATIVE-GROUP-CHECKPOINT-20261205** passed on macOS 27.2.1 (26B131) arm64, Apple M4, C++23 Release; [record](../engineering/evidence/native-group-checkpoint-local-2026-12-05/README.md).
 - **GFS-EVID-NATIVE-PACKED-PRIMARY-20261205** passed on macOS 27.2.1 (26B131) arm64, Apple M4, C++23; [record](../engineering/evidence/native-packed-primary-review-local-2026-12-05/README.md).
 - **GFS-EVID-NATIVE-PASS-REUSE-20261205** passed on macOS 27.2.1 (26B131) arm64, Apple M4, C++23 Release; [record](../engineering/evidence/native-pass-reuse-local-2026-12-05/README.md).
 - **GFS-EVID-NATIVE-CONSOLIDATED-RSS-20261205** passed on macOS 27.2.1 (26B131) arm64, Apple M4, C++23 Release; [record](../engineering/evidence/native-consolidated-rss-local-2026-12-05/README.md).

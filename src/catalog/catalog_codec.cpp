@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 GlifiStore contributors
 // SPDX-License-Identifier: BSD-3-Clause
 
+#include "catalog/native_bigint_block.hpp"
 #include "catalog/row_record_codec.hpp"
 #include "core/bounded_borrowed_keys.hpp"
 #include "core/memory_primary_key.hpp"
@@ -402,16 +403,8 @@ class Reader {
             return 0;
         }
         const auto encoded = input_.subspan(cursor_, cells.size() * kCatalogBigintCellBytes);
-        std::size_t valid = 0;
-        for (auto& cell : cells) {
-            const auto offset = valid * kCatalogBigintCellBytes;
-            if (encoded[offset] != static_cast<std::byte>(CellTag::bigint)) {
-                break;
-            }
-            const auto payload = encoded.subspan(offset + kCatalogValueTagBytes).first<kCatalogBigintBytes>();
-            cell = std::bit_cast<std::int64_t>(core::read_le<std::uint64_t>(payload));
-            ++valid;
-        }
+        const auto valid =
+            platform::decode_tagged_bigint_prefix(encoded, cells, static_cast<std::byte>(CellTag::bigint));
         cursor_ += valid * kCatalogBigintCellBytes;
         return valid;
     }
@@ -607,21 +600,19 @@ class PrimaryKeys {
     /// Replays the validated base and delta prefix into the bounded membership check.
     template <typename Hash, typename Key>
     void replay(const Table& table, std::size_t column, BoundedBorrowedKeys<Hash, Key>& keys) {
-        const auto base =
-            table.base ? std::span<const Value>(table.base->columns[column]) : std::span<const Value>{};
-        const auto base_prefix = std::min(base.size(), prefix_size_);
+        const auto base_prefix = std::min(table.base ? table.base->row_count : 0, prefix_size_);
         keys.start(prefix_size_ + 1);
         // The admitted prefix is strictly increasing across both segments.
         if constexpr (std::is_same_v<Key, std::int64_t>) {
-            for (const auto& value : base.first(base_prefix)) {
-                static_cast<void>(keys.insert(std::get<std::int64_t>(value)));
+            for (std::size_t row = 0; row < base_prefix; ++row) {
+                static_cast<void>(keys.insert(table.base->bigint_cell_at(row, column)));
             }
             for (std::size_t row = 0; row < prefix_size_ - base_prefix; ++row) {
                 static_cast<void>(keys.insert(table.delta.bigint_cell_at(row, column)));
             }
         } else {
-            for (const auto& value : base.first(base_prefix)) {
-                static_cast<void>(keys.insert(value));
+            for (std::size_t row = 0; row < base_prefix; ++row) {
+                static_cast<void>(keys.insert(table.base->columns[column][row]));
             }
             for (std::size_t row = 0; row < prefix_size_ - base_prefix; ++row) {
                 static_cast<void>(keys.insert(table.delta[row][column]));
@@ -681,45 +672,37 @@ void decode_table_rows(Reader& reader, Table& table, std::optional<std::size_t> 
         for (std::size_t column = 0; column < table.columns.size(); ++column) {
             const auto& descriptor = table.columns[column];
             auto* bounds = segment->build_bounds(column, descriptor.type);
+            const bool key_column = primary == column;
             if (ColumnSegment::stores_dense_bigints(descriptor)) {
                 auto& cells = segment->dense_bigints[column];
                 cells.reserve(segment->row_count);
                 for (std::size_t row = 0; row < segment->row_count; ++row) {
                     const auto value = reader.native_bigint(descriptor);
                     cells.push_back(value);
+                    if (key_column) {
+                        keys.check_bigint(cells.back(), table);
+                    }
                     if (bounds) {
                         bounds->include(value);
                     }
+                }
+                if (key_column && keys.ordered_bigint()) {
+                    segment->ordered_bigint_primary = column;
                 }
                 continue;
             }
             auto& cells = segment->columns[column];
             cells.reserve(segment->row_count);
-            const bool key_column = primary == column;
-            const auto admit = [&] {
+            for (std::size_t row = 0; row < segment->row_count; ++row) {
+                auto value = reader.value();
+                check_value(value, descriptor);
+                cells.push_back(std::move(value));
                 if (key_column) {
                     keys.check(cells.back(), table);
                 }
                 if (bounds) {
                     bounds->include(cells.back());
                 }
-            };
-            if (descriptor.type == SqlType::bigint && !descriptor.nullable) {
-                // Every tagged BIGINT bit pattern is valid in this column.
-                for (std::size_t row = 0; row < segment->row_count; ++row) {
-                    cells.emplace_back(std::in_place_type<std::int64_t>, reader.native_bigint(descriptor));
-                    admit();
-                }
-            } else {
-                for (std::size_t row = 0; row < segment->row_count; ++row) {
-                    auto value = reader.value();
-                    check_value(value, descriptor);
-                    cells.push_back(std::move(value));
-                    admit();
-                }
-            }
-            if (key_column && keys.ordered_bigint()) {
-                segment->ordered_bigint_primary = column;
             }
         }
     }
@@ -846,11 +829,27 @@ template <bool Emit, bool PrepareMemory = false, bool Direct = false>
                 for (std::size_t column_index = 0; column_index < table.columns.size(); ++column_index) {
                     const auto& column = table.base->columns[column_index];
                     const auto& descriptor = table.columns[column_index];
+                    const bool key_column = primary == column_index;
                     if (!table.base->dense_bigints.empty()) {
                         const auto dense = table.base->bigint_cells(column_index);
-                        if (ColumnSegment::stores_dense_bigints(descriptor)) {
+                        // Keep the checked boxed key route for legacy in-memory column layouts.
+                        if (ColumnSegment::stores_dense_bigints(descriptor) &&
+                            (!key_column || !dense.empty())) {
                             if (!column.empty() || dense.size() != base_rows) {
                                 fail("invalid dense BIGINT column segment");
+                            }
+                            if (key_column) {
+                                if (!writer.fits_native_bigints(dense.size())) {
+                                    // Keep the original key/byte admission order at the first failing cell.
+                                    for (const auto& key : dense) {
+                                        keys.check_bigint(key, table);
+                                        writer.bigint(key);
+                                    }
+                                    continue;
+                                }
+                                for (const auto& key : dense) {
+                                    keys.check_bigint(key, table);
+                                }
                             }
                             if constexpr (Emit) {
                                 writer.native_bigints(dense);
@@ -868,7 +867,7 @@ template <bool Emit, bool PrepareMemory = false, bool Direct = false>
                     }
                     for (const auto& value : column) {
                         check_value(value, descriptor);
-                        if (primary && *primary == column_index) {
+                        if (key_column) {
                             keys.check(value, table);
                         }
                         writer.value(value);

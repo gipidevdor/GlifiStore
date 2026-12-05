@@ -1,0 +1,7 @@
+case,metric,prior_median,candidate_median,candidate_over_prior
+empty,open_ns,101166.5,98916.5,0.977759
+empty,peak_bytes,5242880.0,5242880.0,1.000000
+small,open_ns,117979.0,117500.0,0.995940
+small,peak_bytes,5324800.0,5341184.0,1.003077
+large_partial,open_ns,75254958.5,55185416.5,0.733313
+large_partial,peak_bytes,206618624.0,206635008.0,1.000079

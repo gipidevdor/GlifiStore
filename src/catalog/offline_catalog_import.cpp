@@ -305,16 +305,19 @@ class SourceRows {
         return base_rows_ + table_.delta.size();
     }
 
-    /// Reserve stable owners for native delta keys borrowed by the index builder.
-    void reserve_keys() {
-        if (table_.delta.stores_bigints()) {
-            native_keys_.reserve(table_.delta.size());
-        }
+    /// Reserve stable owners for native keys borrowed by the index builder.
+    void reserve_keys(std::size_t column) {
+        const auto base_count = table_.base ? table_.base->bigint_cells(column).size() : 0;
+        const auto delta_count = table_.delta.stores_bigints() ? table_.delta.size() : 0;
+        native_keys_.reserve(base_count + delta_count);
     }
 
     /// Borrows each primary key once in row order through the final index build.
     [[nodiscard]] const Value& primary_key(std::size_t row, std::size_t column) {
         if (row < base_rows_) {
+            if (const auto integers = table_.base->bigint_cells(column); !integers.empty()) {
+                return native_keys_.emplace_back(integers[row]);
+            }
             return table_.base->columns[column][row];
         }
         const auto delta_row = row - base_rows_;
@@ -555,7 +558,7 @@ class PackedRows {
     std::vector<paged::PrimaryIndexEntry> keys;
     if (primary != table.columns.end()) {
         keys.reserve(rows.size());
-        rows.reserve_keys();
+        rows.reserve_keys(primary_column);
     }
     std::vector<paged::RowValueOverflow> refs;
     for (std::size_t position = 0; position < rows.size(); ++position) {
