@@ -276,6 +276,14 @@ health when a relevant file operation actually runs.
 | `capacity()` | An active handle reads the immutable frame count. A vacant handle observes zero. | Handle and shared state stay unchanged. |
 | Pool-handle destruction | Release its shared-state owner; do not flush. | If pins remain, enter `pins_only` owner mode; after the last state owner is released, `Destroyed`. Dirty data is not silently synchronized. |
 
+Pool admission, allocation and health checks choose their error code before
+constructing diagnostic text. If that optional text cannot allocate, return
+the same error code with an empty message and the same successor state.
+Forward a diagnostic received from the pager by ownership transfer. A failure
+already returned by the pager must stay visible after any pool poison transition,
+including when no allocation can succeed. These rules apply to both metadata
+modes and use constant additional work and space without I/O.
+
 For a `PagePin`, `Q_pin = {Active, Released}` and `D_pin = (shared_state, frame)`.
 `Q0_pin = {Active}`: no public empty constructor exists, and only a successful
 `pin` creates that initial active ownership.

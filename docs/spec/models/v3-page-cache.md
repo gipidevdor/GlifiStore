@@ -43,6 +43,18 @@ updates count owners, with no mutable image publication through the counter.
 | Pin moves or releases | Moving transfers the admission. Release discards the image owner before decrementing the admission count. | A moved-from pin has an empty view. |
 | File closes | Release its cache and native handles. | Live pins retain only their own immutable images and the shared counter. |
 
+`anchor()`, `pin_page()` and the preflight guards of `read_page()` preserve
+their selected outcome if optional diagnostic text cannot allocate. On
+exhaustion, return an empty diagnostic with the same code. A known
+`indeterminate`, `invalid_argument`, `busy` or role/credit `corruption`
+therefore preserves its guard precedence. The typed-read boundary and the
+cache transfer any returned checked-read error without an allocating copy.
+A `bad_alloc` during miss preparation maps to `limit`, including exhaustion
+in a lower-level read before it returns an error. Staging and index failures
+leave prior residents and recency intact. A rejected copy read leaves its
+destination unchanged. Handling diagnostic exhaustion has constant additional
+work and space.
+
 A staged read becomes visible only after validation. Exclusive append-only
 ownership prevents later writes to any resident incarnation. Foreign edits to
 the underlying file violate the file-owner precondition. A copy read still
@@ -70,5 +82,6 @@ unchanged resident, deterministic eviction, independent frame and pin limits,
 cross-thread release, and retained bytes after file destruction. A returned
 armed error must poison new pins while leaving previously issued pins valid.
 The [native storage fixture](../../../tests/paged_storage_tests.cpp) exercises
-these transitions, including a concurrent pin release and the poisoned owner
-after each injected commit interruption.
+these transitions, including a concurrent pin release, exhausted diagnostics
+on healthy rejection, failed miss allocation and the poisoned owner after each
+injected commit interruption.

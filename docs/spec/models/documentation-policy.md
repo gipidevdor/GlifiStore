@@ -68,3 +68,29 @@ adds only a fixed set of path tests to the existing inventory traversal. For
 read all admitted text. The check retains one file's contents at a time in
 addition to the sorted path inventory. The source check does not interpret
 HTML entities or assert equivalence with every possible generated document.
+
+## Pages publication
+
+The publisher progresses through `source-check`, `generate`, `ready`,
+`install` and `accepted` or `failed`. Owned state includes a fresh staging
+directory, the generated candidate site and any prior site moved aside during
+installation. Each invocation generates diagrams, API pages and branded
+assets in its private directory. The prior site stays readable throughout
+generation. A failed check, generator, asset copy or required-page validation
+returns failure and leaves that site in place.
+
+After generation and validation, acquire the installation lock under the
+build tree. Move any existing site to the candidate workspace, then rename
+the complete candidate to `build/pages`. On failure to install, attempt to
+restore the old site. If restoration fails, report its retained path. Release
+the lock and remove the private workspace on success. A failure retains the
+staging path for inspection after generation starts. A symlink or regular file
+at the public output path is rejected before moving it.
+
+The lock serializes cooperating publishers. The two directory renames can
+briefly leave the public path absent, and a process interruption between them
+can require restoring the retained directory. The publication contract covers
+reported failures during normal operation. Two complete site trees may coexist
+while generation or installation is in progress, with no second copy of either
+tree required for promotion. Verify generation failure with existing output and
+replacement of obsolete content after a successful publication.

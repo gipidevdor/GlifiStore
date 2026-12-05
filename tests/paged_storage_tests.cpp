@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 GlifiStore contributors
 // SPDX-License-Identifier: BSD-3-Clause
 
+#include "allocation_failure.hpp"
 #include "scratch_directory.hpp"
 #include "storage/paged/file.hpp"
 
@@ -61,6 +62,14 @@ void success(glifistore::Result<void> result) {
     if (!result) {
         throw std::runtime_error(result.error().message);
     }
+}
+
+/// Checks a recoverable error when its diagnostic cannot allocate.
+template <typename Call>
+bool rejects_without_diagnostic(const Call& call, ErrorCode expected, std::size_t allocations = 0) {
+    const glifistore::test::AllocationFailure exhausted{allocations};
+    const auto result = call();
+    return !result && result.error().code == expected && result.error().message.empty();
 }
 
 struct Scratch {
@@ -460,6 +469,50 @@ void cached_page_pins(const Scratch& scratch, const RecoveryFixture& fixture) {
     expect_pair(path, fixture.target_main(), {});
 }
 
+/// Checks diagnostic and staging failures on an ordinary committed file.
+void cached_page_allocation_failure(const Scratch& scratch, const RecoveryFixture& fixture) {
+    const auto path = scratch.path("clean-cache-exhaustion");
+    auto file = take(
+        paged::File::create(path, wire_identity(fixture.identity), {.cache_frames = 1, .cache_pins = 2}));
+    success(file->commit(wire_anchor(fixture, fixture.base), fixture.original));
+    success(file->commit(wire_anchor(fixture, fixture.target), fixture.added));
+    using enum paged::PageKind;
+    auto output = fixture.original[0];
+    require(rejects_without_diagnostic([&] { return file->pin_page({0, 1}, row); },
+                                       ErrorCode::invalid_argument) &&
+                rejects_without_diagnostic([&] { return file->read_page({0, 1}, row, output); },
+                                           ErrorCode::invalid_argument) &&
+                output == fixture.original[0] &&
+                rejects_without_diagnostic([&] { return file->pin_page({3, 1}, row); }, ErrorCode::limit),
+            "exhaustion preserves read and pin preflight rejection and first staging failure");
+    {
+        const auto first = take(file->pin_page({3, 1}, row));
+        require(rejects_without_diagnostic([&] { return file->pin_page({3, 1}, catalog); },
+                                           ErrorCode::corruption) &&
+                    rejects_without_diagnostic([&] { return file->pin_page({4, 2}, row); }, ErrorCode::busy),
+                "exhaustion preserves cache-hit role and pinned-frame rejection");
+        const auto duplicate = take(file->pin_page({3, 1}, row));
+        require(rejects_without_diagnostic([&] { return file->pin_page({3, 1}, row); }, ErrorCode::busy) &&
+                    first.bytes().data() == duplicate.bytes().data(),
+                "pin budget rejection preserves both issued pins");
+    }
+    require(rejects_without_diagnostic([&] { return file->pin_page({4, 2}, catalog); }, ErrorCode::corruption,
+                                       1) &&
+                rejects_without_diagnostic([&] { return file->pin_page({4, 2}, row); }, ErrorCode::limit, 1),
+            "role rejection and cache-node allocation failure survive exhaustion on a checked miss");
+    {
+        const auto retained = [&] {
+            const glifistore::test::AllocationFailure exhausted;
+            return file->pin_page({3, 1}, row);
+        }();
+        require(retained && std::ranges::equal(retained->bytes(), fixture.original[2]),
+                "failed misses preserve the old resident as an allocation-free hit");
+    }
+    require(std::ranges::equal(take(file->pin_page({4, 2}, row)).bytes(), fixture.added[0]),
+            "the rejected miss succeeds once allocation is available");
+    expect_pair(path, fixture.target_main(), {});
+}
+
 /// Checks that indexed cache returns the checked page bytes.
 void indexed_cache_eviction(const Scratch& scratch, const RecoveryFixture& fixture) {
     const auto path = scratch.path("indexed-clean-cache");
@@ -717,6 +770,14 @@ void durable_reserve_credits(const Scratch& scratch) {
     success(file->commit(fixture.as_anchor(fixture.base), fixture.base_pages));
     expect_pair(path, fixture.base_main(), {});
     auto reserve_pin = take(file->pin_page({2, 1}, paged::PageKind::reserve));
+    auto output = fixture.base_pages[0];
+    require(rejects_without_diagnostic([&] { return file->pin_page({2, 1}, paged::PageKind::catalog); },
+                                       ErrorCode::corruption) &&
+                rejects_without_diagnostic(
+                    [&] { return file->read_page({2, 1}, paged::PageKind::catalog, output); },
+                    ErrorCode::corruption) &&
+                output == fixture.base_pages[0],
+            "exhaustion preserves the Reserve content rejection");
 
     auto invalid = fixture.target_frames;
     invalid[2] = credit_root(fixture.identity, fixture.target, {2, 2}, std::array<std::uint64_t, 1>{5});
@@ -977,6 +1038,28 @@ void interrupted_native_commit(const Scratch& scratch, const RecoveryFixture& fi
                     poisoned(file->pin_page({3, 1}, paged::PageKind::row)) && output == fixture.original[0] &&
                     poisoned(file->commit(target_anchor, fixture.added)),
                 "indeterminate owner rejects reads and retries without modifying caller memory");
+        require(rejects_without_diagnostic([&] { return file->anchor(); }, ErrorCode::indeterminate) &&
+                    rejects_without_diagnostic([&] { return file->pin_page({3, 1}, paged::PageKind::row); },
+                                               ErrorCode::indeterminate) &&
+                    rejects_without_diagnostic(
+                        [&] { return file->read_page({3, 1}, paged::PageKind::row, output); },
+                        ErrorCode::indeterminate) &&
+                    output == fixture.original[0],
+                "anchor, read and pin keep the poisoned owner outcome under sustained exhaustion");
+        const auto expected = file->anchor();
+        const auto forwarded_pin = [&] {
+            const glifistore::test::AllocationFailure one_diagnostic{1};
+            return file->pin_page({3, 1}, paged::PageKind::row);
+        }();
+        const auto forwarded_read = [&] {
+            const glifistore::test::AllocationFailure one_diagnostic{1};
+            return file->read_page({3, 1}, paged::PageKind::row, output);
+        }();
+        require(poisoned(expected) && poisoned(forwarded_pin) && poisoned(forwarded_read) &&
+                    forwarded_pin.error().message == expected.error().message &&
+                    forwarded_read.error().message == expected.error().message &&
+                    output == fixture.original[0],
+                "read and pin forward the anchor's diagnostic without allocating a copy");
         file.reset();
         require(std::ranges::equal(pinned.bytes(), fixture.original[2]),
                 "a preexisting pin retains bytes across an indeterminate commit and owner close");
@@ -1053,6 +1136,7 @@ int main() {
         const RecoveryFixture fixture;
         create_commit_and_lazy_fault_in(scratch, fixture);
         cached_page_pins(scratch, fixture);
+        cached_page_allocation_failure(scratch, fixture);
         indexed_cache_eviction(scratch, fixture);
         namespace_and_exclusive_open(scratch, fixture);
         exclusive_wal_open(scratch);

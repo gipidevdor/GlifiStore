@@ -11,6 +11,8 @@
 #include <limits>
 #include <mutex>
 #include <new>
+#include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -154,9 +156,13 @@ struct BufferPoolState {
 
 namespace {
 
-/// Transfer diagnostic ownership to the public storage result.
-Error failure(ErrorCode code, std::string message) {
-    return Error{code, std::move(message)};
+/// Preserve the chosen error even if its diagnostic text cannot allocate.
+Error failure(ErrorCode code, std::string_view message) noexcept {
+    try {
+        return Error{code, std::string{message}};
+    } catch (const std::bad_alloc&) {
+        return Error{code, {}};
+    }
 }
 
 /// Return the diagnostic before acquiring any shared cache state.
@@ -259,7 +265,7 @@ BufferPool::BufferPool(ConstructionToken, std::shared_ptr<detail::BufferPoolStat
     }
     const std::lock_guard lock(state->mutex);
     if (auto healthy = available(*state); !healthy) {
-        return std::unexpected(healthy.error());
+        return std::unexpected(std::move(healthy.error()));
     }
     if (id == 0 || id > state->max_pages) {
         return std::unexpected(failure(ErrorCode::invalid_argument, "page id is outside the file limit"));

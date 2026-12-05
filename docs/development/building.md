@@ -139,6 +139,9 @@ The runtime, catalog, commit and file-layout diagrams are rendered as SVGs durin
 the build. Their sources are in [`docs/doxygen/diagrams`](../doxygen/diagrams).
 Doxygen reports broken references and invalid documentation commands as build
 errors. The generated guide includes a separate C++ reference grouped by API area.
+Pages prepares diagrams, API pages and assets in a private staging directory.
+Successful generation replaces `build/pages`. A generation failure preserves
+the previous site and leaves the staging directory reported in the build output.
 
 ## Use the CLI
 

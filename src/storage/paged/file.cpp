@@ -18,6 +18,7 @@
 #include <new>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <system_error>
 #include <utility>
 
@@ -46,15 +47,24 @@ bool valid_page_ref(const Anchor& current, PageRef ref) noexcept {
     return ref.id != 0 && ref.id <= current.high_water && ref.birth != 0 && ref.birth <= current.generation;
 }
 
+/// Preserve the chosen read outcome if optional diagnostic text cannot allocate.
+[[nodiscard]] std::unexpected<Error> page_error(ErrorCode code, std::string_view message) noexcept {
+    try {
+        return std::unexpected(Error{code, std::string{message}});
+    } catch (const std::bad_alloc&) {
+        return std::unexpected(Error{code, {}});
+    }
+}
+
 /// Read a checked main page and reject an unexpected role.
 [[nodiscard]] Result<void> read_typed_main_page(const NativeFile& main, const Anchor& current, PageRef ref,
                                                 PageKind kind, std::span<std::byte, kPageBytes> image) {
-    const auto page = read_main_page(main, current, ref, image);
+    auto page = read_main_page(main, current, ref, image);
     if (!page) {
-        return std::unexpected(page.error());
+        return std::unexpected(std::move(page.error()));
     }
     if (page->kind != kind) {
-        return std::unexpected(Error{ErrorCode::corruption, "paged page role mismatch"});
+        return page_error(ErrorCode::corruption, "paged page role mismatch");
     }
     return {};
 }
@@ -668,7 +678,7 @@ Result<std::unique_ptr<File>> File::open(const std::filesystem::path& path, Limi
 /// Return the current anchor only while the owner remains determinate.
 Result<Anchor> File::anchor() const {
     if (impl_->poisoned) {
-        return std::unexpected(Error{ErrorCode::indeterminate, "paged file must be reopened"});
+        return page_error(ErrorCode::indeterminate, "paged file must be reopened");
     }
     return impl_->current;
 }
@@ -683,16 +693,15 @@ Result<RootSet> File::root_set() const {
 
 /// Verify ownership, extent and role in scratch before copying to the caller.
 Result<void> File::read_page(PageRef ref, PageKind kind, std::span<std::byte> destination) const {
-    const auto current = anchor();
+    auto current = anchor();
     if (!current) {
-        return std::unexpected(current.error());
+        return std::unexpected(std::move(current.error()));
     }
     if (destination.size() != kPageBytes || !valid_page_ref(*current, ref)) {
-        return std::unexpected(Error{ErrorCode::invalid_argument, "invalid paged page read arguments"});
+        return page_error(ErrorCode::invalid_argument, "invalid paged page read arguments");
     }
     if (kind != PageKind::reserve && std::ranges::binary_search(credits(impl_->roots), ref.id)) {
-        return std::unexpected(
-            Error{ErrorCode::corruption, "paged content cannot reference a Reserve credit"});
+        return page_error(ErrorCode::corruption, "paged content cannot reference a Reserve credit");
     }
     PageImage bytes;
     if (auto read = read_typed_main_page(impl_->main, *current, ref, kind, bytes); !read) {
@@ -704,26 +713,25 @@ Result<void> File::read_page(PageRef ref, PageKind kind, std::span<std::byte> de
 
 /// Check the pin budget and cache role, then install a verified miss before eviction.
 Result<PagePin> File::pin_page(PageRef ref, PageKind kind) try {
-    const auto current = anchor();
+    auto current = anchor();
     if (!current) {
-        return std::unexpected(current.error());
+        return std::unexpected(std::move(current.error()));
     }
     if (!valid_page_ref(*current, ref)) {
-        return std::unexpected(Error{ErrorCode::invalid_argument, "invalid paged page pin reference"});
+        return page_error(ErrorCode::invalid_argument, "invalid paged page pin reference");
     }
     auto& state = *impl_;
     if (kind != PageKind::reserve && std::ranges::binary_search(credits(state.roots), ref.id)) {
-        return std::unexpected(
-            Error{ErrorCode::corruption, "paged content cannot reference a Reserve credit"});
+        return page_error(ErrorCode::corruption, "paged content cannot reference a Reserve credit");
     }
     if (state.pin_budget &&
         state.pin_budget->active.load(std::memory_order_relaxed) >= state.limits.cache_pins) {
-        return std::unexpected(Error{ErrorCode::busy, "paged page pin budget exhausted"});
+        return page_error(ErrorCode::busy, "paged page pin budget exhausted");
     }
     const auto hit = state.cached(ref);
     if (hit != state.cache.end()) {
         if (hit->kind != kind) {
-            return std::unexpected(Error{ErrorCode::corruption, "paged page role mismatch"});
+            return page_error(ErrorCode::corruption, "paged page role mismatch");
         }
         state.cache.splice(state.cache.end(), state.cache, hit);
         return PagePin{hit->image, state.pin_budget};
@@ -736,7 +744,7 @@ Result<PagePin> File::pin_page(PageRef ref, PageKind kind) try {
         victim =
             std::ranges::find_if(state.cache, [](const auto& entry) { return entry.image.use_count() == 1; });
         if (victim == state.cache.end()) {
-            return std::unexpected(Error{ErrorCode::busy, "all paged page cache frames are pinned"});
+            return page_error(ErrorCode::busy, "all paged page cache frames are pinned");
         }
     }
     auto image = std::make_shared_for_overwrite<PageImage>();
@@ -752,7 +760,7 @@ Result<PagePin> File::pin_page(PageRef ref, PageKind kind) try {
     return PagePin{state.cache.back().image, state.pin_budget};
 } catch (const std::bad_alloc&) {
 
-    return std::unexpected(Error{ErrorCode::limit, "insufficient memory for paged page cache"});
+    return page_error(ErrorCode::limit, "insufficient memory for paged page cache");
 }
 
 /// Validate successor images and credits before arming and durably installing the WAL.

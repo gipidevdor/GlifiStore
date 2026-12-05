@@ -357,6 +357,11 @@ if(BUILD_TESTING)
         -P "${PROJECT_SOURCE_DIR}/cmake/CheckVerificationCommandRecord.cmake")
     set_tests_properties(verification_command_record PROPERTIES LABELS "quick;tooling" TIMEOUT 30)
 
+    add_test(NAME development_test_entrypoint COMMAND "${CMAKE_COMMAND}"
+        "-DROOT=${PROJECT_SOURCE_DIR}" "-DBINARY_DIR=${PROJECT_BINARY_DIR}"
+        -P "${PROJECT_SOURCE_DIR}/cmake/CheckDevelopmentTestEntrypoint.cmake")
+    set_tests_properties(development_test_entrypoint PROPERTIES LABELS "quick;tooling" TIMEOUT 30)
+
     add_test(NAME cli_session COMMAND "${CMAKE_COMMAND}"
         "-DCLI=$<TARGET_FILE:glifistore>" "-DWORK_DIRECTORY=${PROJECT_BINARY_DIR}"
         -P "${PROJECT_SOURCE_DIR}/cmake/CheckCliSession.cmake")

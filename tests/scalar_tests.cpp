@@ -1,17 +1,21 @@
 // SPDX-FileCopyrightText: 2026 GlifiStore contributors
 // SPDX-License-Identifier: BSD-3-Clause
 
+#include "glifistore/database.hpp"
 #include "glifistore/scalars.hpp"
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
 #include <iostream>
 #include <limits>
+#include <memory>
 #include <stdexcept>
 #include <string>
 #include <string_view>
 #include <utility>
+#include <variant>
 #include <vector>
 
 namespace {
@@ -29,6 +33,60 @@ template <typename T> T take(glifistore::Result<T> result) {
         throw std::runtime_error(result.error().message);
     }
     return std::move(*result);
+}
+
+/// Checks the extent and first terminator of C-string arguments at both execute adapters.
+void character_array_parameters() {
+    using namespace glifistore;
+    auto database = take(Database::open(":memory:", {.max_workers = 1}));
+    take(database.execute("CREATE TABLE bound_strings (label TEXT)"));
+    char mutable_text[]{'a', 'b', '\0', 'z'};
+    take(database.execute("INSERT INTO bound_strings VALUES (?)", mutable_text));
+    constexpr std::string_view select = "SELECT ? FROM bound_strings";
+    const char* null_text = nullptr;
+    const auto null_result = take(database.execute(select, null_text));
+    require(std::holds_alternative<std::monostate>(null_result.rows.front().values.front()),
+            "null character pointers remain SQL NULL");
+    const char* pointer = mutable_text;
+    const auto pointer_result = take(database.execute(select, pointer));
+    require(take(pointer_result.rows.front().get<std::string>(0)).get() == "ab",
+            "a raw pointer binds its C-string prefix");
+
+    const char unterminated[]{'u', 'v'};
+    const auto invalid = database.execute(select, unterminated);
+    require(!invalid && invalid.error().code == ErrorCode::invalid_argument,
+            "a short character array requires an in-range terminator");
+    const auto view_result = take(database.execute(select, std::string_view(unterminated, 2)));
+    require(take(view_result.rows.front().get<std::string>(0)).get() == "uv",
+            "an explicit byte view binds the full unterminated array");
+
+    constexpr std::size_t kTextBytes = 1024 * 1024;
+
+    struct BoundaryText {
+        char bytes[kTextBytes + 1];
+    };
+
+    auto boundary = std::make_unique<BoundaryText>();
+    std::fill_n(boundary->bytes, kTextBytes, 'x');
+    auto transaction = take(database.begin_transaction());
+    const auto at_limit = take(transaction.execute(select, boundary->bytes));
+    require(take(at_limit.rows.front().get<std::string>(0)).get() ==
+                std::string_view(boundary->bytes, kTextBytes),
+            "an array can terminate just after the maximum TEXT length");
+    constexpr std::string_view insert = "INSERT INTO bound_strings VALUES (?)";
+    take(transaction.execute(insert, "private"));
+    boundary->bytes[kTextBytes] = 'x';
+    const auto excessive = transaction.execute(insert, boundary->bytes);
+    require(!excessive && excessive.error().code == ErrorCode::limit,
+            "an unterminated prefix beyond the TEXT limit is rejected");
+    const auto missing_end = transaction.execute(insert, unterminated);
+    require(!missing_end && missing_end.error().code == ErrorCode::invalid_argument,
+            "a transaction rejects a short array without a terminator");
+    require(transaction.commit().has_value(), "valid earlier TEXT write remains committable");
+    const auto committed = take(database.query("SELECT label FROM bound_strings"));
+    require(committed.rows.size() == 2 && take(committed.rows[0].get<std::string>(0)).get() == "ab" &&
+                take(committed.rows[1].get<std::string>(0)).get() == "private",
+            "binding failures preserve prior private and published rows");
 }
 
 /// Checks DECIMAL precision, scale, rounding and signed coordinate boundaries.
@@ -265,6 +323,7 @@ void interval_coordinates() {
 /// Runs typed value construction, comparison, coercion and ordering cases.
 int main() {
     try {
+        character_array_parameters();
         decimals();
         decimal_ordering_oracle();
         dates();

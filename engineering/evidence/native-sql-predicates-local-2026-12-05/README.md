@@ -1,5 +1,9 @@
 # Native SQL row, temporal and character predicates
 
+Historical campaign. The final observations are available at the immutable Git
+revision linked in this dossier. Reproduction sources and correctness records
+are retained in the checkout.
+
 GFS-EVID-NATIVE-SQL-PREDICATES-20261205 records native revision
 `e01957ee387378040ed561adf8fd346290f8fde8` plus the measured
 source patch. Tests and measurements ran on Apple M4 arm64, macOS 27.2.1,
@@ -47,7 +51,7 @@ measurements. The bounded row operations preserve field visits and checked
 diagnostics, and SIMILAR TO uses a word mask and the existing UTF-8 word
 validator. These fixtures qualify the selected scalar coordinate binding.
 
-[Raw observations](overlaps/raw.jsonl) · [Medians by scenario](overlaps/summary.csv)
+[Raw observations](https://github.com/gipidevdor/GlifiStore/blob/09b8e42b56c5296956318efa4c43e5bc67171973/engineering/evidence/native-sql-predicates-local-2026-12-05/overlaps/raw.jsonl) · [Medians by scenario](https://github.com/gipidevdor/GlifiStore/blob/09b8e42b56c5296956318efa4c43e5bc67171973/engineering/evidence/native-sql-predicates-local-2026-12-05/overlaps/summary.csv)
 
 To reproduce, apply the [runtime patch](source.patch) to the recorded
 revision and build the native Release engine. Compile a second copy of the

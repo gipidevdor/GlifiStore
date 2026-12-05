@@ -201,11 +201,18 @@ public adapters and check values around the signed and unsigned BIGINT bounds.
 
 TEXT bindings refine the same `Binding` transition. The scalar adapter gives a
 value implicitly convertible to `string_view` the TEXT interpretation, even when
-the value has another implicit scalar conversion. Actual character pointers and
-arrays keep the bounded C-string scan, including the null-pointer case. An owned
+the value has another implicit scalar conversion. Actual character pointers keep
+the bounded C-string scan, including the null-pointer case. A character array
+retains its extent `N` in the adapter. Inspect at most the lesser of `N` and the
+TEXT byte limit plus one. If a terminator is present, bind the preceding bytes.
+A missing terminator yields `invalid_argument` when the entire array fits the
+byte limit, and `limit` when the scanned prefix exceeds it. Neither rejection
+begins SQL evaluation. An owned
 string rvalue may transfer its buffer after size admission. A string lvalue or
 text view checks the byte limit before copying and preserves embedded zero bytes.
-Verify both public adapters with overlapping conversions and exact boundary input.
+Verify both public adapters with overlapping conversions, fixed character arrays,
+raw pointers, an exact-limit terminator and a missing terminator. An explicit
+view can bind the full extent of an array, including embedded zero bytes.
 
 The `Binding` state owns the temporary vector and evaluates user conversions on
 the caller thread. If a conversion or allocation raises `std::bad_alloc`,

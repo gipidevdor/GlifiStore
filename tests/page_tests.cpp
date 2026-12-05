@@ -63,6 +63,13 @@ void success(glifistore::Result<void> result) {
     }
 }
 
+/// Checks a recoverable error when its diagnostic cannot allocate.
+template <typename Call> bool rejects_without_allocation(const Call& call, ErrorCode expected) {
+    const glifistore::test::AllocationFailure exhausted;
+    const auto result = call();
+    return !result && result.error().code == expected && result.error().message.empty();
+}
+
 struct Scratch {
     glifistore::test::ScratchDirectory root;
 
@@ -485,6 +492,42 @@ void rejected_miss_preserves_dirty_victim(const Scratch& scratch) {
             "both repeatedly staged pages survive flush and reopen");
 }
 
+/// Checks pool admission and staging outcomes under sustained allocation exhaustion.
+void pool_diagnostic_allocation_failure(const Scratch& scratch) {
+    auto file = take(PageFile::open(scratch.path("pool-diagnostic-exhaustion"), 4096, 2));
+    const auto first = take(file->allocate());
+    const auto second = take(file->allocate());
+    require(rejects_without_allocation([&] { return BufferPool::create(file, 0); },
+                                       ErrorCode::invalid_argument) &&
+                rejects_without_allocation([&] { return BufferPool::create(file, 1); }, ErrorCode::limit),
+            "pool construction preserves rejection and resource exhaustion outcomes");
+    auto pool = take(BufferPool::create(file, 1));
+    require(rejects_without_allocation([&] { return pool->pin(0); }, ErrorCode::invalid_argument),
+            "pool keeps its page ID rejection when diagnostic storage is exhausted");
+    constexpr auto marker = std::byte{0x71};
+    {
+        auto pin = take(pool->pin(first));
+        pin.mutable_bytes().front() = marker;
+        require(rejects_without_allocation([&] { return pool->pin(second); }, ErrorCode::busy) &&
+                    rejects_without_allocation([&] { return pool->flush(); }, ErrorCode::busy) &&
+                    rejects_without_allocation([&] { return pool->invalidate(first); }, ErrorCode::busy) &&
+                    pin.bytes().front() == marker,
+                "busy admission preserves the pinned dirty bytes under exhaustion");
+    }
+    require(rejects_without_allocation([&] { return pool->pin(second); }, ErrorCode::limit),
+            "failed staging allocation returns limit despite sustained exhaustion");
+    require(take(file->read(first)).front() == std::byte{} &&
+                take(pool->pin(first)).bytes().front() == marker,
+            "failed staging allocation preserves both the disk and dirty resident");
+    BufferPool moved = std::move(*pool);
+    require(rejects_without_allocation([&] { return pool->pin(first); }, ErrorCode::closed) &&
+                rejects_without_allocation([&] { return pool->flush(); }, ErrorCode::closed) &&
+                rejects_without_allocation([&] { return pool->invalidate(first); }, ErrorCode::closed),
+            "a vacant pool preserves its closed error under exhaustion");
+    success(moved.flush());
+    require(take(file->read(first)).front() == marker, "the preserved dirty page can still be flushed");
+}
+
 /// Checks staging failure did not write the unrelated dirty page.
 void corrupt_staged_read_preserves_disk_victim(const Scratch& scratch) {
     const auto path = scratch.path("corrupt-staged-read");
@@ -510,6 +553,17 @@ void corrupt_staged_read_preserves_disk_victim(const Scratch& scratch) {
     auto poisoned = pool->pin(one);
     require(!poisoned && poisoned.error().code == ErrorCode::indeterminate,
             "a failed staged checksum poisons the pool even on cached hits");
+    const auto propagated = [&] {
+        const glifistore::test::AllocationFailure one_diagnostic{1};
+        return pool->pin(one);
+    }();
+    require(!propagated && propagated.error().code == ErrorCode::indeterminate &&
+                propagated.error().message == poisoned.error().message,
+            "the allocated poison diagnostic propagates without another allocation");
+    require(rejects_without_allocation([&] { return pool->pin(one); }, ErrorCode::indeterminate) &&
+                rejects_without_allocation([&] { return pool->flush(); }, ErrorCode::indeterminate) &&
+                rejects_without_allocation([&] { return pool->invalidate(one); }, ErrorCode::indeterminate),
+            "the poisoned pool preserves indeterminate under sustained exhaustion");
     pool.reset();
     file.reset();
     file = take(PageFile::open(path, 4096, 2));
@@ -890,6 +944,7 @@ int main() {
         pool_pins_eviction_flush_and_lifetime(scratch);
         pool_handle_moves_and_copies(scratch);
         rejected_miss_preserves_dirty_victim(scratch);
+        pool_diagnostic_allocation_failure(scratch);
         corrupt_staged_read_preserves_disk_victim(scratch);
         corrupt_header_preserves_borrowed_buffer(scratch);
         truncated_page_diagnostic_failure(scratch);

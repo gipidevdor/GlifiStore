@@ -21,7 +21,7 @@ cohorts uses five serial process triples, with a warmed query and an exact
 count oracle. The reference column below uses the reused statement. The
 raw results also include fresh reference preparation and finalization.
 [Method and reproduction](comparison/predicate-compare-method.md) ·
-[Observations](comparison/raw.jsonl) · [Complete summary](comparison/summary.csv)
+[Observations](https://github.com/gipidevdor/GlifiStore/blob/09b8e42b56c5296956318efa4c43e5bc67171973/engineering/evidence/native-sql-predicates-local-2026-12-05/refinements/comparison/raw.jsonl) · [Complete summary](https://github.com/gipidevdor/GlifiStore/blob/09b8e42b56c5296956318efa4c43e5bc67171973/engineering/evidence/native-sql-predicates-local-2026-12-05/refinements/comparison/summary.csv)
 
 | Predicate and input size | Prior | Candidate | Reference reused |
 | --- | ---: | ---: | ---: |
@@ -48,8 +48,8 @@ On 4,096 rows the wide ASCII alternative median fell from 4.111 to
 0.686 ms. The Unicode control went from 1.085 to 1.065 ms. Process
 peaks rose by 16 to 48 KiB in the text controls. These comparisons
 measure the integrated dispatch and matcher changes.
-[SIMILAR method](similar/README.md) · [Observations](similar/raw.jsonl) ·
-[Summary](similar/summary.csv)
+[SIMILAR method](similar/README.md) · [Observations](https://github.com/gipidevdor/GlifiStore/blob/09b8e42b56c5296956318efa4c43e5bc67171973/engineering/evidence/native-sql-predicates-local-2026-12-05/refinements/similar/raw.jsonl) ·
+[Summary](https://github.com/gipidevdor/GlifiStore/blob/09b8e42b56c5296956318efa4c43e5bc67171973/engineering/evidence/native-sql-predicates-local-2026-12-05/refinements/similar/summary.csv)
 
 A fixed true OVERLAPS on an in-memory table with 100,000 rows went from
 1.057 ms to a warmed median of 0.250 µs. Its count equals every input row.
@@ -58,8 +58,8 @@ checked count. To reproduce, apply the
 [fixed predicate patch](fixed-overlap/fixed-predicate.patch) to copies of the
 [parent OVERLAPS probe and runner](../overlaps/). Build the probe against
 the prior and candidate archives and invoke the patched runner with both
-executables. [Observations](fixed-overlap/raw.jsonl) ·
-[Summary](fixed-overlap/summary.csv) · [Measured executables](fixed-overlap/binaries.sha256)
+executables. [Observations](https://github.com/gipidevdor/GlifiStore/blob/09b8e42b56c5296956318efa4c43e5bc67171973/engineering/evidence/native-sql-predicates-local-2026-12-05/refinements/fixed-overlap/raw.jsonl) ·
+[Summary](https://github.com/gipidevdor/GlifiStore/blob/09b8e42b56c5296956318efa4c43e5bc67171973/engineering/evidence/native-sql-predicates-local-2026-12-05/refinements/fixed-overlap/summary.csv) · [Measured executables](fixed-overlap/binaries.sha256)
 
 Release and ASan/UBSan each passed 80 tests. The TSan concurrency
 profile passed 12 tests, followed by the concurrent writer fault check

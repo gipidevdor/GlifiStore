@@ -76,9 +76,13 @@ Signed integer parameters map to BIGINT. Unsigned integers map to BIGINT only wh
 they fit in `int64_t`; larger values return `invalid_argument`, without Boolean
 conversion or truncation. Boolean arguments remain Boolean. Floating arguments map
 to DOUBLE and non-finite values are rejected by execution. Text parameters are
-bounded to 1 MiB; null C string pointers and `nullptr` bind SQL NULL. C string
-arguments must designate valid null-terminated storage accessible through the
-bounded scan. A binding error leaves the statement unapplied.
+bounded to 1 MiB. Null C string pointers and `nullptr` bind SQL NULL. A non-null
+pointer must designate valid null-terminated storage accessible through the
+bounded scan. A character array is scanned only within its known extent and
+the byte limit plus one. An array within the limit without a terminator returns
+`invalid_argument`. An unterminated prefix beyond the limit returns `limit`.
+Use an explicit `string_view` for TEXT with a provided byte length. A binding
+error leaves the statement unapplied.
 
 For a typed argument convertible to `std::string_view`, the variadic adapter
 uses that view as TEXT. String lvalues are checked before copying and string

@@ -703,6 +703,15 @@ source/filesystem-snapshot proofs. Changed dependencies must invalidate reuse.
 cover every concurrent path. Empty selections fail. Formatting, metadata checks,
 static analysis and runtime tests discharge different obligations; one successful
 stage cannot stand in for another missing stage.
+
+The development wrapper's `test` command, including invocation without a
+subcommand, delegates to CTest in the current checkout's `build` directory. CTest
+owns discovery and execution. If it discovers no tests, return failure just as
+the profiled tests do. A populated suite keeps the CTest result and diagnostics.
+The wrapper operates on the already configured build and delegates selection.
+Verify empty, successful and failing suites through the wrapper's normal entry
+point.
+
 **TL-VERIFY-4.** The native workflow selects ASan/full and TSan/race campaigns;
 format/tool bootstrap/package checks are performed once in the ASan leg. Extended
 analysis/coverage/fuzz profiles are scheduled or manually selected, with bounded

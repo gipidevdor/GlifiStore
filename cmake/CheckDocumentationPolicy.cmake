@@ -74,13 +74,62 @@ file(WRITE "${fixture}/site/index.html" "<p>${external_name}</p>\n")
 file(WRITE "${fixture}/site/site.css" ":root { color: black; }\n")
 set(prior_output "${fixture}/build/pages/sentinel.html")
 file(SHA256 "${prior_output}" before)
+set(publish "${fixture}/scripts/build-pages.cmake")
 expect_result(reject_publication 1 "Documentation must describe the reference generically"
-    "${CMAKE_COMMAND}" "-DDOXYGEN=${CMAKE_COMMAND}" "-DDOT=${CMAKE_COMMAND}"
-    -P "${fixture}/scripts/build-pages.cmake")
+    "${CMAKE_COMMAND}" "-DDOXYGEN=${CMAKE_COMMAND}" "-DDOT=${CMAKE_COMMAND}" -P "${publish}")
 file(SHA256 "${prior_output}" after)
 if(NOT before STREQUAL after)
     message(FATAL_ERROR "Rejected publication changed existing output")
 endif()
 
+# Clean sources can reach generation. A tool failure must also preserve the prior site.
+file(WRITE "${fixture}/site/index.html" "<p>Completed fixture site</p>\n")
+expect_result(generator_failure 1 "execute_process failed"
+    "${CMAKE_COMMAND}" "-DDOXYGEN=${CMAKE_COMMAND}" -DDOT=/usr/bin/false -P "${publish}")
+file(SHA256 "${prior_output}" after)
+if(NOT before STREQUAL after)
+    message(FATAL_ERROR "Generator failure changed existing Pages output")
+endif()
+
+# Stub only the generators to observe publication and cleanup without host tool dependencies.
+set(dot "${fixture}/fixture-dot")
+set(doxygen "${fixture}/fixture-doxygen")
+file(WRITE "${dot}" [=[#!/bin/sh
+# SPDX-FileCopyrightText: 2026 GlifiStore contributors
+# SPDX-License-Identifier: BSD-3-Clause
+
+if [ "$1" != -V ]; then
+    printf '%s\n' '<svg xmlns="http://www.w3.org/2000/svg"/>'
+fi
+]=])
+file(WRITE "${doxygen}" [=[#!/bin/sh
+# SPDX-FileCopyrightText: 2026 GlifiStore contributors
+# SPDX-License-Identifier: BSD-3-Clause
+
+set -eu
+if [ "$1" = --version ]; then
+    exit 0
+fi
+output=$(cat "$1")
+for page in index runtime_architecture database_schema storage_format group__cpp__api; do
+    printf '%s\n' '<p>Fixture API page</p>' > "$output/$page.html"
+done
+]=])
+file(CHMOD "${dot}" "${doxygen}" PERMISSIONS OWNER_READ OWNER_WRITE OWNER_EXECUTE)
+file(WRITE "${fixture}/docs/Doxyfile.in" "@PAGES_API_OUTPUT@\n")
+file(WRITE "${fixture}/docs/assets/logo.svg" "<svg/>\n")
+file(WRITE "${fixture}/design/icon-composer/GlifiStore-Icon-Composer.zip" "fixture asset\n")
+file(GLOB failure_stages "${fixture}/build/pages-stage-*")
+expect_result(publish_complete_site 0 "runtime guide and C\\+\\+ API generated"
+    "${CMAKE_COMMAND}" "-DDOXYGEN=${doxygen}" "-DDOT=${dot}" -P "${publish}")
+file(GLOB final_stages "${fixture}/build/pages-stage-*")
+file(READ "${fixture}/build/pages/index.html" published_main)
+if(EXISTS "${prior_output}" OR NOT final_stages STREQUAL failure_stages OR
+        NOT published_main STREQUAL "<p>Completed fixture site</p>\n" OR
+        NOT EXISTS "${fixture}/build/pages/api/group__cpp__api.html" OR
+        NOT EXISTS "${fixture}/build/pages/assets/GlifiStore-Icon-Composer.zip")
+    message(FATAL_ERROR "Complete Pages candidate was not installed cleanly; fixture retained at ${fixture}")
+endif()
+
 file(REMOVE_RECURSE "${fixture}")
-message(STATUS "Documentation policy scope, source ownership and publication rejection passed")
+message(STATUS "Documentation policy scope, source ownership and staged publication passed")

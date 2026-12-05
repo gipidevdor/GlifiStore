@@ -49,7 +49,11 @@ template <typename T>
 }
 
 /// Map a null pointer to NULL and bound the terminator scan.
-[[nodiscard]] inline Result<Value> parameter(const char* value) {
+template <typename Pointer>
+    requires(std::same_as<std::remove_cvref_t<Pointer>, char*> ||
+             std::same_as<std::remove_cvref_t<Pointer>, const char*>)
+[[nodiscard]] Result<Value> parameter(Pointer&& pointer) {
+    const char* value = pointer;
     if (!value) {
         return Value{};
     }
@@ -58,6 +62,20 @@ template <typename T>
         ++bytes;
     }
     return parameter(std::string_view(value, bytes));
+}
+
+/// Keep the array extent when looking for its first C-string terminator.
+template <std::size_t N> [[nodiscard]] Result<Value> parameter(const char (&value)[N]) {
+    constexpr auto scan_bytes = N <= kMaxTextParameterBytes ? N : kMaxTextParameterBytes + 1;
+    const std::string_view text(value, scan_bytes);
+    if (const auto end = text.find('\0'); end != text.npos) {
+        return parameter(text.substr(0, end));
+    }
+    if constexpr (N <= kMaxTextParameterBytes) {
+        return std::unexpected(
+            Error{ErrorCode::invalid_argument, "character array has no C string terminator"});
+    }
+    return std::unexpected(Error{ErrorCode::limit, "text parameter exceeds 1 MiB"});
 }
 
 /// Move admitted text into the parameter without another string copy.
@@ -342,6 +360,7 @@ class Database {
     /// Boolean and GlifiStore scalar arguments retain their types, and text
     /// arguments are limited to 1 MiB. Null C-string pointers and `nullptr` bind
     /// SQL NULL. A non-null C string must point to valid null-terminated storage.
+    /// Character arrays are checked within their fixed extent for a terminator.
     template <detail::Parameter... Args>
         requires(sizeof...(Args) > 0)
     [[nodiscard]] Result<QueryResult> execute(std::string_view sql, Args&&... args) const {

@@ -556,6 +556,12 @@ void bind_comparison_domain(Type& domain, Type type) {
 
 constexpr std::size_t kInlineRowDegree = 4;
 
+/// Recognize either scalar CASE form for shared binding and result selection.
+constexpr bool case_expression(sql::Expression::Kind kind) noexcept {
+    using Kind = sql::Expression::Kind;
+    return kind == Kind::simple_case || kind == Kind::searched_case;
+}
+
 /// Identify a tuple operand without binding it as a scalar.
 bool row_constructor(const sql::Expr& expression) noexcept {
     return expression && expression->kind == sql::Expression::Kind::row_value;
@@ -664,7 +670,7 @@ Type bind_expression(const sql::Expr& expression, const Table* table, std::span<
     if (node.kind == Kind::star) {
         fail("star is valid only in SELECT * or COUNT(*)");
     }
-    if (node.kind == Kind::simple_case || node.kind == Kind::searched_case) {
+    if (case_expression(node.kind)) {
         const auto first_arm = static_cast<std::size_t>(node.kind == Kind::simple_case);
         if (node.children.size() < first_arm + 3 || (node.children.size() - first_arm) % 2 != 1) {
             fail("CASE requires at least one WHEN/THEN arm");
@@ -1991,6 +1997,9 @@ const Value* borrow_leaf(const sql::Expression& node, const Evaluation& context,
 }
 
 Value evaluate_node(const sql::Expression& node, const Evaluation& context, std::size_t depth);
+Value evaluate(const sql::Expr& expression, const Evaluation& context, std::size_t depth = 0);
+const sql::Expr& select_case_result(const sql::Expression& node, const Evaluation& context,
+                                    std::size_t depth);
 
 /// Borrow a leaf or place a computed operand in caller-owned scratch.
 const Value& evaluate_operand(const sql::Expr& expression, const Evaluation& context, std::size_t depth,
@@ -1999,18 +2008,55 @@ const Value& evaluate_operand(const sql::Expr& expression, const Evaluation& con
     if (const auto* leaf = borrow_leaf(node, context, temporary)) {
         return *leaf;
     }
-    temporary = evaluate_node(node, context, depth);
+    if (case_expression(node.kind)) {
+        const auto& result = select_case_result(node, context, depth);
+        if (!context.retained_row_text) {
+            return evaluate_operand(result, context, depth + 1, temporary);
+        }
+        // Active row predicates retain and budget a computed CASE component.
+        temporary = evaluate(result, context, depth + 1);
+    } else {
+        temporary = evaluate_node(node, context, depth);
+    }
     return temporary;
 }
 
 /// Return an owning scalar while sharing the checked leaf and node paths.
-Value evaluate(const sql::Expr& expression, const Evaluation& context, std::size_t depth = 0) {
+Value evaluate(const sql::Expr& expression, const Evaluation& context, std::size_t depth) {
     const auto& node = checked_expression(expression, context, depth);
     Value scratch;
     if (const auto* leaf = borrow_leaf(node, context, scratch)) {
         return *leaf;
     }
+    if (case_expression(node.kind)) {
+        return evaluate(select_case_result(node, context, depth), context, depth + 1);
+    }
     return evaluate_node(node, context, depth);
+}
+
+/// Select the first matching branch without taking ownership of its result.
+const sql::Expr& select_case_result(const sql::Expression& node, const Evaluation& context,
+                                    std::size_t depth) {
+    Value operand_storage;
+    const auto* operand = node.kind == sql::Expression::Kind::simple_case
+                              ? &evaluate_operand(node.children.front(), context, depth + 1, operand_storage)
+                              : nullptr;
+    const auto fallback = node.children.size() - 1;
+    for (auto index = static_cast<std::size_t>(operand != nullptr); index < fallback; index += 2) {
+        Value condition_storage;
+        const auto& condition = evaluate_operand(node.children[index], context, depth + 1, condition_storage);
+        if (std::holds_alternative<std::monostate>(condition)) {
+            continue;
+        }
+        const auto matched =
+            operand ? !std::holds_alternative<std::monostate>(*operand) &&
+                          compare_expression_operands(*operand, condition, context.work_budget) == 0
+                    : std::get<bool>(condition);
+        if (matched) {
+            return node.children[index + 1];
+        }
+    }
+    return node.children.back();
 }
 
 /// Apply an admitted ordinary comparison to a determined scalar or row ordering.
@@ -2462,30 +2508,6 @@ Value evaluate_overlaps(const sql::Expression& node, const Evaluation& context, 
 /// Evaluate scalar branches in source order and borrow eligible operands.
 Value evaluate_node(const sql::Expression& node, const Evaluation& context, std::size_t depth) {
     using Kind = sql::Expression::Kind;
-    if (node.kind == Kind::simple_case || node.kind == Kind::searched_case) {
-        Value operand_storage;
-        const auto* operand =
-            node.kind == Kind::simple_case
-                ? &evaluate_operand(node.children.front(), context, depth + 1, operand_storage)
-                : nullptr;
-        const auto fallback = node.children.size() - 1;
-        for (auto index = static_cast<std::size_t>(operand != nullptr); index < fallback; index += 2) {
-            Value condition_storage;
-            const auto& condition =
-                evaluate_operand(node.children[index], context, depth + 1, condition_storage);
-            if (std::holds_alternative<std::monostate>(condition)) {
-                continue;
-            }
-            const auto matched =
-                operand ? !std::holds_alternative<std::monostate>(*operand) &&
-                              compare_expression_operands(*operand, condition, context.work_budget) == 0
-                        : std::get<bool>(condition);
-            if (matched) {
-                return evaluate(node.children[index + 1], context, depth + 1);
-            }
-        }
-        return evaluate(node.children.back(), context, depth + 1);
-    }
     if (node.kind == Kind::call) {
         if (!context.group) {
             fail("aggregate has no group context");

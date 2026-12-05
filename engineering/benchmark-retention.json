@@ -4,6 +4,16 @@
   "ordering": "Newest accepted campaign publication first; directory modification times are not authoritative",
   "campaigns": [
     {
+      "evidence_id": "GFS-EVID-NATIVE-CASE-BORROW-20261205",
+      "directory": "engineering/evidence/native-case-borrow-local-2026-12-05",
+      "accepted_source_manifest": "SOURCE_SHA256SUMS",
+      "results": [
+        "summary.csv",
+        "raw.jsonl"
+      ],
+      "accepted_source": "sha256:6204e7ab78c84e7b53b5bc411d7eaf07f9696552d631d63efd0f992ca5d43ab4"
+    },
+    {
       "evidence_id": "GFS-EVID-NATIVE-CONSTANT-ESCAPE-20261205",
       "directory": "engineering/evidence/native-constant-escape-local-2026-12-05",
       "accepted_source_manifest": "SOURCE_SHA256SUMS",
@@ -12,22 +22,6 @@
         "raw.jsonl"
       ],
       "accepted_source": "sha256:03be1cb12d49d9e4c995b2798c40b7c806e34791c3be05f7629b82d7c10419e4"
-    },
-    {
-      "evidence_id": "GFS-EVID-NATIVE-SQL-PREDICATES-20261205",
-      "directory": "engineering/evidence/native-sql-predicates-local-2026-12-05",
-      "accepted_source_manifest": "refinements/SOURCE_SHA256SUMS",
-      "results": [
-        "overlaps/summary.csv",
-        "overlaps/raw.jsonl",
-        "refinements/comparison/summary.csv",
-        "refinements/comparison/raw.jsonl",
-        "refinements/similar/summary.csv",
-        "refinements/similar/raw.jsonl",
-        "refinements/fixed-overlap/summary.csv",
-        "refinements/fixed-overlap/raw.jsonl"
-      ],
-      "accepted_source": "sha256:93cc2fd4be9994b15a94d17a348f05ca6d504109afd09148025b0af303adf6f5"
     }
   ]
 }

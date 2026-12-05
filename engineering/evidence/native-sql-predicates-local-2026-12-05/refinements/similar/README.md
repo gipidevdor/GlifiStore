@@ -34,5 +34,5 @@ xcrun clang++ -O3 -DNDEBUG -std=c++23 -Wall -Wextra -Wpedantic -Werror \
 python3 run.py PRIOR CANDIDATE NEW_OUTPUT_DIR
 ```
 
-[Raw observations](results/raw.jsonl) · [Medians by scenario](results/summary.csv) ·
+[Raw observations](https://github.com/gipidevdor/GlifiStore/blob/09b8e42b56c5296956318efa4c43e5bc67171973/engineering/evidence/native-sql-predicates-local-2026-12-05/refinements/similar/raw.jsonl) · [Medians by scenario](https://github.com/gipidevdor/GlifiStore/blob/09b8e42b56c5296956318efa4c43e5bc67171973/engineering/evidence/native-sql-predicates-local-2026-12-05/refinements/similar/summary.csv) ·
 [Executable identities](binaries.sha256)

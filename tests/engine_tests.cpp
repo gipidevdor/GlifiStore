@@ -1074,6 +1074,66 @@ void sql_case_contract() {
             "a rejected CASE assignment rolls back earlier rows in the statement");
 }
 
+/// Verify borrowed CASE operands, logical work and owned query results independently.
+void sql_borrowed_case_contract() {
+    using namespace glifistore;
+    constexpr std::size_t row_count = 625;
+    auto db = take(Database::open(":memory:", {.max_workers = 1}));
+    take(db.execute("CREATE TABLE case_borrows (id BIGINT)"));
+    std::string insert = "INSERT INTO case_borrows VALUES (0)";
+    for (std::size_t ordinal = 1; ordinal < row_count; ++ordinal) {
+        insert += ", (" + std::to_string(ordinal) + ")";
+    }
+    take(db.execute(insert));
+
+    const std::array<Value, 2> text{std::string(4096, 'x'), std::string(4096, 'y')};
+    constexpr std::string_view predicate =
+        "SELECT COUNT(*) FROM case_borrows WHERE "
+        "(CASE WHEN TRUE THEN CASE id WHEN 1 THEN ? ELSE ? END END) IS NOT NULL";
+    const std::vector<Value> count{static_cast<std::int64_t>(row_count)};
+    for (std::size_t pass = 0; pass < 2; ++pass) {
+        const auto warmed = take(db.query(predicate, text));
+        require(warmed.rows.size() == 1 && warmed.rows[0].values == count,
+                "both selected parameter branches are present");
+    }
+    const auto bounded = [&] {
+        const test::AllocationFailure exhausted{128};
+        return db.query(predicate, text);
+    }();
+    require(bounded && bounded->rows.size() == 1 && bounded->rows[0].values == count,
+            "nested CASE predicates borrow existing TEXT across repeated evaluation");
+
+    const auto owned = [&] {
+        std::array<Value, 1> parameter{std::string(4096, 'z')};
+        return take(
+            db.query("SELECT CASE WHEN TRUE THEN ? END FROM case_borrows FETCH FIRST ROW ONLY", parameter));
+    }();
+    require(owned.rows.size() == 1 && owned.rows[0].values == std::vector<Value>{std::string(4096, 'z')},
+            "the projected value owns its TEXT after the parameter is released");
+    const auto generated = take(db.query("SELECT COUNT(*) FROM case_borrows WHERE "
+                                         "(CASE WHEN TRUE THEN id + 1 ELSE 1 / 0 END) > id"));
+    require(generated.rows.size() == 1 && generated.rows[0].values == count,
+            "a computed result uses scratch and a skipped arm has no runtime error");
+    const auto failed = db.query("SELECT COUNT(*) FROM case_borrows WHERE "
+                                 "(CASE WHEN id = 624 THEN 1 / 0 ELSE id + 1 END) > id");
+    require(!failed && failed.error().message == "invalid BIGINT division",
+            "a reached computed CASE failure retains its diagnostic");
+
+    // Five predicate visits, one projection and 15,994 TEXT units per row use exactly 10 million steps.
+    constexpr std::size_t width = 15'994 * 64;
+    std::array<Value, 2> work{std::string(width, 'x'), std::string(width, 'y')};
+    constexpr std::string_view work_sql =
+        "SELECT id FROM case_borrows WHERE (CASE WHEN TRUE THEN ? END) <> ?";
+    const auto admitted = take(db.query(work_sql, work));
+    require(admitted.rows.size() == row_count, "a borrowed CASE comparison admits the exact work bound");
+    std::get<std::string>(work[0]).append(64, 'x');
+    std::get<std::string>(work[1]).append(64, 'y');
+    const auto rejected = db.query(work_sql, work);
+    require(!rejected && rejected.error().code == ErrorCode::limit &&
+                rejected.error().message == "statement exceeds 10 million execution steps",
+            "the borrowed comparison still charges the original TEXT prefix allowance");
+}
+
 /// Checks small LIKE results agree with the independent dynamic-programming oracle.
 void sql_character_like_contract() {
     using namespace glifistore;
@@ -4609,6 +4669,7 @@ int main() {
         repeated_statement_syntax();
         locale_sensitive_statement_syntax();
         sql_case_contract();
+        sql_borrowed_case_contract();
         sql_character_like_contract();
         sql_similar_contract();
         sql_constant_escape_scan_contract();
