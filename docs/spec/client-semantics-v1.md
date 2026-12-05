@@ -87,13 +87,19 @@ error leaves the statement unapplied.
 For a typed argument convertible to `std::string_view`, the variadic adapter
 uses that view as TEXT. String lvalues are checked before copying and string
 rvalues can transfer their storage after checking the byte limit.
+The variadic adapter also checks TEXT inside a `Value` before copying that
+cell. This check occurs in argument order before the statement starts and can
+precede SQL syntax checks. A moved `Value` and cells borrowed through a span
+retain the statement's ordinary validation order.
 
 SQL parameter validation returns `invalid_argument` if a caller-supplied
 `Value` has no active alternative after an exception. An active `monostate`
 represents SQL NULL.
 Allocation failure during variadic binding returns `limit`. Another exception
-from a user conversion returns `execution` before the statement runs. Earlier
-arguments passed by move can already have transferred their storage.
+from a user conversion returns `execution` before the statement runs. If
+allocating the error message fails, the adapter returns the same code with an
+empty message. Earlier arguments passed by move can already have transferred
+their storage.
 
 ## Snapshots and commits
 
@@ -228,7 +234,7 @@ statement per parse. Positional `?` parameters carry typed values. Binding check
 parameter count and type. Unquoted identifiers are case-folded and string
 literals preserve their contents.
 
-Single-table SELECT supports WHERE, GROUP BY and HAVING with COUNT, SUM, MIN
+SELECT supports WHERE, GROUP BY and HAVING with COUNT, SUM, MIN
 and MAX. HAVING evaluates a nullable Boolean over each group and emits only
 groups for which it is TRUE. Without GROUP BY it tests one global group, also
 when WHERE leaves no rows. Bare column references outside aggregates must use
@@ -380,7 +386,54 @@ Zoned calendar arithmetic applies to the normalized UTC coordinate.
 [Temporal operations model](models/temporal-operations.md)
 [Decimal operations model](models/sql-scalar-completion.md)
 
-Joins, subqueries, foreign keys and window functions remain deferred.
+### Relational queries and search
+
+| SQL form | Observable behavior |
+| --- | --- |
+| `[INNER] JOIN`, `LEFT/RIGHT/FULL [OUTER] JOIN`, `CROSS JOIN` and comma-separated sources | Qualified joins accept `ON` or `USING`. Each TRUE match contributes one row per pair. Preserved unmatched rows receive NULLs for the absent side. Explicit joins bind before commas. Parentheses group joined operands. A SELECT block admits 16 sources. Each materialized join stage admits 100,000 rows, one million cells and 64 MiB of accounted payload. [Join model](models/relational-joins.md) |
+| `JOIN … USING (column, …) [AS alias]` and `NATURAL [INNER\|LEFT\|RIGHT\|FULL] JOIN` | Compare named keys with ordinary typed equality. NATURAL uses common visible column names in left operand order. A bare `*` exposes merged keys once, followed by the remaining left and right columns. Qualified references and stars still expose the original operand keys. The optional USING alias qualifies only the merged keys. [Join model](models/relational-joins.md#visible-columns-and-matching) |
+| Named tables and `(SELECT …) [AS] alias` as FROM operands | A derived SELECT binds independently against the same snapshot and parameter sequence. A table correlation name hides the base name. A named or derived table alias may supply a parenthesized column list with one distinct name per column. |
+| `LATERAL (SELECT …) [AS] alias` | The SELECT can use columns supplied by earlier comma operands and by the left side of an enclosing join. Local names take precedence. Each supplying row runs the dependent SELECT with its own captured values. A LEFT join emits a NULL-extended row when no candidate satisfies the join condition. A RIGHT or FULL join rejects a lateral dependency on that join's left operand. [LATERAL model](models/sql-lateral.md) |
+| Scalar `(SELECT …)`, `EXISTS`, `IN` and `NOT IN` subqueries | Each inner SELECT resolves its own FROM names on the same snapshot. A scalar subquery requires one result column and returns NULL on zero rows. Multiple rows cause a cardinality error. An empty IN result yields FALSE even for a NULL probe. A nonempty result with a NULL and no match yields UNKNOWN. A statement admits 16 nested SELECTs and four nested levels, including derived tables. [Subquery model](models/sql-subqueries.md) |
+| `ROW_NUMBER()`, `RANK()`, `DENSE_RANK()` | An inline OVER clause accepts PARTITION BY and ORDER BY on source columns. Rank functions require ordering, preserve peer ties and restart at one per partition. ROW_NUMBER accepts an empty specification. Window ordering determines the calculation. An outer ORDER BY specifies delivery order. [Ranking model](models/sql-ranking-windows.md) |
+| `op ANY/SOME/ALL (ARRAY[…])` | Compare a scalar or a ROW with enumerated values of matching degree. The empty array gives FALSE for ANY/SOME and TRUE for ALL. Elements and comparison results follow the ordinary typed NULL rules. [Structured predicates](models/structured-predicates.md) |
+| `IS [NOT] JSON` and `JSON_EXISTS(document, path)` | Validate a TEXT document, optionally testing VALUE, OBJECT, ARRAY or SCALAR. Follow a literal strict path through named members and zero-based subscripts. SQL NULL produces UNKNOWN. A path reaching JSON null exists. [Structured predicates](models/structured-predicates.md) |
+| `FULLTEXT_MATCH(document, query)` | Test whether every distinct search term occurs as a whole term in the document. Terms may appear in any order. For non-NULL inputs the scan validates UTF-8, folds ASCII case and preserves accents. An empty set of search terms yields FALSE. [Text search model](models/sql-fulltext-match.md) |
+
+```sql
+SELECT c.id, o.order_id,
+       ROW_NUMBER() OVER (PARTITION BY c.id ORDER BY o.order_id) AS position
+FROM clients AS c
+LEFT JOIN (SELECT client_id, id FROM orders) AS o (id, order_id) USING (id)
+WHERE c.id IN (SELECT client_id FROM subscribers)
+ORDER BY c.id, order_id;
+```
+
+A LEFT join can select the greatest order ID for each client and retain a row
+for clients with no orders.
+
+```sql
+SELECT c.id, o.order_id
+FROM clients AS c
+LEFT JOIN LATERAL (
+    SELECT id AS order_id FROM orders
+    WHERE client_id = c.id
+    ORDER BY order_id DESC FETCH FIRST ROW ONLY
+) AS o ON TRUE
+ORDER BY c.id;
+```
+
+Within a lateral SELECT, direct `GROUP BY` and qualified `ORDER BY` keys and
+the column keys of ranking windows refer to local sources. A projected
+correlation can be sorted by its output name or alias. Expression subqueries
+bind independently, including inside the lateral SELECT.
+
+Every syntactically referenced source table counts toward a writing
+transaction's existing read dependencies, including a table inside a skipped
+branch. See [ADR 0041](../adr/0041-relational-read-dependencies.md).
+Partitioned joins, correlated expression subqueries, named windows, explicit
+window frames, foreign keys, stored ARRAY/JSON/ROW columns and full-text indexes
+remain open.
 
 ROW, COLUMN and HYBRID are physical intent metadata. AUTO must return unsupported
 until the policy and migration protocol are implemented. A single statement is

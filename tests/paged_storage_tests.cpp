@@ -921,6 +921,7 @@ struct CutPoint {
     std::size_t occurrence;
     std::size_t prefix_bytes;
     bool recovers_target;
+    bool exhaust_diagnostic = false;
 };
 
 struct Injection {
@@ -929,6 +930,7 @@ struct Injection {
     std::size_t remaining = cut.occurrence;
     bool fired = false;
     bool wrote_prefix = false;
+    std::optional<glifistore::test::AllocationFailure> exhausted{};
 
     /// Matches the file, operation and occurrence before injecting a single I/O cut.
     static fault::Decision observe(void* context, const fault::Event& event) noexcept {
@@ -950,6 +952,10 @@ struct Injection {
         if (cut.prefix_bytes != 0) {
             return {fault::Effect::write_prefix, cut.prefix_bytes};
         }
+        if (cut.exhaust_diagnostic) {
+            injection.exhausted.emplace();
+            return {fault::Effect::fail_diagnostic_allocation};
+        }
         return {fault::Effect::fail_io, 0};
     }
 };
@@ -959,22 +965,30 @@ void interrupted_native_create(const RecoveryFixture& fixture) {
     using enum fault::Boundary;
     using enum fault::Operation;
     const Scratch scratch;
-    constexpr std::array<CutPoint, 2> cuts{{
+    constexpr std::array<CutPoint, 3> cuts{{
         {"create-main-directory", false, sync_parent, before, 0, 1, 0, false},
         {"create-wal-directory", true, sync_parent, before, 0, 1, 0, false},
+        {"create-diagnostic", false, sync_parent, before, 0, 1, 0, false, true},
     }};
     const TestRoot initial{0, 0, 0};
     const auto main = checkpoint(fixture.identity, initial, {});
     for (const auto& cut : cuts) {
         const auto path = scratch.path(cut.name);
         const auto log_path = wal_path(path);
+        const auto identity = wire_identity(fixture.identity);
+        require(rejects_without_diagnostic([&] { return paged::File::create(path, identity); },
+                                           ErrorCode::limit) &&
+                    !std::filesystem::exists(path) && !std::filesystem::exists(log_path),
+                "factory allocation failure leaves the destination uninstalled");
         Injection injection{cut, cut.wal ? log_path : path};
         fault::Observer observer{&injection, Injection::observe};
         const auto created = [&] {
             const fault::ObserverScope scope(observer);
-            return paged::File::create(path, wire_identity(fixture.identity));
+            return paged::File::create(path, identity);
         }();
-        require(injection.fired && !created && created.error().code == ErrorCode::indeterminate,
+        injection.exhausted.reset();
+        require(injection.fired && !created && created.error().code == ErrorCode::indeterminate &&
+                    (!cut.exhaust_diagnostic || created.error().message.empty()),
                 "a directory failure after installing main leaves an indeterminate create");
         require(read_file(path) == main && std::filesystem::exists(log_path) == cut.wal,
                 "interrupted create preserves exact anchors and the observed WAL namespace");
@@ -983,7 +997,7 @@ void interrupted_native_create(const RecoveryFixture& fixture) {
                 "reopen binds the exact generation-zero anchor after interruption");
         expect_pair(path, main, {});
     }
-    std::cout << "Paged create directory retry passed at both namespace boundaries\n";
+    std::cout << "Paged create directory retry and allocation failure witnesses passed\n";
 }
 
 /// Injects commit cuts and checks the exact old or target state while existing pins retain their bytes.
@@ -992,13 +1006,14 @@ void interrupted_native_commit(const Scratch& scratch, const RecoveryFixture& fi
     using enum fault::Operation;
     constexpr auto footer_offset = kWalHeaderBytes + 3 * kFrameBytes;
     constexpr auto first_data_offset = kDataStart + 3 * kPageBytes;
-    constexpr std::array<CutPoint, 15> cuts{{
+    constexpr std::array<CutPoint, 16> cuts{{
         {"arm", true, resize, before, 0, 1, 0, false},
         {"wal-header", true, write, before, 0, 1, 79, false},
         {"wal-frame", true, write, before, kWalHeaderBytes, 1, 105, false},
         {"wal-footer", true, write, before, footer_offset, 1, 19, false},
         {"wal-sync-before", true, sync, before, 0, 1, 0, true},
         {"wal-sync-after", true, sync, after, 0, 1, 0, true},
+        {"wal-sync-diagnostic", true, sync, after, 0, 1, 0, true, true},
         {"main-page", false, write, before, first_data_offset, 1, 101, true},
         {"first-anchor", false, write, before, 0, 1, 51, true},
         {"first-anchor-sync", false, sync, after, 0, 1, 0, true},
@@ -1018,6 +1033,11 @@ void interrupted_native_commit(const Scratch& scratch, const RecoveryFixture& fi
         const auto log_path = wal_path(path);
         write_file(path, base);
         write_file(log_path, {});
+        if (cut.exhaust_diagnostic) {
+            require(rejects_without_diagnostic([&] { return paged::File::open(path); }, ErrorCode::limit),
+                    "open allocation failure returns a definite limit before recovery");
+            expect_pair(path, base, {});
+        }
         auto file = take(paged::File::open(path));
         const auto pinned = take(file->pin_page({3, 1}, paged::PageKind::row));
         Injection injection{cut, cut.wal ? log_path : path};
@@ -1026,8 +1046,10 @@ void interrupted_native_commit(const Scratch& scratch, const RecoveryFixture& fi
             const fault::ObserverScope scope(observer);
             return file->commit(target_anchor, fixture.added);
         }();
+        injection.exhausted.reset();
         require(injection.fired && injection.wrote_prefix == (cut.prefix_bytes != 0) && !interrupted &&
-                    interrupted.error().code == ErrorCode::indeterminate,
+                    interrupted.error().code == ErrorCode::indeterminate &&
+                    (!cut.exhaust_diagnostic || interrupted.error().message.empty()),
                 cut.name);
         const auto poisoned = []<typename T>(const glifistore::Result<T>& result) {
             return !result && result.error().code == ErrorCode::indeterminate;
@@ -1039,13 +1061,16 @@ void interrupted_native_commit(const Scratch& scratch, const RecoveryFixture& fi
                     poisoned(file->commit(target_anchor, fixture.added)),
                 "indeterminate owner rejects reads and retries without modifying caller memory");
         require(rejects_without_diagnostic([&] { return file->anchor(); }, ErrorCode::indeterminate) &&
+                    rejects_without_diagnostic([&] { return file->root_set(); }, ErrorCode::indeterminate) &&
                     rejects_without_diagnostic([&] { return file->pin_page({3, 1}, paged::PageKind::row); },
                                                ErrorCode::indeterminate) &&
                     rejects_without_diagnostic(
                         [&] { return file->read_page({3, 1}, paged::PageKind::row, output); },
                         ErrorCode::indeterminate) &&
+                    rejects_without_diagnostic([&] { return file->commit(target_anchor, fixture.added); },
+                                               ErrorCode::indeterminate) &&
                     output == fixture.original[0],
-                "anchor, read and pin keep the poisoned owner outcome under sustained exhaustion");
+                "the poisoned owner keeps its checked outcome under sustained exhaustion");
         const auto expected = file->anchor();
         const auto forwarded_pin = [&] {
             const glifistore::test::AllocationFailure one_diagnostic{1};
@@ -1075,6 +1100,18 @@ void interrupted_native_commit(const Scratch& scratch, const RecoveryFixture& fi
                 (cut.operation == sync || (cut.operation == resize && cut.boundary == after));
             require(read_file(log_path) == (retired ? std::vector<std::byte>{} : complete),
                     "armed WAL matches the independent complete archive or has been retired");
+            if (cut.exhaust_diagnostic) {
+                Injection recovery_cut{cut, log_path};
+                fault::Observer recovery_observer{&recovery_cut, Injection::observe};
+                const auto opened = [&] {
+                    const fault::ObserverScope scope(recovery_observer);
+                    return paged::File::open(path);
+                }();
+                recovery_cut.exhausted.reset();
+                require(recovery_cut.fired && poisoned(opened) && opened.error().message.empty(),
+                        "allocation failure during armed recovery returns indeterminate");
+                expect_pair(path, base, complete);
+            }
             expect_ready(path, fixture, fixture.target, target);
         }
     }

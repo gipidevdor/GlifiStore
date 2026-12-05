@@ -36,8 +36,8 @@ the normative feature taxonomy and makes no verified clause-level claim.
 | Exact and approximate values | Precision/scale, conversions, rounding, overflow and exceptional values | DECIMAL through 18 digits supports exact casts, comparisons, signed arithmetic, SUM and explicit ROUND under the bounded scale rules |
 | Temporal values | Calendar bounds, time resolution, timezone semantics and conversions | DATE, civil and zoned TIME and TIMESTAMP, and both interval families support exact precision constraints and bounded arithmetic |
 | Character values | Character lengths, padding, comparison and versioned collations | Current VARCHAR byte limits need normative audit |
-| Expressions and predicates | NULL, three-valued logic, type inference and defined evaluation semantics | Typed arithmetic, scalar CASE, scalar and row comparison, IN value lists and BETWEEN, row NULL tests, null-safe comparison, Boolean tests, temporal OVERLAPS, character LIKE and bounded SIMILAR TO with ESCAPE |
-| Queries | Duplicates, grouping, ordering, joins, subqueries, windows and diagnostics | Single-table SELECT with correlation names and qualified columns, ALL/DISTINCT, WHERE, grouping, HAVING, COUNT/SUM/MIN/MAX and ordered pagination |
+| Expressions and predicates | NULL, three-valued logic, type inference and defined evaluation semantics | Typed arithmetic, scalar CASE, scalar and row comparison, IN value lists and BETWEEN, row NULL tests, null-safe comparison, Boolean tests, temporal OVERLAPS, character LIKE and bounded SIMILAR TO with ESCAPE, strict JSON member/index existence and JSON syntax tests. GlifiStore extensions include quantified comparisons on enumerated arrays of scalars or rows and whole-term text search. |
+| Queries | Duplicates, grouping, ordering, joins, subqueries, windows and diagnostics | Named and derived sources, lateral SELECT operands, parenthesized joined operands, inner and outer joins with ON, USING or NATURAL, cross joins and comma-separated references, uncorrelated scalar and predicate subqueries, ALL/DISTINCT, WHERE, grouping, HAVING, COUNT/SUM/MIN/MAX, inline ranking windows and ordered pagination |
 | Schema and constraints | Catalog visibility, DDL, keys, constraints and information schemas | Prototype CREATE and single-column primary keys |
 | Transactions | Isolation levels, statement/transaction outcomes and diagnostics | Coarse snapshot prototype; scalable MVCC and Serializable pending |
 | Diagnostics | SQLSTATE, conditions, warnings and native-API mapping | Custom ErrorCode today; SQLSTATE implementation pending |
@@ -55,7 +55,7 @@ timestamp conversion. Named rules follow the native macOS rule version.
 
 ## Coverage increments
 
-The bounded single-table surface is defined by the
+The bounded SQL surface is defined by the
 [client contract](client-semantics-v1.md) and tested with the
 [SQL logic corpus](../../tests/sql_logic/README.md). The
 [implemented SQL verification matrix](../development/sql-logic-testing.md#implemented-sql-verification-matrix)
@@ -64,8 +64,8 @@ maps the current surface to native, property and differential witnesses.
 | Planned increment | Execution dependency and acceptance witness |
 | --- | --- |
 | Scalar and grouped expressions | Extend CASE result coercion, add null-handling functions and aggregate variants with explicit type, NULL and overflow rules. Check typed results and evaluation bounds before using any expression to prune I/O or rows. |
-| Relational sources and joins | Extend the implemented single-relation name scope to multiple correlated sources. Pin all source dependencies in one snapshot. Admit INNER and outer join cardinality, duplicate multiplicity and NULL extension under bounded intermediate work. |
-| Query composition | Share a typed result schema and bounded execution across VALUES, set operations, derived tables, subqueries, CTEs and INSERT SELECT. Establish type compatibility, correlation scope, duplicate semantics and transactional rejection. |
+| Relational sources and joins | Extend the bounded table-primary profile to optional partitioned joins and additional sources such as UNNEST and JSON_TABLE. Review clause-level scope for the admitted lateral SELECT profile. |
+| Query composition | Extend bounded SELECT-derived sources to VALUES, set operations and CTEs. Specify correlated expression subqueries and INSERT SELECT. Establish type compatibility, correlation scope, duplicate semantics and transactional rejection. |
 | Broader schema and analytics | Define catalog, constraint and recovery contracts for DDL changes, then cover window frames, richer grouping and aggregate filters. Exercise stable order, empty partitions and checked work and output in every execution mode. |
 | Core qualification | Map verified syntax and runtime semantics to the selected clauses, Core feature IDs and corrigenda. Track the independent diagnostic, schema and transaction obligations. |
 

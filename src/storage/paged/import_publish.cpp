@@ -179,11 +179,14 @@ bool private_stage_directory(const std::filesystem::path& staged_main,
         }
         return {};
     } catch (const std::bad_alloc&) {
-        return std::unexpected(Error{installed ? ErrorCode::indeterminate : ErrorCode::limit,
-                                     "insufficient memory for paged import publication"});
+        return std::unexpected(Error{installed ? ErrorCode::indeterminate : ErrorCode::limit, {}});
     } catch (const std::exception& exception) {
-        return std::unexpected(Error{installed ? ErrorCode::indeterminate : ErrorCode::io,
-                                     std::string("publish paged import: ") + exception.what()});
+        const auto code = installed ? ErrorCode::indeterminate : ErrorCode::io;
+        try {
+            return std::unexpected(Error{code, std::string("publish paged import: ") + exception.what()});
+        } catch (const std::bad_alloc&) {
+            return std::unexpected(Error{code, {}});
+        }
     }
 }
 

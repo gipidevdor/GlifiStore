@@ -1,0 +1,449 @@
+{
+  "recorded_at_utc": "2026-12-05T16:05:35+00:00",
+  "sw_vers": "ProductName:\t\tmacOS\nProductVersion:\t\t27.2.1\nBuildVersion:\t\t26B131",
+  "architecture": "arm64",
+  "cpu": "Apple M4",
+  "memory_bytes": 17179869184,
+  "physical_cpu_count": 10,
+  "logical_cpu_count": 10,
+  "compiler": "Apple clang version 21.0.0 (clang-2100.4.1.1)\nTarget: arm64-apple-darwin27.2.0\nThread model: posix\nInstalledDir: /Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin",
+  "sdk_version": "27.2",
+  "cmake_version": "cmake version 4.5.1\n\nCMake suite maintained and supported by Kitware (kitware.com/cmake).",
+  "ninja_version": "1.13.2",
+  "git_head": "0e341d395f8a9ef6a1cbd41b66510851438b9e2b",
+  "git_dirty": true,
+  "runner": "/Users/gpicchiarelli/Documents/GlifiStore/build/glifistore_reference_scale",
+  "runner_sha256": "951410d6d06a6d8e63b6255f7b0405e228a7753f20968dee69a1b1900832f05a",
+  "runner_linkage": "/Users/gpicchiarelli/Documents/GlifiStore/build/glifistore_reference_scale:\n\t/opt/homebrew/opt/sqlite/lib/libsqlite3.dylib (compatibility version 9.0.0, current version 9.6.0)\n\t/System/Library/Frameworks/CoreFoundation.framework/Versions/A/CoreFoundation (compatibility version 150.0.0, current version 5027.1.8)\n\t/usr/lib/libc++.1.dylib (compatibility version 1.0.0, current version 2200.32.0)\n\t/usr/lib/libSystem.B.dylib (compatibility version 1.0.0, current version 1359.40.3)",
+  "process_repeats": 3,
+  "timeout_seconds_per_process": 240,
+  "smoke": false,
+  "first_native_record_by_engine": {
+    "delta": {
+      "engine": "delta",
+      "mode": "memory",
+      "layout": "single",
+      "rows": 1000,
+      "columns": 3,
+      "shards": 1,
+      "committed_rows": 1000,
+      "peak_rss_bytes": 6668288,
+      "rss_bytes": 6668288,
+      "main_bytes": 0,
+      "wal_bytes": 0,
+      "status": "ok",
+      "phases": {
+        "open": {
+          "ns": 40542,
+          "rss_bytes": 5668864,
+          "peak_rss_bytes": 5668864
+        },
+        "load": {
+          "ns": 90834,
+          "rss_bytes": 5947392,
+          "peak_rss_bytes": 5947392
+        },
+        "commit": {
+          "ns": 1042,
+          "rss_bytes": 5947392,
+          "peak_rss_bytes": 5947392
+        },
+        "checkpoint": null,
+        "consolidate": null,
+        "rollback": {
+          "ns": 6833,
+          "rss_bytes": 6668288,
+          "peak_rss_bytes": 6668288
+        },
+        "reopen": null
+      },
+      "queries": {
+        "count": {
+          "rows": 1,
+          "digest": "ad6323825fa766dc",
+          "first_ns": 23500,
+          "warm_samples_ns": [
+            6166,
+            708,
+            500,
+            583,
+            541
+          ]
+        },
+        "filtered_sum": {
+          "rows": 1,
+          "digest": "142948df39d4d6ec",
+          "first_ns": 154708,
+          "warm_samples_ns": [
+            141209,
+            136042,
+            138000,
+            135709,
+            137625
+          ]
+        },
+        "grouped_count": {
+          "rows": 8,
+          "digest": "4f3c5992d85fff25",
+          "first_ns": 110958,
+          "warm_samples_ns": [
+            108042,
+            102583,
+            99958,
+            102875,
+            99417
+          ]
+        },
+        "point": {
+          "rows": 1,
+          "digest": "7ac0637cb2eced4d",
+          "first_ns": 6834,
+          "warm_samples_ns": [
+            3166,
+            833,
+            750,
+            792,
+            791
+          ]
+        },
+        "wide_page": {
+          "rows": 128,
+          "digest": "752b4a675e1215c7",
+          "first_ns": 37500,
+          "warm_samples_ns": [
+            30875,
+            25917,
+            26958,
+            26833,
+            26791
+          ]
+        },
+        "equi_join": {
+          "rows": 16,
+          "digest": "9df1f0774f63230d",
+          "first_ns": 67250,
+          "warm_samples_ns": [
+            53250,
+            42584,
+            44667,
+            39792,
+            37291
+          ]
+        }
+      },
+      "repeat": 1,
+      "schedule_index": 1,
+      "exit_code": 0,
+      "process_wall_ns": 8864250
+    },
+    "consolidated": {
+      "engine": "consolidated",
+      "mode": "memory",
+      "layout": "single",
+      "rows": 1000,
+      "columns": 3,
+      "shards": 1,
+      "committed_rows": 1000,
+      "peak_rss_bytes": 7127040,
+      "rss_bytes": 7110656,
+      "main_bytes": 0,
+      "wal_bytes": 0,
+      "status": "ok",
+      "phases": {
+        "open": {
+          "ns": 32333,
+          "rss_bytes": 5668864,
+          "peak_rss_bytes": 5668864
+        },
+        "load": {
+          "ns": 87833,
+          "rss_bytes": 5947392,
+          "peak_rss_bytes": 5947392
+        },
+        "commit": {
+          "ns": 1084,
+          "rss_bytes": 5947392,
+          "peak_rss_bytes": 5947392
+        },
+        "checkpoint": null,
+        "consolidate": {
+          "ns": 130667,
+          "rss_bytes": 6242304,
+          "peak_rss_bytes": 6242304
+        },
+        "rollback": {
+          "ns": 260000,
+          "rss_bytes": 7110656,
+          "peak_rss_bytes": 7110656
+        },
+        "reopen": null
+      },
+      "queries": {
+        "count": {
+          "rows": 1,
+          "digest": "ad6323825fa766dc",
+          "first_ns": 16250,
+          "warm_samples_ns": [
+            6125,
+            666,
+            583,
+            500,
+            583
+          ]
+        },
+        "filtered_sum": {
+          "rows": 1,
+          "digest": "142948df39d4d6ec",
+          "first_ns": 140042,
+          "warm_samples_ns": [
+            130000,
+            124458,
+            125250,
+            123833,
+            125333
+          ]
+        },
+        "grouped_count": {
+          "rows": 8,
+          "digest": "4f3c5992d85fff25",
+          "first_ns": 70875,
+          "warm_samples_ns": [
+            65458,
+            61042,
+            58792,
+            59833,
+            58458
+          ]
+        },
+        "point": {
+          "rows": 1,
+          "digest": "7ac0637cb2eced4d",
+          "first_ns": 6834,
+          "warm_samples_ns": [
+            3000,
+            917,
+            791,
+            667,
+            667
+          ]
+        },
+        "wide_page": {
+          "rows": 128,
+          "digest": "752b4a675e1215c7",
+          "first_ns": 32250,
+          "warm_samples_ns": [
+            25333,
+            20458,
+            21208,
+            20958,
+            20792
+          ]
+        },
+        "equi_join": {
+          "rows": 16,
+          "digest": "9df1f0774f63230d",
+          "first_ns": 55208,
+          "warm_samples_ns": [
+            42833,
+            34667,
+            52250,
+            31208,
+            29875
+          ]
+        }
+      },
+      "repeat": 1,
+      "schedule_index": 2,
+      "exit_code": 0,
+      "process_wall_ns": 9051750
+    },
+    "reference": {
+      "engine": "reference",
+      "mode": "memory",
+      "layout": "single",
+      "rows": 1000,
+      "columns": 3,
+      "shards": 1,
+      "committed_rows": 1000,
+      "peak_rss_bytes": 6766592,
+      "rss_bytes": 6766592,
+      "main_bytes": 0,
+      "wal_bytes": 0,
+      "status": "ok",
+      "sql_version": "3.54.1",
+      "sql_source_id": "2026-10-16 14:45:20 555e07ef33f69a0957d24d8e555b702464a131d6f1607f4c3c1e4551e8e6ca76",
+      "settings": {
+        "journal_mode": "memory",
+        "variable_limit": 250000,
+        "synchronous": 0,
+        "fullfsync": 0,
+        "checkpoint_fullfsync": 0,
+        "wal_autocheckpoint": 0,
+        "page_size": 4096,
+        "cache_size": -2000,
+        "max_page_count": 4294967294
+      },
+      "compile_options": [
+        "ATOMIC_INTRINSICS=1",
+        "COMPILER=clang-21.0.0",
+        "DEFAULT_AUTOVACUUM",
+        "DEFAULT_CACHE_SIZE=-2000",
+        "DEFAULT_FILE_FORMAT=4",
+        "DEFAULT_JOURNAL_SIZE_LIMIT=-1",
+        "DEFAULT_MMAP_SIZE=0",
+        "DEFAULT_PAGE_SIZE=4096",
+        "DEFAULT_PCACHE_INITSZ=20",
+        "DEFAULT_RECURSIVE_TRIGGERS",
+        "DEFAULT_SECTOR_SIZE=4096",
+        "DEFAULT_SYNCHRONOUS=2",
+        "DEFAULT_WAL_AUTOCHECKPOINT=1000",
+        "DEFAULT_WAL_SYNCHRONOUS=2",
+        "DEFAULT_WORKER_THREADS=0",
+        "DIRECT_OVERFLOW_READ",
+        "ENABLE_API_ARMOR",
+        "ENABLE_COLUMN_METADATA",
+        "ENABLE_DBSTAT_VTAB",
+        "ENABLE_FTS3",
+        "ENABLE_FTS3_PARENTHESIS",
+        "ENABLE_FTS5",
+        "ENABLE_GEOPOLY",
+        "ENABLE_MATH_FUNCTIONS",
+        "ENABLE_MEMORY_MANAGEMENT",
+        "ENABLE_PERCENTILE",
+        "ENABLE_PREUPDATE_HOOK",
+        "ENABLE_RTREE",
+        "ENABLE_SESSION",
+        "ENABLE_STAT4",
+        "ENABLE_UNLOCK_NOTIFY",
+        "MALLOC_SOFT_LIMIT=1024",
+        "MAX_ATTACHED=10",
+        "MAX_COLUMN=2000",
+        "MAX_COMPOUND_SELECT=500",
+        "MAX_DEFAULT_PAGE_SIZE=8192",
+        "MAX_EXPR_DEPTH=1000",
+        "MAX_FUNCTION_ARG=1000",
+        "MAX_LENGTH=1000000000",
+        "MAX_LIKE_PATTERN_LENGTH=50000",
+        "MAX_MMAP_SIZE=0x7fff0000",
+        "MAX_PAGE_COUNT=0xfffffffe",
+        "MAX_PAGE_SIZE=65536",
+        "MAX_SCHEMA=10000000",
+        "MAX_SQL_LENGTH=1000000000",
+        "MAX_TRIGGER_DEPTH=1000",
+        "MAX_VARIABLE_NUMBER=250000",
+        "MAX_VDBE_OP=250000000",
+        "MAX_WORKER_THREADS=8",
+        "MUTEX_PTHREADS",
+        "SYSTEM_MALLOC",
+        "TEMP_STORE=1",
+        "THREADSAFE=1",
+        "USE_URI"
+      ],
+      "phases": {
+        "open": {
+          "ns": 336542,
+          "rss_bytes": 6422528,
+          "peak_rss_bytes": 6422528
+        },
+        "load": {
+          "ns": 499834,
+          "rss_bytes": 6553600,
+          "peak_rss_bytes": 6553600
+        },
+        "commit": {
+          "ns": 2666,
+          "rss_bytes": 6553600,
+          "peak_rss_bytes": 6553600
+        },
+        "checkpoint": null,
+        "consolidate": null,
+        "rollback": {
+          "ns": 10792,
+          "rss_bytes": 6750208,
+          "peak_rss_bytes": 6750208
+        },
+        "reopen": null
+      },
+      "queries": {
+        "count": {
+          "rows": 1,
+          "digest": "ad6323825fa766dc",
+          "first_ns": 8833,
+          "warm_samples_ns": [
+            2542,
+            1875,
+            1666,
+            1583,
+            1500
+          ]
+        },
+        "filtered_sum": {
+          "rows": 1,
+          "digest": "142948df39d4d6ec",
+          "first_ns": 39792,
+          "warm_samples_ns": [
+            33375,
+            32000,
+            31958,
+            31916,
+            31625
+          ]
+        },
+        "grouped_count": {
+          "rows": 8,
+          "digest": "4f3c5992d85fff25",
+          "first_ns": 145667,
+          "warm_samples_ns": [
+            134625,
+            129125,
+            125500,
+            124000,
+            124083
+          ]
+        },
+        "point": {
+          "rows": 1,
+          "digest": "7ac0637cb2eced4d",
+          "first_ns": 5792,
+          "warm_samples_ns": [
+            3000,
+            2583,
+            2500,
+            2333,
+            2333
+          ]
+        },
+        "wide_page": {
+          "rows": 128,
+          "digest": "752b4a675e1215c7",
+          "first_ns": 30375,
+          "warm_samples_ns": [
+            25209,
+            24792,
+            25625,
+            24750,
+            22875
+          ]
+        },
+        "equi_join": {
+          "rows": 16,
+          "digest": "9df1f0774f63230d",
+          "first_ns": 32166,
+          "warm_samples_ns": [
+            21000,
+            15000,
+            13167,
+            14916,
+            13083
+          ]
+        }
+      },
+      "repeat": 1,
+      "schedule_index": 3,
+      "exit_code": 0,
+      "process_wall_ns": 8999959
+    }
+  },
+  "process_count": 290,
+  "inferred_count": 24
+}

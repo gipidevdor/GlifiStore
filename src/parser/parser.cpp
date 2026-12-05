@@ -28,12 +28,17 @@ struct ParseFailure {
 };
 
 constexpr auto kContextualKeywords = std::to_array<std::string_view>(
-    {"offset",  "rows",    "fetch",      "first",     "next",     "only",   "order",    "asc",     "desc",
-     "nulls",   "last",    "date",       "timestamp", "without",  "time",   "zone",     "decimal", "dec",
-     "numeric", "cast",    "precision",  "with",      "interval", "year",   "month",    "day",     "hour",
-     "minute",  "second",  "to",         "round",     "at",       "all",    "distinct", "having",  "min",
-     "max",     "between", "asymmetric", "symmetric", "unknown",  "case",   "when",     "then",    "else",
-     "end",     "in",      "like",       "escape",    "overlaps", "similar"});
+    {"join",       "on",        "inner",     "left",    "right",    "full",    "outer",
+     "cross",      "natural",   "using",     "lateral", "exists",   "rank",    "dense_rank",
+     "row_number", "partition", "over",      "offset",  "rows",     "fetch",   "first",
+     "next",       "only",      "order",     "asc",     "desc",     "nulls",   "last",
+     "date",       "timestamp", "without",   "time",    "zone",     "decimal", "dec",
+     "numeric",    "cast",      "precision", "with",    "interval", "year",    "month",
+     "day",        "hour",      "minute",    "second",  "to",       "round",   "at",
+     "all",        "distinct",  "having",    "min",     "max",      "between", "asymmetric",
+     "symmetric",  "unknown",   "case",      "when",    "then",     "else",    "any",
+     "some",       "array",     "json",      "value",   "object",   "scalar",  "json_exists",
+     "end",        "in",        "like",      "escape",  "overlaps", "similar", "fulltext_match"});
 constexpr auto kKeywordLengthsByInitial = [] {
     std::array<std::uint32_t, 128> masks{};
     for (const auto word : generated::reserved_keywords) {
@@ -45,6 +50,9 @@ constexpr auto kKeywordLengthsByInitial = [] {
     return masks;
 }();
 constexpr std::size_t kMaxExpressionDepth = 128;
+constexpr std::size_t kMaxJoinSources = 16;
+constexpr std::size_t kMaxJoinParentheses = 16;
+constexpr std::size_t kMaxJoinColumnNames = 10'000;
 constexpr std::uint8_t kMaxDecimalPrecision = 18;
 
 constexpr std::array<std::string_view, 6> kIntervalFields{"year", "month", "day", "hour", "minute", "second"};
@@ -736,12 +744,21 @@ class Parser {
                matches(tokens_[cursor_ + 1], ".") && matches(tokens_[cursor_ + 2], "*");
     }
 
+    /// Recognize the optional partitioned join operand suffix before alias parsing.
+    bool partitioned_operand_ahead() const {
+        return matches("partition") && matches(tokens_[cursor_ + 1], "by");
+    }
+
     /// Distinguish a bare alias from recognized clause and relation boundaries.
-    bool implicit_table_alias() const {
+    bool implicit_table_alias(bool join_condition_pending) const {
         if (current().kind == TokenKind::quoted_identifier) {
             return true;
         }
-        if (current().kind != TokenKind::identifier) {
+        if (current().kind != TokenKind::identifier || partitioned_operand_ahead()) {
+            return false;
+        }
+        if (join_condition_pending &&
+            (matches("on") || (matches("using") && matches(tokens_[cursor_ + 1], "(")))) {
             return false;
         }
         constexpr std::array<std::string_view, 19> clause_starts{
@@ -751,9 +768,151 @@ class Parser {
         return std::ranges::none_of(clause_starts, [&](std::string_view word) { return matches(word); });
     }
 
+    /// Charge each leaf before parsing an independent operand or allocating its names.
+    void admit_join_source(std::size_t& sources) const {
+        if (sources == kMaxJoinSources) {
+            fail("JOIN exceeds 16 sources", ErrorCode::limit);
+        }
+        ++sources;
+    }
+
+    /// Parse a nonempty column list in encounter order, with binding left to the operand schema.
+    std::vector<std::string> join_column_names() {
+        std::vector<std::string> names;
+        do {
+            if (names.size() == kMaxJoinColumnNames) {
+                fail("JOIN column list exceeds 10000 names", ErrorCode::limit);
+            }
+            names.push_back(identifier());
+        } while (take(","));
+        expect(")");
+        return names;
+    }
+
+    /// Parse one named, derived or parenthesized joined operand before admitting its siblings.
+    TableReference table_factor(std::size_t& sources, std::size_t depth, bool join_condition_pending) {
+        const bool lateral = matches("lateral") && matches(tokens_[cursor_ + 1], "(");
+        if (lateral) {
+            ++cursor_;
+        }
+        TableReference result;
+        if (!take("(")) {
+            admit_join_source(sources);
+            result.table = identifier();
+            if (take("as") || implicit_table_alias(join_condition_pending)) {
+                result.alias = identifier();
+            }
+        } else if (lateral || matches("select")) {
+            admit_join_source(sources);
+            begin_nested_select();
+            result.kind = TableReference::Kind::derived;
+            result.lateral = lateral;
+            result.query = std::make_shared<const Select>(select());
+            expect(")");
+            --subquery_depth_;
+            if (!take("as") && !implicit_table_alias(join_condition_pending)) {
+                fail("derived table requires a correlation name");
+            }
+            result.alias = identifier();
+        } else {
+            if (depth == kMaxJoinParentheses) {
+                fail("JOIN exceeds 16 levels of table parentheses", ErrorCode::limit);
+            }
+            result = table_reference(sources, depth + 1);
+            if (result.kind != TableReference::Kind::joined) {
+                fail("expected joined table inside parentheses");
+            }
+            expect(")");
+        }
+        if (!result.alias.empty() && take("(")) {
+            result.column_aliases = join_column_names();
+        }
+        if (partitioned_operand_ahead()) {
+            fail("partitioned join operands are unsupported", ErrorCode::unsupported);
+        }
+        return result;
+    }
+
+    /// Create a binary tree node, preserving both operands' namespaces for execution.
+    static TableReference joined(TableReference left, Join join, TableReference right) {
+        return {.kind = TableReference::Kind::joined,
+                .left = std::make_shared<const TableReference>(std::move(left)),
+                .right = std::make_shared<const TableReference>(std::move(right)),
+                .join = std::move(join)};
+    }
+
+    /// Read each explicit operator without treating the comma list as one of its operands.
+    Join join_operator() {
+        Join result;
+        result.natural = take("natural");
+        if (!result.natural && take("cross")) {
+            result.kind = Join::Kind::cross;
+        } else if (take("left")) {
+            result.kind = Join::Kind::left;
+        } else if (take("right")) {
+            result.kind = Join::Kind::right;
+        } else if (take("full")) {
+            result.kind = Join::Kind::full;
+        } else {
+            take("inner");
+        }
+        if (result.kind == Join::Kind::left || result.kind == Join::Kind::right ||
+            result.kind == Join::Kind::full) {
+            take("outer");
+        }
+        expect("join");
+        return result;
+    }
+
+    /// Qualified operators can nest on the right before their trailing condition. Each
+    /// recursive call follows an admitted left operand, so the leaf cap bounds this nesting.
+    TableReference table_reference(std::size_t& sources, std::size_t depth,
+                                   bool join_condition_pending = false) {
+        auto left = table_factor(sources, depth, join_condition_pending);
+        while (matches("join") || matches("inner") || matches("left") || matches("right") ||
+               matches("full") || matches("cross") || matches("natural")) {
+            auto join = join_operator();
+            const bool qualified = join.kind != Join::Kind::cross && !join.natural;
+            auto right = qualified ? table_reference(sources, depth, true)
+                                   : table_factor(sources, depth, join_condition_pending);
+            if (qualified) {
+                if (take("using")) {
+                    expect("(");
+                    join.using_columns = join_column_names();
+                    if (take("as")) {
+                        join.using_alias = identifier();
+                    }
+                } else {
+                    expect("on");
+                    join.on = expression();
+                }
+            }
+            left = joined(std::move(left), std::move(join), std::move(right));
+        }
+        return left;
+    }
+
+    /// Commas cross complete explicit joined operands and therefore have lower precedence.
+    void select_sources(Select& result) {
+        std::size_t sources = 0;
+        auto source = table_reference(sources, 0);
+        while (take(",")) {
+            auto right = table_reference(sources, 0);
+            source = joined(std::move(source), {.kind = Join::Kind::cross}, std::move(right));
+        }
+        if (source.kind == TableReference::Kind::named && source.column_aliases.empty()) {
+            result.table = std::move(source.table);
+            result.table_alias = std::move(source.alias);
+        } else {
+            result.from = std::make_shared<const TableReference>(std::move(source));
+        }
+    }
+
     /// Parse projections and subsequent clauses in SQL order while preserving aliases.
     Select select() {
         Select result;
+        auto* const parent = std::exchange(select_block_, &result);
+        const auto parent_expression_height = std::exchange(block_expression_height_, 1);
         select_columns_ = true;
         result.distinct = distinct_projection();
         do {
@@ -772,10 +931,7 @@ class Parser {
             result.aliases.push_back(take("as") ? identifier() : std::string{});
         } while (take(","));
         expect("from");
-        result.table = identifier();
-        if (take("as") || implicit_table_alias()) {
-            result.table_alias = identifier();
-        }
+        select_sources(result);
         if (take("where")) {
             result.where = expression();
         }
@@ -802,16 +958,9 @@ class Parser {
                 SortKey key;
                 key.name = std::move(column.name);
                 key.qualifier = std::move(column.qualifier);
-                key.descending = take("desc");
-                if (!key.descending) {
-                    take("asc");
-                }
-                if (take("nulls")) {
-                    key.nulls_first = take("first");
-                    if (!key.nulls_first) {
-                        expect("last");
-                    }
-                }
+                const auto options = ordering_options();
+                key.descending = options.descending;
+                key.nulls_first = options.nulls_first;
                 result.order_by.push_back(std::move(key));
             } while (take(","));
         }
@@ -840,7 +989,33 @@ class Parser {
                 fail("FETCH PERCENT is unsupported", ErrorCode::unsupported);
             }
         }
+        select_block_ = parent;
+        completed_block_height_ = std::exchange(block_expression_height_, parent_expression_height);
         return result;
+    }
+
+    /// Share the count and depth budget between expression and derived SELECT blocks.
+    void begin_nested_select() {
+        if (!select_block_) {
+            fail("subqueries are supported in SELECT", ErrorCode::unsupported);
+        }
+        if (subquery_count_ >= 16 || subquery_depth_ >= 4) {
+            fail("SELECT exceeds subquery count or nesting limit", ErrorCode::limit);
+        }
+        ++subquery_count_;
+        ++subquery_depth_;
+        expect("select");
+    }
+
+    /// Admit a nested SELECT before descending and retain its direct source dependency.
+    ParsedExpression nested_select(std::string mode) {
+        begin_nested_select();
+        auto expression = node(Expression::Kind::subquery, std::move(mode));
+        expression->subquery = std::make_shared<const Select>(select());
+        expect(")");
+        --subquery_depth_;
+        select_block_->subqueries.push_back(expression->subquery);
+        return {std::move(expression), parent_height(completed_block_height_)};
     }
 
     /// Admit only an integral token or placeholder as a pagination count.
@@ -993,7 +1168,9 @@ class Parser {
 
     /// Start precedence climbing at the weakest supported binding power.
     Expr expression() {
-        return expression(1).tree;
+        auto parsed = expression(1);
+        block_expression_height_ = std::max(block_expression_height_, parsed.height);
+        return std::move(parsed.tree);
     }
 
     /// Canonicalize the truth literal and guard unparenthesized predicate chaining.
@@ -1018,6 +1195,15 @@ class Parser {
             expect("in");
         }
         expect("(");
+        if (matches("select")) {
+            if (value.tree->kind == Expression::Kind::row_value) {
+                fail("IN subquery requires a scalar left operand", ErrorCode::unsupported);
+            }
+            auto nested = nested_select(std::string(operation.name));
+            nested.height = std::max(nested.height, parent_height(value.height));
+            nested.tree->children.push_back(std::move(value.tree));
+            return nested;
+        }
         auto predicate = node(Expression::Kind::in_list, std::string{operation.name});
         auto height = parent_height(value.height);
         const bool row_value = value.tree->kind == Expression::Kind::row_value;
@@ -1030,6 +1216,31 @@ class Parser {
             height = std::max(height, parent_height(candidate.height));
             predicate->children.push_back(std::move(candidate.tree));
         } while (take(","));
+        expect(")");
+        return {std::move(predicate), height};
+    }
+
+    /// Recognize a quantified array only after a comparison symbol and the complete opening prefix.
+    bool array_quantifier_ahead() const {
+        return (matches("any") || matches("some") || matches("all")) && matches(tokens_[cursor_ + 1], "(") &&
+               matches(tokens_[cursor_ + 2], "array") && matches(tokens_[cursor_ + 3], "[");
+    }
+
+    /// Retain the tested value and candidates in encounter order, including the empty-array case.
+    ParsedExpression array_comparison(ParsedExpression left, std::string_view operation) {
+        const auto kind = matches("all") ? Expression::Kind::array_all : Expression::Kind::array_any;
+        cursor_ += 4;
+        auto predicate = node(kind, std::string(operation));
+        auto height = parent_height(left.height);
+        predicate->children.push_back(std::move(left.tree));
+        if (!take("]")) {
+            do {
+                auto element = expression(1);
+                height = std::max(height, parent_height(element.height));
+                predicate->children.push_back(std::move(element.tree));
+            } while (take(","));
+            expect("]");
+        }
         expect(")");
         return {std::move(predicate), height};
     }
@@ -1130,6 +1341,11 @@ class Parser {
                 left = in_list_expression(std::move(left), operation);
                 continue;
             }
+            if (comparison_complete && tokens_[cursor_ - 1].kind == TokenKind::symbol &&
+                array_quantifier_ahead()) {
+                left = array_comparison(std::move(left), operation.name);
+                continue;
+            }
             if (operation.name == "overlaps") {
                 left = overlaps_expression(std::move(left), operation.power);
                 continue;
@@ -1151,6 +1367,17 @@ class Parser {
             if (operation.name == "is") {
                 if (take("not")) {
                     combined->name = "is not";
+                }
+                if (take("json")) {
+                    combined->kind = Expression::Kind::json_test;
+                    combined->literal = combined->name == "is not";
+                    combined->name = "value";
+                    if (matches("object") || matches("array") || matches("scalar") || matches("value")) {
+                        combined->name = lower(current().text);
+                        ++cursor_;
+                    }
+                    left = with_child(std::move(combined), std::move(left));
+                    continue;
                 }
                 if (take("distinct")) {
                     expect("from");
@@ -1205,6 +1432,9 @@ class Parser {
     /// Consume the recognized opening parenthesis and allocate a row only after a comma.
     ParsedExpression parenthesized_expression(bool explicit_row) {
         ++cursor_;
+        if (!explicit_row && matches("select")) {
+            return nested_select("scalar");
+        }
         auto first = expression(1);
         if (!take(",")) {
             if (explicit_row) {
@@ -1257,6 +1487,49 @@ class Parser {
             }
         }
         fail("expected SQL expression");
+    }
+
+    /// Consume the direction and explicit NULL placement shared by result and window ordering.
+    WindowOrdering ordering_options() {
+        WindowOrdering order;
+        order.descending = take("desc");
+        if (!order.descending) {
+            take("asc");
+        }
+        if (take("nulls")) {
+            order.nulls_first = take("first");
+            if (!order.nulls_first) {
+                expect("last");
+            }
+        }
+        return order;
+    }
+
+    /// Retain the partition prefix and ordering suffix as ordinary scoped column references.
+    ParsedExpression ranking_window() {
+        auto result = node(Expression::Kind::ranking_window, identifier());
+        expect("(");
+        expect(")");
+        expect("over");
+        expect("(");
+        if (take("partition")) {
+            expect("by");
+            do {
+                result->children.push_back(column_prefix().tree);
+            } while (take(","));
+        }
+        std::vector<WindowOrdering> order;
+        if (take("order")) {
+            expect("by");
+            do {
+                result->children.push_back(column_prefix().tree);
+                order.push_back(ordering_options());
+            } while (take(","));
+        }
+        expect(")");
+        const auto height = result->children.empty() ? std::size_t{1} : std::size_t{2};
+        result->window_order = std::make_shared<const std::vector<WindowOrdering>>(std::move(order));
+        return {std::move(result), height};
     }
 
     /// Distinguish the star operand from a scalar expression inside the call.
@@ -1334,6 +1607,10 @@ class Parser {
     /// Dispatch contextual prefixes by lookahead and fall back to a column reference.
     ParsedExpression word_prefix(int minimum_power) {
         const auto& next = tokens_[cursor_ + 1];
+        if (matches("exists") && matches(next, "(")) {
+            cursor_ += 2;
+            return nested_select("exists");
+        }
         switch (ascii_lower(current().text.front())) {
         case 'c':
             if (matches("case") && case_expression_ahead(next)) {
@@ -1347,12 +1624,24 @@ class Parser {
             }
             break;
         case 'd':
+            if (matches(next, "(") && matches("dense_rank")) {
+                return ranking_window();
+            }
             if (next.kind == TokenKind::string && matches("date")) {
                 return temporal_literal();
             }
             break;
         case 'f':
         case 't': {
+            if (next.kind == TokenKind::symbol && next.text == "(" && take("fulltext_match")) {
+                ++cursor_;
+                auto predicate = node(Expression::Kind::fulltext_match);
+                auto document = expression(1);
+                expect(",");
+                auto query = expression(1);
+                expect(")");
+                return with_operands(std::move(predicate), std::move(document), std::move(query));
+            }
             const bool value = take("true");
             if (value || take("false")) {
                 auto result = node(Expression::Kind::literal);
@@ -1367,6 +1656,20 @@ class Parser {
         case 'i':
             if (matches("interval") && interval_literal_ahead()) {
                 return interval_literal();
+            }
+            break;
+        case 'j':
+            if (matches("json_exists") && matches(next, "(")) {
+                cursor_ += 2;
+                auto document = expression(1);
+                expect(",");
+                if (current().kind != TokenKind::string) {
+                    fail("JSON_EXISTS requires a literal path");
+                }
+                auto predicate = node(Expression::Kind::json_exists, unquote(current().text));
+                ++cursor_;
+                expect(")");
+                return with_child(std::move(predicate), std::move(document));
             }
             break;
         case 'm':
@@ -1392,6 +1695,9 @@ class Parser {
             break;
         case 'r':
             if (next.kind == TokenKind::symbol && next.text == "(") {
+                if (matches("rank") || matches("row_number")) {
+                    return ranking_window();
+                }
                 if (take("row")) {
                     return parenthesized_expression(true);
                 }
@@ -1439,6 +1745,11 @@ class Parser {
     std::size_t parameter_count_ = 0;
     std::size_t node_count_ = 0;
     std::size_t expression_depth_ = 0;
+    Select* select_block_ = nullptr;
+    std::size_t block_expression_height_ = 1;
+    std::size_t completed_block_height_ = 1;
+    std::size_t subquery_count_ = 0;
+    std::size_t subquery_depth_ = 0;
     bool select_columns_ = false;
 };
 } // namespace

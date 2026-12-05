@@ -1,0 +1,6 @@
+Homebrew LLVM version 23.1.6
+  Optimized build.
+-- analyze: configure (log: /Users/gpicchiarelli/Documents/GlifiStore/build/verification/analyze-configure.log)
+-- analyze: build (log: /Users/gpicchiarelli/Documents/GlifiStore/build/verification/analyze-build.log)
+-- analyze: tool-version (log: /Users/gpicchiarelli/Documents/GlifiStore/build/verification/analyze-tool-version.log)
+-- analyze: all selected checks passed; logs: /Users/gpicchiarelli/Documents/GlifiStore/build/verification

@@ -62,8 +62,8 @@ existing finite statement admission, allocation and evaluation contracts.
   branches depend on it. Visitation follows source order before comparison
   charges, including on rejected statements and NULL outcomes.
 - The [row predicate model](sql-row-predicates.md) extends comparison, range,
-  membership and NULL tests to admitted constructors. Relational subqueries
-  remain separate grammar and execution work.
+  membership and NULL tests to admitted constructors. Scalar subqueries
+  have independent name scope under the [subquery model](sql-subqueries.md).
 - Verification exercises all six truth tests over true, false and unknown,
   predicates with surrounding Boolean operators, checked rejection of
   incompatible operand types and propagation of a failing operand.

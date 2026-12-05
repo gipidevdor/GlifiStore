@@ -11,7 +11,9 @@ The command line accepts one optional database path. The default is `:memory:`.
 `Q0 = {Arguments}`. Data state includes an owning database, at most one owning
 transaction, one reusable input buffer and a sticky failure flag. Modes are
 file or memory storage, and autocommit or explicit transaction. The latter mode
-is determined by whether the CLI owns an open transaction. The CLI reads and
+is determined by whether the CLI owns an open transaction. Standard output and
+standard error each select terminal or byte-stream presentation at startup.
+The CLI reads and
 dispatches on one thread. Borrowed input ends once dispatch returns.
 
 | Event and guard | Outcome and successor |
@@ -26,6 +28,8 @@ dispatches on one thread. Borrowed input ends once dispatch returns.
 | `.rollback` in explicit mode | Roll back the transaction and return to autocommit mode. |
 | `.begin` in explicit mode, `.commit` or `.rollback` in autocommit mode | Report an invalid command state and keep the previous mode. |
 | SQL statement | Execute through the owned transaction when explicit, otherwise through `Database::execute`. Print the ordinary row output on success and the engine diagnostic with its SQL byte offset on failure. With an explicit transaction, a failed statement leaves earlier private writes available for a later commit. |
+| Render a dynamic text span on a terminal | Walk its bytes in order. Preserve printable ASCII and well-formed UTF-8 outside C0, DEL and C1 control code points. Render other bytes as `\xHH` before they reach the terminal. The CLI writes its own row and field separators. |
+| Render a dynamic text span to a byte stream | Write the existing bytes and preserve redirected TSV and diagnostic output. |
 | `.consolidate` in autocommit mode | Use `Database::consolidate`; report the result. During an explicit transaction, reject the command and preserve the transaction. |
 | `.help` | Print usage and return to reading in the same mode. |
 | A command completes or reports a recoverable failure | Flush stdout before dispatching another command. The first detected output failure ends dispatch, preserves prior acknowledged commits and closes any active transaction through the ordinary rollback path. Report the output diagnostic and return 1. |
@@ -78,8 +82,17 @@ SQL and the existing EOF, quit, active rollback and closed-pipe outcomes.
 - Finite DOUBLE output uses a locale-independent decimal spelling that parses
   back to the same DOUBLE, including the sign of zero. Convert into bounded
   temporary storage before sending the cell to stdout. A conversion failure
-  ends the session through the checked error path. BIGINT, TEXT, BOOLEAN,
+  ends the session through the checked error path. BIGINT, BOOLEAN,
   NULL and tab/newline separators retain their existing representation.
+  Terminal text admission applies to values from SQL or a database and to
+  dynamic diagnostic messages. This presentation expects a directly attached
+  UTF-8 terminal that interprets decoded control code points. Printable Unicode
+  can still be visually ambiguous. Malformed UTF-8 advances by one byte without
+  retaining partial decoder state. A terminal span of `B` bytes takes `O(B)`
+  work, constant auxiliary space and at most `4B` output bytes. Valid runs
+  are written together. Pipe and file destinations retain their byte-stream
+  output contract. Verify both destinations using printable Unicode, an embedded
+  field separator and a checked diagnostic on a native pseudo-terminal.
 - Flushing adds at most one stream check per dispatched command and one on
   exit. The output path consumes only existing rendered values and bounded
   stream buffering. The CLI provides no delivery acknowledgement beyond the

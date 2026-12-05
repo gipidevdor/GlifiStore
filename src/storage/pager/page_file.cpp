@@ -41,9 +41,13 @@ constexpr std::uint64_t page_file_extent(std::uint32_t page_bytes, std::uint64_t
     return kDataOffset + records * (std::uint64_t{page_bytes} + kRecordHeaderBytes);
 }
 
-/// Transfer the diagnostic text into the pager result.
-Error failure(ErrorCode code, std::string message) {
-    return Error{code, std::move(message)};
+/// Preserve the chosen guard outcome if optional diagnostic text cannot allocate.
+Error failure(ErrorCode code, std::string_view message) noexcept {
+    try {
+        return Error{code, std::string{message}};
+    } catch (const std::bad_alloc&) {
+        return Error{code, {}};
+    }
 }
 
 /// Write a bounded little-endian field one byte at a time.
@@ -264,12 +268,8 @@ struct PageFile::Impl {
     /// Reject access until a poisoned pager is closed and reopened.
     [[nodiscard]] Result<void> available() const {
         if (poisoned) {
-            try {
-                return std::unexpected(
-                    failure(ErrorCode::indeterminate, "page file requires reopen after I/O failure"));
-            } catch (const std::bad_alloc&) {
-                return std::unexpected(Error{ErrorCode::indeterminate, {}});
-            }
+            return std::unexpected(
+                failure(ErrorCode::indeterminate, "page file requires reopen after I/O failure"));
         }
         return {};
     }
@@ -293,9 +293,8 @@ struct PageFile::Impl {
         poisoned = true;
         try {
             if (auto changed = mutation(); !changed) {
-                return std::unexpected(
-                    failure(ErrorCode::indeterminate,
-                            "page I/O outcome requires reopen: " + changed.error().message));
+                return std::unexpected(Error{ErrorCode::indeterminate,
+                                             "page I/O outcome requires reopen: " + changed.error().message});
             }
         } catch (const std::bad_alloc&) {
             return std::unexpected(Error{ErrorCode::indeterminate, {}});
@@ -343,7 +342,7 @@ struct PageFile::Impl {
             load(header, 16, 4) != metadata.page_bytes || load(header, 28, 4) != 0 ||
             !valid_checksum(header, 24)) {
             poisoned = true;
-            return std::unexpected(failure(ErrorCode::corruption, "invalid allocated page header"));
+            return std::unexpected(Error{ErrorCode::corruption, "invalid allocated page header"});
         }
         return static_cast<std::uint32_t>(load(header, 20, 4));
     }
@@ -357,7 +356,7 @@ struct PageFile::Impl {
         }
         if (detail::storage_crc32c(destination) != expected_crc) {
             poisoned = true;
-            return std::unexpected(failure(ErrorCode::corruption, "page payload checksum mismatch"));
+            return std::unexpected(Error{ErrorCode::corruption, "page payload checksum mismatch"});
         }
         return {};
     }
@@ -389,10 +388,10 @@ PageFile::open(const std::filesystem::path& path, std::uint32_t page_bytes, std:
         auto impl = std::make_unique<Impl>();
         auto created = impl->file.open(path);
         if (!created) {
-            return std::unexpected(created.error());
+            return std::unexpected(std::move(created.error()));
         }
         if (auto locked = impl->file.lock(); !locked) {
-            return std::unexpected(locked.error());
+            return std::unexpected(std::move(locked.error()));
         }
         if (*created) {
             impl->metadata.page_bytes = page_bytes;
@@ -402,16 +401,16 @@ PageFile::open(const std::filesystem::path& path, std::uint32_t page_bytes, std:
             const auto bytes = encode(impl->metadata);
             for (std::uint64_t slot = 0; slot != 2; ++slot) {
                 if (auto written = impl->file.write(slot * kMetadataBytes, bytes); !written) {
-                    return std::unexpected(written.error());
+                    return std::unexpected(std::move(written.error()));
                 }
             }
             if (auto synced = impl->file.sync(); !synced) {
-                return std::unexpected(synced.error());
+                return std::unexpected(std::move(synced.error()));
             }
         } else {
             auto size = impl->file.size();
             if (!size) {
-                return std::unexpected(size.error());
+                return std::unexpected(std::move(size.error()));
             }
             if (*size < kDataOffset || *size > page_file_extent(kMaxPageBytes, kMaxPages)) {
                 return std::unexpected(
@@ -420,10 +419,10 @@ PageFile::open(const std::filesystem::path& path, std::uint32_t page_bytes, std:
             std::array<std::byte, kMetadataBytes> first{};
             std::array<std::byte, kMetadataBytes> second{};
             if (auto read = impl->file.read(0, first); !read) {
-                return std::unexpected(read.error());
+                return std::unexpected(std::move(read.error()));
             }
             if (auto read = impl->file.read(kMetadataBytes, second); !read) {
-                return std::unexpected(read.error());
+                return std::unexpected(std::move(read.error()));
             }
             auto left = decode(first);
             auto right = decode(second);
@@ -452,11 +451,11 @@ PageFile::open(const std::filesystem::path& path, std::uint32_t page_bytes, std:
             impl->metadata.initialize_free_groups();
         }
         if (auto synced = vfs::detail::sync_parent(path); !synced) {
-            return std::unexpected(synced.error());
+            return std::unexpected(std::move(synced.error()));
         }
         return std::make_shared<PageFile>(ConstructionToken{}, std::move(impl));
     } catch (const std::bad_alloc&) {
-        return std::unexpected(failure(ErrorCode::limit, "insufficient memory to open page file"));
+        return std::unexpected(Error{ErrorCode::limit, {}});
     }
 }
 
@@ -490,7 +489,7 @@ PageFile::open(const std::filesystem::path& path, std::uint32_t page_bytes, std:
         }
         return id;
     } catch (const std::bad_alloc&) {
-        return std::unexpected(failure(ErrorCode::limit, "insufficient memory to allocate page"));
+        return std::unexpected(Error{ErrorCode::limit, {}});
     }
 }
 
@@ -507,7 +506,7 @@ PageFile::open(const std::filesystem::path& path, std::uint32_t page_bytes, std:
         const auto bytes = encode(impl_->metadata, &next);
         return impl_->mutate([&] { return impl_->publish(next, bytes); });
     } catch (const std::bad_alloc&) {
-        return std::unexpected(failure(ErrorCode::limit, "insufficient memory to update allocation map"));
+        return std::unexpected(Error{ErrorCode::limit, {}});
     }
 }
 

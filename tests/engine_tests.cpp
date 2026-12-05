@@ -149,11 +149,37 @@ void checked_allocation_failures() {
                 take(take(database.query("SELECT id FROM other_items")).rows[0].get<std::int64_t>(0)).get() ==
                     7,
             "retry publishes the edit and preserves the disjoint writer");
+
+    auto stale = take(database.begin_transaction());
+    take(stale.execute("UPDATE allocation_items SET label = 'stale' WHERE id = 2"));
+    take(database.execute("UPDATE allocation_items SET label = 'published' WHERE id = 2"));
+    const auto rejected_conflict = [&] {
+        const test::AllocationFailure exhausted;
+        return stale.commit();
+    }();
+    require(!rejected_conflict && rejected_conflict.error().code == ErrorCode::conflict &&
+                rejected_conflict.error().message.empty(),
+            "terminal conflict survives an exhausted diagnostic allocation");
+    const auto closed = stale.commit();
+    require(!closed && closed.error().code == ErrorCode::closed, "a conflict closes the stale writer");
+    const auto visible = take(database.query(label));
+    require(visible.rows.size() == 1 && take(visible.rows[0].get<std::string>(0)).get() == "published",
+            "a conflict retains the published value");
 }
 
 /// Checks that a single boxed TEXT lvalue can be used without copying its payload up front.
 void borrowed_value_parameter() {
     using namespace glifistore;
+
+    struct ObservedText {
+        std::size_t& conversions;
+
+        operator std::string_view() const {
+            ++conversions;
+            return "seen";
+        }
+    };
+
     constexpr std::size_t maximum_text_bytes = 1024 * 1024;
     auto database = take(Database::open(":memory:", {.max_workers = 1}));
     take(database.execute("CREATE TABLE bound_items (label TEXT)"));
@@ -161,6 +187,7 @@ void borrowed_value_parameter() {
     const Value admitted{std::string(maximum_text_bytes, 'a')};
     Value oversized{std::string(maximum_text_bytes + 1, 'b')};
     constexpr std::string_view erase = "DELETE FROM bound_items WHERE label = ?";
+    constexpr std::string_view erase_pair = "DELETE FROM bound_items WHERE label = ? AND ? = 0";
     constexpr std::string_view syntax = "SELECT FROM bound_items WHERE label = ?";
 
     const auto check = [&](auto& owner) {
@@ -176,6 +203,23 @@ void borrowed_value_parameter() {
         require(!rejected && rejected.error().code == ErrorCode::limit &&
                     rejected.error().message == "text exceeds 1 MiB limit",
                 "execution validates the borrowed cell at the ordinary TEXT limit");
+
+        require(take(owner.execute(erase_pair, admitted, 0)).affected_rows == 0,
+                "the owning adapter admits exact-limit boxed TEXT");
+        std::size_t conversions = 0;
+        const auto rejected_copy = owner.execute(syntax, oversized, ObservedText{conversions});
+        require(!rejected_copy && rejected_copy.error().code == ErrorCode::limit &&
+                    rejected_copy.error().message == "text parameter exceeds 1 MiB" && conversions == 0,
+                "copy extent is checked before the next conversion and SQL parsing");
+        const auto earlier = owner.execute(erase_pair, std::numeric_limits<std::uint64_t>::max(), oversized);
+        require(!earlier && earlier.error().code == ErrorCode::invalid_argument &&
+                    earlier.error().message == "unsigned parameter exceeds BIGINT range",
+                "an earlier binding diagnostic precedes the copy extent check");
+
+        Value movable{std::get<std::string>(oversized)};
+        const auto rejected_move = owner.execute(syntax, std::move(movable), 0);
+        require(!rejected_move && rejected_move.error().code == ErrorCode::syntax,
+                "moving a boxed value retains ordinary SQL validation order");
     };
     check(database);
     auto transaction = take(database.begin_transaction());
@@ -838,6 +882,8 @@ void parameter_contract() {
 void rejected_parameter_contract() {
     using namespace glifistore;
 
+    struct ConversionFailure {};
+
     struct TextConversion {
         std::size_t& calls;
         bool allocation_failure;
@@ -848,7 +894,7 @@ void rejected_parameter_contract() {
             if (allocation_failure) {
                 throw std::bad_alloc{};
             }
-            throw std::runtime_error("test conversion failure");
+            throw ConversionFailure{};
         }
     };
 
@@ -874,6 +920,36 @@ void rejected_parameter_contract() {
     rejects(transaction.execute(insert, 3, TextConversion{conversion_calls, true}, nullptr), ErrorCode::limit,
             "insufficient memory to bind parameters");
     require(conversion_calls == 2, "each admitted user conversion runs once");
+    const auto rejects_without_message = [&](auto& owner, bool allocation_failure, ErrorCode code) {
+        const auto preceding_calls = conversion_calls;
+        const auto result = [&] {
+            const test::AllocationFailure exhausted{
+                1}; // Admit the private vector and exhaust the diagnostic.
+            return owner.execute(insert, 3, TextConversion{conversion_calls, allocation_failure}, nullptr);
+        }();
+        require(!result && result.error().code == code && result.error().message.empty() &&
+                    conversion_calls == preceding_calls + 1,
+                "a binding diagnostic allocation failure preserves the code and does not retry conversion");
+    };
+    rejects_without_message(database, false, ErrorCode::execution);
+    rejects_without_message(database, true, ErrorCode::limit);
+    rejects_without_message(transaction, false, ErrorCode::execution);
+    rejects_without_message(transaction, true, ErrorCode::limit);
+    const auto rejects_admission_without_message = [&](auto& owner) {
+        constexpr char unterminated[] = {'n', 'o'};
+        const auto array = [&] {
+            const test::AllocationFailure exhausted{1};
+            return owner.execute(insert, 4, unterminated, nullptr);
+        }();
+        const auto integer = [&] {
+            const test::AllocationFailure exhausted{1};
+            return owner.execute(insert, std::numeric_limits<std::uint64_t>::max(), nullptr, nullptr);
+        }();
+        rejects(array, ErrorCode::invalid_argument, "");
+        rejects(integer, ErrorCode::invalid_argument, "");
+    };
+    rejects_admission_without_message(database);
+    rejects_admission_without_message(transaction);
     rejects(transaction.execute(insert, 3, nullptr, std::numeric_limits<double>::quiet_NaN()),
             ErrorCode::invalid_argument, "non-finite DOUBLE values are unsupported");
     rejects(transaction.execute(insert, 3, nullptr, std::numeric_limits<double>::infinity()),
@@ -1244,6 +1320,75 @@ void sql_character_like_contract() {
             "a bounded LIKE predicate reads a consolidated value");
 }
 
+/// Check whole-term membership, admission and statement rollback for malformed text.
+void sql_fulltext_contract() {
+    using namespace glifistore;
+    auto database = take(Database::open(":memory:"));
+    take(
+        database.execute("CREATE TABLE documents (id BIGINT PRIMARY KEY, fulltext_match TEXT, mark BIGINT)"));
+    take(database.execute("INSERT INTO documents VALUES (1, 'PANE fresco, caffè', 0), "
+                          "(2, 'caffè panettone', 0), (3, NULL, 0), (4, 'caffè—pane', 0)"));
+    const auto verify_matches = [&] {
+        const auto result = take(
+            database.query("SELECT id, FULLTEXT_MATCH(fulltext_match, ?) AS hit FROM documents ORDER BY id",
+                           std::array<Value, 1>{std::string("caffè paNe pane")}));
+        require(result.rows.size() == 4 && result.rows[0].values[1] == Value{true} &&
+                    result.rows[1].values[1] == Value{false} && result.rows[2].values[1] == Value{} &&
+                    result.rows[3].values[1] == Value{true},
+                "unordered whole terms retain boundaries, accents, punctuation and SQL NULL");
+        const auto count = take(database.query(
+            "SELECT COUNT(*) FROM documents WHERE NOT FULLTEXT_MATCH(fulltext_match, 'caffè PANE')"));
+        require(count.rows.front().values.front() == Value{std::int64_t{1}},
+                "full-text filtering handles negation and excludes unknown");
+    };
+    verify_matches();
+    success(database.consolidate());
+    verify_matches();
+    constexpr auto sql = "SELECT FULLTEXT_MATCH(?, ?) FROM documents WHERE id=1";
+    const auto matches = [&](const Value& document, const Value& query) {
+        return database.query(sql, std::array{document, query});
+    };
+    const auto check = [&](const Value& document, const Value& query, const Value& expected) {
+        require(take(matches(document, query)).rows.front().values.front() == expected,
+                "full-text term membership result");
+    };
+    std::string query;
+    for (std::size_t term = 32; term != 0; --term) {
+        query += " " + std::to_string(term);
+    }
+    check(query, query + " 1", true);
+    const auto cap = matches(query, query + " 0");
+    require(!cap && cap.error().code == ErrorCode::limit, "full-text distinct term cap");
+    check(std::string(1024, 'a'), std::string(1024, 'A'), true);
+    check(std::string{'a', '\0', 'b'}, std::string("b a"), true);
+    check(std::string("caffè"), std::string("caffe"), false);
+    check(std::string("CAFÈ"), std::string("cafè"), false);
+    check(std::string{}, std::string("term"), false);
+    check(std::string("term"), std::string("!%_"), false);
+    const std::string invalid{"abc \xff", 5};
+    check(Value{}, std::string(1025, 'x'), Value{});
+    check(invalid, Value{}, Value{});
+    const auto size = matches(invalid, std::string(1025, 'x'));
+    const auto trailing = matches(invalid, std::string("abc"));
+    const auto empty_query = matches(invalid, std::string{});
+    const auto bad_query = matches(std::string{}, invalid);
+    require(!size && size.error().code == ErrorCode::limit && !trailing && !bad_query && !empty_query &&
+                trailing.error().message == "FULLTEXT_MATCH requires valid UTF-8" &&
+                bad_query.error().message == trailing.error().message &&
+                empty_query.error().message == trailing.error().message,
+            "query admission precedes full subject validation, including a decided result");
+    const auto bad_type = database.query("SELECT FULLTEXT_MATCH(NULL, id) FROM documents WHERE id=0");
+    require(!bad_type && bad_type.error().message == "FULLTEXT_MATCH requires TEXT operands",
+            "type admission precedes an empty result");
+    take(database.execute("INSERT INTO documents VALUES (5, ?, 0)", invalid));
+    const auto rejected =
+        database.execute("UPDATE documents SET mark=1 WHERE FULLTEXT_MATCH(fulltext_match, 'pane')");
+    const auto marks = take(database.query("SELECT SUM(mark) FROM documents"));
+    require(!rejected && rejected.error().code == ErrorCode::invalid_argument &&
+                marks.rows.front().values.front() == Value{std::int64_t{0}},
+            "a rejected full-text mutation discards its candidate updates");
+}
+
 /// Check whole-string syntax, cached evaluation and atomic rejection of SIMILAR TO.
 void sql_similar_contract() {
     using namespace glifistore;
@@ -1544,6 +1689,184 @@ void select_relation_scope(const Scratch& scratch) {
     auto reopened = take(Database::open(path));
     require(take(reopened.query("SELECT rela.id FROM scoped rela ORDER BY rela.id")).rows.size() == 4,
             "reopened source scope uses the original catalog name");
+}
+
+/// Check ranking against explicit partition, peer, grouping and encounter-order oracles.
+void select_ranking_functions() {
+    using namespace glifistore;
+    auto database = take(Database::open(":memory:"));
+    take(database.execute("CREATE TABLE scores(id BIGINT, bucket TEXT, score BIGINT)"));
+    take(database.execute("INSERT INTO scores VALUES (1,'a',7),(2,NULL,3),(3,'a',NULL),"
+                          "(4,'a',7),(5,NULL,5),(6,'a',2)"));
+    const auto verify = [&] {
+        const auto result = take(database.query(
+            "SELECT id,ROW_NUMBER() OVER (PARTITION BY s.bucket ORDER BY score DESC NULLS FIRST),"
+            "RANK() OVER (PARTITION BY bucket ORDER BY score DESC NULLS FIRST),"
+            "DENSE_RANK() OVER (PARTITION BY bucket ORDER BY score DESC NULLS FIRST),"
+            "ROW_NUMBER() OVER (ORDER BY score ASC NULLS LAST,id DESC) FROM scores s"));
+        constexpr std::array<std::array<std::int64_t, 5>, 6> expected{{{1, 2, 2, 2, 5},
+                                                                       {2, 2, 2, 2, 2},
+                                                                       {3, 1, 1, 1, 6},
+                                                                       {4, 3, 2, 2, 4},
+                                                                       {5, 1, 1, 1, 3},
+                                                                       {6, 4, 4, 3, 1}}};
+        require(result.rows.size() == expected.size(), "ranking preserves every input row");
+        for (std::size_t row = 0; row < expected.size(); ++row) {
+            require(result.rows[row].values.size() == expected[row].size(), "ranking width");
+            for (std::size_t column = 0; column < expected[row].size(); ++column) {
+                require(std::get<std::int64_t>(result.rows[row].values[column]) == expected[row][column],
+                        "ranking honors NULL placement, peer ties, gaps, resets and independent windows");
+            }
+        }
+    };
+    verify();
+    success(database.consolidate());
+    verify();
+    const auto grouped =
+        take(database.query("SELECT bucket,COUNT(*),ROW_NUMBER() OVER(ORDER BY bucket NULLS FIRST)+5 AS n "
+                            "FROM scores WHERE id<>4 GROUP BY bucket HAVING COUNT(*)>=2 ORDER BY n"));
+    require(grouped.rows.size() == 2 &&
+                grouped.rows[0].values == std::vector<Value>{Value{}, std::int64_t{2}, std::int64_t{6}} &&
+                grouped.rows[1].values ==
+                    std::vector<Value>{std::string{"a"}, std::int64_t{3}, std::int64_t{7}},
+            "window expressions read surviving groups and retain their members for aggregate projection");
+    const auto distinct = take(database.query(
+        "SELECT DISTINCT RANK() OVER(PARTITION BY bucket ORDER BY score DESC NULLS FIRST) AS r "
+        "FROM scores WHERE id<>2 ORDER BY r OFFSET 1 ROW FETCH FIRST 2 ROWS ONLY"));
+    require(distinct.rows.size() == 2 && std::get<std::int64_t>(distinct.rows[0].values[0]) == 2 &&
+                std::get<std::int64_t>(distinct.rows[1].values[0]) == 4,
+            "rank sees qualifying rows before DISTINCT and post-window slicing");
+    const auto offset = take(database.query(
+        "SELECT ROW_NUMBER() OVER() FROM scores WHERE id>2 OFFSET 2 ROWS FETCH FIRST ROW ONLY"));
+    require(offset.rows.size() == 1 && std::get<std::int64_t>(offset.rows.front().values[0]) == 3,
+            "unordered row number uses filtered encounter order before OFFSET");
+    const auto empty = take(database.query("SELECT ROW_NUMBER() OVER() FROM scores WHERE FALSE"));
+    require(empty.rows.empty(), "empty window has no rows");
+    for (const auto* invalid :
+         {"SELECT RANK() OVER() FROM scores", "SELECT DENSE_RANK() OVER(PARTITION BY bucket) FROM scores",
+          "SELECT RANK() OVER(ORDER BY missing) FROM scores FETCH FIRST 0 ROWS ONLY",
+          "SELECT ROW_NUMBER() OVER(ORDER BY other.id) FROM scores",
+          "SELECT id FROM scores WHERE ROW_NUMBER() OVER()=1",
+          "SELECT COUNT(ROW_NUMBER() OVER()) FROM scores",
+          "SELECT bucket FROM scores GROUP BY bucket HAVING RANK() OVER(ORDER BY bucket)>0",
+          "SELECT ROW_NUMBER() OVER(ORDER BY score) FROM scores GROUP BY bucket"}) {
+        const auto rejected = database.query(invalid);
+        require(!rejected && rejected.error().code == ErrorCode::invalid_argument,
+                "invalid window scope or shape rejected during binding");
+    }
+    const auto mutation = database.execute("UPDATE scores SET score=ROW_NUMBER() OVER()");
+    require(!mutation && mutation.error().code == ErrorCode::invalid_argument,
+            "window in an UPDATE cannot mutate rows");
+    take(database.execute("CREATE TABLE peers(k BIGINT)"));
+    std::string fixture = "INSERT INTO peers VALUES (1)";
+    for (std::size_t row = 1; row < 1024; ++row) {
+        fixture += ",(1)";
+    }
+    take(database.execute(fixture));
+    std::string expensive = "SELECT RANK() OVER(ORDER BY k";
+    for (std::size_t key = 1; key < 10000; ++key) {
+        expensive += ",k";
+    }
+    expensive += ") FROM peers";
+    const auto exhausted = database.query(expensive);
+    require(!exhausted && exhausted.error().code == ErrorCode::limit,
+            "window accounts for every key examined in an all-peers sort");
+    require(take(database.query("SELECT COUNT(*) FROM peers")).rows.front().values ==
+                std::vector<Value>{std::int64_t{1024}},
+            "window work rejection retains catalog rows");
+}
+
+/// Exercise nested result cardinality, name scope, lazy demand, exact comparisons and reuse.
+void select_subquery_contract() {
+    using namespace glifistore;
+    auto db = take(Database::open(":memory:"));
+    take(db.execute("CREATE TABLE outer_rows (v BIGINT)"));
+    take(db.execute("INSERT INTO outer_rows VALUES (1)"));
+    take(db.execute("CREATE TABLE members (k BIGINT, tag TEXT)"));
+    take(db.execute("INSERT INTO members VALUES (NULL,'x'), (7,'x'), (7,'x'), (9007199254740993,'x')"));
+    const auto one = [&](std::string_view sql, const std::vector<Value>& expected) {
+        const auto result = take(db.query(sql));
+        require(result.rows.size() == 1 && result.rows.front().values == expected, sql);
+    };
+    one("SELECT 7 IN (SELECT k FROM members), 8 NOT IN (SELECT k FROM members), "
+        "NULL IN (SELECT k FROM members WHERE FALSE), NULL NOT IN (SELECT k FROM members WHERE FALSE), "
+        "9007199254740992.0 IN (SELECT k FROM members WHERE k IS NOT NULL) FROM outer_rows",
+        {true, std::monostate{}, false, true, false});
+    one("SELECT (SELECT k FROM members WHERE FALSE), "
+        "(SELECT DISTINCT k FROM members WHERE k = 7), "
+        "(SELECT k FROM members ORDER BY k DESC FETCH FIRST ROW ONLY), "
+        "CASE WHEN TRUE THEN v ELSE (SELECT 1 / 0 FROM members) END FROM outer_rows",
+        {std::monostate{}, std::int64_t{7}, std::int64_t{9007199254740993}, std::int64_t{1}});
+    one("SELECT EXISTS (SELECT 1 / 0, tag FROM members), "
+        "EXISTS (SELECT COUNT(*) FROM members WHERE FALSE), "
+        "EXISTS (SELECT k FROM members GROUP BY k HAVING COUNT(*) > 2), "
+        "EXISTS (SELECT DISTINCT tag FROM members OFFSET 1 ROW), "
+        "EXISTS (SELECT DISTINCT k FROM members OFFSET 2 ROWS), "
+        "EXISTS (SELECT k FROM members FETCH FIRST 0 ROWS ONLY), "
+        "EXISTS (SELECT 1 / 0 AS bad FROM members ORDER BY bad OFFSET 1 ROW) FROM outer_rows",
+        {true, true, false, false, true, false, true});
+    for (const auto* sql :
+         {"SELECT (SELECT k, tag FROM members WHERE FALSE) FROM outer_rows",
+          "SELECT 2 IN (SELECT tag FROM members WHERE FALSE) FROM outer_rows",
+          "SELECT EXISTS (SELECT o.v FROM members) FROM outer_rows o",
+          "SELECT CASE WHEN TRUE THEN 1 ELSE (SELECT missing FROM members) END FROM outer_rows"}) {
+        const auto result = db.query(sql);
+        require(!result && result.error().code == ErrorCode::invalid_argument, sql);
+    }
+    const auto multiple = db.query("SELECT (SELECT k FROM members WHERE k=7) FROM outer_rows");
+    require(!multiple && multiple.error().code == ErrorCode::execution,
+            "scalar cardinality retains duplicates");
+    const std::array<Value, 3> parameters{std::int64_t{11}, std::int64_t{7}, std::int64_t{1}};
+    const auto parameterized = take(db.query("SELECT ? + (SELECT (SELECT MAX(k) FROM members WHERE k = ?) "
+                                             "FROM outer_rows) FROM outer_rows WHERE v=?",
+                                             parameters));
+    require(parameterized.rows.front().values.front() == Value{std::int64_t{18}},
+            "nested query markers follow global source order");
+    const auto empty_type = db.query("SELECT (SELECT tag FROM members WHERE FALSE) + 1 FROM outer_rows");
+    require(!empty_type, "an empty scalar result retains its TEXT binding domain");
+    auto observed = take(db.begin_transaction());
+    take(observed.query("SELECT CASE WHEN TRUE THEN 1 ELSE (SELECT k FROM members) END FROM outer_rows"));
+    take(db.execute("INSERT INTO members VALUES (2,'new')"));
+    take(observed.execute("INSERT INTO outer_rows VALUES (2)"));
+    const auto stale = observed.commit();
+    require(!stale && stale.error().code == ErrorCode::conflict, "skipped inner source is a read dependency");
+}
+
+/// Check independently admissible membership results against the cumulative row and byte caps.
+void select_subquery_retention_limits() {
+    using namespace glifistore;
+    auto db = take(Database::open(":memory:", DatabaseOptions{.max_workers = 1}));
+    take(db.execute("CREATE TABLE dim (n BIGINT)"));
+    auto writer = take(db.begin_transaction());
+    std::string insert = "INSERT INTO dim VALUES (1)";
+    for (std::size_t row = 1; row < 224; ++row) {
+        insert += ",(1)";
+    }
+    take(writer.execute(insert));
+    const auto check_membership = [&](const std::string& predicate, std::span<const Value> parameters,
+                                      const Value& expected, std::string_view diagnostic) {
+        constexpr auto from = " FROM dim FETCH FIRST ROW ONLY";
+        const auto single =
+            take(writer.query("SELECT " + predicate + from, parameters.first(parameters.size() / 2)));
+        require(single.rows.size() == 1 && single.rows.front().values == std::vector<Value>{expected},
+                "one member relation fits the statement allowance");
+        const auto rejected = writer.query("SELECT " + predicate + ", " + predicate + from, parameters);
+        require(!rejected && rejected.error().code == ErrorCode::limit &&
+                    rejected.error().message == diagnostic,
+                diagnostic);
+        require(take(writer.query("SELECT COUNT(*) FROM dim")).rows.front().values ==
+                        std::vector<Value>{std::int64_t{224}} &&
+                    take(db.query("SELECT COUNT(*) FROM dim")).rows.front().values ==
+                        std::vector<Value>{std::int64_t{0}},
+                "subquery retention rejection preserves both private and published state");
+    };
+    // Each product contributes 50,176 NULL cells, without building any non-NULL index keys.
+    check_membership("1 IN (SELECT NULL FROM dim a CROSS JOIN dim b)", {}, Value{},
+                     "retained subquery rows exceed statement limit");
+    // Each query owns 32 MiB of TEXT plus the logical cell headers from a single bound marker.
+    const std::array<Value, 2> text{std::string(1024 * 1024, 'v'), std::string(1024 * 1024, 'v')};
+    check_membership("'x' IN (SELECT ? FROM dim FETCH FIRST 32 ROWS ONLY)", text, false,
+                     "retained subquery values exceed statement byte limit");
 }
 
 /// Checks that unfiltered OFFSET preserves the first retained projection failure.
@@ -3487,6 +3810,15 @@ void scalar_in_work_budget() {
     const auto admitted = take(db.query(query + ")"));
     require(admitted.rows.front().values == std::vector<Value>{static_cast<std::int64_t>(row_count)},
             "one hundred charged TEXT comparisons per reached row stay within work allowance");
+    const auto nested_count = "(" + query + "))";
+    const auto reused = take(db.query("SELECT " + nested_count + " FROM in_work FETCH FIRST 2 ROWS ONLY"));
+    require(reused.rows.size() == 2 && reused.rows.front().values == admitted.rows.front().values &&
+                reused.rows.back().values == admitted.rows.front().values,
+            "repeated demands reuse the completed subquery within the shared allowance");
+    const auto nested_limit =
+        db.query("SELECT " + nested_count + ", " + nested_count + " FROM in_work FETCH FIRST ROW ONLY");
+    require(!nested_limit && nested_limit.error().code == ErrorCode::limit,
+            "independent subquery occurrences charge a single statement allowance");
     const auto capped = db.query(query + ",a,a)");
     require(!capped && capped.error().code == ErrorCode::limit,
             "IN retains TEXT work charges for each comparison after finding a match");
@@ -4645,6 +4977,50 @@ void typed_query_and_rollback(const Scratch& scratch) {
     verify_identity(reopened);
 }
 
+/// Check exact intermediate admission and observable state after joined-source rejection.
+void select_join_limits() {
+    using namespace glifistore;
+    auto database = take(Database::open(":memory:"));
+    take(database.execute("CREATE TABLE join_input (k BIGINT PRIMARY KEY)"));
+    std::string insert = "INSERT INTO join_input VALUES (0)";
+    for (std::size_t row = 1; row < 317; ++row) {
+        insert += ",(" + std::to_string(row) + ")";
+    }
+    take(database.execute(insert));
+    auto transaction = take(database.begin_transaction());
+    const auto product = transaction.query("SELECT COUNT(*) FROM join_input a CROSS JOIN join_input b");
+    require(!product && product.error().code == ErrorCode::limit &&
+                product.error().message == "JOIN intermediate exceeds row or cell limit",
+            "reject exact Cartesian cardinality above the row cap");
+    const auto natural_product = transaction.query(
+        "SELECT COUNT(*) FROM join_input NATURAL JOIN (SELECT k AS other_key FROM join_input) AS separated");
+    require(!natural_product && natural_product.error().code == ErrorCode::limit &&
+                natural_product.error().message == "JOIN intermediate exceeds row or cell limit",
+            "a NATURAL join with disjoint column names must preflight its product");
+    const auto same =
+        take(transaction.query("SELECT COUNT(*) FROM join_input a JOIN join_input b ON a.k=b.k"));
+    require(same.rows.size() == 1 && take(same.rows[0].get<std::int64_t>(0)).get() == 317,
+            "selective equality accepts a candidate product above the materialized row cap");
+    take(transaction.execute("CREATE TABLE join_blob (content TEXT)"));
+    const std::array<Value, 1> payload{std::string(1024 * 1024, 'x')};
+    take(transaction.execute("INSERT INTO join_blob VALUES (?)", payload));
+    const auto bytes = transaction.query("SELECT COUNT(*) FROM join_blob CROSS JOIN join_input");
+    require(!bytes && bytes.error().code == ErrorCode::limit &&
+                bytes.error().message == "JOIN intermediate exceeds 64 MiB limit",
+            "repeated TEXT observes the joined payload cap");
+    const auto clean = take(transaction.query("SELECT k FROM join_input WHERE k=316"));
+    require(clean.rows.size() == 1 && take(clean.rows[0].get<std::int64_t>(0)).get() == 316,
+            "join rejection preserves the live transaction");
+    std::string sources = "SELECT a0.k FROM join_input a0";
+    for (std::size_t source = 1; source <= 16; ++source) {
+        sources += " CROSS JOIN join_input a" + std::to_string(source);
+    }
+    const auto excess = transaction.query(sources);
+    require(!excess && excess.error().code == ErrorCode::limit &&
+                excess.error().message == "JOIN exceeds 16 sources",
+            "reject excess source before binding or materializing");
+}
+
 } // namespace
 
 /// Runs the public SQL execution, transaction and result-ownership cases.
@@ -4671,11 +5047,16 @@ int main() {
         sql_case_contract();
         sql_borrowed_case_contract();
         sql_character_like_contract();
+        sql_fulltext_contract();
         sql_similar_contract();
         sql_constant_escape_scan_contract();
         select_distinct_quantifier();
         select_relation_scope(scratch);
+        select_join_limits();
+        select_ranking_functions();
         select_result_windows();
+        select_subquery_contract();
+        select_subquery_retention_limits();
         select_ordering(scratch);
         compact_bigint_order_windows();
         ordered_bigint_range_reads(scratch);

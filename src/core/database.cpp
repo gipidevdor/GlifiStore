@@ -39,12 +39,12 @@
 namespace glifistore {
 namespace {
 
-/// Keeps the reopen outcome when its diagnostic cannot be allocated.
-[[nodiscard]] Error reopen_required(std::string_view message) noexcept {
+/// Keeps the selected outcome when its diagnostic cannot be allocated.
+[[nodiscard]] Error error_with_optional_text(ErrorCode code, std::string_view message) noexcept {
     try {
-        return {ErrorCode::indeterminate, std::string(message)};
+        return {code, std::string(message)};
     } catch (const std::bad_alloc&) {
-        return {ErrorCode::indeterminate, {}};
+        return {code, {}};
     }
 }
 
@@ -54,14 +54,16 @@ namespace {
         return std::unexpected(Error{ErrorCode::closed, "database was moved"});
     }
     if (state->poisoned.load(std::memory_order_acquire)) {
-        return std::unexpected(reopen_required("database requires close and reopen"));
+        return std::unexpected(
+            error_with_optional_text(ErrorCode::indeterminate, "database requires close and reopen"));
     }
     auto snapshot = state->current.snapshot();
     if (!snapshot) {
         return snapshot;
     }
     if (state->poisoned.load(std::memory_order_acquire)) {
-        return std::unexpected(reopen_required("database requires close and reopen"));
+        return std::unexpected(
+            error_with_optional_text(ErrorCode::indeterminate, "database requires close and reopen"));
     }
     return snapshot;
 }
@@ -85,6 +87,39 @@ void terminate(detail::TransactionState& transaction) {
         return std::unexpected(Error{ErrorCode::limit, "transaction table observation limit exceeded"});
     }
     transaction.observed_tables.insert(table);
+    return {};
+}
+
+[[nodiscard]] Result<void> observe_select(detail::TransactionState& transaction, const sql::Select& select);
+
+/// Visits the underlying catalog names in FROM order, descending into derived query blocks.
+[[nodiscard]] Result<void> observe_source(detail::TransactionState& transaction,
+                                          const sql::TableReference& source) {
+    switch (source.kind) {
+    case sql::TableReference::Kind::named:
+        return observe(transaction, source.table);
+    case sql::TableReference::Kind::derived:
+        return observe_select(transaction, *source.query);
+    case sql::TableReference::Kind::joined:
+        if (auto left = observe_source(transaction, *source.left); !left) {
+            return left;
+        }
+        return observe_source(transaction, *source.right);
+    }
+    return std::unexpected(Error{ErrorCode::execution, "invalid table reference"});
+}
+
+/// Records sources in the pinned query tree before binding can observe catalog state.
+[[nodiscard]] Result<void> observe_select(detail::TransactionState& transaction, const sql::Select& select) {
+    auto from = select.from ? observe_source(transaction, *select.from) : observe(transaction, select.table);
+    if (!from) {
+        return from;
+    }
+    for (const auto& nested : select.subqueries) {
+        if (auto result = observe_select(transaction, *nested); !result) {
+            return result;
+        }
+    }
     return {};
 }
 
@@ -230,20 +265,23 @@ constexpr std::size_t kMaximumPointEdits = 16;
     auto& database = *owner;
     if (!transaction.working) {
         if (database.poisoned.load(std::memory_order_acquire)) {
-            return std::unexpected(reopen_required("database requires close and reopen after I/O failure"));
+            return std::unexpected(error_with_optional_text(
+                ErrorCode::indeterminate, "database requires close and reopen after I/O failure"));
         }
         terminate(transaction);
         return {};
     }
     const std::lock_guard lock(database.commit_mutex);
     if (database.poisoned.load(std::memory_order_acquire)) {
-        return std::unexpected(reopen_required("database requires close and reopen after I/O failure"));
+        return std::unexpected(error_with_optional_text(
+            ErrorCode::indeterminate, "database requires close and reopen after I/O failure"));
     }
     const auto& current = database.current.current_for_writer();
     const bool unchanged = current == transaction.snapshot;
     if (!unchanged && !dependencies_match(transaction, *current)) {
         terminate(transaction);
-        return std::unexpected(Error{ErrorCode::conflict, "observed table changed; transaction rolled back"});
+        return std::unexpected(
+            error_with_optional_text(ErrorCode::conflict, "observed table changed; transaction rolled back"));
     }
     if (current->generation == std::numeric_limits<std::uint64_t>::max()) {
         return std::unexpected(Error{ErrorCode::limit, "generation exhausted"});
@@ -669,7 +707,8 @@ struct StatementCache {
                                                           std::string_view input, bool read_only,
                                                           std::optional<sql::Statement>& local_owner) {
     if (database.poisoned.load(std::memory_order_acquire)) {
-        return std::unexpected(reopen_required("database requires close and reopen"));
+        return std::unexpected(
+            error_with_optional_text(ErrorCode::indeterminate, "database requires close and reopen"));
     }
     constexpr std::size_t kMaxRetainedSqlBytes = 1024;
     StatementCache* cache = nullptr;
@@ -734,13 +773,16 @@ struct StatementCache {
         return std::unexpected(std::move(statement.error()));
     }
     const auto& parsed = statement->get();
+    const auto& visible = transaction->working ? *transaction->working->catalog : *transaction->snapshot;
+    if (const auto* select = std::get_if<sql::Select>(&parsed)) {
+        if (auto observed = observe_select(*transaction, *select); !observed) {
+            return std::unexpected(std::move(observed.error()));
+        }
+        return read_catalog(*transaction->database, visible, *select, parameters, !transaction->working);
+    }
     const auto& table = std::visit([](const auto& ast) -> const std::string& { return ast.table; }, parsed);
     if (auto observed = observe(*transaction, table); !observed) {
         return std::unexpected(std::move(observed.error()));
-    }
-    const auto& visible = transaction->working ? *transaction->working->catalog : *transaction->snapshot;
-    if (const auto* select = std::get_if<sql::Select>(&parsed)) {
-        return read_catalog(*transaction->database, visible, *select, parameters, !transaction->working);
     }
     if (const auto* insert = std::get_if<sql::Insert>(&parsed)) {
         auto appended = stage_append(*transaction, visible, *insert, parameters);

@@ -44,6 +44,17 @@ case and normalization rules. Only the caller owns stage cleanup.
   replace or remove the installed destination links. Cleanup must be limited
   to the caller's staged main and WAL names.
 
+### Allocation failure reporting [I]
+
+Before the installation guard is set, a standard allocation failure returns
+`limit` and an exception from filesystem inspection returns `io`. After
+installation, either returns `indeterminate` and leaves the installed inode
+linked. If formatting an exception diagnostic runs out of memory, retain the
+selected error code and return an empty message. The error return requires no
+additional allocation, file operation, or cleanup beyond closing the publisher's
+native handles. Native witnesses must check the returned code and the retained
+or absent destination against the installation guard.
+
 ## Traceability and witnesses
 
 This component refines `GFS-FINAL-PAGED-HTAP-001`. The implementation is in

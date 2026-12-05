@@ -6,9 +6,12 @@
 #include "core/bounded_borrowed_keys.hpp"
 #include "core/memory_primary_key.hpp"
 #include "core/state.hpp"
+#include "execution/fulltext_word.hpp"
+#include "execution/json_predicate.hpp"
 #include "execution/memory_point_update.hpp"
 #include "execution/named_zone.hpp"
 #include "execution/ordered_sort_work.hpp"
+#include "execution/packed_bigint_match.hpp"
 #include "execution/temporal_arithmetic.hpp"
 #include "glifistore/core/codec.hpp"
 #include "types/temporal_precision.hpp"
@@ -31,6 +34,7 @@
 #include <new>
 #include <numeric>
 #include <optional>
+#include <ranges>
 #include <set>
 #include <span>
 #include <string>
@@ -390,9 +394,73 @@ Decimal add_or_subtract_decimal(const Decimal& left, const Decimal& right, bool 
     return checked_result(Decimal::from_parts(subtract ? first - second : first + second, scale));
 }
 
+struct SubqueryDescription {
+    bool describe = false;
+    bool exists = false;
+    bool scalar = false;
+    Type first_type = Type::null;
+    std::size_t width = 0;
+    std::vector<Type>* column_types = nullptr;
+};
+
+struct SubqueryEntry {
+    SubqueryDescription description;
+    std::optional<std::vector<Row>> rows;
+    bool has_null = false;
+};
+
+struct SubqueryScope {
+    const CatalogState& catalog;
+    std::span<const Value> parameters;
+    std::size_t& parameter_count;
+    std::size_t& work;
+    std::map<const sql::Select*, SubqueryEntry> entries{};
+    std::size_t retained_rows = 0;
+    std::size_t retained_bytes = 0;
+    std::size_t projection_label_bytes = kMaxSnapshotBytes;
+};
+
+const SubqueryDescription& describe_subquery(const sql::Expression& node, SubqueryScope& scope);
+const SubqueryEntry& demand_subquery(const sql::Expression& node, SubqueryScope& scope);
+
+struct WindowKey {
+    std::size_t column;
+    bool partition;
+    bool descending;
+    bool nulls_first;
+
+    auto operator<=>(const WindowKey&) const = default;
+};
+
+enum class RankingFunction : std::size_t { row_number, rank, dense_rank };
+
+struct RankingPlan {
+    using Slots = std::array<std::optional<std::size_t>, 3>;
+    std::map<std::vector<WindowKey>, Slots> specifications;
+    std::map<const sql::Expression*, std::size_t> slots;
+    std::vector<std::vector<std::int64_t>> values;
+};
+
+struct RelationPlan;
+struct CorrelationRow;
+
+/// A checked capture borrows its supplying plan until the prepared statement is destroyed.
+struct CorrelationColumn {
+    const RelationPlan* owner;
+    std::size_t column;
+    Type type;
+};
+
 struct ExpressionBindings {
     std::map<std::string_view, NamedZone, std::less<>> zones;
+    std::map<const sql::Expression*, JsonPath> json_paths;
     std::string_view relation_name;
+    RankingPlan* ranking = nullptr;
+    bool bind_ranking = false;
+    SubqueryScope* subqueries = nullptr;
+    std::span<const Type> source_types{};
+    std::span<const CorrelationColumn> correlations{};
+    const CorrelationRow* correlation_rows = nullptr;
 
     /// Resolve each distinct named zone once within the statement limit.
     void bind_zone(std::string_view name) {
@@ -436,6 +504,56 @@ std::size_t bind_column(const Table& table, const sql::Expression& reference, st
         validate_qualifier(*reference.qualifier, relation);
     }
     return find_column(table, reference.name);
+}
+
+/// A derived NULL expression has a binding type even when no stored SQL type names it.
+Type source_column_type(const Table& table, std::size_t ordinal, std::span<const Type> source_types) {
+    return source_types.empty() ? column_type(table.columns[ordinal].type) : source_types[ordinal];
+}
+
+/// Resolve window keys against the source and intern equal function/specification pairs.
+void bind_ranking_window(const sql::Expression& node, const Table& table, ExpressionBindings& bindings) {
+    if (!node.window_order || node.window_order->size() > node.children.size()) {
+        fail("invalid window ordering specification");
+    }
+    const auto function = [&] {
+        if (node.name == "row_number") {
+            return RankingFunction::row_number;
+        }
+        if (node.window_order->empty()) {
+            fail("ranking function requires window ORDER BY");
+        }
+        if (node.name == "rank") {
+            return RankingFunction::rank;
+        }
+        if (node.name == "dense_rank") {
+            return RankingFunction::dense_rank;
+        }
+        fail("unsupported ranking function", ErrorCode::unsupported);
+    }();
+    if (node.children.size() > kMaxColumns) {
+        fail("window key count exceeds limit", ErrorCode::limit);
+    }
+    const auto partitions = node.children.size() - node.window_order->size();
+    std::vector<WindowKey> keys;
+    keys.reserve(node.children.size());
+    for (std::size_t index = 0; index < node.children.size(); ++index) {
+        const auto& key = node.children[index];
+        if (!key || key->kind != sql::Expression::Kind::column) {
+            fail("window key must be a source column");
+        }
+        const auto column = bind_column(table, *key, bindings.relation_name);
+        const auto order =
+            index < partitions ? sql::WindowOrdering{} : (*node.window_order)[index - partitions];
+        keys.push_back({column, index < partitions, order.descending, order.nulls_first});
+    }
+    auto& plan = *bindings.ranking;
+    auto& slot = plan.specifications[std::move(keys)][static_cast<std::size_t>(function)];
+    if (!slot) {
+        slot = plan.values.size();
+        plan.values.emplace_back();
+    }
+    plan.slots.emplace(&node, *slot);
 }
 
 /// Borrow the mutable table from the transaction-private catalog.
@@ -567,6 +685,10 @@ bool row_constructor(const sql::Expr& expression) noexcept {
     return expression && expression->kind == sql::Expression::Kind::row_value;
 }
 
+constexpr bool quantified_array(sql::Expression::Kind kind) noexcept {
+    return kind == sql::Expression::Kind::array_all || kind == sql::Expression::Kind::array_any;
+}
+
 enum class RowComparisonMode { equality, ordering, null_safe };
 
 /// Classify the row comparison's treatment of NULL and decisive fields.
@@ -604,7 +726,7 @@ Type bind_row_predicate(const sql::Expression& node, const Bind& bind) {
         }
         return Type::boolean;
     }
-    if (!(node.kind == Kind::in_list && node.children.size() >= 2) &&
+    if (!quantified_array(node.kind) && !(node.kind == Kind::in_list && node.children.size() >= 2) &&
         !(node.kind == Kind::between && node.children.size() == 3) &&
         !(node.kind == Kind::binary && node.children.size() == 2 && row_comparison_mode(node.name))) {
         fail("unsupported row predicate");
@@ -640,10 +762,33 @@ Type bind_expression(const sql::Expr& expression, const Table* table, std::span<
     }
     const auto& node = *expression;
     using Kind = sql::Expression::Kind;
+    if (node.kind == Kind::subquery) {
+        if (!bindings.subqueries || !node.subquery) {
+            fail("subquery requires an enclosing SELECT", ErrorCode::unsupported);
+        }
+        std::optional<Type> search_type;
+        if (!node.children.empty()) {
+            search_type = bind_expression(node.children.front(), table, parameters, parameter_count, bindings,
+                                          aggregates, inside_aggregate, depth + 1);
+        }
+        const auto& description = describe_subquery(node, *bindings.subqueries);
+        if (search_type) {
+            bind_comparison_operands(*search_type, description.first_type);
+        }
+        return description.scalar ? description.first_type : Type::boolean;
+    }
+    if (node.kind == Kind::ranking_window) {
+        if (!table || !bindings.bind_ranking || inside_aggregate) {
+            fail("window function requires a SELECT projection outside aggregate arguments");
+        }
+        bind_ranking_window(node, *table, bindings);
+        return Type::integer;
+    }
     if (node.kind == Kind::row_value) {
         fail("row constructor is valid only as a row predicate operand");
     }
-    if ((node.kind == Kind::binary || node.kind == Kind::between || node.kind == Kind::in_list) &&
+    if ((node.kind == Kind::binary || node.kind == Kind::between || node.kind == Kind::in_list ||
+         quantified_array(node.kind)) &&
         !node.children.empty() && row_constructor(node.children.front())) {
         return bind_row_predicate(node, [&](const sql::Expr& field) {
             return bind_expression(field, table, parameters, parameter_count, bindings, aggregates,
@@ -658,7 +803,11 @@ Type bind_expression(const sql::Expr& expression, const Table* table, std::span<
         if (!table) {
             fail("column references are not valid in VALUES");
         }
-        return column_type(table->columns[bind_column(*table, node, bindings.relation_name)].type);
+        return source_column_type(*table, bind_column(*table, node, bindings.relation_name),
+                                  bindings.source_types);
+    }
+    if (node.kind == Kind::correlated_column) {
+        return bindings.correlations[node.parameter_index].type;
     }
     if (node.kind == Kind::parameter) {
         if (node.parameter_index >= parameters.size()) {
@@ -704,8 +853,22 @@ Type bind_expression(const sql::Expr& expression, const Table* table, std::span<
         bind_result(node.children.back());
         return result_type;
     }
-    if (node.kind == Kind::in_list) {
-        if (node.children.size() < 2) {
+    if (node.kind == Kind::json_test || node.kind == Kind::json_exists) {
+        if (node.children.size() != 1) {
+            fail("JSON predicate requires one document");
+        }
+        const auto document = bind_expression(node.children.front(), table, parameters, parameter_count,
+                                              bindings, aggregates, inside_aggregate, depth + 1);
+        if (document != Type::null && document != Type::text) {
+            fail("JSON predicate requires TEXT");
+        }
+        if (node.kind == Kind::json_exists && !bindings.json_paths.contains(&node)) {
+            bindings.json_paths.emplace(&node, checked_result(bind_json_path(node.name)));
+        }
+        return Type::boolean;
+    }
+    if (node.kind == Kind::in_list || quantified_array(node.kind)) {
+        if (node.children.empty() || (node.kind == Kind::in_list && node.children.size() < 2)) {
             fail("IN requires a nonempty value list");
         }
         const auto bind_operand = [&](const sql::Expr& operand) {
@@ -790,6 +953,19 @@ Type bind_expression(const sql::Expr& expression, const Table* table, std::span<
                                               inside_aggregate, depth + 1);
             if (type != Type::text && type != Type::null) {
                 fail(std::string(predicate) + " requires TEXT operands");
+            }
+        }
+        return Type::boolean;
+    }
+    if (node.kind == Kind::fulltext_match) {
+        if (node.children.size() != 2) {
+            fail("FULLTEXT_MATCH requires a document and query");
+        }
+        for (const auto& child : node.children) {
+            const auto type = bind_expression(child, table, parameters, parameter_count, bindings, aggregates,
+                                              inside_aggregate, depth + 1);
+            if (type != Type::text && type != Type::null) {
+                fail("FULLTEXT_MATCH requires TEXT operands");
             }
         }
         return Type::boolean;
@@ -1027,6 +1203,40 @@ struct InputRows {
 constexpr auto kNoRow = std::numeric_limits<std::size_t>::max();
 constexpr std::size_t kStatementWorkBudget = 10'000'000;
 
+/// Each invocation borrows immutable input from a left operand until that invocation ends.
+struct CorrelationRow {
+    const RelationPlan* owner;
+    const InputRows& input;
+    std::size_t row;
+    const CorrelationRow* previous;
+};
+
+const Value& correlated_value(const ExpressionBindings& bindings, std::size_t index, Value& scratch) {
+    const auto& column = bindings.correlations[index];
+    for (auto frame = bindings.correlation_rows; frame; frame = frame->previous) {
+        if (frame->owner == column.owner) {
+            return frame->input.value(frame->row, column.column, scratch);
+        }
+    }
+    fail("LATERAL capture has no supplying row", ErrorCode::execution);
+}
+
+/// Install a borrowed frame only for the synchronous operation that uses it.
+struct ActiveCorrelation {
+    ExpressionBindings& bindings;
+    const CorrelationRow* previous;
+
+    explicit ActiveCorrelation(ExpressionBindings& target, const CorrelationRow* rows) noexcept
+        : bindings(target), previous(std::exchange(target.correlation_rows, rows)) {}
+
+    ActiveCorrelation(const ActiveCorrelation&) = delete;
+    ActiveCorrelation& operator=(const ActiveCorrelation&) = delete;
+
+    ~ActiveCorrelation() {
+        bindings.correlation_rows = previous;
+    }
+};
+
 struct GroupRows {
     std::span<const std::size_t> members;
     std::size_t count;
@@ -1035,6 +1245,25 @@ struct GroupRows {
     /// Translate explicit group membership or use the identity mapping for a full scan.
     [[nodiscard]] std::size_t row(std::size_t position) const noexcept {
         return members.empty() ? position : members[position];
+    }
+};
+
+/// Borrow two independent immutable inputs while checking a single JOIN candidate.
+struct JoinPair {
+    const InputRows& left;
+    const InputRows& right;
+    std::size_t left_width;
+    std::size_t left_row;
+    std::size_t right_row;
+
+    [[nodiscard]] const Value& value(std::size_t column, Value& scratch) const noexcept {
+        const bool first = column < left_width;
+        const auto row = first ? left_row : right_row;
+        if (row == kNoRow) {
+            static const Value null{};
+            return null;
+        }
+        return first ? left.value(row, column, scratch) : right.value(row, column - left_width, scratch);
     }
 };
 
@@ -1047,6 +1276,8 @@ struct Evaluation {
     std::size_t row = kNoRow;
     const ExpressionBindings* bindings = nullptr;
     std::size_t* retained_row_text = nullptr;
+    std::size_t window_row = kNoRow;
+    const JoinPair* join_pair = nullptr;
 };
 
 /// Reject a charge before subtracting so the remaining work cannot underflow.
@@ -1125,6 +1356,106 @@ LikeScalar take_like_scalar(std::string_view& text, std::size_t* work_budget,
     }
     text.remove_prefix(width);
     return scalar;
+}
+
+/// Decode successive UTF-8 words without allocating or skipping validation at a delimiter.
+std::string_view next_fulltext_word(std::string_view& input, std::size_t* work_budget) {
+    const auto original = input;
+    std::size_t start = std::string_view::npos;
+    while (!input.empty()) {
+        const auto offset = original.size() - input.size();
+        const auto scalar = take_like_scalar(input, work_budget, "FULLTEXT_MATCH");
+        const bool word = scalar < 128
+                              ? ((scalar >= 'A' && scalar <= 'Z') || (scalar >= 'a' && scalar <= 'z') ||
+                                 (scalar >= '0' && scalar <= '9'))
+                              : fulltext_unicode_word(scalar);
+        if (word && start == std::string_view::npos) {
+            start = offset;
+        } else if (!word && start != std::string_view::npos) {
+            return original.substr(start, offset - start);
+        }
+    }
+    return start == std::string_view::npos ? std::string_view{} : original.substr(start);
+}
+
+/// Compare UTF-8 bytes under the query profile's locale-independent ASCII folding.
+int compare_fulltext_words(std::string_view left, std::string_view right, std::size_t* work_budget) {
+    const auto common = std::min(left.size(), right.size());
+    charge_like(work_budget, 1 + common / kTextBytesPerWorkUnit);
+    const auto fold = [](char byte) -> unsigned char {
+        return static_cast<unsigned char>(byte >= 'A' && byte <= 'Z' ? byte + ('a' - 'A') : byte);
+    };
+    for (std::size_t index = 0; index < common; ++index) {
+        const int difference = fold(left[index]) - fold(right[index]);
+        if (difference != 0) {
+            return difference;
+        }
+    }
+    return left.size() < right.size() ? -1 : left.size() != right.size();
+}
+
+struct FulltextTerm {
+    std::string_view word;
+    bool matched = false;
+};
+
+/// Return an existing term's ordinal or its insertion position in the sorted dictionary.
+std::pair<std::size_t, bool> find_fulltext_term(std::span<const FulltextTerm> terms, std::string_view word,
+                                                std::size_t* work_budget) {
+    std::size_t first = 0;
+    auto last = terms.size();
+    while (first < last) {
+        const auto middle = std::midpoint(first, last);
+        const auto comparison = compare_fulltext_words(terms[middle].word, word, work_budget);
+        if (comparison == 0) {
+            return {middle, true};
+        }
+        if (comparison < 0) {
+            first = middle + 1;
+        } else {
+            last = middle;
+        }
+    }
+    return {first, false};
+}
+
+/// Build a bounded dictionary of query slices, then scan the entire document once.
+bool fulltext_match(std::string_view document, std::string_view query, std::size_t* work_budget) {
+    if (query.size() > 1024) {
+        fail("FULLTEXT_MATCH exceeds 1024 query bytes", ErrorCode::limit);
+    }
+    std::array<FulltextTerm, 32> terms;
+    std::size_t count = 0;
+    while (!query.empty()) {
+        const auto word = next_fulltext_word(query, work_budget);
+        if (word.empty()) {
+            break;
+        }
+        const auto used = std::span{terms}.first(count);
+        const auto [index, found] = find_fulltext_term(used, word, work_budget);
+        if (!found) {
+            if (count == terms.size()) {
+                fail("FULLTEXT_MATCH exceeds 32 distinct query terms", ErrorCode::limit);
+            }
+            charge_like(work_budget, count - index);
+            std::move_backward(used.begin() + static_cast<std::ptrdiff_t>(index), used.end(),
+                               terms.begin() + static_cast<std::ptrdiff_t>(count + 1));
+            terms[index] = {word};
+            ++count;
+        }
+    }
+    auto remaining = count;
+    while (!document.empty()) {
+        const auto word = next_fulltext_word(document, work_budget);
+        if (!word.empty() && remaining != 0) {
+            const auto [index, found] = find_fulltext_term(std::span{terms}.first(count), word, work_budget);
+            if (found && !terms[index].matched) {
+                terms[index].matched = true;
+                --remaining;
+            }
+        }
+    }
+    return count != 0 && remaining == 0;
 }
 
 // Matching visits only scalar-aligned slices of a subject already validated in full.
@@ -1968,6 +2299,15 @@ void consume_work(const Evaluation& context, std::size_t units = 1) {
     }
 }
 
+/// Bound the cumulative cost of owning TEXT while a lateral invocation is active.
+void charge_dependent_text_copy(const Value& value, const Evaluation& context) {
+    if (context.bindings && context.bindings->correlation_rows) {
+        if (const auto* text = std::get_if<std::string>(&value)) {
+            consume_work(context, text->size() / kTextBytesPerWorkUnit);
+        }
+    }
+}
+
 /// Charge the node visit before applying the expression nesting guard.
 const sql::Expression& checked_expression(const sql::Expr& expression, const Evaluation& context,
                                           std::size_t depth) {
@@ -1984,10 +2324,22 @@ const Value* borrow_leaf(const sql::Expression& node, const Evaluation& context,
     if (node.kind == Kind::literal) {
         return &node.literal;
     }
+    if (node.kind == Kind::subquery && node.name == "scalar") {
+        const auto& rows = *demand_subquery(node, *context.bindings->subqueries).rows;
+        // The parsed NULL and the completed statement-local result both outlive this operand.
+        return rows.empty() ? &node.literal : &rows.front().values.front();
+    }
     if (node.kind == Kind::parameter) {
         return &context.parameters[node.parameter_index];
     }
+    if (node.kind == Kind::correlated_column) {
+        return &correlated_value(*context.bindings, node.parameter_index, scratch);
+    }
     if (node.kind == Kind::column) {
+        if (context.join_pair && context.table) {
+            // Only the statement-private joined expression carries this bound column ordinal.
+            return &context.join_pair->value(node.parameter_index, scratch);
+        }
         if (!context.rows || context.row == kNoRow || !context.table) {
             fail("column expression has no row context");
         }
@@ -2026,6 +2378,10 @@ Value evaluate(const sql::Expr& expression, const Evaluation& context, std::size
     const auto& node = checked_expression(expression, context, depth);
     Value scratch;
     if (const auto* leaf = borrow_leaf(node, context, scratch)) {
+        if (leaf == &scratch) {
+            return scratch;
+        }
+        charge_dependent_text_copy(*leaf, context);
         return *leaf;
     }
     if (case_expression(node.kind)) {
@@ -2161,6 +2517,27 @@ std::optional<int> compare_rows(std::span<const RowPredicateField> left,
     return unknown ? std::nullopt : std::optional{0};
 }
 
+/// Fold determined comparisons and UNKNOWN while preserving later checked evaluations.
+template <typename Compare>
+    requires std::is_invocable_r_v<std::optional<int>, const Compare&, const sql::Expr&>
+Value evaluate_quantified_array(const sql::Expression& node, const Compare& compare) {
+    const bool universal = node.kind == sql::Expression::Kind::array_all;
+    bool decisive = false;
+    bool unknown = false;
+    for (const auto& candidate : std::span(node.children).subspan(1)) {
+        const auto order = compare(candidate);
+        if (order) {
+            decisive |= relation_matches(node.name, *order) != universal;
+        } else {
+            unknown = true;
+        }
+    }
+    if (!decisive && unknown) {
+        return Value{};
+    }
+    return universal != decisive;
+}
+
 /// Apply the bound row predicate after evaluating each participating field exactly once.
 Value evaluate_row_predicate(const sql::Expression& node, const Evaluation& outer, std::size_t depth) {
     using Kind = sql::Expression::Kind;
@@ -2184,6 +2561,14 @@ Value evaluate_row_predicate(const sql::Expression& node, const Evaluation& oute
     RowPredicateStorage tested(degree, *context.retained_row_text);
     const auto left = tested.resolve(node.children.front(), context, depth + 1);
     RowPredicateStorage candidate(degree, *context.retained_row_text);
+    if (quantified_array(node.kind)) {
+        const auto mode = row_comparison_mode(node.name);
+        assert(mode);
+        return evaluate_quantified_array(node, [&](const sql::Expr& expression) {
+            const auto right = candidate.resolve(expression, context, depth + 1);
+            return compare_rows(left, right, *mode, context.work_budget);
+        });
+    }
     if (node.kind == Kind::in_list) {
         bool matched = false;
         bool unknown = false;
@@ -2508,6 +2893,42 @@ Value evaluate_overlaps(const sql::Expression& node, const Evaluation& context, 
 /// Evaluate scalar branches in source order and borrow eligible operands.
 Value evaluate_node(const sql::Expression& node, const Evaluation& context, std::size_t depth) {
     using Kind = sql::Expression::Kind;
+    if (node.kind == Kind::subquery) {
+        Value temporary;
+        const auto* operand = node.children.empty()
+                                  ? nullptr
+                                  : &evaluate_operand(node.children.front(), context, depth + 1, temporary);
+        const auto& entry = demand_subquery(node, *context.bindings->subqueries);
+        const auto& rows = *entry.rows;
+        if (entry.description.exists) {
+            return !rows.empty();
+        }
+        const bool negated = node.name == "not in";
+        if (rows.empty() && !entry.has_null) {
+            return negated;
+        }
+        if (std::holds_alternative<std::monostate>(*operand)) {
+            return {};
+        }
+        const auto compare_key = [&](const Row& row, const Value& value) {
+            consume_work(context);
+            return compare_expression_operands(row.values.front(), value, context.work_budget);
+        };
+        const auto match =
+            std::lower_bound(rows.begin(), rows.end(), *operand,
+                             [&](const Row& row, const Value& value) { return compare_key(row, value) < 0; });
+        if (match != rows.end() && compare_key(*match, *operand) == 0) {
+            return !negated;
+        }
+        return entry.has_null ? Value{} : Value{negated};
+    }
+    if (node.kind == Kind::ranking_window) {
+        if (!context.bindings || !context.bindings->ranking || context.window_row == kNoRow) {
+            fail("window function has no window context", ErrorCode::execution);
+        }
+        const auto& plan = *context.bindings->ranking;
+        return plan.values[plan.slots.at(&node)][context.window_row];
+    }
     if (node.kind == Kind::call) {
         if (!context.group) {
             fail("aggregate has no group context");
@@ -2603,6 +3024,7 @@ Value evaluate_node(const sql::Expression& node, const Evaluation& context, std:
             return count;
         }
         if (extremum && extremum != &total) {
+            charge_dependent_text_copy(*extremum, context);
             return *extremum;
         }
         return total;
@@ -2610,7 +3032,8 @@ Value evaluate_node(const sql::Expression& node, const Evaluation& context, std:
     if (node.kind == Kind::overlaps) {
         return evaluate_overlaps(node, context, depth);
     }
-    if ((node.kind == Kind::binary || node.kind == Kind::between || node.kind == Kind::in_list) &&
+    if ((node.kind == Kind::binary || node.kind == Kind::between || node.kind == Kind::in_list ||
+         quantified_array(node.kind)) &&
         row_constructor(node.children.front())) {
         return evaluate_row_predicate(node, context, depth);
     }
@@ -2620,6 +3043,37 @@ Value evaluate_node(const sql::Expression& node, const Evaluation& context, std:
         return (left == node.literal) != (node.name == "is not");
     }
     const bool left_null = std::holds_alternative<std::monostate>(left);
+    if (node.kind == Kind::json_test || node.kind == Kind::json_exists) {
+        if (left_null) {
+            return Value{};
+        }
+        const auto& text = std::get<std::string>(left);
+        consume_work(context, text.size());
+        if (node.kind == Kind::json_exists) {
+            assert(context.bindings);
+            const auto path = context.bindings->json_paths.find(&node);
+            if (path == context.bindings->json_paths.end()) {
+                fail("missing bound JSON_EXISTS path", ErrorCode::execution);
+            }
+            return checked_result(inspect_json(text, path->second)).exists;
+        }
+        const auto shape = checked_result(inspect_json(text, {})).shape;
+        const bool matches = shape != JsonShape::invalid &&
+                             (node.name == "value" || (node.name == "array" && shape == JsonShape::array) ||
+                              (node.name == "object" && shape == JsonShape::object) ||
+                              (node.name == "scalar" && shape == JsonShape::scalar));
+        return matches != std::get<bool>(node.literal);
+    }
+    if (quantified_array(node.kind)) {
+        return evaluate_quantified_array(node, [&](const sql::Expr& candidate) -> std::optional<int> {
+            Value scratch;
+            const auto& value = evaluate_operand(candidate, context, depth + 1, scratch);
+            if (left_null || std::holds_alternative<std::monostate>(value)) {
+                return std::nullopt;
+            }
+            return compare_expression_operands(left, value, context.work_budget);
+        });
+    }
     if (node.kind == Kind::in_list) {
         bool matched = false;
         bool unknown = left_null;
@@ -2726,6 +3180,9 @@ Value evaluate_node(const sql::Expression& node, const Evaluation& context, std:
     if (left_null || right_null) {
         return std::monostate{};
     }
+    if (node.kind == Kind::fulltext_match) {
+        return fulltext_match(std::get<std::string>(left), std::get<std::string>(right), context.work_budget);
+    }
     if (node.name == "+" || node.name == "-" || node.name == "*" || node.name == "/") {
         if (const auto* decimal = std::get_if<Decimal>(&left)) {
             const auto& other = std::get<Decimal>(right);
@@ -2777,7 +3234,7 @@ Value evaluate_node(const sql::Expression& node, const Evaluation& context, std:
     return relation_matches(node.name, compare_expression_operands(left, right, context.work_budget));
 }
 
-enum class PredicateContext { where, having };
+enum class PredicateContext { where, having, join_on };
 
 /// Choose the predicate's aggregate permission before checking its Boolean domain.
 void bind_predicate(const sql::Expr& predicate, const Table& table, std::span<const Value> parameters,
@@ -2786,6 +3243,9 @@ void bind_predicate(const sql::Expr& predicate, const Table& table, std::span<co
     const bool grouped = context == PredicateContext::having;
     if (predicate && !nullable_boolean(bind_expression(predicate, &table, parameters, parameter_count,
                                                        bindings, grouped))) {
+        if (context == PredicateContext::join_on) {
+            fail("JOIN ON requires a BOOLEAN expression");
+        }
         fail(grouped ? "HAVING requires a BOOLEAN expression" : "WHERE requires a BOOLEAN expression");
     }
 }
@@ -2862,7 +3322,8 @@ std::optional<BigintMatch> bind_bigint_comparison(std::string_view operation, bo
 
 // Ordinary predicate binding has already verified every operand and parameter.
 [[nodiscard]] std::optional<BoundBigintWhere>
-bind_bigint_where(const Table& table, const sql::Expr& predicate, std::span<const Value> parameters) {
+bind_bigint_where(const Table& table, const sql::Expr& predicate, std::span<const Value> parameters,
+                  const ExpressionBindings* bindings = nullptr) {
     using Kind = sql::Expression::Kind;
     if (!predicate || predicate->kind != Kind::binary) {
         return std::nullopt;
@@ -2872,15 +3333,19 @@ bind_bigint_where(const Table& table, const sql::Expr& predicate, std::span<cons
     const bool reversed = left.kind != Kind::column;
     const auto& column = reversed ? right : left;
     const auto& constant = reversed ? left : right;
-    if (column.kind != Kind::column || (constant.kind != Kind::literal && constant.kind != Kind::parameter)) {
+    const bool captured = constant.kind == Kind::correlated_column && bindings;
+    if (column.kind != Kind::column ||
+        (!captured && constant.kind != Kind::literal && constant.kind != Kind::parameter)) {
         return std::nullopt;
     }
     const auto index = find_column(table, column.name);
     if (table.columns[index].type != SqlType::bigint) {
         return std::nullopt;
     }
-    const auto& value =
-        constant.kind == Kind::literal ? constant.literal : parameters[constant.parameter_index];
+    Value scratch;
+    const auto& value = captured ? correlated_value(*bindings, constant.parameter_index, scratch)
+                        : constant.kind == Kind::literal ? constant.literal
+                                                         : parameters[constant.parameter_index];
     const bool is_null = std::holds_alternative<std::monostate>(value);
     if (!reversed && constant.kind == Kind::literal && is_null) {
         if (predicate->name == "is") {
@@ -3294,6 +3759,89 @@ std::vector<BoundSortKey> bind_sort_keys(std::span<const sql::SortKey> keys,
 void charge_key_comparison(std::size_t& work_budget, const std::string* left, const std::string* right) {
     const auto text_units = left && right ? text_comparison_units(*left, *right) : 0;
     consume_work(work_budget, 1 + text_units);
+}
+
+/// Compute ranks in private arrays indexed by the filtered or grouped encounter position.
+void compute_ranking(RankingPlan& plan, const InputRows& input, std::span<const std::size_t> rows,
+                     std::size_t& work_budget) {
+    static_assert(std::in_range<std::int64_t>(kMaxRows));
+    if (rows.empty()) {
+        return;
+    }
+    if (rows.size() > kMaxRows || plan.values.size() > kMaxCells / rows.size()) {
+        fail("window result exceeds row or cell limit", ErrorCode::limit);
+    }
+    consume_work(work_budget, rows.size() * plan.values.size());
+    for (auto& values : plan.values) {
+        values.resize(rows.size());
+    }
+    std::vector<std::size_t> permutation;
+    for (const auto& [keys, slots] : plan.specifications) {
+        if (keys.empty()) {
+            auto& numbers = plan.values[*slots[static_cast<std::size_t>(RankingFunction::row_number)]];
+            std::iota(numbers.begin(), numbers.end(), std::int64_t{1});
+            continue;
+        }
+        permutation.resize(rows.size());
+        std::iota(permutation.begin(), permutation.end(), std::size_t{0});
+        const auto compare_keys = [&](std::size_t left, std::size_t right, std::span<const WindowKey> range) {
+            Value left_scratch;
+            Value right_scratch;
+            for (const auto& key : range) {
+                const auto& lhs = input.value(rows[left], key.column, left_scratch);
+                const auto& rhs = input.value(rows[right], key.column, right_scratch);
+                const auto* lhs_text = std::get_if<std::string>(&lhs);
+                const auto* rhs_text = std::get_if<std::string>(&rhs);
+                charge_key_comparison(work_budget, lhs_text, rhs_text);
+                const bool lhs_null = std::holds_alternative<std::monostate>(lhs);
+                const bool rhs_null = std::holds_alternative<std::monostate>(rhs);
+                if (lhs_null != rhs_null) {
+                    return lhs_null == key.nulls_first ? -1 : 1;
+                }
+                if (!lhs_null) {
+                    const auto order =
+                        lhs_text && rhs_text ? lhs_text->compare(*rhs_text) : compare(lhs, rhs);
+                    if (order != 0) {
+                        return ((order < 0) != key.descending) ? -1 : 1;
+                    }
+                }
+            }
+            return 0;
+        };
+        std::ranges::sort(permutation, [&](std::size_t left, std::size_t right) {
+            const auto order = compare_keys(left, right, keys);
+            return order == 0 ? left < right : order < 0;
+        });
+        const auto split = std::ranges::find(keys, false, &WindowKey::partition);
+        const std::span<const WindowKey> partition_keys{keys.begin(), split};
+        const std::span<const WindowKey> order_keys{split, keys.end()};
+        std::int64_t position = 0;
+        std::int64_t rank = 0;
+        std::int64_t dense_rank = 0;
+        std::size_t previous = kNoRow;
+        const bool need_peers = slots[static_cast<std::size_t>(RankingFunction::rank)] ||
+                                slots[static_cast<std::size_t>(RankingFunction::dense_rank)];
+        for (const auto ordinal : permutation) {
+            const bool new_partition =
+                previous == kNoRow || compare_keys(previous, ordinal, partition_keys) != 0;
+            if (new_partition) {
+                position = 0;
+                dense_rank = 0;
+            }
+            ++position;
+            if (need_peers && (new_partition || compare_keys(previous, ordinal, order_keys) != 0)) {
+                rank = position;
+                ++dense_rank;
+            }
+            const std::array ranks{position, rank, dense_rank};
+            for (std::size_t index = 0; index < slots.size(); ++index) {
+                if (slots[index]) {
+                    plan.values[*slots[index]][ordinal] = ranks[index];
+                }
+            }
+            previous = ordinal;
+        }
+    }
 }
 
 struct DistinctRowOrder {
@@ -4064,7 +4612,8 @@ ResidualWhere bind_residual_where(const Table& table, const sql::Expr& predicate
 
 /// Admit equality on the primary-key column in either operand order.
 const Value* memory_point_key(const Table& table, const sql::Expr& predicate,
-                              std::span<const Value> parameters) {
+                              std::span<const Value> parameters, const ExpressionBindings* bindings = nullptr,
+                              Value* capture_scratch = nullptr) {
     using Kind = sql::Expression::Kind;
     const auto& witness = table.memory_primary_key;
     if (!witness || table.base || witness->column >= table.columns.size() ||
@@ -4083,7 +4632,9 @@ const Value* memory_point_key(const Table& table, const sql::Expr& predicate,
         column.name != primary.name) {
         return nullptr;
     }
-    const auto* key = borrow_constant_operand(constant, parameters);
+    const auto* key = constant.kind == Kind::correlated_column && bindings && capture_scratch
+                          ? &correlated_value(*bindings, constant.parameter_index, *capture_scratch)
+                          : borrow_constant_operand(constant, parameters);
     if (!key || key->valueless_by_exception() ||
         (!std::holds_alternative<std::monostate>(*key) && value_type(*key) != column_type(primary.type))) {
         return nullptr;
@@ -4219,11 +4770,117 @@ ordered_primary_window(const Table& table, bool published_file, const BoundBigin
     return OrderedPrimaryWindow{{start, start + size}, (count - size) * projections.size(), *sort_work};
 }
 
-/// Bind first, then select among guarded index, scan, grouping and ordering paths.
-QueryResult select(const sql::Select& statement, const Table& table, std::span<const Value> parameters,
-                   std::size_t& parameter_count, DatabaseState* materialization_workers = nullptr,
-                   std::optional<PagedSelectSource> paged = std::nullopt,
-                   DatabaseState* scan_workers = nullptr, bool published_file = false) {
+/// A checked order belongs to one immutable one-column packed delta in a prepared block.
+struct PackedKeyOrder {
+    const DeltaRows* owner = nullptr;
+    std::size_t extent = 0;
+    bool monotone = false;
+    std::vector<std::pair<std::int64_t, std::size_t>> ordered;
+
+    [[nodiscard]] bool admit(const DeltaRows& delta, std::size_t count) {
+        if (owner) {
+            return owner == &delta && extent == count && (monotone || !ordered.empty());
+        }
+        owner = &delta;
+        extent = count;
+        monotone = true;
+        std::optional<std::int64_t> previous;
+        for (std::size_t ordinal = 0; ordinal < count && monotone;) {
+            const auto block = delta.bigint_block_at(ordinal);
+            for (const auto key : block) {
+                if (previous && *previous > key) {
+                    monotone = false;
+                    break;
+                }
+                previous = key;
+            }
+            ordinal += block.size();
+        }
+        if (monotone) {
+            return true;
+        }
+        try {
+            ordered.reserve(count);
+        } catch (const std::bad_alloc&) {
+            // Optional setup has no SQL effects. Preserve the ordinary scan if it cannot be retained.
+            return false;
+        }
+        for (std::size_t ordinal = 0; ordinal < count;) {
+            for (const auto key : delta.bigint_block_at(ordinal)) {
+                ordered.emplace_back(key, ordinal++);
+            }
+        }
+        std::ranges::sort(ordered);
+        return true;
+    }
+
+    template <typename Visit>
+        requires std::invocable<Visit&, std::size_t>
+    void matches(std::int64_t key, Visit&& visit) const {
+        if (monotone) {
+            const auto rows = std::views::iota(std::size_t{0}, extent);
+            const auto key_at = [&](std::size_t ordinal) { return owner->bigints_at(ordinal).front(); };
+            for (const auto row : std::ranges::equal_range(rows, key, {}, key_at)) {
+                visit(row);
+            }
+        } else {
+            for (const auto& match :
+                 std::ranges::equal_range(ordered, key, {}, &decltype(ordered)::value_type::first)) {
+                visit(match.second);
+            }
+        }
+    }
+};
+
+/// A prepared block borrows one allowance from its statement's live FROM plans.
+class ProjectionLabelLease {
+  public:
+    explicit ProjectionLabelLease(std::size_t& available) noexcept : available_(available) {}
+
+    ProjectionLabelLease(const ProjectionLabelLease&) = delete;
+    ProjectionLabelLease& operator=(const ProjectionLabelLease&) = delete;
+
+    ~ProjectionLabelLease() {
+        available_ += used_;
+    }
+
+    void admit(std::size_t bytes) {
+        if (bytes > available_) {
+            fail("prepared projection names exceed statement byte limit", ErrorCode::limit);
+        }
+        available_ -= bytes;
+        used_ += bytes;
+    }
+
+  private:
+    std::size_t& available_;
+    std::size_t used_ = 0;
+};
+
+/// Own bound metadata in the statement's prepared source tree and borrow its syntax and schemas.
+struct PreparedSelect {
+    std::vector<std::string> columns;
+    std::vector<SelectProjection> projections;
+    std::vector<std::size_t> group_indices;
+    std::vector<BoundSortKey> sort_keys;
+    ExpressionBindings bindings;
+    RankingPlan ranking;
+    std::uint64_t offset = 0;
+    std::optional<std::uint64_t> remaining;
+    bool existence = false;
+    bool streaming = false;
+    bool group_query = false;
+    std::size_t estimated_invocations = 1;
+    PackedKeyOrder packed_order;
+    std::unique_ptr<ResidualWhere> lateral_residual;
+};
+
+/// Bind SELECT metadata before materializing any rows, including for a skipped SELECT.
+PreparedSelect
+prepare_select(const sql::Select& statement, const Table& table, std::span<const Value> parameters,
+               std::size_t& parameter_count, SubqueryScope* subqueries, SubqueryDescription* description,
+               std::span<const Type> source_types, std::span<const CorrelationColumn> correlations = {},
+               ProjectionLabelLease* label_lease = nullptr, std::vector<std::string> labels = {}) {
     using Kind = sql::Expression::Kind;
     const std::string_view relation = statement.table_alias.empty() ? statement.table : statement.table_alias;
     std::size_t projection_count = 0;
@@ -4244,18 +4901,33 @@ QueryResult select(const sql::Select& statement, const Table& table, std::span<c
         fail("projection count exceeds limit", ErrorCode::limit);
     }
 
-    std::size_t work_budget = kStatementWorkBudget;
-    ExpressionBindings expression_bindings;
+    PreparedSelect prepared;
+    auto& expression_bindings = prepared.bindings;
     expression_bindings.relation_name = relation;
-    const auto* bindings = &expression_bindings;
+    expression_bindings.subqueries = subqueries;
+    expression_bindings.source_types = source_types;
+    expression_bindings.correlations = correlations;
 
-    QueryResult result;
-    std::vector<SelectProjection> projections;
+    auto& projections = prepared.projections;
     projections.reserve(projection_count);
-    result.columns.reserve(projection_count);
+    const bool render_labels = labels.empty();
+    if (render_labels) {
+        prepared.columns.reserve(projection_count);
+    } else {
+        assert(labels.size() == projection_count);
+        prepared.columns = std::move(labels);
+    }
+    const auto append_label = [&](std::string_view name) {
+        if (label_lease) {
+            label_lease->admit(name.size());
+        }
+        prepared.columns.emplace_back(name);
+    };
     std::vector<std::string_view> projected_names;
-    const bool streaming = statement.order_by.empty();
-    if (!streaming) {
+    const bool ordered = !statement.order_by.empty();
+    prepared.existence = description && description->exists;
+    prepared.streaming = !ordered || prepared.existence;
+    if (ordered) {
         projected_names.reserve(projection_count);
     }
     for (std::size_t index = 0; index < statement.projections.size(); ++index) {
@@ -4267,40 +4939,65 @@ QueryResult select(const sql::Select& statement, const Table& table, std::span<c
             for (std::size_t column = 0; column < table.columns.size(); ++column) {
                 const auto& name = table.columns[column].name;
                 projections.push_back({nullptr, column});
-                result.columns.push_back(name);
-                if (!streaming) {
+                if (render_labels) {
+                    append_label(name);
+                }
+                if (ordered) {
                     projected_names.push_back(name);
                 }
             }
         } else {
             const auto& alias = statement.aliases[index];
             projections.push_back({&expression});
-            result.columns.push_back(alias.empty() ? projection_name(expression) : alias);
-            if (!streaming) {
+            if (render_labels) {
+                if (alias.empty()) {
+                    auto name = projection_name(expression);
+                    if (label_lease) {
+                        label_lease->admit(name.size());
+                    }
+                    prepared.columns.push_back(std::move(name));
+                } else {
+                    append_label(alias);
+                }
+            }
+            if (ordered) {
                 projected_names.push_back(alias.empty() && expression->kind == Kind::column ? expression->name
                                                                                             : alias);
             }
         }
     }
+    expression_bindings.ranking = &prepared.ranking;
+    expression_bindings.bind_ranking = true;
+    if (description && description->column_types) {
+        description->column_types->reserve(projection_count);
+    }
     for (auto& projection : projections) {
-        if (!projection.expression) {
-            continue;
-        }
-        const auto& expression = *projection.expression;
-        if (expression->kind == Kind::column) {
-            projection.column = bind_column(table, *expression, relation);
-            static_cast<void>(column_type(table.columns[projection.column].type));
-            projection.expression = nullptr;
-        } else {
-            static_cast<void>(
-                bind_expression(expression, &table, parameters, parameter_count, expression_bindings, true));
+        const auto type = [&] {
+            if (projection.expression) {
+                const auto& expression = *projection.expression;
+                if (expression->kind != Kind::column) {
+                    return bind_expression(expression, &table, parameters, parameter_count,
+                                           expression_bindings, true);
+                }
+                projection.column = bind_column(table, *expression, relation);
+                projection.expression = nullptr;
+            }
+            return source_column_type(table, projection.column, source_types);
+        }();
+        if (description) {
+            if (&projection == &projections.front()) {
+                description->first_type = type;
+            }
+            if (description->column_types) {
+                description->column_types->push_back(type);
+            }
         }
     }
+    expression_bindings.bind_ranking = false;
     bind_predicate(statement.where, table, parameters, parameter_count, expression_bindings);
-    const bool group_query =
-        statement.having || std::ranges::any_of(statement.projections, contains_aggregate);
+    prepared.group_query = statement.having || std::ranges::any_of(statement.projections, contains_aggregate);
     std::set<std::string> group_columns;
-    std::vector<std::size_t> group_indices;
+    auto& group_indices = prepared.group_indices;
     const auto& group_qualifiers = statement.group_by_qualifiers;
     if (!group_qualifiers.empty() && group_qualifiers.size() != statement.group_by.size()) {
         fail("invalid GROUP BY qualifier count");
@@ -4315,7 +5012,7 @@ QueryResult select(const sql::Select& statement, const Table& table, std::span<c
             fail("duplicate GROUP BY column");
         }
     }
-    if (group_query || !group_indices.empty()) {
+    if (prepared.group_query || !group_indices.empty()) {
         for (const auto& projection : projections) {
             constexpr auto* diagnostic = "non-aggregate projection must reference only GROUP BY columns";
             if (projection.expression) {
@@ -4331,18 +5028,56 @@ QueryResult select(const sql::Select& statement, const Table& table, std::span<c
         grouped_columns(statement.having, group_columns,
                         "non-aggregate HAVING expression must reference only GROUP BY columns");
     }
-    const auto sort_keys = bind_sort_keys(statement.order_by, projected_names, projections, table, relation);
-    auto offset = statement.offset
-                      ? bind_row_count(statement.offset, parameters, parameter_count, expression_bindings)
-                      : 0;
-    std::optional<std::uint64_t> remaining;
-    if (statement.fetch) {
-        remaining = bind_row_count(statement.fetch, parameters, parameter_count, expression_bindings);
+    prepared.sort_keys = bind_sort_keys(statement.order_by, projected_names, projections, table, relation);
+    if (statement.offset) {
+        prepared.offset = bind_row_count(statement.offset, parameters, parameter_count, expression_bindings);
     }
+    if (statement.fetch) {
+        prepared.remaining =
+            bind_row_count(statement.fetch, parameters, parameter_count, expression_bindings);
+    }
+    if (description) {
+        description->width = projections.size();
+        if (!description->describe && (prepared.existence || (description->scalar && prepared.streaming))) {
+            const std::uint64_t maximum = prepared.existence ? 1 : 2;
+            prepared.remaining = std::min(maximum, prepared.remaining.value_or(maximum));
+        }
+    }
+    expression_bindings.ranking = nullptr;
+    return prepared;
+}
+
+/// Execute with fresh row state, borrowing one completed preparation and its active capture frames.
+QueryResult execute_select(const sql::Select& statement, const Table& table,
+                           std::span<const Value> parameters, std::size_t parameter_count,
+                           PreparedSelect& prepared, DatabaseState* materialization_workers = nullptr,
+                           std::optional<PagedSelectSource> paged = std::nullopt,
+                           DatabaseState* scan_workers = nullptr, bool published_file = false,
+                           std::size_t* shared_work = nullptr, const std::function<void()>& fill_join = {}) {
+    using Kind = sql::Expression::Kind;
+    QueryResult result;
+    auto offset = prepared.offset;
+    auto remaining = prepared.remaining;
     if (remaining == std::uint64_t{0}) {
         return result;
     }
-    const bool ordinary_rows = !group_query && group_indices.empty();
+    std::size_t local_work = kStatementWorkBudget;
+    auto& work_budget = shared_work ? *shared_work : local_work;
+    const auto& projections = prepared.projections;
+    const auto& sort_keys = prepared.sort_keys;
+    const auto& group_indices = prepared.group_indices;
+    const bool existence = prepared.existence;
+    const bool streaming = prepared.streaming;
+    const bool group_query = prepared.group_query;
+    auto& ranking = prepared.ranking;
+    prepared.bindings.ranking = &ranking;
+    const auto* bindings = &prepared.bindings;
+    if (fill_join) {
+        fill_join();
+    }
+    const bool ranked = !ranking.slots.empty() && (!existence || (statement.distinct && offset != 0));
+    const bool ungrouped = !group_query && group_indices.empty();
+    const bool ordinary_rows = ungrouped && !ranked;
     const auto* count_operand =
         statement.where && !statement.having && group_indices.empty() && projections.size() == 1
             ? direct_count_operand(statement.projections.front())
@@ -4357,9 +5092,24 @@ QueryResult select(const sql::Select& statement, const Table& table, std::span<c
     const bool has_bounds = table.base && !table.base->bigint_bounds.empty();
     const auto bigint_where =
         (ordinary_rows && statement.where) || filtered_count || (!materialize && has_bounds)
-            ? bind_bigint_where(table, statement.where, parameters)
+            ? bind_bigint_where(table, statement.where, parameters, bindings)
             : std::nullopt;
-    auto residual = bigint_where ? ResidualWhere{} : bind_residual_where(table, statement.where, parameters);
+    std::optional<ResidualWhere> local_residual;
+    auto& residual = [&]() -> ResidualWhere& {
+        if (bigint_where || !statement.where) {
+            return local_residual.emplace();
+        }
+        if (!bindings->correlation_rows) {
+            return local_residual.emplace(bind_residual_where(table, statement.where, parameters));
+        }
+        // Residual binding borrows only syntax, schema and the fixed statement parameters.
+        // Its cached text preparation still charges each reached non-NULL visit.
+        if (!prepared.lateral_residual) {
+            prepared.lateral_residual =
+                std::make_unique<ResidualWhere>(bind_residual_where(table, statement.where, parameters));
+        }
+        return *prepared.lateral_residual;
+    }();
     // Choose the residual once at the scan boundary, not for each reached row.
     const auto with_residual = [&](const auto& scan) -> decltype(auto) {
         return std::visit(
@@ -4423,7 +5173,8 @@ QueryResult select(const sql::Select& statement, const Table& table, std::span<c
     if (statement.where &&
         ((ordinary_rows && streaming && (!statement.distinct || offset == 0)) || filtered_count)) {
         if (table.memory_primary_key) {
-            if (const auto* key = memory_point_key(table, statement.where, parameters)) {
+            Value scratch;
+            if (const auto* key = memory_point_key(table, statement.where, parameters, bindings, &scratch)) {
                 key_point = probe_nullable_memory_primary_key(table, *key);
             }
         } else if (((published_file && !table.base) || read_ordered_base) && bigint_where &&
@@ -4444,7 +5195,7 @@ QueryResult select(const sql::Select& statement, const Table& table, std::span<c
     using DistinctIndex = std::set<std::size_t, DistinctRowOrder>;
     std::optional<DistinctIndex> distinct_rows;
     const DistinctRowOrder distinct_order{result.rows, work_budget};
-    if (statement.distinct) {
+    if (statement.distinct && (!existence || offset != 0)) {
         distinct_rows.emplace(distinct_order);
     }
     constexpr std::size_t kMaxBorrowedDistinctColumns = 16;
@@ -4483,6 +5234,11 @@ QueryResult select(const sql::Select& statement, const Table& table, std::span<c
             --offset;
             return;
         }
+        if (existence && !distinct_rows) {
+            result.rows.emplace_back();
+            remaining = 0;
+            return;
+        }
         if (!distinct_rows) {
             check_result_shape();
         }
@@ -4511,6 +5267,7 @@ QueryResult select(const sql::Select& statement, const Table& table, std::span<c
                 Row row;
                 row.values.reserve(projections.size());
                 for (const auto* value : key) {
+                    charge_dependent_text_copy(*value, evaluation);
                     row.values.push_back(*value);
                 }
                 record_row(std::move(row), row_bytes, *hint);
@@ -4520,16 +5277,21 @@ QueryResult select(const sql::Select& statement, const Table& table, std::span<c
         Row row;
         row.values.reserve(projections.size());
         for (const auto& projection : projections) {
-            auto value = [&]() -> Value {
+            Value scratch;
+            const auto& value = [&]() -> const Value& {
                 if (projection.expression) {
-                    return evaluate(*projection.expression, evaluation);
+                    return evaluate_operand(*projection.expression, evaluation, 0, scratch);
                 }
                 consume_work(evaluation);
-                Value scratch;
                 return evaluation.rows->value(evaluation.row, projection.column, scratch);
             }();
             record_cell_bytes(value);
-            row.values.push_back(std::move(value));
+            if (&value == &scratch) {
+                row.values.push_back(std::move(scratch));
+            } else {
+                charge_dependent_text_copy(value, evaluation);
+                row.values.push_back(value);
+            }
         }
         DistinctIndex::const_iterator hint;
         if (distinct_rows) {
@@ -4541,13 +5303,39 @@ QueryResult select(const sql::Select& statement, const Table& table, std::span<c
         }
         record_row(std::move(row), row_bytes, hint);
     };
-    const auto append_group = [&](const GroupRows& group, std::size_t row) {
+    std::vector<std::size_t> window_rows;
+    std::vector<GroupRows> window_groups;
+    std::vector<std::vector<std::size_t>> owned_members;
+    const auto retain_window_row = [&](std::size_t row) {
+        if (window_rows.size() >= kMaxRows || window_rows.size() >= kMaxCells / ranking.values.size()) {
+            fail("window result exceeds row or cell limit", ErrorCode::limit);
+        }
+        window_rows.push_back(row);
+    };
+    const auto append_group = [&](const GroupRows& group, std::size_t row,
+                                  std::vector<std::size_t>* members = nullptr) {
         const Evaluation evaluation{&table, &input, parameters, &group, &work_budget, row, bindings};
         if (selected(statement.having, evaluation)) {
-            append(evaluation);
+            if (ranked) {
+                retain_window_row(row);
+                if (members) {
+                    owned_members.push_back(std::move(*members));
+                }
+                // Moving a member vector transfers its allocation and preserves its element addresses.
+                window_groups.push_back(group);
+            } else {
+                append(evaluation);
+            }
         }
     };
-    if (ordinary_rows) {
+    if (ranked && ungrouped) {
+        for (auto row = first_row; row < *row_count; ++row) {
+            const Evaluation evaluation{&table, &input, parameters, nullptr, &work_budget, row, bindings};
+            if (selected(statement.where, evaluation)) {
+                retain_window_row(row);
+            }
+        }
+    } else if (ordinary_rows) {
         if (!statement.distinct && bigint_where && remaining && !streaming &&
             (!table.base || read_ordered_base)) {
             if (const auto window = ordered_primary_window(table, published_file, *bigint_where, projections,
@@ -4616,7 +5404,51 @@ QueryResult select(const sql::Select& statement, const Table& table, std::span<c
                 }
             }
         };
-        if (bigint_where) {
+        constexpr std::size_t minimum_packed_match_rows = 16;
+        constexpr std::size_t minimum_order_rows = 256;
+        constexpr std::size_t minimum_order_probes = 16;
+        const bool packed_lateral =
+            bindings->correlation_rows && bigint_where && bigint_where->match == BigintMatch::equal &&
+            bigint_where->column == 0 && table.columns.size() == 1 && !input.base && input.delta &&
+            input.delta->stores_bigints() && *row_count - first_row >= minimum_packed_match_rows &&
+            input.delta->bigints_at(0).size() == 1;
+        if (packed_lateral && !remaining && first_row == 0 && *row_count >= minimum_order_rows &&
+            prepared.estimated_invocations >= minimum_order_probes &&
+            *row_count <= work_budget / bigint_where->work() &&
+            prepared.packed_order.admit(*input.delta, *row_count)) {
+            std::size_t settled = 0;
+            prepared.packed_order.matches(bigint_where->key, [&](std::size_t row) {
+                consume_bigint_predicate_work(work_budget, row + 1 - settled, *bigint_where);
+                settled = row + 1;
+                append(Evaluation{&table, &input, parameters, nullptr, &work_budget, row, bindings});
+            });
+            consume_bigint_predicate_work(work_budget, *row_count - settled, *bigint_where);
+        } else if (packed_lateral && platform::packed_bigint_match_neon_available()) {
+            const auto charge = bigint_where->work();
+            for (auto block_start = first_row; block_start < *row_count;) {
+                const auto block = input.delta->bigint_block_at(block_start);
+                const auto extent =
+                    std::min({block.size(), *row_count - block_start, platform::kPackedBigintMatchRows});
+                assert(extent != 0);
+                auto mask = platform::packed_bigint_equal_mask(block.first(extent), bigint_where->key);
+                std::size_t settled = 0;
+                for (; mask != 0; mask &= mask - 1) {
+                    const auto match = static_cast<std::size_t>(std::countr_zero(mask));
+                    consume_work(work_budget, (match + 1 - settled) * charge);
+                    settled = match + 1;
+                    append(Evaluation{&table, &input, parameters, nullptr, &work_budget, block_start + match,
+                                      bindings});
+                    if (remaining == std::uint64_t{0}) {
+                        break;
+                    }
+                }
+                if (remaining == std::uint64_t{0}) {
+                    break;
+                }
+                consume_work(work_budget, (extent - settled) * charge);
+                block_start += extent;
+            }
+        } else if (bigint_where) {
             const auto charge = bigint_where->work();
             const auto column = bigint_where->column;
             // A short streaming request can terminate before an optional scan batch pays off.
@@ -4724,12 +5556,26 @@ QueryResult select(const sql::Select& statement, const Table& table, std::span<c
                 }
             }
         });
-        for (const auto& [key, members] : groups) {
+        for (auto& [key, members] : groups) {
             const GroupRows group{members, members.size(), scan_workers};
-            append_group(group, members.empty() ? kNoRow : members.front());
+            append_group(group, members.empty() ? kNoRow : members.front(), &members);
             if (remaining == std::uint64_t{0}) {
                 break;
             }
+        }
+    }
+    if (ranked) {
+        compute_ranking(ranking, input, window_rows, work_budget);
+        for (std::size_t ordinal = 0; ordinal < window_rows.size(); ++ordinal) {
+            const auto* group = ungrouped ? nullptr : &window_groups[ordinal];
+            append(Evaluation{&table, &input, parameters, group, &work_budget, window_rows[ordinal], bindings,
+                              nullptr, ordinal});
+            if (remaining == std::uint64_t{0}) {
+                break;
+            }
+        }
+        for (auto& values : ranking.values) {
+            values.clear();
         }
     }
     distinct_rows.reset();
@@ -4739,6 +5585,999 @@ QueryResult select(const sql::Select& statement, const Table& table, std::span<c
         const auto skip = offset < result.rows.size() ? static_cast<std::size_t>(offset) : result.rows.size();
         result.rows.erase(result.rows.begin(), result.rows.begin() + static_cast<std::ptrdiff_t>(skip));
     }
+    return result;
+}
+
+/// Prepare and execute the ordinary one-shot SELECT route.
+QueryResult select(const sql::Select& statement, const Table& table, std::span<const Value> parameters,
+                   std::size_t& parameter_count, DatabaseState* materialization_workers = nullptr,
+                   std::optional<PagedSelectSource> paged = std::nullopt,
+                   DatabaseState* scan_workers = nullptr, bool published_file = false,
+                   SubqueryScope* subqueries = nullptr, SubqueryDescription* description = nullptr,
+                   std::size_t* shared_work = nullptr, const std::function<void()>& fill_join = {},
+                   std::span<const Type> source_types = {}) {
+    auto prepared =
+        prepare_select(statement, table, parameters, parameter_count, subqueries, description, source_types);
+    auto result =
+        description && description->describe
+            ? QueryResult{}
+            : execute_select(statement, table, parameters, parameter_count, prepared, materialization_workers,
+                             paged, scan_workers, published_file, shared_work, fill_join);
+    result.columns = std::move(prepared.columns);
+    return result;
+}
+
+QueryResult select_from_catalog(const sql::Select& statement, const CatalogState& state,
+                                std::span<const Value> parameters, std::size_t& parameter_count,
+                                DatabaseState* materialization_workers,
+                                std::optional<PagedSelectSource> paged, DatabaseState* scan_workers,
+                                bool published_file, SubqueryScope* subqueries,
+                                SubqueryDescription* description, std::size_t* shared_work);
+
+/// Bind every source and projection in its own scope, even when the caller will never demand a row.
+const SubqueryDescription& describe_subquery(const sql::Expression& node, SubqueryScope& scope) {
+    const auto [found, inserted] = scope.entries.try_emplace(node.subquery.get());
+    auto& description = found->second.description;
+    if (inserted) {
+        description.describe = true;
+        description.exists = node.name == "exists";
+        description.scalar = node.name == "scalar";
+        static_cast<void>(select_from_catalog(*node.subquery, scope.catalog, scope.parameters,
+                                              scope.parameter_count, nullptr, std::nullopt, nullptr, false,
+                                              &scope, &description, &scope.work));
+        if (!description.exists && description.width != 1) {
+            fail("scalar and membership subqueries require exactly one result column");
+        }
+        description.describe = false;
+    }
+    return description;
+}
+
+/// Execute once per occurrence and index private membership results using the ordinary comparator.
+const SubqueryEntry& demand_subquery(const sql::Expression& node, SubqueryScope& scope) {
+    auto& entry = scope.entries.at(node.subquery.get());
+    if (entry.rows) {
+        return entry;
+    }
+    auto rows =
+        select_from_catalog(*node.subquery, scope.catalog, scope.parameters, scope.parameter_count, nullptr,
+                            std::nullopt, nullptr, false, &scope, &entry.description, &scope.work)
+            .rows;
+    if (entry.description.scalar && rows.size() > 1) {
+        fail("scalar subquery returned more than one row", ErrorCode::execution);
+    }
+    if (entry.description.exists) {
+        const bool present = !rows.empty();
+        entry.rows.emplace(static_cast<std::size_t>(present));
+        return entry;
+    }
+    if (rows.size() > kMaxRows - scope.retained_rows) {
+        fail("retained subquery rows exceed statement limit", ErrorCode::limit);
+    }
+    scope.retained_rows += rows.size();
+    for (const auto& row : rows) {
+        const auto bytes = result_cell_bytes(row.values.front());
+        if (bytes > kMaxSnapshotBytes - scope.retained_bytes) {
+            fail("retained subquery values exceed statement byte limit", ErrorCode::limit);
+        }
+        scope.retained_bytes += bytes;
+    }
+    if (!entry.description.scalar) {
+        consume_work(scope.work, rows.size());
+        entry.has_null = std::erase_if(rows, [](const Row& row) {
+                             return std::holds_alternative<std::monostate>(row.values.front());
+                         }) != 0;
+        std::ranges::sort(rows, [&](const Row& left, const Row& right) {
+            consume_work(scope.work, 1);
+            return compare_expression_operands(left.values.front(), right.values.front(), &scope.work) < 0;
+        });
+    }
+    entry.rows.emplace(std::move(rows));
+    return entry;
+}
+
+/// Keep all execution-dependent subquery state inside the outermost SELECT call.
+QueryResult select_root_block(const sql::Select& statement, const CatalogState& state,
+                              std::span<const Value> parameters, std::size_t& parameter_count,
+                              DatabaseState* materialization_workers = nullptr,
+                              std::optional<PagedSelectSource> paged = std::nullopt,
+                              DatabaseState* scan_workers = nullptr, bool published_file = false) {
+    std::size_t work = kStatementWorkBudget;
+    std::optional<SubqueryScope> scope;
+    if (statement.from || !statement.subqueries.empty()) {
+        scope.emplace(SubqueryScope{state, parameters, parameter_count, work});
+    }
+    return select_from_catalog(statement, state, parameters, parameter_count, materialization_workers, paged,
+                               scan_workers, published_file, scope ? &*scope : nullptr, nullptr, &work);
+}
+
+struct RelationColumn {
+    std::string_view name;
+    std::size_t ordinal;
+};
+
+/// Own ordered column identities and provide bounded lookup even when names repeat.
+struct RelationColumns {
+    std::vector<RelationColumn> ordered;
+    std::map<std::string_view, std::size_t> names;
+
+    void add(std::string_view name, std::size_t ordinal) {
+        ordered.push_back({name, ordinal});
+        const auto [entry, inserted] = names.try_emplace(name, ordinal);
+        if (!inserted) {
+            entry->second = kNoRow;
+        }
+    }
+
+    [[nodiscard]] std::optional<std::size_t> find(std::string_view name) const {
+        const auto entry = names.find(name);
+        if (entry == names.end()) {
+            return std::nullopt;
+        }
+        if (entry->second == kNoRow) {
+            fail("ambiguous column: " + std::string(name));
+        }
+        return entry->second;
+    }
+
+    [[nodiscard]] std::size_t column(std::string_view name) const {
+        if (const auto ordinal = find(name)) {
+            return *ordinal;
+        }
+        fail("unknown column: " + std::string(name));
+    }
+};
+
+/// Qualified scopes borrow stable column identities owned by their FROM tree.
+struct QualifiedColumns {
+    const RelationColumns& columns;
+    std::size_t begin;
+};
+
+struct JoinScope {
+    RelationColumns visible;
+    RelationColumns merged;
+    std::map<std::string_view, QualifiedColumns> qualified;
+
+    void expose(std::string_view name, QualifiedColumns source) {
+        if (!qualified.try_emplace(name, source).second) {
+            fail("duplicate relation name: " + std::string(name));
+        }
+    }
+
+    [[nodiscard]] QualifiedColumns columns(std::string_view qualifier) const {
+        if (qualifier.empty()) {
+            return {visible, 0};
+        }
+        const auto found = qualified.find(qualifier);
+        if (found == qualified.end()) {
+            fail("unknown relation qualifier: " + std::string(qualifier));
+        }
+        return found->second;
+    }
+
+    [[nodiscard]] std::size_t column(std::string_view qualifier, std::string_view name) const {
+        const auto source = columns(qualifier);
+        return source.begin + source.columns.column(name);
+    }
+
+    [[nodiscard]] std::optional<std::size_t> find(std::string_view qualifier, std::string_view name) const {
+        if (qualifier.empty()) {
+            return visible.find(name);
+        }
+        if (const auto source = qualified.find(qualifier); source != qualified.end()) {
+            // Once a qualifier is bound here, an absent member cannot resolve to an outer source.
+            return source->second.begin + source->second.columns.column(name);
+        }
+        return std::nullopt;
+    }
+};
+
+/// A bind-time prefix can contain multiple supplying operands in the same lexical block.
+struct CorrelationScope {
+    const RelationPlan* owner;
+    const sql::Select* block;
+    const JoinScope& names;
+    const Table& table;
+    std::span<const Type> types;
+    const CorrelationScope* previous;
+
+    [[nodiscard]] CorrelationColumn capture(std::size_t ordinal) const {
+        return {owner, ordinal, source_column_type(table, ordinal, types)};
+    }
+};
+
+struct ResolveCorrelations {
+    const CorrelationScope* outer;
+    std::vector<CorrelationColumn>& columns;
+
+    [[nodiscard]] sql::Expr expression(CorrelationColumn capture) const {
+        auto result = std::make_shared<sql::Expression>();
+        result->kind = sql::Expression::Kind::correlated_column;
+        result->parameter_index = columns.size();
+        columns.push_back(capture);
+        return result;
+    }
+
+    [[nodiscard]] std::optional<CorrelationColumn> find(std::string_view qualifier,
+                                                        std::string_view name) const {
+        for (auto scope = outer; scope;) {
+            const auto* block = scope->block;
+            std::optional<CorrelationColumn> result;
+            do {
+                if (const auto ordinal = scope->names.find(qualifier, name)) {
+                    if (result) {
+                        fail("ambiguous column: " + std::string(name));
+                    }
+                    result = scope->capture(*ordinal);
+                }
+                scope = scope->previous;
+            } while (scope && scope->block == block);
+            if (result) {
+                return result;
+            }
+        }
+        return std::nullopt;
+    }
+};
+
+/// Preserve the cached syntax and the independent scope of each nested SELECT.
+sql::Expr resolve_join_expression(const sql::Expr& expression, const JoinScope& scope, const Table& schema,
+                                  const ResolveCorrelations& correlations, std::size_t depth = 0) {
+    if (!expression) {
+        return {};
+    }
+    if (depth >= kMaxExpressionDepth) {
+        fail("expression nesting exceeds 128", ErrorCode::limit);
+    }
+    if (expression->kind == sql::Expression::Kind::column) {
+        const auto qualifier =
+            expression->qualifier ? std::string_view{*expression->qualifier} : std::string_view{};
+        auto ordinal = scope.find(qualifier, expression->name);
+        if (!ordinal) {
+            if (const auto capture = correlations.find(qualifier, expression->name)) {
+                return correlations.expression(*capture);
+            }
+            ordinal = scope.column(qualifier, expression->name);
+        }
+        const auto index = *ordinal;
+        auto resolved = std::make_shared<sql::Expression>(*expression);
+        resolved->name = schema.columns[index].name;
+        resolved->parameter_index = index;
+        resolved->qualifier.reset();
+        return resolved;
+    }
+    sql::Expr resolved;
+    for (std::size_t index = 0; index < expression->children.size(); ++index) {
+        const auto& original = expression->children[index];
+        auto child = resolve_join_expression(original, scope, schema, correlations, depth + 1);
+        if (child != original) {
+            if (!resolved) {
+                resolved = std::make_shared<sql::Expression>(*expression);
+            }
+            resolved->children[index] = std::move(child);
+        }
+    }
+    return resolved ? resolved : expression;
+}
+
+/// Map projections to private source ordinals while retaining visible names and order.
+sql::Select resolve_join_select(const sql::Select& statement, const JoinScope& scope, const Table& schema,
+                                const ResolveCorrelations& correlations, std::vector<std::string>& labels,
+                                ProjectionLabelLease& label_lease) {
+    auto result = statement;
+    result.from.reset();
+    result.table_alias = "join";
+    result.projections.clear();
+    result.aliases.clear();
+    const auto admit_width = [&](std::size_t width) {
+        if (width > kMaxColumns - result.projections.size()) {
+            fail("projection count exceeds limit", ErrorCode::limit);
+        }
+    };
+    const auto append = [&](sql::Expr expression, std::string_view alias, std::string_view label) {
+        admit_width(1);
+        label_lease.admit(alias.size());
+        label_lease.admit(label.size());
+        result.projections.push_back(std::move(expression));
+        result.aliases.emplace_back(alias);
+        labels.emplace_back(label);
+    };
+    for (std::size_t index = 0; index < statement.projections.size(); ++index) {
+        const auto& expression = statement.projections[index];
+        const auto& alias = statement.aliases[index];
+        if (expression->kind != sql::Expression::Kind::star) {
+            const auto implicit_name = alias.empty() && expression->kind == sql::Expression::Kind::column;
+            append(resolve_join_expression(expression, scope, schema, correlations),
+                   implicit_name ? expression->name : alias,
+                   alias.empty() ? projection_name(expression) : alias);
+            continue;
+        }
+        if (!alias.empty()) {
+            fail("SELECT * cannot have an alias");
+        }
+        if (expression->qualifier && !scope.qualified.contains(*expression->qualifier)) {
+            const auto& qualifier = *expression->qualifier;
+            auto outer = correlations.outer;
+            while (outer && !outer->names.qualified.contains(qualifier)) {
+                outer = outer->previous;
+            }
+            if (outer) {
+                const auto source = outer->names.columns(qualifier);
+                admit_width(source.columns.ordered.size());
+                for (const auto& column : source.columns.ordered) {
+                    append(correlations.expression(outer->capture(source.begin + column.ordinal)),
+                           column.name, column.name);
+                }
+                continue;
+            }
+        }
+        const auto source =
+            scope.columns(expression->qualifier ? *expression->qualifier : std::string_view{});
+        admit_width(source.columns.ordered.size());
+        for (const auto& column : source.columns.ordered) {
+            auto projected = std::make_shared<sql::Expression>();
+            projected->kind = sql::Expression::Kind::column;
+            projected->name = schema.columns[source.begin + column.ordinal].name;
+            projected->parameter_index = source.begin + column.ordinal;
+            append(std::move(projected), column.name, column.name);
+        }
+    }
+    result.where = resolve_join_expression(statement.where, scope, schema, correlations);
+    result.having = resolve_join_expression(statement.having, scope, schema, correlations);
+    for (std::size_t index = 0; index < result.group_by.size(); ++index) {
+        const auto qualifier = statement.group_by_qualifiers.empty()
+                                   ? std::string_view{}
+                                   : std::string_view{statement.group_by_qualifiers[index]};
+        result.group_by[index] = schema.columns[scope.column(qualifier, result.group_by[index])].name;
+    }
+    result.group_by_qualifiers.clear();
+    for (auto& key : result.order_by) {
+        if (!key.qualifier.empty()) {
+            key.name = schema.columns[scope.column(key.qualifier, key.name)].name;
+            key.qualifier = result.table_alias;
+        }
+    }
+    return result;
+}
+
+struct JoinKey {
+    std::size_t left;
+    std::size_t right;
+
+    [[nodiscard]] std::size_t column(bool right_side) const noexcept {
+        return right_side ? right : left;
+    }
+};
+
+struct JoinMerge {
+    std::size_t first;
+    std::size_t fallback;
+    bool widen_to_real;
+};
+
+struct PreparedQuery;
+
+/// A prepared source owns its private rows and names or borrows a table from the pinned snapshot.
+struct RelationPlan {
+    const sql::TableReference& source;
+    const Table* base = nullptr;
+    Table local;
+    std::unique_ptr<RelationPlan> left;
+    std::unique_ptr<RelationPlan> right;
+    std::unique_ptr<PreparedQuery> derived;
+    std::vector<std::string> labels;
+    std::vector<Type> types;
+    std::vector<CorrelationColumn> captures;
+    std::set<const RelationPlan*> dependencies;
+    JoinScope scope;
+    sql::Expr condition;
+    ExpressionBindings bindings;
+    std::vector<JoinKey> keys;
+    std::vector<JoinMerge> merges;
+    bool dependent_right = false;
+
+    explicit RelationPlan(const sql::TableReference& reference);
+    ~RelationPlan();
+
+    [[nodiscard]] const Table& table() const noexcept {
+        return base ? *base : local;
+    }
+};
+
+/// Keeps bound expressions and capture descriptors stable across invocations of a SELECT.
+struct PreparedQuery {
+    const sql::Select& original;
+    ProjectionLabelLease labels;
+    const Table* table = nullptr;
+    std::unique_ptr<RelationPlan> from;
+    std::optional<sql::Select> resolved;
+    std::vector<CorrelationColumn> captures;
+    std::set<const RelationPlan*> dependencies;
+    PreparedSelect prepared;
+
+    PreparedQuery(const sql::Select& statement, SubqueryScope& scope)
+        : original(statement), labels(scope.projection_label_bytes) {}
+
+    [[nodiscard]] const sql::Select& statement() const noexcept {
+        return resolved ? *resolved : original;
+    }
+};
+
+RelationPlan::RelationPlan(const sql::TableReference& reference) : source(reference) {}
+
+RelationPlan::~RelationPlan() = default;
+
+std::unique_ptr<PreparedQuery> prepare_query(const sql::Select& statement, SubqueryScope& query,
+                                             const CorrelationScope* outer, SubqueryDescription* description);
+
+/// Identify the error-free opposite-side column equality after complete predicate binding.
+std::optional<JoinKey> join_equality(const RelationPlan& stage, std::size_t split) {
+    using Kind = sql::Expression::Kind;
+    const auto& node = stage.condition;
+    if (!node || node->kind != Kind::binary || node->name != "=" || node->children.size() != 2 ||
+        node->children[0]->kind != Kind::column || node->children[1]->kind != Kind::column) {
+        return std::nullopt;
+    }
+    auto left = find_column(stage.local, node->children[0]->name);
+    auto right = find_column(stage.local, node->children[1]->name);
+    if (right < split) {
+        std::swap(left, right);
+    }
+    if (left >= split || right < split) {
+        return std::nullopt;
+    }
+    return JoinKey{left, right - split};
+}
+
+/// Check the visible names of a single table reference before admitting it to the outer scope.
+void expose_relation(RelationPlan& plan) {
+    const auto& source = plan.source;
+    const auto& columns = plan.table().columns;
+    const auto& aliases = source.column_aliases;
+    if (!aliases.empty() && aliases.size() != columns.size()) {
+        fail("relation column alias count does not match source width");
+    }
+    for (std::size_t index = 0; index < columns.size(); ++index) {
+        const auto& name = !aliases.empty() ? aliases[index]
+                           : plan.base      ? columns[index].name
+                                            : plan.labels[index];
+        if (!aliases.empty() && plan.scope.visible.names.contains(name)) {
+            fail("duplicate relation column alias: " + name);
+        }
+        plan.scope.visible.add(name, index);
+    }
+    plan.scope.expose(source.alias.empty() ? source.table : source.alias, {plan.scope.visible, 0});
+}
+
+/// Keep all qualified source slots and expose each merged key once in the joined output.
+void prepare_join_columns(RelationPlan& plan) {
+    using Kind = sql::Join::Kind;
+    const auto& join = plan.source.join;
+    const auto& left = *plan.left;
+    const auto& right = *plan.right;
+    const auto left_width = left.table().columns.size();
+    const auto right_width = right.table().columns.size();
+    if (right_width > kMaxColumns || left_width > kMaxColumns - right_width) {
+        fail("JOIN width exceeds column limit", ErrorCode::limit);
+    }
+    std::vector<Column> columns;
+    columns.reserve(left_width + right_width);
+    plan.types.reserve(left_width + right_width);
+    const auto extend = [&](const RelationPlan& operand, bool nullable) {
+        const auto& table = operand.table();
+        for (std::size_t index = 0; index < table.columns.size(); ++index) {
+            const auto& column = table.columns[index];
+            columns.push_back({.name = std::to_string(columns.size()),
+                               .type = column.type,
+                               .nullable = nullable || column.nullable,
+                               .max_length = column.max_length,
+                               .decimal_precision = column.decimal_precision,
+                               .decimal_scale = column.decimal_scale,
+                               .fractional_seconds_precision = column.fractional_seconds_precision,
+                               .interval_qualifier = column.interval_qualifier});
+            plan.types.push_back(source_column_type(table, index, operand.types));
+        }
+    };
+    extend(left, join.kind == Kind::right || join.kind == Kind::full);
+    extend(right, join.kind == Kind::left || join.kind == Kind::full);
+    for (const auto& [name, qualifier] : left.scope.qualified) {
+        plan.scope.expose(name, qualifier);
+    }
+    for (const auto& [name, qualifier] : right.scope.qualified) {
+        plan.scope.expose(name, {qualifier.columns, left_width + qualifier.begin});
+    }
+
+    std::vector<bool> merged_left(left_width);
+    std::vector<bool> merged_right(right_width);
+    const auto merge = [&](std::string_view name) {
+        const auto first_key = left.scope.visible.column(name);
+        const auto second_key = right.scope.visible.column(name);
+        if (merged_left[first_key]) {
+            fail("duplicate USING column: " + std::string(name));
+        }
+        merged_left[first_key] = true;
+        merged_right[second_key] = true;
+        plan.keys.push_back({first_key, second_key});
+        const auto right_slot = left_width + second_key;
+        const auto left_type = plan.types[first_key];
+        const auto right_type = plan.types[right_slot];
+        bind_comparison_operands(left_type, right_type);
+        auto merged_type = left_type == Type::null ? right_type : left_type;
+        if (numeric(left_type) && numeric(right_type) && left_type != right_type) {
+            merged_type = Type::real;
+        }
+        const auto primary = join.kind == Kind::right ? right_slot : first_key;
+        auto ordinal = primary;
+        if (join.kind == Kind::full || plan.types[primary] != merged_type) {
+            if (columns.size() == kMaxColumns) {
+                fail("JOIN width exceeds column limit", ErrorCode::limit);
+            }
+            ordinal = columns.size();
+            columns.push_back({.name = std::to_string(ordinal),
+                               .type = merged_type == Type::null ? SqlType::text : sql_type(merged_type)});
+            plan.types.push_back(merged_type);
+            plan.merges.push_back(
+                {primary, join.kind == Kind::full ? right_slot : kNoRow, merged_type == Type::real});
+        }
+        plan.scope.visible.add(name, ordinal);
+        if (!join.using_alias.empty()) {
+            plan.scope.merged.add(name, ordinal);
+        }
+    };
+    if (join.natural) {
+        for (const auto& column : left.scope.visible.ordered) {
+            if (right.scope.visible.names.contains(column.name)) {
+                merge(column.name);
+            }
+        }
+    } else {
+        for (const auto& name : join.using_columns) {
+            merge(name);
+        }
+    }
+    if (!join.using_alias.empty()) {
+        plan.scope.expose(join.using_alias, {plan.scope.merged, 0});
+    }
+    for (const auto& column : left.scope.visible.ordered) {
+        if (!merged_left[column.ordinal]) {
+            plan.scope.visible.add(column.name, column.ordinal);
+        }
+    }
+    for (const auto& column : right.scope.visible.ordered) {
+        if (!merged_right[column.ordinal]) {
+            plan.scope.visible.add(column.name, left_width + column.ordinal);
+        }
+    }
+    plan.local.columns = std::move(columns);
+}
+
+/// Bind every operand before evaluating rows, keeping aliases and catalog names in separate scopes.
+std::unique_ptr<RelationPlan> prepare_relation(const sql::TableReference& source, const sql::Select& block,
+                                               SubqueryScope& query, const CorrelationScope* outer,
+                                               const CorrelationScope* prefix) {
+    using Kind = sql::TableReference::Kind;
+    auto plan = std::make_unique<RelationPlan>(source);
+    if (source.kind == Kind::named) {
+        plan->base = &find_table(query.catalog, source.table);
+        expose_relation(*plan);
+    } else if (source.kind == Kind::derived) {
+        SubqueryDescription description{.describe = true, .column_types = &plan->types};
+        plan->derived = prepare_query(*source.query, query, source.lateral ? prefix : nullptr, &description);
+        plan->labels = std::move(plan->derived->prepared.columns);
+        plan->dependencies = plan->derived->dependencies;
+        std::vector<Column> columns;
+        columns.reserve(plan->types.size());
+        for (const auto type : plan->types) {
+            columns.push_back({.name = std::to_string(columns.size()),
+                               .type = type == Type::null ? SqlType::text : sql_type(type)});
+        }
+        plan->local.columns = std::move(columns);
+        expose_relation(*plan);
+    } else {
+        plan->left = prepare_relation(*source.left, block, query, outer, prefix);
+        const auto& left = *plan->left;
+        if (source.right->kind == Kind::named) {
+            const auto& right = *source.right;
+            const auto& qualifier = right.alias.empty() ? right.table : right.alias;
+            if (plan->left->scope.qualified.contains(qualifier)) {
+                fail("duplicate relation name: " + qualifier);
+            }
+        }
+        const CorrelationScope supplied{&left, &block, left.scope, left.table(), left.types, prefix};
+        plan->right = prepare_relation(*source.right, block, query, outer, &supplied);
+        plan->dependent_right = plan->right->dependencies.contains(&left);
+        if (plan->dependent_right &&
+            (source.join.kind == sql::Join::Kind::right || source.join.kind == sql::Join::Kind::full)) {
+            fail("RIGHT or FULL JOIN LATERAL cannot reference its left operand");
+        }
+        plan->dependencies = left.dependencies;
+        for (const auto* dependency : plan->right->dependencies) {
+            if (dependency != &left) {
+                plan->dependencies.insert(dependency);
+            }
+        }
+        prepare_join_columns(*plan);
+        if (source.join.on) {
+            plan->condition =
+                resolve_join_expression(source.join.on, plan->scope, plan->local, {outer, plan->captures});
+            for (const auto& capture : plan->captures) {
+                plan->dependencies.insert(capture.owner);
+            }
+            plan->bindings.subqueries = &query;
+            plan->bindings.source_types = plan->types;
+            plan->bindings.correlations = plan->captures;
+            bind_predicate(plan->condition, plan->local, query.parameters, query.parameter_count,
+                           plan->bindings, PredicateContext::join_on);
+            if (const auto key = join_equality(*plan, plan->left->table().columns.size())) {
+                plan->keys.push_back(*key);
+            }
+        }
+    }
+    return plan;
+}
+
+/// Resolve one SELECT against the pinned catalog and the lexical scope offered at its call site.
+std::unique_ptr<PreparedQuery> prepare_query(const sql::Select& statement, SubqueryScope& query,
+                                             const CorrelationScope* outer,
+                                             SubqueryDescription* description) {
+    auto plan = std::make_unique<PreparedQuery>(statement, query);
+    JoinScope local;
+    const JoinScope* scope = &local;
+    std::span<const Type> types;
+    if (statement.from) {
+        plan->from = prepare_relation(*statement.from, statement, query, outer, outer);
+        plan->table = &plan->from->table();
+        plan->dependencies = plan->from->dependencies;
+        scope = &plan->from->scope;
+        types = plan->from->types;
+    } else {
+        plan->table = &find_table(query.catalog, statement.table);
+        if (outer) {
+            for (std::size_t column = 0; column < plan->table->columns.size(); ++column) {
+                local.visible.add(plan->table->columns[column].name, column);
+            }
+            local.expose(statement.table_alias.empty() ? statement.table : statement.table_alias,
+                         {local.visible, 0});
+        }
+    }
+    std::vector<std::string> labels;
+    if (statement.from || outer) {
+        plan->resolved = resolve_join_select(statement, *scope, *plan->table, {outer, plan->captures}, labels,
+                                             plan->labels);
+        for (const auto& capture : plan->captures) {
+            plan->dependencies.insert(capture.owner);
+        }
+    }
+    plan->prepared =
+        prepare_select(plan->statement(), *plan->table, query.parameters, query.parameter_count, &query,
+                       description, types, plan->captures, &plan->labels, std::move(labels));
+    return plan;
+}
+
+/// Read a sorted key without copying text or retaining scratch values across comparisons.
+struct JoinKeyRow {
+    const InputRows& input;
+    std::size_t ordinal;
+    bool right_side;
+
+    [[nodiscard]] const Value& value(const JoinKey& key, Value& scratch) const noexcept {
+        return input.value(ordinal, key.column(right_side), scratch);
+    }
+};
+
+/// A FULL key coalesces the two originals. Mixed numerics compare before widening.
+const Value& merged_join_value(const JoinPair& pair, const JoinMerge& merge, Value& scratch) {
+    const auto& primary = pair.value(merge.first, scratch);
+    const auto& value = merge.fallback != kNoRow && std::holds_alternative<std::monostate>(primary)
+                            ? pair.value(merge.fallback, scratch)
+                            : primary;
+    if (merge.widen_to_real) {
+        if (const auto* integer = std::get_if<std::int64_t>(&value)) {
+            scratch = static_cast<double>(*integer);
+            return scratch;
+        }
+    }
+    return value;
+}
+
+/// Own the per-stage row, cell and payload admission used by both join schedules.
+struct JoinOutput {
+    RelationPlan& stage;
+    std::size_t ordinary_width;
+    std::size_t row_limit;
+    std::size_t& work;
+    std::size_t bytes_remaining = kMaxSnapshotBytes;
+
+    void emit(const JoinPair& pair) {
+        if (stage.local.delta.size() >= row_limit) {
+            fail("JOIN intermediate exceeds row or cell limit", ErrorCode::limit);
+        }
+        const auto width = stage.local.columns.size();
+        consume_work(work, width);
+        auto cells = stage.local.delta.append_empty_row(width);
+        Value scratch;
+        for (std::size_t column = 0; column < width; ++column) {
+            const auto& value = column < ordinary_width
+                                    ? pair.value(column, scratch)
+                                    : merged_join_value(pair, stage.merges[column - ordinary_width], scratch);
+            const auto bytes = result_cell_bytes(value);
+            if (bytes > bytes_remaining) {
+                fail("JOIN intermediate exceeds 64 MiB limit", ErrorCode::limit);
+            }
+            bytes_remaining -= bytes;
+            consume_work(work, bytes / kTextBytesPerWorkUnit);
+            cells[column] = value;
+        }
+    }
+};
+
+bool matches_join_condition(const RelationPlan& stage, const JoinPair& pair,
+                            std::span<const Value> parameters, std::size_t& work) {
+    return selected(stage.condition, Evaluation{.table = &stage.local,
+                                                .rows = nullptr,
+                                                .parameters = parameters,
+                                                .work_budget = &work,
+                                                .bindings = &stage.bindings,
+                                                .join_pair = &pair});
+}
+
+/// Materialize accepted pairs only. All candidate cell reads borrow the retained source tables.
+void build_join_stage(RelationPlan& stage, std::span<const Value> parameters, std::size_t& work) {
+    const auto& left = stage.left->table();
+    const auto& right = stage.right->table();
+    const auto kind = stage.source.join.kind;
+    const InputRows first{left.base.get(), left.delta};
+    const InputRows second{right.base.get(), right.delta};
+    const auto first_count = checked_result(core::checked_add(first.base_size(), first.delta_size()));
+    const auto second_count = checked_result(core::checked_add(second.base_size(), second.delta_size()));
+    const auto width = stage.local.columns.size();
+    if (first_count > kMaxRows || second_count > kMaxRows || width == 0) {
+        fail("JOIN input exceeds row or column limit", ErrorCode::limit);
+    }
+    const auto row_limit = std::min(kMaxRows, kMaxCells / width);
+    if (!stage.condition && stage.keys.empty() && first_count != 0 && second_count != 0) {
+        if (first_count > row_limit / second_count) {
+            fail("JOIN intermediate exceeds row or cell limit", ErrorCode::limit);
+        }
+        // Fixed-width cells alone fit the byte limit throughout the admitted cell extent.
+        if (std::ranges::any_of(stage.local.columns,
+                                [](const Column& c) { return c.type == SqlType::text; })) {
+            std::size_t available = kMaxSnapshotBytes;
+            const auto admit = [&](const InputRows& input, std::size_t count, std::size_t columns,
+                                   std::size_t copies) {
+                for (std::size_t row = 0; row < count; ++row) {
+                    consume_work(work, columns);
+                    Value scratch;
+                    for (std::size_t column = 0; column < columns; ++column) {
+                        const auto bytes = result_cell_bytes(input.value(row, column, scratch));
+                        if (bytes > available / copies) {
+                            fail("JOIN intermediate exceeds 64 MiB limit", ErrorCode::limit);
+                        }
+                        available -= bytes * copies;
+                    }
+                }
+            };
+            admit(first, first_count, left.columns.size(), second_count);
+            admit(second, second_count, right.columns.size(), first_count);
+        }
+    }
+    JoinOutput output{stage, left.columns.size() + right.columns.size(), row_limit, work};
+    const bool preserve_left = kind == sql::Join::Kind::left || kind == sql::Join::Kind::full;
+    const bool preserve_right = kind == sql::Join::Kind::right || kind == sql::Join::Kind::full;
+    std::vector<unsigned char> matched_right(preserve_right ? second_count : 0);
+    JoinPair pair{first, second, left.columns.size(), kNoRow, kNoRow};
+    const auto& keys = stage.keys;
+    std::vector<std::size_t> sorted;
+    const auto complete_key = [&](JoinKeyRow row) {
+        for (std::size_t index = 0; index < keys.size(); ++index) {
+            if (index != 0) {
+                consume_work(work, 1);
+            }
+            Value scratch;
+            if (std::holds_alternative<std::monostate>(row.value(keys[index], scratch))) {
+                return false;
+            }
+        }
+        return true;
+    };
+    const auto compare_keys = [&](JoinKeyRow lhs, JoinKeyRow rhs) {
+        for (const auto& key : keys) {
+            consume_work(work, 1);
+            Value a, b;
+            const auto order = compare_expression_operands(lhs.value(key, a), rhs.value(key, b), &work);
+            if (order != 0) {
+                return order;
+            }
+        }
+        return 0;
+    };
+    if (!keys.empty() && first_count != 0) {
+        consume_work(work, second_count);
+        sorted.reserve(second_count);
+        for (std::size_t row = 0; row < second_count; ++row) {
+            if (complete_key({second, row, true})) {
+                sorted.push_back(row);
+            }
+        }
+        std::ranges::sort(sorted, [&](std::size_t lhs, std::size_t rhs) {
+            const auto order = compare_keys({second, lhs, true}, {second, rhs, true});
+            return order == 0 ? lhs < rhs : order < 0;
+        });
+    }
+    for (std::size_t row = 0; row < first_count; ++row) {
+        pair.left_row = row;
+        consume_work(work, 1);
+        bool matched = false;
+        const auto accept = [&](std::size_t other) {
+            pair.right_row = other;
+            output.emit(pair);
+            matched = true;
+            if (preserve_right) {
+                matched_right[other] = 1;
+            }
+        };
+        if (!keys.empty()) {
+            const JoinKeyRow probe{first, row, false};
+            if (complete_key(probe)) {
+                const auto begin = std::lower_bound(sorted.begin(), sorted.end(), probe,
+                                                    [&](std::size_t other, JoinKeyRow key) {
+                                                        return compare_keys({second, other, true}, key) < 0;
+                                                    });
+                for (auto it = begin; it != sorted.end(); ++it) {
+                    if (compare_keys({second, *it, true}, probe) != 0) {
+                        break;
+                    }
+                    accept(*it);
+                }
+            }
+        } else {
+            for (std::size_t other = 0; other < second_count; ++other) {
+                pair.right_row = other;
+                if (matches_join_condition(stage, pair, parameters, work)) {
+                    accept(other);
+                }
+            }
+        }
+        if (preserve_left && !matched) {
+            pair.right_row = kNoRow;
+            output.emit(pair);
+        }
+    }
+    if (preserve_right) {
+        pair.left_row = kNoRow;
+        for (std::size_t row = 0; row < second_count; ++row) {
+            if (!matched_right[row]) {
+                pair.right_row = row;
+                output.emit(pair);
+            }
+        }
+    }
+}
+
+void materialize_relation(RelationPlan& plan, SubqueryScope& query, const CorrelationRow* rows);
+
+/// Evaluate a prepared block without rebinding SQL, catalog names or column types.
+QueryResult execute_query(PreparedQuery& plan, SubqueryScope& query, const CorrelationRow* rows) {
+    const ActiveCorrelation active(plan.prepared.bindings, rows);
+    const auto fill = [&] {
+        if (plan.from) {
+            materialize_relation(*plan.from, query, rows);
+        }
+    };
+    auto result = execute_select(plan.statement(), *plan.table, query.parameters, query.parameter_count,
+                                 plan.prepared, nullptr, std::nullopt, nullptr, false, &query.work, fill);
+    if (plan.from) {
+        plan.from->local.delta.clear();
+    }
+    return result;
+}
+
+/// Check the ordinary typed equality for each merged key of a dependent candidate.
+bool matches_join_keys(const RelationPlan& stage, const JoinPair& pair, std::size_t& work) {
+    for (const auto& key : stage.keys) {
+        consume_work(work, 1);
+        Value left_scratch;
+        Value right_scratch;
+        const auto& left = pair.value(key.left, left_scratch);
+        const auto& right = pair.value(pair.left_width + key.right, right_scratch);
+        if (std::holds_alternative<std::monostate>(left) || std::holds_alternative<std::monostate>(right) ||
+            compare_expression_operands(left, right, &work) != 0) {
+            return false;
+        }
+    }
+    return true;
+}
+
+/// Demand the right row bag in left encounter order, with one active row per invocation.
+void build_dependent_join(RelationPlan& stage, SubqueryScope& query, const CorrelationRow* rows) {
+    const auto& left = stage.left->table();
+    const auto& right = stage.right->table();
+    const InputRows first{left.base.get(), left.delta};
+    const auto first_count = checked_result(core::checked_add(first.base_size(), first.delta_size()));
+    const auto width = stage.local.columns.size();
+    if (first_count > kMaxRows || width == 0) {
+        fail("JOIN input exceeds row or column limit", ErrorCode::limit);
+    }
+    const auto row_limit = std::min(kMaxRows, kMaxCells / width);
+    JoinOutput output{stage, left.columns.size() + right.columns.size(), row_limit, query.work};
+    const bool preserve_left = stage.source.join.kind == sql::Join::Kind::left;
+    if (stage.right->derived) {
+        stage.right->derived->prepared.estimated_invocations = first_count;
+    }
+    for (std::size_t row = 0; row < first_count; ++row) {
+        consume_work(query.work, 1);
+        const CorrelationRow supplied{stage.left.get(), first, row, rows};
+        const ActiveCorrelation active(stage.bindings, &supplied);
+        std::vector<Row> current_rows;
+        const auto second = [&] {
+            if (stage.right->derived) {
+                current_rows = execute_query(*stage.right->derived, query, &supplied).rows;
+                return InputRows{current_rows};
+            }
+            materialize_relation(*stage.right, query, &supplied);
+            return InputRows{right.base.get(), right.delta};
+        }();
+        const auto second_count = checked_result(core::checked_add(second.base_size(), second.delta_size()));
+        bool matched = false;
+        JoinPair pair{first, second, left.columns.size(), row, kNoRow};
+        for (std::size_t other = 0; other < second_count; ++other) {
+            pair.right_row = other;
+            const auto accepts = stage.keys.empty()
+                                     ? matches_join_condition(stage, pair, query.parameters, query.work)
+                                     : matches_join_keys(stage, pair, query.work);
+            if (accepts) {
+                output.emit(pair);
+                matched = true;
+            }
+        }
+        if (preserve_left && !matched) {
+            pair.right_row = kNoRow;
+            output.emit(pair);
+        }
+        stage.right->local.delta.clear();
+    }
+}
+
+/// Evaluate required children and release private inputs after their parent is built.
+void materialize_relation(RelationPlan& plan, SubqueryScope& query, const CorrelationRow* rows) {
+    using Kind = sql::TableReference::Kind;
+    if (plan.source.kind == Kind::derived) {
+        auto result = execute_query(*plan.derived, query, rows);
+        plan.local.delta = DeltaRows(std::move(result.rows));
+    } else if (plan.source.kind == Kind::joined) {
+        const ActiveCorrelation active(plan.bindings, rows);
+        materialize_relation(*plan.left, query, rows);
+        if (plan.dependent_right) {
+            build_dependent_join(plan, query, rows);
+        } else {
+            materialize_relation(*plan.right, query, rows);
+            build_join_stage(plan, query.parameters, query.work);
+            plan.right->local.delta.clear();
+        }
+        plan.left->local.delta.clear();
+    }
+}
+
+/// Bind source scopes against the same snapshot used for every nested and outer SELECT.
+QueryResult select_from_catalog(const sql::Select& statement, const CatalogState& state,
+                                std::span<const Value> parameters, std::size_t& parameter_count,
+                                DatabaseState* materialization_workers = nullptr,
+                                std::optional<PagedSelectSource> paged = std::nullopt,
+                                DatabaseState* scan_workers = nullptr, bool published_file = false,
+                                SubqueryScope* subqueries = nullptr,
+                                SubqueryDescription* description = nullptr,
+                                std::size_t* shared_work = nullptr) {
+    if (!statement.from) {
+        const auto& table = find_table(state, statement.table);
+        return select(statement, table, parameters, parameter_count, materialization_workers, paged,
+                      scan_workers, published_file, subqueries, description, shared_work);
+    }
+    assert(subqueries != nullptr);
+    auto plan = prepare_query(statement, *subqueries, nullptr, description);
+    auto result =
+        description && description->describe ? QueryResult{} : execute_query(*plan, *subqueries, nullptr);
+    result.columns = std::move(plan->prepared.columns);
     return result;
 }
 
@@ -5055,8 +6894,8 @@ std::vector<Row> materialize(const Table& table) {
         std::size_t parameter_count = 0;
         const auto paged =
             paged_source ? std::optional{PagedSelectSource{state, *paged_source}} : std::nullopt;
-        auto result = select(statement, find_table(state, statement.table), parameters, parameter_count,
-                             materialization_workers, paged, scan_workers, published_file);
+        auto result = select_root_block(statement, state, parameters, parameter_count,
+                                        materialization_workers, paged, scan_workers, published_file);
         if (parameter_count != parameters.size()) {
             fail("SQL parameter count mismatch");
         }
@@ -5375,7 +7214,7 @@ bool admit_bigint_append(const sql::Insert& statement, std::span<const Value> pa
                     if constexpr (std::is_same_v<Command, sql::Insert>) {
                         return insert(command, table, parameters, parameter_count);
                     } else if constexpr (std::is_same_v<Command, sql::Select>) {
-                        return select(command, table, parameters, parameter_count);
+                        return select_root_block(command, state, parameters, parameter_count);
                     } else if constexpr (std::is_same_v<Command, sql::Update>) {
                         return update(command, table, parameters, parameter_count);
                     } else {

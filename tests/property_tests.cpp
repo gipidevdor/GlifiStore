@@ -643,6 +643,91 @@ void like_scan_properties() {
             "direct TEXT comparison charges the shorter text length before evaluating SELECT");
 }
 
+/// Exhausts small nullable bags against an independent pair and merged-key oracle.
+void join_bag_properties() {
+    using glifistore::Value;
+    using Bag = std::vector<std::int64_t>;
+    using Pair = std::pair<std::int64_t, std::int64_t>;
+    constexpr std::int64_t absent = -1;
+    std::vector<Bag> bags(1);
+    for (const auto first : {absent, std::int64_t{0}, std::int64_t{1}}) {
+        bags.push_back({first});
+        for (const auto second : {absent, std::int64_t{0}, std::int64_t{1}}) {
+            bags.push_back({first, second});
+        }
+    }
+
+    auto db = take(glifistore::Database::open(":memory:"));
+    take(db.execute("CREATE TABLE a(id BIGINT, k BIGINT)"));
+    take(db.execute("CREATE TABLE b(rid BIGINT, k BIGINT)"));
+    const auto replace = [&](std::string_view table, const Bag& bag) {
+        take(db.execute("DELETE FROM " + std::string(table)));
+        const auto insert = "INSERT INTO " + std::string(table) + " VALUES (?,?)";
+        for (std::size_t row = 0; row < bag.size(); ++row) {
+            const std::array values{Value{static_cast<std::int64_t>(row)},
+                                    bag[row] == absent ? Value{} : Value{bag[row]}};
+            take(db.execute(insert, values));
+        }
+    };
+    const auto id = [](const Value& cell) {
+        return std::holds_alternative<std::monostate>(cell) ? absent : std::get<std::int64_t>(cell);
+    };
+    for (const auto& left : bags) {
+        replace("a", left);
+        for (const auto& right : bags) {
+            replace("b", right);
+            for (const std::string_view kind : {"INNER", "LEFT", "RIGHT", "FULL"}) {
+                std::vector<Pair> expected;
+                std::array<bool, 2> matched{};
+                for (std::size_t l = 0; l < left.size(); ++l) {
+                    bool found = false;
+                    for (std::size_t r = 0; r < right.size(); ++r) {
+                        if (left[l] != absent && left[l] == right[r]) {
+                            expected.emplace_back(static_cast<std::int64_t>(l), static_cast<std::int64_t>(r));
+                            matched[r] = true;
+                            found = true;
+                        }
+                    }
+                    if (!found && (kind == "LEFT" || kind == "FULL")) {
+                        expected.emplace_back(static_cast<std::int64_t>(l), absent);
+                    }
+                }
+                for (std::size_t r = 0; r < right.size(); ++r) {
+                    if (!matched[r] && (kind == "RIGHT" || kind == "FULL")) {
+                        expected.emplace_back(absent, static_cast<std::int64_t>(r));
+                    }
+                }
+                std::ranges::sort(expected);
+                const std::string join_type{kind};
+                const std::array queries{
+                    std::pair{"SELECT a.id,b.rid FROM a " + join_type + " JOIN b ON a.k=b.k", false},
+                    std::pair{"SELECT a.id,b.rid FROM a " + join_type + " JOIN b ON b.k=a.k AND TRUE", false},
+                    std::pair{"SELECT a.id,b.rid,k FROM a " + join_type + " JOIN b USING(k)", true},
+                    std::pair{"SELECT a.id,b.rid,k FROM a NATURAL " + join_type + " JOIN b", true}};
+                for (const auto& [query, merged] : queries) {
+                    const auto result = take(db.query(query));
+                    std::vector<Pair> actual;
+                    for (const auto& row : result.rows) {
+                        require(row.values.size() == (merged ? 3U : 2U),
+                                "join result degree differs from oracle");
+                        const auto l = id(row.values[0]);
+                        const auto r = id(row.values[1]);
+                        actual.emplace_back(l, r);
+                        if (merged) {
+                            const auto key = l == absent ? right.at(static_cast<std::size_t>(r))
+                                                         : left.at(static_cast<std::size_t>(l));
+                            require(id(row.values[2]) == key,
+                                    "merged join key differs from oracle: " + query);
+                        }
+                    }
+                    std::ranges::sort(actual);
+                    require(actual == expected, "nullable join bag differs from pair enumeration: " + query);
+                }
+            }
+        }
+    }
+}
+
 } // namespace
 
 /// Runs deterministic property cases against independent SQL and storage oracles.
@@ -657,12 +742,14 @@ int main() {
         decimal_properties(random);
         frontend_properties(random);
         relational_properties(random);
+        join_bag_properties();
         like_preparation_properties();
         like_subject_validation_properties();
         like_scan_properties();
         std::cout << "Deterministic properties passed; seed=" << kSeed
                   << ", codec_cases=2048, arithmetic_pairs=4096, decimal_pairs=4096, arbitrary_sql=512, "
-                     "relational_models=6, ordered_windows=30, like_oracle_pairs=180\n";
+                     "relational_models=6, join_bags=169, join_queries=2704, ordered_windows=30, "
+                     "like_oracle_pairs=180\n";
         return 0;
     } catch (const std::exception& error) {
         std::cerr << "property tests (seed=" << kSeed << "): " << error.what() << '\n';

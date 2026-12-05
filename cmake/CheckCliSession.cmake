@@ -95,6 +95,23 @@ INSERT INTO real_output VALUES (1, 1.0000000000000002), (2, 1.0000000000000004),
 SELECT id, value FROM real_output ORDER BY id;
 ]=] 0 "1\t1.0000000000000002\n2\t1.0000000000000004\n3\t-0\n4\t0.1\n" "^$")
 
+set(text_query "SELECT 'caffè\tfiltro', 'valore' FROM ledger WHERE id = 1;")
+check_session(redirected_text "${text_query}\n" 0 "caffè\tfiltro\tvalore\n" "^$")
+if(CMAKE_HOST_SYSTEM_NAME STREQUAL "Darwin" AND EXISTS "/usr/bin/script")
+    set(terminal_input "${scratch}/terminal-text.sql")
+    file(WRITE "${terminal_input}" "${text_query}\nSELECT \"campo\tassente\" FROM ledger;\n.quit\n")
+    # Give SQL to the child directly. script sends an EOF character to the terminal on input EOF.
+    execute_process(COMMAND /usr/bin/script -q /dev/null /bin/sh -c "exec \"$1\" \"$2\" < \"$3\""
+        cli-terminal "${CLI}" "${database}" "${terminal_input}"
+        INPUT_FILE /dev/null OUTPUT_VARIABLE terminal_output
+        RESULT_VARIABLE terminal_status TIMEOUT 15)
+    string(FIND "${terminal_output}" "caffè\\x09filtro\tvalore" safe_cell)
+    string(FIND "${terminal_output}" "unknown column: campo\\x09assente" safe_diagnostic)
+    if(NOT terminal_status STREQUAL "1" OR safe_cell EQUAL -1 OR safe_diagnostic EQUAL -1)
+        message(FATAL_ERROR "CLI terminal text rendering failed (${terminal_status}). Retained fixtures at ${scratch}")
+    endif()
+endif()
+
 string(CONCAT usage "usage: glifistore [database.gsdb]\n" "One SQL statement per input line.\n"
     ".begin, .commit, .rollback, .consolidate, .help, .quit\n")
 execute_process(COMMAND "${CLI}" --help RESULT_VARIABLE status OUTPUT_VARIABLE output

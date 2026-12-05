@@ -42,6 +42,8 @@ std::size_t symbol_bytes(std::string_view input, std::size_t cursor) noexcept {
     case '(':
     case ')':
     case ',':
+    case '[':
+    case ']':
     case ';':
     case '?':
     case '+':

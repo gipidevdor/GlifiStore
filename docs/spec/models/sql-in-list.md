@@ -16,7 +16,7 @@ candidate. The mode is IN or NOT IN.
 | From | Guard | Action and outcome |
 | --- | --- | --- |
 | Parse | A scalar expression is followed by IN or NOT IN and an explicit parenthesized list | Parse the list at comparison precedence. Its comma-separated scalar expressions may contain nested predicates. Each expression is owned once and contributes to the existing node, token and depth limits. IN remains contextual in identifier positions. |
-| Parse | List is empty or malformed, or uses a relational source or a row constructor | Return the ordinary checked syntax outcome within the accepted scalar grammar. |
+| Parse | List is empty or malformed, or mixes scalar and row operands | Return the ordinary checked syntax outcome. A leading SELECT follows the [subquery model](sql-subqueries.md). |
 | Bind | Search expression and list elements bind in source order | Use the engine's comparison domain for the first non-NULL-typed operand and each later non-NULL-typed operand. BIGINT and DOUBLE remain compatible with exact comparison. Return nullable Boolean. |
 | Bind | Missing parameter, unknown name, aggregate in an invalid context or incompatible scalar type is reached | Return the ordinary first binding failure. A match in a particular row never bypasses binding of a later item. |
 | Evaluate search value | The predicate visit and depth are admitted | Evaluate its search value once and retain the borrow or its owned scratch while visiting the list. |

@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 GlifiStore contributors
 // SPDX-License-Identifier: BSD-3-Clause
 
+#include "allocation_failure.hpp"
 #include "catalog/legacy_import_source.hpp"
 #include "catalog/offline_catalog_import.hpp"
 #include "catalog/paged_catalog.hpp"
@@ -23,6 +24,7 @@
 #include <functional>
 #include <iostream>
 #include <memory>
+#include <optional>
 #include <span>
 #include <stdexcept>
 #include <string>
@@ -210,12 +212,17 @@ void source_pair_conflict_and_generation(const Scratch& scratch) {
 struct RejectNativeOperation {
     const std::filesystem::path& path;
     fault::Operation operation;
+    std::optional<test::AllocationFailure>* exhausted = nullptr;
 
     /// Injects the selected conversion or publication failure at its event ordinal.
     static fault::Decision on_event(void* context, const fault::Event& event) noexcept {
         const auto& state = *static_cast<RejectNativeOperation*>(context);
         if (event.operation == state.operation && event.boundary == fault::Boundary::before &&
             event.path == state.path) {
+            if (state.exhausted) {
+                state.exhausted->emplace();
+                return {fault::Effect::fail_diagnostic_allocation};
+            }
             return {fault::Effect::fail_io};
         }
         return {};
@@ -342,32 +349,37 @@ void publication_namespaces(const Scratch& scratch) {
 
 /// Checks that parent sync failure follows installation and retains the complete candidate.
 void publication_sync_outcomes(const Scratch& scratch) {
-    const auto stage = scratch.staging / "fault-stage.gsdb";
-    const auto destination = scratch.root / "uncertain.gsdb";
-    const auto anchor = build_verified_stage(stage, {14, 31});
-    const auto staged_bytes = bytes(stage);
-    {
-        RejectNativeOperation cut{stage, fault::Operation::sync};
-        fault::Observer observer{&cut, RejectNativeOperation::on_event};
-        const fault::ObserverScope scope(observer);
-        const auto failure = paged::publish_verified_import_stage(stage, destination, anchor);
-        require(!failure && failure.error().code == ErrorCode::io && !std::filesystem::exists(destination) &&
+    for (const bool exhaust_diagnostic : {false, true}) {
+        const auto stage = scratch.staging / "fault-stage.gsdb";
+        const auto destination =
+            scratch.root / (exhaust_diagnostic ? "uncertain-diagnostic.gsdb" : "uncertain.gsdb");
+        const auto anchor = build_verified_stage(stage, {14, 31});
+        const auto staged_bytes = bytes(stage);
+        std::optional<test::AllocationFailure> exhausted;
+        const auto fail_publication = [&](const std::filesystem::path& path, fault::Operation operation) {
+            RejectNativeOperation cut{path, operation, exhaust_diagnostic ? &exhausted : nullptr};
+            fault::Observer observer{&cut, RejectNativeOperation::on_event};
+            const fault::ObserverScope scope(observer);
+            auto result = paged::publish_verified_import_stage(stage, destination, anchor);
+            exhausted.reset();
+            return result;
+        };
+        const auto before = fail_publication(stage, fault::Operation::sync);
+        require(!before && before.error().code == (exhaust_diagnostic ? ErrorCode::limit : ErrorCode::io) &&
+                    (!exhaust_diagnostic || before.error().message.empty()) &&
+                    !std::filesystem::exists(destination) &&
                     !std::filesystem::exists(wal_name(destination)) && bytes(stage) == staged_bytes,
                 "failure to sync the stage precedes installation");
-    }
-    {
-        RejectNativeOperation cut{destination, fault::Operation::sync_parent};
-        fault::Observer observer{&cut, RejectNativeOperation::on_event};
-        const fault::ObserverScope scope(observer);
-        const auto failure = paged::publish_verified_import_stage(stage, destination, anchor);
-        require(!failure && failure.error().code == ErrorCode::indeterminate &&
+        const auto after = fail_publication(destination, fault::Operation::sync_parent);
+        require(!after && after.error().code == ErrorCode::indeterminate &&
+                    (!exhaust_diagnostic || after.error().message.empty()) &&
                     bytes(destination) == staged_bytes && !std::filesystem::exists(wal_name(destination)),
                 "parent sync failure follows installation and retains the complete candidate");
+        clean_test_stage(stage);
+        const auto reconciled = take(paged::File::open(destination));
+        require(take(reconciled->anchor()) == anchor && bytes(destination) == staged_bytes,
+                "the indeterminate target stays inspectable after staging cleanup");
     }
-    clean_test_stage(stage);
-    const auto reconciled = take(paged::File::open(destination));
-    require(take(reconciled->anchor()) == anchor && bytes(destination) == staged_bytes,
-            "the indeterminate target stays inspectable after staging cleanup");
 }
 
 /// Reopens the converted graph and checks its anchor, table and row counts.

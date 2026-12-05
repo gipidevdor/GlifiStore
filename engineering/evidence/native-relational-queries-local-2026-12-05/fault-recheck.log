@@ -1,0 +1,8 @@
+large successful commit boundary events=32
+empty successful commit boundary events=20
+database successful commit boundary events=24
+recovery image=0 boundary events=22
+recovery image=1 boundary events=22
+recovery image=2 boundary events=6
+recovery image=3 boundary events=22
+Fault campaign passed: returned_errors=220, process_cuts=130, sampled_prefix_cases=164; native process interruption only, not physical power loss

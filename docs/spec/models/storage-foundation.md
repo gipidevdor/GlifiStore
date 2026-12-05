@@ -212,6 +212,18 @@ When diagnostic allocation fails, the error code can carry an empty message.
 The health guard remains able to return `indeterminate` on later calls even
 when diagnostic space is unavailable. See [ADR 0038](../../adr/0038-pager-mutation-failure-state.md).
 
+**Pager admission and preparation failures [I].** The checked argument,
+allocation-capacity and health guards retain their error code when diagnostic
+storage is unavailable. A standard allocation failure while opening returns
+`limit` with an empty message and no owner. The new-file mode can leave its
+owned namespace entry according to the existing create contract. Preparation
+failures during allocation and deallocation return `limit` with an empty
+message and preserve the current allocation map. These outcomes use no
+additional allocation, I/O or retry. Native witnesses must check the factory
+and guard error codes and verify that an existing healthy owner retains its
+page and allocation count. The existing first-error and poison rules after a
+failed record read or armed mutation continue to apply.
+
 - **MOD-PAGE-01 [I]:** admitted metadata satisfies
   `allocated_count = popcount(bitmap) <= max_pages`; zero and out-of-range
   identifiers are never members. In-memory metadata is replaced only after a

@@ -1,0 +1,91 @@
+<!-- SPDX-FileCopyrightText: 2026 GlifiStore contributors -->
+<!-- SPDX-License-Identifier: BSD-3-Clause -->
+<section id="gfs-scala" aria-labelledby="gfs-scala-titolo">
+  <style>
+    #gfs-scala {
+      display: grid;
+      gap: calc(var(--font-size-base) * 1.1);
+    }
+    #gfs-scala .gfs-gruppo, #gfs-scala .gfs-titolo {
+      display: grid;
+      gap: calc(var(--font-size-base) * 0.4);
+      min-width: 0;
+    }
+  </style>
+  <header class="gfs-titolo">
+    <h2 id="gfs-scala-titolo">Scala e consolidamento di GlifiStore</h2>
+    <p class="text-small text-muted">Apple M4 · build Release · mediane di tre repliche</p>
+  </header>
+
+  <section class="gfs-gruppo" data-viz-composition aria-label="Capacità della tabella singola">
+    <div id="gfs-grafico-capacita" data-viz-container></div>
+    <script id="gfs-config-capacita" type="application/json" data-viz-chart>{"id":"gfs-capacita","title":"Quante righe in una tabella singola","spec":{"type":"horizontalBar","y":"Larghezza","x":["GlifiStore","Riferimento"],"xLabel":"Righe","xDomain":[0,1150000],"showValues":true,"colors":{"GlifiStore":"var(--chart-1)","Riferimento":"var(--chart-3)"}},"columns":["Larghezza","GlifiStore","Riferimento"],"rows":[["3 colonne",100000,1000000],["10 colonne",100000,1000000],["30 colonne",33333,1000000]],"height":220,"description":"Massimo osservato nella campagna. Un milione era il tetto della prova."}</script>
+  </section>
+
+  <div class="viz-controls">
+    <label class="form-label" for="gfs-scala-medium">Modalità
+      <select class="form-select" id="gfs-scala-medium" aria-controls="gfs-grafico-scala gfs-grafico-query" disabled>
+        <option value="durable" selected>Su file</option>
+        <option value="memory">In memoria</option>
+      </select>
+    </label>
+  </div>
+
+  <section class="gfs-gruppo" data-viz-composition aria-labelledby="gfs-gruppo-scala">
+    <div class="gfs-titolo">
+      <h3 id="gfs-gruppo-scala">Come cresce il costo</h3>
+      <p class="text-small text-muted">30 colonne · 4, 10 e 31 database per motore ai tre scaglioni</p>
+    </div>
+    <div id="gfs-grafico-scala" data-viz-container></div>
+    <script id="gfs-config-scala-durable" type="application/json" data-viz-chart>{"charts":[{"id":"gfs-scala-tempo","title":"Tempo per essere pronti alla lettura","spec":{"type":"line","x":"Scala","xLabel":"Milioni di righe","xDomain":[0,1.03],"y":["GlifiStore senza consolidamento","GlifiStore consolidato","Riferimento"],"startAtZero":true,"colors":{"GlifiStore senza consolidamento":"var(--chart-1)","GlifiStore consolidato":"var(--chart-2)","Riferimento":"var(--chart-3)"},"yLabel":"Secondi","yDomain":[0,7],"showLegend":true},"columns":["Scala","GlifiStore senza consolidamento","GlifiStore consolidato","Riferimento"],"rows":[[0.1,0.489337959,0.682670374,0.418852748],[0.3,1.393706833,1.956975829,1.224117168],[1.0,4.542659294,6.486019664,4.045874749]],"height":260},{"id":"gfs-scala-rss","title":"Picco RSS del processo","spec":{"type":"line","x":"Scala","xLabel":"Milioni di righe","xDomain":[0,1.03],"y":["GlifiStore senza consolidamento","GlifiStore consolidato","Riferimento"],"startAtZero":true,"colors":{"GlifiStore senza consolidamento":"var(--chart-1)","GlifiStore consolidato":"var(--chart-2)","Riferimento":"var(--chart-3)"},"yLabel":"MiB","yDomain":[0,3000],"showLegend":false},"columns":["Scala","GlifiStore senza consolidamento","GlifiStore consolidato","Riferimento"],"rows":[[0.1,132.75,308.125,17.828125],[0.3,382.84375,844.0625,33.296875],[1.0,1257.390625,2752.453125,86.6875]],"height":260}]}</script>
+    <script id="gfs-config-scala-memory" type="application/json" data-viz-chart>{"charts":[{"id":"gfs-scala-tempo","title":"Tempo per essere pronti alla lettura","spec":{"type":"line","x":"Scala","xLabel":"Milioni di righe","xDomain":[0,1.03],"y":["GlifiStore senza consolidamento","GlifiStore consolidato","Riferimento"],"startAtZero":true,"colors":{"GlifiStore senza consolidamento":"var(--chart-1)","GlifiStore consolidato":"var(--chart-2)","Riferimento":"var(--chart-3)"},"yLabel":"Secondi","yDomain":[0,7],"showLegend":true},"columns":["Scala","GlifiStore senza consolidamento","GlifiStore consolidato","Riferimento"],"rows":[[0.1,0.257836458,0.303468375,0.301818584],[0.3,0.778134208,0.91165679,0.901546872],[1.0,2.653919625,3.088956909,3.000285087]],"height":260},{"id":"gfs-scala-rss","title":"Picco RSS del processo","spec":{"type":"line","x":"Scala","xLabel":"Milioni di righe","xDomain":[0,1.03],"y":["GlifiStore senza consolidamento","GlifiStore consolidato","Riferimento"],"startAtZero":true,"colors":{"GlifiStore senza consolidamento":"var(--chart-1)","GlifiStore consolidato":"var(--chart-2)","Riferimento":"var(--chart-3)"},"yLabel":"MiB","yDomain":[0,3000],"showLegend":false},"columns":["Scala","GlifiStore senza consolidamento","GlifiStore consolidato","Riferimento"],"rows":[[0.1,106.265625,232.296875,19.59375],[0.3,303.59375,616.40625,43.40625],[1.0,993.90625,1958.5625,126.0625]],"height":260}]}</script>
+  </section>
+
+  <section class="gfs-gruppo" data-viz-composition aria-labelledby="gfs-gruppo-query">
+    <div class="gfs-titolo">
+      <h3 id="gfs-gruppo-query">Cosa accelera il consolidamento</h3>
+      <p class="text-small text-muted">1.000.000 di righe × 30 colonne · 31 database per motore · letture a caldo</p>
+      <p id="gfs-durata-consolidamento" class="text-small tabular-nums" aria-live="polite"></p>
+    </div>
+    <div id="gfs-grafico-query" data-viz-container></div>
+    <script id="gfs-config-query-durable" type="application/json" data-viz-chart>{"charts":[{"id":"gfs-query-absolute","title":"Latenza delle query più lunghe","spec":{"type":"horizontalBar","y":"Query","x":["GlifiStore senza consolidamento","GlifiStore consolidato","Riferimento"],"xLabel":"Millisecondi","xDomain":[0,650],"colors":{"GlifiStore senza consolidamento":"var(--chart-1)","GlifiStore consolidato":"var(--chart-2)","Riferimento":"var(--chart-3)"},"showValues":true,"valueFormat":{"style":"decimal","maximumFractionDigits":2}},"columns":["Query","GlifiStore senza consolidamento","GlifiStore consolidato","Riferimento"],"rows":[["GROUP BY",439.721583,51.964833,148.214166],["Somma filtrata",558.899625,120.639666,43.484958]],"height":300},{"id":"gfs-query-speed","title":"Accelerazione con consolidamento","spec":{"type":"horizontalBar","y":"Query","x":"Accelerazione","xLabel":"Velocità relativa (×)","xDomain":[0,10],"showValues":true,"referenceLines":[{"axis":"x","value":1,"label":"Stessa latenza"}],"valueFormat":{"style":"decimal","maximumFractionDigits":3},"tooltipFields":[{"field":"Senza","label":"Mediana senza (ms)"},{"field":"Con","label":"Mediana consolidato (ms)"}]},"columns":["Query","Accelerazione","Senza","Con"],"rows":[["GROUP BY",8.46466,439.721583,51.964833],["Pagina larga",5.3311,2.190417,0.411958],["Somma filtrata",4.6268,558.899625,120.639666],["Equi-join",2.5313,0.896292,0.354209],["Lookup puntuale",1.06109,0.001541,0.001375],["Conteggio",1.02124,0.009708,0.009792]],"height":300,"description":"Mediana dei rapporti tra le repliche abbinate."}]}</script>
+    <script id="gfs-config-query-memory" type="application/json" data-viz-chart>{"charts":[{"id":"gfs-query-absolute","title":"Latenza delle query più lunghe","spec":{"type":"horizontalBar","y":"Query","x":["GlifiStore senza consolidamento","GlifiStore consolidato","Riferimento"],"xLabel":"Millisecondi","xDomain":[0,650],"colors":{"GlifiStore senza consolidamento":"var(--chart-1)","GlifiStore consolidato":"var(--chart-2)","Riferimento":"var(--chart-3)"},"showValues":true,"valueFormat":{"style":"decimal","maximumFractionDigits":2}},"columns":["Query","GlifiStore senza consolidamento","GlifiStore consolidato","Riferimento"],"rows":[["GROUP BY",387.716875,51.932583,138.392584],["Somma filtrata",460.933042,121.335375,33.374]],"height":300},{"id":"gfs-query-speed","title":"Accelerazione con consolidamento","spec":{"type":"horizontalBar","y":"Query","x":"Accelerazione","xLabel":"Velocità relativa (×)","xDomain":[0,10],"showValues":true,"referenceLines":[{"axis":"x","value":1,"label":"Stessa latenza"}],"valueFormat":{"style":"decimal","maximumFractionDigits":3},"tooltipFields":[{"field":"Senza","label":"Mediana senza (ms)"},{"field":"Con","label":"Mediana consolidato (ms)"}]},"columns":["Query","Accelerazione","Senza","Con"],"rows":[["GROUP BY",7.43617,387.716875,51.932583],["Pagina larga",7.93978,3.237333,0.408166],["Somma filtrata",3.55316,460.933042,121.335375],["Equi-join",2.93772,1.051459,0.353875],["Lookup puntuale",1.1664,0.001541,0.001334],["Conteggio",1.03034,0.009917,0.009667]],"height":300,"description":"Mediana dei rapporti tra le repliche abbinate."}]}</script>
+    <script id="gfs-dati-consolidamento" type="application/json">{"durable":1.905067871,"memory":0.500302875}</script>
+  </section>
+</section>
+
+<script type="module">
+  import { mountChart } from "https://persistent.oaistatic.com/plugins/visualize/charts/1.8.1/element.js";
+  const root = document.getElementById("gfs-scala");
+  const mode = root.querySelector("#gfs-scala-medium");
+  const cost = root.querySelector("#gfs-durata-consolidamento");
+  const number = new Intl.NumberFormat("it-IT", { maximumFractionDigits: 3 });
+  const parse = id => JSON.parse(root.querySelector(id).textContent);
+  const configs = {
+    durable: {
+      growth: parse("#gfs-config-scala-durable"),
+      queries: parse("#gfs-config-query-durable"),
+    },
+    memory: {
+      growth: parse("#gfs-config-scala-memory"),
+      queries: parse("#gfs-config-query-memory"),
+    },
+  };
+  const duration = parse("#gfs-dati-consolidamento");
+  const selected = () => Object.hasOwn(configs, mode.value) ? mode.value : "durable";
+  const showCost = key => {
+    cost.textContent = `Consolidamento · ${number.format(duration[key])} s prima delle letture`;
+  };
+  mountChart(root.querySelector("#gfs-grafico-capacita"), parse("#gfs-config-capacita"));
+  const initial = selected();
+  const growth = mountChart(root.querySelector("#gfs-grafico-scala"), configs[initial].growth);
+  const queries = mountChart(root.querySelector("#gfs-grafico-query"), configs[initial].queries);
+  showCost(initial);
+  mode.addEventListener("change", () => {
+    const key = selected();
+    growth.config = configs[key].growth;
+    queries.config = configs[key].queries;
+    showCost(key);
+  });
+  mode.disabled = false;
+</script>

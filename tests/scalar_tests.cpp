@@ -302,6 +302,127 @@ void fixed_offset_times() {
             "timestamp zone and normalized calendar are checked");
 }
 
+/// Exercise structured predicates through binding, execution and failed private mutation.
+void structured_predicates() {
+    using namespace glifistore;
+    auto database = take(Database::open(":memory:", {.max_workers = 1}));
+    take(database.execute("CREATE TABLE sample (n BIGINT, doc TEXT)"));
+    take(database.execute("INSERT INTO sample VALUES (1, ?) ", R"({"key":[null,0]})"));
+    const auto values = [&](std::string_view expressions) {
+        return take(database.query("SELECT " + std::string(expressions) + " FROM sample")).rows.at(0).values;
+    };
+    require(values("n = ANY(ARRAY[2, NULL, 1]), n <> ALL(ARRAY[2, NULL]), "
+                   "NULL < SOME(ARRAY[]), NULL > ALL(ARRAY[]), 4 >= ALL(ARRAY[4,3]), "
+                   "2 <= ANY(ARRAY[NULL,1]), 2 > ALL(ARRAY[NULL,3])") ==
+                std::vector<Value>{true, Value{}, false, true, true, Value{}, false},
+            "quantification obeys three-valued folds including empty operands");
+    require(values("ROW(NULL, 2) = ANY(ARRAY[ROW(NULL,3)]), (NULL,2) <> ALL(ARRAY[(NULL,3)]), "
+                   "ROW(1,NULL) < ALL(ARRAY[(2,NULL),(1,3)]), (1,NULL) < ANY(ARRAY[(2,NULL),(1,1)])") ==
+                std::vector<Value>{false, true, Value{}, true},
+            "row arrays preserve component equality and ordering");
+    for (const auto* sql :
+         {"SELECT n = ANY(ARRAY[TRUE]) FROM sample WHERE FALSE",
+          "SELECT (n,n) = ANY(ARRAY[(n,n,n)]) FROM sample", "SELECT (n,n) = ANY(ARRAY[n]) FROM sample",
+          "SELECT n = ANY(ARRAY[(n,n)]) FROM sample", "SELECT n = ANY(ARRAY[1, 1/0]) FROM sample",
+          "SELECT (1/0) = ANY(ARRAY[]) FROM sample"}) {
+        require(!database.query(sql), "quantified array rejects invalid shapes and checked operand failures");
+    }
+    require(
+        values("doc IS JSON OBJECT, doc IS JSON ARRAY, doc IS NOT JSON SCALAR, "
+               "NULL IS NOT JSON, 'null' IS JSON SCALAR, '[]' IS JSON VALUE, '{}' IS JSON, "
+               "'{}1' IS NOT JSON, JSON_EXISTS(doc,'strict $.key[0]'), JSON_EXISTS(doc,'strict $.key[2]'), "
+               "JSON_EXISTS(doc,'strict $.key[0].x'), JSON_EXISTS(NULL,'strict $')") ==
+            std::vector<Value>{true, false, true, Value{}, true, true, true, true, true, false, false,
+                               Value{}},
+        "JSON tests distinguish syntax, path existence, SQL NULL and JSON null");
+    const auto valid = [&](std::string_view document) {
+        return take(database.execute("SELECT ? IS JSON FROM sample", document)).rows.at(0).values.at(0);
+    };
+    for (const auto* document : {R"({"a":[], "a":{}, "b":[0,-1.25e+20000,true,false,null]})",
+                                 R"("a\u0000\uD83D\uDE00\t\n\b")", " \r\n\t 0  "}) {
+        require(valid(document) == Value{true},
+                "JSON admits complete finite syntax without numeric conversion");
+    }
+    for (const auto* document :
+         {"", "[", "[1,]", "01", "1e", "1.", "0x1", ".9", R"("\uDFFF")", R"("\uD800\u0040")",
+          R"("\uDC00\uD800")", R"("\u12Aq")", R"("\v")", R"({"a":true,})", R"({1:2})"}) {
+        require(valid(document) == Value{false}, "malformed JSON syntax returns false");
+    }
+    for (const auto* truncated : {R"("open)", R"("trailing\)", R"("\u12)", R"("\uD800\u12)", "\"\xc2",
+                                  "\"\xe2\x82", "\"\xf0\x9f\x98"}) {
+        require(valid(truncated) == Value{false}, "incomplete JSON strings, escapes and UTF-8 return false");
+    }
+    const auto escaped_key = take(database.execute(
+        R"(SELECT JSON_EXISTS(?, 'strict $."\u0022\u005c\u002f\u0008\u000c\u000a\u000d\u0009"') FROM sample)",
+        R"({"\"\\\/\b\f\n\r\t":0})"));
+    require(escaped_key.rows.at(0).values.at(0) == Value{true},
+            "all short JSON escapes match their decoded Unicode path scalars");
+    for (const auto& malformed : {std::string("\"a\0b\"", 5), std::string("\"\xf0\x80\x80\x80\""),
+                                  std::string("\"\xed\xa0\x80\""), std::string("\"\xc2\"")}) {
+        require(valid(malformed) == Value{false}, "JSON validates raw control and multibyte encodings");
+    }
+    const auto exists = [&](std::string_view document) {
+        return take(database.execute(R"(SELECT JSON_EXISTS(?, 'strict $."a.b"."😀"[1]') FROM sample)",
+                                     document))
+            .rows.at(0)
+            .values.at(0);
+    };
+    require(exists(R"({"a\u002Eb":{"\uD83D\uDE00":[1,null]}})") == Value{true} &&
+                exists(R"({"a.b":{"😀":[3,4]},"late":tru})") == Value{false} &&
+                exists(R"({"A.b":{"😀":[1,null]}})") == Value{false},
+            "decoded member identity is case-sensitive and late malformed input invalidates a match");
+    constexpr std::string_view nested_sql = "SELECT ? IS JSON FROM sample";
+    const auto nested = [](std::size_t depth) { return std::string(depth, '[') + std::string(depth, ']'); };
+    require(valid(nested(64)) == Value{true}, "maximum JSON nesting is admitted");
+    const auto depth_limit = database.execute(nested_sql, nested(65));
+    require(!depth_limit && depth_limit.error().code == ErrorCode::limit,
+            "JSON nesting overflow returns limit");
+    require(!database.query(
+                "SELECT JSON_EXISTS(doc,'strict $[9999999999999999999999]') FROM sample WHERE FALSE") &&
+                !database.query("SELECT JSON_EXISTS(doc,'strict $.') FROM sample WHERE FALSE") &&
+                !database.query("SELECT JSON_EXISTS(doc,'lax $') FROM sample WHERE FALSE") &&
+                !database.query("SELECT n IS JSON FROM sample WHERE FALSE"),
+            "path syntax and document type are bound on empty input");
+    const auto query_path = [&](std::string_view path) {
+        return database.query("SELECT JSON_EXISTS(doc,'" + std::string(path) + "') FROM sample");
+    };
+    for (const auto* malformed_path :
+         {"strict .missing", R"(strict $."unfinished)", R"(strict $."\v")", "strict $[23"}) {
+        const auto rejected_path = query_path(malformed_path);
+        require(!rejected_path && rejected_path.error().code == ErrorCode::invalid_argument,
+                "malformed strict path rejects with invalid_argument");
+    }
+    const auto unsupported_step = query_path("strict $**");
+    require(!unsupported_step && unsupported_step.error().code == ErrorCode::unsupported,
+            "unsupported path step rejects with unsupported");
+    std::string bounded_path = "strict $.";
+    bounded_path.resize(4096, 'z');
+    require(take(query_path(bounded_path)).rows.at(0).values.at(0) == Value{false},
+            "4096-byte path admitted");
+    bounded_path.push_back('z');
+    const auto over_bytes = query_path(bounded_path);
+    require(!over_bytes && over_bytes.error().code == ErrorCode::limit, "4097-byte path rejected");
+    bounded_path = "strict $";
+    for (std::size_t step = 0; step < 64; ++step) {
+        bounded_path += "[0]";
+    }
+    require(take(query_path(bounded_path)).rows.at(0).values.at(0) == Value{false}, "64-step path admitted");
+    const auto over_steps = query_path(bounded_path + "[0]");
+    require(!over_steps && over_steps.error().code == ErrorCode::limit, "65-step path rejected");
+    take(database.execute("UPDATE sample SET n = CASE WHEN JSON_EXISTS(doc, 'strict $.key[0]') "
+                          "THEN 11 ELSE 0 END"));
+    require(values("n") == std::vector<Value>{std::int64_t{11}}, "UPDATE evaluates its bound path");
+    const auto insert = database.execute("INSERT INTO sample VALUES (2,'[]'), (3, CASE WHEN "
+                                         "1 = ANY(ARRAY[1,1/0]) THEN 'a' ELSE 'b' END)");
+    require(!insert && values("COUNT(*)") == std::vector<Value>{std::int64_t{1}},
+            "failed multirow insert preserves existing rows");
+    take(database.execute("INSERT INTO sample VALUES (2,?)", nested(65)));
+    const auto mutation = database.execute("UPDATE sample SET n = n+1 WHERE doc IS JSON");
+    require(!mutation && mutation.error().code == ErrorCode::limit &&
+                values("SUM(n)") == std::vector<Value>{std::int64_t{13}},
+            "late JSON failure rolls back the private mutation");
+}
+
 /// Checks year-month interval canonical string and symmetric range.
 void interval_coordinates() {
     using glifistore::DayTimeInterval;
@@ -330,6 +451,7 @@ int main() {
         timestamps();
         fixed_offset_times();
         interval_coordinates();
+        structured_predicates();
         std::cout << "Scalar type regressions passed\n";
         return 0;
     } catch (const std::exception& error) {

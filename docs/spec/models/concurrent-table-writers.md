@@ -39,6 +39,32 @@ Explicit consolidation observes and writes the [eligible tables in its captured
 catalog](catalog-wide-consolidation.md). A no-op creates no write generation.
 Later creation and changes outside that selected set survive the disjoint merge.
 
+### SELECT with several source tables
+
+After parsing succeeds, an active transaction visits each SELECT's FROM
+operands from left to right, descending into each derived SELECT at its source
+position. It then visits the expression SELECTs of the enclosing block in
+parser encounter order, including children of ON and unselected CASE arms.
+Each use records the underlying table name, including alias and self-join
+uses. Binding and evaluation begin only after observation succeeds. All
+scopes borrow the same visible catalog, including any earlier private writes.
+
+An empty result, skipped branch or missing table still constitutes an
+observation of each named source. Exhausting the existing 256-name limit or
+failing to allocate an observation keeps the transaction active with the
+admitted prefix of observations and its previous working catalog. A query
+through the read-only database API needs only the lifetime of the captured
+snapshot. A writing transaction subsequently validates every observed name at
+its ordinary commit boundary. Read-only completion retains its existing rule.
+
+For S source occurrences, D distinct observed names and maximum name length B,
+lookup and insertion take O(S B log(D+1)) worst-case time. The table set owns
+at most 256 names. Observation uses stack proportional to the sum of FROM-tree
+depths on the bounded chain of nested SELECTs and performs no I/O. Required
+witnesses include changes to a joined table, a
+nested table, a failed read of an absent source, and earlier private writes visible
+to a nested read. See [ADR 0041](../../adr/0041-relational-read-dependencies.md).
+
 ## Invariants and resource bounds
 
 1. Published tables/catalogs are immutable, and one commit authority still orders

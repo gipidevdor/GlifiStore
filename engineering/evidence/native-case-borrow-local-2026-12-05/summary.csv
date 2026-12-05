@@ -1,8 +1,0 @@
-workload,prior_median_us,candidate_median_us,median_paired_speedup
-case_parameter_8,14.229,0.542,26.302
-case_parameter_20000,29870.730,603.167,49.523
-nested_case_parameter_20000,27015.541,1288.083,21.117
-case_column_20000,1424.417,608.792,2.340
-computed_case_20000,3650.833,3736.271,0.983
-plain_expression_20000,3343.416,3427.104,0.978
-owning_case_1,3.041,2.959,1.000

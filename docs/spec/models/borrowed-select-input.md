@@ -36,7 +36,7 @@ of a direct column. Star expansion already supplies ordinals.
 | Bind an explicit direct column at its normal projection position | Resolve its name against the retained schema and validate its type. Record the ordinal. Unknown names reject at the same point as ordinary expression binding. |
 | Bind any other projection | Keep the original expression and apply its existing binding and diagnostics. Column aliases and projected ORDER BY names are formed from the original syntax. |
 | Validate grouped projections | Check a direct column using its bound schema name. Traverse other expressions in their existing order. |
-| Emit a direct projection | Charge one unit at the original projection position, copy the stable cell at the bound ordinal and charge its usual result bytes. Ordinary expression evaluation and its errors retain their prior ordering. |
+| Emit a direct projection | Charge one unit at the original projection position. Borrow the stable cell at the bound ordinal, check its extent against the result allowance, then acquire the result cell. While a lateral supplying frame is active, TEXT copies also charge the shared work counter. Ordinary expression evaluation and its errors retain their prior ordering. |
 | Batch eligible fixed-width direct projections | Borrow the same immutable descriptors until workers join. The existing shape, size, budget and fallback checks remain authoritative. |
 
 The admitted ordinal identifies the same value in borrowed, materialized and

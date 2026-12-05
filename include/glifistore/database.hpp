@@ -22,6 +22,7 @@
 #include <string_view>
 #include <type_traits>
 #include <utility>
+#include <variant>
 #include <vector>
 
 namespace glifistore {
@@ -31,9 +32,26 @@ struct TransactionState;
 
 inline constexpr std::size_t kMaxTextParameterBytes = 1024 * 1024;
 
-/// Forward the owned variant to the checked statement boundary.
-[[nodiscard]] inline Result<Value> parameter(Value value) {
+/// Preserve the chosen binding error if its diagnostic cannot allocate.
+[[nodiscard]] inline std::unexpected<Error> parameter_failure(ErrorCode code, const char* message) noexcept {
+    try {
+        return std::unexpected(Error{code, message});
+    } catch (const std::bad_alloc&) {
+        return std::unexpected(Error{code, {}});
+    }
+}
+
+/// Check the extent of borrowed TEXT before copying its owning variant.
+[[nodiscard]] inline Result<Value> parameter(const Value& value) {
+    if (const auto* text = std::get_if<std::string>(&value); text && text->size() > kMaxTextParameterBytes) {
+        return parameter_failure(ErrorCode::limit, "text parameter exceeds 1 MiB");
+    }
     return value;
+}
+
+/// Transfer the owned variant to the checked statement boundary.
+[[nodiscard]] inline Result<Value> parameter(Value&& value) {
+    return std::move(value);
 }
 
 /// Check the borrowed text length before copying it into an owning parameter.
@@ -43,7 +61,7 @@ template <typename T>
 [[nodiscard]] Result<Value> parameter(T&& value) {
     const auto text = static_cast<std::string_view>(std::forward<T>(value));
     if (text.size() > kMaxTextParameterBytes) {
-        return std::unexpected(Error{ErrorCode::limit, "text parameter exceeds 1 MiB"});
+        return parameter_failure(ErrorCode::limit, "text parameter exceeds 1 MiB");
     }
     return Value(std::string(text));
 }
@@ -72,16 +90,15 @@ template <std::size_t N> [[nodiscard]] Result<Value> parameter(const char (&valu
         return parameter(text.substr(0, end));
     }
     if constexpr (N <= kMaxTextParameterBytes) {
-        return std::unexpected(
-            Error{ErrorCode::invalid_argument, "character array has no C string terminator"});
+        return parameter_failure(ErrorCode::invalid_argument, "character array has no C string terminator");
     }
-    return std::unexpected(Error{ErrorCode::limit, "text parameter exceeds 1 MiB"});
+    return parameter_failure(ErrorCode::limit, "text parameter exceeds 1 MiB");
 }
 
 /// Move admitted text into the parameter without another string copy.
 [[nodiscard]] inline Result<Value> parameter(std::string&& value) {
     if (value.size() > kMaxTextParameterBytes) {
-        return std::unexpected(Error{ErrorCode::limit, "text parameter exceeds 1 MiB"});
+        return parameter_failure(ErrorCode::limit, "text parameter exceeds 1 MiB");
     }
     return Value(std::move(value));
 }
@@ -101,8 +118,7 @@ template <std::signed_integral T> [[nodiscard]] Result<Value> parameter(T value)
     using Bigint = std::numeric_limits<std::int64_t>;
     if constexpr (std::numeric_limits<T>::digits > Bigint::digits) {
         if (value < static_cast<T>(Bigint::min()) || value > static_cast<T>(Bigint::max())) {
-            return std::unexpected(
-                Error{ErrorCode::invalid_argument, "signed parameter exceeds BIGINT range"});
+            return parameter_failure(ErrorCode::invalid_argument, "signed parameter exceeds BIGINT range");
         }
     }
     return Value(static_cast<std::int64_t>(value));
@@ -115,8 +131,7 @@ template <std::unsigned_integral T>
     using Bigint = std::numeric_limits<std::int64_t>;
     if constexpr (std::numeric_limits<T>::digits > Bigint::digits) {
         if (value > static_cast<T>(Bigint::max())) {
-            return std::unexpected(
-                Error{ErrorCode::invalid_argument, "unsigned parameter exceeds BIGINT range"});
+            return parameter_failure(ErrorCode::invalid_argument, "unsigned parameter exceeds BIGINT range");
         }
     }
     return Value(static_cast<std::int64_t>(value));
@@ -166,9 +181,9 @@ template <Parameter... Args> [[nodiscard]] Result<std::vector<Value>> parameters
     return result;
 } catch (const std::bad_alloc&) {
 
-    return std::unexpected(Error{ErrorCode::limit, "insufficient memory to bind parameters"});
+    return parameter_failure(ErrorCode::limit, "insufficient memory to bind parameters");
 } catch (...) {
-    return std::unexpected(Error{ErrorCode::execution, "parameter conversion failed"});
+    return parameter_failure(ErrorCode::execution, "parameter conversion failed");
 }
 } // namespace detail
 
@@ -361,6 +376,7 @@ class Database {
     /// arguments are limited to 1 MiB. Null C-string pointers and `nullptr` bind
     /// SQL NULL. A non-null C string must point to valid null-terminated storage.
     /// Character arrays are checked within their fixed extent for a terminator.
+    /// Binding checks the byte limit before copying a TEXT value.
     template <detail::Parameter... Args>
         requires(sizeof...(Args) > 0)
     [[nodiscard]] Result<QueryResult> execute(std::string_view sql, Args&&... args) const {

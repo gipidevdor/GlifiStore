@@ -138,6 +138,26 @@ void pager_sizes_allocation_and_reopen(const Scratch& scratch) {
     require(!PageFile::open(scratch.path("bad-limit"), 4096, 65537), "unbounded allocation map rejected");
 }
 
+/// Checks factory and allocation guards under sustained memory exhaustion.
+void pager_admission_allocation_failure(const Scratch& scratch) {
+    const auto path = scratch.path("pager-admission-exhaustion");
+    require(rejects_without_allocation([&] { return PageFile::open(path, 1024, 1); },
+                                       ErrorCode::invalid_argument) &&
+                rejects_without_allocation([&] { return PageFile::open(path, 4096, 1); }, ErrorCode::limit) &&
+                !std::filesystem::exists(path),
+            "pager admission and factory exhaustion return checked errors before creating a file");
+
+    auto file = take(PageFile::open(path, 4096, 1));
+    const auto id = take(file->allocate());
+    const std::vector<std::byte> bytes(4096, std::byte{0x6E});
+    success(file->write(id, bytes));
+    require(rejects_without_allocation([&] { return file->allocate(); }, ErrorCode::limit) &&
+                rejects_without_allocation([&] { return file->deallocate(0); }, ErrorCode::invalid_argument),
+            "capacity and page ID guards retain their outcomes under exhaustion");
+    require(file->page_count() == 1 && take(file->read(id)) == bytes,
+            "pager admission failures preserve the healthy map and stored contents");
+}
+
 /// Checks that the selected geometry bounds the retained record area on reopen.
 void pager_file_geometry_bounds(const Scratch& scratch) {
     constexpr std::size_t data_offset = 32768;
@@ -938,6 +958,7 @@ int main() {
     try {
         const Scratch scratch;
         pager_sizes_allocation_and_reopen(scratch);
+        pager_admission_allocation_failure(scratch);
         pager_file_geometry_bounds(scratch);
         pager_bitmap_selection_and_wire(scratch);
         pager_fragmented_free_groups(scratch);

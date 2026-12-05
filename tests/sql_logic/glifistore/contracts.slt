@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: 2026 GlifiStore contributors
 # SPDX-License-Identifier: BSD-3-Clause
 
-# Original GlifiStore-specific contracts (project BSD-3-Clause); SQLite dialect outcomes are intentionally not the oracle.
+# Original GlifiStore-specific contracts under the project BSD-3-Clause license.
 # Executable SQL logic records; each file starts with an independent database.
 
 # glifistore-typed-schema
@@ -69,11 +69,11 @@ CREATE TABLE adaptive(id BIGINT) STORAGE AUTO;
 statement error
 CREATE TABLE exact(n DECIMAL(19,2));
 
-# glifistore-join-deferred
+# glifistore-duplicate-source-scope
 statement error
 SELECT * FROM typed,typed;
 
-# glifistore-subquery-deferred
+# glifistore-scalar-cardinality
 statement error
 SELECT id FROM typed WHERE id=(SELECT id FROM typed);
 

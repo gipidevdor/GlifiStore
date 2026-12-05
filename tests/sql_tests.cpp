@@ -527,7 +527,30 @@ void test_in_lists() {
     rejects("SELECT id IN () FROM t");
     rejects("SELECT id IN (1,) FROM t");
     rejects("SELECT id FROM t WHERE id NOT IN");
-    rejects("SELECT id FROM t WHERE id IN (SELECT id FROM other)");
+    const auto nested = std::get<Select>(parse("SELECT ? FROM t WHERE id IN (SELECT ? FROM other)"));
+    require(nested.subqueries.size() == 1 && nested.where->subquery == nested.subqueries.front() &&
+                nested.where->subquery->projections.front()->parameter_index == 1,
+            "membership owns the nested block and markers retain encounter order");
+    rejects("SELECT id FROM t WHERE id IN (SELECT FROM other)");
+    rejects("UPDATE t SET id = (SELECT id FROM other)", glifistore::ErrorCode::unsupported);
+    std::string depth = "SELECT 1 FROM t";
+    for (int level = 0; level < 4; ++level) {
+        depth = "SELECT (" + depth + ") FROM t";
+    }
+    static_cast<void>(parse(depth));
+    rejects("SELECT (" + depth + ") FROM t", glifistore::ErrorCode::limit);
+    std::string tall = "1";
+    for (int level = 1; level < 80; ++level) {
+        tall += " + 1";
+    }
+    // Both expressions fit independently. Their left spines meet at the subquery.
+    rejects("SELECT (SELECT " + tall + " FROM t) + " + tall + " FROM t", glifistore::ErrorCode::limit);
+    std::string count = "SELECT (SELECT 1 FROM t)";
+    for (int index = 1; index < 16; ++index) {
+        count += ",(SELECT 1 FROM t)";
+    }
+    static_cast<void>(parse(count + " FROM t"));
+    rejects(count + ",(SELECT 1 FROM t) FROM t", glifistore::ErrorCode::limit);
     rejects("SELECT id FROM t WHERE id IN ((1, 2))");
 
     constexpr std::size_t list_elements = 8190; // One predicate node and one search expression.
@@ -1182,11 +1205,12 @@ void test_select_relation_scope() {
     const auto parsed = parse("SELECT Q.i AS label, Q.*, \"literal.dot\" FROM items AS Q "
                               "WHERE Q.i > ? GROUP BY i, Q.g ORDER BY Q.i");
     const auto& query = std::get<Select>(parsed);
-    require(query.table == "items" && query.table_alias == "q" && query.projections[0]->qualifier &&
-                *query.projections[0]->qualifier == "q" && query.projections[0]->name == "i" &&
-                query.aliases[0] == "label" && query.projections[1]->kind == Expression::Kind::star &&
-                query.projections[1]->qualifier && *query.projections[1]->qualifier == "q" &&
-                query.projections[2]->name == "literal.dot" && !query.projections[2]->qualifier,
+    require(query.table == "items" && query.table_alias == "q" && !query.from &&
+                query.projections[0]->qualifier && *query.projections[0]->qualifier == "q" &&
+                query.projections[0]->name == "i" && query.aliases[0] == "label" &&
+                query.projections[1]->kind == Expression::Kind::star && query.projections[1]->qualifier &&
+                *query.projections[1]->qualifier == "q" && query.projections[2]->name == "literal.dot" &&
+                !query.projections[2]->qualifier,
             "qualified references and quoted dots preserve separate spellings");
     require(query.group_by == std::vector<std::string>{"i", "g"} &&
                 query.group_by_qualifiers == std::vector<std::string>{"", "q"} &&
@@ -1370,6 +1394,220 @@ void test_doubled_delimiter_unescaping() {
             "sparse doubled delimiters preserve the complete quoted identifier");
 }
 
+/// Checks the composed grammar and existing column names that gained contextual meanings.
+void test_relational_grammar() {
+    using glifistore::sql::generated::recognize;
+    constexpr auto query = std::to_array<std::string_view>({"select",
+                                                            "row_number",
+                                                            "(",
+                                                            ")",
+                                                            "over",
+                                                            "(",
+                                                            "partition",
+                                                            "by",
+                                                            "identifier",
+                                                            "order",
+                                                            "by",
+                                                            "identifier",
+                                                            ")",
+                                                            "from",
+                                                            "identifier",
+                                                            "full",
+                                                            "outer",
+                                                            "join",
+                                                            "identifier",
+                                                            "on",
+                                                            "identifier",
+                                                            "=",
+                                                            "identifier",
+                                                            "where",
+                                                            "exists",
+                                                            "(",
+                                                            "select",
+                                                            "*",
+                                                            "from",
+                                                            "identifier",
+                                                            ")",
+                                                            "and",
+                                                            "identifier",
+                                                            "=",
+                                                            "any",
+                                                            "(",
+                                                            "array",
+                                                            "[",
+                                                            "number",
+                                                            ",",
+                                                            "?",
+                                                            "]",
+                                                            ")",
+                                                            "and",
+                                                            "json_exists",
+                                                            "(",
+                                                            "identifier",
+                                                            ",",
+                                                            "string",
+                                                            ")",
+                                                            "and",
+                                                            "fulltext_match",
+                                                            "(",
+                                                            "identifier",
+                                                            ",",
+                                                            "?",
+                                                            ")"});
+    require(recognize(query) && !recognize(std::span(query).first(query.size() - 1)),
+            "generated grammar admits a complete multi-source query");
+    const auto columns = std::get<glifistore::sql::Select>(
+        parse("SELECT join,inner,left,right,full,outer,cross,on,exists,row_number,rank,dense_rank,over,"
+              "partition,any,some,array,json,scalar,object,value,json_exists,fulltext_match FROM relation"));
+    require(columns.projections.size() == 23 &&
+                std::ranges::all_of(columns.projections,
+                                    [](const auto& expression) {
+                                        return expression->kind == glifistore::sql::Expression::Kind::column;
+                                    }),
+            "new contextual words remain column names");
+}
+
+/// Checks FROM ownership, operator precedence and the shared positional parameter sequence.
+void test_join_sources() {
+    using glifistore::ErrorCode;
+    using glifistore::sql::Join;
+    using glifistore::sql::Select;
+    using glifistore::sql::TableReference;
+    const auto select =
+        std::get<Select>(parse("SELECT merged.k FROM a, (b NATURAL LEFT JOIN c) RIGHT OUTER JOIN "
+                               "(SELECT ? AS k FROM d) AS x(k) USING (k) AS merged WHERE ? = ?"));
+    require(select.from && select.from->join.kind == Join::Kind::cross && select.from->left->table == "a",
+            "comma joins an entire explicitly joined operand");
+    const auto& explicit_join = *select.from->right;
+    require(explicit_join.join.kind == Join::Kind::right && explicit_join.join.using_alias == "merged" &&
+                explicit_join.join.using_columns == std::vector<std::string>{"k"} &&
+                explicit_join.left->join.natural && explicit_join.left->join.kind == Join::Kind::left,
+            "USING, NATURAL and parenthesized binary joins preserve their own operator state");
+    const auto& derived = *explicit_join.right;
+    require(derived.kind == TableReference::Kind::derived && derived.alias == "x" &&
+                derived.column_aliases == std::vector<std::string>{"k"} && derived.query->table == "d" &&
+                derived.query->projections.front()->parameter_index == 0 &&
+                select.where->children[0]->parameter_index == 1 &&
+                select.where->children[1]->parameter_index == 2,
+            "a derived source owns its SELECT and leaves later parameters in source order");
+
+    const auto right_nested =
+        std::get<Select>(parse("SELECT a.k FROM a LEFT JOIN b FULL JOIN c USING (k) ON a.k = k"));
+    require(right_nested.from->join.kind == Join::Kind::left && right_nested.from->join.on &&
+                right_nested.from->right->join.kind == Join::Kind::full &&
+                right_nested.from->right->join.using_columns == std::vector<std::string>{"k"},
+            "trailing conditions associate with their respective nested qualified operators");
+    const auto renamed = std::get<Select>(parse("SELECT t.k FROM base t(k)"));
+    require(renamed.from && renamed.from->kind == TableReference::Kind::named &&
+                renamed.from->table == "base" && renamed.from->alias == "t" &&
+                renamed.from->column_aliases == std::vector<std::string>{"k"},
+            "a named operand may replace its source column names");
+    const auto using_alias = std::get<Select>(parse("SELECT using.k FROM a JOIN b using ON TRUE"));
+    require(using_alias.from->right->alias == "using" && using_alias.from->join.on,
+            "a bare alias named USING still admits the ordinary ON condition");
+
+    rejects("SELECT * FROM a JOIN b USING ()");
+    rejects("SELECT * FROM a NATURAL CROSS JOIN b");
+    rejects("SELECT * FROM (SELECT * FROM a) JOIN b ON TRUE");
+    rejects("SELECT * FROM (a)");
+    rejects("SELECT * FROM a AS t(k) PARTITION BY (k) LEFT JOIN b USING (k)", ErrorCode::unsupported);
+    const std::string source = "a CROSS JOIN b";
+    static_cast<void>(parse("SELECT * FROM " + std::string(16, '(') + source + std::string(16, ')')));
+    rejects("SELECT * FROM " + std::string(17, '(') + source + std::string(17, ')'), ErrorCode::limit);
+
+    constexpr auto grammar = std::to_array<std::string_view>(
+        {"select", "*",     "from",       "identifier", ",",    "(",          "identifier", "natural",
+         "full",   "join",  "identifier", ")",          "left", "join",       "(",          "select",
+         "*",      "from",  "identifier", ")",          "as",   "identifier", "(",          "identifier",
+         ")",      "using", "(",          "identifier", ")",    "as",         "identifier"});
+    require(glifistore::sql::generated::recognize(grammar), "generated grammar admits composed join forms");
+}
+
+/// Checks LATERAL syntax ownership, contextual names and the nesting guard.
+void test_lateral_sources() {
+    using glifistore::ErrorCode;
+    using glifistore::sql::Join;
+    using glifistore::sql::Select;
+    using glifistore::sql::TableReference;
+    const auto select =
+        std::get<Select>(parse("SELECT d.k FROM a, LATERAL (SELECT a.k AS k, ? AS v FROM b) AS d(k,v) "
+                               "LEFT JOIN LATERAL (SELECT d.k AS k FROM c) e ON e.k = d.k WHERE ? = ?"));
+    require(select.from && select.from->join.kind == Join::Kind::cross && select.from->left->table == "a" &&
+                select.subqueries.empty(),
+            "comma precedence keeps lateral operands in the FROM tree");
+    const auto& joined = *select.from->right;
+    const auto& lateral = *joined.left;
+    const auto& first = lateral.query->projections.front();
+    require(joined.join.kind == Join::Kind::left && joined.join.on &&
+                lateral.kind == TableReference::Kind::derived && lateral.lateral && lateral.alias == "d" &&
+                lateral.column_aliases == std::vector<std::string>{"k", "v"} && lateral.query->table == "b" &&
+                first->kind == glifistore::sql::Expression::Kind::column && first->qualifier &&
+                *first->qualifier == "a" && joined.right->lateral &&
+                lateral.query->projections[1]->parameter_index == 0 &&
+                select.where->children[0]->parameter_index == 1 &&
+                select.where->children[1]->parameter_index == 2,
+            "lateral inherits SELECT ownership and positional numbering while references stay unresolved");
+    const auto named = std::get<Select>(parse("SELECT lateral FROM lateral"));
+    require(!named.from && named.table == "lateral" && named.projections.front()->name == "lateral",
+            "LATERAL stays an identifier outside the table-subquery prefix");
+    const auto right =
+        std::get<Select>(parse("SELECT d.k FROM a RIGHT JOIN LATERAL (SELECT b.k FROM b) d ON TRUE"));
+    require(right.from->join.kind == Join::Kind::right && right.from->right->lateral,
+            "the parser leaves right join correlation legality to binding");
+
+    const auto has_using_alias = [](const TableReference& source) {
+        return source.kind == TableReference::Kind::derived && source.lateral && source.alias == "using" &&
+               source.column_aliases == std::vector<std::string>{"k"};
+    };
+    const auto top_level = std::get<Select>(parse("SELECT using.k FROM LATERAL (SELECT k FROM b) using(k)"));
+    require(top_level.from && has_using_alias(*top_level.from), "top-level LATERAL admits contextual USING");
+    for (const auto sql : {"SELECT using.k FROM a, LATERAL (SELECT k FROM b) using(k)",
+                           "SELECT using.k FROM a CROSS JOIN LATERAL (SELECT k FROM b) using(k)",
+                           "SELECT using.k FROM a NATURAL JOIN LATERAL (SELECT k FROM b) using(k)"}) {
+        const auto aliased = std::get<Select>(parse(sql));
+        require(aliased.from && aliased.from->right && has_using_alias(*aliased.from->right),
+                "unqualified FROM operands admit contextual USING with a column list");
+    }
+    const auto enclosing_on = std::get<Select>(parse("SELECT a.k FROM a JOIN b CROSS JOIN c ON a.k = c.k"));
+    require(enclosing_on.from->join.on && enclosing_on.from->right->join.kind == Join::Kind::cross &&
+                enclosing_on.from->right->right->alias.empty(),
+            "a CROSS factor still leaves ON for the enclosing qualified JOIN");
+    const auto enclosing_using = std::get<Select>(parse("SELECT k FROM a JOIN b NATURAL JOIN c USING (k)"));
+    require(enclosing_using.from->join.using_columns == std::vector<std::string>{"k"} &&
+                enclosing_using.from->right->join.natural &&
+                enclosing_using.from->right->right->alias.empty(),
+            "a NATURAL factor still leaves USING for the enclosing qualified JOIN");
+    const auto parenthesized = std::get<Select>(
+        parse("SELECT using.k FROM a JOIN (b CROSS JOIN LATERAL (SELECT k FROM c) using(k)) ON TRUE"));
+    require(parenthesized.from->join.on && has_using_alias(*parenthesized.from->right->right),
+            "a parenthesized join resets the enclosing condition context");
+    const auto quoted = std::get<Select>(
+        parse("SELECT using.k FROM a JOIN LATERAL (SELECT k FROM b) \"using\"(k) USING (k)"));
+    require(has_using_alias(*quoted.from->right) && quoted.from->join.using_columns.size() == 1,
+            "a quoted contextual alias can precede a USING condition");
+    const auto explicit_as =
+        std::get<Select>(parse("SELECT on.k FROM a JOIN LATERAL (SELECT k FROM b) AS on(k) ON TRUE"));
+    require(explicit_as.from->right->alias == "on" && explicit_as.from->join.on,
+            "an explicit contextual alias can precede an ON condition");
+
+    rejects("SELECT * FROM LATERAL (a CROSS JOIN b) d");
+    rejects("SELECT * FROM LATERAL (SELECT * FROM b)");
+    rejects("SELECT * FROM LATERAL (SELECT 1) d");
+    std::string nested = "SELECT * FROM src";
+    for (std::size_t depth = 0; depth < 4; ++depth) {
+        nested = "SELECT * FROM LATERAL (" + nested + ") d";
+    }
+    static_cast<void>(parse(nested));
+    rejects("SELECT * FROM LATERAL (" + nested + ") d", ErrorCode::limit);
+
+    constexpr auto grammar =
+        std::to_array<std::string_view>({"select", "*", "from", "identifier", "cross", "join", "lateral", "(",
+                                         "select", "*", "from", "identifier", ")", "as", "identifier"});
+    using glifistore::sql::generated::recognize;
+    require(recognize(grammar) && !recognize(std::span(grammar).first(grammar.size() - 2)),
+            "generated grammar requires an alias for a LATERAL table subquery");
+}
+
 /// Checks generated grammar recognizes zoned types, interval qualifiers and decimal ROUND.
 void test_generated_parser() {
     constexpr std::array<std::string_view, 4> valid = {"select", "*", "from", "identifier"};
@@ -1496,6 +1734,9 @@ int main() {
         test_parser_token_text();
         test_doubled_delimiter_unescaping();
         test_generated_parser();
+        test_relational_grammar();
+        test_join_sources();
+        test_lateral_sources();
         test_named_zone_expression();
         std::cout << "SQL lexer, Pratt AST and generated grammar tests passed\n";
         return 0;

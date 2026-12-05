@@ -57,6 +57,9 @@ engineering/evidence/native-case-borrow-local-2026-12-05/source.patch -whitespac
 engineering/evidence/native-correctness-iteration-local-2026-12-05/source.patch -whitespace
 engineering/evidence/native-robustness-review-local-2026-12-05/fuzz-*.log whitespace=-blank-at-eol
 engineering/evidence/native-robustness-review-local-2026-12-05/inventory.tsv whitespace=-blank-at-eol
+engineering/evidence/native-relational-queries-local-2026-12-05/fuzz-results.log whitespace=-blank-at-eol
+engineering/evidence/native-lateral-local-2026-12-05/*.patch -whitespace
+engineering/evidence/native-lateral-local-2026-12-05/*.csv -text whitespace=blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol
 
 # Product presentation and editable design deliverables.
 site/** linguist-documentation

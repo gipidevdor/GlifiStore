@@ -109,6 +109,10 @@ source line, allocation failure or memory-model interleaving has been verified.
 | Temporal endpoint and duration predicates | [OVERLAPS](models/sql-overlaps.md); `src/parser/parser.cpp`, `src/execution/executor.cpp` |
 | Bounded character pattern automaton | [SIMILAR TO](models/sql-similar.md); `src/parser/parser.cpp`, `src/execution/executor.cpp` |
 | Conditional expressions, scalar membership and text matching | [CASE](models/sql-case.md), [IN lists](models/sql-in-list.md), [LIKE](models/sql-like.md); `src/parser/parser.cpp`, `src/execution/executor.cpp` |
+| Joined and derived SELECT sources and read dependencies | [Joined tables](models/relational-joins.md), [query blocks](models/sql-subqueries.md), [transaction observations](models/concurrent-table-writers.md). Authorities are `src/parser/parser.cpp`, `src/core/database.cpp`, `src/execution/executor.cpp` |
+| Lateral SELECT scopes and dependent evaluation | [LATERAL derived SELECT](models/sql-lateral.md). Authorities are `src/parser/parser.cpp`, `src/execution/executor.cpp`, `src/execution/packed_bigint_match.hpp` and `src/platform/packed_bigint_match.cpp` |
+| Inline ranking over filtered rows and groups | [Ranking windows](models/sql-ranking-windows.md). Implemented in `src/execution/executor.cpp` |
+| Quantified arrays, JSON predicates and term search | [Structured predicates](models/structured-predicates.md), [full-text membership](models/sql-fulltext-match.md). Implemented in `src/execution/`, `src/platform/fulltext_word.cpp` |
 | Single-relation aliases and qualified column binding | [SELECT relation scope](models/sql-select-relation-scope.md); `src/parser/parser.cpp`, `src/execution/executor.cpp` |
 | Immutable BIGINT segment bounds and conservative WHERE pruning | [Column statistics](models/column-statistics-pruning.md); `src/core/state.hpp`, `src/execution/executor.cpp` |
 | Borrowed SQL expression operands | [Borrowed operands](models/borrowed-expression-operands.md); `src/execution/executor.cpp` |

@@ -219,10 +219,14 @@ the caller thread. If a conversion or allocation raises `std::bad_alloc`,
 discard the vector and return `limit`. Any other exception from conversion
 returns `execution`. In either case no database evaluation starts and there
 is no change to the transaction's observations or private writes. Transfers
-from earlier rvalue arguments may already have taken effect. As elsewhere,
-construction of the returned diagnostic may itself allocate. Verify both
-public adapters with throwing view conversions and check that private and
-published data retain their exact values.
+from earlier rvalue arguments may already have taken effect. The adapter tries
+to attach the diagnostic after choosing the error code. If that optional text
+allocation fails, return the chosen code with an empty diagnostic. This also
+applies to diagnostic text for a TEXT extent, missing array terminator, or
+BIGINT range rejected by the adapter. No transition
+retries binding or re-invokes a user conversion. Verify both public adapters
+with throwing view conversions, including an exhausted diagnostic allocation,
+and check that private and published data retain their exact values.
 
 A single `Value` lvalue already owns the exact cell representation. The typed
 adapter can enter the span-taking operation directly with a one-cell span over
@@ -231,9 +235,22 @@ synchronous call. The normal health, syntax and statement guards still run in
 their existing order, including rejection of an oversized or valueless cell
 where the statement validates parameters. The adapter needs constant auxiliary
 space and no allocation for that call shape, independent of the TEXT length.
-Rvalue and multi-argument calls use the owning binding path. Verify both public
-execute adapters with a large admitted TEXT value, rejected TEXT, exact syntax
-precedence and an allocation ceiling below the copied string's length.
+Verify both public execute adapters with rejected TEXT, exact syntax precedence
+and an allocation ceiling below an admitted string's length.
+
+Rvalue and multi-argument calls use the owning binding path. When an argument
+would copy a `Value`, the `Binding` transition borrows its active TEXT
+alternative and checks its byte length before making the copy. Oversized TEXT
+returns `limit` at that argument's position. The adapter stops before visiting
+later arguments or calling the span-taking operation. A movable `Value` can
+transfer its storage directly and follows ordinary statement validation. Copying
+an admitted TEXT value costs time and private storage proportional to its length,
+up to 1 MiB per copied argument. The private pack stores one cell per host
+argument and the admitted owned payloads. Rejecting a copied cell's extent
+takes constant time before allocating its payload. Verify both public execute
+adapters with maximum-length TEXT and the next byte boundary, and observe which
+diagnostic wins when a binding rejection competes with a later conversion or SQL
+syntax.
 
 ### Commit transitions and ordering
 
@@ -246,7 +263,7 @@ and `Publishing`. These are not additional externally selectable modes.
 | `ActiveRead / Checking` | Health check observes poison | `err(indeterminate)`; keep owners | `ActiveRead` |
 | `ActiveRead / Checking` | Health check succeeds | Release owners; return `ok()` without writer mutex, I/O or generation increment | `Terminal` |
 | `ActiveWrite / Checking` | Under commit mutex, health check observes poison | `err(indeterminate)`; keep private state | `ActiveWrite` |
-| `ActiveWrite / Checking` | An observed table's existence or transient revision differs from `S` | Discard private state and owners; return `err(conflict)` | `Terminal` |
+| `ActiveWrite / Checking` | An observed table's existence or transient revision differs from `S` | Discard private state and owners; return `err(conflict)`, with an empty diagnostic if its text cannot allocate | `Terminal` |
 | `ActiveWrite / Checking` | Current generation is `uint64_t` maximum | `err(limit)`; retain private state | `ActiveWrite` |
 | `ActiveWrite / Encoding` | Dependencies match and generation can advance | Privately merge written tables into current catalog, or guarded reuse of `W` when generations match; validate/encode the next candidate | Continue, or return encoding error with private state retained |
 | `ActiveWrite / Encoding` | Allocation fails during a disjoint merge | Destroy the unpublished merge and return `err(limit)` without allocating a diagnostic | `ActiveWrite` |
@@ -262,6 +279,14 @@ and table revisions on failure; a stale disjoint merge uses a separate candidate
 Commit and implicit execution transfer the error returned from persistence without
 copying its diagnostic. An indeterminate result must reach the caller even if
 allocating another copy of that diagnostic would fail after poisoning the owner.
+The conflict decision likewise determines the terminal outcome before formatting
+the optional diagnostic. If allocating that text fails, preserve `conflict` and
+the completed rollback. The diagnostic uses bounded space and does not retry,
+perform I/O or publish a catalog. Check a stale same-table writer under diagnostic
+allocation exhaustion, the transaction's subsequent `closed` outcome, and the
+exact published state left by the successful writer. The pre-implementation
+review checked the guarded conflict transition and the existing diagnostic
+fallback used for poison.
 Retry rechecks original table dependencies, so it can subsequently conflict with
 another writer of a depended-on table. [Concurrent table writers](concurrent-table-writers.md)
 specifies the read/write sets, transient revisions and merge admission in detail.

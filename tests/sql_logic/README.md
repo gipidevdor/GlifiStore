@@ -69,9 +69,23 @@ windows. It checks the stored rows after rejected decimal scale and clock
 precision changes. It also distinguishes ordered window evaluation from the
 unordered SELECT ALL offset rule.
 
-The corpus currently contains **343 records, including 211 query assertions**.
+`common/advanced-relations.slt` checks ranking after a join and membership
+filter, peers, outer-join grouped counts, scalar empty results and three-valued
+subquery membership. The common runner executes the same SQL and compares each
+engine against the fixture's explicit expected rows.
+
+`common/relational-joins.slt` checks all five join operators, ON conditions,
+USING and NATURAL keys, nullable merged values, qualified originals and
+grouped counts. It includes parenthesized joins, comma sources and a derived
+operand. The companion `glifistore/relational-join-errors.slt` checks join
+operand scope, ambiguous and incompatible keys, malformed join specifications,
+binding on empty input, evaluation errors and zero FETCH. The native
+[relational tests](../relational_integration_tests.cpp) check exact output
+labels and ordinals, USING aliases and derived column aliases.
+
+The corpus currently contains **417 records, including 242 query assertions**.
 Of these, 161 records and 93 queries are converted from selected external cases.
-The remaining 182 records and 118 queries are original project cases. Counts
+The remaining 256 records and 149 queries are original project cases. Counts
 include explicit fixture statements.
 
 ## Integrity and execution

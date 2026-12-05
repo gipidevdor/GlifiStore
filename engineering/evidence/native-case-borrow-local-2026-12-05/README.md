@@ -10,7 +10,7 @@ Clang 21.0.0 (clang-2100.4.1.1). Compare prior revision
 Times are medians of process medians in microseconds. The paired speedup is
 the median of the five paired ratios. The fixture stores ascending BIGINT
 ordinals and 256-byte TEXT cells. Parameter workloads use 64 KiB of TEXT per
-parameter. [Raw observations](raw.jsonl) · [Complete summary](summary.csv)
+parameter. [Raw observations](https://github.com/gipidevdor/GlifiStore/blob/0e341d395f8a9ef6a1cbd41b66510851438b9e2b/engineering/evidence/native-case-borrow-local-2026-12-05/raw.jsonl) · [Complete summary](https://github.com/gipidevdor/GlifiStore/blob/0e341d395f8a9ef6a1cbd41b66510851438b9e2b/engineering/evidence/native-case-borrow-local-2026-12-05/summary.csv)
 
 | Workload | Prior (µs) | Candidate (µs) | Paired speedup |
 | --- | ---: | ---: | ---: |

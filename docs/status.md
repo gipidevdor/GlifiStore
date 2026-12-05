@@ -85,6 +85,12 @@ GlifiStore is an architectural prototype. Certification: none. DAL: unassigned.
 
 ## Evidence
 
+- **GFS-EVID-NATIVE-REFERENCE-SCALE-20261205** passed on macOS 27.2.1 (26B131) arm64, Apple M4, 16 GiB, Apple Clang 21.0.0, SDK 27.2, C++23 Release; [record](../engineering/evidence/native-reference-scale-local-2026-12-05/README.md).
+- **GFS-EVID-REPOSITORY-ROBUSTNESS-20261205** passed on macOS 27.2.1 (26B131) arm64, Apple M4, Apple Clang 21.0.0, SDK 27.2, C++23; [record](../engineering/evidence/native-repository-robustness-local-2026-12-05/README.md).
+- **GFS-EVID-NATIVE-LATERAL-ADMISSION-20261205** passed on macOS 27.2.1 (26B131) arm64, Apple M4, C++23; [record](../engineering/evidence/native-lateral-admission-review-local-2026-12-05/README.md).
+- **GFS-EVID-NATIVE-LATERAL-20261205** passed on macOS 27.2.1 (26B131) arm64, Apple M4, C++23; [record](../engineering/evidence/native-lateral-local-2026-12-05/README.md).
+- **GFS-EVID-NATIVE-JOIN-FORMS-20261205** passed on macOS 27.2.1 (26B131) arm64, Apple M4, C++23; [record](../engineering/evidence/native-join-forms-local-2026-12-05/README.md).
+- **GFS-EVID-NATIVE-RELATIONAL-20261205** passed on macOS 27.2.1 (26B131) arm64, Apple M4, C++23; [record](../engineering/evidence/native-relational-queries-local-2026-12-05/README.md).
 - **GFS-EVID-NATIVE-INPUT-LIFETIME-20261205** passed on macOS 27.2.1 (26B131) arm64, Apple M4, Apple Clang 21.0.0, SDK 27.2, C++23; [record](../engineering/evidence/native-input-lifetime-review-local-2026-12-05/README.md).
 - **GFS-EVID-NATIVE-CASE-BORROW-20261205** passed on macOS 27.2.1 (26B131) arm64, Apple M4, Apple Clang 21.0.0, SDK 27.2, C++23; [record](../engineering/evidence/native-case-borrow-local-2026-12-05/README.md).
 - **GFS-EVID-NATIVE-REPLAY-REVIEW-20261205** passed on macOS 27.2.1 (26B131) arm64, Apple M4, Apple Clang 21.0.0, SDK 27.2, C++23; [record](../engineering/evidence/native-replay-review-local-2026-12-05/README.md).

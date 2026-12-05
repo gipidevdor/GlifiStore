@@ -125,8 +125,8 @@ set(engine_catalog_sources src/core/database.cpp src/core/memory_primary_key.cpp
     src/catalog/paged_catalog.cpp src/catalog/paged_rows.cpp
     src/catalog/paged_row_replacements.cpp src/catalog/legacy_import_source.cpp
     src/catalog/paged_catalog_reader.cpp src/catalog/paged_catalog_identity.cpp
-    src/catalog/offline_catalog_import.cpp src/execution/executor.cpp src/platform/named_zone.cpp
-    src/platform/ordered_sort_work.cpp)
+    src/catalog/offline_catalog_import.cpp src/execution/executor.cpp src/execution/json_predicate.cpp src/platform/named_zone.cpp
+    src/platform/ordered_sort_work.cpp src/platform/fulltext_word.cpp src/platform/packed_bigint_match.cpp)
 add_library(glifistore_engine ${engine_catalog_sources})
 add_library(GlifiStore::Engine ALIAS glifistore_engine)
 target_link_libraries(glifistore_engine PUBLIC glifistore_storage glifistore_grammar
@@ -219,7 +219,7 @@ if(BUILD_TESTING)
             set_tests_properties(${kernel} PROPERTIES LABELS "experimental;metal" SKIP_RETURN_CODE 77)
         endforeach()
     endif()
-    foreach(suite IN ITEMS foundation scalar sql storage page buffer_index index_branch index_insert row_record column_block engine catalog concurrency publication parallel property vfs)
+    foreach(suite IN ITEMS foundation scalar sql storage page buffer_index index_branch index_insert row_record column_block engine relational_integration catalog concurrency publication parallel property vfs)
         add_executable(glifistore_${suite}_tests tests/${suite}_tests.cpp)
         target_link_libraries(glifistore_${suite}_tests PRIVATE glifistore_engine)
         glifistore_native(glifistore_${suite}_tests)
@@ -231,7 +231,7 @@ if(BUILD_TESTING)
     target_include_directories(glifistore_vfs_tests PRIVATE "${PROJECT_SOURCE_DIR}/src")
     target_include_directories(glifistore_page_tests PRIVATE "${PROJECT_SOURCE_DIR}/src")
     target_include_directories(glifistore_index_branch_tests PRIVATE "${PROJECT_SOURCE_DIR}/src")
-    foreach(suite IN ITEMS buffer_index index_insert row_record column_block engine parallel storage)
+    foreach(suite IN ITEMS buffer_index index_insert row_record column_block engine relational_integration parallel storage)
         target_include_directories(glifistore_${suite}_tests PRIVATE "${PROJECT_SOURCE_DIR}/src")
     endforeach()
     set(paged_test_suites paged_wire paged_allocation paged_epoch paged_rows paged_overflow paged_table_descriptor

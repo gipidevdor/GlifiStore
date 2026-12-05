@@ -18,7 +18,17 @@ identifier_list = "identifier" {"," "identifier"} ;
 value_row = "(" expression {"," expression} ")" ;
 select = "select" [set_quantifier] projection {"," projection} "from" table_source ["where" expression] ["group" "by" column_reference_list] ["having" expression] [result_order] [result_offset] [result_fetch] ;
 set_quantifier = "all" | "distinct" ;
-table_source = "identifier" [["as"] "identifier"] ;
+table_source = table_reference {"," table_reference} ;
+table_reference = table_factor {joined_source} ;
+table_factor = "identifier" [table_alias] | "(" parenthesized_source | "lateral" "(" derived_source ;
+(* The runtime requires a joined table in the second branch. *)
+parenthesized_source = derived_source | table_reference ")" ;
+derived_source = select ")" table_alias ;
+table_alias = ["as"] "identifier" ["(" identifier_list ")"] ;
+joined_source = "cross" "join" table_factor | "natural" [join_type] "join" table_factor |
+                [join_type] "join" table_reference join_condition ;
+join_condition = "on" expression | "using" "(" identifier_list ")" ["as" "identifier"] ;
+join_type = "inner" | ("left" | "right" | "full") ["outer"] ;
 column_reference_list = column_reference {"," column_reference} ;
 column_reference = "identifier" ["." "identifier"] ;
 (* Ordering and paging words are contextual in the handwritten parser.
@@ -37,15 +47,16 @@ expression = conjunction {"or" conjunction} ;
 conjunction = negation {"and" negation} ;
 negation = "not" negation | comparison ;
 comparison = additive [comparison_tail] ;
-comparison_tail = comparison_operator additive [truth_test] |
+comparison_tail = comparison_operator (additive | array_quantification) [truth_test] |
                   "is" ["not"] is_tail |
                   "overlaps" additive [truth_test] |
                   ["not"] quantified_comparison [truth_test] ;
 quantified_comparison = "between" ["asymmetric" | "symmetric"] additive "and" additive |
-                        "in" "(" expression {"," expression} ")" |
+                        "in" "(" (select | expression {"," expression}) ")" |
                         "like" additive ["escape" additive] |
                         "similar" "to" additive ["escape" additive] ;
-is_tail = ("null" | "distinct" "from" additive) [truth_test] | truth_value ;
+array_quantification = ("any" | "some" | "all") "(" "array" "[" [expression {"," expression}] "]" ")" ;
+is_tail = ("null" | "distinct" "from" additive | "json" ["value" | "object" | "array" | "scalar"]) [truth_test] | truth_value ;
 truth_test = "is" ["not"] truth_value ;
 truth_value = "true" | "false" | "unknown" ;
 comparison_operator = "=" | "!=" | "<>" | "<" | "<=" | ">" | ">=" ;
@@ -53,11 +64,13 @@ additive = multiplicative {("+" | "-") multiplicative} ;
 multiplicative = unary {("*" | "/") unary} ;
 unary = ("+" | "-") unary | primary {zone_conversion} ;
 zone_conversion = "at" "time" "zone" "string" ;
-primary = "identifier" ["." ("identifier" | "*")] | "number" | "string" | "null" | "true" | "false" | "?" | parenthesized_expression | row_constructor | aggregate | temporal_literal | interval_literal | decimal_cast | decimal_round | case_expression ;
-parenthesized_expression = "(" expression ["," expression {"," expression}] ")" ;
+primary = "identifier" ["." ("identifier" | "*")] | "number" | "string" | "null" | "true" | "false" | "?" | "exists" "(" select ")" | parenthesized_expression | row_constructor | json_exists | ranking_window | aggregate | temporal_literal | interval_literal | fulltext_match | decimal_cast | decimal_round | case_expression ;
+parenthesized_expression = "(" (select | expression ["," expression {"," expression}]) ")" ;
+json_exists = "json_exists" "(" expression "," "string" ")" ;
 row_constructor = "row" "(" expression "," expression {"," expression} ")" ;
 (* Qualified asterisks are admitted as direct SELECT projections by the runtime parser. *)
 case_expression = "case" [expression] "when" expression "then" expression {"when" expression "then" expression} ["else" expression] "end" ;
+ranking_window = ("row_number" | "rank" | "dense_rank") "(" ")" "over" "(" ["partition" "by" column_reference_list] [result_order] ")" ;
 aggregate = ("sum" | "count") "(" ("*" | expression) ")" | ("min" | "max") "(" expression ")" ;
 temporal_literal = ("date" | "time" | "timestamp") "string" ;
 interval_literal = "interval" [("+" | "-")] "string" interval_qualifier ;
@@ -65,3 +78,4 @@ interval_qualifier = "year" [type_precision] ["to" "month"] | "month" [type_prec
 interval_end_second = "second" [type_precision] ;
 decimal_cast = "cast" "(" expression "as" decimal_type ")" ;
 decimal_round = "round" "(" expression ["," expression] ")" ;
+fulltext_match = "fulltext_match" "(" expression "," expression ")" ;

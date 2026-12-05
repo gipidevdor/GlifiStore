@@ -49,6 +49,7 @@ if(BUILD_TESTING)
         set_tests_properties(macos_sync PROPERTIES LABELS "quick;storage")
     endif()
     set_tests_properties(engine concurrency publication parallel PROPERTIES LABELS "quick;concurrency")
+    set_tests_properties(relational_integration PROPERTIES LABELS "quick;concurrency;integration")
     set_tests_properties(property PROPERTIES LABELS "property")
     set_tests_properties(grammar_analysis grammar_check grammar_generation_reproducibility
         iso_grammar_auditor iso_grammar_provenance iso_grammar_reproducibility
@@ -61,7 +62,7 @@ if(BUILD_TESTING)
     endif()
     add_custom_target(glifistore_quick_checks DEPENDS glifistore_darwin_scheduling_benchmark glifistore_quality_checks
         glifistore_sql_standard_baseline glifistore_assurance)
-    foreach(suite IN ITEMS foundation scalar sql storage page buffer_index index_branch index_insert row_record column_block engine catalog concurrency publication parallel vfs)
+    foreach(suite IN ITEMS foundation scalar sql storage page buffer_index index_branch index_insert row_record column_block engine relational_integration catalog concurrency publication parallel vfs)
         add_dependencies(glifistore_quick_checks glifistore_${suite}_tests)
     endforeach()
     foreach(suite IN LISTS paged_test_suites paged_catalog_test_suites)
@@ -70,7 +71,7 @@ if(BUILD_TESTING)
     if(TARGET glifistore_macos_sync_tests)
         add_dependencies(glifistore_quick_checks glifistore_macos_sync_tests)
     endif()
-    add_custom_target(glifistore_race_checks DEPENDS glifistore_darwin_scheduling_benchmark glifistore_engine_tests glifistore_catalog_tests
+    add_custom_target(glifistore_race_checks DEPENDS glifistore_relational_integration_tests glifistore_darwin_scheduling_benchmark glifistore_engine_tests glifistore_catalog_tests
         glifistore_concurrency_tests glifistore_publication_tests glifistore_parallel_tests
         glifistore_paged_epoch_tests glifistore_cpp23_policy_check)
     if(TEST parallel_snapshot_pages)
@@ -106,7 +107,7 @@ endif()
 
 if(GLIFISTORE_COVERAGE)
     set(profile_root "${PROJECT_BINARY_DIR}/verification/coverage/raw")
-    foreach(suite IN ITEMS foundation scalar sql storage page buffer_index index_branch index_insert row_record column_block engine catalog concurrency publication parallel property vfs)
+    foreach(suite IN ITEMS foundation scalar sql storage page buffer_index index_branch index_insert row_record column_block engine relational_integration catalog concurrency publication parallel property vfs)
         set_property(TEST ${suite} APPEND PROPERTY ENVIRONMENT
             "LLVM_PROFILE_FILE=${profile_root}/glifistore_${suite}_tests/%p-%m.profraw")
     endforeach()

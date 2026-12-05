@@ -111,10 +111,67 @@ constexpr std::string_view kUsage{kUsageBytes.data(), kUsageBytes.size()};
     return line;
 }
 
+/// Recognize a single scalar in a nonempty terminal byte span.
+[[nodiscard]] std::size_t utf8_width(std::string_view text) noexcept {
+    const auto first = static_cast<unsigned char>(text.front());
+    if (first < 0x80) {
+        return 1;
+    }
+    std::size_t width;
+    if (first >= 0xc2 && first <= 0xdf) {
+        width = 2;
+    } else if (first >= 0xe0 && first <= 0xef) {
+        width = 3;
+    } else if (first >= 0xf0 && first <= 0xf4) {
+        width = 4;
+    } else {
+        return 0;
+    }
+    if (text.size() < width) {
+        return 0;
+    }
+    const auto second = static_cast<unsigned char>(text[1]);
+    if ((first == 0xe0 && second < 0xa0) || (first == 0xed && second > 0x9f) ||
+        (first == 0xf0 && second < 0x90) || (first == 0xf4 && second > 0x8f)) {
+        return 0;
+    }
+    const auto continuation = [](unsigned char byte) { return byte >= 0x80 && byte <= 0xbf; };
+    return std::ranges::all_of(text.substr(1, width - 1), continuation) ? width : 0;
+}
+
+/// Keep dynamic row cells and diagnostics from acting as terminal controls.
+void write_text(std::ostream& output, std::string_view text, bool terminal) {
+    if (!terminal) {
+        output << text;
+        return;
+    }
+    constexpr std::string_view hex = "0123456789ABCDEF";
+    std::size_t run_start = 0;
+    for (std::size_t offset = 0; offset < text.size();) {
+        const auto first = static_cast<unsigned char>(text[offset]);
+        const auto width = utf8_width(text.substr(offset));
+        const bool c1 = width == 2 && first == 0xc2 && static_cast<unsigned char>(text[offset + 1]) <= 0x9f;
+        if (width != 0 && first >= 0x20 && first != 0x7f && !c1) {
+            offset += width;
+            continue;
+        }
+        output << text.substr(run_start, offset - run_start);
+        const auto escaped_width = std::max(width, std::size_t{1});
+        for (const auto raw : text.substr(offset, escaped_width)) {
+            const auto byte = static_cast<unsigned char>(raw);
+            const std::array<char, 4> escaped{'\\', 'x', hex[byte >> 4U], hex[byte & 0x0fU]};
+            output.write(escaped.data(), static_cast<std::streamsize>(escaped.size()));
+        }
+        offset += escaped_width;
+        run_start = offset;
+    }
+    output << text.substr(run_start);
+}
+
 /// Formats each scalar by type, using enough digits to round-trip DOUBLE.
-void print(const glifistore::Value& value) {
+void print(const glifistore::Value& value, bool terminal) {
     std::visit(
-        [](const auto& item) {
+        [terminal](const auto& item) {
             using T = std::decay_t<decltype(item)>;
             if constexpr (std::is_same_v<T, std::monostate>) {
                 std::cout << "NULL";
@@ -136,6 +193,8 @@ void print(const glifistore::Value& value) {
                 std::cout << text;
             } else if constexpr (glifistore::detail::TypedScalar<T>) {
                 std::cout << item.to_string();
+            } else if constexpr (std::is_same_v<T, std::string>) {
+                write_text(std::cout, item, terminal);
             } else {
                 std::cout << item;
             }
@@ -144,7 +203,7 @@ void print(const glifistore::Value& value) {
 }
 
 /// Prints the checked diagnostic and uses static text when the engine omits a message.
-void report(const Error& error, bool include_offset = false) {
+void report(const Error& error, bool terminal, bool include_offset = false) {
     std::string_view message = error.message;
     if (error.code == ErrorCode::indeterminate) {
         constexpr std::string_view recovery = "Indeterminate outcome. Close and reopen the database.";
@@ -156,7 +215,7 @@ void report(const Error& error, bool include_offset = false) {
     } else if (message.empty()) {
         message = error.code == ErrorCode::limit ? "resource limit reached" : "operation failed";
     }
-    std::cerr << message;
+    write_text(std::cerr, message, terminal);
     if (include_offset) {
         std::cerr << " at " << error.offset;
     }
@@ -173,7 +232,7 @@ void report(const Error& error, bool include_offset = false) {
 
 /// Routes a session command or SQL statement through the current transaction owner.
 [[nodiscard]] Result<void> dispatch(Command command, std::string_view line, const Database& database,
-                                    std::optional<Transaction>& transaction) {
+                                    std::optional<Transaction>& transaction, bool terminal_output) {
     switch (command) {
     case Command::begin: {
         if (transaction) {
@@ -223,7 +282,7 @@ void report(const Error& error, bool include_offset = false) {
             if (index != 0) {
                 std::cout << '\t';
             }
-            print(row.values[index]);
+            print(row.values[index], terminal_output);
         }
         std::cout << '\n';
     }
@@ -231,14 +290,14 @@ void report(const Error& error, bool include_offset = false) {
 }
 
 /// Runs the bounded line loop and rolls back an unfinished transaction on exit.
-int run_session(const Database& database) {
+int run_session(const Database& database, bool terminal_output, bool terminal_errors) {
     std::string buffer(kMaxLineBytes + 2, '\0');
     std::optional<Transaction> transaction;
     bool failed = false;
     while (true) {
         const auto input = read_line(buffer);
         if (!input) {
-            report(input.error());
+            report(input.error(), terminal_errors);
             failed = true;
             if (input.error().code == ErrorCode::io) {
                 break;
@@ -256,9 +315,9 @@ int run_session(const Database& database) {
         if (command == Command::quit) {
             break;
         }
-        const auto result = dispatch(command, line, database, transaction);
+        const auto result = dispatch(command, line, database, transaction, terminal_output);
         if (!result) {
-            report(result.error(), command == Command::sql);
+            report(result.error(), terminal_errors, command == Command::sql);
             failed = true;
         }
         // A buffered output failure must become visible before dispatching the next command.
@@ -272,7 +331,7 @@ int run_session(const Database& database) {
         failed = true;
     }
     if (const auto flushed = flush_output(); !flushed) {
-        report(flushed.error());
+        report(flushed.error(), terminal_errors);
         failed = true;
     }
     return failed ? 1 : 0;
@@ -290,23 +349,25 @@ int main(int argc, char** argv) {
         std::cerr << kUsage;
         return 2;
     }
+    const bool terminal_errors = glifistore::platform::cli_stderr_is_terminal();
     try {
         if (argc == 2 && std::string_view(argv[1]) == "--help") {
             std::cout << kUsage;
             if (const auto flushed = flush_output(); !flushed) {
-                report(flushed.error());
+                report(flushed.error(), terminal_errors);
                 return 1;
             }
             return 0;
         }
         const auto database = Database::open(argc == 2 ? argv[1] : ":memory:");
         if (!database) {
-            report(database.error());
+            report(database.error(), terminal_errors);
             return 1;
         }
-        return run_session(*database);
+        return run_session(*database, glifistore::platform::cli_stdout_is_terminal(), terminal_errors);
     } catch (const std::exception& error) {
-        std::cerr << error.what() << '\n';
+        write_text(std::cerr, error.what(), terminal_errors);
+        std::cerr << '\n';
         return 1;
     }
 }

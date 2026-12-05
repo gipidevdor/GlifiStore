@@ -1,7 +1,0 @@
-workload,prior_median_us,candidate_median_us,median_paired_speedup
-like_escape_8,1.000,0.500,2.000
-similar_escape_8,7.709,1.541,5.003
-like_escape_20000,1748.751,455.791,3.841
-similar_escape_20000,18462.312,476.104,38.714
-similar_unescaped_20000,510.000,491.229,0.997
-similar_dynamic_escape_20000,18711.917,18968.333,0.987

@@ -108,3 +108,27 @@ the v3 catalog, allocator and migration gates are implemented.
 Sidecar contention returns `busy` before WAL inspection or mutation. A
 failed v3 create after main installation keeps the existing `indeterminate`
 outcome. Retain both native claims until the admitted owner closes.
+
+## Allocation failure reporting [I]
+
+Diagnostic text is optional. Before create installs the main name, before open
+arms complete-WAL recovery, and before commit arms the WAL, a standard allocation
+failure returns `limit`. Explicit owner-admission and commit preflight guards
+using `page_error` retain their selected error code when diagnostic space is
+unavailable. Allocation failure while assembling a nested validation error
+follows the phase's allocation-failure outcome. These paths publish no new
+generation. Clean and incomplete-WAL open still binds the sidecar for the same
+selected generation.
+
+After create installs the main name, or after open or commit arms WAL mutation,
+allocation failure returns `indeterminate`. A failed factory returns no file
+owner. Create cleanup is limited to its staging name. A failed armed commit
+leaves the live owner poisoned and preserves issued immutable pins. Anchor,
+root, read, pin, and commit rejections from a poisoned owner keep their
+`indeterminate` code even if diagnostic text cannot be allocated.
+
+The allocation handlers must construct the selected error with an empty message
+without requiring heap storage. Native failure witnesses must check the error
+and the resulting namespace or owner state before reopening. This refinement
+uses the existing install/arm guards and introduces no retained memory, retry,
+publication event, or durability assumption.

@@ -12,7 +12,8 @@ durability or a universal speed advantage.
 Install the development headers and library for the independent reference engine.
 Enable the optional comparison in the CMake cache and build its development
 executable in the normal reusable build tree. The selected library is linked only
-into this executable; the database engine and installed package remain independent.
+into the comparison executables. The database engine and installed package remain
+independent.
 Configuration does not download the dependency. Use the dependency-specific header
 and library cache entries when an explicit installation must be selected.
 
@@ -30,6 +31,16 @@ correctness check; instrumented timings do not support performance claims.
 Only optimized, uninstrumented samples are eligible for performance review.
 Review retained compile commands, configuration and source identity before
 accepting measurements; compiler indicators cannot detect every toolchain flag.
+
+## Scale comparison
+
+With the optional comparison enabled, explicitly build `glifistore_reference_scale`
+in Release. The scale driver controls process order and contrasts GlifiStore with
+and without consolidation and the reference engine. It records query latency,
+process RSS, durability phases and exact admission outcomes. One-table and
+client-partitioned layouts have separate result series.
+See the [scale model](../spec/models/native-reference-scale.md) and the
+[campaign with commands and results](../../engineering/evidence/native-reference-scale-local-2026-12-05/README.md).
 
 ## Workload and measurements
 

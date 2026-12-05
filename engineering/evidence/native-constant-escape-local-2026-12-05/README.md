@@ -11,8 +11,8 @@ Apple M4 arm64, macOS 27.2.1 (26B131), with Apple Clang 21.0.0
 Times are medians of process medians in microseconds. The reported speedup
 is the median of the five paired ratios. The fixture mixes matching and
 rejecting values and uses a two-byte Unicode escape. The query checks
-in-memory cardinality with one worker. [Raw observations](raw.jsonl) ·
-[Summary](summary.csv)
+in-memory cardinality with one worker. [Archived raw observations](https://github.com/gipidevdor/GlifiStore/blob/95fc983c3a7f581a41f12fe2e8ca4bf2aa4ecd50/engineering/evidence/native-constant-escape-local-2026-12-05/raw.jsonl) ·
+[Archived summary](https://github.com/gipidevdor/GlifiStore/blob/95fc983c3a7f581a41f12fe2e8ca4bf2aa4ecd50/engineering/evidence/native-constant-escape-local-2026-12-05/summary.csv)
 
 | Workload | Prior (µs) | Candidate (µs) | Paired speedup |
 | --- | ---: | ---: | ---: |

@@ -31,13 +31,22 @@ constexpr std::size_t kMaxCacheFrames = 64U * 1024U * 1024U / kPageBytes;
 constexpr std::size_t kMaxCachePins = 4096;
 constexpr std::size_t kSmallCacheFrames = 16;
 
+/// Preserve the chosen outcome if optional diagnostic text cannot allocate.
+[[nodiscard]] std::unexpected<Error> page_error(ErrorCode code, std::string_view message) noexcept {
+    try {
+        return std::unexpected(Error{code, std::string{message}});
+    } catch (const std::bad_alloc&) {
+        return std::unexpected(Error{code, {}});
+    }
+}
+
 /// Bound physical file, WAL, cache frame and pin capacities before opening.
 [[nodiscard]] Result<void> admit_owner(Limits limits) {
     if (limits.main_bytes < kDataOffset || limits.main_bytes > kMaxFileOffset || limits.wal_bytes == 0 ||
         limits.wal_bytes > kMaxFileOffset || limits.cache_frames == 0 ||
         limits.cache_frames > kMaxCacheFrames || limits.cache_pins == 0 ||
         limits.cache_pins > kMaxCachePins) {
-        return std::unexpected(Error{ErrorCode::invalid_argument, "invalid paged file limits"});
+        return page_error(ErrorCode::invalid_argument, "invalid paged file limits");
     }
     return {};
 }
@@ -45,15 +54,6 @@ constexpr std::size_t kSmallCacheFrames = 16;
 /// Admit only nonzero page coordinates within the current root's extent and generation.
 bool valid_page_ref(const Anchor& current, PageRef ref) noexcept {
     return ref.id != 0 && ref.id <= current.high_water && ref.birth != 0 && ref.birth <= current.generation;
-}
-
-/// Preserve the chosen read outcome if optional diagnostic text cannot allocate.
-[[nodiscard]] std::unexpected<Error> page_error(ErrorCode code, std::string_view message) noexcept {
-    try {
-        return std::unexpected(Error{code, std::string{message}});
-    } catch (const std::bad_alloc&) {
-        return std::unexpected(Error{code, {}});
-    }
 }
 
 /// Read a checked main page and reject an unexpected role.
@@ -517,16 +517,16 @@ Result<std::unique_ptr<File>> File::create(const std::filesystem::path& path, Id
         return std::unexpected(std::move(admitted.error()));
     }
     if (path.empty()) {
-        return std::unexpected(Error{ErrorCode::invalid_argument, "paged main path is empty"});
-    }
-    const Anchor initial{0, 0, identity, {}};
-    const auto anchors = encode_anchor(initial);
-    if (!anchors) {
-        return std::unexpected(anchors.error());
+        return page_error(ErrorCode::invalid_argument, "paged main path is empty");
     }
 
     bool published = false;
     try {
+        const Anchor initial{0, 0, identity, {}};
+        auto anchors = encode_anchor(initial);
+        if (!anchors) {
+            return std::unexpected(std::move(anchors.error()));
+        }
         auto result = std::make_unique<File>(ConstructionToken{}, std::make_unique<Impl>());
         auto& state = *result->impl_;
         state.limits = limits;
@@ -579,8 +579,7 @@ Result<std::unique_ptr<File>> File::create(const std::filesystem::path& path, Id
         state.current = initial;
         return result;
     } catch (const std::bad_alloc&) {
-        return std::unexpected(Error{published ? ErrorCode::indeterminate : ErrorCode::limit,
-                                     "insufficient memory to create paged file owner"});
+        return std::unexpected(Error{published ? ErrorCode::indeterminate : ErrorCode::limit, {}});
     }
 }
 
@@ -671,7 +670,7 @@ Result<std::unique_ptr<File>> File::open(const std::filesystem::path& path, Limi
         return result;
     } catch (const std::bad_alloc&) {
         const auto code = result && result->impl_->poisoned ? ErrorCode::indeterminate : ErrorCode::limit;
-        return std::unexpected(Error{code, "insufficient memory to open paged file owner"});
+        return std::unexpected(Error{code, {}});
     }
 }
 
@@ -686,7 +685,7 @@ Result<Anchor> File::anchor() const {
 /// Return the roots paired with the current healthy anchor.
 Result<RootSet> File::root_set() const {
     if (impl_->poisoned) {
-        return std::unexpected(Error{ErrorCode::indeterminate, "paged file must be reopened"});
+        return page_error(ErrorCode::indeterminate, "paged file must be reopened");
     }
     return impl_->roots;
 }
@@ -767,27 +766,25 @@ Result<PagePin> File::pin_page(PageRef ref, PageKind kind) try {
 Result<void> File::commit(const Anchor& target, std::span<const PageImage> images) try {
     auto& state = *impl_;
     if (state.poisoned) {
-        return std::unexpected(Error{ErrorCode::indeterminate, "paged file must be reopened"});
+        return page_error(ErrorCode::indeterminate, "paged file must be reopened");
     }
     const auto base = state.current;
     if (base.generation == std::numeric_limits<std::uint64_t>::max() ||
         target.generation != base.generation + 1 || target.identity != base.identity) {
-        return std::unexpected(
-            Error{ErrorCode::conflict, "paged commit descriptor is not the next generation"});
+        return page_error(ErrorCode::conflict, "paged commit descriptor is not the next generation");
     }
     if (uses_allocation_ledgers(state.roots)) {
-        return std::unexpected(
-            Error{ErrorCode::unsupported, "paged allocator ledgers are outside this profile"});
+        return page_error(ErrorCode::unsupported, "paged allocator ledgers are outside this profile");
     }
     if (target.high_water < base.high_water || images.size() < target.high_water - base.high_water) {
-        return std::unexpected(Error{ErrorCode::invalid_argument, "paged commit cannot omit its new tail"});
+        return page_error(ErrorCode::invalid_argument, "paged commit cannot omit its new tail");
     }
     const WalHeader header{base, target, images.size()};
     const auto physical_extent = main_extent(target.high_water);
     const auto log_extent = wal_extent(header.frame_count);
     if (!physical_extent || !log_extent || *physical_extent > state.limits.main_bytes ||
         *log_extent > state.limits.wal_bytes) {
-        return std::unexpected(Error{ErrorCode::limit, "paged commit exceeds configured extent"});
+        return page_error(ErrorCode::limit, "paged commit exceeds configured extent");
     }
     const auto log_header = encode_wal_header(header);
     if (!log_header) {
@@ -820,14 +817,12 @@ Result<void> File::commit(const Anchor& target, std::span<const PageImage> image
             }
             const auto ordinal = **frame;
             if (ordinal >= images.size()) {
-                return std::unexpected(
-                    Error{ErrorCode::corruption, "paged target root exceeds frame extent"});
+                return page_error(ErrorCode::corruption, "paged target root exceeds frame extent");
             }
             std::ranges::copy(images[static_cast<std::size_t>(ordinal)], bytes.begin());
             const auto page = decode_page(bytes);
             if (!page || page->ref != ref) {
-                return std::unexpected(
-                    Error{ErrorCode::corruption, "paged target root incarnation mismatch"});
+                return page_error(ErrorCode::corruption, "paged target root incarnation mismatch");
             }
             return page;
         });
@@ -875,8 +870,7 @@ Result<void> File::commit(const Anchor& target, std::span<const PageImage> image
                          static_cast<std::size_t>(target.generation % 2));
 } catch (const std::bad_alloc&) {
 
-    const auto code = impl_->poisoned ? ErrorCode::indeterminate : ErrorCode::limit;
-    return std::unexpected(Error{code, "insufficient memory during paged commit"});
+    return std::unexpected(Error{impl_->poisoned ? ErrorCode::indeterminate : ErrorCode::limit, {}});
 }
 
 } // namespace glifistore::storage::paged
