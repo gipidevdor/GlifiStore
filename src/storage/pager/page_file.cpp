@@ -33,6 +33,13 @@ constexpr std::size_t kMaxBitmapBytes = (kMaxPages + 7) / 8;
 constexpr std::size_t kBitmapBytesPerWord = kBitmapGroupBytes * kGroupsPerWord;
 constexpr std::size_t kGroupWords = (kMaxBitmapBytes + kBitmapBytesPerWord - 1) / kBitmapBytesPerWord;
 static_assert(kGroupWords == 2);
+static_assert(kMaxPages <= (std::numeric_limits<std::int64_t>::max() - kDataOffset) /
+                               (kRecordHeaderBytes + kMaxPageBytes));
+
+/// Bound the extent through a checked record ordinal, including zero for an empty record area.
+constexpr std::uint64_t page_file_extent(std::uint32_t page_bytes, std::uint64_t records) noexcept {
+    return kDataOffset + records * (std::uint64_t{page_bytes} + kRecordHeaderBytes);
+}
 
 /// Transfer the diagnostic text into the pager result.
 Error failure(ErrorCode code, std::string message) {
@@ -232,8 +239,7 @@ std::optional<Metadata> decode(std::span<const std::byte> bytes) {
 
 /// Map a checked page ID to its record header's physical offset.
 std::uint64_t record_offset(const Metadata& metadata, PageId id) {
-    // Both operands are admitted by the validated 65536-page / 32 KiB limits.
-    return kDataOffset + (id - 1) * (metadata.page_bytes + kRecordHeaderBytes);
+    return page_file_extent(metadata.page_bytes, id - 1);
 }
 
 /// Prepare the record header before entering the mutating I/O sequence.
@@ -407,8 +413,7 @@ PageFile::open(const std::filesystem::path& path, std::uint32_t page_bytes, std:
             if (!size) {
                 return std::unexpected(size.error());
             }
-            if (*size < kDataOffset ||
-                *size > kDataOffset + kMaxPages * (kMaxPageBytes + kRecordHeaderBytes)) {
+            if (*size < kDataOffset || *size > page_file_extent(kMaxPageBytes, kMaxPages)) {
                 return std::unexpected(
                     failure(ErrorCode::corruption, "page file size is outside its format bounds"));
             }
@@ -437,12 +442,12 @@ PageFile::open(const std::filesystem::path& path, std::uint32_t page_bytes, std:
                 return std::unexpected(
                     failure(ErrorCode::invalid_argument, "requested page settings differ from file"));
             }
-            if (const auto id = impl->metadata.last_allocated(); id != 0) {
-                const auto end = record_offset(impl->metadata, id) + kRecordHeaderBytes + page_bytes;
-                if (end > *size) {
-                    return std::unexpected(
-                        failure(ErrorCode::corruption, "allocated page extent is truncated"));
-                }
+            if (*size > page_file_extent(page_bytes, max_pages)) {
+                return std::unexpected(
+                    failure(ErrorCode::corruption, "page file size exceeds configured page extent"));
+            }
+            if (*size < page_file_extent(page_bytes, impl->metadata.last_allocated())) {
+                return std::unexpected(failure(ErrorCode::corruption, "allocated page extent is truncated"));
             }
             impl->metadata.initialize_free_groups();
         }

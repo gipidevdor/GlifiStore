@@ -12,7 +12,7 @@ in memory and is never serialized.
 | State and event | Guard, action and outcome |
 | --- | --- |
 | Opening, new file | Build the empty bitmap and its summary before writing the two original metadata slots. No page operation is enabled before the existing open sequence completes. |
-| Opening, existing file | Retain geometry, checksum, selected-generation and allocated-extent admission. Build the summary from the selected, admitted map. Existing metadata bytes remain unchanged. |
+| Opening, existing file | Admit the selected geometry, checksum, generation and physical extent bounds. Build the summary from the selected, admitted map. Existing metadata bytes remain unchanged. |
 | Ready, allocate | Apply the health, capacity and generation guards in order. Select the lowest marked group, the first free byte in it and that byte's lowest valid free bit. Prepare one bitmap-byte change, next count, next generation and the exact encoded metadata slot. Write and synchronize the zeroed record, then publish the metadata copies in their existing order. |
 | Ready, deallocate | Apply the health, membership and generation guards in order. Prepare a single bitmap-byte change, next count, next generation and the exact encoded slot. Publish both metadata copies in their existing order. |
 | Publishing, success | After both synchronized copies succeed, adopt the byte, count and generation and recompute only the affected group's bit. This step does not allocate or call I/O. |

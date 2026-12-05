@@ -120,6 +120,11 @@ concept Parameter =
     std::integral<std::remove_cvref_t<T>> || std::floating_point<std::remove_cvref_t<T>> ||
     TypedScalar<std::remove_cvref_t<T>> || std::convertible_to<T, std::string_view>;
 
+/// A single, nonvolatile Value lvalue can supply the span's owning cell directly.
+template <typename... Args>
+concept SingleBorrowedValue =
+    sizeof...(Args) == 1 && ((std::same_as<Args, Value&> || std::same_as<Args, const Value&>) && ...);
+
 /// Own arguments in call order and retain the first conversion diagnostic.
 template <Parameter... Args> [[nodiscard]] Result<std::vector<Value>> parameters(Args&&... args) try {
     std::vector<Value> result;
@@ -246,11 +251,15 @@ class Transaction {
     template <detail::Parameter... Args>
         requires(sizeof...(Args) > 0)
     [[nodiscard]] Result<QueryResult> execute(std::string_view sql, Args&&... args) {
-        auto parameters = detail::parameters(std::forward<Args>(args)...);
-        if (!parameters) {
-            return std::unexpected(std::move(parameters.error()));
+        if constexpr (detail::SingleBorrowedValue<Args...>) {
+            return execute(sql, std::span<const Value>{std::addressof(args)..., 1});
+        } else {
+            auto parameters = detail::parameters(std::forward<Args>(args)...);
+            if (!parameters) {
+                return std::unexpected(std::move(parameters.error()));
+            }
+            return execute(sql, std::span<const Value>(*parameters));
         }
-        return execute(sql, std::span<const Value>(*parameters));
     }
 
     /// @brief Completes the transaction and publishes any changes.
@@ -336,11 +345,15 @@ class Database {
     template <detail::Parameter... Args>
         requires(sizeof...(Args) > 0)
     [[nodiscard]] Result<QueryResult> execute(std::string_view sql, Args&&... args) const {
-        auto parameters = detail::parameters(std::forward<Args>(args)...);
-        if (!parameters) {
-            return std::unexpected(std::move(parameters.error()));
+        if constexpr (detail::SingleBorrowedValue<Args...>) {
+            return execute(sql, std::span<const Value>{std::addressof(args)..., 1});
+        } else {
+            auto parameters = detail::parameters(std::forward<Args>(args)...);
+            if (!parameters) {
+                return std::unexpected(std::move(parameters.error()));
+            }
+            return execute(sql, std::span<const Value>(*parameters));
         }
-        return execute(sql, std::span<const Value>(*parameters));
     }
 
     /// @brief Consolidates eligible row deltas into column storage and commits the result.

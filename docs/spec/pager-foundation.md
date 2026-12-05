@@ -38,7 +38,11 @@ Unused bitmap bits must be zero and the population count must match the declared
 allocation count. Generation zero has an empty allocation map. If both slots are
 valid, settings must agree; equal generations must contain identical bytes. The
 highest valid generation is selected and allocated extents must fit in the file.
-One invalid slot can be tolerated. No checksum bypass or salvage mode exists.
+The file may extend past the last allocated record up to the end of the last
+record allowed by its geometry. A retained free record or a partial free record
+within that bound is admissible. One invalid slot can be tolerated. No checksum
+bypass or salvage mode exists.
+[ADR 0040](../adr/0040-pager-file-extent.md)
 
 After the metadata is admitted, both creation and reopen require the native
 parent directory request before returning an owner. Reopening neither updates

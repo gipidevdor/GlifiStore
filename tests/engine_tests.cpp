@@ -151,6 +151,43 @@ void checked_allocation_failures() {
             "retry publishes the edit and preserves the disjoint writer");
 }
 
+/// Checks that a single boxed TEXT lvalue can be used without copying its payload up front.
+void borrowed_value_parameter() {
+    using namespace glifistore;
+    constexpr std::size_t maximum_text_bytes = 1024 * 1024;
+    auto database = take(Database::open(":memory:", {.max_workers = 1}));
+    take(database.execute("CREATE TABLE bound_items (label TEXT)"));
+    take(database.execute("INSERT INTO bound_items VALUES ('short')"));
+    const Value admitted{std::string(maximum_text_bytes, 'a')};
+    Value oversized{std::string(maximum_text_bytes + 1, 'b')};
+    constexpr std::string_view erase = "DELETE FROM bound_items WHERE label = ?";
+    constexpr std::string_view syntax = "SELECT FROM bound_items WHERE label = ?";
+
+    const auto check = [&](auto& owner) {
+        const auto execute = [&](std::string_view sql, auto& cell) {
+            const test::AllocationFailure ceiling(test::AllocationLimits{.maximum_bytes = 64 * 1024});
+            return owner.execute(sql, cell);
+        };
+        require(take(execute(erase, admitted)).affected_rows == 0, "admitted boxed TEXT requires no copy");
+        const auto invalid = execute(syntax, oversized);
+        require(!invalid && invalid.error().code == ErrorCode::syntax,
+                "an oversized cell does not mask an earlier syntax error");
+        const auto rejected = execute(erase, oversized);
+        require(!rejected && rejected.error().code == ErrorCode::limit &&
+                    rejected.error().message == "text exceeds 1 MiB limit",
+                "execution validates the borrowed cell at the ordinary TEXT limit");
+    };
+    check(database);
+    auto transaction = take(database.begin_transaction());
+    check(transaction);
+    success(transaction.commit());
+    const auto published = take(database.query("SELECT label FROM bound_items"));
+    require(published.rows.size() == 1 && take(published.rows[0].get<std::string>(0)).get() == "short" &&
+                std::get<std::string>(admitted).size() == maximum_text_bytes &&
+                std::get<std::string>(oversized).size() == maximum_text_bytes + 1,
+            "borrowed parameters and published data retain their values");
+}
+
 struct Scratch {
     std::filesystem::path directory;
 
@@ -4575,6 +4612,7 @@ int main() {
     try {
         Scratch scratch;
         checked_allocation_failures();
+        borrowed_value_parameter();
         relational_and_transactions();
         persistence(scratch);
         native_bigint_delta(scratch);

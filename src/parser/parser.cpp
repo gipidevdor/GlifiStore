@@ -706,9 +706,17 @@ class Parser {
             return false;
         }
         ++cursor_;
+        const auto operation = infix();
+        if (operation.name == "between" || operation.name == "in" || operation.name == "like") {
+            // A projection boundary cannot begin the right operand of these predicates.
+            const auto& next = tokens_[cursor_ + 1];
+            if (matches(next, "from") || matches(next, "as") || matches(next, ",") || matches(next, ".")) {
+                return distinct;
+            }
+        }
         const bool explicit_column =
             matches("from") || matches("as") || matches(",") || matches(".") ||
-            (infix().power > 0 && !matches("+") && !matches("-") && !matches("*") && !matches("overlaps") &&
+            (operation.power > 0 && !matches("+") && !matches("-") && !matches("*") && !matches("overlaps") &&
              (!matches("at") || matches(tokens_[cursor_ + 1], "time")));
         bool multiplication = false;
         if (take("*")) {

@@ -154,6 +154,51 @@ void pager_sizes_allocation_and_reopen(const Scratch& scratch) {
     require(!PageFile::open(scratch.path("bad-limit"), 4096, 65537), "unbounded allocation map rejected");
 }
 
+/// Checks that the selected geometry bounds the retained record area on reopen.
+void pager_file_geometry_bounds(const Scratch& scratch) {
+    constexpr std::size_t data_offset = 32768;
+    constexpr std::size_t header_bytes = 32;
+    constexpr glifistore::storage::PageId max_pages = 2;
+    for (const std::uint32_t page_bytes : {4096U, 32768U}) {
+        const auto path = scratch.path("geometry-bound-" + std::to_string(page_bytes));
+        const auto end = data_offset + max_pages * (header_bytes + page_bytes);
+        auto file = take(PageFile::open(path, page_bytes, max_pages));
+        require(take(file->allocate()) == 1, "allocate the retained page");
+        const auto last = take(file->allocate());
+        require(last == max_pages, "initialize the final record allowed by the geometry");
+        const std::vector<std::byte> stale(page_bytes, std::byte{0x85});
+        success(file->write(last, stale));
+        success(file->sync());
+        success(file->deallocate(last));
+        file.reset();
+
+        require(std::filesystem::file_size(path) == end, "deallocation retains the maximum physical extent");
+        file = take(PageFile::open(path, page_bytes, max_pages));
+        require(file->page_count() == 1 && !file->read(last),
+                "reopen accepts a free record at the exact upper bound");
+        file.reset();
+
+        std::filesystem::resize_file(path, end - 1);
+        file = take(PageFile::open(path, page_bytes, max_pages));
+        require(file->page_count() == 1 && std::filesystem::file_size(path) == end - 1,
+                "reopen does not change a partial free tail within the bounds");
+        require(take(file->allocate()) == last &&
+                    take(file->read(last)) == std::vector<std::byte>(page_bytes),
+                "allocation reinitializes the partial free record before reuse");
+        file.reset();
+
+        std::filesystem::resize_file(path, end + 1);
+        const auto mismatch = PageFile::open(path, page_bytes, max_pages + 1);
+        require(!mismatch && mismatch.error().code == ErrorCode::invalid_argument,
+                "caller settings must match before the selected file extent is checked");
+        const auto oversized = PageFile::open(path, page_bytes, max_pages);
+        require(!oversized && oversized.error().code == ErrorCode::corruption &&
+                    oversized.error().message == "page file size exceeds configured page extent" &&
+                    std::filesystem::file_size(path) == end + 1,
+                "reject one byte beyond the configured record area without truncation");
+    }
+}
+
 /// Checks allocation selects the first free bit from a dense prefix.
 void pager_bitmap_selection_and_wire(const Scratch& scratch) {
     using namespace glifistore;
@@ -862,6 +907,7 @@ int main() {
     try {
         const Scratch scratch;
         pager_sizes_allocation_and_reopen(scratch);
+        pager_file_geometry_bounds(scratch);
         pager_bitmap_selection_and_wire(scratch);
         pager_fragmented_free_groups(scratch);
         pool_pins_eviction_flush_and_lifetime(scratch);

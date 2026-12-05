@@ -67,6 +67,8 @@ authority: the versioned file magic and checksums determine whether a file is va
 `std::span<const Value>`, including `vector<Value>`, arrays and mutable/const spans.
 `query` accepts the span form. The variadic overload is constrained to supported
 scalar types so it cannot capture an entire parameter range as one value.
+When `execute` receives a single `Value` lvalue, it borrows that cell until
+the call completes. Keep the lvalue alive and unchanged during execution.
 Exact decimal, calendar, clock and interval types retain their identities when
 passed directly to `execute` or placed in a `Value` span for `query`.
 

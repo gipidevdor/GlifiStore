@@ -178,6 +178,12 @@ runs its CTest check. The example creates two in-memory invoices, commits a
 transaction, and verifies the aggregate result. It checks each database error
 and creates no database files.
 
+The smoke check uses the layout generated at configuration and requires the
+executable, library, and include directories to stay relative to its temporary
+prefix. It clears inherited `DESTDIR` and `CMAKE_INSTALL_MODE` for the staged
+install. An ordinary `cmake --install` can still use a configured absolute
+destination.
+
 Successful smoke runs remove their temporary installation and consumer build.
 Failed runs retain the named workspace for diagnosis; remove that generated
 workspace when it is no longer useful. For a multi-configuration generator,

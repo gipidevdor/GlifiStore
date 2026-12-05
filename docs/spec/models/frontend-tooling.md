@@ -815,17 +815,41 @@ Authority: [install targets](../../../CMakeLists.txt),
 [smoke helper](../../../scripts/verify-install.cmake) and
 [independent consumer](../../../examples/quickstart/CMakeLists.txt).
 Modes are static and macOS shared. Smoke states are
-`identify_build → stage_install → start_cli → configure_consumer → build_consumer
+`identify_build → admit_layout → stage_install → start_cli → configure_consumer → build_consumer
 → run_consumer → remove_stage → accepted`. A failed stage returns failure and
-retains its named workspace for diagnosis. Build ownership is checked before
-installation. The CLI starts from its staged installed location.
+retains its named workspace for diagnosis. Before creating that workspace, check
+the configured build's ownership and admit its effective installation layout.
+
+CMake generates a layout record per configuration from the same directory
+expressions used by the package installation. The record identifies the
+executable, library and include directories. Admit only complete records with
+nonempty relative paths that remain inside the staging prefix after lexical
+normalization. A missing record, absolute destination, malformed value or
+escaping path rejects at `admit_layout`, before invoking the installer or
+creating install output. A single-configuration build without a build type
+uses the unnamed layout record. The generated install rules and layout must
+belong to the same stable configured tree.
+
+The admitted staging transition creates a fresh workspace and invokes the
+ordinary CMake installer with an explicit workspace prefix. Unset `DESTDIR` and
+`CMAKE_INSTALL_MODE` for that subprocess to keep the staging prefix and obtain
+ordinary copies when the caller stages or links packages for another purpose.
+Read the installed CLI and package configuration from their
+admitted path suffixes, then reuse the existing SDK and consumer checks. The
+layout validation touches three paths and the two installed lookups take constant
+path operations. Installation and consumer work still depend on package size.
+
+The smoke regression must observe an absolute or escaping destination rejected
+before an install helper runs, valid nested paths and paths with spaces, and a
+valid install invocation whose caller has set `DESTDIR` and opted into symlinks.
+The latter test observes the child environment and its admitted workspace prefix.
 
 With relative executable and library install directories, prefix substitution
 preserves the relative location of the shared libraries. In macOS shared mode,
 the installed CLI uses a loader-relative search path from the executable
 directory to the library directory. Each shared library can resolve siblings
-through its own loader-relative search path. Explicit absolute
-install directories use the configured absolute library directory for the CLI.
+through its own loader-relative search path. An ordinary install with explicit
+absolute destinations uses the configured absolute library directory for the CLI.
 Static builds require no added runtime search paths. Existing user-specified
 install search paths remain available, and CMake's native loader settings apply.
 

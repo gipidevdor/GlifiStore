@@ -161,7 +161,7 @@ snapshot/WAL backend; mutable page writes are not transaction-WAL protected.
 
 `Q = {Opening, BindingNamespace, Ready, Reading, WritingRecord, Synchronizing, PublishingMap, Poisoned, NoHandle, Destroyed}`;
 `Q0 = {Opening}`.
-`D = (generation, bitmap, allocated_count, records, native_history)`.
+`D = (generation, bitmap, allocated_count, records, file_bytes, native_history)`.
 Modes fix `page_bytes in {4096,8192,16384,32768}` and `1 <= max_pages <= 65536`;
 both requested settings must match an existing file. Two 16 KiB metadata slots
 precede fixed-position records; page identifiers are in `1..max_pages`. Calls,
@@ -177,9 +177,22 @@ After a failed existing-file attempt the map bytes remain as read, and retry
 can proceed after validating them again. No allocation or page write is exposed
 until `Ready`.
 
+For admitted payload size `p` and record ordinal `n`, define the exclusive
+extent `E(n) = 32768 + n * (32 + p)`. Ordinal zero denotes the empty record
+area. The maximum ordinal is at most 65,536, so the expression fits the
+unsigned file extent and Darwin file offsets. Existing files first pass the
+format-wide length guard. After selecting metadata and matching the requested
+geometry, require `file_bytes <= E(max_pages)`, then
+`file_bytes >= E(last_allocated)`. Both bounds include equality. Deallocation
+may retain bytes beyond the last allocation and an interrupted initialization
+may leave a partial free record. Both remain admissible inside this interval.
+The upper check adds constant work and space and issues no additional I/O.
+Reject before directory synchronization; reopen performs neither a truncation
+nor a record write. See [ADR 0040](../../adr/0040-pager-file-extent.md).
+
 | Event | Guard / actions | Outcome and stable state |
 | --- | --- | --- |
-| `open(path,p,max)` | Validate arguments, open and lock the native file. A new file gets two zero-allocation metadata copies and synchronization; an existing file validates size, metadata checksums/bitmap/popcount/reserved fields, chooses the higher valid generation, requires matching geometry and checks the last allocated extent exists. Request directory synchronization on either admitted path. | `ok(owner) -> Ready`; invalid settings: `invalid_argument`; invalid encoding/extents: `corruption`; native errors propagate; caught allocation failure: `limit`. Records are not all checksum-validated at open. |
+| `open(path,p,max)` | Validate arguments, open and lock the native file. A new file gets two zero-allocation metadata copies and synchronization; an existing file validates the format-wide length and both metadata copies, chooses the higher valid generation, requires matching geometry and checks the selected extent bounds. Request directory synchronization on either admitted path. | `ok(owner) -> Ready`; invalid settings: `invalid_argument`; invalid encoding/extents: `corruption`; native errors propagate; caught allocation failure: `limit`. Records are not all checksum-validated at open. |
 | `allocate()` | Require healthy state, free capacity and nonexhausted generation. Select the lowest free identifier and prepare the next bitmap. Write a zeroed record, synchronize data, then write and synchronize both next-generation metadata copies. Adopt metadata after both copies succeed. | `ok(id) -> Ready`; preflight exhaustion: `limit`; failure during the armed sequence: `indeterminate -> Poisoned`. |
 | `deallocate(id)` | Require allocated id and nonexhausted generation. Caller must first invalidate every cached copy. Clear its bitmap bit, update count/generation, publish/synchronize both metadata copies. | `ok -> Ready`; invalid id: `invalid_argument`; generation exhaustion: `limit`; I/O publication failure: `indeterminate -> Poisoned`. Record bytes are not erased and file length is not reduced. |
 | `read(id)` | Require allocated id. Read and validate record header/id/length/checksum/reserved fields, then payload and its CRC. | `ok(owned_bytes) -> Ready`; private payload allocation failure: `limit`; invalid id: `invalid_argument`. Native read failure or corruption sets poison and returns that first `io`/`corruption` error, or `indeterminate` if its diagnostic cannot allocate. |

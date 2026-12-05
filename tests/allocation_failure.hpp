@@ -6,20 +6,29 @@
 #include <cassert>
 #include <cstddef>
 #include <cstdlib>
+#include <limits>
 #include <new>
 #include <optional>
 
 namespace glifistore::test {
+struct AllocationLimits {
+    std::size_t successful_allocations = std::numeric_limits<std::size_t>::max();
+    std::size_t maximum_bytes = std::numeric_limits<std::size_t>::max();
+};
+
 namespace detail {
-thread_local std::optional<std::size_t> allocations_before_failure;
+thread_local std::optional<AllocationLimits> allocation_limits;
 }
 
-/// Fail the current test thread's ordinary allocations after a successful prefix.
+/// Bound the current test thread's ordinary allocations by count or request size.
 class AllocationFailure {
   public:
-    explicit AllocationFailure(std::size_t successful_allocations = 0) noexcept {
-        assert(!detail::allocations_before_failure);
-        detail::allocations_before_failure = successful_allocations;
+    explicit AllocationFailure(std::size_t successful_allocations = 0) noexcept
+        : AllocationFailure(AllocationLimits{.successful_allocations = successful_allocations}) {}
+
+    explicit AllocationFailure(AllocationLimits limits) noexcept {
+        assert(!detail::allocation_limits);
+        detail::allocation_limits = limits;
     }
 
     AllocationFailure(const AllocationFailure&) = delete;
@@ -27,18 +36,18 @@ class AllocationFailure {
 
     /// Disarm before assertions or unrelated work can allocate.
     ~AllocationFailure() {
-        detail::allocations_before_failure.reset();
+        detail::allocation_limits.reset();
     }
 };
 
 namespace detail {
 /// Allocate through the native test process with the current thread's cut applied.
 [[nodiscard]] void* allocate(std::size_t size) {
-    if (allocations_before_failure) {
-        if (*allocations_before_failure == 0) {
+    if (allocation_limits) {
+        if (allocation_limits->successful_allocations == 0 || size > allocation_limits->maximum_bytes) {
             throw std::bad_alloc{};
         }
-        --*allocations_before_failure;
+        --allocation_limits->successful_allocations;
     }
     for (;;) {
         if (auto* address = std::malloc(size == 0 ? 1 : size)) {

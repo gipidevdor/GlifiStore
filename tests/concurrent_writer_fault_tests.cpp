@@ -7,12 +7,13 @@
 #include "glifistore/database.hpp"
 #include "glifistore/storage/snapshot_file.hpp"
 #include "vfs/fault_hook.hpp"
+#include "vfs/native_file.hpp"
 
 #include <algorithm>
 #include <array>
-#include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 #include <exception>
 #include <filesystem>
 #include <iostream>
@@ -59,8 +60,21 @@ void success(glifistore::Result<void> result) {
     }
 }
 
+/// Uses the configured test root when supplied and creates only its missing parents.
+std::filesystem::path scratch_parent() {
+    if (const auto* configured = std::getenv("GLIFISTORE_TEST_DIRECTORY"); configured && *configured) {
+        const std::filesystem::path parent(configured);
+        std::filesystem::create_directories(parent);
+        return parent;
+    }
+    return std::filesystem::temp_directory_path();
+}
+
 struct Directory {
     std::filesystem::path path;
+
+    /// Acquires an exclusive root so two CTest invocations cannot share it.
+    Directory() : path(take(glifistore::vfs::detail::create_private_scratch(scratch_parent()))) {}
 
     /// Creates and owns a directory for one isolated fault case.
     explicit Directory(std::filesystem::path location) : path(std::move(location)) {
@@ -511,10 +525,7 @@ void run_consolidation_interleaving(const Directory& scratch, bool catalog_wide)
 /// Runs writer fault cuts or the explicit consolidation publication schedules.
 int main(int argc, char** argv) {
     try {
-        const Directory scratch(
-            std::filesystem::temp_directory_path() /
-            ("glifistore-concurrent-writer-faults-" +
-             std::to_string(std::chrono::steady_clock::now().time_since_epoch().count())));
+        const Directory scratch;
         if (argc == 2 && std::string_view(argv[1]) == "--consolidation-interleaving") {
             run_consolidation_interleaving(scratch, false);
             run_consolidation_interleaving(scratch, true);

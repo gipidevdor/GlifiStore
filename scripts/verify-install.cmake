@@ -13,7 +13,7 @@ if(NOT EXISTS "${BUILD_DIR}/CMakeCache.txt")
     message(FATAL_ERROR "Configure and build GlifiStore first: ${BUILD_DIR}")
 endif()
 load_cache("${BUILD_DIR}" READ_WITH_PREFIX SOURCE_
-    CMAKE_HOME_DIRECTORY CMAKE_CXX_COMPILER CMAKE_BUILD_TYPE CMAKE_GENERATOR
+    CMAKE_HOME_DIRECTORY CMAKE_CXX_COMPILER CMAKE_BUILD_TYPE CMAKE_CONFIGURATION_TYPES CMAKE_GENERATOR
     CMAKE_GENERATOR_PLATFORM CMAKE_GENERATOR_TOOLSET CMAKE_MAKE_PROGRAM
     CMAKE_OSX_ARCHITECTURES CMAKE_OSX_DEPLOYMENT_TARGET CMAKE_OSX_SYSROOT
     CMAKE_TOOLCHAIN_FILE)
@@ -30,10 +30,41 @@ if(NOT DEFINED CONFIG OR CONFIG STREQUAL "")
     endif()
 endif()
 
+# Check the generated destinations before running an installer with write access.
+set(LAYOUT_CONFIG "${CONFIG}")
+if(NOT SOURCE_CMAKE_BUILD_TYPE AND NOT SOURCE_CMAKE_CONFIGURATION_TYPES)
+    set(LAYOUT_CONFIG "")
+endif()
+if(LAYOUT_CONFIG MATCHES "[/;\r\n]")
+    message(FATAL_ERROR "Invalid installed-package smoke configuration: ${LAYOUT_CONFIG}")
+endif()
+set(LAYOUT_FILE "${BUILD_DIR}/glifistore-install-layout-${LAYOUT_CONFIG}.txt")
+if(NOT EXISTS "${LAYOUT_FILE}" OR IS_SYMLINK "${LAYOUT_FILE}" OR IS_DIRECTORY "${LAYOUT_FILE}")
+    message(FATAL_ERROR "Reconfigure this build to obtain its install layout: ${LAYOUT_FILE}")
+endif()
+file(SIZE "${LAYOUT_FILE}" LAYOUT_BYTES)
+if(LAYOUT_BYTES LESS 1 OR LAYOUT_BYTES GREATER 16384)
+    message(FATAL_ERROR "Invalid generated install layout size: ${LAYOUT_FILE}")
+endif()
+file(READ "${LAYOUT_FILE}" LAYOUT LIMIT ${LAYOUT_BYTES})
+if(NOT LAYOUT MATCHES "^bin=([^;\r\n]+)\nlib=([^;\r\n]+)\ninclude=([^;\r\n]+)\n$")
+    message(FATAL_ERROR "Invalid generated install layout: ${LAYOUT_FILE}")
+endif()
+set(BIN_DIR "${CMAKE_MATCH_1}")
+set(LIB_DIR "${CMAKE_MATCH_2}")
+set(INCLUDE_DIR "${CMAKE_MATCH_3}")
+foreach(DIR_VARIABLE IN ITEMS BIN_DIR LIB_DIR INCLUDE_DIR)
+    cmake_path(IS_ABSOLUTE ${DIR_VARIABLE} ABSOLUTE_DESTINATION)
+    cmake_path(NORMAL_PATH ${DIR_VARIABLE})
+    if(ABSOLUTE_DESTINATION OR ${DIR_VARIABLE} MATCHES "^\\.\\.(/|$)")
+        message(FATAL_ERROR "Installed-package smoke requires prefix-relative destinations: ${${DIR_VARIABLE}}")
+    endif()
+endforeach()
+
 # Each invocation owns a new subtree. Failed outputs remain available for diagnosis.
 string(RANDOM LENGTH 12 ALPHABET 0123456789abcdef RUN_ID)
 set(WORK_DIR "${BUILD_DIR}/install-smoke-${RUN_ID}")
-if(EXISTS "${WORK_DIR}")
+if(EXISTS "${WORK_DIR}" OR IS_SYMLINK "${WORK_DIR}")
     message(FATAL_ERROR "Smoke workspace already exists; run again: ${WORK_DIR}")
 endif()
 file(MAKE_DIRECTORY "${WORK_DIR}")
@@ -47,24 +78,20 @@ function(run_step NAME)
     endif()
 endfunction()
 
-run_step("Install into smoke workspace" "${CMAKE_COMMAND}" --install "${BUILD_DIR}"
+run_step("Install into smoke workspace" "${CMAKE_COMMAND}" -E env --unset=DESTDIR --unset=CMAKE_INSTALL_MODE
+    "${CMAKE_COMMAND}" --install "${BUILD_DIR}"
     --config "${CONFIG}" --prefix "${WORK_DIR}/prefix")
 
-file(GLOB_RECURSE INSTALLED_CLI LIST_DIRECTORIES false "${WORK_DIR}/prefix/glifistore")
-list(LENGTH INSTALLED_CLI CLI_COUNT)
-if(NOT CLI_COUNT EQUAL 1)
-    message(FATAL_ERROR "Expected one installed glifistore executable. Retained workspace: ${WORK_DIR}")
+set(INSTALLED_CLI "${WORK_DIR}/prefix/${BIN_DIR}/glifistore")
+if(NOT EXISTS "${INSTALLED_CLI}" OR IS_DIRECTORY "${INSTALLED_CLI}")
+    message(FATAL_ERROR "Missing installed glifistore executable: ${INSTALLED_CLI}")
 endif()
 run_step("Start installed CLI" "${INSTALLED_CLI}" --help)
 
-file(GLOB_RECURSE INSTALLED_CONFIGS LIST_DIRECTORIES false
-    "${WORK_DIR}/prefix/*GlifiStoreConfig.cmake")
-list(LENGTH INSTALLED_CONFIGS CONFIG_COUNT)
-if(NOT CONFIG_COUNT EQUAL 1)
-    message(FATAL_ERROR "Expected one installed GlifiStoreConfig.cmake; retained workspace: ${WORK_DIR}")
+set(INSTALLED_PACKAGE_DIR "${WORK_DIR}/prefix/${LIB_DIR}/cmake/GlifiStore")
+if(NOT EXISTS "${INSTALLED_PACKAGE_DIR}/GlifiStoreConfig.cmake")
+    message(FATAL_ERROR "Missing installed GlifiStore configuration: ${INSTALLED_PACKAGE_DIR}")
 endif()
-list(GET INSTALLED_CONFIGS 0 INSTALLED_CONFIG)
-get_filename_component(INSTALLED_PACKAGE_DIR "${INSTALLED_CONFIG}" DIRECTORY)
 
 # Reject unsupported consumers before imported targets or dependencies are used.
 # Script-mode package lookup isolates the product guard from unrelated toolchains.

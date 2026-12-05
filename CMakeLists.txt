@@ -347,6 +347,11 @@ if(BUILD_TESTING)
         -P "${PROJECT_SOURCE_DIR}/cmake/CheckDocumentationPolicy.cmake")
     set_tests_properties(documentation_policy PROPERTIES LABELS "quick;tooling" TIMEOUT 30)
 
+    add_test(NAME install_smoke_layout COMMAND "${CMAKE_COMMAND}"
+        "-DROOT=${PROJECT_SOURCE_DIR}" "-DBINARY_DIR=${PROJECT_BINARY_DIR}"
+        -P "${PROJECT_SOURCE_DIR}/cmake/CheckInstallSmokeLayout.cmake")
+    set_tests_properties(install_smoke_layout PROPERTIES LABELS "quick;tooling" TIMEOUT 30)
+
     add_test(NAME cli_session COMMAND "${CMAKE_COMMAND}"
         "-DCLI=$<TARGET_FILE:glifistore>" "-DWORK_DIRECTORY=${PROJECT_BINARY_DIR}"
         -P "${PROJECT_SOURCE_DIR}/cmake/CheckCliSession.cmake")
@@ -358,6 +363,9 @@ if(BUILD_TESTING)
 endif()
 
 set(installed_libraries glifistore_foundation glifistore_grammar glifistore_storage glifistore_engine)
+# Record the effective destinations used by this install configuration for the isolated smoke check.
+file(GENERATE OUTPUT "${PROJECT_BINARY_DIR}/glifistore-install-layout-$<CONFIG>.txt"
+    CONTENT "bin=${CMAKE_INSTALL_BINDIR}\nlib=${CMAKE_INSTALL_LIBDIR}\ninclude=${CMAKE_INSTALL_INCLUDEDIR}\n")
 if(BUILD_SHARED_LIBS)
     set(cli_install_rpath "${CMAKE_INSTALL_FULL_LIBDIR}")
     if(NOT IS_ABSOLUTE "${CMAKE_INSTALL_BINDIR}" AND NOT IS_ABSOLUTE "${CMAKE_INSTALL_LIBDIR}")

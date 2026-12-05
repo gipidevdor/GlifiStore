@@ -82,6 +82,13 @@ new admissible states must retain that first acknowledged writer; the second
 writer is either wholly absent or wholly present, with indeterminate/poison
 outcomes preserved. Use bounded small fixtures and remove each disposable case.
 
+Each fault test invocation must acquire an exclusive scratch root before it
+creates case directories. Use the configured test parent, or the native
+temporary directory when no parent is configured. A failed root acquisition
+ends the test without adopting an existing directory. Successful acquisition
+owns all descendant fixtures until process-scope cleanup. This keeps the writer
+fault and consolidation schedules independent when CTest starts them together.
+
 Map implementation `R/X` sets, table revision and merge candidate to this model.
 Review initialization, invariant preservation and refinement separately. Tests
 and a review of this descriptive model are not a formal correctness proof or a

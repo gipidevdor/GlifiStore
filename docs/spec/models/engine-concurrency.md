@@ -217,6 +217,17 @@ construction of the returned diagnostic may itself allocate. Verify both
 public adapters with throwing view conversions and check that private and
 published data retain their exact values.
 
+A single `Value` lvalue already owns the exact cell representation. The typed
+adapter can enter the span-taking operation directly with a one-cell span over
+that lvalue. The caller retains the value and keeps it unchanged through the
+synchronous call. The normal health, syntax and statement guards still run in
+their existing order, including rejection of an oversized or valueless cell
+where the statement validates parameters. The adapter needs constant auxiliary
+space and no allocation for that call shape, independent of the TEXT length.
+Rvalue and multi-argument calls use the owning binding path. Verify both public
+execute adapters with a large admitted TEXT value, rejected TEXT, exact syntax
+precedence and an allocation ceiling below the copied string's length.
+
 ### Commit transitions and ordering
 
 Commit has transient phases `Checking`, `Encoding`, `Preparing`, `Persisting`

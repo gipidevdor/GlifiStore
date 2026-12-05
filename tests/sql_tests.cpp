@@ -1111,6 +1111,30 @@ void test_select_quantifiers() {
                 at_zone.projections[1]->kind == Kind::at_time_zone &&
                 at_zone.projections[1]->children[0]->name == "all",
             "AT TIME ZONE still applies to columns named DISTINCT and ALL");
+    for (const bool distinct : {false, true}) {
+        const auto* prefix = distinct ? "SELECT DISTINCT " : "SELECT ALL ";
+        for (const std::string word : {"like", "in", "between"}) {
+            for (const auto* suffix : {" FROM t", " AS label FROM t", ", id FROM t"}) {
+                const auto query = selected(prefix + word + suffix);
+                require(query.distinct == distinct && query.projections[0]->kind == Kind::column &&
+                            query.projections[0]->name == word,
+                        "a contextual predicate word can begin a quantified projection");
+            }
+            const auto qualified = selected(prefix + word + ".id, " + word + ".* FROM t AS " + word);
+            require(qualified.distinct == distinct && qualified.projections[0]->qualifier &&
+                        *qualified.projections[0]->qualifier == word &&
+                        qualified.projections[1]->kind == Kind::star,
+                    "a contextual predicate word can qualify a column after a set quantifier");
+        }
+    }
+    for (const auto& [text, kind] : {std::pair{"SELECT ALL LIKE 'x' FROM t", Kind::like},
+                                     std::pair{"SELECT DISTINCT IN (1) FROM t", Kind::in_list},
+                                     std::pair{"SELECT DISTINCT BETWEEN 1 AND 2 FROM t", Kind::between}}) {
+        const auto query = selected(text);
+        require(!query.distinct && query.projections[0]->kind == kind &&
+                    query.projections[0]->children[0]->kind == Kind::column,
+                "the actual predicate still applies to a column named ALL or DISTINCT");
+    }
     constexpr std::string_view bad_zone = "SELECT distinct AT TIME ZONE FROM t";
     const auto malformed = glifistore::sql::parse(bad_zone);
     require(!malformed && malformed.error().code == glifistore::ErrorCode::syntax &&
