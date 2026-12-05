@@ -37,10 +37,14 @@ expression = conjunction {"or" conjunction} ;
 conjunction = negation {"and" negation} ;
 negation = "not" negation | comparison ;
 comparison = additive [comparison_tail] ;
-comparison_tail = comparison_operator additive [truth_test] | "is" ["not"] is_tail | ["not"] quantified_comparison [truth_test] ;
+comparison_tail = comparison_operator additive [truth_test] |
+                  "is" ["not"] is_tail |
+                  "overlaps" additive [truth_test] |
+                  ["not"] quantified_comparison [truth_test] ;
 quantified_comparison = "between" ["asymmetric" | "symmetric"] additive "and" additive |
                         "in" "(" expression {"," expression} ")" |
-                        "like" additive ["escape" additive] ;
+                        "like" additive ["escape" additive] |
+                        "similar" "to" additive ["escape" additive] ;
 is_tail = ("null" | "distinct" "from" additive) [truth_test] | truth_value ;
 truth_test = "is" ["not"] truth_value ;
 truth_value = "true" | "false" | "unknown" ;
@@ -49,7 +53,9 @@ additive = multiplicative {("+" | "-") multiplicative} ;
 multiplicative = unary {("*" | "/") unary} ;
 unary = ("+" | "-") unary | primary {zone_conversion} ;
 zone_conversion = "at" "time" "zone" "string" ;
-primary = "identifier" ["." ("identifier" | "*")] | "number" | "string" | "null" | "true" | "false" | "?" | "(" expression ")" | aggregate | temporal_literal | interval_literal | decimal_cast | decimal_round | case_expression ;
+primary = "identifier" ["." ("identifier" | "*")] | "number" | "string" | "null" | "true" | "false" | "?" | parenthesized_expression | row_constructor | aggregate | temporal_literal | interval_literal | decimal_cast | decimal_round | case_expression ;
+parenthesized_expression = "(" expression ["," expression {"," expression}] ")" ;
+row_constructor = "row" "(" expression "," expression {"," expression} ")" ;
 (* Qualified asterisks are admitted as direct SELECT projections by the runtime parser. *)
 case_expression = "case" [expression] "when" expression "then" expression {"when" expression "then" expression} ["else" expression] "end" ;
 aggregate = ("sum" | "count") "(" ("*" | expression) ")" | ("min" | "max") "(" expression ")" ;

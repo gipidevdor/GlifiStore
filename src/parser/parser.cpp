@@ -27,12 +27,12 @@ struct ParseFailure {
 };
 
 constexpr auto kContextualKeywords = std::to_array<std::string_view>(
-    {"offset",  "rows",    "fetch",      "first",     "next",     "only", "order",    "asc",     "desc",
-     "nulls",   "last",    "date",       "timestamp", "without",  "time", "zone",     "decimal", "dec",
-     "numeric", "cast",    "precision",  "with",      "interval", "year", "month",    "day",     "hour",
-     "minute",  "second",  "to",         "round",     "at",       "all",  "distinct", "having",  "min",
-     "max",     "between", "asymmetric", "symmetric", "unknown",  "case", "when",     "then",    "else",
-     "end",     "in",      "like",       "escape"});
+    {"offset",  "rows",    "fetch",      "first",     "next",     "only",   "order",    "asc",     "desc",
+     "nulls",   "last",    "date",       "timestamp", "without",  "time",   "zone",     "decimal", "dec",
+     "numeric", "cast",    "precision",  "with",      "interval", "year",   "month",    "day",     "hour",
+     "minute",  "second",  "to",         "round",     "at",       "all",    "distinct", "having",  "min",
+     "max",     "between", "asymmetric", "symmetric", "unknown",  "case",   "when",     "then",    "else",
+     "end",     "in",      "like",       "escape",    "overlaps", "similar"});
 constexpr auto kKeywordLengthsByInitial = [] {
     std::array<std::uint32_t, 128> masks{};
     for (const auto word : generated::reserved_keywords) {
@@ -705,9 +705,10 @@ class Parser {
             return false;
         }
         ++cursor_;
-        const bool explicit_column = matches("from") || matches("as") || matches(",") || matches(".") ||
-                                     (infix().power > 0 && !matches("+") && !matches("-") && !matches("*") &&
-                                      (!matches("at") || matches(tokens_[cursor_ + 1], "time")));
+        const bool explicit_column =
+            matches("from") || matches("as") || matches(",") || matches(".") ||
+            (infix().power > 0 && !matches("+") && !matches("-") && !matches("*") && !matches("overlaps") &&
+             (!matches("at") || matches(tokens_[cursor_ + 1], "time")));
         bool multiplication = false;
         if (take("*")) {
             multiplication = !matches("from") && !matches("as") && !matches(",");
@@ -914,8 +915,14 @@ class Parser {
             if (matches("in")) {
                 return {"in", kComparisonPower};
             }
+            if (matches("overlaps")) {
+                return {"overlaps", kComparisonPower};
+            }
             if (matches("like")) {
                 return {"like", kComparisonPower};
+            }
+            if (matches("similar") && matches(tokens_[cursor_ + 1], "to")) {
+                return {"similar to", kComparisonPower};
             }
             if (matches("not")) {
                 const auto& next = tokens_[cursor_ + 1];
@@ -927,6 +934,9 @@ class Parser {
                 }
                 if (matches(next, "like")) {
                     return {"not like", kComparisonPower};
+                }
+                if (matches(next, "similar") && matches(tokens_[cursor_ + 2], "to")) {
+                    return {"not similar to", kComparisonPower};
                 }
             }
             return {};
@@ -963,6 +973,15 @@ class Parser {
         return {std::move(parent), height};
     }
 
+    /// Retain the two operands and their maximum checked height.
+    ParsedExpression with_operands(Expr parent, ParsedExpression left, ParsedExpression right) {
+        const auto height = parent_height(std::max(left.height, right.height));
+        parent->children.reserve(2);
+        parent->children.push_back(std::move(left.tree));
+        parent->children.push_back(std::move(right.tree));
+        return {std::move(parent), height};
+    }
+
     /// Start precedence climbing at the weakest supported binding power.
     Expr expression() {
         return expression(1).tree;
@@ -992,14 +1011,33 @@ class Parser {
         expect("(");
         auto predicate = node(Expression::Kind::in_list, std::string{operation.name});
         auto height = parent_height(value.height);
+        const bool row_value = value.tree->kind == Expression::Kind::row_value;
         predicate->children.push_back(std::move(value.tree));
         do {
             auto candidate = expression(1);
+            if (row_value != (candidate.tree->kind == Expression::Kind::row_value)) {
+                fail("IN requires consistently scalar or row operands");
+            }
             height = std::max(height, parent_height(candidate.height));
             predicate->children.push_back(std::move(candidate.tree));
         } while (take(","));
         expect(")");
         return {std::move(predicate), height};
+    }
+
+    /// Admit only two-element period operands at comparison precedence.
+    ParsedExpression overlaps_expression(ParsedExpression left, int power) {
+        const auto is_pair = [](const ParsedExpression& operand) {
+            return operand.tree->kind == Expression::Kind::row_value && operand.tree->children.size() == 2;
+        };
+        if (!is_pair(left)) {
+            fail("OVERLAPS requires a two-element left row");
+        }
+        auto right = expression(power + 1);
+        if (!is_pair(right)) {
+            fail("OVERLAPS requires a two-element right row");
+        }
+        return with_operands(node(Expression::Kind::overlaps, "overlaps"), std::move(left), std::move(right));
     }
 
     /// Bind each range bound above comparison precedence to reserve AND as the separator.
@@ -1028,9 +1066,14 @@ class Parser {
     }
 
     /// Bind the pattern and optional ESCAPE above comparison precedence.
-    ParsedExpression like_expression(ParsedExpression subject, InfixOperation operation) {
+    ParsedExpression pattern_expression(ParsedExpression subject, InfixOperation operation) {
         if (operation.name == "not like") {
             expect("like");
+        } else if (operation.name.ends_with("similar to")) {
+            if (operation.name.starts_with("not ")) {
+                expect("similar");
+            }
+            expect("to");
         }
         auto predicate = node(Expression::Kind::like, std::string{operation.name});
         auto pattern = expression(operation.power + 1);
@@ -1078,12 +1121,16 @@ class Parser {
                 left = in_list_expression(std::move(left), operation);
                 continue;
             }
+            if (operation.name == "overlaps") {
+                left = overlaps_expression(std::move(left), operation.power);
+                continue;
+            }
             if (operation.name == "between" || operation.name == "not between") {
                 left = between_expression(std::move(left), operation);
                 continue;
             }
-            if (operation.name == "like" || operation.name == "not like") {
-                left = like_expression(std::move(left), operation);
+            if (operation.name.ends_with("like") || operation.name.ends_with("similar to")) {
+                left = pattern_expression(std::move(left), operation);
                 continue;
             }
             if (operation.name == "truth test") {
@@ -1107,11 +1154,7 @@ class Parser {
             } else {
                 right = expression(operation.power + 1);
             }
-            const auto height = parent_height(std::max(left.height, right.height));
-            combined->children.reserve(2);
-            combined->children.push_back(std::move(left.tree));
-            combined->children.push_back(std::move(right.tree));
-            left = {std::move(combined), height};
+            left = with_operands(std::move(combined), std::move(left), std::move(right));
         }
         --expression_depth_;
         return left;
@@ -1150,17 +1193,38 @@ class Parser {
         return with_child(std::move(result), expression(power));
     }
 
-    /// Resolve groups, positional parameters and the signed minimum before general unary parsing.
+    /// Consume the recognized opening parenthesis and allocate a row only after a comma.
+    ParsedExpression parenthesized_expression(bool explicit_row) {
+        ++cursor_;
+        auto first = expression(1);
+        if (!take(",")) {
+            if (explicit_row) {
+                fail("ROW constructor requires at least two elements");
+            }
+            expect(")");
+            return first;
+        }
+
+        auto row = node(Expression::Kind::row_value);
+        auto height = parent_height(first.height);
+        row->children.reserve(2);
+        row->children.push_back(std::move(first.tree));
+        do {
+            auto element = expression(1);
+            height = std::max(height, parent_height(element.height));
+            row->children.push_back(std::move(element.tree));
+        } while (take(","));
+        expect(")");
+        return {std::move(row), height};
+    }
+
+    /// Resolve groups, row constructors, positional parameters and the signed minimum.
     ParsedExpression symbol_prefix() {
         const auto symbol = current().text;
         if (symbol.size() == 1) {
             switch (symbol.front()) {
-            case '(': {
-                ++cursor_;
-                auto result = expression(1);
-                expect(")");
-                return result;
-            }
+            case '(':
+                return parenthesized_expression(false);
             case '?': {
                 ++cursor_;
                 auto result = node(Expression::Kind::parameter);
@@ -1207,7 +1271,12 @@ class Parser {
         }
         if (matches(next, "not")) {
             const auto& predicate = tokens_[cursor_ + 2];
-            return !matches(predicate, "between") && !matches(predicate, "in") && !matches(predicate, "like");
+            return !matches(predicate, "between") && !matches(predicate, "in") &&
+                   !matches(predicate, "like") &&
+                   !(matches(predicate, "similar") && matches(tokens_[cursor_ + 3], "to"));
+        }
+        if (matches(next, "similar")) {
+            return !matches(tokens_[cursor_ + 2], "to");
         }
         if (matches(next, "at")) {
             return !matches(tokens_[cursor_ + 2], "time");
@@ -1307,8 +1376,13 @@ class Parser {
             }
             break;
         case 'r':
-            if (next.kind == TokenKind::symbol && next.text == "(" && matches("round")) {
-                return round_decimal();
+            if (next.kind == TokenKind::symbol && next.text == "(") {
+                if (take("row")) {
+                    return parenthesized_expression(true);
+                }
+                if (matches("round")) {
+                    return round_decimal();
+                }
             }
             break;
         case 's':

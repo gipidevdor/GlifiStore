@@ -34,9 +34,7 @@ class DarwinFile {
 
     /// Close the descriptor if acquisition completed before destruction.
     ~DarwinFile() {
-        if (descriptor_ >= 0) {
-            ::close(descriptor_);
-        }
+        close_owned();
     }
 
     DarwinFile(const DarwinFile&) = delete;
@@ -99,10 +97,8 @@ class DarwinFile {
         if (create_error != EEXIST) {
             return std::unexpected(io_error("create database file", create_error));
         }
-        descriptor_ = ::open(path.c_str(), O_RDWR | O_CLOEXEC);
-        if (descriptor_ < 0) {
-            const int native_code = errno;
-            return std::unexpected(io_error("open database file", native_code));
+        if (auto opened = acquire_existing(path, ExistingMode::follow); !opened) {
+            return std::unexpected(std::move(opened.error()));
         }
         return false;
     }
@@ -112,15 +108,7 @@ class DarwinFile {
         if (auto admitted = admit_open(path); !admitted) {
             return std::unexpected(std::move(admitted.error()));
         }
-        descriptor_ = ::open(path.c_str(), O_RDWR | O_CLOEXEC | O_NOFOLLOW);
-        if (descriptor_ >= 0) {
-            return true;
-        }
-        const int native_code = errno;
-        if (native_code == ENOENT) {
-            return false;
-        }
-        return std::unexpected(io_error("open existing database file", native_code));
+        return acquire_existing(path, ExistingMode::no_follow);
     }
 
     /// Acquire a nonblocking exclusive lock and map contention to busy.
@@ -241,6 +229,50 @@ class DarwinFile {
     }
 
   private:
+    enum class ExistingMode { follow, no_follow };
+
+    /// Validate the native candidate before it becomes the published descriptor.
+    [[nodiscard]] Result<bool> acquire_existing(const std::filesystem::path& path, ExistingMode mode) {
+        const bool no_follow = mode == ExistingMode::no_follow;
+        const int flags = O_RDWR | O_CLOEXEC | O_NONBLOCK | O_NOCTTY | (no_follow ? O_NOFOLLOW : 0);
+        DarwinFile candidate;
+        candidate.descriptor_ = ::open(path.c_str(), flags);
+        if (!candidate.is_open()) {
+            const int native_code = errno;
+            if (no_follow && native_code == ENOENT) {
+                return false;
+            }
+            return std::unexpected(
+                io_error(no_follow ? "open existing database file" : "open database file", native_code));
+        }
+        struct stat status{};
+        if (::fstat(candidate.descriptor_, &status) != 0) {
+            const int native_code = errno;
+            candidate.close_owned();
+            return std::unexpected(io_error("inspect existing database file", native_code));
+        }
+        if (!S_ISREG(status.st_mode)) {
+            candidate.close_owned();
+            return std::unexpected(
+                Error{ErrorCode::invalid_argument, "database path must name a regular file"});
+        }
+        // The acquisition-only flags must not change subsequent positional transfers.
+        if (::fcntl(candidate.descriptor_, F_SETFL, 0) == -1) {
+            const int native_code = errno;
+            candidate.close_owned();
+            return std::unexpected(io_error("restore blocking database file status", native_code));
+        }
+        descriptor_ = std::exchange(candidate.descriptor_, -1);
+        return true;
+    }
+
+    /// Close a candidate or published descriptor at most once.
+    void close_owned() noexcept {
+        if (const int descriptor = std::exchange(descriptor_, -1); descriptor >= 0) {
+            ::close(descriptor);
+        }
+    }
+
     int descriptor_ = -1;
 };
 

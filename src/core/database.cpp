@@ -398,7 +398,7 @@ constexpr std::size_t kMaximumPointEdits = 16;
     }
     auto& batch = **staged;
     const auto row_count = insert.rows.size();
-    const auto* native_cells = std::get_if<std::vector<std::int64_t>>(&batch);
+    const auto* native_cells = std::get_if<std::span<const Value>>(&batch);
 
     // The complete prior validation bounds every factor and their sum.
     std::size_t cells = 0;
@@ -424,7 +424,7 @@ constexpr std::size_t kMaximumPointEdits = 16;
     const auto [entry, inserted] = transaction.written_tables.insert(found->first);
     try {
         if (native_cells) {
-            target.delta.append_bigints(*native_cells, table.columns.size());
+            target.delta.append_checked_bigints(*native_cells, table.columns.size());
         } else {
             target.delta.append(std::get<std::vector<Row>>(batch));
         }
@@ -677,7 +677,9 @@ struct StatementCache {
     }
     if (cache) {
         const auto fingerprint = std::hash<std::string_view>{}(input);
-        if (std::exchange(cache->last_parse, fingerprint) == fingerprint) {
+        if (std::exchange(cache->last_parse, fingerprint) == fingerprint &&
+            std::ranges::all_of(input, [](char byte) { return static_cast<unsigned char>(byte) <= 0x7f; })) {
+            // Non-ASCII whitespace classification can change with the calling thread's C locale.
             static_assert(std::is_nothrow_move_constructible_v<sql::Statement>);
             try {
                 auto text = std::string(input);

@@ -104,6 +104,12 @@ Access through pins to the same page must be externally serialized. Pool control
 operations serialize their own metadata, but this does not make mutable spans
 safe for simultaneous access.
 
+Copying a pool handle shares its cache, dirty marks and pin accounting.
+Moving a handle transfers that share. The moved-from handle reports zero
+capacity and returns `closed` from `pin()`, `flush()` and `invalidate()`.
+Assigning an active handle restores its use. Assignment and destruction of
+one handle require external serialization against calls through that handle.
+
 Pool destruction does not flush and cannot report a flush failure. Callers must
 explicitly call `flush()` and check its result before discarding dirty data.
 I/O/corruption failures poison the pool until all pins and the pool are discarded

@@ -1,0 +1,9 @@
+rows,mode,count,pairs,metric,control_median,candidate_median
+1000,nonnull,188,7,samples_ns,81125,26583
+1000,nonnull,188,7,peak_bytes,6144000,6144000
+1000,nullable,178,7,samples_ns,80542,28542
+1000,nullable,178,7,peak_bytes,6144000,6144000
+100000,nonnull,19516,7,samples_ns,8217250,2618875
+100000,nonnull,19516,7,peak_bytes,13172736,13123584
+100000,nullable,18710,7,samples_ns,8737041,2850042
+100000,nullable,18710,7,peak_bytes,13172736,13090816

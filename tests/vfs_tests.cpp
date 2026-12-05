@@ -17,6 +17,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <sys/stat.h>
 #include <type_traits>
 #include <utility>
 
@@ -240,6 +241,50 @@ void admission_and_owner_preservation(const std::filesystem::path& root) {
     success(released.lock());
 }
 
+/// Checks descriptor kind rejection, retry and the two final-symlink policies.
+void existing_regular_file_admission(const std::filesystem::path& root) {
+    const auto fifo = root / "existing-fifo";
+    const auto regular = root / "existing-regular.dat";
+    const auto missing = root / "existing-missing.dat";
+    const auto alias = root / "existing-regular-link";
+    constexpr std::array marker{std::byte{0x19}, std::byte{0xbe}};
+    require(::mkfifo(fifo.c_str(), 0600) == 0, "create a private FIFO fixture");
+    {
+        NativeFile writer;
+        require(take(writer.open(regular)), "create a regular admission fixture");
+        success(writer.lock());
+        success(writer.write(0, marker));
+    }
+
+    for (const bool existing_only : std::array{false, true}) {
+        NativeFile owner;
+        const auto rejected = existing_only ? owner.open_existing(fifo) : owner.open(fifo);
+        const auto closed = owner.size();
+        require(!rejected && rejected.error().code == ErrorCode::invalid_argument && !closed &&
+                    closed.error().code == ErrorCode::closed,
+                "a nonregular descriptor is rejected without adopting ownership");
+        require(!take(owner.open_existing(missing)) && !std::filesystem::exists(missing),
+                "missing existing-only path stays absent after the failed acquisition");
+        const auto retry = existing_only ? owner.open_existing(regular) : owner.open(regular);
+        require(take(retry) == existing_only, "the same owner retries with existing-file classification");
+        success(owner.lock());
+        std::array<std::byte, marker.size()> actual{};
+        success(owner.read(0, actual));
+        require(actual == marker && take(owner.size()) == marker.size(),
+                "admitted existing regular descriptor retains normal positional I/O");
+    }
+    require(std::filesystem::is_fifo(std::filesystem::symlink_status(fifo)),
+            "rejection leaves the FIFO fixture in place");
+
+    std::filesystem::create_symlink(regular.filename(), alias);
+    NativeFile linked;
+    const auto rejected_link = linked.open_existing(alias);
+    require(!rejected_link && rejected_link.error().code == ErrorCode::io,
+            "existing-only acquisition still rejects a final symlink");
+    require(!take(linked.open(alias)) && take(linked.size()) == marker.size(),
+            "open-or-create still accepts a symlink resolving to a regular file");
+}
+
 #ifdef GLIFISTORE_VFS_FAULT_TESTING
 /// Checks that known closed requests reject before an armed fault observer.
 void instrumented_admission(const std::filesystem::path& root) {
@@ -311,6 +356,7 @@ int main() {
         transfers_and_resize(scratch.directory / "transfers.dat");
         failed_open(scratch.directory);
         admission_and_owner_preservation(scratch.directory);
+        existing_regular_file_admission(scratch.directory);
 #ifdef GLIFISTORE_VFS_FAULT_TESTING
         instrumented_admission(scratch.directory);
 #endif

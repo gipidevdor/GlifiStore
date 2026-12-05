@@ -28,8 +28,9 @@ returned values.
 
 `SELECT` binds a single source relation, including an optional alias and qualified
 references. It supports `WHERE` before grouping, `HAVING` on groups, and `DISTINCT`
-on projected rows. Scalar expressions include `CASE`, `BETWEEN`, `IN`, `LIKE`
-and Boolean truth tests. The SQL frontend types are described in @ref api_sql.
+on projected rows. Expressions include `CASE`, scalar and row predicates,
+temporal `OVERLAPS`, `LIKE`, bounded `SIMILAR TO` and Boolean truth tests.
+The SQL frontend types are described in @ref api_sql.
 
 The executor can borrow shared row deltas and immutable column segments. Eligible
 shapes use checked key probes, column bounds or bounded parallel scans. An

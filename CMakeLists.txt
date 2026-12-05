@@ -137,6 +137,7 @@ glifistore_native(glifistore_engine)
 
 add_executable(glifistore cli/main.cpp)
 target_link_libraries(glifistore PRIVATE glifistore_engine)
+target_include_directories(glifistore PRIVATE "${PROJECT_SOURCE_DIR}/src")
 glifistore_native(glifistore)
 add_executable(glifistore_assurance tools/assurance/main.cpp)
 glifistore_native(glifistore_assurance)

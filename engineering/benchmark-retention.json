@@ -4,29 +4,34 @@
   "ordering": "Newest accepted campaign publication first; directory modification times are not authoritative",
   "campaigns": [
     {
-      "evidence_id": "GFS-EVID-NATIVE-APPEND-RANGES-REOPEN-20261205",
-      "directory": "engineering/evidence/native-append-ranges-reopen-local-2026-12-05",
+      "evidence_id": "GFS-EVID-NATIVE-SQL-PREDICATES-20261205",
+      "directory": "engineering/evidence/native-sql-predicates-local-2026-12-05",
+      "accepted_source_manifest": "refinements/SOURCE_SHA256SUMS",
+      "results": [
+        "overlaps/summary.csv",
+        "overlaps/raw.jsonl",
+        "refinements/comparison/summary.csv",
+        "refinements/comparison/raw.jsonl",
+        "refinements/similar/summary.csv",
+        "refinements/similar/raw.jsonl",
+        "refinements/fixed-overlap/summary.csv",
+        "refinements/fixed-overlap/raw.jsonl"
+      ],
+      "accepted_source": "sha256:93cc2fd4be9994b15a94d17a348f05ca6d504109afd09148025b0af303adf6f5"
+    },
+    {
+      "evidence_id": "GFS-EVID-NATIVE-INSERT-DISTINCT-BASE-DECODE-20261205",
+      "directory": "engineering/evidence/native-insert-distinct-base-decode-local-2026-12-05",
       "accepted_source_manifest": "SOURCE_SHA256SUMS",
       "results": [
         "append/append.csv",
         "append/append.jsonl",
-        "ranges/select-range-pairs.jsonl",
-        "ranges/select-range-summary.txt",
-        "reopen/samples.jsonl",
-        "reopen/summary.csv"
+        "distinct/raw.jsonl",
+        "distinct/summary.csv",
+        "base-decode/base-column-results.jsonl",
+        "base-decode/base-column-summary.csv"
       ],
-      "accepted_source": "sha256:5b76f30d7319ffa65b1aad2a28f1ea3efa8a50593e192fb9d57e1a8fcce44fe3"
-    },
-    {
-      "evidence_id": "GFS-EVID-PRIMARY-KEY-DELETE-20261205",
-      "directory": "engineering/evidence/native-keyed-delete-local-2026-12-05",
-      "accepted_source_manifest": "SOURCE_SHA256SUMS",
-      "results": [
-        "summary.csv",
-        "paired.jsonl",
-        "ordinal/paired.csv"
-      ],
-      "accepted_source": "sha256:2e540622b2d34433e78e84f9bbb2b35a4f16c07774bf3573a8f4780bff584282"
+      "accepted_source": "sha256:8514c7d9314bf3d45d7bd20bff7fc0d6ca068f452745fee17930988036c3050a"
     }
   ]
 }

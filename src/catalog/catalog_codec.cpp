@@ -702,21 +702,34 @@ void decode_table_rows(Reader& reader, Table& table, std::optional<std::size_t> 
         segment->prepare_bounds(table.columns);
         table.base = segment;
         for (std::size_t column = 0; column < table.columns.size(); ++column) {
+            const auto& descriptor = table.columns[column];
             auto& cells = segment->columns[column];
-            cells.reserve(static_cast<std::size_t>(base_rows));
-            auto* bounds = segment->build_bounds(column, table.columns[column].type);
-            for (std::size_t row = 0; row < base_rows; ++row) {
-                auto value = reader.value();
-                check_value(value, table.columns[column]);
-                cells.push_back(std::move(value));
-                if (primary && *primary == column) {
+            cells.reserve(segment->row_count);
+            auto* bounds = segment->build_bounds(column, descriptor.type);
+            const bool key_column = primary == column;
+            const auto admit = [&] {
+                if (key_column) {
                     keys.check(cells.back(), table);
                 }
                 if (bounds) {
                     bounds->include(cells.back());
                 }
+            };
+            if (descriptor.type == SqlType::bigint && !descriptor.nullable) {
+                // Every tagged BIGINT bit pattern is valid in this column.
+                for (std::size_t row = 0; row < segment->row_count; ++row) {
+                    cells.emplace_back(std::in_place_type<std::int64_t>, reader.native_bigint(descriptor));
+                    admit();
+                }
+            } else {
+                for (std::size_t row = 0; row < segment->row_count; ++row) {
+                    auto value = reader.value();
+                    check_value(value, descriptor);
+                    cells.push_back(std::move(value));
+                    admit();
+                }
             }
-            if (primary == column && keys.ordered_bigint()) {
+            if (key_column && keys.ordered_bigint()) {
                 segment->ordered_bigint_primary = column;
             }
         }

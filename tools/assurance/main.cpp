@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <array>
 #include <charconv>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
@@ -260,14 +261,80 @@ void require(bool condition, const std::string& message) {
     }
 }
 
-/// Resolves an admitted repository-relative reference to an existing path.
-void check_path(const std::filesystem::path& root, const std::string& reference) {
+/// Resolves a repository-relative reference to a regular file beneath the canonical root.
+[[nodiscard]] std::filesystem::path repository_file(const std::filesystem::path& root,
+                                                    const std::string& reference) {
     const std::filesystem::path path(reference);
     require(!reference.empty() && !path.is_absolute(), "reference must be repository-relative: " + reference);
     for (const auto& part : path) {
         require(part != "..", "parent traversal in reference: " + reference);
     }
-    require(std::filesystem::is_regular_file(root / path), "missing referenced file: " + reference);
+    std::error_code error;
+    auto resolved = std::filesystem::canonical(root / path, error);
+    require(!error, "missing referenced file: " + reference);
+    const auto [root_end, suffix] = std::mismatch(root.begin(), root.end(), resolved.begin(), resolved.end());
+    require(root_end == root.end() && suffix != resolved.end(), "reference leaves repository: " + reference);
+    require(std::filesystem::is_regular_file(resolved), "missing referenced file: " + reference);
+    return resolved;
+}
+
+/// Owns an exclusively created directory with a bounded number of name attempts.
+class ScratchDirectory {
+  public:
+    explicit ScratchDirectory(const std::filesystem::path& parent) {
+        const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
+        for (unsigned attempt = 0; attempt < 32; ++attempt) {
+            path_ =
+                parent / (".glifistore-assurance-" + std::to_string(stamp) + "-" + std::to_string(attempt));
+            if (std::filesystem::create_directory(path_)) {
+                return;
+            }
+        }
+        throw std::runtime_error("cannot acquire assurance scratch directory");
+    }
+
+    ~ScratchDirectory() {
+        std::error_code ignored;
+        std::filesystem::remove_all(path_, ignored);
+    }
+
+    ScratchDirectory(const ScratchDirectory&) = delete;
+    ScratchDirectory& operator=(const ScratchDirectory&) = delete;
+
+    [[nodiscard]] const std::filesystem::path& path() const noexcept {
+        return path_;
+    }
+
+  private:
+    std::filesystem::path path_;
+};
+
+/// Checks a complete file write before releasing the stream.
+void write_file(const std::filesystem::path& path, std::string_view contents) {
+    std::ofstream output(path, std::ios::binary | std::ios::trunc);
+    output << contents;
+    output.close();
+    require(static_cast<bool>(output), "cannot write file: " + path.string());
+}
+
+/// Stages complete status bytes before replacing the one admitted output entry.
+void publish_status(const std::filesystem::path& root, std::string_view status) {
+    const auto directory = root / "docs";
+    const auto destination = directory / "status.md";
+    if (status.size() > kMaximumCatalogBytes) {
+        reject_size(destination);
+    }
+    require(std::filesystem::canonical(directory) == directory && std::filesystem::is_directory(directory),
+            "generated status requires the repository docs directory");
+    std::error_code error;
+    const auto entry = std::filesystem::symlink_status(destination, error);
+    require(entry.type() == std::filesystem::file_type::not_found ||
+                (!error && std::filesystem::is_regular_file(entry)),
+            "generated status destination must be absent or a regular file entry");
+    const ScratchDirectory stage(directory);
+    const auto file = stage.path() / "status.md";
+    write_file(file, status);
+    std::filesystem::rename(file, destination);
 }
 
 using Records = std::map<std::string, const Json*>;
@@ -293,7 +360,7 @@ void check_references(const Json& record, const std::string& field, const Record
 /// Checks each repository path referenced by the record field.
 void check_paths(const std::filesystem::path& root, const Json& record, const std::string& field) {
     for (const auto& path : record.at(field).array()) {
-        check_path(root, path.text());
+        static_cast<void>(repository_file(root, path.text()));
     }
 }
 
@@ -310,7 +377,7 @@ void validate(const std::filesystem::path& root, const Json& project) {
     const auto gates = records(project, "gates", ids);
     require(!requirements.empty() && !hazards.empty() && !gates.empty(), "empty assurance catalog");
     for (const auto& [id, record] : evidence) {
-        check_path(root, record->at("path").text());
+        static_cast<void>(repository_file(root, record->at("path").text()));
         require(!record->at("platform").text().empty(), id + ": missing platform");
         require(!record->at("command").text().empty(), id + ": missing command");
         require(record->at("scope").text() == "local", id + ": only local evidence is currently qualified");
@@ -384,6 +451,71 @@ std::string generated_status(const Json& project) {
     return result;
 }
 
+/// Exercises repository scope and status publication against independent path entries.
+void repository_self_test() {
+    namespace fs = std::filesystem;
+    const ScratchDirectory scratch(fs::canonical(fs::temp_directory_path()));
+    const auto root = scratch.path() / "repo";
+    const auto docs = root / "docs";
+    const auto outside = scratch.path() / "repo-sibling";
+    fs::create_directories(docs);
+    fs::create_directory(outside);
+    write_file(root / "local.md", "local");
+    const auto peer = outside / "owned.md";
+    write_file(peer, "peer");
+    fs::create_symlink(root / "local.md", root / "alias.md");
+    fs::create_symlink(peer, root / "external.md");
+    fs::create_directory_symlink(outside, root / "redirect");
+
+    require(repository_file(root, "local.md") == root / "local.md", "regular reference rejected");
+    require(repository_file(root, "alias.md") == root / "local.md", "contained symlink rejected");
+    const auto rejects = [](auto&& call, std::string_view expected) {
+        try {
+            std::forward<decltype(call)>(call)();
+        } catch (const std::runtime_error& failure) {
+            return std::string_view(failure.what()).starts_with(expected);
+        }
+        return false;
+    };
+    for (const auto* ref : {"external.md", "redirect/owned.md"}) {
+        require(
+            rejects([&] { static_cast<void>(repository_file(root, ref)); }, "reference leaves repository"),
+            "external symlink accepted as a repository file");
+    }
+    require(rejects([&] { static_cast<void>(repository_file(root, "../repo-sibling/owned.md")); },
+                    "parent traversal in reference"),
+            "parent traversal accepted as a repository file");
+    require(
+        rejects([&] { static_cast<void>(repository_file(root, "missing.md")); }, "missing referenced file"),
+        "missing repository file accepted");
+
+    const auto status = docs / "status.md";
+    publish_status(root, "first");
+    require(read_file(repository_file(root, "docs/status.md")) == "first", "missing status not published");
+    require(rejects([&] { publish_status(root, std::string(kMaximumCatalogBytes + 1, 'x')); },
+                    "catalog/evidence input exceeds 1 MiB"),
+            "oversized generated status accepted");
+    require(read_file(status) == "first", "oversized generation changed the previous status");
+    fs::remove(status);
+    fs::create_symlink(peer, status);
+    require(rejects([&] { publish_status(root, "second"); }, "generated status destination"),
+            "symbolically linked status accepted");
+    require(fs::is_symlink(status) && read_file(peer) == "peer", "symbolic destination changed on rejection");
+    fs::remove(status);
+    fs::create_hard_link(peer, status);
+    publish_status(root, "second");
+    require(read_file(status) == "second" && read_file(peer) == "peer",
+            "hard-linked peer changed on publish");
+    for (const auto& entry : fs::directory_iterator(docs)) {
+        require(entry.path() == status, "stage directory survived completed publication");
+    }
+    fs::rename(docs, root / "saved-docs");
+    fs::create_directory_symlink(outside, docs);
+    require(rejects([&] { publish_status(root, "third"); }, "generated status requires the repository docs"),
+            "redirected docs directory accepted");
+    require(!fs::exists(outside / "status.md"), "redirected docs directory received output");
+}
+
 /// Exercises valid metadata and rejection of malformed or oversized input.
 void self_test() {
     require(Parser("{\"a\":[true,false,null,42,\"x\"]}").parse().at("a").array().size() == 5,
@@ -417,6 +549,7 @@ void self_test() {
     };
     require(rejects(excess, "catalog/evidence input exceeds 1 MiB: test"), "accepted excess input");
     require(rejects(bad, "read error: test"), "accepted failed input");
+    repository_self_test();
 }
 
 } // namespace
@@ -433,19 +566,17 @@ int main(int argc, char** argv) {
             std::cerr << "usage: glifistore_assurance REPOSITORY [--write-generated] | --self-test\n";
             return 2;
         }
-        const auto root = std::filesystem::absolute(argv[1]);
-        const auto input = read_file(root / "engineering/project.json");
+        const auto root = std::filesystem::canonical(argv[1]);
+        require(std::filesystem::is_directory(root), "repository must be a directory");
+        const auto input = read_file(repository_file(root, "engineering/project.json"));
         const auto project = Parser(input).parse();
         validate(root, project);
         const auto expected = generated_status(project);
-        const auto output_path = root / "docs/status.md";
         if (argc == 3) {
-            std::ofstream stream(output_path, std::ios::binary | std::ios::trunc);
-            stream << expected;
-            stream.close();
-            require(static_cast<bool>(stream), "cannot write generated status");
+            publish_status(root, expected);
         } else {
-            require(read_file(output_path) == expected, "docs/status.md is stale; use --write-generated");
+            require(read_file(repository_file(root, "docs/status.md")) == expected,
+                    "docs/status.md is stale; use --write-generated");
         }
         std::cout << "Assurance metadata valid; all release gates remain open\n";
         return 0;

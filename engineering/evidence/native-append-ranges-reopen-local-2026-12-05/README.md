@@ -1,12 +1,12 @@
 # Native append, range and reopen measurements
 
-GFS-EVID-NATIVE-APPEND-RANGES-REOPEN-20261205 compares revision
+GFS-EVID-NATIVE-APPEND-RANGES-REOPEN-20261205 compared revision
 `75921210afc332481c7781d1dc782163900d274a` with the measured patch in
 native Release on Apple M4 arm64, macOS 27.2.1, SDK 27.2 and Apple Clang 21.
 [Host](environment.log) · [Measured source](SOURCE_SHA256SUMS) ·
-[Patch](source.patch)
+[Patch](source.patch) · [Archived campaign](https://github.com/gipidevdor/GlifiStore/tree/e01957ee387378040ed561adf8fd346290f8fde8/engineering/evidence/native-append-ranges-reopen-local-2026-12-05)
 
-## Warm SQL reads
+## Archived warm SQL reads
 
 Seven serial matched pairs at each of 1,000 and 100,000 rows rotate the prior
 and candidate builds. The reference reports fresh and reused statements on
@@ -24,10 +24,10 @@ The 100,000-row fixture had median whole-process peaks of 42.484 MiB before,
 42.578 MiB after and 23.438 MiB for the reference. The TEXT equality control
 rose by 4.6% at 100,000 rows. The benchmark includes other read shapes in
 each process, so the high-water mark cannot identify the cost of a single query.
-[Measurements](ranges/select-range-pairs.jsonl) ·
-[Summary](ranges/select-range-summary.txt) · [Build and run](ranges/select-range-commands.json)
+[Measurements](https://github.com/gipidevdor/GlifiStore/blob/e01957ee387378040ed561adf8fd346290f8fde8/engineering/evidence/native-append-ranges-reopen-local-2026-12-05/ranges/select-range-pairs.jsonl) ·
+[Summary](https://github.com/gipidevdor/GlifiStore/blob/e01957ee387378040ed561adf8fd346290f8fde8/engineering/evidence/native-append-ranges-reopen-local-2026-12-05/ranges/select-range-summary.txt) · [Build and run](ranges/select-range-commands.json)
 
-## Append preparation and rollback
+## Archived append preparation and rollback
 
 Each scenario runs in eleven serial AB/BA process pairs. Both builds seed
 ordered BIGINT keys and deterministic payloads before timing. The measured
@@ -47,7 +47,7 @@ published row against the original fixture.
 For the 4,096-row append, the median setup-and-staging high-water mark fell
 by 112 KiB. At 90,000 rows, mixed rollback rose from 4.375 to 6.959 µs.
 The workload is in memory and issues no durable commit.
-[Measurements](append/append.jsonl) · [Medians by phase](append/append.csv)
+[Measurements](https://github.com/gipidevdor/GlifiStore/blob/e01957ee387378040ed561adf8fd346290f8fde8/engineering/evidence/native-append-ranges-reopen-local-2026-12-05/append/append.jsonl) · [Medians by phase](https://github.com/gipidevdor/GlifiStore/blob/e01957ee387378040ed561adf8fd346290f8fde8/engineering/evidence/native-append-ranges-reopen-local-2026-12-05/append/append.csv)
 
 For reproduction, configure native Release builds of the prior revision and
 the candidate. Link [the append probe](append/append-probe.cpp) twice using
@@ -58,7 +58,7 @@ engine, grammar, storage and foundation libraries, and
 from this directory. The [binary identities](append/binaries.sha256) record
 the timed builds.
 
-## Catalog decoder
+## Archived catalog decoder
 
 The isolated codec probe reads the same bytes and validates every decoded
 value, key witness and row layout. Ten alternating process pairs per
@@ -68,7 +68,7 @@ first column and from 582.854 to 318.209 µs with the key in the second.
 The 63-row control moved from 3.834 to 3.917 µs. A late inversion at
 100,000 rows moved from 2267.229 to 1990.875 µs. These measures isolate
 decoding within the reopen path. No file read or recovery is timed.
-[Measurements](reopen/samples.jsonl) · [Medians](reopen/summary.csv) ·
+[Measurements](https://github.com/gipidevdor/GlifiStore/blob/e01957ee387378040ed561adf8fd346290f8fde8/engineering/evidence/native-append-ranges-reopen-local-2026-12-05/reopen/samples.jsonl) · [Medians](https://github.com/gipidevdor/GlifiStore/blob/e01957ee387378040ed561adf8fd346290f8fde8/engineering/evidence/native-append-ranges-reopen-local-2026-12-05/reopen/summary.csv) ·
 [Reproduction](reopen/reproduce-pair-codec.sh) · [Isolated source patch](reopen/codec-measured-source.patch)
 
 The selected paths remove repeated expression visits, whole-prefix

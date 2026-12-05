@@ -51,6 +51,22 @@ Instrumented write/resize/sync also admit the original state/range before
 observer dispatch or partial-span injection. Admitted existing database
 operations retain their event order and native call sequence.
 
+## Existing Darwin descriptor admission
+
+The private Darwin boundary admits regular file descriptors. Exclusive
+creation already supplies that kind. An existing-path open requests
+nonblocking acquisition without terminal attachment, verifies the returned
+descriptor's type and restores blocking status before publishing the owner.
+The checked-open and open-or-create entry points keep their respective
+final-component symlink policies. An unopened owner closes a rejected
+candidate before returning a diagnostic and may accept a later valid open.
+
+This decision refines native argument and owner admission. Admitted regular
+files keep their representation and the same page, snapshot and WAL
+operations following acquisition, including lock, transfer and synchronization
+order. It adds a fixed amount of cold-open native work and leaves persistence
+selection and commit and recovery readiness to the corresponding storage model.
+
 ## Consequences and limits
 
 This turns previously unsupported private misuse into checked rejection. It does

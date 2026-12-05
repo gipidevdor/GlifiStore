@@ -47,7 +47,8 @@ mode as a separate field; it records the successful lock acquisition abstractly.
 
 | Event and source state | Guard / action | Outcome and target |
 | --- | --- | --- |
-| `open(path)` from `Unopened` | Calling discipline: one open attempt on a fresh owner. Darwin first attempts exclusive creation, then opens an existing file on `EEXIST`. | New/existing file gives `ok(true/false) -> Owned`; native failure gives `err(io) -> Unopened`. A created file can remain after a later factory failure. |
+| `open(path)` from `Unopened` | Darwin first attempts exclusive creation, then acquires and checks a regular existing descriptor on `EEXIST`. | New/existing regular file gives `ok(true/false) -> Owned`; wrong descriptor kind gives `err(invalid_argument) -> Unopened`; native failure gives `err(io) -> Unopened`. A created file can remain after a later factory failure. |
+| `open_existing(path)` from `Unopened` | Attempt acquisition without following a final symlink and admit only a regular descriptor. | Regular file gives `ok(true) -> Owned`; absence gives `ok(false) -> Unopened`; kind rejection and native errors follow the same admission contract. |
 | `lock()` from `Owned` | Try the nonblocking exclusive native lock. | Success sets the abstract lock mode; contention returns `err(busy)`; another native failure returns `err(io)`. The owned handle remains. |
 | `size()` from `Owned` | Query the OS; reject a negative native file size. | `ok(size)`; `err(io)` or `err(corruption)`; no local ownership change. |
 | `read(offset, span)` from `Owned` | Caller provides live writable storage and representable offset/range. Repeated transfers advance `completed`; `EINTR` retries. | Full completion gives `ok`; zero transfer before completion gives `err(corruption)`; native failure gives `err(io)`. A failed read may have filled a prefix of the span. |
@@ -231,6 +232,14 @@ page. Orthogonal modes are frame occupancy, `pins = 0` versus `pins > 0`, dirty
 mark, and owner mode `{pool_and_optional_pins, pins_only, no_owners}`. Destruction
 of the pool handle does not imply destruction of state retained by pins.
 
+For a pool handle, `Q_pool = {Active, Vacant}` with a successful factory
+returning an `Active` handle. Active handles share the underlying pool state.
+Vacant handles have no state and can be copied, assigned or destroyed. Access
+through a handle requires the handle object itself to remain live and stable
+through the call. Serialize assignments and destruction of that handle
+externally. The shared state still serializes its metadata across distinct
+active handles.
+
 Metadata operations take the pool mutex. Returned byte spans are **not** protected
 by a mutex throughout their use: data access through every pin to the same page
 must be externally serialized. Direct writes/deallocation and another pool's
@@ -248,6 +257,10 @@ health when a relevant file operation actually runs.
 | `flush()` | Require healthy state and **all** pin counts zero. Write dirty frames in frame order, clearing each mark after its successful write; then call `PageFile::sync`, even if no frame was dirty. | `ok -> Ready`; a pin gives `busy` before writeback. I/O-class failure poisons the pool; prior frame writes/mark changes are not rolled back. |
 | `invalidate(id)` | Require healthy state. If cached and pinned, reject; if cached and unpinned, set `id=0`, `dirty=false`, `last_use=0`. Otherwise do nothing. | `ok` or `busy`; dirty bytes can be deliberately discarded without writeback. Payload capacity/old bytes need not be erased. Uncached identifiers are accepted as a no-op. |
 | Service operation from `Poisoned` | Availability guard fails. | `err(indeterminate)`; recreate the pool after resolving the file state. |
+| Pool-handle copy or copy assignment | Share the source's state if active, or copy its vacancy. Release any replaced handle's state owner. | The source and all active pins retain their ownership. Assignment can restore an active handle from a vacant one. |
+| Pool-handle move construction or assignment | A distinct destination transfers the source's state, or its vacancy. Release any replaced handle's state owner. | The source becomes `Vacant`. Self move assignment preserves the original state. No pin count changes. |
+| `pin()`, `flush()`, `invalidate()` on a vacant handle | Reject before locking, argument validation or file access. | `err(closed) -> Vacant`. |
+| `capacity()` | An active handle reads the immutable frame count. A vacant handle observes zero. | Handle and shared state stay unchanged. |
 | Pool-handle destruction | Release its shared-state owner; do not flush. | If pins remain, enter `pins_only` owner mode; after the last state owner is released, `Destroyed`. Dirty data is not silently synchronized. |
 
 For a `PagePin`, `Q_pin = {Active, Released}` and `D_pin = (shared_state, frame)`.
@@ -272,6 +285,13 @@ For a `PagePin`, `Q_pin = {Active, Released}` and `D_pin = (shared_state, frame)
 - **MOD-BUF-03 [I]:** `dirty=false` means no currently marked cached writeback,
   **not** that this frame's bytes have been synchronized. Dirty eviction does not
   call `sync`; a successful explicit `flush` supplies the synchronization sequence.
+- **MOD-BUF-05:** handle admission adds constant work and no storage or I/O on
+  the active path. Vacant rejection cannot lock the cache or touch the former
+  state. Handle copies and moves retain the existing shared-owner bounds.
+  Final-owner release keeps its ordinary reclamation cost in the number of
+  frames and owned payloads. Verify move construction and assignment, closed
+  rejection precedence, reassignment, self move, shared visibility and lock
+  lifetime while the last owner is an active pin.
 - **MOD-BUF-04 [P]:** qualify replacement/writeback failures and the external
   file/cache/alias discipline, including different pools, page reuse and all
   destruction orders. Native mutex failures and exhaustive allocation failures
@@ -310,8 +330,11 @@ client lifetime obligations, not a runtime ownership registry.
 
 Checked arithmetic and one-shot codecs are stateless transducers with `Q = Q0 = {Ready}`; `D` is
 the admitted input/output span and typed operands. The `UnsignedInteger` concept
-admits unsigned integral types except `bool`. Spans must remain live and caller
-access must avoid data races; a span length is not proof of owner lifetime.
+admits unqualified unsigned integral value types other than `bool`. Explicit
+cv-qualified template arguments are rejected before substitution into the helpers.
+Ordinary by-value deduction still accepts values read from const and volatile
+objects. Spans must remain live and caller access must avoid data races. A span
+length does not prove owner lifetime.
 
 | Event | Guard / result / effect |
 | --- | --- |
@@ -330,6 +353,14 @@ access must avoid data races; a span length is not proof of owner lifetime.
 - **MOD-CODEC-03 [P]:** independently verify all widths/offsets and upper-layer
   admission invariants. A helper's checked extent does not validate every private
   storage helper or native offset conversion elsewhere in the implementation.
+
+Checked addition and multiplication have a constant-evaluation route with
+the same range guard and result category. The guard keeps a successful narrow
+operation representable after the integer promotions. Each operation takes
+constant time and auxiliary space for the admitted native integer widths.
+Success constructs only the typed value. Rejection owns the existing
+diagnostic string, whose construction may allocate. The C++23 error policy
+governs allocation failures at the enclosing operation boundary.
 
 ### Codec refactoring contract, specified before implementation [I]
 

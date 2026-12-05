@@ -8,9 +8,10 @@
 
 Use `M=(Q,D,Sigma,->,Q0,Inv,Out)` from the
 [operational-model discipline](../operational-model-v1.md).
-`Q={unopened,owned,operating,destroyed}`, `Q0={unopened}`. `D` contains the unique
-native handle, path, requested range, remaining/completed counts, captured native
-error and optional test observer path. Modes are the single Darwin backend,
+`Q={unopened,checking_existing,owned,operating,destroyed}`, `Q0={unopened}`.
+`D` contains the native handle or an unpublished acquisition candidate, path,
+requested range, remaining/completed counts, captured native error and optional
+test observer path. Modes are the single Darwin backend,
 ordinary/fault instrumentation and transfer/resize/sync operation.
 
 Let `M` be the lesser of `UINT64_MAX` and the maximum positive native signed
@@ -23,7 +24,9 @@ this guard is not validation of arbitrary native addresses.
 | Event / source | Guard, effect and successor |
 | --- | --- |
 | `open(path)`, owned | Return `invalid_argument`; do not copy/adopt another native handle, change its lock or replace the observed path. |
-| `open(path)`, unopened | First reject empty native paths and any embedded zero native code unit as `invalid_argument`. Otherwise make the existing native creation/open attempt. Adopt exactly one successful handle; failure retains `unopened`. |
+| `open(path)`, unopened | Reject empty or embedded-NUL native paths as `invalid_argument`. Successful exclusive creation admits a regular file and returns `true`. Only `EEXIST` enters existing acquisition, which follows the final symlink as before and returns `false` on successful adoption. |
+| `open_existing(path)`, unopened | Apply the same lexical guard, decline a last-component symlink and never create. `ENOENT` gives `false` and retains `unopened`. An accepted descriptor gives `true`. |
+| existing acquisition | Request nonblocking acquisition and decline terminal attachment. Check the actual candidate descriptor with `fstat`. If it names a regular file, clear the acquisition-only nonblocking status before adoption. An unsupported descriptor kind gives `invalid_argument`. A native open, inspection or flag error gives `io` with its captured operation and errno. Close a rejected descriptor before constructing the diagnostic and retain `unopened`. |
 | lock/size/read/write/resize/sync, unopened | Return `closed` before any native operation. This state check precedes range admission. |
 | read/write, owned | Check the complete representable range before buffer access or OS calls. Failure gives `limit` with unchanged bytes/extent. Empty admitted spans return success without native transfer. |
 | resize, owned | Check length <= `M` before native truncation. Failure gives `limit` with unchanged extent. |
@@ -44,6 +47,12 @@ raise an uncovered resource exception; this is separate from the checked normal
 return outcomes. A stale success errno is never interpreted as failure.
 **NIO-4:** existing admitted transfer and file-sync requests keep their order,
 including macOS full sync without a weaker fallback. No persistence bytes change.
+**NIO-5:** no existing descriptor becomes an owner until its type has been
+confirmed. Existing-path admission adds one type inspection and at most one
+status update, with constant storage and no data transfer or allocation
+proportional to the file. The temporary flag guards acquisition of objects
+like FIFOs without promising bounded kernel service time in all filesystems.
+An accepted regular descriptor uses ordinary blocking positional I/O.
 
 ## Verification obligations
 
@@ -55,6 +64,10 @@ Check repeated open to a different path leaves the original data/lock reachable
 and does not create the other file. Check embedded-NUL paths do not create their
 OS-visible prefix. Native-specific transfer splitting and errors require focused
 native/synthetic evidence on the admitted Mac target.
+Exercise both existing acquisition modes with a FIFO in a disposable private
+directory, confirm the owner remains closed, and open a regular file using the
+same owner after rejection. Check checked absence, final-component symlink
+policy and regular byte transfer separately.
 
 Review notes preceding implementation: state/path guards must run before the
 instrumented observer-path copy; parent-directory failures capture errno before

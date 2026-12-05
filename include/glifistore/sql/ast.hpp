@@ -41,7 +41,9 @@ struct Expression {
         truth_test,    ///< Operand tested against the Boolean or UNKNOWN in literal.
         searched_case, ///< Predicate/result pairs followed by the ELSE value or SQL NULL.
         simple_case,   ///< Operand, key/result pairs and the ELSE value or SQL NULL.
-        like           ///< Subject, pattern and optional ESCAPE expression.
+        like,          ///< Subject, pattern and optional ESCAPE expression.
+        row_value,     ///< Predicate operand with at least two components in source order.
+        overlaps       ///< Two row values, each containing exactly two period operands.
     };
     Kind kind = Kind::literal;       ///< Node operation.
     Value literal;                   ///< Literal value or truth-test target, including SQL NULL.

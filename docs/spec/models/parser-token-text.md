@@ -262,8 +262,13 @@ its first escape and paired ordinary, dense, short and late-escape controls.
 
 The synchronous database and transaction APIs may reuse a complete parser
 result with the exact same input bytes. Admission checks database health
-first and limits retained input to 1,024 bytes. SQL parsing by the public
-parser remains independently owning. A thread keeps at most one cached
+first and limits retained input to 1,024 ASCII bytes. The native lexer can
+classify non-ASCII whitespace using the current C character locale. A
+statement with any high-bit byte uses the ordinary parse in the calling
+thread's locale even when an earlier call admitted the same bytes. This
+preserves the lexer contract for quoted text, identifiers and comments as
+well as for bytes at token boundaries. SQL parsing by the public parser
+remains independently owning. A thread keeps at most one cached
 entry and an optional fingerprint of the last successfully admitted parse.
 It retains no database, bindings, parameters, values read from storage or
 snapshot from an earlier execution.
@@ -272,7 +277,7 @@ snapshot from an earlier execution.
 | --- | --- |
 | `Admitted` with exact owned text match | Borrow the cached immutable AST through a local shared owner. Check the API's SELECT-only guard, then bind and execute on the current catalog and parameters. |
 | `Admitted` with no match or an oversized input | Use the ordinary parser. An error keeps its original diagnostic. Apply the SELECT-only guard before considering retention. |
-| `Parsed` with an eligible match of the previous fingerprint | Attempt to retain the owned input and parser result as one cache entry. A fingerprint collision can only affect this retention choice. A hit always compares all bytes. |
+| `Parsed` with a match of the previous fingerprint and ASCII input | Attempt to retain the owned input and parser result as one cache entry. The promotion check scans at most 1,024 bytes. A fingerprint collision can only affect this retention choice. An exact owned-text hit already inherits the entry's ASCII admission. |
 | `Parsed` without promotion or on allocation failure | Pass the same owning AST directly to the execution. Keep execution and binding independent of optional cache allocation. |
 | `Executing` including a nested operation on the same thread | Bind as before and use only read access to parser-produced nodes. The current call's local owner keeps its AST live even if the cache entry is replaced. |
 
@@ -284,7 +289,9 @@ any borrowed token text. Thread exit releases the cache.
 
 Verify the ordinary and reused paths using equal result rows, typed
 parameters, binding through different catalog schemas, edited input addresses,
-SELECT-only rejection and the same parser diagnostics. Compare native
+SELECT-only rejection and the same parser diagnostics. Repeat the same text
+under native UTF-8 and C thread locales, including a non-ASCII whitespace byte
+and UTF-8 inside quoted text. Compare native
 Release repetitive statements and controls with fresh or oversized SQL
 and measure repeated narrow reads and full-batch insertion.
 [Historical native OLTP results](https://github.com/gipidevdor/GlifiStore/blob/8313d2e3eea3cd78dfa2559aefedeeca3f20eb91/engineering/evidence/native-oltp-reads-local-2026-12-02/README.md)

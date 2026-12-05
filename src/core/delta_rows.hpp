@@ -277,33 +277,12 @@ class DeltaRows {
 
     /// Copy flat integers into the selected row format after all allocation succeeds.
     void append_bigints(std::span<const std::int64_t> cells, std::size_t width) {
-        const auto layout = layout_for(width);
-        if (cells.size() % layout.width != 0) {
-            throw std::invalid_argument("invalid BIGINT delta batch");
-        }
-        if (cells.empty()) {
-            return;
-        }
-        const auto count = cells.size() / layout.width;
-        auto& target = prepare_append(count, layout);
-        const auto copy_blocks = [&]<typename Cell>() {
-            static_assert(std::is_nothrow_assignable_v<Cell&, const std::int64_t&>);
-            auto source = cells;
-            auto row = target.physical_size();
-            while (!source.empty()) {
-                const auto destination = target.writable_block_tail<Cell>(row);
-                const auto copied = std::min(destination.size(), source.size());
-                std::ranges::copy(source.first(copied), destination.begin());
-                source = source.subspan(copied);
-                row += copied / layout.width;
-            }
-        };
-        if (stores_bigints()) {
-            copy_blocks.template operator()<std::int64_t>();
-        } else {
-            copy_blocks.template operator()<Value>();
-        }
-        target.size += count;
+        append_bigint_cells(cells, width);
+    }
+
+    /// Copy the exact BIGINT arguments admitted by the synchronous append planner.
+    void append_checked_bigints(std::span<const Value> cells, std::size_t width) {
+        append_bigint_cells(cells, width);
     }
 
     /// A private decoder fills this slot in schema order and discards the table on failure.
@@ -713,11 +692,57 @@ class DeltaRows {
         return target;
     }
 
+    /// Fill whole row slices after the required block owners are writable.
+    template <typename Input>
+        requires(std::same_as<Input, std::int64_t> || std::same_as<Input, Value>)
+    void append_bigint_cells(std::span<const Input> cells, std::size_t width) {
+        const auto layout = layout_for(width);
+        if (cells.size() % layout.width != 0) {
+            throw std::invalid_argument("invalid BIGINT delta batch");
+        }
+        if (cells.empty()) {
+            return;
+        }
+        const auto count = cells.size() / layout.width;
+        auto& target = prepare_append(count, layout);
+        const auto copy_blocks = [&]<typename Cell>() {
+            static_assert(std::is_nothrow_assignable_v<Cell&, const std::int64_t&>);
+            auto source = cells;
+            auto row = target.physical_size();
+            while (!source.empty()) {
+                const auto destination = target.template writable_block_tail<Cell>(row);
+                const auto copied = std::min(destination.size(), source.size());
+                if constexpr (std::same_as<Input, Value>) {
+                    std::ranges::transform(source.first(copied), destination.begin(),
+                                           [](const Value& value) noexcept -> const std::int64_t& {
+                                               const auto* integer = std::get_if<std::int64_t>(&value);
+                                               assert(integer);
+                                               return *integer;
+                                           });
+                } else {
+                    std::ranges::copy(source.first(copied), destination.begin());
+                }
+                source = source.subspan(copied);
+                row += copied / layout.width;
+            }
+        };
+        if (stores_bigints()) {
+            copy_blocks.template operator()<std::int64_t>();
+        } else {
+            copy_blocks.template operator()<Value>();
+        }
+        target.size += count;
+    }
+
     /// Stages all tail detaches and new block owners before installing an append.
     [[nodiscard]] Directory& prepare_append(std::size_t count, Layout layout) {
         const auto old_size = directory_ ? directory_->physical_size() : 0;
         if (count > std::numeric_limits<std::size_t>::max() - old_size) {
             throw std::length_error("delta row count overflow");
+        }
+        const auto tail = layout.slot(old_size);
+        if (tail != 0 && count <= layout.rows() - tail) {
+            return detach_row(old_size - 1);
         }
         auto old_blocks = layout.block_count(old_size);
         auto old_groups = group_count(old_blocks);

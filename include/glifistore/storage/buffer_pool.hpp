@@ -66,6 +66,9 @@ class PagePin {
  *  and file I/O internally. Coordinate direct file operations and other pools externally, and
  *  invalidate affected cached pages when modifying the file outside this pool.
  *  Call flush() explicitly to synchronize dirty updates before destroying the pool.
+ *  Copies share the pool and its pins. A moved-from handle has zero capacity and its fallible
+ *  operations return `ErrorCode::closed`. Serialize assignment and destruction of a handle
+ *  against operations on that same handle.
  */
 class BufferPool {
     class ConstructionToken {
@@ -79,6 +82,14 @@ class BufferPool {
   public:
     /// Factory-only constructor used by create() to adopt the initialized cache state.
     explicit BufferPool(ConstructionToken, std::shared_ptr<detail::BufferPoolState> state);
+    /// Share the source's cache owner.
+    BufferPool(const BufferPool&) = default;
+    /// Replace this handle's cache owner with a share of the source.
+    BufferPool& operator=(const BufferPool&) = default;
+    /// Transfer the cache owner and leave the source vacant.
+    BufferPool(BufferPool&&) noexcept = default;
+    /// Transfer the cache owner from a distinct source and leave it vacant.
+    BufferPool& operator=(BufferPool&&) noexcept = default;
 
     /** @brief Create a cache that shares ownership of its page file.
      *  @param file A live, non-null file owner.
@@ -106,7 +117,7 @@ class BufferPool {
      */
     [[nodiscard]] Result<void> invalidate(PageId id);
 
-    /// Return the configured number of frame slots.
+    /// Return the configured number of frame slots, or zero for a vacant handle.
     [[nodiscard]] std::size_t capacity() const noexcept;
 
   private:

@@ -45,3 +45,4 @@ xcrun llvm-objdump --disassemble --demangle "$ordinal_evidence/lookup_probe" \
 
 The measurement applies to the source named in `source.sha256`. Compare
 the recorded checksums from the source root before repeating the procedure.
+[Archived paired measurements](https://github.com/gipidevdor/GlifiStore/blob/e01957ee387378040ed561adf8fd346290f8fde8/engineering/evidence/native-keyed-delete-local-2026-12-05/ordinal/paired.csv)

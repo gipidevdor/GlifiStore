@@ -355,6 +355,69 @@ void pool_pins_eviction_flush_and_lifetime(const Scratch& scratch) {
     require(take(file->read(three))[0] == std::byte{0x33}, "flushed buffered data survives reopen");
 }
 
+/// Checks cache ownership transfers, vacant admission and the final pinned lock.
+void pool_handle_moves_and_copies(const Scratch& scratch) {
+    const auto path = scratch.path("pool-handle-move");
+    const auto replaced_path = scratch.path("pool-handle-replaced");
+    constexpr auto marker = std::byte{0x41};
+    std::optional<PagePin> retained;
+    const auto require_closed = [](BufferPool& pool) {
+        require(pool.capacity() == 0, "vacant pool capacity is zero");
+        const auto pinned = pool.pin(0);
+        const auto flushed = pool.flush();
+        const auto invalidated = pool.invalidate(0);
+        require(!pinned && pinned.error().code == ErrorCode::closed && !flushed &&
+                    flushed.error().code == ErrorCode::closed && !invalidated &&
+                    invalidated.error().code == ErrorCode::closed,
+                "vacant admission precedes ordinary pool operation guards");
+    };
+
+    {
+        auto file = take(PageFile::open(path, 4096, 2));
+        const auto page = take(file->allocate());
+        auto original = take(BufferPool::create(file, 2));
+        {
+            auto pin = take(original->pin(page));
+            pin.mutable_bytes().front() = marker;
+        }
+        success(original->flush());
+        auto copied = *original;
+        retained.emplace(take(copied.pin(page)));
+
+        auto moved = std::move(*original);
+        require_closed(*original);
+        auto vacant_copy = *original;
+        require_closed(vacant_copy);
+        require(copied.capacity() == 2 && moved.capacity() == 2,
+                "moving one handle preserves its existing shared owners");
+        const auto busy = moved.flush();
+        require(!busy && busy.error().code == ErrorCode::busy, "existing pins govern the moved pool");
+
+        auto replaced_file = take(PageFile::open(replaced_path, 4096, 1));
+        auto replacement = take(BufferPool::create(replaced_file, 1));
+        replaced_file.reset();
+        *replacement = std::move(moved);
+        require_closed(moved);
+        replaced_file = take(PageFile::open(replaced_path, 4096, 1));
+        require(replaced_file->max_pages() == 1, "move assignment releases the replaced pool's file");
+        auto& self = *replacement;
+        *replacement = std::move(self);
+        require(replacement->capacity() == 2 && take(replacement->pin(page)).bytes().front() == marker,
+                "self move preserves the cache and its resident data");
+
+        *original = copied;
+        require(original->capacity() == 2 && take(original->pin(page)).bytes().front() == marker,
+                "copy assignment restores a vacant handle");
+    }
+
+    require(retained->bytes().front() == marker, "the last pin preserves data after all pool handles close");
+    const auto locked = PageFile::open(path, 4096, 2);
+    require(!locked && locked.error().code == ErrorCode::busy, "the last pin retains the file lock");
+    retained.reset();
+    const auto reopened = take(PageFile::open(path, 4096, 2));
+    require(take(reopened->read(1)).front() == marker, "the file lock is released with the last pin");
+}
+
 /// Checks rejected replacement did not write the dirty victim.
 void rejected_miss_preserves_dirty_victim(const Scratch& scratch) {
     const auto path = scratch.path("staged-replacement");
@@ -745,6 +808,7 @@ int main() {
         pager_bitmap_selection_and_wire(scratch);
         pager_fragmented_free_groups(scratch);
         pool_pins_eviction_flush_and_lifetime(scratch);
+        pool_handle_moves_and_copies(scratch);
         rejected_miss_preserves_dirty_victim(scratch);
         corrupt_staged_read_preserves_disk_victim(scratch);
         corrupt_header_preserves_borrowed_buffer(scratch);

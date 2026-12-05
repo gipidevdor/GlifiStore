@@ -1,0 +1,16 @@
+rows,mode,pairs,metric,prior_median,candidate_median
+16,repeated,7,samples_ns,3541,3333
+16,repeated,7,seed_peak_bytes,5586944,5619712
+16,repeated,7,peak_bytes,5734400,5767168
+1000,repeated,7,samples_ns,198500,88667
+1000,repeated,7,seed_peak_bytes,6111232,6127616
+1000,repeated,7,peak_bytes,6258688,6258688
+100000,repeated,7,samples_ns,19712917,8685709
+100000,repeated,7,seed_peak_bytes,28786688,28835840
+100000,repeated,7,peak_bytes,28950528,28983296
+100000,unique,7,samples_ns,40607250,34329667
+100000,unique,7,seed_peak_bytes,28819456,28852224
+100000,unique,7,peak_bytes,61964288,62046208
+100000,packed,7,samples_ns,14723125,13013500
+100000,packed,7,seed_peak_bytes,6750208,6717440
+100000,packed,7,peak_bytes,6946816,6897664

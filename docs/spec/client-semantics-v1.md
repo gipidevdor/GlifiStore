@@ -244,6 +244,24 @@ ESCAPE recognizes one character used before percent, underscore or itself.
 See the [CASE model](models/sql-case.md), [IN model](models/sql-in-list.md)
 and [LIKE model](models/sql-like.md).
 
+Use `(x, y)` or `ROW(x, y)` as operands of row predicates. Tuple comparisons,
+BETWEEN, IN value lists and DISTINCT FROM require operands of the same degree
+with comparable fields. Ordering is lexicographic. A mixed NULL and non-NULL
+tuple satisfies neither IS NULL nor IS NOT NULL. Tuple fields stay scalar and
+the result of a predicate is a scalar Boolean. [Row predicate model](models/sql-row-predicates.md)
+
+`(start, end) OVERLAPS (start, end)` compares periods on a common datetime
+axis. A pair may specify an admitted interval as its second field. Reversed
+endpoints are ordered chronologically, equal endpoints represent an instant,
+and two nonempty periods that only touch at an endpoint are disjoint. Missing
+endpoints follow three-valued logic. [OVERLAPS model](models/sql-overlaps.md)
+
+`SIMILAR TO` and `NOT SIMILAR TO` match the whole UTF-8 subject. They accept
+Unicode literals, percent and underscore, alternation, grouping, repetition
+with `*`, `+` or `?`, bounded bracket sets and one Unicode ESCAPE character.
+Brace quantifiers and named character sets produce an unsupported diagnostic.
+The pattern and automaton caps are specified in the [SIMILAR TO model](models/sql-similar.md).
+
 SELECT accepts a table alias with optional AS. The alias supplies the qualifier
 for source columns and `alias.*`. Without an alias the table name qualifies
 columns. Qualified references can appear in projections, WHERE, GROUP BY,

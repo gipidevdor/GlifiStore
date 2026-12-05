@@ -85,6 +85,9 @@ GlifiStore is an architectural prototype. Certification: none. DAL: unassigned.
 
 ## Evidence
 
+- **GFS-EVID-NATIVE-SQL-PREDICATES-20261205** passed on macOS 27.2.1 (26B131) arm64, Apple M4, Apple Clang 21.0.0, SDK 27.2, C++23; [record](../engineering/evidence/native-sql-predicates-local-2026-12-05/README.md).
+- **GFS-EVID-NATIVE-ROBUSTNESS-REVIEW-20261205** passed on macOS 27.2.1 (26B131) arm64, Apple M4, Apple Clang 21.0.0, SDK 27.2, C++23; [record](../engineering/evidence/native-robustness-review-local-2026-12-05/README.md).
+- **GFS-EVID-NATIVE-INSERT-DISTINCT-BASE-DECODE-20261205** passed on macOS 27.2.1 (26B131) arm64, Apple M4, Apple Clang 21.0.0, SDK 27.2, C++23; [record](../engineering/evidence/native-insert-distinct-base-decode-local-2026-12-05/README.md).
 - **GFS-EVID-NATIVE-APPEND-RANGES-REOPEN-20261205** passed on macOS 27.2.1 (26B131) arm64, Apple M4, Apple Clang 21.0.0, SDK 27.2, C++23; [record](../engineering/evidence/native-append-ranges-reopen-local-2026-12-05/README.md).
 - **GFS-EVID-PRIMARY-KEY-DELETE-20261205** passed on macOS 27.2.1 (26B131) arm64, Apple M4, Apple Clang 21.0.0, SDK 27.2, C++23; [record](../engineering/evidence/native-keyed-delete-local-2026-12-05/README.md).
 - **GFS-EVID-NATIVE-REFERENCE-COMPARISON-20261205** passed on macOS 27.2.1 (26B131) arm64, Apple M4, Apple Clang 21.0.0, SDK 27.2, C++23; [record](../engineering/evidence/native-reference-comparison-local-2026-12-05/README.md).

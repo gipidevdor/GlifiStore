@@ -159,6 +159,11 @@ Error failure(ErrorCode code, std::string message) {
     return Error{code, std::move(message)};
 }
 
+/// Return the diagnostic before acquiring any shared cache state.
+[[nodiscard]] std::unexpected<Error> closed_pool() {
+    return std::unexpected(failure(ErrorCode::closed, "buffer pool handle is vacant"));
+}
+
 /// Reject further buffer operations when the cached file state requires reopening.
 [[nodiscard]] Result<void> available(const detail::BufferPoolState& state) {
     if (state.poisoned) {
@@ -249,6 +254,9 @@ BufferPool::BufferPool(ConstructionToken, std::shared_ptr<detail::BufferPoolStat
 /// Reuse a resident pin or stage the read before writing back and replacing a victim.
 [[nodiscard]] Result<PagePin> BufferPool::pin(PageId id) {
     auto* const state = state_.get();
+    if (!state) {
+        return closed_pool();
+    }
     const std::lock_guard lock(state->mutex);
     if (auto healthy = available(*state); !healthy) {
         return std::unexpected(healthy.error());
@@ -312,6 +320,9 @@ BufferPool::BufferPool(ConstructionToken, std::shared_ptr<detail::BufferPoolStat
 
 /// Require all pins released, write dirty frames and synchronize their file.
 [[nodiscard]] Result<void> BufferPool::flush() {
+    if (!state_) {
+        return closed_pool();
+    }
     const std::lock_guard lock(state_->mutex);
     if (auto healthy = available(*state_); !healthy) {
         return healthy;
@@ -341,6 +352,9 @@ BufferPool::BufferPool(ConstructionToken, std::shared_ptr<detail::BufferPoolStat
 
 /// Remove an unpinned resident without writing back discarded bytes.
 [[nodiscard]] Result<void> BufferPool::invalidate(PageId id) {
+    if (!state_) {
+        return closed_pool();
+    }
     const std::lock_guard lock(state_->mutex);
     if (auto healthy = available(*state_); !healthy) {
         return healthy;
@@ -368,9 +382,9 @@ BufferPool::BufferPool(ConstructionToken, std::shared_ptr<detail::BufferPoolStat
     return {};
 }
 
-/// Report the fixed frame count established at construction.
+/// Report the fixed frame count for an active handle.
 std::size_t BufferPool::capacity() const noexcept {
-    return state_->frames.size();
+    return state_ ? state_->frames.size() : 0;
 }
 
 } // namespace glifistore::storage

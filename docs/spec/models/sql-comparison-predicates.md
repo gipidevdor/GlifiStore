@@ -61,7 +61,8 @@ existing finite statement admission, allocation and evaluation contracts.
   type. The value in a symmetric interval is evaluated once even when both
   branches depend on it. Visitation follows source order before comparison
   charges, including on rejected statements and NULL outcomes.
-- The new forms are scalar. Row constructors and relational subqueries
+- The [row predicate model](sql-row-predicates.md) extends comparison, range,
+  membership and NULL tests to admitted constructors. Relational subqueries
   remain separate grammar and execution work.
 - Verification exercises all six truth tests over true, false and unknown,
   predicates with surrounding Boolean operators, checked rejection of

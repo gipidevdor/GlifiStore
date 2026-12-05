@@ -7,7 +7,7 @@ The command line accepts one optional database path. The default is `:memory:`.
 
 ## State, modes and transitions
 
-`Q = {Arguments, Opening, Reading, Dispatching, Reporting, Closing, Done}` and
+`Q = {Arguments, Opening, Reading, Dispatching, Flushing, Reporting, Closing, Done}` and
 `Q0 = {Arguments}`. Data state includes an owning database, at most one owning
 transaction, one reusable input buffer and a sticky failure flag. Modes are
 file or memory storage, and autocommit or explicit transaction. The latter mode
@@ -16,6 +16,7 @@ dispatches on one thread. Borrowed input ends once dispatch returns.
 
 | Event and guard | Outcome and successor |
 | --- | --- |
+| CLI process starts | Admit the native broken-pipe disposition before opening a database. The executable receives stream errors as checked output failures. Failure to configure the process returns 1. |
 | More than one argument | Print usage on stderr, then return 2. |
 | Opening failure | Report the database error and return 1. |
 | Complete line from stdin | Admit up to 1 MiB of bytes before the line ending, accept LF, CRLF or the last line ending at EOF. Dispatch one nonempty line. |
@@ -27,14 +28,35 @@ dispatches on one thread. Borrowed input ends once dispatch returns.
 | SQL statement | Execute through the owned transaction when explicit, otherwise through `Database::execute`. Print the ordinary row output on success and the engine diagnostic with its SQL byte offset on failure. With an explicit transaction, a failed statement leaves earlier private writes available for a later commit. |
 | `.consolidate` in autocommit mode | Use `Database::consolidate`; report the result. During an explicit transaction, reject the command and preserve the transaction. |
 | `.help` | Print usage and return to reading in the same mode. |
+| A command completes or reports a recoverable failure | Flush stdout before dispatching another command. The first detected output failure ends dispatch, preserves prior acknowledged commits and closes any active transaction through the ordinary rollback path. Report the output diagnostic and return 1. |
 | `.quit` or EOF | Close the session. With an open transaction, roll it back and mark the session failed with a diagnostic. |
 | Stream I/O failure or standard exception | Report failure and close the session, releasing any private transaction by RAII. |
 
 Commands match complete lines. A CR immediately before LF or EOF is treated as
 part of the line ending. SQL keeps its one-statement-per-line contract. Usage
 errors have exit status 2. All other reported errors are sticky and yield exit
-status 1 even when a later command succeeds. A successful session flushes stdout
-and checks its stream state before returning 0.
+status 1 even when a later command succeeds. A successful session checks the
+flushed stream state before returning 0. The process owns the broken-pipe
+disposition. Library clients retain their process signal policy.
+
+### Command descriptor refinement
+
+The immutable descriptor table supplies the exact names and order for both
+command classification and the usage command list. After reading a nonempty
+line, a leading dot admits at most six complete-name comparisons. A match for
+`.quit` enters Closing directly. All other matches dispatch in the current
+mode. Unmatched lines and lines beginning with any other byte take the existing
+SQL route, with their original bytes and diagnostic offsets. The executable's
+argument checks and the `.help` command use the same compile-time usage bytes.
+Each usage path applies its existing stream check and return status.
+
+For `K` descriptors and maximum command-name length `L`, classification takes
+`O(1)` time on ordinary SQL and at most `O(K L)` byte work on dot-prefixed
+input, independent of SQL line length after the line has been read. It uses
+constant temporary space, retains only the static command and usage bytes and
+performs no I/O. Usage emission takes time proportional to its fixed byte
+count. Verify exact usage on stdout and stderr, full-line matching, fallback to
+SQL and the existing EOF, quit, active rollback and closed-pipe outcomes.
 
 ## Invariants and verification
 
@@ -53,12 +75,18 @@ and checks its stream state before returning 0.
   temporary storage before sending the cell to stdout. A conversion failure
   ends the session through the checked error path. BIGINT, TEXT, BOOLEAN,
   NULL and tab/newline separators retain their existing representation.
+- Flushing adds at most one stream check per dispatched command and one on
+  exit. The output path consumes only existing rendered values and bounded
+  stream buffering. The CLI provides no delivery acknowledgement beyond the
+  stream outcome available to the process.
 - Process checks should exercise autocommit and explicit writes, visibility of
   pending writes, statement errors followed by commit, explicit rollback, EOF
   and `.quit` cleanup, invalid command modes, CRLF, exact and oversized limits,
   and reopen through a separate invocation. Check DOUBLE values that the old
   six-significant-digit stream format rendered identically, plus negative zero.
   The checks observe process status,
-  output and the committed database through the same CLI entry point. External
-  stream endpoint delivery, OS signals and injected allocation faults remain
-  outside those checks.
+  output and the committed database through the same CLI entry point. A closed
+  pipe must produce the output error and roll back the active transaction before
+  a later commit can execute. A separate open checks the committed rows.
+  External delivery after an operating-system write and injected allocation
+  faults remain outside those checks.

@@ -2,7 +2,9 @@
 // SPDX-License-Identifier: BSD-3-Clause
 
 #include "glifistore/database.hpp"
+#include "platform/cli_signals.hpp"
 
+#include <algorithm>
 #include <array>
 #include <charconv>
 #include <cstddef>
@@ -28,28 +30,53 @@ using glifistore::Result;
 using glifistore::Transaction;
 
 constexpr std::size_t kMaxLineBytes = 1024 * 1024;
-constexpr std::string_view kUsage = "usage: glifistore [database.gsdb]\n"
-                                    "One SQL statement per input line.\n"
-                                    ".begin, .commit, .rollback, .consolidate, .help, .quit\n";
+constexpr std::string_view kUsageHeading = "usage: glifistore [database.gsdb]\n"
+                                           "One SQL statement per input line.\n";
+constexpr std::string_view kCommandSeparator = ", ";
 
-enum class Command { sql, begin, commit, rollback, consolidate, help };
+enum class Command { sql, begin, commit, rollback, consolidate, help, quit };
 
-/// Classifies recognized dot commands and defaults to SQL.
-Command command_for(std::string_view line) {
-    if (line == ".begin") {
-        return Command::begin;
+struct DotCommand {
+    std::string_view name;
+    Command command;
+};
+
+constexpr std::array kDotCommands{
+    DotCommand{".begin", Command::begin},       DotCommand{".commit", Command::commit},
+    DotCommand{".rollback", Command::rollback}, DotCommand{".consolidate", Command::consolidate},
+    DotCommand{".help", Command::help},         DotCommand{".quit", Command::quit},
+};
+
+// Keep help in one stream insertion by rendering the descriptor list at compile time.
+constexpr auto kUsageBytes = [] {
+    constexpr auto size = [] {
+        std::size_t bytes = kUsageHeading.size() + (kDotCommands.size() - 1) * kCommandSeparator.size() + 1;
+        for (const auto& descriptor : kDotCommands) {
+            bytes += descriptor.name.size();
+        }
+        return bytes;
+    }();
+    std::array<char, size> bytes{};
+    auto output = std::ranges::copy(kUsageHeading, bytes.begin()).out;
+    std::string_view separator;
+    for (const auto& descriptor : kDotCommands) {
+        output = std::ranges::copy(separator, output).out;
+        output = std::ranges::copy(descriptor.name, output).out;
+        separator = kCommandSeparator;
     }
-    if (line == ".commit") {
-        return Command::commit;
-    }
-    if (line == ".rollback") {
-        return Command::rollback;
-    }
-    if (line == ".consolidate") {
-        return Command::consolidate;
-    }
-    if (line == ".help") {
-        return Command::help;
+    *output = '\n';
+    return bytes;
+}();
+constexpr std::string_view kUsage{kUsageBytes.data(), kUsageBytes.size()};
+
+/// Match a complete dot command and pass ordinary lines directly to SQL.
+[[nodiscard]] Command command_for(std::string_view line) noexcept {
+    if (line.starts_with('.')) {
+        for (const auto& descriptor : kDotCommands) {
+            if (line == descriptor.name) {
+                return descriptor.command;
+            }
+        }
     }
     return Command::sql;
 }
@@ -174,6 +201,8 @@ void report(const Error& error, bool include_offset = false) {
     case Command::help:
         std::cout << kUsage;
         return {};
+    case Command::quit:
+        std::unreachable(); // run_session handles termination before dispatch.
     case Command::sql:
         break;
     }
@@ -208,7 +237,7 @@ int run_session(const Database& database) {
             }
             continue;
         }
-        if (!*input || **input == ".quit") {
+        if (!*input) {
             break;
         }
         const auto line = **input;
@@ -216,12 +245,16 @@ int run_session(const Database& database) {
             continue;
         }
         const auto command = command_for(line);
+        if (command == Command::quit) {
+            break;
+        }
         const auto result = dispatch(command, line, database, transaction);
         if (!result) {
             report(result.error(), command == Command::sql);
             failed = true;
         }
-        if (!std::cout) {
+        // A buffered output failure must become visible before dispatching the next command.
+        if (!std::cout.flush() || std::ferror(stdout)) {
             break;
         }
     }
@@ -241,6 +274,10 @@ int run_session(const Database& database) {
 
 /// Opens the requested database, runs the CLI session and maps failures to exit status.
 int main(int argc, char** argv) {
+    if (!glifistore::platform::configure_cli_pipe_errors()) {
+        std::cerr << "could not configure standard-output error handling\n";
+        return 1;
+    }
     if (argc > 2) {
         std::cerr << kUsage;
         return 2;

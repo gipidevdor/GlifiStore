@@ -1,7 +1,7 @@
 # Native keyed DELETE on Apple M4
 
-GFS-EVID-PRIMARY-KEY-DELETE-20261205 compares the prior GlifiStore source,
-this candidate and the independent reference library 3.54.1. The host was
+GFS-EVID-PRIMARY-KEY-DELETE-20261205 compared the prior GlifiStore source,
+the measured candidate and the independent reference library 3.54.1. The host was
 Apple M4, arm64, macOS 27.2.1 (26B131), SDK 27.2, Apple Clang 21.0.0 and
 Release. File fixtures ran on internal solid-state APFS. The timed populations
 ran serially and rotated backend order across triples. [Environment](environment.log) ·
@@ -28,9 +28,11 @@ checkpoint have separate intervals. The reference requests WAL, FULL
 synchronous and full synchronization for commit and checkpoint. The file
 totals include retirement of the WAL on both engines. Process peaks include
 fixture setup, and the total peak includes verification.
-[Raw measurements](paired.jsonl) · [Full summary](summary.csv) · [Audit](reconciliation.log)
+[Archived raw measurements](https://github.com/gipidevdor/GlifiStore/blob/e01957ee387378040ed561adf8fd346290f8fde8/engineering/evidence/native-keyed-delete-local-2026-12-05/paired.jsonl) ·
+[Archived summary](https://github.com/gipidevdor/GlifiStore/blob/e01957ee387378040ed561adf8fd346290f8fde8/engineering/evidence/native-keyed-delete-local-2026-12-05/summary.csv) ·
+[Audit](reconciliation.log)
 
-## Selected median total latencies at 100,000 rows
+## Archived median total latencies at 100,000 rows
 
 | Scenario | GlifiStore before | GlifiStore after | Reference |
 | --- | ---: | ---: | ---: |
@@ -81,8 +83,8 @@ native libraries and the same reference development package.
 sh reproduce.sh "$BASELINE_TREE" "$CANDIDATE_TREE" "$REFERENCE_PREFIX" "$NEW_RESULTS_DIRECTORY"
 ```
 
-[Baseline compile commands](baseline-compile-commands.json) ·
-[Candidate compile commands](candidate-compile-commands.json) ·
+[Archived baseline compile commands](https://github.com/gipidevdor/GlifiStore/blob/e01957ee387378040ed561adf8fd346290f8fde8/engineering/evidence/native-keyed-delete-local-2026-12-05/baseline-compile-commands.json) ·
+[Archived candidate compile commands](https://github.com/gipidevdor/GlifiStore/blob/e01957ee387378040ed561adf8fd346290f8fde8/engineering/evidence/native-keyed-delete-local-2026-12-05/candidate-compile-commands.json) ·
 [Baseline probe build](before.build-argv.json) · [Candidate probe build](after.build-argv.json) ·
 [Adapter binary identity](binary-identity.json)
 

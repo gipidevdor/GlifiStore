@@ -61,6 +61,7 @@ check_session(quit_rollback ".begin\nINSERT INTO ledger VALUES (5, 50);\n.quit\r
     "^active transaction rolled back when the session ended\n$")
 
 set(query "SELECT COUNT(*), SUM(amount) FROM ledger;")
+check_session(exact_dot_command ".quit \n${query}\n.quit\n${query}\n" 1 "3\t60\n" "^[^\n]+ at 0\n$")
 string(LENGTH "${query}" query_size)
 math(EXPR padding_size "1048576 - ${query_size}")
 string(REPEAT " " ${padding_size} exact_padding)
@@ -74,21 +75,38 @@ check_session(oversized_line "${insert}${over_padding}\n${insert}${over_padding}
     1 "3\t60\n" "^input line exceeds 1 MiB limit\ninput line exceeds 1 MiB limit\ninput line exceeds 1 MiB limit\n$")
 check_session(reopen "\r\n${query}" 0 "3\t60\n" "^$")
 
+string(REPEAT "v" 262144 pipe_value)
+set(pipe_input "${scratch}/broken-output.sql")
+file(WRITE "${pipe_input}" ".begin\nINSERT INTO ledger VALUES (6, 60);\n"
+    "SELECT '${pipe_value}' FROM ledger;\n.commit\n")
+# The consumer exits without reading. The producer emits more than a Darwin pipe
+# can buffer, so it must observe the closed endpoint even if it runs first.
+execute_process(COMMAND "${CLI}" "${database}" COMMAND "${CMAKE_COMMAND}" -E true
+    INPUT_FILE "${pipe_input}" RESULTS_VARIABLE pipe_status OUTPUT_VARIABLE pipe_output
+    ERROR_VARIABLE pipe_diagnostics TIMEOUT 15)
+if(NOT pipe_status STREQUAL "1;0" OR NOT pipe_output STREQUAL "" OR NOT pipe_diagnostics STREQUAL
+        "active transaction rolled back when the session ended\ncould not write standard output\n")
+    message(FATAL_ERROR "CLI closed-output rollback failed (${pipe_status}) with diagnostics [${pipe_diagnostics}]")
+endif()
+check_session(pipe_reopen "${query}" 0 "3\t60\n" "^$")
+
 check_session(roundtrip_double [=[CREATE TABLE real_output (id BIGINT PRIMARY KEY, value DOUBLE);
 INSERT INTO real_output VALUES (1, 1.0000000000000002), (2, 1.0000000000000004), (3, -0.0), (4, 0.1);
 SELECT id, value FROM real_output ORDER BY id;
 ]=] 0 "1\t1.0000000000000002\n2\t1.0000000000000004\n3\t-0\n4\t0.1\n" "^$")
 
+string(CONCAT usage "usage: glifistore [database.gsdb]\n" "One SQL statement per input line.\n"
+    ".begin, .commit, .rollback, .consolidate, .help, .quit\n")
 execute_process(COMMAND "${CLI}" --help RESULT_VARIABLE status OUTPUT_VARIABLE output
     ERROR_VARIABLE diagnostics TIMEOUT 15)
-if(NOT status STREQUAL "0" OR NOT output MATCHES "\\.begin, \\.commit, \\.rollback" OR NOT diagnostics STREQUAL "")
+if(NOT status STREQUAL "0" OR NOT output STREQUAL usage OR NOT diagnostics STREQUAL "")
     message(FATAL_ERROR "CLI help failed (${status})")
 endif()
-check_session(session_help ".begin\n.help\n.commit\n" 0 "${output}" "^$")
+check_session(session_help ".begin\n.help\n.commit\n" 0 "${usage}" "^$")
 
 execute_process(COMMAND "${CLI}" "${database}" extra RESULT_VARIABLE status OUTPUT_VARIABLE output
     ERROR_VARIABLE diagnostics TIMEOUT 15)
-if(NOT status STREQUAL "2" OR NOT output STREQUAL "" OR NOT diagnostics MATCHES "^usage:")
+if(NOT status STREQUAL "2" OR NOT output STREQUAL "" OR NOT diagnostics STREQUAL usage)
     message(FATAL_ERROR "CLI argument rejection failed (${status})")
 endif()
 

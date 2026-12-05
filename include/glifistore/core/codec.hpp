@@ -16,33 +16,35 @@
 #include <cstdint>
 #include <limits>
 #include <span>
+#include <type_traits>
 
 namespace glifistore::core {
 
-/// Admit unsigned integral types other than bool.
+/// Admit unqualified unsigned integral value types other than bool.
 template <typename T>
-concept UnsignedInteger = std::unsigned_integral<T> && !std::same_as<T, bool>;
+concept UnsignedInteger =
+    std::unsigned_integral<T> && std::same_as<T, std::remove_cv_t<T>> && !std::same_as<T, bool>;
 
 /** @brief Add two unsigned values with an overflow check.
  *  @return The sum, or `ErrorCode::limit` if it is outside the range of T.
  *  @ingroup api_primitives
  */
-template <UnsignedInteger T> [[nodiscard]] Result<T> checked_add(T left, T right) {
+template <UnsignedInteger T> [[nodiscard]] constexpr Result<T> checked_add(T left, T right) {
     if (right > std::numeric_limits<T>::max() - left) {
         return std::unexpected(Error{ErrorCode::limit, "unsigned addition overflow"});
     }
-    return left + right;
+    return static_cast<T>(left + right);
 }
 
 /** @brief Multiply two unsigned values with an overflow check.
  *  @return The product, or `ErrorCode::limit` if it is outside the range of T.
  *  @ingroup api_primitives
  */
-template <UnsignedInteger T> [[nodiscard]] Result<T> checked_multiply(T left, T right) {
+template <UnsignedInteger T> [[nodiscard]] constexpr Result<T> checked_multiply(T left, T right) {
     if (left != 0 && right > std::numeric_limits<T>::max() / left) {
         return std::unexpected(Error{ErrorCode::limit, "unsigned multiplication overflow"});
     }
-    return left * right;
+    return static_cast<T>(left * right);
 }
 
 /** @brief Decode exactly sizeof(T) bytes, least significant byte first.

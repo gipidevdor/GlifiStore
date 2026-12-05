@@ -182,6 +182,15 @@ void golden_catalog_bytes_and_segment_bounds() {
 
     constexpr std::size_t delta_count_bytes = 8;
     constexpr std::size_t delta_cell_bytes = 1 + 5 + 2 + 9 + 9;
+    constexpr std::size_t fixed_base_tail = 2 * kCatalogBigintCellBytes;
+    const auto bigint_offset = bytes.size() - delta_cell_bytes - delta_count_bytes - fixed_base_tail;
+    auto invalid_bigint = *encoded;
+    invalid_bigint[bigint_offset] = std::byte{2}; // Complete DOUBLE in a nonnullable BIGINT column.
+    const auto wrong_type = decode_catalog(invalid_bigint);
+    require(!wrong_type && wrong_type.error().code == ErrorCode::corruption &&
+                wrong_type.error().message == "persisted value type does not match schema",
+            "typed column decode preserves the ordinary type diagnostic");
+
     const auto no_delta_count =
         decode_catalog(bytes.first(bytes.size() - delta_count_bytes - delta_cell_bytes));
     require(!no_delta_count && no_delta_count.error().code == ErrorCode::corruption &&
@@ -1336,9 +1345,14 @@ void packed_keyed_appends() {
     auto writer = take(database.begin_transaction());
     require(take(writer.execute("DELETE FROM a WHERE id = ?", 10)).affected_rows == 1,
             "private delete prepares a physical gap ahead of the tail");
+    std::array<Value, 2> arguments{std::int64_t{63}, std::int64_t{-63}};
+    require(take(writer.execute("INSERT INTO a VALUES (?, ?)", std::span<const Value>(arguments)))
+                    .affected_rows == 1,
+            "checked arguments fill the shared tail without allocating another block");
+    arguments[1] = std::string{"reused input"};
+    require(take(writer.execute("INSERT INTO a VALUES (?, ?)", 64, -64)).affected_rows == 1,
+            "the next borrowed batch starts a new block while the first row keeps its own values");
     constexpr std::string_view append = "INSERT INTO a VALUES (?, ?), (?, ?)";
-    require(take(writer.execute(append, 63, -63, 64, -64)).affected_rows == 2,
-            "flat batch extends the physical tail across a shared block boundary");
     const auto duplicate = writer.execute(append, 65, -65, 11, -11);
     require(!duplicate && duplicate.error().code == ErrorCode::constraint,
             "fallback reports a duplicate after a valid prefix without appending it");

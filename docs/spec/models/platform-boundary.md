@@ -47,7 +47,7 @@ the Darwin backend uses positional reads and writes.
 
 | Transition | Guard, effect and outcome |
 | --- | --- |
-| unopened -> owned | The common facade delegates one open attempt on a fresh backend owner. Preserve new/existing classification, native flags and checked error conversion. |
+| unopened -> owned | The facade delegates acquisition to the backend. Existing acquisition checks the actual descriptor type and restores ordinary file status before publishing a regular owner. Preserve new/existing classification, final symlink policy and checked error conversion. |
 | owned -> operating -> owned | Delegate lock/size/read/write/resize/sync to the selected backend; preserve transfer loops, EINTR handling, success and failure effects. A prefix may be transferred before error. |
 | observed write/resize/sync | In the test variant, intercept before delegation and after full success. Prefix injection shortens only that request, emits partial completion and fails/stops as specified by the existing fault model. No observer branch or TLS state is compiled into production. |
 | owned -> destroyed | Destroy the owning backend exactly once. Preserve best-effort close behavior; no qualified close-error handling is introduced. |

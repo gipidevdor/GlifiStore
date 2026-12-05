@@ -3,6 +3,7 @@
 
 #include "glifistore/core/codec.hpp"
 #include "glifistore/database.hpp"
+#include "glifistore/sql/parser.hpp"
 #include "glifistore/storage/snapshot_file.hpp"
 
 #include <algorithm>
@@ -16,6 +17,7 @@
 #include <initializer_list>
 #include <iostream>
 #include <limits>
+#include <locale.h>
 #include <memory>
 #include <new>
 #include <optional>
@@ -821,6 +823,70 @@ void repeated_statement_syntax() {
             "cached mutation retains the SELECT-only diagnostic before binding");
 }
 
+/// Check that a previously parsed statement cannot bypass the caller's current character locale.
+void locale_sensitive_statement_syntax() {
+    using namespace glifistore;
+
+    class ThreadCtype {
+      public:
+        explicit ThreadCtype(const char* name) : locale_(newlocale(LC_CTYPE_MASK, name, nullptr)) {
+            require(locale_ != nullptr, "native test character locale is available");
+            previous_ = uselocale(locale_);
+            if (!previous_) {
+                freelocale(locale_);
+                throw std::runtime_error("could not select the native test character locale");
+            }
+        }
+
+        ThreadCtype(const ThreadCtype&) = delete;
+        ThreadCtype& operator=(const ThreadCtype&) = delete;
+
+        ~ThreadCtype() {
+            static_cast<void>(uselocale(previous_));
+            freelocale(locale_);
+        }
+
+      private:
+        locale_t locale_;
+        locale_t previous_;
+    };
+
+    auto db = take(Database::open(":memory:", DatabaseOptions{.max_workers = 1}));
+    take(db.execute("CREATE TABLE locale_sample (id BIGINT)"));
+    take(db.execute("INSERT INTO locale_sample VALUES (7)"));
+    auto transaction = take(db.begin_transaction());
+    std::string locale_sql = "SELECT";
+    locale_sql.push_back(static_cast<char>(0xa0));
+    locale_sql += "id FROM locale_sample";
+    constexpr std::string_view text_sql = "SELECT 'caf\xc3\xa9' AS label FROM locale_sample";
+    const std::vector<Value> accented{std::string{"caf\xc3\xa9"}};
+    {
+        const ThreadCtype utf8("C.UTF-8");
+        require(take(db.query(locale_sql)).rows.front().values == std::vector<Value>{std::int64_t{7}} &&
+                    take(transaction.query(locale_sql)).rows.front().values ==
+                        std::vector<Value>{std::int64_t{7}},
+                "repeated SQL is admitted by the native UTF-8 character classification");
+    }
+    {
+        const ThreadCtype classic("C");
+        const auto ordinary = sql::parse(locale_sql);
+        const auto repeated = db.query(locale_sql);
+        require(!ordinary && !repeated && repeated.error().code == ordinary.error().code &&
+                    repeated.error().offset == ordinary.error().offset &&
+                    repeated.error().message == ordinary.error().message &&
+                    repeated.error().code == ErrorCode::syntax && repeated.error().offset == 6,
+                "the same SQL bytes are reclassified after changing character locale");
+        require(take(db.query(text_sql)).rows.front().values == accented,
+                "UTF-8 bytes inside SQL quotes are admitted in the C locale");
+    }
+    {
+        const ThreadCtype utf8("C.UTF-8");
+        require(take(db.query(locale_sql)).rows.front().values == std::vector<Value>{std::int64_t{7}} &&
+                    take(db.query(text_sql)).rows.front().values == accented,
+                "switching back restores lexical admission and preserves quoted bytes");
+    }
+}
+
 /// Checks CASE reports the first checked failure, including skipped bindings.
 void sql_case_contract() {
     using namespace glifistore;
@@ -1006,6 +1072,60 @@ void sql_character_like_contract() {
             "a bounded LIKE predicate reads a consolidated value");
 }
 
+/// Check whole-string syntax, cached evaluation and atomic rejection of SIMILAR TO.
+void sql_similar_contract() {
+    using namespace glifistore;
+    auto database = take(Database::open(":memory:"));
+    take(database.execute("CREATE TABLE patterns (id BIGINT PRIMARY KEY, label TEXT, mark BIGINT)"));
+    take(database.execute("INSERT INTO patterns VALUES (1, 'abab', 0), (2, 'éλ', 0), (3, NULL, 0), "
+                          "(4, 'xab', 0), (5, 'abéμ', 0)"));
+    const std::array<Value, 1> pattern{std::string{"(ab|é[λ-μ])+"}};
+    const auto selected =
+        take(database.query("SELECT id FROM patterns WHERE label SIMILAR TO ? ORDER BY id", pattern));
+    require(selected.rows.size() == 3 && selected.rows[0].values[0] == Value{std::int64_t{1}} &&
+                selected.rows[1].values[0] == Value{std::int64_t{2}} &&
+                selected.rows[2].values[0] == Value{std::int64_t{5}},
+            "cached SIMILAR TO honors whole-string anchors, ranges and NULLs");
+    const auto matches = take(
+        database.query("SELECT '' SIMILAR TO '(a|b)*', 'b' SIMILAR TO '[a-c^b]', 'λ' SIMILAR TO '[^a-z]', "
+                       "'a.' SIMILAR TO 'a.', 'ab' SIMILAR TO 'a.', 'a|' SIMILAR TO 'aé|' ESCAPE 'é', "
+                       "'éλx' NOT SIMILAR TO 'é_%', 'x-y' SIMILAR TO 'x~-y' ESCAPE '~', "
+                       "'aaa' SIMILAR TO '(a?)+', NULL SIMILAR TO 'x{2}', '' SIMILAR TO '' "
+                       "FROM patterns WHERE id=1"));
+    require(matches.rows[0].values == std::vector<Value>{true, false, true, true, false, true, false, true,
+                                                         true, std::monostate{}, true},
+            "SIMILAR TO preserves Unicode, escapes, nullable fragments and SQL pattern punctuation");
+    std::string choices = "(b";
+    for (std::size_t position = 1; position < 63; ++position) {
+        choices += "|b";
+    }
+    choices += "|_)";
+    const std::string ranges = "[" + std::string(63, 'a') + "λ]";
+    const std::array<Value, 6> boundaries{std::string{"x"}, choices,          std::string{"λ"},
+                                          choices,          std::string{"λ"}, ranges};
+    const auto indexed = take(database.query(
+        "SELECT ? SIMILAR TO ?, ? SIMILAR TO ?, ? SIMILAR TO ? FROM patterns WHERE id=1", boundaries));
+    require(indexed.rows[0].values == std::vector<Value>{true, true, true},
+            "SIMILAR TO preserves the highest wildcard bit and maximum enumeration offset");
+    const auto unsupported = database.query("SELECT 'aa' SIMILAR TO 'a{2}' FROM patterns WHERE id=1");
+    const auto invalid = database.query("SELECT 'a' SIMILAR TO 'a||' FROM patterns WHERE id=1");
+    const auto escape = database.query("SELECT 'a' SIMILAR TO 'a' ESCAPE '' FROM patterns WHERE id=1");
+    const auto typed = database.query("SELECT id SIMILAR TO '%' FROM patterns WHERE id=1");
+    require(!unsupported && unsupported.error().code == ErrorCode::unsupported && !invalid && !escape &&
+                !typed && typed.error().message == "SIMILAR TO requires TEXT operands",
+            "SIMILAR TO distinguishes unsupported syntax from invalid pattern and type diagnostics");
+    const std::array<Value, 2> excessive{std::string(65, 'a'), "(" + std::string(65, 'a') + ")"};
+    const auto capped = database.query("SELECT ? SIMILAR TO ? FROM patterns WHERE id=1", excessive);
+    require(!capped && capped.error().code == ErrorCode::limit, "SIMILAR TO caps general pattern positions");
+    success(database.consolidate());
+    take(database.execute("INSERT INTO patterns VALUES (6, ?, 0)", std::string("ab\xff", 3)));
+    const auto rejected = database.execute("UPDATE patterns SET mark=1 WHERE label SIMILAR TO '(ab)+'");
+    require(!rejected && rejected.error().message == "SIMILAR TO requires valid UTF-8" &&
+                take(database.query("SELECT mark FROM patterns WHERE id=1")).rows[0].values[0] ==
+                    Value{std::int64_t{0}},
+            "full subject validation rejects a private mutation with an invalid suffix");
+}
+
 /// Checks a bounded DISTINCT prefix stops after its first representative.
 void select_distinct_quantifier() {
     using namespace glifistore;
@@ -1088,6 +1208,29 @@ void select_distinct_quantifier() {
         take(database.query("SELECT DISTINCT ? FROM distinct_work FETCH FIRST ROW ONLY", wide)).rows.size() ==
             1,
         "a bounded DISTINCT prefix stops after its first representative");
+    const auto packed = take(database.query("SELECT DISTINCT id, id AS copied FROM distinct_work "
+                                            "ORDER BY id DESC FETCH FIRST ROW ONLY"));
+    require(packed.rows.size() == 1 &&
+                packed.rows.front().values == std::vector<Value>{std::int64_t{384}, std::int64_t{384}},
+            "packed fallback keeps separate values for repeated projected ordinals");
+
+    std::string text(4096, 'v');
+    text[512] = '\0';
+    take(database.execute("CREATE TABLE distinct_text (payload TEXT) STORAGE HYBRID"));
+    take(database.execute("INSERT INTO distinct_text VALUES (?), (?)", text, text));
+    success(database.consolidate());
+    take(database.execute("INSERT INTO distinct_text VALUES (?), (NULL)", text));
+    const auto borrowed = take(database.query("SELECT DISTINCT payload AS p, payload AS q FROM distinct_text "
+                                              "ORDER BY p NULLS LAST"));
+    const auto owning =
+        take(database.query("SELECT DISTINCT CASE WHEN TRUE THEN payload ELSE NULL END AS p, payload AS q "
+                            "FROM distinct_text ORDER BY p NULLS LAST"));
+    take(database.execute("DELETE FROM distinct_text"));
+    require(borrowed.columns == owning.columns && borrowed.rows.size() == 2 &&
+                std::ranges::equal(borrowed.rows, owning.rows, {}, &Row::values, &Row::values) &&
+                borrowed.rows.front().values == std::vector<Value>{text, text} &&
+                borrowed.rows.back().values == std::vector<Value>{std::monostate{}, std::monostate{}},
+            "borrowed DISTINCT retains independent binary TEXT and NULLs across base and delta");
 }
 
 /// Checks that invalid scope rejects before SELECT execution.
@@ -3101,6 +3244,142 @@ void scalar_in_work_budget() {
     const auto capped = db.query(query + ",a,a)");
     require(!capped && capped.error().code == ErrorCode::limit,
             "IN retains TEXT work charges for each comparison after finding a match");
+    std::string tuple_query = "SELECT COUNT(*) FROM in_work WHERE (1,a) IN ((1,a)";
+    for (std::size_t index = 1; index < 100; ++index) {
+        tuple_query += ",(1,a)";
+    }
+    const auto tuple_admitted = take(db.query(tuple_query + ")"));
+    require(tuple_admitted.rows.front().values == std::vector<Value>{static_cast<std::int64_t>(row_count)},
+            "row IN admits charged comparisons in the statement allowance");
+    const auto tuple_capped = db.query(tuple_query + ",(1,a),(1,a))");
+    require(!tuple_capped && tuple_capped.error().code == ErrorCode::limit,
+            "row IN retains checked candidate comparisons after finding a match");
+}
+
+/// Verify SQL tuple comparisons, membership, ranges and row NULL tests across row owners.
+void row_value_predicates() {
+    using namespace glifistore;
+    auto db = take(Database::open(":memory:", DatabaseOptions{.max_workers = 1}));
+    take(db.execute("CREATE TABLE tuple_cases (id BIGINT PRIMARY KEY, a BIGINT, b BIGINT)"));
+    take(db.execute("INSERT INTO tuple_cases VALUES (1,NULL,NULL),(2,NULL,2),(3,1,NULL),(4,1,2),(5,2,1)"));
+    const Value unknown{};
+    const std::vector<std::vector<Value>> expected{
+        {std::int64_t{1}, unknown, unknown, unknown, true, false, true, unknown},
+        {std::int64_t{2}, unknown, unknown, unknown, false, false, false, unknown},
+        {std::int64_t{3}, unknown, unknown, true, false, false, true, unknown},
+        {std::int64_t{4}, true, false, true, false, true, true, true},
+        {std::int64_t{5}, false, true, true, false, true, true, unknown},
+    };
+    for (const bool consolidated : {false, true}) {
+        if (consolidated) {
+            success(db.consolidate());
+        }
+        const auto result =
+            take(db.query("SELECT id, (a,b) = (1,2), (a,b) <> (1,2), (a,b) < (2,2), "
+                          "(a,b) IS NULL, (a,b) IS NOT NULL, (a,b) IS DISTINCT FROM (NULL,2), "
+                          "(a,b) IN ((1,2),(2,NULL)) FROM tuple_cases ORDER BY id"));
+        require(result.rows.size() == expected.size(), "row predicates preserve the input row count");
+        for (std::size_t row = 0; row < expected.size(); ++row) {
+            require(result.rows[row].values == expected[row], "row predicates preserve exact NULL semantics");
+        }
+        const auto range = take(db.query("SELECT id FROM tuple_cases "
+                                         "WHERE (a,b) BETWEEN SYMMETRIC (2,2) AND (1,0) ORDER BY id"));
+        require(range.rows.size() == 2 && range.rows.front().values == std::vector<Value>{std::int64_t{4}} &&
+                    range.rows.back().values == std::vector<Value>{std::int64_t{5}},
+                "row BETWEEN uses lexicographic bounds and reverses symmetric endpoints");
+    }
+
+    const auto literals =
+        take(db.query("SELECT (NULL,1) = (4,2), (NULL,1) <= (4,2), (4,NULL) > (3,NULL), "
+                      "(1,NULL) BETWEEN (2,0) AND (NULL,0), (1,NULL) NOT IN ((2,NULL),(3,NULL)), "
+                      "(1,NULL) NOT IN ((2,NULL),(1,2)), ROW(1,NULL) IS NOT DISTINCT FROM ROW(1,NULL) "
+                      "FROM tuple_cases FETCH FIRST ROW ONLY"));
+    require(literals.rows.front().values ==
+                std::vector<Value>{false, unknown, true, false, true, unknown, true},
+            "decisive equality and ordering positions have different NULL behavior");
+
+    take(db.execute("CREATE TABLE tuple_packed (a BIGINT NOT NULL, b BIGINT NOT NULL) STORAGE ROW"));
+    take(db.execute("INSERT INTO tuple_packed VALUES (1,2),(2,1)"));
+    const std::array<Value, 5> packed_parameters{std::int64_t{1}, std::int64_t{2}, std::int64_t{1},
+                                                 std::int64_t{2}, std::int64_t{1}};
+    const auto packed = take(
+        db.query("SELECT COUNT(*) FROM tuple_packed WHERE (a,b,a,b,a) = (?,?,?,?,?)", packed_parameters));
+    require(packed.rows.front().values == std::vector<Value>{std::int64_t{1}},
+            "wide scratch retains separate boxed packed fields and parameter order");
+    const auto mismatched = db.query("SELECT (a,b) = (1,2,3) FROM tuple_cases");
+    require(!mismatched && mismatched.error().message == "row predicate operands require the same degree",
+            "row predicate shape fails before field evaluation");
+    const auto incompatible = db.query("SELECT (a,b) = (1,'x') FROM tuple_cases");
+    require(!incompatible && incompatible.error().message == "comparison requires compatible operand types",
+            "row comparison checks corresponding scalar types");
+    require(!db.query("SELECT (a,b) FROM tuple_cases"), "constructed rows require a row predicate");
+
+    auto writer = take(db.begin_transaction());
+    take(writer.execute("UPDATE tuple_cases SET b = 99 WHERE id = 4"));
+    const auto rejected = writer.execute("DELETE FROM tuple_cases WHERE (id, 1 / (id - 5)) < (100,10)");
+    require(!rejected && rejected.error().message == "invalid BIGINT division",
+            "a decisive row comparison retains checked failures of later operands");
+    const auto retained = take(writer.query("SELECT COUNT(*), MAX(b) FROM tuple_cases"));
+    require(retained.rows.front().values == std::vector<Value>{std::int64_t{5}, std::int64_t{99}},
+            "failed row predicate preserves the earlier private write");
+}
+
+/// Compare bound BIGINT scans with the ordinary row predicate on each physical input.
+void bound_bigint_row_predicates() {
+    using namespace glifistore;
+    auto db = take(Database::open(":memory:", DatabaseOptions{.max_workers = 1}));
+    take(db.execute("CREATE TABLE bound_rows (id BIGINT PRIMARY KEY, a BIGINT, b BIGINT)"));
+    take(db.execute("INSERT INTO bound_rows VALUES (1,NULL,NULL),(2,NULL,2),(3,1,NULL),(4,1,2),"
+                    "(5,2,1),(6,-9223372036854775808,9223372036854775807)"));
+    take(db.execute("CREATE TABLE bound_packed (id BIGINT NOT NULL, a BIGINT NOT NULL, b BIGINT NOT NULL) "
+                    "STORAGE ROW"));
+    take(db.execute("INSERT INTO bound_packed VALUES (1,1,2),(2,2,1),(3,-9223372036854775808,0)"));
+
+    struct Probe {
+        std::string_view predicate;
+        std::array<Value, 2> keys;
+    };
+
+    const Value null{};
+    const Value one{std::int64_t{1}};
+    const Value two{std::int64_t{2}};
+    const std::array probes{
+        Probe{"(r.a,r.b) = (?,?)", {one, two}},
+        Probe{"(r.a,r.b) <> (?,?)", {null, two}},
+        Probe{"(?,?) < (r.a,r.b)", {one, two}},
+        Probe{"(r.a,r.b) <= (?,?)",
+              {std::numeric_limits<std::int64_t>::min(), std::numeric_limits<std::int64_t>::max()}},
+        Probe{"(r.a,r.b) IS DISTINCT FROM (?,?)", {null, two}},
+        Probe{"(?,?) IS NOT DISTINCT FROM (r.a,r.b)", {one, null}},
+    };
+    const auto compare = [&](std::string_view source) {
+        for (const auto& probe : probes) {
+            std::string sql = "SELECT id FROM ";
+            sql += source;
+            sql += " AS r WHERE ";
+            const auto leaf = std::string(probe.predicate);
+            constexpr std::string_view window = " ORDER BY id FETCH FIRST 3 ROWS ONLY";
+            const auto bound = take(db.query(sql + leaf + std::string(window), probe.keys));
+            const auto generic =
+                take(db.query(sql + "(" + leaf + ") IS TRUE" + std::string(window), probe.keys));
+            require(bound.columns == generic.columns &&
+                        std::ranges::equal(bound.rows, generic.rows, {}, &Row::values, &Row::values),
+                    "bound tuple scan agrees with the ordinary predicate through the result window");
+        }
+    };
+    compare("bound_packed");
+    compare("bound_rows");
+    success(db.consolidate());
+    take(db.execute("INSERT INTO bound_rows VALUES (7,1,2)"));
+    compare("bound_rows");
+    const std::array constants{null, two};
+    const auto different =
+        take(db.query("SELECT COUNT(*) FROM bound_rows AS r WHERE (r.a,r.b) <> (?,?)", constants));
+    require(different.rows.front().values == std::vector<Value>{std::int64_t{2}},
+            "a known unequal field still selects rows after an earlier UNKNOWN comparison");
+    const auto unknown = db.query("SELECT id FROM bound_rows AS r WHERE (wrong.a,r.b) = (1,2)");
+    require(!unknown && unknown.error().message == "unknown relation qualifier: wrong",
+            "a prepared row scan preserves qualifier checks");
 }
 
 /// Checks truth test produces the expected non-NULL Boolean.
@@ -3299,6 +3578,153 @@ void mutation_staging_bounds() {
                 take(db.query("SELECT id FROM text_write WHERE body IS NOT NULL")).rows.empty(),
             "rejected TEXT UPDATE preserves the exact earlier private row and published snapshot");
     success(writer.commit());
+}
+
+/// Check the detached and ordinary INSERT paths at the retained TEXT boundary.
+void insert_retained_text_bounds() {
+    using namespace glifistore;
+    auto db = take(Database::open(":memory:", DatabaseOptions{.max_workers = 1}));
+    take(db.execute("CREATE TABLE staged_text (id BIGINT, body TEXT, score BIGINT)"));
+    take(db.execute("CREATE TABLE fallback_text (id BIGINT PRIMARY KEY, body TEXT, score BIGINT)"));
+    take(db.execute("INSERT INTO fallback_text VALUES (0, 'published', 0)"));
+    success(db.consolidate());
+    auto reader = take(db.begin_transaction());
+    auto writer = take(db.begin_transaction());
+    take(writer.execute("INSERT INTO staged_text VALUES (0, 'private', 0)"));
+    take(writer.execute("INSERT INTO fallback_text VALUES (1, 'private', 1)"));
+
+    constexpr auto admitted_texts = 64;
+    constexpr auto text_bytes = 1024 * 1024;
+    const std::vector<Value> parameters(admitted_texts + 1, Value{std::string(text_bytes, 'x')});
+    const std::span<const Value> bound{parameters};
+    const auto insert_prefix = [](std::string_view table) {
+        std::string sql = "INSERT INTO ";
+        sql += table;
+        sql += " VALUES ";
+        for (auto row = 0; row < admitted_texts; ++row) {
+            sql += "(" + std::to_string(row + 2) + ", ?, 0), ";
+        }
+        return sql;
+    };
+
+    const auto staged = insert_prefix("staged_text");
+    const auto decisive_expression = writer.execute(staged + "(66, ?, 1 / 0)", bound);
+    require(!decisive_expression && decisive_expression.error().message == "invalid BIGINT division",
+            "INSERT retains source evaluation order in the decisive row");
+    const auto decisive_type = writer.execute(staged + "(66, NULL, ?)", bound);
+    require(!decisive_type && decisive_type.error().code == ErrorCode::constraint &&
+                decisive_type.error().message == "value type does not match column score",
+            "INSERT still coerces the discarded TEXT cell against its actual target");
+    for (const auto& prefix : {staged, insert_prefix("fallback_text")}) {
+        const auto rejected = writer.execute(prefix + "(66, ?, 0), (67, NULL, 1 / 0)", bound);
+        require(!rejected && rejected.error().code == ErrorCode::limit &&
+                    rejected.error().message == "catalog snapshot exceeds 64 MiB limit",
+                "INSERT rejects the first impossible complete row before evaluating later rows");
+    }
+
+    const auto private_staged = take(writer.query("SELECT body FROM staged_text"));
+    const auto private_fallback = take(writer.query("SELECT body FROM fallback_text ORDER BY body"));
+    require(private_staged.rows.size() == 1 &&
+                private_staged.rows.front().values == std::vector<Value>{std::string{"private"}} &&
+                private_fallback.rows.size() == 2 &&
+                private_fallback.rows.front().values == std::vector<Value>{std::string{"private"}} &&
+                private_fallback.rows.back().values == std::vector<Value>{std::string{"published"}},
+            "rejected statements leave the prior transaction candidate intact");
+    success(writer.commit());
+    require(take(db.query("SELECT id FROM staged_text")).rows.size() == 1 &&
+                take(reader.query("SELECT id FROM staged_text")).rows.empty() &&
+                take(reader.query("SELECT id FROM fallback_text")).rows.size() == 1,
+            "retained readers cannot observe abandoned inserts or later commits");
+}
+
+/// Check OVERLAPS truth, temporal arithmetic and mutation rollback.
+void temporal_overlaps_predicates() {
+    using namespace glifistore;
+    auto db = take(Database::open(":memory:"));
+    take(db.execute("CREATE TABLE periods (id BIGINT PRIMARY KEY, a DATE, b DATE, c DATE, d DATE, "
+                    "s1 DATE, e1 DATE, s2 DATE, e2 DATE)"));
+    constexpr std::string_view add = "INSERT INTO periods VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)";
+    const std::array<Value, 4> endpoints{Value{}, take(Date::from_days(0)), take(Date::from_days(1)),
+                                         take(Date::from_days(2))};
+    const auto normalize = [](std::size_t start, std::size_t end) {
+        if (start == 0 || (end != 0 && end < start)) {
+            std::swap(start, end);
+        }
+        return std::pair{start, end};
+    };
+    auto writer = take(db.begin_transaction());
+    // Enumerate NULL, reversal, equality, adjacency and containment on both sides.
+    for (std::size_t row = 0; row < 256; ++row) {
+        const auto a = row / 64;
+        const auto b = row / 16 % 4;
+        const auto c = row / 4 % 4;
+        const auto d = row % 4;
+        const auto [s1, e1] = normalize(a, b);
+        const auto [s2, e2] = normalize(c, d);
+        const std::array<Value, 9> args{static_cast<std::int64_t>(row),
+                                        endpoints[a],
+                                        endpoints[b],
+                                        endpoints[c],
+                                        endpoints[d],
+                                        endpoints[s1],
+                                        endpoints[e1],
+                                        endpoints[s2],
+                                        endpoints[e2]};
+        take(writer.execute(add, std::span<const Value>(args)));
+    }
+    success(writer.commit());
+    const auto actual = take(db.query("SELECT id, (a, b) OVERLAPS (c, d) FROM periods ORDER BY id"));
+    // Use ordinary scalar predicates as an independent three-valued overlap oracle.
+    const auto expected = take(db.query("SELECT id, ((s1 > s2 AND NOT (s1 >= e2 AND e1 >= e2)) OR "
+                                        "(s2 > s1 AND NOT (s2 >= e1 AND e2 >= e1)) OR "
+                                        "(s1 = s2 AND (e1 <> e2 OR e1 = e2))) FROM periods ORDER BY id"));
+    require(actual.rows.size() == 256 &&
+                std::ranges::equal(actual.rows, expected.rows, {}, &Row::values, &Row::values),
+            "OVERLAPS matches the independent truth rule for every endpoint combination");
+    const std::array<Value, 2> window{endpoints[1], endpoints[3]};
+    const auto direct = take(db.query("SELECT id FROM periods WHERE (a, b) OVERLAPS (?, ?) ORDER BY id",
+                                      std::span<const Value>(window)));
+    const auto generic = take(db.query("SELECT id FROM periods WHERE ((a, b) OVERLAPS (?, ?)) IS TRUE "
+                                       "ORDER BY id",
+                                       std::span<const Value>(window)));
+    require(std::ranges::equal(direct.rows, generic.rows, {}, &Row::values, &Row::values),
+            "bound OVERLAPS agrees with the generic predicate on nullable columns and parameters");
+    const auto fixed_true = take(db.query("SELECT COUNT(*) FROM periods WHERE "
+                                          "(DATE '2000-01-03', DATE '2000-01-01') OVERLAPS "
+                                          "(DATE '2000-01-02', DATE '2000-01-04')"));
+    const auto fixed_false = take(db.query("SELECT COUNT(*) FROM periods WHERE "
+                                           "(DATE '2000-01-01', DATE '2000-01-02') OVERLAPS "
+                                           "(DATE '2000-01-02', DATE '2000-01-04')"));
+    const auto fixed_unknown = take(db.query("SELECT COUNT(*) FROM periods WHERE "
+                                             "(NULL, NULL) OVERLAPS (DATE '2000-01-01', DATE '2000-01-04')"));
+    require(fixed_true.rows.front().values == std::vector<Value>{std::int64_t{256}} &&
+                fixed_false.rows.front().values == std::vector<Value>{std::int64_t{0}} &&
+                fixed_unknown.rows.front().values == std::vector<Value>{std::int64_t{0}},
+            "fixed OVERLAPS cardinality keeps the original TRUE, FALSE and UNKNOWN selection");
+    const auto lengths = take(db.query("SELECT (DATE '2000-02-28', INTERVAL '1' DAY) OVERLAPS "
+                                       "(DATE '2000-02-29', DATE '2000-03-01'), "
+                                       "(TIMESTAMP '2000-02-29 12:00:00', INTERVAL '-12' HOUR) OVERLAPS "
+                                       "(TIMESTAMP '2000-02-29 00:00:00', TIMESTAMP '2000-02-29 00:00:00'), "
+                                       "(TIME '08:00:00+02:00', TIME '13:00:00+02:00') OVERLAPS "
+                                       "(TIME '07:00:00+00:00', TIME '07:00:00+00:00') "
+                                       "FROM periods WHERE id = 0"));
+    require(lengths.rows.size() == 1 && lengths.rows.front().values == std::vector<Value>{false, true, true},
+            "interval ends, leap-day boundaries and zoned clocks use exact coordinates");
+    const auto mixed = db.query("SELECT (DATE '2000-01-01', DATE '2000-01-02') OVERLAPS "
+                                "(TIME '00:00:00', TIME '01:00:00') FROM periods");
+    const auto invalid_length = db.query("SELECT (TIME '00:00:00', INTERVAL '1' MONTH) OVERLAPS "
+                                         "(TIME '00:00:00', TIME '01:00:00') FROM periods");
+    require(!mixed && !invalid_length, "OVERLAPS rejects domains and lengths that cannot share an axis");
+
+    take(db.execute(
+        "CREATE TABLE edits (id BIGINT PRIMARY KEY, from_day DATE, span INTERVAL DAY, flag BIGINT)"));
+    take(db.execute("INSERT INTO edits VALUES (1, DATE '2000-01-01', INTERVAL '1' DAY, 0), "
+                    "(2, DATE '9999-12-31', INTERVAL '1' DAY, 0)"));
+    const auto rejected = db.execute("UPDATE edits SET flag = 1 WHERE (from_day, span) OVERLAPS "
+                                     "(DATE '2000-01-01', DATE '2000-01-01')");
+    const auto retained = take(db.query("SELECT SUM(flag) FROM edits"));
+    require(!rejected && retained.rows.front().values == std::vector<Value>{std::int64_t{0}},
+            "a later duration overflow discards earlier effects of the same UPDATE");
 }
 
 /// Checks Gregorian month clamping, negative epochs, DATE promotion and UTC calendar arithmetic.
@@ -3993,8 +4419,10 @@ int main() {
         parameter_contract();
         rejected_parameter_contract();
         repeated_statement_syntax();
+        locale_sensitive_statement_syntax();
         sql_case_contract();
         sql_character_like_contract();
+        sql_similar_contract();
         select_distinct_quantifier();
         select_relation_scope(scratch);
         select_result_windows();
@@ -4027,10 +4455,14 @@ int main() {
         scalar_comparison_predicates();
         scalar_in_lists();
         scalar_in_work_budget();
+        row_value_predicates();
+        bound_bigint_row_predicates();
         boolean_truth_predicates();
         bound_select_ranges();
         text_predicate_comparison_budget();
         mutation_staging_bounds();
+        insert_retained_text_bounds();
+        temporal_overlaps_predicates();
         temporal_arithmetic_contract();
         decimal_arithmetic_contract();
         typed_scalar_contract(scratch);

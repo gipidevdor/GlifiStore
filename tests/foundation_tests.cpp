@@ -23,10 +23,59 @@
 #include <vector>
 
 namespace {
+using glifistore::core::UnsignedInteger;
+static_assert(UnsignedInteger<std::uint8_t> && UnsignedInteger<std::uint16_t> &&
+              UnsignedInteger<std::uint32_t> && UnsignedInteger<std::uint64_t>);
+static_assert(!UnsignedInteger<bool> && !UnsignedInteger<const bool> && !UnsignedInteger<volatile bool> &&
+              !UnsignedInteger<const volatile bool> && !UnsignedInteger<const unsigned> &&
+              !UnsignedInteger<volatile unsigned> && !UnsignedInteger<int>);
+
+template <UnsignedInteger T> constexpr bool checked_arithmetic_boundaries() {
+    using glifistore::ErrorCode;
+    using glifistore::core::checked_add;
+    using glifistore::core::checked_multiply;
+    constexpr auto maximum = std::numeric_limits<T>::max();
+    const auto sum_overflow = checked_add(maximum, T{1});
+    const auto product_overflow = checked_multiply(T{2}, maximum);
+    return checked_add(T{0}, maximum) == maximum &&
+           checked_add(static_cast<T>(maximum - 1), T{1}) == maximum &&
+           checked_multiply(T{0}, maximum) == T{0} && checked_multiply(maximum, T{1}) == maximum &&
+           !sum_overflow && sum_overflow.error().code == ErrorCode::limit && !product_overflow &&
+           product_overflow.error().code == ErrorCode::limit;
+}
+
+static_assert(checked_arithmetic_boundaries<std::uint8_t>());
+static_assert(checked_arithmetic_boundaries<std::uint16_t>());
+static_assert(checked_arithmetic_boundaries<std::uint32_t>());
+static_assert(checked_arithmetic_boundaries<std::uint64_t>());
+
 /// Raises the test diagnostic when the checked invariant fails.
 void require(bool condition, std::string_view message) {
     if (!condition) {
         throw std::runtime_error(std::string(message));
+    }
+}
+
+/// Compares each byte-sized operand pair against a wider arithmetic oracle.
+void checked_arithmetic_byte_oracle() {
+    using namespace glifistore;
+    constexpr auto maximum = std::numeric_limits<std::uint8_t>::max();
+    for (std::uint32_t left = 0; left <= maximum; ++left) {
+        for (std::uint32_t right = 0; right <= maximum; ++right) {
+            const auto first = static_cast<std::uint8_t>(left);
+            const auto second = static_cast<std::uint8_t>(right);
+            const auto sum = core::checked_add(first, second);
+            const auto product = core::checked_multiply(first, second);
+            require(left + right <= maximum ? sum == left + right
+                                            : !sum && sum.error().code == ErrorCode::limit &&
+                                                  sum.error().message == "unsigned addition overflow",
+                    "checked byte sum matches wider oracle");
+            require(left * right <= maximum
+                        ? product == left * right
+                        : !product && product.error().code == ErrorCode::limit &&
+                              product.error().message == "unsigned multiplication overflow",
+                    "checked byte product matches wider oracle");
+        }
     }
 }
 
@@ -431,6 +480,7 @@ void storage_padding_contract() {
 int main() {
     try {
         using namespace glifistore;
+        checked_arithmetic_byte_oracle();
         fixed_le_contract<std::uint8_t>();
         fixed_le_contract<std::uint16_t>();
         fixed_le_contract<std::uint32_t>();

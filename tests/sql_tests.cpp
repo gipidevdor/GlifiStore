@@ -387,6 +387,74 @@ void test_comparison_predicates() {
     rejects("SELECT a IS DISTINCT FROM FROM samples");
 }
 
+/// Checks row constructors retain source order and use the existing predicate precedence.
+void test_row_predicate_syntax() {
+    using glifistore::sql::Expression;
+    using glifistore::sql::Select;
+    using Kind = Expression::Kind;
+    const auto parsed = parse("SELECT (a + ?, b) < ROW(?, d), ROW(a, b) IS NOT NULL, "
+                              "(a, b) IS DISTINCT FROM (?, ?), (a, b) NOT IN ((1, 2), ROW(3, 4)), "
+                              "(a, b) BETWEEN SYMMETRIC (1, 2) AND ROW(3, 4), (a + b) FROM items "
+                              "WHERE NOT (a, b) OVERLAPS ROW(?, ?) IS FALSE");
+    const auto& query = std::get<Select>(parsed);
+    const auto& comparison = *query.projections[0];
+    require(comparison.kind == Kind::binary && comparison.name == "<" &&
+                comparison.children[0]->kind == Kind::row_value &&
+                comparison.children[0]->children.size() == 2 &&
+                comparison.children[0]->children[0]->name == "+" &&
+                comparison.children[0]->children[0]->children[1]->parameter_index == 0 &&
+                comparison.children[1]->kind == Kind::row_value &&
+                comparison.children[1]->children[0]->parameter_index == 1,
+            "both row spellings own their scalar components and parameter order");
+    require(query.projections[1]->name == "is not" &&
+                query.projections[1]->children[0]->kind == Kind::row_value &&
+                query.projections[2]->name == "is distinct from" &&
+                query.projections[2]->children[1]->children[1]->parameter_index == 3 &&
+                query.projections[3]->kind == Kind::in_list && query.projections[3]->name == "not in" &&
+                query.projections[3]->children[2]->kind == Kind::row_value &&
+                query.projections[4]->kind == Kind::between &&
+                query.projections[4]->children[2]->kind == Kind::row_value &&
+                query.projections[5]->kind == Kind::binary && query.projections[5]->name == "+",
+            "row filters retain scalar predicate nodes and scalar parentheses keep their original shape");
+    const auto& test = *query.where->children[0];
+    const auto& period = *test.children[0];
+    require(query.where->name == "not" && test.kind == Kind::truth_test && period.kind == Kind::overlaps &&
+                period.children.size() == 2 && period.children[0]->children.size() == 2 &&
+                period.children[1]->children[1]->parameter_index == 5,
+            "OVERLAPS binds below scalar components and inside truth testing and NOT");
+
+    const auto contextual = parse("SELECT DISTINCT overlaps, \"OVERLAPS\" FROM overlaps");
+    const auto& columns = std::get<Select>(contextual);
+    require(columns.distinct && columns.table == "overlaps" && columns.projections[0]->name == "overlaps" &&
+                columns.projections[1]->name == "OVERLAPS",
+            "OVERLAPS stays contextual in table and column positions");
+    const auto simple_case = parse("SELECT CASE overlaps WHEN 1 THEN TRUE END FROM items");
+    const auto& choice = *std::get<Select>(simple_case).projections[0];
+    require(choice.kind == Kind::simple_case && choice.children[0]->name == "overlaps",
+            "OVERLAPS remains a contextual column inside simple CASE");
+    rejects("SELECT (a, b, c) OVERLAPS (a, b) FROM items");
+    rejects("SELECT (a, b) OVERLAPS (a) FROM items");
+    rejects("SELECT (a, b) OVERLAPS (a, b) = FALSE FROM items");
+    rejects("SELECT (a, b,) = ROW(a, b) FROM items");
+    rejects("SELECT ROW(a) IS NULL FROM items");
+    rejects("SELECT (a, b) IN (1, 2) FROM items");
+
+    constexpr auto generated =
+        std::to_array<std::string_view>({"select", "(", "identifier", ",", "identifier", ")", "overlaps",
+                                         "row", "(", "?", ",", "?", ")", "from", "identifier"});
+    require(glifistore::sql::generated::recognize(generated),
+            "generated grammar admits both row constructor spellings in OVERLAPS");
+
+    std::string wide = "SELECT (0";
+    for (std::size_t column = 1; column < 8189; ++column) {
+        wide += ",0";
+    }
+    const auto admitted = parse(wide + ") IS NULL FROM items");
+    require(std::get<Select>(admitted).projections[0]->children[0]->children.size() == 8189,
+            "row constructors share the existing statement node budget");
+    rejects(wide + ",0) IS NULL FROM items", glifistore::ErrorCode::limit);
+}
+
 /// Checks IN binds inside prefix NOT and outside its list element expressions.
 void test_in_lists() {
     using glifistore::sql::Expression;
@@ -1305,6 +1373,7 @@ int main() {
         test_time_interval_and_round();
         test_expressions();
         test_comparison_predicates();
+        test_row_predicate_syntax();
         test_in_lists();
         test_truth_predicates();
         test_case_expression();
