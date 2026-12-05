@@ -308,7 +308,7 @@ class Scratch {
         const auto stamp = std::to_string(Clock::now().time_since_epoch().count());
         for (std::size_t attempt = 0; attempt < 64; ++attempt) {
             auto owner = std::make_unique<Scratch>(
-                Token{}, parent / ("glifistore-sqlite-" + stamp + "-" + std::to_string(attempt)));
+                Token{}, parent / ("glifistore-reference-" + stamp + "-" + std::to_string(attempt)));
             if (std::filesystem::create_directory(owner->directory_, error)) {
                 owner->owns_ = true;
                 return owner;
@@ -345,8 +345,7 @@ class Scratch {
 struct SqliteCloser {
     /// Closes a native database handle on exceptional cleanup paths.
     void operator()(sqlite3* database) const noexcept {
-        // A failure path may still have an open transaction. SQLite owns rollback on close;
-        // close_v2 is the non-throwing cleanup fallback after local statements are destroyed.
+        // Closing rolls back any open transaction after local statements are destroyed.
         static_cast<void>(sqlite3_close_v2(database));
     }
 };
@@ -376,8 +375,8 @@ Error sqlite_error(sqlite3* database, std::string_view operation) {
         name.c_str(), &raw, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_NOMUTEX, nullptr);
     SqliteOwner owner(raw);
     if (status != SQLITE_OK || !owner) {
-        return std::unexpected(owner ? sqlite_error(owner.get(), "SQLite open")
-                                     : Error{ErrorCode::execution, "SQLite open returned no handle"});
+        return std::unexpected(owner ? sqlite_error(owner.get(), "Reference open")
+                                     : Error{ErrorCode::execution, "Reference open returned no handle"});
     }
     return owner;
 }
@@ -385,7 +384,7 @@ Error sqlite_error(sqlite3* database, std::string_view operation) {
 /// Checks close and releases the handle only after the native call consumes it.
 [[nodiscard]] Result<void> close_sqlite(SqliteOwner& owner) {
     if (sqlite3_close(owner.get()) != SQLITE_OK) {
-        return std::unexpected(sqlite_error(owner.get(), "SQLite close"));
+        return std::unexpected(sqlite_error(owner.get(), "Reference close"));
     }
     owner.release(); // The checked close consumed the native handle.
     return {};
@@ -394,13 +393,13 @@ Error sqlite_error(sqlite3* database, std::string_view operation) {
 /// Admits the statement length and prepares an owning native handle.
 [[nodiscard]] Result<StatementOwner> prepare(sqlite3* database, std::string_view sql) {
     if (!std::in_range<int>(sql.size())) {
-        return std::unexpected(Error{ErrorCode::limit, "SQLite statement exceeds API length range"});
+        return std::unexpected(Error{ErrorCode::limit, "Reference statement exceeds API length range"});
     }
     sqlite3_stmt* raw = nullptr;
     const int status = sqlite3_prepare_v2(database, sql.data(), static_cast<int>(sql.size()), &raw, nullptr);
     StatementOwner statement(raw);
     if (status != SQLITE_OK || !statement) {
-        return std::unexpected(sqlite_error(database, "SQLite prepare"));
+        return std::unexpected(sqlite_error(database, "Reference prepare"));
     }
     return statement;
 }
@@ -409,7 +408,7 @@ Error sqlite_error(sqlite3* database, std::string_view operation) {
 [[nodiscard]] Result<void> finish(sqlite3* database, StatementOwner& statement) {
     const int status = sqlite3_finalize(statement.release());
     if (status != SQLITE_OK) {
-        return std::unexpected(sqlite_error(database, "SQLite finalize"));
+        return std::unexpected(sqlite_error(database, "Reference finalize"));
     }
     return {};
 }
@@ -421,7 +420,7 @@ Error sqlite_error(sqlite3* database, std::string_view operation) {
         return std::unexpected(statement.error());
     }
     if (sqlite3_step(statement->get()) != SQLITE_DONE) {
-        return std::unexpected(sqlite_error(database, "SQLite execute"));
+        return std::unexpected(sqlite_error(database, "Reference execute"));
     }
     return finish(database, *statement);
 }
@@ -433,7 +432,7 @@ Error sqlite_error(sqlite3* database, std::string_view operation) {
         return std::unexpected(statement.error());
     }
     if (sqlite3_step(statement->get()) != SQLITE_ROW || sqlite3_column_count(statement->get()) != 1) {
-        return std::unexpected(sqlite_error(database, "SQLite PRAGMA returned no scalar"));
+        return std::unexpected(sqlite_error(database, "Reference PRAGMA returned no scalar"));
     }
     Value value;
     if (sqlite3_column_type(statement->get(), 0) == SQLITE_INTEGER) {
@@ -442,14 +441,14 @@ Error sqlite_error(sqlite3* database, std::string_view operation) {
         const auto* text = sqlite3_column_text(statement->get(), 0);
         const int bytes = sqlite3_column_bytes(statement->get(), 0);
         if (!text || bytes < 0) {
-            return std::unexpected(sqlite_error(database, "SQLite PRAGMA text conversion"));
+            return std::unexpected(sqlite_error(database, "Reference PRAGMA text conversion"));
         }
         value = std::string(reinterpret_cast<const char*>(text), static_cast<std::size_t>(bytes));
     } else {
-        return std::unexpected(Error{ErrorCode::execution, "SQLite PRAGMA returned an unexpected type"});
+        return std::unexpected(Error{ErrorCode::execution, "Reference PRAGMA returned an unexpected type"});
     }
     if (sqlite3_step(statement->get()) != SQLITE_DONE) {
-        return std::unexpected(sqlite_error(database, "SQLite PRAGMA returned extra rows"));
+        return std::unexpected(sqlite_error(database, "Reference PRAGMA returned extra rows"));
     }
     if (auto finalized = finish(database, *statement); !finalized) {
         return std::unexpected(finalized.error());
@@ -462,8 +461,9 @@ Error sqlite_error(sqlite3* database, std::string_view operation) {
     if (mode == Mode::file) {
         const auto journal = pragma(database, "PRAGMA journal_mode=WAL");
         if (!journal || *journal != Value(std::string{"wal"})) {
-            return std::unexpected(journal ? Error{ErrorCode::unsupported, "SQLite did not accept WAL mode"}
-                                           : journal.error());
+            return std::unexpected(journal
+                                       ? Error{ErrorCode::unsupported, "Reference did not accept WAL mode"}
+                                       : journal.error());
         }
         constexpr std::array settings{"PRAGMA synchronous=FULL", "PRAGMA fullfsync=ON",
                                       "PRAGMA checkpoint_fullfsync=ON"};
@@ -474,15 +474,15 @@ Error sqlite_error(sqlite3* database, std::string_view operation) {
         }
         const auto automatic = pragma(database, "PRAGMA wal_autocheckpoint=0");
         if (!automatic || *automatic != Value(std::int64_t{0})) {
-            return std::unexpected(automatic
-                                       ? Error{ErrorCode::unsupported, "SQLite automatic checkpoint setting"}
-                                       : automatic.error());
+            return std::unexpected(
+                automatic ? Error{ErrorCode::unsupported, "Reference automatic checkpoint setting"}
+                          : automatic.error());
         }
     }
     Settings settings;
     const auto journal = pragma(database, "PRAGMA journal_mode");
     if (!journal || !std::holds_alternative<std::string>(*journal)) {
-        return std::unexpected(journal ? Error{ErrorCode::execution, "SQLite journal mode is not text"}
+        return std::unexpected(journal ? Error{ErrorCode::execution, "Reference journal mode is not text"}
                                        : journal.error());
     }
     settings.journal_mode = std::get<std::string>(*journal);
@@ -491,7 +491,7 @@ Error sqlite_error(sqlite3* database, std::string_view operation) {
     for (const auto* name : names) {
         const auto value = pragma(database, std::string{"PRAGMA "} + name);
         if (!value || !std::holds_alternative<std::int64_t>(*value)) {
-            return std::unexpected(value ? Error{ErrorCode::execution, "SQLite numeric PRAGMA unavailable"}
+            return std::unexpected(value ? Error{ErrorCode::execution, "Reference numeric PRAGMA unavailable"}
                                          : value.error());
         }
         settings.pragmas.emplace_back(name, std::get<std::int64_t>(*value));
@@ -499,7 +499,8 @@ Error sqlite_error(sqlite3* database, std::string_view operation) {
     if (mode == Mode::file && (settings.journal_mode != "wal" || settings.pragmas[0].second != 2 ||
                                settings.pragmas[1].second != 1 || settings.pragmas[2].second != 1 ||
                                settings.pragmas[3].second != 0)) {
-        return std::unexpected(Error{ErrorCode::unsupported, "SQLite durability settings were not retained"});
+        return std::unexpected(
+            Error{ErrorCode::unsupported, "Reference durability settings were not retained"});
     }
     return settings;
 }
@@ -510,10 +511,10 @@ Error sqlite_error(sqlite3* database, std::string_view operation) {
     int checkpointed_frames = -1;
     if (sqlite3_wal_checkpoint_v2(database, "main", SQLITE_CHECKPOINT_TRUNCATE, &log_frames,
                                   &checkpointed_frames) != SQLITE_OK) {
-        return std::unexpected(sqlite_error(database, "SQLite checkpoint(TRUNCATE)"));
+        return std::unexpected(sqlite_error(database, "Reference checkpoint(TRUNCATE)"));
     }
     if (log_frames != 0 || checkpointed_frames != 0) {
-        return std::unexpected(Error{ErrorCode::execution, "SQLite WAL was not completely retired"});
+        return std::unexpected(Error{ErrorCode::execution, "Reference WAL was not completely retired"});
     }
     return {};
 }
@@ -525,21 +526,21 @@ Error sqlite_error(sqlite3* database, std::string_view operation) {
         return std::unexpected(statement.error());
     }
     if (sqlite3_step(statement->get()) != SQLITE_ROW || sqlite3_column_count(statement->get()) != 3) {
-        return std::unexpected(sqlite_error(database, "SQLite aggregate row"));
+        return std::unexpected(sqlite_error(database, "Reference aggregate row"));
     }
     QueryResult result;
     glifistore::Row row;
     for (int column = 0; column < 3; ++column) {
         const auto* name = sqlite3_column_name(statement->get(), column);
         if (!name || sqlite3_column_type(statement->get(), column) != SQLITE_INTEGER) {
-            return std::unexpected(Error{ErrorCode::corruption, "SQLite aggregate column type or name"});
+            return std::unexpected(Error{ErrorCode::corruption, "Reference aggregate column type or name"});
         }
         result.columns.emplace_back(name);
         row.values.emplace_back(static_cast<std::int64_t>(sqlite3_column_int64(statement->get(), column)));
     }
     result.rows.push_back(std::move(row));
     if (sqlite3_step(statement->get()) != SQLITE_DONE) {
-        return std::unexpected(sqlite_error(database, "SQLite aggregate completion"));
+        return std::unexpected(sqlite_error(database, "Reference aggregate completion"));
     }
     if (auto finalized = finish(database, *statement); !finalized) {
         return std::unexpected(finalized.error());
@@ -561,15 +562,15 @@ Error sqlite_error(sqlite3* database, std::string_view operation) {
             sqlite3_column_type(handle, 1) != SQLITE_INTEGER ||
             !verification.accept(static_cast<std::int64_t>(sqlite3_column_int64(handle, 0)),
                                  static_cast<std::int64_t>(sqlite3_column_int64(handle, 1)))) {
-            return std::unexpected(Error{ErrorCode::corruption, "SQLite point result row mismatch"});
+            return std::unexpected(Error{ErrorCode::corruption, "Reference point result row mismatch"});
         }
         status = sqlite3_step(handle);
     }
     if (status != SQLITE_DONE) {
-        return std::unexpected(sqlite_error(database, "SQLite point result completion"));
+        return std::unexpected(sqlite_error(database, "Reference point result completion"));
     }
     if (!verification.complete()) {
-        return std::unexpected(Error{ErrorCode::corruption, "SQLite point result missing rows"});
+        return std::unexpected(Error{ErrorCode::corruption, "Reference point result missing rows"});
     }
     return finish(database, *statement);
 }
@@ -584,9 +585,9 @@ Error sqlite_error(sqlite3* database, std::string_view operation) {
     }
     for (std::size_t index = 0; index < parameters.size(); ++index) {
         const auto value = std::get<std::int64_t>(parameters[index]);
-        // A mutation has at most 256 parameters, so the SQLite index conversion is exact.
+        // A mutation has at most 256 parameters, so the reference API index conversion is exact.
         if (sqlite3_bind_int64(statement->get(), static_cast<int>(index + 1), value) != SQLITE_OK) {
-            return std::unexpected(sqlite_error(database, "SQLite bind integer"));
+            return std::unexpected(sqlite_error(database, "Reference bind integer"));
         }
     }
     if (sqlite3_step(statement->get()) != SQLITE_DONE ||
@@ -602,7 +603,8 @@ Error sqlite_error(sqlite3* database, std::string_view operation) {
         return begun;
     }
     for (const auto& batch : inputs) {
-        if (auto inserted = mutate_sqlite(database, batch.sql, batch.parameters, batch.rows, "SQLite insert");
+        if (auto inserted =
+                mutate_sqlite(database, batch.sql, batch.parameters, batch.rows, "Reference insert");
             !inserted) {
             return inserted;
         }
@@ -699,7 +701,7 @@ const std::array<Value, 2> kPointParameters{Value{kPointValue}, Value{kPointKey}
     if (auto begun = execute(database, "BEGIN"); !begun) {
         return std::unexpected(begun.error());
     }
-    const auto updated = mutate_sqlite(database, kPointUpdate, kPointParameters, 1, "SQLite point update");
+    const auto updated = mutate_sqlite(database, kPointUpdate, kPointParameters, 1, "Reference point update");
     point.prepare_ns = elapsed(start);
     if (!updated) {
         return std::unexpected(updated.error());
@@ -971,7 +973,8 @@ std::string decoded_flags(std::string_view hex) {
             break;
         }
         if (index == 1023) {
-            return std::unexpected(Error{ErrorCode::limit, "SQLite compile-option inventory exceeds bound"});
+            return std::unexpected(
+                Error{ErrorCode::limit, "Reference compile-option inventory exceeds bound"});
         }
         std::cout << (first ? "" : ",") << json_string(option);
         first = false;
@@ -1123,7 +1126,7 @@ void print_summary(std::span<const Sample> glifistore, std::span<const Sample> s
             const auto path =
                 options.mode == Mode::memory
                     ? std::filesystem::path(":memory:")
-                    : scratch->directory() / (std::to_string(index) + (sqlite ? ".sqlite" : ".gsdb"));
+                    : scratch->directory() / (std::to_string(index) + (sqlite ? ".reference.db" : ".gsdb"));
             auto sample = sqlite ? run_sqlite(path, options, inputs, oracle)
                                  : run_glifistore(path, options, inputs, oracle);
             if (!sample) {
@@ -1137,7 +1140,8 @@ void print_summary(std::span<const Sample> glifistore, std::span<const Sample> s
             pair[sqlite ? 1 : 0] = std::move(*sample);
         }
         if (!pair[1].sqlite_settings) {
-            return std::unexpected(Error{ErrorCode::corruption, "SQLite sample has no effective settings"});
+            return std::unexpected(
+                Error{ErrorCode::corruption, "Reference sample has no effective settings"});
         }
         if (!recorded_settings) {
             recorded_settings = pair[1].sqlite_settings;
@@ -1145,7 +1149,8 @@ void print_summary(std::span<const Sample> glifistore, std::span<const Sample> s
                 return printed;
             }
         } else if (*recorded_settings != *pair[1].sqlite_settings) {
-            return std::unexpected(Error{ErrorCode::corruption, "SQLite settings changed between samples"});
+            return std::unexpected(
+                Error{ErrorCode::corruption, "Reference settings changed between samples"});
         }
         print_sample("glifistore", index, pair[0]);
         print_sample("sqlite", index, pair[1]);
@@ -1200,18 +1205,18 @@ int main(int argc, char** argv) {
             return 2;
         }
         if (options->help) {
-            std::cout << "usage: glifistore_sqlite_comparison [--rows 1_TO_100000] [--samples ODD_1_TO_9] "
+            std::cout << "comparison options: [--rows 1_TO_100000] [--samples ODD_1_TO_9] "
                          "[--mode memory|file] [--directory EXISTING_PARENT] [--workload point-update]\n";
             return std::cout ? 0 : 1;
         }
         const auto result = run(*options);
         if (!result) {
-            std::cerr << "SQLite comparison failed: " << result.error().message << '\n';
+            std::cerr << "Reference comparison failed: " << result.error().message << '\n';
             return 1;
         }
         return 0;
     } catch (const std::exception& error) {
-        std::cerr << "SQLite comparison exceptional failure: " << error.what() << '\n';
+        std::cerr << "Reference comparison exceptional failure: " << error.what() << '\n';
         return 1;
     }
 }

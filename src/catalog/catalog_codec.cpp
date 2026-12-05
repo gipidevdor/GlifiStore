@@ -407,19 +407,19 @@ class Reader {
         return valid;
     }
 
-    /// Stages BIGINT pairs and advances the cursor only after every key increases.
+    /// Constructs BIGINT pairs in reserved slots and advances only after every key increases.
     [[nodiscard]] std::optional<std::int64_t>
-    ordered_bigint_pairs(std::span<Value> cells, std::size_t primary,
+    ordered_bigint_pairs(std::vector<Value>& cells, std::size_t count, std::size_t primary,
                          std::optional<std::int64_t> last) noexcept {
-        assert(!cells.empty() && cells.size() % 2 == 0 && primary < 2);
-        if (cells.size() > remaining() / kCatalogBigintCellBytes) {
+        assert(cells.empty() && count != 0 && count % 2 == 0 && count <= cells.capacity() && primary < 2);
+        if (count > remaining() / kCatalogBigintCellBytes) {
             return std::nullopt;
         }
-        const auto bytes = cells.size() * kCatalogBigintCellBytes;
+        const auto bytes = count * kCatalogBigintCellBytes;
         auto encoded = input_.subspan(cursor_, bytes);
         constexpr auto kTag = static_cast<std::byte>(CellTag::bigint);
         constexpr auto kPairBytes = 2 * kCatalogBigintCellBytes;
-        for (std::size_t cell = 0; cell < cells.size(); cell += 2) {
+        for (std::size_t cell = 0; cell < count; cell += 2) {
             const auto pair = encoded.first<kPairBytes>();
             if (pair[0] != kTag || pair[kCatalogBigintCellBytes] != kTag) {
                 return std::nullopt;
@@ -432,8 +432,8 @@ class Reader {
             if (last && *last >= key) {
                 return std::nullopt;
             }
-            cells[cell] = first;
-            cells[cell + 1] = second;
+            cells.emplace_back(std::in_place_type<std::int64_t>, first);
+            cells.emplace_back(std::in_place_type<std::int64_t>, second);
             last = key;
             encoded = encoded.subspan(kPairBytes);
         }
@@ -617,16 +617,17 @@ class PrimaryKeys {
     }
 
     /// Advances the key witness only after an entire pair span decodes in order.
-    [[nodiscard]] bool decode_ordered_bigint_pairs(Reader& reader, std::span<Value> cells) noexcept {
+    [[nodiscard]] bool decode_ordered_bigint_pairs(Reader& reader, std::vector<Value>& cells,
+                                                   std::size_t count) noexcept {
         if (!ordered_bigint_column_) {
             return false;
         }
-        const auto last = reader.ordered_bigint_pairs(cells, *ordered_bigint_column_, last_integer_);
+        const auto last = reader.ordered_bigint_pairs(cells, count, *ordered_bigint_column_, last_integer_);
         if (!last) {
             return false;
         }
         last_integer_ = last;
-        prefix_size_ += cells.size() / 2;
+        prefix_size_ += count / 2;
         return true;
     }
 
@@ -756,13 +757,20 @@ void decode_table_rows(Reader& reader, Table& table, std::optional<std::size_t> 
     const bool direct_bigint = block_decode && has_only_nonnullable_bigint_columns(table.columns);
     const bool ordered_pairs = direct_bigint && !table.base && width == 2;
     for (auto remaining = static_cast<std::size_t>(delta_rows); remaining != 0;) {
+        if (ordered_pairs && keys.ordered_bigint()) {
+            const auto admitted = table.delta.try_append_decoded_pairs(
+                remaining, [&keys, &reader](std::vector<Value>& candidate, std::size_t count) noexcept {
+                    return keys.decode_ordered_bigint_pairs(reader, candidate, count);
+                });
+            if (admitted != 0) {
+                remaining -= admitted;
+                continue;
+            }
+        }
+        // A failed probe retains the cursor and key prefix at the beginning of the block.
         auto cells = block_decode ? table.delta.append_empty_block(remaining, width)
                                   : table.delta.append_empty_row(width);
         remaining -= cells.size() / width;
-        // A failed probe keeps the cursor and key prefix at the beginning of the block.
-        if (ordered_pairs && keys.decode_ordered_bigint_pairs(reader, cells)) {
-            continue;
-        }
         while (!cells.empty()) {
             for (std::size_t column = 0; column < width; ++column) {
                 if (direct_bigint) {

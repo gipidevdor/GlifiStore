@@ -6,37 +6,42 @@
   [private row mutations](borrowed-select-input.md),
   [catalog extent reuse](catalog-size-reuse.md)
 
-This refinement applies to a synchronous `INSERT ... VALUES` on an already
-validated private working catalog. Its exclusive owning transaction retains its
-published snapshot, candidate, exact v2 encoded extent and write set. Existing
-rows and schema remain stable during preparation. Candidate ownership and
-unchanged schema establish the validity of those rows, so validation can focus
-on the append. The fallback is the complete candidate path.
+This refinement applies to a synchronous `INSERT ... VALUES` on a validated
+catalog with a known canonical encoded extent. The transaction borrows either
+its pinned published snapshot or its exclusive working candidate. The owner
+provides the extent, checked table geometry and any primary-key order witness.
+At the first write, require an empty key sequence or a checked order witness
+for a keyed append. After admission, create a private candidate that shares the
+snapshot's unchanged rows. The complete candidate path handles other shapes.
 
 Status [I] for the packed integer preparation refinement. A fully positional
-parameter batch on a native BIGINT table can prove every bound value directly.
+parameter batch on a BIGINT table can prove every bound value directly.
 The checked table geometry bounds the number of cells by the engine's cell
 limit and the one-step parameter evaluation budget. Every supplied argument
 must correspond to exactly one parsed parameter in schema and statement
-order. Every argument must already hold a signed BIGINT. A failed proof
-leaves the ordinary append and its diagnostics responsible for the statement.
+order. Every argument must already hold a signed BIGINT. For a keyed batch,
+check strict extension of the admitted prefix while visiting key arguments.
+An inversion may require the ordinary duplicate check, so discard the
+speculative batch and run the complete candidate path for its diagnostics.
 
 The append preparation mode admits tables without a primary key. It also admits
 a delta-only `BIGINT` primary key when the existing sequence is strictly
 increasing and the staged keys extend that sequence. The first preparation
-checks existing key order, and later appends may use an order witness tied to
-the same table in the same exclusive candidate. Any other successful mutation
-replaces the candidate and retires that witness. No witness is persisted or
-published. A failed statement preserves any prior witness.
+can borrow checked key order from the pinned table. Within an existing
+candidate the ordinary preparation may also verify a prefix by traversal.
+The transient append witness belongs to the exact candidate table. It is
+cleared when a different successful mutation replaces the candidate; the
+shared lookup has its own owner and invalidation rules. A failed statement
+preserves any prior witness.
 
 | Transition | Guard, action and outcome |
 | --- | --- |
-| working → ordinary preparation | No validated exclusive candidate, target absent, unsupported key shape or prefix order, or an append outside admitted row, cell or byte bounds. Use the complete candidate path for the existing result and error precedence. Neither catalog has changed. |
+| visible → ordinary preparation | No checked extent, target absent, unsupported key shape or prefix order, or append outside admitted row, cell or byte bounds. Use the complete candidate path for its result and error precedence. Neither catalog has changed. |
 | working → detached append | Use the ordinary parameter checks, `VALUES` binding, evaluation, work budget and column coercion. Store the results in temporary owning rows. Check strict key extension when applicable. A non-admitted key order selects ordinary preparation. |
 | detached append → admitted | Verify the existing table's row and cell bounds and preserve the existing extra-parameter check after value coercion and primary-key checks. Verify aggregate geometry and count only new canonical encoded value bytes from the known extent using the current codec. The delta-count field has fixed width and the schema is unchanged. |
-| working → detached integer batch | Native BIGINT format, all positional columns, exact statement geometry, sequential parameter nodes and exact BIGINT arguments prove the ordinary binding and coercion outcomes. Own the checked values in one flat batch. Any other input follows the existing route. |
+| visible → detached integer batch | A native unkeyed delta or a keyed schema consisting of BIGINT columns admits the proof. Positional columns, exact statement geometry, sequential parameter nodes and BIGINT arguments prove the ordinary binding and coercion outcomes. Own the checked values in one flat batch. An unqualified value shape uses the ordinary append. An inversion uses complete preparation. |
 | detached integer batch → admitted | Check the same global cell and snapshot bounds. Each admitted signed cell adds the existing fixed tag and payload width. Check the calculation before installing the batch. |
-| admitted → extended working | Prepare the write-set entry and allocate any directory, tail copy and new [delta blocks](delta-row-ownership.md). Extend the candidate with the staged rows, update the encoded extent and install the applicable key-order witness. Clear any earlier fixed-point plan and transient persisted-coordinate metadata for the modified layout. Return the appended row count. |
+| admitted → extended working | Create the private catalog for a first write, prepare the write-set entry and allocate any directory, tail copy and new [delta blocks](delta-row-ownership.md). Extend the candidate with the staged rows, update the encoded extent and install the applicable key-order witness. Clear any earlier fixed-point plan and transient persisted-coordinate metadata for the modified layout. Return the appended row count. |
 | working/detached append/admitted → rejected | Recoverable errors follow the ordinary outcome. If allocation throws during append, remove the write-set entry newly inserted by this statement. The temporary rows are discarded and the previously accepted candidate rows, extent and writes remain observable. |
 
 Older snapshots cannot observe candidate edits. Borrowed schema and key views
@@ -45,8 +50,18 @@ admission retains existing limits. Both modes use the same v2 encoding and
 commit authority. The append count refinement follows from adding the canonical
 sizes of the appended values and preserving every earlier encoded field width.
 
+For `T` tables, `R` existing rows, `N` added rows and width `C`, a witnessed
+append prepares `O(N C + T)` work and uses `O(N C)` staging cells plus `O(T)`
+table metadata for a first write. Directory and tail detachment follow the
+row ownership model. A failed batch proof adds at most one pass over the
+proposed cells before ordinary preparation. A first statement with no checked
+key witness leaves prefix traversal to the ordinary path. Preparation issues
+no I/O. Commit and concurrent merge retain their existing bounds.
+
 The integer batch is separate from row ownership. Data is copied in admitted
-contiguous slices once directory and tail allocation succeeds. The row width
+contiguous slices into the existing row format once directory and tail
+allocation succeeds. Deletion gaps remain in the row directory, and the
+append starts at its physical tail. The row width
 divides each slice exactly, and the final row count advances only after the
 last copy. A retained reader still owns its original blocks. The catalog
 encoder still sees the same type tags, values, row order and fixed count.

@@ -1318,6 +1318,45 @@ void working_extent_publication() {
             "failed mixed INSERTs retain the previous accepted base and delta rows");
 }
 
+/// Checks flat keyed appends across a shared tail, a deletion gap and a failed batch.
+void packed_keyed_appends() {
+    using namespace glifistore;
+    auto database = take(Database::open(":memory:"));
+    take(database.execute("CREATE TABLE a (id BIGINT PRIMARY KEY, payload BIGINT)"));
+    std::string sql = "INSERT INTO a VALUES ";
+    std::vector<Value> values;
+    for (std::int64_t key = 0; key < 63; ++key) {
+        sql += key == 0 ? "(?, ?)" : ", (?, ?)";
+        values.emplace_back(key);
+        values.emplace_back(-key);
+    }
+    require(take(database.execute(sql, std::span<const Value>(values))).affected_rows == 63,
+            "first keyed append installs the flat positional batch");
+    auto reader = take(database.begin_transaction());
+    auto writer = take(database.begin_transaction());
+    require(take(writer.execute("DELETE FROM a WHERE id = ?", 10)).affected_rows == 1,
+            "private delete prepares a physical gap ahead of the tail");
+    constexpr std::string_view append = "INSERT INTO a VALUES (?, ?), (?, ?)";
+    require(take(writer.execute(append, 63, -63, 64, -64)).affected_rows == 2,
+            "flat batch extends the physical tail across a shared block boundary");
+    const auto duplicate = writer.execute(append, 65, -65, 11, -11);
+    require(!duplicate && duplicate.error().code == ErrorCode::constraint,
+            "fallback reports a duplicate after a valid prefix without appending it");
+    require(take(writer.execute(append, 66, -66, 65, -65)).affected_rows == 2,
+            "fallback accepts unique keys in inverted order");
+    require(writer.commit().has_value(), "validated appends and deletion publish together");
+    const auto old_count = take(reader.query("SELECT COUNT(*) FROM a"));
+    require(old_count.rows.front().values == std::vector<Value>{std::int64_t{63}},
+            "pinned reader retains the original directory");
+    const auto current = take(database.query("SELECT id, payload FROM a ORDER BY id"));
+    require(current.rows.size() == 66, "exact successor row count");
+    for (std::size_t row = 0; row < current.rows.size(); ++row) {
+        const auto key = static_cast<std::int64_t>(row + (row >= 10 ? 1 : 0));
+        require(current.rows[row].values == std::vector<Value>{key, -key},
+                "every survivor and appended key retains its value and logical order");
+    }
+}
+
 /// Checks that direct extent and ordinary fallback reject without installing witnesses.
 void direct_indexed_catalog_extent() {
     using namespace glifistore;
@@ -2194,6 +2233,7 @@ int main() {
         select_worker_admission();
         narrow_updates();
         working_extent_publication();
+        packed_keyed_appends();
         direct_indexed_catalog_extent();
         fixed_point_catalog_coordinates();
         borrowed_text_catalog_keys();

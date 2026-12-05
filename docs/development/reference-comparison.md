@@ -128,13 +128,18 @@ sample counts support descriptive observations, not confidence intervals, p95,
 steady-state throughput, all workloads, arbitrary database sizes or release gates.
 Its capacity targets remain planned until their separate acceptance evidence exists.
 
-The current native campaign covers 1,000 to 100,000 rows in the stock
-comparison. It includes fixed-width and expanding TEXT updates, batched
+The latest focused comparison measures warm BIGINT and TEXT ranges against
+fresh and reused reference statements. Its separate controls measure private
+append work, rollback, peak RSS and the catalog decoding phase of reopen.
+[Append, range and reopen evidence](../../engineering/evidence/native-append-ranges-reopen-local-2026-12-05/README.md)
+
+The December 5 native run covered 1,000 to 100,000 rows in the stock
+comparison. It included fixed-width and expanding TEXT updates, batched
 updates, keyed DELETE, transactional CREATE and rollback, warm reopen,
 isolated process RSS and a bounded 512-row paged control. The warm read
-probe includes grouping, DISTINCT, text predicates, conditional windows,
+probe included grouping, DISTINCT, text predicates, conditional windows,
 reference statement reuse and a separate automatic-participation control.
-[Current native comparison](../../engineering/evidence/native-reference-comparison-local-2026-12-05/README.md)
+[Archived comparison](https://github.com/gipidevdor/GlifiStore/blob/75921210afc332481c7781d1dc782163900d274a/engineering/evidence/native-reference-comparison-local-2026-12-05/README.md)
 
 The focused keyed DELETE campaign measures the previous and current native
 implementations against the same reference on ordered and indirect keys.

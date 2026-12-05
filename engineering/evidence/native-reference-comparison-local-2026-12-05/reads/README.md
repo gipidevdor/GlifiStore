@@ -52,16 +52,16 @@ Both reference API forms use the same configured connection.
 
 ## Evidence
 
-- `paired.jsonl` contains both process observations per pair, including
+- [`paired.jsonl`](https://github.com/gipidevdor/GlifiStore/blob/75921210afc332481c7781d1dc782163900d274a/engineering/evidence/native-reference-comparison-local-2026-12-05/reads/paired.jsonl) contains both process observations per pair, including
   identity, row population, run order, iteration counts, elapsed nanoseconds and
   exact result digests.
-- `summary.csv` contains the minimum, median and maximum per-operation
+- [`summary.csv`](https://github.com/gipidevdor/GlifiStore/blob/75921210afc332481c7781d1dc782163900d274a/engineering/evidence/native-reference-comparison-local-2026-12-05/reads/summary.csv) contains the minimum, median and maximum per-operation
   durations over process observations. The paired ratio divides each variant's
   duration by the matched serial GlifiStore duration in its pair before taking
   the median.
-- `peak.csv` contains process peak RSS in bytes, including setup and all cases.
+- [`peak.csv`](https://github.com/gipidevdor/GlifiStore/blob/75921210afc332481c7781d1dc782163900d274a/engineering/evidence/native-reference-comparison-local-2026-12-05/reads/peak.csv) contains process peak RSS in bytes, including setup and all cases.
   The reference process peak covers both reference API variants together.
-- `plans.jsonl` contains the reference's plan details for each workload with
+- [`plans.jsonl`](https://github.com/gipidevdor/GlifiStore/blob/75921210afc332481c7781d1dc782163900d274a/engineering/evidence/native-reference-comparison-local-2026-12-05/reads/plans.jsonl) contains the reference's plan details for each workload with
   the first representative binding. The plans are gathered separately after
   timing. A representative plan can establish path differences for these
   bindings and shapes.

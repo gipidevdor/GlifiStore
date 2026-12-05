@@ -371,21 +371,24 @@ constexpr std::size_t kMaximumPointEdits = 16;
     return {};
 }
 
-/// Checks the appended bytes against the catalog cap before installing the batch.
-[[nodiscard]] Result<std::optional<QueryResult>> append_to_working(detail::TransactionState& transaction,
-                                                                   const sql::Insert& insert,
-                                                                   std::span<const Value> parameters) {
-    if (!transaction.working || !transaction.working->validated_extent) {
+/// Stages an append against the owning catalog before acquiring its writable rows.
+[[nodiscard]] Result<std::optional<QueryResult>> stage_append(detail::TransactionState& transaction,
+                                                              const detail::CatalogState& visible,
+                                                              const sql::Insert& insert,
+                                                              std::span<const Value> parameters) {
+    const auto& working = transaction.working;
+    const auto prior_extent = working ? working->validated_extent : visible.canonical_catalog_extent;
+    const auto found = visible.tables.find(insert.table);
+    if (!prior_extent || found == visible.tables.end()) {
         return std::nullopt;
     }
-    auto& working = *transaction.working;
-    const auto found = working.catalog->tables.find(insert.table);
-    if (found == working.catalog->tables.end()) {
+    const auto& table = found->second;
+    const bool ordered_prefix = table.delta.empty() || (working && working->append_order_table == &table) ||
+                                detail::has_ordered_memory_primary_key(table);
+    // An unchecked published prefix might need two scans if speculation fails.
+    if (!working && !ordered_prefix && std::ranges::any_of(table.columns, &Column::primary_key)) {
         return std::nullopt;
     }
-    auto& table = found->second;
-    const bool ordered_prefix =
-        working.append_order_table == &table || detail::has_ordered_memory_primary_key(table);
     auto staged = detail::prepare_catalog_append(table, insert, parameters, ordered_prefix);
     if (!staged) {
         return std::unexpected(std::move(staged.error()));
@@ -399,7 +402,7 @@ constexpr std::size_t kMaximumPointEdits = 16;
 
     // The complete prior validation bounds every factor and their sum.
     std::size_t cells = 0;
-    for (const auto& [name, existing] : working.catalog->tables) {
+    for (const auto& [name, existing] : visible.tables) {
         const auto base_rows = existing.base ? existing.base->row_count : 0;
         cells += (base_rows + existing.delta.size()) * existing.columns.size();
     }
@@ -410,19 +413,20 @@ constexpr std::size_t kMaximumPointEdits = 16;
                   std::numeric_limits<std::size_t>::max() / detail::kCatalogBigintCellBytes);
     const auto extent =
         native_cells
-            ? replace_catalog_bytes(*working.validated_extent, 0,
-                                    native_cells->size() * detail::kCatalogBigintCellBytes)
-            : detail::measure_catalog_append(std::get<std::vector<Row>>(batch), *working.validated_extent);
+            ? replace_catalog_bytes(*prior_extent, 0, native_cells->size() * detail::kCatalogBigintCellBytes)
+            : detail::measure_catalog_append(std::get<std::vector<Row>>(batch), *prior_extent);
     if (!extent) {
         return std::nullopt;
     }
 
+    auto candidate = working ? working->catalog : std::make_shared<detail::CatalogState>(visible);
+    auto& target = candidate->tables.find(found->first)->second;
     const auto [entry, inserted] = transaction.written_tables.insert(found->first);
     try {
         if (native_cells) {
-            table.delta.append_bigints(*native_cells, table.columns.size());
+            target.delta.append_bigints(*native_cells, table.columns.size());
         } else {
-            table.delta.append(std::get<std::vector<Row>>(batch));
+            target.delta.append(std::get<std::vector<Row>>(batch));
         }
     } catch (...) {
         if (inserted) {
@@ -430,13 +434,10 @@ constexpr std::size_t kMaximumPointEdits = 16;
         }
         throw;
     }
-    table.fixed_point_layout.reset();
-    detail::record_ordered_memory_primary_key(table);
-    working.validated_extent = *extent;
-    working.point_updates.clear();
-    working.append_order_table = &table;
-    working.file_delete_misses_only = false;
-    working.memory_point_only = false;
+    target.fixed_point_layout.reset();
+    detail::record_ordered_memory_primary_key(target);
+    transaction.working.emplace(detail::TransactionState::WorkingCatalog{
+        .catalog = std::move(candidate), .validated_extent = *extent, .append_order_table = &target});
     QueryResult result;
     result.affected_rows = row_count;
     return result;
@@ -725,7 +726,7 @@ struct StatementCache {
         return read_catalog(*transaction->database, visible, *select, parameters, !transaction->working);
     }
     if (const auto* insert = std::get_if<sql::Insert>(&parsed)) {
-        auto appended = append_to_working(*transaction, *insert, parameters);
+        auto appended = stage_append(*transaction, visible, *insert, parameters);
         if (!appended) {
             return std::unexpected(std::move(appended.error()));
         }

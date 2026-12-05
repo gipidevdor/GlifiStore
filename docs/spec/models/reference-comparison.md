@@ -272,4 +272,4 @@ automatic GlifiStore participation are separately reported controls. Timed
 processes run serially. Unsupported or differently typed SQL stays in the
 native correctness suites. The populations establish local medians and ranges
 under the measured cache, API and synchronization settings.
-[Native comparison evidence](../../../engineering/evidence/native-reference-comparison-local-2026-12-05/README.md)
+[Archived native comparison evidence](https://github.com/gipidevdor/GlifiStore/blob/75921210afc332481c7781d1dc782163900d274a/engineering/evidence/native-reference-comparison-local-2026-12-05/README.md)

@@ -28,6 +28,9 @@ namespace glifistore::detail {
 
 // Catalog owners serialize edits and retain their lifetime during every borrow.
 class DeltaRows {
+    struct Block;
+    struct Directory;
+
   public:
     static constexpr std::size_t kRowsPerBlock = 64;
 
@@ -272,25 +275,35 @@ class DeltaRows {
         target.size += rows.size();
     }
 
-    /// Copy an admitted, detached native batch after all ownership changes can succeed.
+    /// Copy flat integers into the selected row format after all allocation succeeds.
     void append_bigints(std::span<const std::int64_t> cells, std::size_t width) {
         const auto layout = layout_for(width);
-        if (!stores_bigints() || cells.size() % layout.width != 0) {
+        if (cells.size() % layout.width != 0) {
             throw std::invalid_argument("invalid BIGINT delta batch");
         }
         if (cells.empty()) {
             return;
         }
-        auto& target = prepare_append(cells.size() / layout.width, layout);
-        auto row = target.size;
-        while (!cells.empty()) {
-            const auto destination = target.writable_block_tail<std::int64_t>(row);
-            const auto copied = std::min(destination.size(), cells.size());
-            std::ranges::copy(cells.first(copied), destination.begin());
-            cells = cells.subspan(copied);
-            row += copied / layout.width;
+        const auto count = cells.size() / layout.width;
+        auto& target = prepare_append(count, layout);
+        const auto copy_blocks = [&]<typename Cell>() {
+            static_assert(std::is_nothrow_assignable_v<Cell&, const std::int64_t&>);
+            auto source = cells;
+            auto row = target.physical_size();
+            while (!source.empty()) {
+                const auto destination = target.writable_block_tail<Cell>(row);
+                const auto copied = std::min(destination.size(), source.size());
+                std::ranges::copy(source.first(copied), destination.begin());
+                source = source.subspan(copied);
+                row += copied / layout.width;
+            }
+        };
+        if (stores_bigints()) {
+            copy_blocks.template operator()<std::int64_t>();
+        } else {
+            copy_blocks.template operator()<Value>();
         }
-        target.size = row;
+        target.size += count;
     }
 
     /// A private decoder fills this slot in schema order and discards the table on failure.
@@ -308,6 +321,32 @@ class DeltaRows {
     /// whose section references were reserved for all admitted rows.
     [[nodiscard]] std::span<Value> append_empty_block(std::size_t remaining_rows, std::size_t width) {
         return append_decode_block<Value>(remaining_rows, width);
+    }
+
+    /// Constructs checked pairs in reserved storage before attaching the private decoder block.
+    template <typename Decode>
+        requires requires(const Decode& decode, std::vector<Value>& cells, std::size_t count) {
+            { decode(cells, count) } -> std::same_as<bool>;
+        }
+    [[nodiscard]] std::size_t try_append_decoded_pairs(std::size_t remaining_rows, const Decode& decode) {
+        assert(!stores_bigints() && remaining_rows != 0);
+        assert(directory_ && !directory_->frozen.load(std::memory_order_relaxed));
+        auto& target = *directory_;
+        const auto layout = target.layout;
+        assert(layout.width == 2 && target.first_gap == kNoDeletionGap && layout.slot(target.size) == 0);
+        const auto rows = std::min(remaining_rows, layout.rows());
+        std::vector<Value> cells;
+        const auto capacity = layout.rows() * layout.width;
+        const auto occupied = rows * layout.width;
+        cells.reserve(capacity);
+        if (!decode(cells, occupied)) {
+            return 0;
+        }
+        assert(cells.size() == occupied);
+        // Future appends may use the unwritten slots in the last block.
+        cells.resize(capacity);
+        attach_decode_block(target, std::make_shared<Block>(std::move(cells)), rows);
+        return rows;
     }
 
     /// Reserves the next aligned packed block for catalog decoding.
@@ -339,15 +378,20 @@ class DeltaRows {
         auto& target = *directory_;
         assert(target.first_gap == kNoDeletionGap);
         const auto layout = target.layout;
-        const auto physical = target.size;
-        assert(layout.width == width && layout.slot(physical) == 0);
+        assert(layout.width == width && layout.slot(target.size) == 0);
         const auto rows = std::min(remaining_rows, layout.rows());
-        assert(rows <= std::numeric_limits<std::size_t>::max() - physical);
-        const auto block = layout.block(physical);
-        const auto group = block / kBlocksPerGroup;
-        const auto section = group / kGroupsPerSection;
+        assert(rows <= std::numeric_limits<std::size_t>::max() - target.size);
         auto block_owner = std::make_shared<Block>(layout, format_);
         const auto cells = std::span{std::get<std::vector<Cell>>(block_owner->cells)}.first(rows * width);
+        attach_decode_block(target, std::move(block_owner), rows);
+        return cells;
+    }
+
+    /// Prepares missing directory nodes, then attaches the next aligned block and its row extent.
+    static void attach_decode_block(Directory& target, std::shared_ptr<Block> block_owner, std::size_t rows) {
+        const auto block = target.layout.block(target.size);
+        const auto group = block / kBlocksPerGroup;
+        const auto section = group / kGroupsPerSection;
         auto group_owner = block % kBlocksPerGroup == 0 ? std::make_shared<Group>() : nullptr;
         auto section_owner = section == target.sections.size() ? std::make_shared<Section>() : nullptr;
 
@@ -360,7 +404,6 @@ class DeltaRows {
         }
         target.attach_block(block, std::move(block_owner));
         target.size += rows;
-        return cells;
     }
 
     static constexpr std::size_t kBlocksPerGroup = 32;
@@ -406,6 +449,9 @@ class DeltaRows {
             : cells(format == Format::bigints
                         ? Cells(std::in_place_type<std::vector<std::int64_t>>, layout.rows() * layout.width)
                         : Cells(std::in_place_type<std::vector<Value>>, layout.rows() * layout.width)) {}
+
+        /// Owns the final cells constructed by the ordered-pair decoder.
+        explicit Block(std::vector<Value> values) : cells(std::move(values)) {}
 
         Cells cells;
     };

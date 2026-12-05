@@ -2982,9 +2982,9 @@ std::size_t result_cell_bytes(const Value& value) noexcept {
     return {};
 }
 
-/// Borrow only literals and present bound arguments as fixed point keys.
-const Value* point_key_expression(const sql::Expression& constant,
-                                  std::span<const Value> parameters) noexcept {
+/// Borrow SQL literals and available arguments through their existing owners.
+const Value* borrow_constant_operand(const sql::Expression& constant,
+                                     std::span<const Value> parameters) noexcept {
     using Kind = sql::Expression::Kind;
     if (constant.kind == Kind::literal) {
         return &constant.literal;
@@ -2993,6 +2993,108 @@ const Value* point_key_expression(const sql::Expression& constant,
         return &parameters[constant.parameter_index];
     }
     return nullptr;
+}
+
+template <typename T> struct RangeEndpoints {
+    T lower;
+    T upper;
+};
+
+struct BoundSelectRange {
+    std::size_t column;
+    bool lower_inclusive;
+    bool upper_inclusive;
+    std::variant<RangeEndpoints<std::int64_t>, RangeEndpoints<const std::string*>> endpoints;
+
+    /// Visit the shared column once and settle both original comparisons before returning.
+    [[nodiscard]] bool matches(const Evaluation& evaluation) const {
+        // AND and both inequalities visit seven nodes. Their admitted leaves cannot fail.
+        consume_work(*evaluation.work_budget, 1 + 2 * kComparisonPredicateWork);
+        Value scratch;
+        const auto& cell = evaluation.rows->value(evaluation.row, column, scratch);
+        if (const auto* bounds = std::get_if<RangeEndpoints<std::int64_t>>(&endpoints)) {
+            const auto* value = std::get_if<std::int64_t>(&cell);
+            return value && (lower_inclusive ? *value >= bounds->lower : *value > bounds->lower) &&
+                   (upper_inclusive ? *value <= bounds->upper : *value < bounds->upper);
+        }
+        const auto* value = std::get_if<std::string>(&cell);
+        if (!value) {
+            return false;
+        }
+        const auto [lower, upper] = std::get<RangeEndpoints<const std::string*>>(endpoints);
+        consume_work(*evaluation.work_budget,
+                     text_comparison_units(*value, *lower) + text_comparison_units(*value, *upper));
+        const auto lower_order = value->compare(*lower);
+        if (lower_order < 0 || (lower_order == 0 && !lower_inclusive)) {
+            return false;
+        }
+        const auto upper_order = value->compare(*upper);
+        return upper_order < 0 || (upper_order == 0 && upper_inclusive);
+    }
+};
+
+struct RangeTerm {
+    std::string_view column;
+    const Value* key;
+    bool lower;
+    bool inclusive;
+};
+
+/// Normalize a leaf inequality to column-left form after ordinary predicate binding.
+std::optional<RangeTerm> bind_range_term(const sql::Expression& node,
+                                         std::span<const Value> parameters) noexcept {
+    using Kind = sql::Expression::Kind;
+    if (node.kind != Kind::binary) {
+        return std::nullopt;
+    }
+    const auto& left = *node.children[0];
+    const auto& right = *node.children[1];
+    const bool reversed = left.kind != Kind::column;
+    const auto& column = reversed ? right : left;
+    const auto& key = reversed ? left : right;
+    if (column.kind != Kind::column) {
+        return std::nullopt;
+    }
+    const auto operation = bind_bigint_comparison(node.name, reversed);
+    const bool lower = operation == BigintMatch::greater || operation == BigintMatch::at_least;
+    if (!lower && operation != BigintMatch::less && operation != BigintMatch::at_most) {
+        return std::nullopt;
+    }
+    if (const auto* value = borrow_constant_operand(key, parameters)) {
+        return RangeTerm{column.name, value, lower,
+                         operation == BigintMatch::at_least || operation == BigintMatch::at_most};
+    }
+    return std::nullopt;
+}
+
+/// Bind exactly one lower and one upper endpoint of the same column and type.
+std::optional<BoundSelectRange> bind_select_range(const Table& table, const sql::Expr& predicate,
+                                                  std::span<const Value> parameters) {
+    if (!predicate || predicate->kind != sql::Expression::Kind::binary || predicate->name != "and") {
+        return std::nullopt;
+    }
+    const auto left = bind_range_term(*predicate->children[0], parameters);
+    const auto right = bind_range_term(*predicate->children[1], parameters);
+    if (!left || !right || left->column != right->column || left->lower == right->lower) {
+        return std::nullopt;
+    }
+    const auto column = find_column(table, left->column);
+    const auto& low = left->lower ? *left : *right;
+    const auto& high = left->lower ? *right : *left;
+    if (table.columns[column].type == SqlType::bigint) {
+        const auto* lower = std::get_if<std::int64_t>(low.key);
+        const auto* upper = std::get_if<std::int64_t>(high.key);
+        if (lower && upper) {
+            return BoundSelectRange{column, low.inclusive, high.inclusive, RangeEndpoints{*lower, *upper}};
+        }
+    } else if (table.columns[column].type == SqlType::text) {
+        const auto* lower = std::get_if<std::string>(low.key);
+        const auto* upper = std::get_if<std::string>(high.key);
+        if (lower && upper) {
+            return BoundSelectRange{column, low.inclusive, high.inclusive, RangeEndpoints{lower, upper}};
+        }
+    }
+    return std::nullopt;
 }
 
 /// Admit equality on the primary-key column in either operand order.
@@ -3016,7 +3118,7 @@ const Value* memory_point_key(const Table& table, const sql::Expr& predicate,
         column.name != primary.name) {
         return nullptr;
     }
-    const auto* key = point_key_expression(constant, parameters);
+    const auto* key = borrow_constant_operand(constant, parameters);
     if (!key || key->valueless_by_exception() ||
         (!std::holds_alternative<std::monostate>(*key) && value_type(*key) != column_type(primary.type))) {
         return nullptr;
@@ -3292,9 +3394,15 @@ QueryResult select(const sql::Select& statement, const Table& table, std::span<c
         (ordinary_rows && statement.where) || filtered_count || (!materialize && has_bounds)
             ? bind_bigint_where(table, statement.where, parameters)
             : std::nullopt;
-    auto text_where = bigint_where ? std::nullopt : bind_text_where(table, statement.where, parameters);
+    const auto range_where =
+        bigint_where ? std::nullopt : bind_select_range(table, statement.where, parameters);
+    auto text_where =
+        bigint_where || range_where ? std::nullopt : bind_text_where(table, statement.where, parameters);
     const auto matches_where = [&](const Evaluation& evaluation) {
-        return text_where ? text_where->matches(evaluation) : selected(statement.where, evaluation);
+        if (text_where) {
+            return text_where->matches(evaluation);
+        }
+        return range_where ? range_where->matches(evaluation) : selected(statement.where, evaluation);
     };
     const bool materialize_input = materialize && !(scan_workers && filtered_star && bigint_where);
     std::vector<Row> materialized;
@@ -3923,7 +4031,7 @@ prepare_fixed_point(const Table& table, const sql::Update& statement, std::span<
     if (!left || !right || left->kind != Kind::column || left->name != table.columns[layout->primary].name) {
         return std::nullopt;
     }
-    const auto* key = std::get_if<std::int64_t>(point_key_expression(*right, parameters));
+    const auto* key = std::get_if<std::int64_t>(borrow_constant_operand(*right, parameters));
     const auto& assignment = statement.assignments.front();
     const auto column_index = table.columns.find_ordinal(assignment.column);
     if (!key || !column_index || table.columns[*column_index].primary_key) {
@@ -4126,7 +4234,7 @@ prepare_bigint_append(const sql::Insert& statement, std::span<const Value> param
 
 } // namespace
 
-/// Stage rows whose keys extend the ordered prefix, or pack an admitted unkeyed batch.
+/// Stage an append and keep positional BIGINT values in a flat batch when admissible.
 [[nodiscard]] Result<std::optional<AppendBatch>> prepare_catalog_append(const Table& table,
                                                                         const sql::Insert& statement,
                                                                         std::span<const Value> parameters,
@@ -4142,21 +4250,17 @@ prepare_bigint_append(const sql::Insert& statement, std::span<const Value> param
     if (previous_rows > row_limit || statement.rows.size() > row_limit - previous_rows) {
         return std::nullopt;
     }
-    if (!keyed && table.delta.stores_bigints()) {
-        if (auto cells = prepare_bigint_append(statement, parameters, table.columns.size())) {
-            return AppendBatch{std::move(*cells)};
-        }
-    }
-
     const auto key_index = static_cast<std::size_t>(primary - table.columns.begin());
     std::optional<std::int64_t> previous;
-    const auto extends_order = [key_index, &previous](std::span<const Value> cells) {
-        const auto key = std::get<std::int64_t>(cells[key_index]);
+    const auto accept_key = [&previous](std::int64_t key) {
         if (previous && key <= *previous) {
             return false;
         }
         previous = key;
         return true;
+    };
+    const auto extends_order = [key_index, &accept_key](std::span<const Value> cells) {
+        return accept_key(std::get<std::int64_t>(cells[key_index]));
     };
     if (keyed) {
         if (ordered_prefix) {
@@ -4165,6 +4269,25 @@ prepare_bigint_append(const sql::Insert& statement, std::span<const Value> param
             }
         } else if (!std::ranges::all_of(table.delta.view(), extends_order)) {
             return std::nullopt;
+        }
+    }
+
+    const bool native_arguments = table.delta.stores_bigints() ||
+                                  (keyed && std::ranges::all_of(table.columns, [](const Column& column) {
+                                       return column.type == SqlType::bigint;
+                                   }));
+    if (native_arguments) {
+        const auto width = table.columns.size();
+        if (auto cells = prepare_bigint_append(statement, parameters, width)) {
+            if (keyed) {
+                for (auto index = key_index; index < cells->size(); index += width) {
+                    if (!accept_key((*cells)[index])) {
+                        // Complete validation decides whether an inversion is a duplicate.
+                        return std::nullopt;
+                    }
+                }
+            }
+            return AppendBatch{std::move(*cells)};
         }
     }
 

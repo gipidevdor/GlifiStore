@@ -3146,7 +3146,44 @@ void boolean_truth_predicates() {
             "truth tests preserve checked failures of the evaluated operand");
 }
 
-/// Checks symmetric ranges reuse both TEXT comparison signs within the statement budget.
+/// Compares bound ranges against SQL oracles on packed, mixed and columnar input.
+void bound_select_ranges() {
+    using namespace glifistore;
+    auto db = take(Database::open(":memory:", DatabaseOptions{.max_workers = 1}));
+    take(db.execute("CREATE TABLE packed_ranges (n BIGINT NOT NULL)"));
+    take(db.execute("INSERT INTO packed_ranges VALUES (?), (0), (?)",
+                    std::numeric_limits<std::int64_t>::min(), std::numeric_limits<std::int64_t>::max()));
+    require(
+        take(db.execute("SELECT COUNT(*) FROM packed_ranges WHERE ? < n AND ? >= n",
+                        std::numeric_limits<std::int64_t>::min(), std::numeric_limits<std::int64_t>::max()))
+                .rows.front()
+                .values == std::vector<Value>{std::int64_t{2}},
+        "packed range compares signed extrema without moving endpoints");
+
+    take(db.execute("CREATE TABLE range_cells (id BIGINT, n BIGINT, label TEXT)"));
+    const std::string low{"a\0", 2};
+    const std::string high{"a\xff", 2};
+    take(db.execute("INSERT INTO range_cells VALUES (1, -3, ?), (2, NULL, NULL), (3, 5, ?)", low, high));
+    success(db.consolidate());
+    take(db.execute("INSERT INTO range_cells VALUES (4, 5, ?), (5, 6, 'z')", std::string{"a\x80", 2}));
+    const auto text = take(db.execute("SELECT id FROM range_cells AS r WHERE ? > r.label AND ? <= r.label "
+                                      "OFFSET 1 ROW FETCH FIRST ROW ONLY",
+                                      high, low));
+    require(text.rows.size() == 1 && text.rows.front().values == std::vector<Value>{std::int64_t{4}},
+            "reversed binary TEXT endpoints preserve NULL, equality and streaming order");
+    const auto sum = take(db.query("SELECT COUNT(*), SUM(id) FROM range_cells WHERE n >= 5 AND n <= 5"));
+    require(sum.rows.front().values == std::vector<Value>{std::int64_t{2}, std::int64_t{7}},
+            "combined aggregates retain range matches in base and delta");
+    for (const auto predicate : {"n >= NULL AND n <= 5", "n > 5 AND n < 5", "n > 4.5 AND n < 5"}) {
+        require(take(db.query(std::string{"SELECT id FROM range_cells WHERE "} + predicate)).rows.empty(),
+                "NULL, inverted and mixed numeric bounds preserve SQL predicate outcomes");
+    }
+    const auto unsupported = db.query("SELECT id FROM range_cells WHERE n < -100 AND n >= 1 / (id - 1)");
+    require(!unsupported && unsupported.error().message == "invalid BIGINT division",
+            "an unsupported bound still evaluates after a failed companion inequality");
+}
+
+/// Checks symmetric and bound ranges settle both TEXT comparisons within the statement budget.
 void text_predicate_comparison_budget() {
     using namespace glifistore;
     auto db = take(Database::open(":memory:", DatabaseOptions{.max_workers = 1}));
@@ -3168,6 +3205,16 @@ void text_predicate_comparison_budget() {
     const std::vector<Value> count{static_cast<std::int64_t>(row_count)};
     const auto admitted = take(db.query("SELECT COUNT(*) FROM text_comparison WHERE " + predicate));
     require(admitted.rows.front().values == count, "admitted long TEXT comparisons preserve equality");
+    const std::string projected = "SELECT CASE WHEN " + predicate + " THEN 1 ELSE 0 END FROM text_comparison";
+    const std::string bound(text_bytes, 'a');
+    const std::string range = projected + " WHERE a >= ? AND a <= ?";
+    require(take(db.execute(projected + " WHERE a >= ?", bound)).rows.size() == row_count &&
+                take(db.execute(range + " FETCH FIRST ROW ONLY", bound, bound)).rows.size() == 1,
+            "the projected scan fits a single bound and a short range stops before later charges");
+    const auto range_exhausted = db.execute(range, bound, bound);
+    require(!range_exhausted && range_exhausted.error().code == ErrorCode::limit &&
+                range_exhausted.error().message == "statement exceeds 10 million execution steps",
+            "a bound range charges both TEXT comparisons on every reached row");
     predicate += " AND a = b AND a = b";
     const auto exhausted = db.query("SELECT COUNT(*) FROM text_comparison WHERE " + predicate);
     require(!exhausted && exhausted.error().code == ErrorCode::limit &&
@@ -3981,6 +4028,7 @@ int main() {
         scalar_in_lists();
         scalar_in_work_budget();
         boolean_truth_predicates();
+        bound_select_ranges();
         text_predicate_comparison_budget();
         mutation_staging_bounds();
         temporal_arithmetic_contract();

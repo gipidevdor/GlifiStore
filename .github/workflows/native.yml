@@ -62,19 +62,19 @@ jobs:
       - name: Check native layout
         run: |
           ./scripts/dev.sh format-check 2>&1 | tee build/verification/format.log
-      - name: Install SQLite verification reference
+      - name: Install the SQL verification reference
         run: |
           if ! brew list --versions sqlite >/dev/null 2>&1; then
             HOMEBREW_NO_AUTO_UPDATE=1 brew install sqlite
           fi
-          echo "GLIFISTORE_SQLITE_PREFIX=$(brew --prefix sqlite)" >> "$GITHUB_ENV"
+          echo "GLIFISTORE_REFERENCE_PREFIX=$(brew --prefix sqlite)" >> "$GITHUB_ENV"
       - name: Configure C++23
         run: |
-          sqlite_comparison=OFF
+          reference_comparison=OFF
           if [ "${{ matrix.preset }}" = sanitizers ]; then
-            sqlite_comparison=ON
+            reference_comparison=ON
           fi
-          cmake --preset "${{ matrix.preset }}" -DGLIFISTORE_SQLITE_COMPARISON="${sqlite_comparison}" -DGLIFISTORE_SQLITE_REFERENCE=ON "-DCMAKE_PREFIX_PATH=${GLIFISTORE_SQLITE_PREFIX}" 2>&1 | tee build/verification/configure.log
+          cmake --preset "${{ matrix.preset }}" -DGLIFISTORE_SQLITE_COMPARISON="${reference_comparison}" -DGLIFISTORE_SQLITE_REFERENCE=ON "-DCMAKE_PREFIX_PATH=${GLIFISTORE_REFERENCE_PREFIX}" 2>&1 | tee build/verification/configure.log
       - name: Build
         run: cmake --build --preset "${{ matrix.preset }}" 2>&1 | tee build/verification/build.log
       - name: Verify native tests and assurance metadata

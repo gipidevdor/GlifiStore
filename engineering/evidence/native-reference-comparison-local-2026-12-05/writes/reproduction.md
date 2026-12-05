@@ -63,3 +63,6 @@ phases, settings and the command. Peak RSS includes the process's fixture
 setup, execution and verification. It observes the whole process under this
 fixture. The reference verification streams returned rows, while GlifiStore
 returns its owning query result. File sizes describe the recorded boundary.
+
+The accepted benchmark results and their checksums remain available in the
+[immutable writes archive](https://github.com/gipidevdor/GlifiStore/tree/75921210afc332481c7781d1dc782163900d274a/engineering/evidence/native-reference-comparison-local-2026-12-05/writes).

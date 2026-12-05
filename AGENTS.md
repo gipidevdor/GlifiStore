@@ -35,9 +35,10 @@ The former key-value server and its evidence do not describe this implementation
   durability qualification remain unassigned or open until supported by evidence.
 - Do not describe performance targets, planned SQL, indexes, SIMD, AUTO placement,
   background consolidation or durability as implemented merely because documented.
-- Describe the external SQL reference engine generically in all owned documentation,
-  documentation filenames, links and generated status. Preserve original raw technical
-  evidence and upstream provenance. Run `cmake -P scripts/check-documentation.cmake`
+- Refer to the external SQL reference engine generically in every owned file,
+  filename, link, comment and generated status. Preserve the exact upstream
+  provenance, raw technical evidence and identifiers required for interoperability.
+  Run `cmake -P scripts/check-documentation.cmake`
   before handoff; publication runs the same check before generating the site.
 - Follow `.clang-format`, using the version in `.clang-format-version`.
   The pinned native beautifier is mandatory for every owned C++ target and CI
@@ -96,6 +97,17 @@ The former key-value server and its evidence do not describe this implementation
   change. Retain the relevant oracle, native evidence and residual risks.
 
 ## Performance and equivalence
+
+- Aim to outperform the external SQL reference engine on equivalent, supported
+  workloads. Compare latency, throughput, scaling, peak RSS, reopen, rollback and
+  durable I/O separately. Match inputs, results, preparation boundaries and
+  durability settings and record the workload sizes and remaining gaps.
+- Use Apple ARM64 intrinsics for measured CPU kernels and consider Metal for
+  large, independent batches with reusable buffers and bounded output. Measure
+  Metal setup, packing, submission, synchronization and readback end to end.
+  Keep dispatch and hardware code under `src/platform/`, retain the CPU
+  reference path, and enable acceleration by default only after native
+  equivalence and performance checks across the admitted range.
 
 - Start with the workload, the reachable paths and the cost to remove. Prefer
   eliminating scans, copies, allocations, lookups or I/O to scheduling the

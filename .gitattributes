@@ -47,6 +47,9 @@ engineering/evidence/native-algorithm-bounds-local-2026-12-02/control-source.pat
 engineering/evidence/native-algorithm-bounds-local-2026-12-02/v3-cache/release-tests.log whitespace=-blank-at-eof
 engineering/evidence/native-sql-verification-local-2026-12-02/quality/fuzz-*.log whitespace=-blank-at-eol
 engineering/evidence/native-sql-scan-local-2026-12-02/quality/fuzz-*.log whitespace=-blank-at-eol
+engineering/evidence/native-append-ranges-reopen-local-2026-12-05/**/*.patch -whitespace
+engineering/evidence/native-append-ranges-reopen-local-2026-12-05/append/append.csv -text whitespace=blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol
+engineering/evidence/native-append-ranges-reopen-local-2026-12-05/reopen/summary.csv -text whitespace=blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol
 
 # Product presentation and editable design deliverables.
 site/** linguist-documentation

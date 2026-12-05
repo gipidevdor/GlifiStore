@@ -1,22 +1,22 @@
 # SPDX-FileCopyrightText: 2026 GlifiStore contributors
 # SPDX-License-Identifier: BSD-3-Clause
 
-option(GLIFISTORE_SQLITE_COMPARISON "Build the bounded opt-in SQLite comparison" OFF)
+option(GLIFISTORE_SQLITE_COMPARISON "Build the bounded opt-in SQL reference comparison" OFF)
 if(NOT GLIFISTORE_SQLITE_COMPARISON)
     return()
 endif()
 
-# SQLite is a dependency of this development executable only, never the database.
+# Link the reference library only into this development executable.
 find_package(SQLite3 3.8.8.2 REQUIRED)
 if(TARGET SQLite3::SQLite3)
-    set(sqlite_comparison_library SQLite3::SQLite3)
+    set(reference_comparison_library SQLite3::SQLite3)
 else()
     # CMake 3.25 supplies the older imported-target spelling.
-    set(sqlite_comparison_library SQLite::SQLite3)
+    set(reference_comparison_library SQLite::SQLite3)
 endif()
 
-set(sqlite_comparison_revision unknown)
-set(sqlite_comparison_dirty unknown)
+set(reference_comparison_revision unknown)
+set(reference_comparison_dirty unknown)
 find_package(Git QUIET)
 if(GIT_FOUND)
     execute_process(COMMAND "${GIT_EXECUTABLE}" -C "${PROJECT_SOURCE_DIR}" rev-parse HEAD
@@ -26,31 +26,31 @@ if(GIT_FOUND)
         RESULT_VARIABLE dirty_status OUTPUT_VARIABLE dirty OUTPUT_STRIP_TRAILING_WHITESPACE
         ERROR_QUIET)
     if(revision_status EQUAL 0)
-        set(sqlite_comparison_revision "${revision}")
+        set(reference_comparison_revision "${revision}")
     endif()
     if(dirty_status EQUAL 0)
         if(dirty STREQUAL "")
-            set(sqlite_comparison_dirty false)
+            set(reference_comparison_dirty false)
         else()
-            set(sqlite_comparison_dirty true)
+            set(reference_comparison_dirty true)
         endif()
     endif()
 endif()
 
 # Hex avoids injecting user-supplied flag quoting into a C++ string literal.
-string(HEX "${CMAKE_CXX_FLAGS}" sqlite_comparison_global_flags)
+string(HEX "${CMAKE_CXX_FLAGS}" reference_comparison_global_flags)
 add_executable(glifistore_sqlite_comparison benchmarks/sqlite_comparison.cpp)
 target_include_directories(glifistore_sqlite_comparison PRIVATE "${PROJECT_SOURCE_DIR}/src")
-target_link_libraries(glifistore_sqlite_comparison PRIVATE glifistore_engine ${sqlite_comparison_library})
+target_link_libraries(glifistore_sqlite_comparison PRIVATE glifistore_engine ${reference_comparison_library})
 target_compile_definitions(glifistore_sqlite_comparison PRIVATE
     "GLIFISTORE_SQLCMP_COMPILER=\"${CMAKE_CXX_COMPILER_ID} ${CMAKE_CXX_COMPILER_VERSION}\""
     "GLIFISTORE_SQLCMP_CMAKE=\"${CMAKE_VERSION}\""
     "GLIFISTORE_SQLCMP_SYSTEM=\"${CMAKE_SYSTEM_NAME}\""
     "GLIFISTORE_SQLCMP_PROCESSOR=\"${CMAKE_SYSTEM_PROCESSOR}\""
     "GLIFISTORE_SQLCMP_CONFIG=\"$<CONFIG>\""
-    "GLIFISTORE_SQLCMP_REVISION=\"${sqlite_comparison_revision}\""
-    "GLIFISTORE_SQLCMP_DIRTY=\"${sqlite_comparison_dirty}\""
-    "GLIFISTORE_SQLCMP_FLAGS_HEX=\"${sqlite_comparison_global_flags}\""
+    "GLIFISTORE_SQLCMP_REVISION=\"${reference_comparison_revision}\""
+    "GLIFISTORE_SQLCMP_DIRTY=\"${reference_comparison_dirty}\""
+    "GLIFISTORE_SQLCMP_FLAGS_HEX=\"${reference_comparison_global_flags}\""
     "GLIFISTORE_SQLCMP_ASAN=$<BOOL:${GLIFISTORE_SANITIZERS}>"
     "GLIFISTORE_SQLCMP_TSAN=$<BOOL:${GLIFISTORE_THREAD_SANITIZER}>"
     "GLIFISTORE_SQLCMP_COVERAGE=$<BOOL:${GLIFISTORE_COVERAGE}>"

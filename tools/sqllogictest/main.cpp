@@ -77,6 +77,15 @@ constexpr std::size_t kMaxDiagnosticBytes = 512;
     return result;
 }
 
+/// Maps the legacy engine selector to the generic reference selector.
+[[nodiscard]] std::string normalize_engine(std::string_view text) {
+    auto engine = lower(text);
+    if (engine == "sqlite") {
+        return "reference";
+    }
+    return engine;
+}
+
 /// Splits a trimmed control line into nonempty whitespace-delimited tokens.
 [[nodiscard]] std::vector<std::string> words(std::string_view text) {
     std::vector<std::string> result;
@@ -179,7 +188,7 @@ using Script = std::vector<Record>;
             if (record.conditions.size() == 64) {
                 return std::unexpected(failure("record condition limit exceeded", lines[header].number));
             }
-            record.conditions.push_back({tokens[0] == "onlyif", lower(tokens[1])});
+            record.conditions.push_back({tokens[0] == "onlyif", normalize_engine(tokens[1])});
             ++header;
         }
         if (header == lines.size()) {
@@ -425,38 +434,39 @@ struct FinalizeStatement {
     }
 };
 
-using SqliteDatabase = std::unique_ptr<sqlite3, CloseDatabase>;
-using SqliteStatement = std::unique_ptr<sqlite3_stmt, FinalizeStatement>;
+using ReferenceDatabase = std::unique_ptr<sqlite3, CloseDatabase>;
+using ReferenceStatement = std::unique_ptr<sqlite3_stmt, FinalizeStatement>;
 
 /// Initializes the external reference library in the required threading configuration.
-[[nodiscard]] Result<void> initialize_sqlite() {
+[[nodiscard]] Result<void> initialize_reference() {
     static const auto initialized = []() -> Result<void> {
         if (sqlite3_config(SQLITE_CONFIG_MEMSTATUS, 1) != SQLITE_OK) {
-            return std::unexpected(Error{
-                ErrorCode::closed, "SQLite memory accounting must be configured before initialization"});
+            return std::unexpected(
+                Error{ErrorCode::closed,
+                      "SQL reference memory accounting must be configured before initialization"});
         }
         if (sqlite3_initialize() != SQLITE_OK) {
-            return std::unexpected(Error{ErrorCode::closed, "SQLite reference initialization failed"});
+            return std::unexpected(Error{ErrorCode::closed, "SQL reference initialization failed"});
         }
         return {};
     }();
     return initialized;
 }
 
-class SqliteHeapBudget {
+class ReferenceHeapBudget {
   public:
-    SqliteHeapBudget(const SqliteHeapBudget&) = delete;
-    SqliteHeapBudget& operator=(const SqliteHeapBudget&) = delete;
+    ReferenceHeapBudget(const ReferenceHeapBudget&) = delete;
+    ReferenceHeapBudget& operator=(const ReferenceHeapBudget&) = delete;
 
     /// Transfers responsibility for restoring the previous reference heap limits.
-    SqliteHeapBudget(SqliteHeapBudget&& other) noexcept
+    ReferenceHeapBudget(ReferenceHeapBudget&& other) noexcept
         : previous_hard_(other.previous_hard_), previous_soft_(other.previous_soft_),
           active_(std::exchange(other.active_, false)) {}
 
-    SqliteHeapBudget& operator=(SqliteHeapBudget&&) = delete;
+    ReferenceHeapBudget& operator=(ReferenceHeapBudget&&) = delete;
 
     /// Restores the previous heap limits when the reference session ends.
-    ~SqliteHeapBudget() {
+    ~ReferenceHeapBudget() {
         if (active_) {
             static_cast<void>(sqlite3_hard_heap_limit64(previous_hard_));
             static_cast<void>(sqlite3_soft_heap_limit64(previous_soft_));
@@ -464,24 +474,24 @@ class SqliteHeapBudget {
     }
 
     /// Captures the current limits and installs the script's hard and soft heap bounds.
-    [[nodiscard]] static Result<SqliteHeapBudget> create() {
-        SqliteHeapBudget budget;
+    [[nodiscard]] static Result<ReferenceHeapBudget> create() {
+        ReferenceHeapBudget budget;
         budget.previous_hard_ = sqlite3_hard_heap_limit64(-1);
         budget.previous_soft_ = sqlite3_soft_heap_limit64(-1);
         if (budget.previous_hard_ < 0 || budget.previous_soft_ < 0) {
-            return std::unexpected(Error{ErrorCode::closed, "cannot read SQLite heap limits"});
+            return std::unexpected(Error{ErrorCode::closed, "cannot read SQL reference heap limits"});
         }
         const auto requested = static_cast<sqlite3_int64>(kMaxResultBytes);
         const auto limit = budget.previous_hard_ > 0 ? std::min(requested, budget.previous_hard_) : requested;
         budget.active_ = true;
         if (sqlite3_hard_heap_limit64(limit) < 0 || sqlite3_hard_heap_limit64(-1) != limit) {
-            return std::unexpected(Error{ErrorCode::closed, "cannot install SQLite heap budget"});
+            return std::unexpected(Error{ErrorCode::closed, "cannot install SQL reference heap budget"});
         }
         return budget;
     }
 
   private:
-    SqliteHeapBudget() = default;
+    ReferenceHeapBudget() = default;
     sqlite3_int64 previous_hard_ = 0;
     sqlite3_int64 previous_soft_ = 0;
     bool active_ = false;
@@ -511,10 +521,10 @@ int reference_authorizer(void*, int action, const char*, const char*, const char
     }
 }
 
-class SqliteAdapter final : public Adapter {
+class ReferenceAdapter final : public Adapter {
   public:
     /// Owns the reference database and installs its per-query execution controls.
-    SqliteAdapter(SqliteHeapBudget budget, SqliteDatabase database)
+    ReferenceAdapter(ReferenceHeapBudget budget, ReferenceDatabase database)
         : heap_budget_(std::move(budget)), database_(std::move(database)) {
         sqlite3_progress_handler(database_.get(), 1000, progress, &progress_calls_);
         static_cast<void>(
@@ -526,7 +536,7 @@ class SqliteAdapter final : public Adapter {
     }
 
     /// Detaches the execution control callback before releasing the reference owner.
-    ~SqliteAdapter() override {
+    ~ReferenceAdapter() override {
         sqlite3_progress_handler(database_.get(), 0, nullptr, nullptr);
     }
 
@@ -541,7 +551,7 @@ class SqliteAdapter final : public Adapter {
         }
         const auto result = sqlite3_step(prepared->get());
         if (result != SQLITE_DONE) {
-            return std::unexpected(sqlite_error("SQLite statement"));
+            return std::unexpected(reference_error("SQL reference statement"));
         }
         return {};
     }
@@ -566,7 +576,7 @@ class SqliteAdapter final : public Adapter {
             const auto* name = sqlite3_column_name(prepared->get(), index);
             std::string column_name(name ? name : "");
             if (column_name.size() > kMaxResultBytes - result_bytes) {
-                return std::unexpected(failure("SQLite result metadata exceeds 64 MiB"));
+                return std::unexpected(failure("SQL reference result metadata exceeds 64 MiB"));
             }
             result_bytes += column_name.size();
             output.columns.push_back(std::move(column_name));
@@ -577,10 +587,10 @@ class SqliteAdapter final : public Adapter {
                 return output;
             }
             if (result != SQLITE_ROW) {
-                return std::unexpected(sqlite_error("SQLite query"));
+                return std::unexpected(reference_error("SQL reference query"));
             }
             if (output.rows.size() == kMaxCells / columns) {
-                return std::unexpected(failure("SQLite result cell limit exceeded"));
+                return std::unexpected(failure("SQL reference result cell limit exceeded"));
             }
             glifistore::Row row;
             for (int index = 0; index < column_count; ++index) {
@@ -593,7 +603,7 @@ class SqliteAdapter final : public Adapter {
                 } else if (type == SQLITE_FLOAT) {
                     const auto value = sqlite3_column_double(prepared->get(), index);
                     if (!std::isfinite(value)) {
-                        return std::unexpected(failure("SQLite returned non-finite real"));
+                        return std::unexpected(failure("SQL reference returned non-finite real"));
                     }
                     row.values.emplace_back(value);
                 } else if (type == SQLITE_TEXT) {
@@ -601,10 +611,11 @@ class SqliteAdapter final : public Adapter {
                     const auto bytes = sqlite3_column_bytes(prepared->get(), index);
                     if (bytes < 0 || static_cast<std::size_t>(bytes) > kMaxSqlBytes ||
                         (!text && (bytes != 0 || sqlite3_errcode(database_.get()) == SQLITE_NOMEM))) {
-                        return std::unexpected(failure("SQLite text conversion failed or exceeded limit"));
+                        return std::unexpected(
+                            failure("SQL reference text conversion failed or exceeded limit"));
                     }
                     if (static_cast<std::size_t>(bytes) > kMaxResultBytes - result_bytes) {
-                        return std::unexpected(failure("SQLite result text exceeds 64 MiB"));
+                        return std::unexpected(failure("SQL reference result text exceeds 64 MiB"));
                     }
                     result_bytes += static_cast<std::size_t>(bytes);
                     std::string value;
@@ -614,7 +625,7 @@ class SqliteAdapter final : public Adapter {
                     }
                     row.values.emplace_back(std::move(value));
                 } else {
-                    return std::unexpected(failure("SQLite BLOB results are outside the SLT subset"));
+                    return std::unexpected(failure("SQL reference BLOB results are outside the SLT subset"));
                 }
             }
             output.rows.push_back(std::move(row));
@@ -630,7 +641,7 @@ class SqliteAdapter final : public Adapter {
     }
 
     /// Maps the reference's failure category to the runner's checked diagnostic.
-    [[nodiscard]] Error sqlite_error(std::string_view operation) const {
+    [[nodiscard]] Error reference_error(std::string_view operation) const {
         auto error = failure(std::string(operation) + ": " + sqlite3_errmsg(database_.get()));
         switch (sqlite3_errcode(database_.get())) {
         case SQLITE_NOMEM:
@@ -661,18 +672,18 @@ class SqliteAdapter final : public Adapter {
     }
 
     /// Prepares one reference statement after checking SQL size and trailing text.
-    [[nodiscard]] Result<SqliteStatement> prepare(std::string_view sql) {
+    [[nodiscard]] Result<ReferenceStatement> prepare(std::string_view sql) {
         if (sql.empty() || sql.size() > kMaxSqlBytes) {
-            return std::unexpected(failure("SQLite SQL size limit"));
+            return std::unexpected(failure("SQL reference statement size limit"));
         }
         progress_calls_ = 0;
         sqlite3_stmt* raw = nullptr;
         const char* tail = nullptr;
         const auto result =
             sqlite3_prepare_v2(database_.get(), sql.data(), static_cast<int>(sql.size()), &raw, &tail);
-        SqliteStatement statement(raw);
+        ReferenceStatement statement(raw);
         if (result != SQLITE_OK) {
-            return std::unexpected(sqlite_error("SQLite prepare"));
+            return std::unexpected(reference_error("SQL reference prepare"));
         }
         if (!statement) {
             return std::unexpected(Error{ErrorCode::closed, "record contains no SQL statement"});
@@ -683,7 +694,7 @@ class SqliteAdapter final : public Adapter {
             const char* next = nullptr;
             const auto remaining = static_cast<int>(end - tail);
             const auto extra_result = sqlite3_prepare_v2(database_.get(), tail, remaining, &extra, &next);
-            const SqliteStatement extra_owner(extra);
+            const ReferenceStatement extra_owner(extra);
             if (extra_result != SQLITE_OK || extra_owner) {
                 return std::unexpected(failure("one SQL statement is required per record"));
             }
@@ -696,8 +707,8 @@ class SqliteAdapter final : public Adapter {
     }
 
     // Reverse destruction closes the last owned connection before restoring limits.
-    SqliteHeapBudget heap_budget_;
-    SqliteDatabase database_;
+    ReferenceHeapBudget heap_budget_;
+    ReferenceDatabase database_;
     std::size_t progress_calls_ = 0;
 };
 #endif
@@ -712,34 +723,34 @@ class SqliteAdapter final : public Adapter {
         return std::unique_ptr<Adapter>(std::make_unique<GlifiStoreAdapter>(std::move(*database)));
     }
 #if GLIFISTORE_SQLITE_REFERENCE
-    if (engine == "sqlite") {
-        const auto initialized = initialize_sqlite();
+    if (engine == "reference") {
+        const auto initialized = initialize_reference();
         if (!initialized) {
             return std::unexpected(initialized.error());
         }
-        auto budget = SqliteHeapBudget::create();
+        auto budget = ReferenceHeapBudget::create();
         if (!budget) {
             return std::unexpected(budget.error());
         }
         sqlite3* raw = nullptr;
         const auto status = sqlite3_open_v2(
             ":memory:", &raw, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_NOMUTEX, nullptr);
-        SqliteDatabase database(raw);
+        ReferenceDatabase database(raw);
         if (status != SQLITE_OK || !database) {
-            return std::unexpected(failure("cannot open SQLite reference database"));
+            return std::unexpected(failure("cannot open SQL reference database"));
         }
         // Bound the reference database independently of GlifiStore's catalog limits.
         // These fixed setup pragmas run before any script SQL is accepted.
         if (sqlite3_exec(database.get(),
                          "PRAGMA page_size=4096; PRAGMA max_page_count=16384; PRAGMA temp_store=MEMORY;",
                          nullptr, nullptr, nullptr) != SQLITE_OK) {
-            return std::unexpected(failure("cannot configure SQLite reference size bound"));
+            return std::unexpected(failure("cannot configure SQL reference size bound"));
         }
         if (sqlite3_set_authorizer(database.get(), reference_authorizer, nullptr) != SQLITE_OK) {
-            return std::unexpected(failure("cannot restrict SQLite reference to its in-memory database"));
+            return std::unexpected(failure("cannot restrict SQL reference to its in-memory database"));
         }
         return std::unique_ptr<Adapter>(
-            std::make_unique<SqliteAdapter>(std::move(*budget), std::move(database)));
+            std::make_unique<ReferenceAdapter>(std::move(*budget), std::move(database)));
     }
 #endif
     return std::unexpected(failure("engine unavailable: " + std::string(engine)));
@@ -861,7 +872,7 @@ struct Counts {
     for (const auto engine : {"glifistore"
 #if GLIFISTORE_SQLITE_REFERENCE
                               ,
-                              "sqlite"
+                              "reference"
 #endif
          }) {
         auto run = execute(*parsed, engine);
@@ -892,7 +903,7 @@ struct Counts {
          {"", "# comments only\n", "hash-threshold 0\n", "halt\n", "loop 1 2\n",
           "query X\nSELECT id FROM samples\n", "query II\nSELECT id FROM samples\n----\n1\n",
           "statement ok\nCREATE TABLE t(n INTEGER)\n\nquery I\nSELECT n FROM t\n",
-          "statement whatever\nSELECT 1\n", "skipif sqlite\n", "query I badsort\nSELECT id FROM samples\n",
+          "statement whatever\nSELECT 1\n", "skipif reference\n", "query I badsort\nSELECT id FROM samples\n",
           "query I\nSELECT id FROM samples\n----\n5 values hashing to aaa\n",
           "query I nosort same\nSELECT id FROM samples\n----\n1\n\nquery I nosort same\nSELECT id FROM "
           "samples\n----\n2\n"}) {
@@ -906,6 +917,12 @@ struct Counts {
         return std::unexpected(skipped.error());
     }
     auto checked = require(!execute(*skipped, "glifistore"), "all-skipped scripts must fail");
+    if (!checked) {
+        return checked;
+    }
+    checked =
+        require(normalize_engine("SQLITE") == "reference" && normalize_engine("ReFeReNcE") == "reference",
+                "legacy and generic reference selectors must normalize identically");
     if (!checked) {
         return checked;
     }
@@ -979,57 +996,57 @@ struct Counts {
         return checked;
     }
 #if GLIFISTORE_SQLITE_REFERENCE
-    const auto initialized = initialize_sqlite();
+    const auto initialized = initialize_reference();
     if (!initialized) {
         return initialized;
     }
-    auto restore_budget = SqliteHeapBudget::create();
+    auto restore_budget = ReferenceHeapBudget::create();
     if (!restore_budget) {
         return std::unexpected(restore_budget.error());
     }
     const auto stricter_limit = std::min(sqlite3_hard_heap_limit64(-1), sqlite3_int64{2 * 1024 * 1024});
     if (sqlite3_hard_heap_limit64(stricter_limit) < 0) {
-        return std::unexpected(failure("self-test cannot install stricter SQLite budget"));
+        return std::unexpected(failure("self-test cannot install stricter SQL reference budget"));
     }
     const auto prior_hard = sqlite3_hard_heap_limit64(-1);
     const auto prior_soft = sqlite3_soft_heap_limit64(-1);
-    auto sqlite = connect("sqlite");
-    if (!sqlite) {
-        return std::unexpected(sqlite.error());
+    auto reference = connect("reference");
+    if (!reference) {
+        return std::unexpected(reference.error());
     }
     checked = require(
-        !(*sqlite)->statement("CREATE TABLE forbidden (id INTEGER); INSERT INTO forbidden VALUES (1)") &&
-            !(*sqlite)->query("CREATE TABLE forbidden (id INTEGER)") &&
-            !(*sqlite)->query("SELECT 1; SELECT 2") && !(*sqlite)->query("SELECT x'00'"),
-        "SQLite adapter rejects multi-statements, write queries and blobs");
+        !(*reference)->statement("CREATE TABLE forbidden (id INTEGER); INSERT INTO forbidden VALUES (1)") &&
+            !(*reference)->query("CREATE TABLE forbidden (id INTEGER)") &&
+            !(*reference)->query("SELECT 1; SELECT 2") && !(*reference)->query("SELECT x'00'"),
+        "SQL reference adapter rejects multi-statements, write queries and blobs");
     if (!checked) {
         return checked;
     }
     checked = require(sqlite3_hard_heap_limit64(-1) == prior_hard,
-                      "SQLite adapter never loosens a preexisting stricter hard limit");
+                      "SQL reference adapter never loosens a preexisting stricter hard limit");
     if (!checked) {
         return checked;
     }
     for (const auto sql :
          {"CREATE TEMP TABLE quota_bypass(n INTEGER)", "CREATE TEMP VIEW quota_view AS SELECT 1 AS n",
           "PRAGMA max_page_count=99999", "ATTACH DATABASE ':memory:' AS other"}) {
-        const auto denied = (*sqlite)->statement(sql);
+        const auto denied = (*reference)->statement(sql);
         checked = require(!denied && denied.error().code == ErrorCode::closed,
-                          "SQLite profile denial is an infrastructure failure");
+                          "SQL reference profile denial is an infrastructure failure");
         if (!checked) {
             return checked;
         }
     }
-    const auto temp_metadata = (*sqlite)->query("SELECT name FROM sqlite_temp_master");
+    const auto temp_metadata = (*reference)->query("SELECT name FROM sqlite_temp_master");
     checked = require(!temp_metadata && temp_metadata.error().code == ErrorCode::closed,
-                      "SQLite TEMP metadata access is denied");
+                      "SQL reference TEMP metadata access is denied");
     if (!checked) {
         return checked;
     }
-    sqlite->reset();
+    reference->reset();
     checked =
         require(sqlite3_hard_heap_limit64(-1) == prior_hard && sqlite3_soft_heap_limit64(-1) == prior_soft,
-                "SQLite close restores both previous heap limits");
+                "SQL reference close restores both previous heap limits");
     if (!checked) {
         return checked;
     }
@@ -1037,8 +1054,8 @@ struct Counts {
     if (!denied_expectation) {
         return std::unexpected(denied_expectation.error());
     }
-    checked = require(!execute(*denied_expectation, "sqlite"),
-                      "SQLite profile denial cannot satisfy statement error");
+    checked = require(!execute(*denied_expectation, "reference"),
+                      "SQL reference profile denial cannot satisfy statement error");
     if (!checked) {
         return checked;
     }
@@ -1062,17 +1079,17 @@ int main(int argc, char** argv) {
         std::string engine = "glifistore";
         int first_file = 1;
         if (argc >= 3 && std::string_view(argv[1]) == "--engine") {
-            engine = lower(argv[2]);
+            engine = normalize_engine(argv[2]);
             first_file = 3;
         }
-        if (argc <= first_file || (engine != "glifistore" && engine != "sqlite" && engine != "both")) {
-            std::cerr << "usage: glifistore_sqllogictest [--engine glifistore|sqlite|both] script...\n"
+        if (argc <= first_file || (engine != "glifistore" && engine != "reference" && engine != "both")) {
+            std::cerr << "usage: glifistore_sqllogictest [--engine glifistore|reference|both] script...\n"
                          "       glifistore_sqllogictest --self-test\n";
             return 2;
         }
 #if !GLIFISTORE_SQLITE_REFERENCE
         if (engine != "glifistore") {
-            std::cerr << "SQLite reference adapter was not enabled at configuration\n";
+            std::cerr << "SQL reference adapter was not enabled at configuration\n";
             return 2;
         }
 #endif
@@ -1087,7 +1104,7 @@ int main(int argc, char** argv) {
                 continue;
             }
             const std::vector<std::string> engines = engine == "both"
-                                                         ? std::vector<std::string>{"glifistore", "sqlite"}
+                                                         ? std::vector<std::string>{"glifistore", "reference"}
                                                          : std::vector<std::string>{engine};
             for (const auto& selected : engines) {
                 const auto result = execute(*script, selected);
