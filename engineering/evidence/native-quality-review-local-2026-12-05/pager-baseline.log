@@ -1,0 +1,7 @@
+fixed-width point recovery: sync_requests=4, verified exact complete-encode payload after apply failure
+Fixed-width point batch recovery matched the complete encoder after a partial write
+Legacy WAL namespace retry binds an existing sidecar before writable admission
+Legacy WAL ownership admission preserves a shared empty sidecar
+Foundation pager directory retry rejects both injected I/O failures before admission
+Foundation pager publication failures preserve live authority and rebuild free bits
+Foundation pager diagnostic allocation failure after allocate: the failed diagnostic returns indeterminate without allocating a message

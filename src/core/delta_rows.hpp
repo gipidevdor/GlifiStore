@@ -18,6 +18,7 @@
 #include <ranges>
 #include <span>
 #include <stdexcept>
+#include <string>
 #include <type_traits>
 #include <utility>
 #include <variant>
@@ -96,7 +97,7 @@ class DeltaRows {
     /// Generic row access requires Value-mode storage.
     [[nodiscard]] std::span<const Value> operator[](std::size_t index) const noexcept {
         assert(!stores_bigints() && index < size());
-        return directory_->row_at<Value>(index);
+        return directory_->row_at<Value>(directory_->physical_row(index));
     }
 
     /// Borrows one row from its native integer block.
@@ -155,8 +156,49 @@ class DeltaRows {
 
     /// The returned cells are private to this owner and cannot outlive its next edit or transfer.
     [[nodiscard]] std::span<Value> mutable_at(std::size_t index) {
-        assert(!stores_bigints());
-        return detach_row(index).writable_row<Value>(index);
+        assert(!stores_bigints() && index < size());
+        const auto physical = directory_->physical_row(index);
+        return detach_row(physical).writable_row<Value>(physical);
+    }
+
+    /// Admit a bounded deletion in a nonempty Value directory.
+    [[nodiscard]] bool can_erase_one() const noexcept {
+        return !empty() && !stores_bigints() &&
+               (size() == 1 || (directory_->gap_count() < directory_->layout.rows() &&
+                                std::in_range<std::uint32_t>(directory_->physical_size() - 1)));
+    }
+
+    /// Prepare the gap before masking a scalar row or releasing TEXT in a private block.
+    [[nodiscard]] bool erase_one(std::size_t index) {
+        if (index >= size() || !can_erase_one()) {
+            return false;
+        }
+        if (size() == 1) {
+            clear();
+            return true;
+        }
+
+        const auto physical = directory_->physical_row(index);
+        const auto boundary = static_cast<std::uint32_t>(index);
+        auto next = directory_->prepare_deletion_gaps(boundary);
+
+        auto* target = directory_.get();
+        const auto row = target->row_at<Value>(physical);
+        if (std::ranges::any_of(
+                row, [](const Value& cell) { return std::holds_alternative<std::string>(cell); })) {
+            target = &detach_row(physical, true);
+            static_assert(std::is_nothrow_assignable_v<Value&, std::monostate>);
+            for (auto& cell : target->writable_row<Value>(physical)) {
+                cell = std::monostate{};
+            }
+        } else if (auto detached = detach_directory(target->layout, target->sections.size())) {
+            directory_ = std::move(detached);
+            target = directory_.get();
+        }
+        target->first_gap = next ? next->front() : boundary;
+        target->deletions = std::move(next);
+        --target->size;
+        return true;
     }
 
     /// Bound assignments are staged before this call and all target ordinals are in bounds.
@@ -179,7 +221,11 @@ class DeltaRows {
     /// Reserve section references only. Child nodes are allocated when populated.
     void reserve(std::size_t rows, std::size_t width) {
         const auto layout = layout_for(width);
-        const auto required = section_count(group_count(layout.block_count(rows)));
+        const auto gaps = directory_ ? directory_->gap_count() : 0;
+        if (rows > std::numeric_limits<std::size_t>::max() - gaps) {
+            throw std::length_error("delta row count overflow");
+        }
+        const auto required = section_count(group_count(layout.block_count(rows + gaps)));
         if (required == 0 || (directory_ && required <= directory_->sections.capacity())) {
             return;
         }
@@ -211,7 +257,7 @@ class DeltaRows {
             }
         }
         auto& target = prepare_append(rows.size(), layout);
-        auto ordinal = target.size;
+        auto ordinal = target.physical_size();
         for (auto& row : rows) {
             if (stores_bigints()) {
                 const auto integers = target.writable_row<std::int64_t>(ordinal);
@@ -223,7 +269,7 @@ class DeltaRows {
             row.values.clear();
             ++ordinal;
         }
-        target.size = ordinal;
+        target.size += rows.size();
     }
 
     /// Copy an admitted, detached native batch after all ownership changes can succeed.
@@ -280,7 +326,9 @@ class DeltaRows {
     template <typename Cell> [[nodiscard]] std::span<Cell> append_decode_row(std::size_t width) {
         assert((stores_bigints() == std::same_as<Cell, std::int64_t>));
         auto& target = prepare_append(1, layout_for(width));
-        return target.writable_row<Cell>(target.size++);
+        const auto physical = target.physical_size();
+        ++target.size;
+        return target.writable_row<Cell>(physical);
     }
 
     /// Prepares an aligned decoder block before attaching its newly allocated owners.
@@ -289,11 +337,13 @@ class DeltaRows {
         assert((stores_bigints() == std::same_as<Cell, std::int64_t>) && remaining_rows != 0);
         assert(directory_ && !directory_->frozen.load(std::memory_order_relaxed));
         auto& target = *directory_;
+        assert(target.first_gap == kNoDeletionGap);
         const auto layout = target.layout;
-        assert(layout.width == width && layout.slot(target.size) == 0);
+        const auto physical = target.size;
+        assert(layout.width == width && layout.slot(physical) == 0);
         const auto rows = std::min(remaining_rows, layout.rows());
-        assert(rows <= std::numeric_limits<std::size_t>::max() - target.size);
-        const auto block = layout.block(target.size);
+        assert(rows <= std::numeric_limits<std::size_t>::max() - physical);
+        const auto block = layout.block(physical);
         const auto group = block / kBlocksPerGroup;
         const auto section = group / kGroupsPerSection;
         auto block_owner = std::make_shared<Block>(layout, format_);
@@ -315,6 +365,8 @@ class DeltaRows {
 
     static constexpr std::size_t kBlocksPerGroup = 32;
     static constexpr std::size_t kGroupsPerSection = 8;
+    static constexpr std::size_t kNoDeletionGap = std::numeric_limits<std::size_t>::max();
+    using DeletionGaps = std::vector<std::uint32_t>;
 
     struct Layout {
         std::size_t width;
@@ -396,6 +448,52 @@ class DeltaRows {
         /// Fixes the block geometry for this row directory.
         explicit Directory(Layout geometry) noexcept : layout(geometry) {}
 
+        /// Allocate a successor p[i] - i map only when adding a second or later gap.
+        [[nodiscard]] std::shared_ptr<const DeletionGaps>
+        prepare_deletion_gaps(std::uint32_t boundary) const {
+            if (first_gap == kNoDeletionGap) {
+                return {};
+            }
+            const auto prior_inline = static_cast<std::uint32_t>(first_gap);
+            const auto prior = deletions ? std::span<const std::uint32_t>{*deletions}
+                                         : std::span<const std::uint32_t>{&prior_inline, 1};
+            const auto split = std::ranges::upper_bound(prior, boundary);
+            auto next = std::make_shared<DeletionGaps>();
+            next->reserve(prior.size() + 1);
+            next->insert(next->end(), prior.begin(), split);
+            next->push_back(boundary);
+            // All later physical gaps have one fewer live row before them.
+            for (const auto later : std::ranges::subrange(split, prior.end())) {
+                next->push_back(later - 1U);
+            }
+            return next;
+        }
+
+        /// Count deleted physical slots retained in the current layout.
+        [[nodiscard]] std::size_t gap_count() const noexcept {
+            if (first_gap == kNoDeletionGap) {
+                return 0;
+            }
+            return deletions ? deletions->size() : 1;
+        }
+
+        /// Count live and deleted physical rows at the tail.
+        [[nodiscard]] std::size_t physical_size() const noexcept {
+            return size + gap_count();
+        }
+
+        /// Skip every boundary at or before this live ordinal.
+        [[nodiscard]] std::size_t physical_row(std::size_t index) const noexcept {
+            if (index < first_gap) {
+                return index;
+            }
+            if (!deletions) {
+                return index + 1;
+            }
+            const auto upper = std::ranges::upper_bound(*deletions, index);
+            return index + static_cast<std::size_t>(upper - deletions->begin());
+        }
+
         /// Resolves a block reference through section, group and block indices.
         [[nodiscard]] const Block& block_at(std::size_t block) const noexcept {
             const auto group = block / kBlocksPerGroup;
@@ -448,6 +546,8 @@ class DeltaRows {
         const Layout layout;
         std::vector<SectionSlot> sections;
         std::size_t size = 0;
+        std::size_t first_gap = kNoDeletionGap;
+        std::shared_ptr<const DeletionGaps> deletions;
         std::atomic<bool> frozen{false};
     };
 
@@ -492,6 +592,8 @@ class DeltaRows {
         detached->sections.reserve(required);
         if (directory_) {
             detached->size = directory_->size;
+            detached->first_gap = directory_->first_gap;
+            detached->deletions = directory_->deletions;
             for (const auto& slot : directory_->sections) {
                 detached->sections.push_back({slot.section, false});
             }
@@ -519,9 +621,22 @@ class DeltaRows {
         return detached;
     }
 
-    /// Detaches only the directory path to the row's writable block.
-    [[nodiscard]] Directory& detach_row(std::size_t index) {
-        assert(index < size());
+    /// Clone a block's survivors without allocating copies of the deleted cells.
+    [[nodiscard]] static std::shared_ptr<Block> copy_block_without_row(const Block& block, Layout layout,
+                                                                       std::size_t index) {
+        auto copied = std::make_shared<Block>(layout, Format::values);
+        const auto source = std::span{std::get<std::vector<Value>>(block.cells)};
+        const auto output = std::span{std::get<std::vector<Value>>(copied->cells)};
+        const auto begin = layout.offset(index);
+        const auto end = begin + layout.width;
+        std::ranges::copy(source.first(begin), output.begin());
+        std::ranges::copy(source.subspan(end), output.subspan(end).begin());
+        return copied;
+    }
+
+    /// Detach only the directory path to a physical row's writable block.
+    [[nodiscard]] Directory& detach_row(std::size_t index, bool dropping_row = false) {
+        assert(index < directory_->physical_size());
         const auto layout = directory_->layout;
         auto detached = detach_directory(layout, directory_->sections.size());
         auto& target = detached ? *detached : *directory_;
@@ -535,7 +650,10 @@ class DeltaRows {
         auto copied_group = detach_group(group_parent, local_group);
         auto& block_parent = copied_group ? *copied_group : *group_parent.children[local_group];
         if (!block_parent.editable(local_block)) {
-            block_parent.attach(local_block, std::make_shared<Block>(*block_parent.children[local_block]));
+            const auto& original = *block_parent.children[local_block];
+            auto copied = dropping_row ? copy_block_without_row(original, layout, index)
+                                       : std::make_shared<Block>(original);
+            block_parent.attach(local_block, std::move(copied));
         }
         if (copied_group) {
             group_parent.attach(local_group, std::move(copied_group));
@@ -551,7 +669,7 @@ class DeltaRows {
 
     /// Stages all tail detaches and new block owners before installing an append.
     [[nodiscard]] Directory& prepare_append(std::size_t count, Layout layout) {
-        const auto old_size = size();
+        const auto old_size = directory_ ? directory_->physical_size() : 0;
         if (count > std::numeric_limits<std::size_t>::max() - old_size) {
             throw std::length_error("delta row count overflow");
         }

@@ -8,8 +8,12 @@ Timed workloads ran serially. The file fixtures used internal
 solid-state APFS on AC power. Other host activity was uncontrolled.
 [Host and library](environment.log) · [Integrated timing intervals](measurement.log) ·
 [Runtime patch](runtime.patch) · [Baseline source](BASE_SOURCE_SHA256SUMS) ·
-[Candidate source](SOURCE_SHA256SUMS) · [Baseline compiler commands](base-compile-commands.json) ·
-[Candidate compiler commands](candidate-compile-commands.json)
+[Candidate source](SOURCE_SHA256SUMS) · [Baseline compiler commands](https://github.com/gipidevdor/GlifiStore/blob/55972c3dba4aef83706eb39298d5efa12f84f714/engineering/evidence/native-paged-sql-local-2026-12-04/base-compile-commands.json) ·
+[Candidate compiler commands](https://github.com/gipidevdor/GlifiStore/blob/55972c3dba4aef83706eb39298d5efa12f84f714/engineering/evidence/native-paged-sql-local-2026-12-04/candidate-compile-commands.json)
+
+The original timed results and compiler command records are available in the
+[immutable benchmark archive](https://github.com/gipidevdor/GlifiStore/tree/55972c3dba4aef83706eb39298d5efa12f84f714/engineering/evidence/native-paged-sql-local-2026-12-04). The method and native
+correctness logs remain in the current checkout.
 
 ## Exact matched performance observations
 
@@ -29,8 +33,8 @@ run checks canonical byte equality. The 1,000-row keyed control measured
 0.492 and 0.482 ms. The peak for the keyed TEXT probe rose by 32 KiB.
 The exact-extent path still checks the entire catalog and discards private
 output on mismatch before restarting the growing encoder.
-[Encoding method](encode/method.md) · [Encoding raw](encode/paired-encode.jsonl) ·
-[Encoding summary](encode/encode-summary.csv)
+[Encoding method](encode/method.md) · [Encoding raw](https://github.com/gipidevdor/GlifiStore/blob/55972c3dba4aef83706eb39298d5efa12f84f714/engineering/evidence/native-paged-sql-local-2026-12-04/encode/paired-encode.jsonl) ·
+[Encoding summary](https://github.com/gipidevdor/GlifiStore/blob/55972c3dba4aef83706eb39298d5efa12f84f714/engineering/evidence/native-paged-sql-local-2026-12-04/encode/encode-summary.csv)
 
 The integrated UPDATE control changes one bound value from 4 to 43 bytes and
 checks every key and value after reopen. At 100,000 rows preparation was
@@ -41,8 +45,8 @@ checkpoint_fullfsync and explicit TRUNCATE. Its COMMIT with live WAL took
 7.129 ms. The 1,000-row GlifiStore totals were 14.971 and 14.953 ms.
 Their preparation medians were 18.666 and 30.375 µs. The ordinary file
 path still encodes the complete catalog and discovers changed logical pages.
-[Transaction raw](transaction/variable-width.jsonl) ·
-[Transactions by phase](transaction/variable-width-summary.csv)
+[Transaction raw](https://github.com/gipidevdor/GlifiStore/blob/55972c3dba4aef83706eb39298d5efa12f84f714/engineering/evidence/native-paged-sql-local-2026-12-04/transaction/variable-width.jsonl) ·
+[Transactions by phase](https://github.com/gipidevdor/GlifiStore/blob/55972c3dba4aef83706eb39298d5efa12f84f714/engineering/evidence/native-paged-sql-local-2026-12-04/transaction/variable-width-summary.csv)
 
 The filtered ordering probe checks exact values, order and digests for every
 pair. At 100,000 rows with WHERE TRUE, whole-process peak RSS fell from
@@ -52,7 +56,7 @@ with identical 16.80 MiB median RSS. The compound-predicate fallback measured
 measured 3.069 and 3.056 µs. The admitted implementation retains the full
 comparison sort on compact candidates.
 [Ordering method](order/reproduction.md) ·
-[Ordering raw](order/raw.jsonl) · [Ordering summary](order/summary.json)
+[Ordering raw](https://github.com/gipidevdor/GlifiStore/blob/55972c3dba4aef83706eb39298d5efa12f84f714/engineering/evidence/native-paged-sql-local-2026-12-04/order/raw.jsonl) · [Ordering summary](https://github.com/gipidevdor/GlifiStore/blob/55972c3dba4aef83706eb39298d5efa12f84f714/engineering/evidence/native-paged-sql-local-2026-12-04/order/summary.json)
 
 The character probe verifies every scalar result in sixteen workloads and
 two sizes. The wider-input cases scan a shared mixed-text fixture. At 32,768
@@ -62,7 +66,7 @@ long-pattern case measured 0.878 and 0.897 µs. Whole-process peak at 32,768
 rows increased by 16 KiB. These controls are separate from the qualified
 Unicode LIKE speedups.
 [TEXT predicate method](text/README.md) ·
-[TEXT raw](text/paired.jsonl) · [TEXT summary](text/summary.csv) · [TEXT peaks](text/peak.csv)
+[TEXT raw](https://github.com/gipidevdor/GlifiStore/blob/55972c3dba4aef83706eb39298d5efa12f84f714/engineering/evidence/native-paged-sql-local-2026-12-04/text/paired.jsonl) · [TEXT summary](https://github.com/gipidevdor/GlifiStore/blob/55972c3dba4aef83706eb39298d5efa12f84f714/engineering/evidence/native-paged-sql-local-2026-12-04/text/summary.csv) · [TEXT peaks](https://github.com/gipidevdor/GlifiStore/blob/55972c3dba4aef83706eb39298d5efa12f84f714/engineering/evidence/native-paged-sql-local-2026-12-04/text/peak.csv)
 
 ## Paged row revision
 

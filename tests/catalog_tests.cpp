@@ -1999,6 +1999,148 @@ void shared_delta_directory_groups() {
             "two section edits preserve inherited blocks and earlier values in both sections");
 }
 
+/// Compare copy-on-write deletions and tail appends against an independent dense sequence.
+void shared_delta_deletion_gaps() {
+    using namespace glifistore;
+    using namespace glifistore::detail;
+    constexpr auto block = DeltaRows::kRowsPerBlock;
+    constexpr auto count = 3 * block - 1;
+    CatalogState original;
+    auto& table = original.tables["samples"];
+    table.columns = {{"id", SqlType::bigint, true, false, 0}, {"body", SqlType::text, false, false, 0}};
+    std::vector<Row> oracle;
+    for (std::size_t index = 0; index < count; ++index) {
+        oracle.push_back(Row{{static_cast<std::int64_t>(index), std::string(80, 'a')}});
+    }
+    table.delta = DeltaRows(oracle);
+    const auto original_bytes = take(encode_catalog(original));
+    auto candidate = original;
+    auto& edited = candidate.tables.at("samples").delta;
+    const auto verify = [&] {
+        require(edited.size() == oracle.size(), "delete map preserves the logical row count");
+        for (std::size_t index = 0; index < oracle.size(); ++index) {
+            require(std::ranges::equal(edited[index], oracle[index].values),
+                    "delete map preserves the exact survivor sequence");
+        }
+    };
+    const auto erase = [&](std::size_t index) {
+        require(edited.can_erase_one() && edited.erase_one(index), "admit a deletion below the gap cap");
+        oracle.erase(oracle.begin() + static_cast<std::ptrdiff_t>(index));
+        verify();
+    };
+    erase(block);
+    require(edited[0].data() == table.delta[0].data() &&
+                edited[block].data() != table.delta[block + 1].data() &&
+                edited[2 * block - 1].data() == table.delta[2 * block].data(),
+            "deletion detaches its block and shares untouched blocks on both sides");
+    const auto first = edited;
+    erase(block);
+    erase(0);
+    erase(edited.size() - 1);
+    require(first.size() == count - 1 && first[block][0] == Value{static_cast<std::int64_t>(block + 1)},
+            "later deletions leave the earlier gap map and rows unchanged");
+    edited.mutable_at(block - 1)[1] = std::string{"replacement"};
+    oracle[block - 1].values[1] = std::string{"replacement"};
+    verify();
+
+    const auto before_append = edited;
+    std::array<Row, 2> tail{Row{{static_cast<std::int64_t>(count), std::string{"tail"}}},
+                            Row{{static_cast<std::int64_t>(count + 1), std::string{"next block"}}}};
+    oracle.insert(oracle.end(), tail.begin(), tail.end());
+    edited.append(tail);
+    verify();
+    require(before_append.size() + 2 == edited.size() && before_append[1].data() == edited[1].data() &&
+                before_append.back().data() != edited[before_append.size() - 1].data(),
+            "append detaches the physical partial tail and shares an untouched block");
+
+    for (std::size_t removed = 4; removed < 64; ++removed) {
+        erase(removed % 2 == 0 ? 1 : edited.size() - 2);
+    }
+    require(!edited.can_erase_one() && !edited.erase_one(0) && !edited.erase_one(edited.size()),
+            "the gap cap and out-of-range rejection leave the candidate unchanged");
+    verify();
+    auto compact = original;
+    compact.tables.at("samples").delta = DeltaRows(std::move(oracle));
+    const auto bytes = take(encode_catalog(candidate));
+    require(bytes == take(encode_catalog(compact)) &&
+                take(encode_catalog(take(decode_catalog(bytes)))) == bytes &&
+                take(encode_catalog(original)) == original_bytes,
+            "canonical bytes match the dense oracle and preserve older snapshots");
+
+    DeltaRows single;
+    single.push_back(Row{{std::string(80, 'b')}});
+    const auto retained = single;
+    require(single.erase_one(0) && single.empty() && !single.can_erase_one() && retained.size() == 1,
+            "the last deletion releases the successor's row owner");
+    single.push_back(Row{{std::int64_t{42}}});
+    require(single.size() == 1 && single[0][0] == Value{std::int64_t{42}},
+            "append after empty uses a fresh map");
+
+    DeltaRows packed(DeltaRows::Format::bigints);
+    constexpr std::array<std::int64_t, 1> values{42};
+    packed.append_bigints(values, 1);
+    require(!packed.can_erase_one() && !packed.erase_one(0) && packed.bigints_at(0).front() == 42,
+            "packed unkeyed blocks retain their contiguous representation");
+}
+
+/// Check that scalar deletions share blocks until a later write needs private cells.
+void shared_scalar_delta_deletions() {
+    using namespace glifistore;
+    using glifistore::detail::DeltaRows;
+    constexpr auto block = DeltaRows::kRowsPerBlock;
+    constexpr auto count = 2 * block - 1;
+    constexpr auto deleted = block / 2;
+    std::vector<Row> rows;
+    for (std::size_t index = 0; index < count; ++index) {
+        rows.push_back(Row{{static_cast<std::int64_t>(index), std::monostate{}}});
+    }
+    const DeltaRows original(std::move(rows));
+    auto edited = original;
+    require(edited.erase_one(deleted) && edited[deleted - 1].data() == original[deleted - 1].data() &&
+                edited[deleted].data() == original[deleted + 1].data(),
+            "an inline scalar gap shares its block on both sides of the removed row");
+    const auto one_gap = edited;
+    require(edited.erase_one(deleted) && edited[deleted - 1].data() == original[deleted - 1].data() &&
+                edited[deleted].data() == original[deleted + 2].data() &&
+                one_gap[deleted].data() == original[deleted + 1].data(),
+            "the second gap preserves both earlier ownership and shared survivor addresses");
+
+    edited.mutable_at(deleted)[1] = std::int64_t{42};
+    require(edited[deleted].data() != original[deleted + 2].data() &&
+                edited[deleted][0] == Value{static_cast<std::int64_t>(deleted + 2)} &&
+                edited[deleted][1] == Value{std::int64_t{42}} &&
+                std::holds_alternative<std::monostate>(original[deleted + 2][1]),
+            "a later write detaches the block and edits only the mapped survivor");
+    const auto before_append = edited;
+    std::array<Row, 2> added{Row{{static_cast<std::int64_t>(count), std::monostate{}}},
+                             Row{{static_cast<std::int64_t>(count + 1), std::monostate{}}}};
+    edited.append(added);
+    require(edited.size() == count && before_append.size() == count - 2 &&
+                edited[deleted].data() == before_append[deleted].data() &&
+                edited[count - 3].data() != before_append.back().data() &&
+                edited[count - 3][0] == Value{static_cast<std::int64_t>(count - 1)} &&
+                edited[count - 2][0] == Value{static_cast<std::int64_t>(count)} &&
+                edited[count - 1][0] == Value{static_cast<std::int64_t>(count + 1)},
+            "append crosses the physical tail and preserves the mapped scalar edits");
+}
+
+/// Bound the dead cells of a wide table to one block and release the final row owner.
+void wide_delta_deletion_gap_bound() {
+    using namespace glifistore;
+    using glifistore::detail::DeltaRows;
+    constexpr std::size_t width = 513;
+    DeltaRows two;
+    two.append_empty_row(width).front() = std::int64_t{1};
+    two.append_empty_row(width).front() = std::int64_t{2};
+    auto three = two;
+    three.append_empty_row(width).front() = std::int64_t{3};
+    require(three.erase_one(0) && three.size() == 2 && !three.can_erase_one() && !three.erase_one(0) &&
+                three[0][0] == Value{std::int64_t{2}} && three[1][0] == Value{std::int64_t{3}},
+            "a one-row block layout admits only one gap while multiple rows survive");
+    require(two.erase_one(0) && two.size() == 1 && two.can_erase_one() && two.erase_one(0) && two.empty(),
+            "removing the final row can release a directory at its gap cap");
+}
+
 /// Checks a wide-row edit detaches only its two-slot or one-slot block.
 void wide_delta_row_blocks() {
     using namespace glifistore;
@@ -2064,6 +2206,9 @@ int main() {
         decoded_delta_directory_boundary();
         shared_delta_row_blocks();
         shared_delta_directory_groups();
+        shared_delta_deletion_gaps();
+        shared_scalar_delta_deletions();
+        wide_delta_deletion_gap_bound();
         wide_delta_row_blocks();
         std::cout << "catalog codec layout, truncation and constraint tests passed\n";
         return 0;

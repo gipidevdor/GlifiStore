@@ -79,6 +79,9 @@ if(BUILD_TESTING)
     if(TEST paged_storage)
         add_dependencies(glifistore_race_checks glifistore_paged_storage_tests)
     endif()
+    if(TEST consolidation_interleaving)
+        add_dependencies(glifistore_race_checks glifistore_concurrent_writer_fault_tests)
+    endif()
 endif()
 
 if(GLIFISTORE_FUZZING)
@@ -110,7 +113,7 @@ if(GLIFISTORE_COVERAGE)
     set_property(TEST concurrent_writer APPEND PROPERTY ENVIRONMENT
         "LLVM_PROFILE_FILE=${profile_root}/glifistore_concurrent_writer_tests/%p-%m.profraw")
     if(TEST concurrent_writer_fault)
-        set_property(TEST concurrent_writer_fault APPEND PROPERTY ENVIRONMENT
+        set_property(TEST concurrent_writer_fault consolidation_interleaving APPEND PROPERTY ENVIRONMENT
             "LLVM_PROFILE_FILE=${profile_root}/glifistore_concurrent_writer_fault_tests/%p-%m.profraw")
     endif()
     get_property(sql_logic_coverage_tests DIRECTORY PROPERTY TESTS)

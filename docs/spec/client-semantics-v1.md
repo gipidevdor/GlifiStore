@@ -103,6 +103,9 @@ mutex. See [ADR 0013](../adr/0013-concurrent-table-writers.md) and the
 [operational model](models/concurrent-table-writers.md). This is not per-record MVCC
 or a general serializability/performance claim. Read-only transactions must not
 manufacture a new write generation.
+Explicit consolidation depends on the `COLUMN` and `HYBRID` tables with a
+nonempty delta in its captured snapshot. It publishes their new layouts
+together. Other tables retain their revisions, so disjoint writers can commit.
 Successful commit, conflict rollback and explicit rollback release snapshot and
 database ownership. Keeping an inactive transaction handle alive therefore does
 not by itself retain an old generation or the file lock. Result rows remain owning

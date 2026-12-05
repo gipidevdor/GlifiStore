@@ -1,0 +1,9 @@
+start_utc=2026-12-05T07:46:54Z
+matched-memory-1000: 9 verified pairs
+matched-memory-50000: 9 verified pairs
+matched-memory-100000: 9 verified pairs
+matched-file-1000: 9 verified pairs
+matched-file-100000: 9 verified pairs
+automatic-memory-100000: 9 verified pairs
+end_utc=2026-12-05T07:48:09Z
+data_directory_empty=true

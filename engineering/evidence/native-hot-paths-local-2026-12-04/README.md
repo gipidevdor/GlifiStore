@@ -8,8 +8,12 @@ File fixtures ran on internal solid-state APFS on AC power. Timed work
 ran serially. Other host activity was uncontrolled.
 [Host and library](environment.log) · [Run intervals](measurement.log) ·
 [Runtime patch and tests](runtime.patch) · [Baseline source](BASE_SOURCE_SHA256SUMS) ·
-[Candidate source](SOURCE_SHA256SUMS) · [Baseline compiler commands](base-compile-commands.json) ·
-[Candidate compiler commands](candidate-compile-commands.json)
+[Candidate source](SOURCE_SHA256SUMS) · [Baseline compiler commands](https://github.com/gipidevdor/GlifiStore/blob/55972c3dba4aef83706eb39298d5efa12f84f714/engineering/evidence/native-hot-paths-local-2026-12-04/base-compile-commands.json) ·
+[Candidate compiler commands](https://github.com/gipidevdor/GlifiStore/blob/55972c3dba4aef83706eb39298d5efa12f84f714/engineering/evidence/native-hot-paths-local-2026-12-04/candidate-compile-commands.json)
+
+The original timed results and compiler command records are linked to the
+immutable historical revision. This checkout retains the method and native
+correctness logs.
 
 ## Exact matched workload medians
 
@@ -35,8 +39,8 @@ with 23.043 ms before. The improvement comes from statement preparation.
 The ordinary snapshot encoder still emits the complete catalog and detects
 changed pages under the existing commit protocol. The 1,000-row control
 cut preparation from 221.000 µs to 23.125 µs.
-[Transaction raw records](transaction/variable-width.jsonl) ·
-[Transactions by phase](transaction/variable-width-summary.csv) ·
+[Transaction raw records](https://github.com/gipidevdor/GlifiStore/blob/55972c3dba4aef83706eb39298d5efa12f84f714/engineering/evidence/native-hot-paths-local-2026-12-04/transaction/variable-width.jsonl) ·
+[Transactions by phase](https://github.com/gipidevdor/GlifiStore/blob/55972c3dba4aef83706eb39298d5efa12f84f714/engineering/evidence/native-hot-paths-local-2026-12-04/transaction/variable-width-summary.csv) ·
 [Exact extent model](../../../docs/spec/models/catalog-size-reuse.md)
 
 The top-16 check verifies IDs, values, order and digest in every pair.
@@ -46,7 +50,7 @@ isolated process peak fell from 25.97 MiB to 16.80 MiB. The 32-row
 control measured 2.75 and 2.77 µs respectively. The 100,000-row
 predicate control selected ordinary ordering and measured 28.39 and
 28.71 ms. The admitted path remains a full sort of compact candidates.
-[Ordering raw records](order/raw.jsonl) · [Ordering medians and RSS](order/summary.json) ·
+[Ordering raw records](https://github.com/gipidevdor/GlifiStore/blob/55972c3dba4aef83706eb39298d5efa12f84f714/engineering/evidence/native-hot-paths-local-2026-12-04/order/raw.jsonl) · [Ordering medians and RSS](https://github.com/gipidevdor/GlifiStore/blob/55972c3dba4aef83706eb39298d5efa12f84f714/engineering/evidence/native-hot-paths-local-2026-12-04/order/summary.json) ·
 [Ordering controls and exact reproduction](order/reproduction.md)
 
 The TEXT probe compares 12 cases at 1 and 32,768 rows over repeated
@@ -55,8 +59,8 @@ case with ordinary pattern preparation measured 22.742 and 20.955 ms.
 The one-row long-island case measured 0.865 and 0.878 µs. The large
 TEXT process peak rose by 0.125 MiB, from 13.14 to 13.27 MiB, while
 the small process peaks were 5.89 and 5.88 MiB.
-[TEXT predicate method](text/README.md) · [TEXT raw records](text/paired.jsonl) ·
-[TEXT latency](text/summary.csv) · [TEXT process peaks](text/peak.csv)
+[TEXT predicate method](text/README.md) · [TEXT raw records](https://github.com/gipidevdor/GlifiStore/blob/55972c3dba4aef83706eb39298d5efa12f84f714/engineering/evidence/native-hot-paths-local-2026-12-04/text/paired.jsonl) ·
+[TEXT latency](https://github.com/gipidevdor/GlifiStore/blob/55972c3dba4aef83706eb39298d5efa12f84f714/engineering/evidence/native-hot-paths-local-2026-12-04/text/summary.csv) · [TEXT process peaks](https://github.com/gipidevdor/GlifiStore/blob/55972c3dba4aef83706eb39298d5efa12f84f714/engineering/evidence/native-hot-paths-local-2026-12-04/text/peak.csv)
 
 The reopen control isolates the aligned private decoder-block append from
 the rest of the patch. It changes only the delta directory header
@@ -64,8 +68,8 @@ used to compile the original codec. The 24-row file control measured
 81.833 and 82.208 µs. Whole-process peak for the native 100,000-row file
 case was 8.86 MiB in both binaries. These warm opens still validate and
 decode the complete snapshot.
-[Reopen method and oracle](reopen/method.md) · [Reopen raw records](reopen/paired-reopen.jsonl) ·
-[Decode, open and RSS](reopen/reopen-summary.csv)
+[Reopen method and oracle](reopen/method.md) · [Reopen raw records](https://github.com/gipidevdor/GlifiStore/blob/55972c3dba4aef83706eb39298d5efa12f84f714/engineering/evidence/native-hot-paths-local-2026-12-04/reopen/paired-reopen.jsonl) ·
+[Decode, open and RSS](https://github.com/gipidevdor/GlifiStore/blob/55972c3dba4aef83706eb39298d5efa12f84f714/engineering/evidence/native-hot-paths-local-2026-12-04/reopen/reopen-summary.csv)
 
 All timing ratios are derived within the declared paired population.
 The reopen CSV reports candidate over baseline. The table shows its

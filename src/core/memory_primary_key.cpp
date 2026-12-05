@@ -11,6 +11,7 @@
 #include <new>
 #include <numeric>
 #include <ranges>
+#include <span>
 #include <utility>
 
 namespace glifistore::detail {
@@ -26,13 +27,16 @@ bool valid_primary(const Table& table, std::size_t column) noexcept {
            !table.columns[column].nullable && table.columns[column].type <= SqlType::day_time_interval;
 }
 
-/// Records physical order and detects a dense BIGINT span from its endpoints.
-MemoryPrimaryKeyLookup make_ordered_lookup(const Table& table, std::size_t column) noexcept {
-    const auto rows = table.delta.size();
+/// Detects a dense BIGINT span from the retained endpoints of a strictly ordered sequence.
+MemoryPrimaryKeyLookup make_ordered_lookup(const Table& table, std::size_t column,
+                                           std::optional<std::size_t> removed = std::nullopt) noexcept {
+    const auto rows = table.delta.size() - removed.has_value();
     bool dense_bigint = false;
     if (rows != 0 && table.columns[column].type == SqlType::bigint) {
-        const auto first = std::get<std::int64_t>(table.delta[0][column]);
-        const auto last = std::get<std::int64_t>(table.delta.back()[column]);
+        const auto last_ordinal = table.delta.size() - 1;
+        const auto first = std::get<std::int64_t>(table.delta[removed == 0 ? 1 : 0][column]);
+        const auto last =
+            std::get<std::int64_t>(table.delta[last_ordinal - (removed == last_ordinal)][column]);
         dense_bigint = bigint_key_distance(first, last) == rows - 1;
     }
     return {static_cast<std::uint32_t>(column), static_cast<std::uint32_t>(rows), {}, dense_bigint};
@@ -76,6 +80,42 @@ Result<MemoryPrimaryKeyLookup> build_memory_primary_key(const Table& table, std:
 } catch (const std::bad_alloc&) {
 
     return std::unexpected(Error{ErrorCode::limit, "insufficient memory for primary-key lookup"});
+}
+
+/// Omits the removed key and remaps surviving ordinals without reordering them.
+Result<MemoryPrimaryKeyLookup> prepare_primary_key_after_delete(const Table& table, std::size_t row) try {
+    const auto* lookup = checked_lookup(table);
+    if (!lookup || row >= lookup->row_count) {
+        return std::unexpected(
+            Error{ErrorCode::invalid_argument, "invalid primary-key deletion owner or row"});
+    }
+    const auto remaining = lookup->row_count - 1;
+    if (!lookup->order || remaining <= 1) {
+        return make_ordered_lookup(table, lookup->column, row);
+    }
+
+    const auto order = std::span<const std::uint32_t>{*lookup->order};
+    const auto key_at = [&](std::size_t ordinal) -> const Value& {
+        return table.delta[ordinal][lookup->column];
+    };
+    const auto removed = static_cast<std::uint32_t>(row);
+    const auto found = std::ranges::lower_bound(order, key_at(row), {}, key_at);
+    if (found == order.end() || *found != removed) {
+        return std::unexpected(Error{ErrorCode::execution, "missing row in primary-key lookup"});
+    }
+
+    const auto rank = static_cast<std::size_t>(found - order.begin());
+    auto successor = std::make_shared<std::vector<std::uint32_t>>(remaining);
+    const auto remap = [removed](std::uint32_t ordinal) noexcept {
+        return ordinal - static_cast<std::uint32_t>(ordinal > removed);
+    };
+    std::ranges::transform(order.first(rank), successor->begin(), remap);
+    std::ranges::transform(order.subspan(rank + 1), successor->begin() + static_cast<std::ptrdiff_t>(rank),
+                           remap);
+    return MemoryPrimaryKeyLookup{lookup->column, remaining, std::move(successor)};
+} catch (const std::bad_alloc&) {
+
+    return std::unexpected(Error{ErrorCode::limit, "insufficient memory for primary-key deletion"});
 }
 
 /// Records an ordered BIGINT witness after a validated append.

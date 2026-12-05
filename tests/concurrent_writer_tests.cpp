@@ -806,6 +806,75 @@ void consolidation_dependencies() {
     success(creator.commit());
 }
 
+/// Keeps pending writers on skipped tables eligible across a real consolidation.
+void consolidation_skips_unselected_tables(const Scratch& scratch) {
+    using namespace glifistore;
+    for (const bool catalog_wide : {false, true}) {
+        for (const bool durable : {false, true}) {
+            const auto path =
+                durable ? scratch.directory / (catalog_wide ? "eligible-wide.gsdb" : "eligible-table.gsdb")
+                        : std::filesystem::path{":memory:"};
+            DatabaseOptions options{.max_workers = 4, .enable_catalog_wide_consolidation = catalog_wide};
+            options.parallel_thresholds.catalog_consolidation_min_cells = 1;
+            options.parallel_thresholds.consolidation_min_rows = 1;
+            const auto check_values = [](const Database& database) {
+                require(scalar(database, "SELECT value FROM fixed_rows WHERE id = 1") == 11 &&
+                            scalar(database, "SELECT SUM(value) FROM column_base") == 41 &&
+                            scalar(database, "SELECT SUM(value) FROM active_delta") == 210,
+                        "consolidation and both disjoint writes preserve exact values");
+            };
+            {
+                auto database = take(Database::open(path, options));
+                take(database.execute(
+                    "CREATE TABLE fixed_rows (id BIGINT PRIMARY KEY, value BIGINT NOT NULL) STORAGE ROW"));
+                take(database.execute("CREATE TABLE column_base "
+                                      "(id BIGINT PRIMARY KEY, value BIGINT NOT NULL) STORAGE COLUMN"));
+                take(database.execute("INSERT INTO fixed_rows VALUES (1, 10)"));
+                take(database.execute("INSERT INTO column_base VALUES (1, 20)"));
+                success(database.consolidate());
+                take(database.execute("CREATE TABLE active_delta "
+                                      "(id BIGINT PRIMARY KEY, value BIGINT NOT NULL) STORAGE HYBRID"));
+                take(database.execute("INSERT INTO active_delta VALUES (1, 100), (2, 110)"));
+
+                auto reader = take(database.begin_transaction());
+                auto row_writer = take(database.begin_transaction());
+                auto column_writer = take(database.begin_transaction());
+                auto eligible_writer = take(database.begin_transaction());
+                take(row_writer.execute("UPDATE fixed_rows SET value = 11 WHERE id = 1"));
+                take(column_writer.execute("INSERT INTO column_base VALUES (2, 21)"));
+                take(eligible_writer.execute("UPDATE active_delta SET value = 999 WHERE id = 1"));
+
+                success(database.consolidate());
+                require(row_writer.commit().has_value(), "real consolidation preserves a skipped ROW writer");
+                require(column_writer.commit().has_value(),
+                        "real consolidation preserves a writer on an already consolidated COLUMN");
+                rejects(eligible_writer.commit(), ErrorCode::conflict,
+                        "a selected table retains the consolidation revision conflict");
+                require(scalar(reader, "SELECT value FROM fixed_rows WHERE id = 1") == 10 &&
+                            scalar(reader, "SELECT SUM(value) FROM column_base") == 20 &&
+                            scalar(reader, "SELECT SUM(value) FROM active_delta") == 210,
+                        "the pinned reader retains its pre-consolidation rows");
+                check_values(database);
+            }
+            if (durable) {
+                {
+                    auto file = take(storage::SnapshotFile::open(path));
+                    const auto snapshot = take(file->read());
+                    const auto catalog = take(detail::decode_catalog(snapshot.payload));
+                    const auto& row = catalog.tables.at("fixed_rows");
+                    const auto& column = catalog.tables.at("column_base");
+                    const auto& active = catalog.tables.at("active_delta");
+                    require(!row.base && row.delta.size() == 1 && column.base &&
+                                column.base->row_count == 1 && column.delta.size() == 1 && active.base &&
+                                active.base->row_count == 2 && active.delta.empty(),
+                            "durable consolidation moves only the selected delta into its column base");
+                }
+                check_values(take(Database::open(path, options)));
+            }
+        }
+    }
+}
+
 /// Checks that no-op consolidation retains pinned rows, the pending write and the column base.
 void no_op_consolidation(const Scratch& scratch) {
     using namespace glifistore;
@@ -946,6 +1015,7 @@ int main() {
         merged_catalog_admission();
         revisions_are_not_persisted();
         consolidation_dependencies();
+        consolidation_skips_unselected_tables(scratch);
         no_op_consolidation(scratch);
         threaded_disjoint_writers(":memory:");
         threaded_disjoint_writers(scratch.directory / "threaded.gsdb");

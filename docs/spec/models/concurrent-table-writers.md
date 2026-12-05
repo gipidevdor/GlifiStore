@@ -35,10 +35,9 @@ the current SQL subset. Creation is validated against absence in `S`.
 | Indeterminate persistence | Existing storage contract reports indeterminate | Poison authority, terminate transaction, publish no unacknowledged candidate; reconciliation follows existing contract |
 | Rollback/destruction | Existing thread-confined lifetime preconditions | Discard private candidate and table sets; retain no new committed state |
 
-Explicit consolidation conservatively observes and writes every table in its
-captured catalog when it builds a candidate. A no-op consolidation remains a
-no-op and creates no write generation. Later table
-creation is retained by a merge of disjoint tables, rather than being overwritten.
+Explicit consolidation observes and writes the [eligible tables in its captured
+catalog](catalog-wide-consolidation.md). A no-op creates no write generation.
+Later creation and changes outside that selected set survive the disjoint merge.
 
 ## Invariants and resource bounds
 

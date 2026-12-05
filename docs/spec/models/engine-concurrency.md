@@ -580,8 +580,9 @@ output-order promise follows from that implementation order. **L-INV-4:** public
 still passes through the transaction generation check and persistent commit.
 
 If no table changes, consolidation returns success without commit or generation
-increment and discards its temporary transaction. Otherwise, it commits once for
-the complete candidate. An error discards the private consolidation candidate;
+increment and discards its temporary transaction. Otherwise, it commits the
+captured eligible tables together. A revision conflict on any selected table
+rejects the whole operation. An error discards the private consolidation candidate;
 it does not undo another writer or prove rollback after indeterminate storage
 commit. Parallel callback-allocation errors use the executor's Result mapping;
 serial and other standard allocations can still escape through the documented

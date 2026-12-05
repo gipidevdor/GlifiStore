@@ -86,7 +86,7 @@ struct Record {
     bool operator==(const Record&) const = default;
 };
 
-enum class Action { record, io, no_space, stop, prefix_io, prefix_stop };
+enum class Action { record, io, no_space, stop, prefix_io, prefix_stop, diagnostic_allocation_failure };
 
 struct Trace {
     std::array<Record, 128> events{};
@@ -126,6 +126,8 @@ struct Trace {
         case Action::prefix_io:
         case Action::prefix_stop:
             return {fault::Effect::write_prefix, self.prefix};
+        case Action::diagnostic_allocation_failure:
+            return {fault::Effect::fail_diagnostic_allocation};
         }
         return {};
     }
@@ -887,6 +889,86 @@ void pager_allocation_publication_cuts(const Scratch& scratch) {
     require(pager->page_count() == 0 && !pager->read(1) && take(pager->allocate()) == 1,
             "reopen admits the durable free bit before reuse");
     std::cout << "Foundation pager publication failures preserve live authority and rebuild free bits\n";
+}
+
+/// Exhausts the error diagnostic after completed pager I/O and checks live rejection and reopen state.
+void pager_mutation_diagnostic_failure(const Scratch& scratch) {
+    using glifistore::storage::PageFile;
+    enum class Mutation { allocate, deallocate, write, sync };
+
+    struct Cut {
+        std::string_view name;
+        Mutation mutation;
+        std::size_t target;
+        fault::Operation operation;
+        std::uint64_t reopened_count;
+    };
+
+    // Cut after the first allocation-map sync, the record payload write, or the explicit sync.
+    constexpr std::array cuts{
+        Cut{"allocate", Mutation::allocate, 9, fault::Operation::sync, 2},
+        Cut{"deallocate", Mutation::deallocate, 3, fault::Operation::sync, 0},
+        Cut{"write", Mutation::write, 3, fault::Operation::write, 1},
+        Cut{"sync", Mutation::sync, 1, fault::Operation::sync, 1},
+    };
+    const auto is_indeterminate = [](const auto& result) {
+        return !result && result.error().code == ErrorCode::indeterminate;
+    };
+    constexpr std::uint32_t kPagerBytes = 4096;
+    std::array<std::byte, kPagerBytes> payload{};
+    payload.front() = std::byte{0x42};
+    for (const auto& cut : cuts) {
+        current_case = "Foundation pager diagnostic allocation failure after " + std::string(cut.name);
+        const auto path = scratch.path("pager-diagnostic-" + std::string(cut.name));
+        auto pager = take(PageFile::open(path, kPagerBytes, 8));
+        require(take(pager->allocate()) == 1, "start with one acknowledged allocation");
+        Trace trace;
+        trace.target = cut.target;
+        trace.action = Action::diagnostic_allocation_failure;
+        fault::Observer observer{&trace, Trace::observe};
+        const auto check_result = [&](const auto& result) {
+            require(is_indeterminate(result) && result.error().message.empty(),
+                    "the failed diagnostic returns indeterminate without allocating a message");
+        };
+        {
+            const fault::ObserverScope scope(observer);
+            const auto short_write = pager->write(1, std::span(payload).first(kPagerBytes - 1));
+            const auto invalid_page = pager->deallocate(0);
+            require(!short_write && short_write.error().code == ErrorCode::invalid_argument &&
+                        !invalid_page && invalid_page.error().code == ErrorCode::invalid_argument &&
+                        pager->page_count() == 1 && trace.count == 0,
+                    "reject invalid mutations before any native I/O");
+            switch (cut.mutation) {
+            case Mutation::allocate:
+                check_result(pager->allocate());
+                break;
+            case Mutation::deallocate:
+                check_result(pager->deallocate(1));
+                break;
+            case Mutation::write:
+                check_result(pager->write(1, payload));
+                break;
+            case Mutation::sync:
+                check_result(pager->sync());
+                break;
+            }
+            require(trace.fired && trace.count == cut.target + 1 &&
+                        trace.events[cut.target].operation == cut.operation &&
+                        trace.events[cut.target].boundary == fault::Boundary::after,
+                    "stop immediately after the selected completed native I/O");
+            require(pager->page_count() == 1 && is_indeterminate(pager->read(1)) &&
+                        is_indeterminate(pager->allocate()) && is_indeterminate(pager->deallocate(1)) &&
+                        is_indeterminate(pager->write(0, payload)) && is_indeterminate(pager->sync()) &&
+                        trace.count == cut.target + 1,
+                    "retain the acknowledged map and reject every later operation before native I/O");
+        }
+        pager.reset();
+        pager = take(PageFile::open(path, kPagerBytes, 8));
+        require(pager->page_count() == cut.reopened_count, "reopen selects the completed map publication");
+        if (cut.mutation == Mutation::write) {
+            require(std::ranges::equal(take(pager->read(1)), payload), "reopen reads the completed record");
+        }
+    }
 }
 
 /// Finds the first main-file root write and requires slot one.
@@ -1984,6 +2066,7 @@ void run_fault_witnesses(const std::filesystem::path& executable, const Scratch&
     exclusive_wal_open(scratch);
     pager_namespace_retry(scratch);
     pager_allocation_publication_cuts(scratch);
+    pager_mutation_diagnostic_failure(scratch);
     degraded_root_cuts(scratch);
     raw_write_budgets(scratch);
     same_extent_page_images_faults(executable, scratch);

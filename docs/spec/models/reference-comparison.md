@@ -245,5 +245,31 @@ the typed BIGINT filtered count in the warm read probe.
 
 The supplementary probes and their exact-output checks are locally
 exercised on the declared host and input sizes.
-[Current native comparison](../../../engineering/evidence/native-reference-comparison-local-2026-12-02/README.md)
+[Earlier native comparison](../../../engineering/evidence/native-reference-comparison-local-2026-12-02/README.md)
 [Historical native comparison, December 2026](https://github.com/gipidevdor/GlifiStore/blob/8313d2e3eea3cd78dfa2559aefedeeca3f20eb91/engineering/evidence/native-reference-complete-local-2026-12-01/README.md)
+
+## Extended relational, persistence and resource observations
+
+The December 5 campaign adds bounded relational and mutation cases to the
+existing matched populations. Each file sample owns a fresh database and
+verifies its settings. Each warm query uses a verified seed and an open handle.
+Only identical logical outcomes admit a pair. Keep statement preparation modes,
+participant counts, row layout, and memory or file mode separate in summaries.
+
+| State and guard | Transition and outcome |
+| --- | --- |
+| `Seeded`, shared relational semantics | Admit typed integer, shared TEXT and NULL cases for grouped aggregates, `HAVING`, `DISTINCT`, `CASE`, `IN`, character predicates and ordered projection. Build an independent oracle from the seed. Compare labels, NULLs, values and row order when specified. |
+| `Warmed`, validated read shape | Measure evaluation and owning result construction with the declared parameter and statement lifecycle. Validate every timed result outside its timed interval. Query plans, when collected, are untimed observations. |
+| `Seeded`, bounded keyed mutation | Execute a point deletion, one replacement or a small batch under an explicit transaction. Verify affected-row counts and the complete final row set. File runs verify the result again after reopen. |
+| `Empty`, schema and rollback control | Time transactional `CREATE TABLE` through WAL retirement. Verify the empty relation, seed it, then measure a keyed `DELETE`, `UPDATE` and `INSERT` before a separate rollback interval. Verify every seed row after rollback and after reopening a file. Deleting before inserting respects the row cap across intermediates. |
+| `Committed`, file sample | Keep preparation, native COMMIT and optional explicit checkpoint in separate fields. Derive time through WAL retirement from durations of the same sample. |
+| `Closed`, warm reopen control | Open the committed file and execute the first exact keyed read. Retain the two intervals and their within-sample sum. The OS page cache is warm. |
+| `Isolated`, resource observation | Launch one backend in a fresh process. Record its peak RSS across fixture creation, execution and verification. File sizes are observed after close. |
+
+Rows stay within the 100,000 per-table and one-million-cell catalog bounds.
+Matched tests use bounded deterministic fixtures. Reference prepared reuse and
+automatic GlifiStore participation are separately reported controls. Timed
+processes run serially. Unsupported or differently typed SQL stays in the
+native correctness suites. The populations establish local medians and ranges
+under the measured cache, API and synchronization settings.
+[Native comparison evidence](../../../engineering/evidence/native-reference-comparison-local-2026-12-05/README.md)

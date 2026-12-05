@@ -12,6 +12,10 @@
 #include "glifistore/core/codec.hpp"
 #include "glifistore/sql/parser.hpp"
 
+#ifdef GLIFISTORE_VFS_FAULT_TESTING
+#include "core/consolidation_test_hook.hpp"
+#endif
+
 #include <algorithm>
 #include <array>
 #include <bit>
@@ -137,6 +141,9 @@ constexpr std::size_t kMaximumPointEdits = 16;
         return fixed_patch(point.offset, std::bit_cast<std::uint64_t>(point.before),
                            std::bit_cast<std::uint64_t>(point.after));
     };
+    if (edits.empty()) {
+        return file.commit_fixed(std::span{&generation_patch, 1}, target_generation);
+    }
     if (edits.size() == 1) {
         const std::array patches{generation_patch, as_patch(edits.front())};
         return file.commit_fixed(patches, target_generation);
@@ -237,6 +244,7 @@ constexpr std::size_t kMaximumPointEdits = 16;
     auto& working = *transaction.working;
     auto merged = unchanged ? working.catalog : std::make_shared<detail::CatalogState>(*current);
     auto validated_extent = unchanged ? working.validated_extent : std::nullopt;
+    const bool patch_generation = unchanged && database.file && working.file_delete_misses_only;
     if (!database.file && !unchanged && working.memory_point_only) {
         const auto base = transaction.snapshot->canonical_catalog_extent;
         const auto target = working.validated_extent;
@@ -244,7 +252,7 @@ constexpr std::size_t kMaximumPointEdits = 16;
         if (!base || !target || !latest) {
             return std::unexpected(Error{ErrorCode::execution, "missing memory catalog extent proof"});
         }
-        // The observed revisions matched. Each replaced table changes only its value bytes.
+        // These point mutations preserve the schema and cannot grow row or cell counts.
         const auto shared = std::min(*base, *target);
         const auto rebased = replace_catalog_bytes(*latest, *base - shared, *target - shared);
         if (!rebased) {
@@ -280,7 +288,7 @@ constexpr std::size_t kMaximumPointEdits = 16;
     std::vector<std::byte> encoded;
     std::vector<detail::PagedRowImage> paged_images;
     std::optional<std::uint64_t> paged_root;
-    if (database.file && points.empty()) {
+    if (database.file && points.empty() && !patch_generation) {
         if (database.enable_paged_bigint_rows && unchanged && current->paged_root) {
             auto sparse = detail::plan_paged_row_replacements(*database.file, *current, *merged);
             if (!sparse) {
@@ -339,7 +347,7 @@ constexpr std::size_t kMaximumPointEdits = 16;
                 });
                 return database.file->commit_page_images(batch, merged->generation);
             }
-            if (points.empty()) {
+            if (points.empty() && !patch_generation) {
                 return database.commit_snapshot(storage::Snapshot{merged->generation, std::move(encoded)});
             }
             return commit_points(*database.file, current->generation, merged->generation, points);
@@ -427,6 +435,7 @@ constexpr std::size_t kMaximumPointEdits = 16;
     working.validated_extent = *extent;
     working.point_updates.clear();
     working.append_order_table = &table;
+    working.file_delete_misses_only = false;
     working.memory_point_only = false;
     QueryResult result;
     result.affected_rows = row_count;
@@ -541,6 +550,84 @@ constexpr std::size_t kMaximumPointEdits = 16;
     return std::unexpected(Error{ErrorCode::limit, "insufficient memory to stage point update"});
 }
 
+/// Stages one ordered removal or a checked miss without traversing the survivors.
+[[nodiscard]] Result<std::optional<QueryResult>> stage_logical_delete(detail::TransactionState& transaction,
+                                                                      const detail::CatalogState& visible,
+                                                                      const sql::Delete& statement,
+                                                                      std::span<const Value> parameters) try {
+    const auto& working = transaction.working;
+    const bool file_backed = static_cast<bool>(transaction.database->file);
+    if (file_backed && transaction.database->enable_paged_bigint_rows) {
+        return std::nullopt;
+    }
+    const auto extent = working && working->point_updates.empty() ? working->validated_extent
+                                                                  : visible.canonical_catalog_extent;
+    const auto found = visible.tables.find(statement.table);
+    if (!extent || found == visible.tables.end()) {
+        return std::nullopt;
+    }
+    auto prepared = detail::prepare_memory_delete(found->second, statement, parameters);
+    if (!prepared) {
+        return std::unexpected(std::move(prepared.error()));
+    }
+    if (!*prepared) {
+        return std::nullopt;
+    }
+    const auto& deletion = **prepared;
+    const auto row = deletion.row;
+    std::optional<detail::MemoryPrimaryKeyLookup> successor;
+    if (row) {
+        if (!found->second.delta.can_erase_one()) {
+            return std::nullopt;
+        }
+        auto lookup = detail::prepare_primary_key_after_delete(found->second, *row);
+        if (!lookup) {
+            return std::unexpected(std::move(lookup.error()));
+        }
+        successor.emplace(std::move(*lookup));
+    }
+    const auto next_extent = replace_catalog_bytes(*extent, deletion.removed_bytes, 0);
+    if (!next_extent) {
+        return std::unexpected(std::move(next_extent.error()));
+    }
+
+    const bool point_only = !file_backed && (!working || working->memory_point_only);
+    // A series of misses keeps the original file offsets and exact persisted extent.
+    const bool file_misses = file_backed && !row && (!working || working->file_delete_misses_only);
+    auto candidate = working ? working->catalog : std::make_shared<detail::CatalogState>(visible);
+    const auto [entry, inserted] = transaction.written_tables.insert(found->first);
+    if (row) {
+        auto& table = candidate->tables.find(found->first)->second;
+        try {
+            // The delta prepares its gap map and private block before installing either edit.
+            if (!table.delta.erase_one(*row)) {
+                if (inserted) {
+                    transaction.written_tables.erase(entry);
+                }
+                return std::nullopt;
+            }
+        } catch (...) {
+            if (inserted) {
+                transaction.written_tables.erase(entry);
+            }
+            throw;
+        }
+        table.fixed_point_layout.reset();
+        table.memory_primary_key = std::move(successor);
+    }
+    transaction.working.emplace(
+        detail::TransactionState::WorkingCatalog{.catalog = std::move(candidate),
+                                                 .validated_extent = *next_extent,
+                                                 .file_delete_misses_only = file_misses,
+                                                 .memory_point_only = point_only});
+    QueryResult result;
+    result.affected_rows = row.has_value() ? 1 : 0;
+    return result;
+} catch (const std::bad_alloc&) {
+
+    return std::unexpected(Error{ErrorCode::limit, "insufficient memory to stage point DELETE"});
+}
+
 struct CachedStatement {
     std::string text;
     sql::Statement statement;
@@ -653,6 +740,15 @@ struct StatementCache {
         if (database.file && !database.enable_paged_bigint_rows && staged && !*staged) {
             staged = stage_logical_point(*transaction, visible, *update, parameters);
         }
+        if (!staged) {
+            return std::unexpected(std::move(staged.error()));
+        }
+        if (*staged) {
+            return std::move(**staged);
+        }
+    }
+    if (const auto* deletion = std::get_if<sql::Delete>(&parsed)) {
+        auto staged = stage_logical_delete(*transaction, visible, *deletion, parameters);
         if (!staged) {
             return std::unexpected(std::move(staged.error()));
         }
@@ -977,6 +1073,10 @@ detail::acquire_executor(detail::DatabaseState& database) {
     auto& working = context.working.emplace(detail::TransactionState::WorkingCatalog{
         std::make_shared<detail::CatalogState>(*context.snapshot), std::nullopt});
     for (const auto& [name, table] : working.catalog->tables) {
+        // The merge may retain a newer version of any table outside this plan.
+        if (!eligible(table)) {
+            continue;
+        }
         if (auto observed = observe(context, name); !observed) {
             return std::unexpected(std::move(observed.error()));
         }
@@ -1131,6 +1231,9 @@ detail::acquire_executor(detail::DatabaseState& database) {
         for (auto& plan : plans) {
             plan.install();
         }
+#ifdef GLIFISTORE_VFS_FAULT_TESTING
+        detail::consolidation_testing::observe_before_commit();
+#endif
         return transaction->commit();
     }
 
@@ -1158,6 +1261,9 @@ detail::acquire_executor(detail::DatabaseState& database) {
         }
         plan->install();
     }
+#ifdef GLIFISTORE_VFS_FAULT_TESTING
+    detail::consolidation_testing::observe_before_commit();
+#endif
     return transaction->commit();
 }
 

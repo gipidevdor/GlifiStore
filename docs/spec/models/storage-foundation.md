@@ -158,7 +158,7 @@ object does not expose a retry transition that clears poison.
 [pager contract](../pager-foundation.md). This pager is independent of the SQL
 snapshot/WAL backend; mutable page writes are not transaction-WAL protected.
 
-`Q = {Opening, BindingNamespace, Ready, Reading, WritingRecord, PublishingMap, Poisoned, NoHandle, Destroyed}`;
+`Q = {Opening, BindingNamespace, Ready, Reading, WritingRecord, Synchronizing, PublishingMap, Poisoned, NoHandle, Destroyed}`;
 `Q0 = {Opening}`.
 `D = (generation, bitmap, allocated_count, records, native_history)`.
 Modes fix `page_bytes in {4096,8192,16384,32768}` and `1 <= max_pages <= 65536`;
@@ -179,7 +179,7 @@ until `Ready`.
 | Event | Guard / actions | Outcome and stable state |
 | --- | --- | --- |
 | `open(path,p,max)` | Validate arguments, open and lock the native file. A new file gets two zero-allocation metadata copies and synchronization; an existing file validates size, metadata checksums/bitmap/popcount/reserved fields, chooses the higher valid generation, requires matching geometry and checks the last allocated extent exists. Request directory synchronization on either admitted path. | `ok(owner) -> Ready`; invalid settings: `invalid_argument`; invalid encoding/extents: `corruption`; native errors propagate; caught allocation failure: `limit`. Records are not all checksum-validated at open. |
-| `allocate()` | Require healthy state, free capacity and nonexhausted generation. Select the lowest free identifier, prepare the next bitmap, write a zeroed record, synchronize data, then write/synchronize both next-generation metadata copies. Adopt metadata only after both copies succeed. | `ok(id) -> Ready`; preflight exhaustion: `limit`; prepared allocation failure: `limit` unless already poisoned. A reported record/map I/O failure gives `indeterminate -> Poisoned`. |
+| `allocate()` | Require healthy state, free capacity and nonexhausted generation. Select the lowest free identifier and prepare the next bitmap. Write a zeroed record, synchronize data, then write and synchronize both next-generation metadata copies. Adopt metadata after both copies succeed. | `ok(id) -> Ready`; preflight exhaustion: `limit`; failure during the armed sequence: `indeterminate -> Poisoned`. |
 | `deallocate(id)` | Require allocated id and nonexhausted generation. Caller must first invalidate every cached copy. Clear its bitmap bit, update count/generation, publish/synchronize both metadata copies. | `ok -> Ready`; invalid id: `invalid_argument`; generation exhaustion: `limit`; I/O publication failure: `indeterminate -> Poisoned`. Record bytes are not erased and file length is not reduced. |
 | `read(id)` | Require allocated id. Read and validate record header/id/length/checksum/reserved fields, then payload and its CRC. | `ok(owned_bytes) -> Ready`; allocation failure: `limit`; invalid id: `invalid_argument`. Native read failure or corruption sets poison but returns that first `io`/`corruption` error. |
 | `read_into(id, destination)` | Require allocated id and a writable span of exactly `page_bytes`. Check the same header before transferring and validating the payload. | `ok -> Ready`; rejected arguments: `invalid_argument`; header failures leave the destination untouched. Payload failure can leave unverified bytes and poisons the file. See the [page-read model](page-read-staging.md). |
@@ -188,6 +188,16 @@ until `Ready`.
 | Data operations from `Poisoned` | Availability guard fails before ordinary validation. | `err(indeterminate) -> Poisoned`. Geometry/count accessors still report local metadata; they do not clear poison or certify disk state. |
 | Destruction | Release the native owner. | `Destroyed`; no automatic repair or transactional rollback. |
 
+For `allocate`, `deallocate`, `write` and `sync`, finish input admission and
+prepare encoded bytes before arming the live owner's I/O failure state. Arm it
+before the first write or synchronization and keep it armed until all I/O for
+the call completes. Adopt allocation metadata only after both map copies
+succeed. Successful completion restores `Ready`. A returned native failure or
+a failure to allocate its diagnostic gives `indeterminate -> Poisoned`.
+When diagnostic allocation fails, the error code can carry an empty message.
+The health guard remains able to return `indeterminate` on later calls even
+when diagnostic space is unavailable. See [ADR 0038](../../adr/0038-pager-mutation-failure-state.md).
+
 - **MOD-PAGE-01 [I]:** admitted metadata satisfies
   `allocated_count = popcount(bitmap) <= max_pages`; zero and out-of-range
   identifiers are never members. In-memory metadata is replaced only after a
@@ -195,10 +205,14 @@ until `Ready`.
 - **MOD-PAGE-02 [I]:** successful allocation sequences zero-record write and data
   synchronization before map publication. Successful `write()` alone is not a
   synchronization acknowledgement or an atomic multi-page transaction.
-- **MOD-PAGE-03 [I]:** poison is monotonic for a live file; the first read error's
-  code and later availability errors can differ as specified above.
-  If construction of an error throws after poison was set, an enclosing allocation
-  handler does not restore healthy state; resource-failure qualification remains open.
+- **MOD-PAGE-03 [I]:** a reported uncertain I/O outcome poisons the live file
+  for its remaining lifetime. The first read error's code and later availability
+  errors can differ as specified above. The mutation failure state is armed
+  while the caller has exclusive access and cleared only on success. Its
+  allocation-failure transition requires no heap storage. Check that invalid
+  arguments reject before native I/O. Inject diagnostic allocation failure
+  after a completed write or synchronization, then check rejected access and
+  unchanged in-memory allocation count.
 - **MOD-PAGE-04 [P]:** model and qualify page reuse, crash selection of metadata,
   in-place record tearing and cache coherence before transaction integration.
   Reopen selects valid metadata; it does not replay a page WAL or guarantee

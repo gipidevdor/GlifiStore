@@ -129,12 +129,21 @@ steady-state throughput, all workloads, arbitrary database sizes or release gate
 Its capacity targets remain planned until their separate acceptance evidence exists.
 
 The current native campaign covers 1,000 to 100,000 rows in the stock
-comparison. It includes fixed-width and expanding TEXT point updates,
-batched updates, warm reopen, isolated process RSS, a bounded 512-row
-paged control and warm reads with and without reference statement reuse.
-Additional cases exercise prepared bulk insert, like and count predicates
-in a row layout and automatic participation in the in-memory read probe.
-[Current native comparison](../../engineering/evidence/native-reference-comparison-local-2026-12-02/README.md)
+comparison. It includes fixed-width and expanding TEXT updates, batched
+updates, keyed DELETE, transactional CREATE and rollback, warm reopen,
+isolated process RSS and a bounded 512-row paged control. The warm read
+probe includes grouping, DISTINCT, text predicates, conditional windows,
+reference statement reuse and a separate automatic-participation control.
+[Current native comparison](../../engineering/evidence/native-reference-comparison-local-2026-12-05/README.md)
+
+The focused keyed DELETE campaign measures the previous and current native
+implementations against the same reference on ordered and indirect keys.
+It separates preparation, commit and WAL retirement and verifies every
+surviving row, including after file reopen.
+[Keyed DELETE comparison](../../engineering/evidence/native-keyed-delete-local-2026-12-05/README.md)
+
+The preceding comparison retains its historical method and Git links to its
+original raw results. [Earlier matched campaign](../../engineering/evidence/native-reference-comparison-local-2026-12-02/README.md)
 
 The historical paired control measured the block aggregate refinement on
 its matched integer layout.

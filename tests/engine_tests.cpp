@@ -2047,6 +2047,85 @@ void memory_primary_key_updates() {
         "REAL equality admits both zeros and preserves exact comparison with BIGINT");
 }
 
+/// Compares keyed deletion with ordinary predicates and checks retained transaction snapshots.
+void memory_primary_key_deletes() {
+    using namespace glifistore;
+    auto db = take(Database::open(":memory:"));
+    take(db.execute("CREATE TABLE keyed_delete (id BIGINT PRIMARY KEY, body TEXT) STORAGE ROW"));
+    take(db.execute("CREATE TABLE scalar_delete (id BIGINT PRIMARY KEY, body TEXT) STORAGE ROW"));
+    constexpr std::int64_t rows = 130;
+    std::string values;
+    std::vector<Value> parameters;
+    for (std::int64_t id = 1; id <= rows; ++id) {
+        values += id == 1 ? "(?, ?)" : ", (?, ?)";
+        parameters.emplace_back(id);
+        parameters.push_back(id % 5 == 0 ? Value{} : Value{std::string(45, 'a') + std::to_string(id)});
+    }
+    take(db.execute("INSERT INTO keyed_delete VALUES " + values, std::span<const Value>{parameters}));
+    take(db.execute("INSERT INTO scalar_delete VALUES " + values, std::span<const Value>{parameters}));
+
+    constexpr auto point_sql = "DELETE FROM keyed_delete WHERE ? = id";
+    constexpr auto read_keys = "SELECT id, body FROM keyed_delete";
+    auto pinned = take(db.begin_transaction());
+    auto writer = take(db.begin_transaction());
+    const auto original = take(pinned.query(read_keys));
+    for (const auto key : {64, 65, 1, 130, 999}) {
+        const auto keyed = take(writer.execute(point_sql, key));
+        const auto ordinary = take(writer.execute("DELETE FROM scalar_delete WHERE id IN (?)", key));
+        require(keyed.affected_rows == ordinary.affected_rows &&
+                    keyed.affected_rows == (key == 999 ? 0U : 1U),
+                "point and ordinary predicates remove the same keys across block boundaries");
+    }
+    const auto missing = writer.execute(point_sql);
+    const auto excess = writer.execute(point_sql, 66, 77);
+    const auto invalid = writer.execute(point_sql, 66, std::numeric_limits<double>::infinity());
+    const auto unknown = writer.execute("DELETE FROM keyed_delete WHERE absent = ?", 66);
+    const auto incompatible = writer.execute(point_sql, "66");
+    require(!missing && missing.error().message == "missing SQL parameter" && !excess &&
+                excess.error().message == "SQL parameter count mismatch" && !invalid &&
+                invalid.error().message == "non-finite DOUBLE values are unsupported" && !unknown &&
+                unknown.error().message == "unknown column: absent" && !incompatible &&
+                incompatible.error().message == "comparison requires compatible operand types" &&
+                take(writer.execute("DELETE FROM keyed_delete WHERE id = NULL")).affected_rows == 0,
+            "keyed deletion preserves parameter admission, binding and NULL precedence");
+    const auto survivors = take(writer.query(read_keys));
+    const auto ordinary = take(writer.query("SELECT id, body FROM scalar_delete"));
+    require(std::cmp_equal(survivors.rows.size(), rows - 4) &&
+                std::ranges::equal(survivors.rows, ordinary.rows, {}, &Row::values, &Row::values) &&
+                std::cmp_equal(take(db.query(read_keys)).rows.size(), rows),
+            "private deletions preserve encounter order and every surviving value");
+    success(writer.commit());
+    require(std::ranges::equal(take(pinned.query(read_keys)).rows, original.rows, {}, &Row::values,
+                               &Row::values) &&
+                std::ranges::equal(take(db.query(read_keys)).rows, survivors.rows, {}, &Row::values,
+                                   &Row::values),
+            "publication preserves the full old snapshot and installs the private survivor order");
+
+    auto miss = take(db.begin_transaction());
+    require(take(miss.execute(point_sql, 65)).affected_rows == 0, "a repeated point delete misses");
+    take(db.execute("UPDATE keyed_delete SET body = 'changed' WHERE id = 66"));
+    const auto conflict = miss.commit();
+    require(!conflict && conflict.error().code == ErrorCode::conflict,
+            "a point miss retains the table write observation");
+
+    take(db.execute("CREATE TABLE indirect_delete (id DECIMAL(8,2) PRIMARY KEY, label BIGINT)"));
+    take(db.execute("INSERT INTO indirect_delete VALUES (4, 40), (1, 10), (3, 30), (2, 20)"));
+    auto indirect = take(db.begin_transaction());
+    const auto one = take(Decimal::parse("1.000"));
+    const auto three = take(Decimal::parse("3.0"));
+    constexpr auto delete_indirect = "DELETE FROM indirect_delete WHERE id = ?";
+    require(take(indirect.execute(delete_indirect, one)).affected_rows == 1 &&
+                take(indirect.execute(delete_indirect, three)).affected_rows == 1,
+            "indirect deletion resolves exact decimal keys after logical ordinals shift");
+    const auto retained = take(indirect.query("SELECT label FROM indirect_delete"));
+    require(retained.rows.size() == 2 && retained.rows[0].values == std::vector<Value>{std::int64_t{40}} &&
+                retained.rows[1].values == std::vector<Value>{std::int64_t{20}},
+            "indirect deletion preserves physical encounter order");
+    indirect.rollback();
+    require(take(db.query("SELECT label FROM indirect_delete")).rows.size() == 4,
+            "rollback retains all indirect key entries and rows");
+}
+
 /// Checks that dense key resolves the final row at both signed bounds and across zero.
 void dense_memory_primary_keys() {
     using namespace glifistore;
@@ -3883,6 +3962,7 @@ int main() {
         result_value_ownership();
         borrowed_expression_operands();
         memory_primary_key_updates();
+        memory_primary_key_deletes();
         dense_memory_primary_keys();
         memory_primary_key_reads();
         memory_point_extent_rebase();

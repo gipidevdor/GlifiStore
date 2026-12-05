@@ -74,9 +74,10 @@ Allocation-map generation exhaustion is rejected. Ordinary page writes update
 the existing record in place; `sync()` must succeed before a caller treats them as
 synchronized. There is no atomic multi-page transaction and no crash-safe page
 update guarantee. A write or sync error may be indeterminate and poisons the
-open pager; a corrupt page or read I/O failure also poisons it. Reopen is required
-for further operations and may itself reject damaged data. The file is not
-shrunk after deallocation.
+open pager, even when allocating the diagnostic fails. In that case the
+`indeterminate` error can carry an empty message. A corrupt page or read I/O
+failure also poisons the pager. Reopen is required for further operations and
+may itself reject damaged data. Deallocation leaves the file extent unchanged.
 
 ## Buffer ownership and synchronization
 

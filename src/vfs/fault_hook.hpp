@@ -13,13 +13,14 @@
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <new>
 #include <utility>
 
 namespace glifistore::vfs::detail::testing {
 
 enum class Operation { write, resize, sync, sync_parent };
 enum class Boundary { before, after, partial };
-enum class Effect { proceed, fail_io, fail_no_space, write_prefix };
+enum class Effect { proceed, fail_io, fail_no_space, write_prefix, fail_diagnostic_allocation };
 
 struct Event {
     Operation operation;
@@ -78,8 +79,11 @@ class ObserverScope {
     return decision;
 }
 
-/// Map injected exhaustion and generic I/O to distinguishable test diagnostics.
+/// Model exhaustion while constructing an I/O diagnostic, or return the selected diagnostic.
 [[nodiscard]] inline Error injected_error(Effect effect) {
+    if (effect == Effect::fail_diagnostic_allocation) {
+        throw std::bad_alloc{};
+    }
     return Error{ErrorCode::io, effect == Effect::fail_no_space ? "injected VFS no-space failure"
                                                                 : "injected VFS I/O failure"};
 }

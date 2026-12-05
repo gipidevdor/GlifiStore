@@ -3745,6 +3745,9 @@ Value evaluate_update_value(const sql::Assignment& assignment, const Column& col
     return value;
 }
 
+static_assert(kMaxColumns <= std::numeric_limits<std::size_t>::max() /
+                                 (kCatalogValueTagBytes + sizeof(std::uint32_t) + kMaxTextBytes));
+
 // Matches the canonical catalog codec's tag and payload widths for validated cells.
 std::size_t encoded_cell_bytes(const Value& value) noexcept {
     if (const auto* text = std::get_if<std::string>(&value)) {
@@ -4014,8 +4017,6 @@ prepare_memory_point(const Table& table, const sql::Update& statement,
         return std::nullopt;
     }
 
-    static_assert(kMaxColumns <= std::numeric_limits<std::size_t>::max() /
-                                     (kCatalogValueTagBytes + sizeof(std::uint32_t) + kMaxTextBytes));
     std::size_t work_budget = kStatementWorkBudget;
     const auto row_count = table.delta.size();
     plan.row = probe.row;
@@ -4052,6 +4053,44 @@ prepare_memory_point(const Table& table, const sql::Update& statement,
 } catch (const std::bad_alloc&) {
 
     return std::unexpected(Error{ErrorCode::limit, "insufficient memory to prepare point UPDATE"});
+}
+
+/// Bind, locate and charge the ordinary predicate before returning the row's encoded extent.
+Result<std::optional<MemoryPointDelete>> prepare_memory_delete(const Table& table,
+                                                               const sql::Delete& statement,
+                                                               std::span<const Value> parameters) try {
+    const auto* key = memory_point_key(table, statement.where, parameters);
+    if (!key) {
+        return std::nullopt;
+    }
+    for (const auto& parameter : parameters) {
+        validate_value(parameter);
+    }
+    std::size_t parameter_count = 0;
+    ExpressionBindings bindings;
+    bind_predicate(statement.where, table, parameters, parameter_count, bindings);
+    const auto probe = probe_nullable_memory_primary_key(table, *key);
+    if (!probe.admitted) {
+        return std::nullopt;
+    }
+    std::size_t work_budget = kStatementWorkBudget;
+    consume_work(work_budget, kComparisonPredicateWork * table.delta.size());
+    if (parameter_count != parameters.size()) {
+        fail("SQL parameter count mismatch");
+    }
+
+    MemoryPointDelete plan{.row = probe.row};
+    if (plan.row) {
+        for (const auto& cell : table.delta[*plan.row]) {
+            plan.removed_bytes += encoded_cell_bytes(cell);
+        }
+    }
+    return plan;
+} catch (const ExecutionFailure& failure) {
+
+    return std::unexpected(failure.error);
+} catch (const std::bad_alloc&) {
+    return std::unexpected(Error{ErrorCode::limit, "insufficient memory to prepare point DELETE"});
 }
 
 namespace {

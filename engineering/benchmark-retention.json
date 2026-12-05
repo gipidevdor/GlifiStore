@@ -4,38 +4,59 @@
   "ordering": "Newest accepted campaign publication first; directory modification times are not authoritative",
   "campaigns": [
     {
-      "evidence_id": "GFS-EVID-NATIVE-PAGED-SQL-20261204",
-      "directory": "engineering/evidence/native-paged-sql-local-2026-12-04",
+      "evidence_id": "GFS-EVID-PRIMARY-KEY-DELETE-20261205",
+      "directory": "engineering/evidence/native-keyed-delete-local-2026-12-05",
       "accepted_source_manifest": "SOURCE_SHA256SUMS",
       "results": [
-        "encode/encode-summary.csv",
-        "encode/paired-encode.jsonl",
-        "order/raw.jsonl",
-        "order/summary.json",
-        "text/paired.jsonl",
-        "text/peak.csv",
-        "text/summary.csv",
-        "transaction/variable-width.jsonl",
-        "transaction/variable-width-summary.csv"
+        "summary.csv",
+        "paired.jsonl",
+        "ordinal/paired.csv"
       ],
-      "accepted_source": "sha256:1e079b4271ff9684a434829d24eb1dcfad98e70b91d5b7faecdac9cd3f1ae91e"
+      "accepted_source": "sha256:2e540622b2d34433e78e84f9bbb2b35a4f16c07774bf3573a8f4780bff584282"
     },
     {
-      "evidence_id": "GFS-EVID-NATIVE-HOT-PATHS-20261204",
-      "directory": "engineering/evidence/native-hot-paths-local-2026-12-04",
+      "evidence_id": "GFS-EVID-NATIVE-REFERENCE-COMPARISON-20261205",
+      "directory": "engineering/evidence/native-reference-comparison-local-2026-12-05",
       "accepted_source_manifest": "SOURCE_SHA256SUMS",
       "results": [
-        "order/raw.jsonl",
-        "order/summary.json",
-        "reopen/paired-reopen.jsonl",
-        "reopen/reopen-summary.csv",
-        "text/paired.jsonl",
-        "text/peak.csv",
-        "text/summary.csv",
-        "transaction/variable-width.jsonl",
-        "transaction/variable-width-summary.csv"
+        "matrix.csv",
+        "stock/stock-summary.csv",
+        "stock/paged/paged-summary.csv",
+        "stock/paged/ordinary.jsonl",
+        "stock/paged/paged.jsonl",
+        "stock/rss/rss-summary.json",
+        "stock/rss/raw/isolated-rss.jsonl",
+        "reads/summary.csv",
+        "reads/paired.jsonl",
+        "reads/peak.csv",
+        "reads/plans.jsonl",
+        "writes/prepared-insert-summary.csv",
+        "writes/prepared-insert.jsonl",
+        "writes/point-and-batch-summary.json",
+        "writes/point-and-batch-paired.jsonl",
+        "lifecycle/lifecycle-summary.csv",
+        "stock/raw/file-1000-bulk.jsonl",
+        "stock/raw/file-1000-point-update.jsonl",
+        "stock/raw/file-10000-bulk.jsonl",
+        "stock/raw/file-10000-point-update.jsonl",
+        "stock/raw/file-100000-bulk.jsonl",
+        "stock/raw/file-100000-point-update.jsonl",
+        "stock/raw/file-50000-bulk.jsonl",
+        "stock/raw/file-50000-point-update.jsonl",
+        "stock/raw/memory-1000-bulk.jsonl",
+        "stock/raw/memory-1000-point-update.jsonl",
+        "stock/raw/memory-10000-bulk.jsonl",
+        "stock/raw/memory-10000-point-update.jsonl",
+        "stock/raw/memory-100000-bulk.jsonl",
+        "stock/raw/memory-100000-point-update.jsonl",
+        "stock/raw/memory-50000-bulk.jsonl",
+        "stock/raw/memory-50000-point-update.jsonl",
+        "lifecycle/file-1000.jsonl",
+        "lifecycle/file-100000.jsonl",
+        "lifecycle/memory-1000.jsonl",
+        "lifecycle/memory-100000.jsonl"
       ],
-      "accepted_source": "sha256:a8edce4d1d9266128774c2ba92cc892cb4ad66738e00b9f9a8c751fcc2c8039e"
+      "accepted_source": "sha256:34cd426bb90d6ad3d846a6add45af4a43906a2cb97e9a7f413a390845a8ab7af"
     }
   ]
 }

@@ -11,10 +11,12 @@
 #include <array>
 #include <bit>
 #include <cassert>
+#include <concepts>
 #include <limits>
 #include <new>
 #include <optional>
 #include <string_view>
+#include <type_traits>
 #include <utility>
 
 namespace glifistore::storage {
@@ -234,6 +236,18 @@ std::uint64_t record_offset(const Metadata& metadata, PageId id) {
     return kDataOffset + (id - 1) * (metadata.page_bytes + kRecordHeaderBytes);
 }
 
+/// Prepare the record header before entering the mutating I/O sequence.
+std::array<std::byte, kRecordHeaderBytes> encode_record_header(PageId id,
+                                                               std::span<const std::byte> payload) {
+    std::array<std::byte, kRecordHeaderBytes> header{};
+    magic(header, "GLIFD001");
+    store(header, 8, id);
+    store(header, 16, payload.size(), 4);
+    store(header, 20, detail::storage_crc32c(payload), 4);
+    store(header, 24, detail::storage_crc32c(header), 4);
+    return header;
+}
+
 } // namespace
 
 struct PageFile::Impl {
@@ -244,8 +258,12 @@ struct PageFile::Impl {
     /// Reject access until a poisoned pager is closed and reopened.
     [[nodiscard]] Result<void> available() const {
         if (poisoned) {
-            return std::unexpected(
-                failure(ErrorCode::indeterminate, "page file requires reopen after I/O failure"));
+            try {
+                return std::unexpected(
+                    failure(ErrorCode::indeterminate, "page file requires reopen after I/O failure"));
+            } catch (const std::bad_alloc&) {
+                return std::unexpected(Error{ErrorCode::indeterminate, {}});
+            }
         }
         return {};
     }
@@ -261,11 +279,23 @@ struct PageFile::Impl {
         return {};
     }
 
-    /// Preserve the cause while invalidating access after an uncertain I/O effect.
-    [[nodiscard]] Result<void> poison(const Error& reason) {
+    /// Arm the failure state across all admitted I/O and clear it only after success.
+    template <typename Mutation>
+        requires std::same_as<std::invoke_result_t<const Mutation&>, Result<void>>
+    [[nodiscard]] Result<void> mutate(const Mutation& mutation) {
+        assert(!poisoned);
         poisoned = true;
-        return std::unexpected(
-            failure(ErrorCode::indeterminate, "page I/O outcome requires reopen: " + reason.message));
+        try {
+            if (auto changed = mutation(); !changed) {
+                return std::unexpected(
+                    failure(ErrorCode::indeterminate,
+                            "page I/O outcome requires reopen: " + changed.error().message));
+            }
+        } catch (const std::bad_alloc&) {
+            return std::unexpected(Error{ErrorCode::indeterminate, {}});
+        }
+        poisoned = false;
+        return {};
     }
 
     /// Synchronize both metadata slots before adopting the allocation change in memory.
@@ -274,10 +304,10 @@ struct PageFile::Impl {
         const auto first = next.generation % 2;
         for (const auto slot : {first, std::uint64_t{1} - first}) {
             if (auto written = file.write(slot * kMetadataBytes, bytes); !written) {
-                return poison(written.error());
+                return written;
             }
             if (auto synced = file.sync(); !synced) {
-                return poison(synced.error());
+                return synced;
             }
         }
         metadata.adopt(next);
@@ -315,21 +345,13 @@ struct PageFile::Impl {
     }
 
     /// Write the checksummed record header first, followed by its exact payload.
-    [[nodiscard]] Result<void> write_record(PageId id, std::span<const std::byte> payload) {
-        std::array<std::byte, kRecordHeaderBytes> header{};
-        magic(header, "GLIFD001");
-        store(header, 8, id);
-        store(header, 16, payload.size(), 4);
-        store(header, 20, detail::storage_crc32c(payload), 4);
-        store(header, 24, detail::storage_crc32c(header), 4);
+    [[nodiscard]] Result<void> write_record(PageId id, std::span<const std::byte, kRecordHeaderBytes> header,
+                                            std::span<const std::byte> payload) {
         const auto offset = record_offset(metadata, id);
         if (auto written = file.write(offset, header); !written) {
-            return poison(written.error());
+            return written;
         }
-        if (auto written = file.write(offset + kRecordHeaderBytes, payload); !written) {
-            return poison(written.error());
-        }
-        return {};
+        return file.write(offset + kRecordHeaderBytes, payload);
     }
 };
 
@@ -424,7 +446,7 @@ PageFile::open(const std::filesystem::path& path, std::uint32_t page_bytes, std:
 /// Initialize and synchronize the lowest free page before publishing its allocation bit.
 [[nodiscard]] Result<PageId> PageFile::allocate() {
     if (auto healthy = impl_->available(); !healthy) {
-        return std::unexpected(healthy.error());
+        return std::unexpected(std::move(healthy.error()));
     }
     if (impl_->metadata.allocated == impl_->metadata.max_pages ||
         impl_->metadata.generation == std::numeric_limits<std::uint64_t>::max()) {
@@ -435,21 +457,23 @@ PageFile::open(const std::filesystem::path& path, std::uint32_t page_bytes, std:
         const auto next = impl_->metadata.prepare(id, true);
         const auto bytes = encode(impl_->metadata, &next);
         static constexpr std::array<std::byte, kMaxPageBytes> zeros{};
-        if (auto written = impl_->write_record(id, std::span(zeros).first(impl_->metadata.page_bytes));
-            !written) {
-            return std::unexpected(written.error());
-        }
-        if (auto synced = impl_->file.sync(); !synced) {
-            const auto poisoned = impl_->poison(synced.error());
-            return std::unexpected(poisoned.error());
-        }
-        if (auto published = impl_->publish(next, bytes); !published) {
-            return std::unexpected(published.error());
+        const auto payload = std::span(zeros).first(impl_->metadata.page_bytes);
+        const auto header = encode_record_header(id, payload);
+        auto allocated = impl_->mutate([&] {
+            if (auto written = impl_->write_record(id, header, payload); !written) {
+                return written;
+            }
+            if (auto synced = impl_->file.sync(); !synced) {
+                return synced;
+            }
+            return impl_->publish(next, bytes);
+        });
+        if (!allocated) {
+            return std::unexpected(std::move(allocated.error()));
         }
         return id;
     } catch (const std::bad_alloc&) {
-        return std::unexpected(failure(impl_->poisoned ? ErrorCode::indeterminate : ErrorCode::limit,
-                                       "insufficient memory to allocate page"));
+        return std::unexpected(failure(ErrorCode::limit, "insufficient memory to allocate page"));
     }
 }
 
@@ -464,17 +488,16 @@ PageFile::open(const std::filesystem::path& path, std::uint32_t page_bytes, std:
     try {
         const auto next = impl_->metadata.prepare(id, false);
         const auto bytes = encode(impl_->metadata, &next);
-        return impl_->publish(next, bytes);
+        return impl_->mutate([&] { return impl_->publish(next, bytes); });
     } catch (const std::bad_alloc&) {
-        return std::unexpected(failure(impl_->poisoned ? ErrorCode::indeterminate : ErrorCode::limit,
-                                       "insufficient memory to update allocation map"));
+        return std::unexpected(failure(ErrorCode::limit, "insufficient memory to update allocation map"));
     }
 }
 
 /// Validate the record header before allocating and verifying the owning payload.
 [[nodiscard]] Result<std::vector<std::byte>> PageFile::read(PageId id) {
     if (auto valid = impl_->validate(id); !valid) {
-        return std::unexpected(valid.error());
+        return std::unexpected(std::move(valid.error()));
     }
     try {
         auto expected_crc = impl_->read_record_header(id);
@@ -521,7 +544,8 @@ PageFile::open(const std::filesystem::path& path, std::uint32_t page_bytes, std:
         return std::unexpected(
             failure(ErrorCode::invalid_argument, "page write must have exactly page_bytes bytes"));
     }
-    return impl_->write_record(id, payload);
+    const auto header = encode_record_header(id, payload);
+    return impl_->mutate([&] { return impl_->write_record(id, header, payload); });
 }
 
 /// Synchronize only a healthy file and poison it if synchronization fails.
@@ -529,10 +553,7 @@ PageFile::open(const std::filesystem::path& path, std::uint32_t page_bytes, std:
     if (auto healthy = impl_->available(); !healthy) {
         return healthy;
     }
-    if (auto synced = impl_->file.sync(); !synced) {
-        return impl_->poison(synced.error());
-    }
-    return {};
+    return impl_->mutate([&] { return impl_->file.sync(); });
 }
 
 /// Expose the fixed payload size from the admitted metadata.

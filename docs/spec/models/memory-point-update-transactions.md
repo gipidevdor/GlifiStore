@@ -30,6 +30,8 @@ the existing written-table and conflict semantics.
 | Validating to Published | Reuse the private exact extent on its original generation. For transcripts consisting solely of memory point statements, add the signed extent change to the checked current extent. No row, cell, table or key-count bound changes under those statements. Other rebases use full validation. Prepare publication, then install the candidate with its new generation and extent. |
 | Any rejected step | Keep the prior published catalog and its extent. A failed statement leaves earlier private work intact. An extent failure before commit publication leaves the private transaction retryable. An observed-table conflict keeps the ordinary terminal result. |
 
+The [keyed DELETE refinement](primary-key-delete.md) can also use the net
+extent change because it only removes rows and preserves the table schema.
 Point-only status belongs to one transaction and is cleared by an ordinary
 statement that writes catalog state, an admitted append, or explicit
 consolidation. The net byte change is safe across disjoint rebases because

@@ -1,0 +1,1262 @@
+{
+  "variable_width_point_update": {
+    "file-1000": {
+      "glifistore": {
+        "prepare_ns": {
+          "n": 9,
+          "min": 15583,
+          "median": 18500,
+          "max": 27334
+        },
+        "commit_ns": {
+          "n": 9,
+          "min": 14888209,
+          "median": 16056458,
+          "max": 17874334
+        },
+        "checkpoint_ns": null,
+        "commit_and_checkpoint_ns": {
+          "n": 9,
+          "min": 14888209,
+          "median": 16056458,
+          "max": 17874334
+        },
+        "main_bytes_after_close": {
+          "n": 9,
+          "min": 65536,
+          "median": 65536,
+          "max": 65536
+        },
+        "wal_bytes_after_close": {
+          "n": 9,
+          "min": 0,
+          "median": 0,
+          "max": 0
+        },
+        "wal_bytes_after_commit": {
+          "n": 9,
+          "min": 0,
+          "median": 0,
+          "max": 0
+        },
+        "total_ns": {
+          "n": 9,
+          "min": 14909668,
+          "median": 16080333,
+          "max": 17890459
+        },
+        "peak_rss_bytes": {
+          "n": 9,
+          "min": 6602752,
+          "median": 6635520,
+          "max": 6668288
+        }
+      },
+      "sqlite": {
+        "prepare_ns": {
+          "n": 9,
+          "min": 22000,
+          "median": 35708,
+          "max": 53250
+        },
+        "commit_ns": {
+          "n": 9,
+          "min": 6968500,
+          "median": 7909875,
+          "max": 9072709
+        },
+        "checkpoint_ns": {
+          "n": 9,
+          "min": 4081375,
+          "median": 4834917,
+          "max": 8614791
+        },
+        "commit_and_checkpoint_ns": {
+          "n": 9,
+          "min": 11993583,
+          "median": 13907626,
+          "max": 16631416
+        },
+        "main_bytes_after_close": {
+          "n": 9,
+          "min": 45056,
+          "median": 45056,
+          "max": 45056
+        },
+        "wal_bytes_after_close": {
+          "n": 9,
+          "min": 0,
+          "median": 0,
+          "max": 0
+        },
+        "wal_bytes_after_commit": {
+          "n": 9,
+          "min": 24752,
+          "median": 24752,
+          "max": 24752
+        },
+        "total_ns": {
+          "n": 9,
+          "min": 12015583,
+          "median": 13943334,
+          "max": 16661291
+        },
+        "peak_rss_bytes": {
+          "n": 9,
+          "min": 6864896,
+          "median": 6897664,
+          "max": 6995968
+        }
+      },
+      "paired_reference_over_glifistore": {
+        "prepare_ns": {
+          "n": 9,
+          "min": 0.8048584180873637,
+          "median": 1.9171533080921517,
+          "max": 2.5810768360872025
+        },
+        "commit_ns": {
+          "n": 9,
+          "min": 0.4371249529377921,
+          "median": 0.4974314101087233,
+          "max": 0.5289218453619446
+        },
+        "commit_and_checkpoint_ns": {
+          "n": 9,
+          "min": 0.6840115553396283,
+          "median": 0.829244520713411,
+          "max": 1.0688324566104628
+        },
+        "main_bytes_after_close": {
+          "n": 9,
+          "min": 0.6875,
+          "median": 0.6875,
+          "max": 0.6875
+        },
+        "total_ns": {
+          "n": 9,
+          "min": 0.6847062448202139,
+          "median": 0.831100813432027,
+          "max": 1.0708656289328509
+        },
+        "peak_rss_bytes": {
+          "n": 9,
+          "min": 1.0294840294840295,
+          "median": 1.0396039603960396,
+          "max": 1.049140049140049
+        }
+      }
+    },
+    "file-100000": {
+      "glifistore": {
+        "prepare_ns": {
+          "n": 9,
+          "min": 24000,
+          "median": 28625,
+          "max": 34666
+        },
+        "commit_ns": {
+          "n": 9,
+          "min": 20324458,
+          "median": 20702541,
+          "max": 21281750
+        },
+        "checkpoint_ns": null,
+        "commit_and_checkpoint_ns": {
+          "n": 9,
+          "min": 20324458,
+          "median": 20702541,
+          "max": 21281750
+        },
+        "main_bytes_after_close": {
+          "n": 9,
+          "min": 1835008,
+          "median": 1835008,
+          "max": 1835008
+        },
+        "wal_bytes_after_close": {
+          "n": 9,
+          "min": 0,
+          "median": 0,
+          "max": 0
+        },
+        "wal_bytes_after_commit": {
+          "n": 9,
+          "min": 0,
+          "median": 0,
+          "max": 0
+        },
+        "total_ns": {
+          "n": 9,
+          "min": 20350708,
+          "median": 20735708,
+          "max": 21313084
+        },
+        "peak_rss_bytes": {
+          "n": 9,
+          "min": 34799616,
+          "median": 34816000,
+          "max": 34865152
+        }
+      },
+      "sqlite": {
+        "prepare_ns": {
+          "n": 9,
+          "min": 38208,
+          "median": 42625,
+          "max": 55167
+        },
+        "commit_ns": {
+          "n": 9,
+          "min": 7741583,
+          "median": 7876125,
+          "max": 8896333
+        },
+        "checkpoint_ns": {
+          "n": 9,
+          "min": 4020791,
+          "median": 4052541,
+          "max": 8158708
+        },
+        "commit_and_checkpoint_ns": {
+          "n": 9,
+          "min": 11856500,
+          "median": 11931792,
+          "max": 15900291
+        },
+        "main_bytes_after_close": {
+          "n": 9,
+          "min": 2875392,
+          "median": 2875392,
+          "max": 2875392
+        },
+        "wal_bytes_after_close": {
+          "n": 9,
+          "min": 0,
+          "median": 0,
+          "max": 0
+        },
+        "wal_bytes_after_commit": {
+          "n": 9,
+          "min": 24752,
+          "median": 24752,
+          "max": 24752
+        },
+        "total_ns": {
+          "n": 9,
+          "min": 11907709,
+          "median": 11970000,
+          "max": 15955458
+        },
+        "peak_rss_bytes": {
+          "n": 9,
+          "min": 16711680,
+          "median": 16728064,
+          "max": 16809984
+        }
+      },
+      "paired_reference_over_glifistore": {
+        "prepare_ns": {
+          "n": 9,
+          "min": 1.1519884222269123,
+          "median": 1.5402271079971008,
+          "max": 2.125
+        },
+        "commit_ns": {
+          "n": 9,
+          "min": 0.36783292644720433,
+          "median": 0.38044242974811643,
+          "max": 0.43690948400397034
+        },
+        "commit_and_checkpoint_ns": {
+          "n": 9,
+          "min": 0.5597558471460289,
+          "median": 0.5824125871136004,
+          "max": 0.7823230021681267
+        },
+        "main_bytes_after_close": {
+          "n": 9,
+          "min": 1.5669642857142858,
+          "median": 1.5669642857142858,
+          "max": 1.5669642857142858
+        },
+        "total_ns": {
+          "n": 9,
+          "min": 0.5607725282741812,
+          "median": 0.5834764915836022,
+          "max": 0.7840247130468385
+        },
+        "peak_rss_bytes": {
+          "n": 9,
+          "min": 0.4793233082706767,
+          "median": 0.48024459078080906,
+          "max": 0.4828235294117647
+        }
+      }
+    }
+  },
+  "batch8_warm_reopen": {
+    "memory-50000": {
+      "glifistore": {
+        "prepare_ns": {
+          "n": 9,
+          "min": 26167,
+          "median": 29458,
+          "max": 35333
+        },
+        "commit_ns": {
+          "n": 9,
+          "min": 4750,
+          "median": 5333,
+          "max": 5708
+        },
+        "checkpoint_ns": null,
+        "commit_and_checkpoint_ns": {
+          "n": 9,
+          "min": 4750,
+          "median": 5333,
+          "max": 5708
+        },
+        "main_bytes_after_close": {
+          "n": 9,
+          "min": 0,
+          "median": 0,
+          "max": 0
+        },
+        "wal_bytes_after_close": {
+          "n": 9,
+          "min": 0,
+          "median": 0,
+          "max": 0
+        },
+        "wal_bytes_after_commit": null,
+        "total_ns": {
+          "n": 9,
+          "min": 31167,
+          "median": 35166,
+          "max": 40666
+        },
+        "peak_rss_bytes": {
+          "n": 9,
+          "min": 19103744,
+          "median": 19136512,
+          "max": 19185664
+        },
+        "reopen_ns": null,
+        "first_select_ns": null,
+        "open_and_first_select_ns": null
+      },
+      "sqlite": {
+        "prepare_ns": {
+          "n": 9,
+          "min": 42042,
+          "median": 44291,
+          "max": 47000
+        },
+        "commit_ns": {
+          "n": 9,
+          "min": 2666,
+          "median": 2791,
+          "max": 2875
+        },
+        "checkpoint_ns": null,
+        "commit_and_checkpoint_ns": {
+          "n": 9,
+          "min": 2666,
+          "median": 2791,
+          "max": 2875
+        },
+        "main_bytes_after_close": {
+          "n": 9,
+          "min": 0,
+          "median": 0,
+          "max": 0
+        },
+        "wal_bytes_after_close": {
+          "n": 9,
+          "min": 0,
+          "median": 0,
+          "max": 0
+        },
+        "wal_bytes_after_commit": null,
+        "total_ns": {
+          "n": 9,
+          "min": 44917,
+          "median": 47041,
+          "max": 49666
+        },
+        "peak_rss_bytes": {
+          "n": 9,
+          "min": 10977280,
+          "median": 10993664,
+          "max": 11026432
+        },
+        "reopen_ns": null,
+        "first_select_ns": null,
+        "open_and_first_select_ns": null
+      },
+      "paired_reference_over_glifistore": {
+        "prepare_ns": {
+          "n": 9,
+          "min": 1.2547476862989273,
+          "median": 1.4933102319761287,
+          "max": 1.6544502617801047
+        },
+        "commit_ns": {
+          "n": 9,
+          "min": 0.4817799579537491,
+          "median": 0.5267497251740564,
+          "max": 0.575
+        },
+        "commit_and_checkpoint_ns": {
+          "n": 9,
+          "min": 0.4817799579537491,
+          "median": 0.5267497251740564,
+          "max": 0.575
+        },
+        "total_ns": {
+          "n": 9,
+          "min": 1.1578222593813012,
+          "median": 1.3435420224983803,
+          "max": 1.4844282383884273
+        },
+        "peak_rss_bytes": {
+          "n": 9,
+          "min": 0.5721605465414176,
+          "median": 0.574486301369863,
+          "max": 0.5761986301369864
+        }
+      }
+    },
+    "file-50000": {
+      "glifistore": {
+        "prepare_ns": {
+          "n": 9,
+          "min": 49459,
+          "median": 60125,
+          "max": 86500
+        },
+        "commit_ns": {
+          "n": 9,
+          "min": 13952917,
+          "median": 14933417,
+          "max": 15935750
+        },
+        "checkpoint_ns": null,
+        "commit_and_checkpoint_ns": {
+          "n": 9,
+          "min": 13952917,
+          "median": 14933417,
+          "max": 15935750
+        },
+        "main_bytes_after_close": {
+          "n": 9,
+          "min": 933888,
+          "median": 933888,
+          "max": 933888
+        },
+        "wal_bytes_after_close": {
+          "n": 9,
+          "min": 0,
+          "median": 0,
+          "max": 0
+        },
+        "wal_bytes_after_commit": {
+          "n": 9,
+          "min": 0,
+          "median": 0,
+          "max": 0
+        },
+        "total_ns": {
+          "n": 9,
+          "min": 14002376,
+          "median": 15008583,
+          "max": 16022250
+        },
+        "peak_rss_bytes": {
+          "n": 9,
+          "min": 20267008,
+          "median": 20332544,
+          "max": 20365312
+        },
+        "reopen_ns": {
+          "n": 9,
+          "min": 630833,
+          "median": 701625,
+          "max": 785292
+        },
+        "first_select_ns": {
+          "n": 9,
+          "min": 7375,
+          "median": 9625,
+          "max": 10584
+        },
+        "open_and_first_select_ns": {
+          "n": 9,
+          "min": 639083,
+          "median": 711959,
+          "max": 795333
+        }
+      },
+      "sqlite": {
+        "prepare_ns": {
+          "n": 9,
+          "min": 39417,
+          "median": 44292,
+          "max": 77875
+        },
+        "commit_ns": {
+          "n": 9,
+          "min": 7804125,
+          "median": 7845375,
+          "max": 9099708
+        },
+        "checkpoint_ns": {
+          "n": 9,
+          "min": 3143709,
+          "median": 3205375,
+          "max": 7625541
+        },
+        "commit_and_checkpoint_ns": {
+          "n": 9,
+          "min": 10968459,
+          "median": 11047417,
+          "max": 16725249
+        },
+        "main_bytes_after_close": {
+          "n": 9,
+          "min": 536576,
+          "median": 536576,
+          "max": 536576
+        },
+        "wal_bytes_after_close": {
+          "n": 9,
+          "min": 0,
+          "median": 0,
+          "max": 0
+        },
+        "wal_bytes_after_commit": {
+          "n": 9,
+          "min": 49472,
+          "median": 49472,
+          "max": 49472
+        },
+        "total_ns": {
+          "n": 9,
+          "min": 11010042,
+          "median": 11086834,
+          "max": 16803124
+        },
+        "peak_rss_bytes": {
+          "n": 9,
+          "min": 11124736,
+          "median": 11157504,
+          "max": 11206656
+        },
+        "reopen_ns": {
+          "n": 9,
+          "min": 75917,
+          "median": 86166,
+          "max": 127917
+        },
+        "first_select_ns": {
+          "n": 9,
+          "min": 314167,
+          "median": 354167,
+          "max": 436708
+        },
+        "open_and_first_select_ns": {
+          "n": 9,
+          "min": 400333,
+          "median": 446792,
+          "max": 564625
+        }
+      },
+      "paired_reference_over_glifistore": {
+        "prepare_ns": {
+          "n": 9,
+          "min": 0.5120462427745665,
+          "median": 0.8512103004291846,
+          "max": 0.9354354354354354
+        },
+        "commit_ns": {
+          "n": 9,
+          "min": 0.4927338217529768,
+          "median": 0.5250808660134629,
+          "max": 0.6096820754351009
+        },
+        "commit_and_checkpoint_ns": {
+          "n": 9,
+          "min": 0.7345757390887762,
+          "median": 0.7400157080776026,
+          "max": 1.1205946962791382
+        },
+        "main_bytes_after_close": {
+          "n": 9,
+          "min": 0.5745614035087719,
+          "median": 0.5745614035087719,
+          "max": 0.5745614035087719
+        },
+        "total_ns": {
+          "n": 9,
+          "min": 0.7344516478837434,
+          "median": 0.7392972624156631,
+          "max": 1.119567650057304
+        },
+        "peak_rss_bytes": {
+          "n": 9,
+          "min": 0.5466988727858293,
+          "median": 0.549717057396928,
+          "max": 0.5512510088781275
+        },
+        "reopen_ns": {
+          "n": 9,
+          "min": 0.09667359402617115,
+          "median": 0.11333536719233368,
+          "max": 0.17598211521926052
+        },
+        "first_select_ns": {
+          "n": 9,
+          "min": 29.683201058201057,
+          "median": 42.888969696969696,
+          "max": 48.97476729841875
+        },
+        "open_and_first_select_ns": {
+          "n": 9,
+          "min": 0.5050188656871564,
+          "median": 0.6297148490003558,
+          "max": 0.7673703981560006
+        }
+      }
+    },
+    "memory-100000": {
+      "glifistore": {
+        "prepare_ns": {
+          "n": 9,
+          "min": 30292,
+          "median": 32625,
+          "max": 36083
+        },
+        "commit_ns": {
+          "n": 9,
+          "min": 5000,
+          "median": 5583,
+          "max": 6917
+        },
+        "checkpoint_ns": null,
+        "commit_and_checkpoint_ns": {
+          "n": 9,
+          "min": 5000,
+          "median": 5583,
+          "max": 6917
+        },
+        "main_bytes_after_close": {
+          "n": 9,
+          "min": 0,
+          "median": 0,
+          "max": 0
+        },
+        "wal_bytes_after_close": {
+          "n": 9,
+          "min": 0,
+          "median": 0,
+          "max": 0
+        },
+        "wal_bytes_after_commit": null,
+        "total_ns": {
+          "n": 9,
+          "min": 35792,
+          "median": 38500,
+          "max": 41999
+        },
+        "peak_rss_bytes": {
+          "n": 9,
+          "min": 32014336,
+          "median": 32047104,
+          "max": 32063488
+        },
+        "reopen_ns": null,
+        "first_select_ns": null,
+        "open_and_first_select_ns": null
+      },
+      "sqlite": {
+        "prepare_ns": {
+          "n": 9,
+          "min": 54834,
+          "median": 58625,
+          "max": 92417
+        },
+        "commit_ns": {
+          "n": 9,
+          "min": 3125,
+          "median": 3250,
+          "max": 4458
+        },
+        "checkpoint_ns": null,
+        "commit_and_checkpoint_ns": {
+          "n": 9,
+          "min": 3125,
+          "median": 3250,
+          "max": 4458
+        },
+        "main_bytes_after_close": {
+          "n": 9,
+          "min": 0,
+          "median": 0,
+          "max": 0
+        },
+        "wal_bytes_after_close": {
+          "n": 9,
+          "min": 0,
+          "median": 0,
+          "max": 0
+        },
+        "wal_bytes_after_commit": null,
+        "total_ns": {
+          "n": 9,
+          "min": 58084,
+          "median": 61750,
+          "max": 95625
+        },
+        "peak_rss_bytes": {
+          "n": 9,
+          "min": 15319040,
+          "median": 15368192,
+          "max": 15400960
+        },
+        "reopen_ns": null,
+        "first_select_ns": null,
+        "open_and_first_select_ns": null
+      },
+      "paired_reference_over_glifistore": {
+        "prepare_ns": {
+          "n": 9,
+          "min": 1.5970124435329656,
+          "median": 1.8101809058497293,
+          "max": 2.865643410852713
+        },
+        "commit_ns": {
+          "n": 9,
+          "min": 0.4637848778372127,
+          "median": 0.5777777777777777,
+          "max": 0.8084
+        },
+        "commit_and_checkpoint_ns": {
+          "n": 9,
+          "min": 0.4637848778372127,
+          "median": 0.5777777777777777,
+          "max": 0.8084
+        },
+        "total_ns": {
+          "n": 9,
+          "min": 1.4494392723636278,
+          "median": 1.622820742065266,
+          "max": 2.533112582781457
+        },
+        "peak_rss_bytes": {
+          "n": 9,
+          "min": 0.4780163599182004,
+          "median": 0.47979539641943736,
+          "max": 0.48081841432225064
+        }
+      }
+    },
+    "file-100000": {
+      "glifistore": {
+        "prepare_ns": {
+          "n": 9,
+          "min": 63166,
+          "median": 81709,
+          "max": 164167
+        },
+        "commit_ns": {
+          "n": 9,
+          "min": 14787125,
+          "median": 14927834,
+          "max": 15961250
+        },
+        "checkpoint_ns": null,
+        "commit_and_checkpoint_ns": {
+          "n": 9,
+          "min": 14787125,
+          "median": 14927834,
+          "max": 15961250
+        },
+        "main_bytes_after_close": {
+          "n": 9,
+          "min": 1835008,
+          "median": 1835008,
+          "max": 1835008
+        },
+        "wal_bytes_after_close": {
+          "n": 9,
+          "min": 0,
+          "median": 0,
+          "max": 0
+        },
+        "wal_bytes_after_commit": {
+          "n": 9,
+          "min": 0,
+          "median": 0,
+          "max": 0
+        },
+        "total_ns": {
+          "n": 9,
+          "min": 14877834,
+          "median": 15001833,
+          "max": 16034041
+        },
+        "peak_rss_bytes": {
+          "n": 9,
+          "min": 34127872,
+          "median": 34193408,
+          "max": 34275328
+        },
+        "reopen_ns": {
+          "n": 9,
+          "min": 1235958,
+          "median": 1637958,
+          "max": 4033917
+        },
+        "first_select_ns": {
+          "n": 9,
+          "min": 7542,
+          "median": 12250,
+          "max": 17209
+        },
+        "open_and_first_select_ns": {
+          "n": 9,
+          "min": 1243500,
+          "median": 1650916,
+          "max": 4050125
+        }
+      },
+      "sqlite": {
+        "prepare_ns": {
+          "n": 9,
+          "min": 52041,
+          "median": 61875,
+          "max": 85666
+        },
+        "commit_ns": {
+          "n": 9,
+          "min": 5874084,
+          "median": 7767417,
+          "max": 8650042
+        },
+        "checkpoint_ns": {
+          "n": 9,
+          "min": 2974416,
+          "median": 4039458,
+          "max": 4072875
+        },
+        "commit_and_checkpoint_ns": {
+          "n": 9,
+          "min": 9813417,
+          "median": 11695749,
+          "max": 12695958
+        },
+        "main_bytes_after_close": {
+          "n": 9,
+          "min": 1081344,
+          "median": 1081344,
+          "max": 1081344
+        },
+        "wal_bytes_after_close": {
+          "n": 9,
+          "min": 0,
+          "median": 0,
+          "max": 0
+        },
+        "wal_bytes_after_commit": {
+          "n": 9,
+          "min": 61832,
+          "median": 61832,
+          "max": 61832
+        },
+        "total_ns": {
+          "n": 9,
+          "min": 9879959,
+          "median": 11757624,
+          "max": 12747999
+        },
+        "peak_rss_bytes": {
+          "n": 9,
+          "min": 15384576,
+          "median": 15417344,
+          "max": 15482880
+        },
+        "reopen_ns": {
+          "n": 9,
+          "min": 79958,
+          "median": 91333,
+          "max": 108167
+        },
+        "first_select_ns": {
+          "n": 9,
+          "min": 323625,
+          "median": 342584,
+          "max": 402208
+        },
+        "open_and_first_select_ns": {
+          "n": 9,
+          "min": 404416,
+          "median": 437166,
+          "max": 499333
+        }
+      },
+      "paired_reference_over_glifistore": {
+        "prepare_ns": {
+          "n": 9,
+          "min": 0.3880682475771623,
+          "median": 0.7229602560756138,
+          "max": 0.9444046346007563
+        },
+        "commit_ns": {
+          "n": 9,
+          "min": 0.394244832607407,
+          "median": 0.5120622664381558,
+          "max": 0.5794572742435373
+        },
+        "commit_and_checkpoint_ns": {
+          "n": 9,
+          "min": 0.658636979394861,
+          "median": 0.7480512844804447,
+          "max": 0.8524222930420889
+        },
+        "main_bytes_after_close": {
+          "n": 9,
+          "min": 0.5892857142857143,
+          "median": 0.5892857142857143,
+          "max": 0.5892857142857143
+        },
+        "total_ns": {
+          "n": 9,
+          "min": 0.6594864008066593,
+          "median": 0.744357104650082,
+          "max": 0.8529831022445875
+        },
+        "peak_rss_bytes": {
+          "n": 9,
+          "min": 0.44992812649736463,
+          "median": 0.4511025886864813,
+          "max": 0.4523239099185434
+        },
+        "reopen_ns": {
+          "n": 9,
+          "min": 0.02138120343080931,
+          "median": 0.05399855637214027,
+          "max": 0.08262821228553074
+        },
+        "first_select_ns": {
+          "n": 9,
+          "min": 19.907257830205126,
+          "median": 29.280521685445283,
+          "max": 52.44523998939273
+        },
+        "open_and_first_select_ns": {
+          "n": 9,
+          "min": 0.10793889077497608,
+          "median": 0.256724494008293,
+          "max": 0.4002147165259349
+        }
+      }
+    }
+  },
+  "keyed_delete": {
+    "file-1000": {
+      "glifistore": {
+        "prepare_ns": {
+          "n": 9,
+          "min": 227875,
+          "median": 271041,
+          "max": 327459
+        },
+        "commit_ns": {
+          "n": 9,
+          "min": 13729125,
+          "median": 15645875,
+          "max": 16757916
+        },
+        "checkpoint_ns": null,
+        "commit_and_checkpoint_ns": {
+          "n": 9,
+          "min": 13729125,
+          "median": 15645875,
+          "max": 16757916
+        },
+        "main_bytes_after_close": {
+          "n": 9,
+          "min": 65536,
+          "median": 65536,
+          "max": 65536
+        },
+        "wal_bytes_after_close": {
+          "n": 9,
+          "min": 0,
+          "median": 0,
+          "max": 0
+        },
+        "wal_bytes_after_commit": {
+          "n": 9,
+          "min": 0,
+          "median": 0,
+          "max": 0
+        },
+        "total_ns": {
+          "n": 9,
+          "min": 14000166,
+          "median": 15886334,
+          "max": 16985791
+        },
+        "peak_rss_bytes": {
+          "n": 9,
+          "min": 6651904,
+          "median": 6701056,
+          "max": 6733824
+        }
+      },
+      "sqlite": {
+        "prepare_ns": {
+          "n": 9,
+          "min": 9833,
+          "median": 11084,
+          "max": 50084
+        },
+        "commit_ns": {
+          "n": 9,
+          "min": 6922916,
+          "median": 7892750,
+          "max": 14901125
+        },
+        "checkpoint_ns": {
+          "n": 9,
+          "min": 3220958,
+          "median": 4043334,
+          "max": 4538042
+        },
+        "commit_and_checkpoint_ns": {
+          "n": 9,
+          "min": 10787458,
+          "median": 11936084,
+          "max": 18957667
+        },
+        "main_bytes_after_close": {
+          "n": 9,
+          "min": 20480,
+          "median": 20480,
+          "max": 20480
+        },
+        "wal_bytes_after_close": {
+          "n": 9,
+          "min": 0,
+          "median": 0,
+          "max": 0
+        },
+        "wal_bytes_after_commit": {
+          "n": 9,
+          "min": 4152,
+          "median": 4152,
+          "max": 4152
+        },
+        "total_ns": {
+          "n": 9,
+          "min": 10798542,
+          "median": 11946751,
+          "max": 18973333
+        },
+        "peak_rss_bytes": {
+          "n": 9,
+          "min": 6766592,
+          "median": 6799360,
+          "max": 6897664
+        }
+      },
+      "paired_reference_over_glifistore": {
+        "prepare_ns": {
+          "n": 9,
+          "min": 0.03257507046683707,
+          "median": 0.04315085024684586,
+          "max": 0.18478385188956653
+        },
+        "commit_ns": {
+          "n": 9,
+          "min": 0.44247547676304455,
+          "median": 0.5037770126824708,
+          "max": 1.0137739020824132
+        },
+        "commit_and_checkpoint_ns": {
+          "n": 9,
+          "min": 0.6999847563654957,
+          "median": 0.7615313511880214,
+          "max": 1.2897541661430931
+        },
+        "main_bytes_after_close": {
+          "n": 9,
+          "min": 0.3125,
+          "median": 0.3125,
+          "max": 0.3125
+        },
+        "total_ns": {
+          "n": 9,
+          "min": 0.6901476451395269,
+          "median": 0.7481409660115383,
+          "max": 1.2650399967782817
+        },
+        "peak_rss_bytes": {
+          "n": 9,
+          "min": 1.0097323600973236,
+          "median": 1.0172413793103448,
+          "max": 1.026829268292683
+        }
+      }
+    },
+    "file-100000": {
+      "glifistore": {
+        "prepare_ns": {
+          "n": 9,
+          "min": 20562417,
+          "median": 20870125,
+          "max": 21761625
+        },
+        "commit_ns": {
+          "n": 9,
+          "min": 19329791,
+          "median": 20622792,
+          "max": 21497958
+        },
+        "checkpoint_ns": null,
+        "commit_and_checkpoint_ns": {
+          "n": 9,
+          "min": 19329791,
+          "median": 20622792,
+          "max": 21497958
+        },
+        "main_bytes_after_close": {
+          "n": 9,
+          "min": 1835008,
+          "median": 1835008,
+          "max": 1835008
+        },
+        "wal_bytes_after_close": {
+          "n": 9,
+          "min": 0,
+          "median": 0,
+          "max": 0
+        },
+        "wal_bytes_after_commit": {
+          "n": 9,
+          "min": 0,
+          "median": 0,
+          "max": 0
+        },
+        "total_ns": {
+          "n": 9,
+          "min": 40374791,
+          "median": 41405792,
+          "max": 42442916
+        },
+        "peak_rss_bytes": {
+          "n": 9,
+          "min": 41172992,
+          "median": 41271296,
+          "max": 41304064
+        }
+      },
+      "sqlite": {
+        "prepare_ns": {
+          "n": 9,
+          "min": 10542,
+          "median": 13541,
+          "max": 24042
+        },
+        "commit_ns": {
+          "n": 9,
+          "min": 6880125,
+          "median": 6995792,
+          "max": 7884542
+        },
+        "checkpoint_ns": {
+          "n": 9,
+          "min": 3071334,
+          "median": 3958791,
+          "max": 4083291
+        },
+        "commit_and_checkpoint_ns": {
+          "n": 9,
+          "min": 9960168,
+          "median": 10954583,
+          "max": 11875751
+        },
+        "main_bytes_after_close": {
+          "n": 9,
+          "min": 1073152,
+          "median": 1073152,
+          "max": 1073152
+        },
+        "wal_bytes_after_close": {
+          "n": 9,
+          "min": 0,
+          "median": 0,
+          "max": 0
+        },
+        "wal_bytes_after_commit": {
+          "n": 9,
+          "min": 4152,
+          "median": 4152,
+          "max": 4152
+        },
+        "total_ns": {
+          "n": 9,
+          "min": 9970710,
+          "median": 10968124,
+          "max": 11891126
+        },
+        "peak_rss_bytes": {
+          "n": 9,
+          "min": 15433728,
+          "median": 15450112,
+          "max": 15548416
+        }
+      },
+      "paired_reference_over_glifistore": {
+        "prepare_ns": {
+          "n": 9,
+          "min": 0.0005051239511023532,
+          "median": 0.0006517119917172271,
+          "max": 0.0011661462533271085
+        },
+        "commit_ns": {
+          "n": 9,
+          "min": 0.32137549994283177,
+          "median": 0.3575051587469311,
+          "max": 0.3958468614951408
+        },
+        "commit_and_checkpoint_ns": {
+          "n": 9,
+          "min": 0.4750914578403324,
+          "median": 0.5286832047306556,
+          "max": 0.6018452668443255
+        },
+        "main_bytes_after_close": {
+          "n": 9,
+          "min": 0.5848214285714286,
+          "median": 0.5848214285714286,
+          "max": 0.5848214285714286
+        },
+        "total_ns": {
+          "n": 9,
+          "min": 0.23571925416751446,
+          "median": 0.2649281316896284,
+          "max": 0.2939757137071001
+        },
+        "peak_rss_bytes": {
+          "n": 9,
+          "min": 0.37366124553748514,
+          "median": 0.3742063492063492,
+          "max": 0.3772383605252686
+        }
+      }
+    }
+  }
+}

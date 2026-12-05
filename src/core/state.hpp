@@ -162,6 +162,8 @@ struct TransactionState {
         std::vector<FixedPointMutation> point_updates{};
         // An ascending primary-key witness belongs only to this private candidate.
         const Table* append_order_table{};
+        // The only persisted change is the generation if the original snapshot still owns the file.
+        bool file_delete_misses_only = false;
         bool memory_point_only = false;
     };
 
@@ -199,6 +201,16 @@ using AppendBatch = std::variant<std::vector<Row>, std::vector<std::int64_t>>;
                                                                         bool ordered_prefix);
 [[nodiscard]] Result<std::optional<FixedPointMutation>>
 prepare_fixed_point(const Table& table, const sql::Update& statement, std::span<const Value> parameters);
+
+struct MemoryPointDelete {
+    std::optional<std::size_t> row;
+    std::size_t removed_bytes = 0;
+};
+
+/// A disengaged plan requests ordinary execution. An engaged plan without a row is an exact miss.
+[[nodiscard]] Result<std::optional<MemoryPointDelete>>
+prepare_memory_delete(const Table& table, const sql::Delete& statement, std::span<const Value> parameters);
+
 [[nodiscard]] Result<QueryResult>
 run_select(const CatalogState& state, const sql::Select& statement, std::span<const Value> parameters,
            DatabaseState* materialization_workers = nullptr, DatabaseState* paged_source = nullptr,

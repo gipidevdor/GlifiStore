@@ -1,7 +1,7 @@
 # Catalog-wide explicit consolidation
 
-- Requirements: GFS-PARALLEL-001, GFS-HTAP-001 and GFS-MODEL-001
-- Authority: [concurrency contract](../concurrency-v1.md) and [concurrency models](engine-concurrency.md)
+- Requirements: GFS-PARALLEL-001, GFS-HTAP-001, GFS-MODEL-001 and GFS-TX-TABLE-001
+- Authority: [concurrency contract](../concurrency-v1.md), [concurrency models](engine-concurrency.md) and [ADR 0037](../../adr/0037-consolidation-table-dependencies.md)
 - Status: prior contract reviewed before implementation
 
 ## States and modes
@@ -27,12 +27,12 @@ limits and one database-owned executor.
 | From | Guard and action | Outcome and successor |
 | --- | --- | --- |
 | `Capture` | Begin a transaction and find no eligible table in its immutable snapshot. | `Complete` without a private catalog, recorded dependencies, executor admission or commit. A begin failure keeps its existing outcome. |
-| `Capture` | The pinned snapshot contains an eligible table. Copy the catalog privately and record the existing dependencies. | `Plan` or the existing allocation failure. |
+| `Capture` | The pinned snapshot contains an eligible table. Copy the catalog privately and add each eligible table to both the observed and written sets. | `Plan` or the existing allocation failure. |
 | `Plan` | For each eligible table, check combined base and delta row count, allocate a private segment and prepare one job per column. The per-table mode prepares one table at a time. | `Transform`. Invalid bounds or allocation failures discard the private candidate. |
 | `Transform` | Without range splitting, catalog-wide scheduling admits a batch with at least two jobs and the configured minimum combined cells, 512 by default. Use checked arithmetic to sum work from known table dimensions. Smaller workloads run on the caller. | An acquired executor runs the batch or returns a startup error. Batch admission `busy` runs the same jobs on the caller because it precedes callbacks. |
 | `Transform -> Join` | A job copies the immutable base and corresponding delta cells, in row order, into its own output column. Container shapes stay fixed except for the job's output vector. | A joined success allows installation. A callback error is quiescent before the private candidate is destroyed. Existing executor errors and serial allocation exception behavior apply. |
 | `Join -> Install` | All required jobs succeeded. Move the produced segment owner to each table and clear its delta. The per-table mode repeats planning as needed. | `Publish` after all tables are ready. |
-| `Publish` | Commit the candidate once using the same generation check, write order and error mapping as other writes. | `Complete` on acknowledged commit or `Rejected` with the original commit result. |
+| `Publish` | Under the existing commit mutex, validate the selected table revisions and merge only those tables if the catalog advanced. Validate and persist the full merged catalog using the ordinary commit path. | `Complete` on acknowledged commit or `Rejected` with the original commit result. |
 
 ## Invariants and refinement
 
@@ -59,9 +59,18 @@ limits and one database-owned executor.
 - **CATPAR-5:** The no-op and planning paths apply the same eligibility
   predicate to the captured generation. Concurrent publication cannot change a
   pinned input. A no-op keeps persisted bytes, generation and table revisions
-  unchanged. The nonempty path retains its existing conservative observation of
-  all captured tables. Their number fits the observation limit, so skipping
-  observation on the no-op cannot hide a checked budget failure.
+  unchanged. A nonempty run observes and writes exactly the tables eligible at
+  capture. Only their revisions advance. If a disjoint writer adds a delta to a
+  skipped table, the latest catalog's version survives the merge and can be
+  selected by a later call. A change to any selected table rejects the complete
+  candidate. The selected set fits the existing observation limit.
+
+Let `T` be captured tables and `E` the eligible subset size. Eligibility is a
+constant-time check per table. Set preparation takes `O(T + E log(E + 1))` table
+visits and key comparisons with `O(E)` name metadata, excluding the existing
+`O(T)` catalog metadata copy. Name comparisons read at most the shorter
+identifier's bytes. This changes neither the per-cell transformation cost nor
+the full catalog validation and encoding required by the ordinary file commit.
 
 Correspondence requires matching catalog state, eligibility, work dimensions,
 base/delta order and failure successors between both schedules. The executor
@@ -76,11 +85,32 @@ within a column is specified in the [range model](parallel-consolidation-ranges.
 
 Compare the default, explicit serial and opt-in schedules on multiple eligible
 one-column tables, a wider table, an ineligible row table, existing bases with
-new deltas and an older pinned snapshot. A concurrent consolidation case may
-produce a generation conflict, and must preserve complete rows and snapshot
-ownership. Verify the no-op on a persisted ROW delta and an already consolidated
-COLUMN table with a pending writer and an older reader. Check that the writer's
-commit still succeeds and that reopening observes only the expected generations.
+new deltas and an older pinned snapshot. Verify that pending writes to a skipped
+ROW table or an empty COLUMN table merge after a real consolidation. A pending
+write to a transformed table must still conflict. Verify the no-op on a
+persisted ROW delta and an already consolidated COLUMN table with a pending
+writer and an older reader. Check that reopening observes the expected rows
+and generations.
+
+The fault-engine profile can observe the transition from installed private
+segments to commit before the commit mutex is acquired. The observer belongs
+to the calling thread, is consumed before invocation and borrows its context
+for one synchronous call. The native product contains no observer at this
+boundary. Worker callbacks are already joined when it runs. The separate
+writer in the test uses the ordinary transaction and persistence authority.
+
+For both scheduling modes, capture `S` with an eligible HYBRID delta and an
+already consolidated COLUMN table. After the private transform, use the
+observer to insert into the COLUMN table and acknowledge `S+1`. The
+consolidation must publish `S+2` with its HYBRID base and the intervening
+COLUMN delta. Grow the earlier table's encoded bytes in this schedule and
+exercise a later ROW table's fixed-width edit on the merged owner. Verify
+the original values through a pinned reader, the precise column placement
+and values after reopen, and that a second consolidation selects the
+retained delta. In a separate interleaving, publish an insert into a
+selected table at the same boundary. The outer consolidation must conflict
+and the acknowledged insert must survive reopen.
+
 Existing executor tests witness busy rejection and quiescent callback
 failure. Observe results through ordinary SQL and preserve native sanitizer and
 any performance evidence separately. Scheduler fairness, physical durability,

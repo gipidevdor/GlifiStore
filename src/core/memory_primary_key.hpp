@@ -40,6 +40,10 @@ struct MemoryPrimaryKeyProbe {
 [[nodiscard]] Result<MemoryPrimaryKeyLookup> build_memory_primary_key(const Table& table, std::size_t column,
                                                                       bool ordered);
 
+/// Prepare the lookup for survivors in their current order before deleting the live row.
+[[nodiscard]] Result<MemoryPrimaryKeyLookup> prepare_primary_key_after_delete(const Table& table,
+                                                                              std::size_t row);
+
 /// Called only after a checked ascending BIGINT append installed its rows.
 void record_ordered_memory_primary_key(Table& table) noexcept;
 [[nodiscard]] bool has_ordered_memory_primary_key(const Table& table) noexcept;

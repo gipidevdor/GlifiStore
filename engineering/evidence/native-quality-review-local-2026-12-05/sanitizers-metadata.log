@@ -1,0 +1,13 @@
+Test project /tmp/glifistore-quality.ZkDYqJzK/source/build
+    Start 75: native_format
+1/2 Test #75: native_format ....................   Passed    2.77 sec
+    Start 40: assurance_metadata
+2/2 Test #40: assurance_metadata ...............   Passed    0.11 sec
+
+100% tests passed out of 2
+
+Label Time Summary:
+quick      =   2.89 sec*proc (2 tests)
+tooling    =   2.89 sec*proc (2 tests)
+
+Total Test time (real) =   2.89 sec
