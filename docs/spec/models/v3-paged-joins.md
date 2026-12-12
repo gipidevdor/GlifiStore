@@ -38,9 +38,10 @@ admission, including first SQL failure. Scratch acquisition and I/O can
 return an earlier physical error. Query memory for row payload is bounded by
 the largest admitted rows and their encoding buffers, independent of input
 cardinality, plus the fixed resident prefix allocation for each active owner.
-Offset and key metadata retain linear space in the admitted
-source or stage rows. Downstream executors retain their ordinary bounded
-metadata and final results.
+Frame coordinates use the [checked private directory](v3-private-sql-rows.md#paged-indexed-coordinates),
+with constant resident storage and linear scratch extent. Key metadata
+can retain linear space in the admitted source or stage rows. Downstream
+executors retain their ordinary bounded metadata and final results.
 
 The joined table tree is staged in operand order. A parent needs at most
 its two intermediate children. Any finished child of an active ancestor
@@ -49,8 +50,9 @@ bound. Each cursor inherits the paged SELECT page and visit allowance.
 For a complete tree, named spool payloads are bounded by the snapshot's
 catalog extent and one header per staged row. At most 63 intermediate
 owners can coexist, each with a bound of 64 MiB plus 12 bytes per
-admissible intermediate row. Closing a child intermediate releases its
-descriptor and its frame offsets. Named input owners remain available for
+admissible intermediate row, plus its separate bounded offset extent.
+Closing a child intermediate releases its payload and coordinate owners.
+Named input owners remain available for
 later invocations at the same epoch and retire with the statement. A fixed
 product count can use a staged source size or its earlier checked directory
 count. If payload demand follows a directory count, reopen traversal with

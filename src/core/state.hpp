@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include "catalog/paged_catalog_reader.hpp"
 #include "core/delta_rows.hpp"
 #include "core/dense_bigint_column.hpp"
 #include "core/memory_primary_key.hpp"
@@ -259,6 +260,8 @@ struct DatabaseState {
     concurrency::ImmutablePublication<PagedSqlGeneration> paged_current;
     std::unique_ptr<storage::paged::File> file;
     PagedJoinRangeCache paged_join_ranges;
+    // Admission evidence is scoped to the file and exact anchor under commit_mutex.
+    std::optional<PagedCatalogExtent> paged_catalog_extent;
     // Chosen once at open. The file pins roots and serializes I/O under commit_mutex.
     bool paged_sql = false;
     std::atomic<bool> recovery_pending{false};

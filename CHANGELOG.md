@@ -8,6 +8,11 @@ acceptance evidence.
 
 ### Added
 
+- Durable autocommit CREATE TABLE and keyless INSERT prepare and publish
+  through the V3 pager. Catalog accounting keeps exact per-table prefixes
+  for the acknowledged root. Large indexed SQL intermediates page their
+  private frame offsets. [Paged INSERT](docs/spec/models/v3-paged-insert.md)
+  · [Paged CREATE](docs/spec/models/v3-paged-create.md)
 - Forward-only result frames keep one checked read position for the public page
   reader. Compact BIGINT ordering emits retained rows directly to that reader.
 - Paged fixed-width UPDATE and keyless filtered DELETE demote eligible durable

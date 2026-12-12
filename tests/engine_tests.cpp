@@ -2,7 +2,9 @@
 // SPDX-License-Identifier: BSD-3-Clause
 
 #include "allocation_failure.hpp"
+#include "catalog/paged_catalog_reader.hpp"
 #include "execution/ordered_sort_work.hpp"
+#include "execution/paged_row_offsets.hpp"
 #include "glifistore/core/codec.hpp"
 #include "glifistore/database.hpp"
 #include "glifistore/sql/parser.hpp"
@@ -6913,6 +6915,66 @@ void derived_join_file_ranges(const Scratch& scratch) {
     check(predecessor, 24, 25);
 }
 
+/// Check private coordinates across all owner states and through an indexed SELECT intermediate.
+void paged_indexed_row_offsets(const Scratch& scratch) {
+    using namespace glifistore;
+    using detail::PagedRowOffsets;
+    constexpr auto prefix = PagedRowOffsets::kPrefixRows;
+    constexpr auto stride = PagedRowOffsets::kRowsPerPage;
+    constexpr auto count = prefix + 6 * stride + 7;
+    const auto offset_at = [](std::size_t ordinal) -> std::uint64_t {
+        return static_cast<std::uint64_t>(ordinal) * 17;
+    };
+    PagedRowOffsets offsets{count, offset_at(count)};
+    require(!offsets.append(1) && offsets.size() == 0, "offset owner starts at the first frame");
+    for (std::size_t ordinal = 0; ordinal < count; ++ordinal) {
+        success(offsets.append(offset_at(ordinal)));
+        if (ordinal + 1 == prefix + stride - 1) {
+            require(!offsets.has_pages() && take(offsets.at(ordinal)) == offset_at(ordinal),
+                    "the resident prefix and partial page need no offset descriptor");
+        }
+    }
+    require(offsets.has_pages() && offsets.size() == count, "whole offset pages cross the private file");
+    for (std::size_t index = 0; index < count; ++index) {
+        const auto ordinal = (index * (count - 1) + prefix) % count;
+        require(take(offsets.at(ordinal)) == offset_at(ordinal),
+                "reverse replay preserves checked coordinates across prefix, windows and tail");
+    }
+    const auto beyond = offsets.append(offset_at(count));
+    require(!beyond && beyond.error().code == ErrorCode::limit && !offsets.at(count),
+            "offset limits reject without adding an ordinal");
+    PagedRowOffsets small{3, 32};
+    success(small.append(0));
+    success(small.append(16));
+    require(!small.append(15) && !small.append(32) && small.size() == 2,
+            "out-of-order and out-of-extent coordinates preserve the accepted prefix");
+
+    constexpr auto rows = prefix + stride + 8;
+    auto file = take(Database::open(scratch.path() / "indexed-row-offsets.gsdb"));
+    take(file.execute("CREATE TABLE indexed_rows (id BIGINT PRIMARY KEY, points BIGINT NOT NULL)"));
+    auto seed = take(file.begin_transaction());
+    constexpr std::size_t batch_rows = 2'000;
+    for (std::size_t start = 0; start < rows; start += batch_rows) {
+        std::string insert = "INSERT INTO indexed_rows VALUES ";
+        for (auto ordinal = start; ordinal < std::min(start + batch_rows, rows); ++ordinal) {
+            if (ordinal != start) {
+                insert += ',';
+            }
+            insert += "(" + std::to_string(ordinal) + "," + std::to_string(3 * ordinal) + ")";
+        }
+        take(seed.execute(insert));
+    }
+    success(seed.commit());
+    const auto result = take(file.query("SELECT id, points FROM (SELECT id, points FROM indexed_rows) q "
+                                        "ORDER BY id DESC OFFSET 1 ROW FETCH NEXT 3 ROWS ONLY"));
+    require(result.rows.size() == 3, "the staged indexed source keeps its final window");
+    for (std::size_t index = 0; index < result.rows.size(); ++index) {
+        const auto ordinal = static_cast<std::int64_t>(rows - index - 2);
+        require(result.rows[index].values == std::vector<Value>{ordinal, 3 * ordinal},
+                "staged row payloads follow the original encounter coordinates");
+    }
+}
+
 /// Compare spooled relational sources against the resident operator across two committed epochs.
 void paged_join_parity(const Scratch& scratch) {
     using namespace glifistore;
@@ -7220,6 +7282,96 @@ void paged_select_scalar_parity(const Scratch& scratch) {
     rejected_equal("SELECT missing FROM paged_scalar FETCH FIRST 0 ROWS ONLY");
     const std::array<Value, 1> invalid{std::numeric_limits<double>::quiet_NaN()};
     rejected_equal("SELECT ? FROM missing_table", invalid);
+}
+
+/// Compare keyless append failures after spilling rows and prove that the private suffix is discarded.
+void paged_insert_diagnostics(const Scratch& scratch) {
+    using namespace glifistore;
+    const auto path = scratch.path() / "paged-insert-diagnostics.gsdb";
+    const auto memory = take(Database::open(":memory:"));
+    const auto durable = take(Database::open(path));
+    for (const auto* owner : {&memory, &durable}) {
+        take(owner->execute("CREATE TABLE z_values (id BIGINT, amount DECIMAL(8,3))"));
+        take(owner->execute("CREATE TABLE a_values (id BIGINT NOT NULL, body VARCHAR(100000))"));
+        take(owner->execute("INSERT INTO a_values VALUES (0, 'old')"));
+        take(owner->execute("INSERT INTO z_values VALUES (9, -12)"));
+    }
+    const auto before = std::filesystem::file_size(path);
+    const auto compare_error = [&](std::string_view sql, std::span<const Value> parameters = {}) {
+        const auto expected = memory.execute(sql, parameters);
+        const auto observed = durable.execute(sql, parameters);
+        require(!expected && !observed && expected.error().code == observed.error().code &&
+                    expected.error().message == observed.error().message,
+                "the admitted paged INSERT preserves the ordinary first logical failure");
+        require(std::filesystem::file_size(path) == before,
+                "rejected typed input leaves the committed file extent unchanged");
+    };
+    const Value long_text{std::string(66'000, 'x')};
+    const std::array parameters{long_text, long_text, long_text, long_text, Value{true}};
+    compare_error("INSERT INTO a_values VALUES (1, ?), (2, ?), (3, ?), (1 / 0, ?)", parameters);
+    compare_error("INSERT INTO a_values VALUES (1, ?), (2, ?), (3, ?), (4, ?)", parameters);
+    compare_error("INSERT INTO a_values VALUES (NULL, 'missing')");
+    compare_error("INSERT INTO a_values (id, id) VALUES (1, 2)");
+    compare_error("INSERT INTO missing VALUES (1)");
+    for (const auto* owner : {&memory, &durable}) {
+        take(owner->execute("UPDATE a_values SET id = 1 WHERE id = 0"));
+        take(owner->execute("INSERT INTO z_values (amount, id) VALUES (3, 10), (NULL, 11)"));
+        take(owner->execute("INSERT INTO a_values (id) VALUES (2)"));
+    }
+    for (const auto query :
+         {"SELECT id, body FROM a_values ORDER BY id", "SELECT id, amount FROM z_values ORDER BY id"}) {
+        const auto expected = take(memory.query(query));
+        const auto observed = take(durable.query(query));
+        require(std::ranges::equal(expected.rows, observed.rows, {}, &Row::values, &Row::values),
+                "rejected staging and a different publication preserve exact later typed appends");
+    }
+}
+
+/// A durable schema publication keeps older names and descriptors bound to their original epoch.
+void paged_create_keeps_existing_tables(const Scratch& scratch) {
+    using namespace glifistore;
+    const auto path = scratch.path() / "paged-create.gsdb";
+    const auto inspect = [&] {
+        const auto file = take(storage::paged::File::open(path));
+        return take(detail::read_paged_catalog_metadata(*file));
+    };
+    {
+        const auto db = take(Database::open(path));
+        take(db.execute("CREATE TABLE z_existing (id BIGINT NOT NULL)"));
+        take(db.execute("INSERT INTO z_existing VALUES (1), (2)"));
+    }
+    const auto original = inspect();
+    {
+        const auto db = take(Database::open(path));
+        auto pinned = take(db.begin_transaction());
+        const auto extent = std::filesystem::file_size(path);
+        const auto duplicate = db.execute("CREATE TABLE z_existing (id BIGINT)", 7);
+        const auto excess = db.execute("CREATE TABLE rejected (id BIGINT)", 7);
+        require(!duplicate && duplicate.error().code == ErrorCode::constraint &&
+                    duplicate.error().message == "table already exists" && !excess &&
+                    excess.error().message == "SQL parameter count mismatch" &&
+                    std::filesystem::file_size(path) == extent,
+                "private CREATE failures preserve the first diagnostic and keep the catalog unchanged");
+        take(db.execute("CREATE TABLE a_compound (id BIGINT, part BIGINT, PRIMARY KEY (id, part))"));
+        const auto absent = pinned.query("SELECT id FROM a_compound");
+        require(!absent && absent.error().code == ErrorCode::invalid_argument &&
+                    take(pinned.query("SELECT id FROM z_existing")).rows.size() == 2 &&
+                    take(db.query("SELECT id FROM a_compound")).rows.empty(),
+                "paged CREATE adds the new table only to the acknowledged snapshot");
+    }
+    const auto created = inspect();
+    require(created.tables.size() == 2 && created.tables.front().name == "a_compound" &&
+                created.tables.front().table_id == original.table_id_high_water + 1 &&
+                created.table_id_high_water == created.tables.front().table_id &&
+                created.tables.back().descriptor == original.tables.front().descriptor &&
+                created.tables.back().table == original.tables.front().table,
+            "one paged CREATE issues exactly one TableId and retains the other table's exact descriptor");
+    const auto reopened = take(Database::open(path));
+    take(reopened.execute("INSERT INTO a_compound VALUES (1, 0), (1, 1)"));
+    const auto repeated = reopened.execute("INSERT INTO a_compound VALUES (1, 0)");
+    require(!repeated && repeated.error().code == ErrorCode::constraint &&
+                take(reopened.query("SELECT id FROM z_existing")).rows.size() == 2,
+            "paged CREATE reopens with its admitted compound key and unchanged data");
 }
 
 /// Force native commit staging and private sorted payload paging across TEXT overflow records.
@@ -7751,9 +7903,12 @@ int main(int argc, char** argv) {
             ordinary_file_point_queries(scratch);
             multipage_catalog_point_queries(scratch);
             derived_join_file_ranges(scratch);
+            paged_indexed_row_offsets(scratch);
             paged_join_parity(scratch);
             paged_unordered_primary_work(scratch);
             paged_select_scalar_parity(scratch);
+            paged_insert_diagnostics(scratch);
+            paged_create_keeps_existing_tables(scratch);
             paged_sort_payload_parity(scratch);
             paged_bigint_projection_parity(scratch);
             select_ordering(scratch);

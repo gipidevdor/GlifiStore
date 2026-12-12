@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 GlifiStore contributors
 // SPDX-License-Identifier: BSD-3-Clause
 
+#include "catalog/catalog_validation.hpp"
 #include "catalog/paged_catalog_identity.hpp"
 #include "catalog/paged_catalog_reader.hpp"
 #include "catalog/paged_primary_read.hpp"
@@ -399,10 +400,20 @@ void recover_sql_catalog() {
         const auto path = scratch.root / ("recovered-" + std::to_string(prefix) + ".gsdb");
         {
             const auto file = take(paged::File::create(path, kDatabase));
+            const auto empty = take(detail::measure_paged_catalog(*file));
+            require(empty.anchor.generation == 0 && empty.bytes == detail::kCatalogEnvelopeBytes &&
+                        empty.cells == 0 && empty.tables.empty(),
+                    "empty file retains only the canonical catalog envelope");
             success(file->commit(fixture.anchor, fixture.pages));
         }
         const auto file = take(paged::File::open(path));
         const auto catalog = take(detail::recover_paged_catalog(*file));
+        const auto extent = take(detail::measure_paged_catalog(*file));
+        require(extent.anchor == fixture.anchor && extent.bytes == catalog.canonical_catalog_extent &&
+                    extent.cells == 8 && extent.tables.size() == 3 && extent.tables.front().rows == 2 &&
+                    extent.tables.front().cumulative_cells == 8 &&
+                    extent.tables.back().cumulative_bytes == extent.bytes,
+                "paged canonical bytes match resident recovery across logical prefix layouts");
         const auto& table = catalog.tables.at("alpha");
         require(catalog.generation == kGeneration && table.revision == kGeneration &&
                     table.row_ids.id_at(0) == 2 && table.row_ids.id_at(1) == 7 &&
@@ -449,9 +460,12 @@ void recover_sql_catalog() {
         success(file->commit(fixture.anchor, fixture.pages));
         const auto ordinary = read_paged_catalog(*file);
         const auto direct = detail::recover_paged_catalog(*file);
+        const auto measured = detail::measure_paged_catalog(*file);
         require(!ordinary && !direct && ordinary.error().code == ErrorCode::corruption &&
                     direct.error().code == ordinary.error().code &&
-                    direct.error().message == ordinary.error().message,
+                    direct.error().message == ordinary.error().message && !measured &&
+                    measured.error().code == direct.error().code &&
+                    measured.error().message == direct.error().message,
                 "private record read preserves the ordinary row owner or slot failure");
     }
 }
@@ -734,6 +748,14 @@ void recover_dense_column_tiles() {
     {
         const auto file = take(paged::File::open(path));
         const auto catalog = take(detail::recover_paged_catalog(*file));
+        const auto extent = take(detail::measure_paged_catalog(*file));
+        const auto rows = kBaseRows + kTailRows;
+        require(extent.bytes == catalog.canonical_catalog_extent && extent.cells == 2 * rows + 1 &&
+                    extent.tables.size() == 2 && extent.tables.front().rows == rows &&
+                    extent.tables.front().cumulative_cells == 2 * rows &&
+                    extent.tables.back().cumulative_cells == extent.cells &&
+                    extent.tables.back().cumulative_bytes == extent.bytes,
+                "physical BIGINT segments and mixed delta share canonical logical accounting");
         const auto& packed = catalog.tables.at("packed");
         const auto& tiny = catalog.tables.at("tiny");
         require(packed.base && packed.base->row_count == kBaseRows && packed.delta.size() == kTailRows &&
@@ -823,7 +845,8 @@ void recover_composite_keys() {
         }
     } scratch{take(platform::create_private_scratch(std::filesystem::temp_directory_path()))};
 
-    for (const bool duplicate : {false, true}) {
+    for (const std::int64_t second_key : {6, 4, 2}) {
+        const bool duplicate = second_key == 4;
         Fixture fixture;
         constexpr std::array<std::size_t, 2> key{1, 0};
         const std::array<Column, 2> columns{Column{"a", SqlType::bigint, false, false},
@@ -831,7 +854,7 @@ void recover_composite_keys() {
         const auto definition = schema(fixture, "composite", columns, 1, key);
         const auto page = fixture.next();
         const std::array<Value, 2> first{std::int64_t{4}, std::string{"x"}};
-        const std::array<Value, 2> second{std::int64_t{duplicate ? 4 : 6}, std::string{"x"}};
+        const std::array<Value, 2> second{second_key, std::string{"x"}};
         const auto record_a = take(paged::encode_row_values(first, columns, page, {}, std::nullopt, kBytes));
         const auto record_b = take(paged::encode_row_values(second, columns, page, {}, std::nullopt, kBytes));
         const std::array records{paged::RowRecordImage{1, 1, record_a.record},
@@ -848,18 +871,27 @@ void recover_composite_keys() {
         const std::array names{paged::CatalogNameEntry{"composite", 1, descriptor}};
         fixture.catalog_root(fixture.add(paged::encode_catalog_name_leaf(fixture.next(), kDatabase, names)),
                              1);
-        const auto file = take(
-            paged::File::create(scratch.root / (duplicate ? "duplicate.gsdb" : "valid.gsdb"), kDatabase));
+        const auto file = take(paged::File::create(
+            scratch.root / ("composite-" + std::to_string(second_key) + ".gsdb"), kDatabase));
         success(file->commit(fixture.anchor, fixture.pages));
         auto catalog = detail::recover_paged_catalog(*file);
+        const auto extent = detail::measure_paged_catalog(*file);
         if (duplicate) {
             rejects(catalog, ErrorCode::corruption, "equal composite keys reject even without an index root");
+            rejects(extent, ErrorCode::corruption, "equal ordered tuples cannot supply an extent proof");
         } else {
             require(catalog &&
                         catalog->tables.at("composite").primary_key_columns ==
                             std::vector<std::size_t>{1, 0} &&
                         detail::checked_composite_key_order(catalog->tables.at("composite")),
                     "recovery retains declared composite key order and unique typed tuples");
+            if (second_key > 4) {
+                require(extent && extent->bytes == catalog->canonical_catalog_extent && extent->cells == 4,
+                        "strict compound ordering supplies the exact bounded catalog extent");
+            } else {
+                rejects(extent, ErrorCode::unsupported,
+                        "compound inversion delegates uniqueness to recovery");
+            }
         }
     }
 }

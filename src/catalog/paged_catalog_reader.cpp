@@ -6,6 +6,7 @@
 #include "catalog/catalog_validation.hpp"
 #include "catalog/paged_catalog_identity.hpp"
 #include "catalog/paged_primary_read.hpp"
+#include "core/composite_primary_key.hpp"
 #include "core/state.hpp"
 #include "glifistore/core/codec.hpp"
 #include "storage/paged/catalog_tree.hpp"
@@ -483,6 +484,7 @@ class TableScan {
     const std::size_t inline_bigint_width_;
     std::optional<paged::BigintSegmentReader> segment_;
     std::optional<std::size_t> key_column_;
+    std::vector<Value> previous_composite_key_;
     paged::PrimaryIndexBinding index_binding_{};
     PagedCatalogTableSummary counts_;
     std::uint64_t previous_row_{};
@@ -491,7 +493,8 @@ class TableScan {
 
 /// Check key and index compatibility, scan any row directory and optionally verify the index count.
 [[nodiscard]] Result<PagedCatalogTableSummary> TableScan::run() {
-    if (!schema_.primary_key_columns.empty() && limits_.verify_primary_keys && !recovery_) {
+    if (!schema_.primary_key_columns.empty() && limits_.verify_primary_keys && !recovery_ &&
+        !limits_.verify_ordered_composite_keys) {
         return std::unexpected(Error{ErrorCode::unsupported, "paged catalog reader needs a tuple index"});
     }
     const auto key = std::ranges::find(schema_.columns, true, &Column::primary_key);
@@ -647,8 +650,31 @@ Result<void> TableScan::accept_row(const paged::RowDirectoryEntry& entry, Row&& 
     if (recovery_) {
         return recovery_->add_row(entry.row_id, std::move(row));
     }
+    const auto key = std::span{schema_.primary_key_columns};
+    if (!previous_composite_key_.empty()) {
+        std::size_t component = 0;
+        const auto order = compare_composite_key_members(key, [&](std::size_t column) {
+            return previous_composite_key_[component++] <=> row.values[column];
+        });
+        if (order == 0) {
+            return corrupt("duplicate persisted PRIMARY KEY");
+        }
+        if (!(order < 0)) {
+            return paged::page_error(ErrorCode::unsupported,
+                                     "paged compound PRIMARY KEY order needs recovery");
+        }
+    }
     if (visitor_.row) {
-        return visitor_.row(table_, entry.row_id, entry.version, row);
+        if (auto visited = visitor_.row(table_, entry.row_id, entry.version, row); !visited) {
+            return visited;
+        }
+    }
+    if (!key.empty() && limits_.verify_primary_keys) {
+        previous_composite_key_.clear();
+        previous_composite_key_.reserve(key.size());
+        for (const auto column : key) {
+            previous_composite_key_.push_back(std::move(row.values[column]));
+        }
     }
     return {};
 }
@@ -1647,6 +1673,16 @@ std::size_t PagedTableCursor::consolidated_rows() const noexcept {
     return static_cast<std::size_t>(impl_->table.consolidated_rows);
 }
 
+std::uint64_t PagedTableCursor::table_id() const noexcept {
+    assert(impl_);
+    return impl_->table.table_id;
+}
+
+std::uint64_t PagedTableCursor::row_id_high_water() const noexcept {
+    assert(impl_);
+    return impl_->table.row_id_high_water;
+}
+
 std::optional<std::size_t> PagedTableCursor::row_only_primary_column() const noexcept {
     assert(impl_);
     return impl_->row_only_primary_column();
@@ -1845,6 +1881,81 @@ constexpr PagedCatalogReadLimits kSqlRecoveryReadLimits{
 }
 
 } // namespace
+
+Result<PagedCatalogExtent> measure_paged_catalog(const paged::File& file) try {
+    const auto anchor = file.anchor();
+    if (!anchor) {
+        return std::unexpected(anchor.error());
+    }
+    PagedCatalogExtent extent{.anchor = *anchor, .bytes = kCatalogEnvelopeBytes, .cells = 0, .tables = {}};
+    std::size_t width = 0;
+    std::size_t rows = 0;
+    const PagedCatalogVisitor visitor{
+        .table = [&](const paged::TableDescriptor& table,
+                     const paged::SchemaDefinition& schema) -> Result<void> {
+            width = schema.columns.size();
+            rows = 0;
+            if (width == 0 || width > kMaxColumns) {
+                return corrupt("paged catalog row width differs from its schema");
+            }
+            if (table.consolidated_rows > kMaxRows ||
+                table.consolidated_rows > (kMaxCells - extent.cells) / width) {
+                return limit("paged consolidated prefix exceeds its row or cell budget");
+            }
+            const auto header =
+                measure_catalog_table_header(schema.table_name, schema.columns, schema.primary_key_columns);
+            if (!header) {
+                return std::unexpected(header.error());
+            }
+            if (*header > kMaxCatalogBytes - extent.bytes) {
+                return limit("catalog resident data exceeds 320 MiB limit");
+            }
+            extent.bytes += *header;
+            return {};
+        },
+        .row = [&](const paged::TableDescriptor&, std::uint64_t, std::uint64_t,
+                   const Row& row) -> Result<void> {
+            if (row.values.size() != width) {
+                return corrupt("paged catalog row width differs from its schema");
+            }
+            if (rows == kMaxRows || width > kMaxCells - extent.cells) {
+                return limit("paged catalog exceeds its row or cell budget");
+            }
+            const auto bytes = measure_catalog_append(std::span<const Row>{&row, 1}, extent.bytes);
+            if (!bytes) {
+                return std::unexpected(bytes.error());
+            }
+            extent.bytes = *bytes;
+            extent.cells += width;
+            ++rows;
+            return {};
+        },
+        .finish_table = [&](const paged::TableDescriptor& table,
+                            const PagedCatalogTableSummary& summary) -> Result<void> {
+            if (rows != summary.live_rows || rows < table.consolidated_rows) {
+                return corrupt("paged consolidated prefix exceeds its live rows");
+            }
+            extent.tables.push_back({table.table_id, rows, extent.cells, extent.bytes});
+            return {};
+        }};
+    auto limits = kSqlRecoveryReadLimits;
+    limits.max_page_reads = std::uint64_t{1} << 24;
+    limits.verify_ordered_composite_keys = true;
+    if (auto scanned = scan_file(file, limits, visitor); !scanned) {
+        return std::unexpected(std::move(scanned.error()));
+    }
+    const auto retained = file.anchor();
+    if (!retained) {
+        return std::unexpected(retained.error());
+    }
+    if (*retained != extent.anchor) {
+        return paged::page_error(ErrorCode::conflict, "paged catalog snapshot changed during verification");
+    }
+    return extent;
+} catch (const std::bad_alloc&) {
+
+    return limit("cannot allocate paged catalog measurement");
+}
 
 Result<CatalogState> recover_paged_catalog(const paged::File& file) try {
     CatalogRecovery recovery;

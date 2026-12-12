@@ -1629,6 +1629,86 @@ Result<PagedCatalogCommitPlan> plan_paged_consolidation_commit(const paged::File
     return paged::page_error(ErrorCode::limit, "cannot allocate paged catalog addition plan");
 }
 
+Result<PagedCatalogCommitPlan> plan_catalog_paged_create(const paged::File& file,
+                                                         const paged::RootEpoch& epoch,
+                                                         const CatalogState& additions,
+                                                         std::uint64_t& issued_table_id) try {
+    const auto base = file.anchor();
+    if (!base) {
+        return std::unexpected(base.error());
+    }
+    if (*base != epoch.anchor() || file.published_epoch_for_writer().get() != std::addressof(epoch)) {
+        return paged::page_error(ErrorCode::conflict, "paged CREATE snapshot changed");
+    }
+    if (additions.tables.size() != 1 || !additions.canonical_catalog_extent) {
+        return paged::page_error(ErrorCode::invalid_argument, "paged CREATE needs one checked schema");
+    }
+    const auto& [name, table] = *additions.tables.begin();
+    if (table.base || !table.delta.empty() || !table.row_ids.active() || table.row_ids.size() != 0 ||
+        table.row_ids.high_water() != 0) {
+        return paged::page_error(ErrorCode::invalid_argument, "paged CREATE needs an empty table");
+    }
+    const auto& roots = epoch.roots();
+    if (!roots.reusable.is_null() || !roots.retirement.is_null()) {
+        return paged::page_error(ErrorCode::unsupported, "paged CREATE needs the checked Reserve profile");
+    }
+    const auto existing = read_paged_catalog_metadata(file, {.schema_bytes = kCatalogSchemaBytes});
+    if (!existing) {
+        return std::unexpected(existing.error());
+    }
+    const auto position =
+        std::ranges::lower_bound(existing->tables, name, {}, &PagedCatalogTableReference::name);
+    if (position != existing->tables.end() && position->name == name) {
+        return paged::page_error(ErrorCode::constraint, "table already exists");
+    }
+    if (existing->tables.size() >= kMaxTables) {
+        return paged::page_error(ErrorCode::limit, "table or column limit exceeded");
+    }
+    const auto ids = plan_table_ids({existing->table_id_high_water, {}}, 1);
+    if (!ids) {
+        return std::unexpected(ids.error());
+    }
+    const auto limits = file.limits();
+    constexpr auto overhead = paged::kWalHeaderBytes + paged::kWalFooterBytes;
+    if (base->generation == std::numeric_limits<std::uint64_t>::max() || limits.wal_bytes < overhead) {
+        return plan_limit();
+    }
+    CatalogWriter writer(*base, roots, file.reusable_root_destination(), limits.main_bytes,
+                         (limits.wal_bytes - overhead) / paged::kWalFrameBytes);
+    // Schema, descriptor, one name node, identity and RootSet.
+    if (auto admitted = writer.admit_minimum(5); !admitted) {
+        return std::unexpected(std::move(admitted.error()));
+    }
+    const auto schema = write_schema(writer, {ids->first, 1}, name, table);
+    if (!schema) {
+        return std::unexpected(schema.error());
+    }
+    const paged::TableDescriptor descriptor{
+        ids->first, 1, writer.generation, 0, table.storage, *schema, {}, {}, {}, 0};
+    const auto added = write_descriptor(writer, name, descriptor);
+    if (!added) {
+        return std::unexpected(added.error());
+    }
+    std::vector<paged::CatalogNameEntry> names;
+    names.reserve(existing->tables.size() + 1);
+    for (auto current = existing->tables.begin(); current != position; ++current) {
+        names.push_back(retain_name(*current));
+    }
+    names.push_back(*added);
+    for (auto current = position; current != existing->tables.end(); ++current) {
+        names.push_back(retain_name(*current));
+    }
+    const auto target = finish_catalog(writer, names, ids->last, roots);
+    if (!target) {
+        return std::unexpected(target.error());
+    }
+    issued_table_id = ids->first;
+    return PagedCatalogCommitPlan(file, *base, *target, std::move(writer).release_images());
+} catch (const std::bad_alloc&) {
+
+    return paged::page_error(ErrorCode::limit, "cannot allocate paged CREATE plan");
+}
+
 /// Stage exactly the changed tables of one validated logical successor.
 [[nodiscard]] Result<PagedCatalogCommitPlan>
 plan_catalog_publication(const paged::File& file, const CatalogState& candidate,
@@ -2180,7 +2260,239 @@ Result<paged::PageRef> write_deleted_directory(CatalogWriter& writer, const page
     return output.finish();
 }
 
+/// Stage the existing checked right-edge singleton plan after its new record page.
+[[nodiscard]] Result<paged::PageRef> append_insert_locator(CatalogWriter& writer, const paged::Anchor& base,
+                                                           const paged::TableDescriptor& table,
+                                                           const paged::RowDirectoryEntry& entry,
+                                                           const paged::RowDirectoryCursor::Reader& read) {
+    std::array<paged::PageRef, paged::kMaxRowDirectoryAppendImages> destinations;
+    std::size_t count = 0;
+    for (auto& destination : destinations) {
+        auto next = writer.next(count);
+        if (!next) {
+            break;
+        }
+        destination = *next;
+        ++count;
+    }
+    if (count == 0) {
+        return plan_limit();
+    }
+    auto plan = paged::plan_row_directory_append(base, table.row_directory, table.table_id, entry,
+                                                 std::span{destinations}.first(count), read);
+    if (!plan) {
+        return std::unexpected(std::move(plan.error()));
+    }
+    for (std::size_t index = 0; index < plan->images.size(); ++index) {
+        auto staged = writer.append([&](paged::PageRef destination) -> Result<paged::PageImage> {
+            if (destination != destinations[index]) {
+                return paged::page_error(ErrorCode::corruption, "paged INSERT destination differs");
+            }
+            return std::move(plan->images[index]);
+        });
+        if (!staged) {
+            return std::unexpected(std::move(staged.error()));
+        }
+    }
+    return plan->directory_root;
+}
+
+/// Read old coordinates alone. A rebuilt directory keeps all live identities and the descriptor high water.
+[[nodiscard]] Result<void> retain_insert_locators(RowDirectoryBuilder& directory,
+                                                  const std::shared_ptr<const paged::RootEpoch>& epoch,
+                                                  const paged::TableDescriptor& table,
+                                                  std::size_t existing_rows,
+                                                  const paged::RowDirectoryCursor::Reader& read) {
+    constexpr auto requests = std::uint64_t{1} << 22;
+    auto cursor = paged::RowDirectoryCursor::open(epoch, table, read,
+                                                  {.max_page_reads = requests, .max_row_visits = requests});
+    if (!cursor) {
+        return std::unexpected(std::move(cursor.error()));
+    }
+    for (std::size_t ordinal = 0;; ++ordinal) {
+        auto entry = cursor->next();
+        if (!entry) {
+            return std::unexpected(std::move(entry.error()));
+        }
+        if (!*entry && ordinal == existing_rows) {
+            return {};
+        }
+        if (!*entry || ordinal == existing_rows) {
+            return paged::page_error(ErrorCode::corruption, "paged INSERT predecessor row count differs");
+        }
+        if (auto added = directory.append(**entry); !added) {
+            return added;
+        }
+    }
+}
+
+/// Pack only incoming records and bind their assigned slots in checked RowId order.
+[[nodiscard]] Result<paged::PageRef> write_insert_directory(
+    CatalogWriter& writer, const paged::File& file, const std::shared_ptr<const paged::RootEpoch>& epoch,
+    const paged::TableDescriptor& table, std::span<const Column> schema, std::size_t existing_rows,
+    std::size_t added_rows, std::size_t inline_extent, const PagedInsertRowReader& read_row) {
+    const bool copy_right_edge = added_rows == 1 && epoch->roots().credit_count == 0;
+    const paged::RowDirectoryCursor::Reader read_page = [&](paged::PageRef ref, paged::PageKind kind,
+                                                            std::span<std::byte> bytes) {
+        return file.read_snapshot_page(*epoch, ref, kind, bytes);
+    };
+    RowDirectoryBuilder directory(writer, table.table_id);
+    if (!copy_right_edge) {
+        if (auto retained = retain_insert_locators(directory, epoch, table, existing_rows, read_page);
+            !retained) {
+            return std::unexpected(std::move(retained.error()));
+        }
+    }
+
+    std::optional<paged::RowDirectoryEntry> singleton;
+    const paged::SchemaOwner owner{table.table_id, table.schema_version};
+    PackedRows rows(writer, owner,
+                    [&](paged::PageRef ref, std::span<const paged::RowRecordImage> records) -> Result<void> {
+                        if (copy_right_edge) {
+                            assert(records.size() == 1 && !singleton);
+                            singleton.emplace(records.front().row_id, records.front().version,
+                                              paged::RowRecordLocation{ref, 1});
+                            return {};
+                        }
+                        std::uint16_t slot = 1;
+                        for (const auto& record : records) {
+                            if (auto added = directory.append(
+                                    {record.row_id, record.version, paged::RowRecordLocation{ref, slot++}});
+                                !added) {
+                                return added;
+                            }
+                        }
+                        return {};
+                    });
+    std::array<std::int64_t, paged::kMaxInlineBigintRowColumns> values;
+    std::vector<paged::RowValueOverflow> refs;
+    for (std::size_t ordinal = 0; ordinal < added_rows; ++ordinal) {
+        const auto id = table.row_id_high_water + ordinal + 1;
+        auto row = read_row();
+        if (!row) {
+            return std::unexpected(std::move(row.error()));
+        }
+        if (row->values.size() != schema.size()) {
+            return paged::page_error(ErrorCode::corruption, "paged INSERT staged row width differs");
+        }
+        const auto pack = [&]() -> Result<void> {
+            if (inline_extent == 0) {
+                auto encoded = write_row_values(writer, owner, id, row->values, schema, refs);
+                if (!encoded) {
+                    return std::unexpected(std::move(encoded.error()));
+                }
+                return rows.add(id, std::move(*encoded));
+            }
+            const auto integers = std::span(values).first(schema.size());
+            for (std::size_t column = 0; column < integers.size(); ++column) {
+                const auto* cell = std::get_if<std::int64_t>(&row->values[column]);
+                if (!cell) {
+                    return paged::page_error(ErrorCode::corruption, "paged INSERT staged cell type differs");
+                }
+                integers[column] = *cell;
+            }
+            return rows.add_bigints(id, integers);
+        };
+        if (auto packed = pack(); !packed) {
+            return std::unexpected(std::move(packed.error()));
+        }
+    }
+    if (auto flushed = rows.flush(); !flushed) {
+        return std::unexpected(std::move(flushed.error()));
+    }
+    if (copy_right_edge) {
+        assert(singleton);
+        return append_insert_locator(writer, epoch->anchor(), table, *singleton, read_page);
+    }
+    return directory.finish();
+}
+
 } // namespace
+
+Result<PagedCatalogCommitPlan> plan_catalog_paged_insert(const paged::File& file,
+                                                         std::shared_ptr<const paged::RootEpoch> epoch,
+                                                         std::string_view table, std::size_t existing_rows,
+                                                         std::size_t added_rows,
+                                                         const PagedInsertRowReader& read_row) try {
+    if (!epoch || !read_row || added_rows == 0) {
+        return paged::page_error(ErrorCode::invalid_argument, "paged INSERT input is incomplete");
+    }
+    const auto base = file.anchor();
+    if (!base) {
+        return std::unexpected(base.error());
+    }
+    if (*base != epoch->anchor()) {
+        return paged::page_error(ErrorCode::conflict, "paged INSERT root no longer current");
+    }
+    auto cursor = PagedTableCursor::open(epoch, table, file, {.schema_bytes = kCatalogSchemaBytes});
+    if (!cursor) {
+        return std::unexpected(std::move(cursor.error()));
+    }
+    const auto& schema = cursor->schema();
+    if (!schema.primary_key_columns.empty() || std::ranges::any_of(schema.columns, &Column::primary_key)) {
+        return paged::page_error(ErrorCode::invalid_argument, "paged INSERT requires a keyless table");
+    }
+    const auto metadata = read_paged_catalog_metadata(file, {.schema_bytes = kCatalogSchemaBytes});
+    if (!metadata) {
+        return std::unexpected(metadata.error());
+    }
+    const auto target = std::ranges::find(metadata->tables, table, &PagedCatalogTableReference::name);
+    if (target == metadata->tables.end() || !target->table.primary_index.is_null() ||
+        schema.columns.empty()) {
+        return paged::page_error(ErrorCode::corruption, "paged INSERT target binding differs");
+    }
+    auto descriptor = target->table;
+    if (descriptor.consolidated_rows > existing_rows || existing_rows > descriptor.row_id_high_water ||
+        (existing_rows != 0 && descriptor.row_directory.is_null())) {
+        return paged::page_error(ErrorCode::corruption, "paged INSERT predecessor geometry differs");
+    }
+    if (existing_rows > kMaxRows || added_rows > kMaxRows - existing_rows ||
+        existing_rows + added_rows > kMaxCells / schema.columns.size()) {
+        return plan_limit();
+    }
+    auto identities = paged::plan_row_ids(descriptor.row_id_high_water, added_rows);
+    if (!identities) {
+        return std::unexpected(std::move(identities.error()));
+    }
+    const auto limits = file.limits();
+    constexpr auto framing_bytes = paged::kWalHeaderBytes + paged::kWalFooterBytes;
+    if (base->generation == std::numeric_limits<std::uint64_t>::max() || limits.wal_bytes < framing_bytes) {
+        return plan_limit();
+    }
+    const auto& roots = epoch->roots();
+    CatalogWriter writer(*base, roots, file.reusable_root_destination(), limits.main_bytes,
+                         (limits.wal_bytes - framing_bytes) / paged::kWalFrameBytes);
+    const auto inline_extent = std::ranges::all_of(schema.columns, ColumnSegment::stores_dense_bigints)
+                                   ? paged::inline_bigint_row_extent(schema.columns.size())
+                                   : 0;
+    const auto slot_bytes = paged::kRowPageSlotBytes + std::max(inline_extent, std::size_t{1});
+    const auto slots = (paged::kPagePayloadBytes - paged::kRowPageHeaderBytes) / slot_bytes;
+    const auto directory_frames =
+        added_rows == 1 && roots.credit_count == 0
+            ? std::size_t{1}
+            : fixed_tree_pages(existing_rows + added_rows, paged::kMaxRowDirectoryLeafEntries,
+                               paged::kMaxRowDirectoryBranchEntries);
+    // At least the descriptor, name leaf, identity and root images follow the row and directory pages.
+    if (auto admitted = writer.admit_minimum(5 + (added_rows - 1) / slots + directory_frames); !admitted) {
+        return std::unexpected(std::move(admitted.error()));
+    }
+    auto directory = write_insert_directory(writer, file, epoch, descriptor, schema.columns, existing_rows,
+                                            added_rows, inline_extent, read_row);
+    if (!directory) {
+        return std::unexpected(std::move(directory.error()));
+    }
+    descriptor.row_directory = *directory;
+    descriptor.row_id_high_water = identities->last;
+    descriptor.revision = writer.generation;
+    auto successor = finish_table_mutation(writer, *metadata, *target, descriptor, roots);
+    if (!successor) {
+        return std::unexpected(std::move(successor.error()));
+    }
+    return PagedCatalogCommitPlan(file, *base, *successor, std::move(writer).release_images());
+} catch (const std::bad_alloc&) {
+
+    return paged::page_error(ErrorCode::limit, "cannot allocate paged INSERT publication");
+}
 
 Result<std::optional<PagedCatalogCommitPlan>>
 plan_catalog_paged_update(const paged::File& file, std::shared_ptr<const paged::RootEpoch> epoch,

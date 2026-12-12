@@ -99,6 +99,20 @@ class CatalogExtent {
     std::size_t size_;
 };
 
+/// Count the shared schema prefix. The resident route charges the two counts in encounter order.
+void account_catalog_schema(CatalogExtent& writer, std::string_view name, std::span<const Column> columns,
+                            std::span<const std::size_t> composite) {
+    writer.text(name);
+    writer.account(1 + sizeof(std::uint32_t));
+    for (const auto& column : columns) {
+        writer.text(column.name);
+        writer.account(2 + sizeof(std::uint32_t));
+    }
+    if (!composite.empty()) {
+        writer.account((composite.size() + 1U) * sizeof(std::uint16_t));
+    }
+}
+
 /// Checks a decoded value against the bound column type and constraints.
 void check_value(const Value& value, const Column& column) {
     if (std::holds_alternative<std::monostate>(value)) {
@@ -299,8 +313,7 @@ struct MemoryKeyValidation {
         if (state.tables.size() > kMaxTables) {
             fail("catalog table limit exceeded", ErrorCode::limit);
         }
-        constexpr std::size_t kCatalogCharge = 20;
-        writer.account(kCatalogCharge);
+        writer.account(kCatalogEnvelopeBytes);
         std::size_t total_cells = 0;
         for (const auto& [name, table] : state.tables) {
             if (name.empty()) {
@@ -327,15 +340,7 @@ struct MemoryKeyValidation {
             }
             account_cells(base_rows + table.delta.size(), table.columns.size(), total_cells,
                           ErrorCode::limit);
-            writer.text(name);
-            writer.account(1 + sizeof(std::uint32_t));
-            for (const auto& column : table.columns) {
-                writer.text(column.name);
-                writer.account(2 + sizeof(std::uint32_t));
-            }
-            if (composite) {
-                writer.account((table.primary_key_columns.size() + 1U) * sizeof(std::uint16_t));
-            }
+            account_catalog_schema(writer, name, table.columns, table.primary_key_columns);
             // Any fallback membership borrows from the stable catalog for this traversal.
             PrimaryKeys keys(table, primary);
             CompositePrimaryKeys composite_keys{[&table](std::size_t left, std::size_t right) {
@@ -498,6 +503,24 @@ struct MemoryKeyValidation {
 }
 
 } // namespace
+
+Result<std::size_t> measure_catalog_table_header(std::string_view name, std::span<const Column> columns,
+                                                 std::span<const std::size_t> composite) try {
+    if (name.empty() || columns.empty() || columns.size() > kMaxColumns ||
+        composite.size() > columns.size()) {
+        fail("invalid catalog schema or storage mode");
+    }
+    CatalogExtent writer;
+    account_catalog_schema(writer, name, columns, composite);
+    writer.account(2 * sizeof(std::uint64_t));
+    return writer.size();
+} catch (CatalogFailure& failure) {
+
+    return std::unexpected(std::move(failure.error));
+} catch (const std::bad_alloc&) {
+
+    return std::unexpected(Error{ErrorCode::limit, {}});
+}
 
 /// Checks catalog shape and counts bytes without producing a payload.
 [[nodiscard]] Result<std::size_t> validate_catalog(const CatalogState& state) try {

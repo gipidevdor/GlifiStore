@@ -8,6 +8,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <set>
@@ -35,6 +36,7 @@ enum class PagedCatalogChange { logical, consolidation };
 
 using PagedCatalogImages =
     std::variant<std::vector<storage::paged::PageImage>, storage::paged::StagedPageImages>;
+using PagedInsertRowReader = std::function<Result<Row>()>;
 
 class PagedCatalogCommitPlan {
   public:
@@ -62,12 +64,18 @@ class PagedCatalogCommitPlan {
 
     friend Result<PagedCatalogCommitPlan> plan_catalog_additions(const storage::paged::File&,
                                                                  const CatalogState&);
+    friend Result<PagedCatalogCommitPlan> plan_catalog_paged_create(const storage::paged::File&,
+                                                                    const storage::paged::RootEpoch&,
+                                                                    const CatalogState&, std::uint64_t&);
     friend Result<PagedCatalogCommitPlan> plan_catalog_publication(const storage::paged::File&,
                                                                    const CatalogState&,
                                                                    const std::set<std::string, std::less<>>&,
                                                                    PagedCatalogChange);
     friend Result<PagedCatalogCommitPlan> plan_paged_consolidation_commit(const storage::paged::File&,
                                                                           const PagedConsolidationPlan&);
+    friend Result<PagedCatalogCommitPlan>
+    plan_catalog_paged_insert(const storage::paged::File&, std::shared_ptr<const storage::paged::RootEpoch>,
+                              std::string_view, std::size_t, std::size_t, const PagedInsertRowReader&);
     friend Result<std::optional<PagedCatalogCommitPlan>>
     plan_catalog_paged_delete(const storage::paged::File&, std::shared_ptr<const storage::paged::RootEpoch>,
                               const sql::Delete&, std::span<const Value>, std::uint64_t&);
@@ -126,12 +134,27 @@ plan_paged_consolidation_commit(const storage::paged::File& file, const PagedCon
 [[nodiscard]] Result<PagedCatalogCommitPlan> plan_catalog_additions(const storage::paged::File& file,
                                                                     const CatalogState& additions);
 
+/// Prepare one checked empty table under the current serialized and registered epoch.
+/// The issued TableId changes only after the complete private candidate is ready.
+[[nodiscard]] Result<PagedCatalogCommitPlan> plan_catalog_paged_create(const storage::paged::File& file,
+                                                                       const storage::paged::RootEpoch& epoch,
+                                                                       const CatalogState& additions,
+                                                                       std::uint64_t& issued_table_id);
+
 /// Prepare one validated SQL successor with the caller's exact set of changed tables.
 /// The caller owns the SQL commit authority for the file and keeps the catalog immutable.
 [[nodiscard]] Result<PagedCatalogCommitPlan>
 plan_catalog_publication(const storage::paged::File& file, const CatalogState& candidate,
                          const std::set<std::string, std::less<>>& changed_tables,
                          PagedCatalogChange change = PagedCatalogChange::logical);
+
+/// Prepare a checked keyless append. The caller has settled logical SQL errors and catalog limits.
+/// The synchronous reader supplies exactly the admitted rows under the current serialized epoch.
+[[nodiscard]] Result<PagedCatalogCommitPlan>
+plan_catalog_paged_insert(const storage::paged::File& file,
+                          std::shared_ptr<const storage::paged::RootEpoch> epoch, std::string_view table,
+                          std::size_t existing_rows, std::size_t added_rows,
+                          const PagedInsertRowReader& read_row);
 
 /// Prepare an unconditional DELETE or a row-backed unkeyed filter under the current epoch.
 /// A disengaged plan leaves affected untouched and requests ordinary transaction execution.

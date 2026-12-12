@@ -54,6 +54,8 @@ work required to adopt the paged HTAP design in live SQL.
 - [0059 Paged V3 DELETE](0059-v3-paged-delete.md)
 - [0060 Fixed-width paged V3 UPDATE](0060-v3-paged-update.md)
 - [0061 Paged BIGINT consolidation](0061-v3-paged-consolidation.md)
+- [0062 Paged keyless INSERT](0062-v3-paged-insert.md)
+- [0063 Paged CREATE TABLE](0063-v3-paged-create.md)
 
 The [decision archive](https://github.com/gipidevdor/GlifiStore/tree/8a004c20f530151a4fdf59fbe01f997856e1c95d/docs/adr)
 preserves the original records for retired components.

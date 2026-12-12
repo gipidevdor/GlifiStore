@@ -17,7 +17,9 @@
 #include <cstdlib>
 #include <exception>
 #include <filesystem>
+#include <fstream>
 #include <iostream>
+#include <iterator>
 #include <limits>
 #include <optional>
 #include <source_location>
@@ -114,6 +116,23 @@ struct Trace {
         if (!trace.fired && ordinal == trace.target) {
             trace.fired = true;
             return {fault::Effect::fail_io, 0};
+        }
+        return {};
+    }
+};
+
+struct PrivateOrHomeWriteCut {
+    const std::filesystem::path& main;
+    bool private_scratch;
+    bool fired = false;
+
+    static fault::Decision observe(void* context, const fault::Event& event) noexcept {
+        auto& cut = *static_cast<PrivateOrHomeWriteCut*>(context);
+        if (!cut.fired && event.operation == fault::Operation::write &&
+            event.boundary == fault::Boundary::before &&
+            (cut.private_scratch ? event.path.native().ends_with("/payload") : event.path == cut.main)) {
+            cut.fired = true;
+            return {fault::Effect::fail_io};
         }
         return {};
     }
@@ -408,6 +427,88 @@ void point_append_commit(const glifistore::test::ScratchDirectory& scratch) {
                 "fault reaches the same append boundary");
     }
     std::cout << current_case << " verified " << baseline.count << " returned-error boundaries\n";
+}
+
+/// Cut an unlinked row spool and the armed WAL's first home write on an actual keyless append.
+void keyless_paged_append_commit(const glifistore::test::ScratchDirectory& scratch) {
+    using namespace glifistore;
+    namespace paged = storage::paged;
+    current_case = "durable keyless paged append";
+    const Directory fixture(scratch.path() / "paged-keyless-append");
+    const auto path = fixture.path / "database.gsdb";
+    auto wal = path;
+    wal += ".wal";
+    constexpr auto append = "INSERT INTO notes VALUES (2, ?), (3, ?), (4, ?)";
+    std::string wide(70'000, 'm');
+    wide[931] = '\0';
+    const std::array parameters{Value{wide}, Value{wide}, Value{wide}};
+    const Rows base{{Value{1}, Value{"base"}}};
+    auto target = base;
+    target.insert(target.end(), {{Value{2}, Value{wide}}, {Value{3}, Value{wide}}, {Value{4}, Value{wide}}});
+    {
+        const auto db = take(Database::open(path));
+        take(db.execute("CREATE TABLE notes (id BIGINT NOT NULL, payload TEXT) STORAGE ROW"));
+        take(db.execute("INSERT INTO notes VALUES (1, 'base')"));
+    }
+
+    const auto inspect = [&](std::uint64_t id) {
+        const auto file = take(paged::File::open(path));
+        const auto anchor = take(file->anchor());
+        const auto metadata = take(detail::read_paged_catalog_metadata(*file));
+        const auto& table = metadata.tables.at(0).table;
+        const auto read = [&file](paged::PageRef ref, paged::PageKind kind, std::span<std::byte> bytes) {
+            return file->read_page(ref, kind, bytes);
+        };
+        auto locator =
+            take(paged::lookup_row_directory(table.row_directory, anchor.identity, table.table_id, id, read));
+        require(locator && std::holds_alternative<paged::RowRecordLocation>(locator->location),
+                "the expected live identity owns a checked record");
+        return std::pair{table, *locator};
+    };
+    const auto bytes = [](const std::filesystem::path& name) {
+        const std::ifstream input(name, std::ios::binary);
+        require(input.good(), "open the bounded fault fixture for exact bytes");
+        return std::string(std::istreambuf_iterator<char>(input.rdbuf()), std::istreambuf_iterator<char>());
+    };
+    const auto original = inspect(1);
+    {
+        // The reopened native descriptor names the final main path for the home-write cut.
+        const auto db = take(Database::open(path));
+        auto pinned = take(db.begin_transaction());
+        const auto main_before = bytes(path);
+        const auto wal_before = bytes(wal);
+        {
+            PrivateOrHomeWriteCut cut{path, true};
+            fault::Observer observer{&cut, PrivateOrHomeWriteCut::observe};
+            const fault::ObserverScope scope(observer);
+            const auto outcome = db.execute(append, parameters);
+            require(cut.fired && !outcome && outcome.error().code == ErrorCode::io,
+                    "the large private input reaches a definite row spool write failure");
+        }
+        require(bytes(path) == main_before && bytes(wal) == wal_before &&
+                    query_rows(db, "notes", "id, payload") == base &&
+                    query_rows(pinned, "notes", "id, payload") == base,
+                "failed preparation preserves exact main, WAL and current and pinned rows");
+        {
+            PrivateOrHomeWriteCut cut{path, false};
+            fault::Observer observer{&cut, PrivateOrHomeWriteCut::observe};
+            const fault::ObserverScope scope(observer);
+            const auto outcome = db.execute(append, parameters);
+            require(cut.fired && !outcome && outcome.error().code == ErrorCode::indeterminate &&
+                        std::filesystem::file_size(wal) != 0,
+                    "the first home write cut leaves the complete append WAL for replay");
+        }
+    }
+    const auto retained = inspect(1);
+    const auto last = inspect(4);
+    require(retained.second == original.second && last.first.revision == original.first.revision + 1 &&
+                last.first.row_id_high_water == 4 && last.second.row_id == 4 &&
+                last.second.version == last.first.revision && std::filesystem::file_size(wal) == 0 &&
+                std::filesystem::file_size(path) < 1024 * 1024,
+            "replay preserves the exact old location and installs the bounded target generation");
+    const auto reopened = take(Database::open(path));
+    require(query_rows(reopened, "notes", "id, payload") == target,
+            "reopen recovers every appended typed word and external TEXT byte");
 }
 
 /// Interrupt each publication boundary while replacing one consolidated BIGINT row with an overlay.
@@ -717,23 +818,6 @@ void run_paged_consolidation_interleaving(const glifistore::test::ScratchDirecto
     constexpr std::int64_t rows = 2'001;
     const DatabaseOptions options{.enable_paged_consolidation = true};
 
-    struct Cut {
-        const std::filesystem::path& main;
-        bool private_scratch;
-        bool fired = false;
-
-        static fault::Decision observe(void* context, const fault::Event& event) noexcept {
-            auto& cut = *static_cast<Cut*>(context);
-            if (!cut.fired && event.operation == fault::Operation::write &&
-                event.boundary == fault::Boundary::before &&
-                (cut.private_scratch ? event.path.native().ends_with("/payload") : event.path == cut.main)) {
-                cut.fired = true;
-                return {fault::Effect::fail_io};
-            }
-            return {};
-        }
-    };
-
     const auto count = [](auto& owner, std::string_view table) {
         return take(owner.query("SELECT COUNT(*) FROM " + std::string(table))).rows.at(0).values.at(0);
     };
@@ -755,8 +839,8 @@ void run_paged_consolidation_interleaving(const glifistore::test::ScratchDirecto
         const auto db = take(Database::open(path, options));
         const auto initial_bytes = std::filesystem::file_size(path);
         {
-            Cut cut{path, true};
-            fault::Observer observer{&cut, Cut::observe};
+            PrivateOrHomeWriteCut cut{path, true};
+            fault::Observer observer{&cut, PrivateOrHomeWriteCut::observe};
             const fault::ObserverScope scope(observer);
             const auto outcome = db.consolidate();
             require(cut.fired && !outcome && outcome.error().code == ErrorCode::io,
@@ -782,8 +866,8 @@ void run_paged_consolidation_interleaving(const glifistore::test::ScratchDirecto
                     count(db, "a_column") == Value{rows + 2},
                 "a same-table interleaving rejects only the stale consolidation");
         {
-            Cut cut{path, false};
-            fault::Observer observer{&cut, Cut::observe};
+            PrivateOrHomeWriteCut cut{path, false};
+            fault::Observer observer{&cut, PrivateOrHomeWriteCut::observe};
             const fault::ObserverScope scope(observer);
             const auto outcome = db.consolidate();
             require(cut.fired, "the native post-WAL write cut reaches the reopened main descriptor");
@@ -821,6 +905,7 @@ int main(int argc, char** argv) {
         const auto unchanged = run_scenario(scratch, "unchanged-generation", false);
         delete_miss_commit(scratch);
         point_append_commit(scratch);
+        keyless_paged_append_commit(scratch);
         column_overlay_commit(scratch);
         std::cout << "concurrent writer returned-error recovery cases=" << stale + unchanged << '\n';
         return 0;

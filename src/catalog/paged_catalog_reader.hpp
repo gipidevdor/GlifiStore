@@ -34,6 +34,7 @@ struct PagedCatalogReadLimits {
     std::size_t schema_bytes = 64 * 1024 * 1024;
     std::size_t row_bytes = 64 * 1024 * 1024;
     bool verify_primary_keys = true;
+    bool verify_ordered_composite_keys = false;
 };
 
 struct PagedCatalogTableSummary {
@@ -63,6 +64,24 @@ struct PagedCatalogMetadata {
     std::uint64_t table_id_high_water{};
     std::vector<PagedCatalogTableReference> tables;
 };
+
+struct PagedCatalogTableExtent {
+    std::uint64_t table_id;
+    std::size_t rows;
+    std::size_t cumulative_cells;
+    std::size_t cumulative_bytes;
+};
+
+struct PagedCatalogExtent {
+    storage::paged::Anchor anchor;
+    std::size_t bytes;
+    std::size_t cells;
+    std::vector<PagedCatalogTableExtent> tables;
+};
+
+/// Count the canonical logical catalog under the exact serialized file owner.
+/// An unsupported proof requests ordinary catalog recovery.
+[[nodiscard]] Result<PagedCatalogExtent> measure_paged_catalog(const storage::paged::File& file);
 
 /// Each callback borrows the current values for its invocation and may observe a prefix on failure.
 /// An omitted callback emits nothing. Counts cover only the requested proofs.
@@ -118,6 +137,8 @@ class PagedTableCursor {
 
     /// Return the admitted number of records in the consolidated source prefix.
     [[nodiscard]] std::size_t consolidated_rows() const noexcept;
+    [[nodiscard]] std::uint64_t table_id() const noexcept;
+    [[nodiscard]] std::uint64_t row_id_high_water() const noexcept;
 
     /// Return the unary non-null primary column for an unconsolidated source.
     [[nodiscard]] std::optional<std::size_t> row_only_primary_column() const noexcept;

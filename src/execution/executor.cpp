@@ -14,6 +14,9 @@
 #include "execution/named_zone.hpp"
 #include "execution/ordered_sort_work.hpp"
 #include "execution/packed_bigint_match.hpp"
+#include "execution/paged_create.hpp"
+#include "execution/paged_insert.hpp"
+#include "execution/paged_row_offsets.hpp"
 #include "execution/paged_row_spool.hpp"
 #include "execution/paged_update.hpp"
 #include "execution/predicate_order.hpp"
@@ -1183,10 +1186,10 @@ class PagedJoinRows {
     PagedJoinRows(std::size_t width, std::size_t bytes, std::size_t max_rows,
                   std::optional<std::size_t> primary = {}, std::size_t consolidated = 0,
                   PagedTableCursor* point_source = nullptr, Access access = Access::indexed)
-        : width_(width), byte_limit_(spool_limit(bytes, max_rows)), primary_(primary),
+        : width_(width), max_rows_(max_rows), byte_limit_(spool_limit(bytes, max_rows)), primary_(primary),
           consolidated_(consolidated), point_source_(point_source) {
         if (access == Access::indexed) {
-            offsets_.emplace();
+            offsets_.emplace(max_rows_, byte_limit_);
         }
     }
 
@@ -1229,6 +1232,9 @@ class PagedJoinRows {
 
     void append(Row row, std::uint64_t row_id = 0) {
         assert(row.values.size() == width_);
+        if (size() >= max_rows_) {
+            fail("private SQL row count exceeds limit", ErrorCode::limit);
+        }
         if (point_source_) {
             if (auto added = row_ids_.append_recovered(row_id); !added) {
                 throw ExecutionFailure{std::move(added.error())};
@@ -1259,7 +1265,8 @@ class PagedJoinRows {
         if (!spool_) {
             return resident_[ordinal];
         }
-        return checked_width(checked_result(spool_->read((*offsets_)[ordinal])));
+        const auto offset = checked_result(offsets_->at(ordinal));
+        return checked_width(checked_result(spool_->read(offset)));
     }
 
     /// Resolve the next row of a forward-only result at its admitted frame boundary.
@@ -1323,7 +1330,9 @@ class PagedJoinRows {
     void write(const Row& row) {
         const auto offset = checked_result(spool_->append(row));
         if (offsets_) {
-            offsets_->push_back(offset);
+            if (auto added = offsets_->append(offset); !added) {
+                throw ExecutionFailure{std::move(added.error())};
+            }
         }
         ++spooled_rows_;
     }
@@ -1340,6 +1349,7 @@ class PagedJoinRows {
     }
 
     const std::size_t width_;
+    const std::size_t max_rows_;
     const std::uint64_t byte_limit_;
     std::optional<std::size_t> primary_;
     const std::size_t consolidated_;
@@ -1350,7 +1360,7 @@ class PagedJoinRows {
     std::size_t resident_bytes_ = 0;
     mutable std::optional<PagedRowSpool> spool_;
     std::size_t spooled_rows_ = 0;
-    std::optional<std::vector<std::uint64_t>> offsets_;
+    std::optional<PagedRowOffsets> offsets_;
     mutable std::optional<std::size_t> cached_;
     mutable Row cache_;
 };
@@ -9185,11 +9195,12 @@ QueryResult select_from_catalog(const sql::Select& statement, const CatalogState
 }
 
 /// Check catalog capacity, unique names and column constraints before acquiring a new table.
-QueryResult create(CatalogState& state, const sql::CreateTable& statement) {
-    if (state.tables.contains(statement.table)) {
+[[nodiscard]] Table bind_created_table(const sql::CreateTable& statement, std::size_t existing_tables,
+                                       bool name_taken) {
+    if (name_taken) {
         fail("table already exists", ErrorCode::constraint);
     }
-    if (state.tables.size() >= kMaxTables || statement.columns.empty() ||
+    if (existing_tables >= kMaxTables || statement.columns.empty() ||
         statement.columns.size() > kMaxColumns) {
         fail("table or column limit exceeded", ErrorCode::limit);
     }
@@ -9225,6 +9236,11 @@ QueryResult create(CatalogState& state, const sql::CreateTable& statement) {
     table.storage = statement.storage;
     table.delta = DeltaRows(DeltaRows::format_for_schema(statement.columns));
     table.primary_key_columns = statement.primary_key_columns;
+    return table;
+}
+
+QueryResult create(CatalogState& state, const sql::CreateTable& statement) {
+    auto table = bind_created_table(statement, state.tables.size(), state.tables.contains(statement.table));
     state.tables.emplace(statement.table, std::move(table));
     return {};
 }
@@ -9232,8 +9248,8 @@ QueryResult create(CatalogState& state, const sql::CreateTable& statement) {
 /// Resolve destination ordinals and coerce each admitted row before passing it to the caller.
 template <typename Append>
     requires std::invocable<Append&, Row&&>
-void evaluate_insert_rows(const sql::Insert& statement, const Table& table, std::span<const Value> parameters,
-                          std::size_t& parameter_count, Append append) {
+void evaluate_insert_rows(const sql::Insert& statement, const Table& table, std::size_t previous_rows,
+                          std::span<const Value> parameters, std::size_t& parameter_count, Append append) {
     std::size_t work_budget = kStatementWorkBudget;
     ExpressionBindings bindings;
     std::vector<std::size_t> indices;
@@ -9251,7 +9267,6 @@ void evaluate_insert_rows(const sql::Insert& statement, const Table& table, std:
             indices.push_back(index);
         }
     }
-    const auto previous_rows = table.delta.size() + (table.base ? table.base->row_count : 0);
     if (previous_rows > kMaxRows || statement.rows.size() > kMaxRows - previous_rows) {
         fail("table exceeds row limit", ErrorCode::limit);
     }
@@ -9310,7 +9325,8 @@ void evaluate_insert_rows(const sql::Insert& statement, const Table& table, std:
 /// Append owned rows to the private delta and validate the resulting table constraints.
 QueryResult insert(const sql::Insert& statement, Table& table, std::span<const Value> parameters,
                    std::size_t& parameter_count) {
-    evaluate_insert_rows(statement, table, parameters, parameter_count,
+    const auto previous_rows = table.delta.size() + (table.base ? table.base->row_count : 0);
+    evaluate_insert_rows(statement, table, previous_rows, parameters, parameter_count,
                          [&table](Row&& row) { table.delta.push_back(std::move(row)); });
     table.composite_key_order = validate_rows(table, {table.base.get(), table.delta});
     QueryResult result;
@@ -9743,6 +9759,35 @@ QueryResult erase(const sql::Delete& statement, Table& table, std::span<const Va
     return result;
 }
 } // namespace
+
+Result<CatalogState> prepare_paged_create(const sql::CreateTable& statement,
+                                          std::span<const Value> parameters, std::size_t existing_table_count,
+                                          bool name_taken) try {
+    for (const auto& parameter : parameters) {
+        validate_value(parameter);
+    }
+    CatalogState additions;
+    auto table = bind_created_table(statement, existing_table_count, name_taken);
+    auto& added = additions.tables.emplace(statement.table, std::move(table)).first->second;
+    if (!parameters.empty()) {
+        fail("SQL parameter count mismatch");
+    }
+    if (auto active = added.row_ids.finish_recovery(0); !active) {
+        return std::unexpected(std::move(active.error()));
+    }
+    const auto extent = validate_catalog(additions);
+    if (!extent) {
+        return std::unexpected(extent.error());
+    }
+    additions.canonical_catalog_extent = *extent;
+    return additions;
+} catch (ExecutionFailure& failure) {
+
+    return std::unexpected(std::move(failure.error));
+} catch (const std::bad_alloc&) {
+
+    return std::unexpected(Error{ErrorCode::limit, {}});
+}
 
 /// Own one completed result independently of a catalog snapshot and its file lock.
 struct QueryPageState {
@@ -10899,7 +10944,7 @@ prepare_catalog_append(const Table& table, const sql::Insert& statement, std::sp
         std::size_t parameter_count = 0;
         std::vector<Row> rows;
         rows.reserve(statement.rows.size());
-        evaluate_insert_rows(statement, table, parameters, parameter_count,
+        evaluate_insert_rows(statement, table, previous_rows, parameters, parameter_count,
                              [&rows](Row&& row) { rows.push_back(std::move(row)); });
         if (keyed) {
             for (const auto& row : rows) {
@@ -10927,6 +10972,88 @@ prepare_catalog_append(const Table& table, const sql::Insert& statement, std::sp
     } catch (ExecutionFailure& failure) {
         return std::unexpected(std::move(failure.error));
     }
+}
+
+struct PagedInsertRows::State {
+    State(std::size_t width, std::size_t count)
+        : rows(width, kMaxCatalogBytes, count, std::nullopt, 0, nullptr, PagedJoinRows::Access::sequential) {}
+
+    PagedJoinRows rows;
+    std::size_t ordinal = 0;
+    std::uint64_t position = 0;
+};
+
+PagedInsertRows::PagedInsertRows(std::unique_ptr<State> state, std::size_t bytes,
+                                 std::optional<Error> staging_error) noexcept
+    : state_(std::move(state)), encoded_bytes_(bytes), staging_error_(std::move(staging_error)) {}
+
+PagedInsertRows::PagedInsertRows(PagedInsertRows&&) noexcept = default;
+PagedInsertRows& PagedInsertRows::operator=(PagedInsertRows&&) noexcept = default;
+PagedInsertRows::~PagedInsertRows() = default;
+
+std::optional<Error> PagedInsertRows::take_staging_error() noexcept {
+    return std::exchange(staging_error_, std::nullopt);
+}
+
+Result<Row> PagedInsertRows::next() try {
+    if (!state_ || state_->ordinal == state_->rows.size()) {
+        return failure_with_optional_text(ErrorCode::corruption, "paged INSERT source ended early");
+    }
+    auto row = state_->rows.read_next(state_->ordinal, state_->position);
+    ++state_->ordinal;
+    return row;
+} catch (ExecutionFailure& failure) {
+
+    return std::unexpected(std::move(failure.error));
+} catch (const std::bad_alloc&) {
+
+    return std::unexpected(Error{ErrorCode::limit, {}});
+}
+
+Result<PagedInsertRows> prepare_paged_insert(const storage::paged::SchemaDefinition& schema,
+                                             std::size_t previous_rows, const sql::Insert& statement,
+                                             std::span<const Value> parameters) try {
+    Table table;
+    table.columns = schema.columns;
+    std::size_t encoded = 0;
+    std::optional<Error> staging_failure;
+    std::unique_ptr<PagedInsertRows::State> staged;
+    std::size_t parameter_count = 0;
+    const auto append = [&](Row&& row) {
+        for (const auto& cell : row.values) {
+            const auto bytes = encoded_cell_bytes(cell);
+            if (encoded > kMaxCatalogBytes || bytes > kMaxCatalogBytes - encoded) {
+                encoded = kMaxCatalogBytes + 1;
+                break;
+            }
+            encoded += bytes;
+        }
+        if (staging_failure || encoded > kMaxCatalogBytes) {
+            return;
+        }
+        try {
+            if (!staged) {
+                staged =
+                    std::make_unique<PagedInsertRows::State>(table.columns.size(), statement.rows.size());
+            }
+            staged->rows.append(std::move(row));
+        } catch (ExecutionFailure& failure) {
+            staging_failure.emplace(std::move(failure.error));
+        } catch (const std::bad_alloc&) {
+            staging_failure.emplace(Error{ErrorCode::limit, {}});
+        }
+    };
+    evaluate_insert_rows(statement, table, previous_rows, parameters, parameter_count, append);
+    if (parameter_count != parameters.size()) {
+        fail("SQL parameter count mismatch");
+    }
+    return PagedInsertRows(std::move(staged), encoded, std::move(staging_failure));
+} catch (ExecutionFailure& failure) {
+
+    return std::unexpected(std::move(failure.error));
+} catch (const std::bad_alloc&) {
+
+    return std::unexpected(Error{ErrorCode::limit, {}});
 }
 
 /// Bind the ordinary DELETE once. Discard its private selection on the first failure.

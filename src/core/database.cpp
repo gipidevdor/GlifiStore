@@ -3,12 +3,15 @@
 
 #include "glifistore/database.hpp"
 
+#include "catalog/catalog_validation.hpp"
 #include "catalog/paged_catalog_reader.hpp"
 #include "catalog/paged_catalog_writer.hpp"
 #include "concurrency/work_ranges.hpp"
 #include "core/memory_primary_key.hpp"
 #include "core/state.hpp"
 #include "execution/memory_point_update.hpp"
+#include "execution/paged_create.hpp"
+#include "execution/paged_insert.hpp"
 #include "glifistore/core/codec.hpp"
 #include "glifistore/sql/parser.hpp"
 #include "storage/paged/epochs.hpp"
@@ -937,6 +940,216 @@ read_paged_sources(detail::DatabaseState& database, std::shared_ptr<const storag
     return std::unexpected(Error{ErrorCode::limit, {}});
 }
 
+/// Acknowledge one prepared mutation and publish only its checked durable generation.
+[[nodiscard]] Result<void> publish_paged_mutation(detail::DatabaseState& database,
+                                                  const detail::PagedCatalogCommitPlan& plan) {
+    auto prepared = prepare_paged_generation();
+    if (!prepared) {
+        return std::unexpected(std::move(prepared.error()));
+    }
+    if (auto committed = detail::publish_paged_catalog(*database.file, plan); !committed) {
+        if (committed.error().code == ErrorCode::indeterminate) {
+            database.poisoned.store(true, std::memory_order_release);
+        }
+        return committed;
+    }
+    database.recovery_pending.store(true, std::memory_order_release);
+    database.current.clear_for_writer();
+    std::move(*prepared).publish(database);
+    return {};
+}
+
+/// Acquire exact accounting under the writer lock without extending the published root's lifetime.
+[[nodiscard]] Result<detail::PagedCatalogExtent*>
+current_paged_catalog_extent(detail::DatabaseState& database, const storage::paged::Anchor& anchor) {
+    auto& cached = database.paged_catalog_extent;
+    if (!cached || cached->anchor != anchor) {
+        auto extent = detail::measure_paged_catalog(*database.file);
+        if (!extent) {
+            return std::unexpected(std::move(extent.error()));
+        }
+        if (extent->anchor != anchor) {
+            return detail::failure_with_optional_text(ErrorCode::corruption, "paged catalog proof differs");
+        }
+        cached.emplace(std::move(*extent));
+    }
+    return &*cached;
+}
+
+/// Delegate an unavailable logical proof while retaining definite file transfer failures.
+[[nodiscard]] bool needs_ordinary_catalog_proof(ErrorCode code) noexcept {
+    return code == ErrorCode::unsupported || code == ErrorCode::limit || code == ErrorCode::corruption;
+}
+
+/// Evaluate, admit and publish a keyless append from the exact current V3 owner.
+[[nodiscard]] Result<std::optional<QueryResult>> try_paged_insert(detail::TransactionState& transaction,
+                                                                  const sql::Insert& statement,
+                                                                  std::span<const Value> parameters) {
+    auto& database = *transaction.database;
+    const std::lock_guard lock(database.commit_mutex);
+    if (auto healthy = require_healthy_database(&database); !healthy) {
+        return std::unexpected(std::move(healthy.error()));
+    }
+    const auto anchor = database.file->anchor();
+    if (!anchor) {
+        return std::unexpected(anchor.error());
+    }
+    if (*anchor != transaction.paged_snapshot->anchor()) {
+        return std::nullopt;
+    }
+    const auto cursor =
+        detail::PagedTableCursor::open(transaction.paged_snapshot, statement.table, *database.file);
+    if (!cursor) {
+        // Ordinary recovery resolves a missing table or a failed old-catalog proof in its own order.
+        if (cursor.error().code == ErrorCode::invalid_argument ||
+            needs_ordinary_catalog_proof(cursor.error().code)) {
+            return std::nullopt;
+        }
+        return std::unexpected(cursor.error());
+    }
+    const auto& schema = cursor->schema();
+    if (!schema.primary_key_columns.empty() || std::ranges::any_of(schema.columns, &Column::primary_key)) {
+        return std::nullopt;
+    }
+    auto proof = current_paged_catalog_extent(database, *anchor);
+    if (!proof) {
+        // The complete catalog recovery path orders failures in an unproved old generation.
+        if (needs_ordinary_catalog_proof(proof.error().code)) {
+            return std::nullopt;
+        }
+        return std::unexpected(std::move(proof.error()));
+    }
+    auto& cached = **proof;
+    const auto found =
+        std::ranges::find(cached.tables, cursor->table_id(), &detail::PagedCatalogTableExtent::table_id);
+    if (found == cached.tables.end()) {
+        return detail::failure_with_optional_text(ErrorCode::corruption,
+                                                  "paged INSERT catalog proof differs");
+    }
+    if (auto admitted = detail::validate_select_parameters(parameters); !admitted) {
+        return std::unexpected(std::move(admitted.error()));
+    }
+    auto rows = detail::prepare_paged_insert(schema, found->rows, statement, parameters);
+    if (!rows) {
+        return std::unexpected(std::move(rows.error()));
+    }
+    const auto added_rows = statement.rows.size();
+    if (added_rows > std::numeric_limits<std::uint64_t>::max() - cursor->row_id_high_water()) {
+        return detail::failure_with_optional_text(ErrorCode::limit, "SQL row identity exhausted");
+    }
+    // The evaluator has admitted the entire table's width and row count under the cell cap.
+    const auto cells = added_rows * schema.columns.size();
+    const auto bytes = rows->encoded_bytes();
+    const auto suffix =
+        std::span{cached.tables}.subspan(static_cast<std::size_t>(found - cached.tables.begin()));
+    for (const auto& table : suffix) {
+        if (cells > detail::kMaxCells - table.cumulative_cells) {
+            return detail::failure_with_optional_text(ErrorCode::limit, "catalog row or cell limit exceeded");
+        }
+        if (bytes > detail::kMaxCatalogBytes - table.cumulative_bytes) {
+            return detail::failure_with_optional_text(ErrorCode::limit,
+                                                      "catalog resident data exceeds 320 MiB limit");
+        }
+    }
+    if (auto failure = rows->take_staging_error()) {
+        return std::unexpected(std::move(*failure));
+    }
+    const auto plan =
+        detail::plan_catalog_paged_insert(*database.file, transaction.paged_snapshot, statement.table,
+                                          found->rows, added_rows, [&rows] { return rows->next(); });
+    if (!plan) {
+        return std::unexpected(plan.error());
+    }
+    if (auto published = publish_paged_mutation(database, *plan); !published) {
+        return std::unexpected(std::move(published.error()));
+    }
+    cached.anchor = plan->target();
+    cached.cells += cells;
+    cached.bytes += bytes;
+    found->rows += added_rows;
+    for (auto& table : suffix) {
+        table.cumulative_cells += cells;
+        table.cumulative_bytes += bytes;
+    }
+    QueryResult result;
+    result.affected_rows = added_rows;
+    return std::optional<QueryResult>(std::in_place, std::move(result));
+}
+
+/// Publish one checked schema and keep the accounting of the unchanged tables.
+[[nodiscard]] Result<std::optional<QueryResult>> try_paged_create(detail::TransactionState& transaction,
+                                                                  const sql::CreateTable& statement,
+                                                                  std::span<const Value> parameters) {
+    auto& database = *transaction.database;
+    const std::lock_guard lock(database.commit_mutex);
+    if (auto healthy = require_healthy_database(&database); !healthy) {
+        return std::unexpected(std::move(healthy.error()));
+    }
+    const auto anchor = database.file->anchor();
+    if (!anchor) {
+        return std::unexpected(anchor.error());
+    }
+    if (*anchor != transaction.paged_snapshot->anchor()) {
+        return std::nullopt;
+    }
+    auto proof = current_paged_catalog_extent(database, *anchor);
+    if (!proof) {
+        if (needs_ordinary_catalog_proof(proof.error().code)) {
+            return std::nullopt;
+        }
+        return std::unexpected(std::move(proof.error()));
+    }
+    auto& cached = **proof;
+    const auto metadata = detail::read_paged_catalog_metadata(
+        *database.file, {.schema_bytes = detail::kMaxCatalogBytes + 4 * detail::kMaxColumns});
+    if (!metadata) {
+        return std::unexpected(metadata.error());
+    }
+    if (!std::ranges::equal(cached.tables, metadata->tables, {}, &detail::PagedCatalogTableExtent::table_id,
+                            &detail::PagedCatalogTableReference::table_id)) {
+        return detail::failure_with_optional_text(ErrorCode::corruption,
+                                                  "paged CREATE catalog proof differs");
+    }
+    const auto position = std::ranges::lower_bound(metadata->tables, statement.table, {},
+                                                   &detail::PagedCatalogTableReference::name);
+    const bool exists = position != metadata->tables.end() && position->name == statement.table;
+    const auto prepared = detail::prepare_paged_create(statement, parameters, cached.tables.size(), exists);
+    if (!prepared) {
+        return std::unexpected(prepared.error());
+    }
+    if (!prepared->canonical_catalog_extent ||
+        *prepared->canonical_catalog_extent < detail::kCatalogEnvelopeBytes) {
+        return detail::failure_with_optional_text(ErrorCode::corruption, "paged CREATE schema proof differs");
+    }
+    const auto header = *prepared->canonical_catalog_extent - detail::kCatalogEnvelopeBytes;
+    if (header > detail::kMaxCatalogBytes - cached.bytes) {
+        return detail::failure_with_optional_text(ErrorCode::limit,
+                                                  "catalog resident data exceeds 320 MiB limit");
+    }
+    const auto index = static_cast<std::size_t>(position - metadata->tables.begin());
+    const auto prefix_cells = index == 0 ? 0 : cached.tables[index - 1].cumulative_cells;
+    const auto prefix_bytes =
+        index == 0 ? detail::kCatalogEnvelopeBytes : cached.tables[index - 1].cumulative_bytes;
+    cached.tables.reserve(cached.tables.size() + 1);
+    std::uint64_t issued = 0;
+    const auto plan =
+        detail::plan_catalog_paged_create(*database.file, *transaction.paged_snapshot, *prepared, issued);
+    if (!plan) {
+        return std::unexpected(plan.error());
+    }
+    if (auto published = publish_paged_mutation(database, *plan); !published) {
+        return std::unexpected(std::move(published.error()));
+    }
+    cached.tables.insert(cached.tables.begin() + static_cast<std::ptrdiff_t>(index),
+                         {issued, 0, prefix_cells, prefix_bytes + header});
+    for (auto& table : std::span{cached.tables}.subspan(index + 1)) {
+        table.cumulative_bytes += header;
+    }
+    cached.anchor = plan->target();
+    cached.bytes += header;
+    return std::optional<QueryResult>(std::in_place);
+}
+
 /// Run one admitted durable mutation without installing a resident SQL catalog.
 template <typename Mutation>
     requires(std::same_as<Mutation, sql::Delete> || std::same_as<Mutation, sql::Update>)
@@ -964,19 +1177,9 @@ template <typename Mutation>
     if (!*plan) {
         return std::nullopt;
     }
-    auto prepared = prepare_paged_generation();
-    if (!prepared) {
-        return std::unexpected(std::move(prepared.error()));
+    if (auto published = publish_paged_mutation(database, **plan); !published) {
+        return std::unexpected(std::move(published.error()));
     }
-    if (auto committed = detail::publish_paged_catalog(*database.file, **plan); !committed) {
-        if (committed.error().code == ErrorCode::indeterminate) {
-            database.poisoned.store(true, std::memory_order_release);
-        }
-        return std::unexpected(std::move(committed.error()));
-    }
-    database.recovery_pending.store(true, std::memory_order_release);
-    database.current.clear_for_writer();
-    std::move(*prepared).publish(database);
     static_assert(std::is_nothrow_move_constructible_v<QueryResult>);
     return std::optional<QueryResult>(std::in_place, std::move(result));
 }
@@ -1019,7 +1222,12 @@ template <typename Mutation>
         auto result = std::visit(
             [&](const auto& mutation) -> Result<std::optional<QueryResult>> {
                 using Mutation = std::remove_cvref_t<decltype(mutation)>;
-                if constexpr (std::same_as<Mutation, sql::Delete> || std::same_as<Mutation, sql::Update>) {
+                if constexpr (std::same_as<Mutation, sql::CreateTable>) {
+                    return try_paged_create(*transaction, mutation, parameters);
+                } else if constexpr (std::same_as<Mutation, sql::Insert>) {
+                    return try_paged_insert(*transaction, mutation, parameters);
+                } else if constexpr (std::same_as<Mutation, sql::Delete> ||
+                                     std::same_as<Mutation, sql::Update>) {
                     return try_paged_mutation(*transaction, mutation, parameters);
                 }
                 return std::nullopt;

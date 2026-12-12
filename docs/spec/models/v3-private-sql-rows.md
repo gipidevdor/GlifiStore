@@ -49,3 +49,30 @@ O(N log N) comparison bound with independently bounded key count, TEXT work
 and statement work budget. Input visitation, expression evaluation and
 failure order are unchanged for ordinary SQL outcomes. Scratch allocation,
 I/O and corruption are additional private physical failures.
+
+## Paged indexed coordinates
+
+An intermediate that needs random row access records the start of each
+successfully written row frame in encounter order. The first 4,096 frame
+coordinates remain in a private prefix. Larger directories append whole
+4 KiB pages to a separate unlinked descriptor and keep one partial page.
+The directory opens its descriptor only when a whole coordinate page
+needs a write. Forward-only result readers still step through the row
+frames without a directory.
+
+| State and guard | Action | Outcome |
+| --- | --- | --- |
+| Append frame | The next ordinal fits the admitted row count. The frame transfer succeeds. | Append its checked coordinate. The admitted ordinal count advances only after the directory accepts the coordinate. |
+| Seal coordinate page | The next coordinate fills a page. Its ordinal and byte extent fit the directory allowance. | Write the little-endian page with its logical page number, full coordinate count and checksum. A failed transfer publishes no new coordinate. |
+| Find frame | The ordinal lies within the admitted prefix, sealed pages or active tail. | Use the resident prefix or tail directly. Otherwise validate the page identity and checksum while faulting into one of four private cached windows. |
+| Lookup failure | The ordinal, page, or coordinate fails admission, or a checked transfer fails. | Return the first physical failure through the existing statement boundary. The row frame decoder still checks its own extent, shape and checksum. |
+
+Let N be the admitted rows. An indexed lookup uses a fixed coordinate
+calculation and at most one directory page read. The directory adds
+O(N) scratch bytes and one sequential write per full coordinate page.
+Its resident state is bounded by the fixed prefix, one tail page and
+four windows, independent of N. The source row's locator or typed
+payload remains under its existing owner. SQL work, accepted row order
+and expression evaluation keep their original responsibilities. A failed
+private directory write abandons the statement and releases both scratch
+owners without publishing a result.

@@ -126,8 +126,8 @@ delta and for admitted point replacements.
 
 | Area | Paged coverage | Remaining work |
 | --- | --- | --- |
-| Durable SELECT | Checked input cursors, private result payloads, and a forward-only public page reader. | JOIN, DISTINCT, GROUP BY and window coordinates still have resident owners bounded by existing limits. |
-| Durable autocommit SQL | Paged DELETE for full-table operations, keyless filters and ordered row-backed compound key filters. Fixed-width non-key UPDATE covers both row-backed and consolidated BIGINT NOT NULL tables. | Resident preparation for catalog changes, general INSERT, other filtered DELETE and variable-width or key-changing UPDATE paths. |
+| Durable SELECT | Checked input cursors, private result payloads and a forward-only public page reader. Large indexed row intermediates page their frame offsets. | JOIN, DISTINCT, GROUP BY and window operators still own other bounded resident coordinates. |
+| Durable autocommit SQL | Paged CREATE TABLE and keyless INSERT with exact canonical accounting. Paged DELETE covers full-table operations, keyless filters and ordered row-backed compound key filters. Fixed-width non-key UPDATE covers row-backed and consolidated BIGINT NOT NULL tables. | Keyed INSERT, other filtered DELETE, variable-width or key-changing UPDATE, and fallback for old catalog shapes without a checked paged accounting proof. |
 | Explicit transactions | Read-only transactions retain and read the pinned V3 root. The paged result reader detaches completed output. | Private write state and reads through its transaction overlay. |
 | Storage maintenance | Explicit reclamation reuses unreachable V3 pages. [Opt-in paged consolidation](spec/models/v3-paged-consolidation.md) prepares eligible BIGINT NOT NULL tables in bounded groups. | General consolidation across layouts and types, default qualification, physical compound indexes and background maintenance. |
 

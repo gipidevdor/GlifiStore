@@ -22,6 +22,7 @@
 #include <iostream>
 #include <iterator>
 #include <limits>
+#include <optional>
 #include <span>
 #include <stdexcept>
 #include <string>
@@ -335,6 +336,150 @@ void ordered_point_append(const std::filesystem::path& path) {
                 tail.rows[1].values == std::vector<Value>{std::int64_t{3}} &&
                 tail.rows[2].values == std::vector<Value>{std::int64_t{4}},
             "both publication strategies preserve encounter order");
+}
+
+/// Append into a sparse row directory while sharing its untouched left branch.
+void paged_insert_keeps_sparse_rows(const std::filesystem::path& path) {
+    constexpr std::int64_t row_count = 360;
+    constexpr auto values = "SELECT body FROM notes WHERE id = ?";
+    const auto body = [&](auto& owner, std::int64_t id) {
+        return take(owner.query(values, std::array{Value{id}}));
+    };
+    std::string wide(70'000, 'x');
+    wide[1031] = '\0';
+    {
+        const auto db = take(Database::open(path));
+        auto seed = take(db.begin_transaction());
+        take(seed.execute("CREATE TABLE notes (id BIGINT NOT NULL, body TEXT) STORAGE ROW"));
+        for (std::int64_t id = 1; id <= row_count; ++id) {
+            take(seed.execute("INSERT INTO notes VALUES (?, 'seed')", id));
+        }
+        success(seed.commit());
+        require(take(db.execute("DELETE FROM notes WHERE id = 2 OR id = 175")).affected_rows == 2,
+                "the append predecessor has sparse live identities");
+    }
+
+    struct Placement {
+        paged::PageRef left;
+        std::uint64_t high_water;
+        std::array<std::optional<paged::RowDirectoryEntry>, 6> rows;
+    };
+
+    const auto inspect = [&] {
+        const auto file = take(paged::File::open(path));
+        const auto anchor = take(file->anchor());
+        const auto metadata = take(detail::read_paged_catalog_metadata(*file));
+        const auto& table = metadata.tables.front().table;
+        const auto read = [&file](paged::PageRef ref, paged::PageKind kind, std::span<std::byte> bytes) {
+            return file->read_page(ref, kind, bytes);
+        };
+        paged::PageImage image;
+        success(read(table.row_directory, paged::PageKind::row_directory, image));
+        const auto root =
+            take(paged::RowDirectoryView::open(image, table.row_directory, anchor.identity, table.table_id));
+        const auto left = root.child(0);
+        require(left.has_value() && take(file->root_set()).credit_count == 0,
+                "the sparse append fixture has a branched directory and no Reserve destinations");
+        const auto entry = [&](std::uint64_t id) {
+            return take(
+                paged::lookup_row_directory(table.row_directory, anchor.identity, table.table_id, id, read));
+        };
+        return Placement{left->page,
+                         table.row_id_high_water,
+                         {entry(1), entry(2), entry(row_count), entry(row_count + 1), entry(row_count + 2),
+                          entry(row_count + 3)}};
+    };
+    const auto before = inspect();
+    {
+        const auto db = take(Database::open(path));
+        auto older = take(db.begin_transaction());
+        require(take(db.execute("INSERT INTO notes VALUES (?, ?)", row_count + 1, wide)).affected_rows == 1 &&
+                    body(older, row_count + 1).rows.empty() &&
+                    body(db, row_count + 1).rows.at(0).values == std::vector<Value>{wide},
+                "the singleton publishes its checked overflow and preserves the older reader");
+    }
+    const auto singleton = inspect();
+    require(singleton.left == before.left && singleton.high_water == row_count + 1 &&
+                singleton.rows[0] == before.rows[0] && !singleton.rows[1] &&
+                singleton.rows[2] == before.rows[2] && singleton.rows[3] &&
+                singleton.rows[3]->row_id == row_count + 1,
+            "the right-edge copy shares the exact old subtree, record coordinates and identity gaps");
+    {
+        const auto db = take(Database::open(path));
+        auto older = take(db.begin_transaction());
+        require(
+            take(db.execute("INSERT INTO notes VALUES (?, NULL), (?, 'last')", row_count + 2, row_count + 3))
+                        .affected_rows == 2 &&
+                body(older, row_count + 2).rows.empty(),
+            "a streamed multi-row append leaves the pinned predecessor unchanged");
+    }
+    const auto batch = inspect();
+    require(batch.high_water == row_count + 3 && batch.rows[0] == singleton.rows[0] && !batch.rows[1] &&
+                batch.rows[2] == singleton.rows[2] && batch.rows[3] == singleton.rows[3] && batch.rows[4] &&
+                batch.rows[5] && batch.rows[4]->row_id == row_count + 2 &&
+                batch.rows[5]->row_id == row_count + 3,
+            "the rebuilt directory retains every tested old locator and its absolute RowId high water");
+    const auto db = take(Database::open(path));
+    require(body(db, row_count + 1).rows.at(0).values == std::vector<Value>{wide} &&
+                body(db, row_count + 2).rows.at(0).values == std::vector<Value>{Value{std::monostate{}}} &&
+                body(db, row_count + 3).rows.at(0).values == std::vector<Value>{"last"},
+            "reopen preserves exact TEXT bytes, NULL and new encounter order");
+}
+
+/// Keep the consolidated segment and its locators through both append strategies.
+void paged_insert_keeps_consolidated_prefix(const std::filesystem::path& path) {
+    constexpr auto values = "SELECT id, n FROM ledger";
+    {
+        const auto db = take(Database::open(path, {.enable_paged_consolidation = true}));
+        take(db.execute("CREATE TABLE ledger (id BIGINT NOT NULL, n BIGINT) STORAGE COLUMN"));
+        take(db.execute("INSERT INTO ledger VALUES (1, 21), (2, NULL), (3, 23)"));
+        success(db.consolidate());
+    }
+    const auto inspect = [&] {
+        const auto file = take(paged::File::open(path));
+        const auto anchor = take(file->anchor());
+        const auto metadata = take(detail::read_paged_catalog_metadata(*file));
+        const auto& table = metadata.tables.front().table;
+        const auto read = [&file](paged::PageRef ref, paged::PageKind kind, std::span<std::byte> bytes) {
+            return file->read_page(ref, kind, bytes);
+        };
+        const auto entry = [&](std::uint64_t id) {
+            return take(
+                paged::lookup_row_directory(table.row_directory, anchor.identity, table.table_id, id, read));
+        };
+        return std::pair{table, std::array{entry(2), entry(4), entry(5), entry(6)}};
+    };
+    const auto before = inspect();
+    require(before.first.consolidated_rows == 3 && !before.first.segment_manifest.is_null() &&
+                before.second[0] &&
+                std::holds_alternative<paged::SegmentRowLocation>(before.second[0]->location),
+            "the append predecessor stores a native nullable column segment");
+    {
+        const auto db = take(Database::open(path));
+        auto older = take(db.begin_transaction());
+        require(take(db.execute("INSERT INTO ledger VALUES (4, 24)")).affected_rows == 1 &&
+                    take(db.execute("INSERT INTO ledger VALUES (5, NULL), (6, 26)")).affected_rows == 2 &&
+                    take(older.query(values)).rows.size() == 3 && take(db.query(values)).rows.size() == 6,
+                "both keyless appends preserve the pinned consolidated prefix");
+    }
+    const auto after = inspect();
+    require(
+        after.first.segment_manifest == before.first.segment_manifest && after.first.consolidated_rows == 3 &&
+            after.first.row_id_high_water == 6 && after.second[0] == before.second[0] &&
+            std::ranges::all_of(std::span(after.second).subspan(1),
+                                [](const auto& entry) {
+                                    return entry &&
+                                           std::holds_alternative<paged::RowRecordLocation>(entry->location);
+                                }),
+        "the new root retains exact segment witnesses and gives each appended row a record locator");
+    const auto db = take(Database::open(path));
+    const auto rows = take(db.query(values));
+    require(rows.rows.size() == 6 &&
+                rows.rows[1].values == std::vector<Value>{Value{2}, Value{std::monostate{}}} &&
+                rows.rows[3].values == std::vector<Value>{Value{4}, Value{24}} &&
+                rows.rows[4].values == std::vector<Value>{Value{5}, Value{std::monostate{}}} &&
+                rows.rows[5].values == std::vector<Value>{Value{6}, Value{26}},
+            "reopen returns exact typed values across the retained segment and new record pages");
 }
 
 /// Reuse dead content while retaining the whole current mixed row and segment graph.
@@ -1099,6 +1244,8 @@ int main() try {
     consolidated_point_update(scratch.path() / "consolidated-point.gsdb");
     consolidated_point_update(scratch.path() / "paged-consolidated-point.gsdb", true);
     ordered_point_append(scratch.path() / "ordered-point-append.gsdb");
+    paged_insert_keeps_sparse_rows(scratch.path() / "paged-insert-sparse.gsdb");
+    paged_insert_keeps_consolidated_prefix(scratch.path() / "paged-insert-segment.gsdb");
     reclaim_durable_pages(scratch.path() / "reclaim-durable.gsdb");
     cold_paged_select(scratch.path());
     cold_index_miss_checks_live_rows(scratch.path() / "cold-index-directory-check.gsdb");
