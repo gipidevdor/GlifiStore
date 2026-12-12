@@ -13,8 +13,14 @@ the rows accepted by the statement and its window.
 | Collect | Evaluate each projected candidate and its ordinary row, byte and work charges | Complete private projection; evaluate DISTINCT before accepting the next candidate |
 | Promote | The resident allowance is exhausted on an admitted blocking SELECT | Store each accepted row in encounter order and replace its resident payload with a stable frame coordinate |
 | Compare | Resolve one candidate and one accepted row, or two accepted rows, from the current owner | Borrow two independent views for the ordinary typed key comparison, with the same debit and NULL rule |
+| Compact BIGINT completion | The qualified compact ordering strategy has settled its sort and final window | Gather the retained coordinates in the same order. A paged destination receives each admitted row before gathering the next. |
 | Finish | The membership index is closed and the ordinary sort/slice phase has selected its window | Deliver the final rows in window order to the owning or paged consumer |
 | Error or close | A check or private transfer fails, or the statement owner is released | Release the private buffers and scratch descriptors |
+
+Compact completion preserves the comparison schedule and logical debit.
+The output transfer begins after those checks settle. The paged
+destination owns any partially transferred rows until statement
+completion, including on a later checked scratch failure.
 
 Only fields selected by ORDER BY are compared. A bounded compact cache can
 retain these fields while the payload is paged. If a TEXT key or many key
@@ -68,12 +74,21 @@ The database and transaction can release their snapshot before the first
 page is pulled. A memory-only database preserves its memory-only owner.
 
 Each pull binds to the same immutable output and its current ordinal.
-It constructs one complete batch under both a row and byte allowance,
+After promotion, the forward-only result owner keeps one checked
+byte position for the entire stream. The next frame
+position follows from the length of the decoded, checksum-verified
+frame. Scratch collection uses exact ordinal indexes when relational
+operators require random access.
+
+A pull constructs a complete batch under both a row and byte allowance,
 or returns a single row if that row alone crosses the byte allowance.
-Only successful delivery advances the ordinal. End of stream returns
-an empty optional. Closing or moving the reader transfers or releases
-its owner and any private files. Rows already delivered keep independent
-ownership. A reader follows the caller's single-thread access contract.
+A row beyond the current batch allowance does not consume its frame.
+Only successful delivery advances the position and ordinal. End of
+stream returns an empty optional. Closing or moving the reader transfers
+or releases its owner and any private files. Rows already delivered keep
+independent ownership. A reader follows the caller's single-thread
+access contract. Result metadata remains constant beyond its column
+labels and page output independent of the number of admitted rows.
 
 The statement entry point applies the same publication contract to
 mutations. It allocates the result reader before the statement can commit.

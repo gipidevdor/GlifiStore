@@ -325,6 +325,10 @@ class SegmentWriter {
 
 } // namespace
 
+std::size_t bigint_segment_group_rows() noexcept {
+    return kGroupRows;
+}
+
 Result<std::uint64_t> bigint_segment_page_count(std::uint64_t row_count, std::size_t columns) {
     return segment_shape(row_count, columns).transform([](const SegmentShape& shape) { return shape.pages; });
 }

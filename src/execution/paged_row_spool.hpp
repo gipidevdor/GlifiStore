@@ -30,7 +30,8 @@ class PagedRowSpool {
     PagedRowSpool& operator=(const PagedRowSpool&) = delete;
 
     [[nodiscard]] Result<std::uint64_t> append(const Row& row);
-    [[nodiscard]] Result<Row> read(std::uint64_t offset);
+    /// Decode one whole frame and advance an optional sequential reader only on success.
+    [[nodiscard]] Result<Row> read(std::uint64_t offset, std::uint64_t* successor = nullptr);
 
   private:
     PagedRowSpool(std::unique_ptr<vfs::detail::NativeFile> file, std::uint64_t byte_limit) noexcept;

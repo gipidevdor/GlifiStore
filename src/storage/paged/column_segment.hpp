@@ -37,6 +37,9 @@ using SegmentWitnessReader = std::function<Result<SegmentRowWitness>(std::uint64
 using BigintSegmentBlockSource = std::function<Result<void>(
     std::uint64_t, std::uint32_t, std::span<std::int64_t>, std::span<std::uint64_t>)>;
 
+/// The ordinal width over which a source serves witnesses followed by column tiles.
+[[nodiscard]] std::size_t bigint_segment_group_rows() noexcept;
+
 /// Count the full private tail before any source traversal.
 [[nodiscard]] Result<std::uint64_t> bigint_segment_page_count(std::uint64_t row_count, std::size_t columns);
 

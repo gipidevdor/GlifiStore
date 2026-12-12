@@ -117,14 +117,19 @@ off-path link that aliases its copied path before submitting any images.
 
 The SQL runtime rejects earlier file envelopes. V3 schemas retain
 ordered compound-key metadata. [Durable paged SQL](spec/models/v3-durable-sql-snapshots.md)
-binds a retained root after open and after every commit. Supported
-single-table queries use checked row, index and column owners. A
-[durable BIGINT segment](spec/models/v3-durable-column-segments.md)
+binds a retained root after open and after every commit. Durable
+SELECT reads use checked row, index and column owners, including the
+relational paths described in [paged joins](spec/models/v3-paged-joins.md).
+A [durable BIGINT segment](spec/models/v3-durable-column-segments.md)
 owns the consolidated prefix in column layout, with row pages for the
 delta and for admitted point replacements.
-General page-backed execution and writes, physical compound indexes,
-column codecs for other SQL domains and automatic page reclamation
-remain open.
+
+| Area | Paged coverage | Remaining work |
+| --- | --- | --- |
+| Durable SELECT | Checked input cursors, private result payloads, and a forward-only public page reader. | JOIN, DISTINCT, GROUP BY and window coordinates still have resident owners bounded by existing limits. |
+| Durable autocommit SQL | Paged DELETE for full-table operations, keyless filters and ordered row-backed compound key filters. Fixed-width non-key UPDATE covers both row-backed and consolidated BIGINT NOT NULL tables. | Resident preparation for catalog changes, general INSERT, other filtered DELETE and variable-width or key-changing UPDATE paths. |
+| Explicit transactions | Read-only transactions retain and read the pinned V3 root. The paged result reader detaches completed output. | Private write state and reads through its transaction overlay. |
+| Storage maintenance | Explicit reclamation reuses unreachable V3 pages. [Opt-in paged consolidation](spec/models/v3-paged-consolidation.md) prepares eligible BIGINT NOT NULL tables in bounded groups. | General consolidation across layouts and types, default qualification, physical compound indexes and background maintenance. |
 
 | Gate | Implementation order | Required witnesses |
 | --- | --- | --- |

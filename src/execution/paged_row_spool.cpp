@@ -268,7 +268,7 @@ Result<std::uint64_t> PagedRowSpool::append(const Row& row) try {
     return row_limit();
 }
 
-Result<Row> PagedRowSpool::read(std::uint64_t offset) try {
+Result<Row> PagedRowSpool::read(std::uint64_t offset, std::uint64_t* successor) try {
     if (!file_) {
         return failure_with_optional_text(ErrorCode::closed, "private SQL rows are closed");
     }
@@ -308,6 +308,10 @@ Result<Row> PagedRowSpool::read(std::uint64_t offset) try {
     }
     if (!remaining.empty()) {
         return invalid_record();
+    }
+    if (successor) {
+        // The frame extent was checked against the remaining file size before decoding.
+        *successor = offset + kRecordOverhead + body_size;
     }
     return row;
 } catch (const std::bad_alloc&) {

@@ -1239,6 +1239,7 @@ detail::acquire_executor(detail::DatabaseState& database) {
     state->enable_parallel_select_scans = options.enable_parallel_select_scans;
     state->enable_parallel_consolidation_ranges = options.enable_parallel_consolidation_ranges;
     state->enable_parallel_writes = options.enable_parallel_writes;
+    state->enable_paged_consolidation = options.enable_paged_consolidation;
     state->parallel_thresholds = thresholds;
     if (path != ":memory:") {
         auto file = storage::paged::File::open_or_create(path);
@@ -1768,6 +1769,48 @@ constexpr std::size_t kMaxPackedConsolidationGroup = 4;
 
 /// Publishes all prepared column segments through one transaction.
 [[nodiscard]] Result<void> Database::consolidate() const {
+    if (state_ && state_->paged_sql && state_->enable_paged_consolidation) {
+        std::optional<detail::PagedConsolidationPlan> staged;
+        {
+            const std::lock_guard lock(state_->commit_mutex);
+            if (auto healthy = require_healthy_database(state_.get()); !healthy) {
+                return healthy;
+            }
+            const auto& current = state_->paged_current.current_for_writer();
+            auto prepared = detail::prepare_paged_consolidation(*state_->file, current->epoch);
+            if (!prepared) {
+                return std::unexpected(std::move(prepared.error()));
+            }
+            staged = std::move(*prepared);
+        }
+        if (staged) {
+#ifdef GLIFISTORE_VFS_FAULT_TESTING
+            detail::consolidation_testing::observe_before_commit();
+#endif
+            const std::lock_guard lock(state_->commit_mutex);
+            if (auto healthy = require_healthy_database(state_.get()); !healthy) {
+                return healthy;
+            }
+            auto plan = detail::plan_paged_consolidation_commit(*state_->file, *staged);
+            if (!plan) {
+                return std::unexpected(std::move(plan.error()));
+            }
+            auto publication = prepare_paged_generation();
+            if (!publication) {
+                return std::unexpected(std::move(publication.error()));
+            }
+            if (auto committed = detail::publish_paged_catalog(*state_->file, *plan); !committed) {
+                if (committed.error().code == ErrorCode::indeterminate) {
+                    state_->poisoned.store(true, std::memory_order_release);
+                }
+                return committed;
+            }
+            state_->recovery_pending.store(true, std::memory_order_release);
+            state_->current.clear_for_writer();
+            std::move(*publication).publish(*state_);
+            return {};
+        }
+    }
     auto transaction = begin_transaction();
     if (!transaction) {
         return std::unexpected(std::move(transaction.error()));

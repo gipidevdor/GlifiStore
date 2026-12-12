@@ -8,6 +8,12 @@ acceptance evidence.
 
 ### Added
 
+- Forward-only result frames keep one checked read position for the public page
+  reader. Compact BIGINT ordering emits retained rows directly to that reader.
+- Paged fixed-width UPDATE and keyless filtered DELETE demote eligible durable
+  column segments. Ordered row-backed compound-key DELETE keeps its survivors'
+  original record locators. Opt-in consolidation stages eligible BIGINT NOT NULL
+  tables in checked groups. [Paged consolidation](docs/spec/models/v3-paged-consolidation.md)
 - V3 file-backed SQL with checked 16 KiB pages, typed records, overflow values,
   stable row identities and one redo WAL. Reopen reconstructs the checked SQL
   catalog, including the consolidated layout. [Storage format](docs/spec/storage-v3.md)

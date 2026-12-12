@@ -6972,6 +6972,29 @@ void paged_join_parity(const Scratch& scratch) {
     verify(paged, "SELECT a.id AS left_id, b.id AS right_id FROM paged_product a "
                   "JOIN paged_product b ON a.id = b.id ORDER BY right_id DESC, left_id "
                   "OFFSET 5 ROWS FETCH NEXT 7 ROWS ONLY");
+    for (const auto* predicate : {"", " WHERE a.id > 48"}) {
+        std::string sql = "SELECT a.id AS left_id, b.id AS right_id, a.qty AS left_qty, b.qty AS right_qty "
+                          "FROM paged_product a JOIN paged_product b ON a.id = b.id";
+        sql += predicate;
+        sql += " ORDER BY right_id DESC, left_id OFFSET 5 ROWS FETCH NEXT 1400 ROWS ONLY";
+        const auto expected = take(memory.query(sql));
+        auto pages = take(paged.query_pages(sql));
+        require(std::ranges::equal(pages.columns(), expected.columns),
+                "compact ordered pages retain the ordinary result names");
+        std::size_t position = 0;
+        std::size_t batches = 0;
+        while (const auto page = take(pages.next())) {
+            require(page->size() <= expected.rows.size() - position,
+                    "compact ordered pages stay within the final window");
+            for (const auto& row : *page) {
+                require(row.values == expected.rows[position++].values,
+                        "compact ordered pages keep the ordinary typed result order");
+            }
+            ++batches;
+        }
+        require(position == expected.rows.size() && batches > 1,
+                "compact filtered and unfiltered windows deliver every row across pages");
+    }
     verify(paged, "SELECT SUM(a.qty), COUNT(*), MIN(b.qty) "
                   "FROM paged_product a JOIN paged_product b ON a.id = b.id WHERE a.id > 48");
     verify(paged,

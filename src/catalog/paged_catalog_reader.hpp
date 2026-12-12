@@ -125,6 +125,9 @@ class PagedTableCursor {
     /// Borrow the identity of the last successful full row read.
     [[nodiscard]] std::uint64_t last_row_id() const noexcept;
 
+    /// Identify the original physical placement after a successful full row read.
+    [[nodiscard]] bool last_row_is_segment() const noexcept;
+
     /// Probe the checked index after staging all rows. The caller verifies the staged hit or miss.
     [[nodiscard]] Result<std::optional<std::uint64_t>> find_staged_primary_identity(const Value& key);
 

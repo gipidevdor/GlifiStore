@@ -226,6 +226,8 @@ struct DatabaseOptions {
     ParallelThresholds parallel_thresholds{};
     /// Prepare eligible bulk mutation inputs in parallel.
     bool enable_parallel_writes = true;
+    /// Stage eligible durable BIGINT consolidation in bounded private groups.
+    bool enable_paged_consolidation = false;
 };
 
 /// @brief Move-only reader for a completed SQL statement result.

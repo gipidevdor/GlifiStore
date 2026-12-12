@@ -1345,6 +1345,7 @@ struct PagedTableCursor::Impl {
         resident_bytes = *extent;
         cells += schema.columns.size();
         last_row_id = record.entry.row_id;
+        last_row_is_segment = !record.image;
         ++rows;
         return std::move(*row);
     }
@@ -1582,6 +1583,7 @@ struct PagedTableCursor::Impl {
     std::size_t schema_extent{};
     std::size_t resident_bytes{};
     std::uint64_t last_row_id{};
+    bool last_row_is_segment{};
     std::optional<std::size_t> primary_column;
     bool projected_bigints = false;
     State state = State::active;
@@ -1653,6 +1655,11 @@ std::optional<std::size_t> PagedTableCursor::row_only_primary_column() const noe
 std::uint64_t PagedTableCursor::last_row_id() const noexcept {
     assert(impl_ && impl_->last_row_id != 0);
     return impl_->last_row_id;
+}
+
+bool PagedTableCursor::last_row_is_segment() const noexcept {
+    assert(impl_ && impl_->last_row_id != 0);
+    return impl_->last_row_is_segment;
 }
 
 Result<std::optional<std::uint64_t>> PagedTableCursor::find_staged_primary_identity(const Value& key) {

@@ -6,9 +6,11 @@
 #include "catalog/paged_catalog_identity.hpp"
 #include "catalog/paged_catalog_reader.hpp"
 #include "catalog/paged_primary_read.hpp"
+#include "core/composite_primary_key.hpp"
 #include "core/state.hpp"
 #include "execution/paged_update.hpp"
 #include "glifistore/core/codec.hpp"
+#include "storage/crc32c.hpp"
 #include "storage/paged/catalog_tree.hpp"
 #include "storage/paged/column_segment.hpp"
 #include "storage/paged/overflow.hpp"
@@ -19,9 +21,11 @@
 #include "storage/paged/row_update.hpp"
 #include "storage/paged/row_values.hpp"
 #include "storage/paged/schema.hpp"
+#include "vfs/native_file.hpp"
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cassert>
 #include <concepts>
 #include <cstddef>
@@ -863,23 +867,25 @@ class PackedRows {
 }
 
 /// Admit the column codec only when the exact planned page count fits the placement bound.
-[[nodiscard]] std::size_t bigint_prefix_rows(const Table& table) {
-    if (!table.base || table.base->row_count == 0 || table.columns.empty() ||
-        !std::ranges::all_of(table.columns,
-                             [](const Column& column) { return column.type == SqlType::bigint; })) {
+[[nodiscard]] std::size_t bigint_prefix_rows(std::size_t count, std::span<const Column> columns) {
+    if (count == 0 || columns.empty() ||
+        !std::ranges::all_of(columns, [](const Column& column) { return column.type == SqlType::bigint; })) {
         return 0;
     }
     constexpr std::size_t fixed_frames = 32;
     constexpr std::size_t frame_ratio = 4;
     static_assert(kMaxCells <= std::numeric_limits<std::size_t>::max() / paged::kInlineBigintCellBytes);
-    const auto count = table.base->row_count;
-    if (count > kMaxCells / table.columns.size()) {
+    if (count > kMaxCells / columns.size()) {
         return 0;
     }
-    const auto row_bytes = count * table.columns.size() * paged::kInlineBigintCellBytes;
+    const auto row_bytes = count * columns.size() * paged::kInlineBigintCellBytes;
     const auto row_pages = 1 + (row_bytes - 1) / paged::kPagePayloadBytes;
-    const auto pages = paged::bigint_segment_page_count(count, table.columns.size());
+    const auto pages = paged::bigint_segment_page_count(count, columns.size());
     return pages && *pages <= fixed_frames + frame_ratio * row_pages ? count : 0;
+}
+
+[[nodiscard]] std::size_t bigint_prefix_rows(const Table& table) {
+    return table.base ? bigint_prefix_rows(table.base->row_count, table.columns) : 0;
 }
 
 /// Stage an immutable prefix in bounded column tiles without forming row values.
@@ -1160,6 +1166,369 @@ write_consolidated_descriptor(CatalogWriter& writer, std::string_view name, cons
 
 } // namespace
 
+namespace {
+
+constexpr std::size_t kMinPagedConsolidationRows = 256;
+constexpr std::size_t kMaxPagedConsolidationColumns = 32;
+constexpr std::size_t kPagedConsolidationScratchBytes = 2 * kMaxCatalogBytes;
+constexpr std::size_t kConsolidationCellBytes = sizeof(std::uint64_t);
+
+struct ConsolidationChecksums {
+    std::uint32_t identities;
+    std::uint32_t cells;
+};
+
+struct ConsolidationTable {
+    std::string name;
+    paged::TableDescriptor base;
+    std::vector<Column> columns;
+    std::size_t rows;
+    std::unique_ptr<vfs::detail::NativeFile> scratch;
+    std::vector<ConsolidationChecksums> checksums;
+
+    [[nodiscard]] std::size_t group_size(std::size_t first) const noexcept {
+        return std::min(paged::bigint_segment_group_rows(), rows - first);
+    }
+
+    [[nodiscard]] std::size_t cell_offset(std::size_t first) const noexcept {
+        return (rows + first * columns.size()) * kConsolidationCellBytes;
+    }
+};
+
+void encode_consolidation_word(std::span<std::byte> bytes, std::size_t ordinal, std::uint64_t word) {
+    core::write_le(bytes.subspan(ordinal * kConsolidationCellBytes).first<kConsolidationCellBytes>(), word);
+}
+
+[[nodiscard]] std::uint64_t read_consolidation_word(std::span<const std::byte> bytes, std::size_t ordinal) {
+    return core::read_le<std::uint64_t>(
+        bytes.subspan(ordinal * kConsolidationCellBytes).first<kConsolidationCellBytes>());
+}
+
+/// Transpose one RowId-ordered group while retaining a separate compact identity stream.
+class ConsolidationStage {
+  public:
+    explicit ConsolidationStage(ConsolidationTable& table)
+        : table_(table), identities_(paged::bigint_segment_group_rows() * kConsolidationCellBytes),
+          cells_(identities_.size() * table.columns.size()) {}
+
+    [[nodiscard]] Result<void> append(std::uint64_t id, const Row& row) {
+        if (written_ >= table_.rows || id != written_ + 1) {
+            return paged::page_error(ErrorCode::unsupported, "paged consolidation needs dense live RowIds");
+        }
+        if (row.values.size() != table_.columns.size()) {
+            return paged::page_error(ErrorCode::corruption, "paged consolidation row width differs");
+        }
+        const auto group_rows = paged::bigint_segment_group_rows();
+        const auto first = written_ / group_rows * group_rows;
+        const auto lane = written_ - first;
+        const auto group = table_.group_size(first);
+        encode_consolidation_word(identities_, lane, id);
+        for (std::size_t column = 0; column < row.values.size(); ++column) {
+            const auto* value = std::get_if<std::int64_t>(&row.values[column]);
+            if (!value) {
+                return paged::page_error(ErrorCode::corruption,
+                                         "paged consolidation row differs from BIGINT");
+            }
+            encode_consolidation_word(cells_, column * group + lane, std::bit_cast<std::uint64_t>(*value));
+        }
+        ++written_;
+        if (lane + 1 != group) {
+            return {};
+        }
+        const auto identities = std::span{identities_}.first(group * kConsolidationCellBytes);
+        const auto cells = std::span{cells_}.first(identities.size() * table_.columns.size());
+        if (auto saved = table_.scratch->write(first * kConsolidationCellBytes, identities); !saved) {
+            return saved;
+        }
+        if (auto saved = table_.scratch->write(table_.cell_offset(first), cells); !saved) {
+            return saved;
+        }
+        table_.checksums.push_back(
+            {storage::detail::storage_crc32c(identities), storage::detail::storage_crc32c(cells)});
+        return {};
+    }
+
+    [[nodiscard]] bool complete() const noexcept {
+        return written_ == table_.rows;
+    }
+
+  private:
+    ConsolidationTable& table_;
+    std::vector<std::byte> identities_;
+    std::vector<std::byte> cells_;
+    std::size_t written_{};
+};
+
+/// Resolve one checked group for the segment's tile callbacks and the directory's identity pass.
+class ConsolidationSource {
+  public:
+    explicit ConsolidationSource(const ConsolidationTable& table)
+        : table_(table), identities_(paged::bigint_segment_group_rows() * kConsolidationCellBytes),
+          cells_(identities_.size() * table.columns.size()) {}
+
+    [[nodiscard]] Result<std::uint64_t> row_id(std::size_t ordinal) {
+        const auto group = ordinal / paged::bigint_segment_group_rows();
+        const auto first = group * paged::bigint_segment_group_rows();
+        if (identity_group_ != group) {
+            const auto bytes =
+                std::span{identities_}.first(table_.group_size(first) * kConsolidationCellBytes);
+            if (auto loaded =
+                    load(first * kConsolidationCellBytes, bytes, table_.checksums.at(group).identities);
+                !loaded) {
+                return std::unexpected(std::move(loaded.error()));
+            }
+            identity_group_ = group;
+        }
+        return read_consolidation_word(identities_, ordinal - first);
+    }
+
+    [[nodiscard]] Result<void> read_cells(std::size_t ordinal, std::size_t column,
+                                          std::span<std::int64_t> values) {
+        const auto group = ordinal / paged::bigint_segment_group_rows();
+        const auto first = group * paged::bigint_segment_group_rows();
+        const auto count = table_.group_size(first);
+        if (cell_group_ != group) {
+            const auto bytes =
+                std::span{cells_}.first(count * table_.columns.size() * kConsolidationCellBytes);
+            if (auto loaded = load(table_.cell_offset(first), bytes, table_.checksums.at(group).cells);
+                !loaded) {
+                return loaded;
+            }
+            cell_group_ = group;
+        }
+        auto word = column * count + ordinal - first;
+        for (auto& value : values) {
+            value = std::bit_cast<std::int64_t>(read_consolidation_word(cells_, word++));
+        }
+        return {};
+    }
+
+  private:
+    [[nodiscard]] Result<void> load(std::size_t offset, std::span<std::byte> output,
+                                    std::uint32_t checksum) const {
+        if (auto loaded = table_.scratch->read(offset, output); !loaded) {
+            return loaded;
+        }
+        if (storage::detail::storage_crc32c(output) != checksum) {
+            return paged::page_error(ErrorCode::corruption, "paged consolidation scratch checksum differs");
+        }
+        return {};
+    }
+
+    const ConsolidationTable& table_;
+    std::vector<std::byte> identities_;
+    std::vector<std::byte> cells_;
+    std::optional<std::size_t> identity_group_;
+    std::optional<std::size_t> cell_group_;
+};
+
+[[nodiscard]] Result<paged::CatalogNameEntry> write_staged_consolidation(CatalogWriter& writer,
+                                                                         const ConsolidationTable& source) {
+    const auto pages = paged::bigint_segment_page_count(source.rows, source.columns.size());
+    if (!pages) {
+        return std::unexpected(pages.error());
+    }
+    if (auto extent = writer.next(static_cast<std::size_t>(*pages - 1)); !extent) {
+        return std::unexpected(extent.error());
+    }
+    ConsolidationSource input(source);
+    auto descriptor = source.base;
+    const paged::ColumnSegmentBinding binding{descriptor.table_id, descriptor.schema_version,
+                                              writer.generation};
+    const auto manifest = paged::write_bigint_segment(
+        writer.identity, binding, source.rows, source.columns,
+        [&](std::uint64_t ordinal) -> Result<paged::SegmentRowWitness> {
+            return input.row_id(static_cast<std::size_t>(ordinal)).transform([&](std::uint64_t id) {
+                return paged::SegmentRowWitness{id, binding.segment};
+            });
+        },
+        [&](std::uint64_t ordinal, std::uint32_t column, std::span<std::int64_t> cells,
+            std::span<std::uint64_t>) {
+            return input.read_cells(static_cast<std::size_t>(ordinal), column, cells);
+        },
+        [&](const paged::SegmentPageEncoder& encoder) { return writer.append(encoder); });
+    if (!manifest) {
+        return std::unexpected(manifest.error());
+    }
+    RowDirectoryBuilder directory(writer, descriptor.table_id);
+    for (std::size_t ordinal = 0; ordinal < source.rows; ++ordinal) {
+        const auto id = input.row_id(ordinal);
+        if (!id) {
+            return std::unexpected(id.error());
+        }
+        if (auto written =
+                directory.append({*id, binding.segment, paged::SegmentRowLocation{binding.segment, ordinal}});
+            !written) {
+            return std::unexpected(std::move(written.error()));
+        }
+    }
+    const auto root = directory.finish();
+    if (!root) {
+        return std::unexpected(root.error());
+    }
+    descriptor.revision = writer.generation;
+    descriptor.row_directory = *root;
+    descriptor.segment_manifest = *manifest;
+    descriptor.consolidated_rows = source.rows;
+    return write_descriptor(writer, source.name, descriptor);
+}
+
+} // namespace
+
+struct PagedConsolidationPlan::Impl {
+    const paged::File* file;
+    std::shared_ptr<const paged::RootEpoch> epoch;
+    std::vector<ConsolidationTable> tables;
+};
+
+PagedConsolidationPlan::PagedConsolidationPlan(std::unique_ptr<Impl> impl) noexcept
+    : impl_(std::move(impl)) {}
+
+PagedConsolidationPlan::PagedConsolidationPlan(PagedConsolidationPlan&&) noexcept = default;
+PagedConsolidationPlan& PagedConsolidationPlan::operator=(PagedConsolidationPlan&&) noexcept = default;
+PagedConsolidationPlan::~PagedConsolidationPlan() = default;
+
+Result<std::optional<PagedConsolidationPlan>>
+prepare_paged_consolidation(const paged::File& file, std::shared_ptr<const paged::RootEpoch> epoch) try {
+    const auto base = file.anchor();
+    if (!base) {
+        return std::unexpected(base.error());
+    }
+    if (!epoch || epoch->anchor() != *base) {
+        return paged::page_error(ErrorCode::conflict, "paged consolidation snapshot differs");
+    }
+    const auto metadata = read_paged_catalog_metadata(file, {.schema_bytes = kCatalogSchemaBytes});
+    if (!metadata) {
+        return std::unexpected(metadata.error());
+    }
+    auto plan = std::make_unique<PagedConsolidationPlan::Impl>(&file, std::move(epoch));
+    std::size_t scratch_bytes = 0;
+    for (const auto& reference : metadata->tables) {
+        const auto& table = reference.table;
+        if (table.requested_layout == StorageMode::row ||
+            table.row_id_high_water <= table.consolidated_rows) {
+            continue;
+        }
+        if (table.row_id_high_water < kMinPagedConsolidationRows || table.row_id_high_water > kMaxRows) {
+            return std::nullopt;
+        }
+        auto cursor = PagedTableCursor::open(plan->epoch, reference.name, file);
+        if (!cursor) {
+            return std::unexpected(cursor.error());
+        }
+        const auto& columns = cursor->schema().columns;
+        const auto rows = static_cast<std::size_t>(table.row_id_high_water);
+        if (columns.size() > kMaxPagedConsolidationColumns ||
+            !std::ranges::all_of(columns, ColumnSegment::stores_dense_bigints) ||
+            bigint_prefix_rows(rows, columns) == 0) {
+            return std::nullopt;
+        }
+        const auto bytes = rows * (columns.size() + 1) * kConsolidationCellBytes;
+        if (bytes > kPagedConsolidationScratchBytes - scratch_bytes) {
+            return std::nullopt;
+        }
+        scratch_bytes += bytes;
+        plan->tables.push_back({reference.name, table, columns, rows, {}, {}});
+    }
+    if (plan->tables.empty()) {
+        return std::nullopt;
+    }
+
+    std::optional<ConsolidationStage> stage;
+    const PagedCatalogVisitor visitor{
+        .table = [&](const paged::TableDescriptor& table, const paged::SchemaDefinition&) -> Result<void> {
+            const auto staged = std::ranges::find_if(
+                plan->tables, [&](const auto& entry) { return entry.base.table_id == table.table_id; });
+            if (staged != plan->tables.end()) {
+                auto scratch = vfs::detail::open_private_scratch_file();
+                if (!scratch) {
+                    return std::unexpected(std::move(scratch.error()));
+                }
+                staged->scratch = std::move(*scratch);
+                stage.emplace(*staged);
+            }
+            return {};
+        },
+        .row = [&](const paged::TableDescriptor&, std::uint64_t id, std::uint64_t,
+                   const Row& row) { return stage ? stage->append(id, row) : Result<void>{}; },
+        .finish_table = [&](const paged::TableDescriptor&, const PagedCatalogTableSummary&) -> Result<void> {
+            if (stage && !stage->complete()) {
+                return paged::page_error(ErrorCode::unsupported,
+                                         "paged consolidation needs dense live RowIds");
+            }
+            stage.reset();
+            return {};
+        }};
+    const auto scanned = read_paged_catalog(
+        file, {.schema_bytes = kCatalogSchemaBytes, .row_bytes = kMaxCatalogBytes}, visitor);
+    if (!scanned) {
+        if (scanned.error().code == ErrorCode::unsupported) {
+            return std::nullopt;
+        }
+        return std::unexpected(scanned.error());
+    }
+    return PagedConsolidationPlan(std::move(plan));
+} catch (const std::bad_alloc&) {
+
+    return paged::page_error(ErrorCode::limit, "cannot stage paged consolidation");
+}
+
+Result<PagedCatalogCommitPlan> plan_paged_consolidation_commit(const paged::File& file,
+                                                               const PagedConsolidationPlan& prepared) try {
+    if (!prepared.impl_ || prepared.impl_->file != &file) {
+        return paged::page_error(ErrorCode::invalid_argument, "paged consolidation plan owner differs");
+    }
+    const auto base = file.anchor();
+    if (!base) {
+        return std::unexpected(base.error());
+    }
+    const auto roots = file.root_set();
+    if (!roots) {
+        return std::unexpected(roots.error());
+    }
+    const auto metadata = read_paged_catalog_metadata(file, {.schema_bytes = kCatalogSchemaBytes});
+    if (!metadata) {
+        return std::unexpected(metadata.error());
+    }
+    for (const auto& selected : prepared.impl_->tables) {
+        const auto current =
+            std::ranges::find(metadata->tables, selected.name, &PagedCatalogTableReference::name);
+        if (current == metadata->tables.end() || current->table != selected.base) {
+            return paged::page_error(ErrorCode::conflict, "observed table changed; transaction rolled back");
+        }
+    }
+    constexpr auto overhead = paged::kWalHeaderBytes + paged::kWalFooterBytes;
+    const auto limits = file.limits();
+    if (base->generation == std::numeric_limits<std::uint64_t>::max() || limits.wal_bytes < overhead) {
+        return plan_limit();
+    }
+    CatalogWriter writer(*base, *roots, file.reusable_root_destination(), limits.main_bytes,
+                         (limits.wal_bytes - overhead) / paged::kWalFrameBytes);
+    std::vector<paged::CatalogNameEntry> names;
+    names.reserve(metadata->tables.size());
+    for (const auto& current : metadata->tables) {
+        const auto selected =
+            std::ranges::find(prepared.impl_->tables, current.name, &ConsolidationTable::name);
+        if (selected == prepared.impl_->tables.end()) {
+            names.push_back(retain_name(current));
+            continue;
+        }
+        const auto revised = write_staged_consolidation(writer, *selected);
+        if (!revised) {
+            return std::unexpected(revised.error());
+        }
+        names.push_back(*revised);
+    }
+    const auto target = finish_catalog(writer, names, metadata->table_id_high_water, *roots);
+    if (!target) {
+        return std::unexpected(target.error());
+    }
+    return PagedCatalogCommitPlan(file, *base, *target, std::move(writer).release_images());
+} catch (const std::bad_alloc&) {
+
+    return paged::page_error(ErrorCode::limit, "cannot prepare paged consolidation publication");
+}
+
 /// Build one append-only catalog generation under the file's admitted limits.
 [[nodiscard]] Result<PagedCatalogCommitPlan> plan_catalog_additions(const paged::File& file,
                                                                     const CatalogState& additions) try {
@@ -1392,6 +1761,44 @@ plan_catalog_publication(const paged::File& file, const CatalogState& candidate,
     return paged::page_error(ErrorCode::limit, "cannot allocate paged SQL catalog publication");
 }
 
+namespace {
+
+/// Prove a row-backed target's tuple uniqueness without owning its key set.
+[[nodiscard]] Result<bool> verify_ordered_delete_keys(PagedTableCursor& cursor) {
+    const auto columns = std::span{cursor.schema().primary_key_columns};
+    std::optional<Row> previous;
+    for (;;) {
+        auto current = cursor.next();
+        if (!current) {
+            return std::unexpected(std::move(current.error()));
+        }
+        if (!*current) {
+            break;
+        }
+        if (previous &&
+            !(compare_composite_primary_keys(
+                  columns,
+                  [&](std::size_t column, Value&) -> const Value& { return previous->values[column]; },
+                  [&](std::size_t column, Value&) -> const Value& { return (**current).values[column]; }) <
+              0)) {
+            return false;
+        }
+        previous = std::move(**current);
+    }
+    if (auto restarted = cursor.rewind(); !restarted) {
+        return std::unexpected(std::move(restarted.error()));
+    }
+    return true;
+}
+
+[[nodiscard]] Result<paged::PageRef>
+write_deleted_directory(CatalogWriter& writer, const paged::File& file,
+                        const std::shared_ptr<const paged::RootEpoch>& epoch,
+                        const paged::TableDescriptor& descriptor, std::span<const Column> schema,
+                        const PagedDeleteSelection& selection, std::uint64_t request_limit);
+
+} // namespace
+
 Result<std::optional<PagedCatalogCommitPlan>>
 plan_catalog_paged_delete(const paged::File& file, std::shared_ptr<const paged::RootEpoch> epoch,
                           const sql::Delete& statement, std::span<const Value> parameters,
@@ -1417,8 +1824,7 @@ plan_catalog_paged_delete(const paged::File& file, std::shared_ptr<const paged::
         return std::unexpected(std::move(cursor.error()));
     }
     const auto& schema = cursor->schema();
-    if (statement.where &&
-        (!schema.primary_key_columns.empty() || std::ranges::any_of(schema.columns, &Column::primary_key))) {
+    if (statement.where && std::ranges::any_of(schema.columns, &Column::primary_key)) {
         return std::nullopt;
     }
     auto metadata = read_paged_catalog_metadata(file, {.schema_bytes = kCatalogSchemaBytes});
@@ -1431,9 +1837,18 @@ plan_catalog_paged_delete(const paged::File& file, std::shared_ptr<const paged::
         return paged::page_error(ErrorCode::corruption, "paged DELETE table differs from its bound catalog");
     }
     auto descriptor = table->table;
-    if (statement.where && !descriptor.segment_manifest.is_null()) {
-        // Segment ordinals are dense in the consolidated live prefix.
-        return std::nullopt;
+    const bool segmented = !descriptor.segment_manifest.is_null();
+    if (statement.where && !schema.primary_key_columns.empty()) {
+        if (segmented) {
+            return std::nullopt;
+        }
+        auto ordered = verify_ordered_delete_keys(*cursor);
+        if (!ordered) {
+            return std::unexpected(std::move(ordered.error()));
+        }
+        if (!*ordered) {
+            return std::nullopt;
+        }
     }
 
     auto selection = prepare_paged_delete(*cursor, statement, parameters);
@@ -1449,51 +1864,19 @@ plan_catalog_paged_delete(const paged::File& file, std::shared_ptr<const paged::
     CatalogWriter writer(*base, roots, file.reusable_root_destination(), limits.main_bytes,
                          (limits.wal_bytes - framing_bytes) / paged::kWalFrameBytes);
     const auto retained = selection->visited - selection->affected;
-    const auto directory_frames = selection->affected == 0
-                                      ? std::size_t{0}
-                                      : fixed_tree_pages(retained, paged::kMaxRowDirectoryLeafEntries,
-                                                         paged::kMaxRowDirectoryBranchEntries);
+    const bool rewrite = selection->affected != 0 || segmented;
+    const auto directory_frames = rewrite ? fixed_tree_pages(retained, paged::kMaxRowDirectoryLeafEntries,
+                                                             paged::kMaxRowDirectoryBranchEntries)
+                                          : std::size_t{0};
     // At least the descriptor, name leaf, identity and root images follow the directory.
     if (auto admitted = writer.admit_minimum(directory_frames + 4); !admitted) {
         return std::unexpected(std::move(admitted.error()));
     }
-    if (selection->affected != 0) {
+    if (rewrite) {
         descriptor.row_directory = {};
         if (retained != 0) {
-            const auto read = [&file, &epoch](paged::PageRef ref, paged::PageKind kind,
-                                              std::span<std::byte> bytes) {
-                return file.read_snapshot_page(*epoch, ref, kind, bytes);
-            };
-            auto rows = paged::RowDirectoryCursor::open(
-                epoch, table->table, read,
-                {.max_page_reads = request_limit, .max_row_visits = request_limit});
-            if (!rows) {
-                return std::unexpected(std::move(rows.error()));
-            }
-            RowDirectoryBuilder directory(writer, table->table_id);
-            std::size_t ordinal = 0;
-            for (;;) {
-                auto entry = rows->next();
-                if (!entry) {
-                    return std::unexpected(std::move(entry.error()));
-                }
-                if (!*entry) {
-                    break;
-                }
-                if (ordinal >= selection->visited ||
-                    !std::holds_alternative<paged::RowRecordLocation>((**entry).location)) {
-                    return paged::page_error(ErrorCode::corruption, "paged DELETE locator differs");
-                }
-                if (!(*selection->removed)[ordinal++]) {
-                    if (auto added = directory.append(**entry); !added) {
-                        return std::unexpected(std::move(added.error()));
-                    }
-                }
-            }
-            if (ordinal != selection->visited) {
-                return paged::page_error(ErrorCode::corruption, "paged DELETE locator count differs");
-            }
-            auto rebuilt = directory.finish();
+            auto rebuilt = write_deleted_directory(writer, file, epoch, table->table, schema.columns,
+                                                   *selection, request_limit);
             if (!rebuilt) {
                 return std::unexpected(std::move(rebuilt.error()));
             }
@@ -1502,9 +1885,9 @@ plan_catalog_paged_delete(const paged::File& file, std::shared_ptr<const paged::
     }
     descriptor.revision = writer.generation;
     descriptor.consolidated_rows = 0;
+    descriptor.segment_manifest = {};
     if (!statement.where) {
         descriptor.primary_index = {};
-        descriptor.segment_manifest = {};
     }
     auto target = finish_table_mutation(writer, *metadata, *table, descriptor, roots);
     if (!target) {
@@ -1520,24 +1903,34 @@ plan_catalog_paged_delete(const paged::File& file, std::shared_ptr<const paged::
 namespace {
 
 /// Interleave unchanged coordinates with newly emitted record slots in one directory leaf window.
-class UpdatedRowDirectory {
+class RewrittenRowDirectory {
   public:
-    UpdatedRowDirectory(CatalogWriter& writer, paged::SchemaOwner owner)
+    RewrittenRowDirectory(CatalogWriter& writer, paged::SchemaOwner owner)
         : directory_(writer, owner.table_id),
           packed_(writer, owner, [this](auto page, auto records) { return bind_locations(page, records); }) {}
 
-    [[nodiscard]] Result<void> append(const paged::RowDirectoryEntry& entry,
-                                      std::span<const std::int64_t> replacement = {}) {
+    [[nodiscard]] Result<void> append(const paged::RowDirectoryEntry& entry) {
         assert(size_ < pending_.size());
-        auto& pending = pending_[size_++];
-        pending = entry;
-        if (!replacement.empty()) {
-            pending.location = paged::RowTombstone{};
-            if (auto added = packed_.add_bigints(entry.row_id, replacement); !added) {
-                return added;
-            }
+        pending_[size_++] = entry;
+        return flush_ready();
+    }
+
+    [[nodiscard]] Result<void> append_bigints(const paged::RowDirectoryEntry& entry,
+                                              std::span<const std::int64_t> replacement) {
+        defer_location(entry);
+        if (auto added = packed_.add_bigints(entry.row_id, replacement); !added) {
+            return added;
         }
-        return size_ == pending_.size() ? flush() : Result<void>{};
+        return flush_ready();
+    }
+
+    [[nodiscard]] Result<void> append_encoded(const paged::RowDirectoryEntry& entry,
+                                              std::vector<std::byte> replacement) {
+        defer_location(entry);
+        if (auto added = packed_.add(entry.row_id, std::move(replacement)); !added) {
+            return added;
+        }
+        return flush_ready();
     }
 
     [[nodiscard]] Result<paged::PageRef> finish() {
@@ -1548,6 +1941,16 @@ class UpdatedRowDirectory {
     }
 
   private:
+    void defer_location(paged::RowDirectoryEntry entry) noexcept {
+        assert(size_ < pending_.size());
+        entry.location = paged::RowTombstone{};
+        pending_[size_++] = entry;
+    }
+
+    [[nodiscard]] Result<void> flush_ready() {
+        return size_ == pending_.size() ? flush() : Result<void>{};
+    }
+
     [[nodiscard]] Result<void> bind_locations(paged::PageRef page,
                                               std::span<const paged::RowRecordImage> records) {
         std::uint16_t slot = 1;
@@ -1557,7 +1960,7 @@ class UpdatedRowDirectory {
             }
             if (witness_ == size_ || pending_[witness_].row_id != record.row_id ||
                 !std::holds_alternative<paged::RowTombstone>(pending_[witness_].location)) {
-                return paged::page_error(ErrorCode::corruption, "paged UPDATE replacement locator differs");
+                return paged::page_error(ErrorCode::corruption, "paged replacement locator differs");
             }
             auto& entry = pending_[witness_++];
             entry.version = record.version;
@@ -1572,7 +1975,7 @@ class UpdatedRowDirectory {
         }
         for (const auto& entry : std::span{pending_}.first(size_)) {
             if (!std::holds_alternative<paged::RowRecordLocation>(entry.location)) {
-                return paged::page_error(ErrorCode::corruption, "paged UPDATE replacement locator missing");
+                return paged::page_error(ErrorCode::corruption, "paged replacement locator missing");
             }
             if (auto added = directory_.append(entry); !added) {
                 return added;
@@ -1589,6 +1992,101 @@ class UpdatedRowDirectory {
     std::size_t size_ = 0;
     std::size_t witness_ = 0;
 };
+
+/// Keep row-backed survivors unchanged and demote surviving segment locators in order.
+Result<paged::PageRef> write_deleted_directory(CatalogWriter& writer, const paged::File& file,
+                                               const std::shared_ptr<const paged::RootEpoch>& epoch,
+                                               const paged::TableDescriptor& descriptor,
+                                               std::span<const Column> schema,
+                                               const PagedDeleteSelection& selection,
+                                               std::uint64_t request_limit) {
+    auto reads = request_limit;
+    const paged::SegmentPageReader read = [&](paged::PageRef ref, paged::PageKind kind,
+                                              std::span<std::byte> bytes) -> Result<void> {
+        if (reads == 0) {
+            return paged::page_error(ErrorCode::limit, "paged DELETE replay page read limit exceeded");
+        }
+        --reads;
+        return file.read_snapshot_page(*epoch, ref, kind, bytes);
+    };
+    auto rows = paged::RowDirectoryCursor::open(
+        epoch, descriptor, read, {.max_page_reads = request_limit, .max_row_visits = request_limit});
+    if (!rows) {
+        return std::unexpected(std::move(rows.error()));
+    }
+    const auto replay = [&]<typename Append>(auto& output, const Append& append) -> Result<paged::PageRef>
+        requires std::invocable<const Append&, const paged::RowDirectoryEntry&>
+    {
+        std::size_t ordinal = 0;
+        for (;;) {
+            auto entry = rows->next();
+            if (!entry) {
+                return std::unexpected(std::move(entry.error()));
+            }
+            if (!*entry) {
+                break;
+            }
+            if (ordinal >= selection.visited) {
+                return paged::page_error(ErrorCode::corruption, "paged DELETE locator exceeds selection");
+            }
+            if (!selection.removed || !(*selection.removed)[ordinal]) {
+                if (auto added = append(**entry); !added) {
+                    return std::unexpected(std::move(added.error()));
+                }
+            }
+            ++ordinal;
+        }
+        if (ordinal != selection.visited) {
+            return paged::page_error(ErrorCode::corruption, "paged DELETE locator count differs");
+        }
+        return output.finish();
+    };
+    if (descriptor.segment_manifest.is_null()) {
+        RowDirectoryBuilder output(writer, descriptor.table_id);
+        return replay(output, [&](const paged::RowDirectoryEntry& entry) -> Result<void> {
+            if (!std::holds_alternative<paged::RowRecordLocation>(entry.location)) {
+                return paged::page_error(ErrorCode::corruption, "paged DELETE row locator differs");
+            }
+            return output.append(entry);
+        });
+    }
+
+    auto segment = paged::BigintSegmentReader::open(epoch->anchor(), descriptor, schema, read);
+    if (!segment) {
+        return std::unexpected(std::move(segment.error()));
+    }
+    const paged::SchemaOwner owner{descriptor.table_id, descriptor.schema_version};
+    RewrittenRowDirectory output(writer, owner);
+    const bool inline_bigints = schema.size() <= paged::kMaxInlineBigintRowColumns &&
+                                std::ranges::all_of(schema, ColumnSegment::stores_dense_bigints);
+    std::array<std::int64_t, paged::kMaxInlineBigintRowColumns> values;
+    std::vector<paged::RowValueOverflow> refs;
+    return replay(output, [&](const paged::RowDirectoryEntry& entry) -> Result<void> {
+        if (std::holds_alternative<paged::RowRecordLocation>(entry.location)) {
+            return output.append(entry);
+        }
+        auto row = segment->row(entry);
+        if (!row) {
+            return std::unexpected(std::move(row.error()));
+        }
+        if (inline_bigints) {
+            const auto integers = std::span{values}.first(schema.size());
+            for (std::size_t column = 0; column < integers.size(); ++column) {
+                const auto* value = std::get_if<std::int64_t>(&row->values[column]);
+                if (!value) {
+                    return paged::page_error(ErrorCode::corruption, "paged DELETE segment cell differs");
+                }
+                integers[column] = *value;
+            }
+            return output.append_bigints(entry, integers);
+        }
+        auto record = write_row_values(writer, owner, entry.row_id, row->values, schema, refs);
+        if (!record) {
+            return std::unexpected(std::move(record.error()));
+        }
+        return output.append_encoded(entry, std::move(*record));
+    });
+}
 
 /// Replay the selected row ordinals with original stable ids and checked key witnesses.
 [[nodiscard]] Result<paged::PageRef> write_updated_directory(
@@ -1613,8 +2111,8 @@ class UpdatedRowDirectory {
         --key_reads;
         return read(ref, kind, bytes);
     };
-    assert(selection.staged && selection.matched);
-    UpdatedRowDirectory output(writer, {descriptor.table_id, descriptor.schema_version});
+    assert(selection.staged && selection.rewrite);
+    RewrittenRowDirectory output(writer, {descriptor.table_id, descriptor.schema_version});
     std::array<std::int64_t, paged::kMaxInlineBigintRowColumns> values;
     const auto replacement = std::span{values}.first(width);
     std::size_t ordinal = 0;
@@ -1627,12 +2125,15 @@ class UpdatedRowDirectory {
         if (!*entry) {
             break;
         }
-        if (ordinal >= selection.visited ||
-            !std::holds_alternative<paged::RowRecordLocation>((**entry).location)) {
+        if (ordinal >= selection.visited) {
             return paged::page_error(ErrorCode::corruption, "paged UPDATE original locator differs");
         }
         const auto append = [&]() -> Result<void> {
-            if (!(*selection.matched)[ordinal]) {
+            if (!(*selection.rewrite)[ordinal]) {
+                if (!std::holds_alternative<paged::RowRecordLocation>((**entry).location)) {
+                    return paged::page_error(ErrorCode::corruption,
+                                             "paged UPDATE missing demoted segment row");
+                }
                 return output.append(**entry);
             }
             const auto offset = core::checked_multiply(replacement_ordinal++, selection.stride);
@@ -1666,14 +2167,14 @@ class UpdatedRowDirectory {
                     return paged::page_error(ErrorCode::corruption, "paged UPDATE primary mapping differs");
                 }
             }
-            return output.append(**entry, replacement);
+            return output.append_bigints(**entry, replacement);
         };
         if (auto added = append(); !added) {
             return std::unexpected(std::move(added.error()));
         }
         ++ordinal;
     }
-    if (ordinal != selection.visited || replacement_ordinal != selection.affected) {
+    if (ordinal != selection.visited || replacement_ordinal != selection.rewritten) {
         return paged::page_error(ErrorCode::corruption, "paged UPDATE locator or replacement count differs");
     }
     return output.finish();
@@ -1724,9 +2225,6 @@ plan_catalog_paged_update(const paged::File& file, std::shared_ptr<const paged::
         return paged::page_error(ErrorCode::corruption, "paged UPDATE table differs from its bound catalog");
     }
     auto descriptor = table->table;
-    if (!descriptor.segment_manifest.is_null()) {
-        return std::nullopt;
-    }
     auto prepared = prepare_paged_update(*cursor, statement, parameters, key_column);
     if (!prepared) {
         return std::unexpected(std::move(prepared.error()));
@@ -1744,17 +2242,17 @@ plan_catalog_paged_update(const paged::File& file, std::shared_ptr<const paged::
     CatalogWriter writer(*base, roots, file.reusable_root_destination(), limits.main_bytes,
                          (limits.wal_bytes - framing_bytes) / paged::kWalFrameBytes);
     auto minimum = std::size_t{4};
-    if (selection.affected != 0) {
+    if (selection.rewritten != 0) {
         const auto row_bytes = paged::kRowPageSlotBytes + paged::inline_bigint_row_extent(width);
         const auto slots = (paged::kPagePayloadBytes - paged::kRowPageHeaderBytes) / row_bytes;
-        minimum += 1 + (selection.affected - 1) / slots +
+        minimum += 1 + (selection.rewritten - 1) / slots +
                    fixed_tree_pages(selection.visited, paged::kMaxRowDirectoryLeafEntries,
                                     paged::kMaxRowDirectoryBranchEntries);
     }
     if (auto admitted = writer.admit_minimum(minimum); !admitted) {
         return std::unexpected(std::move(admitted.error()));
     }
-    if (selection.affected != 0) {
+    if (selection.rewritten != 0) {
         auto directory = write_updated_directory(writer, file, epoch, descriptor, selection, width,
                                                  key_column, request_limit);
         if (!directory) {
@@ -1764,6 +2262,7 @@ plan_catalog_paged_update(const paged::File& file, std::shared_ptr<const paged::
     }
     descriptor.revision = writer.generation;
     descriptor.consolidated_rows = 0;
+    descriptor.segment_manifest = {};
     auto target = finish_table_mutation(writer, *metadata, *table, descriptor, roots);
     if (!target) {
         return std::unexpected(std::move(target.error()));

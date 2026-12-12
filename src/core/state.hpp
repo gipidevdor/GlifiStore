@@ -269,6 +269,7 @@ struct DatabaseState {
     bool enable_parallel_select_scans = false;
     bool enable_parallel_consolidation_ranges = false;
     bool enable_parallel_writes = false;
+    bool enable_paged_consolidation = false;
     ParallelThresholds parallel_thresholds{};
     std::mutex executor_mutex;
     std::unique_ptr<concurrency::ParallelExecutor> executor;

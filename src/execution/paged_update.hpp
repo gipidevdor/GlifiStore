@@ -8,11 +8,12 @@
 
 namespace glifistore::detail {
 
-/// A selection and complete fixed-width replacements in selected row order.
+/// A selection and complete fixed-width replacements in directory order.
 struct PagedUpdateSelection {
     std::size_t visited = 0;
     std::size_t affected = 0;
-    std::unique_ptr<std::bitset<kMaxRows>> matched;
+    std::size_t rewritten = 0;
+    std::unique_ptr<std::bitset<kMaxRows>> rewrite;
     std::optional<PagedRowSpool> staged;
     std::size_t stride = 0;
 };

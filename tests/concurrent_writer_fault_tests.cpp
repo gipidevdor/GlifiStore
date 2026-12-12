@@ -708,6 +708,102 @@ void run_consolidation_interleaving(const glifistore::test::ScratchDirectory& sc
     std::cout << current_case << " passed\n";
 }
 
+/// Exercises the paged path across native groups, both conflict outcomes and two durability boundaries.
+void run_paged_consolidation_interleaving(const glifistore::test::ScratchDirectory& scratch) {
+    using namespace glifistore;
+    current_case = "paged consolidation interleaving";
+    const Directory fixture(scratch.path() / "paged-consolidation");
+    const auto path = fixture.path / "database.gsdb";
+    constexpr std::int64_t rows = 2'001;
+    const DatabaseOptions options{.enable_paged_consolidation = true};
+
+    struct Cut {
+        const std::filesystem::path& main;
+        bool private_scratch;
+        bool fired = false;
+
+        static fault::Decision observe(void* context, const fault::Event& event) noexcept {
+            auto& cut = *static_cast<Cut*>(context);
+            if (!cut.fired && event.operation == fault::Operation::write &&
+                event.boundary == fault::Boundary::before &&
+                (cut.private_scratch ? event.path.native().ends_with("/payload") : event.path == cut.main)) {
+                cut.fired = true;
+                return {fault::Effect::fail_io};
+            }
+            return {};
+        }
+    };
+
+    const auto count = [](auto& owner, std::string_view table) {
+        return take(owner.query("SELECT COUNT(*) FROM " + std::string(table))).rows.at(0).values.at(0);
+    };
+    {
+        const auto db = take(Database::open(path, options));
+        auto seed = take(db.begin_transaction());
+        take(seed.execute("CREATE TABLE a_column (id BIGINT PRIMARY KEY NOT NULL, v BIGINT NOT NULL) "
+                          "STORAGE COLUMN"));
+        take(seed.execute("CREATE TABLE b_hybrid (id BIGINT NOT NULL, v BIGINT NOT NULL) STORAGE HYBRID"));
+        take(seed.execute("CREATE TABLE z_points (n BIGINT) STORAGE ROW"));
+        for (std::int64_t id = 1; id <= rows; ++id) {
+            take(seed.execute("INSERT INTO a_column VALUES (?, ?)", id, -id));
+            take(seed.execute("INSERT INTO b_hybrid VALUES (?, ?)", id, id));
+        }
+        success(seed.commit());
+    }
+    // Reopen the installed main so its native fault observer names the final path.
+    {
+        const auto db = take(Database::open(path, options));
+        const auto initial_bytes = std::filesystem::file_size(path);
+        {
+            Cut cut{path, true};
+            fault::Observer observer{&cut, Cut::observe};
+            const fault::ObserverScope scope(observer);
+            const auto outcome = db.consolidate();
+            require(cut.fired && !outcome && outcome.error().code == ErrorCode::io,
+                    "the opt-in route reports a failed private transfer before publication");
+        }
+        require(std::filesystem::file_size(path) == initial_bytes && count(db, "a_column") == Value{rows},
+                "rejected paged preparation does not change the durable table");
+
+        auto pinned = take(db.begin_transaction());
+        success(consolidate_after_insert(db, "INSERT INTO z_points VALUES (1)"));
+        require(count(db, "a_column") == Value{rows} && count(db, "b_hybrid") == Value{rows} &&
+                    count(db, "z_points") == Value{std::int64_t{1}} &&
+                    count(pinned, "z_points") == Value{std::int64_t{0}},
+                "one paged publication preserves the disjoint write and the older snapshot");
+        pinned.rollback();
+        const auto consolidated_extent = std::filesystem::file_size(path);
+        success(db.consolidate());
+        require(std::filesystem::file_size(path) == consolidated_extent,
+                "a fully placed catalog has a no-op consolidation");
+        take(db.execute("INSERT INTO a_column VALUES (2002, -2002)"));
+        const auto conflict = consolidate_after_insert(db, "INSERT INTO a_column VALUES (2003, -2003)");
+        require(!conflict && conflict.error().code == ErrorCode::conflict &&
+                    count(db, "a_column") == Value{rows + 2},
+                "a same-table interleaving rejects only the stale consolidation");
+        {
+            Cut cut{path, false};
+            fault::Observer observer{&cut, Cut::observe};
+            const fault::ObserverScope scope(observer);
+            const auto outcome = db.consolidate();
+            require(cut.fired, "the native post-WAL write cut reaches the reopened main descriptor");
+            require(!outcome && outcome.error().code == ErrorCode::indeterminate,
+                    "a failed home write leaves the complete consolidation WAL for recovery");
+        }
+    }
+    {
+        const auto file = take(storage::paged::File::open(path));
+        const auto metadata = take(detail::read_paged_catalog_metadata(*file));
+        require(metadata.tables.at(0).table.consolidated_rows == rows + 2 &&
+                    metadata.tables.at(1).table.consolidated_rows == rows,
+                "redo installs both checked physical placements and the intervening rows");
+    }
+    const auto db = take(Database::open(path, options));
+    require(count(db, "a_column") == Value{rows + 2} && count(db, "b_hybrid") == Value{rows} &&
+                count(db, "z_points") == Value{std::int64_t{1}},
+            "reopen keeps all acknowledged values across the paged route");
+}
+
 } // namespace
 
 /// Runs writer fault cuts or the explicit consolidation publication schedules.
@@ -717,6 +813,7 @@ int main(int argc, char** argv) {
         if (argc == 2 && std::string_view(argv[1]) == "--consolidation-interleaving") {
             run_consolidation_interleaving(scratch, false);
             run_consolidation_interleaving(scratch, true);
+            run_paged_consolidation_interleaving(scratch);
             return 0;
         }
         require(argc == 1, "expected no arguments or --consolidation-interleaving");

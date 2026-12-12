@@ -161,6 +161,7 @@ source line, allocation failure or memory-model interleaving has been verified.
 | Durable SELECT result pages, ordering and DISTINCT | [Paged statement results](models/v3-paged-statement-results.md) |
 | Explicit V3 content page reclamation | [Page reclamation](models/v3-page-reclamation.md) |
 | Durable paged row deletion and fixed-width updates | [Paged DELETE](models/v3-paged-delete.md), [paged UPDATE](models/v3-paged-update.md) |
+| Durable paged column placement | [Paged consolidation](models/v3-paged-consolidation.md) |
 | Ordered primary-key lookup and windows | [Point reads](models/ordered-bigint-point-select.md), [range windows](models/ordered-bigint-range-select.md); `src/execution/executor.cpp`, `src/platform/ordered_sort_work.cpp` |
 | Ordered BIGINT key validation | [Catalog keys](models/catalog-ordered-bigint-keys.md); `src/catalog/catalog_validation.cpp` |
 | Native typed catalog records and SQL recovery | [V3 catalog recovery](models/v3-sql-catalog-recovery.md); `src/catalog/paged_catalog_reader.cpp`, `src/storage/paged/row_values.cpp` |

@@ -27,6 +27,7 @@ namespace glifistore::detail {
 
 struct CatalogState;
 struct Table;
+class PagedConsolidationPlan;
 
 inline constexpr std::size_t kMaxPagedPrimaryPointColumns = 32;
 
@@ -65,6 +66,8 @@ class PagedCatalogCommitPlan {
                                                                    const CatalogState&,
                                                                    const std::set<std::string, std::less<>>&,
                                                                    PagedCatalogChange);
+    friend Result<PagedCatalogCommitPlan> plan_paged_consolidation_commit(const storage::paged::File&,
+                                                                          const PagedConsolidationPlan&);
     friend Result<std::optional<PagedCatalogCommitPlan>>
     plan_catalog_paged_delete(const storage::paged::File&, std::shared_ptr<const storage::paged::RootEpoch>,
                               const sql::Delete&, std::span<const Value>, std::uint64_t&);
@@ -86,6 +89,37 @@ class PagedCatalogCommitPlan {
     storage::paged::Anchor target_;
     PagedCatalogImages images_;
 };
+
+/// A checked row-ordered typed source without assigned durable page addresses.
+class PagedConsolidationPlan {
+  public:
+    PagedConsolidationPlan(PagedConsolidationPlan&&) noexcept;
+    PagedConsolidationPlan& operator=(PagedConsolidationPlan&&) noexcept;
+    PagedConsolidationPlan(const PagedConsolidationPlan&) = delete;
+    PagedConsolidationPlan& operator=(const PagedConsolidationPlan&) = delete;
+    ~PagedConsolidationPlan();
+
+  private:
+    struct Impl;
+    explicit PagedConsolidationPlan(std::unique_ptr<Impl> impl) noexcept;
+
+    friend Result<std::optional<PagedConsolidationPlan>>
+    prepare_paged_consolidation(const storage::paged::File&,
+                                std::shared_ptr<const storage::paged::RootEpoch>);
+    friend Result<PagedCatalogCommitPlan> plan_paged_consolidation_commit(const storage::paged::File&,
+                                                                          const PagedConsolidationPlan&);
+    std::unique_ptr<Impl> impl_;
+};
+
+/// Prepare the full supported consolidation request under the serialized file owner.
+/// A disengaged result delegates the request to ordinary consolidation.
+[[nodiscard]] Result<std::optional<PagedConsolidationPlan>>
+prepare_paged_consolidation(const storage::paged::File& file,
+                            std::shared_ptr<const storage::paged::RootEpoch> epoch);
+
+/// Recheck selected table revisions and assign durable addresses against the latest checkpoint.
+[[nodiscard]] Result<PagedCatalogCommitPlan>
+plan_paged_consolidation_commit(const storage::paged::File& file, const PagedConsolidationPlan& prepared);
 
 /// Prepare typed additions without writing. The retained file must outlive the plan.
 /// The caller serializes access to the file during both preparation and publication.

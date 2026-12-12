@@ -141,6 +141,12 @@ The reader includes fixed column labels and can outlive its transaction or
 database. For a durable result, private storage holds the remaining rows.
 The CLI uses `execute_pages` to print the same rows one batch at a time.
 
+For durable databases, `DatabaseOptions::enable_paged_consolidation` opts
+into checked private grouping for eligible BIGINT NOT NULL tables. The
+same `Database::consolidate` operation prepares the selected column segments
+and publishes them together after checking that the observed tables retain
+their revisions. [Placement model](https://github.com/gipidevdor/GlifiStore/blob/main/docs/spec/models/v3-paged-consolidation.md)
+
 Keep each transaction on its calling thread. Concurrent application requests
 can share one open `Database` and use distinct transactions. The runtime
 holds immutable snapshots and serializes write publication. An unfinished

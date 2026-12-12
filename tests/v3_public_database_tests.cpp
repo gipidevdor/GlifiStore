@@ -26,6 +26,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -197,7 +198,7 @@ void transact_and_reopen(const std::filesystem::path& path) {
 }
 
 /// Check consolidated summary, ownership and bounded record replacement through the public API.
-void consolidated_point_update(const std::filesystem::path& path) {
+void consolidated_point_update(const std::filesystem::path& path, bool paged_consolidation = false) {
     constexpr std::int64_t rows = 321;
     constexpr auto point = "SELECT n, previous FROM ledger WHERE id = 300";
     constexpr auto sum = "SELECT SUM(n) FROM ledger";
@@ -206,7 +207,7 @@ void consolidated_point_update(const std::filesystem::path& path) {
         return take(owner.query(sql)).rows.at(0).values;
     };
     {
-        const auto db = take(Database::open(path));
+        const auto db = take(Database::open(path, {.enable_paged_consolidation = paged_consolidation}));
         auto initial = take(db.begin_transaction());
         take(initial.execute("CREATE TABLE ledger (id BIGINT PRIMARY KEY, n BIGINT NOT NULL, "
                              "previous BIGINT NOT NULL) STORAGE COLUMN"));
@@ -743,6 +744,187 @@ void paged_update_keeps_untouched_locations(const std::filesystem::path& path) {
             "a checked miss publishes its table revision and retains the original directory");
 }
 
+/// A checked UPDATE demotes physical segment locators without changing the prior snapshot.
+void paged_update_demotes_column_segments(const std::filesystem::path& path) {
+    constexpr auto values = "SELECT id, n FROM ledger ORDER BY id";
+    const auto inspect = [&] {
+        const auto file = take(paged::File::open(path));
+        return take(detail::read_paged_catalog_metadata(*file)).tables.front().table;
+    };
+    {
+        const auto db = take(Database::open(path));
+        auto seed = take(db.begin_transaction());
+        take(seed.execute("CREATE TABLE ledger (id BIGINT PRIMARY KEY, n BIGINT NOT NULL) STORAGE COLUMN"));
+        for (std::int64_t id = 1; id <= 180; ++id) {
+            take(seed.execute("INSERT INTO ledger VALUES (?, ?)", id, -id));
+        }
+        success(seed.commit());
+        success(db.consolidate());
+    }
+    for (const bool matches : {false, true}) {
+        const auto original = inspect();
+        require(!original.segment_manifest.is_null() && original.consolidated_rows == 180,
+                "the fixed-width UPDATE fixture begins in physical column placement");
+        {
+            const auto db = take(Database::open(path));
+            auto pinned = take(db.begin_transaction());
+            const auto before = take(pinned.query(values));
+            const auto changed = take(db.execute(matches ? "UPDATE ledger SET n = -n WHERE (id / 2) * 2 = id"
+                                                         : "UPDATE ledger SET n = 1 / 0 WHERE id > 180"));
+            auto expected = before.rows;
+            for (std::size_t index = 1; matches && index < expected.size(); index += 2) {
+                auto& cell = std::get<std::int64_t>(expected[index].values[1]);
+                cell = -cell;
+            }
+            require(changed.affected_rows == (matches ? 90U : 0U) &&
+                        std::ranges::equal(take(db.query(values)).rows, expected, {}, &Row::values,
+                                           &Row::values) &&
+                        std::ranges::equal(take(pinned.query(values)).rows, before.rows, {}, &Row::values,
+                                           &Row::values),
+                    "paged UPDATE demotes the prefix and preserves the snapshot's original segment");
+        }
+        const auto after = inspect();
+        require(after.segment_manifest.is_null() && after.consolidated_rows == 0 &&
+                    after.primary_index == original.primary_index && after.row_id_high_water == 180 &&
+                    after.revision > original.revision,
+                "a demoted prefix shares the exact key root and stable RowId extent");
+        const auto reopened = take(Database::open(path));
+        require(take(reopened.query("SELECT n FROM ledger WHERE id = 180")).rows.front().values.front() ==
+                    Value{matches ? std::int64_t{180} : std::int64_t{-180}},
+                "a demoted segment reopens through the original exact key");
+        if (!matches) {
+            success(reopened.consolidate());
+        }
+    }
+}
+
+/// Verify ordered composite filtering and exact fallback for an inverted tuple sequence.
+void paged_delete_composite_keys(const std::filesystem::path& path) {
+    {
+        const auto db = take(Database::open(path));
+        take(db.execute("CREATE TABLE ordered_keys (a BIGINT NOT NULL, b BIGINT NOT NULL, "
+                        "flag BOOLEAN, PRIMARY KEY (a, b)) STORAGE ROW"));
+        take(db.execute("CREATE TABLE inverted_keys (a BIGINT NOT NULL, b BIGINT NOT NULL, "
+                        "flag BOOLEAN, PRIMARY KEY (a, b)) STORAGE ROW"));
+        take(db.execute("INSERT INTO ordered_keys VALUES (1, 1, TRUE), (1, 2, NULL), "
+                        "(2, 1, FALSE), (2, 2, TRUE)"));
+        take(db.execute("INSERT INTO inverted_keys VALUES (2, 1, FALSE), (1, 1, TRUE), "
+                        "(1, 2, NULL), (2, 2, TRUE)"));
+    }
+    const auto ordered_survivor = [&] {
+        const auto file = take(paged::File::open(path));
+        const auto metadata = take(detail::read_paged_catalog_metadata(*file));
+        const auto table =
+            std::ranges::find(metadata.tables, "ordered_keys", &detail::PagedCatalogTableReference::name);
+        require(table != metadata.tables.end() && table->table.primary_index.is_null(),
+                "composite keys have no separate physical index");
+        const auto read = [&file](paged::PageRef ref, paged::PageKind kind, std::span<std::byte> bytes) {
+            return file->read_page(ref, kind, bytes);
+        };
+        auto entry = take(paged::lookup_row_directory(
+            table->table.row_directory, take(file->anchor()).identity, table->table_id, 2, read));
+        require(entry.has_value(), "the expected composite survivor has a durable locator");
+        return *entry;
+    };
+    const auto before = ordered_survivor();
+    {
+        const auto db = take(Database::open(path));
+        auto pinned = take(db.begin_transaction());
+        const auto extra = db.execute("DELETE FROM ordered_keys WHERE flag", std::int64_t{1});
+        reject(extra, ErrorCode::invalid_argument, "composite proof preserves final parameter admission");
+        require(extra.error().message == "SQL parameter count mismatch" &&
+                    take(db.query("SELECT a FROM ordered_keys")).rows.size() == 4,
+                "failed ordered composite deletion retains all predecessor rows");
+        require(take(db.execute("DELETE FROM ordered_keys WHERE flag")).affected_rows == 2 &&
+                    take(db.execute("DELETE FROM inverted_keys WHERE flag")).affected_rows == 2 &&
+                    take(pinned.query("SELECT a FROM ordered_keys")).rows.size() == 4,
+                "both key orders preserve SQL filtering and pinned visibility");
+    }
+    require(ordered_survivor() == before, "the admitted ordering preserves the survivor's exact record");
+    const auto db = take(Database::open(path));
+    const auto expected = std::vector<Value>{Value{1}, Value{2}, Value{std::monostate{}}};
+    const auto ordered = take(db.query("SELECT a, b, flag FROM ordered_keys ORDER BY a, b"));
+    const auto inverted = take(db.query("SELECT a, b, flag FROM inverted_keys ORDER BY a, b"));
+    require(ordered.rows.size() == 2 && inverted.rows.size() == 2 && ordered.rows[0].values == expected &&
+                inverted.rows[0].values == expected && ordered.rows[1].values == inverted.rows[1].values,
+            "both composite routes reopen with the exact surviving typed tuples");
+}
+
+/// Keep row-backed tails and demote segment survivors, including on a predicate miss.
+void paged_delete_demotes_keyless_segments(const std::filesystem::path& path) {
+    constexpr auto query = "SELECT id, n FROM ledger";
+    {
+        const auto db = take(Database::open(path));
+        take(db.execute("CREATE TABLE ledger (id BIGINT NOT NULL, n BIGINT) STORAGE COLUMN"));
+        take(db.execute("CREATE TABLE retained (id BIGINT NOT NULL, n BIGINT) STORAGE COLUMN"));
+        take(db.execute("INSERT INTO ledger VALUES (1, 3), (2, NULL), (3, 5), (4, 1)"));
+        take(db.execute("INSERT INTO retained VALUES (1, NULL), (2, 5)"));
+        success(db.consolidate());
+        take(db.execute("INSERT INTO ledger VALUES (5, 0)"));
+    }
+    const auto placement = [&] {
+        const auto file = take(paged::File::open(path));
+        const auto metadata = take(detail::read_paged_catalog_metadata(*file));
+        const auto& ledger = metadata.tables.at(0).table;
+        const auto& retained = metadata.tables.at(1).table;
+        const auto anchor = take(file->anchor());
+        const auto read = [&file](paged::PageRef ref, paged::PageKind kind, std::span<std::byte> bytes) {
+            return file->read_page(ref, kind, bytes);
+        };
+        const auto entry = [&](std::uint64_t id) {
+            auto located = take(paged::lookup_row_directory(ledger.row_directory, anchor.identity,
+                                                            ledger.table_id, id, read));
+            require(located.has_value(), "the expected segment or row-backed survivor is present");
+            return *located;
+        };
+        return std::tuple{ledger, retained, entry(2), entry(5)};
+    };
+    const auto before = placement();
+    require(!std::get<0>(before).segment_manifest.is_null() &&
+                !std::get<1>(before).segment_manifest.is_null() &&
+                std::holds_alternative<paged::SegmentRowLocation>(std::get<2>(before).location) &&
+                std::holds_alternative<paged::RowRecordLocation>(std::get<3>(before).location),
+            "the fixture has a durable nullable segment and a row-backed tail");
+    {
+        const auto db = take(Database::open(path));
+        auto pinned = take(db.begin_transaction());
+        const auto extent = std::filesystem::file_size(path);
+        const auto late = db.execute("DELETE FROM ledger WHERE 100 / (id - 3) < 0");
+        reject(late, ErrorCode::invalid_argument, "a later segment-row error discards earlier selections");
+        require(late.error().message == "invalid BIGINT division" &&
+                    std::filesystem::file_size(path) == extent,
+                "a failed predicate preserves the exact predecessor extent");
+        require(take(db.execute("DELETE FROM ledger WHERE n > 1")).affected_rows == 2,
+                "a keyless segment filter deletes matching rows and keeps SQL NULL");
+        require(take(db.execute("DELETE FROM retained WHERE id < 0")).affected_rows == 0,
+                "a checked miss retains every logical value");
+        const auto current = take(db.query(query));
+        const auto original = take(pinned.query(query));
+        require(current.rows.size() == 3 &&
+                    current.rows[0].values == std::vector<Value>{Value{2}, Value{std::monostate{}}} &&
+                    original.rows.size() == 5 &&
+                    original.rows[0].values == std::vector<Value>{Value{1}, Value{3}},
+                "the new row directory and pinned original segment remain separately visible");
+    }
+    const auto after = placement();
+    require(std::get<0>(after).segment_manifest.is_null() && std::get<0>(after).consolidated_rows == 0 &&
+                std::get<0>(after).row_id_high_water == 5 && std::get<1>(after).segment_manifest.is_null() &&
+                std::get<1>(after).revision > std::get<1>(before).revision &&
+                std::holds_alternative<paged::RowRecordLocation>(std::get<2>(after).location) &&
+                std::get<2>(after).row_id == std::get<2>(before).row_id &&
+                std::get<3>(after) == std::get<3>(before),
+            "the segment survivors get new row records and the tail keeps its exact original locator");
+    const auto db = take(Database::open(path));
+    const auto survivors = take(db.query(query));
+    const auto miss = take(db.query("SELECT id, n FROM retained"));
+    require(survivors.rows.size() == 3 &&
+                survivors.rows[1].values == std::vector<Value>{Value{4}, Value{1}} &&
+                survivors.rows[2].values == std::vector<Value>{Value{5}, Value{0}} && miss.rows.size() == 2 &&
+                miss.rows[0].values == std::vector<Value>{Value{1}, Value{std::monostate{}}} &&
+                miss.rows[1].values == std::vector<Value>{Value{2}, Value{5}},
+            "reopen preserves all typed survivors and the zero-match demotion");
+}
+
 /// Filter row pages directly and preserve the original record witnesses of every survivor.
 void paged_delete_keeps_survivor_locations(const std::filesystem::path& path) {
     constexpr auto values = "SELECT serial FROM notes";
@@ -915,11 +1097,15 @@ int main() try {
     reject_prior_format(scratch.path() / "prior.gsdb");
     transact_and_reopen(scratch.path() / "public-v3.gsdb");
     consolidated_point_update(scratch.path() / "consolidated-point.gsdb");
+    consolidated_point_update(scratch.path() / "paged-consolidated-point.gsdb", true);
     ordered_point_append(scratch.path() / "ordered-point-append.gsdb");
     reclaim_durable_pages(scratch.path() / "reclaim-durable.gsdb");
     cold_paged_select(scratch.path());
     cold_index_miss_checks_live_rows(scratch.path() / "cold-index-directory-check.gsdb");
+    paged_delete_composite_keys(scratch.path() / "paged-delete-composite.gsdb");
+    paged_delete_demotes_keyless_segments(scratch.path() / "paged-delete-segment.gsdb");
     paged_update_keeps_untouched_locations(scratch.path() / "paged-update.gsdb");
+    paged_update_demotes_column_segments(scratch.path() / "paged-column-update.gsdb");
     paged_delete_keeps_survivor_locations(scratch.path() / "paged-delete.gsdb");
     packed_consolidation_tiles();
     consolidated_point_allocation_cuts();
