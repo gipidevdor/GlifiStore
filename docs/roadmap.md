@@ -24,20 +24,22 @@ are acceptance work across the phases, not substitutes for conformance.
 | 10 Distribution | Stable C++ API, CLI, compatibility and Apple packaging | Consumer builds, upgrade/reopen matrix and release gates |
 
 The executable baseline integrates parts of Foundation, SQL and Transactions.
-SQL uses the V3 pager. Open reconstructs resident SQL tables. General writes
-rebuild changed tables, while eligible single-row updates and deletes by a
-BIGINT primary key copy bounded V3 paths. General incremental writes,
-page-backed reads, record-level MVCC, durable column compression, a cost
+SQL uses the V3 pager. Open admits the catalog metadata and reads table pages
+on demand for supported queries. General writes rebuild changed tables, with
+large after-image plans staged on disk. Eligible single-row writes by a BIGINT
+primary key copy bounded V3 paths. Durable BIGINT segments, named JOIN paging
+and sorted projection payload paging are implemented. General incremental
+writes, arbitrary relational spill, typed column codecs beyond BIGINT, a cost
 optimizer and AUTO policy remain open.
 
 ## Completed implementation steps
 
 | Phase | Implemented scope | Next dependency |
 | --- | --- | --- |
-| 02 Storage | V3 qualified references, checked records and immutable catalog roots | Reclamation of retired content with live snapshot horizons |
+| 02 Storage | V3 qualified references, checked records and reuse of eligible predecessor RootSets | Reclamation of retired content with live snapshot horizons |
 | 03 SQL frontend | Structural IR import with pinned SQL/Foundation provenance | Full grammar and semantic admission |
 | 04 Transactions | [V3 SQL publication](spec/models/v3-public-sql-publication.md) with one WAL, checked reopen, stable row identities and eligible incremental point writes | General incremental mutation and streamed read admission |
-| 06 Columns | Immutable BIGINT bounds and the checked [V3 block codec](spec/models/v3-bigint-column-page.md) | Durable segment directory and projected reads |
+| 06 Columns | Durable BIGINT segments, projected lanes and the checked [V3 block codec](spec/models/v3-bigint-column-page.md) | Typed encodings and placement for additional SQL types |
 | 09 Optimization | [Native scans and reductions](development/macos-optimization.md) with checked scalar equivalence | Matched end-to-end file workloads under V3 |
 
 No Python/Rust/C bindings are planned in this C++23-only baseline. A later request
@@ -89,10 +91,10 @@ target.
 refines that design and needs implementation, native verification and retained
 evidence before promotion. Live SQL uses the V3 persistence contract.
 
-The internal [v3 storage foundation](spec/models/v3-file-foundation.md) now
-admits append-only commits and can reopen or replay them without loading the
-transitive page graph. Durable allocation and retirement enter at the paged
-ownership gate.
+The [V3 storage foundation](spec/models/v3-file-foundation.md) reopens and
+replays commits without loading the transitive page graph. Private staging
+bounds after-image memory independently of WAL length. Reuse currently includes
+durable Reserve pages and predecessor RootSets under the admitted guards.
 
 [ADR 0030](adr/0030-v3-typed-pages.md) adds checked
 catalog names, schemas, table descriptors, typed rows, overflow and ordered

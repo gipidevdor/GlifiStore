@@ -66,7 +66,15 @@ acceptance evidence.
   [Capacity model](docs/spec/models/wide-column-capacity.md)
 - Recursive SQL expressions borrow stable leaf values during comparisons and
   aggregation. Results and prepared writes keep owning values.
-- File commits stage checked V3 page images. Eligible single-row primary-key
+- Large file commits stage checked V3 page images in a private, unlinked file.
+  An eligible predecessor RootSet page can be reused after its reader horizon
+  closes. [Private staging](docs/spec/models/v3-private-commit-staging.md)
+  · [RootSet reuse](docs/spec/models/v3-root-set-retirement.md)
+- Named durable joins stage checked input and intermediate rows on disk. Wide
+  ordered durable SELECTs can stage their payloads and recover only the returned
+  window. [Paged joins](docs/spec/models/v3-paged-joins.md)
+  · [Private SQL rows](docs/spec/models/v3-private-sql-rows.md)
+- Eligible single-row primary-key
   updates copy the selected row and the paths needed to publish it. In-memory
   commits can reuse the validated logical charge for the same catalog owner.
   [V3 point updates](docs/spec/models/v3-sql-point-update.md)

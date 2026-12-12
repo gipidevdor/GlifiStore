@@ -12,6 +12,7 @@
 #include <string>
 #include <string_view>
 #include <utility>
+#include <variant>
 #include <vector>
 
 namespace glifistore::detail {
@@ -22,6 +23,9 @@ struct Table;
 inline constexpr std::size_t kMaxPagedPrimaryPointColumns = 32;
 
 enum class PagedCatalogChange { logical, consolidation };
+
+using PagedCatalogImages =
+    std::variant<std::vector<storage::paged::PageImage>, storage::paged::StagedPageImages>;
 
 class PagedCatalogCommitPlan {
   public:
@@ -38,14 +42,13 @@ class PagedCatalogCommitPlan {
         return target_;
     }
 
-    [[nodiscard]] std::size_t page_count() const noexcept {
-        return images_.size();
+    [[nodiscard]] std::uint64_t page_count() const noexcept {
+        return std::visit([](const auto& source) -> std::uint64_t { return source.size(); }, images_);
     }
 
   private:
     PagedCatalogCommitPlan(const storage::paged::File& owner, storage::paged::Anchor base,
-                           storage::paged::Anchor target,
-                           std::vector<storage::paged::PageImage>&& images) noexcept
+                           storage::paged::Anchor target, PagedCatalogImages images) noexcept
         : owner_(&owner), base_(base), target_(target), images_(std::move(images)) {}
 
     friend Result<PagedCatalogCommitPlan> plan_catalog_additions(const storage::paged::File&,
@@ -67,7 +70,7 @@ class PagedCatalogCommitPlan {
     const storage::paged::File* owner_;
     storage::paged::Anchor base_;
     storage::paged::Anchor target_;
-    std::vector<storage::paged::PageImage> images_;
+    PagedCatalogImages images_;
 };
 
 /// Prepare typed additions without writing. The retained file must outlive the plan.

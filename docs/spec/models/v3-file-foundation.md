@@ -39,7 +39,9 @@ order and diagnostics.
 
 During complete WAL inspection, record the bounded old-frame and fresh
 Reserve addresses described by the [credit model](v3-durable-reserved-credits.md).
-The empty-credit case needs no addresses. Admission verifies every frame and
+The old-frame prefix can contain the single independently authorized
+[RootSet retirement](v3-root-set-retirement.md) frame. A transaction using
+only the extent tail needs no addresses. Admission verifies every frame and
 the footer before checking the immediate roots or authorizing writes.
 
 Strict ordering and complete tail coverage imply that when the frame count

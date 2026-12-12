@@ -6890,6 +6890,91 @@ void derived_join_file_ranges(const Scratch& scratch) {
     check(predecessor, 24, 25);
 }
 
+/// Compare spooled named JOINs against the resident operator across two committed epochs.
+void paged_join_parity(const Scratch& scratch) {
+    using namespace glifistore;
+    const auto path = scratch.path() / "paged-join.gsdb";
+    const auto options = DatabaseOptions{.max_workers = 1};
+    const auto seed = [&](const Database& database) {
+        take(database.execute("CREATE TABLE paged_left (id BIGINT PRIMARY KEY, k BIGINT, label TEXT)"));
+        take(database.execute("CREATE TABLE paged_right (rid BIGINT PRIMARY KEY, k BIGINT, qty BIGINT)"));
+        take(database.execute("CREATE TABLE paged_empty (k BIGINT, payload TEXT)"));
+        take(database.execute("CREATE TABLE paged_product (id BIGINT PRIMARY KEY, qty BIGINT NOT NULL) "
+                              "STORAGE COLUMN"));
+        take(database.execute("INSERT INTO paged_left VALUES (3, 5, ?), (1, NULL, 'none'), "
+                              "(8, 5, 'duplicate'), (7, -1, 'left only')",
+                              std::string(9'000, 'p')));
+        take(database.execute("INSERT INTO paged_right VALUES (3, 5, NULL), (1, 5, 23), (2, NULL, 5), "
+                              "(9, 2, 70), (8, -9, 5)"));
+        std::string insert = "INSERT INTO paged_product VALUES (0, 0)";
+        for (std::size_t row = 1; row < 1'600; ++row) {
+            insert += ",(" + std::to_string(row) + ", 1)";
+        }
+        take(database.execute(insert));
+        success(database.consolidate());
+        take(database.execute("DELETE FROM paged_product WHERE id = 1"));
+        take(database.execute("INSERT INTO paged_product VALUES (4000, 4)"));
+    };
+    const auto memory = take(Database::open(":memory:", options));
+    seed(memory);
+    {
+        const auto durable = take(Database::open(path, options));
+        seed(durable);
+    }
+    const auto paged = take(Database::open(path, options));
+    const auto verify = [&](auto& owner, std::string_view sql) {
+        const auto expected = take(memory.query(sql));
+        const auto actual = take(owner.query(sql));
+        require(actual.columns == expected.columns &&
+                    std::ranges::equal(actual.rows, expected.rows, {}, &Row::values, &Row::values),
+                "paged JOIN preserves exact output labels and encounter values");
+    };
+    verify(paged, "SELECT l.*, r.* FROM paged_left l INNER JOIN paged_right r ON l.k = r.k");
+    verify(paged, "SELECT l.id, r.rid, r.qty FROM paged_left l LEFT JOIN paged_right r ON l.k < r.k");
+    verify(paged, "SELECT * FROM paged_left RIGHT JOIN paged_right USING (k)");
+    constexpr auto full = "SELECT k, l.k AS lk, r.k AS rk, l.label, r.qty FROM paged_left l "
+                          "FULL JOIN paged_right r USING (k)";
+    verify(paged, full);
+    verify(paged, "SELECT * FROM paged_left NATURAL LEFT JOIN paged_right");
+    verify(paged, "SELECT l.id, r.rid FROM paged_left l CROSS JOIN paged_right r");
+    verify(paged, "SELECT * FROM paged_empty FULL JOIN paged_left USING (k)");
+    verify(paged, "SELECT l.k, COUNT(r.qty) AS n, SUM(r.qty) AS total FROM paged_left l "
+                  "LEFT JOIN paged_right r ON l.k = r.k GROUP BY l.k "
+                  "HAVING COUNT(*) > 0 ORDER BY n DESC, l.k");
+    verify(paged, "SELECT l.id, r.rid, ROW_NUMBER() OVER (ORDER BY r.rid) AS n "
+                  "FROM paged_left l FULL JOIN paged_right r ON l.k = r.k "
+                  "ORDER BY l.id DESC, n OFFSET 2 ROWS FETCH NEXT 3 ROWS ONLY");
+    verify(paged, "SELECT COUNT(*) FROM paged_product a JOIN paged_product b ON a.id = b.id");
+    verify(paged, "SELECT a.id AS left_id, b.id AS right_id FROM paged_product a "
+                  "JOIN paged_product b ON a.id = b.id ORDER BY right_id DESC, left_id "
+                  "OFFSET 5 ROWS FETCH NEXT 7 ROWS ONLY");
+    verify(paged, "SELECT SUM(a.qty), COUNT(*), MIN(b.qty) "
+                  "FROM paged_product a JOIN paged_product b ON a.id = b.id WHERE a.id > 48");
+    verify(paged,
+           "SELECT SUM(a.qty) FROM paged_product a JOIN paged_product b ON a.id = b.id WHERE b.id > 0");
+    verify(paged, "SELECT l.id, r.rid, c.id AS last_id FROM paged_left l "
+                  "JOIN paged_right r ON l.k = r.k JOIN paged_left c ON c.k = r.k");
+    verify(paged, "SELECT 1 / (a.id - a.id) FROM paged_product a CROSS JOIN paged_product b "
+                  "FETCH FIRST 0 ROWS ONLY");
+    for (const auto* sql : {"SELECT l.id FROM paged_left l JOIN paged_right r "
+                            "ON 1 / (l.id - 3) = r.rid FETCH FIRST 1 ROW ONLY",
+                            "SELECT 1 / (a.id - a.id) FROM paged_product a CROSS JOIN paged_product b "
+                            "FETCH FIRST 1 ROW ONLY",
+                            "SELECT missing FROM paged_left l JOIN nonexistent l ON TRUE "
+                            "FETCH FIRST 0 ROWS ONLY"}) {
+        const auto expected = memory.query(sql);
+        const auto actual = paged.query(sql);
+        require(!expected && !actual && actual.error().code == expected.error().code &&
+                    actual.error().message == expected.error().message,
+                "paged JOIN preserves the first reached binding, pair or extent error");
+    }
+    auto old = take(paged.begin_transaction());
+    take(paged.execute("INSERT INTO paged_right VALUES (4, -1, 1)"));
+    verify(old, full);
+    take(memory.execute("INSERT INTO paged_right VALUES (4, -1, 1)"));
+    verify(paged, full);
+}
+
 /// Compare cold cursor results and first diagnostics against resident SQL evaluation.
 void paged_select_scalar_parity(const Scratch& scratch) {
     using namespace glifistore;
@@ -6975,6 +7060,67 @@ void paged_select_scalar_parity(const Scratch& scratch) {
     rejected_equal("SELECT missing FROM paged_scalar FETCH FIRST 0 ROWS ONLY");
     const std::array<Value, 1> invalid{std::numeric_limits<double>::quiet_NaN()};
     rejected_equal("SELECT ? FROM missing_table", invalid);
+}
+
+/// Force native commit staging and private sorted payload paging across TEXT overflow records.
+void paged_sort_payload_parity(const Scratch& scratch) {
+    using namespace glifistore;
+    constexpr std::size_t row_count = 24;
+    constexpr std::size_t text_bytes = 192 * 1024;
+    const auto path = scratch.path() / "paged-sort-payload.gsdb";
+    const auto seed = [&](const Database& database) {
+        take(database.execute("CREATE TABLE staging_marker (v BIGINT)"));
+        take(database.execute("CREATE TABLE payloads (id BIGINT, sort_key TEXT, body TEXT, b BOOLEAN, "
+                              "d DATE, stamp TIMESTAMP, n DECIMAL(8,3), t TIME, tz TIME WITH TIME ZONE, "
+                              "sz TIMESTAMP WITH TIME ZONE, ym INTERVAL YEAR TO MONTH, "
+                              "dt INTERVAL DAY TO SECOND, r REAL)"));
+        std::string sql = "INSERT INTO payloads VALUES ";
+        std::vector<Value> values;
+        std::string body(text_bytes, 'x');
+        body[17] = '\0';
+        for (std::size_t row = 0; row < row_count; ++row) {
+            if (row != 0) {
+                sql += ", ";
+            }
+            sql += "(?, ?, ?, FALSE, DATE '1999-02-04', TIMESTAMP '2000-12-01 09:00:30.3', "
+                   "CAST('-2.100' AS DECIMAL(8,3)), TIME '05:40:00', TIME '05:00:00+02:00', "
+                   "TIMESTAMP '2001-01-01 05:00:00+02:00', "
+                   "INTERVAL '1-8' YEAR TO MONTH, INTERVAL '1 01:10:50.40' DAY TO SECOND, -0.0)";
+            values.emplace_back(static_cast<std::int64_t>(row));
+            values.emplace_back(row % 3 == 0 ? Value{} : Value{row % 2 == 0 ? "beta" : "alpha"});
+            body.front() = static_cast<char>('a' + row);
+            values.emplace_back(body);
+        }
+        require(take(database.execute(sql, values)).affected_rows == row_count,
+                "wide fixture crosses the private catalog staging threshold");
+    };
+    const auto memory = take(Database::open(":memory:"));
+    seed(memory);
+    {
+        const auto writer = take(Database::open(path));
+        seed(writer);
+    }
+    const auto paged = take(Database::open(path));
+    const auto query = "SELECT * FROM payloads ORDER BY sort_key DESC NULLS FIRST, sort_key ASC "
+                       "OFFSET 2 ROWS FETCH FIRST 7 ROWS ONLY";
+    const auto expected = take(memory.query(query));
+    const auto actual = take(paged.query(query));
+    require(actual.columns == expected.columns && actual.rows.size() == 7 &&
+                std::ranges::equal(actual.rows, expected.rows, {}, &Row::values, &Row::values),
+            "paged sort preserves exact typed payloads and encounter order of tied keys");
+    require(std::get<std::string>(actual.rows.front().values[2])[17] == '\0' &&
+                std::get<Decimal>(actual.rows.front().values[6]).scale() == 3 &&
+                std::signbit(std::get<double>(actual.rows.front().values[12])),
+            "SQL scratch preserves binary TEXT, DECIMAL scale and REAL bits");
+    require(take(paged.query("SELECT * FROM payloads ORDER BY sort_key OFFSET 50 ROWS")).rows.empty(),
+            "no payload is returned when the requested window lies beyond the sorted input");
+    const auto failing = "SELECT id, sort_key, body, 1 / (id - 23) FROM payloads "
+                         "ORDER BY sort_key FETCH FIRST ROW ONLY";
+    const auto first = memory.query(failing);
+    const auto second = paged.query(failing);
+    require(!first && !second && first.error().code == second.error().code &&
+                first.error().message == second.error().message,
+            "first SQL diagnostic survives after staging has already begun");
 }
 
 /// Compare compact physical lanes across filtering, projected expressions, grouping and replay.
@@ -7388,7 +7534,9 @@ int main(int argc, char** argv) {
             ordinary_file_point_queries(scratch);
             multipage_catalog_point_queries(scratch);
             derived_join_file_ranges(scratch);
+            paged_join_parity(scratch);
             paged_select_scalar_parity(scratch);
+            paged_sort_payload_parity(scratch);
             paged_bigint_projection_parity(scratch);
             select_ordering(scratch);
             ordered_bigint_range_reads(scratch);
@@ -7426,6 +7574,7 @@ int main(int argc, char** argv) {
         select_distinct_quantifier();
         select_relation_scope(scratch);
         packed_join_intermediates();
+        paged_join_parity(scratch);
         count_join_cardinality();
         select_join_limits();
         select_ranking_functions();

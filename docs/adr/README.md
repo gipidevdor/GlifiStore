@@ -48,6 +48,8 @@ work required to adopt the paged HTAP design in live SQL.
 - [0053 V3 file root ownership](0053-v3-file-root-ownership.md)
 - [0054 Durable V3 BIGINT segments](0054-v3-durable-bigint-segments.md)
 - [0055 Durable paged SQL snapshots](0055-durable-paged-sql-snapshots.md)
+- [0056 Private V3 commit staging](0056-v3-private-commit-staging.md)
+- [0057 V3 RootSet retirement](0057-v3-root-set-retirement.md)
 
 The [decision archive](https://github.com/gipidevdor/GlifiStore/tree/8a004c20f530151a4fdf59fbe01f997856e1c95d/docs/adr)
 preserves the original records for retired components.

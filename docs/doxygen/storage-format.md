@@ -30,7 +30,10 @@ their value.
 A transaction can write several tables in one generation. Unchanged
 table roots remain reachable. Durable readers pin the file's committed
 root. Supported queries read its pages after open and after every
-later commit. Private writes and resident operators acquire their
+later commit. Named-table joins can stage typed inputs and intermediates
+on disk. Wide ordered projections can retain comparison keys and
+recover the returned rows from private scratch after slicing.
+Private writes and resident operators acquire their
 checked SQL view of the same generation. Eligible single-row writes by a
 BIGINT primary key copy bounded paths in the V3 graph. An UPDATE that
 keeps the key installs a replacement row and directory path. An admitted
@@ -54,6 +57,10 @@ Before arming the WAL, the file owner checks page identities, positions,
 checksums and the successor root boundary. The commit plan owns the
 immutable after-images for the synchronous call. The file owner writes
 ordered frame prefixes alongside borrowed page images in bounded windows.
+Large catalog plans stage their after-images in a quota-bounded unlinked
+file. Small commits retain their in-memory after-images. After the epoch and
+page-pin checks, a new RootSet can reuse the address of the predecessor of the
+current committed RootSet.
 The catalog writer stages eligible inline BIGINT records in one bounded
 scratch buffer per active row page.
 After synchronizing the complete WAL, it installs the same images in the
@@ -64,7 +71,7 @@ truncated and synchronized. SQL then publishes its prepared catalog.
 Open validates complete redo from the persisted WAL and checks its
 binding to the anchors, file extent and successor root before replay.
 A bound complete WAL can recover one damaged anchor.
-The SQL open path on an append-only V3 file admits the root and checks
+The SQL open path admits the V3 root and checks
 catalog names, descriptors and schemas. A supported SELECT reads the
 directory, primary index or requested row pages through the retained
 generation. Cold transactions keep that generation across later commits.

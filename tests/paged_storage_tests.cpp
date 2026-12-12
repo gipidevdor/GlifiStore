@@ -18,12 +18,14 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <iterator>
 #include <memory>
 #include <optional>
 #include <span>
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -190,14 +192,19 @@ TestImage page(TestIdentity identity, std::uint16_t kind, std::uint64_t id, std:
 
 /// Lays out the root-set fields in the independent page body.
 TestImage root_set(TestIdentity identity, TestRoot root, std::uint64_t catalog, std::uint64_t birth,
-                   paged::PageRef reusable = {}) {
-    std::array<std::byte, 72> body{};
+                   paged::PageRef reusable = {}, paged::PageRef previous = {}) {
+    std::array<std::byte, 88> body{};
     store(body, 0, root.generation);
     store(body, 8, root.high_water);
     store(body, 16, catalog);
     store(body, 24, birth);
     store(body, 32, reusable.id);
     store(body, 40, reusable.birth);
+    if (previous.is_null()) {
+        return page(identity, 1, root.root, root.generation, std::span{body}.first<72>());
+    }
+    store(body, 72, previous.id);
+    store(body, 80, previous.birth);
     return page(identity, 1, root.root, root.generation, body);
 }
 
@@ -323,6 +330,59 @@ void expect_ready(const std::filesystem::path& path, const RecoveryFixture& fixt
             "reopen binds the matching catalog root");
     file.reset();
     expect_pair(path, expected, {});
+}
+
+/// Stage across more than one native window and preserve exact rejection and installation.
+void staged_commit_equivalence(const Scratch& scratch, const RecoveryFixture& fixture) {
+    const auto path = scratch.path("staged-commit");
+    const auto base = fixture.base_main();
+    write_file(path, base);
+    write_file(wal_path(path), {});
+    auto file = take(paged::File::open(path));
+
+    const auto invalid_capacity = paged::StagedPageImages::create(paged::kMaxWalFrames + 1);
+    require(!invalid_capacity && invalid_capacity.error().code == ErrorCode::limit,
+            "staged commit rejects unrepresentable capacity");
+    auto rejected = take(paged::StagedPageImages::create(fixture.added.size()));
+    success(rejected.append(fixture.added[0]));
+    success(rejected.append(fixture.added[0]));
+    success(rejected.append(fixture.added[2]));
+    const auto over_quota = rejected.append(fixture.added[1]);
+    require(!over_quota && over_quota.error().code == ErrorCode::limit && rejected.size() == 3,
+            "staged commit quota preserves the prepared prefix");
+    const auto invalid = file->commit(wire_anchor(fixture, fixture.target), rejected);
+    require(!invalid && invalid.error().code == ErrorCode::invalid_argument &&
+                take(file->anchor()) == wire_anchor(fixture, fixture.base),
+            "staged commit rejects the first unordered after-image before arming WAL");
+    expect_pair(path, base, {});
+
+    const TestRoot target{2, 24, 24};
+    auto prepared = take(paged::StagedPageImages::create(target.high_water - fixture.base.high_water));
+    std::vector<TestImage> all(fixture.original.begin(), fixture.original.end());
+    for (auto id = fixture.base.high_water + 1; id < target.root; ++id) {
+        all.push_back(id == 5 ? fixture.added[1]
+                              : page(fixture.identity, 7, id, 2, std::array{std::byte{0x71}}));
+        if (id > fixture.base.high_water + 1) {
+            success(prepared.append(all.back()));
+        }
+    }
+    all.push_back(root_set(fixture.identity, target, 5, 2));
+    success(prepared.append(all.back()));
+    success(prepared.prepend(all.at(static_cast<std::size_t>(fixture.base.high_water))));
+    const auto duplicate = prepared.prepend(all.back());
+    require(!duplicate && duplicate.error().code == ErrorCode::invalid_argument &&
+                prepared.size() == target.high_water - fixture.base.high_water,
+            "one prefix consumes one staged page within quota");
+    auto owner = std::move(prepared);
+    // The move leaves an empty descriptor. Exercise its specified closed outcome and zero size.
+    // NOLINTBEGIN(bugprone-use-after-move,clang-analyzer-cplusplus.Move)
+    const auto moved_from = prepared.append(all.back());
+    require(!moved_from && moved_from.error().code == ErrorCode::closed && prepared.size() == 0,
+            "staged commit transfers an exclusive owner");
+    // NOLINTEND(bugprone-use-after-move,clang-analyzer-cplusplus.Move)
+    success(file->commit(wire_anchor(fixture, target), owner));
+    file.reset();
+    expect_ready(path, fixture, target, checkpoint(fixture.identity, target, all));
 }
 
 /// Checks that lazy fault-in checks CRC and retains caller-owned bytes on error.
@@ -1103,6 +1163,155 @@ void interleaved_reserve_credits(const Scratch& scratch) {
 }
 
 /// Checks committed archive admission errors preserve both files byte for byte.
+struct RetiredRootFixture {
+    TestIdentity identity{std::byte{0x41}, std::byte{0x73}};
+    TestRoot first{1, 1, 1};
+    TestRoot base{2, 3, 3};
+    TestRoot target{3, 3, 1};
+    std::array<TestImage, 3> original{
+        root_set(identity, first, 0, 0),
+        page(identity, 7, 2, base.generation, {}),
+        root_set(identity, base, 0, 0, {}, {first.root, first.generation}),
+    };
+    std::array<TestImage, 1> successor{root_set(identity, target, 0, 0, {}, {base.root, base.generation})};
+
+    [[nodiscard]] paged::Anchor descriptor(TestRoot root) const {
+        return {root.generation,
+                root.high_water,
+                {load(identity, 0), load(identity, 8)},
+                {root.root, root.generation}};
+    }
+
+    [[nodiscard]] std::vector<std::byte> target_main() const {
+        auto pages = original;
+        pages.front() = successor.front();
+        return checkpoint(identity, target, pages);
+    }
+};
+
+/// Proves that old owners block address reuse and that a live reuse retains the base RootSet image.
+void reuse_retired_root(const Scratch& scratch) {
+    const RetiredRootFixture fixture;
+    const auto path = scratch.path("retired-root-live");
+    const auto base = fixture.descriptor(fixture.base);
+    const auto target = fixture.descriptor(fixture.target);
+    auto file = take(paged::File::create(path, base.identity));
+    success(file->commit(fixture.descriptor(fixture.first), std::span{fixture.original}.first<1>()));
+    auto historical = take(file->pin_root_epoch());
+    success(file->commit(base, std::span{fixture.original}.subspan<1>()));
+    const auto unmodified = checkpoint(fixture.identity, fixture.base, fixture.original);
+    require(!file->reusable_root_destination(), "previous RootSet epoch is still owned");
+    TestImage historical_bytes{};
+    success(file->read_snapshot_page(*historical, historical->anchor().root, paged::PageKind::root_set,
+                                     historical_bytes));
+    require(historical_bytes == fixture.original.front(), "old epoch retains its exact RootSet");
+    auto current = take(file->pin_root_epoch());
+    const auto own_only = file->read_snapshot_page(*current, historical->anchor().root,
+                                                   paged::PageKind::root_set, historical_bytes);
+    require(!own_only && own_only.error().code == ErrorCode::invalid_argument &&
+                historical_bytes == fixture.original.front(),
+            "a snapshot cannot use its predecessor witness as a RootSet read authority");
+    const auto blocked_epoch = file->commit(target, fixture.successor);
+    require(!blocked_epoch && blocked_epoch.error().code == ErrorCode::busy,
+            "live historical epoch blocks publication before arm");
+    historical.reset();
+    {
+        const auto first_pin =
+            take(file->pin_page(fixture.descriptor(fixture.first).root, paged::PageKind::root_set));
+        require(std::ranges::equal(first_pin.bytes(), fixture.original.front()) &&
+                    !file->reusable_root_destination(),
+                "outstanding cache pin also blocks reuse");
+        const auto blocked_pin = file->commit(target, fixture.successor);
+        require(!blocked_pin && blocked_pin.error().code == ErrorCode::busy,
+                "outstanding cache pin blocks publication before arm");
+    }
+    require(file->reusable_root_destination() == target.root, "released owners allow the qualified reuse");
+    const std::array<TestImage, 1> false_root{root_set(fixture.identity, fixture.target, 0, 0, {}, {2, 2})};
+    const auto wrong = file->commit(target, false_root);
+    require(!wrong && wrong.error().code == ErrorCode::invalid_argument,
+            "a reused RootSet must retain the exact base anchor's root");
+    expect_pair(path, unmodified, {});
+    success(file->commit(target, fixture.successor));
+    expect_pair(path, fixture.target_main(), {});
+    success(file->read_snapshot_page(*current, base.root, paged::PageKind::root_set, historical_bytes));
+    require(historical_bytes == fixture.original.back(),
+            "reuse preserves the immediately preceding snapshot");
+    current.reset();
+    const auto stale = file->pin_page(fixture.descriptor(fixture.first).root, paged::PageKind::root_set);
+    require(!stale && stale.error().code == ErrorCode::corruption, "cache drops the old incarnation");
+    file.reset();
+
+    file = take(paged::File::open(path));
+    require(take(file->anchor()) == target && take(file->root_set()).previous_root == base.root,
+            "reopen retains the previous-root allocation proof");
+    const TestRoot fourth{4, fixture.target.high_water, fixture.base.root};
+    const auto fourth_anchor = fixture.descriptor(fourth);
+    const std::array<TestImage, 1> fourth_image{root_set(fixture.identity, fourth, 0, 0, {}, target.root)};
+    require(file->reusable_root_destination() == fourth_anchor.root, "retired addresses can alternate");
+    success(file->commit(fourth_anchor, fourth_image));
+    require(read_file(path).size() == unmodified.size(), "root-only successor commits do not grow the file");
+}
+
+/// Reconciles independent redo bytes against each publication boundary and rejects a forged proof.
+void recover_retired_root(const Scratch& scratch) {
+    const RetiredRootFixture fixture;
+    const auto path = scratch.path("retired-root-replay");
+    const auto wal = wal_path(path);
+    const auto stable = checkpoint(fixture.identity, fixture.base, fixture.original);
+    const auto complete = redo(fixture.identity, fixture.base, fixture.target, fixture.successor);
+    const auto installed = fixture.target_main();
+    auto torn = stable;
+    std::ranges::copy(std::span{fixture.successor.front()}.first<40>(),
+                      std::span(torn).subspan(kDataStart).begin());
+    auto split_anchors = installed;
+    std::ranges::copy(std::span(stable).first(kPageBytes), split_anchors.begin());
+    const std::array<const std::vector<std::byte>*, 4> checkpoints{&stable, &torn, &split_anchors,
+                                                                   &installed};
+    for (const auto* main : checkpoints) {
+        write_file(path, *main);
+        write_file(wal, complete);
+        const auto file = take(paged::File::open(path));
+        require(take(file->anchor()) == fixture.descriptor(fixture.target),
+                "complete WAL recovers the successor through each publication boundary");
+        expect_pair(path, installed, {});
+    }
+
+    write_file(path, stable);
+    write_file(wal, std::span(complete).first(complete.size() - 1));
+    {
+        const auto file = take(paged::File::open(path));
+        require(take(file->anchor()) == fixture.descriptor(fixture.base),
+                "a valid incomplete WAL retains the base generation");
+    }
+    expect_pair(path, stable, {});
+
+    auto foreign = stable;
+    const auto unrelated = page(fixture.identity, 7, fixture.first.root, fixture.first.generation, {});
+    std::ranges::copy(unrelated, std::span(foreign).subspan(kDataStart).begin());
+    write_file(path, foreign);
+    write_file(wal, complete);
+    const auto false_preimage = paged::File::open(path);
+    require(!false_preimage && false_preimage.error().code == ErrorCode::corruption,
+            "complete WAL cannot overwrite a valid page of a different role");
+    expect_pair(path, foreign, complete);
+
+    const auto incomplete = std::vector(complete.begin(), std::prev(complete.end()));
+    write_file(wal, incomplete);
+    const auto corrupt_stable = paged::File::open(path);
+    require(!corrupt_stable && corrupt_stable.error().code == ErrorCode::corruption,
+            "an incomplete WAL has no authority to repair a predecessor");
+    expect_pair(path, foreign, incomplete);
+
+    const std::array<TestImage, 1> false_root{root_set(fixture.identity, fixture.target, 0, 0, {}, {2, 2})};
+    const auto false_wal = redo(fixture.identity, fixture.base, fixture.target, false_root);
+    write_file(path, stable);
+    write_file(wal, false_wal);
+    const auto wrong_target = paged::File::open(path);
+    require(!wrong_target && wrong_target.error().code == ErrorCode::corruption,
+            "complete WAL cannot publish a contradictory successor witness");
+    expect_pair(path, stable, false_wal);
+}
+
 void rejected_archives_preserve_files(const Scratch& scratch, const RecoveryFixture& fixture) {
     const auto base = fixture.base_main();
     const auto target = fixture.target_main();
@@ -1237,6 +1446,66 @@ struct Injection {
         return {fault::Effect::fail_io, 0};
     }
 };
+
+/// An interrupted private append remains retryable; an interrupted install replays the canonical WAL.
+void interrupted_staged_commit(const Scratch& scratch, const RecoveryFixture& fixture) {
+    using enum fault::Boundary;
+    using enum fault::Operation;
+    const auto path = scratch.path("interrupted-staged-commit");
+    const auto base = fixture.base_main();
+    write_file(path, base);
+    write_file(wal_path(path), {});
+    auto file = take(paged::File::open(path));
+    auto staged = take(paged::StagedPageImages::create(fixture.added.size()));
+
+    struct ScratchCut {
+        fault::Effect effect;
+        bool fired = false;
+        bool unlinked = false;
+
+        static fault::Decision observe(void* context, const fault::Event& event) noexcept {
+            auto& cut = *static_cast<ScratchCut*>(context);
+            if (!cut.fired && event.path.native().ends_with("/payload") && event.operation == write &&
+                event.boundary == before) {
+                cut.fired = true;
+                std::error_code error;
+                cut.unlinked = !std::filesystem::exists(event.path, error) && !error;
+                return {cut.effect, cut.effect == fault::Effect::write_prefix ? 37U : 0U};
+            }
+            return {};
+        }
+    };
+
+    for (const auto effect : {fault::Effect::write_prefix, fault::Effect::fail_diagnostic_allocation}) {
+        ScratchCut scratch_cut{effect};
+        fault::Observer prepare_observer{&scratch_cut, ScratchCut::observe};
+        const fault::ObserverScope scope(prepare_observer);
+        const auto failure = staged.append(fixture.added.front());
+        require(scratch_cut.fired && scratch_cut.unlinked && !failure &&
+                    failure.error().code == ErrorCode::io && staged.size() == 0,
+                "private prefix failure on an unlinked file does not consume quota");
+    }
+    expect_pair(path, base, {});
+    for (const auto& image : fixture.added) {
+        success(staged.append(image));
+    }
+
+    constexpr CutPoint cut{"staged install recovery",   false, write, before,
+                           kDataStart + 3 * kPageBytes, 1,     0,     true};
+    Injection injection{cut, path};
+    fault::Observer install_observer{&injection, Injection::observe};
+    {
+        const fault::ObserverScope scope(install_observer);
+        const auto outcome = file->commit(wire_anchor(fixture, fixture.target), staged);
+        require(injection.fired && !outcome && outcome.error().code == ErrorCode::indeterminate,
+                "interrupted staged install poisons the durable owner");
+    }
+    const auto retry = file->commit(wire_anchor(fixture, fixture.target), staged);
+    require(!retry && retry.error().code == ErrorCode::indeterminate, "staged retry requires reopen");
+    file.reset();
+    expect_pair(path, base, fixture.complete_wal());
+    expect_ready(path, fixture, fixture.target, fixture.target_main());
+}
 
 /// Checks that interrupted create preserves exact anchors and the observed WAL namespace.
 void interrupted_native_create(const RecoveryFixture& fixture) {
@@ -1537,6 +1806,7 @@ int main() {
         const Scratch scratch;
         const RecoveryFixture fixture;
         create_commit_and_lazy_fault_in(scratch, fixture);
+        staged_commit_equivalence(scratch, fixture);
         owned_root_epochs(scratch, fixture);
         owned_epoch_row_scratch(scratch, fixture);
         cached_page_pins(scratch, fixture);
@@ -1551,10 +1821,13 @@ int main() {
         rejected_archives_preserve_files(scratch, fixture);
         durable_reserve_credits(scratch);
         interleaved_reserve_credits(scratch);
+        reuse_retired_root(scratch);
+        recover_retired_root(scratch);
 #ifdef GLIFISTORE_VFS_FAULT_TESTING
         interrupted_native_create(fixture);
         interrupted_open_or_create(fixture);
         interrupted_native_commit(scratch, fixture);
+        interrupted_staged_commit(scratch, fixture);
         interrupted_live_windows(scratch, fixture);
         interrupted_reserve_consumption(scratch);
 #endif

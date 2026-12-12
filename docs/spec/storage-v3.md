@@ -15,8 +15,9 @@ V3 through the [public publication model](models/v3-public-sql-publication.md).
 The [V3 file foundation](models/v3-file-foundation.md) implements the canonical
 envelopes and append-only write and replay. The
 [durable reserve profile](models/v3-durable-reserved-credits.md) admits
-noncontiguous reuse of explicitly reserved addresses without changing those
-envelopes.
+noncontiguous reuse of explicitly reserved addresses. The [RootSet retirement
+profile](models/v3-root-set-retirement.md) admits reuse of the immediate
+predecessor's address for a new RootSet after its reader horizon closes.
 
 ## Encoding and address admission
 
@@ -71,8 +72,11 @@ committed generation. A root descriptor in the WAL carries the same generation,
 high-water and RootSet coordinates, with the database identity in the shared
 WAL header. At generation zero there is no RootSet page to read. For a
 positive generation, validate the RootSet and each nonnull catalog, reusable
-or retirement root page named directly in it. This root boundary uses at most
-four data pages, apart from the two anchors and any necessary WAL replay.
+or retirement root page named directly in it. A selected RootSet can also bind
+its immediate predecessor in an optional two-word suffix after the credit list.
+The predecessor is checked independently of the catalog, with its stored
+incarnation and generation. With this additional witness, the root boundary
+uses at most five data pages apart from the two anchors and any necessary WAL replay.
 Deeper validation follows the [operational model](models/final-paged-htap.md).
 An invalid page or graph edge returns `corruption`. The selected generation
 remains the authority for acknowledged SQL state. Full graph verification
@@ -169,8 +173,11 @@ metadata remain intact. Every newly exposed ID in `(base H, target H]`
 has a full frame, including canonical Reserve pages for unused tail credits.
 The target RootSet has a fresh frame and its identity, ID, role and birth
 agree with the target anchor. Framing a reused ID requires the same
-allocation proof as the commit path. A generation can leave other admitted
-pages unframed and reference them by their committed incarnation.
+allocation proof as the commit path. In the predecessor profile the old
+address can be framed only as the target RootSet and the target witness must
+name the base root. The base RootSet remains intact throughout installation.
+A generation can leave other admitted pages unframed and reference them by
+their committed incarnation.
 
 | Footer offset | Bytes | Field |
 | --- | ---: | --- |
@@ -188,7 +195,12 @@ transaction. The file contains exactly the declared records.
 ## Publication and WAL classification
 
 The existing serialized commit authority prepares all after-images, allocation
-evidence and target RootSet before arm. Validate target bounds, frames and
+evidence and target RootSet before arm. Large catalog plans retain a bounded
+resident prefix and stage their after-images in a private, unlinked file.
+Both sources use the same WAL encoding and recovery protocol.
+[Private commit staging](models/v3-private-commit-staging.md)
+
+Validate target bounds, frames and
 resources independently of the native write result. Before arm a rejection
 preserves the acknowledged state and durable files. Once armed the owner
 poisons on a returned write or sync failure and reports `indeterminate`.

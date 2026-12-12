@@ -18,7 +18,8 @@ bool matches_epoch(const Anchor& anchor, const RootSet& roots) noexcept {
     }
     if (anchor.generation == 0) {
         return anchor.high_water == 0 && anchor.root.is_null() && roots.catalog.is_null() &&
-               roots.reusable.is_null() && roots.retirement.is_null() && roots.credit_count == 0;
+               roots.reusable.is_null() && roots.retirement.is_null() && roots.credit_count == 0 &&
+               roots.previous_root.is_null();
     }
     return valid_ref(anchor, anchor.root) && anchor.root.birth == anchor.generation;
 }

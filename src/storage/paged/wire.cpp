@@ -25,7 +25,9 @@ constexpr std::size_t kWalHeaderCrcOffset = 104;
 constexpr std::size_t kWalFrameCrcOffset = 16;
 constexpr std::size_t kWalFooterCrcOffset = 28;
 constexpr std::size_t kRootBodyBytes = 72;
-constexpr std::size_t kMaxRootBodyBytes = kRootBodyBytes + kRootCreditLimit * sizeof(std::uint64_t);
+constexpr std::size_t kPreviousRootBytes = 16;
+constexpr std::size_t kMaxRootBodyBytes =
+    kRootBodyBytes + kRootCreditLimit * sizeof(std::uint64_t) + kPreviousRootBytes;
 static_assert(kMaxRootBodyBytes <= kPagePayloadBytes);
 static_assert(kPagePayloadBytes <= std::numeric_limits<std::uint32_t>::max());
 
@@ -92,7 +94,11 @@ void put_ref(std::span<std::byte, Extent> bytes, PageRef ref) noexcept {
         root.high_water != anchor.high_water || root.credit_count > root.credits.size()) {
         return false;
     }
-    const std::array refs{anchor.root, root.catalog, root.reusable, root.retirement};
+    if (!root.previous_root.is_null() &&
+        (root.generation == 1 || root.previous_root.birth != root.generation - 1)) {
+        return false;
+    }
+    const std::array refs{anchor.root, root.catalog, root.reusable, root.retirement, root.previous_root};
     for (std::size_t index = 1; index < refs.size(); ++index) {
         const auto ref = refs[index];
         if (!ref.is_null() && (!valid_ref(ref, root.high_water, root.generation) ||
@@ -276,8 +282,12 @@ Result<PageImage> encode_root_set(const Anchor& anchor, const RootSet& root) {
         core::write_le<std::uint64_t>(credits.first<sizeof(credit)>(), credit);
         credits = credits.subspan(sizeof(credit));
     }
-    return encode_page(PageKind::root_set, anchor.root, anchor.identity,
-                       out.first(kRootBodyBytes + root.credit_count * sizeof(std::uint64_t)));
+    auto body_size = kRootBodyBytes + root.credit_count * sizeof(std::uint64_t);
+    if (!root.previous_root.is_null()) {
+        put_ref<0>(credits.first<kPreviousRootBytes>(), root.previous_root);
+        body_size += kPreviousRootBytes;
+    }
+    return encode_page(PageKind::root_set, anchor.root, anchor.identity, out.first(body_size));
 }
 
 /// Decode the root graph boundary and bind it to the supplied anchor.
@@ -301,8 +311,9 @@ Result<RootSet> decode_checked_root_set(std::span<const std::byte, kPageBytes> b
     RootSet root{get<std::uint64_t, 0>(fields), get<std::uint64_t, 8>(fields), get_ref<16>(fields),
                  get_ref<32>(fields),           get_ref<48>(fields),           {},
                  get<std::uint16_t, 64>(fields)};
-    if (root.credit_count > kRootCreditLimit ||
-        body.size() != kRootBodyBytes + root.credit_count * sizeof(std::uint64_t) ||
+    const auto body_size = kRootBodyBytes + root.credit_count * sizeof(std::uint64_t);
+    const auto has_previous_root = body.size() == body_size + kPreviousRootBytes;
+    if (root.credit_count > kRootCreditLimit || (!has_previous_root && body.size() != body_size) ||
         !detail::padding_is_zero(fields.subspan<66>())) {
         return std::unexpected(Error{ErrorCode::corruption, "invalid paged RootSet body"});
     }
@@ -310,6 +321,12 @@ Result<RootSet> decode_checked_root_set(std::span<const std::byte, kPageBytes> b
     for (auto& credit : std::span{root.credits}.first(root.credit_count)) {
         credit = core::read_le<std::uint64_t>(credits.first<sizeof(credit)>());
         credits = credits.subspan(sizeof(credit));
+    }
+    if (has_previous_root) {
+        root.previous_root = get_ref<0>(credits.first<kPreviousRootBytes>());
+        if (root.previous_root.is_null()) {
+            return std::unexpected(Error{ErrorCode::corruption, "null paged RootSet predecessor suffix"});
+        }
     }
     if (!valid_root_set(anchor, root)) {
         return std::unexpected(Error{ErrorCode::corruption, "invalid paged RootSet references or credits"});

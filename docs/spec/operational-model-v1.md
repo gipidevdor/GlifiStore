@@ -114,6 +114,7 @@ source line, allocation failure or memory-model interleaving has been verified.
 | Bounded character pattern automaton | [SIMILAR TO](models/sql-similar.md); `src/parser/parser.cpp`, `src/execution/executor.cpp` |
 | Conditional expressions, scalar membership and text matching | [CASE](models/sql-case.md), [IN lists](models/sql-in-list.md), [LIKE](models/sql-like.md); `src/parser/parser.cpp`, `src/execution/executor.cpp` |
 | Joined and derived SELECT sources and read dependencies | [Joined tables](models/relational-joins.md), [query blocks](models/sql-subqueries.md), [transaction observations](models/concurrent-table-writers.md). Authorities are `src/parser/parser.cpp`, `src/core/database.cpp`, `src/execution/executor.cpp` |
+| Named V3 JOIN sources and intermediate rows | [Paged named JOIN execution](models/v3-paged-joins.md). Authorities are `src/core/database.cpp`, `src/execution/executor.cpp` and `src/execution/paged_row_spool.cpp` |
 | Lateral SELECT scopes and dependent evaluation | [LATERAL derived SELECT](models/sql-lateral.md). Authorities are `src/parser/parser.cpp`, `src/execution/executor.cpp`, `src/execution/packed_bigint_match.hpp` and `src/platform/packed_bigint_match.cpp` |
 | Inline ranking over filtered rows and groups | [Ranking windows](models/sql-ranking-windows.md). Implemented in `src/execution/executor.cpp` |
 | Quantified arrays, JSON predicates and term search | [Structured predicates](models/structured-predicates.md), [full-text membership](models/sql-fulltext-match.md). Implemented in `src/execution/`, `src/platform/fulltext_word.cpp` |
@@ -142,6 +143,8 @@ source line, allocation failure or memory-model interleaving has been verified.
 | V3 typed rows and overflow reads | [Row roles](models/v3-row-pages.md), [typed values](models/v3-row-values.md), [overflow](models/v3-overflow-leaf.md) |
 | V3 file admission, native table creation and indexed row reads | [V3 catalog admission](models/v3-live-catalog-preparation.md), [Catalog reader](models/v3-catalog-reader.md), [Catalog identity](models/v3-catalog-identity.md) |
 | Durable reserved page credits | [Credit transitions and redo](models/v3-durable-reserved-credits.md) |
+| Bounded preparation of large V3 commits | [Private commit staging](models/v3-private-commit-staging.md) |
+| Predecessor RootSet reclamation and redo | [RootSet retirement](models/v3-root-set-retirement.md) |
 | Private checked row replacement and directory path copying | [Row replacement](models/v3-row-update.md) |
 | Private checked keyed insert with directory and index splits | [Directory append](models/v3-row-directory-append.md), [BIGINT index insertion](models/v3-primary-index-insert.md), [catalog publication plan](models/paged-catalog-row-revision.md#one-primary-key-insertion-i) |
 | Private checked keyed erasure and lazy locator traversal | [Primary erasure](models/v3-primary-row-erasure.md), [row directory cursor](models/v3-row-cursor.md) |
@@ -153,6 +156,7 @@ source line, allocation failure or memory-model interleaving has been verified.
 | Lexer, parser and AST ownership | [Frontend/tooling](models/frontend-tooling.md); `src/lexer/`, `src/parser/`, `include/glifistore/sql/` |
 | Reused SQL syntax | [Parser token text](models/parser-token-text.md); `src/core/database.cpp` |
 | Binding, SQL coercion and relational execution | [Frontend/tooling](models/frontend-tooling.md); `src/execution/executor.cpp` |
+| Sorted durable projection payloads | [Private SQL rows](models/v3-private-sql-rows.md) |
 | Ordered primary-key lookup and windows | [Point reads](models/ordered-bigint-point-select.md), [range windows](models/ordered-bigint-range-select.md); `src/execution/executor.cpp`, `src/platform/ordered_sort_work.cpp` |
 | Ordered BIGINT key validation | [Catalog keys](models/catalog-ordered-bigint-keys.md); `src/catalog/catalog_validation.cpp` |
 | Native typed catalog records and SQL recovery | [V3 catalog recovery](models/v3-sql-catalog-recovery.md); `src/catalog/paged_catalog_reader.cpp`, `src/storage/paged/row_values.cpp` |

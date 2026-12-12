@@ -29,6 +29,7 @@ namespace glifistore::platform::detail {
 class DarwinFile {
   public:
     static constexpr std::size_t kMaxWriteSlices = 17;
+    static constexpr auto kPrivateScratchName = "payload";
 
     DarwinFile() = default;
 
@@ -139,6 +140,34 @@ class DarwinFile {
             return std::unexpected(std::move(admitted.error()));
         }
         return acquire_existing(path, ExistingMode::no_follow);
+    }
+
+    /// Create an unnamed scratch descriptor inside a newly owned private directory.
+    [[nodiscard]] Result<void> open_unlinked_scratch(const std::filesystem::path& directory) {
+        if (auto admitted = admit_open(directory); !admitted) {
+            return admitted;
+        }
+        DarwinFile parent;
+        parent.descriptor_ = ::open(directory.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+        if (!parent.is_open()) {
+            const int native_code = errno;
+            return native_io_failure("open private scratch directory", native_code);
+        }
+        DarwinFile candidate;
+        candidate.descriptor_ = ::openat(parent.descriptor_, kPrivateScratchName,
+                                         O_RDWR | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
+        if (!candidate.is_open()) {
+            const int native_code = errno;
+            return native_io_failure("create private scratch file", native_code);
+        }
+        while (::unlinkat(parent.descriptor_, kPrivateScratchName, 0) != 0) {
+            const int native_code = errno;
+            if (native_code != EINTR) {
+                return native_io_failure("unlink private scratch file", native_code);
+            }
+        }
+        descriptor_ = std::exchange(candidate.descriptor_, -1);
+        return {};
     }
 
     /// Acquire a nonblocking exclusive lock and map contention to busy.

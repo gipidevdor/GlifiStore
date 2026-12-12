@@ -127,6 +127,7 @@ struct RootSet {
     PageRef retirement{};
     std::array<std::uint64_t, kRootCreditLimit> credits{};
     std::size_t credit_count{};
+    PageRef previous_root{};
 };
 
 struct WalHeader {

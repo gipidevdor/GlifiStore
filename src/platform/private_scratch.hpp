@@ -19,10 +19,10 @@ create_private_scratch(const std::filesystem::path& parent) {
     if (auto admitted = detail::admit_native_path(parent); !admitted) {
         return std::unexpected(std::move(admitted.error()));
     }
-    auto pattern = (parent / "glifistore-import-XXXXXX").native();
+    auto pattern = (parent / "glifistore-private-XXXXXX").native();
     if (::mkdtemp(pattern.data()) == nullptr) {
         const int native_code = errno;
-        return detail::native_io_failure("create private import directory", native_code);
+        return detail::native_io_failure("create private scratch directory", native_code);
     }
     try {
         return std::filesystem::path{pattern};

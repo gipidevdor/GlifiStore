@@ -14,8 +14,10 @@
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <memory>
 #include <new>
 #include <span>
+#include <system_error>
 #include <utility>
 
 namespace glifistore::vfs::detail {
@@ -41,6 +43,20 @@ class NativeFile {
     /// Require an existing path and report absence without creating an entry.
     [[nodiscard]] Result<bool> open_existing(const std::filesystem::path& path) {
         return open_path(path, true);
+    }
+
+    /// The caller owns the temporary directory exclusively until acquisition returns.
+    [[nodiscard]] Result<void> open_unlinked_scratch(const std::filesystem::path& directory) {
+#ifdef GLIFISTORE_VFS_FAULT_TESTING
+        auto observed = directory / platform::NativeFileBackend::kPrivateScratchName;
+#endif
+        auto opened = backend_.open_unlinked_scratch(directory);
+#ifdef GLIFISTORE_VFS_FAULT_TESTING
+        if (opened) {
+            observed_path_ = std::move(observed);
+        }
+#endif
+        return opened;
     }
 
   private:
@@ -245,6 +261,47 @@ class NativeFile {
 [[nodiscard]] inline Result<std::filesystem::path>
 create_private_scratch(const std::filesystem::path& parent) {
     return platform::create_private_scratch(parent);
+}
+
+/// Acquire a scratch descriptor with no filesystem entry left to reopen.
+[[nodiscard]] inline Result<std::unique_ptr<NativeFile>> open_private_scratch_file() try {
+    std::error_code error;
+    const auto parent = std::filesystem::temp_directory_path(error);
+    if (error) {
+        return glifistore::detail::failure_with_optional_text(ErrorCode::io,
+                                                              "locate private scratch directory");
+    }
+    auto file = std::make_unique<NativeFile>();
+    auto directory = create_private_scratch(parent);
+    if (!directory) {
+        return std::unexpected(std::move(directory.error()));
+    }
+
+    struct RemoveDirectory {
+        const std::filesystem::path& path;
+        bool active = true;
+
+        ~RemoveDirectory() {
+            if (active) {
+                std::error_code ignored;
+                std::filesystem::remove(path, ignored);
+            }
+        }
+    } cleanup{*directory};
+
+    if (auto opened = file->open_unlinked_scratch(*directory); !opened) {
+        return std::unexpected(std::move(opened.error()));
+    }
+    std::filesystem::remove(*directory, error);
+    if (error) {
+        return glifistore::detail::failure_with_optional_text(ErrorCode::io,
+                                                              "retire private scratch directory");
+    }
+    cleanup.active = false;
+    return file;
+} catch (const std::bad_alloc&) {
+
+    return std::unexpected(Error{ErrorCode::limit, {}});
 }
 
 } // namespace glifistore::vfs::detail

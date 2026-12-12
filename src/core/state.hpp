@@ -341,6 +341,12 @@ prepare_memory_delete(const Table& table, const sql::Delete& statement, std::spa
 class PagedTableCursor;
 
 [[nodiscard]] bool supports_paged_select(const sql::Select& statement) noexcept;
+[[nodiscard]] bool supports_paged_join(const sql::Select& statement) noexcept;
+/// Execute a checked named join under the serialized file owner.
+[[nodiscard]] Result<QueryResult> run_paged_join(const storage::paged::File& file,
+                                                 std::shared_ptr<const storage::paged::RootEpoch> epoch,
+                                                 const sql::Select& statement,
+                                                 std::span<const Value> parameters);
 /// Admit bound values before the caller opens a page-backed source.
 [[nodiscard]] Result<void> validate_select_parameters(std::span<const Value> parameters);
 /// Consume the checked cursor and previously admitted bound values.

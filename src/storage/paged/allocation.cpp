@@ -100,7 +100,8 @@ void write_leaf_header(std::span<std::byte> body, std::size_t entries) noexcept 
 [[nodiscard]] bool disjoint(const Anchor& base, const RootSet& roots, std::span<const ReusableRange> reusable,
                             std::span<const RetiredPage> retirement) noexcept {
     const auto credits = std::span(roots.credits).first(roots.credit_count);
-    const std::array fixed{base.root.id, roots.catalog.id, roots.reusable.id, roots.retirement.id};
+    const std::array fixed{base.root.id, roots.catalog.id, roots.reusable.id, roots.retirement.id,
+                           roots.previous_root.id};
     if (std::ranges::any_of(fixed, [&](auto id) { return contains(reusable, id); })) {
         return false;
     }
@@ -132,10 +133,11 @@ void write_leaf_header(std::span<std::byte> body, std::size_t entries) noexcept 
         reusable.empty() != roots.reusable.is_null() || retirement.empty() != roots.retirement.is_null()) {
         return false;
     }
-    const bool valid_base = base.generation != 0 ? encode_root_set(base, roots).has_value()
-                                                 : encode_anchor(base).has_value() && roots.generation == 0 &&
-                                                       roots.high_water == 0 && roots.catalog.is_null() &&
-                                                       roots.credit_count == 0;
+    const bool valid_base = base.generation != 0
+                                ? encode_root_set(base, roots).has_value()
+                                : encode_anchor(base).has_value() && roots.generation == 0 &&
+                                      roots.high_water == 0 && roots.catalog.is_null() &&
+                                      roots.credit_count == 0 && roots.previous_root.is_null();
     return valid_base && valid_ranges(reusable, base.high_water) &&
            valid_retirement(retirement, base.high_water, roots.retirement) &&
            disjoint(base, roots, reusable, retirement);

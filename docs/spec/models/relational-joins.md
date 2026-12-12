@@ -39,9 +39,10 @@ or quoted aliases resolve before testing for a trailing condition.
 See the [subquery model](sql-subqueries.md) for shared nested SELECT admission
 and [read dependency ADR](../../adr/0041-relational-read-dependencies.md) for
 snapshot authority. A failure during observation preserves that ADR's prefix
-state. There are no joins that write tables, publish a catalog, retry, schedule
-new workers or add storage I/O. Completion assumes the existing finite
-allocation, input row reads and nested SELECT execution paths.
+state. Joins do not write tables, publish a catalog or retry. Completion assumes
+finite allocation, input row reads and nested SELECT execution paths. The
+[paged named JOIN executor](v3-paged-joins.md) uses checked persistent reads
+and statement-private scratch under the same plan and evaluation contract.
 
 ## Visible columns and matching
 

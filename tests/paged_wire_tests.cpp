@@ -140,7 +140,7 @@ void page_and_root_images() {
         return root.generation == kRoot.generation && root.high_water == kRoot.high_water &&
                root.catalog == kRoot.catalog && root.reusable == kRoot.reusable &&
                root.retirement == kRoot.retirement && root.credit_count == kRoot.credit_count &&
-               root.credits == kRoot.credits;
+               root.credits == kRoot.credits && root.previous_root.is_null();
     };
     require(matches_root(take(paged::decode_root_set(bytes, kTarget))) &&
                 matches_root(take(paged::decode_checked_root_set(bytes, header, kTarget))),
@@ -182,6 +182,35 @@ void page_and_root_images() {
     const std::array reserve_data{std::byte{0}};
     error_is(paged::encode_page(paged::PageKind::reserve, {1, 9}, kIdentity, reserve_data),
              ErrorCode::invalid_argument, "a Reserve page has no payload");
+}
+
+/// Checks the optional trailing predecessor separately from the original RootSet body.
+void previous_root_images() {
+    auto root = kRoot;
+    root.previous_root = kBase.root;
+    const auto bytes = take(paged::encode_root_set(kTarget, root));
+    require(take(paged::decode_page(bytes)).payload_size == 120 &&
+                take(core::read_le<std::uint64_t>(bytes, 168)) == kBase.root.id &&
+                take(core::read_le<std::uint64_t>(bytes, 176)) == kBase.root.birth &&
+                take(paged::decode_root_set(bytes, kTarget)).previous_root == kBase.root,
+            "RootSet predecessor follows the last credit with checked little-endian coordinates");
+    const std::array invalid{paged::PageRef{0, 8},
+                             paged::PageRef{kBase.root.id, 7},
+                             paged::PageRef{kTarget.high_water + 1, 8},
+                             paged::PageRef{kTarget.root.id, 8},
+                             paged::PageRef{kRoot.catalog.id, 8},
+                             paged::PageRef{kRoot.credits[0], 8}};
+    for (const auto ref : invalid) {
+        root.previous_root = ref;
+        error_is(paged::encode_root_set(kTarget, root), ErrorCode::invalid_argument,
+                 "predecessor must be distinct, within high water and born in the preceding generation");
+    }
+    auto changed = bytes;
+    rewrite(changed, 168, std::uint64_t{0});
+    rewrite(changed, 176, std::uint64_t{0});
+    repair_crc(changed, 44);
+    error_is(paged::decode_root_set(changed, kTarget), ErrorCode::corruption,
+             "an absent predecessor uses the original body length");
 }
 
 /// Compares empty, partial and full assembly with independently filled wire bytes.
@@ -269,6 +298,7 @@ int main() {
         address_bounds();
         anchor_images();
         page_and_root_images();
+        previous_root_images();
         page_payload_extents();
         wal_images();
         std::cout << "paged wire address, page, anchor, RootSet and WAL codec checks passed\n";

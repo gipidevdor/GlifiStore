@@ -58,21 +58,26 @@ envelope](../storage-v3.md) supplies page identity, incarnation, type and checks
 | 64 | 2 | Reservation count `n`, bounded to 256 |
 | 66 | 6 | Reserved zero |
 | 72 | `8 × n` | Strictly increasing positive reserved page IDs, each within high water |
+| `72 + 8 × n` | 0 or 16 | Optional immediately preceding RootSet reference |
 
-The body length is exactly `72 + 8 × n`. The current allocator treats these bare IDs as
+The body length is exactly `72 + 8 × n` without the predecessor and `88 + 8 × n`
+with it. The [RootSet retirement profile](v3-root-set-retirement.md) defines the
+independent admission and reuse of that address. The current allocator treats the credit IDs as
 writer permissions. Readers follow typed content references, which exclude these
 reservations. A new tail reservation still receives a fully framed `Reserve` page image.
 Only the current writer can consume a carried reservation. It assigns the target
 generation as the new birth when materializing its content. The source incarnation, if
 any, remains unable to serve a new reference with that birth.
 
-At a stable generation, each admitted page ID belongs to one current content graph,
-reusable range, pending retirement or current reserve. The shared parts of content
-graphs belong to earlier generations of the same logical owner and remain immutable.
-Free ranges, reserve IDs and pending retired pages are disjoint. Extending an extent
-admits initialized images for every new page. An address reclaimed in the candidate
-remains unavailable as an allocation source during that candidate. Source reservations
-and free/tail addresses selected under the mutex are private claims until commit.
+The planned allocation partition assigns each admitted page ID to current
+content, reusable space, pending retirement, the current reserves or the
+single predecessor RootSet address. The shared parts of content graphs
+belong to earlier generations of the same logical owner and remain immutable.
+These roles are disjoint. Extending an extent admits initialized images for
+every new page. General retirement makes an address available only after
+the maintenance commit. Predecessor RootSet reuse follows its dedicated
+epoch and redo rules. Source reservations and free or tail addresses selected
+under the mutex are private claims until commit.
 Rejection drops the claims; an armed result relies on WAL reconciliation.
 
 Before encoding final allocator nodes, the writer preassigns distinct IDs for all

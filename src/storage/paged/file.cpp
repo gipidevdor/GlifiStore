@@ -3,6 +3,7 @@
 
 #include "storage/paged/file.hpp"
 
+#include "glifistore/core/codec.hpp"
 #include "storage/crc32c.hpp"
 #include "storage/paged/replay.hpp"
 #include "vfs/native_file.hpp"
@@ -31,6 +32,18 @@ using Anchors = std::array<std::optional<Anchor>, 2>;
 constexpr std::size_t kMaxCacheFrames = 64U * 1024U * 1024U / kPageBytes;
 constexpr std::size_t kMaxCachePins = 4096;
 constexpr std::size_t kSmallCacheFrames = 16;
+constexpr std::size_t kCommitFrames = NativeFile::kMaxWriteSlices / 2;
+
+template <typename Read>
+concept CommitImageRead =
+    requires(const Read& read, std::uint64_t ordinal, std::span<std::byte, kPageBytes> scratch) {
+        { read(ordinal, scratch) } -> std::same_as<Result<std::span<const std::byte, kPageBytes>>>;
+    };
+
+template <typename Window>
+concept CommitImageWindow = requires(const Window& window, std::uint64_t first, std::size_t count) {
+    { window(first, count) } -> std::same_as<Result<std::span<const PageImage>>>;
+};
 
 /// Bound physical file, WAL, cache frame and pin capacities before opening.
 [[nodiscard]] Result<void> admit_owner(Limits limits) {
@@ -222,10 +235,28 @@ template <typename Check>
     });
 }
 
-/// Require all overwritten old pages to belong to the base credit set.
-[[nodiscard]] Result<void> verify_consumed_credits(const RootSet& base, const WalFrameLocations& locations,
-                                                   ErrorCode error) {
-    if (!std::ranges::includes(credits(base), locations.reused())) {
+/// Identify the only non-Reserve address that the target may overwrite.
+[[nodiscard]] PageRef reused_root(const WalHeader& header, const RootSet& base) noexcept {
+    return header.target.root.id == base.previous_root.id ? base.previous_root : PageRef{};
+}
+
+/// Keep the retired RootSet out of the ordinary ordered Reserve differences.
+[[nodiscard]] std::span<const std::uint64_t>
+consumed_credits(const WalFrameLocations& locations, PageRef retired,
+                 std::span<std::uint64_t, kRootCreditLimit> scratch) noexcept {
+    const auto reused = locations.reused();
+    if (retired.is_null()) {
+        return reused;
+    }
+    const auto copied =
+        std::ranges::copy_if(reused, scratch.begin(), [&](std::uint64_t id) { return id != retired.id; });
+    return scratch.first(static_cast<std::size_t>(copied.out - scratch.begin()));
+}
+
+/// Require the overwritten non-RootSet addresses to belong to the base credit set.
+[[nodiscard]] Result<void> verify_consumed_credits(const RootSet& base,
+                                                   std::span<const std::uint64_t> consumed, ErrorCode error) {
+    if (!std::ranges::includes(credits(base), consumed)) {
         return std::unexpected(Error{error, "paged old frame is outside the base credit set"});
     }
     return {};
@@ -233,13 +264,12 @@ template <typename Check>
 
 /// Check the target credit sequence after removing consumed entries and appending fresh ones.
 [[nodiscard]] Result<void> verify_target_credits(const RootSet& base, const RootSet& target,
-                                                 const WalFrameLocations& locations, ErrorCode error) {
+                                                 std::span<const std::uint64_t> consumed,
+                                                 std::span<const std::uint64_t> fresh, ErrorCode error) {
     if (uses_allocation_ledgers(target)) {
         return std::unexpected(
             Error{ErrorCode::unsupported, "paged allocator ledgers are outside this profile"});
     }
-    const auto consumed = locations.reused();
-    const auto fresh = locations.reserved();
     auto next = credits(target);
     const auto mismatch = [&] {
         return std::unexpected(Error{error, "paged target credits differ from the checked Reserve frames"});
@@ -263,14 +293,68 @@ template <typename Check>
     return {};
 }
 
+/// Bind the new witness to the exact base RootSet that remains intact through redo.
+[[nodiscard]] Result<void> verify_root_transition(const WalHeader& header, const RootSet& target,
+                                                  PageRef retired, ErrorCode error) {
+    if (target.previous_root == header.base.root || (target.previous_root.is_null() && retired.is_null())) {
+        return {};
+    }
+    return page_error(error, "paged RootSet predecessor differs from the base root");
+}
+
+/// Check the witnessed page. A checked complete WAL can already be replacing this exact address.
+[[nodiscard]] Result<void> verify_previous_root_page(const NativeFile& main, const Anchor& owner,
+                                                     PageRef previous, PageRef applying = {}) {
+    if (previous.is_null()) {
+        return {};
+    }
+    const auto offset = page_offset(previous.id);
+    if (!offset) {
+        return std::unexpected(offset.error());
+    }
+    PageImage bytes;
+    if (auto read = main.read(*offset, bytes); !read) {
+        return read;
+    }
+    auto page = decode_page(bytes);
+    if (!page) {
+        if (!applying.is_null()) {
+            return {};
+        }
+        return std::unexpected(std::move(page.error()));
+    }
+    if (page->identity != owner.identity || page->kind != PageKind::root_set ||
+        (page->ref != previous && (applying.is_null() || page->ref != applying))) {
+        return page_error(ErrorCode::corruption, "paged predecessor does not name its RootSet page");
+    }
+    if (page->ref == previous) {
+        const auto high_water = core::read_le<std::uint64_t>(
+            std::span<const std::byte>{bytes}.subspan<kPageHeaderBytes + 8, 8>());
+        if (high_water > owner.high_water) {
+            return page_error(ErrorCode::corruption, "paged predecessor extent exceeds the selected root");
+        }
+        const Anchor predecessor{previous.birth, high_water, owner.identity, previous};
+        auto checked = decode_checked_root_set(bytes, *page, predecessor);
+        if (!checked) {
+            return std::unexpected(std::move(checked.error()));
+        }
+    }
+    return {};
+}
+
 /// Inspect ordered frame destinations and record reused and newly reserved addresses.
-[[nodiscard]] Result<WalFrameLocations> locate_commit_frames(const WalHeader& header,
-                                                             std::span<const PageImage> images) {
+template <CommitImageRead Read>
+[[nodiscard]] Result<WalFrameLocations> locate_commit_frames(const WalHeader& header, const Read& read) {
     WalFrameLocations locations{};
     std::uint64_t previous = 0;
     auto covered_tail = header.base.high_water;
-    for (const auto& image : images) {
-        const auto page = decode_page(image);
+    PageImage scratch;
+    for (std::uint64_t ordinal = 0; ordinal < header.frame_count; ++ordinal) {
+        const auto image = read(ordinal, scratch);
+        if (!image) {
+            return std::unexpected(image.error());
+        }
+        const auto page = decode_page(*image);
         if (!page || page->identity != header.target.identity ||
             page->ref.birth != header.target.generation || page->ref.id <= previous ||
             page->ref.id > header.target.high_water) {
@@ -309,26 +393,30 @@ template <typename Check>
 
 /// Recover a checked positional ID from the reserved prefix and complete fresh tail.
 [[nodiscard]] std::uint64_t commit_frame_id(const WalHeader& header, const WalFrameLocations& locations,
-                                            std::size_t ordinal) noexcept {
+                                            std::uint64_t ordinal) noexcept {
     const auto reused = locations.reused();
     return ordinal < reused.size() ? reused[ordinal] : header.base.high_water + (ordinal - reused.size()) + 1;
 }
 
 /// Transfer canonical WAL prefixes and their immutable pages in bounded ordered windows.
-[[nodiscard]] Result<std::uint32_t> write_commit_frames(NativeFile& wal, const WalHeader& header,
-                                                        const WalFrameLocations& locations,
-                                                        const WalHeaderImage& log_header,
-                                                        std::span<const PageImage> images) {
-    constexpr std::size_t kFrames = NativeFile::kMaxWriteSlices / 2;
-    std::array<WalFramePrefix, kFrames> prefixes;
-    std::array<std::span<const std::byte>, 2 * kFrames> slices;
+template <CommitImageWindow Window>
+[[nodiscard]] Result<std::uint32_t>
+write_commit_frames(NativeFile& wal, const WalHeader& header, const WalFrameLocations& locations,
+                    const WalHeaderImage& log_header, const Window& window) {
+    std::array<WalFramePrefix, kCommitFrames> prefixes;
+    std::array<std::span<const std::byte>, 2 * kCommitFrames> slices;
     detail::StorageCrc32c ordered_crc;
     ordered_crc.update(log_header);
     std::uint64_t offset = kWalHeaderBytes;
-    for (std::size_t first = 0; first < images.size();) {
-        const auto count = std::min(kFrames, images.size() - first);
+    for (std::uint64_t first = 0; first < header.frame_count;) {
+        const auto count =
+            static_cast<std::size_t>(std::min<std::uint64_t>(kCommitFrames, header.frame_count - first));
+        const auto images = window(first, count);
+        if (!images) {
+            return std::unexpected(images.error());
+        }
         for (std::size_t index = 0; index < count; ++index) {
-            const auto& image = images[first + index];
+            const auto& image = (*images)[index];
             const PageRef ref{commit_frame_id(header, locations, first + index), header.target.generation};
             prefixes[index] = encode_prepared_wal_prefix(image, ref);
             slices[2 * index] = prefixes[index];
@@ -392,6 +480,95 @@ template <typename Check>
 }
 
 } // namespace
+
+struct StagedPageImages::Impl {
+    Impl(std::unique_ptr<NativeFile> owner, std::uint64_t max_pages) noexcept
+        : file(std::move(owner)), capacity(max_pages) {}
+
+    std::unique_ptr<NativeFile> file;
+    std::uint64_t capacity;
+    std::uint64_t tail_pages = 0;
+    std::unique_ptr<PageImage> prefix;
+    std::array<PageImage, kCommitFrames> transfer;
+};
+
+StagedPageImages::StagedPageImages(std::unique_ptr<Impl> impl) noexcept : impl_(std::move(impl)) {}
+
+StagedPageImages::StagedPageImages(StagedPageImages&&) noexcept = default;
+StagedPageImages& StagedPageImages::operator=(StagedPageImages&&) noexcept = default;
+StagedPageImages::~StagedPageImages() = default;
+
+Result<StagedPageImages> StagedPageImages::create(std::uint64_t max_pages) try {
+    if (max_pages == 0 || max_pages > kMaxWalFrames) {
+        return page_error(ErrorCode::limit, "invalid private staged page limit");
+    }
+    auto file = vfs::detail::open_private_scratch_file();
+    if (!file) {
+        return std::unexpected(std::move(file.error()));
+    }
+    return StagedPageImages{std::make_unique<Impl>(std::move(*file), max_pages)};
+} catch (const std::bad_alloc&) {
+
+    return std::unexpected(Error{ErrorCode::limit, {}});
+}
+
+std::uint64_t StagedPageImages::size() const noexcept {
+    return impl_ ? impl_->tail_pages + static_cast<std::uint64_t>(impl_->prefix != nullptr) : 0;
+}
+
+Result<void> StagedPageImages::append(const PageImage& image) try {
+    if (!impl_) {
+        return page_error(ErrorCode::closed, "staged page owner is closed");
+    }
+    if (size() == impl_->capacity) {
+        return page_error(ErrorCode::limit, "staged page quota is full");
+    }
+    if (auto written = impl_->file->write(impl_->tail_pages * kPageBytes, image); !written) {
+        return written;
+    }
+    ++impl_->tail_pages;
+    return {};
+} catch (const std::bad_alloc&) {
+
+    // The admitted transfer only allocates while reporting an I/O failure.
+    return std::unexpected(Error{ErrorCode::io, {}});
+}
+
+Result<void> StagedPageImages::prepend(const PageImage& image) try {
+    if (!impl_) {
+        return page_error(ErrorCode::closed, "staged page owner is closed");
+    }
+    if (impl_->prefix) {
+        return page_error(ErrorCode::invalid_argument, "staged page prefix already exists");
+    }
+    if (size() == impl_->capacity) {
+        return page_error(ErrorCode::limit, "staged page quota is full");
+    }
+    impl_->prefix = std::make_unique<PageImage>(image);
+    return {};
+} catch (const std::bad_alloc&) {
+
+    return std::unexpected(Error{ErrorCode::limit, {}});
+}
+
+Result<void> StagedPageImages::read(std::uint64_t ordinal, std::span<std::byte> bytes) const {
+    if (!impl_) {
+        return page_error(ErrorCode::closed, "staged page owner is closed");
+    }
+    const auto count = size();
+    if (bytes.size() % kPageBytes != 0 || ordinal > count || bytes.size() / kPageBytes > count - ordinal) {
+        return page_error(ErrorCode::corruption, "staged page read exceeds its committed extent");
+    }
+    if (impl_->prefix && !bytes.empty()) {
+        if (ordinal == 0) {
+            std::ranges::copy(*impl_->prefix, bytes.begin());
+            bytes = bytes.subspan(kPageBytes);
+        } else {
+            --ordinal;
+        }
+    }
+    return impl_->file->read(ordinal * kPageBytes, bytes);
+}
 
 struct PagePin::Budget {
     std::atomic_size_t active{0};
@@ -459,6 +636,23 @@ struct File::Impl {
     std::map<PageRef, Cache::iterator, RefLess> cache_index;
     std::shared_ptr<PagePin::Budget> pin_budget;
 
+    /// Registration and acquisition are serialized. Concurrent release can only make reuse eligible.
+    [[nodiscard]] std::optional<PageRef> reusable_root_destination() const noexcept {
+        const auto previous = roots.previous_root;
+        if (poisoned || previous.is_null() ||
+            current.generation == std::numeric_limits<std::uint64_t>::max() ||
+            (pin_budget && pin_budget->active.load(std::memory_order_relaxed) != 0)) {
+            return std::nullopt;
+        }
+        if (epochs) {
+            const auto floor = epochs->oldest_live_generation();
+            if (floor && *floor <= previous.birth) {
+                return std::nullopt;
+            }
+        }
+        return PageRef{previous.id, current.generation + 1};
+    }
+
     /// Use ordered cache metadata only beyond the bounded linear capacity.
     [[nodiscard]] bool indexed_cache() const noexcept {
         return limits.cache_frames > kSmallCacheFrames;
@@ -510,6 +704,12 @@ struct File::Impl {
             }
         }
     }
+
+    /// Validate and write ordered memory-backed or scratch-backed images through one WAL contract.
+    template <CommitImageRead Read, CommitImageWindow Window>
+    [[nodiscard]] Result<void> commit_source(const Anchor& target, std::uint64_t image_count,
+                                             const Read& read, const Window& window,
+                                             std::span<const PageImage> live_images);
 
     /// Apply redo, synchronize both anchors and retire the WAL before adopting the root.
     [[nodiscard]] Result<void> install(const WalHeader& header, const RootSet& target_roots,
@@ -567,10 +767,18 @@ struct File::Impl {
             return std::unexpected(
                 Error{ErrorCode::unsupported, "paged allocator ledgers are outside this profile"});
         }
-        if (auto checked = verify_consumed_credits(*base_roots, locations, ErrorCode::corruption); !checked) {
+        const auto retired = reused_root(header, *base_roots);
+        std::array<std::uint64_t, kRootCreditLimit> credit_scratch{};
+        const auto consumed = consumed_credits(locations, retired, credit_scratch);
+        if (auto checked = verify_consumed_credits(*base_roots, consumed, ErrorCode::corruption); !checked) {
             return checked;
         }
-        if (auto checked = verify_reserve_pages(main, header.base, credits(*base_roots), locations.reused());
+        if (auto checked = verify_reserve_pages(main, header.base, credits(*base_roots), consumed);
+            !checked) {
+            return checked;
+        }
+        const auto applying = retired.is_null() ? PageRef{} : header.target.root;
+        if (auto checked = verify_previous_root_page(main, header.base, base_roots->previous_root, applying);
             !checked) {
             return checked;
         }
@@ -581,8 +789,12 @@ struct File::Impl {
         if (!target_roots) {
             return std::unexpected(target_roots.error());
         }
-        if (auto checked =
-                verify_target_credits(*base_roots, *target_roots, locations, ErrorCode::corruption);
+        if (auto checked = verify_target_credits(*base_roots, *target_roots, consumed, locations.reserved(),
+                                                 ErrorCode::corruption);
+            !checked) {
+            return checked;
+        }
+        if (auto checked = verify_root_transition(header, *target_roots, retired, ErrorCode::corruption);
             !checked) {
             return checked;
         }
@@ -775,6 +987,9 @@ Result<std::unique_ptr<File>> File::open_impl(const std::filesystem::path& path,
         if (auto checked = verify_reserve_pages(state.main, selected, credits(*roots)); !checked) {
             return std::unexpected(std::move(checked.error()));
         }
+        if (auto checked = verify_previous_root_page(state.main, selected, roots->previous_root); !checked) {
+            return std::unexpected(std::move(checked.error()));
+        }
         if (scan->state == WalState::incomplete) {
             if (auto cleared = state.wal.resize(0); !cleared) {
                 return std::unexpected(std::move(cleared.error()));
@@ -810,6 +1025,10 @@ Result<RootSet> File::root_set() const {
         return page_error(ErrorCode::indeterminate, "paged file must be reopened");
     }
     return impl_->roots;
+}
+
+std::optional<PageRef> File::reusable_root_destination() const noexcept {
+    return impl_->reusable_root_destination();
 }
 
 /// Stage enrollment before the file records its first current epoch.
@@ -866,7 +1085,8 @@ Result<void> File::admit_snapshot_read(const RootEpoch& epoch, PageRef ref, Page
     if (state.poisoned) {
         return page_error(ErrorCode::indeterminate, "paged file must be reopened");
     }
-    if (!state.epochs || !state.epochs->owns(epoch) || kind == PageKind::reserve) {
+    if (!state.epochs || !state.epochs->owns(epoch) || kind == PageKind::reserve ||
+        (kind == PageKind::root_set && ref != epoch.anchor().root)) {
         return page_error(ErrorCode::invalid_argument, "invalid paged snapshot read authority");
     }
     return admit_page_coordinates(epoch.anchor(), epoch.roots(), ref, kind, extent);
@@ -963,8 +1183,10 @@ Result<PagePin> File::pin_page(PageRef ref, PageKind kind) try {
 }
 
 /// Validate successor images and credits before arming and durably installing the WAL.
-Result<void> File::commit(const Anchor& target, std::span<const PageImage> images) try {
-    auto& state = *impl_;
+template <CommitImageRead Read, CommitImageWindow Window>
+Result<void> File::Impl::commit_source(const Anchor& target, std::uint64_t image_count, const Read& read,
+                                       const Window& window, std::span<const PageImage> live_images) try {
+    auto& state = *this;
     if (state.poisoned) {
         return page_error(ErrorCode::indeterminate, "paged file must be reopened");
     }
@@ -976,10 +1198,10 @@ Result<void> File::commit(const Anchor& target, std::span<const PageImage> image
     if (uses_allocation_ledgers(state.roots)) {
         return page_error(ErrorCode::unsupported, "paged allocator ledgers are outside this profile");
     }
-    if (target.high_water < base.high_water || images.size() < target.high_water - base.high_water) {
+    if (target.high_water < base.high_water || image_count < target.high_water - base.high_water) {
         return page_error(ErrorCode::invalid_argument, "paged commit cannot omit its new tail");
     }
-    const WalHeader header{base, target, images.size()};
+    const WalHeader header{base, target, image_count};
     const auto physical_extent = main_extent(target.high_water);
     const auto log_extent = wal_extent(header.frame_count);
     if (!physical_extent || !log_extent || *physical_extent > state.limits.main_bytes ||
@@ -995,18 +1217,21 @@ Result<void> File::commit(const Anchor& target, std::span<const PageImage> image
         return std::unexpected(anchor_bytes.error());
     }
 
-    const auto locations = locate_commit_frames(header, images);
+    const auto locations = locate_commit_frames(header, read);
     if (!locations) {
         return std::unexpected(locations.error());
     }
-    if (auto checked = verify_consumed_credits(state.roots, *locations, ErrorCode::invalid_argument);
+    const auto retired = reused_root(header, state.roots);
+    std::array<std::uint64_t, kRootCreditLimit> credit_scratch{};
+    const auto consumed = consumed_credits(*locations, retired, credit_scratch);
+    if (auto checked = verify_consumed_credits(state.roots, consumed, ErrorCode::invalid_argument);
         !checked) {
         return checked;
     }
     if (auto checked = verify_reserve_pages(state.main, base, credits(state.roots)); !checked) {
         return checked;
     }
-    const auto roots =
+    const auto target_roots =
         read_boundary(target, [&](PageRef ref, std::span<std::byte, kPageBytes> bytes) -> Result<PageHeader> {
             const auto frame = wal_overlay_frame(header, *locations, ref);
             if (!frame) {
@@ -1016,27 +1241,41 @@ Result<void> File::commit(const Anchor& target, std::span<const PageImage> image
                 return read_main_page(state.main, base, ref, bytes);
             }
             const auto ordinal = **frame;
-            if (ordinal >= images.size()) {
+            if (ordinal >= image_count) {
                 return page_error(ErrorCode::corruption, "paged target root exceeds frame extent");
             }
-            std::ranges::copy(images[static_cast<std::size_t>(ordinal)], bytes.begin());
+            const auto image = read(ordinal, bytes);
+            if (!image) {
+                return std::unexpected(image.error());
+            }
+            if (image->data() != bytes.data()) {
+                std::ranges::copy(*image, bytes.begin());
+            }
             const auto page = decode_page(bytes);
             if (!page || page->ref != ref) {
                 return page_error(ErrorCode::corruption, "paged target root incarnation mismatch");
             }
             return page;
         });
-    if (!roots) {
-        return std::unexpected(roots.error());
+    if (!target_roots) {
+        return std::unexpected(target_roots.error());
     }
-    if (auto checked = verify_target_credits(state.roots, *roots, *locations, ErrorCode::invalid_argument);
+    if (auto checked = verify_target_credits(state.roots, *target_roots, consumed, locations->reserved(),
+                                             ErrorCode::invalid_argument);
         !checked) {
         return checked;
+    }
+    if (auto checked = verify_root_transition(header, *target_roots, retired, ErrorCode::invalid_argument);
+        !checked) {
+        return checked;
+    }
+    if (!retired.is_null() && state.reusable_root_destination() != target.root) {
+        return page_error(ErrorCode::busy, "paged RootSet predecessor is still retained");
     }
 
     std::shared_ptr<const RootEpoch> target_epoch;
     if (state.epochs) {
-        auto prepared = state.epochs->register_epoch(target, *roots);
+        auto prepared = state.epochs->register_epoch(target, *target_roots);
         if (!prepared) {
             return std::unexpected(std::move(prepared.error()));
         }
@@ -1050,7 +1289,7 @@ Result<void> File::commit(const Anchor& target, std::span<const PageImage> image
     if (auto written = state.wal.write(0, *log_header); !written) {
         return indeterminate(std::move(written.error()));
     }
-    auto checksum = write_commit_frames(state.wal, header, *locations, *log_header, images);
+    auto checksum = write_commit_frames(state.wal, header, *locations, *log_header, window);
     if (!checksum) {
         return indeterminate(std::move(checksum.error()));
     }
@@ -1064,11 +1303,47 @@ Result<void> File::commit(const Anchor& target, std::span<const PageImage> image
     if (auto synced = state.wal.sync(); !synced) {
         return indeterminate(std::move(synced.error()));
     }
-    return state.install(header, *roots, *locations, *anchor_bytes,
-                         static_cast<std::size_t>(target.generation % 2), images, std::move(target_epoch));
+    return state.install(header, *target_roots, *locations, *anchor_bytes,
+                         static_cast<std::size_t>(target.generation % 2), live_images,
+                         std::move(target_epoch));
 } catch (const std::bad_alloc&) {
 
-    return std::unexpected(Error{impl_->poisoned ? ErrorCode::indeterminate : ErrorCode::limit, {}});
+    return std::unexpected(Error{poisoned ? ErrorCode::indeterminate : ErrorCode::limit, {}});
+}
+
+Result<void> File::commit(const Anchor& target, std::span<const PageImage> images) {
+    const auto read =
+        [&](std::uint64_t ordinal,
+            std::span<std::byte, kPageBytes>) -> Result<std::span<const std::byte, kPageBytes>> {
+        return std::span<const std::byte, kPageBytes>{images[static_cast<std::size_t>(ordinal)]};
+    };
+    const auto window = [&](std::uint64_t first, std::size_t count) -> Result<std::span<const PageImage>> {
+        return images.subspan(static_cast<std::size_t>(first), count);
+    };
+    return impl_->commit_source(target, images.size(), read, window, images);
+}
+
+Result<void> File::commit(const Anchor& target, const StagedPageImages& images) {
+    if (!images.impl_) {
+        return page_error(ErrorCode::closed, "staged page owner is closed");
+    }
+    const auto read =
+        [&](std::uint64_t ordinal,
+            std::span<std::byte, kPageBytes> scratch) -> Result<std::span<const std::byte, kPageBytes>> {
+        if (auto loaded = images.read(ordinal, scratch); !loaded) {
+            return std::unexpected(std::move(loaded.error()));
+        }
+        return std::span<const std::byte, kPageBytes>{scratch};
+    };
+    static_assert(sizeof(PageImage) == kPageBytes);
+    const auto window = [&](std::uint64_t first, std::size_t count) -> Result<std::span<const PageImage>> {
+        const auto pages = std::span{images.impl_->transfer}.first(count);
+        if (auto loaded = images.read(first, std::as_writable_bytes(pages)); !loaded) {
+            return std::unexpected(std::move(loaded.error()));
+        }
+        return pages;
+    };
+    return impl_->commit_source(target, images.size(), read, window, {});
 }
 
 } // namespace glifistore::storage::paged

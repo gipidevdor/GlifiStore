@@ -1,0 +1,67 @@
+# SPDX-FileCopyrightText: 2026 GlifiStore contributors
+# SPDX-License-Identifier: BSD-3-Clause
+
+# Run from the repository root on native macOS arm64.
+set -eu
+export CLANG_FORMAT="$PWD/.tools/venv/bin/clang-format"
+reference_prefix="$(brew --prefix sqlite)"
+scripts/dev.sh format
+scripts/dev.sh format-check
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
+  -DGLIFISTORE_SANITIZERS=OFF -DGLIFISTORE_THREAD_SANITIZER=OFF \
+  -DGLIFISTORE_COVERAGE=OFF -DGLIFISTORE_STATIC_ANALYSIS=OFF -DGLIFISTORE_FUZZING=OFF \
+  -DGLIFISTORE_SQLITE_REFERENCE=ON -DGLIFISTORE_SQLITE_COMPARISON=ON \
+  -DSQLite3_INCLUDE_DIR="$reference_prefix/include" \
+  -DSQLite3_LIBRARY="$reference_prefix/lib/libsqlite3.dylib"
+cmake --build build --parallel 3
+ctest --test-dir build -j 3 --output-on-failure --no-tests=error
+cmake --build build --target glifistore_reference_scale --parallel 3
+
+# Reproduce the paired durable scale witnesses.
+python3 - "$reference_prefix" <<'PY'
+from pathlib import Path
+import runpy
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+
+revision = "3bb1ebd249dc6fc7af86a0f456d00e30e31cbeb1"
+scale = runpy.run_path("engineering/evidence/native-v3-storage-gaps-local-2026-12-12/run.py")["scale"]
+with TemporaryDirectory() as scratch:
+    directory = Path(scratch)
+    prior = directory / "prior-source"
+    prior.mkdir()
+    archive = directory / "prior-source.tar"
+    subprocess.run(["git", "archive", "-o", str(archive), revision], check=True)
+    subprocess.run(["tar", "-xf", str(archive), "-C", str(prior)], check=True)
+    archive.unlink()
+    reference = Path(sys.argv[1])
+    subprocess.run([
+        "cmake", "-S", str(prior), "-B", str(prior / "build"), "-G", "Ninja",
+        "-DCMAKE_BUILD_TYPE=Release", "-DGLIFISTORE_SQLITE_REFERENCE=ON",
+        "-DGLIFISTORE_SQLITE_COMPARISON=ON",
+        f"-DSQLite3_INCLUDE_DIR={reference / 'include'}",
+        f"-DSQLite3_LIBRARY={reference / 'lib/libsqlite3.dylib'}",
+    ], check=True)
+    subprocess.run([
+        "cmake", "--build", str(prior / "build"), "--target", "glifistore_reference_scale",
+        "--parallel", "2",
+    ], check=True)
+    arms = [
+        ("previous_v3", prior / "build/glifistore_reference_scale"),
+        ("current_v3", Path("build/glifistore_reference_scale").resolve()),
+    ]
+    for rows in (10_000, 1_000_000):
+        for pair in (1, 2):
+            for layout in ("delta", "consolidated"):
+                for variant, binary in (arms if pair == 1 else reversed(arms)):
+                    result = scale(binary, variant, layout, rows, pair, directory)
+                    print(variant, layout, rows, len(result["queries"]), result["wal_bytes"],
+                          result["peak_rss_bytes"], result["phases"]["commit"]["ns"], flush=True)
+PY
+
+scripts/dev.sh verify
+scripts/dev.sh races
+scripts/dev.sh analyze
+cmake -P scripts/check-documentation.cmake
+cmake -P scripts/build-pages.cmake

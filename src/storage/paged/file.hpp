@@ -23,6 +23,33 @@ struct Limits {
     std::size_t snapshot_epochs = kMaxRootEpochs;
 };
 
+/// A serialized owner of append-only page images in a private, unlinked file.
+/// Commit borrows this owner synchronously. An append changes size only on success.
+class StagedPageImages {
+  public:
+    [[nodiscard]] static Result<StagedPageImages> create(std::uint64_t max_pages);
+
+    StagedPageImages(StagedPageImages&&) noexcept;
+    StagedPageImages& operator=(StagedPageImages&&) noexcept;
+    StagedPageImages(const StagedPageImages&) = delete;
+    StagedPageImages& operator=(const StagedPageImages&) = delete;
+    ~StagedPageImages();
+
+    [[nodiscard]] Result<void> append(const PageImage& image);
+    /// Place one late-prepared image before the disk tail without rewriting that tail.
+    [[nodiscard]] Result<void> prepend(const PageImage& image);
+    [[nodiscard]] std::uint64_t size() const noexcept;
+
+  private:
+    friend class File;
+    struct Impl;
+
+    explicit StagedPageImages(std::unique_ptr<Impl> impl) noexcept;
+    [[nodiscard]] Result<void> read(std::uint64_t ordinal, std::span<std::byte> bytes) const;
+
+    std::unique_ptr<Impl> impl_;
+};
+
 /// A move-only owner of one checked immutable page image. The borrowed view
 /// expires with the pin. Pins may outlive File and be released on other threads.
 class PagePin {
@@ -79,6 +106,8 @@ class File {
     [[nodiscard]] Limits limits() const noexcept;
     [[nodiscard]] Result<Anchor> anchor() const;
     [[nodiscard]] Result<RootSet> root_set() const;
+    /// Return the next RootSet reference when the retired address is currently eligible.
+    [[nodiscard]] std::optional<PageRef> reusable_root_destination() const noexcept;
     /// Acquire this file's current immutable root and activate bounded epoch ownership.
     [[nodiscard]] Result<std::shared_ptr<const RootEpoch>> pin_root_epoch();
     /// Borrow the current root owner. Requires a healthy file, active epoch ownership and serialization.
@@ -86,7 +115,7 @@ class File {
     [[nodiscard]] const std::shared_ptr<const RootEpoch>& published_epoch_for_writer() const noexcept;
     /// Copies one checked page. A rejected call leaves the destination untouched.
     [[nodiscard]] Result<void> read_page(PageRef ref, PageKind kind, std::span<std::byte> destination) const;
-    /// Copy the reached page of an epoch issued by this file. Failure leaves destination untouched.
+    /// Copy a reached page or the epoch's own RootSet. Failure leaves destination untouched.
     [[nodiscard]] Result<void> read_snapshot_page(const RootEpoch& epoch, PageRef ref, PageKind kind,
                                                   std::span<std::byte> destination) const;
     /// Fill a private scratch page and borrow its checked row view until its bytes change.
@@ -104,6 +133,7 @@ class File {
     /// A consumed credit loses its old cache entry while outstanding pins retain their bytes.
     /// Submitted images must remain immutable until the synchronous call returns.
     [[nodiscard]] Result<void> commit(const Anchor& target, std::span<const PageImage> images);
+    [[nodiscard]] Result<void> commit(const Anchor& target, const StagedPageImages& images);
 
   private:
     [[nodiscard]] Result<Anchor> admit_page_read(PageRef ref, PageKind kind, std::size_t extent) const;

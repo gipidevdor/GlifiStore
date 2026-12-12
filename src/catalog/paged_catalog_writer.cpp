@@ -19,6 +19,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cassert>
 #include <concepts>
 #include <cstddef>
 #include <cstdint>
@@ -48,11 +49,14 @@ constexpr std::size_t kCatalogSchemaBytes = kMaxCatalogBytes + 4 * kMaxColumns;
 
 class CatalogWriter {
   public:
+    static constexpr std::size_t kResidentPageLimit = 256;
+
     /// Binds a private candidate tail to its admitted file geometry.
-    CatalogWriter(paged::Identity allocation_identity, std::uint64_t birth, std::uint64_t base_high_water,
+    CatalogWriter(const paged::Anchor& base, std::optional<paged::PageRef> reusable_root,
                   std::uint64_t byte_limit, std::uint64_t frame_limit) noexcept
-        : identity(allocation_identity), generation(birth), base_high_water_(base_high_water),
-          byte_limit_(byte_limit), frame_limit_(frame_limit), high_water_(base_high_water) {}
+        : identity(base.identity), generation(base.generation + 1), base_root_(base.root),
+          reusable_root_(reusable_root), base_high_water_(base.high_water), byte_limit_(byte_limit),
+          frame_limit_(frame_limit), high_water_(base.high_water) {}
 
     /// The caller can compute references within a private planned tail before emitting them.
     [[nodiscard]] Result<paged::PageRef> next(std::size_t preceding_pages = 0) const {
@@ -67,11 +71,26 @@ class CatalogWriter {
         return paged::PageRef{id, generation};
     }
 
+    /// Reserve WAL capacity for the root even when it consumes no fresh main-file page.
+    [[nodiscard]] Result<void> admit_minimum(std::size_t count) const {
+        assert(count != 0);
+        if (count > frame_limit_) {
+            return plan_limit();
+        }
+        const auto fresh = count - static_cast<std::size_t>(reusable_root_.has_value());
+        if (fresh != 0) {
+            if (const auto extent = next(fresh - 1); !extent) {
+                return std::unexpected(extent.error());
+            }
+        }
+        return {};
+    }
+
     /// Reserve the whole admitted tail when its size is known. Allocation is optional.
     void try_reserve(std::size_t count) noexcept {
         try {
-            if (count != 0 && count <= images_.max_size() && next(count - 1)) {
-                images_.reserve(count);
+            if (count != 0 && count <= images_.max_size() && admit_minimum(count)) {
+                images_.reserve(std::min(count, kResidentPageLimit));
             }
         } catch (const std::bad_alloc&) {
             // The ordinary append path retains the original definite failure order.
@@ -88,20 +107,49 @@ class CatalogWriter {
         if (!page) {
             return std::unexpected(page.error());
         }
-        images_.push_back(std::move(*page));
+        if (auto ready = prepare_image_slot(); !ready) {
+            return std::unexpected(std::move(ready.error()));
+        }
+        if (staged_) {
+            if (auto result = staged_->append(*page); !result) {
+                return std::unexpected(std::move(result.error()));
+            }
+        } else {
+            images_.push_back(std::move(*page));
+        }
         high_water_ = ref->id;
         return ref;
     }
 
     /// Finish the root set with the new catalog and all carried allocation credits.
     [[nodiscard]] Result<paged::Anchor> finish(paged::PageRef catalog, paged::RootSet roots) {
+        roots.generation = generation;
+        roots.catalog = catalog;
+        roots.previous_root = base_root_;
+        if (reusable_root_ && high_water_ - base_high_water_ < frame_limit_) {
+            const paged::Anchor anchor{generation, high_water_, identity, *reusable_root_};
+            roots.high_water = high_water_;
+            auto image = paged::encode_root_set(anchor, roots);
+            if (!image) {
+                return std::unexpected(std::move(image.error()));
+            }
+            if (auto ready = prepare_image_slot(); !ready) {
+                return std::unexpected(std::move(ready.error()));
+            }
+            if (staged_) {
+                if (auto result = staged_->prepend(*image); !result) {
+                    return std::unexpected(std::move(result.error()));
+                }
+            } else {
+                images_.insert(images_.begin(), std::move(*image));
+            }
+            return anchor;
+        }
         paged::Anchor anchor{generation, 0, identity, {}};
         const auto root = append([&](paged::PageRef ref) {
             anchor.high_water = ref.id;
             anchor.root = ref;
-            roots.generation = generation;
             roots.high_water = ref.id;
-            roots.catalog = catalog;
             return paged::encode_root_set(anchor, roots);
         });
         if (!root) {
@@ -111,7 +159,10 @@ class CatalogWriter {
     }
 
     /// Transfer the completed candidate tail to its plan.
-    [[nodiscard]] std::vector<paged::PageImage> release_images() && noexcept {
+    [[nodiscard]] PagedCatalogImages release_images() && noexcept {
+        if (staged_) {
+            return std::move(*staged_);
+        }
         return std::move(images_);
     }
 
@@ -119,11 +170,37 @@ class CatalogWriter {
     const std::uint64_t generation;
 
   private:
+    /// Grow the resident prefix geometrically within its cap, then spill it once.
+    [[nodiscard]] Result<void> prepare_image_slot() {
+        if (staged_ || images_.size() < images_.capacity()) {
+            return {};
+        }
+        if (images_.size() < kResidentPageLimit) {
+            images_.reserve(std::clamp(images_.size() * 2, std::size_t{1}, kResidentPageLimit));
+            return {};
+        }
+        auto source = paged::StagedPageImages::create(frame_limit_);
+        if (!source) {
+            return std::unexpected(std::move(source.error()));
+        }
+        for (const auto& resident : images_) {
+            if (auto result = source->append(resident); !result) {
+                return std::unexpected(std::move(result.error()));
+            }
+        }
+        staged_.emplace(std::move(*source));
+        std::vector<paged::PageImage>{}.swap(images_);
+        return {};
+    }
+
+    const paged::PageRef base_root_;
+    const std::optional<paged::PageRef> reusable_root_;
     const std::uint64_t base_high_water_;
     const std::uint64_t byte_limit_;
     const std::uint64_t frame_limit_;
     std::uint64_t high_water_;
     std::vector<paged::PageImage> images_;
+    std::optional<paged::StagedPageImages> staged_;
 };
 
 /// Pack the largest prefix fitting a page. An internal level must leave
@@ -1052,9 +1129,8 @@ write_consolidated_descriptor(CatalogWriter& writer, std::string_view name, cons
         return plan_limit();
     }
     const auto frame_limit = (limits.wal_bytes - framing_bytes) / paged::kWalFrameBytes;
-    CatalogWriter writer(base->identity, base->generation + 1, base->high_water, limits.main_bytes,
-                         frame_limit);
-    if (auto extent = writer.next(minimum_pages - 1); !extent) {
+    CatalogWriter writer(*base, file.reusable_root_destination(), limits.main_bytes, frame_limit);
+    if (auto extent = writer.admit_minimum(minimum_pages); !extent) {
         return std::unexpected(std::move(extent.error()));
     }
     if (const auto validated = validate_catalog(additions); !validated) {
@@ -1118,7 +1194,7 @@ plan_catalog_publication(const paged::File& file, const CatalogState& candidate,
     if (limits.wal_bytes < framing_bytes) {
         return plan_limit();
     }
-    CatalogWriter writer(base->identity, candidate.generation, base->high_water, limits.main_bytes,
+    CatalogWriter writer(*base, file.reusable_root_destination(), limits.main_bytes,
                          (limits.wal_bytes - framing_bytes) / paged::kWalFrameBytes);
     if (changed_tables.empty()) {
         const auto target = writer.finish(roots->catalog, *roots);
@@ -1182,7 +1258,7 @@ plan_catalog_publication(const paged::File& file, const CatalogState& candidate,
     if (new_tables > std::numeric_limits<std::uint64_t>::max() - existing->table_id_high_water) {
         return paged::page_error(ErrorCode::limit, "paged TableId counter exhausted");
     }
-    if (auto extent = writer.next(minimum_pages - 1); !extent) {
+    if (auto extent = writer.admit_minimum(minimum_pages); !extent) {
         return std::unexpected(std::move(extent.error()));
     }
 
@@ -1227,7 +1303,7 @@ namespace {
 /// Bound the private tail before deriving addresses or reserving after-images.
 [[nodiscard]] Result<std::span<const paged::PageRef>>
 reserve_sparse_tail(std::span<paged::PageRef> destinations, const paged::Anchor& base, paged::Limits limits,
-                    std::size_t minimum) {
+                    std::size_t minimum, bool reuse_root) {
     constexpr auto framing_bytes = paged::kWalHeaderBytes + paged::kWalFooterBytes;
     if (base.generation == std::numeric_limits<std::uint64_t>::max() ||
         limits.main_bytes < paged::kDataOffset || limits.wal_bytes < framing_bytes) {
@@ -1238,9 +1314,13 @@ reserve_sparse_tail(std::span<paged::PageRef> destinations, const paged::Anchor&
         return plan_limit();
     }
     const auto frame_limit = (limits.wal_bytes - framing_bytes) / paged::kWalFrameBytes;
-    const auto count = static_cast<std::size_t>(
-        std::min<std::uint64_t>({destinations.size(), frame_limit, last_page - base.high_water}));
-    if (count < minimum) {
+    const auto reused = static_cast<std::size_t>(reuse_root);
+    if (frame_limit < reused) {
+        return plan_limit();
+    }
+    const auto count = static_cast<std::size_t>(std::min<std::uint64_t>(
+        {destinations.size() - reused, frame_limit - reused, last_page - base.high_water}));
+    if (count < minimum - reused) {
         return plan_limit();
     }
     const auto result = destinations.first(count);
@@ -1254,25 +1334,31 @@ reserve_sparse_tail(std::span<paged::PageRef> destinations, const paged::Anchor&
 [[nodiscard]] Result<paged::Anchor> finish_sparse_catalog(const paged::Anchor& base, paged::RootSet roots,
                                                           const PagedCatalogIdentityRoot& catalog,
                                                           std::span<const paged::PageRef> destinations,
-                                                          std::vector<paged::PageImage>& images) {
-    if (destinations.size() < 2) {
+                                                          std::vector<paged::PageImage>& images,
+                                                          std::optional<paged::PageRef> reusable_root) {
+    if (destinations.size() < (reusable_root ? 1U : 2U)) {
         return plan_limit();
     }
     auto identity = encode_catalog_identity_root(destinations.front(), base.identity, catalog);
     if (!identity) {
         return std::unexpected(std::move(identity.error()));
     }
-    const auto final = destinations[1];
-    const paged::Anchor target{final.birth, final.id, base.identity, final};
+    const auto final = reusable_root ? destinations.front() : destinations[1];
+    const paged::Anchor target{final.birth, final.id, base.identity, reusable_root.value_or(final)};
     roots.generation = target.generation;
     roots.high_water = target.high_water;
     roots.catalog = destinations.front();
+    roots.previous_root = base.root;
     auto root = paged::encode_root_set(target, roots);
     if (!root) {
         return std::unexpected(std::move(root.error()));
     }
     images.push_back(std::move(*identity));
-    images.push_back(std::move(*root));
+    if (reusable_root) {
+        images.insert(images.begin(), std::move(*root));
+    } else {
+        images.push_back(std::move(*root));
+    }
     return target;
 }
 
@@ -1354,8 +1440,9 @@ plan_catalog_primary_erase(paged::File& file, std::string_view table, std::int64
     constexpr std::size_t kMaxImages =
         paged::kMaxRowDirectoryEraseImages + paged::kMaxPrimaryIndexEraseImages + kMaxCatalogImages + 2;
     std::array<paged::PageRef, kMaxImages> destinations;
-    // One directory page, two catalog pages and two roots are the minimum.
-    auto tail = reserve_sparse_tail(destinations, *base, file.limits(), 5);
+    const auto reusable_root = file.reusable_root_destination();
+    // Budget one directory page, two catalog pages and two root images.
+    auto tail = reserve_sparse_tail(destinations, *base, file.limits(), 5, reusable_root.has_value());
     if (!tail) {
         return std::unexpected(std::move(tail.error()));
     }
@@ -1388,16 +1475,14 @@ plan_catalog_primary_erase(paged::File& file, std::string_view table, std::int64
         return std::unexpected(std::move(catalog.error()));
     }
     available = available.subspan(catalog->images.size());
-    if (available.size() < 2) {
-        return plan_limit();
-    }
     existing.catalog.names = catalog->catalog;
     std::vector<paged::PageImage> images;
     images.reserve(directory->images.size() + index->images.size() + catalog->images.size() + 2);
     std::ranges::move(directory->images, std::back_inserter(images));
     std::ranges::move(index->images, std::back_inserter(images));
     std::ranges::move(catalog->images, std::back_inserter(images));
-    const auto target = finish_sparse_catalog(*base, *roots, existing.catalog, available, images);
+    const auto target =
+        finish_sparse_catalog(*base, *roots, existing.catalog, available, images, reusable_root);
     if (!target) {
         return std::unexpected(target.error());
     }
@@ -1510,8 +1595,9 @@ plan_catalog_primary_update(paged::File& file, std::string_view table, const Tab
     const auto directory_frames = static_cast<std::size_t>(existing.directory_pages) + 1;
     const auto catalog_frames = static_cast<std::size_t>(existing.name_pages) + 1;
     std::array<paged::PageRef, kMaxImages> destinations;
-    const auto tail =
-        reserve_sparse_tail(destinations, *base, file.limits(), directory_frames + catalog_frames + 2);
+    const auto reusable_root = file.reusable_root_destination();
+    const auto tail = reserve_sparse_tail(destinations, *base, file.limits(),
+                                          directory_frames + catalog_frames + 2, reusable_root.has_value());
     if (!tail) {
         return std::unexpected(tail.error());
     }
@@ -1541,8 +1627,9 @@ plan_catalog_primary_update(paged::File& file, std::string_view table, const Tab
     auto images = std::move(directory->images);
     images.reserve(directory_frames + catalog_frames + 2);
     std::ranges::move(catalog->images, std::back_inserter(images));
-    const auto target = finish_sparse_catalog(*base, *roots, existing.catalog,
-                                              tail->subspan(directory_frames + catalog_frames), images);
+    const auto target =
+        finish_sparse_catalog(*base, *roots, existing.catalog,
+                              tail->subspan(directory_frames + catalog_frames), images, reusable_root);
     if (!target) {
         return std::unexpected(target.error());
     }
@@ -1588,7 +1675,9 @@ Result<std::optional<PagedCatalogCommitPlan>> plan_catalog_primary_append(paged:
     constexpr auto kMaxImages =
         1 + paged::kMaxRowDirectoryAppendImages + paged::kMaxPrimaryIndexInsertImages + kMaxCatalogImages + 2;
     std::array<paged::PageRef, kMaxImages> destinations;
-    const auto tail = reserve_sparse_tail(destinations, *base, file.limits(), kMaxImages);
+    const auto reusable_root = file.reusable_root_destination();
+    const auto tail =
+        reserve_sparse_tail(destinations, *base, file.limits(), kMaxImages, reusable_root.has_value());
     if (!tail) {
         return std::nullopt;
     }
@@ -1669,7 +1758,8 @@ Result<std::optional<PagedCatalogCommitPlan>> plan_catalog_primary_append(paged:
     std::ranges::move(directory->images, std::back_inserter(images));
     std::ranges::move(index->images, std::back_inserter(images));
     std::ranges::move(catalog->images, std::back_inserter(images));
-    const auto target = finish_sparse_catalog(*base, *roots, existing.catalog, available, images);
+    const auto target =
+        finish_sparse_catalog(*base, *roots, existing.catalog, available, images, reusable_root);
     if (!target) {
         return std::unexpected(target.error());
     }
@@ -1681,7 +1771,7 @@ Result<std::optional<PagedCatalogCommitPlan>> plan_catalog_primary_append(paged:
 
 /// Keep candidate images private until the file acknowledges its WAL commit.
 [[nodiscard]] Result<void> publish_paged_catalog(paged::File& file, const PagedCatalogCommitPlan& plan) {
-    if (plan.owner_ != &file || plan.images_.empty()) {
+    if (plan.owner_ != &file || plan.page_count() == 0) {
         return paged::page_error(ErrorCode::invalid_argument, "paged catalog plan owner differs");
     }
     auto base = file.anchor();
@@ -1691,7 +1781,7 @@ Result<std::optional<PagedCatalogCommitPlan>> plan_catalog_primary_append(paged:
     if (*base != plan.base_) {
         return paged::page_error(ErrorCode::conflict, "paged catalog plan base changed");
     }
-    return file.commit(plan.target_, plan.images_);
+    return std::visit([&](const auto& source) { return file.commit(plan.target_, source); }, plan.images_);
 }
 
 } // namespace glifistore::detail

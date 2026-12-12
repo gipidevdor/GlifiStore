@@ -844,11 +844,10 @@ struct StatementCache {
     return detail::run_paged_select(*cursor, select, parameters);
 }
 
-/// Prepare the checked source tables privately for an operator using the resident interface.
-[[nodiscard]] Result<QueryResult> read_paged_sources(detail::DatabaseState& database,
-                                                     const storage::paged::RootEpoch& snapshot,
-                                                     const sql::Select& select,
-                                                     std::span<const Value> parameters) {
+/// Run a named page-backed join or prepare the checked inputs for a resident operator.
+[[nodiscard]] Result<QueryResult>
+read_paged_sources(detail::DatabaseState& database, std::shared_ptr<const storage::paged::RootEpoch> snapshot,
+                   const sql::Select& select, std::span<const Value> parameters) {
     std::shared_ptr<const detail::CatalogState> resident;
     std::optional<detail::CatalogState> sources;
     {
@@ -856,15 +855,21 @@ struct StatementCache {
         if (auto healthy = require_healthy_database(&database); !healthy) {
             return std::unexpected(std::move(healthy.error()));
         }
+        if (detail::supports_paged_join(select)) {
+            if (auto admitted = detail::validate_select_parameters(parameters); !admitted) {
+                return std::unexpected(std::move(admitted.error()));
+            }
+            return detail::run_paged_join(*database.file, std::move(snapshot), select, parameters);
+        }
         const auto& current = database.current.current_for_writer();
-        if (current && current->generation == snapshot.anchor().generation) {
+        if (current && current->generation == snapshot->anchor().generation) {
             resident = current;
         } else {
             TableNames names;
             if (auto observed = observe_select(names, select); !observed) {
                 return std::unexpected(std::move(observed.error()));
             }
-            auto selected = detail::recover_paged_catalog_selection(*database.file, snapshot, names);
+            auto selected = detail::recover_paged_catalog_selection(*database.file, *snapshot, names);
             if (!selected) {
                 return std::unexpected(std::move(selected.error()));
             }
@@ -886,7 +891,7 @@ struct StatementCache {
             const std::lock_guard lock(database.commit_mutex);
             return read_paged_select(database, (*snapshot)->epoch, select, parameters);
         }
-        return read_paged_sources(database, *(*snapshot)->epoch, select, parameters);
+        return read_paged_sources(database, (*snapshot)->epoch, select, parameters);
     }
     auto snapshot = pin_catalog(&database);
     if (!snapshot) {
@@ -947,8 +952,9 @@ struct StatementCache {
             return read_paged_select(*transaction->database, transaction->paged_snapshot, *select,
                                      parameters);
         }
-        if (transaction->paged_snapshot && !transaction->snapshot) {
-            return read_paged_sources(*transaction->database, *transaction->paged_snapshot, *select,
+        if (transaction->paged_snapshot && !transaction->working &&
+            (!transaction->snapshot || detail::supports_paged_join(*select))) {
+            return read_paged_sources(*transaction->database, transaction->paged_snapshot, *select,
                                       parameters);
         }
         if (auto ready = materialize_transaction_catalog(*transaction); !ready) {

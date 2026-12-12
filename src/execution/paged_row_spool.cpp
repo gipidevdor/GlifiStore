@@ -1,0 +1,318 @@
+// SPDX-FileCopyrightText: 2026 GlifiStore contributors
+// SPDX-License-Identifier: BSD-3-Clause
+
+#include "execution/paged_row_spool.hpp"
+
+#include "core/state.hpp"
+#include "glifistore/core/codec.hpp"
+#include "storage/crc32c.hpp"
+#include "vfs/native_file.hpp"
+
+#include <algorithm>
+#include <array>
+#include <bit>
+#include <cassert>
+#include <concepts>
+#include <cstring>
+#include <limits>
+#include <new>
+#include <span>
+#include <type_traits>
+#include <utility>
+#include <variant>
+
+namespace glifistore::detail {
+namespace {
+
+enum class Tag : std::uint8_t {
+    null,
+    bigint,
+    real,
+    text,
+    boolean,
+    date,
+    timestamp,
+    decimal,
+    time,
+    time_with_zone,
+    timestamp_with_zone,
+    year_month_interval,
+    day_time_interval
+};
+
+static_assert(std::same_as<Value, std::variant<std::monostate, std::int64_t, double, std::string, bool, Date,
+                                               Timestamp, Decimal, Time, TimeWithZone, TimestampWithZone,
+                                               YearMonthInterval, DayTimeInterval>>);
+
+constexpr auto kTagBytes = sizeof(std::uint8_t);
+constexpr auto kMetadataBytes = 2 * sizeof(std::uint32_t);
+constexpr auto kMaxBodyBytes = kMaxCatalogBytes;
+static_assert(kMaxBodyBytes < std::numeric_limits<std::uint32_t>::max());
+
+[[nodiscard]] std::unexpected<Error> invalid_record() noexcept {
+    return failure_with_optional_text(ErrorCode::corruption, "invalid private SQL row record");
+}
+
+[[nodiscard]] std::unexpected<Error> row_limit() noexcept {
+    return failure_with_optional_text(ErrorCode::limit, "private SQL row extent exceeds limit");
+}
+
+/// Return the exact typed width, before deriving a destination span.
+[[nodiscard]] std::size_t cell_size(const Value& cell) noexcept {
+    return kTagBytes + std::visit(
+                           []<typename Cell>(const Cell& value) -> std::size_t {
+                               if constexpr (std::same_as<Cell, std::monostate>) {
+                                   return 0;
+                               } else if constexpr (std::same_as<Cell, std::string>) {
+                                   return sizeof(std::uint32_t) + value.size();
+                               } else if constexpr (std::same_as<Cell, bool>) {
+                                   return sizeof(std::uint8_t);
+                               } else if constexpr (std::same_as<Cell, Date>) {
+                                   return sizeof(std::uint32_t);
+                               } else if constexpr (std::same_as<Cell, Decimal>) {
+                                   return sizeof(std::uint64_t) + sizeof(std::uint8_t);
+                               } else {
+                                   return sizeof(std::uint64_t);
+                               }
+                           },
+                           cell);
+}
+
+template <core::UnsignedInteger Integer>
+void take_write(std::span<std::byte>& bytes, Integer value) noexcept {
+    core::write_le(bytes.first<sizeof(Integer)>(), value);
+    bytes = bytes.subspan(sizeof(Integer));
+}
+
+/// Encode only admitted typed cells into their premeasured destination.
+void encode_cell(std::span<std::byte>& bytes, const Value& cell) noexcept {
+    take_write(bytes, static_cast<std::uint8_t>(cell.index()));
+    std::visit(
+        [&]<typename Cell>(const Cell& value) {
+            if constexpr (std::same_as<Cell, std::string>) {
+                take_write(bytes, static_cast<std::uint32_t>(value.size()));
+                if (!value.empty()) {
+                    std::memcpy(bytes.data(), value.data(), value.size());
+                    bytes = bytes.subspan(value.size());
+                }
+            } else if constexpr (std::same_as<Cell, bool>) {
+                take_write(bytes, static_cast<std::uint8_t>(value));
+            } else if constexpr (std::same_as<Cell, Date>) {
+                take_write(bytes, std::bit_cast<std::uint32_t>(value.days_since_epoch()));
+            } else if constexpr (std::same_as<Cell, Decimal>) {
+                take_write(bytes, std::bit_cast<std::uint64_t>(value.coefficient()));
+                take_write(bytes, value.scale());
+            } else if constexpr (std::same_as<Cell, Timestamp>) {
+                take_write(bytes, std::bit_cast<std::uint64_t>(value.microseconds_since_epoch()));
+            } else if constexpr (requires { value.coordinate(); }) {
+                take_write(bytes, std::bit_cast<std::uint64_t>(value.coordinate()));
+            } else if constexpr (!std::same_as<Cell, std::monostate>) {
+                take_write(bytes, std::bit_cast<std::uint64_t>(value));
+            }
+        },
+        cell);
+}
+
+template <core::UnsignedInteger Integer>
+[[nodiscard]] Result<Integer> take_read(std::span<const std::byte>& bytes) noexcept {
+    if (bytes.size() < sizeof(Integer)) {
+        return invalid_record();
+    }
+    const auto value = core::read_le<Integer>(bytes.first<sizeof(Integer)>());
+    bytes = bytes.subspan(sizeof(Integer));
+    return value;
+}
+
+template <typename Scalar> [[nodiscard]] Result<Value> admitted_scalar(Result<Scalar> value) noexcept {
+    if (!value) {
+        return invalid_record();
+    }
+    return Value{*value};
+}
+
+/// Validate a fixed coordinate before constructing its typed scalar.
+[[nodiscard]] Result<Value> decode_coordinate(Tag tag, std::span<const std::byte>& bytes) {
+    const auto bits = take_read<std::uint64_t>(bytes);
+    if (!bits) {
+        return std::unexpected(bits.error());
+    }
+    const auto integer = std::bit_cast<std::int64_t>(*bits);
+    switch (tag) {
+    case Tag::bigint:
+        return Value{integer};
+    case Tag::real:
+        return Value{std::bit_cast<double>(*bits)};
+    case Tag::timestamp:
+        return admitted_scalar(Timestamp::from_microseconds(integer));
+    case Tag::decimal: {
+        const auto scale = take_read<std::uint8_t>(bytes);
+        return scale ? admitted_scalar(Decimal::from_parts(integer, *scale)) : invalid_record();
+    }
+    case Tag::time:
+        return admitted_scalar(Time::from_coordinate(integer));
+    case Tag::time_with_zone:
+        return admitted_scalar(TimeWithZone::from_coordinate(integer));
+    case Tag::timestamp_with_zone:
+        return admitted_scalar(TimestampWithZone::from_coordinate(integer));
+    case Tag::year_month_interval:
+        return admitted_scalar(YearMonthInterval::from_coordinate(integer));
+    case Tag::day_time_interval:
+        return admitted_scalar(DayTimeInterval::from_coordinate(integer));
+    default:
+        return invalid_record();
+    }
+}
+
+/// Consume one cell, preserving input bits and checked lengths.
+[[nodiscard]] Result<Value> decode_cell(std::span<const std::byte>& bytes) {
+    const auto code = take_read<std::uint8_t>(bytes);
+    if (!code) {
+        return std::unexpected(code.error());
+    }
+    const auto tag = static_cast<Tag>(*code);
+    switch (tag) {
+    case Tag::null:
+        return Value{std::monostate{}};
+    case Tag::text: {
+        const auto length = take_read<std::uint32_t>(bytes);
+        if (!length || *length > kMaxTextBytes || *length > bytes.size()) {
+            return invalid_record();
+        }
+        std::string value(*length, '\0');
+        std::ranges::copy(bytes.first(*length), std::as_writable_bytes(std::span{value}).begin());
+        bytes = bytes.subspan(*length);
+        return Value{std::move(value)};
+    }
+    case Tag::boolean: {
+        const auto value = take_read<std::uint8_t>(bytes);
+        if (!value || *value > 1) {
+            return invalid_record();
+        }
+        return Value{*value == 1};
+    }
+    case Tag::date: {
+        const auto bits = take_read<std::uint32_t>(bytes);
+        return bits ? admitted_scalar(Date::from_days(std::bit_cast<std::int32_t>(*bits))) : invalid_record();
+    }
+    default:
+        return decode_coordinate(tag, bytes);
+    }
+}
+
+[[nodiscard]] std::uint32_t record_checksum(std::span<const std::byte> metadata,
+                                            std::span<const std::byte> body) noexcept {
+    storage::detail::StorageCrc32c checksum;
+    checksum.update(metadata);
+    checksum.update(body);
+    return checksum.checksum();
+}
+
+} // namespace
+
+PagedRowSpool::PagedRowSpool(std::unique_ptr<vfs::detail::NativeFile> file, std::uint64_t byte_limit) noexcept
+    : file_(std::move(file)), byte_limit_(byte_limit) {}
+
+PagedRowSpool::~PagedRowSpool() = default;
+PagedRowSpool::PagedRowSpool(PagedRowSpool&& other) noexcept = default;
+
+Result<PagedRowSpool> PagedRowSpool::open(std::uint64_t byte_limit) {
+    if (byte_limit < kRecordOverhead || byte_limit > platform::NativeFileBackend::maximum_offset()) {
+        return row_limit();
+    }
+    auto file = vfs::detail::open_private_scratch_file();
+    if (!file) {
+        return std::unexpected(std::move(file.error()));
+    }
+    return PagedRowSpool{std::move(*file), byte_limit};
+}
+
+Result<std::uint64_t> PagedRowSpool::append(const Row& row) try {
+    if (!file_) {
+        return failure_with_optional_text(ErrorCode::closed, "private SQL rows are closed");
+    }
+    const auto available = byte_limit_ - extent_;
+    if (row.values.size() > kMaxColumns || available < kRecordOverhead) {
+        return row_limit();
+    }
+    const auto body_limit = std::min<std::uint64_t>(kMaxBodyBytes, available - kRecordOverhead);
+    std::size_t body_size = 0;
+    for (const auto& cell : row.values) {
+        const auto* string = std::get_if<std::string>(&cell);
+        if (string && string->size() > kMaxTextBytes) {
+            return row_limit();
+        }
+        const auto width = cell_size(cell);
+        if (width > body_limit - body_size) {
+            return row_limit();
+        }
+        body_size += width;
+    }
+
+    bytes_.resize(kRecordOverhead + body_size);
+    std::span header{bytes_};
+    take_write(header, static_cast<std::uint32_t>(body_size));
+    take_write(header, static_cast<std::uint32_t>(row.values.size()));
+    const auto body = header.subspan(sizeof(std::uint32_t));
+    auto remaining = body;
+    for (const auto& cell : row.values) {
+        encode_cell(remaining, cell);
+    }
+    assert(remaining.empty());
+    take_write(header, record_checksum(std::span{bytes_}.first<kMetadataBytes>(), body));
+    if (auto written = file_->write(extent_, bytes_); !written) {
+        return std::unexpected(std::move(written.error()));
+    }
+    return std::exchange(extent_, extent_ + bytes_.size());
+} catch (const std::bad_alloc&) {
+
+    return row_limit();
+}
+
+Result<Row> PagedRowSpool::read(std::uint64_t offset) try {
+    if (!file_) {
+        return failure_with_optional_text(ErrorCode::closed, "private SQL rows are closed");
+    }
+    if (offset > extent_ || extent_ - offset < kRecordOverhead) {
+        return invalid_record();
+    }
+    std::array<std::byte, kRecordOverhead> header{};
+    if (auto loaded = file_->read(offset, header); !loaded) {
+        return std::unexpected(std::move(loaded.error()));
+    }
+    const std::span metadata = std::span{header}.first<kMetadataBytes>();
+    const auto body_size = core::read_le<std::uint32_t>(metadata.first<sizeof(std::uint32_t)>());
+    const auto degree = core::read_le<std::uint32_t>(metadata.last<sizeof(std::uint32_t)>());
+    const auto checksum = core::read_le<std::uint32_t>(std::span{header}.last<sizeof(std::uint32_t)>());
+    if (degree > kMaxColumns || degree > body_size || body_size > kMaxBodyBytes ||
+        body_size > extent_ - offset - kRecordOverhead) {
+        return invalid_record();
+    }
+    bytes_.resize(body_size);
+    if (body_size != 0) {
+        if (auto loaded = file_->read(offset + kRecordOverhead, bytes_); !loaded) {
+            return std::unexpected(std::move(loaded.error()));
+        }
+    }
+    if (record_checksum(metadata, bytes_) != checksum) {
+        return invalid_record();
+    }
+    Row row;
+    row.values.reserve(degree);
+    std::span<const std::byte> remaining{bytes_};
+    for (std::uint32_t index = 0; index < degree; ++index) {
+        auto cell = decode_cell(remaining);
+        if (!cell) {
+            return std::unexpected(std::move(cell.error()));
+        }
+        row.values.push_back(std::move(*cell));
+    }
+    if (!remaining.empty()) {
+        return invalid_record();
+    }
+    return row;
+} catch (const std::bad_alloc&) {
+
+    return row_limit();
+}
+
+} // namespace glifistore::detail
