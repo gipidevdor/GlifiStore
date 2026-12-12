@@ -1,0 +1,5 @@
+C++23 policy self-tests passed for both native Release variants with identical output.
+C++23 scoped policy passed: 146 owned source files
+Control and candidate repository reports matched byte for byte with four participants.
+64 synthetic public headers, 824 diagnostics identical with one and four participants.
+Synthetic diagnostic runs preserved exit status 1 and exact standard output and error.

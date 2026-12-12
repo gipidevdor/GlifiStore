@@ -1,0 +1,3 @@
+MallocPreScribble=1 MallocScribble=1 RELEASE/glifistore_catalog_tests
+catalog codec layout, truncation and constraint tests passed
+Exit status 0

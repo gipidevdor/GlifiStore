@@ -1,0 +1,821 @@
+diff --git a/docs/spec/models/borrowed-select-input.md b/docs/spec/models/borrowed-select-input.md
+index d0b57cd..2d3d3d4 100644
+--- a/docs/spec/models/borrowed-select-input.md
++++ b/docs/spec/models/borrowed-select-input.md
+@@ -275,7 +275,7 @@ FETCH after binding.
+ | From and guard | Action and successor |
+ | --- | --- |
+ | `Scan → Group`, reviewed native library configuration and one key column in a native row delta without a base or a dense signed base column without delta rows | Select a signed map key. Bind its ordinal once; shape admission is enforced by the retained owner. Empty inputs have no key reads. |
+-| `Group`, predicate selects a logical row | Read that row's signed key once through the retained column or the delta's gap-aware row address. Insert through the existing map lookup and append the ordinal to the selected membership vector. Each comparison charges one unit at its existing position. |
++| `Group`, an unfiltered input or a predicate selects a logical row | Read that row's signed key once. An unfiltered native input visits the dense key column or walks consecutive live delta runs in logical order. Other shapes use per-row addressing after the predicate. Insert through the existing map lookup and append the ordinal to the selected membership vector. Each comparison charges one unit at its existing position. |
+ | `Group → Emit`, grouping completed | Iterate keys in signed order. Use the first surviving member as the representative and retain every member in encounter order. |
+ | `Group → Error`, incomplete comparison budget or allocation | Discard the private groups and borrowed access. Preserve the checked diagnostic and immutable input. |
+ 
+@@ -291,9 +291,11 @@ the first comparison. Other library configurations, mixed segments, nullable
+ or boxed keys, materialized rows, and multiple key columns retain the
+ ordinal-key map.
+ 
+-For `M` matching rows, `G` groups and `H` gap intervals, a packed input
+-resolves `M` keys in `O(M (1 + log(1 + H)))` worst-case work. A dense input
+-reads keys in `O(M)` work. The native map carries out `O(M log(1 + G))`
++For `M` matching rows, `G` groups, `B` live runs and `H` gap intervals, a
++filtered packed input resolves `M` keys in `O(M (1 + log(1 + H)))` worst-case
++work. An unfiltered packed input reads all `M` keys in
++`O(M + B * (1 + log(1 + H)))` work. A dense input reads keys in `O(M)` work.
++The native map carries out `O(M log(1 + G))`
+ constant-size signed comparisons. The ordinary map may resolve both row
+ locations at each comparison. Both maps retain `O(G)` keys. Ordinary membership
+ retains `O(M)` ordinals with amortized geometric storage. There is no extra input
+@@ -323,6 +325,31 @@ the `O(M log(1 + G))` comparison bound are unchanged. Output storage, I/O and
+ participant counts are unchanged. Verify skew, nullable and signed keys,
+ mixed input owners, offset and fetch, and work rejection against ordinary grouping.
+ 
++### Repeated native group keys
++
++| From and guard | Action and successor |
++| --- | --- |
++| `Bound → Scan`, an unfiltered native key scan with cardinality-only membership, at least one full native row block, and qualified comparison work | Create a fixed direct-mapped lookup cache of sixteen slots. Its entries borrow the private grouping map. |
++| `Scan`, key and tree generation hit | Charge the exact comparator count recorded by an ordinary lookup for this key in this generation. Update the same node. |
++| `Scan`, cache miss | Perform the qualified map lookup. A newly inserted node changes the generation and invalidates earlier entries. An existing node leaves the tree unchanged and can record its lookup comparison count in an unoccupied slot for this generation. |
++| `Scan`, the tree exceeds sixteen distinct keys | Stop trying cached lookups and use the ordinary map for the rest of the scan. Collision alone is an ordinary miss. |
++| `Scan → Rejected`, charge unavailable | Keep the same work diagnostic at the same input ordinal before changing its membership. Failure discards the private map and cache. |
++
++A qualified lookup of an existing signed key traverses the same comparator
++operands on an unchanged libc++ tree. Each comparison costs one work unit
++and has no other checked effect. Replacing those charges with one debit thus
++preserves acceptance and the first diagnostic even when an individual
++comparison would exhaust the counter. Only insertions can change this private
++tree shape. Old nodes remain alive until emit, and no cache entry can be reused
++after a new insertion or outside the current query. Verified full-key equality keeps
++collisions benign even at signed extrema. Cardinalities, first
++representatives, output order, and all later checks keep the ordinary map
++contract. The cache uses `O(1)` auxiliary space. Hits take constant time and
++misses have the existing map bound. The worst-case comparison bound remains
++`O(M log(1 + G))` with no extra traversal, I/O, or participant. Verify the
++exact charged total at the work boundary and check cache miss, insertion,
++collision, fragmented native runs, dense columns, and high-cardinality fallback.
++
+ ### A single global group after a filter
+ 
+ An aggregate without grouping columns has exactly one group, including an
+diff --git a/docs/spec/models/catalog-codec-bounds.md b/docs/spec/models/catalog-codec-bounds.md
+index c6ff1a0..5ecf19e 100644
+--- a/docs/spec/models/catalog-codec-bounds.md
++++ b/docs/spec/models/catalog-codec-bounds.md
+@@ -234,6 +234,24 @@ prepared cells belong to the private candidate, remain live across later
+ block appends, and contain no committed rows before their individual
+ decodes. Short deltas keep the ordinary one-row preparation.
+ 
++When every declared column is BIGINT and nullable columns require boxed
++storage, the private decoder can write a complete tagged BIGINT directly
++into its owned `Value` slot. Schema admission has established the column
++type and excluded nullable keys. A present tag needs the exact nine-byte
++extent. An admitted NULL needs its one tag byte and a nullable descriptor.
++Each accepted cell advances by the same extent as the ordinary reader.
++The next cell is reached only after the current key check. Other tags or
++an incomplete extent go through the ordinary scalar reader and schema check
++at the same cursor. This preserves first diagnostics for malformed values,
++disallowed NULLs and repeated keys.
++
++Mode selection visits the schema once. Decode still visits each admitted
++cell once in row order, with constant extra scratch and the same retained
++row storage. Mixed schemas retain the ordinary reader. Verify nullable
++cells, signed extremes, short and partial blocks, malformed tags after key
++visits, and exact re-encoding. Compare matched native wide and short boxed
++decodes.
++
+ Each row within the tail applies the existing row-major cell transitions.
+ A schema of non-nullable BIGINT columns can take the direct BIGINT
+ transition when its Value representation is required for key ownership.
+diff --git a/docs/spec/models/consolidated-bigint-columns.md b/docs/spec/models/consolidated-bigint-columns.md
+index 25ca220..0aec412 100644
+--- a/docs/spec/models/consolidated-bigint-columns.md
++++ b/docs/spec/models/consolidated-bigint-columns.md
+@@ -35,6 +35,46 @@ immutable columns and preserves each BIGINT summary, including its modular
+ sum and NULL flag. The layouts share one logical catalog and one persistence
+ format.
+ 
++## Page-backed large dense columns
++
++The immutable segment still owns one independently sized contiguous vector
++per dense column. A capacity request from 16,384 through 1,048,576 signed
++cells admits a private native mapping. Size the mapping to the least
++power-of-two cell count covering the request. Start the lifetime of a
++typed array for that extent without initializing its words. The vector
++initializes its admitted elements with the existing resize, append or
++copy operations. Smaller requests, wider allocator requests outside the
++admitted range and rebindings to other object types retain ordinary
++allocation. A refused mapping raises the ordinary allocation failure.
++
++| State and guard | Transition and outcome |
++| --- | --- |
++| Preparing, bounded capacity admitted | Allocate the private array. Retain the requested capacity as determined by the ordinary vector operation. The unused mapping tail holds no accessible cells. |
++| Building, serial or independent range writer | Populate the exact elements of the private vector with the existing cell and summary rules. Each native writer receives only its existing disjoint range. |
++| Live, snapshot borrowed or privately copied | Keep the vector's complete address range live with its column owner. A moved vector transfers the allocation. A copied vector owns its independently initialized cells. |
++| Last owner releases the vector | Destroy its elements through the existing trivial destruction contract and unmap the extent implied by the capacity request, or return an ordinary allocation to its original allocator. A pinned catalog retains ownership. |
++| Preparation or decode fails | Release the private vector with the same rule and preserve the original error and publication boundary. |
++
++For `R` rows and `D` large dense columns, the logical resident payload
++remains `R D sizeof(BIGINT)`. The unpopulated virtual reserve per admitted
++column is bounded by the next power of two, within the absolute extent
++cap. Only pages touched through initialized cells contribute resident
++payload. Each large column uses one mapping and one release. An append
++or vector growth copies only the elements required by the existing
++vector contract. The allocator keeps no mutable bookkeeping or inactive
++pool, so all private pages become releasable when that vector's last
++owner ends. Process RSS still includes allocator metadata, ordinary
++columns and other live owners. Native allocator-zone counters do not
++measure the mapped cell payload.
++
++Verify exact signed values at the threshold and last initialized cell,
++ordinary-to-mapped growth, an independent copy, a moved vector, a pinned
++earlier generation and byte-equivalent codec roundtrip. Measure peak and
++current RSS with wide durable consolidation followed by a same-process
++close and reopen. Keep a fresh reopen and small column fixture as
++controls, and distinguish logically freed allocations from the native
++resident set.
++
+ ## Bounds and verification
+ 
+ For `R` rows, `D` dense columns and `G` ordinary columns a new segment owns
+diff --git a/src/catalog/catalog_codec.cpp b/src/catalog/catalog_codec.cpp
+index d8adaeb..dc4688b 100644
+--- a/src/catalog/catalog_codec.cpp
++++ b/src/catalog/catalog_codec.cpp
+@@ -394,6 +394,8 @@ class Reader {
+ 
+     std::int64_t native_bigint(const Column& column);
+ 
++    void boxed_bigint(Value& slot, const Column& column);
++
+     /// Decodes the leading valid BIGINT cells and stops at the first differing tag.
+     [[nodiscard]] std::size_t native_bigint_prefix(std::span<std::int64_t> cells) noexcept {
+         if (cells.size() > remaining() / kCatalogBigintCellBytes) {
+@@ -417,6 +419,17 @@ class Reader {
+     }
+ 
+   private:
++    /// Admit a complete native BIGINT while leaving every other cell at its original cursor.
++    [[nodiscard]] std::optional<std::int64_t> admit_bigint() noexcept {
++        if (remaining() >= kCatalogBigintCellBytes &&
++            input_[cursor_] == static_cast<std::byte>(CellTag::bigint)) {
++            const auto payload = input_.subspan(cursor_ + kCatalogValueTagBytes).first<kCatalogBigintBytes>();
++            cursor_ += kCatalogBigintCellBytes;
++            return std::bit_cast<std::int64_t>(core::read_le<std::uint64_t>(payload));
++        }
++        return std::nullopt;
++    }
++
+     /// Decodes a signed coordinate through the scalar type's checked factory.
+     template <typename Scalar>
+         requires requires(std::int64_t value) { Scalar::from_coordinate(value); }
+@@ -472,11 +485,8 @@ void check_value(const Value& value, const Column& column) {
+ /// Reads one BIGINT cell and reports a schema error through the ordinary decoder.
+ std::int64_t Reader::native_bigint(const Column& column) {
+     static_assert(kCatalogBigintBytes == sizeof(std::uint64_t) && kCatalogValueTagBytes == 1);
+-    if (remaining() >= kCatalogBigintCellBytes &&
+-        input_[cursor_] == static_cast<std::byte>(CellTag::bigint)) {
+-        const auto payload = input_.subspan(cursor_ + kCatalogValueTagBytes).first<kCatalogBigintBytes>();
+-        cursor_ += kCatalogBigintCellBytes;
+-        return std::bit_cast<std::int64_t>(core::read_le<std::uint64_t>(payload));
++    if (const auto integer = admit_bigint()) {
++        return *integer;
+     }
+     // The ordinary reader keeps the checked failure for a malformed or mismatched tag.
+     const auto decoded = value();
+@@ -484,6 +494,22 @@ std::int64_t Reader::native_bigint(const Column& column) {
+     return std::get<std::int64_t>(decoded);
+ }
+ 
++/// Decode a checked BIGINT directly into its boxed slot, preserving ordinary fallback diagnostics.
++void Reader::boxed_bigint(Value& slot, const Column& column) {
++    if (const auto integer = admit_bigint()) {
++        slot = *integer;
++        return;
++    }
++    if (column.nullable && remaining() != 0 && input_[cursor_] == static_cast<std::byte>(CellTag::null)) {
++        ++cursor_;
++        slot = std::monostate{};
++        return;
++    }
++    auto decoded = value();
++    check_value(decoded, column);
++    slot = std::move(decoded);
++}
++
+ /// Validates column definitions and returns the primary column when present.
+ std::optional<std::size_t> check_schema(const Table& table) {
+     if (table.columns.empty() || table.columns.size() > kMaxColumns ||
+@@ -802,15 +828,21 @@ void decode_table_rows(Reader& reader, Table& table, std::optional<std::size_t>
+             remaining -= cells.size() / width;
+         }
+     } else {
++        const bool all_bigints = std::ranges::all_of(
++            table.columns, [](const Column& column) { return column.type == SqlType::bigint; });
+         for (auto remaining = static_cast<std::size_t>(delta_rows); remaining != 0;) {
+             auto cells = block_decode ? table.delta.append_empty_block(remaining, width)
+                                       : table.delta.append_empty_row(width);
+             remaining -= cells.size() / width;
+             while (!cells.empty()) {
+                 for (std::size_t column = 0; column < width; ++column) {
+-                    auto value = reader.value();
+-                    check_value(value, table.columns[column]);
+-                    cells[column] = std::move(value);
++                    if (all_bigints) {
++                        reader.boxed_bigint(cells[column], table.columns[column]);
++                    } else {
++                        auto value = reader.value();
++                        check_value(value, table.columns[column]);
++                        cells[column] = std::move(value);
++                    }
+                     if (primary == column) {
+                         keys.check(cells[column], table);
+                     }
+diff --git a/src/core/dense_bigint_column.hpp b/src/core/dense_bigint_column.hpp
+new file mode 100644
+index 0000000..2a066b9
+--- /dev/null
++++ b/src/core/dense_bigint_column.hpp
+@@ -0,0 +1,68 @@
++// SPDX-FileCopyrightText: 2026 GlifiStore contributors
++// SPDX-License-Identifier: BSD-3-Clause
++
++#pragma once
++
++#include "core/packed_bigint_storage.hpp"
++
++#include <concepts>
++#include <cstddef>
++#include <cstdint>
++#include <memory>
++#include <new>
++#include <type_traits>
++#include <vector>
++
++namespace glifistore::detail {
++
++template <typename T>
++    requires std::is_object_v<T> && (!std::is_const_v<T> && !std::is_volatile_v<T>)
++class DenseColumnAllocator {
++  public:
++    using value_type = T;
++    using is_always_equal = std::true_type;
++
++    constexpr DenseColumnAllocator() noexcept = default;
++
++    /// Rebound allocators have no private identity or owner state.
++    template <typename U> constexpr DenseColumnAllocator(const DenseColumnAllocator<U>&) noexcept {}
++
++    /// Map an admitted large signed capacity; keep the exact ordinary allocation for other requests.
++    [[nodiscard]] T* allocate(std::size_t capacity) {
++        if constexpr (std::same_as<T, std::int64_t>) {
++            if (maps(capacity)) {
++                if (auto* cells = platform::map_dense_bigint_cells(capacity)) {
++                    return cells;
++                }
++                throw std::bad_alloc{};
++            }
++        }
++        return std::allocator<T>{}.allocate(capacity);
++    }
++
++    /// The vector supplies the same capacity on release, so no allocation registry is needed.
++    void deallocate(T* cells, std::size_t capacity) noexcept {
++        if constexpr (std::same_as<T, std::int64_t>) {
++            if (maps(capacity)) {
++                platform::unmap_dense_bigint_cells(cells, capacity);
++                return;
++            }
++        }
++        std::allocator<T>{}.deallocate(cells, capacity);
++    }
++
++    template <typename U> constexpr bool operator==(const DenseColumnAllocator<U>&) const noexcept {
++        return true;
++    }
++
++  private:
++    /// Apply identical admission on allocation and release.
++    [[nodiscard]] static constexpr bool maps(std::size_t capacity) noexcept {
++        return capacity >= platform::kMinimumDenseBigintMapping &&
++               capacity <= platform::kMaximumDenseBigintMapping;
++    }
++};
++
++using DenseBigintColumn = std::vector<std::int64_t, DenseColumnAllocator<std::int64_t>>;
++
++} // namespace glifistore::detail
+diff --git a/src/core/packed_bigint_storage.hpp b/src/core/packed_bigint_storage.hpp
+index b27d301..c2128f5 100644
+--- a/src/core/packed_bigint_storage.hpp
++++ b/src/core/packed_bigint_storage.hpp
+@@ -10,8 +10,16 @@
+ namespace glifistore::platform {
+ 
+ inline constexpr std::size_t kPackedBigintSlabCells = 64 * 1024 / sizeof(std::int64_t);
++inline constexpr std::size_t kMinimumDenseBigintMapping = 128 * 1024 / sizeof(std::int64_t);
++inline constexpr std::size_t kMaximumDenseBigintMapping = 1024 * 1024;
+ 
+ /// Own one bounded private, writable extent. An unavailable mapping returns an empty owner.
+ [[nodiscard]] std::shared_ptr<std::int64_t[]> map_packed_bigint_cells(std::size_t count);
+ 
++/// Own an admitted dense column capacity. A refused mapping yields a null pointer.
++[[nodiscard]] std::int64_t* map_dense_bigint_cells(std::size_t capacity) noexcept;
++
++/// Release a dense column mapping using the exact capacity supplied at allocation.
++void unmap_dense_bigint_cells(std::int64_t* cells, std::size_t capacity) noexcept;
++
+ } // namespace glifistore::platform
+diff --git a/src/core/state.hpp b/src/core/state.hpp
+index 9d81131..a3a055d 100644
+--- a/src/core/state.hpp
++++ b/src/core/state.hpp
+@@ -4,6 +4,7 @@
+ #pragma once
+ 
+ #include "core/delta_rows.hpp"
++#include "core/dense_bigint_column.hpp"
+ #include "core/memory_primary_key.hpp"
+ #include "core/table_columns.hpp"
+ #include "glifistore/concurrency/immutable_publication.hpp"
+@@ -86,7 +87,7 @@ struct BigintColumnBounds {
+ struct ColumnSegment {
+     std::vector<std::vector<Value>> columns;
+     // Dense ordinals leave their ordinary column empty.
+-    std::vector<std::vector<std::int64_t>> dense_bigints;
++    std::vector<DenseBigintColumn> dense_bigints;
+     std::size_t row_count = 0;
+     std::vector<BigintColumnBounds> bigint_bounds;
+     // Strict signed order of the validated BIGINT primary column in this segment.
+diff --git a/src/execution/executor.cpp b/src/execution/executor.cpp
+index ade971e..9a78dfe 100644
+--- a/src/execution/executor.cpp
++++ b/src/execution/executor.cpp
+@@ -5803,28 +5803,37 @@ QueryResult execute_select(const sql::Select& statement, const Table& table,
+                 const auto* operand = direct_count_operand(*projection.expression);
+                 return operand && operand->kind == Kind::star;
+             });
+-        // Both membership representations use the same charged key lookup and encounter order.
+-        const auto collect = [&]<class Membership>(std::type_identity<Membership>, const auto& group_key,
+-                                                   const auto& key_less) {
+-            using Key = std::remove_cvref_t<std::invoke_result_t<decltype(group_key), std::size_t>>;
+-            using Less = std::remove_cvref_t<decltype(key_less)>;
+-            std::map<Key, Membership, Less> groups(key_less);
++        const auto scan_selected = [&](const auto& accept) {
++            if (!statement.where) {
++                for (std::size_t row = first_row; row < *row_count; ++row) {
++                    accept(row);
++                }
++                return;
++            }
+             with_residual([&](const auto& matches) {
+                 for (std::size_t row = first_row; row < *row_count; ++row) {
+                     if (matches(
+                             Evaluation{&table, &input, parameters, nullptr, &work_budget, row, bindings})) {
+-                        const auto key = group_key(row);
+-                        auto& members = groups[key];
+-                        if constexpr (std::same_as<Membership, GroupCardinality>) {
+-                            if (members.count++ == 0) {
+-                                members.representative = row;
+-                            }
+-                        } else {
+-                            members.push_back(row);
+-                        }
++                        accept(row);
+                     }
+                 }
+             });
++        };
++        // Share membership updates and sorted emission between key scans.
++        const auto collect = [&]<class Key, class Membership>(std::type_identity<Key>,
++                                                              std::type_identity<Membership>,
++                                                              const auto& key_less, const auto& scan) {
++            using Less = std::remove_cvref_t<decltype(key_less)>;
++            std::map<Key, Membership, Less> groups(key_less);
++            scan(groups, [](std::size_t row, Membership& members) {
++                if constexpr (std::same_as<Membership, GroupCardinality>) {
++                    if (members.count++ == 0) {
++                        members.representative = row;
++                    }
++                } else {
++                    members.push_back(row);
++                }
++            });
+             for (auto& [key, members] : groups) {
+                 if constexpr (std::same_as<Membership, GroupCardinality>) {
+                     // Bound projections read the first row or the count, so no member span is needed.
+@@ -5839,11 +5848,11 @@ QueryResult execute_select(const sql::Select& statement, const Table& table,
+                 }
+             }
+         };
+-        const auto collect_groups = [&](const auto& group_key, const auto& key_less) {
++        const auto collect_groups = [&](auto key_type, const auto& key_less, const auto& scan) {
+             if (summarize_groups) {
+-                collect(std::type_identity<GroupCardinality>{}, group_key, key_less);
++                collect(key_type, std::type_identity<GroupCardinality>{}, key_less, scan);
+             } else {
+-                collect(std::type_identity<std::vector<std::size_t>>{}, group_key, key_less);
++                collect(key_type, std::type_identity<std::vector<std::size_t>>{}, key_less, scan);
+             }
+         };
+         const bool single_group_key = group_indices.size() == 1;
+@@ -5854,19 +5863,72 @@ QueryResult execute_select(const sql::Select& statement, const Table& table,
+             single_group_key && !input.base && input.delta && input.delta->stores_bigints() ? input.delta
+                                                                                             : nullptr;
+         if ((packed_groups || !dense_group_key.empty()) && qualified_comparisons) {
+-            // Read each selected key once instead of resolving both row ordinals at every comparison.
+             const auto group_column = group_indices.front();
+-            collect_groups(
+-                [&](std::size_t row) {
+-                    return packed_groups ? packed_groups->bigints_at(row)[group_column]
+-                                         : dense_group_key[row];
+-                },
+-                [&](std::int64_t left, std::int64_t right) {
+-                    charge_key_comparison(work_budget, nullptr, nullptr);
+-                    return left < right;
+-                });
++            // Read signed keys once, borrowing complete live block runs for unfiltered input.
++            const auto scan_keys = [&](const auto& accept) {
++                if (statement.where) {
++                    scan_selected([&](std::size_t row) {
++                        accept(row, packed_groups ? packed_groups->bigints_at(row)[group_column]
++                                                  : dense_group_key[row]);
++                    });
++                } else if (packed_groups) {
++                    const auto width = table.columns.size();
++                    for (std::size_t row = 0; row < *row_count;) {
++                        const auto cells = packed_groups->bigint_block_at(row);
++                        for (auto cell = group_column; cell < cells.size(); cell += width) {
++                            accept(row++, cells[cell]);
++                        }
++                    }
++                } else {
++                    for (std::size_t row = 0; row < dense_group_key.size(); ++row) {
++                        accept(row, dense_group_key[row]);
++                    }
++                }
++            };
++            const auto key_less = [&](std::int64_t left, std::int64_t right) {
++                charge_key_comparison(work_budget, nullptr, nullptr);
++                return left < right;
++            };
++            collect_groups(std::type_identity<std::int64_t>{}, key_less, [&](auto& groups, const auto& add) {
++                using Map = std::remove_reference_t<decltype(groups)>;
++                if constexpr (std::same_as<typename Map::mapped_type, GroupCardinality>) {
++                    if (!statement.where && *row_count >= DeltaRows::kRowsPerBlock) {
++                        struct Lookup {
++                            GroupCardinality* group = nullptr;
++                            std::int64_t key = 0;
++                            std::size_t work = 0;
++                            std::size_t generation = 0;
++                        };
++                        std::array<Lookup, 16> recent{};
++                        std::size_t generation = 1;
++                        scan_keys([&](std::size_t row, const std::int64_t& key) {
++                            if (generation > recent.size() + 1) {
++                                add(row, groups[key]);
++                                return;
++                            }
++                            auto& slot = recent[static_cast<std::uint64_t>(key) % recent.size()];
++                            if (slot.generation == generation && slot.key == key) {
++                                consume_work(work_budget, slot.work);
++                                add(row, *slot.group);
++                                return;
++                            }
++                            const auto before = work_budget;
++                            auto& group = groups[key];
++                            // Insertion can rebalance the tree. Only existing lookups certify a reusable charge.
++                            if (group.count == 0) {
++                                ++generation;
++                            } else if (slot.generation != generation) {
++                                slot = {&group, key, before - work_budget, generation};
++                            }
++                            add(row, group);
++                        });
++                        return;
++                    }
++                }
++                scan_keys([&](std::size_t row, const std::int64_t& key) { add(row, groups[key]); });
++            });
+         } else {
+-            collect_groups(std::identity{}, [&](std::size_t left, std::size_t right) {
++            const auto key_less = [&](std::size_t left, std::size_t right) {
+                 if (!dense_group_key.empty()) {
+                     charge_key_comparison(work_budget, nullptr, nullptr);
+                     return dense_group_key[left] < dense_group_key[right];
+@@ -5884,6 +5946,9 @@ QueryResult execute_select(const sql::Select& statement, const Table& table,
+                     }
+                 }
+                 return false;
++            };
++            collect_groups(std::type_identity<std::size_t>{}, key_less, [&](auto& groups, const auto& add) {
++                scan_selected([&](const std::size_t row) { add(row, groups[row]); });
+             });
+         }
+     }
+diff --git a/src/platform/packed_bigint_storage.cpp b/src/platform/packed_bigint_storage.cpp
+index cde1151..183bc3a 100644
+--- a/src/platform/packed_bigint_storage.cpp
++++ b/src/platform/packed_bigint_storage.cpp
+@@ -4,6 +4,8 @@
+ #include "core/packed_bigint_storage.hpp"
+ 
+ #include <array>
++#include <bit>
++#include <cassert>
+ #include <cstddef>
+ #include <cstdint>
+ #include <memory>
+@@ -13,14 +15,39 @@ namespace glifistore::platform {
+ 
+ namespace {
+ 
+-struct PackedBigintExtent {
+-    std::array<std::int64_t, kPackedBigintSlabCells> cells;
++template <std::size_t CellCount> struct PackedBigintExtent {
++    std::array<std::int64_t, CellCount> cells;
+ 
+     /// Begin the array lifetime without touching unassigned pages.
+     PackedBigintExtent() noexcept {}
+ };
+ 
+-static_assert(sizeof(PackedBigintExtent) == 64 * 1024);
++/// Create a typed array without committing its unused pages.
++template <std::size_t CellCount> [[nodiscard]] auto* map_extent() noexcept {
++    using Extent = PackedBigintExtent<CellCount>;
++    constexpr auto bytes = sizeof(Extent);
++    static_assert(bytes == CellCount * sizeof(std::int64_t));
++    void* const backing = ::mmap(nullptr, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
++    if (backing == MAP_FAILED) {
++        return static_cast<Extent*>(nullptr);
++    }
++    if (backing == nullptr) {
++        static_cast<void>(::munmap(backing, bytes));
++        return static_cast<Extent*>(nullptr);
++    }
++    return std::construct_at(static_cast<Extent*>(backing));
++}
++
++/// Select the first bounded array shape that can hold the requested signed cells.
++template <std::size_t CellCount> [[nodiscard]] std::int64_t* map_dense_extent(std::size_t capacity) noexcept {
++    if constexpr (CellCount < kMaximumDenseBigintMapping) {
++        if (capacity > CellCount) {
++            return map_dense_extent<CellCount * 2>(capacity);
++        }
++    }
++    const auto extent = map_extent<CellCount>();
++    return extent ? extent->cells.data() : nullptr;
++}
+ 
+ } // namespace
+ 
+@@ -29,21 +56,29 @@ static_assert(sizeof(PackedBigintExtent) == 64 * 1024);
+     if (count == 0 || count > kPackedBigintSlabCells) {
+         return {};
+     }
+-    constexpr auto bytes = sizeof(PackedBigintExtent);
+-    void* const backing = ::mmap(nullptr, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+-    if (backing == MAP_FAILED) {
+-        return {};
+-    }
+-    if (backing == nullptr) {
+-        static_cast<void>(::munmap(backing, bytes));
++    auto* const extent = map_extent<kPackedBigintSlabCells>();
++    if (!extent) {
+         return {};
+     }
+-    auto* const extent = std::construct_at(static_cast<PackedBigintExtent*>(backing));
+     // Each admitted block initializes its live objects before any read.
+     return {extent->cells.data(), [extent](std::int64_t*) noexcept {
+                 std::destroy_at(extent);
+-                static_cast<void>(::munmap(extent, sizeof(PackedBigintExtent)));
++                static_cast<void>(::munmap(extent, sizeof(*extent)));
+             }};
+ }
+ 
++/// Reserve a checked dense capacity with the same typed layout on all Darwin targets.
++[[nodiscard]] std::int64_t* map_dense_bigint_cells(std::size_t capacity) noexcept {
++    if (capacity < kMinimumDenseBigintMapping || capacity > kMaximumDenseBigintMapping) {
++        return nullptr;
++    }
++    return map_dense_extent<kMinimumDenseBigintMapping>(capacity);
++}
++
++/// The typed array occupies the mapping from its first word to its rounded boundary.
++void unmap_dense_bigint_cells(std::int64_t* cells, std::size_t capacity) noexcept {
++    assert(capacity >= kMinimumDenseBigintMapping && capacity <= kMaximumDenseBigintMapping);
++    static_cast<void>(::munmap(cells, std::bit_ceil(capacity) * sizeof(std::int64_t)));
++}
++
+ } // namespace glifistore::platform
+diff --git a/tests/catalog_tests.cpp b/tests/catalog_tests.cpp
+index 8bea5fc..46dc09d 100644
+--- a/tests/catalog_tests.cpp
++++ b/tests/catalog_tests.cpp
+@@ -1870,6 +1870,51 @@ void consolidated_primary_key_order_is_derived() {
+             "decoder keeps the ordinary path for an out-of-order consolidated key column");
+ }
+ 
++/// Verify growth, ownership transfer and canonical roundtrip at the dense mapping threshold.
++void dense_bigint_mapping_lifetime() {
++    using namespace glifistore;
++    using namespace glifistore::detail;
++    constexpr auto threshold = platform::kMinimumDenseBigintMapping;
++    constexpr auto rows = threshold + 1;
++
++    CatalogState source;
++    auto& table = source.tables["dense"];
++    table.columns = {{"key", SqlType::bigint, true, false}};
++    auto base = std::make_shared<ColumnSegment>();
++    base->row_count = rows;
++    base->prepare_columns(table.columns);
++    auto& cells = base->dense_bigints.front();
++    cells.reserve(threshold - 1);
++    for (std::size_t row = 0; row + 1 < threshold; ++row) {
++        cells.push_back(static_cast<std::int64_t>(row) - 700);
++    }
++    const auto initial = reinterpret_cast<std::uintptr_t>(cells.data());
++    cells.reserve(rows);
++    require(reinterpret_cast<std::uintptr_t>(cells.data()) != initial && cells.front() == -700 &&
++                cells.back() == static_cast<std::int64_t>(threshold) - 702,
++            "growing from ordinary storage preserves every initialized word");
++    cells.push_back(static_cast<std::int64_t>(threshold) - 701);
++    cells.push_back(std::numeric_limits<std::int64_t>::max());
++    const auto* const mapped = cells.data();
++    const auto copied = cells;
++    DenseBigintColumn moved(std::move(cells));
++    require(moved.data() == mapped && copied.data() != mapped && std::ranges::equal(moved, copied),
++            "move transfers the large allocation while copy owns distinct signed words");
++    cells = std::move(moved);
++    table.base = base;
++    const auto payload = take(encode_catalog(source));
++    auto decoded = take(decode_catalog(payload));
++    const auto& confirmed = *decoded.tables.at("dense").base;
++    require(confirmed.bigint_cells(0).back() == std::numeric_limits<std::int64_t>::max() &&
++                confirmed.bigint_cells(0).data() != mapped &&
++                std::ranges::equal(confirmed.bigint_cells(0), copied) &&
++                confirmed.ordered_bigint_primary == 0 && take(encode_catalog(decoded)) == payload,
++            "decode owns the complete mapped column and preserves the exact wire image");
++    decoded.tables.clear();
++    require(cells.data() == mapped && std::ranges::equal(cells, copied),
++            "release of the independent decode does not discard the earlier pinned owner");
++}
++
+ /// Checks compact base ownership, wire equivalence and ordered diagnostics.
+ void dense_bigint_catalog_base() {
+     using namespace glifistore;
+@@ -2121,6 +2166,46 @@ void ordered_bigint_catalog_keys() {
+     duplicate(late_disorder, 5, 5);
+ }
+ 
++/// Checks direct boxed BIGINT decoding, admitted NULLs and precise fallback diagnostics.
++void nullable_bigint_delta_reopen() {
++    using namespace glifistore;
++    using namespace glifistore::detail;
++    constexpr auto count = DeltaRows::kRowsPerBlock + 3;
++    CatalogState source;
++    auto& table = source.tables["nullable"];
++    table.columns = {{"key", SqlType::bigint, true, false}, {"v", SqlType::bigint, false, true}};
++    for (std::size_t row = 0; row < count; ++row) {
++        const auto key = static_cast<std::int64_t>(row);
++        table.delta.push_back(Row{{key, row % 2 == 0 ? Value{key} : Value{std::monostate{}}}});
++    }
++    const auto encoded = take(encode_catalog(source));
++    const auto decoded = take(decode_catalog(encoded));
++    const auto& restored = decoded.tables.at("nullable").delta;
++    require(!restored.stores_bigints() && restored.size() == count &&
++                take(encode_catalog(decoded)) == encoded,
++            "nullable BIGINT slots preserve the boxed representation and canonical bytes");
++    for (std::size_t row = 0; row < count; ++row) {
++        require(std::ranges::equal(restored[row], table.delta[row]),
++                "the decoded key, value and NULL retain their original row ordinals");
++    }
++
++    auto malformed = encoded;
++    constexpr auto cell_bytes = kCatalogBigintCellBytes;
++    const auto value_tag = malformed.size() - cell_bytes;
++    malformed[value_tag] = std::byte{4};
++    malformed[value_tag + 1] = std::byte{2};
++    const auto invalid = decode_catalog(malformed);
++    require(!invalid && invalid.error().code == ErrorCode::corruption &&
++                invalid.error().message == "invalid persisted BOOLEAN",
++            "a non-BIGINT tag takes the precise ordinary decoder");
++    require(core::write_le<std::uint64_t>(malformed, value_tag - cell_bytes + 1, count - 2).has_value(),
++            "write a duplicate immediately before its malformed value");
++    const auto duplicate = decode_catalog(malformed);
++    require(!duplicate && duplicate.error().code == ErrorCode::corruption &&
++                duplicate.error().message == "duplicate persisted PRIMARY KEY",
++            "the earlier key check still precedes a later malformed boxed cell");
++}
++
+ /// Checks native keyed geometry, the key-order witness and canonical bytes across blocks.
+ void blocked_keyed_catalog_reopen() {
+     using namespace glifistore;
+@@ -2634,6 +2719,7 @@ int main() {
+         generic_dml_primary_key_validation();
+         round_trip();
+         codec_allocation_failure();
++        dense_bigint_mapping_lifetime();
+         packed_backing_allocation_cuts();
+         column_bounds_are_derived();
+         golden_catalog_bytes_and_segment_bounds();
+@@ -2669,6 +2755,7 @@ int main() {
+         consolidated_primary_key_order_is_derived();
+         dense_bigint_catalog_base();
+         ordered_bigint_catalog_keys();
++        nullable_bigint_delta_reopen();
+         blocked_keyed_catalog_reopen();
+         packed_catalog_base_delta_keys();
+         decoded_delta_directory_boundary();
+diff --git a/tests/engine_tests.cpp b/tests/engine_tests.cpp
+index a2cc265..b408439 100644
+--- a/tests/engine_tests.cpp
++++ b/tests/engine_tests.cpp
+@@ -2,6 +2,7 @@
+ // SPDX-License-Identifier: BSD-3-Clause
+ 
+ #include "allocation_failure.hpp"
++#include "execution/ordered_sort_work.hpp"
+ #include "glifistore/core/codec.hpp"
+ #include "glifistore/database.hpp"
+ #include "glifistore/sql/parser.hpp"
+@@ -2516,6 +2517,54 @@ void grouping_comparison_budget() {
+             "a later grouped query sees the same base and delta after work rejection");
+ }
+ 
++/// Checks the exact comparison charge when a group lookup can reuse its predecessor.
++void cached_grouping_comparison_budget() {
++    using namespace glifistore;
++    if (!platform::has_qualified_comparison_work()) {
++        return;
++    }
++    constexpr std::size_t kRows = 18'796;
++    constexpr std::size_t kProjections = 530;
++    constexpr std::size_t kBatch = 256;
++    // The first insert needs no comparison. Each duplicate compares both ways at the root.
++    static_assert(kProjections * (kRows + 1) + 2 * (kRows - 1) == 10'000'000);
++    const auto insert = [](std::size_t count) {
++        std::string sql = "INSERT INTO charged_groups VALUES (0)";
++        for (std::size_t row = 1; row < count; ++row) {
++            sql += ", (0)";
++        }
++        return sql;
++    };
++    auto db = take(Database::open(":memory:", DatabaseOptions{.max_workers = 1}));
++    take(db.execute("CREATE TABLE charged_groups (bucket BIGINT NOT NULL) STORAGE HYBRID"));
++    auto writer = take(db.begin_transaction());
++    const auto batch = insert(kBatch);
++    for (std::size_t row = 0; row < kRows / kBatch; ++row) {
++        take(writer.execute(batch));
++    }
++    take(writer.execute(insert(kRows % kBatch)));
++    success(writer.commit());
++
++    std::string projection = "SELECT COUNT(*)";
++    for (std::size_t column = 1; column < kProjections; ++column) {
++        projection += ", COUNT(*)";
++    }
++    constexpr auto suffix = " FROM charged_groups GROUP BY bucket";
++    const auto verify = [&] {
++        const auto result = take(db.query(projection + suffix));
++        require(result.rows.size() == 1 &&
++                    result.rows.front().values == std::vector<Value>(kProjections, std::int64_t{kRows}),
++                "the repeated grouping key preserves every lookup charge at the admitted limit");
++        const auto rejected = db.query(projection + ", bucket" + suffix);
++        require(!rejected && rejected.error().code == ErrorCode::limit &&
++                    rejected.error().message == "statement exceeds 10 million execution steps",
++                "one group-column visit beyond the same comparison work is rejected");
++    };
++    verify();
++    success(db.consolidate());
++    verify();
++}
++
+ /// Checks that HAVING preserves ordered-prefix overflow on BIGINT SUM.
+ void select_having_groups(const Scratch& scratch) {
+     using namespace glifistore;
+@@ -3117,6 +3166,16 @@ void native_bigint_group_keys() {
+         require(actual.rows.size() == 4 &&
+                     std::ranges::equal(actual.rows, reference.rows, {}, &Row::values, &Row::values),
+                 "signed grouping retains exact keys, ordered groups and visible members");
++        for (const auto* key : {"category", "id"}) {
++            const auto select = std::string("SELECT ") + key + ", COUNT(*)";
++            const auto suffix =
++                std::string(" AS n FROM packed_groups GROUP BY ") + key + " FETCH FIRST 80 ROWS ONLY";
++            const auto counts = take(owner.query(select + suffix));
++            const auto members = take(owner.query(select + " + 0" + suffix));
++            require(counts.columns == members.columns &&
++                        std::ranges::equal(counts.rows, members.rows, {}, &Row::values, &Row::values),
++                    "native count grouping preserves the result when lookup slots collide or groups grow");
++        }
+         return actual;
+     };
+     const auto initial = compare_groups(pinned);
+@@ -5742,6 +5801,7 @@ int main() {
+         ordered_bigint_range_reads(scratch);
+         select_ordering_budget();
+         grouping_comparison_budget();
++        cached_grouping_comparison_budget();
+         select_having_groups(scratch);
+         borrowed_delete_input();
+         parallel_select_materialization(scratch);

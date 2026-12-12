@@ -1,0 +1,5 @@
+source=5c23115931bee0b995cea1f1f4d99c6ce8c71dea
+CMAKE_BUILD_TYPE:STRING=Release
+src/platform/darwin_file.hpp:265:        while (::fcntl(descriptor_, F_FULLFSYNC) == -1) {
+src/platform/darwin_file.hpp:347:        if (::fcntl(candidate.descriptor_, F_SETFL, 0) == -1) {
+0000000100000730 T _fcntl

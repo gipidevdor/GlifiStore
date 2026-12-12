@@ -1,0 +1,23 @@
+Temporary paged reference comparison adapter.
+The configure revision names the pristine base. The exact patch and source digest identify the temporary translation unit.
+6b60cf52dea28c5f0b128440863ba8fa62e6517a
+clang-format version 21.1.8
+2f5f2d0f2d79caec28fcd295d1f964bb1f7a653473990746b8095a7a28553986  benchmarks/sqlite_comparison.cpp
+4650362ff63c6008b0eb8fc5003b7229f4b78c3f2117c55f93bf98331074dfe3  /private/tmp/glifistore-paged-compare.n8K6H3/paged-probe.patch
+615554704ff09182e1c8df1b2227b4e7009320a886fd11c82b4003f4356d08d1  /private/tmp/glifistore-paged-compare.n8K6H3/paged-comparison.cpp
+73bf4bb635a54176a8392fbd819dc75d9fb5e34b408b795a83715685c2a33afb  /private/tmp/glifistore-paged-compare.n8K6H3/paged-comparison
+13e48fb686fc5e22925721d533a8229847602a45061ece76f79059927b43e2a0  /private/tmp/glifistore-reference.uCiasX/release/libglifistore_engine.a
+f8c02691771306d4048dc2e6e249922ab2ea9a297e1049cefe2f3f4ed29c8cd1  /private/tmp/glifistore-reference.uCiasX/release/libglifistore_storage.a
+a597d3905046198bd0249df3b0e616d2969ccbfd13273fd8cc57b06215552cb7  /private/tmp/glifistore-reference.uCiasX/release/libglifistore_grammar.a
+ab754abd4d051437323b524f10df4f45ebc40ab812869f1ef51094507b029cf8  /private/tmp/glifistore-reference.uCiasX/release/libglifistore_foundation.a
+/private/tmp/glifistore-paged-compare.n8K6H3/paged-comparison:
+	/opt/homebrew/opt/sqlite/lib/libsqlite3.dylib (compatibility version 9.0.0, current version 9.6.0)
+	/usr/lib/libc++.1.dylib (compatibility version 1.0.0, current version 2200.32.0)
+	/usr/lib/libSystem.B.dylib (compatibility version 1.0.0, current version 1359.40.3)
+Patched comparator source passes the pinned formatter with warnings treated as errors.
+The structured adapter commands replace only the benchmark driver source and output paths in the stock CMake commands.
+CMake defines identify the clean base. The adapter patch and recorded source hash identify the adapted driver.
+Execution: /private/tmp/glifistore-paged-compare.n8K6H3/paged-comparison --rows 512 --samples 9 --mode file --directory /private/tmp/glifistore-paged-compare.n8K6H3/database-parent --workload point-update
+Verified both per-backend sequences of nine fresh prepared fixtures, all values in each reopened database, selected paged magic, WAL retirement, and recomputed summary medians from the raw records. The owned scratch database parent was empty after the run.
+c87fb3c3216e510c751f2576c776ce04eac0bf331a1a4c5f8700ccaa8fb7593d  /private/tmp/glifistore-paged-compare.n8K6H3/paged-point-512.jsonl
+52dbb7593ff92dd791fd3a6551a62aee5d897c0e2ecbe382dcf27e8450fe46bc  /private/tmp/glifistore-paged-compare.n8K6H3/paged-compile-commands.json

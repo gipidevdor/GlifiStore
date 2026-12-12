@@ -1,0 +1,6 @@
+$ cmake --build /var/folders/07/57bk4fl91n9_9gk_j124c_q80000gn/T/glifistore-format-20261129-annpfbrd/source/build --parallel 3
+[0/2] Re-checking globbed directories...
+[1/3] Checking mandatory pinned native formatting
+-- Checked 77 native source files with clang-format 21.1.8 (check)
+[2/3] Generating verification/cpp23-policy.stamp
+C++23 scoped policy passed: 56 owned source files

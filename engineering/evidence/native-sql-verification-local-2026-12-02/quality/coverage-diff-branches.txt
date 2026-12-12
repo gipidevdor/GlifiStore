@@ -1,0 +1,8 @@
+src/parser/parser.cpp (4 edited-line branch conditions in at least one instrumented suite)
+  both directions: 4
+  one direction: 0
+  neither direction: 0
+src/execution/executor.cpp (3 edited-line branch conditions in at least one instrumented suite)
+  both directions: 3
+  one direction: 0
+  neither direction: 0

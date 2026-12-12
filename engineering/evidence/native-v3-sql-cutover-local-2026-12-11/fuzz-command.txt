@@ -1,0 +1,21 @@
+# SPDX-FileCopyrightText: 2026 GlifiStore contributors
+# SPDX-License-Identifier: BSD-3-Clause
+
+# Copy the ASan and UBSan archives before configuring the race profile.
+scripts/dev.sh verify
+stage=$(mktemp -d "${TMPDIR:-/tmp}/glifistore-v3-sql-fuzz.XXXXXXXX")
+mkdir "$stage/archives" "$stage/scratch" "$stage/artifacts"
+cp build/libglifistore_fault_engine.a build/libglifistore_grammar.a \
+  build/libglifistore_foundation.a "$stage/archives"
+llvm_clang="$(brew --prefix llvm)/bin/clang++"
+fuzzer_runtime="$("$llvm_clang" --print-resource-dir)/lib/darwin/libclang_rt.fuzzer_osx.a"
+xcrun clang++ -std=c++23 -arch arm64 -g -O0 \
+  -fsanitize=fuzzer-no-link,address,undefined -fno-omit-frame-pointer \
+  -DGLIFISTORE_VFS_FAULT_TESTING=1 -Iinclude -Isrc -Itests fuzzing/paged_file.cpp \
+  "$stage/archives/libglifistore_fault_engine.a" "$stage/archives/libglifistore_grammar.a" \
+  "$stage/archives/libglifistore_foundation.a" "$fuzzer_runtime" \
+  -framework CoreFoundation -o "$stage/paged_file"
+GLIFISTORE_TEST_DIRECTORY="$stage/scratch" ASAN_OPTIONS=halt_on_error=1 \
+  UBSAN_OPTIONS=halt_on_error=1 "$stage/paged_file" -seed=475344 -runs=1000 \
+  -max_len=4096 -max_total_time=20 -timeout=2 -rss_limit_mb=512 \
+  "-artifact_prefix=$stage/artifacts/" > "$stage/paged-file-fuzz.log" 2>&1

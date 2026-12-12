@@ -1,0 +1,27 @@
+Test project /Users/gpicchiarelli/Documents/GlifiStore/build
+    Start 89: native_format
+1/8 Test #89: native_format ....................   Passed    3.09 sec
+    Start 37: paged_catalog_writer_values
+    Start 32: paged_row_update
+2/8 Test #32: paged_row_update .................   Passed    0.15 sec
+    Start 24: paged_rows
+3/8 Test #24: paged_rows .......................   Passed    0.05 sec
+    Start 31: paged_primary_index
+4/8 Test #37: paged_catalog_writer_values ......   Passed    0.22 sec
+    Start 36: paged_catalog_writer
+5/8 Test #31: paged_primary_index ..............   Passed    0.05 sec
+    Start 34: paged_catalog_reader
+6/8 Test #34: paged_catalog_reader .............   Passed    0.11 sec
+    Start 25: paged_row_cursor
+7/8 Test #36: paged_catalog_writer .............   Passed    0.22 sec
+8/8 Test #25: paged_row_cursor .................   Passed    0.15 sec
+
+100% tests passed out of 8
+
+Label Time Summary:
+concurrency    =   0.58 sec*proc (5 tests)
+quick          =   4.03 sec*proc (8 tests)
+storage        =   0.94 sec*proc (7 tests)
+tooling        =   3.09 sec*proc (1 test)
+
+Total Test time (real) =   3.61 sec

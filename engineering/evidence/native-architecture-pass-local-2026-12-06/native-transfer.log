@@ -1,0 +1,6 @@
+prior
+Both contiguous modes passed exact retry, short-progress and failure checks
+candidate
+Both contiguous modes passed exact retry, short-progress and failure checks
+candidate with ASan and UBSan
+Both contiguous modes passed exact retry, short-progress and failure checks

@@ -1,0 +1,19 @@
+# ADR 0049 — Borrow checked image windows during live V3 commit
+
+Accepted on 2026-12-12 for GFS-STORAGE-001.
+
+The public V3 writer already owns immutable after-images and verifies each
+page before arming. A live commit uses those images for both WAL and main
+transfers. The WAL holds the same checked redo sequence and is synchronized
+before any home page changes. Recovery continues to read and validate the
+persisted WAL. Live installation does not reread WAL bytes that it has
+just supplied from the same immutable owner. This relies on the native
+exclusive-handle and completed-transfer contract.
+
+Use the existing checked positional slice API with a fixed maximum window.
+Wave boundaries are transfer boundaries only. Before a successful return
+the two anchors are synchronized and the WAL is retired in the same order.
+An interrupted slice may transfer a prefix and leaves the owner
+indeterminate under the ordinary file contract. The
+[operational model](../spec/models/v3-bulk-commit-transfer.md) defines
+the refinements and verification witnesses.

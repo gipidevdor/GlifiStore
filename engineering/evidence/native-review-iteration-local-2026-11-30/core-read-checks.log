@@ -1,0 +1,2 @@
+include/glifistore/database.hpp:104:22: error: call to 'parameter' is ambiguous
+concurrent table writer tests passed

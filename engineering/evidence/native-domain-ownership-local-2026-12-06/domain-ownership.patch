@@ -1,0 +1,1774 @@
+diff --git a/docs/development/cpp23-policy.md b/docs/development/cpp23-policy.md
+index c6f1125..d827745 100644
+--- a/docs/development/cpp23-policy.md
++++ b/docs/development/cpp23-policy.md
+@@ -89,6 +89,14 @@ be mislabeled zero-copy. A moved-from object is used only within its specified
+ valid state; independent SQL assignments must preserve their simultaneous
+ evaluation semantics.
+ 
++Model domain states using the smallest representation that carries their
++invariants. Use aggregates for independent data, scoped enums for modes and
++tagged alternatives for mutually exclusive representations. Encapsulate a
++transition when it must validate or update several fields together. Bind a
++borrow to its owning scope and use RAII when leaving that scope must finish
++work. Keep dynamic dispatch, allocation and additional indirection tied to
++an operation that needs them, with native evidence on affected hot paths.
++
+ Use explicit fixed-width integer codecs for persisted data and little-endian
+ encoding. Never persist a C++ object representation, pointer, enum layout,
+ padding or standard-library container. Check sizes, offsets, multiplication,
+diff --git a/docs/doxygen/architecture.md b/docs/doxygen/architecture.md
+index 300874c..47f95a6 100644
+--- a/docs/doxygen/architecture.md
++++ b/docs/doxygen/architecture.md
+@@ -20,15 +20,26 @@ original catalog generation and reads its private working catalog once it has
+ staged writes. A failed statement keeps earlier successful statements in that
+ transaction intact.
+ 
++## Runtime ownership
++
++| Scope | Owner and lifetime |
++| --- | --- |
++| Active transaction | The handle owns a context with its database and pinned catalog. An optional working catalog holds its writes. A terminal outcome releases the active context. |
++| JOIN operand | The evaluation frame holds a pinned table borrow, an owning row vector or a scoped private delta. Its row view is usable through completion of the join stage. |
++| Parallel batch | The dispatch owns the callback borrow and records accepted workers. Their acknowledgments precede return and release of its state. A partition value maps task indices to bounded, disjoint ranges. |
++| Catalog decode | The reader binds a native wire window to its source bytes. It settles the decoded prefix at the corresponding cursor in encounter order. |
++
++## Binding and execution
++
+ The lexer and parser produce an owning syntax tree. The SQL entry points can
+ reuse a single immutable syntax tree per thread for SQL of up to 1,024 bytes.
+ A cache hit requires an exact match of the SQL bytes. Execution binds names,
+ types and parameters against the catalog visible to the call. Results own the
+ returned values.
+ 
+-`SELECT` binds a single source relation, including an optional alias and qualified
+-references. It supports `WHERE` before grouping, `HAVING` on groups, and `DISTINCT`
+-on projected rows. Expressions include `CASE`, scalar and row predicates,
++`SELECT` binds named tables, derived relations and JOIN operands with their
++aliases and qualified references. It supports `WHERE` before grouping, `HAVING`
++on groups, and `DISTINCT` on projected rows. Expressions include `CASE`, scalar and row predicates,
+ temporal `OVERLAPS`, `LIKE`, bounded `SIMILAR TO` and Boolean truth tests.
+ The SQL frontend types are described in @ref api_sql.
+ 
+@@ -76,8 +87,8 @@ open materializes a checked catalog before SQL execution in either layout.
+ 
+ A definite pre-arm storage rejection leaves the published generation intact.
+ A returned failure after WAL arm is `indeterminate`. The file-backed owner
+-rejects further reads and retries until close and reopen. A read-only commit
+-normally just ends the transaction.
++rejects further reads and retries until close and reopen. A successful read-only
++commit releases the active context after checking the database health.
+ 
+ ## File open and recovery
+ 
+diff --git a/docs/doxygen/diagrams/runtime.dot b/docs/doxygen/diagrams/runtime.dot
+index c3fa530..68f2959 100644
+--- a/docs/doxygen/diagrams/runtime.dot
++++ b/docs/doxygen/diagrams/runtime.dot
+@@ -10,9 +10,11 @@ digraph runtime {
+           color="#64748b", arrowsize=0.65];
+ 
+     caller [label="C++ application or CLI"];
+-    api [label="Database / Transaction"];
++    api [label="Database / Transaction\nOwns active context"];
+     syntax [label="Lexer and parser\nBounded syntax cache"];
+     executor [label="SQL executor\nBind and evaluate"];
++    operand [label="JOIN operand\nScoped row view", color="#0f766e", fillcolor="#f0fdfa"];
++    batch [label="Parallel batch\nJoin accepted workers", color="#0f766e", fillcolor="#f0fdfa"];
+     snapshot [label="Published catalog generation\nSchema, delta rows, column base",
+               color="#0f766e", fillcolor="#f0fdfa"];
+     result [label="Owning query result", color="#0f766e", fillcolor="#f0fdfa"];
+@@ -23,9 +25,11 @@ digraph runtime {
+     caller -> api -> syntax -> executor;
+     storage -> snapshot [label=" checked decode"];
+     snapshot -> executor [label=" pinned view"];
++    executor -> operand [label=" owns scope"];
++    executor -> batch [label=" lends work"];
+     executor -> result [label=" SELECT"];
+     executor -> working [label=" changes"];
+     { rank=same; storage; syntax; }
+     { rank=same; snapshot; executor; }
+-    { rank=same; result; working; }
++    { rank=same; operand; batch; result; working; }
+ }
+diff --git a/docs/spec/models/catalog-codec-bounds.md b/docs/spec/models/catalog-codec-bounds.md
+index bc75579..6c1db43 100644
+--- a/docs/spec/models/catalog-codec-bounds.md
++++ b/docs/spec/models/catalog-codec-bounds.md
+@@ -204,6 +204,33 @@ malformed cell after a valid prefix crossing a block boundary, with a
+ later invalid cell present. Resource and storage recovery contracts
+ remain in FE-CODEC.
+ 
++### Wire bounds and prefix identity
++
++A native wire window borrows an immutable byte extent from a live reader.
++Its initial cell count is admitted by division of the unchecked byte suffix.
++Subwindows retain cell boundaries and stay within the admitted extent. The
++same window is usable by the caller or by joined workers. Neither a borrow
++nor a decode from it advances the reader.
++
++| State and guard | Transition and outcome |
++| --- | --- |
++| `Unread`, window count fits | Borrow the exact witnessed byte extent. If it does not fit, leave the cursor unchanged and use the ordinary checked path. |
++| `Borrowed`, destination has the same cell count | Decode the leading complete BIGINT cells. Return the actual prefix, retaining its original byte start and extent. Tiled preparation may combine consecutive prefixes up to the first incomplete tile. Neither initial destination size nor a scheduled task's completion certifies an uninitialized suffix. |
++| `Prepared`, prefix is next at the caller's byte cursor | Advance by precisely the decoded prefix bytes. Admit prior keys or complete tuples in the existing order before the first differing cell can reject. A zero-length prefix leaves the cursor unchanged. |
++| `Prepared`, a prefix no longer starts at the caller's byte cursor | The prefix cannot authorize cursor movement. This protects the private cursor invariant if a stale or misordered speculative result reaches settlement. |
++| Any active state, rejection or unavailable workers | Discard private state or use the existing ordinary cursor from the first unsettled cell. Join all workers before reading their prefix, replacing any writable output, or releasing source and destination owners. |
++
++The result carries a borrowed extent, with no cell copies, heap allocations
++or I/O. For `N` native cells and `B` prepared blocks or columns, preparation
++continues to read and construct `O(N)` cells and settlement uses `O(B)`
++fixed-size prefix metadata within the existing bounded batch sizes. The
++sequential path keeps constant metadata. Work on a rejected or declined
++attempt remains subject to the existing serial replay and bounded window
++rules. The portable and native kernels remain the same. Re-encoding, exact
++malformed and duplicate diagnostics, fallback at an unavailable executor,
++and prefix settlement across a block or base-column boundary are the
++refinement witnesses.
++
+ ## Native tagged BIGINT emission
+ 
+ When a fixed-width BIGINT run fits the existing writer bounds, the writer
+diff --git a/docs/spec/models/engine-concurrency.md b/docs/spec/models/engine-concurrency.md
+index 0807fb7..7b8faa0 100644
+--- a/docs/spec/models/engine-concurrency.md
++++ b/docs/spec/models/engine-concurrency.md
+@@ -133,23 +133,27 @@ uses an empty message so the error path does not need another allocation.
+ 
+ ### State abstraction
+ 
+-`Q_T = {ActiveRead, ActiveWrite, Terminal, Empty, Destroyed}`.
+-After successful begin, `Q0_T = {ActiveRead}`. Data are authority owner `D`, pinned
+-snapshot `S`, optional mutable candidate `W` and `active`. Stable states satisfy:
++`Q_T = {ActiveRead, ActiveWrite, Inactive, Destroyed}`.
++After successful begin, `Q0_T = {ActiveRead}`. The handle uniquely owns its
++active context. Construction supplies the authority owner `D` and pinned
++snapshot `S` together and keeps both fixed for the context's lifetime. The
++context optionally owns the private mutable candidate `W`. Stable states satisfy:
+ 
+ | State | Representation predicate |
+ | --- | --- |
+-| `ActiveRead` | Nonempty context, `active = true`, `D` and `S` present, `W` absent |
+-| `ActiveWrite` | Nonempty context, `active = true`, `D`, `S` and `W` present |
+-| `Terminal` | Context retained, `active = false`, `D`, `S` and `W` released |
+-| `Empty` | Context absent after move or explicit rollback |
++| `ActiveRead` | Handle owns the context with `D` and `S`; `W` is absent |
++| `ActiveWrite` | Handle owns the context with `D`, `S` and `W` |
++| `Inactive` | Handle has released or transferred its context |
+ | `Destroyed` | C++ object lifetime ended; no operations are permitted |
+ 
+ `ActiveRead` means no private working catalog exists. It is not a semantic claim
+ that all previous SQL statements were read-only: a successful DML statement with
+ zero affected rows still installs `W` and becomes `ActiveWrite`.
+-`Terminal` reasons such as committed/conflicted/indeterminate are ghost history;
+-the implementation does not keep a separate terminal-reason enum.
++Successful commit, terminal conflict, indeterminate persistence, explicit
++rollback and move-from all have the same inactive representation. Their
++different transition outcomes remain part of the observable history.
++Moving an inactive handle transfers an absent context. Move assignment also
++releases any active context previously owned by the destination.
+ 
+ For an active transaction, its visible catalog is `V = W` if present, otherwise
+ `V = S`. The transaction is confined to one thread, including prepare/commit.
+@@ -158,7 +162,7 @@ For an active transaction, its visible catalog is `V = W` if present, otherwise
+ 
+ | Event | Guard | Action and output | Stable destination |
+ | --- | --- | --- | --- |
+-| `query` or `execute` | `Empty` or `Terminal` | Core evaluation returns `err(closed)` | Unchanged |
++| `query` or `execute` | `Inactive` | Core evaluation returns `err(closed)` | Unchanged |
+ | Evaluation health check | Active, observes poisoned authority | Return `err(indeterminate)`; retain transaction owners | Same active state |
+ | Parse/bind/validate | Active; parse, unsupported feature, argument, constraint or budget error | Return the supplied error; do not install a candidate | Same active state and prior SQL-visible data |
+ | Evaluation allocation failure | Active; an allocation throws during statement admission, reads or private mutation preparation | Unwind temporary owners and return `err(limit)` without allocating a diagnostic | Same active state and prior SQL-visible data |
+@@ -166,8 +170,8 @@ For an active transaction, its visible catalog is `V = W` if present, otherwise
+ | `SELECT` through either method | Active, checks succeed | Evaluate `V` as const; return an owning result without creating `W` | Same active state |
+ | Successful ordinary DML | Active | Clone `V` into a private statement candidate, validate the statement and encoded catalog, and install it as `W` | `ActiveWrite` |
+ | Accepted INSERT continuation | ActiveWrite with validated `W` | Prepare detached rows, check the appended extent and publish the rows into the private candidate as defined by the [append model](transaction-append.md) | `ActiveWrite` |
+-| `rollback` | Any live transaction state | Reset context and release its owners; no compensating storage write | `Empty` |
+-| Move | No concurrent use of either transaction | Transfer context, releasing the target's former context on assignment | Source `Empty`; target retains transferred state |
++| `rollback` | Any live transaction state | Reset context and release its owners; no compensating storage write | `Inactive` |
++| Move | No concurrent use of either transaction | Transfer context, releasing the target's former context on assignment | Source `Inactive`; target retains transferred state |
+ | Destruction | Thread-confined/quiescent use | Release context; unfinished private changes are discarded | `Destroyed` |
+ 
+ The first two evaluation guards precede parsing on the core span-taking methods.
+@@ -259,19 +263,28 @@ and `Publishing`. These are not additional externally selectable modes.
+ 
+ | Source/phase | Guard/outcome | Action and output | Stable destination |
+ | --- | --- | --- | --- |
+-| `Empty` or `Terminal / commit` | Inactive context | `err(closed)` | Unchanged |
++| `Inactive / commit` | Context absent | `err(closed)` | Unchanged |
+ | `ActiveRead / Checking` | Health check observes poison | `err(indeterminate)`; keep owners | `ActiveRead` |
+-| `ActiveRead / Checking` | Health check succeeds | Release owners; return `ok()` without writer mutex, I/O or generation increment | `Terminal` |
++| `ActiveRead / Checking` | Health check succeeds | Release context; return `ok()` without writer mutex, I/O or generation increment | `Inactive` |
+ | `ActiveWrite / Checking` | Under commit mutex, health check observes poison | `err(indeterminate)`; keep private state | `ActiveWrite` |
+-| `ActiveWrite / Checking` | An observed table's existence or transient revision differs from `S` | Discard private state and owners; return `err(conflict)`, with an empty diagnostic if its text cannot allocate | `Terminal` |
++| `ActiveWrite / Checking` | An observed table's existence or transient revision differs from `S` | Release context; return `err(conflict)`, with an empty diagnostic if its text cannot allocate | `Inactive` |
+ | `ActiveWrite / Checking` | Current generation is `uint64_t` maximum | `err(limit)`; retain private state | `ActiveWrite` |
+ | `ActiveWrite / Encoding` | Dependencies match and generation can advance | Privately merge written tables into current catalog, or guarded reuse of `W` when generations match; validate/encode the next candidate | Continue, or return encoding error with private state retained |
+ | `ActiveWrite / Encoding` | Allocation fails during a disjoint merge | Destroy the unpublished merge and return `err(limit)` without allocating a diagnostic | `ActiveWrite` |
+ | `ActiveWrite / Preparing` | Encoding succeeded | Prepare the next candidate's owning publication node before any storage commit. If node allocation fails, report `limit` without allocating a diagnostic | Continue, or return preparation error with private state retained |
+ | `ActiveWrite / Persisting` | Memory mode | No storage call | `Publishing` |
+ | `ActiveWrite / Persisting` | File mode, known storage rejection | Discard unpublished prepared owner; propagate error; retain `W`, `S` and authority | `ActiveWrite` |
+-| `ActiveWrite / Persisting` | File mode, storage returns `indeterminate` | Poison authority, discard this transaction's owners; propagate error | `Terminal` |
+-| `ActiveWrite / Publishing` | Memory mode or successful persistent commit; valid prepared token | Publish the prepared node without allocation, release mutable/private owners; return `ok()` | `Terminal` |
++| `ActiveWrite / Persisting` | File mode, storage returns `indeterminate` | Poison authority, release context and propagate error | `Inactive` |
++| `ActiveWrite / Publishing` | Memory mode or successful persistent commit; valid prepared token | Publish the prepared node without allocation, release context and return `ok()` | `Inactive` |
++
++Commit retains a local strong authority owner through the writer lock. The
++local candidate owner also outlives attempted generation and revision cleanup,
++including when an indeterminate outcome destroys the context. Releasing the
++context uses constant additional space and one context deallocation. Existing
++owners decide when catalog rows, dependency entries and file resources can
++be reclaimed. Retryable errors retain the same context. Verify both successful
++commit paths with retained inactive handles, a move that transfers private
++writes, and closed diagnostics after release.
+ 
+ A retained candidate following an encoding/preparation/known persistence rejection
+ keeps its private logical SQL data. Guarded reuse restores attempted generation
+@@ -542,9 +555,19 @@ admission, exception outcomes and reuse before adopting the caller-only path.
+ 
+ Worker control is `OwnedUnstarted -> Waiting -> Executing -> Acknowledging -> Waiting`,
+ with `StopRequested -> Joined` only during quiescent teardown. Worker data include
+-a `SpscQueue<BatchJob, 2>`, `ready`, `done`, `protocol_failed` and its `jthread`.
++a two-slot SPSC queue of batch borrows, `ready`, `done`, `protocol_failed` and its `jthread`.
+ `ready` and `done` initially are false and true respectively.
+ 
++A shared dispatch owns the stack batch and records the contiguous prefix of
++workers that accepted a non-null borrow of it. Channel, wake and acknowledgment
++state are private to each worker. The dispatch may retrieve the captured
++exception only after joining that prefix. On exit before normal completion,
++it cancels the batch, wakes the prefix if posting had not yet finished, and
++waits for acknowledgment before destroying the batch. Cleanup records a
++channel failure under the same executor admission. The dispatch retains
++constant auxiliary state, visits at most the admitted worker bound during
++cleanup and allocates no storage.
++
+ A batch has phases `Posting`, `Running`, `Cancelling`, `Joining`, `Returning`.
+ Its data are `count`, borrowed callback context/trampoline, atomic next index,
+ cancellation flag, single-winner exception capture and posted-worker set.
+diff --git a/docs/spec/models/parallel-engine-admission.md b/docs/spec/models/parallel-engine-admission.md
+index 71fa998..9e90e92 100644
+--- a/docs/spec/models/parallel-engine-admission.md
++++ b/docs/spec/models/parallel-engine-admission.md
+@@ -49,6 +49,15 @@ scheduler-independent latency guarantee. The initialization mutex can block only
+ around creation and retrieval. Existing worker-completion guarantees and access
+ lifetimes remain obligations at each call site.
+ 
++A fixed partition plan binds an item extent `N` and requested upper bound `P`
++at construction. Its private range count is `min(N, P)`. If that count is zero,
++the plan contains no ranges. Otherwise it stores the quotient and remainder of
++dividing `N` by the count. The first remainder ranges are one item larger than
++the others. A caller supplies an index below the plan count, which proves each
++half-open interval is nonempty, ordered and within `N`, including at the largest
++representable extent. The plan is a constant-size value. Creating a plan and
++resolving a range both take constant work and allocate no memory.
++
+ Prior review checks the ownership transfer at creation, the lifetime of the
+ borrowed pool across SQL and consolidation, release of the mutex before batch
+ execution, and one shared pool without a second persistence or visibility
+diff --git a/docs/spec/models/relational-joins.md b/docs/spec/models/relational-joins.md
+index 4cface6..956cf21 100644
+--- a/docs/spec/models/relational-joins.md
++++ b/docs/spec/models/relational-joins.md
+@@ -143,7 +143,7 @@ the original width and work bounds, duplicates, qualified and merged keys,
+ chained stages, nullable fallback and a retained consolidated base. Measure
+ with owning output kept small so the intermediate layout cost is visible.
+ 
+-### Pinned base proofs and short derived operands
++### Pinned base proofs and operand ownership
+ 
+ The root query records whether it borrowed a published ordinary file catalog.
+ A prepared SELECT can use this proof only when its input is a named table
+@@ -155,23 +155,26 @@ the ordered range work of each eligible derived scan without removing any
+ subquery binding, dependency observation or logical scan charge.
+ 
+ When a parent join requests an operand, evaluate that operand at its usual
+-position. A derived SELECT that produces at most 64 rows may move its result
+-vector to the caller's private operand owner and borrow the
+-vector directly for matching. A larger derived result follows the existing
+-delta layout. The direct borrow ends before the parent returns or unwinds.
+-Left input remains owned across dependent right invocations, and no new
+-owner survives a statement. A derived SELECT used directly as the query's
+-input retains its existing ownership route.
++position. One scoped operand holds exactly one of three representations.
+ 
+-In both cases bind every operand before evaluation, and keep the same row
++| State and guard | Transition and outcome |
++| --- | --- |
++| `Named`, input belongs to the pinned or transaction-private catalog | Borrow its base and delta. Closing the operand releases only that borrow. |
++| `Evaluated`, a derived SELECT returns at most 64 rows, or it is the active dependent right operand | Transfer the owning result vector into the operand. The caller borrows its ordered rows without copying the cells. Closing it destroys the owned vector. |
++| `Materializing`, a larger independent derived operand or a child join supplies rows | Lease the plan's initially empty private delta before preparing it. If preparation fails, retire the partial delta during unwinding. Otherwise closing the lease clears it after all uses end. |
++| `Borrowed`, matching or callback work is ongoing | Only a live operand lvalue can issue a view. A left operand outlives every dependent right invocation. Each right operand closes before the next invocation and before its supplying correlation frame ends. |
++| `Borrowed` or `Materialized`, projection completes or evaluation unwinds | Release each private delta through its lease. A SELECT that directly consumes a private relation retains its lease across the enclosing SELECT evaluation. |
++
++Bind every operand before evaluation and keep the same row
+ count, encounter order, key ordering, value types, NULL handling and logical
+ work. The short route removes a second row and cell traversal and the
+ transient delta allocation. It borrows `O(MC)` already emitted values for `M`
+ rows and `C` columns with `O(1)` new owner state and no new I/O or participants.
+-The larger case retains its existing `O(MC)` migration and delta storage.
++The larger independent case retains its existing `O(MC)` migration and delta storage.
+ The proof applies to the actual catalog owner and generation. Verify paired
+ joins across sparse and dense keys, empty and larger operands, projection
+-failures and limits, and a private key change with an earlier snapshot pinned.
++failures and limits, repeated dependent frames with a privately materialized
++right join, and a private key change with an earlier snapshot pinned.
+ 
+ ### Cardinality-only terminal JOIN
+ 
+diff --git a/src/catalog/catalog_codec.cpp b/src/catalog/catalog_codec.cpp
+index ba38e96..74a1a50 100644
+--- a/src/catalog/catalog_codec.cpp
++++ b/src/catalog/catalog_codec.cpp
+@@ -307,6 +307,76 @@ template <bool Emit, bool Direct = false> class Writer {
+     std::size_t written_ = 0;
+ };
+ 
++constexpr std::size_t kDenseBigintTileCells = 512;
++
++/// An admitted extent of fixed-width BIGINT cells borrowed from the catalog.
++class NativeBigintWire {
++  public:
++    /// Proof of exactly the leading words initialized by a decode from this byte start.
++    class Prefix {
++      public:
++        Prefix() = default;
++
++        [[nodiscard]] std::size_t size() const noexcept {
++            return cells_;
++        }
++
++      private:
++        friend class NativeBigintWire;
++        friend class Reader;
++
++        Prefix(const std::byte* start, std::size_t cells) noexcept : start_(start), cells_(cells) {}
++
++        const std::byte* start_ = nullptr;
++        std::size_t cells_ = 0;
++    };
++
++    /// Borrow only an admitted interval on cell boundaries.
++    [[nodiscard]] NativeBigintWire slice(std::size_t first, std::size_t count) const noexcept {
++        assert(first <= size() && count <= size() - first);
++        return NativeBigintWire(
++            bytes_.subspan(first * kCatalogBigintCellBytes, count * kCatalogBigintCellBytes));
++    }
++
++    /// Preserve the source identity even when no destination word was initialized.
++    [[nodiscard]] Prefix decode(std::span<std::int64_t> output) const noexcept {
++        assert(output.size() == size());
++        const auto valid =
++            platform::decode_tagged_bigint_prefix(bytes_, output, static_cast<std::byte>(CellTag::bigint));
++        return Prefix(bytes_.data(), valid);
++    }
++
++    /// Visit each initialized tile and bind the complete decoded prefix to this run.
++    template <typename Visit>
++        requires std::is_nothrow_invocable_v<const Visit&, std::span<const std::int64_t>>
++    [[nodiscard]] Prefix decode_tiles(std::span<std::int64_t> output, const Visit& visit) const noexcept {
++        assert(output.size() == size());
++        std::size_t first = 0;
++        while (first < output.size()) {
++            const auto count = std::min(kDenseBigintTileCells, output.size() - first);
++            const auto destination = output.subspan(first, count);
++            const auto valid = slice(first, count).decode(destination).size();
++            visit(destination.first(valid));
++            first += valid;
++            if (valid < count) {
++                break;
++            }
++        }
++        return Prefix(bytes_.data(), first);
++    }
++
++  private:
++    friend class Reader;
++
++    explicit NativeBigintWire(std::span<const std::byte> bytes) noexcept : bytes_(bytes) {}
++
++    [[nodiscard]] std::size_t size() const noexcept {
++        return bytes_.size() / kCatalogBigintCellBytes;
++    }
++
++    std::span<const std::byte> bytes_;
++};
++
+ class Reader {
+   public:
+     /// Borrows the persisted byte span for checked traversal.
+@@ -404,26 +474,32 @@ class Reader {
+     void boxed_bigint(Value& slot, const Column& column);
+ 
+     /// Borrow an admitted fixed-width wire prefix without moving the caller's cursor.
+-    [[nodiscard]] std::span<const std::byte> native_bigint_bytes(std::size_t cells) const noexcept {
+-        assert(cells <= remaining() / kCatalogBigintCellBytes);
+-        return input_.subspan(cursor_, cells * kCatalogBigintCellBytes);
++    [[nodiscard]] std::optional<NativeBigintWire> native_bigint_wire(std::size_t cells) const noexcept {
++        if (cells > remaining() / kCatalogBigintCellBytes) {
++            return std::nullopt;
++        }
++        return NativeBigintWire(input_.subspan(cursor_, cells * kCatalogBigintCellBytes));
+     }
+ 
+-    /// Settle the wire extent for an already decoded native prefix.
+-    void consume_native_bigint_prefix(std::size_t cells) noexcept {
+-        cursor_ += native_bigint_bytes(cells).size();
++    /// Settle only a joined prefix whose bytes are next at this reader's cursor.
++    [[nodiscard]] std::size_t settle_native_bigints(NativeBigintWire::Prefix prefix) {
++        if (prefix.start_ != input_.subspan(cursor_).data() ||
++            prefix.size() > remaining() / kCatalogBigintCellBytes) {
++            fail("misaligned catalog BIGINT decode prefix");
++        }
++        cursor_ += prefix.size() * kCatalogBigintCellBytes;
++        return prefix.size();
+     }
+ 
+     /// Decodes the leading valid BIGINT cells and stops at the first differing tag.
+     [[nodiscard]] std::size_t native_bigint_prefix(std::span<std::int64_t> cells) noexcept {
+-        if (cells.size() > remaining() / kCatalogBigintCellBytes) {
++        const auto wire = native_bigint_wire(cells.size());
++        if (!wire) {
+             return 0;
+         }
+-        const auto encoded = input_.subspan(cursor_, cells.size() * kCatalogBigintCellBytes);
+-        const auto valid =
+-            platform::decode_tagged_bigint_prefix(encoded, cells, static_cast<std::byte>(CellTag::bigint));
+-        cursor_ += valid * kCatalogBigintCellBytes;
+-        return valid;
++        const auto prefix = wire->decode(cells);
++        cursor_ += prefix.size() * kCatalogBigintCellBytes;
++        return prefix.size();
+     }
+ 
+     /// Reports the unchecked suffix length from the current cursor.
+@@ -775,7 +851,7 @@ void decode_dense_base_column(Reader& reader, const Table& table, ColumnSegment&
+     auto& cells = segment.dense_bigints[column];
+     cells.reserve(segment.row_count);
+     if (segment.row_count >= 64) {
+-        std::array<std::int64_t, 512> scratch;
++        std::array<std::int64_t, kDenseBigintTileCells> scratch;
+         while (cells.size() < segment.row_count) {
+             const auto admitted = cells.size();
+             const auto batch =
+@@ -812,7 +888,7 @@ constexpr std::size_t kNativeDecodeWindowBlocks = 256;
+ struct NativeDecodeBlock {
+     std::span<std::int64_t> cells;
+     std::size_t input_cell;
+-    std::size_t valid = 0;
++    NativeBigintWire::Prefix prefix;
+ };
+ 
+ /// Acquire the optional shared executor after the complete native extent is admitted.
+@@ -843,18 +919,19 @@ struct NativeDecodeBlock {
+     if (workers < 2) {
+         return false;
+     }
+-    const auto wire = reader.native_bigint_bytes(cells);
++    const auto wire = reader.native_bigint_wire(cells);
++    if (!wire) {
++        return false;
++    }
+     const WorkRanges groups{blocks.size(), workers};
+     return executor
+-        .parallel_for(groups.count,
+-                      [wire, blocks, groups](std::size_t group) noexcept {
++        .parallel_for(groups.count(),
++                      [wire = *wire, blocks, groups](std::size_t group) noexcept {
+                           const auto range = groups.range(group);
+                           for (auto block = range.begin; block < range.end; ++block) {
+                               auto& target = blocks[block];
+-                              const auto bytes = wire.subspan(target.input_cell * kCatalogBigintCellBytes,
+-                                                              target.cells.size() * kCatalogBigintCellBytes);
+-                              target.valid = platform::decode_tagged_bigint_prefix(
+-                                  bytes, target.cells, static_cast<std::byte>(CellTag::bigint));
++                              target.prefix =
++                                  wire.slice(target.input_cell, target.cells.size()).decode(target.cells);
+                           }
+                       })
+         .has_value();
+@@ -879,12 +956,10 @@ void decode_native_delta_parallel(Reader& reader, Table& table, concurrency::Par
+         const auto settle_window = [&](bool decoded) {
+             auto next_row = first_row;
+             for (const auto& block : std::span(storage).first(count)) {
+-                const auto valid = decoded ? block.valid : reader.native_bigint_prefix(block.cells);
+-                if (decoded) {
+-                    reader.consume_native_bigint_prefix(valid);
+-                    // A differing tag gives the ordinary reader authority over the remaining cursor.
+-                    decoded = valid == block.cells.size();
+-                }
++                const auto valid = decoded ? reader.settle_native_bigints(block.prefix)
++                                           : reader.native_bigint_prefix(block.cells);
++                // A differing tag gives the ordinary reader authority over the remaining cursor.
++                decoded = decoded && valid == block.cells.size();
+                 settle(block.cells, valid, next_row);
+                 next_row += block.cells.size() / width;
+             }
+@@ -892,7 +967,7 @@ void decode_native_delta_parallel(Reader& reader, Table& table, concurrency::Par
+         try {
+             while (count != storage.size() && cells < kNativeDecodeWindowCells && remaining != 0) {
+                 const auto block = table.delta.append_bigints_block(remaining, width);
+-                storage[count++] = {block, cells};
++                storage[count++] = {block, cells, {}};
+                 cells += block.size();
+                 remaining -= block.size() / width;
+             }
+@@ -952,30 +1027,24 @@ void decode_base_column(Reader& reader, const Table& table, ColumnSegment& segme
+ }
+ 
+ /// Fill one pre-reserved column and leave its exact admitted prefix as the live size.
+-void prepare_dense_base_column(std::span<const std::byte> wire, DenseBigintColumn& cells, std::size_t rows,
+-                               BigintColumnBounds* bounds) {
++[[nodiscard]] NativeBigintWire::Prefix prepare_dense_base_column(NativeBigintWire wire,
++                                                                 DenseBigintColumn& cells, std::size_t rows,
++                                                                 BigintColumnBounds* bounds) {
+     assert(cells.empty() && cells.capacity() >= rows);
+     cells.resize(rows);
+-    const auto output = std::span(cells);
+-    constexpr std::size_t kTile = 512;
+-    std::size_t first = 0;
+-    while (first < rows) {
+-        const auto count = std::min(kTile, rows - first);
+-        const auto destination = output.subspan(first, count);
+-        const auto source = wire.subspan(first * kCatalogBigintCellBytes, count * kCatalogBigintCellBytes);
+-        const auto valid = platform::decode_tagged_bigint_prefix(source, destination,
+-                                                                 static_cast<std::byte>(CellTag::bigint));
++    const auto prefix = wire.decode_tiles(cells, [bounds](std::span<const std::int64_t> tile) noexcept {
+         if (bounds) {
+-            include_dense_tile(*bounds, destination.first(valid));
+-        }
+-        first += valid;
+-        if (valid < count) {
+-            cells.resize(first);
+-            return;
++            include_dense_tile(*bounds, tile);
+         }
++    });
++    if (prefix.size() < rows) {
++        cells.resize(prefix.size());
+     }
++    return prefix;
+ }
+ 
++constexpr std::size_t kMaximumDenseBaseRunColumns = 16;
++
+ /// Reserve native owners, fill disjoint columns and settle their keys in canonical order.
+ void decode_dense_base_run(Reader& reader, const Table& table, ColumnSegment& segment, std::size_t first,
+                            std::size_t count, PrimaryKeys& keys, std::optional<std::size_t> primary,
+@@ -994,20 +1063,22 @@ void decode_dense_base_run(Reader& reader, const Table& table, ColumnSegment& se
+         throw;
+     }
+ 
+-    const auto wire = reader.native_bigint_bytes(rows * count);
+-    const auto column_bytes = rows * kCatalogBigintCellBytes;
++    const auto wire = reader.native_bigint_wire(rows * count);
++    std::array<NativeBigintWire::Prefix, kMaximumDenseBaseRunColumns> prefixes;
+     bool decoded = false;
+     try {
+-        decoded =
+-            executor
+-                .parallel_for(count,
+-                              [&, wire](std::size_t offset) {
+-                                  const auto column = first + offset;
+-                                  prepare_dense_base_column(wire.subspan(offset * column_bytes, column_bytes),
+-                                                            segment.dense_bigints[column], rows,
+-                                                            segment.build_bounds(column, SqlType::bigint));
+-                              })
+-                .has_value();
++        if (wire) {
++            decoded =
++                executor
++                    .parallel_for(count,
++                                  [&, wire = *wire](std::size_t offset) {
++                                      const auto column = first + offset;
++                                      prefixes[offset] = prepare_dense_base_column(
++                                          wire.slice(offset * rows, rows), segment.dense_bigints[column],
++                                          rows, segment.build_bounds(column, SqlType::bigint));
++                                  })
++                    .has_value();
++        }
+     } catch (const std::bad_alloc&) {
+         // The synchronous call has retained no borrower. Resume ordinary checking.
+     }
+@@ -1024,8 +1095,7 @@ void decode_dense_base_run(Reader& reader, const Table& table, ColumnSegment& se
+             continue;
+         }
+         const bool key_column = primary == column;
+-        const auto valid = cells.size();
+-        reader.consume_native_bigint_prefix(valid);
++        const auto valid = reader.settle_native_bigints(prefixes[column - first]);
+         if (key_column && valid != 0) {
+             keys.check_bigint_span(cells, 0, 1, table);
+         }
+@@ -1044,10 +1114,9 @@ void decode_dense_base_run(Reader& reader, const Table& table, ColumnSegment& se
+ void decode_base_columns(Reader& reader, const Table& table, ColumnSegment& segment, PrimaryKeys& keys,
+                          std::optional<std::size_t> primary, DatabaseState* codec_workers) {
+     constexpr std::size_t kMinimumRows = 4 * 1024;
+-    constexpr std::size_t kMaximumColumns = 16;
+     constexpr std::size_t kMaximumCells = 1024 * 1024;
+     const auto rows = segment.row_count;
+-    const auto max_run = std::min(kMaximumColumns, kMaximumCells / rows);
++    const auto max_run = std::min(kMaximumDenseBaseRunColumns, kMaximumCells / rows);
+     bool consider_parallel = max_run >= 2 && rows >= kMinimumRows && codec_workers &&
+                              codec_workers->enable_parallel_catalog_codec && codec_workers->max_workers > 1;
+     concurrency::ParallelExecutor* executor = nullptr;
+diff --git a/src/concurrency/parallel_executor.cpp b/src/concurrency/parallel_executor.cpp
+index f2d490a..5c91f69 100644
+--- a/src/concurrency/parallel_executor.cpp
++++ b/src/concurrency/parallel_executor.cpp
+@@ -8,10 +8,13 @@
+ #include <algorithm>
+ #include <atomic>
+ #include <cstddef>
++#include <cstdint>
+ #include <exception>
++#include <functional>
+ #include <limits>
+ #include <memory>
+ #include <new>
++#include <span>
+ #include <stop_token>
+ #include <system_error>
+ #include <thread>
+@@ -36,134 +39,211 @@ static_assert(kMaximumItems <=
+     }
+ }
+ 
+-struct Batch {
+-    std::size_t count;
+-    std::size_t claim_width;
+-    const void* context;
+-    void (*invoke)(const void*, std::size_t);
+-    std::atomic<std::size_t> next{0};
+-    std::atomic<bool> cancelled{false};
+-    std::atomic_flag exception_claimed = ATOMIC_FLAG_INIT;
+-    std::exception_ptr exception;
++using Invoke = void (*)(const void*, std::size_t);
+ 
++class WorkerBatch;
++
++class Batch {
++  public:
+     /// Binds the caller-owned callback and bounds the indices available to claim.
+-    Batch(std::size_t item_count, std::size_t width, const void* borrowed_context,
+-          void (*callable)(const void*, std::size_t))
+-        : count(item_count), claim_width(width), context(borrowed_context), invoke(callable) {}
++    Batch(std::size_t count, std::size_t width, const void* context, Invoke invoke) noexcept
++        : count_(count), claim_width_(width), context_(context), invoke_(invoke) {}
++
++    /// Chooses the scalar claim loop for one item per claim.
++    void run() noexcept {
++        if (claim_width_ == 1) {
++            run_claims<false>();
++        } else {
++            run_claims<true>();
++        }
++    }
++
++  private:
++    friend class WorkerBatch;
++
++    /// Publishes the cancellation request to the claiming participants.
++    void cancel() noexcept {
++        cancelled_.store(true, std::memory_order_release);
++    }
+ 
+     /// Signals cancellation and records one callback exception.
+     void capture_exception() noexcept {
+-        cancelled.store(true, std::memory_order_release);
+-        if (!exception_claimed.test_and_set(std::memory_order_relaxed)) {
+-            exception = std::current_exception();
++        cancel();
++        if (!exception_claimed_.test_and_set(std::memory_order_relaxed)) {
++            exception_ = std::current_exception();
+         }
+     }
+-};
+ 
+-/// Claims disjoint index ranges and checks cancellation before each invocation.
+-template <bool Grouped> void execute_claims(Batch& batch) noexcept {
+-    const auto width = Grouped ? batch.claim_width : std::size_t{1};
+-    while (!batch.cancelled.load(std::memory_order_acquire)) {
+-        auto index = batch.next.fetch_add(width, std::memory_order_relaxed);
+-        if (index >= batch.count) {
+-            return;
+-        }
+-        const auto last = std::min(index + width, batch.count);
+-        do {
+-            if (batch.cancelled.load(std::memory_order_acquire)) {
+-                return;
+-            }
+-            try {
+-                batch.invoke(batch.context, index);
+-            } catch (...) {
+-                batch.capture_exception();
++    /// Claims disjoint index ranges and checks cancellation before each invocation.
++    template <bool Grouped> void run_claims() noexcept {
++        const auto width = Grouped ? claim_width_ : std::size_t{1};
++        while (!cancelled_.load(std::memory_order_acquire)) {
++            auto index = next_.fetch_add(width, std::memory_order_relaxed);
++            if (index >= count_) {
+                 return;
+             }
+-        } while (Grouped && ++index < last);
+-    }
+-}
+-
+-/// Selects the scalar claim loop for one item per claim.
+-void execute(Batch& batch) noexcept {
+-    if (batch.claim_width == 1) {
+-        execute_claims<false>(batch);
+-    } else {
+-        execute_claims<true>(batch);
++            const auto last = std::min(index + width, count_);
++            do {
++                if (cancelled_.load(std::memory_order_acquire)) {
++                    return;
++                }
++                try {
++                    invoke_(context_, index);
++                } catch (...) {
++                    capture_exception();
++                    return;
++                }
++            } while (Grouped && ++index < last);
++        }
+     }
+-}
+-
+-struct BatchJob {
+-    Batch* batch;
+-
+-    /// Borrows the batch which stays live until the worker acknowledges completion.
+-    explicit BatchJob(Batch* borrowed) noexcept : batch(borrowed) {}
+ 
+-    /// Transfers the queue entry's batch borrow to its next owner.
+-    BatchJob(BatchJob&& other) noexcept : batch(std::exchange(other.batch, nullptr)) {}
+-
+-    BatchJob(const BatchJob&) = delete;
+-    BatchJob& operator=(const BatchJob&) = delete;
+-    BatchJob& operator=(BatchJob&&) = delete;
++    const std::size_t count_;
++    const std::size_t claim_width_;
++    const void* const context_;
++    const Invoke invoke_;
++    std::atomic<std::size_t> next_{0};
++    std::atomic<bool> cancelled_{false};
++    std::atomic_flag exception_claimed_ = ATOMIC_FLAG_INIT;
++    std::exception_ptr exception_;
+ };
+ 
+-struct Worker {
+-    SpscQueue<BatchJob, 2> channel;
+-    std::atomic<bool> ready{false};
+-    std::atomic<bool> done{true};
+-    std::atomic<bool> protocol_failed{false};
+-    std::jthread thread;
+-
++class Worker {
++  public:
+     /// Joins the thread before destroying the channel or wake state.
+     ~Worker() {
+         stop();
+     }
+ 
+-    /// Publishes readiness before notifying the worker.
+-    void wake() noexcept {
+-        ready.store(true, std::memory_order_release);
+-        ready.notify_one();
++    /// Posts a non-null borrow whose owner waits for this worker before releasing it.
++    [[nodiscard]] bool post(Batch& batch) noexcept {
++        done_.store(false, std::memory_order_relaxed);
++        return channel_.try_push(std::ref(batch));
+     }
+ 
+-    /// Requests stop, wakes any waiter and joins the started thread.
+-    void stop() noexcept {
+-        if (thread.joinable()) {
+-            thread.request_stop();
+-            wake();
+-            thread.join();
+-        }
++    /// Publishes readiness before notifying the worker.
++    void wake() noexcept {
++        ready_.store(true, std::memory_order_release);
++        ready_.notify_one();
+     }
+ 
+     /// Consumes posted jobs and acknowledges only after releasing each batch borrow.
+     void start() {
+-        thread = std::jthread([this](std::stop_token stop_token) {
++        thread_ = std::jthread([this](std::stop_token stop_token) {
+             while (true) {
+-                ready.wait(false, std::memory_order_acquire);
+-                ready.store(false, std::memory_order_relaxed);
++                ready_.wait(false, std::memory_order_acquire);
++                ready_.store(false, std::memory_order_relaxed);
+                 if (stop_token.stop_requested()) {
+                     return;
+                 }
+                 {
+-                    auto job = channel.try_pop();
++                    const auto job = channel_.try_pop();
+                     if (job) {
+-                        execute(*job->batch);
++                        job->get().run();
+                     } else {
+-                        protocol_failed.store(true, std::memory_order_relaxed);
++                        protocol_failed_.store(true, std::memory_order_relaxed);
+                     }
+                 }
+                 // All Batch accesses, including local job destruction, precede this acknowledgement.
+                 // Its notification uses pool-lifetime state, never the caller's borrowed stack Batch.
+-                done.store(true, std::memory_order_release);
+-                done.notify_one();
++                done_.store(true, std::memory_order_release);
++                done_.notify_one();
+             }
+         });
+     }
+ 
+-    /// Acquires the worker acknowledgement before the caller can release the batch.
+-    void wait_done() const noexcept {
+-        while (!done.load(std::memory_order_acquire)) {
+-            done.wait(false, std::memory_order_acquire);
++    /// Waits until the worker releases its borrow and reports channel health.
++    [[nodiscard]] bool acknowledge() const noexcept {
++        while (!done_.load(std::memory_order_acquire)) {
++            done_.wait(false, std::memory_order_acquire);
+         }
++        return !protocol_failed_.load(std::memory_order_relaxed);
++    }
++
++    /// Reports lock-free index atomics for this worker's queue.
++    [[nodiscard]] bool index_atomics_are_lock_free() const noexcept {
++        return channel_.is_lock_free();
+     }
++
++  private:
++    /// Requests stop, wakes any waiter and joins the started thread.
++    void stop() noexcept {
++        if (thread_.joinable()) {
++            thread_.request_stop();
++            wake();
++            thread_.join();
++        }
++    }
++
++    SpscQueue<std::reference_wrapper<Batch>, 2> channel_;
++    std::atomic<bool> ready_{false};
++    std::atomic<bool> done_{true};
++    std::atomic<bool> protocol_failed_{false};
++    std::jthread thread_;
++};
++
++class WorkerBatch {
++    using Workers = std::span<const std::unique_ptr<Worker>>;
++    enum class Phase : std::uint8_t { posting, dispatched };
++
++  public:
++    /// Owns the complete dispatch and returns a callback failure only after all acknowledgments.
++    [[nodiscard]] static std::exception_ptr run(Workers workers, bool& poisoned, std::size_t count,
++                                                std::size_t width, const void* context,
++                                                Invoke invoke) noexcept {
++        WorkerBatch dispatch(workers, poisoned, count, width, context, invoke);
++        for (const auto& worker : workers) {
++            if (!worker->post(dispatch.batch_)) {
++                // Cancellation precedes every notification, so a failed post starts no callbacks.
++                dispatch.batch_.cancel();
++                poisoned = true;
++                break;
++            }
++            ++dispatch.posted_;
++        }
++        dispatch.wake_posted();
++        dispatch.batch_.run();
++        dispatch.join_posted();
++        return std::move(dispatch.batch_.exception_);
++    }
++
++  private:
++    /// Binds the admitted worker prefix to this batch's lifetime.
++    WorkerBatch(Workers workers, bool& poisoned, std::size_t count, std::size_t width, const void* context,
++                Invoke invoke) noexcept
++        : batch_(count, width, context, invoke), workers_(workers), poisoned_(poisoned) {}
++
++    /// Drains every accepted job before destroying its batch, including during early exits.
++    ~WorkerBatch() {
++        if (posted_ != 0) {
++            batch_.cancel();
++            if (phase_ == Phase::posting) {
++                wake_posted();
++            }
++            join_posted();
++        }
++    }
++
++    /// Starts every accepted worker after the last attempted post.
++    void wake_posted() noexcept {
++        for (const auto& worker : workers_.first(posted_)) {
++            worker->wake();
++        }
++        phase_ = Phase::dispatched;
++    }
++
++    /// Waits for every accepted worker and settles any channel failure under admission.
++    void join_posted() noexcept {
++        for (const auto& worker : workers_.first(posted_)) {
++            poisoned_ |= !worker->acknowledge();
++        }
++        posted_ = 0;
++    }
++
++    Batch batch_;
++    Workers workers_;
++    bool& poisoned_;
++    std::size_t posted_ = 0;
++    Phase phase_ = Phase::posting;
+ };
+ 
+ class Admission {
+@@ -265,32 +345,9 @@ ParallelExecutor::~ParallelExecutor() = default;
+                                      ? 1
+                                      : std::clamp(count / ((background_count + 1) * kMaximumClaimWidth),
+                                                   std::size_t{1}, kMaximumClaimWidth);
+-        Batch batch(count, claim_width, context, invoke);
+-        std::size_t posted = 0;
+-        for (; posted < background_count; ++posted) {
+-            auto& worker = *impl_->workers[posted];
+-            worker.done.store(false, std::memory_order_relaxed);
+-            BatchJob job(&batch);
+-            if (!worker.channel.try_push(std::move(job))) {
+-                // No worker is notified until posting ends, so cancellation runs no callbacks.
+-                batch.cancelled.store(true, std::memory_order_release);
+-                impl_->poisoned = true;
+-                break;
+-            }
+-        }
+-        for (std::size_t index = 0; index < posted; ++index) {
+-            impl_->workers[index]->wake();
+-        }
+-        execute(batch);
+-        for (std::size_t index = 0; index < posted; ++index) {
+-            impl_->workers[index]->wait_done();
+-            if (impl_->workers[index]->protocol_failed.load(std::memory_order_relaxed)) {
+-                impl_->poisoned = true;
+-            }
+-        }
+-        // Acquiring all acknowledgements makes every callback and the sole exception writer quiescent.
+-        if (batch.exception) {
+-            std::rethrow_exception(batch.exception);
++        if (auto failure = WorkerBatch::run(std::span(impl_->workers).first(background_count),
++                                            impl_->poisoned, count, claim_width, context, invoke)) {
++            std::rethrow_exception(std::move(failure));
+         }
+     } catch (const std::bad_alloc&) {
+         return executor_failure(ErrorCode::limit, "parallel callback exhausted memory");
+@@ -314,7 +371,7 @@ bool ParallelExecutor::index_atomics_are_lock_free() const noexcept {
+         return false;
+     }
+     return std::ranges::all_of(impl_->workers,
+-                               [](const auto& worker) { return worker->channel.is_lock_free(); });
++                               [](const auto& worker) { return worker->index_atomics_are_lock_free(); });
+ }
+ 
+ } // namespace glifistore::concurrency
+diff --git a/src/concurrency/work_ranges.hpp b/src/concurrency/work_ranges.hpp
+index b746246..b2e8c71 100644
+--- a/src/concurrency/work_ranges.hpp
++++ b/src/concurrency/work_ranges.hpp
+@@ -14,19 +14,29 @@ struct WorkRange {
+     std::size_t end;
+ };
+ 
+-struct WorkRanges {
+-    std::size_t items;
+-    std::size_t count;
++/// Owns the geometry of a balanced partition with no empty ranges.
++class WorkRanges {
++  public:
++    /// Bounds the requested number of ranges by the available extent.
++    constexpr WorkRanges(std::size_t items, std::size_t maximum_ranges) noexcept
++        : count_(std::min(items, maximum_ranges)), width_(count_ == 0 ? 0 : items / count_),
++          extra_(count_ == 0 ? 0 : items % count_) {}
+ 
+-    /// Maps a partition index to its contiguous item range.
+-    // At most one extra item per range. Intermediate endpoints are bounded by items.
++    [[nodiscard]] constexpr std::size_t count() const noexcept {
++        return count_;
++    }
++
++    /// Maps an admitted index to its contiguous range using the checked geometry.
+     [[nodiscard]] constexpr WorkRange range(std::size_t index) const noexcept {
+-        assert(count <= items && index < count);
+-        const auto size = items / count;
+-        const auto remainder = items % count;
+-        const auto begin = index * size + std::min(index, remainder);
+-        return {begin, begin + size + (index < remainder ? 1U : 0U)};
++        assert(index < count_);
++        const auto begin = index * width_ + std::min(index, extra_);
++        return {begin, begin + width_ + (index < extra_ ? 1U : 0U)};
+     }
++
++  private:
++    std::size_t count_;
++    std::size_t width_;
++    std::size_t extra_;
+ };
+ 
+ } // namespace glifistore::detail
+diff --git a/src/core/database.cpp b/src/core/database.cpp
+index ef45a1c..69bf106 100644
+--- a/src/core/database.cpp
++++ b/src/core/database.cpp
+@@ -19,6 +19,7 @@
+ #include <algorithm>
+ #include <array>
+ #include <bit>
++#include <cassert>
+ #include <concepts>
+ #include <functional>
+ #include <iterator>
+@@ -69,16 +70,6 @@ namespace {
+     return snapshot;
+ }
+ 
+-/// Clears the transaction's private catalog, snapshot and dependency sets.
+-void terminate(detail::TransactionState& transaction) {
+-    transaction.active = false;
+-    transaction.working.reset();
+-    transaction.snapshot.reset();
+-    transaction.database.reset();
+-    transaction.observed_tables.clear();
+-    transaction.written_tables.clear();
+-}
+-
+ /// Records the first use of a table within the dependency cap.
+ [[nodiscard]] Result<void> observe(detail::TransactionState& transaction, const std::string& table) {
+     auto& observed = transaction.observed_tables;
+@@ -262,8 +253,11 @@ constexpr std::size_t kMaximumPointEdits = 16;
+     return retained + added;
+ }
+ 
+-/// Merges compatible writes and persists file-backed changes before publishing the next catalog.
+-[[nodiscard]] Result<void> publish(detail::TransactionState& transaction) {
++/// Publish compatible writes and release the context only after a terminal outcome.
++[[nodiscard]] Result<void> publish(std::unique_ptr<detail::TransactionState>& context) {
++    assert(context);
++    auto& transaction = *context;
++    // The local owner keeps the authority alive through the writer lock after context release.
+     const auto owner = transaction.database;
+     auto& database = *owner;
+     if (!transaction.working) {
+@@ -271,7 +265,7 @@ constexpr std::size_t kMaximumPointEdits = 16;
+             return std::unexpected(error_with_optional_text(
+                 ErrorCode::indeterminate, "database requires close and reopen after I/O failure"));
+         }
+-        terminate(transaction);
++        context.reset();
+         return {};
+     }
+     const std::lock_guard lock(database.commit_mutex);
+@@ -282,7 +276,7 @@ constexpr std::size_t kMaximumPointEdits = 16;
+     const auto& current = database.current.current_for_writer();
+     const bool unchanged = current == transaction.snapshot;
+     if (!unchanged && !dependencies_match(transaction, *current)) {
+-        terminate(transaction);
++        context.reset();
+         return std::unexpected(
+             error_with_optional_text(ErrorCode::conflict, "observed table changed; transaction rolled back"));
+     }
+@@ -410,7 +404,7 @@ constexpr std::size_t kMaximumPointEdits = 16;
+         if (!committed) {
+             if (committed.error().code == ErrorCode::indeterminate) {
+                 database.poisoned.store(true, std::memory_order_release);
+-                terminate(transaction);
++                context.reset();
+             }
+             // Return the existing diagnostic without allocating after persistence.
+             return std::unexpected(std::move(committed.error()));
+@@ -423,7 +417,7 @@ constexpr std::size_t kMaximumPointEdits = 16;
+     }
+     metadata.armed = false;
+     database.current.publish(std::move(*prepared));
+-    terminate(transaction);
++    context.reset();
+     return {};
+ }
+ 
+@@ -818,7 +812,7 @@ struct StatementCache {
+ /// Binds the statement to a transaction view and stages only validated mutations.
+ [[nodiscard]] Result<QueryResult> evaluate(detail::TransactionState* transaction, std::string_view input,
+                                            std::span<const Value> parameters, bool read_only) try {
+-    if (!transaction || !transaction->active) {
++    if (!transaction) {
+         return std::unexpected(Error{ErrorCode::closed, "transaction is inactive"});
+     }
+     std::optional<sql::Statement> local_owner;
+@@ -1109,10 +1103,7 @@ static concurrency::ParallelExecutor* try_database_executor(detail::DatabaseStat
+     if (!snapshot) {
+         return std::unexpected(std::move(snapshot.error()));
+     }
+-    auto transaction = std::make_unique<detail::TransactionState>();
+-    transaction->database = state_;
+-    transaction->snapshot = std::move(*snapshot);
+-    return Transaction(std::move(transaction));
++    return Transaction(std::make_unique<detail::TransactionState>(state_, std::move(*snapshot)));
+ } catch (const std::bad_alloc&) {
+ 
+     return std::unexpected(Error{ErrorCode::limit, {}});
+@@ -1362,12 +1353,12 @@ namespace {
+         for (const auto& plan : plans) {
+             const detail::WorkRanges ranges{plan.segment->row_count, range_count(plan)};
+             for (std::size_t column = 0; column < plan.table.columns.size(); ++column) {
+-                if (ranges.count == 1) {
++                if (ranges.count() == 1) {
+                     jobs.push_back({plan, column});
+                     continue;
+                 }
+                 plan.resize_column(column, plan.segment->row_count);
+-                for (std::size_t index = 0; index < ranges.count; ++index) {
++                for (std::size_t index = 0; index < ranges.count(); ++index) {
+                     jobs.push_back({plan, column, ranges.range(index)});
+                 }
+             }
+@@ -1508,10 +1499,10 @@ Transaction::~Transaction() = default;
+ 
+ /// Rejects an inactive transaction and publishes its admitted working state.
+ [[nodiscard]] Result<void> Transaction::commit() {
+-    if (!state_ || !state_->active) {
++    if (!state_) {
+         return std::unexpected(Error{ErrorCode::closed, "transaction is inactive"});
+     }
+-    return publish(*state_);
++    return publish(state_);
+ }
+ 
+ /// Drops the private state and releases its snapshot borrow.
+diff --git a/src/core/state.hpp b/src/core/state.hpp
+index c227efd..5c20a18 100644
+--- a/src/core/state.hpp
++++ b/src/core/state.hpp
+@@ -17,6 +17,7 @@
+ 
+ #include <algorithm>
+ #include <atomic>
++#include <cassert>
+ #include <cstddef>
+ #include <cstdint>
+ #include <functional>
+@@ -28,6 +29,7 @@
+ #include <span>
+ #include <string>
+ #include <string_view>
++#include <utility>
+ #include <variant>
+ #include <vector>
+ 
+@@ -208,6 +210,7 @@ struct DatabaseState {
+     [[nodiscard]] Result<void> commit_snapshot(storage::Snapshot&& next);
+ };
+ 
++/// Owns one active transaction until its handle releases the context.
+ struct TransactionState {
+     struct WorkingCatalog {
+         std::shared_ptr<CatalogState> catalog;
+@@ -223,12 +226,21 @@ struct TransactionState {
+         bool memory_point_only = false;
+     };
+ 
+-    std::shared_ptr<DatabaseState> database;
+-    std::shared_ptr<const CatalogState> snapshot;
++    /// Retain the checked authority and snapshot together for the entire transaction.
++    TransactionState(std::shared_ptr<DatabaseState> owner,
++                     std::shared_ptr<const CatalogState> pinned_snapshot) noexcept
++        : database(std::move(owner)), snapshot(std::move(pinned_snapshot)) {
++        assert(database && snapshot);
++    }
++
++    TransactionState(const TransactionState&) = delete;
++    TransactionState& operator=(const TransactionState&) = delete;
++
++    const std::shared_ptr<DatabaseState> database;
++    const std::shared_ptr<const CatalogState> snapshot;
+     std::optional<WorkingCatalog> working;
+     std::set<std::string, std::less<>> observed_tables;
+     std::set<std::string, std::less<>> written_tables;
+-    bool active = true;
+ };
+ 
+ [[nodiscard]] std::vector<Row> materialize(const Table& table);
+diff --git a/src/execution/executor.cpp b/src/execution/executor.cpp
+index 670a42e..1ef42e5 100644
+--- a/src/execution/executor.cpp
++++ b/src/execution/executor.cpp
+@@ -2671,11 +2671,11 @@ template <typename Fill>
+     try {
+         if (const auto executor = acquire_executor(workers); executor) {
+             const WorkRanges ranges{
+-                size, std::min({size, kMaxSelectTasks, kSelectTasksPerWorker * (*executor)->worker_count()})};
++                size, std::min(kMaxSelectTasks, kSelectTasksPerWorker * (*executor)->worker_count())};
+             const auto completed = (*executor)->parallel_for(
+-                ranges.count, [&](std::size_t index) { fill(index, ranges.range(index)); });
++                ranges.count(), [&](std::size_t index) { fill(index, ranges.range(index)); });
+             if (completed) {
+-                return ranges.count;
++                return ranges.count();
+             }
+         }
+     } catch (const std::bad_alloc&) {
+@@ -4442,8 +4442,7 @@ constexpr auto kDecimalCellBytes = kCatalogBigintCellBytes + 1;
+     auto& executor = **acquired;
+     try {
+         std::vector<Row> rows(*row_count);
+-        const WorkRanges ranges{rows.size(),
+-                                std::min(rows.size(), kTasksPerWorker * executor.worker_count())};
++        const WorkRanges ranges{rows.size(), kTasksPerWorker * executor.worker_count()};
+         const auto fill_block = [&](std::size_t task) {
+             const auto [begin, end] = ranges.range(task);
+             for (auto index = begin; index < end; ++index) {
+@@ -4454,7 +4453,7 @@ constexpr auto kDecimalCellBytes = kCatalogBigintCellBytes + 1;
+                 }
+             }
+         };
+-        auto copied = executor.parallel_for(ranges.count, fill_block);
++        auto copied = executor.parallel_for(ranges.count(), fill_block);
+         if (!copied) {
+             // Busy arrives before callbacks, so the caller can borrow the original input.
+             if (copied.error().code == ErrorCode::busy) {
+@@ -7384,10 +7383,66 @@ void build_join_stage(RelationPlan& stage, const InputRows& first, const InputRo
+     }
+ }
+ 
+-using ShortJoinOperand = std::optional<std::vector<Row>>;
++/// Owns retirement of one private materialized relation through its last read.
++class PrivateJoinRows {
++  public:
++    explicit PrivateJoinRows(DeltaRows& rows) noexcept : rows_(rows) {
++        assert(rows_.empty());
++    }
++
++    PrivateJoinRows(const PrivateJoinRows&) = delete;
++    PrivateJoinRows& operator=(const PrivateJoinRows&) = delete;
++
++    ~PrivateJoinRows() {
++        rows_.clear();
++    }
++
++    [[nodiscard]] const DeltaRows& rows() const& noexcept {
++        return rows_;
++    }
++
++    const DeltaRows& rows() const&& = delete;
++
++  private:
++    DeltaRows& rows_;
++};
++
++/// Keep exactly one input representation alive through matching and callback acknowledgment.
++class JoinOperand {
++  public:
++    explicit JoinOperand(const Table& table) noexcept : input_(std::cref(table)) {}
++
++    explicit JoinOperand(std::vector<Row>&& rows) noexcept : input_(std::move(rows)) {}
++
++    JoinOperand(const JoinOperand&) = delete;
++    JoinOperand& operator=(const JoinOperand&) = delete;
++
++    /// Retire the private delta if its synchronous preparation fails partway.
++    template <std::invocable Build>
++    JoinOperand(DeltaRows& staged, Build&& build) : input_(std::in_place_type<PrivateJoinRows>, staged) {
++        std::forward<Build>(build)();
++    }
++
++    /// Borrow an input only after its owning join frame is in scope.
++    [[nodiscard]] InputRows borrow() const& noexcept {
++        if (const auto* named = std::get_if<std::reference_wrapper<const Table>>(&input_)) {
++            const auto& table = named->get();
++            return InputRows{table.base.get(), table.delta};
++        }
++        if (const auto* rows = std::get_if<std::vector<Row>>(&input_)) {
++            return InputRows{*rows};
++        }
++        return InputRows{nullptr, std::get<PrivateJoinRows>(input_).rows()};
++    }
++
++    InputRows borrow() const&& = delete;
++
++  private:
++    std::variant<std::reference_wrapper<const Table>, std::vector<Row>, PrivateJoinRows> input_;
++};
+ 
+ void materialize_relation(RelationPlan& plan, SubqueryScope& query, const CorrelationRow* rows,
+-                          std::size_t* cardinality = nullptr, ShortJoinOperand* short_operand = nullptr);
++                          std::size_t* cardinality = nullptr);
+ 
+ /// A terminal cardinality cannot supply cells to any other stage or expression.
+ [[nodiscard]] bool counts_join_without_rows(const PreparedQuery& plan) noexcept {
+@@ -7409,6 +7464,10 @@ void materialize_relation(RelationPlan& plan, SubqueryScope& query, const Correl
+ /// Evaluate a prepared block without rebinding SQL, catalog names or column types.
+ QueryResult execute_query(PreparedQuery& plan, SubqueryScope& query, const CorrelationRow* rows) {
+     const ActiveCorrelation active(plan.prepared.bindings, rows);
++    std::optional<PrivateJoinRows> private_input;
++    if (plan.from && !plan.from->base) {
++        private_input.emplace(plan.from->local.delta);
++    }
+     const auto fill = [&]() -> std::optional<std::size_t> {
+         if (!plan.from) {
+             return std::nullopt;
+@@ -7422,13 +7481,8 @@ QueryResult execute_query(PreparedQuery& plan, SubqueryScope& query, const Corre
+         return std::nullopt;
+     };
+     const bool published_input = query.published_file && (!plan.from || plan.from->base);
+-    auto result =
+-        execute_select(plan.statement(), *plan.table, query.parameters, query.parameter_count, plan.prepared,
+-                       nullptr, std::nullopt, nullptr, published_input, &query.work, fill);
+-    if (plan.from) {
+-        plan.from->local.delta.clear();
+-    }
+-    return result;
++    return execute_select(plan.statement(), *plan.table, query.parameters, query.parameter_count,
++                          plan.prepared, nullptr, std::nullopt, nullptr, published_input, &query.work, fill);
+ }
+ 
+ /// Check the ordinary typed equality for each merged key of a dependent candidate.
+@@ -7447,6 +7501,24 @@ bool matches_join_keys(const RelationPlan& stage, const JoinPair& pair, std::siz
+     return true;
+ }
+ 
++/// Acquire one operand in its original evaluation position and keep its existing row layout.
++[[nodiscard]] JoinOperand materialize_join_operand(RelationPlan& operand, SubqueryScope& query,
++                                                   const CorrelationRow* rows,
++                                                   std::size_t direct_row_limit = DeltaRows::kRowsPerBlock) {
++    if (operand.base) {
++        return JoinOperand{*operand.base};
++    }
++    if (operand.derived) {
++        auto result = execute_query(*operand.derived, query, rows);
++        if (result.rows.size() <= direct_row_limit) {
++            return JoinOperand{std::move(result.rows)};
++        }
++        return JoinOperand{operand.local.delta,
++                           [&] { operand.local.delta = DeltaRows(std::move(result.rows)); }};
++    }
++    return JoinOperand{operand.local.delta, [&] { materialize_relation(operand, query, rows); }};
++}
++
+ /// Demand the right row bag in left encounter order, with one active row per invocation.
+ void build_dependent_join(RelationPlan& stage, const InputRows& first, SubqueryScope& query,
+                           const CorrelationRow* rows) {
+@@ -7467,15 +7539,8 @@ void build_dependent_join(RelationPlan& stage, const InputRows& first, SubqueryS
+         consume_work(query.work, 1);
+         const CorrelationRow supplied{stage.left.get(), first, row, rows};
+         const ActiveCorrelation active(stage.bindings, &supplied);
+-        std::vector<Row> current_rows;
+-        const auto second = [&] {
+-            if (stage.right->derived) {
+-                current_rows = execute_query(*stage.right->derived, query, &supplied).rows;
+-                return InputRows{current_rows};
+-            }
+-            materialize_relation(*stage.right, query, &supplied);
+-            return InputRows{right.base.get(), right.delta};
+-        }();
++        const auto operand = materialize_join_operand(*stage.right, query, &supplied, kMaxQueryRows);
++        const auto second = operand.borrow();
+         const auto second_count = checked_result(core::checked_add(second.base_size(), second.delta_size()));
+         bool matched = false;
+         JoinPair pair{first, second, left.columns.size(), row, kNoRow};
+@@ -7493,44 +7558,28 @@ void build_dependent_join(RelationPlan& stage, const InputRows& first, SubqueryS
+             pair.right_row = kNoRow;
+             output.emit(pair);
+         }
+-        stage.right->local.delta.clear();
+     }
+ }
+ 
+-/// Keep the result owner in the join frame until all pair and correlation borrows end.
+-InputRows materialize_join_operand(RelationPlan& operand, SubqueryScope& query, const CorrelationRow* rows,
+-                                   ShortJoinOperand& direct) {
+-    materialize_relation(operand, query, rows, nullptr, &direct);
+-    const auto& table = operand.table();
+-    return direct ? InputRows{*direct} : InputRows{table.base.get(), table.delta};
+-}
+-
+-/// Evaluate required children and release private inputs after their parent is built.
++/// Evaluate required children under scoped owners before settling the current relation.
+ void materialize_relation(RelationPlan& plan, SubqueryScope& query, const CorrelationRow* rows,
+-                          std::size_t* cardinality, ShortJoinOperand* short_operand) {
++                          std::size_t* cardinality) {
+     using Kind = sql::TableReference::Kind;
+     assert(!cardinality ||
+            (plan.source.kind == Kind::joined && !plan.dependent_right && plan.local.delta.stores_bigints()));
+     if (plan.source.kind == Kind::derived) {
+-        auto result = execute_query(*plan.derived, query, rows);
+-        if (short_operand && result.rows.size() <= DeltaRows::kRowsPerBlock) {
+-            short_operand->emplace(std::move(result.rows));
+-        } else {
+-            plan.local.delta = DeltaRows(std::move(result.rows));
+-        }
++        plan.local.delta = DeltaRows(execute_query(*plan.derived, query, rows).rows);
+     } else if (plan.source.kind == Kind::joined) {
+         const ActiveCorrelation active(plan.bindings, rows);
+-        ShortJoinOperand left;
+-        const auto first = materialize_join_operand(*plan.left, query, rows, left);
++        const auto left = materialize_join_operand(*plan.left, query, rows);
++        const auto first = left.borrow();
+         if (plan.dependent_right) {
+             build_dependent_join(plan, first, query, rows);
+         } else {
+-            ShortJoinOperand right;
+-            const auto second = materialize_join_operand(*plan.right, query, rows, right);
++            const auto right = materialize_join_operand(*plan.right, query, rows);
++            const auto second = right.borrow();
+             build_join_stage(plan, first, second, query, cardinality);
+-            plan.right->local.delta.clear();
+         }
+-        plan.left->local.delta.clear();
+     }
+ }
+ 
+@@ -8485,14 +8534,14 @@ AppendOrder classify_append_order(std::size_t count, CompositeAppendSchedule sch
+     }
+     const WorkRanges ranges{count - prefix, schedule.partitions};
+     std::array<AppendOrder, kMaxAppendPartitions> outcomes{};
+-    const auto completed = schedule.executor->parallel_for(ranges.count, [&](std::size_t index) {
++    const auto completed = schedule.executor->parallel_for(ranges.count(), [&](std::size_t index) {
+         const auto range = ranges.range(index);
+         outcomes[index] = classify(prefix + range.begin, prefix + range.end);
+     });
+     if (!completed) {
+         return classify(prefix, count);
+     }
+-    for (const auto order : std::span{outcomes}.first(ranges.count)) {
++    for (const auto order : std::span{outcomes}.first(ranges.count())) {
+         if (order != AppendOrder::strict) {
+             return order;
+         }
+@@ -8517,7 +8566,7 @@ void sort_append_ordinals(std::vector<std::uint32_t>& order, CompositeAppendSche
+         return;
+     }
+     const WorkRanges ranges{order.size(), schedule.partitions};
+-    const auto sorted = schedule.executor->parallel_for(ranges.count, [&](std::size_t index) {
++    const auto sorted = schedule.executor->parallel_for(ranges.count(), [&](std::size_t index) {
+         const auto range = ranges.range(index);
+         std::ranges::sort(std::span{order}.subspan(range.begin, range.end - range.begin), less);
+     });
+@@ -8525,8 +8574,8 @@ void sort_append_ordinals(std::vector<std::uint32_t>& order, CompositeAppendSche
+         std::ranges::sort(order, less);
+         return;
+     }
+-    for (std::size_t width = 1; width < ranges.count; width *= 2) {
+-        const auto pairs = ranges.count / (2 * width);
++    for (std::size_t width = 1; width < ranges.count(); width *= 2) {
++        const auto pairs = ranges.count() / (2 * width);
+         const auto merge = [&](std::size_t index) {
+             const auto first = index * 2 * width;
+             const auto begin = ranges.range(first).begin;
+@@ -8640,8 +8689,8 @@ std::optional<MemoryKeyOrder> prepare_composite_append_order(const Table& table,
+         try {
+             const WorkRanges ranges{count, schedule.partitions};
+             std::array<std::size_t, kMaxAppendPartitions + 1> boundaries{};
+-            boundaries[ranges.count] = previous;
+-            for (std::size_t index = 1; index < ranges.count; ++index) {
++            boundaries[ranges.count()] = previous;
++            for (std::size_t index = 1; index < ranges.count(); ++index) {
+                 const auto rank =
+                     position({boundaries[index - 1], previous}, incoming_at(ranges.range(index).begin));
+                 if (!rank) {
+@@ -8651,7 +8700,7 @@ std::optional<MemoryKeyOrder> prepare_composite_append_order(const Table& table,
+             }
+             auto merged = std::make_shared<std::vector<std::uint32_t>>(total);
+             std::array<bool, kMaxAppendPartitions> accepted{};
+-            const auto completed = schedule.executor->parallel_for(ranges.count, [&](std::size_t index) {
++            const auto completed = schedule.executor->parallel_for(ranges.count(), [&](std::size_t index) {
+                 const auto incoming = ranges.range(index);
+                 const WorkRange old{boundaries[index], boundaries[index + 1]};
+                 auto output = std::span{*merged}.subspan(incoming.begin + old.begin,
+@@ -8673,7 +8722,7 @@ std::optional<MemoryKeyOrder> prepare_composite_append_order(const Table& table,
+                 accepted[index] = merge_slice(incoming, old, copy_old, emit_new);
+             });
+             if (completed) {
+-                if (!std::ranges::all_of(std::span{accepted}.first(ranges.count), std::identity{})) {
++                if (!std::ranges::all_of(std::span{accepted}.first(ranges.count()), std::identity{})) {
+                     return std::nullopt;
+                 }
+                 return MemoryKeyOrder{.row_count = total, .order = std::move(merged)};
+diff --git a/src/storage/snapshot_file.cpp b/src/storage/snapshot_file.cpp
+index 53be752..b7ec177 100644
+--- a/src/storage/snapshot_file.cpp
++++ b/src/storage/snapshot_file.cpp
+@@ -375,11 +375,10 @@ std::uint32_t frame_checksum(std::uint64_t page, std::span<const std::byte> imag
+ /// Assign disjoint frame-index ranges to workers and report whether preparation completed.
+ bool prepare_wal_checksums(concurrency::ParallelExecutor& executor, std::span<const PageOrdinal> pages,
+                            PageImages images, std::size_t first, std::span<std::uint32_t> checksums) {
+-    const glifistore::detail::WorkRanges ranges{checksums.size(),
+-                                                std::min(checksums.size(), executor.worker_count())};
++    const glifistore::detail::WorkRanges ranges{checksums.size(), executor.worker_count()};
+     try {
+         return executor
+-            .parallel_for(ranges.count,
++            .parallel_for(ranges.count(),
+                           [&](std::size_t task) noexcept {
+                               const auto [begin, end] = ranges.range(task);
+                               for (auto index = begin; index < end; ++index) {
+@@ -440,7 +439,7 @@ struct SnapshotChecksumRanges {
+     std::array<std::uint32_t, kMaxRanges> partials;
+ 
+     SnapshotChecksumRanges(std::span<const std::byte> bytes, std::size_t participants) noexcept
+-        : payload(bytes), ranges{bytes.size(), std::min({bytes.size(), participants, kMaxRanges})} {}
++        : payload(bytes), ranges{bytes.size(), std::min(participants, kMaxRanges)} {}
+ 
+     /// Write only this task's checksum slot after visiting its precise byte extent.
+     void compute(std::size_t task) noexcept {
+@@ -451,7 +450,7 @@ struct SnapshotChecksumRanges {
+     /// Combine complemented CRC32C values in byte order after task acknowledgment.
+     [[nodiscard]] std::uint32_t fold() const noexcept {
+         std::uint32_t result = 0;
+-        for (std::size_t task = 0; task < ranges.count; ++task) {
++        for (std::size_t task = 0; task < ranges.count(); ++task) {
+             const auto range = ranges.range(task);
+             result = detail::storage_crc32c_advance_zeroes(result, range.end - range.begin) ^ partials[task];
+         }
+@@ -782,7 +781,7 @@ std::uint32_t SnapshotFile::OpenChecksum::compute(std::span<const std::byte> pay
+         if (auto* executor = acquire(*database)) {
+             SnapshotChecksumRanges checksum(payload, executor->worker_count());
+             try {
+-                if (executor->parallel_for(checksum.ranges.count,
++                if (executor->parallel_for(checksum.ranges.count(),
+                                            [&](std::size_t task) noexcept { checksum.compute(task); })) {
+                     return checksum.fold();
+                 }
+@@ -1085,11 +1084,11 @@ SnapshotFile::Impl::prepare_resident_snapshot(std::span<const std::byte> payload
+         const auto workers = executor->worker_count();
+         const auto shared_pages = static_cast<std::size_t>(shared);
+         const auto marker_count = (shared_pages + kPagesPerMarker - 1) / kPagesPerMarker;
+-        const glifistore::detail::WorkRanges page_ranges{
+-            marker_count, preparation.compare_pages ? std::min(marker_count, workers) : 0};
++        const glifistore::detail::WorkRanges page_ranges{marker_count,
++                                                         preparation.compare_pages ? workers : 0};
+         SnapshotChecksumRanges checksum(payload, preparation.checksum ? workers : 0);
+         const auto prepare_range = [&](std::size_t task) noexcept {
+-            if (task < page_ranges.count) {
++            if (task < page_ranges.count()) {
+                 const auto range = page_ranges.range(task);
+                 const auto end = std::min(shared_pages, range.end * kPagesPerMarker);
+                 // Partition by whole bytes to keep marker writes disjoint across participants.
+@@ -1099,21 +1098,21 @@ SnapshotFile::Impl::prepare_resident_snapshot(std::span<const std::byte> payload
+                     }
+                 }
+             }
+-            if (task < checksum.ranges.count) {
++            if (task < checksum.ranges.count()) {
+                 checksum.compute(task);
+             }
+         };
+         bool completed = false;
+         try {
+             completed =
+-                executor->parallel_for(std::max(page_ranges.count, checksum.ranges.count), prepare_range)
++                executor->parallel_for(std::max(page_ranges.count(), checksum.ranges.count()), prepare_range)
+                     .has_value();
+         } catch (const std::bad_alloc&) {
+             // Serial preparation can proceed if the executor cannot report an error.
+         }
+         if (completed) {
+-            compared = page_ranges.count != 0;
+-            if (checksum.ranges.count != 0) {
++            compared = page_ranges.count() != 0;
++            if (checksum.ranges.count() != 0) {
+                 payload_checksum = checksum.fold();
+             }
+         }
+diff --git a/tests/catalog_tests.cpp b/tests/catalog_tests.cpp
+index 8e0bdf8..d5ab7ef 100644
+--- a/tests/catalog_tests.cpp
++++ b/tests/catalog_tests.cpp
+@@ -2419,6 +2419,12 @@ void parallel_packed_catalog_reopen() {
+         malformed[wire + row_bytes * 1'100] = std::byte{0xff};
+         check_error("invalid persisted value tag");
+ 
++        malformed = bytes;
++        const auto next_block = table.delta.bigint_block_at(0).size() / width;
++        malformed[wire + next_block * row_bytes] = std::byte{4};
++        malformed[wire + next_block * row_bytes + 1] = std::byte{2};
++        check_error("invalid persisted BOOLEAN");
++
+         if (composite) {
+             std::latch entered(1);
+             std::binary_semaphore released(0);
+@@ -2531,6 +2537,11 @@ void parallel_dense_base_reopen() {
+     check_error(malformed, "duplicate persisted PRIMARY KEY");
+     malformed[wire_start] = std::byte{0xff};
+     check_error(malformed, "invalid persisted value tag");
++    malformed = bytes;
++    const auto following_run = wire_start + nullable * dense_wire + boxed_wire;
++    malformed[following_run] = std::byte{4};
++    malformed[following_run + 1] = std::byte{2};
++    check_error(malformed, "invalid persisted BOOLEAN");
+     check_error(std::span(bytes).first(bytes.size() - 100 * 1024), {});
+ }
+ 
+diff --git a/tests/engine_tests.cpp b/tests/engine_tests.cpp
+index 4c55a2c..6f9994d 100644
+--- a/tests/engine_tests.cpp
++++ b/tests/engine_tests.cpp
+@@ -341,6 +341,69 @@ void persistence(const Scratch& scratch) {
+             "committed handle is inactive and releases file owner");
+ }
+ 
++/// Verify context transfer, retained state after a retryable failure and file release after completion.
++void transaction_context_lifetime(const Scratch& scratch) {
++    using namespace glifistore;
++    const auto path = scratch.path() / "transaction-context.gsdb";
++    constexpr auto query = "SELECT payload FROM context_rows WHERE id = 1";
++    const auto payload = [&](auto& owner) {
++        const auto result = take(owner.query(query));
++        require(result.rows.size() == 1, "the context retains exactly one fixture row");
++        return std::get<std::string>(result.rows.front().values.front());
++    };
++    const auto closed = [](const auto& result) {
++        return !result && result.error().code == ErrorCode::closed;
++    };
++    std::optional<Transaction> finished_read;
++    std::optional<Transaction> finished_write;
++    std::optional<Transaction> rolled_back;
++    {
++        auto db = take(Database::open(path));
++        auto seed = take(db.begin_transaction());
++        take(seed.execute("CREATE TABLE context_rows (id BIGINT PRIMARY KEY, payload TEXT)"));
++        take(seed.execute("INSERT INTO context_rows VALUES (1, 'original')"));
++        success(seed.commit());
++
++        finished_read.emplace(take(db.begin_transaction()));
++        rolled_back.emplace(take(db.begin_transaction()));
++        take(rolled_back->execute("UPDATE context_rows SET payload = 'rolled back' WHERE id = 1"));
++        rolled_back->rollback();
++        rolled_back->rollback();
++
++        auto source = take(db.begin_transaction());
++        take(source.execute("UPDATE context_rows SET payload = 'published' WHERE id = 1"));
++        auto moved = take(db.begin_transaction());
++        take(moved.execute("UPDATE context_rows SET payload = 'discarded' WHERE id = 1"));
++        moved = std::move(source);
++        require(closed(source.query(query)) && closed(source.commit()) && payload(moved) == "published" &&
++                    payload(db) == "original",
++                "move assignment transfers the private writer and drops the displaced context");
++
++        const auto rejected = [&] {
++            const test::AllocationFailure exhausted;
++            return moved.commit();
++        }();
++        require(!rejected && rejected.error().code == ErrorCode::limit && payload(moved) == "published" &&
++                    payload(db) == "original",
++                "retryable preparation failure keeps the writer's exact context");
++        success(moved.commit());
++        require(payload(*finished_read) == "original" && payload(db) == "published",
++                "publication retains an older active reader until its own completion");
++        success(finished_read->commit());
++
++        finished_write.emplace(take(db.begin_transaction()));
++        take(finished_write->execute("UPDATE context_rows SET payload = 'also discarded' WHERE id = 1"));
++        *finished_write = std::move(moved);
++        require(closed(finished_write->commit()) && payload(db) == "published",
++                "moving a completed handle replaces an active destination with an inactive handle");
++    }
++
++    auto reopened = take(Database::open(path));
++    require(payload(reopened) == "published" && closed(finished_read->query(query)) &&
++                closed(finished_write->execute("invalid SQL")) && closed(rolled_back->commit()),
++            "retained inactive handles release file authority and continue to reject work after reopen");
++}
++
+ /// Checks native SUM reports prefix overflow before a compensating value.
+ void native_bigint_delta(const Scratch& scratch) {
+     using namespace glifistore;
+@@ -6711,6 +6774,7 @@ int main(int argc, char** argv) {
+         borrowed_value_parameter();
+         relational_and_transactions();
+         persistence(scratch);
++        transaction_context_lifetime(scratch);
+         native_bigint_delta(scratch);
+         staged_native_bigint_batch(scratch);
+         dense_native_bigint_sum();
+diff --git a/tests/parallel_tests.cpp b/tests/parallel_tests.cpp
+index dda382d..664e8ef 100644
+--- a/tests/parallel_tests.cpp
++++ b/tests/parallel_tests.cpp
+@@ -2,6 +2,7 @@
+ // SPDX-License-Identifier: BSD-3-Clause
+ 
+ #include "allocation_failure.hpp"
++#include "concurrency/work_ranges.hpp"
+ #include "glifistore/concurrency/parallel_executor.hpp"
+ #include "glifistore/database.hpp"
+ #include "glifistore/storage/snapshot_file.hpp"
+@@ -18,6 +19,7 @@
+ #include <filesystem>
+ #include <functional>
+ #include <iostream>
++#include <limits>
+ #include <memory>
+ #include <new>
+ #include <span>
+@@ -33,6 +35,17 @@ namespace {
+ 
+ using glifistore::ErrorCode;
+ using glifistore::concurrency::ParallelExecutor;
++using glifistore::detail::WorkRanges;
++
++constexpr WorkRanges uneven{11, 3};
++static_assert(uneven.count() == 3 && uneven.range(0).begin == 0 && uneven.range(0).end == 4 &&
++              uneven.range(1).begin == 4 && uneven.range(1).end == 8 && uneven.range(2).begin == 8 &&
++              uneven.range(2).end == 11);
++static_assert(WorkRanges{0, 7}.count() == 0 && WorkRanges{7, 0}.count() == 0);
++static_assert(WorkRanges{3, 12}.count() == 3 && WorkRanges{3, 12}.range(2).end == 3);
++constexpr auto kLargestExtent = std::numeric_limits<std::size_t>::max();
++constexpr WorkRanges largest{kLargestExtent, 17};
++static_assert(largest.range(16).end == kLargestExtent && largest.range(15).end == largest.range(16).begin);
+ 
+ std::atomic<unsigned> function_visits{0};
+ 
+diff --git a/tests/relational_integration_tests.cpp b/tests/relational_integration_tests.cpp
+index 6450989..61cca02 100644
+--- a/tests/relational_integration_tests.cpp
++++ b/tests/relational_integration_tests.cpp
+@@ -313,6 +313,31 @@ void lateral_scopes() {
+                {{3, Value{}}});
+ }
+ 
++/// A dependent child join retires each row bag and leaves returned TEXT owned after database close.
++void lateral_operand_ownership() {
++    constexpr std::string_view sql =
++        "SELECT p.pid,d.cid,d.label FROM parents p LEFT JOIN (seed s CROSS JOIN LATERAL "
++        "(SELECT c.cid,? AS label FROM children c WHERE p.k=c.k) d) ON TRUE ORDER BY p.pid,d.cid";
++    const std::string payload(96, 'x');
++    const std::array<Value, 1> parameters{payload};
++    const std::vector<std::vector<Value>> expected{{1, 1, payload}, {1, 2, payload},       {1, 3, payload},
++                                                   {2, 4, payload}, {3, Value{}, Value{}}, {4, 1, payload},
++                                                   {4, 2, payload}, {4, 3, payload}};
++    const auto retained = [&] {
++        auto db = take(Database::open(":memory:", {.max_workers = 1}));
++        create_lateral_fixture(db);
++        auto result = take(db.query(sql, parameters));
++        const auto failure = db.query("SELECT p.pid,d.cost FROM parents p, (seed s CROSS JOIN LATERAL "
++                                      "(SELECT s.bias/(4-p.pid) AS cost FROM children c WHERE c.cid=1) d)");
++        require(!failure && failure.error().code == ErrorCode::invalid_argument &&
++                    failure.error().message == "invalid BIGINT division",
++                "the final lateral frame reports the reached projection failure");
++        rows_equal(take(db.query(sql, parameters)), expected);
++        return result;
++    }();
++    rows_equal(retained, expected);
++}
++
+ /// Binding checks run on empty or final zero-FETCH input, while row errors need a reached invocation.
+ void lateral_rejections() {
+     auto db = take(Database::open(":memory:", {.max_workers = 1}));
+@@ -698,6 +723,7 @@ int main() try {
+     lateral_rows();
+     lateral_text_rows();
+     lateral_scopes();
++    lateral_operand_ownership();
+     lateral_rejections();
+     lateral_packed_keys();
+     lateral_packed_mask_parity();

@@ -1,0 +1,16 @@
+Source 0d7c5285f4c79ed12c1c2216e08e3dd48d54d3a6
+Apple clang version 21.0.0 (clang-2100.4.1.1)
+Target: arm64-apple-darwin27.2.0
+Thread model: posix
+InstalledDir: /Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin
+cmake version 4.5.0
+27.2
+default: Release replay passed both exact result checks
+paged: Release replay passed both exact result checks
+Verified original raw checksum, 126 engine samples and all 19 duration summaries
+Verified both retained benchmark result inventories
+Assurance metadata valid; all release gates remain open
+Assurance metadata valid; all release gates remain open
+-- Checked 123 native source files with clang-format 21.1.8 (write)
+-- Checked 123 native source files with clang-format 21.1.8 (check)
+-- Documentation policy passed: 167 Markdown files checked

@@ -1,0 +1,13 @@
+Build the following existing probe with each source and its matching Release archives.
+
+sh engineering/evidence/native-rationalized-rss-local-2026-12-05/probes/build-engine-probe.sh SOURCE ARCHIVES SOURCE/engineering/evidence/native-parallel-paths-local-2026-12-06/probes/catalog_reopen_refinement.cpp EXECUTABLE
+
+python3 engineering/evidence/native-parallel-paths-local-2026-12-06/probes/run_catalog_reopen_refinement.py PRIOR CANDIDATE OUT --pairs 7 --scratch SCRATCH --shape base-short --shape base-wide --shape narrow --phase codec --phase file
+
+For heap poisoning, run the focused CTest executable with the Darwin malloc options.
+
+MallocPreScribble=1 MallocScribble=1 RELEASE/glifistore_catalog_tests
+
+Use 15 pairs for the final mixed-schema population.
+
+python3 RUNNER PRIOR CANDIDATE MIXED_OUT --pairs 15 --scratch MIXED_SCRATCH --shape base-mixed --phase codec --phase file

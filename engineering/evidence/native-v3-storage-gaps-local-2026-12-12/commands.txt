@@ -1,0 +1,73 @@
+# SPDX-FileCopyrightText: 2026 GlifiStore contributors
+# SPDX-License-Identifier: BSD-3-Clause
+
+# From the integrated source, with the pinned formatter installed.
+# Run the measured processes serially on an idle native host.
+set -eu
+root=$PWD
+evidence="$root/engineering/evidence/native-v3-storage-gaps-local-2026-12-12"
+prior="$root/engineering/evidence/native-v3-reference-local-2026-12-12"
+stage=$(mktemp -d "${TMPDIR:-/tmp}/glifistore-v3-gaps.XXXXXXXX")
+reference_prefix=/opt/homebrew/opt/sqlite
+export CLANG_FORMAT="$root/.tools/venv/bin/clang-format"
+
+shasum -a 256 -c "$evidence/SOURCE_SHA256SUMS"
+mkdir -p "$stage/baseline" "$stage/scale-src/benchmarks"
+git ls-files -z --cached --others --exclude-standard |
+  python3 -c 'from pathlib import Path
+import os
+import shutil
+import sys
+destination = Path(sys.argv[1])
+for name in sys.stdin.buffer.read().split(b"\0"):
+    source = Path(os.fsdecode(name))
+    if source.is_file():
+        target = destination / source
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(source, target)' "$stage/baseline"
+patch -R -d "$stage/baseline" -p1 -i "$evidence/candidate-source.patch"
+(cd "$stage/baseline" && shasum -a 256 -c "$prior/SOURCE_SHA256SUMS")
+
+configure() {
+  cmake -S "$1" -B "$2" -DCMAKE_BUILD_TYPE=Release \
+    -DGLIFISTORE_SQLITE_REFERENCE=ON -DGLIFISTORE_SQLITE_COMPARISON=ON \
+    -DSQLite3_INCLUDE_DIR="$reference_prefix/include" -DSQLite3_LIBRARY="$reference_prefix/lib/libsqlite3.dylib"
+  cmake --build "$2" --parallel 3 --target glifistore_reference_scale glifistore_sqlite_comparison
+}
+configure "$stage/baseline" "$stage/baseline/build"
+configure "$root" "$root/build"
+
+cp benchmarks/reference_scale.cpp "$stage/scale-src/benchmarks/"
+patch -d "$stage/scale-src" -p1 -i "$prior/join-limit.patch"
+limited_runner() {
+  xcrun clang++ -std=c++23 -arch arm64 -O3 -DNDEBUG -Wall -Wextra -Wpedantic -Werror \
+    -Wconversion -Wshadow -Wold-style-cast -Wimplicit-fallthrough -Werror=unused-result \
+    -I "$1/benchmarks" -I "$1/src" -I "$1/include" -I "$reference_prefix/include" \
+    "$stage/scale-src/benchmarks/reference_scale.cpp" "$2/libglifistore_engine.a" \
+    "$2/libglifistore_storage.a" "$2/libglifistore_grammar.a" "$2/libglifistore_foundation.a" \
+    -framework CoreFoundation "$reference_prefix/lib/libsqlite3.dylib" -o "$3"
+}
+limited_runner "$stage/baseline" "$stage/baseline/build" "$stage/baseline-limited"
+limited_runner "$root" "$root/build" "$stage/candidate-limited"
+
+# A rerun writes fresh observations into scratch, leaving the published data intact.
+python3 "$evidence/run.py" --baseline "$stage/baseline/build/glifistore_reference_scale" \
+  --candidate "$root/build/glifistore_reference_scale" --baseline-limited "$stage/baseline-limited" \
+  --candidate-limited "$stage/candidate-limited" --baseline-point "$stage/baseline/build/glifistore_sqlite_comparison" \
+  --candidate-point "$root/build/glifistore_sqlite_comparison" --scratch "$stage" --output "$stage"
+
+# The historical contract reports the incompatible pinned RSS fixture at admission.
+python3 engineering/qualify_native_performance.py --prior-build "$stage/baseline/build" \
+  --candidate-build "$root/build" --candidate-revision "$(git rev-parse HEAD)" \
+  --output "$stage/protected" > "$stage/protected-profile.log" 2>&1 ||
+  test "$?" -eq 2
+
+# The complete correctness profiles run separately from timed observations.
+cmake --build "$root/build" --parallel 6
+ctest --test-dir "$root/build" -j 3 --output-on-failure --no-tests=error
+scripts/dev.sh format
+scripts/dev.sh format-check
+cmake -P scripts/check-documentation.cmake
+scripts/dev.sh verify
+scripts/dev.sh races
+scripts/dev.sh analyze

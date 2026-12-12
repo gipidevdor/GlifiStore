@@ -1,0 +1,400 @@
+    1|       |#pragma once
+    2|       |
+    3|       |#include "glifistore/error.hpp"
+    4|       |
+    5|       |#include <array>
+    6|       |#include <concepts>
+    7|       |#include <cstddef>
+    8|       |#include <cstdint>
+    9|       |#include <limits>
+   10|       |#include <span>
+   11|       |
+   12|       |namespace glifistore::core {
+   13|       |
+   14|       |template <typename T>
+   15|       |concept UnsignedInteger = std::unsigned_integral<T> && !std::same_as<T, bool>;
+   16|       |
+   17|      2|template <UnsignedInteger T> [[nodiscard]] Result<T> checked_add(T left, T right) {
+   18|      2|    if (right > std::numeric_limits<T>::max() - left) {
+  ------------------
+  |  Branch (18:9): [True: 1, False: 1]
+  ------------------
+   19|      1|        return std::unexpected(Error{ErrorCode::limit, "unsigned addition overflow"});
+   20|      1|    }
+   21|      1|    return left + right;
+   22|      2|}
+   23|       |
+   24|      2|template <UnsignedInteger T> [[nodiscard]] Result<T> checked_multiply(T left, T right) {
+   25|      2|    if (left != 0 && right > std::numeric_limits<T>::max() / left) {
+  ------------------
+  |  Branch (25:9): [True: 1, False: 1]
+  |  Branch (25:22): [True: 1, False: 0]
+  ------------------
+   26|      1|        return std::unexpected(Error{ErrorCode::limit, "unsigned multiplication overflow"});
+   27|      1|    }
+   28|      1|    return left * right;
+   29|      2|}
+   30|       |
+   31|       |template <UnsignedInteger T>
+   32|      9|[[nodiscard]] constexpr T read_le(std::span<const std::byte, sizeof(T)> bytes) noexcept {
+   33|      9|    T value = 0;
+   34|     47|    for (std::size_t index = 0; index < sizeof(T); ++index) {
+  ------------------
+  |  Branch (34:33): [True: 2, False: 2]
+  ------------------
+  |  Branch (34:33): [True: 4, False: 2]
+  ------------------
+  |  Branch (34:33): [True: 8, False: 2]
+  ------------------
+  |  Branch (34:33): [True: 24, False: 3]
+  ------------------
+   35|     38|        value =
+   36|     38|            static_cast<T>(value | static_cast<T>(static_cast<T>(std::to_integer<std::uint8_t>(bytes[index]))
+   37|     38|                                                  << (index * 8)));
+   38|     38|    }
+   39|      9|    return value;
+   40|      9|}
+  ------------------
+  | _ZN10glifistore4core7read_leIhEET_NSt3__14spanIKSt4byteXstS2_EEE:
+  |   32|      2|[[nodiscard]] constexpr T read_le(std::span<const std::byte, sizeof(T)> bytes) noexcept {
+  |   33|      2|    T value = 0;
+  |   34|      4|    for (std::size_t index = 0; index < sizeof(T); ++index) {
+  |  ------------------
+  |  |  Branch (34:33): [True: 2, False: 2]
+  |  ------------------
+  |   35|      2|        value =
+  |   36|      2|            static_cast<T>(value | static_cast<T>(static_cast<T>(std::to_integer<std::uint8_t>(bytes[index]))
+  |   37|      2|                                                  << (index * 8)));
+  |   38|      2|    }
+  |   39|      2|    return value;
+  |   40|      2|}
+  ------------------
+  | _ZN10glifistore4core7read_leItEET_NSt3__14spanIKSt4byteXstS2_EEE:
+  |   32|      2|[[nodiscard]] constexpr T read_le(std::span<const std::byte, sizeof(T)> bytes) noexcept {
+  |   33|      2|    T value = 0;
+  |   34|      6|    for (std::size_t index = 0; index < sizeof(T); ++index) {
+  |  ------------------
+  |  |  Branch (34:33): [True: 4, False: 2]
+  |  ------------------
+  |   35|      4|        value =
+  |   36|      4|            static_cast<T>(value | static_cast<T>(static_cast<T>(std::to_integer<std::uint8_t>(bytes[index]))
+  |   37|      4|                                                  << (index * 8)));
+  |   38|      4|    }
+  |   39|      2|    return value;
+  |   40|      2|}
+  ------------------
+  | _ZN10glifistore4core7read_leIjEET_NSt3__14spanIKSt4byteXstS2_EEE:
+  |   32|      2|[[nodiscard]] constexpr T read_le(std::span<const std::byte, sizeof(T)> bytes) noexcept {
+  |   33|      2|    T value = 0;
+  |   34|     10|    for (std::size_t index = 0; index < sizeof(T); ++index) {
+  |  ------------------
+  |  |  Branch (34:33): [True: 8, False: 2]
+  |  ------------------
+  |   35|      8|        value =
+  |   36|      8|            static_cast<T>(value | static_cast<T>(static_cast<T>(std::to_integer<std::uint8_t>(bytes[index]))
+  |   37|      8|                                                  << (index * 8)));
+  |   38|      8|    }
+  |   39|      2|    return value;
+  |   40|      2|}
+  ------------------
+  | _ZN10glifistore4core7read_leIyEET_NSt3__14spanIKSt4byteXstS2_EEE:
+  |   32|      3|[[nodiscard]] constexpr T read_le(std::span<const std::byte, sizeof(T)> bytes) noexcept {
+  |   33|      3|    T value = 0;
+  |   34|     27|    for (std::size_t index = 0; index < sizeof(T); ++index) {
+  |  ------------------
+  |  |  Branch (34:33): [True: 24, False: 3]
+  |  ------------------
+  |   35|     24|        value =
+  |   36|     24|            static_cast<T>(value | static_cast<T>(static_cast<T>(std::to_integer<std::uint8_t>(bytes[index]))
+  |   37|     24|                                                  << (index * 8)));
+  |   38|     24|    }
+  |   39|      3|    return value;
+  |   40|      3|}
+  ------------------
+   41|       |
+   42|       |template <UnsignedInteger T>
+   43|      5|constexpr void write_le(std::span<std::byte, sizeof(T)> bytes, T value) noexcept {
+   44|     28|    for (std::size_t index = 0; index < sizeof(T); ++index) {
+  ------------------
+  |  Branch (44:33): [True: 1, False: 1]
+  ------------------
+  |  Branch (44:33): [True: 2, False: 1]
+  ------------------
+  |  Branch (44:33): [True: 4, False: 1]
+  ------------------
+  |  Branch (44:33): [True: 16, False: 2]
+  ------------------
+   45|     23|        bytes[index] = static_cast<std::byte>(value & T{255});
+   46|     23|        value = static_cast<T>(value >> 8);
+   47|     23|    }
+   48|      5|}
+  ------------------
+  | _ZN10glifistore4core8write_leIhEEvNSt3__14spanISt4byteXstT_EEES5_:
+  |   43|      1|constexpr void write_le(std::span<std::byte, sizeof(T)> bytes, T value) noexcept {
+  |   44|      2|    for (std::size_t index = 0; index < sizeof(T); ++index) {
+  |  ------------------
+  |  |  Branch (44:33): [True: 1, False: 1]
+  |  ------------------
+  |   45|      1|        bytes[index] = static_cast<std::byte>(value & T{255});
+  |   46|      1|        value = static_cast<T>(value >> 8);
+  |   47|      1|    }
+  |   48|      1|}
+  ------------------
+  | _ZN10glifistore4core8write_leItEEvNSt3__14spanISt4byteXstT_EEES5_:
+  |   43|      1|constexpr void write_le(std::span<std::byte, sizeof(T)> bytes, T value) noexcept {
+  |   44|      3|    for (std::size_t index = 0; index < sizeof(T); ++index) {
+  |  ------------------
+  |  |  Branch (44:33): [True: 2, False: 1]
+  |  ------------------
+  |   45|      2|        bytes[index] = static_cast<std::byte>(value & T{255});
+  |   46|      2|        value = static_cast<T>(value >> 8);
+  |   47|      2|    }
+  |   48|      1|}
+  ------------------
+  | _ZN10glifistore4core8write_leIjEEvNSt3__14spanISt4byteXstT_EEES5_:
+  |   43|      1|constexpr void write_le(std::span<std::byte, sizeof(T)> bytes, T value) noexcept {
+  |   44|      5|    for (std::size_t index = 0; index < sizeof(T); ++index) {
+  |  ------------------
+  |  |  Branch (44:33): [True: 4, False: 1]
+  |  ------------------
+  |   45|      4|        bytes[index] = static_cast<std::byte>(value & T{255});
+  |   46|      4|        value = static_cast<T>(value >> 8);
+  |   47|      4|    }
+  |   48|      1|}
+  ------------------
+  | _ZN10glifistore4core8write_leIyEEvNSt3__14spanISt4byteXstT_EEES5_:
+  |   43|      2|constexpr void write_le(std::span<std::byte, sizeof(T)> bytes, T value) noexcept {
+  |   44|     18|    for (std::size_t index = 0; index < sizeof(T); ++index) {
+  |  ------------------
+  |  |  Branch (44:33): [True: 16, False: 2]
+  |  ------------------
+  |   45|     16|        bytes[index] = static_cast<std::byte>(value & T{255});
+  |   46|     16|        value = static_cast<T>(value >> 8);
+  |   47|     16|    }
+  |   48|      2|}
+  ------------------
+   49|       |
+   50|       |template <UnsignedInteger T>
+   51|      6|[[nodiscard]] Result<T> read_le(std::span<const std::byte> bytes, std::size_t offset) {
+   52|      6|    if (offset > bytes.size() || bytes.size() - offset < sizeof(T)) {
+  ------------------
+  |  Branch (52:9): [True: 0, False: 1]
+  |  Branch (52:34): [True: 0, False: 1]
+  ------------------
+  |  Branch (52:9): [True: 0, False: 1]
+  |  Branch (52:34): [True: 0, False: 1]
+  ------------------
+  |  Branch (52:9): [True: 0, False: 1]
+  |  Branch (52:34): [True: 0, False: 1]
+  ------------------
+  |  Branch (52:9): [True: 0, False: 3]
+  |  Branch (52:34): [True: 1, False: 2]
+  ------------------
+   53|      1|        return std::unexpected(Error{ErrorCode::corruption, "truncated little-endian integer", offset});
+   54|      1|    }
+   55|      5|    return read_le<T>(std::span<const std::byte, sizeof(T)>{bytes.data() + offset, sizeof(T)});
+   56|      6|}
+  ------------------
+  | _ZN10glifistore4core7read_leIhEENSt3__18expectedIT_NS_5ErrorEEENS2_4spanIKSt4byteLm18446744073709551615EEEm:
+  |   51|      1|[[nodiscard]] Result<T> read_le(std::span<const std::byte> bytes, std::size_t offset) {
+  |   52|      1|    if (offset > bytes.size() || bytes.size() - offset < sizeof(T)) {
+  |  ------------------
+  |  |  Branch (52:9): [True: 0, False: 1]
+  |  |  Branch (52:34): [True: 0, False: 1]
+  |  ------------------
+  |   53|      0|        return std::unexpected(Error{ErrorCode::corruption, "truncated little-endian integer", offset});
+  |   54|      0|    }
+  |   55|      1|    return read_le<T>(std::span<const std::byte, sizeof(T)>{bytes.data() + offset, sizeof(T)});
+  |   56|      1|}
+  ------------------
+  | _ZN10glifistore4core7read_leItEENSt3__18expectedIT_NS_5ErrorEEENS2_4spanIKSt4byteLm18446744073709551615EEEm:
+  |   51|      1|[[nodiscard]] Result<T> read_le(std::span<const std::byte> bytes, std::size_t offset) {
+  |   52|      1|    if (offset > bytes.size() || bytes.size() - offset < sizeof(T)) {
+  |  ------------------
+  |  |  Branch (52:9): [True: 0, False: 1]
+  |  |  Branch (52:34): [True: 0, False: 1]
+  |  ------------------
+  |   53|      0|        return std::unexpected(Error{ErrorCode::corruption, "truncated little-endian integer", offset});
+  |   54|      0|    }
+  |   55|      1|    return read_le<T>(std::span<const std::byte, sizeof(T)>{bytes.data() + offset, sizeof(T)});
+  |   56|      1|}
+  ------------------
+  | _ZN10glifistore4core7read_leIjEENSt3__18expectedIT_NS_5ErrorEEENS2_4spanIKSt4byteLm18446744073709551615EEEm:
+  |   51|      1|[[nodiscard]] Result<T> read_le(std::span<const std::byte> bytes, std::size_t offset) {
+  |   52|      1|    if (offset > bytes.size() || bytes.size() - offset < sizeof(T)) {
+  |  ------------------
+  |  |  Branch (52:9): [True: 0, False: 1]
+  |  |  Branch (52:34): [True: 0, False: 1]
+  |  ------------------
+  |   53|      0|        return std::unexpected(Error{ErrorCode::corruption, "truncated little-endian integer", offset});
+  |   54|      0|    }
+  |   55|      1|    return read_le<T>(std::span<const std::byte, sizeof(T)>{bytes.data() + offset, sizeof(T)});
+  |   56|      1|}
+  ------------------
+  | _ZN10glifistore4core7read_leIyEENSt3__18expectedIT_NS_5ErrorEEENS2_4spanIKSt4byteLm18446744073709551615EEEm:
+  |   51|      3|[[nodiscard]] Result<T> read_le(std::span<const std::byte> bytes, std::size_t offset) {
+  |   52|      3|    if (offset > bytes.size() || bytes.size() - offset < sizeof(T)) {
+  |  ------------------
+  |  |  Branch (52:9): [True: 0, False: 3]
+  |  |  Branch (52:34): [True: 1, False: 2]
+  |  ------------------
+  |   53|      1|        return std::unexpected(Error{ErrorCode::corruption, "truncated little-endian integer", offset});
+  |   54|      1|    }
+  |   55|      2|    return read_le<T>(std::span<const std::byte, sizeof(T)>{bytes.data() + offset, sizeof(T)});
+  |   56|      3|}
+  ------------------
+   57|       |
+   58|       |template <UnsignedInteger T>
+   59|      6|[[nodiscard]] Result<void> write_le(std::span<std::byte> bytes, std::size_t offset, T value) {
+   60|      6|    if (offset > bytes.size() || bytes.size() - offset < sizeof(T)) {
+  ------------------
+  |  Branch (60:9): [True: 0, False: 1]
+  |  Branch (60:34): [True: 1, False: 0]
+  ------------------
+  |  Branch (60:9): [True: 0, False: 1]
+  |  Branch (60:34): [True: 1, False: 0]
+  ------------------
+  |  Branch (60:9): [True: 0, False: 1]
+  |  Branch (60:34): [True: 1, False: 0]
+  ------------------
+  |  Branch (60:9): [True: 1, False: 2]
+  |  Branch (60:34): [True: 1, False: 1]
+  ------------------
+   61|      5|        return std::unexpected(Error{ErrorCode::limit, "little-endian output is too small", offset});
+   62|      5|    }
+   63|      1|    write_le<T>(std::span<std::byte, sizeof(T)>{bytes.data() + offset, sizeof(T)}, value);
+   64|      1|    return {};
+   65|      6|}
+  ------------------
+  | _ZN10glifistore4core8write_leIhEENSt3__18expectedIvNS_5ErrorEEENS2_4spanISt4byteLm18446744073709551615EEEmT_:
+  |   59|      1|[[nodiscard]] Result<void> write_le(std::span<std::byte> bytes, std::size_t offset, T value) {
+  |   60|      1|    if (offset > bytes.size() || bytes.size() - offset < sizeof(T)) {
+  |  ------------------
+  |  |  Branch (60:9): [True: 0, False: 1]
+  |  |  Branch (60:34): [True: 1, False: 0]
+  |  ------------------
+  |   61|      1|        return std::unexpected(Error{ErrorCode::limit, "little-endian output is too small", offset});
+  |   62|      1|    }
+  |   63|      0|    write_le<T>(std::span<std::byte, sizeof(T)>{bytes.data() + offset, sizeof(T)}, value);
+  |   64|      0|    return {};
+  |   65|      1|}
+  ------------------
+  | _ZN10glifistore4core8write_leItEENSt3__18expectedIvNS_5ErrorEEENS2_4spanISt4byteLm18446744073709551615EEEmT_:
+  |   59|      1|[[nodiscard]] Result<void> write_le(std::span<std::byte> bytes, std::size_t offset, T value) {
+  |   60|      1|    if (offset > bytes.size() || bytes.size() - offset < sizeof(T)) {
+  |  ------------------
+  |  |  Branch (60:9): [True: 0, False: 1]
+  |  |  Branch (60:34): [True: 1, False: 0]
+  |  ------------------
+  |   61|      1|        return std::unexpected(Error{ErrorCode::limit, "little-endian output is too small", offset});
+  |   62|      1|    }
+  |   63|      0|    write_le<T>(std::span<std::byte, sizeof(T)>{bytes.data() + offset, sizeof(T)}, value);
+  |   64|      0|    return {};
+  |   65|      1|}
+  ------------------
+  | _ZN10glifistore4core8write_leIjEENSt3__18expectedIvNS_5ErrorEEENS2_4spanISt4byteLm18446744073709551615EEEmT_:
+  |   59|      1|[[nodiscard]] Result<void> write_le(std::span<std::byte> bytes, std::size_t offset, T value) {
+  |   60|      1|    if (offset > bytes.size() || bytes.size() - offset < sizeof(T)) {
+  |  ------------------
+  |  |  Branch (60:9): [True: 0, False: 1]
+  |  |  Branch (60:34): [True: 1, False: 0]
+  |  ------------------
+  |   61|      1|        return std::unexpected(Error{ErrorCode::limit, "little-endian output is too small", offset});
+  |   62|      1|    }
+  |   63|      0|    write_le<T>(std::span<std::byte, sizeof(T)>{bytes.data() + offset, sizeof(T)}, value);
+  |   64|      0|    return {};
+  |   65|      1|}
+  ------------------
+  | _ZN10glifistore4core8write_leIyEENSt3__18expectedIvNS_5ErrorEEENS2_4spanISt4byteLm18446744073709551615EEEmT_:
+  |   59|      3|[[nodiscard]] Result<void> write_le(std::span<std::byte> bytes, std::size_t offset, T value) {
+  |   60|      3|    if (offset > bytes.size() || bytes.size() - offset < sizeof(T)) {
+  |  ------------------
+  |  |  Branch (60:9): [True: 1, False: 2]
+  |  |  Branch (60:34): [True: 1, False: 1]
+  |  ------------------
+  |   61|      2|        return std::unexpected(Error{ErrorCode::limit, "little-endian output is too small", offset});
+  |   62|      2|    }
+  |   63|      1|    write_le<T>(std::span<std::byte, sizeof(T)>{bytes.data() + offset, sizeof(T)}, value);
+  |   64|      1|    return {};
+  |   65|      3|}
+  ------------------
+   66|       |
+   67|       |namespace detail {
+   68|       |
+   69|       |consteval std::array<std::uint32_t, 256> make_crc32c_table() {
+   70|       |    std::array<std::uint32_t, 256> table{};
+   71|       |    for (std::size_t index = 0; index < table.size(); ++index) {
+   72|       |        auto remainder = static_cast<std::uint32_t>(index);
+   73|       |        for (unsigned bit = 0; bit < 8; ++bit) {
+   74|       |            remainder = (remainder >> 1) ^ ((remainder & 1U) ? 0x82f63b78U : 0U);
+   75|       |        }
+   76|       |        table[index] = remainder;
+   77|       |    }
+   78|       |    return table;
+   79|       |}
+   80|       |
+   81|       |inline constexpr auto kCrc32cTable = make_crc32c_table();
+   82|       |
+   83|       |} // namespace detail
+   84|       |
+   85|       |/// Incremental portable Castagnoli checksum; checksum() does not finalize or reset the state.
+   86|       |/// Caller controls the byte/zero-count budget. Concurrent mutation requires external synchronization.
+   87|       |class Crc32c {
+   88|       |  public:
+   89|  6.43k|    constexpr void update(std::span<const std::byte> bytes) noexcept {
+   90|   376k|        for (const auto byte : bytes) {
+  ------------------
+  |  Branch (90:30): [True: 376k, False: 6.43k]
+  ------------------
+   91|   376k|            update_byte(std::to_integer<std::uint8_t>(byte));
+   92|   376k|        }
+   93|  6.43k|    }
+   94|       |
+   95|  3.08k|    constexpr void update_zeroes(std::size_t count) noexcept {
+   96|   103k|        for (std::size_t index = 0; index < count; ++index) {
+  ------------------
+  |  Branch (96:37): [True: 100k, False: 3.08k]
+  ------------------
+   97|   100k|            update_byte(0);
+   98|   100k|        }
+   99|  3.08k|    }
+  100|       |
+  101|  4.88k|    [[nodiscard]] constexpr std::uint32_t checksum() const noexcept {
+  102|  4.88k|        return ~state_;
+  103|  4.88k|    }
+  104|       |
+  105|       |  private:
+  106|   477k|    constexpr void update_byte(std::uint8_t byte) noexcept {
+  107|   477k|        const auto index = static_cast<std::uint8_t>((state_ ^ byte) & 0xffU);
+  108|   477k|        state_ = detail::kCrc32cTable[index] ^ (state_ >> 8);
+  109|   477k|    }
+  110|       |
+  111|       |    std::uint32_t state_ = ~std::uint32_t{0};
+  112|       |};
+  113|       |
+  114|       |/// CRC detects accidental corruption, not malicious modification or checksum collisions.
+  115|    260|[[nodiscard]] inline std::uint32_t crc32c(std::span<const std::byte> bytes) noexcept {
+  116|    260|    Crc32c checksum;
+  117|    260|    checksum.update(bytes);
+  118|    260|    return checksum.checksum();
+  119|    260|}
+  120|       |
+  121|       |/// Compute as if one checked range contained zero bytes; input is neither copied nor mutated.
+  122|       |[[nodiscard]] inline Result<std::uint32_t> crc32c_zeroed(std::span<const std::byte> bytes, std::size_t offset,
+  123|  3.08k|                                                         std::size_t count) {
+  124|  3.08k|    if (offset > bytes.size() || count > bytes.size() - offset) {
+  ------------------
+  |  Branch (124:9): [True: 257, False: 2.82k]
+  |  Branch (124:34): [True: 514, False: 2.31k]
+  ------------------
+  125|    771|        return std::unexpected(Error{ErrorCode::invalid_argument, "CRC zero range is outside input", offset});
+  126|    771|    }
+  127|  2.31k|    Crc32c checksum;
+  128|  2.31k|    checksum.update(bytes.first(offset));
+  129|  2.31k|    checksum.update_zeroes(count);
+  130|  2.31k|    checksum.update(bytes.subspan(offset + count));
+  131|  2.31k|    return checksum.checksum();
+  132|  3.08k|}
+  133|       |
+  134|       |} // namespace glifistore::core
+

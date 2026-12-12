@@ -1,0 +1,39 @@
+--- a/src/execution/executor.cpp
++++ b/src/execution/executor.cpp
+@@ -1899,15 +1899,9 @@
+     }
+     const bool ordinary_rows = !aggregates && group_indices.empty();
+     const auto& first_projection = *statement.projections.front();
+-    const auto* count_operand = statement.where && group_indices.empty() && projections.size() == 1 &&
+-                                        first_projection.kind == Kind::call &&
+-                                        first_projection.name == "count"
+-                                    ? first_projection.children.front().get()
+-                                    : nullptr;
+-    const bool filtered_star = count_operand && count_operand->kind == Kind::star;
+-    const bool filtered_count =
+-        filtered_star || (count_operand && count_operand->kind == Kind::column &&
+-                          !table.columns[find_column(table, count_operand->name, bindings)].nullable);
++    const bool filtered_count = statement.where && group_indices.empty() && projections.size() == 1 &&
++                                first_projection.kind == Kind::call && first_projection.name == "count" &&
++                                first_projection.children[0]->kind == Kind::star;
+     const bool direct_counts = scan_workers && aggregates && !statement.where && group_indices.empty() &&
+                                std::ranges::all_of(statement.projections, [](const auto& projection) {
+                                    if (projection->kind != Kind::call || projection->name != "count") {
+@@ -1922,7 +1916,7 @@
+         (ordinary_rows && statement.where) || filtered_count || (!materialize && has_bounds)
+             ? bind_bigint_where(table, statement.where, parameters, bindings)
+             : std::nullopt;
+-    const bool materialize_input = materialize && !(scan_workers && filtered_star && bigint_where);
++    const bool materialize_input = materialize && !(scan_workers && filtered_count && bigint_where);
+     std::vector<Row> materialized;
+     InputRows input{table.base.get(), table.delta};
+     if (table.base && materialize_input) {
+@@ -2097,7 +2091,7 @@
+             consume_bigint_predicate_work(work_budget, *row_count - first_row, *bigint_where);
+             return count_filtered_bigints(input, *bigint_where, {first_row, *row_count}, scan_workers);
+         }();
+-        // A star or bound non-nullable column needs only cardinality, with its ordinary charge.
++        // This exact COUNT(*) projection consumes cardinality without visiting member ordinals.
+         const GroupRows group{{}, count};
+         append(Evaluation{&table, &input, parameters, &group, &work_budget, kNoRow, bindings});
+     } else if (group_indices.empty() && !statement.where) {

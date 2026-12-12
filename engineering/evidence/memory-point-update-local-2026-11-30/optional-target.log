@@ -1,0 +1,5 @@
+[0/2] Re-checking globbed directories...
+[1/4] Checking mandatory pinned native formatting
+-- Checked 179 native source files with clang-format 21.1.8 (check)
+[2/4] Building CXX object CMakeFiles/glifistore_select_rss_benchmark.dir/benchmarks/select_rss.cpp.o
+[3/4] Linking CXX executable glifistore_select_rss_benchmark

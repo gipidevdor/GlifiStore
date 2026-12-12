@@ -1,0 +1,23 @@
+glifistore_engine_tests / src/execution/executor.cpp
+  1388: if (previous_rows > cell_row_limit || statement.rows.size() > cell_row_limit - previous_rows) {
+    column 9 taken 0, not taken 88
+    column 43 taken 1, not taken 87
+    column 9 taken 0, not taken 3
+    column 43 taken 0, not taken 3
+    mapped execution counts [91, 91, 91, 91, 1, 1]
+  1455: if (text->size() > replacement_text_budget) {
+    column 25 taken 1, not taken 69
+    mapped execution counts [70, 70, 1, 1]
+glifistore_catalog_tests / src/catalog/catalog_codec.cpp
+  299: if (!keys_.insert(value).second) {
+    column 13 taken 25, not taken 930
+    mapped execution counts [955, 955, 955, 25, 25]
+  404: keys.check(record.values.back(), table);
+glifistore_concurrent_writer_tests / src/core/database.cpp
+  657: if (std::ranges::none_of(context.snapshot->tables,
+    column 9 taken 7, not taken 5
+    mapped execution counts [12]
+glifistore / cli/main.cpp
+  95: if (error != std::errc{}) {
+    column 21 taken 0, not taken 4
+    mapped execution counts [4, 4, 0, 0]

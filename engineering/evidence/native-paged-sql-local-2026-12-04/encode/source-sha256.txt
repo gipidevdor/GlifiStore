@@ -1,0 +1,4 @@
+a720b725bd1b541a9dbd33ec593064f5801b970df8e4f19f652a00a6dc826fa9  tree/src/catalog/catalog_codec.cpp
+db8d6375a8ca00f49b5e55e3bc281c1bc1093b97cc5d0286ff496f42dc2439a4  encode/candidate-catalog-codec.cpp
+9b3e4fceb714a84eb4c739a2af8e4c8cf5b703dfc348d426c11845575caf276f  encode/encode-catalog.cpp
+1f26fd0e2fed4cc2d9cf60cbeab6eee365ef57094334de8d18a0d92a54112d58  encode/run-encode.py

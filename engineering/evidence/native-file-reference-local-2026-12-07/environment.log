@@ -1,0 +1,89 @@
+2026-12-07T08:09:07Z started
+ProductName:		macOS
+ProductVersion:		27.2.1
+BuildVersion:		26B131
+Mac16,3
+17179869184
+10
+Apple M4
+Apple clang version 21.0.0 (clang-2100.4.1.1)
+Target: arm64-apple-darwin27.2.0
+Thread model: posix
+InstalledDir: /Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin
+27.2
+cmake version 4.5.1
+
+CMake suite maintained and supported by Kitware (kitware.com/cmake).
+1.13.2
+Now drawing from 'AC Power'
+Filesystem      Size    Used   Avail Capacity iused ifree %iused  Mounted on
+/dev/disk3s5   460Gi   280Gi   154Gi    65%    3.0M  1.6G    0%   /System/Volumes/Data
+   Volume Name:               Data
+   File System Personality:   APFS
+   Protocol:                  Apple Fabric
+   Device Location:           Internal
+   Solid State:               Yes
+3.54.1|2026-10-16 14:45:20 555e07ef33f69a0957d24d8e555b702464a131d6f1607f4c3c1e4551e8e6ca76
+73f89538cdf30abf457e2d88c93a2208eb7804c9
+6d22ac70279c0d419291872f86d9370481d5a1f6
+CMAKE_BUILD_TYPE:STRING=Release
+CMAKE_CXX_COMPILER:FILEPATH=/usr/bin/c++
+CMAKE_CXX_FLAGS:STRING=
+CMAKE_CXX_FLAGS_DEBUG:STRING=-g
+CMAKE_CXX_FLAGS_MINSIZEREL:STRING=-Os -DNDEBUG
+CMAKE_CXX_FLAGS_RELEASE:STRING=-O3 -DNDEBUG
+CMAKE_CXX_FLAGS_RELWITHDEBINFO:STRING=-O2 -g -DNDEBUG
+CMAKE_PREFIX_PATH:UNINITIALIZED=/opt/homebrew/opt/sqlite
+GLIFISTORE_SQLITE_COMPARISON:BOOL=ON
+GLIFISTORE_SQLITE_REFERENCE:STRING=ON
+SQLite3_INCLUDE_DIR:PATH=/opt/homebrew/opt/sqlite/include
+SQLite3_LIBRARY:FILEPATH=/opt/homebrew/opt/sqlite/lib/libsqlite3.dylib
+CMAKE_CXX_COMPILER-ADVANCED:INTERNAL=1
+CMAKE_CXX_FLAGS-ADVANCED:INTERNAL=1
+CMAKE_CXX_FLAGS_DEBUG-ADVANCED:INTERNAL=1
+CMAKE_CXX_FLAGS_MINSIZEREL-ADVANCED:INTERNAL=1
+CMAKE_CXX_FLAGS_RELEASE-ADVANCED:INTERNAL=1
+CMAKE_CXX_FLAGS_RELWITHDEBINFO-ADVANCED:INTERNAL=1
+CMAKE_GENERATOR:INTERNAL=Ninja
+CMAKE_GENERATOR_INSTANCE:INTERNAL=
+CMAKE_GENERATOR_PLATFORM:INTERNAL=
+CMAKE_GENERATOR_TOOLSET:INTERNAL=
+GLIFISTORE_SQLITE_REFERENCE-STRINGS:INTERNAL=AUTO;ON;OFF
+SQLite3_INCLUDE_DIR-ADVANCED:INTERNAL=1
+SQLite3_LIBRARY-ADVANCED:INTERNAL=1
+e30b3a9f922cbb4298e5217bc047f2c3020687724192814bd51440711228ba43  /private/tmp/glifistore-file-benchmark.jvH6zsXD/release/glifistore_sqlite_comparison
+/private/tmp/glifistore-file-benchmark.jvH6zsXD/release/glifistore_sqlite_comparison:
+	/opt/homebrew/opt/sqlite/lib/libsqlite3.dylib (compatibility version 9.0.0, current version 9.6.0)
+7ccb36e147a3d76c781c64a5df529e9ff02df32eac91956d531eeeaa7898f060  /private/tmp/glifistore-file-benchmark.jvH6zsXD/release/glifistore_reference_scale
+/private/tmp/glifistore-file-benchmark.jvH6zsXD/release/glifistore_reference_scale:
+	/opt/homebrew/opt/sqlite/lib/libsqlite3.dylib (compatibility version 9.0.0, current version 9.6.0)
+d3714fd33ddc6b51bd78cc0e429e9516baef8f317f1d37cac23a5698ecf54051  /private/tmp/glifistore-file-benchmark.jvH6zsXD/tools/warm-reads
+/private/tmp/glifistore-file-benchmark.jvH6zsXD/tools/warm-reads:
+	/opt/homebrew/opt/sqlite/lib/libsqlite3.dylib (compatibility version 9.0.0, current version 9.6.0)
+792089e2f6ca7034bb8b9150eb5ea6e9e40785268fbf7daa9090eab2c55021ff  /private/tmp/glifistore-file-benchmark.jvH6zsXD/tools/keyed-delete
+/private/tmp/glifistore-file-benchmark.jvH6zsXD/tools/keyed-delete:
+	/opt/homebrew/opt/sqlite/lib/libsqlite3.dylib (compatibility version 9.0.0, current version 9.6.0)
+3ae8b29f4c2bfa4e9898467ba2afb41e6af2e616f61eea90202e4ae695a31646  /private/tmp/glifistore-file-benchmark.jvH6zsXD/tools/extended
+/private/tmp/glifistore-file-benchmark.jvH6zsXD/tools/extended:
+	/opt/homebrew/opt/sqlite/lib/libsqlite3.dylib (compatibility version 9.0.0, current version 9.6.0)
+97ede710e7f1800d03519e574034a557a44b5382dbe6c5122a2982363cc57fd1  /private/tmp/glifistore-file-benchmark.jvH6zsXD/tools/variable-width
+/private/tmp/glifistore-file-benchmark.jvH6zsXD/tools/variable-width:
+	/opt/homebrew/opt/sqlite/lib/libsqlite3.dylib (compatibility version 9.0.0, current version 9.6.0)
+94e19f1ccb33829768001c6bfa51bf52dcf5912090d7ecacadc1bb86b69836e5  /private/tmp/glifistore-file-benchmark.jvH6zsXD/tools/lifecycle-check
+/private/tmp/glifistore-file-benchmark.jvH6zsXD/tools/lifecycle-check:
+	/opt/homebrew/opt/sqlite/lib/libsqlite3.dylib (compatibility version 9.0.0, current version 9.6.0)
+56660f72c088759ca00bcf471b17d1136a7b128eaf75f8915a8d5cc3ddcbd50b  /private/tmp/glifistore-file-benchmark.jvH6zsXD/tools/reads/text-reads
+/private/tmp/glifistore-file-benchmark.jvH6zsXD/tools/reads/text-reads:
+	/opt/homebrew/opt/sqlite/lib/libsqlite3.dylib (compatibility version 9.0.0, current version 9.6.0)
+ecab73ed4a14081203a2f8aab35bf9da1e4e510e66b85b34f3893fcfca687783  /private/tmp/glifistore-file-benchmark.jvH6zsXD/tools/writes/text-key-writes
+/private/tmp/glifistore-file-benchmark.jvH6zsXD/tools/writes/text-key-writes:
+	/opt/homebrew/opt/sqlite/lib/libsqlite3.dylib (compatibility version 9.0.0, current version 9.6.0)
+54e887ae139620dd5bfa14e5312a63bf69622e5b29cdb55e6e9a61af3449484b  /private/tmp/glifistore-file-benchmark.jvH6zsXD/tools/lifecycle/lifecycle
+/private/tmp/glifistore-file-benchmark.jvH6zsXD/tools/lifecycle/lifecycle:
+	/opt/homebrew/opt/sqlite/lib/libsqlite3.dylib (compatibility version 9.0.0, current version 9.6.0)
+38c9ba708fdee05a201251dc362dd59b7f3aa8826cd4898f8f713b19380c830e  /private/tmp/glifistore-file-benchmark.jvH6zsXD/tools/page-size-comparison
+/private/tmp/glifistore-file-benchmark.jvH6zsXD/tools/page-size-comparison:
+	/opt/homebrew/opt/sqlite/lib/libsqlite3.dylib (compatibility version 9.0.0, current version 9.6.0)
+7be36563a69f066c7d7f3629b3a5fc37976dbdb5859c36aa30d9330feb40931f  /private/tmp/glifistore-file-benchmark.jvH6zsXD/tools/scale-limit/reference-scale
+/private/tmp/glifistore-file-benchmark.jvH6zsXD/tools/scale-limit/reference-scale:
+	/opt/homebrew/opt/sqlite/lib/libsqlite3.dylib (compatibility version 9.0.0, current version 9.6.0)

@@ -1,0 +1,14 @@
+[0/2] Re-checking globbed directories...
+-- GLOB mismatch!
+The following files were added:
+  +/Users/gpicchiarelli/Documents/GlifiStore/src/core/verification_policy_probe.cpp
+[1/2] Re-running CMake...
+-- Configuring done (0.1s)
+-- Generating done (0.0s)
+-- Build files have been written to: /Users/gpicchiarelli/Documents/GlifiStore/build
+[0/4] Re-checking globbed directories...
+[1/4] Generating verification/cpp23-policy.stamp
+FAILED: [code=1] verification/cpp23-policy.stamp /Users/gpicchiarelli/Documents/GlifiStore/build/verification/cpp23-policy.stamp 
+cd /Users/gpicchiarelli/Documents/GlifiStore/build && /Users/gpicchiarelli/Documents/GlifiStore/build/glifistore_cpp23_policy /Users/gpicchiarelli/Documents/GlifiStore && /opt/homebrew/bin/cmake -E touch /Users/gpicchiarelli/Documents/GlifiStore/build/verification/cpp23-policy.stamp
+src/core/verification_policy_probe.cpp:2: raw-allocation: raw new/delete expressions are forbidden; use RAII factories/construct_at
+ninja: build stopped: subcommand failed.

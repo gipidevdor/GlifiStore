@@ -1,0 +1,69 @@
+INFO: Running with entropic power schedule (0xFF, 100).
+INFO: Seed: 475344
+INFO: Loaded 1 modules   (19898 inline 8-bit counters): 19898 [0x10582f138, 0x105833ef2), 
+INFO: Loaded 1 PC tables (19898 PCs): 19898 [0x105833ef8,0x105881a98), 
+INFO: A corpus is not provided, starting from an empty corpus
+#2	INITED cov: 656 ft: 656 corp: 1/1b exec/s: 0 rss: 59Mb
+	NEW_FUNC[1/1260]: 0x000104ccab54 in std::__1::__fs::filesystem::path::path[abi:nqe220106](std::__1::__fs::filesystem::path const&) path.h:407
+	NEW_FUNC[2/1260]: 0x000104ccacb4 in std::__1::__fs::filesystem::path::operator+=[abi:nqe220106](char const*) path.h:575
+#3	NEW    cov: 4478 ft: 4891 corp: 2/2b lim: 4 exec/s: 0 rss: 63Mb L: 1/1 MS: 1 ChangeByte-
+	NEW_FUNC[1/38]: 0x000104cccb8c in (anonymous namespace)::success(std::__1::expected<void, glifistore::Error>) paged_file.cpp:52
+	NEW_FUNC[2/38]: 0x000104cf2ce0 in std::__1::__tree<std::__1::__value_type<std::__1::basic_string<char, std::__1::char_traits<char>, std::__1::allocator<char>>, glifistore::detail::Table>, std::__1::__map_value_compare<std::__1::basic_string<char, std::__1::char_traits<char>, std::__1::allocator<char>>, std::__1::pair<std::__1::basic_string<char, std::__1::char_traits<char>, std::__1::allocator<char>> const, glifistore::detail::Table>, std::__1::less<std::__1::basic_string<char, std::__1::char_traits<char>, std::__1::allocator<char>>>>, std::__1::allocator<std::__1::pair<std::__1::basic_string<char, std::__1::char_traits<char>, std::__1::allocator<char>> const, glifistore::detail::Table>>>::__root_ptr[abi:nqe220106]() const __tree:953
+#5	NEW    cov: 4609 ft: 8512 corp: 3/3b lim: 4 exec/s: 0 rss: 67Mb L: 1/1 MS: 2 ChangeBit-ChangeByte-
+	NEW_FUNC[1/7]: 0x000104e0651c in void std::__1::allocator_traits<std::__1::allocator<std::byte>>::construct[abi:nqe220106]<std::byte, 0>(std::__1::allocator<std::byte>&, std::byte*) allocator_traits.h:301
+	NEW_FUNC[2/7]: 0x000104e06f60 in std::byte* std::__1::__construct_at[abi:nqe220106]<std::byte, std::byte*>(std::byte*) construct_at.h:43
+#11	NEW    cov: 4640 ft: 8708 corp: 4/4b lim: 4 exec/s: 0 rss: 75Mb L: 1/1 MS: 1 ChangeByte-
+#12	NEW    cov: 4640 ft: 8713 corp: 5/6b lim: 4 exec/s: 0 rss: 75Mb L: 2/2 MS: 1 CrossOver-
+#13	NEW    cov: 4640 ft: 8720 corp: 6/8b lim: 4 exec/s: 0 rss: 75Mb L: 2/2 MS: 1 CopyPart-
+#15	NEW    cov: 4640 ft: 8749 corp: 7/10b lim: 4 exec/s: 0 rss: 77Mb L: 2/2 MS: 2 EraseBytes-InsertByte-
+#20	NEW    cov: 4640 ft: 8781 corp: 8/12b lim: 4 exec/s: 0 rss: 77Mb L: 2/2 MS: 5 CrossOver-CopyPart-ShuffleBytes-EraseBytes-InsertByte-
+#21	NEW    cov: 4640 ft: 8787 corp: 9/15b lim: 4 exec/s: 0 rss: 78Mb L: 3/3 MS: 1 InsertByte-
+#25	NEW    cov: 4640 ft: 8794 corp: 10/18b lim: 4 exec/s: 0 rss: 80Mb L: 3/3 MS: 4 InsertByte-CrossOver-ChangeByte-InsertByte-
+#29	NEW    cov: 4642 ft: 8829 corp: 11/20b lim: 4 exec/s: 0 rss: 81Mb L: 2/3 MS: 4 ShuffleBytes-ChangeByte-InsertByte-ChangeByte-
+#43	NEW    cov: 4642 ft: 8834 corp: 12/24b lim: 4 exec/s: 43 rss: 92Mb L: 4/4 MS: 4 CopyPart-ChangeByte-CrossOver-InsertByte-
+#48	NEW    cov: 4642 ft: 8914 corp: 13/28b lim: 4 exec/s: 48 rss: 92Mb L: 4/4 MS: 5 CopyPart-ShuffleBytes-CopyPart-CMP-ChangeByte- DE: "\377,"-
+#53	NEW    cov: 4642 ft: 8959 corp: 14/31b lim: 4 exec/s: 53 rss: 94Mb L: 3/4 MS: 5 EraseBytes-InsertByte-ShuffleBytes-CopyPart-ShuffleBytes-
+#55	NEW    cov: 4642 ft: 8960 corp: 15/33b lim: 4 exec/s: 55 rss: 95Mb L: 2/4 MS: 2 ChangeBit-PersAutoDict- DE: "\377,"-
+#60	NEW    cov: 4642 ft: 9320 corp: 16/37b lim: 4 exec/s: 60 rss: 97Mb L: 4/4 MS: 5 ChangeByte-PersAutoDict-ShuffleBytes-ChangeByte-CrossOver- DE: "\377,"-
+	NEW_FUNC[1/13]: 0x000104ccf158 in std::__1::expected<void, glifistore::Error>::error[abi:nqe220106]() & expected.h:1628
+	NEW_FUNC[2/13]: 0x000104cdcba8 in std::__1::expected<void, glifistore::Error>::expected[abi:nqe220106]<glifistore::Error>(std::__1::unexpected<glifistore::Error>&&) expected.h:1453
+#67	NEW    cov: 4685 ft: 9534 corp: 17/41b lim: 4 exec/s: 67 rss: 101Mb L: 4/4 MS: 2 ChangeByte-ChangeByte-
+#68	REDUCE cov: 4685 ft: 9534 corp: 17/40b lim: 4 exec/s: 68 rss: 102Mb L: 3/4 MS: 1 EraseBytes-
+#71	REDUCE cov: 4685 ft: 9640 corp: 18/41b lim: 4 exec/s: 71 rss: 105Mb L: 1/4 MS: 3 ChangeByte-EraseBytes-EraseBytes-
+#74	NEW    cov: 4685 ft: 9659 corp: 19/44b lim: 4 exec/s: 74 rss: 109Mb L: 3/4 MS: 3 ChangeBinInt-InsertByte-EraseBytes-
+#81	NEW    cov: 4685 ft: 9803 corp: 20/48b lim: 4 exec/s: 81 rss: 115Mb L: 4/4 MS: 2 CrossOver-CrossOver-
+#85	NEW    cov: 4685 ft: 9808 corp: 21/51b lim: 4 exec/s: 85 rss: 116Mb L: 3/4 MS: 4 CrossOver-ShuffleBytes-EraseBytes-InsertByte-
+#88	NEW    cov: 4685 ft: 9813 corp: 22/53b lim: 4 exec/s: 88 rss: 117Mb L: 2/4 MS: 3 InsertByte-CrossOver-ShuffleBytes-
+#94	NEW    cov: 4685 ft: 9820 corp: 23/54b lim: 4 exec/s: 47 rss: 121Mb L: 1/4 MS: 1 ChangeBit-
+#96	NEW    cov: 4685 ft: 9895 corp: 24/57b lim: 4 exec/s: 48 rss: 122Mb L: 3/4 MS: 2 ChangeByte-InsertByte-
+#97	REDUCE cov: 4685 ft: 9895 corp: 24/56b lim: 4 exec/s: 48 rss: 124Mb L: 2/4 MS: 1 EraseBytes-
+#114	NEW    cov: 4685 ft: 10048 corp: 25/59b lim: 4 exec/s: 57 rss: 128Mb L: 3/4 MS: 2 CrossOver-CrossOver-
+#128	pulse  cov: 4685 ft: 10048 corp: 25/59b lim: 4 exec/s: 64 rss: 139Mb
+#144	NEW    cov: 4685 ft: 10049 corp: 26/60b lim: 4 exec/s: 72 rss: 145Mb L: 1/4 MS: 5 CopyPart-CopyPart-ChangeByte-ChangeByte-CrossOver-
+#147	NEW    cov: 4685 ft: 10054 corp: 27/64b lim: 4 exec/s: 73 rss: 146Mb L: 4/4 MS: 3 CrossOver-ChangeBinInt-ChangeBinInt-
+#155	REDUCE cov: 4685 ft: 10054 corp: 27/63b lim: 4 exec/s: 77 rss: 149Mb L: 2/4 MS: 3 CopyPart-CrossOver-PersAutoDict- DE: "\377,"-
+#159	NEW    cov: 4685 ft: 10056 corp: 28/65b lim: 4 exec/s: 53 rss: 150Mb L: 2/4 MS: 4 EraseBytes-ChangeBit-CopyPart-ChangeBinInt-
+#164	NEW    cov: 4685 ft: 10082 corp: 29/69b lim: 4 exec/s: 54 rss: 152Mb L: 4/4 MS: 5 CopyPart-ShuffleBytes-ChangeBinInt-PersAutoDict-CopyPart- DE: "\377,"-
+#187	NEW    cov: 4685 ft: 10083 corp: 30/72b lim: 4 exec/s: 62 rss: 164Mb L: 3/4 MS: 3 ShuffleBytes-ChangeBit-ChangeBinInt-
+#188	NEW    cov: 4685 ft: 10084 corp: 31/76b lim: 4 exec/s: 62 rss: 165Mb L: 4/4 MS: 1 CopyPart-
+#197	NEW    cov: 4685 ft: 10093 corp: 32/80b lim: 4 exec/s: 65 rss: 168Mb L: 4/4 MS: 4 EraseBytes-ChangeByte-ShuffleBytes-PersAutoDict- DE: "\377,"-
+#207	NEW    cov: 4685 ft: 10120 corp: 33/84b lim: 4 exec/s: 69 rss: 174Mb L: 4/4 MS: 5 CrossOver-PersAutoDict-CopyPart-CrossOver-ShuffleBytes- DE: "\377,"-
+#237	NEW    cov: 4685 ft: 10149 corp: 34/88b lim: 4 exec/s: 59 rss: 187Mb L: 4/4 MS: 5 ChangeByte-CopyPart-CopyPart-PersAutoDict-ShuffleBytes- DE: "\377,"-
+#238	REDUCE cov: 4685 ft: 10149 corp: 34/87b lim: 4 exec/s: 59 rss: 187Mb L: 2/4 MS: 1 EraseBytes-
+#256	pulse  cov: 4685 ft: 10149 corp: 34/87b lim: 4 exec/s: 64 rss: 195Mb
+#343	NEW    cov: 4685 ft: 10191 corp: 35/90b lim: 4 exec/s: 68 rss: 245Mb L: 3/4 MS: 5 ChangeBinInt-ChangeBit-PersAutoDict-PersAutoDict-EraseBytes- DE: "\377,"-"\377,"-
+#421	NEW    cov: 4685 ft: 10196 corp: 36/94b lim: 4 exec/s: 60 rss: 257Mb L: 4/4 MS: 3 ChangeByte-ShuffleBytes-CopyPart-
+#429	NEW    cov: 4685 ft: 10223 corp: 37/96b lim: 4 exec/s: 61 rss: 257Mb L: 2/4 MS: 3 CrossOver-ChangeBinInt-ChangeByte-
+#490	REDUCE cov: 4685 ft: 10223 corp: 37/95b lim: 4 exec/s: 61 rss: 257Mb L: 1/4 MS: 1 EraseBytes-
+#512	pulse  cov: 4685 ft: 10223 corp: 37/95b lim: 4 exec/s: 64 rss: 257Mb
+#632	NEW    cov: 4685 ft: 10224 corp: 38/99b lim: 4 exec/s: 57 rss: 257Mb L: 4/4 MS: 2 ChangeBit-CrossOver-
+#646	REDUCE cov: 4685 ft: 10224 corp: 38/98b lim: 4 exec/s: 58 rss: 257Mb L: 3/4 MS: 4 EraseBytes-ShuffleBytes-ChangeASCIIInt-CopyPart-
+#702	REDUCE cov: 4685 ft: 10224 corp: 38/97b lim: 4 exec/s: 58 rss: 257Mb L: 2/4 MS: 1 EraseBytes-
+#778	NEW    cov: 4685 ft: 10246 corp: 39/101b lim: 4 exec/s: 59 rss: 257Mb L: 4/4 MS: 1 CopyPart-
+#814	REDUCE cov: 4685 ft: 10246 corp: 39/100b lim: 4 exec/s: 58 rss: 257Mb L: 1/4 MS: 1 EraseBytes-
+#965	REDUCE cov: 4685 ft: 10246 corp: 39/99b lim: 4 exec/s: 60 rss: 257Mb L: 1/4 MS: 1 EraseBytes-
+#1000	DONE   cov: 4685 ft: 10246 corp: 39/99b lim: 4 exec/s: 58 rss: 257Mb
+###### Recommended dictionary. ######
+"\377," # Uses: 86
+###### End of recommended dictionary. ######
+Done 1000 runs in 17 second(s)

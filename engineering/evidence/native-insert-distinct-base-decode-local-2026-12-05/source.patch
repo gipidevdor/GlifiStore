@@ -1,0 +1,529 @@
+diff --git a/src/catalog/catalog_codec.cpp b/src/catalog/catalog_codec.cpp
+index 5863ce6..f1b9b7f 100644
+--- a/src/catalog/catalog_codec.cpp
++++ b/src/catalog/catalog_codec.cpp
+@@ -702,21 +702,34 @@ void decode_table_rows(Reader& reader, Table& table, std::optional<std::size_t>
+         segment->prepare_bounds(table.columns);
+         table.base = segment;
+         for (std::size_t column = 0; column < table.columns.size(); ++column) {
++            const auto& descriptor = table.columns[column];
+             auto& cells = segment->columns[column];
+-            cells.reserve(static_cast<std::size_t>(base_rows));
+-            auto* bounds = segment->build_bounds(column, table.columns[column].type);
+-            for (std::size_t row = 0; row < base_rows; ++row) {
+-                auto value = reader.value();
+-                check_value(value, table.columns[column]);
+-                cells.push_back(std::move(value));
+-                if (primary && *primary == column) {
++            cells.reserve(segment->row_count);
++            auto* bounds = segment->build_bounds(column, descriptor.type);
++            const bool key_column = primary == column;
++            const auto admit = [&] {
++                if (key_column) {
+                     keys.check(cells.back(), table);
+                 }
+                 if (bounds) {
+                     bounds->include(cells.back());
+                 }
++            };
++            if (descriptor.type == SqlType::bigint && !descriptor.nullable) {
++                // Every tagged BIGINT bit pattern is valid in this column.
++                for (std::size_t row = 0; row < segment->row_count; ++row) {
++                    cells.emplace_back(std::in_place_type<std::int64_t>, reader.native_bigint(descriptor));
++                    admit();
++                }
++            } else {
++                for (std::size_t row = 0; row < segment->row_count; ++row) {
++                    auto value = reader.value();
++                    check_value(value, descriptor);
++                    cells.push_back(std::move(value));
++                    admit();
++                }
+             }
+-            if (primary == column && keys.ordered_bigint()) {
++            if (key_column && keys.ordered_bigint()) {
+                 segment->ordered_bigint_primary = column;
+             }
+         }
+diff --git a/src/core/database.cpp b/src/core/database.cpp
+index 4294b23..6ce5207 100644
+--- a/src/core/database.cpp
++++ b/src/core/database.cpp
+@@ -398,7 +398,7 @@ constexpr std::size_t kMaximumPointEdits = 16;
+     }
+     auto& batch = **staged;
+     const auto row_count = insert.rows.size();
+-    const auto* native_cells = std::get_if<std::vector<std::int64_t>>(&batch);
++    const auto* native_cells = std::get_if<std::span<const Value>>(&batch);
+ 
+     // The complete prior validation bounds every factor and their sum.
+     std::size_t cells = 0;
+@@ -424,7 +424,7 @@ constexpr std::size_t kMaximumPointEdits = 16;
+     const auto [entry, inserted] = transaction.written_tables.insert(found->first);
+     try {
+         if (native_cells) {
+-            target.delta.append_bigints(*native_cells, table.columns.size());
++            target.delta.append_checked_bigints(*native_cells, table.columns.size());
+         } else {
+             target.delta.append(std::get<std::vector<Row>>(batch));
+         }
+diff --git a/src/core/delta_rows.hpp b/src/core/delta_rows.hpp
+index 89a440a..5a1c8f8 100644
+--- a/src/core/delta_rows.hpp
++++ b/src/core/delta_rows.hpp
+@@ -277,33 +277,12 @@ class DeltaRows {
+ 
+     /// Copy flat integers into the selected row format after all allocation succeeds.
+     void append_bigints(std::span<const std::int64_t> cells, std::size_t width) {
+-        const auto layout = layout_for(width);
+-        if (cells.size() % layout.width != 0) {
+-            throw std::invalid_argument("invalid BIGINT delta batch");
+-        }
+-        if (cells.empty()) {
+-            return;
+-        }
+-        const auto count = cells.size() / layout.width;
+-        auto& target = prepare_append(count, layout);
+-        const auto copy_blocks = [&]<typename Cell>() {
+-            static_assert(std::is_nothrow_assignable_v<Cell&, const std::int64_t&>);
+-            auto source = cells;
+-            auto row = target.physical_size();
+-            while (!source.empty()) {
+-                const auto destination = target.writable_block_tail<Cell>(row);
+-                const auto copied = std::min(destination.size(), source.size());
+-                std::ranges::copy(source.first(copied), destination.begin());
+-                source = source.subspan(copied);
+-                row += copied / layout.width;
+-            }
+-        };
+-        if (stores_bigints()) {
+-            copy_blocks.template operator()<std::int64_t>();
+-        } else {
+-            copy_blocks.template operator()<Value>();
+-        }
+-        target.size += count;
++        append_bigint_cells(cells, width);
++    }
++
++    /// Copy the exact BIGINT arguments admitted by the synchronous append planner.
++    void append_checked_bigints(std::span<const Value> cells, std::size_t width) {
++        append_bigint_cells(cells, width);
+     }
+ 
+     /// A private decoder fills this slot in schema order and discards the table on failure.
+@@ -713,12 +692,58 @@ class DeltaRows {
+         return target;
+     }
+ 
++    /// Fill whole row slices after the required block owners are writable.
++    template <typename Input>
++        requires(std::same_as<Input, std::int64_t> || std::same_as<Input, Value>)
++    void append_bigint_cells(std::span<const Input> cells, std::size_t width) {
++        const auto layout = layout_for(width);
++        if (cells.size() % layout.width != 0) {
++            throw std::invalid_argument("invalid BIGINT delta batch");
++        }
++        if (cells.empty()) {
++            return;
++        }
++        const auto count = cells.size() / layout.width;
++        auto& target = prepare_append(count, layout);
++        const auto copy_blocks = [&]<typename Cell>() {
++            static_assert(std::is_nothrow_assignable_v<Cell&, const std::int64_t&>);
++            auto source = cells;
++            auto row = target.physical_size();
++            while (!source.empty()) {
++                const auto destination = target.template writable_block_tail<Cell>(row);
++                const auto copied = std::min(destination.size(), source.size());
++                if constexpr (std::same_as<Input, Value>) {
++                    std::ranges::transform(source.first(copied), destination.begin(),
++                                           [](const Value& value) noexcept -> const std::int64_t& {
++                                               const auto* integer = std::get_if<std::int64_t>(&value);
++                                               assert(integer);
++                                               return *integer;
++                                           });
++                } else {
++                    std::ranges::copy(source.first(copied), destination.begin());
++                }
++                source = source.subspan(copied);
++                row += copied / layout.width;
++            }
++        };
++        if (stores_bigints()) {
++            copy_blocks.template operator()<std::int64_t>();
++        } else {
++            copy_blocks.template operator()<Value>();
++        }
++        target.size += count;
++    }
++
+     /// Stages all tail detaches and new block owners before installing an append.
+     [[nodiscard]] Directory& prepare_append(std::size_t count, Layout layout) {
+         const auto old_size = directory_ ? directory_->physical_size() : 0;
+         if (count > std::numeric_limits<std::size_t>::max() - old_size) {
+             throw std::length_error("delta row count overflow");
+         }
++        const auto tail = layout.slot(old_size);
++        if (tail != 0 && count <= layout.rows() - tail) {
++            return detach_row(old_size - 1);
++        }
+         auto old_blocks = layout.block_count(old_size);
+         auto old_groups = group_count(old_blocks);
+         const auto required_blocks = layout.block_count(old_size + count);
+diff --git a/src/core/state.hpp b/src/core/state.hpp
+index 341d21c..1dd4e40 100644
+--- a/src/core/state.hpp
++++ b/src/core/state.hpp
+@@ -191,9 +191,10 @@ encode_indexed_catalog(CatalogState& state, std::optional<std::size_t> capacity_
+ [[nodiscard]] Result<CatalogState> decode_catalog(std::span<const std::byte> payload);
+ [[nodiscard]] Result<QueryResult> run_statement(CatalogState& state, const sql::Statement& statement,
+                                                 std::span<const Value> parameters);
+-using AppendBatch = std::variant<std::vector<Row>, std::vector<std::int64_t>>;
++using AppendBatch = std::variant<std::vector<Row>, std::span<const Value>>;
+ 
+-/// Prepare detached cells for a validated working table. An empty optional requests ordinary execution.
++/// Prepare owned rows or borrow exact BIGINT arguments for synchronous append.
++/// An empty optional requests ordinary execution. The caller retains the arguments through installation.
+ /// ordered_prefix proves ascending keys for this table's current delta.
+ [[nodiscard]] Result<std::optional<AppendBatch>> prepare_catalog_append(const Table& table,
+                                                                         const sql::Insert& statement,
+diff --git a/src/execution/executor.cpp b/src/execution/executor.cpp
+index fc793f8..83027db 100644
+--- a/src/execution/executor.cpp
++++ b/src/execution/executor.cpp
+@@ -2528,14 +2528,44 @@ void charge_key_comparison(std::size_t& work_budget, const std::string* left, co
+ 
+ struct DistinctRowOrder {
+     using is_transparent = void;
++    using BorrowedKey = std::span<const Value* const>;
+     const std::vector<Row>& rows;
+     std::size_t& work_budget;
+ 
++    /// Resolve an owning candidate or an existing result to its contiguous cell span.
++    static std::span<const Value> entries(const Row& row) noexcept {
++        return row.values;
++    }
++
++    std::span<const Value> entries(std::size_t ordinal) const noexcept {
++        return entries(rows[ordinal]);
++    }
++
++    /// Retain the borrowed candidate's projection order.
++    static BorrowedKey entries(BorrowedKey key) noexcept {
++        return key;
++    }
++
++    static const Value& cell(const Value& value) noexcept {
++        return value;
++    }
++
++    static const Value& cell(const Value* value) noexcept {
++        return *value;
++    }
++
+     /// Establish DISTINCT equivalence by lexicographic value comparison with work accounting.
+-    bool operator()(const Row& left, const Row& right) const {
+-        for (std::size_t column = 0; column < left.values.size(); ++column) {
+-            const auto& lhs = left.values[column];
+-            const auto& rhs = right.values[column];
++    template <typename Left, typename Right>
++        requires(std::same_as<Left, std::size_t> || std::same_as<Left, Row> ||
++                 std::same_as<Left, BorrowedKey>) &&
++                (std::same_as<Right, std::size_t> || std::same_as<Right, Row> ||
++                 std::same_as<Right, BorrowedKey>)
++    bool operator()(const Left& left, const Right& right) const {
++        const auto lhs_entries = entries(left);
++        const auto rhs_entries = entries(right);
++        for (std::size_t column = 0; column < lhs_entries.size(); ++column) {
++            const auto& lhs = cell(lhs_entries[column]);
++            const auto& rhs = cell(rhs_entries[column]);
+             charge_key_comparison(work_budget, std::get_if<std::string>(&lhs),
+                                   std::get_if<std::string>(&rhs));
+             const auto order = compare(lhs, rhs);
+@@ -2545,21 +2575,6 @@ struct DistinctRowOrder {
+         }
+         return false;
+     }
+-
+-    /// Look up both result rows by ordinal before comparing their values.
+-    bool operator()(std::size_t left, std::size_t right) const {
+-        return (*this)(rows[left], rows[right]);
+-    }
+-
+-    /// Compare an owned result row with an uninserted lookup candidate.
+-    bool operator()(std::size_t left, const Row& right) const {
+-        return (*this)(rows[left], right);
+-    }
+-
+-    /// Compare a lookup candidate with an owned row without inserting it.
+-    bool operator()(const Row& left, std::size_t right) const {
+-        return (*this)(left, rows[right]);
+-    }
+ };
+ 
+ /// Traverse sort keys in order and apply each key's direction and NULL placement.
+@@ -3478,11 +3493,37 @@ QueryResult select(const sql::Select& statement, const Table& table, std::span<c
+     if (statement.distinct) {
+         distinct_rows.emplace(distinct_order);
+     }
++    constexpr std::size_t kMaxBorrowedDistinctColumns = 16;
++    const bool borrow_distinct = distinct_rows && projections.size() <= kMaxBorrowedDistinctColumns &&
++                                 (!input.delta || !input.delta->stores_bigints()) &&
++                                 std::ranges::none_of(projections, &SelectProjection::expression);
+     const auto check_result_shape = [&] {
+         if (result.rows.size() >= kMaxRows || result.rows.size() >= kMaxCells / projections.size()) {
+             fail("query result exceeds row or cell limit", ErrorCode::limit);
+         }
+     };
++    const auto probe_distinct = [&](const auto& candidate,
++                                    std::size_t bytes) -> std::optional<DistinctIndex::const_iterator> {
++        const auto hint = distinct_rows->lower_bound(candidate);
++        if (hint != distinct_rows->end() && !distinct_order(candidate, *hint)) {
++            return std::nullopt;
++        }
++        check_result_shape();
++        if (bytes > kMaxSnapshotBytes - result_bytes) {
++            fail("query result exceeds 64 MiB limit", ErrorCode::limit);
++        }
++        return hint;
++    };
++    const auto record_row = [&](Row&& row, std::size_t bytes, DistinctIndex::const_iterator hint) {
++        result_bytes += bytes;
++        result.rows.push_back(std::move(row));
++        if (distinct_rows) {
++            distinct_rows->emplace_hint(hint, result.rows.size() - 1);
++        }
++        if (streaming && remaining && (!distinct_rows || result.rows.size() > offset)) {
++            --*remaining;
++        }
++    };
+     auto append = [&](const Evaluation& evaluation) {
+         if (!distinct_rows && streaming && offset != 0) {
+             --offset;
+@@ -3493,6 +3534,35 @@ QueryResult select(const sql::Select& statement, const Table& table, std::span<c
+         }
+         const auto candidate_budget = distinct_rows ? kMaxSnapshotBytes : kMaxSnapshotBytes - result_bytes;
+         std::size_t row_bytes = 0;
++        const auto record_cell_bytes = [&](const Value& value) {
++            const auto bytes = result_cell_bytes(value);
++            if (bytes > candidate_budget - row_bytes) {
++                fail("query result exceeds 64 MiB limit", ErrorCode::limit);
++            }
++            row_bytes += bytes;
++        };
++        if (borrow_distinct) {
++            std::array<const Value*, kMaxBorrowedDistinctColumns> cells;
++            const auto key = std::span(cells).first(projections.size());
++            Value scratch;
++            for (std::size_t index = 0; index < projections.size(); ++index) {
++                consume_work(evaluation);
++                const auto& value =
++                    evaluation.rows->value(evaluation.row, projections[index].column, scratch);
++                record_cell_bytes(value);
++                key[index] = &value;
++            }
++            const auto hint = probe_distinct(DistinctRowOrder::BorrowedKey{key}, row_bytes);
++            if (hint) {
++                Row row;
++                row.values.reserve(projections.size());
++                for (const auto* value : key) {
++                    row.values.push_back(*value);
++                }
++                record_row(std::move(row), row_bytes, *hint);
++            }
++            return;
++        }
+         Row row;
+         row.values.reserve(projections.size());
+         for (const auto& projection : projections) {
+@@ -3504,32 +3574,18 @@ QueryResult select(const sql::Select& statement, const Table& table, std::span<c
+                 Value scratch;
+                 return evaluation.rows->value(evaluation.row, projection.column, scratch);
+             }();
+-            const auto bytes = result_cell_bytes(value);
+-            if (bytes > candidate_budget - row_bytes) {
+-                fail("query result exceeds 64 MiB limit", ErrorCode::limit);
+-            }
+-            row_bytes += bytes;
++            record_cell_bytes(value);
+             row.values.push_back(std::move(value));
+         }
+         DistinctIndex::const_iterator hint;
+         if (distinct_rows) {
+-            hint = distinct_rows->lower_bound(row);
+-            if (hint != distinct_rows->end() && !distinct_order(row, *hint)) {
++            const auto candidate = probe_distinct(row, row_bytes);
++            if (!candidate) {
+                 return;
+             }
+-            check_result_shape();
+-            if (row_bytes > kMaxSnapshotBytes - result_bytes) {
+-                fail("query result exceeds 64 MiB limit", ErrorCode::limit);
+-            }
+-        }
+-        result_bytes += row_bytes;
+-        result.rows.push_back(std::move(row));
+-        if (distinct_rows) {
+-            distinct_rows->emplace_hint(hint, result.rows.size() - 1);
+-        }
+-        if (streaming && remaining && (!distinct_rows || result.rows.size() > offset)) {
+-            --*remaining;
++            hint = *candidate;
+         }
++        record_row(std::move(row), row_bytes, hint);
+     };
+     const auto append_group = [&](const GroupRows& group, std::size_t row) {
+         const Evaluation evaluation{&table, &input, parameters, &group, &work_budget, row, bindings};
+@@ -4203,38 +4259,35 @@ Result<std::optional<MemoryPointDelete>> prepare_memory_delete(const Table& tabl
+ 
+ namespace {
+ 
+-/// Pack only consecutive integral arguments with checked row geometry.
+-std::optional<std::vector<std::int64_t>>
+-prepare_bigint_append(const sql::Insert& statement, std::span<const Value> parameters, std::size_t width) {
++/// Prove each input cell corresponds to one positional BIGINT argument.
++bool admit_bigint_append(const sql::Insert& statement, std::span<const Value> parameters,
++                         std::size_t width) noexcept {
+     // The checked geometry bounds the multiplication and each leaf charges one step.
+     static_assert(kMaxCells <= kStatementWorkBudget);
+     if (!statement.columns.empty() || statement.rows.empty() ||
+-        parameters.size() != statement.rows.size() * width ||
+-        !std::ranges::all_of(statement.rows, [width](const auto& row) { return row.size() == width; })) {
+-        return std::nullopt;
++        parameters.size() != statement.rows.size() * width) {
++        return false;
+     }
+-    std::vector<std::int64_t> cells;
+-    cells.reserve(parameters.size());
++    std::size_t index = 0;
+     for (const auto& row : statement.rows) {
++        if (row.size() != width) {
++            return false;
++        }
+         for (const auto& expression : row) {
+-            const auto index = cells.size();
+             if (!expression || expression->kind != sql::Expression::Kind::parameter ||
+-                expression->parameter_index != index) {
+-                return std::nullopt;
+-            }
+-            const auto* integer = std::get_if<std::int64_t>(&parameters[index]);
+-            if (!integer) {
+-                return std::nullopt;
++                expression->parameter_index != index ||
++                !std::holds_alternative<std::int64_t>(parameters[index])) {
++                return false;
+             }
+-            cells.push_back(*integer);
++            ++index;
+         }
+     }
+-    return cells;
++    return true;
+ }
+ 
+ } // namespace
+ 
+-/// Stage an append and keep positional BIGINT values in a flat batch when admissible.
++/// Stage an append and borrow positional BIGINT values when admissible.
+ [[nodiscard]] Result<std::optional<AppendBatch>> prepare_catalog_append(const Table& table,
+                                                                         const sql::Insert& statement,
+                                                                         std::span<const Value> parameters,
+@@ -4276,19 +4329,17 @@ prepare_bigint_append(const sql::Insert& statement, std::span<const Value> param
+                                   (keyed && std::ranges::all_of(table.columns, [](const Column& column) {
+                                        return column.type == SqlType::bigint;
+                                    }));
+-    if (native_arguments) {
+-        const auto width = table.columns.size();
+-        if (auto cells = prepare_bigint_append(statement, parameters, width)) {
+-            if (keyed) {
+-                for (auto index = key_index; index < cells->size(); index += width) {
+-                    if (!accept_key((*cells)[index])) {
+-                        // Complete validation decides whether an inversion is a duplicate.
+-                        return std::nullopt;
+-                    }
++    const auto width = table.columns.size();
++    if (native_arguments && admit_bigint_append(statement, parameters, width)) {
++        if (keyed) {
++            for (auto index = key_index; index < parameters.size(); index += width) {
++                if (!accept_key(std::get<std::int64_t>(parameters[index]))) {
++                    // Complete validation decides whether an inversion is a duplicate.
++                    return std::nullopt;
+                 }
+             }
+-            return AppendBatch{std::move(*cells)};
+         }
++        return AppendBatch{parameters};
+     }
+ 
+     try {
+diff --git a/tests/catalog_tests.cpp b/tests/catalog_tests.cpp
+index fb6012b..59d9e4c 100644
+--- a/tests/catalog_tests.cpp
++++ b/tests/catalog_tests.cpp
+@@ -182,6 +182,15 @@ void golden_catalog_bytes_and_segment_bounds() {
+ 
+     constexpr std::size_t delta_count_bytes = 8;
+     constexpr std::size_t delta_cell_bytes = 1 + 5 + 2 + 9 + 9;
++    constexpr std::size_t fixed_base_tail = 2 * kCatalogBigintCellBytes;
++    const auto bigint_offset = bytes.size() - delta_cell_bytes - delta_count_bytes - fixed_base_tail;
++    auto invalid_bigint = *encoded;
++    invalid_bigint[bigint_offset] = std::byte{2}; // Complete DOUBLE in a nonnullable BIGINT column.
++    const auto wrong_type = decode_catalog(invalid_bigint);
++    require(!wrong_type && wrong_type.error().code == ErrorCode::corruption &&
++                wrong_type.error().message == "persisted value type does not match schema",
++            "typed column decode preserves the ordinary type diagnostic");
++
+     const auto no_delta_count =
+         decode_catalog(bytes.first(bytes.size() - delta_count_bytes - delta_cell_bytes));
+     require(!no_delta_count && no_delta_count.error().code == ErrorCode::corruption &&
+@@ -1336,9 +1345,14 @@ void packed_keyed_appends() {
+     auto writer = take(database.begin_transaction());
+     require(take(writer.execute("DELETE FROM a WHERE id = ?", 10)).affected_rows == 1,
+             "private delete prepares a physical gap ahead of the tail");
++    std::array<Value, 2> arguments{std::int64_t{63}, std::int64_t{-63}};
++    require(take(writer.execute("INSERT INTO a VALUES (?, ?)", std::span<const Value>(arguments)))
++                    .affected_rows == 1,
++            "checked arguments fill the shared tail without allocating another block");
++    arguments[1] = std::string{"reused input"};
++    require(take(writer.execute("INSERT INTO a VALUES (?, ?)", 64, -64)).affected_rows == 1,
++            "the next borrowed batch starts a new block while the first row keeps its own values");
+     constexpr std::string_view append = "INSERT INTO a VALUES (?, ?), (?, ?)";
+-    require(take(writer.execute(append, 63, -63, 64, -64)).affected_rows == 2,
+-            "flat batch extends the physical tail across a shared block boundary");
+     const auto duplicate = writer.execute(append, 65, -65, 11, -11);
+     require(!duplicate && duplicate.error().code == ErrorCode::constraint,
+             "fallback reports a duplicate after a valid prefix without appending it");
+diff --git a/tests/engine_tests.cpp b/tests/engine_tests.cpp
+index ba55147..6341b33 100644
+--- a/tests/engine_tests.cpp
++++ b/tests/engine_tests.cpp
+@@ -1088,6 +1088,29 @@ void select_distinct_quantifier() {
+         take(database.query("SELECT DISTINCT ? FROM distinct_work FETCH FIRST ROW ONLY", wide)).rows.size() ==
+             1,
+         "a bounded DISTINCT prefix stops after its first representative");
++    const auto packed = take(database.query("SELECT DISTINCT id, id AS copied FROM distinct_work "
++                                            "ORDER BY id DESC FETCH FIRST ROW ONLY"));
++    require(packed.rows.size() == 1 &&
++                packed.rows.front().values == std::vector<Value>{std::int64_t{384}, std::int64_t{384}},
++            "packed fallback keeps separate values for repeated projected ordinals");
++
++    std::string text(4096, 'v');
++    text[512] = '\0';
++    take(database.execute("CREATE TABLE distinct_text (payload TEXT) STORAGE HYBRID"));
++    take(database.execute("INSERT INTO distinct_text VALUES (?), (?)", text, text));
++    success(database.consolidate());
++    take(database.execute("INSERT INTO distinct_text VALUES (?), (NULL)", text));
++    const auto borrowed = take(database.query("SELECT DISTINCT payload AS p, payload AS q FROM distinct_text "
++                                              "ORDER BY p NULLS LAST"));
++    const auto owning =
++        take(database.query("SELECT DISTINCT CASE WHEN TRUE THEN payload ELSE NULL END AS p, payload AS q "
++                            "FROM distinct_text ORDER BY p NULLS LAST"));
++    take(database.execute("DELETE FROM distinct_text"));
++    require(borrowed.columns == owning.columns && borrowed.rows.size() == 2 &&
++                std::ranges::equal(borrowed.rows, owning.rows, {}, &Row::values, &Row::values) &&
++                borrowed.rows.front().values == std::vector<Value>{text, text} &&
++                borrowed.rows.back().values == std::vector<Value>{std::monostate{}, std::monostate{}},
++            "borrowed DISTINCT retains independent binary TEXT and NULLs across base and delta");
+ }
+ 
+ /// Checks that invalid scope rejects before SELECT execution.

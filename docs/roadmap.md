@@ -1,0 +1,238 @@
+# Development roadmap
+
+All phases are incremental engineering milestones. A phase closes only with linked
+requirements, implementation, reproducible tests, retained evidence and residual-risk
+review. Existing files do not establish completion.
+
+The normative SQL target is [SQL:2023 with applicable published corrigenda](spec/sql-conformance.md).
+Use the pinned official BNF XML as the syntax authority and track Core features,
+optional parts, semantic rules and diagnostics separately. The existing EBNF
+subset is a prototype. Deterministic generation, replay and bounded model checks
+are acceptance work across the phases, not substitutes for conformance.
+
+| Phase | Deliverables | Acceptance evidence |
+| --- | --- | --- |
+| 01 Foundation | SQL values, bounded memory, LE codecs, CRC32C, VFS, pager and buffer pool | Codec golden vectors, bounds/corruption tests, platform I/O matrix |
+| 02 Storage | B+Tree, row records, primary indexes, allocation map | Split/merge/property tests, crash/reopen and corruption matrices |
+| 03 SQL frontend | Official-grammar import, compiler, lexer/parser/AST, binder and catalog | Source/corrigendum mapping, grammar diagnostics, generated-artifact equivalence and reproducibility, negative SQL corpus |
+| 04 Transactions | CRUD, WAL, recovery, checkpoint, ACID contract | Every commit boundary faulted, I/O failure outcomes, recovery invariants |
+| 05 MVCC | Snapshot versions, concurrent writers, conflict checks and GC | Snapshot/anomaly tests, retained-version lifetimes, concurrency schedules |
+| 06 Columns | Immutable segments, compression, statistics, vector scans | Scalar/vector equivalence, null/overflow tests and pruning correctness |
+| 07 HTAP | Unified delta/column visibility and background consolidation | No duplicate/lost rows, pinned old snapshots, crash during consolidation |
+| 08 Optimizer | Cost model, joins, aggregates, storage choice and parallelism | Result equivalence, plan regressions, bounded resource use |
+| 09 Optimization | Apple-native profiling, cache locality, measured kernels and broader SIMD dispatch | Native macOS measurements, reference/fallback equivalence, ISA matrices and fair external-engine comparisons |
+| 10 Distribution | Stable C++ API, CLI, compatibility and Apple packaging | Consumer builds, upgrade/reopen matrix and release gates |
+
+The executable baseline integrates parts of Foundation, SQL and Transactions.
+SQL uses the V3 pager. Open reconstructs resident SQL tables. General writes
+rebuild changed tables, while eligible single-row updates and deletes by a
+BIGINT primary key copy bounded V3 paths. General incremental writes,
+page-backed reads, record-level MVCC, durable column compression, a cost
+optimizer and AUTO policy remain open.
+
+## Completed implementation steps
+
+| Phase | Implemented scope | Next dependency |
+| --- | --- | --- |
+| 02 Storage | V3 qualified references, checked records and immutable catalog roots | Reclamation of retired content with live snapshot horizons |
+| 03 SQL frontend | Structural IR import with pinned SQL/Foundation provenance | Full grammar and semantic admission |
+| 04 Transactions | [V3 SQL publication](spec/models/v3-public-sql-publication.md) with one WAL, checked reopen, stable row identities and eligible incremental point writes | General incremental mutation and streamed read admission |
+| 06 Columns | Immutable BIGINT bounds and the checked [V3 block codec](spec/models/v3-bigint-column-page.md) | Durable segment directory and projected reads |
+| 09 Optimization | [Native scans and reductions](development/macos-optimization.md) with checked scalar equivalence | Matched end-to-end file workloads under V3 |
+
+No Python/Rust/C bindings are planned in this C++23-only baseline. A later request
+for additional language interfaces would need an explicit scope decision.
+
+## Apple-only product and optimization admission
+
+Build an Apple-only product, with native macOS as the admitted OS under
+[ADR 0029](adr/0029-apple-only-product.md). Non-Apple ports are outside scope.
+Current local execution evidence is macOS arm64; Intel macOS requires a separate
+native campaign. Keep one C++23 semantic contract and persistence protocol behind
+the [Darwin boundary](spec/models/platform-boundary.md). Other Apple OS families,
+simulators and Catalyst require SDK, storage and lifecycle admission before support
+is claimed. ARM64 is an instruction set, not an operating system.
+
+Native builds remain the current build contract. Cross-compilation and XCFramework
+production require reviewed host grammar/audit bootstrap and target execution.
+Explicit SDK/architecture settings and universal compilation do not close those
+execution or qualification obligations. See the separate
+[Swift integration proposal](#swift-and-apple-distribution).
+
+An optimized default must preserve reference results, NULL/overflow/error behavior
+and the `.gsdb`/WAL representation, then show a measured benefit on the declared
+macOS workload. Retain compiler/SDK/ISA, resource limits and raw samples. Do not
+silently use a local CPU model, `-march=native` or fast-math. Selected ARM64
+kernels for CRC32C, lexer scans and supported BIGINT operations have local
+measurements. General typed-vector operators and broader runtime CPU feature
+dispatch remain open. See the [native optimization guide](development/macos-optimization.md).
+
+## Capacity and performance baseline
+
+The owner-selected minimum is the reference engine's default capacity profile, with
+its configurable implementation ceilings tracked separately. The stretch direction
+is five times each feasible capacity and five times measured performance on each
+declared workload. Exact values, distinctions and unresolved representation limits
+are normative in the [capacity baseline](spec/capacity-performance-targets.md) and
+[ADR 0010](adr/0010-capacity-performance-target.md). These are acceptance
+targets, not implemented or verified product claims.
+
+The first focused capacity increment admits 10,000 columns, five times the
+reference profile's default 2,000, under [ADR 0011](adr/0011-wide-column-capacity.md).
+It does not remove the global cell, row, text or complete-catalog byte ceilings;
+the reference profile's configurable 32,767-column ceiling remains a separate
+target.
+
+### Final integration gates
+
+[ADR 0024](adr/0024-final-paged-htap.md) fixes the final architecture. Each gate
+refines that design and needs implementation, native verification and retained
+evidence before promotion. Live SQL uses the V3 persistence contract.
+
+The internal [v3 storage foundation](spec/models/v3-file-foundation.md) now
+admits append-only commits and can reopen or replay them without loading the
+transitive page graph. Durable allocation and retirement enter at the paged
+ownership gate.
+
+[ADR 0030](adr/0030-v3-typed-pages.md) adds checked
+catalog names, schemas, table descriptors, typed rows, overflow and ordered
+keys, bounded page pins and epochs, allocation leaves and private reclamation
+plans. The native V3 writer prepares new tables under the V3 WAL and
+preserves existing table identities. Schema and text overflow preserve the
+full admitted name and key extents.
+[ADR 0032](adr/0032-v3-durable-reserve-credits.md) admits noncontiguous
+reuse of durable reserved addresses through the existing WAL. The
+[catalog row revision planner](spec/models/paged-catalog-row-revision.md)
+composes a checked replacement row directory with a fresh descriptor and name
+path. It preserves the previous root and schema-backed names through
+publication and reopen. Content retirement under reader and recovery horizons remains open.
+
+V3 envelope, replay, reads and mutation plans use one reference geometry.
+V3 indexed reads follow the bound catalog, index and row directory through
+the cache. The row-replacement planner rejects an
+off-path link that aliases its copied path before submitting any images.
+
+The SQL runtime rejects earlier file envelopes. V3 schemas retain
+ordered compound-key metadata. Open rebuilds compound-key witnesses and
+consolidated column owners from the typed row pages. A physical compound
+index and durable column segments remain open.
+
+| Gate | Implementation order | Required witnesses |
+| --- | --- | --- |
+| V3 storage | Explicit superblock, page and WAL codecs, bounded replay, root-only open and checked page fault-in | Golden bytes and offset tests, exact old/target replay at each barrier, failed pre-arm preservation, bounded replay memory and lazy detection of damaged pages |
+| Paged ownership | Immutable root acquisition, allocator and retirement ledger, bounded clean-page cache and private write plans | Begin/publish/reuse schedules, old incarnations rejected after reuse, retired pages kept while pinned, pinned-cache and disk/quota rejection, bounded allocator closure |
+| ROW and cutover | Paged SQL catalog and indexed CRUD, variable-size and overflow records, multi-level point/range indexes and live V3 admission | Exact typed equality with reference workloads, ordered range oracle and split/merge, pinned and private visibility, earlier-envelope rejection with untouched files, and files larger than the declared RAM budget |
+| HTAP and execution | Pull-based typed batches, bounded spills and result ownership, durable column segments and atomic hybrid consolidation | SQL values, ordering and errors against the scalar oracle, above-budget spill and cancellation cases, exactly one visible copy through update/delete/consolidation, old snapshots and WAL cuts |
+| Native acceptance | Add reviewed conflict refinements, measured CPU and GPU operator choices, capacity and release qualification | Native target and filesystem matrix, backend value/error parity, paired end-to-end comparisons and retained resource bounds for every declared workload |
+
+## Apple-native HTAP design proposals
+
+**Status [P]**. Target an embedded C++23 engine for Apple applications that
+combine low-latency transactions, large local analytical queries and on-device
+search in one database. Prioritize native macOS on Apple silicon under
+[ADR 0029](adr/0029-apple-only-product.md). Preserve the shared catalog, commit
+authority and `.gsdb`/WAL protocol defined in the
+[paged HTAP integration contract](spec/final-htap-integration.md). Before
+implementation, document and review each proposal's detailed model under the
+[operational-model process](spec/operational-model-v1.md) and link its requirements
+to the planned acceptance evidence. Changes to persistence, snapshot, commit or
+recovery contracts require an ADR.
+
+### Apple Silicon query acceleration
+
+Build on [existing native kernels and opt-in Metal experiments](development/macos-optimization.md).
+Design cost-based placement over bounded typed batches. Evaluate ARM NEON for
+vector filters, Accelerate for eligible numeric operators and Metal for large
+column scans, aggregations and joins. Evaluate shared CPU/GPU buffers on unified
+memory, including the cases where layout conversion or staging still copies data.
+Require scalar CPU fallback and equivalence for SQL results, NULLs, ordering and
+errors. Measure first use and steady state end to end on declared hardware and
+datasets, including million-row queries, setup, packing, synchronization and peak
+memory, before selecting an accelerated default.
+
+### Swift and Apple distribution
+
+Design a first-party XCFramework and idiomatic Swift facade over the C++23 engine
+for self-contained application distribution using Apple system frameworks.
+Evaluate `async`/`await`, actor isolation and a SwiftData-style `@Table` macro.
+Specify transaction confinement, cancellation and Swift error mapping against
+the [native client contract](spec/client-semantics-v1.md). Evaluate copy-free
+`Data` and `Span` access where ownership, immutability and lifetime permit it.
+Validate with native macOS consumer builds and concurrent use. iOS slices
+require separate SDK, host-tool, storage and lifecycle admission under ADR 0029.
+
+### Historical SQL and retained snapshots
+
+Design durable version retention over paged MVCC so system-versioned tables can
+support `SELECT * FROM readings FOR SYSTEM_TIME AS OF <point in time>` under the
+[SQL:2023 baseline](spec/sql-conformance.md). Define how a query time maps to a
+committed view of data and schema, how retention and storage quotas interact with
+active snapshot pins, and what an expired query returns. Evaluate APFS `clonefile`
+as an optional copy-on-write optimization for physical snapshot copies and measure
+its storage and latency costs. Require isolation and recovery evidence across
+consolidation, reclamation and reopen. Historical reads can support audits,
+reproducible debugging and application-level undo/redo.
+
+### Integrated vector and full-text search
+
+Design a native `VECTOR` type with explicit dimensions and distance semantics, and
+integrated full-text search with defined tokenization and ranking. Start with an
+exact vector search reference and evaluate HNSW and IVF for approximate search,
+with candidate distance kernels in Accelerate (vDSP or BNNS) or Metal. Design
+index updates, visibility and recovery within the common commit protocol. Measure
+recall against exact search alongside latency and resource use, and verify
+snapshot-consistent results through updates, deletes and reopen. Target local
+semantic search and retrieval-augmented generation within the application bundle.
+
+### Rich SQL values and borrowed binary data
+
+Extend the [initial scalar subset](spec/client-semantics-v1.md#sql-subset) with
+complete semantics for `DOUBLE PRECISION` and UTF-8 text with versioned collations,
+and design `TIMESTAMP WITH TIME ZONE`, binary JSON (a proposed `JSONB` form) and
+large `BLOB` values. Specify numeric edge cases, time and offset semantics, SQL
+extension boundaries and checked inline and overflow encodings. Evaluate `mmap`
+and immutable, snapshot-owned BLOB and binary JSON views where byte lifetimes
+permit borrowing. Verify bounds, corruption handling, round trips, comparison
+and index consistency, and borrow lifetimes across reclamation.
+
+### Adaptive consolidation and query telemetry
+
+Preserve manual consolidation and design an opt-in adaptive background mode for
+hybrid tables. Evaluate delta size and age as triggers under explicit budgets,
+with backpressure and macOS utility QoS (`QOS_CLASS_UTILITY`). Govern cancellation
+and retries by the same snapshot-safe consolidation and WAL publication contract.
+Design `EXPLAIN ANALYZE` counters that distinguish rows and bytes read from the
+recent row delta and consolidated columns, alongside operator timing. Verify
+counter accuracy and overhead, visibility and recovery across consolidation,
+and foreground latency and jitter under contention for audio and graphics workloads.
+
+## Performance experiments
+
+Use the [paired comparison harness](development/reference-comparison.md) for an initial
+paired baseline. The minimum performance target is parity and the stretch target
+is a reference/GlifiStore time ratio of at least 5 on each declared comparable workload.
+The initial two-workload harness does not cover indexes, joins, multi-client access
+or all durability contracts. A result for one case cannot establish general parity.
+
+Report compiler, build flags, CPU, memory limits, filesystem, dataset, SQL, indexes,
+concurrency, isolation and synchronization policy. Keep memory and file modes and
+instrumented and optimized builds separate. Retain raw samples and uncertainty.
+Use a second external engine for analytical comparisons once the required SQL is available.
+Reject comparisons that trade durability, isolation or correctness for throughput.
+
+## Format experiments
+
+V3 uses 16 KiB pages. Compare 4, 8, 16 and 32 KiB in isolated experiments on
+point reads, ingestion, scans, dirty working sets and recovery. Any later wire
+geometry change needs a separate decision and migration evidence. The first
+product uses a separate WAL. AUTO physical changes remain deferred until manual
+layouts and snapshot-safe consolidation are stable.
+
+## First complete milestone
+
+The first complete functional milestone is the complete relational HTAP product on
+macOS, as described in the target architecture. This baseline does not mark it complete.
+Additional Apple OS/ISA admission and native campaigns follow the macOS acceptance
+priority. Non-Apple ports are outside scope. Algorithm
+choices must use explicit invariants, bounded resource/complexity analysis and
+measured tradeoffs; a claim to use all newest techniques is not an acceptance test.

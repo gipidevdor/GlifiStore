@@ -1,0 +1,19 @@
+Test project /private/tmp/glifistore-guidelines.EyLglT9P/candidate/build
+    Start 93: native_format
+1/4 Test #93: native_format ....................   Passed    3.00 sec
+    Start  2: metal_bigint_filter
+2/4 Test  #2: metal_bigint_filter ..............   Passed    0.62 sec
+    Start  3: metal_bigint_order
+3/4 Test  #3: metal_bigint_order ...............   Passed    1.36 sec
+    Start  4: metal_bigint_count
+4/4 Test  #4: metal_bigint_count ...............   Passed    1.85 sec
+
+100% tests passed out of 4
+
+Label Time Summary:
+experimental    =   3.83 sec*proc (3 tests)
+metal           =   3.83 sec*proc (3 tests)
+quick           =   3.00 sec*proc (1 test)
+tooling         =   3.00 sec*proc (1 test)
+
+Total Test time (real) =   6.83 sec

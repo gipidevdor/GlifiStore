@@ -1,0 +1,17 @@
+ProductName:		macOS
+ProductVersion:		27.2.1
+BuildVersion:		26B131
+Darwin arm64
+27.2
+Apple clang version 21.0.0 (clang-2100.4.1.1)
+Target: arm64-apple-darwin27.2.0
+Thread model: posix
+InstalledDir: /Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin
+cmake version 4.5.1
+
+CMake suite maintained and supported by Kitware (kitware.com/cmake).
+1.13.2
+Homebrew LLVM version 23.1.6
+  Optimized build.
+clang-format version 21.1.8
+302470ae7b8e69df77ff23c643cae66985e73580

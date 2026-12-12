@@ -1,0 +1,9 @@
+Compiler stack-usage witness for Release snapshot commit (bytes)
+1024
+Apple clang version 21.0.0 (clang-2100.4.1.1)
+Target: arm64-apple-darwin27.2.0
+Thread model: posix
+InstalledDir: /Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin
+/tmp/glifistore-rss-algorithms.sT13Bt/prior-src/src/storage/snapshot_file.cpp:892:_ZN10glifistore7storage12SnapshotFile4Impl12commit_pagesERKNS0_12_GLOBAL__N_16HeaderENSt3__14spanIKyLm18446744073709551615EEENS3_10PageImagesEPNS_11concurrency16ParallelExecutorE	132112	static
+src/storage/snapshot_file.cpp:919:_ZN10glifistore7storage12SnapshotFile4Impl12commit_pagesERKNS0_12_GLOBAL__N_16HeaderENSt3__14spanIKyLm18446744073709551615EEENS3_10PageImagesEPNS_11concurrency16ParallelExecutorE	17648	static
+src/platform/darwin_file.hpp:237:_ZN10glifistore8platform6detail10DarwinFile21write_admitted_slicesEyNSt3__14spanIKNS4_IKSt4byteLm18446744073709551615EEELm18446744073709551615EEEm	448	static

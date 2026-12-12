@@ -1,0 +1,10 @@
+benchmark --self-test: exit 0
+default CSV: 45 delivered samples, three per group, durations within group min/max, WAL resident zero
+smoke CSV: six delivered samples
+benchmark stderr: empty
+owned benchmark scratch parent: empty after both successful runs
+before/after implementation inventories: identical
+retained implementation hashes: all matched
+Assurance metadata valid; all release gates remain open
+Assurance metadata valid; all release gates remain open
+tracked diff whitespace: passed

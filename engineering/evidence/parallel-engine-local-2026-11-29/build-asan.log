@@ -1,0 +1,43 @@
+[0/2] Re-checking globbed directories...
+[1/42] Building CXX object CMakeFiles/glifistore_foundation.dir/src/memory/arena.cpp.o
+[2/42] Building CXX object CMakeFiles/glifistore_foundation.dir/src/types/scalars.cpp.o
+[3/42] Building CXX object CMakeFiles/glifistore_foundation.dir/src/concurrency/parallel_executor.cpp.o
+[4/42] Linking CXX static library libglifistore_foundation.a
+[5/42] Building CXX object CMakeFiles/glifistore_storage.dir/src/storage/snapshot_file.cpp.o
+[6/42] Building CXX object CMakeFiles/glifistore_storage.dir/src/storage/pager/page_file.cpp.o
+[7/42] Building CXX object CMakeFiles/glifistore_grammar_compiler.dir/tools/grammar_compiler/main.cpp.o
+[8/42] Linking CXX executable glifistore_grammar_compiler
+[9/42] Generating generated/glifistore/sql/generated_grammar.hpp
+[10/42] Building CXX object CMakeFiles/glifistore_storage.dir/src/storage/buffer/buffer_pool.cpp.o
+[11/42] Building CXX object CMakeFiles/glifistore_grammar.dir/src/lexer/lexer.cpp.o
+[12/42] Linking CXX static library libglifistore_storage.a
+[13/42] Building CXX object CMakeFiles/glifistore_cpp23_policy.dir/tools/cpp23_policy/main.cpp.o
+[14/42] Building CXX object CMakeFiles/glifistore_grammar.dir/src/parser/parser.cpp.o
+[15/42] Linking CXX static library libglifistore_grammar.a
+[16/42] Building CXX object CMakeFiles/glifistore_engine.dir/src/core/database.cpp.o
+[17/42] Linking CXX executable glifistore_cpp23_policy
+[18/42] Building CXX object CMakeFiles/glifistore_engine.dir/src/catalog/catalog_codec.cpp.o
+[19/42] Building CXX object CMakeFiles/glifistore_sql_tests.dir/tests/sql_tests.cpp.o
+[20/42] Building CXX object CMakeFiles/glifistore_engine.dir/src/execution/executor.cpp.o
+[21/42] Linking CXX static library libglifistore_engine.a
+[22/42] Building CXX object CMakeFiles/glifistore_engine_tests.dir/tests/engine_tests.cpp.o
+[23/42] Building CXX object CMakeFiles/glifistore_concurrency_tests.dir/tests/concurrency_tests.cpp.o
+[24/42] Building CXX object CMakeFiles/glifistore_publication_tests.dir/tests/publication_tests.cpp.o
+[25/42] Building CXX object CMakeFiles/glifistore_catalog_tests.dir/tests/catalog_tests.cpp.o
+[26/42] Linking CXX executable glifistore
+[27/42] Linking CXX executable glifistore_foundation_tests
+[28/42] Linking CXX executable glifistore_scalar_tests
+[29/42] Linking CXX executable glifistore_sql_tests
+[30/42] Linking CXX executable glifistore_storage_tests
+[31/42] Linking CXX executable glifistore_page_tests
+[32/42] Linking CXX executable glifistore_engine_tests
+[33/42] Linking CXX executable glifistore_catalog_tests
+[34/42] Linking CXX executable glifistore_concurrency_tests
+[35/42] Linking CXX executable glifistore_publication_tests
+[36/42] Linking CXX executable glifistore_property_tests
+[37/42] Linking CXX executable glifistore_vfs_tests
+[38/42] Linking CXX executable glifistore_fault_tests
+[39/42] Building CXX object CMakeFiles/glifistore_parallel_tests.dir/tests/parallel_tests.cpp.o
+[40/42] Linking CXX executable glifistore_parallel_tests
+[41/42] Generating verification/cpp23-policy.stamp
+C++23 scoped policy passed: 42 owned source files

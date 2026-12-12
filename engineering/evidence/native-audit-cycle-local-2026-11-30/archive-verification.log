@@ -1,0 +1,8 @@
+Verified and archived original benchmark artifacts:
+84072 bytes 691f7d0d0920da3978bd6092d1ff98e2e7c1a614a3d562c6d20a5b43522af00c engineering/evidence/native-review-iteration-local-2026-11-30/column-short-paired.csv
+63468 bytes 4637386c713bf5bcee9de715b7396113f4b27bd1d5cf323df21de17ec47df87e engineering/evidence/native-review-iteration-local-2026-11-30/metal-single-pair.csv
+2439 bytes 415ce7685326f3c1f37404c33159991caed4e4ad29edcbf3a87edd51b5268adf engineering/evidence/native-review-iteration-local-2026-11-30/metal-summary.txt
+6505 bytes 05dd075d41cb08683819dd1f742018a2fd07149c38247aa74d248c15dfd5bab1 engineering/evidence/native-review-iteration-local-2026-11-30/sql-delete-paired.csv
+322 bytes eeee42dabc9802098d4af1bcbd236069db9223ab2f5876be0ee8a1c6e852f37f engineering/evidence/native-review-iteration-local-2026-11-30/sql-delete-summary.log
+1882 bytes 61c5a47f3ed12706dd1e3ece9cef979fd2e5f21d73ec71fedaab76438ab99402 engineering/evidence/native-review-iteration-local-2026-11-30/core-read-paired.csv
+1400 bytes 4c5ed4078bfa8dafb6604bf59914accb070707a07c6af671f23261c98d933365 engineering/evidence/native-review-iteration-local-2026-11-30/storage-v3-commit.csv

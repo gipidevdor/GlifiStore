@@ -1,0 +1,14 @@
+Assurance metadata valid; all release gates remain open
+Frozen source hashes matched and tracked source remained clean.
+Frozen-source patch reproduced tree 16642d099f462d4bfc014e2c9213b0a73c17e512.
+src/storage/snapshot_file.cpp: OK
+include/glifistore/storage/snapshot_file.hpp: OK
+src/platform/posix_file.hpp: OK
+src/platform/target.hpp: OK
+tests/storage_tests.cpp: OK
+tests/fault_tests.cpp: OK
+tests/vfs_tests.cpp: OK
+tests/macos_sync_tests.cpp: OK
+fuzzing/snapshot_file.cpp: OK
+45 delivered benchmark samples: zero main growth and zero resident WAL.
+Current tracked diff whitespace passed.

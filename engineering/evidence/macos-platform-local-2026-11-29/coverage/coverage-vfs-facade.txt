@@ -1,0 +1,146 @@
+    1|       |#pragma once
+    2|       |
+    3|       |#include "glifistore/error.hpp"
+    4|       |#include "platform/native_file.hpp"
+    5|       |#ifdef GLIFISTORE_VFS_FAULT_TESTING
+    6|       |#include "vfs/fault_hook.hpp"
+    7|       |#endif
+    8|       |
+    9|       |#include <cstddef>
+   10|       |#include <cstdint>
+   11|       |#include <filesystem>
+   12|       |#include <span>
+   13|       |
+   14|       |namespace glifistore::vfs::detail {
+   15|       |
+   16|       |class NativeFile {
+   17|       |  public:
+   18|      5|    NativeFile() = default;
+   19|       |
+   20|      5|    ~NativeFile() = default;
+   21|       |
+   22|       |    NativeFile(const NativeFile&) = delete;
+   23|       |    NativeFile& operator=(const NativeFile&) = delete;
+   24|       |    NativeFile(NativeFile&&) = delete;
+   25|       |    NativeFile& operator=(NativeFile&&) = delete;
+   26|       |
+   27|      5|    [[nodiscard]] Result<bool> open(const std::filesystem::path& path) {
+   28|       |#ifdef GLIFISTORE_VFS_FAULT_TESTING
+   29|       |        observed_path_ = path;
+   30|       |#endif
+   31|      5|        return backend_.open(path);
+   32|      5|    }
+   33|       |
+   34|      4|    [[nodiscard]] Result<void> lock() {
+   35|      4|        return backend_.lock();
+   36|      4|    }
+   37|       |
+   38|      6|    [[nodiscard]] Result<std::uint64_t> size() const {
+   39|      6|        return backend_.size();
+   40|      6|    }
+   41|       |
+   42|      5|    [[nodiscard]] Result<void> read(std::uint64_t offset, std::span<std::byte> bytes) const {
+   43|      5|        return backend_.read(offset, bytes);
+   44|      5|    }
+   45|       |
+   46|      3|    [[nodiscard]] Result<void> write(std::uint64_t offset, std::span<const std::byte> bytes) {
+   47|       |#ifdef GLIFISTORE_VFS_FAULT_TESTING
+   48|       |        const auto requested = bytes.size();
+   49|       |        const auto decision = testing::observe(
+   50|       |            {testing::Operation::write, testing::Boundary::before, observed_path_, offset, requested, 0});
+   51|       |        if (decision.effect == testing::Effect::write_prefix) {
+   52|       |            assert(decision.prefix_bytes < bytes.size());
+   53|       |            bytes = bytes.first(decision.prefix_bytes);
+   54|       |        } else if (decision.effect != testing::Effect::proceed) {
+   55|       |            return std::unexpected(testing::injected_error(decision.effect));
+   56|       |        }
+   57|       |#endif
+   58|      3|        if (auto written = backend_.write(offset, bytes); !written) {
+  ------------------
+  |  Branch (58:59): [True: 0, False: 3]
+  ------------------
+   59|      0|            return written;
+   60|      0|        }
+   61|       |#ifdef GLIFISTORE_VFS_FAULT_TESTING
+   62|       |        if (decision.effect == testing::Effect::write_prefix) {
+   63|       |            // This notification describes the selected fault's completed prefix;
+   64|       |            // the operation is already committed to returning failure.
+   65|       |            static_cast<void>(testing::observe({testing::Operation::write, testing::Boundary::partial,
+   66|       |                                                observed_path_, offset, requested, bytes.size()}));
+   67|       |            return std::unexpected(testing::injected_error(testing::Effect::fail_io));
+   68|       |        }
+   69|       |        const auto after = testing::observe({testing::Operation::write, testing::Boundary::after,
+   70|       |                                             observed_path_, offset, requested, bytes.size()});
+   71|       |        if (after.effect != testing::Effect::proceed) {
+   72|       |            assert(after.effect != testing::Effect::write_prefix);
+   73|       |            return std::unexpected(testing::injected_error(after.effect));
+   74|       |        }
+   75|       |#endif
+   76|      3|        return {};
+   77|      3|    }
+   78|       |
+   79|      3|    [[nodiscard]] Result<void> resize(std::uint64_t bytes) {
+   80|       |#ifdef GLIFISTORE_VFS_FAULT_TESTING
+   81|       |        const auto before = testing::observe(
+   82|       |            {testing::Operation::resize, testing::Boundary::before, observed_path_, 0, bytes, 0});
+   83|       |        if (before.effect != testing::Effect::proceed) {
+   84|       |            assert(before.effect != testing::Effect::write_prefix);
+   85|       |            return std::unexpected(testing::injected_error(before.effect));
+   86|       |        }
+   87|       |#endif
+   88|      3|        if (auto resized = backend_.resize(bytes); !resized) {
+  ------------------
+  |  Branch (88:52): [True: 0, False: 3]
+  ------------------
+   89|      0|            return resized;
+   90|      0|        }
+   91|       |#ifdef GLIFISTORE_VFS_FAULT_TESTING
+   92|       |        const auto after = testing::observe(
+   93|       |            {testing::Operation::resize, testing::Boundary::after, observed_path_, 0, bytes, bytes});
+   94|       |        if (after.effect != testing::Effect::proceed) {
+   95|       |            assert(after.effect != testing::Effect::write_prefix);
+   96|       |            return std::unexpected(testing::injected_error(after.effect));
+   97|       |        }
+   98|       |#endif
+   99|      3|        return {};
+  100|      3|    }
+  101|       |
+  102|      1|    [[nodiscard]] Result<void> sync() {
+  103|       |#ifdef GLIFISTORE_VFS_FAULT_TESTING
+  104|       |        const auto before =
+  105|       |            testing::observe({testing::Operation::sync, testing::Boundary::before, observed_path_, 0, 0, 0});
+  106|       |        if (before.effect != testing::Effect::proceed) {
+  107|       |            assert(before.effect != testing::Effect::write_prefix);
+  108|       |            return std::unexpected(testing::injected_error(before.effect));
+  109|       |        }
+  110|       |#endif
+  111|      1|        if (auto synced = backend_.sync(); !synced) {
+  ------------------
+  |  Branch (111:44): [True: 0, False: 1]
+  ------------------
+  112|      0|            return synced;
+  113|      0|        }
+  114|       |#ifdef GLIFISTORE_VFS_FAULT_TESTING
+  115|       |        const auto after =
+  116|       |            testing::observe({testing::Operation::sync, testing::Boundary::after, observed_path_, 0, 0, 0});
+  117|       |        if (after.effect != testing::Effect::proceed) {
+  118|       |            assert(after.effect != testing::Effect::write_prefix);
+  119|       |            return std::unexpected(testing::injected_error(after.effect));
+  120|       |        }
+  121|       |#endif
+  122|      1|        return {};
+  123|      1|    }
+  124|       |
+  125|       |  private:
+  126|       |#ifdef GLIFISTORE_VFS_FAULT_TESTING
+  127|       |    std::filesystem::path observed_path_;
+  128|       |#endif
+  129|       |    platform::NativeFileBackend backend_;
+  130|       |};
+  131|       |
+  132|      2|[[nodiscard]] inline Result<void> sync_parent(const std::filesystem::path& path) {
+  133|      2|    return platform::backend_sync_parent(path);
+  134|      2|}
+  135|       |
+  136|       |} // namespace glifistore::vfs::detail
+

@@ -1,0 +1,2 @@
+129:/Users/gpicchiarelli/Documents/GlifiStore/tests/v3_public_database_tests.cpp:265:20: error: Value stored to 'edit' during its initialization is never read [clang-analyzer-deadcode.DeadStores,-warnings-as-errors]
+132:/Users/gpicchiarelli/Documents/GlifiStore/tests/v3_public_database_tests.cpp:265:20: note: Value stored to 'edit' during its initialization is never read

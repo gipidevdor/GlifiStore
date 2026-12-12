@@ -1,0 +1,62 @@
+In file included from /private/tmp/glifistore-bigint-delta.xTvjae/work/src/execution/executor.cpp:21:
+In file included from /Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk/usr/include/c++/v1/numeric:167:
+/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk/usr/include/c++/v1/__numeric/iota.h:24:3: remark: vectorized loop (vectorization width: 2, interleaved count: 4) [-Rpass=loop-vectorize]
+   24 |   for (; __first != __last; ++__first, (void)++__value)
+      |   ^
+In file included from /private/tmp/glifistore-bigint-delta.xTvjae/work/src/execution/executor.cpp:21:
+In file included from /Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk/usr/include/c++/v1/numeric:164:
+/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk/usr/include/c++/v1/__numeric/accumulate.h:28:3: remark: vectorized loop (vectorization width: 2, interleaved count: 4) [-Rpass=loop-vectorize]
+   28 |   for (; __first != __last; ++__first)
+      |   ^
+/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk/usr/include/c++/v1/__numeric/accumulate.h:28:3: remark: vectorized loop (vectorization width: 2, interleaved count: 4) [-Rpass=loop-vectorize]
+/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk/usr/include/c++/v1/__numeric/accumulate.h:28:3: remark: vectorized loop (vectorization width: 2, interleaved count: 4) [-Rpass=loop-vectorize]
+/private/tmp/glifistore-bigint-delta.xTvjae/work/src/execution/executor.cpp:450:9: remark: vectorized loop (vectorization width: 4, interleaved count: 4) [-Rpass=loop-vectorize]
+  450 |         for (const auto& cell : cells) {
+      |         ^
+/private/tmp/glifistore-bigint-delta.xTvjae/work/src/execution/executor.cpp:462:9: remark: interleaved loop (interleaved count: 4) [-Rpass=loop-vectorize]
+  462 |         for (const auto& row : input.materialized.subspan(begin, end - begin)) {
+      |         ^
+/private/tmp/glifistore-bigint-delta.xTvjae/work/src/execution/executor.cpp:450:9: remark: vectorized loop (vectorization width: 4, interleaved count: 4) [-Rpass=loop-vectorize]
+  450 |         for (const auto& cell : cells) {
+      |         ^
+/private/tmp/glifistore-bigint-delta.xTvjae/work/src/execution/executor.cpp:462:9: remark: interleaved loop (interleaved count: 4) [-Rpass=loop-vectorize]
+  462 |         for (const auto& row : input.materialized.subspan(begin, end - begin)) {
+      |         ^
+In file included from /private/tmp/glifistore-bigint-delta.xTvjae/work/src/execution/executor.cpp:21:
+In file included from /Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk/usr/include/c++/v1/numeric:164:
+/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk/usr/include/c++/v1/__numeric/accumulate.h:28:3: remark: vectorized loop (vectorization width: 2, interleaved count: 4) [-Rpass=loop-vectorize]
+   28 |   for (; __first != __last; ++__first)
+      |   ^
+/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk/usr/include/c++/v1/__numeric/accumulate.h:28:3: remark: vectorized loop (vectorization width: 2, interleaved count: 4) [-Rpass=loop-vectorize]
+/private/tmp/glifistore-bigint-delta.xTvjae/work/src/execution/executor.cpp:570:13: remark: vectorized loop (vectorization width: 2, interleaved count: 4) [-Rpass=loop-vectorize]
+  570 |             for (std::size_t index = 0; index < count; ++index) {
+      |             ^
+/private/tmp/glifistore-bigint-delta.xTvjae/work/src/execution/executor.cpp:570:13: remark: vectorized loop (vectorization width: 2, interleaved count: 4) [-Rpass=loop-vectorize]
+/private/tmp/glifistore-bigint-delta.xTvjae/work/src/execution/executor.cpp:450:9: remark: vectorized loop (vectorization width: 4, interleaved count: 4) [-Rpass=loop-vectorize]
+  450 |         for (const auto& cell : cells) {
+      |         ^
+/private/tmp/glifistore-bigint-delta.xTvjae/work/src/execution/executor.cpp:462:9: remark: interleaved loop (interleaved count: 4) [-Rpass=loop-vectorize]
+  462 |         for (const auto& row : input.materialized.subspan(begin, end - begin)) {
+      |         ^
+In file included from /private/tmp/glifistore-bigint-delta.xTvjae/work/src/execution/executor.cpp:1:
+In file included from /private/tmp/glifistore-bigint-delta.xTvjae/work/src/catalog/paged_rows.hpp:3:
+In file included from /private/tmp/glifistore-bigint-delta.xTvjae/work/include/glifistore/storage/page_file.hpp:10:
+In file included from /Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk/usr/include/c++/v1/vector:314:
+/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk/usr/include/c++/v1/__vector/vector.h:934:3: remark: interleaved loop (interleaved count: 4) [-Rpass=loop-vectorize]
+  934 |   for (pointer __pos = __tx.__pos_; __pos != __new_end; __tx.__pos_ = ++__pos) {
+      |   ^
+In file included from /private/tmp/glifistore-bigint-delta.xTvjae/work/src/execution/executor.cpp:1:
+In file included from /private/tmp/glifistore-bigint-delta.xTvjae/work/src/catalog/paged_rows.hpp:3:
+In file included from /private/tmp/glifistore-bigint-delta.xTvjae/work/include/glifistore/storage/page_file.hpp:10:
+In file included from /Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk/usr/include/c++/v1/vector:314:
+In file included from /Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk/usr/include/c++/v1/__vector/vector.h:49:
+/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk/usr/include/c++/v1/__split_buffer:242:3: remark: interleaved loop (interleaved count: 4) [-Rpass=loop-vectorize]
+  242 |   for (; __tx.__pos_ != __tx.__end_; ++__tx.__pos_) {
+      |   ^
+In file included from /private/tmp/glifistore-bigint-delta.xTvjae/work/src/execution/executor.cpp:1:
+In file included from /private/tmp/glifistore-bigint-delta.xTvjae/work/src/catalog/paged_rows.hpp:3:
+In file included from /private/tmp/glifistore-bigint-delta.xTvjae/work/include/glifistore/storage/page_file.hpp:10:
+In file included from /Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk/usr/include/c++/v1/vector:314:
+/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk/usr/include/c++/v1/__vector/vector.h:934:3: remark: interleaved loop (interleaved count: 4) [-Rpass=loop-vectorize]
+  934 |   for (pointer __pos = __tx.__pos_; __pos != __new_end; __tx.__pos_ = ++__pos) {
+      |   ^

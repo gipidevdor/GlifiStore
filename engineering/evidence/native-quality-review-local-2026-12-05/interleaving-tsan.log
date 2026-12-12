@@ -1,0 +1,14 @@
+54/69 Testing: consolidation_interleaving
+54/69 Test: consolidation_interleaving
+Command: "/tmp/glifistore-comparison.bU5pGACN/source/build/glifistore_concurrent_writer_fault_tests" "--consolidation-interleaving"
+Directory: /tmp/glifistore-comparison.bU5pGACN/source/build
+"consolidation_interleaving" start time: Dec 05 08:53 CET
+Output:
+----------------------------------------------------------
+per-table consolidation interleaving passed
+catalog-wide consolidation interleaving passed
+<end of output>
+Test time =   0.87 sec
+----------------------------------------------------------
+Test Passed.
+"consolidation_interleaving" end time: Dec 05 08:53 CET

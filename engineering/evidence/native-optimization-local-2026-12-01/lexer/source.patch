@@ -1,0 +1,116 @@
+diff --git a/docs/spec/models/parser-token-text.md b/docs/spec/models/parser-token-text.md
+index b29ba44..5f3a456 100644
+--- a/docs/spec/models/parser-token-text.md
++++ b/docs/spec/models/parser-token-text.md
+@@ -86,3 +86,37 @@ transition changes borrow lifetimes or adds hidden parser modes. Allocation
+ failure follows the existing frontend allocation boundary. Verify both
+ lexer modes and compare complete short and long statement costs through the
+ same native parser and SQL entry points.
++
++## Guarded lexer punctuation dispatch [I]
++
++After whitespace handling, the lexer examines the current byte and remaining
++extent before choosing how to handle punctuation. A dash followed by a dash
++enters the existing line comment scanner. A slash followed by a star enters
++the existing block comment scanner. The next-byte read is guarded by the
++remaining extent and occurs only for a possible comment opener. The comment
++scanners retain cursor progress, diagnostic offsets and handling at the end of
++input.
++
++After comment, word, quote and number handling, a possible comparison
++operator admits a two-byte symbol only if both bytes form an existing pair
++and the second byte is in range. Otherwise the existing one-byte punctuation
++alphabet either emits one symbol or rejects the current byte with the existing
++syntax result. The opening dot of a leading-fraction number remains a number
++transition. A standalone exclamation mark remains invalid.
++
++The dispatch borrows the same input bytes, retains the checked bounds and
++allocates no additional storage. Verify exact token kind, text and offset for
++each accepted input. Compare code, text and offset for each error against the
++previous lexer, including byte and token limits and inputs ending at every
++punctuation boundary. Use native matched full parses and tokenization before
++changing the default.
++
++The matched tokenizer witness compares both modes with the pinned previous
++lexer. It covers every pair of input bytes both alone and after the same
++nontrivia prefix, deterministic punctuation-heavy cases, and the token and
++input byte limits. Each checked stream retains its token capacity and exact
++borrowed slice. Native Release and AddressSanitizer/UndefinedBehaviorSanitizer
++runs passed. The native SQL lexer, Pratt AST and generated grammar suite
++passed with the same candidate. The process-paired frontend probe times
++complete tokenization and parsing on short point updates, comparison
++predicates, trivia and bounded INSERT batches.
+diff --git a/src/lexer/lexer.cpp b/src/lexer/lexer.cpp
+index 852dadf..ee859f9 100644
+--- a/src/lexer/lexer.cpp
++++ b/src/lexer/lexer.cpp
+@@ -19,6 +19,36 @@ bool digit(char value) {
+     return value >= '0' && value <= '9';
+ }
+ 
++std::size_t symbol_bytes(std::string_view input, std::size_t cursor) noexcept {
++    const char first = input[cursor];
++    switch (first) {
++    case '<':
++    case '>':
++    case '!':
++        if (input.size() - cursor > 1) {
++            const char second = input[cursor + 1];
++            if (second == '=' || (first == '<' && second == '>')) {
++                return 2;
++            }
++        }
++        return first == '!' ? 0 : 1;
++    case '(':
++    case ')':
++    case ',':
++    case ';':
++    case '?':
++    case '+':
++    case '-':
++    case '*':
++    case '/':
++    case '=':
++    case '.':
++        return 1;
++    default:
++        return 0;
++    }
++}
++
+ template <bool kAccelerateQuotes>
+ [[nodiscard]] Result<std::vector<Token>> tokenize_impl(std::string_view input) {
+     if (input.size() > kMaxSqlBytes) {
+@@ -38,12 +68,12 @@ template <bool kAccelerateQuotes>
+             }
+             continue;
+         }
+-        if (input.substr(cursor, 2) == "--") {
++        if (value == '-' && input.size() - cursor > 1 && input[cursor + 1] == '-') {
+             const auto newline = input.find('\n', cursor + 2);
+             cursor = newline == std::string_view::npos ? input.size() : newline + 1;
+             continue;
+         }
+-        if (input.substr(cursor, 2) == "/*") {
++        if (value == '/' && input.size() - cursor > 1 && input[cursor + 1] == '*') {
+             const auto end = input.find("*/", cursor + 2);
+             if (end == std::string_view::npos) {
+                 return std::unexpected(Error{ErrorCode::syntax, "unterminated SQL comment", cursor});
+@@ -125,14 +155,11 @@ template <bool kAccelerateQuotes>
+             }
+             tokens.push_back({TokenKind::number, input.substr(start, cursor - start), start});
+         } else {
+-            const auto pair = input.substr(cursor, 2);
+-            if (pair == "<=" || pair == ">=" || pair == "<>" || pair == "!=") {
+-                cursor += 2;
+-            } else if (std::string_view("(),;?+-*/=<>.").find(value) != std::string_view::npos) {
+-                ++cursor;
+-            } else {
++            const auto bytes = symbol_bytes(input, cursor);
++            if (bytes == 0) {
+                 return std::unexpected(Error{ErrorCode::syntax, "invalid SQL character", cursor});
+             }
++            cursor += bytes;
+             tokens.push_back({TokenKind::symbol, input.substr(start, cursor - start), start});
+         }
+     }

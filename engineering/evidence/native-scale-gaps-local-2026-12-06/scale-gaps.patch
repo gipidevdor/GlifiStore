@@ -1,0 +1,1111 @@
+diff --git a/docs/adr/0045-bounded-checkpoint-write-batches.md b/docs/adr/0045-bounded-checkpoint-write-batches.md
+new file mode 100644
+index 0000000..d00a170
+--- /dev/null
++++ b/docs/adr/0045-bounded-checkpoint-write-batches.md
+@@ -0,0 +1,18 @@
++# ADR 0045 — Batch large checkpoint writes
++
++Accepted on 2026-12-06 for GFS-STORAGE-001 and GFS-PAGE-WAL-001.
++
++A dense snapshot commit currently issues one native write for each WAL
++frame and each changed main page. Retain the checked page list and encode
++up to eight consecutive WAL frames into one bounded write. For the main
++file, borrow up to sixteen full adjacent pages from the complete payload
++and write that run directly. Enable these routes for at least 32 changed
++pages. Small writes, individual staged pages and final-page padding retain
++their ordinary processing.
++
++WAL bytes, frame checksums, file offsets, root order and all synchronization
++boundaries retain their existing contract. A failed batched write can leave
++any byte prefix of that request. Before the footer this leaves the base root
++authoritative. With a synchronized complete WAL, recovery can repeat main
++application over such a prefix. Capture the effects and boundaries in the
++[operational model](../spec/models/incremental-page-wal.md#batched-native-transfers).
+diff --git a/docs/spec/models/catalog-codec-bounds.md b/docs/spec/models/catalog-codec-bounds.md
+index e9e1a35..3823ca7 100644
+--- a/docs/spec/models/catalog-codec-bounds.md
++++ b/docs/spec/models/catalog-codec-bounds.md
+@@ -139,6 +139,37 @@ invalid dense shapes on encoding and checks the first of competing malformed
+ tags and duplicate keys on decoding. Native Release reopen and peak RSS
+ observations use the previous ordinary representation as the reference.
+ 
++### Bounded dense base-column tiles
++
++After the existing base extent and schema checks, a dense BIGINT column
++of at least 64 rows can use the native tagged-prefix reader. The private
++column owner reserves the checked row extent before the first tile. Each
++tile borrows at most 512 live scratch words. Only the valid decoded
++prefix is copied into its final stable slots. No scratch word or
++unadmitted suffix becomes part of a published base.
++
++| State and event | Guard, transition and outcome |
++| --- | --- |
++| Reserved, prepare tile | Bound the destination by remaining rows and scratch extent. The reader bounds the source before forming the corresponding byte span. |
++| Prefix decoded | Install the valid words in column order. Admit all primary keys through their existing stable-slot replay and membership check. Fold signed extrema and the unsigned modular sum from the decoded words. |
++| Prefix incomplete | Continue in the ordinary cell decoder at the first unread word. An earlier duplicate key still wins over a later invalid tag, schema mismatch or truncation. |
++| Column complete | Retain the same words, statistics and optional ordered key witness. |
++| Any active state, failure | Discard the private column candidate and preserve the existing checked failure. |
++
++The scratch copy keeps the final vector's reserved but unused suffix
++untouched on early rejection. The summary visits only the just decoded
++tile, with no second read of encoded bytes. For a column of `R` rows the
++decode and summary take `O(R)` time and the already admitted owner takes
++`O(R)` retained words. Scratch is bounded independently of `R`, and earlier
++physical key references remain stable. An incomplete tile uses the
++ordinary traversal within the same bound. The existing ordered-key and
++disordered-membership cases keep their established work and storage bounds.
++Short dense columns and nullable or boxed columns retain their existing
++reader paths. Verify sizes below and above the threshold, partial tile
++tails, exact bytes and statistics, and competing same-column key and tag
++errors across tile boundaries. Qualify against native Release decode and
++fresh-process reopen with matched unconsolidated and short controls.
++
+ ## Native BIGINT block reopen
+ 
+ An admitted native delta of at least 64 rows can fill one private
+diff --git a/docs/spec/models/incremental-page-wal.md b/docs/spec/models/incremental-page-wal.md
+index 718d11d..dd53207 100644
+--- a/docs/spec/models/incremental-page-wal.md
++++ b/docs/spec/models/incremental-page-wal.md
+@@ -67,13 +67,12 @@ publication before calling storage.
+ For a page present in both generations, compare the shared logical prefix and
+ require any excess logical bytes of either generation to be zero. This is
+ equivalent to comparing the full zero-padded images. A page newly logical in
+-the target is always framed. Main publication borrows a full logical image
+-directly and builds one zero-padded buffer for a partial image. Each native
+-page write receives exactly `B` bytes at its existing offset. Every borrowed
++the target is always framed. Main publication borrows full logical images
++directly and builds one zero-padded buffer for a partial image. Every borrowed
+ page view expires before the next transition that can move its vector.
+ 
+-Refinement requires equality of page IDs, frame bytes, checksums and the native
+-write/sync trace for equal inputs across both entry points and across the page
++Refinement requires equality of page IDs, frame bytes, checksums and ordered
++write extents for equal inputs across both entry points and across the page
+ comparison implementations. Errors keep their pre-arm/post-arm boundary. The
+ owned cache handoff cannot allocate and occurs only after retirement. Verify
+ partial-page growth/shrink with zero and nonzero excess, newly logical zero
+@@ -83,7 +82,40 @@ view synchronously, while the fault observer records operation metadata.
+ 
+ Eligible full engine commits use [bounded parallel frame preparation](parallel-wal-frame-preparation.md).
+ The preparation model preserves the same page IDs, frame bytes and checked
+-native call sequence described here.
++native call sequence for equal inputs and transfer admission.
++
++#### Batched native transfers
++
++For at least 32 changed pages, the WAL writer groups at most eight complete
++frames per exact positional request. The header and footer keep separate
++requests. All slots used by a batch contain the canonical frame image before
++the write begins. Unused slots are neither read nor transferred. With fewer
++changed pages, each frame retains its individual request. The batch partition
++depends only on the checked page list, including when a worker batch falls back.
++
++Main application using a complete payload and at least 32 changed pages may
++combine runs of at most sixteen adjacent full pages into one exact positional
++request. End the run at a gap, a partial logical image or the run limit. It
++borrows a single range of the already admitted immutable payload. Staged images
++use separate requests. A final partial image still has its canonical padded
++write. Reapply these same rules when publishing a validated recovery image.
++
++An unsuccessful multi-image write exposes the same ordered byte prefixes as
++consecutive single-image writes. A WAL prefix has no footer and recovery uses
++the base. A main prefix has a durable complete redo source and may be rewritten
++from it. Keep the poison and first checked native error. Each hardware sync
++and the first matching root remain in their previous order.
++
++For `D` ordered changed pages, run discovery and grouping take `O(D)` time
++and constant metadata. Frame encoding takes `O(D * B)` time in page bytes `B`.
++The large WAL route needs at most eight frame images, with no additional
++heap allocation. A main run requires constant auxiliary space. I/O bytes and
++sync count retain their original bounds. WAL requests fall to at most one per
++eight frames within a checksum window, plus its tail. Worst-case fragmented
++main changes still issue one request per page. Verify exact request extents,
++portable frame checksums and byte-exact reopen, including interruption inside
++a frame, inside a post-sync main run, a gap, and a final partial image.
++See [ADR 0045](../../adr/0045-bounded-checkpoint-write-batches.md).
+ 
+ For a complete same-extent borrowed commit, the verified cache stays live
+ and unchanged throughout comparison, CRC preparation, WAL and main writes.
+diff --git a/docs/spec/models/ordered-bigint-range-select.md b/docs/spec/models/ordered-bigint-range-select.md
+index 6ced0e6..c15d5e8 100644
+--- a/docs/spec/models/ordered-bigint-range-select.md
++++ b/docs/spec/models/ordered-bigint-range-select.md
+@@ -4,8 +4,8 @@
+ - Requirements GFS-SQL-001, GFS-OPT-001 and GFS-MODEL-001.
+ 
+ The ordinary binder, result ownership and transaction snapshot define the
+-reference. This route reads an ascending suffix or prefix of a single
+-non-null BIGINT primary key in the retained row sequence. The checked
++reference. This route reads an interval of a single non-null BIGINT primary
++key in the retained row sequence. The checked
+ ordered in-memory witness can admit an owner without a base segment. A
+ fixed-point file witness can admit the published row owner. A private
+ file owner can carry inherited layout metadata and is ineligible for that
+@@ -15,10 +15,10 @@ empty delta.
+ 
+ | State and guard | Transition and outcome |
+ | --- | --- |
+-| Bound after ordinary predicate, projection, order and window validation | Admit an ordinary positive FETCH with one ascending ORDER BY key that resolves to the same primary column as a simple bound BIGINT `<`, `<=`, `>` or `>=` predicate. Require a checked ordered row witness and direct fixed-width projections. Other shapes use ordinary traversal. |
+-| Admitted | Binary search the checked signed key sequence for the strict or inclusive endpoint. The comparison determines a single physical interval. Calculate the full candidate count before slicing. |
+-| Bounded | Check the reference row, cell, byte and work guards for all candidates. Clip OFFSET and FETCH inside the interval. An unavailable exact sort charge or any failed admission check leaves the ordinary query to establish its original outcome and diagnostic. |
+-| Sliced | Charge all predicates, every discarded candidate cell and the result cells produced by ordinary projection. Return only the owned rows inside the clipped window, in ascending order. Charge the exact reference sort work before returning. |
++| Bound after ordinary predicate, projection, order and window validation | Require a checked ordered row witness and direct fixed-width projections. Admit one ascending ORDER BY key on the same primary column for the existing one-sided inequality with positive FETCH. Also admit the two literal or parameter bounds of a [bound BIGINT conjunction](bound-select-range.md). For the conjunction, accept the same ascending order or streaming encounter order, with or without FETCH. Other shapes use ordinary traversal. |
++| Admitted | Resolve each strict or inclusive endpoint against the checked signed key sequence. A dense key span maps the bound to its ordinal directly. A gapped sequence uses binary search. The endpoint ordinals give a single interval, with an empty interval for inverted bounds. |
++| Bounded | Clip OFFSET and FETCH inside the interval. For ordered execution, check row, cell, byte and work guards for the full candidate extent. For streaming execution, check those guards for emitted rows and charge only the predicate prefix reference execution would reach. An unavailable exact sort charge or any failed admission check leaves the ordinary query to establish its original outcome and diagnostic. |
++| Sliced | Charge each reached predicate. Ordered execution also charges every discarded candidate cell and the exact native comparator work. Project the retained rows through ordinary owning projection. Streaming execution keeps the original physical encounter order and pays no discarded projection or comparator work. |
+ 
+ The witnessed key is strictly increasing and cannot be NULL. ORDER BY
+ aliases resolve through the ordinary binder. The primary key is the
+@@ -27,15 +27,26 @@ selected window. The owner remains live through bound lookup and output
+ construction. There is no I/O, allocation of an index, mutation or
+ worker dispatch in this route.
+ 
+-One predicate comparison charges three units per input row. Direct
+-projection charges one per candidate cell, even for discarded rows.
++One predicate comparison charges three units per input row. The bound
++conjunction charges seven, including SQL's evaluation of both operands. A
++fulfilled streaming FETCH charges through its last emitted ordinal;
++streaming exhaustion visits the full input, including a suffix with no
++matches. Direct projection charges one per emitted cell. Ordered execution
++also evaluates and charges discarded cells.
+ The existing cell cap and fixed-width schemas imply the byte cap.
+ No projected cell can introduce a data-dependent failure under its
+ already validated schema. The reference skips sorting when OFFSET
+ discards the full set. Otherwise the sort comparator charges once per
+ comparison of the single integer sort key. Its private counter cannot
+ interleave with statement evaluation. An insufficient balance declines
+-the route so the existing executor retains failure precedence.
++the route so the existing executor retains failure precedence. Bounds,
++projection shape and checked work products settle before any change to the
++private work counter or result. No wrapped signed arithmetic is needed for
++extreme or inverted endpoints. With `N` input rows, `R` returned rows and
++`C` direct projections, the interval costs `O(log N + RC)` time and `O(RC)`
++owning output space, with constant auxiliary space and no I/O. A dense
++witness reduces the lookup term to constant time. A declined attempt adds at
++most two logarithmic lookups and one `O(C)` shape check before ordinary work.
+ 
+ ## Exact sort work on the qualified native library
+ 
+@@ -59,5 +70,8 @@ and full-cap cases. Paired query oracles cover ascending signed gaps,
+ both strictnesses, operand reversal, mixed fixed-width projections,
+ empty results, a clipped window, hidden/ambiguous key binding, large
+ unreturned results, and fallible expressions that retain the ordinary
+-projection path. Native Release measurements cover large ordered
+-windows, small shapes and an unsupported order.
++projection path. Conjunction witnesses compare inclusive and exclusive
++endpoints on dense and gapped owners, an exhausted offset, repeated
++invocations sharing a work counter, nullable bounds, no FETCH, streaming
++FETCH, private files and pinned predecessors. Native Release measurements
++cover large ordered windows, small shapes and unsupported order.
+diff --git a/docs/spec/models/parallel-wal-frame-preparation.md b/docs/spec/models/parallel-wal-frame-preparation.md
+index 49ec6a8..61ceac7 100644
+--- a/docs/spec/models/parallel-wal-frame-preparation.md
++++ b/docs/spec/models/parallel-wal-frame-preparation.md
+@@ -12,7 +12,7 @@ describes the full v2 commit's frame stage. The database caller retains the
+ file owner under the commit mutex. Page discovery and payload CRC have
+ completed. The ordered page list, logical page images, target descriptor,
+ and the original WAL header and footer are fixed. The caller owns the
+-checksum slots and one reusable encoded frame. All borrowed buffers live
++checksum slots and a bounded encoded-frame window. All borrowed buffers live
+ through completion.
+ 
+ The engine can supply its existing executor for qualified work. Storage
+@@ -32,7 +32,7 @@ frame preparation.
+ | `PreparingWindow` | Compute each assigned CRC32C over the little-endian page number, zeroed checksum and reserved bytes, logical image and canonical zero padding. Tasks write disjoint checksum slots. They acquire no locks and perform no native I/O. |
+ | `Joining`, batch succeeds | Use the checksums only after every started task acknowledges completion. Transition to `WritingWindow`. |
+ | `Joining`, batch fails, including error reporting allocation failure | Discard the private results after quiescence. Encode and checksum the remaining frames on the caller in the original sequence. |
+-| `WritingWindow` | Encode and write one frame at its established offset per call in order. A failure stops subsequent attempts. Reuse checksum slots only after the caller consumes their window. |
++| `WritingWindow` | Encode frames and write them at their established offsets in order, batching up to eight frames per request for at least 32 changed pages. A failure stops subsequent attempts. Reuse checksum slots only after the caller consumes their window. |
+ | `Footer`, every frame was written | Write the same footer and continue with the original WAL synchronization, main-file publication and retirement sequence. |
+ 
+ ## Invariants and refinement
+@@ -43,12 +43,13 @@ frame preparation.
+   streams the same input into the storage CRC32C and advances its raw
+   remainder through any zero padding. Its checksum slot names exactly one
+   immutable image and ordinal.
+-- One reusable 16,400-byte frame and at most 64 32-bit checksums bound the
+-  caller's staging buffers. Each checksum belongs to one task range.
++- At most eight 16,400-byte frames and 64 32-bit checksums bound the caller's
++  staging buffers. Each checksum belongs to one task range.
+   The extent cap bounds frame counts, index arithmetic and write offsets.
+-- The first persistent effect, poison boundary, per-frame write calls,
+-  offsets, sizes, thread-confined fault observer and retirement sequence
+-  are the existing v2 operations. Workers never reach the native file.
++- The first persistent effect, poison boundary, ordered wire offsets,
++  thread-confined fault observer and retirement sequence retain the v2
++  operations. The checked page count alone admits the write batch geometry.
++  Workers never reach the native file.
+   A serial fallback cannot repeat a written frame because preparation
+   precedes all writes in its current window.
+ - Checked native failures still map to the original post-arm indeterminate
+diff --git a/docs/spec/models/relational-joins.md b/docs/spec/models/relational-joins.md
+index b2a2231..7825f6d 100644
+--- a/docs/spec/models/relational-joins.md
++++ b/docs/spec/models/relational-joins.md
+@@ -143,6 +143,36 @@ the original width and work bounds, duplicates, qualified and merged keys,
+ chained stages, nullable fallback and a retained consolidated base. Measure
+ with owning output kept small so the intermediate layout cost is visible.
+ 
++### Pinned base proofs and short derived operands
++
++The root query records whether it borrowed a published ordinary file catalog.
++A prepared SELECT can use this proof only when its input is a named table
++borrowed from that catalog. A derived result or joined intermediate owns
++private rows and lacks the proof. A transaction working view also lacks it.
++The ordinary primary-key helper still verifies that the active table has the
++required key column and a suitable layout before seeking a range. This bounds
++the ordered range work of each eligible derived scan without removing any
++subquery binding, dependency observation or logical scan charge.
++
++When a parent join requests an operand, evaluate that operand at its usual
++position. A derived SELECT that produces at most 64 rows may move its result
++vector to the caller's private operand owner and borrow the
++vector directly for matching. A larger derived result follows the existing
++delta layout. The direct borrow ends before the parent returns or unwinds.
++Left input remains owned across dependent right invocations, and no new
++owner survives a statement. A derived SELECT used directly as the query's
++input retains its existing ownership route.
++
++In both cases bind every operand before evaluation, and keep the same row
++count, encounter order, key ordering, value types, NULL handling and logical
++work. The short route removes a second row and cell traversal and the
++transient delta allocation. It borrows `O(MC)` already emitted values for `M`
++rows and `C` columns with `O(1)` new owner state and no new I/O or participants.
++The larger case retains its existing `O(MC)` migration and delta storage.
++The proof applies to the actual catalog owner and generation. Verify paired
++joins across sparse and dense keys, empty and larger operands, projection
++failures and limits, and a private key change with an earlier snapshot pinned.
++
+ ### Cardinality-only terminal JOIN
+ 
+ After binding, a terminal, non-dependent packed JOIN may serve one plain
+diff --git a/src/catalog/catalog_codec.cpp b/src/catalog/catalog_codec.cpp
+index f6b0c13..1a675ca 100644
+--- a/src/catalog/catalog_codec.cpp
++++ b/src/catalog/catalog_codec.cpp
+@@ -645,6 +645,62 @@ std::optional<FixedPointLayout> point_layout(const Table& table, std::optional<s
+     return FixedPointLayout{row_begin, *stride, *primary};
+ }
+ 
++/// Fold a tile's present words into the signed extrema and unsigned sum.
++void include_dense_tile(BigintColumnBounds& bounds, std::span<const std::int64_t> cells) noexcept {
++    if (cells.empty()) {
++        return;
++    }
++    auto minimum = cells.front();
++    auto maximum = minimum;
++    std::uint64_t sum = 0;
++    for (const auto cell : cells) {
++        minimum = std::min(minimum, cell);
++        maximum = std::max(maximum, cell);
++        sum += static_cast<std::uint64_t>(cell);
++    }
++    bounds.merge(
++        BigintColumnBounds{.minimum = minimum, .maximum = maximum, .modular_sum = sum, .has_value = true});
++}
++
++/// Batch the tagged read, then settle the admitted prefix before any scalar rejection.
++void decode_dense_base_column(Reader& reader, const Table& table, ColumnSegment& segment, std::size_t column,
++                              PrimaryKeys* keys, BigintColumnBounds* bounds) {
++    const auto& descriptor = table.columns[column];
++    auto& cells = segment.dense_bigints[column];
++    cells.reserve(segment.row_count);
++    if (segment.row_count >= 64) {
++        std::array<std::int64_t, 512> scratch;
++        while (cells.size() < segment.row_count) {
++            const auto admitted = cells.size();
++            const auto batch =
++                std::span(scratch).first(std::min(segment.row_count - admitted, scratch.size()));
++            const auto prefix = batch.first(reader.native_bigint_prefix(batch));
++            cells.insert(cells.end(), prefix.begin(), prefix.end());
++            if (keys) {
++                for (const auto& cell : std::span(std::as_const(cells)).subspan(admitted)) {
++                    keys->check_bigint(cell, table);
++                }
++            }
++            if (bounds) {
++                include_dense_tile(*bounds, prefix);
++            }
++            if (prefix.size() != batch.size()) {
++                break;
++            }
++        }
++    }
++    while (cells.size() < segment.row_count) {
++        const auto value = reader.native_bigint(descriptor);
++        cells.push_back(value);
++        if (keys) {
++            keys->check_bigint(cells.back(), table);
++        }
++        if (bounds) {
++            bounds->include(value);
++        }
++    }
++}
++
+ /// Rebuilds base and delta rows while checking widths, tags and key uniqueness.
+ void decode_table_rows(Reader& reader, Table& table, std::optional<std::size_t> primary,
+                        std::size_t& total_cells) {
+@@ -674,18 +730,8 @@ void decode_table_rows(Reader& reader, Table& table, std::optional<std::size_t>
+             auto* bounds = segment->build_bounds(column, descriptor.type);
+             const bool key_column = primary == column;
+             if (ColumnSegment::stores_dense_bigints(descriptor)) {
+-                auto& cells = segment->dense_bigints[column];
+-                cells.reserve(segment->row_count);
+-                for (std::size_t row = 0; row < segment->row_count; ++row) {
+-                    const auto value = reader.native_bigint(descriptor);
+-                    cells.push_back(value);
+-                    if (key_column) {
+-                        keys.check_bigint(cells.back(), table);
+-                    }
+-                    if (bounds) {
+-                        bounds->include(value);
+-                    }
+-                }
++                decode_dense_base_column(reader, table, *segment, column, key_column ? &keys : nullptr,
++                                         bounds);
+                 if (key_column && keys.ordered_bigint()) {
+                     segment->ordered_bigint_primary = column;
+                 }
+diff --git a/src/execution/executor.cpp b/src/execution/executor.cpp
+index 6f6f2e3..150ea77 100644
+--- a/src/execution/executor.cpp
++++ b/src/execution/executor.cpp
+@@ -418,6 +418,7 @@ struct SubqueryScope {
+     std::span<const Value> parameters;
+     std::size_t& parameter_count;
+     std::size_t& work;
++    bool published_file;
+     std::map<const sql::Select*, SubqueryEntry> entries{};
+     std::size_t retained_rows = 0;
+     std::size_t retained_bytes = 0;
+@@ -4591,6 +4592,8 @@ template <typename T> struct RangeEndpoints {
+ };
+ 
+ struct BoundSelectRange {
++    static constexpr std::size_t kWork = 1 + 2 * kComparisonPredicateWork;
++
+     std::size_t column;
+     bool lower_inclusive;
+     bool upper_inclusive;
+@@ -4599,7 +4602,7 @@ struct BoundSelectRange {
+     /// Visit the shared column once and settle both original comparisons before returning.
+     [[nodiscard]] bool matches(const Evaluation& evaluation) const {
+         // AND and both inequalities visit seven nodes. Their admitted leaves cannot fail.
+-        consume_work(*evaluation.work_budget, 1 + 2 * kComparisonPredicateWork);
++        consume_work(*evaluation.work_budget, kWork);
+         Value scratch;
+         const auto& cell = evaluation.rows->value(evaluation.row, column, scratch);
+         if (const auto* bounds = std::get_if<RangeEndpoints<std::int64_t>>(&endpoints)) {
+@@ -4817,58 +4820,83 @@ const sql::Expression* direct_count_operand(const sql::Expr& projection) noexcep
+     return operand->kind == Kind::column || operand->kind == Kind::star ? operand : nullptr;
+ }
+ 
+-struct OrderedPrimaryWindow {
++struct PrimarySelectWindow {
+     WorkRange output;
++    std::size_t predicate_work;
+     std::size_t discarded_cells;
+     std::size_t sort_work;
+ };
+ 
+-/// Prove the key window and reference work before gathering its surviving rows.
+-std::optional<OrderedPrimaryWindow>
+-ordered_primary_window(const Table& table, bool published_file, const BoundBigintWhere& where,
+-                       std::span<const SelectProjection> projections, std::span<const BoundSortKey> keys,
+-                       std::uint64_t offset, std::uint64_t fetch, std::size_t work_budget) noexcept {
+-    if (keys.size() != 1 || keys.front().descending) {
++/// Prove a key interval and the reference work before gathering its surviving rows.
++std::optional<PrimarySelectWindow>
++primary_select_window(const Table& table, bool published_file, const std::optional<BoundBigintWhere>& where,
++                      const BoundSelectRange* range, std::span<const SelectProjection> projections,
++                      std::span<const BoundSortKey> keys, std::uint64_t offset,
++                      std::optional<std::uint64_t> fetch, std::size_t work_budget) noexcept {
++    const bool ordered = !keys.empty();
++    const auto* endpoints = range ? std::get_if<RangeEndpoints<std::int64_t>>(&range->endpoints) : nullptr;
++    if ((!endpoints && !(where && ordered && fetch)) || keys.size() > 1) {
+         return std::nullopt;
+     }
+-    const auto& order = projections[keys.front().index];
+-    if (order.expression || order.column != where.column ||
+-        ordered_bigint_primary_column(table, published_file) != where.column) {
++    const auto column = endpoints ? range->column : where->column;
++    if (ordered) {
++        const auto key = keys.front();
++        const auto& order = projections[key.index];
++        if (key.descending || order.expression || order.column != column) {
++            return std::nullopt;
++        }
++    }
++    if (ordered_bigint_primary_column(table, published_file) != column) {
+         return std::nullopt;
+     }
+-    const bool suffix = where.match == BigintMatch::greater || where.match == BigintMatch::at_least;
+-    if (!suffix && where.match != BigintMatch::less && where.match != BigintMatch::at_most) {
++    if (std::ranges::any_of(projections, [&table](const SelectProjection& projection) {
++            return projection.expression || table.columns[projection.column].type == SqlType::text;
++        })) {
+         return std::nullopt;
+     }
+     const auto rows = table.base ? table.base->row_count : table.delta.size();
+-    const bool upper = where.match == BigintMatch::greater || where.match == BigintMatch::at_most;
+-    const auto bound = ordered_bigint_bound(table, where.column, where.key, upper);
+-    const WorkRange candidates = suffix ? WorkRange{bound, rows} : WorkRange{0, bound};
+-    const auto count = candidates.end - candidates.begin;
+-    if (count > kMaxQueryRows || count > kMaxQueryCells / projections.size()) {
+-        return std::nullopt;
++    WorkRange candidates;
++    std::size_t work_per_row;
++    if (endpoints) {
++        const auto begin = ordered_bigint_bound(table, column, endpoints->lower, !range->lower_inclusive);
++        const auto end = ordered_bigint_bound(table, column, endpoints->upper, range->upper_inclusive);
++        candidates = {begin, std::max(begin, end)};
++        work_per_row = BoundSelectRange::kWork;
++    } else {
++        const bool suffix = where->match == BigintMatch::greater || where->match == BigintMatch::at_least;
++        if (!suffix && where->match != BigintMatch::less && where->match != BigintMatch::at_most) {
++            return std::nullopt;
++        }
++        const bool upper = where->match == BigintMatch::greater || where->match == BigintMatch::at_most;
++        const auto bound = ordered_bigint_bound(table, column, where->key, upper);
++        candidates = suffix ? WorkRange{bound, rows} : WorkRange{0, bound};
++        work_per_row = where->work();
+     }
+-    const auto sort_work =
+-        platform::ascending_row_sort_work(offset < count ? static_cast<std::uint32_t>(count) : 0U);
+-    if (!sort_work || std::ranges::any_of(projections, [&table](const SelectProjection& projection) {
+-            return projection.expression || table.columns[projection.column].type == SqlType::text;
+-        })) {
++    const auto count = candidates.end - candidates.begin;
++    const auto skip = offset < count ? static_cast<std::size_t>(offset) : count;
++    const auto available = count - skip;
++    const auto size = fetch && *fetch < available ? static_cast<std::size_t>(*fetch) : available;
++    const auto start = candidates.begin + skip;
++    const auto charged_rows = ordered ? count : size;
++    if (charged_rows > kMaxQueryRows || charged_rows > kMaxQueryCells / projections.size()) {
+         return std::nullopt;
+     }
+     static_assert(kMaxQueryRows <= std::numeric_limits<std::uint32_t>::max());
+     static_assert(kMaxQueryCells <= kMaxQueryBytes / kDecimalCellBytes);
+-    // Row and cell admission bound the original result, including discarded rows.
+-    const auto cells = count * projections.size();
+-    const auto predicate_work = rows * where.work();
+-    if (predicate_work > work_budget || cells > work_budget - predicate_work ||
++    static_assert(kMaxRows <= std::numeric_limits<std::size_t>::max() / BoundSelectRange::kWork);
++    const auto sort_work = ordered && skip != count
++                               ? platform::ascending_row_sort_work(static_cast<std::uint32_t>(count))
++                               : std::optional<std::size_t>{0};
++    // Streaming stops at the last requested match only when FETCH is satisfied.
++    const auto visits = !ordered && fetch && *fetch <= available ? start + size : rows;
++    const auto predicate_work = visits * work_per_row;
++    const auto cells = charged_rows * projections.size();
++    if (predicate_work > work_budget || cells > work_budget - predicate_work || !sort_work ||
+         *sort_work > work_budget - predicate_work - cells) {
+         return std::nullopt;
+     }
+-    const auto skip = offset < count ? static_cast<std::size_t>(offset) : count;
+-    const auto available = count - skip;
+-    const auto size = fetch < available ? static_cast<std::size_t>(fetch) : available;
+-    const auto start = candidates.begin + skip;
+-    return OrderedPrimaryWindow{{start, start + size}, (count - size) * projections.size(), *sort_work};
++    return PrimarySelectWindow{
++        {start, start + size}, predicate_work, (charged_rows - size) * projections.size(), *sort_work};
+ }
+ 
+ /// A checked order belongs to one immutable one-column packed delta in a prepared block.
+@@ -5449,12 +5477,15 @@ QueryResult execute_select(const sql::Select& statement, const Table& table,
+             }
+         }
+     } else if (ordinary_rows) {
+-        if (!statement.distinct && bigint_where && remaining && !streaming &&
++        const auto* range = std::get_if<BoundSelectRange>(&residual);
++        if ((range || (bigint_where && !streaming && remaining)) && !existence && !statement.distinct &&
+             (!table.base || read_ordered_base)) {
+-            if (const auto window = ordered_primary_window(table, published_file, *bigint_where, projections,
+-                                                           sort_keys, offset, *remaining, work_budget)) {
+-                consume_bigint_predicate_work(work_budget, *row_count, *bigint_where);
++            if (const auto window =
++                    primary_select_window(table, published_file, bigint_where, range, projections, sort_keys,
++                                          offset, remaining, work_budget)) {
++                consume_work(work_budget, window->predicate_work);
+                 consume_work(work_budget, window->discarded_cells);
++                offset = 0;
+                 result.rows.reserve(window->output.end - window->output.begin);
+                 for (auto row = window->output.begin; row < window->output.end; ++row) {
+                     append(Evaluation{&table, &input, parameters, nullptr, &work_budget, row, bindings});
+@@ -5818,7 +5849,8 @@ const SubqueryEntry& demand_subquery(const sql::Expression& node, SubqueryScope&
+     auto rows = [&] {
+         if (auto named = std::move(entry.named)) {
+             return execute_select(*node.subquery, named->table, scope.parameters, scope.parameter_count,
+-                                  named->select, nullptr, std::nullopt, nullptr, false, &scope.work)
++                                  named->select, nullptr, std::nullopt, nullptr, scope.published_file,
++                                  &scope.work)
+                 .rows;
+         }
+         return select_from_catalog(*node.subquery, scope.catalog, scope.parameters, scope.parameter_count,
+@@ -5868,7 +5900,7 @@ QueryResult select_root_block(const sql::Select& statement, const CatalogState&
+     std::size_t work = kStatementWorkBudget;
+     std::optional<SubqueryScope> scope;
+     if (statement.from || !statement.subqueries.empty()) {
+-        scope.emplace(SubqueryScope{state, parameters, parameter_count, work});
++        scope.emplace(SubqueryScope{state, parameters, parameter_count, work, published_file});
+     }
+     return select_from_catalog(statement, state, parameters, parameter_count, materialization_workers, paged,
+                                scan_workers, published_file, scope ? &*scope : nullptr, nullptr, &work);
+@@ -6547,13 +6579,11 @@ bool matches_join_condition(const RelationPlan& stage, const JoinPair& pair,
+ }
+ 
+ /// Materialize accepted pairs only. All candidate cell reads borrow the retained source tables.
+-void build_join_stage(RelationPlan& stage, std::span<const Value> parameters, std::size_t& work,
+-                      std::size_t* cardinality) {
++void build_join_stage(RelationPlan& stage, const InputRows& first, const InputRows& second,
++                      std::span<const Value> parameters, std::size_t& work, std::size_t* cardinality) {
+     const auto& left = stage.left->table();
+     const auto& right = stage.right->table();
+     const auto kind = stage.source.join.kind;
+-    const InputRows first{left.base.get(), left.delta};
+-    const InputRows second{right.base.get(), right.delta};
+     const auto first_count = checked_result(core::checked_add(first.base_size(), first.delta_size()));
+     const auto second_count = checked_result(core::checked_add(second.base_size(), second.delta_size()));
+     const auto width = stage.local.columns.size();
+@@ -6689,8 +6719,10 @@ void build_join_stage(RelationPlan& stage, std::span<const Value> parameters, st
+     }
+ }
+ 
++using ShortJoinOperand = std::optional<std::vector<Row>>;
++
+ void materialize_relation(RelationPlan& plan, SubqueryScope& query, const CorrelationRow* rows,
+-                          std::size_t* cardinality = nullptr);
++                          std::size_t* cardinality = nullptr, ShortJoinOperand* short_operand = nullptr);
+ 
+ /// A terminal cardinality cannot supply cells to any other stage or expression.
+ [[nodiscard]] bool counts_join_without_rows(const PreparedQuery& plan) noexcept {
+@@ -6724,8 +6756,10 @@ QueryResult execute_query(PreparedQuery& plan, SubqueryScope& query, const Corre
+         materialize_relation(*plan.from, query, rows);
+         return std::nullopt;
+     };
+-    auto result = execute_select(plan.statement(), *plan.table, query.parameters, query.parameter_count,
+-                                 plan.prepared, nullptr, std::nullopt, nullptr, false, &query.work, fill);
++    const bool published_input = query.published_file && (!plan.from || plan.from->base);
++    auto result =
++        execute_select(plan.statement(), *plan.table, query.parameters, query.parameter_count, plan.prepared,
++                       nullptr, std::nullopt, nullptr, published_input, &query.work, fill);
+     if (plan.from) {
+         plan.from->local.delta.clear();
+     }
+@@ -6749,10 +6783,10 @@ bool matches_join_keys(const RelationPlan& stage, const JoinPair& pair, std::siz
+ }
+ 
+ /// Demand the right row bag in left encounter order, with one active row per invocation.
+-void build_dependent_join(RelationPlan& stage, SubqueryScope& query, const CorrelationRow* rows) {
++void build_dependent_join(RelationPlan& stage, const InputRows& first, SubqueryScope& query,
++                          const CorrelationRow* rows) {
+     const auto& left = stage.left->table();
+     const auto& right = stage.right->table();
+-    const InputRows first{left.base.get(), left.delta};
+     const auto first_count = checked_result(core::checked_add(first.base_size(), first.delta_size()));
+     const auto width = stage.local.columns.size();
+     if (first_count > kMaxRows || width == 0) {
+@@ -6798,23 +6832,37 @@ void build_dependent_join(RelationPlan& stage, SubqueryScope& query, const Corre
+     }
+ }
+ 
++/// Keep the result owner in the join frame until all pair and correlation borrows end.
++InputRows materialize_join_operand(RelationPlan& operand, SubqueryScope& query, const CorrelationRow* rows,
++                                   ShortJoinOperand& direct) {
++    materialize_relation(operand, query, rows, nullptr, &direct);
++    const auto& table = operand.table();
++    return direct ? InputRows{*direct} : InputRows{table.base.get(), table.delta};
++}
++
+ /// Evaluate required children and release private inputs after their parent is built.
+ void materialize_relation(RelationPlan& plan, SubqueryScope& query, const CorrelationRow* rows,
+-                          std::size_t* cardinality) {
++                          std::size_t* cardinality, ShortJoinOperand* short_operand) {
+     using Kind = sql::TableReference::Kind;
+     assert(!cardinality ||
+            (plan.source.kind == Kind::joined && !plan.dependent_right && plan.local.delta.stores_bigints()));
+     if (plan.source.kind == Kind::derived) {
+         auto result = execute_query(*plan.derived, query, rows);
+-        plan.local.delta = DeltaRows(std::move(result.rows));
++        if (short_operand && result.rows.size() <= DeltaRows::kRowsPerBlock) {
++            short_operand->emplace(std::move(result.rows));
++        } else {
++            plan.local.delta = DeltaRows(std::move(result.rows));
++        }
+     } else if (plan.source.kind == Kind::joined) {
+         const ActiveCorrelation active(plan.bindings, rows);
+-        materialize_relation(*plan.left, query, rows);
++        ShortJoinOperand left;
++        const auto first = materialize_join_operand(*plan.left, query, rows, left);
+         if (plan.dependent_right) {
+-            build_dependent_join(plan, query, rows);
++            build_dependent_join(plan, first, query, rows);
+         } else {
+-            materialize_relation(*plan.right, query, rows);
+-            build_join_stage(plan, query.parameters, query.work, cardinality);
++            ShortJoinOperand right;
++            const auto second = materialize_join_operand(*plan.right, query, rows, right);
++            build_join_stage(plan, first, second, query.parameters, query.work, cardinality);
+             plan.right->local.delta.clear();
+         }
+         plan.left->local.delta.clear();
+diff --git a/src/storage/snapshot_file.cpp b/src/storage/snapshot_file.cpp
+index 73a3e78..630815e 100644
+--- a/src/storage/snapshot_file.cpp
++++ b/src/storage/snapshot_file.cpp
+@@ -44,6 +44,9 @@ constexpr std::size_t kWalHeaderBytes = 128;
+ constexpr std::size_t kFrameHeaderBytes = 16;
+ constexpr std::size_t kFrameBytes = kFrameHeaderBytes + kPageBytes;
+ constexpr std::size_t kWalFramesPerWindow = 64;
++constexpr std::size_t kWalFramesPerWrite = 8;
++constexpr std::size_t kMainPagesPerWrite = 16;
++constexpr std::size_t kMinimumBatchedPages = 32;
+ constexpr std::size_t kMinimumParallelWalWindow = 8;
+ constexpr std::size_t kReplayFramesPerRead = 4;
+ constexpr std::size_t kWalFooterBytes = 32;
+@@ -295,6 +298,7 @@ struct PageImages {
+ };
+ 
+ using WalFrame = std::array<std::byte, kFrameBytes>;
++static_assert(sizeof(WalFrame) == kFrameBytes);
+ 
+ /// Fill the frame prefix, page bytes and padding before storing its CRC.
+ void encode_frame(WalFrame& bytes, std::uint64_t page, std::span<const std::byte> image,
+@@ -487,10 +491,31 @@ struct SnapshotFile::Impl {
+     /// Synchronize the changed data with the first new root before replacing its mirror.
+     [[nodiscard]] Result<void> publish(PageImages images, std::span<const std::uint64_t> pages,
+                                        const Header& target) {
+-        for (std::size_t index = 0; index < pages.size(); ++index) {
+-            if (auto written = write_page(pages[index], images.get(index, pages[index])); !written) {
++        const auto full_payload_pages = images.payload.size() / kPageBytes;
++        const bool batch = images.staged.empty() && pages.size() >= kMinimumBatchedPages;
++        for (std::size_t index = 0; index < pages.size();) {
++            const auto first = pages[index];
++            if (batch && first < full_payload_pages) {
++                // Only complete adjacent pages form a contiguous borrow from the payload.
++                const auto limit = std::min(kMainPagesPerWrite, pages.size() - index);
++                std::size_t count = 1;
++                while (count < limit && first + count < full_payload_pages &&
++                       pages[index + count] == first + count) {
++                    ++count;
++                }
++                const auto offset = first * kPageBytes;
++                if (auto written =
++                        main.write(kDataOffset + offset, images.payload.subspan(offset, count * kPageBytes));
++                    !written) {
++                    return written;
++                }
++                index += count;
++                continue;
++            }
++            if (auto written = write_page(first, images.get(index, first)); !written) {
+                 return written;
+             }
++            ++index;
+         }
+         const auto bytes = encode_header(target);
+         // Keep an untouched root matching the WAL base or target until main sync covers the new root and data.
+@@ -884,24 +909,32 @@ void SnapshotFile::enable_deferred_sql_payload() noexcept {
+                 return written;
+             }
+             std::uint64_t offset = kWalHeaderBytes;
+-            WalFrame frame;
++            std::array<WalFrame, kWalFramesPerWrite> frames;
+             std::array<std::uint32_t, kWalFramesPerWindow> checksums;
++            const auto write_capacity = pages.size() >= kMinimumBatchedPages ? frames.size() : 1;
+             for (std::size_t first = 0; first < pages.size();) {
+-                const auto count = frame_executor ? std::min(capacity, pages.size() - first) : 1;
++                const auto count = std::min(capacity, pages.size() - first);
+                 const bool prepared = frame_executor && count >= kMinimumParallelWalWindow &&
+                                       prepare_wal_checksums(*frame_executor, pages, images, first,
+                                                             std::span(checksums).first(count));
+                 if (!prepared) {
+                     frame_executor = nullptr;
+                 }
+-                for (std::size_t index = 0; index < count; ++index) {
+-                    const auto page = pages[first + index];
+-                    const auto checksum = prepared ? std::optional{checksums[index]} : std::nullopt;
+-                    encode_frame(frame, page, images.get(first + index, page), checksum);
+-                    if (auto written = wal.write(offset, frame); !written) {
++                for (std::size_t consumed = 0; consumed < count;) {
++                    const auto write_count = std::min(write_capacity, count - consumed);
++                    for (std::size_t slot = 0; slot < write_count; ++slot) {
++                        const auto index = consumed + slot;
++                        const auto page = pages[first + index];
++                        const auto checksum = prepared ? std::optional{checksums[index]} : std::nullopt;
++                        encode_frame(frames[slot], page, images.get(first + index, page), checksum);
++                    }
++                    // Send the initialized frame slots only, in their original wire order.
++                    const auto bytes = std::as_bytes(std::span(frames).first(write_count));
++                    if (auto written = wal.write(offset, bytes); !written) {
+                         return written;
+                     }
+-                    offset += kFrameBytes;
++                    offset += bytes.size();
++                    consumed += write_count;
+                 }
+                 first += count;
+             }
+diff --git a/tests/catalog_tests.cpp b/tests/catalog_tests.cpp
+index 5abde3d..6785eaa 100644
+--- a/tests/catalog_tests.cpp
++++ b/tests/catalog_tests.cpp
+@@ -1875,7 +1875,7 @@ void dense_bigint_catalog_base() {
+     using namespace glifistore;
+     using namespace glifistore::detail;
+ 
+-    constexpr std::size_t rows = 4'096;
++    constexpr std::size_t rows = 4'097;
+     constexpr auto minimum = std::numeric_limits<std::int64_t>::min();
+     constexpr auto maximum = std::numeric_limits<std::int64_t>::max();
+     CatalogState source;
+@@ -1956,6 +1956,24 @@ void dense_bigint_catalog_base() {
+     require(!bad_tag && bad_tag.error().code == ErrorCode::corruption &&
+                 bad_tag.error().message == "persisted NULL violates schema",
+             "malformed dense cells precede a later duplicate key");
++
++    constexpr std::size_t tile_boundary = 512;
++    damaged = payload;
++    const auto key_at_boundary =
++        std::span{damaged}.subspan(key_begin + tile_boundary * kCatalogBigintCellBytes);
++    std::ranges::copy(std::span<const std::byte>{payload}.subspan(
++                          key_begin + (tile_boundary - 1) * kCatalogBigintCellBytes, kCatalogBigintCellBytes),
++                      key_at_boundary.begin());
++    key_at_boundary[kCatalogBigintCellBytes] = std::byte{0xff};
++    const auto earlier_key = decode_catalog(damaged);
++    require(!earlier_key && earlier_key.error().code == ErrorCode::corruption &&
++                earlier_key.error().message == "duplicate persisted PRIMARY KEY",
++            "admitted keys in an incomplete tile precede its malformed tag");
++    key_at_boundary.front() = std::byte{0};
++    const auto earlier_tag = decode_catalog(damaged);
++    require(!earlier_tag && earlier_tag.error().code == ErrorCode::corruption &&
++                earlier_tag.error().message == "persisted NULL violates schema",
++            "the exact first incomplete tile cell supplies the scalar diagnostic");
+ }
+ 
+ /// Compares the bulk native reader with the canonical byte codec at every tile boundary.
+diff --git a/tests/engine_tests.cpp b/tests/engine_tests.cpp
+index f2aa442..b43d6e2 100644
+--- a/tests/engine_tests.cpp
++++ b/tests/engine_tests.cpp
+@@ -2296,6 +2296,11 @@ void ordered_bigint_range_reads(const Scratch& scratch) {
+         const std::array<Value, 3> parameters{key, skip, fetch};
+         return take(session.query(page, parameters));
+     };
++    constexpr std::string_view band = "SELECT id AS search_key, n FROM entries WHERE ? > id AND ? <= id";
++    const auto query_band = [&](auto& session, std::string_view window, Value lower, Value upper) {
++        const std::array<Value, 2> parameters{std::move(upper), std::move(lower)};
++        return take(session.query(std::string{band} + std::string{window}, parameters));
++    };
+     const auto ids = [](const QueryResult& result) {
+         std::vector<std::int64_t> output;
+         for (const auto& row : result.rows) {
+@@ -2345,6 +2350,21 @@ void ordered_bigint_range_reads(const Scratch& scratch) {
+                                         std::array<Value, 1>{smallest}))
+                         .rows.empty(),
+                 "an exhausted offset and an empty interval preserve result shape");
++        require(ids(query_band(database, " ORDER BY search_key NULLS LAST", smallest, largest)) ==
++                        std::vector<std::int64_t>{smallest, -7, -3, 0, 3, 11} &&
++                    ids(query_band(database, " OFFSET 2 ROWS FETCH NEXT 2 ROWS ONLY", -7LL, 11LL)) ==
++                        std::vector<std::int64_t>{0, 3} &&
++                    ids(query_band(database, " ORDER BY search_key OFFSET 1 ROW", -7LL, 11LL)) ==
++                        std::vector<std::int64_t>{-3, 0, 3},
++                "two key endpoints give the exact ordered or streaming window, including without FETCH");
++        const std::array<Value, 2> lower_and_upper{std::int64_t{3}, std::int64_t{3}};
++        require(
++            ids(take(database.query("SELECT id FROM entries WHERE id >= ? AND id <= ? ORDER BY id",
++                                    lower_and_upper))) == std::vector<std::int64_t>{3} &&
++                query_band(database, " ORDER BY search_key", largest, smallest).rows.empty() &&
++                query_band(database, " OFFSET 9 ROWS FETCH NEXT ROW ONLY", smallest, largest).rows.empty() &&
++                query_band(database, " ORDER BY search_key", std::monostate{}, largest).rows.empty(),
++            "equal inclusive, inverted, NULL and exhausted key ranges remain exact");
+         const auto invalid = database.query("SELECT id, 1 / (id - 11) FROM entries WHERE id >= -3 "
+                                             "ORDER BY id FETCH FIRST ROW ONLY");
+         require(!invalid && invalid.error().message == "invalid BIGINT division" &&
+@@ -2366,6 +2386,10 @@ void ordered_bigint_range_reads(const Scratch& scratch) {
+                 ids(query_page(consolidated, 0, 0, 4)) == std::vector<std::int64_t>{0, 3, 11, largest} &&
+                 ids(query_page(old_memory, 0, 0, 4)) == std::vector<std::int64_t>{0, 3, 11, largest},
+             "a delta append uses ordinary ordering while retained snapshots preserve their exact window");
++    require(ids(query_band(memory, " ORDER BY search_key", 0LL, 4LL)) == std::vector<std::int64_t>{0, 2, 3} &&
++                ids(query_band(consolidated, " ORDER BY search_key", 0LL, 4LL)) ==
++                    std::vector<std::int64_t>{0, 3},
++            "a mixed owner falls back and the pinned base retains the witnessed key interval");
+     take(memory.execute(
+         "CREATE TABLE typed_entries (id BIGINT PRIMARY KEY, amount DECIMAL(8,2), ok BOOLEAN)"));
+     take(memory.execute("INSERT INTO typed_entries VALUES (1, 1, FALSE), (5, 2, NULL), (9, 3, TRUE)"));
+@@ -2389,7 +2413,10 @@ void ordered_bigint_range_reads(const Scratch& scratch) {
+     auto write = take(file.begin_transaction());
+     take(write.execute("UPDATE entries SET id = 5 WHERE id = -7"));
+     require(ids(query_page(write, 0, 0, 3)) == std::vector<std::int64_t>{0, 3, 5} &&
+-                ids(query_page(old, 0, 0, 3)) == std::vector<std::int64_t>{0, 3, 11},
++                ids(query_page(old, 0, 0, 3)) == std::vector<std::int64_t>{0, 3, 11} &&
++                ids(query_band(write, " ORDER BY search_key", 0LL, 11LL)) ==
++                    std::vector<std::int64_t>{0, 3, 5} &&
++                ids(query_band(old, " ORDER BY search_key", 0LL, 11LL)) == std::vector<std::int64_t>{0, 3},
+             "a private file row order change falls back while the retained snapshot stays ordered");
+ }
+ 
+@@ -5349,6 +5376,70 @@ void packed_join_intermediates() {
+             "outer JOIN retains the generic representation for null extension");
+ }
+ 
++/// Verify narrow derived joins against the visible file generation and private operand owners.
++void derived_join_file_ranges(const Scratch& scratch) {
++    using namespace glifistore;
++    constexpr std::int64_t original_id = 24;
++    constexpr std::int64_t moved_id = 97;
++    constexpr auto sql = "SELECT a.id,b.v FROM (SELECT id FROM joined_range WHERE id >= ? AND id < ?) a "
++                         "JOIN (SELECT id,v FROM joined_range WHERE ? > id AND ? <= id) b "
++                         "ON a.id=b.id ORDER BY a.id";
++    const auto path = scratch.path() / "derived-join-file-ranges.gsdb";
++    {
++        auto file = take(Database::open(path, DatabaseOptions{.max_workers = 1}));
++        take(file.execute("CREATE TABLE joined_range (id BIGINT PRIMARY KEY, v BIGINT NOT NULL)"));
++        std::string insert = "INSERT INTO joined_range VALUES (?,?)";
++        std::vector<Value> values{std::int64_t{0}, std::int64_t{100}};
++        for (std::int64_t id = 1; id < 96; ++id) {
++            insert += ",(?,?)";
++            values.emplace_back(id);
++            values.emplace_back(id + 100);
++        }
++        take(file.execute(insert, std::span<const Value>{values}));
++    }
++    auto file = take(Database::open(path, DatabaseOptions{.max_workers = 1}));
++    const auto join = [&](auto& owner, std::int64_t lower, std::int64_t upper) {
++        const std::array<Value, 4> endpoints{lower, upper, upper, lower};
++        return take(owner.query(sql, endpoints));
++    };
++    const auto check = [&](auto& owner, std::int64_t lower, std::int64_t upper) {
++        const auto result = join(owner, lower, upper);
++        require(result.rows.size() == static_cast<std::size_t>(upper - lower),
++                "derived join preserves the admitted range cardinality");
++        for (auto id = lower; id < upper; ++id) {
++            require(result.rows[static_cast<std::size_t>(id - lower)].values ==
++                        std::vector<Value>{id, (id == moved_id ? original_id : id) + 100},
++                    "derived join preserves the projected cells in key order");
++        }
++    };
++    check(file, 24, 40);
++    check(file, 0, 64);
++    check(file, 0, 65);
++    require(join(file, 40, 40).rows.empty(), "empty derived operands admit an empty match sequence");
++
++    const auto lateral = take(
++        file.query("SELECT a.id,b.v FROM (SELECT id FROM joined_range WHERE id >= 24 AND id < 40) a "
++                   "JOIN LATERAL (SELECT v FROM joined_range t WHERE t.id=a.id) b ON TRUE ORDER BY a.id"));
++    require(std::ranges::equal(lateral.rows, join(file, 24, 40).rows, {}, &Row::values, &Row::values),
++            "dependent right rows borrow the active short derived left input");
++
++    const auto invalid =
++        file.query("SELECT a.id FROM (SELECT id FROM joined_range WHERE id >= 40 AND id < 40) a CROSS JOIN "
++                   "(SELECT 1 / (id - 24) AS v FROM joined_range WHERE id >= 24 AND id < 25) b");
++    require(!invalid && invalid.error().message == "invalid BIGINT division",
++            "an empty left operand preserves independent right projection failures");
++
++    auto predecessor = take(file.begin_transaction());
++    auto writer = take(file.begin_transaction());
++    take(writer.execute("UPDATE joined_range SET id = ? WHERE id = ?", moved_id, original_id));
++    require(join(writer, 24, 25).rows.empty(), "a private row reordering has no published key witness");
++    check(writer, moved_id, moved_id + 1);
++    check(predecessor, 24, 25);
++    success(writer.commit());
++    check(file, moved_id, moved_id + 1);
++    check(predecessor, 24, 25);
++}
++
+ /// A terminal COUNT(*) settles the ordinary JOIN guards without retaining cells.
+ void count_join_cardinality() {
+     using namespace glifistore;
+@@ -5403,12 +5494,44 @@ void count_join_cardinality() {
+     require(boundary.rows.size() == 1 &&
+                 boundary.rows.front().values == std::vector<Value>{std::int64_t{9 * 316 * 316}},
+             "nine counted products fit the shared statement work budget");
++    const auto preceding_work = expression;
+     expression += " + ";
+     expression += count_subquery;
+     const auto work = database.query(expression + one_row);
+     require(!work && work.error().code == ErrorCode::limit &&
+                 work.error().message == "statement exceeds 10 million execution steps",
+             "counting a product still charges every virtual joined cell");
++
++    take(database.execute("CREATE TABLE range_work (id BIGINT PRIMARY KEY)"));
++    auto writer = take(database.begin_transaction());
++    std::string inserts = "INSERT INTO range_work VALUES (?)";
++    constexpr std::size_t kBatch = 256;
++    std::array<Value, kBatch> keys;
++    for (std::size_t slot = 1; slot < keys.size(); ++slot) {
++        inserts += ",(?)";
++    }
++    for (std::int64_t key = 0; key < 20'480;) {
++        for (auto& value : keys) {
++            value = ++key;
++        }
++        take(writer.execute(inserts, keys));
++    }
++    success(writer.commit());
++    const auto range_query = [&](std::string_view suffix) {
++        return database.query(preceding_work + " + (SELECT id FROM range_work WHERE id >= 1 AND id < 2" +
++                              std::string{suffix} + ")" + one_row);
++    };
++    const auto filled = take(range_query(" FETCH FIRST ROW ONLY"));
++    require(filled.rows.size() == 1 &&
++                filled.rows.front().values == std::vector<Value>{std::int64_t{9 * 316 * 316 + 1}},
++            "a filled streaming range pays only through the emitted row when earlier work nearly fills the "
++            "budget");
++    for (const auto suffix : {"", " FETCH FIRST 2 ROWS ONLY", " ORDER BY id FETCH FIRST ROW ONLY"}) {
++        const auto exhausted = range_query(suffix);
++        require(!exhausted && exhausted.error().code == ErrorCode::limit &&
++                    exhausted.error().message == "statement exceeds 10 million execution steps",
++                "an exhausted streaming range or any ordered range still pays all predicate visits");
++    }
+ }
+ 
+ /// Check exact intermediate admission and observable state after joined-source rejection.
+@@ -5512,6 +5635,7 @@ int main() {
+         select_distinct_quantifier();
+         select_relation_scope(scratch);
+         packed_join_intermediates();
++        derived_join_file_ranges(scratch);
+         count_join_cardinality();
+         select_join_limits();
+         select_ranking_functions();
+diff --git a/tests/fault_tests.cpp b/tests/fault_tests.cpp
+index dff21d5..51632de 100644
+--- a/tests/fault_tests.cpp
++++ b/tests/fault_tests.cpp
+@@ -1271,10 +1271,11 @@ WriteBudget write_budget(const Trace& trace) {
+         if (event.wal) {
+             add(budget.wal_bytes, event.requested);
+         } else if (event.offset >= kDataOffset) {
+-            require((event.offset - kDataOffset) % kPageBytes == 0 && event.requested == kPageBytes,
++            require((event.offset - kDataOffset) % kPageBytes == 0 && event.requested != 0 &&
++                        event.requested % kPageBytes == 0,
+                     "data writes request complete fixed-address pages");
+             add(budget.main_data_bytes, event.requested);
+-            ++budget.data_pages;
++            budget.data_pages += static_cast<std::size_t>(event.requested / kPageBytes);
+         } else {
+             require((event.offset == 0 || event.offset == kPageBytes) && event.requested == kPageBytes,
+                     "root writes request complete root slots");
+@@ -1295,6 +1296,80 @@ void verify_common_budget(const std::filesystem::path& path, std::uintmax_t befo
+     require(before < 5 * 1024 * 1024, "retained budget pair stays below 5 MiB after setup");
+ }
+ 
++/// Verify batched frame and main-page prefixes reconcile to the correct generation.
++void batched_snapshot_writes(const Scratch& scratch) {
++    current_case = "batched snapshot writes with gaps and a partial last page";
++    constexpr std::size_t kChanged = 34;
++    constexpr std::size_t kBatchFrames = 8;
++    constexpr std::size_t kBytes = 35 * kPageBytes + 31;
++    Scenario scenario;
++    scenario.seed = scratch.path("batched-seed");
++    scenario.old = {1, payload(kBytes, 11)};
++    scenario.next = {2, payload(kBytes, 73)};
++    for (const auto unchanged : {3U, 20U}) {
++        const auto offset = unchanged * kPageBytes;
++        std::ranges::copy(std::span(scenario.old.payload).subspan(offset, kPageBytes),
++                          scenario.next.payload.begin() + static_cast<std::ptrdiff_t>(offset));
++    }
++    {
++        auto file = take(SnapshotFile::open(scenario.seed));
++        success(file->commit(scenario.old.payload, scenario.old.generation));
++    }
++    const auto path = scratch.path("batched-cut");
++    copy_pair(scenario.seed, path);
++    run_commit(path, scenario, scenario.trace);
++    verify_scenario(path, scenario, Expected::next);
++    const auto budget = write_budget(scenario.trace);
++    require(budget.data_pages == kChanged &&
++                budget.wal_bytes == kWalHeaderBytes + kChanged * kWalFrameBytes + kWalFooterBytes,
++            "batching preserves the exact changed pages and frame extent");
++
++    constexpr std::array<std::pair<std::uint64_t, std::uint64_t>, 4> expected_runs{
++        {{0, 3}, {4, 16}, {21, 14}, {35, 1}}};
++    std::size_t run = 0;
++    std::size_t wal_cut = kNoTarget;
++    std::size_t main_cut = kNoTarget;
++    std::size_t copied_frames = 0;
++    for (std::size_t ordinal = 0; ordinal < scenario.trace.count; ++ordinal) {
++        const auto& event = scenario.trace.events[ordinal];
++        if (event.operation != fault::Operation::write || event.boundary != fault::Boundary::before) {
++            continue;
++        }
++        if (event.wal && event.requested >= kWalFrameBytes) {
++            const auto expected = std::min(kBatchFrames, kChanged - copied_frames);
++            require(expected != 0 && event.offset == kWalHeaderBytes + copied_frames * kWalFrameBytes &&
++                        event.requested == expected * kWalFrameBytes,
++                    "WAL frame batches have contiguous canonical offsets and a bounded tail");
++            if (wal_cut == kNoTarget) {
++                wal_cut = ordinal;
++            }
++            copied_frames += expected;
++        } else if (!event.wal && event.offset >= kDataOffset) {
++            require(run < expected_runs.size(), "main run count is bounded");
++            const auto [first, count] = expected_runs[run++];
++            require(event.offset == kDataOffset + first * kPageBytes && event.requested == count * kPageBytes,
++                    "main writes preserve gaps, run cap and final padding");
++            if (first == 4) {
++                main_cut = ordinal;
++            }
++        }
++    }
++    require(copied_frames == kChanged && run == expected_runs.size() && wal_cut != kNoTarget &&
++                main_cut != kNoTarget,
++            "the baseline reaches both multi-image write cuts");
++    for (const auto cut : {wal_cut, main_cut}) {
++        copy_pair(scenario.seed, path);
++        Trace injected;
++        injected.target = cut;
++        injected.action = Action::prefix_io;
++        injected.prefix = static_cast<std::size_t>(cut == wal_cut ? kWalFrameBytes : kPageBytes) + 7;
++        run_commit(path, scenario, injected);
++        verify_scenario(path, scenario, cut == wal_cut ? Expected::old : Expected::next);
++    }
++    remove_pair(path);
++    remove_pair(scenario.seed);
++}
++
+ /// Checks that large budget fixture reopens with the exact target generation and bytes.
+ void raw_write_budgets(const Scratch& scratch) {
+     for (const auto bytes :
+@@ -1858,7 +1933,10 @@ void parallel_snapshot_preparation(const Scratch& scratch) {
+         for (const auto& event : records(trace)) {
+             if (!event.wal && event.operation == fault::Operation::write &&
+                 event.boundary == fault::Boundary::before && event.offset >= kDataOffset) {
+-                pages.push_back((event.offset - kDataOffset) / kPageBytes);
++                const auto first = (event.offset - kDataOffset) / kPageBytes;
++                for (std::uint64_t offset = 0; offset < event.requested; offset += kPageBytes) {
++                    pages.push_back(first + offset / kPageBytes);
++                }
+             }
+         }
+         require(std::ranges::equal(pages, expected), "changed pages are written once in ordinal order");
+@@ -2011,6 +2089,8 @@ void parallel_snapshot_preparation(const Scratch& scratch) {
+     current_case = "parallel WAL bytes across frame windows";
+     constexpr std::size_t first_window_frames = 64;
+     constexpr std::size_t frame_count = first_window_frames + 9;
++    constexpr std::size_t frames_per_write = 8;
++    constexpr std::size_t frame_writes = (frame_count + frames_per_write - 1) / frames_per_write;
+     const Snapshot dense_target{1, payload((frame_count - 1) * kPageBytes + 31, 59)};
+     const auto busy_path = scratch.path("parallel-wal-occupied");
+     take(SnapshotFile::open(seed)).reset();
+@@ -2054,7 +2134,7 @@ void parallel_snapshot_preparation(const Scratch& scratch) {
+     };
+ 
+     for (const bool complete : {false, true}) {
+-        const auto cut = complete ? frame_count + 4 : first_window_frames + 2;
++        const auto cut = complete ? frame_writes + 4 : first_window_frames / frames_per_write + 2;
+         const auto serial = interrupted(serial_path, cut, false);
+         const auto workers = interrupted(parallel_path, cut, true);
+         verify_modes(serial, workers);
+@@ -2257,6 +2337,7 @@ void run_fault_witnesses(const std::filesystem::path& executable, const Scratch&
+     deferred_sql_cache_fault(scratch);
+     degraded_root_cuts(scratch);
+     raw_write_budgets(scratch);
++    batched_snapshot_writes(scratch);
+     same_extent_page_images_faults(executable, scratch);
+     paged_catalog_publication_faults(executable, scratch);
+     sparse_paged_catalog_publication_faults(executable, scratch);

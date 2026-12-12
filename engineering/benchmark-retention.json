@@ -1,0 +1,29 @@
+{
+  "version": 1,
+  "maximum_retained_campaigns": 2,
+  "ordering": "Newest accepted campaign publication first; directory modification times are not authoritative",
+  "campaigns": [
+    {
+      "evidence_id": "GFS-EVID-NATIVE-V3-ALGORITHM-REVIEW-20261212",
+      "directory": "engineering/evidence/native-v3-algorithm-review-local-2026-12-12",
+      "accepted_source_manifest": "SOURCE_SHA256SUMS",
+      "results": [
+        "raw.jsonl.gz",
+        "summary.csv",
+        "append-raw.jsonl.gz",
+        "append-summary.csv"
+      ],
+      "accepted_source": "sha256:f49bc656e104e47c5447ed1c18dfcf19fe6591772c056d157e27d24c53e01836"
+    },
+    {
+      "evidence_id": "GFS-EVID-NATIVE-V3-CRITICAL-REVIEW-20261212",
+      "directory": "engineering/evidence/native-v3-critical-review-local-2026-12-12",
+      "accepted_source_manifest": "SOURCE_SHA256SUMS",
+      "results": [
+        "raw.jsonl.gz",
+        "summary.csv"
+      ],
+      "accepted_source": "sha256:715a49bada3fab2854a4c97b30e4c60b72684ebde35a1c4eae4faa7bbcd7bc91"
+    }
+  ]
+}

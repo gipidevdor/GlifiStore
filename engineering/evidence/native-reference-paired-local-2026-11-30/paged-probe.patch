@@ -1,0 +1,73 @@
+--- a/benchmarks/sqlite_comparison.cpp
++++ b/benchmarks/sqlite_comparison.cpp
+@@ -1,3 +1,4 @@
++#include "catalog/paged_catalog.hpp"
+ #include "core/state.hpp"
+ #include "glifistore/database.hpp"
+
+@@ -9,6 +10,7 @@
+ #include <cstdint>
+ #include <exception>
+ #include <filesystem>
++#include <fstream>
+ #include <iomanip>
+ #include <iostream>
+ #include <limits>
+@@ -695,16 +697,27 @@
+     return point;
+ }
+
++[[nodiscard]] bool has_paged_payload(const std::filesystem::path& path) {
++    std::ifstream source(path, std::ios::binary);
++    constexpr auto data_offset = 2 * glifistore::storage::kSnapshotPageBytes;
++    source.seekg(static_cast<std::streamoff>(data_offset));
++    std::array<std::byte, 8> magic{};
++    source.read(reinterpret_cast<char*>(magic.data()), static_cast<std::streamsize>(magic.size()));
++    return source && glifistore::detail::is_paged_catalog(magic);
++}
++
+ [[nodiscard]] Result<Sample> run_glifistore(const std::filesystem::path& path, const Options& options,
+                                             std::span<const Batch> inputs, const Expected& oracle) {
+     Sample sample;
+     const bool point_update = options.workload == Workload::point_update;
+     {
+-        auto database = Database::open(path, glifistore::DatabaseOptions{1});
++        auto database = Database::open(
++            path, glifistore::DatabaseOptions{.max_workers = 1, .enable_paged_bigint_rows = true});
+         if (!database) {
+             return std::unexpected(database.error());
+         }
+-        if (auto created = database->execute(point_update ? kCreatePoint : kCreate); !created) {
++        const auto create = std::string(point_update ? kCreatePoint : kCreate) + " STORAGE ROW";
++        if (auto created = database->execute(create); !created) {
+             return std::unexpected(created.error());
+         }
+         const auto start = Clock::now();
+@@ -712,6 +725,9 @@
+             return std::unexpected(inserted.error());
+         }
+         sample.insert_ns = elapsed(start);
++        if (!has_paged_payload(path)) {
++            return std::unexpected(Error{ErrorCode::execution, "fixture did not persist a paged catalog"});
++        }
+         if (point_update) {
+             auto point = point_glifistore(*database, path, options.mode);
+             if (!point) {
+@@ -736,6 +752,9 @@
+         }
+     }
+     if (options.mode == Mode::file) {
++        if (!has_paged_payload(path)) {
++            return std::unexpected(Error{ErrorCode::execution, "point commit did not retain paged storage"});
++        }
+         auto reopened = Database::open(path, glifistore::DatabaseOptions{1});
+         if (!reopened) {
+             return std::unexpected(reopened.error());
+@@ -960,6 +979,7 @@
+         first = false;
+     }
+     std::cout << "},\"glifistore_workers\":1,\"glifistore_parallel_queries\":false"
++                 ",\"glifistore_paged_requested_and_verified\":true"
+                  ",\"glifistore_catalog_wide_consolidation\":false,\"glifistore_limits\":{\"tables\":"
+               << glifistore::detail::kMaxTables << ",\"columns\":" << glifistore::detail::kMaxColumns
+               << ",\"rows_per_table\":" << glifistore::detail::kMaxRows

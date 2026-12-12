@@ -1,0 +1,17 @@
+glifistore_scalar_tests, src/execution/json_predicate.cpp, 296 of 300 instrumented source lines covered (entire file, this executable only)
+  Uncovered line numbers excluding closing braces: 268
+glifistore_engine_tests, src/execution/executor.cpp, 5513 of 6077 instrumented source lines covered (entire file, this executable only)
+  5330: 1 execution of fail("retained subquery rows exceed statement limit", ErrorCode::limit);
+  5336: 1 execution of fail("retained subquery values exceed statement byte limit", ErrorCode::limit);
+glifistore_sql_tests, src/parser/parser.cpp, 1289 of 1417 instrumented source lines covered (entire file, this executable only)
+glifistore_relational_integration_tests, src/core/database.cpp, 748 of 1396 instrumented source lines covered (entire file, this executable only)
+  94: 1 execution of a source-observation rejection
+  98: 1 execution of a source-observation rejection
+  103: 1 execution of a source-observation rejection
+
+Separate public CLI check of an object member missing its colon
+CREATE TABLE input(doc TEXT);
+INSERT INTO input VALUES ('{"key" 1}');
+SELECT doc IS JSON AS valid, JSON_EXISTS(doc,'strict $.key') AS member FROM input;
+
+FALSE	FALSE

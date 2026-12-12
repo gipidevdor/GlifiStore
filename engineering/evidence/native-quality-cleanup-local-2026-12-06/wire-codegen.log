@@ -1,0 +1,4 @@
+prior-src encode_anchor sub sp, sp, #4, lsl #12, bl _bzero, bl _memcpy
+prior-src encode_page sub sp, sp, #4, lsl #12, bl _bzero, bl _memmove, bl _memcpy
+source encode_anchor bl _bzero
+source encode_page bl _bzero, bl _memmove

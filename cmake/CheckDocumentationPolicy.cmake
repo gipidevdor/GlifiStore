@@ -1,0 +1,177 @@
+# SPDX-FileCopyrightText: 2026 GlifiStore contributors
+# SPDX-License-Identifier: BSD-3-Clause
+
+cmake_minimum_required(VERSION 3.25)
+
+set(policy "${ROOT}/scripts/check-documentation.cmake")
+if(NOT EXISTS "${policy}" OR NOT IS_DIRECTORY "${BINARY_DIR}")
+    message(FATAL_ERROR "Set ROOT to the source checkout and BINARY_DIR to a scratch directory")
+endif()
+string(RANDOM LENGTH 12 ALPHABET 0123456789abcdef fixture_id)
+set(fixture "${BINARY_DIR}/documentation-policy-${fixture_id}")
+if(EXISTS "${fixture}" OR IS_SYMLINK "${fixture}")
+    message(FATAL_ERROR "Documentation policy fixture already exists: ${fixture}")
+endif()
+file(MAKE_DIRECTORY "${fixture}")
+
+function(expect_result name expected diagnostic)
+    execute_process(COMMAND ${ARGN} RESULT_VARIABLE status
+        OUTPUT_VARIABLE output ERROR_VARIABLE error TIMEOUT 5)
+    if(NOT status STREQUAL expected OR NOT "${output}${error}" MATCHES "${diagnostic}")
+        message(FATAL_ERROR "${name} failed (${status}); fixture retained at ${fixture}\n${output}${error}")
+    endif()
+endfunction()
+
+set(check "${CMAKE_COMMAND}" "-DROOT=${fixture}" -P "${policy}")
+expect_result(empty_inventory 1 "Documentation inventory is empty" ${check})
+file(WRITE "${fixture}/README.md" "# GlifiStore\n")
+
+# Materialize the mixed-case negative input only inside the scratch checkout.
+string(CONCAT external_name "SqL" "iTe")
+file(WRITE "${fixture}/engineering/evidence/runs/raw.log" "${external_name}\n")
+file(WRITE "${fixture}/src/reference_adapter.cpp" "${external_name}\n")
+file(WRITE "${fixture}/tests/sql_logic/upstream/README.md" "${external_name}\n")
+file(WRITE "${fixture}/build/pages/sentinel.html" "${external_name}\n")
+file(WRITE "${fixture}/.tools/vendor.md" "${external_name}\n")
+expect_result(excluded_technical_inputs 0 "1 source files checked" ${check})
+
+foreach(relative IN ITEMS
+        ".current.MD"
+        "..current.MD"
+        ".hidden/current.MD"
+        "site/index.html"
+        "site/styles/layout.CSS"
+        "docs/doxygen/modules.dox"
+        "docs/doxygen/api.css"
+        "docs/doxygen/diagrams/runtime.dot"
+        "docs/assets/logo.svg"
+        "docs/Doxyfile.in"
+        "examples/quickstart/main.cpp"
+        "include/glifistore/published.hpp")
+    set(input "${fixture}/${relative}")
+    file(WRITE "${input}" "External reference engine\n")
+    expect_result("admit ${relative}" 0 "2 source files checked" ${check})
+    file(WRITE "${input}" "${external_name}\n")
+    file(SHA256 "${input}" before)
+    expect_result("reject ${relative}" 1 "Documentation must describe the reference generically" ${check})
+    file(SHA256 "${input}" after)
+    if(NOT before STREQUAL after)
+        message(FATAL_ERROR "Documentation check changed ${relative}")
+    endif()
+    file(REMOVE "${input}")
+endforeach()
+
+# These paths have the reverse order in the recursive walk and in the final inventory.
+file(WRITE "${fixture}/site/first.md" "${external_name}\n")
+file(WRITE "${fixture}/site/first/nested.md" "${external_name}\n")
+expect_result(first_policy_error 1 "generically: site/first[.]md" ${check})
+file(REMOVE "${fixture}/site/first.md" "${fixture}/site/first/nested.md")
+
+set(bad_name "${fixture}/site/${external_name}.html")
+file(WRITE "${bad_name}" "<p>External reference engine</p>\n")
+expect_result(reject_filename 1 "Documentation filename must describe the reference generically" ${check})
+file(REMOVE "${bad_name}")
+
+set(redirected "${fixture}/site/redirect.html")
+file(CREATE_LINK "${fixture}/README.md" "${redirected}" SYMBOLIC)
+expect_result(reject_symlink 1 "Unsafe documentation inventory entry" ${check})
+file(REMOVE "${redirected}")
+
+# A rejected public source must stop Pages before it can delete the prior output.
+file(COPY "${policy}" "${ROOT}/scripts/build-pages.cmake" "${ROOT}/scripts/generate-pages.cmake"
+    DESTINATION "${fixture}/scripts")
+file(WRITE "${fixture}/site/index.html" "<p>${external_name}</p>\n")
+file(WRITE "${fixture}/site/site.css" ":root { color: black; }\n")
+set(prior_output "${fixture}/build/pages/sentinel.html")
+file(SHA256 "${prior_output}" before)
+set(publish "${fixture}/scripts/build-pages.cmake")
+expect_result(reject_publication 1 "Documentation must describe the reference generically"
+    "${CMAKE_COMMAND}" "-DDOXYGEN=${CMAKE_COMMAND}" "-DDOT=${CMAKE_COMMAND}" -P "${publish}")
+file(SHA256 "${prior_output}" after)
+if(NOT before STREQUAL after)
+    message(FATAL_ERROR "Rejected publication changed existing output")
+endif()
+
+# Clean sources can reach generation. A tool failure must also preserve the prior site.
+file(WRITE "${fixture}/site/index.html" "<p>Completed fixture site</p>\n")
+function(expect_prior_output)
+    file(GLOB stages "${fixture}/build/pages-stage-*")
+    file(SHA256 "${prior_output}" after)
+    if(stages OR NOT before STREQUAL after)
+        message(FATAL_ERROR "Failed publication left staging files or changed existing Pages output")
+    endif()
+endfunction()
+
+expect_result(reject_empty_revision 1 "SOURCE_REVISION must be the full source commit SHA"
+    "${CMAKE_COMMAND}" "-DSOURCE_REVISION=" "-DDOXYGEN=${CMAKE_COMMAND}" "-DDOT=${CMAKE_COMMAND}" -P "${publish}")
+expect_prior_output()
+expect_result(generator_failure 1 "execute_process failed"
+    "${CMAKE_COMMAND}" "-DDOXYGEN=${CMAKE_COMMAND}" -DDOT=/usr/bin/false -P "${publish}")
+expect_prior_output()
+
+# Stub only the generators to observe publication and cleanup without host tool dependencies.
+set(dot "${fixture}/fixture-dot")
+set(doxygen "${fixture}/fixture-doxygen")
+file(WRITE "${dot}" [=[#!/bin/sh
+# SPDX-FileCopyrightText: 2026 GlifiStore contributors
+# SPDX-License-Identifier: BSD-3-Clause
+
+if [ "$1" != -V ]; then
+    printf '%s\n' '<svg xmlns="http://www.w3.org/2000/svg"/>'
+fi
+]=])
+file(WRITE "${doxygen}" [=[#!/bin/sh
+# SPDX-FileCopyrightText: 2026 GlifiStore contributors
+# SPDX-License-Identifier: BSD-3-Clause
+
+set -eu
+if [ "$1" = --version ]; then
+    exit 0
+fi
+output=$(cat "$1")
+cp "$(dirname "$1")/README.md" "$output/fixture-mainpage.md"
+for page in index usage_guide runtime_architecture database_schema storage_format group__cpp__api; do
+    printf '%s\n' '<p>Fixture API page</p>' > "$output/$page.html"
+done
+]=])
+file(CHMOD "${dot}" "${doxygen}" PERMISSIONS OWNER_READ OWNER_WRITE OWNER_EXECUTE)
+file(WRITE "${fixture}/docs/Doxyfile.in" "@PAGES_API_OUTPUT@\n")
+file(WRITE "${fixture}/docs/assets/logo.svg" "<svg/>\n")
+expect_result(missing_guide 1 "Doxygen did not generate index[.]html"
+    "${CMAKE_COMMAND}" "-DDOXYGEN=/usr/bin/true" "-DDOT=${dot}" -P "${publish}")
+expect_prior_output()
+expect_result(missing_asset 1 "GlifiStore-Icon-Composer[.]zip"
+    "${CMAKE_COMMAND}" "-DDOXYGEN=${doxygen}" "-DDOT=${dot}" -P "${publish}")
+expect_prior_output()
+file(WRITE "${fixture}/design/icon-composer/GlifiStore-Icon-Composer.zip" "fixture asset\n")
+
+file(RENAME "${fixture}/build/pages" "${fixture}/build/pages-peer")
+file(CREATE_LINK "${fixture}/build/pages-peer" "${fixture}/build/pages" SYMBOLIC)
+expect_result(reject_redirected_site 1 "Pages publication path must be a directory"
+    "${CMAKE_COMMAND}" "-DDOXYGEN=${doxygen}" "-DDOT=${dot}" -P "${publish}")
+expect_prior_output()
+if(NOT IS_SYMLINK "${fixture}/build/pages")
+    message(FATAL_ERROR "Rejected publication replaced the redirected output")
+endif()
+file(REMOVE "${fixture}/build/pages")
+file(RENAME "${fixture}/build/pages-peer" "${fixture}/build/pages")
+
+file(APPEND "${fixture}/README.md" "\n[Roadmap](docs/roadmap.md#gates) · [Local](#top)\n")
+set(revision "0123456789012345678901234567890123456789")
+expect_result(publish_complete_site 0 "runtime guide and C\\+\\+ API generated"
+    "${CMAKE_COMMAND}" "-DSOURCE_REVISION=${revision}" "-DDOXYGEN=${doxygen}" "-DDOT=${dot}" -P "${publish}")
+file(GLOB final_stages "${fixture}/build/pages-stage-*")
+file(READ "${fixture}/build/pages/index.html" published_main)
+file(READ "${fixture}/build/pages/api/fixture-mainpage.md" generated_readme)
+string(FIND "${generated_readme}" "/blob/${revision}/docs/roadmap.md#gates" roadmap_link)
+string(FIND "${generated_readme}" "[Local](#top)" local_anchor)
+if(EXISTS "${prior_output}" OR final_stages OR roadmap_link EQUAL -1 OR local_anchor EQUAL -1 OR
+        NOT published_main STREQUAL "<p>Completed fixture site</p>\n" OR
+        NOT EXISTS "${fixture}/build/pages/api/usage_guide.html" OR
+        NOT EXISTS "${fixture}/build/pages/api/group__cpp__api.html" OR
+        NOT EXISTS "${fixture}/build/pages/assets/GlifiStore-Icon-Composer.zip")
+    message(FATAL_ERROR "Complete Pages candidate was not installed cleanly; fixture retained at ${fixture}")
+endif()
+
+file(REMOVE_RECURSE "${fixture}")
+message(STATUS "Documentation policy scope, source ownership and staged publication passed")

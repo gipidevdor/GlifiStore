@@ -1,0 +1,1 @@
+clang-tidy 23.1.5 scoped to src/execution/executor.cpp with native Release compile database, macOS SDK 27.2 and fatal diagnostics. Exit 0, no diagnostics.

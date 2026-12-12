@@ -1,0 +1,1442 @@
+diff --git a/docs/spec/models/composite-primary-key.md b/docs/spec/models/composite-primary-key.md
+index e8be196..e2fe070 100644
+--- a/docs/spec/models/composite-primary-key.md
++++ b/docs/spec/models/composite-primary-key.md
+@@ -50,7 +50,32 @@ The experimental scalar paged SQL path uses the ordinary catalog route for
+ composite tables. Offline paged conversion rejects an unsupported composite
+ before staging a destination.
+ 
+-## Ordered point predicates
++## Checked permutation and point predicates
++
++A successfully validated delta-only owner may retain its key order as
++an immutable vector of 32-bit encounter ordinals. The validation tree
++already orders those ordinals. Export it once without comparing or
++copying tuple cells. Strict encounter order uses only its checked size.
++When independent catalog validation encounters an existing permutation,
++compare its live ordinals with the tree before keeping that witness.
++If optional export cannot allocate, retain the valid catalog without the
++permutation. The ordinary and paged wire representations stay as specified
++in ADR 0047.
++
++| From and guard | Action and successor |
++| --- | --- |
++| `Indexed`, a new tuple lies between verified adjacent tree nodes | Insert at that checked position. Equality rejects before admitting the row. Otherwise use ordinary ordered insertion. |
++| `Prepared`, all delta rows are admitted | Keep the current validated order for this owner or derive a strict prefix or exact permutation from the validated rows. A base segment or unproved private edit discards the witness. |
++| `Append`, the existing owner and staged complete rows pass extent and key admission | Keep the strict tail route when eligible. Otherwise sort only the incoming ordinals and merge with the existing key order. Stage the new order and byte extent before appending cells. |
++| `Append`, a tuple collides or the speculative route cannot prove admission | Use ordinary execution, which preserves the first checked diagnostic and publishes only a validated candidate. |
++| `PointDelete`, the retained rank maps to the hit ordinal and the delta admits a gap | Prepare the successor by compacting a short permutation or sharing the original positions with a bounded deletion mask. Install the witness only after the row is detached. |
++| `PointUpdate`, the assignment changes ordinary values only | Keep the same key order. An assignment to a key member uses the ordinary candidate validator. |
++
++The deletion mask shares the existing rank and encounter coordinate model
++used by unary keys. Its size is bounded by the delta's admitted gaps.
++The rank is obtained from the same probe that located the row. A copied
++catalog and pinned reader share the original immutable vector. A full
++rebuild invalidates ordinal metadata when it cannot prove the mapping.
+ 
+ The point route borrows the witnessed delta owner. An equality between a
+ row of all key columns and a row of direct literal or parameter values can
+@@ -61,8 +86,8 @@ or the column's declared limit. Other predicates keep the ordinary scan.
+ 
+ Bind values in constraint order, including for a permuted predicate.
+ An admitted NULL produces a miss. Otherwise lower-bound the lexicographic
+-sequence and check the candidate at that position. The result is a checked
+-miss or exactly one ordinal. Each visited row of the reference predicate
++sequence through its direct or retained positions and check the candidate.
++The result is a checked miss or exactly one ordinal. Each visited row of the reference predicate
+ charges three expression visits and two visits per component. Charge the
+ prefix through the hit before projection or replacement, and the remaining
+ suffix when the reference operation would visit it. Offset, fetch, result
+@@ -72,7 +97,9 @@ key-changing update uses the ordinary constraint validator.
+ 
+ For `K` admitted components, binding uses bounded stack storage and
+ `O(K²)` upper-bound name comparisons within the inline degree. A probe takes
+-`O(log(1 + R))` tuple comparisons and no extra I/O. The reference work debit
++`O(log(1 + R))` tuple comparisons and no extra I/O. With `D` retained
++deletions, translating ranks and borrowing visible rows can add
++`O(log(1 + D))` coordinate work per comparison. The reference work debit
+ remains proportional to the rows logically visited. Extent calculation,
+ copy-on-write and durable checkpoint work follow their existing contracts.
+ 
+@@ -88,8 +115,15 @@ first inversion, the already validated rows are replayed once. Ordered
+ membership bounds the worst case by `O(R log(1 + R) (K + B))` time and
+ `O(R)` retained ordinals, with no copied TEXT or full row keys. Appending
+ `A` ascending tuples to a witnessed delta takes at most `A` comparisons
+-including the checked tail. Ordinary fallback retains its full candidate
+-bound. Comparison
++including the checked tail. An unordered append requires at most
++`O(A log(1 + A))` incoming comparisons. Exponential steps followed by
++binary search in each bracket use `O(A log(1 + R/A) + A)` tuple comparisons
++across the nondecreasing gaps in the old suffix. Success emits the
++`R + A` ordinals of its new contiguous owner. Existing contiguous ranks
++are copied directly. With `D` deletions, translating a rank costs
++`O(log(1 + D))`. The transient sort holds at most `A` ordinals and a pinned
++reader can retain the prior permutation. A failed speculation adds its
++checked preparation cost to the ordinary candidate bound. Comparison
+ scratch and intermediate work stay private to the operation. Descriptor
+ storage is `O(K)` per owning schema and wire overhead is two bytes per member
+ plus the count. The check adds no independent I/O.
+diff --git a/docs/spec/models/sql-shape-admission.md b/docs/spec/models/sql-shape-admission.md
+index 6eb52d2..ee8d218 100644
+--- a/docs/spec/models/sql-shape-admission.md
++++ b/docs/spec/models/sql-shape-admission.md
+@@ -59,18 +59,23 @@ later declarations and retaining the order written in the constraint.
+ | --- | --- |
+ | `ParseColumn → Collect` | Read a column using ordinary identifier folding and quoting. Record an explicit `NULL` separately from the nullable default. Permit at most 10,000 column declarations. |
+ | `ParseKey → Collect` | Collect one to 10,000 names and their token offsets. A repeated table key or a combination of table and inline key declarations rejects with the duplicate-clause diagnostic. Inline-only declarations keep their current route. |
+-| `Collect → Bind` | The table contains at least one column, and the complete table key has been parsed. Build a private sorted name lookup for the listed key columns. Reject repeated names under the same identifier rules. |
++| `Collect → Bind` | The table contains at least one column, and the complete table key has been parsed. Sort the first 32 references by name and written position. A duplicate in this prefix is the earliest possible failure. For longer valid prefixes, sort the complete compact index. Among equal names, use the earliest repeated reference in written order for the duplicate diagnostic. |
+ | `Bind → Admit` | Resolve every listed name to a unique in-scope column. Visit references in key order for unresolved names and explicit `NULL`. Valid components become non-nullable. A unary constraint uses the existing column flag. A composite constraint owns its ordered, distinct schema ordinals and leaves every unary flag clear. |
+ | `Bind → Reject` | An ambiguous column declaration, duplicate key name, missing column or conflicting explicit `NULL` returns the checked diagnostic before any AST is handed to execution. The affected key token supplies its original byte offset. |
+ 
+ With `C` columns, `K` key names, `A` explicit `NULL` declarations and
+-maximum identifier length `L` in bytes, tree membership and name binding take
++maximum identifier length `L` in bytes, sorting and name binding take
+ `O((C + K) (1 + log(K + 1)) (1 + L))` worst-case work. Explicit-null
+ metadata follows column order, supporting bounded binary search by
+ ordinal in `O(K (1 + log(A + 1)))` work. Auxiliary storage is linear in
+ the key list and the explicit nullability declarations, including owned
+-key spelling. The owning AST
+-retains at most `K` additional ordinal words. Statements without a table
+-key skip its deferred binding. The parser performs no catalog access or
+-I/O. Witnesses cover mixed scalar types, forward and quoted references,
+-key order, unary lowering, exact limits and error precedence.
++key spelling. The name lookup uses 32 inline 16-bit indices and, after
++a longer prefix passes, one contiguous allocation of `K` indices. The
++bounded prefix sort adds constant work in the key count, with each name
++comparison still bounded by `L`. The 10,000-name admission bound fits an
++index. The owning AST retains at most `K`
++additional ordinal words. Statements without a table key skip its
++deferred binding. The parser performs no catalog access or I/O. Witnesses
++cover mixed scalar types, forward and quoted references, key order,
++unary lowering, exact limits and error precedence between multiple
++duplicate spellings in both the inline and wide modes.
+diff --git a/src/catalog/catalog_codec.cpp b/src/catalog/catalog_codec.cpp
+index 05feeb6..dd25b7c 100644
+--- a/src/catalog/catalog_codec.cpp
++++ b/src/catalog/catalog_codec.cpp
+@@ -709,6 +709,20 @@ void check_composite_row(auto& keys, std::size_t row) {
+     }
+ }
+ 
++/// Keep an exact delta lookup only after checking the whole table in encounter order.
++[[nodiscard]] std::optional<MemoryKeyOrder> finish_composite_key_order(const Table& table, const auto& keys) {
++    if (table.base || table.primary_key_columns.empty()) {
++        return std::nullopt;
++    }
++    if (!keys.ordered()) {
++        if (const auto* retained = checked_composite_key_order(table);
++            retained && retained->order && keys.matches_permutation(*retained)) {
++            return *retained;
++        }
++    }
++    return keys.take_order();
++}
++
+ /// Derives fixed-width row offsets for an eligible durable point layout.
+ std::optional<FixedPointLayout> point_layout(const Table& table, std::optional<std::size_t> primary,
+                                              std::size_t row_begin) {
+@@ -911,19 +925,19 @@ void decode_table_rows(Reader& reader, Table& table, std::optional<std::size_t>
+             record_ordered_memory_primary_key(table);
+         }
+     }
+-    table.ordered_composite_primary_key = composite && !table.base && composite_keys.ordered();
++    table.composite_key_order = finish_composite_key_order(table, composite_keys);
+ }
+ 
+ struct EncodedTableWitness {
+     std::optional<FixedPointLayout> fixed_point_layout;
+     bool ordered_delta_key = false;
+-    bool ordered_composite_primary_key = false;
++    std::optional<MemoryKeyOrder> composite_key_order{};
+ };
+ 
+ struct MemoryKeyValidation {
+     const Table* table;
+     std::optional<MemoryPrimaryKeyLookup> successor{};
+-    bool ordered_composite_primary_key = false;
++    std::optional<MemoryKeyOrder> composite_key_order{};
+ };
+ 
+ /// Traverses catalog entries in canonical order for encoding or validation.
+@@ -1139,17 +1153,16 @@ template <bool Emit, bool PrepareMemory = false, bool Direct = false>
+                 }
+                 memory_keys->successor = std::move(*lookup);
+             }
+-            const bool ordered_composite_primary_key = composite && !table.base && composite_keys.ordered();
+-            if (prepare_memory) {
+-                memory_keys->ordered_composite_primary_key = ordered_composite_primary_key;
++            auto* witness = witnesses.empty() ? nullptr : &witnesses[table_index++];
++            if (witness && !table.base && keys.ordered_bigint()) {
++                witness->fixed_point_layout = point_layout(table, primary, row_begin);
++                witness->ordered_delta_key = true;
+             }
+-            if (!witnesses.empty()) {
+-                auto& witness = witnesses[table_index++];
+-                witness.ordered_composite_primary_key = ordered_composite_primary_key;
+-                if (!table.base && keys.ordered_bigint()) {
+-                    witness.fixed_point_layout = point_layout(table, primary, row_begin);
+-                    witness.ordered_delta_key = true;
+-                }
++            auto* composite_order = prepare_memory ? &memory_keys->composite_key_order
++                                    : witness      ? &witness->composite_key_order
++                                                   : nullptr;
++            if (composite_order) {
++                *composite_order = finish_composite_key_order(table, composite_keys);
+             }
+         }
+         return {};
+@@ -1210,9 +1223,9 @@ encode_indexed_catalog(CatalogState& state, std::optional<std::size_t> capacity_
+     if (payload) {
+         std::size_t table_index = 0;
+         for (auto& [name, table] : state.tables) {
+-            const auto& witness = witnesses[table_index++];
++            auto& witness = witnesses[table_index++];
+             table.fixed_point_layout = witness.fixed_point_layout;
+-            table.ordered_composite_primary_key = witness.ordered_composite_primary_key;
++            table.composite_key_order = std::move(witness.composite_key_order);
+             if (witness.ordered_delta_key) {
+                 record_ordered_memory_primary_key(table);
+             } else {
+@@ -1253,7 +1266,7 @@ encode_indexed_catalog(CatalogState& state, std::optional<std::size_t> capacity_
+         return std::unexpected(std::move(validated.error()));
+     }
+     table.memory_primary_key = std::move(keys.successor);
+-    table.ordered_composite_primary_key = keys.ordered_composite_primary_key;
++    table.composite_key_order = std::move(keys.composite_key_order);
+     return writer.size();
+ } catch (const std::bad_alloc&) {
+ 
+diff --git a/src/core/composite_primary_key.hpp b/src/core/composite_primary_key.hpp
+index 2772f24..6073c27 100644
+--- a/src/core/composite_primary_key.hpp
++++ b/src/core/composite_primary_key.hpp
+@@ -13,7 +13,9 @@
+ #include <cstddef>
+ #include <cstdint>
+ #include <functional>
++#include <iterator>
+ #include <limits>
++#include <new>
+ #include <set>
+ #include <span>
+ #include <type_traits>
+@@ -118,6 +120,9 @@ class CompositePrimaryKeys {
+   public:
+     explicit CompositePrimaryKeys(Compare compare) : members_(Less{std::move(compare)}) {}
+ 
++    CompositePrimaryKeys(const CompositePrimaryKeys&) = delete;
++    CompositePrimaryKeys& operator=(const CompositePrimaryKeys&) = delete;
++
+     /// Keep a strict prefix without allocations and replay it only on an inversion.
+     [[nodiscard]] bool insert(std::size_t row) {
+         assert(row == accepted_ && row < kMaxRows);
+@@ -137,12 +142,34 @@ class CompositePrimaryKeys {
+             }
+             // The checked prefix is already increasing in key order.
+             for (std::uint32_t prior = 0; prior < ordinal; ++prior) {
+-                members_.emplace_hint(members_.end(), prior);
++                recent_ = members_.emplace_hint(members_.end(), prior);
+             }
+             ordered_ = false;
+         }
+-        const auto inserted = members_.insert(ordinal).second;
+-        accepted_ += inserted;
++        const auto compare = members_.key_comp().compare;
++        const auto after_recent = compare(*recent_, ordinal);
++        if (after_recent == 0) {
++            return false;
++        }
++        if (after_recent < 0) {
++            // An ascending run can use the interval immediately following its last admitted node.
++            const auto next = std::next(recent_);
++            const auto before_next =
++                next == members_.end() ? std::partial_ordering::less : compare(ordinal, *next);
++            if (before_next < 0) {
++                recent_ = members_.emplace_hint(next, ordinal);
++                ++accepted_;
++                return true;
++            }
++            if (before_next == 0) {
++                return false;
++            }
++        }
++        const auto [position, inserted] = members_.insert(ordinal);
++        if (inserted) {
++            recent_ = position;
++            ++accepted_;
++        }
+         return inserted;
+     }
+ 
+@@ -151,6 +178,33 @@ class CompositePrimaryKeys {
+         return ordered_;
+     }
+ 
++    /// Keep a retained permutation only if it matches the freshly validated ranks exactly.
++    [[nodiscard]] bool matches_permutation(const MemoryKeyOrder& order) const {
++        assert(!ordered_ && order.order && order.row_count == accepted_);
++        if (!order.deletions) {
++            return std::ranges::equal(members_, *order.order);
++        }
++        std::size_t rank = 0;
++        return std::ranges::all_of(
++            members_, [&](std::uint32_t ordinal) { return ordinal == order.live_ordinal(rank++); });
++    }
++
++    /// Reuse the validated in-order traversal without reading any tuple cells again.
++    [[nodiscard]] std::optional<MemoryKeyOrder> take_order() const {
++        const auto count = static_cast<std::uint32_t>(accepted_);
++        if (ordered_) {
++            return MemoryKeyOrder{count};
++        }
++        try {
++            auto order = std::make_shared<std::vector<std::uint32_t>>();
++            order->reserve(accepted_);
++            std::ranges::copy(members_, std::back_inserter(*order));
++            return MemoryKeyOrder{count, std::move(order)};
++        } catch (const std::bad_alloc&) {
++            return std::nullopt;
++        }
++    }
++
+   private:
+     static_assert(kMaxRows <= std::numeric_limits<std::uint32_t>::max());
+ 
+@@ -163,7 +217,9 @@ class CompositePrimaryKeys {
+         }
+     };
+ 
+-    std::set<std::uint32_t, Less> members_;
++    using Members = std::set<std::uint32_t, Less>;
++    Members members_;
++    typename Members::const_iterator recent_ = members_.end();
+     std::size_t accepted_ = 0;
+     bool ordered_ = true;
+ };
+diff --git a/src/core/database.cpp b/src/core/database.cpp
+index 34be385..5fe5ccf 100644
+--- a/src/core/database.cpp
++++ b/src/core/database.cpp
+@@ -445,12 +445,15 @@ constexpr std::size_t kMaximumPointEdits = 16;
+         return std::nullopt;
+     }
+     const auto& table = found->second;
+-    const bool ordered_prefix = table.delta.empty() || (working && working->append_order_table == &table) ||
+-                                table.ordered_composite_primary_key ||
+-                                detail::has_ordered_memory_primary_key(table);
++    const bool composite = !table.primary_key_columns.empty();
++    const auto* composite_order = detail::checked_composite_key_order(table);
++    const bool ordered_prefix =
++        table.delta.empty() || (composite ? (composite_order && composite_order->ordered())
++                                          : ((working && working->append_order_table == &table) ||
++                                             detail::has_ordered_memory_primary_key(table)));
+     // An unchecked published prefix might need two scans if speculation fails.
+     if (!working && !ordered_prefix &&
+-        (!table.primary_key_columns.empty() || std::ranges::any_of(table.columns, &Column::primary_key))) {
++        (composite ? composite_order == nullptr : std::ranges::any_of(table.columns, &Column::primary_key))) {
+         return std::nullopt;
+     }
+     auto staged = detail::prepare_catalog_append(table, insert, parameters, ordered_prefix);
+@@ -462,7 +465,7 @@ constexpr std::size_t kMaximumPointEdits = 16;
+     }
+     auto& batch = **staged;
+     const auto row_count = insert.rows.size();
+-    const auto* native_cells = std::get_if<std::span<const Value>>(&batch);
++    const auto* native_cells = std::get_if<std::span<const Value>>(&batch.rows);
+ 
+     const auto remaining_cells = [&] {
+         if (working && working->append_remaining_cells) {
+@@ -485,7 +488,7 @@ constexpr std::size_t kMaximumPointEdits = 16;
+     const auto extent =
+         native_cells
+             ? replace_catalog_bytes(*prior_extent, 0, native_cells->size() * detail::kCatalogBigintCellBytes)
+-            : detail::measure_catalog_append(std::get<std::vector<Row>>(batch), *prior_extent);
++            : detail::measure_catalog_append(std::get<std::vector<Row>>(batch.rows), *prior_extent);
+     if (!extent) {
+         return std::nullopt;
+     }
+@@ -497,7 +500,7 @@ constexpr std::size_t kMaximumPointEdits = 16;
+         if (native_cells) {
+             target.delta.append_checked_bigints(*native_cells, width);
+         } else {
+-            target.delta.append(std::get<std::vector<Row>>(batch));
++            target.delta.append(std::get<std::vector<Row>>(batch.rows));
+         }
+     } catch (...) {
+         if (inserted) {
+@@ -507,11 +510,13 @@ constexpr std::size_t kMaximumPointEdits = 16;
+     }
+     target.fixed_point_layout.reset();
+     detail::record_ordered_memory_primary_key(target);
+-    target.ordered_composite_primary_key = !target.primary_key_columns.empty();
++    if (composite) {
++        target.composite_key_order = std::move(batch.composite_key_order);
++    }
+     transaction.working.emplace(detail::TransactionState::WorkingCatalog{
+         .catalog = std::move(candidate),
+         .validated_extent = *extent,
+-        .append_order_table = &target,
++        .append_order_table = composite ? nullptr : &target,
+         .append_remaining_cells = remaining_cells - row_count * width});
+     QueryResult result;
+     result.affected_rows = row_count;
+@@ -664,6 +669,7 @@ constexpr std::size_t kMaximumPointEdits = 16;
+     const auto& deletion = **prepared;
+     const auto row = deletion.row;
+     std::optional<detail::MemoryPrimaryKeyLookup> successor;
++    std::optional<detail::MemoryKeyOrder> composite_successor;
+     if (row) {
+         if (!found->second.delta.can_erase_one()) {
+             return std::nullopt;
+@@ -674,6 +680,16 @@ constexpr std::size_t kMaximumPointEdits = 16;
+                 return std::unexpected(std::move(lookup.error()));
+             }
+             successor.emplace(std::move(*lookup));
++        } else {
++            if (!deletion.composite_rank) {
++                return std::nullopt;
++            }
++            auto lookup =
++                detail::prepare_composite_key_after_delete(found->second, *row, *deletion.composite_rank);
++            if (!lookup) {
++                return std::unexpected(std::move(lookup.error()));
++            }
++            composite_successor.emplace(std::move(*lookup));
+         }
+     }
+     const auto next_extent = replace_catalog_bytes(*extent, deletion.removed_bytes, 0);
+@@ -704,6 +720,7 @@ constexpr std::size_t kMaximumPointEdits = 16;
+         }
+         table.fixed_point_layout.reset();
+         table.memory_primary_key = std::move(successor);
++        table.composite_key_order = std::move(composite_successor);
+     }
+     transaction.working.emplace(
+         detail::TransactionState::WorkingCatalog{.catalog = std::move(candidate),
+@@ -1226,7 +1243,7 @@ namespace {
+                 }
+             }
+             table.base = std::move(segment);
+-            table.ordered_composite_primary_key = false;
++            table.composite_key_order.reset();
+             table.delta.clear();
+             table.memory_primary_key.reset();
+         }
+diff --git a/src/core/memory_primary_key.cpp b/src/core/memory_primary_key.cpp
+index e418235..1f63727 100644
+--- a/src/core/memory_primary_key.cpp
++++ b/src/core/memory_primary_key.cpp
+@@ -43,23 +43,27 @@ MemoryPrimaryKeyLookup make_ordered_lookup(const Table& table, std::size_t colum
+     return {static_cast<std::uint32_t>(column), static_cast<std::uint32_t>(rows), {}, {}, dense_bigint};
+ }
+ 
++/// Bound rank translation by the live row extent and the admitted deletion count.
++bool matches_order_extent(const MemoryKeyOrder& lookup, std::size_t rows) noexcept {
++    const auto removed = lookup.deletions ? lookup.deletions->size() : 0;
++    return lookup.row_count == rows && removed <= DeltaRows::kRowsPerBlock &&
++           (lookup.order ? lookup.order->size() == rows + removed : removed == 0) &&
++           (!lookup.deletions || removed != 0);
++}
++
+ /// Checks the lookup against the table's current row owner before borrowing it.
+ const MemoryPrimaryKeyLookup* checked_lookup(const Table& table) noexcept {
+     if (!table.memory_primary_key) {
+         return nullptr;
+     }
+     const auto& lookup = *table.memory_primary_key;
+-    const auto removed = lookup.deletions ? lookup.deletions->size() : 0;
+-    if (!valid_primary(table, lookup.column) || lookup.row_count != table.delta.size() ||
+-        removed > DeltaRows::kRowsPerBlock ||
+-        (lookup.order ? lookup.order->size() != lookup.row_count + removed : removed != 0)) {
+-        return nullptr;
+-    }
+-    return std::addressof(lookup);
++    return valid_primary(table, lookup.column) && matches_order_extent(lookup, table.delta.size())
++               ? std::addressof(lookup)
++               : nullptr;
+ }
+ 
+ /// Skip deleted sorted ranks and recover the original encounter ordinal.
+-std::uint32_t original_permuted_ordinal(const MemoryPrimaryKeyLookup& lookup, std::size_t rank) noexcept {
++std::uint32_t original_permuted_ordinal(const MemoryKeyOrder& lookup, std::size_t rank) noexcept {
+     if (lookup.deletions) {
+         const auto& deletions = *lookup.deletions;
+         if (rank >= deletions.front().rank_boundary) {
+@@ -72,7 +76,7 @@ std::uint32_t original_permuted_ordinal(const MemoryPrimaryKeyLookup& lookup, st
+ }
+ 
+ /// Convert an original survivor ordinal to its current live encounter position.
+-std::uint32_t visible_original_ordinal(const MemoryPrimaryKeyLookup& lookup, std::uint32_t ordinal) noexcept {
++std::uint32_t visible_original_ordinal(const MemoryKeyOrder& lookup, std::uint32_t ordinal) noexcept {
+     if (!lookup.deletions) {
+         return ordinal;
+     }
+@@ -110,7 +114,7 @@ std::size_t lower_permuted_rank(const MemoryPrimaryKeyLookup& lookup, const Key&
+ }
+ 
+ /// Preserve direct lookup by remapping a short permutation in one bounded copy.
+-std::shared_ptr<const std::vector<std::uint32_t>> compact_permutation(const MemoryPrimaryKeyLookup& lookup,
++std::shared_ptr<const std::vector<std::uint32_t>> compact_permutation(const MemoryKeyOrder& lookup,
+                                                                       std::size_t rank, std::uint32_t row) {
+     const auto order = std::span<const std::uint32_t>{*lookup.order};
+     auto next = std::make_shared<std::vector<std::uint32_t>>(lookup.row_count - 1);
+@@ -124,7 +128,7 @@ std::shared_ptr<const std::vector<std::uint32_t>> compact_permutation(const Memo
+ 
+ /// Insert each deletion coordinate in its own sorted sequence without moving permutation contents.
+ std::shared_ptr<const std::vector<PermutedKeyDeletion>>
+-prepare_permuted_deletions(const MemoryPrimaryKeyLookup& lookup, std::uint32_t rank, std::uint32_t row) {
++prepare_permuted_deletions(const MemoryKeyOrder& lookup, std::uint32_t rank, std::uint32_t row) {
+     const auto existing = lookup.deletions ? std::span<const PermutedKeyDeletion>{*lookup.deletions}
+                                            : std::span<const PermutedKeyDeletion>{};
+     const auto rank_position = static_cast<std::size_t>(
+@@ -147,8 +151,59 @@ prepare_permuted_deletions(const MemoryPrimaryKeyLookup& lookup, std::uint32_t r
+     return next;
+ }
+ 
++/// Share a large permutation or remap a short one after verifying its hit rank.
++Result<MemoryKeyOrder> prepare_order_after_delete(const MemoryKeyOrder& lookup, std::size_t row,
++                                                  std::size_t rank) {
++    if (rank >= lookup.row_count) {
++        return std::unexpected(Error{ErrorCode::execution, "missing row in primary-key lookup"});
++    }
++    const auto ordinal =
++        lookup.ordered() ? static_cast<std::uint32_t>(rank) : original_permuted_ordinal(lookup, rank);
++    if (visible_original_ordinal(lookup, ordinal) != row) {
++        return std::unexpected(Error{ErrorCode::execution, "missing row in primary-key lookup"});
++    }
++    const auto remaining = lookup.row_count - 1;
++    if (lookup.ordered() || remaining <= 1) {
++        return MemoryKeyOrder{remaining};
++    }
++    if (!lookup.deletions && lookup.row_count <= kMaxCompactPermutationRows) {
++        return MemoryKeyOrder{remaining, compact_permutation(lookup, rank, ordinal)};
++    }
++    auto deletions = prepare_permuted_deletions(lookup, static_cast<std::uint32_t>(rank), ordinal);
++    return MemoryKeyOrder{remaining, lookup.order, std::move(deletions)};
++}
++
+ } // namespace
+ 
++/// Translate both coordinate layers only for an owner with a checked deletion mask.
++std::uint32_t MemoryKeyOrder::live_ordinal_with_deletions(std::size_t rank) const noexcept {
++    return visible_original_ordinal(*this, original_permuted_ordinal(*this, rank));
++}
++
++/// A composite order is available only on the delta owner for which it was proved.
++const MemoryKeyOrder* checked_composite_key_order(const Table& table) noexcept {
++    if (table.base || table.primary_key_columns.empty() || !table.composite_key_order ||
++        table.delta.size() > kMaxRows ||
++        !matches_order_extent(*table.composite_key_order, table.delta.size())) {
++        return nullptr;
++    }
++    return std::addressof(*table.composite_key_order);
++}
++
++/// Stage the successor using the rank already found by the composite point probe.
++Result<MemoryKeyOrder> prepare_composite_key_after_delete(const Table& table, std::size_t row,
++                                                          std::size_t rank) try {
++    const auto* order = checked_composite_key_order(table);
++    if (!order || row >= order->row_count) {
++        return std::unexpected(
++            Error{ErrorCode::invalid_argument, "invalid composite primary-key deletion owner or row"});
++    }
++    return prepare_order_after_delete(*order, row, rank);
++} catch (const std::bad_alloc&) {
++
++    return std::unexpected(Error{ErrorCode::limit, "insufficient memory for primary-key deletion"});
++}
++
+ /// Keeps an ordered witness or sorts row ordinals and rejects duplicate keys.
+ Result<MemoryPrimaryKeyLookup> build_memory_primary_key(const Table& table, std::size_t column,
+                                                         bool ordered) try {
+@@ -212,18 +267,11 @@ Result<MemoryPrimaryKeyLookup> prepare_primary_key_after_delete(const Table& tab
+                    [&](std::size_t ordinal) -> const Value& {
+                        return table.delta.boxed_physical_key(ordinal, column);
+                    });
+-    if (rank == lookup->row_count) {
+-        return std::unexpected(Error{ErrorCode::execution, "missing row in primary-key lookup"});
+-    }
+-    const auto ordinal = original_permuted_ordinal(*lookup, rank);
+-    if (visible_original_ordinal(*lookup, ordinal) != row) {
+-        return std::unexpected(Error{ErrorCode::execution, "missing row in primary-key lookup"});
+-    }
+-    if (!lookup->deletions && lookup->row_count <= kMaxCompactPermutationRows) {
+-        return MemoryPrimaryKeyLookup{column, remaining, compact_permutation(*lookup, rank, ordinal)};
++    auto order = prepare_order_after_delete(*lookup, row, rank);
++    if (!order) {
++        return std::unexpected(std::move(order.error()));
+     }
+-    auto deletions = prepare_permuted_deletions(*lookup, static_cast<std::uint32_t>(rank), ordinal);
+-    return MemoryPrimaryKeyLookup{column, remaining, lookup->order, std::move(deletions)};
++    return MemoryPrimaryKeyLookup{column, std::move(*order)};
+ } catch (const std::bad_alloc&) {
+ 
+     return std::unexpected(Error{ErrorCode::limit, "insufficient memory for primary-key deletion"});
+diff --git a/src/core/memory_primary_key.hpp b/src/core/memory_primary_key.hpp
+index c8b97f3..46172c0 100644
+--- a/src/core/memory_primary_key.hpp
++++ b/src/core/memory_primary_key.hpp
+@@ -10,6 +10,7 @@
+ #include <cstdint>
+ #include <memory>
+ #include <optional>
++#include <utility>
+ #include <vector>
+ 
+ namespace glifistore::detail {
+@@ -22,13 +23,42 @@ struct PermutedKeyDeletion {
+     std::uint32_t original_ordinal;
+ };
+ 
+-/// Binds the key order to the validated row sequence of a table owner.
+-struct MemoryPrimaryKeyLookup {
+-    std::uint32_t column;
+-    std::uint32_t row_count;
++/// Describes key order within one validated delta owner.
++struct MemoryKeyOrder {
++    std::uint32_t row_count = 0;
+     // A null order witnesses strict encounter order. Otherwise each original ordinal occurs once.
+-    std::shared_ptr<const std::vector<std::uint32_t>> order;
++    std::shared_ptr<const std::vector<std::uint32_t>> order{};
+     std::shared_ptr<const std::vector<PermutedKeyDeletion>> deletions{};
++
++    [[nodiscard]] bool ordered() const noexcept {
++        return !order;
++    }
++
++    /// Resolve a checked rank through only the coordinate layers it uses.
++    [[nodiscard]] std::uint32_t live_ordinal(std::size_t rank) const noexcept {
++        if (!order) {
++            return static_cast<std::uint32_t>(rank);
++        }
++        return deletions ? live_ordinal_with_deletions(rank) : (*order)[rank];
++    }
++
++  private:
++    [[nodiscard]] std::uint32_t live_ordinal_with_deletions(std::size_t rank) const noexcept;
++};
++
++/// Adds unary-column and dense-address information to the shared key order.
++struct MemoryPrimaryKeyLookup : MemoryKeyOrder {
++    MemoryPrimaryKeyLookup(std::uint32_t key_column, std::uint32_t rows,
++                           std::shared_ptr<const std::vector<std::uint32_t>> permutation = {},
++                           std::shared_ptr<const std::vector<PermutedKeyDeletion>> removed = {},
++                           bool dense = false) noexcept
++        : MemoryKeyOrder{rows, std::move(permutation), std::move(removed)}, column(key_column),
++          dense_bigint(dense) {}
++
++    MemoryPrimaryKeyLookup(std::uint32_t key_column, MemoryKeyOrder key_order) noexcept
++        : MemoryKeyOrder(std::move(key_order)), column(key_column) {}
++
++    std::uint32_t column;
+     bool dense_bigint = false;
+ };
+ 
+@@ -51,6 +81,13 @@ struct MemoryPrimaryKeyProbe {
+ [[nodiscard]] Result<MemoryPrimaryKeyLookup> prepare_primary_key_after_delete(const Table& table,
+                                                                               std::size_t row);
+ 
++/// Borrow the order retained by a composite delta with a matching live extent.
++[[nodiscard]] const MemoryKeyOrder* checked_composite_key_order(const Table& table) noexcept;
++
++/// Use the rank from the checked point probe to prepare the same owner's successor.
++[[nodiscard]] Result<MemoryKeyOrder> prepare_composite_key_after_delete(const Table& table, std::size_t row,
++                                                                        std::size_t rank);
++
+ /// Called only after a checked ascending BIGINT append installed its rows.
+ void record_ordered_memory_primary_key(Table& table) noexcept;
+ [[nodiscard]] bool has_ordered_memory_primary_key(const Table& table) noexcept;
+diff --git a/src/core/state.hpp b/src/core/state.hpp
+index ad47894..bda2fd6 100644
+--- a/src/core/state.hpp
++++ b/src/core/state.hpp
+@@ -171,8 +171,8 @@ struct Table {
+     std::optional<MemoryPrimaryKeyLookup> memory_primary_key{};
+     // Constraint order for a composite. An empty list leaves unary authority with Column::primary_key.
+     std::vector<std::size_t> primary_key_columns{};
+-    // Strict encounter order of this delta-only composite after validation or checked append.
+-    bool ordered_composite_primary_key = false;
++    // Checked strict encounter order or a retained permutation for this composite delta.
++    std::optional<MemoryKeyOrder> composite_key_order{};
+ };
+ 
+ struct CatalogState {
+@@ -245,7 +245,11 @@ encode_indexed_catalog(CatalogState& state, std::optional<std::size_t> capacity_
+ [[nodiscard]] Result<CatalogState> decode_catalog(std::span<const std::byte> payload);
+ [[nodiscard]] Result<QueryResult> run_statement(CatalogState& state, const sql::Statement& statement,
+                                                 std::span<const Value> parameters);
+-using AppendBatch = std::variant<std::vector<Row>, std::span<const Value>>;
++
++struct AppendBatch {
++    std::variant<std::vector<Row>, std::span<const Value>> rows;
++    std::optional<MemoryKeyOrder> composite_key_order{};
++};
+ 
+ /// Prepare owned rows or borrow exact BIGINT arguments for synchronous append.
+ /// An empty optional requests ordinary execution. The caller retains the arguments through installation.
+@@ -260,6 +264,7 @@ prepare_fixed_point(const Table& table, const sql::Update& statement, std::span<
+ struct MemoryPointDelete {
+     std::optional<std::size_t> row;
+     std::size_t removed_bytes = 0;
++    std::optional<std::size_t> composite_rank{};
+ };
+ 
+ /// A disengaged plan requests ordinary execution. An engaged plan without a row is an exact miss.
+diff --git a/src/execution/executor.cpp b/src/execution/executor.cpp
+index 5af9901..af891fc 100644
+--- a/src/execution/executor.cpp
++++ b/src/execution/executor.cpp
+@@ -3753,7 +3753,7 @@ void validate_primary_keys(std::size_t row_count, const ValidateRow& validate_ro
+ }
+ 
+ /// Validate cells and keys in encounter order and report a delta-only composite order.
+-[[nodiscard]] bool validate_rows(const Table& table, const InputRows& rows) {
++[[nodiscard]] std::optional<MemoryKeyOrder> validate_rows(const Table& table, const InputRows& rows) {
+     const auto base_rows = rows.base_size();
+     const auto row_count = core::checked_add(base_rows, rows.delta_size());
+     const auto width = table.columns.size();
+@@ -3794,7 +3794,7 @@ void validate_primary_keys(std::size_t row_count, const ValidateRow& validate_ro
+                 fail("duplicate PRIMARY KEY", ErrorCode::constraint);
+             }
+         }
+-        return !rows.base && keys.ordered();
++        return rows.base ? std::nullopt : keys.take_order();
+     }
+ 
+     std::optional<std::size_t> primary;
+@@ -3824,7 +3824,7 @@ void validate_primary_keys(std::size_t row_count, const ValidateRow& validate_ro
+             *row_count, validate_row,
+             [&](std::size_t row) -> const Value& { return rows.value(row, *primary, scratch); });
+     }
+-    return false;
++    return std::nullopt;
+ }
+ 
+ /// Require every nonaggregate column reference to belong to the group key.
+@@ -4842,14 +4842,16 @@ struct CompositePointKey {
+     static_assert(kMaxRows <= std::numeric_limits<std::size_t>::max() / (3 + 2 * kInlineRowDegree));
+     std::array<const Value*, kInlineRowDegree> components{};
+     std::size_t degree;
++    const MemoryKeyOrder* order;
+ 
+     /// Direct row leaves cost one visit each, in addition to the comparison and its two rows.
+     [[nodiscard]] std::size_t work() const noexcept {
+         return 3 + 2 * degree;
+     }
+ 
+-    /// Search a checked delta by its complete tuple without visiting unrelated rows.
+-    [[nodiscard]] MemoryPrimaryKeyProbe probe(const Table& table) const {
++    /// Search the checked tuple order and retain the rank for a prepared deletion.
++    [[nodiscard]] MemoryPrimaryKeyProbe probe(const Table& table, std::size_t* hit_rank = nullptr) const {
++        assert(order == checked_composite_key_order(table));
+         const auto bound = std::span{components}.first(degree);
+         if (std::ranges::any_of(
+                 bound, [](const Value* value) { return std::holds_alternative<std::monostate>(*value); })) {
+@@ -4863,21 +4865,26 @@ struct CompositePointKey {
+             for (std::size_t part = 0; part < degree; ++part) {
+                 const auto column = table.primary_key_columns[part];
+                 const auto& wanted = *components[part];
+-                const std::partial_ordering order = packed.empty()
+-                                                        ? boxed[column] <=> wanted
+-                                                        : packed[column] <=> std::get<std::int64_t>(wanted);
+-                if (order != 0) {
+-                    return order;
++                const std::partial_ordering component_order =
++                    packed.empty() ? boxed[column] <=> wanted
++                                   : packed[column] <=> std::get<std::int64_t>(wanted);
++                if (component_order != 0) {
++                    return component_order;
+                 }
+             }
+             return std::partial_ordering::equivalent;
+         };
+-        const auto rows = table.delta.size();
+-        const auto ordinals = std::views::iota(std::size_t{0}, rows);
+-        const auto position =
+-            std::ranges::partition_point(ordinals, [&](std::size_t row) { return compare_at(row) < 0; });
+-        if (position != ordinals.end() && compare_at(*position) == 0) {
+-            return {true, *position};
++        const auto ranks = std::views::iota(std::size_t{0}, static_cast<std::size_t>(order->row_count));
++        const auto position = std::ranges::partition_point(
++            ranks, [&](std::size_t rank) { return compare_at(order->live_ordinal(rank)) < 0; });
++        if (position != ranks.end()) {
++            const auto row = order->live_ordinal(*position);
++            if (compare_at(row) == 0) {
++                if (hit_rank) {
++                    *hit_rank = *position;
++                }
++                return {true, row};
++            }
+         }
+         return {true, {}};
+     }
+@@ -4888,9 +4895,9 @@ std::optional<CompositePointKey> bind_composite_point_key(const Table& table, co
+                                                           std::span<const Value> parameters) {
+     using Kind = sql::Expression::Kind;
+     const auto& key = table.primary_key_columns;
+-    if (!table.ordered_composite_primary_key || table.base || key.size() < 2 ||
+-        key.size() > kInlineRowDegree || !predicate || predicate->kind != Kind::binary ||
+-        predicate->name != "=" || predicate->children.size() != 2 ||
++    const auto* order = checked_composite_key_order(table);
++    if (!order || key.size() < 2 || key.size() > kInlineRowDegree || !predicate ||
++        predicate->kind != Kind::binary || predicate->name != "=" || predicate->children.size() != 2 ||
+         !row_constructor(predicate->children.front()) || !row_constructor(predicate->children.back())) {
+         return std::nullopt;
+     }
+@@ -4902,7 +4909,7 @@ std::optional<CompositePointKey> bind_composite_point_key(const Table& table, co
+     const bool reversed = left.front()->kind != Kind::column;
+     const auto& columns = reversed ? right : left;
+     const auto& constants = reversed ? left : right;
+-    CompositePointKey bound{.degree = key.size()};
++    CompositePointKey bound{.degree = key.size(), .order = order};
+     for (std::size_t part = 0; part < key.size(); ++part) {
+         if (!columns[part] || !constants[part]) {
+             return std::nullopt;
+@@ -7329,7 +7336,7 @@ QueryResult insert(const sql::Insert& statement, Table& table, std::span<const V
+                    std::size_t& parameter_count) {
+     evaluate_insert_rows(statement, table, parameters, parameter_count,
+                          [&table](Row&& row) { table.delta.push_back(std::move(row)); });
+-    table.ordered_composite_primary_key = validate_rows(table, {table.base.get(), table.delta});
++    table.composite_key_order = validate_rows(table, {table.base.get(), table.delta});
+     QueryResult result;
+     result.affected_rows = statement.rows.size();
+     return result;
+@@ -7476,7 +7483,7 @@ QueryResult update(const sql::Update& statement, Table& table, std::span<const V
+         }
+         result.affected_rows += matches;
+     }
+-    table.ordered_composite_primary_key = validate_rows(table, InputRows{nullptr, output});
++    table.composite_key_order = validate_rows(table, InputRows{nullptr, output});
+     if (has_base) {
+         table.delta = std::move(rebuilt);
+         table.base.reset();
+@@ -7525,6 +7532,13 @@ QueryResult erase(const sql::Delete& statement, Table& table, std::span<const Va
+             }
+         }
+     }
++    const auto* order = checked_composite_key_order(table);
++    if (order && order->ordered()) {
++        // The surviving subsequence retains strict encounter order after rebuilding.
++        table.composite_key_order = MemoryKeyOrder{.row_count = static_cast<std::uint32_t>(remaining.size())};
++    } else {
++        table.composite_key_order.reset();
++    }
+     table.base.reset();
+     table.delta = std::move(remaining);
+     return result;
+@@ -7739,7 +7753,9 @@ Result<std::optional<MemoryPointDelete>> prepare_memory_delete(const Table& tabl
+     std::size_t parameter_count = 0;
+     ExpressionBindings bindings;
+     bind_predicate(statement.where, table, parameters, parameter_count, bindings);
+-    const auto probe = composite ? composite->probe(table) : probe_nullable_memory_primary_key(table, *key);
++    std::size_t composite_rank = 0;
++    const auto probe =
++        composite ? composite->probe(table, &composite_rank) : probe_nullable_memory_primary_key(table, *key);
+     if (!probe.admitted) {
+         return std::nullopt;
+     }
+@@ -7752,6 +7768,9 @@ Result<std::optional<MemoryPointDelete>> prepare_memory_delete(const Table& tabl
+ 
+     MemoryPointDelete plan{.row = probe.row};
+     if (plan.row) {
++        if (composite) {
++            plan.composite_rank = composite_rank;
++        }
+         if (table.delta.stores_bigints()) {
+             static_assert(kMaxColumns <= std::numeric_limits<std::size_t>::max() / kCatalogBigintCellBytes);
+             plan.removed_bytes = table.delta.bigints_at(*plan.row).size() * kCatalogBigintCellBytes;
+@@ -7797,31 +7816,160 @@ bool admit_bigint_append(const sql::Insert& statement, std::span<const Value> pa
+     return true;
+ }
+ 
+-/// Prove each staged tuple strictly extends a checked private prefix in declaration order.
+-template <typename ReadCell>
+-    requires std::is_invocable_r_v<const Value&, const ReadCell&, std::size_t, std::size_t>
+-bool extends_composite_append(const Table& table, std::size_t row_count, const ReadCell& read_cell) {
+-    assert(!table.base && !table.primary_key_columns.empty());
+-    const auto incoming = [&read_cell](std::size_t row) {
+-        return
+-            [&read_cell, row](std::size_t column, Value&) -> const Value& { return read_cell(row, column); };
++/// Compare one existing tuple against an incoming row after resolving its logical ordinal once.
++std::partial_ordering compare_composite_append_row(const Table& table, std::size_t old_row,
++                                                   std::span<const Value> incoming) {
++    if (table.delta.stores_bigints()) {
++        const auto cells = table.delta.bigints_at(old_row);
++        return compare_composite_key_members(
++            table.primary_key_columns, [&](std::size_t column) -> std::partial_ordering {
++                return cells[column] <=> std::get<std::int64_t>(incoming[column]);
++            });
++    }
++    const auto cells = table.delta[old_row];
++    return compare_composite_key_members(
++        table.primary_key_columns, [&](std::size_t column) { return cells[column] <=> incoming[column]; });
++}
++
++/// Find the insertion rank in the remaining old suffix and reject equality along the search.
++template <typename Compare>
++    requires std::same_as<std::invoke_result_t<const Compare&, std::size_t>, std::partial_ordering>
++std::optional<std::size_t> find_composite_append_rank(std::size_t start, std::size_t end,
++                                                      const Compare& compare) {
++    static_assert(kMaxRows <= std::numeric_limits<std::size_t>::max() / 2);
++    if (start == end) {
++        return start;
++    }
++    const auto first = compare(start);
++    if (first == 0) {
++        return std::nullopt;
++    }
++    if (first > 0) {
++        return start;
++    }
++
++    auto lower = start + 1;
++    auto upper = end;
++    // Exponential steps skip runs between nearby incoming keys without rereading their TEXT.
++    for (std::size_t step = 1; step < end - start; step *= 2) {
++        const auto rank = start + step;
++        const auto order = compare(rank);
++        if (order == 0) {
++            return std::nullopt;
++        }
++        if (order > 0) {
++            upper = rank;
++            break;
++        }
++        lower = rank + 1;
++    }
++    while (lower < upper) {
++        const auto middle = std::midpoint(lower, upper);
++        const auto order = compare(middle);
++        if (order == 0) {
++            return std::nullopt;
++        }
++        if (order < 0) {
++            lower = middle + 1;
++        } else {
++            upper = middle;
++        }
++    }
++    return lower;
++}
++
++/// Extend encounter order or merge only the incoming key order with the checked predecessor.
++template <typename ReadRow>
++    requires std::same_as<std::invoke_result_t<const ReadRow&, std::size_t>, std::span<const Value>>
++std::optional<MemoryKeyOrder> prepare_composite_append_order(const Table& table, const MemoryKeyOrder& prior,
++                                                             std::size_t count, const ReadRow& read_row) try {
++    static_assert(kMaxRows <= std::numeric_limits<std::uint32_t>::max());
++    assert(!table.base && !table.primary_key_columns.empty() && prior.row_count == table.delta.size());
++    if (count == 0) {
++        return prior;
++    }
++    const auto compare_incoming = [&](std::size_t left, std::size_t right) {
++        const auto first = read_row(left);
++        const auto second = read_row(right);
++        return compare_composite_key_members(
++            table.primary_key_columns, [&](std::size_t column) { return first[column] <=> second[column]; });
+     };
+-    const auto& key = table.primary_key_columns;
+-    if (!table.delta.empty() && row_count != 0) {
+-        const auto last_row = table.delta.size() - 1;
+-        const auto last = [&](std::size_t column, Value& scratch) -> const Value& {
+-            return table.delta.read_cell(last_row, column, scratch);
+-        };
+-        if (!(compare_composite_primary_keys(key, last, incoming(0)) < 0)) {
+-            return false;
++    bool sorted = true;
++    for (std::size_t ordinal = 1; ordinal < count; ++ordinal) {
++        const auto order = compare_incoming(ordinal - 1, ordinal);
++        if (order == 0) {
++            return std::nullopt;
++        }
++        if (order > 0) {
++            sorted = false;
++            break;
+         }
+     }
+-    for (std::size_t row = 1; row < row_count; ++row) {
+-        if (!(compare_composite_primary_keys(key, incoming(row - 1), incoming(row)) < 0)) {
+-            return false;
++
++    const std::size_t previous = prior.row_count;
++    const auto total = static_cast<std::uint32_t>(previous + count);
++    if (sorted && prior.ordered()) {
++        const auto boundary = previous == 0 ? std::partial_ordering::less
++                                            : compare_composite_append_row(table, previous - 1, read_row(0));
++        if (boundary < 0) {
++            return MemoryKeyOrder{.row_count = total};
++        }
++        if (boundary == 0) {
++            return std::nullopt;
+         }
+     }
+-    return true;
++    std::vector<std::uint32_t> incoming_order;
++    if (!sorted) {
++        incoming_order.resize(count);
++        std::iota(incoming_order.begin(), incoming_order.end(), std::uint32_t{0});
++        std::ranges::sort(incoming_order, [&](std::uint32_t left, std::uint32_t right) {
++            return compare_incoming(left, right) < 0;
++        });
++        if (std::ranges::adjacent_find(incoming_order, [&](std::uint32_t left, std::uint32_t right) {
++                return compare_incoming(left, right) == 0;
++            }) != incoming_order.end()) {
++            return std::nullopt;
++        }
++        if (previous == 0) {
++            return MemoryKeyOrder{
++                .row_count = total,
++                .order = std::make_shared<const std::vector<std::uint32_t>>(std::move(incoming_order))};
++        }
++    }
++
++    auto merged = std::make_shared<std::vector<std::uint32_t>>();
++    merged->reserve(total);
++    const auto append_prior = [&](std::size_t from, std::size_t to) {
++        if (prior.order && !prior.deletions) {
++            const auto part = std::span{*prior.order}.subspan(from, to - from);
++            merged->insert(merged->end(), part.begin(), part.end());
++        } else {
++            for (auto rank = from; rank < to; ++rank) {
++                merged->push_back(prior.live_ordinal(rank));
++            }
++        }
++    };
++    std::size_t next = 0;
++    for (std::size_t index = 0; index < count; ++index) {
++        const auto ordinal = sorted ? index : incoming_order[index];
++        const auto cells = read_row(ordinal);
++        const auto rank = find_composite_append_rank(next, previous, [&](std::size_t candidate) {
++            return compare_composite_append_row(table, prior.live_ordinal(candidate), cells);
++        });
++        if (!rank) {
++            return std::nullopt;
++        }
++        // The entire skipped slice is ordered and has now been proved smaller than this tuple.
++        append_prior(next, *rank);
++        merged->push_back(static_cast<std::uint32_t>(previous + ordinal));
++        next = *rank;
++    }
++    append_prior(next, previous);
++    return MemoryKeyOrder{.row_count = total, .order = std::move(merged)};
++} catch (const std::bad_alloc&) {
++
++    // Retaining a new permutation is speculative. Ordinary validation owns the diagnostic.
++    return std::nullopt;
+ }
+ 
+ } // namespace
+@@ -7832,9 +7980,12 @@ bool extends_composite_append(const Table& table, std::size_t row_count, const R
+                                                                         std::span<const Value> parameters,
+                                                                         bool ordered_prefix) {
+     const bool composite = !table.primary_key_columns.empty();
+-    if (composite && (table.base || !ordered_prefix)) {
++    const auto* existing = composite ? checked_composite_key_order(table) : nullptr;
++    if (composite && (table.base || (!existing && !table.delta.empty()))) {
+         return std::nullopt;
+     }
++    const MemoryKeyOrder empty_order{};
++    const auto& prior = existing ? *existing : empty_order;
+     const auto primary =
+         composite ? table.columns.end() : std::ranges::find(table.columns, true, &Column::primary_key);
+     const bool keyed = primary != table.columns.end();
+@@ -7887,13 +8038,14 @@ bool extends_composite_append(const Table& table, std::size_t row_count, const R
+                 }
+             }
+         }
+-        if (composite && !extends_composite_append(table, statement.rows.size(),
+-                                                   [&](std::size_t row, std::size_t column) -> const Value& {
+-                                                       return parameters[row * width + column];
+-                                                   })) {
++        auto order = composite ? prepare_composite_append_order(
++                                     table, prior, statement.rows.size(),
++                                     [&](std::size_t row) { return parameters.subspan(row * width, width); })
++                               : std::nullopt;
++        if (composite && !order) {
+             return std::nullopt;
+         }
+-        return AppendBatch{parameters};
++        return AppendBatch{parameters, std::move(order)};
+     }
+ 
+     try {
+@@ -7908,16 +8060,18 @@ bool extends_composite_append(const Table& table, std::size_t row_count, const R
+         if (keyed && !std::ranges::all_of(rows, extends_order, &Row::values)) {
+             return std::nullopt;
+         }
+-        if (composite && !extends_composite_append(table, rows.size(),
+-                                                   [&](std::size_t row, std::size_t column) -> const Value& {
+-                                                       return rows[row].values[column];
+-                                                   })) {
++        auto order = composite
++                         ? prepare_composite_append_order(
++                               table, prior, rows.size(),
++                               [&](std::size_t row) { return std::span<const Value>{rows[row].values}; })
++                         : std::nullopt;
++        if (composite && !order) {
+             return std::nullopt;
+         }
+         if (parameter_count != parameters.size()) {
+             fail("SQL parameter count mismatch");
+         }
+-        return AppendBatch{std::move(rows)};
++        return AppendBatch{std::move(rows), std::move(order)};
+     } catch (const ExecutionFailure& failure) {
+         return std::unexpected(failure.error);
+     }
+diff --git a/src/parser/parser.cpp b/src/parser/parser.cpp
+index f158e35..fde15c9 100644
+--- a/src/parser/parser.cpp
++++ b/src/parser/parser.cpp
+@@ -11,12 +11,13 @@
+ #include <array>
+ #include <charconv>
+ #include <cmath>
++#include <compare>
+ #include <concepts>
+ #include <cstdint>
+ #include <cstring>
+ #include <limits>
+-#include <map>
+ #include <new>
++#include <numeric>
+ #include <span>
+ #include <string>
+ #include <string_view>
+@@ -431,23 +432,48 @@ class Parser {
+     /// Bind listed names in the complete schema and emit ordinals in written key order.
+     static void bind_table_primary_key(CreateTable& table, std::span<const TableKeyColumn> names,
+                                        std::span<const std::size_t> explicit_nulls) {
+-        const auto missing = table.columns.size();
+-        std::map<std::string_view, std::size_t> key_slots;
+-        for (std::size_t part = 0; part < names.size(); ++part) {
+-            const auto& key = names[part];
+-            if (!key_slots.try_emplace(key.name, part).second) {
+-                fail_at("duplicate PRIMARY KEY column", key.offset);
++        using KeyIndex = std::uint16_t;
++        static_assert(kMaxTableColumns < std::numeric_limits<KeyIndex>::max());
++        std::array<KeyIndex, 32> local_order;
++        std::vector<KeyIndex> wide_order;
++        auto key_order = std::span(local_order).first(std::min(names.size(), local_order.size()));
++        const auto key_name = [names](KeyIndex part) { return std::string_view(names[part].name); };
++        const auto sort_distinct_names = [&](std::span<KeyIndex> positions) {
++            std::iota(positions.begin(), positions.end(), KeyIndex{});
++            std::ranges::sort(positions, [&](KeyIndex left, KeyIndex right) {
++                const auto order = key_name(left) <=> key_name(right);
++                return order < 0 || (order == 0 && left < right);
++            });
++
++            auto first_duplicate = names.size();
++            for (std::size_t index = 1; index < positions.size(); ++index) {
++                if (key_name(positions[index - 1]) == key_name(positions[index])) {
++                    first_duplicate = std::min(first_duplicate, static_cast<std::size_t>(positions[index]));
++                }
++            }
++            if (first_duplicate != names.size()) {
++                fail_at("duplicate PRIMARY KEY column", names[first_duplicate].offset);
+             }
++        };
++        // A duplicate in the written prefix precedes every duplicate in the remainder.
++        sort_distinct_names(key_order);
++        if (names.size() > local_order.size()) {
++            wide_order.resize(names.size());
++            key_order = wide_order;
++            sort_distinct_names(key_order);
+         }
++
++        const auto missing = table.columns.size();
+         std::vector<std::size_t> ordinals(names.size(), missing);
+         for (std::size_t column = 0; column < table.columns.size(); ++column) {
+-            const auto key = key_slots.find(table.columns[column].name);
+-            if (key == key_slots.end()) {
++            const std::string_view name = table.columns[column].name;
++            const auto key = std::ranges::lower_bound(key_order, name, {}, key_name);
++            if (key == key_order.end() || key_name(*key) != name) {
+                 continue;
+             }
+-            auto& ordinal = ordinals[key->second];
++            auto& ordinal = ordinals[*key];
+             if (ordinal != missing) {
+-                fail_at("duplicate column name", names[key->second].offset, ErrorCode::constraint);
++                fail_at("duplicate column name", names[*key].offset, ErrorCode::constraint);
+             }
+             ordinal = column;
+         }
+diff --git a/tests/catalog_tests.cpp b/tests/catalog_tests.cpp
+index 1b76040..5c3fbfa 100644
+--- a/tests/catalog_tests.cpp
++++ b/tests/catalog_tests.cpp
+@@ -7,6 +7,7 @@
+ #include "catalog/paged_rows.hpp"
+ #include "catalog/row_record_codec.hpp"
+ #include "core/bounded_borrowed_keys.hpp"
++#include "core/composite_primary_key.hpp"
+ #include "core/state.hpp"
+ #include "glifistore/core/codec.hpp"
+ #include "glifistore/database.hpp"
+@@ -2196,7 +2197,7 @@ void composite_catalog_keys() {
+     require(confirmed.primary_key_columns == table.primary_key_columns && confirmed.base &&
+                 confirmed.base->row_count == 2 && confirmed.delta.size() == 3 &&
+                 !confirmed.fixed_point_layout && !confirmed.memory_primary_key &&
+-                !confirmed.ordered_composite_primary_key && take(encode_catalog(decoded)) == encoded &&
++                !confirmed.composite_key_order && take(encode_catalog(decoded)) == encoded &&
+                 take(validate_catalog(source)) == encoded.size(),
+             "mixed tuples preserve declared order, both physical owners and exact durable bytes");
+ 
+@@ -2264,14 +2265,17 @@ void composite_native_catalog_keys() {
+     }
+ 
+     auto encoded = take(encode_indexed_catalog(source));
+-    require(table.ordered_composite_primary_key, "durable encode records the admitted tuple prefix");
++    const auto ordered = [&](const Table& owner) {
++        return owner.composite_key_order && owner.composite_key_order->row_count == rows &&
++               !owner.composite_key_order->order;
++    };
++    require(ordered(table), "durable encode records the admitted tuple prefix without a permutation");
+     const auto decoded = take(decode_catalog(encoded));
+     const auto& confirmed = decoded.tables.at("native");
+     require(confirmed.delta.stores_bigints() && confirmed.delta.size() == rows &&
+-                confirmed.primary_key_columns == table.primary_key_columns &&
+-                confirmed.ordered_composite_primary_key &&
+-                take(validate_memory_catalog(source, "native")) == encoded.size() &&
+-                table.ordered_composite_primary_key && take(encode_catalog(decoded)) == encoded,
++                confirmed.primary_key_columns == table.primary_key_columns && ordered(confirmed) &&
++                take(validate_memory_catalog(source, "native")) == encoded.size() && ordered(table) &&
++                take(encode_catalog(decoded)) == encoded,
+             "packed composite rows retain both the exact prefix and the canonical tuple descriptor");
+ 
+     constexpr auto row_bytes = 3 * kCatalogBigintCellBytes;
+@@ -2290,6 +2294,63 @@ void composite_native_catalog_keys() {
+     require(!incomplete && incomplete.error().code == ErrorCode::corruption &&
+                 incomplete.error().message == "invalid persisted value tag",
+             "a malformed cell on the repeated row is admitted before comparing that row's tuple");
++
++    constexpr std::size_t moved_row = 60;
++    table.delta.mutable_bigints_at(moved_row)[1] = -9;
++    table.composite_key_order.reset();
++    const auto disordered = take(encode_indexed_catalog(source));
++    require(table.composite_key_order && table.composite_key_order->order,
++            "disordered tuples keep a compact permutation after independent file validation");
++    const auto permutation = table.composite_key_order->order;
++    require(permutation->size() == rows && permutation->front() == moved_row,
++            "the smallest tuple keeps its actual encounter ordinal");
++    for (std::size_t rank = 1; rank < rows; ++rank) {
++        const auto expected = rank <= moved_row ? rank - 1 : rank;
++        require((*permutation)[rank] == expected, "the remaining tuple ranks keep their encounter ordinals");
++    }
++
++    CompositePrimaryKeys membership{[&table](std::size_t left, std::size_t right) {
++        return compare_composite_table_keys(table, left, right);
++    }};
++    for (std::size_t row = 0; row < rows; ++row) {
++        require(membership.insert(row), "the disordered rows admit each full key exactly once");
++    }
++    std::optional<MemoryKeyOrder> omitted;
++    {
++        test::AllocationFailure unavailable;
++        omitted = membership.take_order();
++    }
++    const auto restored = membership.take_order();
++    require(!omitted && restored && restored->order && *restored->order == *permutation,
++            "an optional export failure retains the checked membership for an ordinary path");
++
++    require(take(encode_indexed_catalog(source)) == disordered &&
++                take(validate_memory_catalog(source, "native")) == disordered.size() &&
++                table.composite_key_order && table.composite_key_order->order == permutation,
++            "fresh file and memory validation reuse the same immutable permutation");
++    const auto reopened = take(decode_catalog(disordered));
++    const auto& reopened_order = reopened.tables.at("native").composite_key_order;
++    require(reopened_order && reopened_order->order && *reopened_order->order == *permutation &&
++                reopened_order->order != permutation && take(encode_catalog(reopened)) == disordered,
++            "reopen computes an independently owned permutation while retaining canonical bytes");
++    auto stale = source;
++    auto& changed = stale.tables.at("native");
++    changed.delta.mutable_bigints_at(moved_row + 1)[1] = -12;
++    static_cast<void>(take(encode_indexed_catalog(stale)));
++    require(changed.composite_key_order && changed.composite_key_order->order != permutation &&
++                changed.composite_key_order->live_ordinal(0) == moved_row + 1 &&
++                table.composite_key_order->order == permutation,
++            "same-size key replacement refreshes a stale permutation and preserves the earlier owner");
++    auto invalid = source;
++    const auto edited_key = invalid.tables.at("native").delta.mutable_bigints_at(moved_row + 1);
++    const auto admitted_key = table.delta.bigints_at(moved_row);
++    edited_key[0] = admitted_key[0];
++    edited_key[1] = admitted_key[1];
++    const auto rejected = encode_indexed_catalog(invalid);
++    require(!rejected && rejected.error().code == ErrorCode::corruption &&
++                rejected.error().message == "duplicate persisted PRIMARY KEY" &&
++                table.composite_key_order->order == permutation,
++            "a rejected successor cannot overwrite the preceding catalog's admitted permutation");
+ }
+ 
+ /// Checks direct boxed BIGINT decoding, admitted NULLs and precise fallback diagnostics.
+diff --git a/tests/engine_tests.cpp b/tests/engine_tests.cpp
+index 4d3420b..a912e50 100644
+--- a/tests/engine_tests.cpp
++++ b/tests/engine_tests.cpp
+@@ -3079,6 +3079,12 @@ void composite_primary_key_append() {
+                 take(writer.query("SELECT COUNT(*) FROM native_keys")).rows.front().values ==
+                     std::vector<Value>{std::int64_t{4}},
+             "speculative ordering falls back without changing duplicate and expression outcomes");
++    require(take(writer.execute("INSERT INTO native_keys VALUES (?, ?, ?), (?, ?, ?), (?, ?, ?)", 2, 4, 5, 2,
++                                0, 6, 4, 1, 7))
++                        .affected_rows == 3 &&
++                take(writer.query("SELECT v FROM native_keys WHERE (a, b) = (2, 0)")).rows.front().values ==
++                    std::vector<Value>{std::int64_t{6}},
++            "positional BIGINT append merges an inverted incoming batch with an ordered owner");
+     success(writer.commit());
+     success(db.consolidate());
+     const auto across_native = db.execute("INSERT INTO native_keys VALUES (2, 2, 8)");
+@@ -3160,7 +3166,7 @@ void composite_primary_key_points() {
+                 changed->affected_rows == 1 && point(writer, 1, "b").rows.empty() &&
+                 point(writer, 1, "0").rows.front().values ==
+                     std::vector<Value>{std::int64_t{101}, std::int64_t{12}},
+-            "key edits validate collisions and discard the ordered witness after inversion");
++            "key edits reject collisions and find the moved key in its new order");
+     success(writer.commit());
+     const auto conflict = competing.commit();
+     require(!conflict && conflict.error().code == ErrorCode::conflict && point(db, 3, "b").rows.empty() &&
+@@ -3173,6 +3179,107 @@ void composite_primary_key_points() {
+             "a tuple deletion preserves adjacent and pinned rows and rejects a conflicting commit");
+ }
+ 
++/// Checks large borrowed permutations through masking, rebasing, allocation cuts and private publication.
++void composite_primary_key_permutations() {
++    using namespace glifistore;
++    constexpr std::int64_t initial_rows = 384;
++    auto db = take(Database::open(":memory:"));
++    take(db.execute("CREATE TABLE shuffled_keys (tenant BIGINT, code TEXT, score BIGINT NOT NULL, "
++                    "PRIMARY KEY (tenant, code)) STORAGE ROW"));
++    const auto key_code = [](std::int64_t key) {
++        return std::string(48, 'x') + static_cast<char>('0' + key % 8);
++    };
++    const auto append = [&](auto& owner, std::span<const std::int64_t> keys, std::int64_t increment) {
++        std::string sql = "INSERT INTO shuffled_keys VALUES ";
++        std::vector<Value> parameters;
++        parameters.reserve(3 * keys.size());
++        for (const auto key : keys) {
++            sql += parameters.empty() ? "(?, ?, ?)" : ", (?, ?, ?)";
++            parameters.emplace_back(key / 8);
++            parameters.emplace_back(key_code(key));
++            parameters.emplace_back(key + increment);
++        }
++        return owner.execute(sql, std::span<const Value>{parameters});
++    };
++    std::array<std::int64_t, initial_rows> shuffled;
++    for (std::size_t row = 0; row < shuffled.size(); ++row) {
++        shuffled[row] = (static_cast<std::int64_t>(row) * 73) % initial_rows;
++    }
++    require(take(append(db, shuffled, 0)).affected_rows == shuffled.size(),
++            "arbitrary encounter order admits exactly one copy of each tuple");
++    const auto get = [&](auto& owner, std::int64_t key) -> std::optional<std::int64_t> {
++        const std::array parameters{Value{key / 8}, Value{key_code(key)}};
++        const auto result =
++            take(owner.query("SELECT score FROM shuffled_keys WHERE (tenant, code) = (?, ?)", parameters));
++        require(result.rows.size() <= 1, "a looked-up tuple has at most one matching row");
++        return result.rows.empty()
++                   ? std::nullopt
++                   : std::optional{take(result.rows.front().template get<std::int64_t>(0)).get()};
++    };
++    constexpr auto delete_key = "DELETE FROM shuffled_keys WHERE (?, ?) = (tenant, code)";
++    const auto remove = [&](auto& owner, std::int64_t key) {
++        return owner.execute(delete_key, key / 8, key_code(key));
++    };
++
++    const std::array deletion{Value{std::int64_t{73 / 8}}, Value{key_code(73)}};
++    std::size_t failures = 0;
++    bool admitted = false;
++    for (std::size_t cut = 0; cut != 128; ++cut) {
++        auto attempt = take(db.begin_transaction());
++        const auto staged = [&] {
++            const test::AllocationFailure exhausted{cut};
++            return attempt.execute(delete_key, std::span<const Value>{deletion});
++        }();
++        if (staged) {
++            require(staged->affected_rows == 1 && !get(attempt, 73) && get(db, 73) == 73,
++                    "the prepared row and permutation change only in the private owner");
++            attempt.rollback();
++            admitted = true;
++            break;
++        }
++        require(staged.error().code == ErrorCode::limit && get(attempt, 73) == 73 && get(db, 73) == 73,
++                "an allocation cut leaves both the tuple and its lookup unchanged");
++        ++failures;
++    }
++    require(failures > 1 && admitted, "allocation cuts cross successful preparation of a boxed deletion");
++
++    auto pinned = take(db.begin_transaction());
++    auto writer = take(db.begin_transaction());
++    for (const auto key : {0, 1, 73}) {
++        require(take(remove(writer, key)).affected_rows == 1 && !get(writer, key) && get(pinned, key) == key,
++                "adjacent sorted ranks and encounter gaps retain independent coordinates");
++    }
++    require(take(writer.execute("UPDATE shuffled_keys SET score = score + 17 WHERE (code, tenant) = (?, ?)",
++                                key_code(100), 100 / 8))
++                        .affected_rows == 1 &&
++                get(writer, 100) == 117 && get(pinned, 100) == 100,
++            "non-key edits retain the shared masked order without publishing the replacement");
++
++    const std::array<std::int64_t, 5> next{391, 1, 387, 0, 385};
++    require(take(append(writer, next, 1000)).affected_rows == next.size() && get(writer, 391) == 1391 &&
++                get(writer, 1) == 1001 && get(writer, 0) == 1000 && !get(writer, 73),
++            "galloping append rebases visible ordinals and retains exact old and new tuples");
++    const std::array<std::int64_t, 2> cross_collision{400, 100};
++    const auto rejected_old = append(writer, cross_collision, 700);
++    const std::array<std::int64_t, 3> batch_collision{402, 401, 402};
++    const auto rejected_batch = append(writer, batch_collision, 800);
++    require(!rejected_old && rejected_old.error().message == "duplicate PRIMARY KEY" && !rejected_batch &&
++                rejected_batch.error().message == "duplicate PRIMARY KEY" && !get(writer, 400) &&
++                !get(writer, 401) && !get(writer, 402) && get(writer, 100) == 117,
++            "old and incoming duplicates leave all private rows and their order unchanged");
++
++    for (std::int64_t key = 2; key < 67; ++key) {
++        require(take(remove(writer, key)).affected_rows == 1 && !get(writer, key),
++                "repeated point deletion and gap-limit rebuilding remove the intended tuple");
++    }
++    success(writer.commit());
++    const auto totals = take(db.query("SELECT COUNT(*) FROM shuffled_keys"));
++    require(totals.rows.front().values == std::vector<Value>{std::int64_t{321}} && get(db, 0) == 1000 &&
++                get(db, 100) == 117 && !get(db, 66) && !get(db, 73) && get(pinned, 0) == 0 &&
++                get(pinned, 66) == 66 && get(pinned, 73) == 73 && !get(pinned, 391),
++            "publication after the gap limit preserves exact counts, replacements and pinned payloads");
++}
++
+ /// Reopens a consolidated tuple containing every scalar type and checks its normalized identity.
+ void composite_primary_key_scalars(const Scratch& scratch) {
+     using namespace glifistore;
+@@ -6042,6 +6149,7 @@ int main() {
+         composite_primary_key_mutations();
+         composite_primary_key_append();
+         composite_primary_key_points();
++        composite_primary_key_permutations();
+         composite_primary_key_scalars(scratch);
+         memory_primary_key_deletes();
+         packed_bigint_primary_key_mutations();
+diff --git a/tests/sql_tests.cpp b/tests/sql_tests.cpp
+index fd25295..a0956f5 100644
+--- a/tests/sql_tests.cpp
++++ b/tests/sql_tests.cpp
+@@ -151,6 +151,22 @@ void test_table_primary_key() {
+                 repeated.error().offset == duplicate.find("ID") &&
+                 repeated.error().message == "duplicate PRIMARY KEY column",
+             "duplicate folded names identify the repeated key token");
++    constexpr std::string_view competing = "CREATE TABLE t (z BIGINT, a TEXT, PRIMARY KEY (z, Z, a, A))";
++    const auto first_duplicate = glifistore::sql::parse(competing);
++    require(!first_duplicate && first_duplicate.error().code == ErrorCode::syntax &&
++                first_duplicate.error().offset == competing.find("Z") &&
++                first_duplicate.error().message == "duplicate PRIMARY KEY column",
++            "duplicate diagnostics follow declaration order across names");
++    std::string wide_competing(competing.substr(0, competing.size() - 2));
++    for (std::size_t index = 0; index < 32; ++index) {
++        wide_competing += ",c" + std::to_string(index);
++    }
++    wide_competing += "))";
++    const auto wide_duplicate = glifistore::sql::parse(wide_competing);
++    require(!wide_duplicate && wide_duplicate.error().code == ErrorCode::syntax &&
++                wide_duplicate.error().offset == competing.find("Z") &&
++                wide_duplicate.error().message == "duplicate PRIMARY KEY column",
++            "a rejected wide key retains the earliest repeated name in its prefix");
+     constexpr std::string_view unresolved = "CREATE TABLE t (id BIGINT, PRIMARY KEY (absent, missing))";
+     const auto unknown = glifistore::sql::parse(unresolved);
+     require(!unknown && unknown.error().code == ErrorCode::syntax &&

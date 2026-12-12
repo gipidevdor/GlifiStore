@@ -1,0 +1,42 @@
+// SPDX-FileCopyrightText: 2026 GlifiStore contributors
+// SPDX-License-Identifier: BSD-3-Clause
+
+digraph commit {
+    graph [bgcolor="#f8fafc", pad=0.18, nodesep=0.30, ranksep=0.33, newrank=true,
+           fontname="Helvetica", fontcolor="#0f172a"];
+    node [shape=box, style="rounded,filled", fontname="Helvetica", fontsize=12,
+          fontcolor="#0f172a", color="#a16207", fillcolor="#fffbeb",
+          penwidth=1.2, margin="0.14,0.10"];
+    edge [fontname="Helvetica", fontsize=10, fontcolor="#334155",
+          color="#64748b", arrowsize=0.65];
+
+    prepare [label="Validate dependencies and candidate\nPrepare the publication owner",
+             color="#1d4ed8", fillcolor="#eff6ff"];
+    reject [label="Definite rejection\nPrior committed catalog stays visible",
+            color="#64748b", fillcolor="#f1f5f9"];
+    memory [label="Memory mode\nSkip file I/O",
+            color="#0f766e", fillcolor="#f0fdfa"];
+    publish [label="Publish the immutable catalog\nAcknowledge commit",
+             color="#0f766e", fillcolor="#ccfbf1"];
+
+    subgraph cluster_file {
+        label="File mode";
+        labeljust=l;
+        style="rounded,filled";
+        fillcolor="#fefce8";
+        color="#a16207";
+        margin=15;
+        wal [label="Arm WAL and write complete redo\nBorrow immutable images in bounded windows\nSync WAL"];
+        main [label="Install the same checked after-images\nWrite first target anchor and sync main"];
+        peer [label="Write the second target anchor\nSync main"];
+        retire [label="Truncate WAL to zero bytes\nSync WAL"];
+        wal -> main -> peer -> retire [weight=8];
+    }
+
+    prepare -> reject [label=" pre-arm rejection"];
+    prepare -> memory [label=" memory mode"];
+    prepare -> wal;
+    retire -> publish [label=" storage success"];
+    memory -> publish [color="#0f766e", minlen=4];
+    { rank=same; reject; memory; wal; }
+}

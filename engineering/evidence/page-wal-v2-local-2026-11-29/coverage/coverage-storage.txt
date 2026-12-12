@@ -1,0 +1,1403 @@
+    1|       |#include "glifistore/storage/snapshot_file.hpp"
+    2|       |
+    3|       |#include "glifistore/core/codec.hpp"
+    4|       |#include "vfs/native_file.hpp"
+    5|       |
+    6|       |#include <algorithm>
+    7|       |#include <array>
+    8|       |#include <limits>
+    9|       |#include <new>
+   10|       |#include <optional>
+   11|       |#include <random>
+   12|       |#include <string>
+   13|       |#include <utility>
+   14|       |
+   15|       |namespace glifistore::storage {
+   16|       |namespace {
+   17|       |
+   18|       |constexpr std::uint64_t kPageBytes = 16 * 1024;
+   19|       |constexpr std::uint64_t kDataOffset = 2 * kPageBytes;
+   20|       |constexpr std::uint64_t kMaxPayloadBytes = 64 * 1024 * 1024;
+   21|       |constexpr std::uint64_t kMaxFileBytes = 1024 * 1024 * 1024;
+   22|       |constexpr std::uint64_t kMaxPages = kMaxPayloadBytes / kPageBytes;
+   23|       |constexpr std::size_t kWalHeaderBytes = 128;
+   24|       |constexpr std::size_t kFrameHeaderBytes = 16;
+   25|       |constexpr std::size_t kFrameBytes = kFrameHeaderBytes + kPageBytes;
+   26|       |constexpr std::size_t kWalFooterBytes = 32;
+   27|       |constexpr std::uint64_t kMaxWalBytes = kWalHeaderBytes + kMaxPages * kFrameBytes + kWalFooterBytes;
+   28|       |constexpr std::array<char, 8> kMainMagic = {'G', 'L', 'I', 'F', 'R', '0', '0', '2'};
+   29|       |constexpr std::array<char, 8> kOldMainMagic = {'G', 'L', 'I', 'F', 'R', '0', '0', '1'};
+   30|       |constexpr std::array<char, 8> kWalMagic = {'G', 'L', 'I', 'F', 'W', '0', '0', '2'};
+   31|       |constexpr std::array<char, 8> kCommitMagic = {'G', 'L', 'I', 'F', 'C', '0', '0', '2'};
+   32|       |
+   33|     35|Error error(ErrorCode code, std::string message) {
+   34|     35|    return Error{code, std::move(message)};
+   35|     35|}
+   36|       |
+   37|       |using core::crc32c;
+   38|       |using vfs::detail::NativeFile;
+   39|       |using vfs::detail::sync_parent;
+   40|       |
+   41|       |template <core::UnsignedInteger T, std::size_t Offset, std::size_t Size>
+   42|    652|void put_le(std::array<std::byte, Size>& bytes, T value) noexcept {
+   43|    652|    static_assert(Offset <= Size && sizeof(T) <= Size - Offset);
+   44|    652|    core::write_le<T>(std::span(bytes).template subspan<Offset, sizeof(T)>(), value);
+   45|    652|}
+  ------------------
+  | snapshot_file.cpp:_ZN10glifistore7storage12_GLOBAL__N_16put_leIjLm8ELm16384EEEvRNSt3__15arrayISt4byteXT1_EEET_:
+  |   42|     36|void put_le(std::array<std::byte, Size>& bytes, T value) noexcept {
+  |   43|     36|    static_assert(Offset <= Size && sizeof(T) <= Size - Offset);
+  |   44|     36|    core::write_le<T>(std::span(bytes).template subspan<Offset, sizeof(T)>(), value);
+  |   45|     36|}
+  ------------------
+  | snapshot_file.cpp:_ZN10glifistore7storage12_GLOBAL__N_16put_leIjLm12ELm16384EEEvRNSt3__15arrayISt4byteXT1_EEET_:
+  |   42|     36|void put_le(std::array<std::byte, Size>& bytes, T value) noexcept {
+  |   43|     36|    static_assert(Offset <= Size && sizeof(T) <= Size - Offset);
+  |   44|     36|    core::write_le<T>(std::span(bytes).template subspan<Offset, sizeof(T)>(), value);
+  |   45|     36|}
+  ------------------
+  | snapshot_file.cpp:_ZN10glifistore7storage12_GLOBAL__N_16put_leIyLm16ELm16384EEEvRNSt3__15arrayISt4byteXT1_EEET_:
+  |   42|     36|void put_le(std::array<std::byte, Size>& bytes, T value) noexcept {
+  |   43|     36|    static_assert(Offset <= Size && sizeof(T) <= Size - Offset);
+  |   44|     36|    core::write_le<T>(std::span(bytes).template subspan<Offset, sizeof(T)>(), value);
+  |   45|     36|}
+  ------------------
+  | snapshot_file.cpp:_ZN10glifistore7storage12_GLOBAL__N_16put_leIyLm24ELm16384EEEvRNSt3__15arrayISt4byteXT1_EEET_:
+  |   42|     36|void put_le(std::array<std::byte, Size>& bytes, T value) noexcept {
+  |   43|     36|    static_assert(Offset <= Size && sizeof(T) <= Size - Offset);
+  |   44|     36|    core::write_le<T>(std::span(bytes).template subspan<Offset, sizeof(T)>(), value);
+  |   45|     36|}
+  ------------------
+  | snapshot_file.cpp:_ZN10glifistore7storage12_GLOBAL__N_16put_leIyLm32ELm16384EEEvRNSt3__15arrayISt4byteXT1_EEET_:
+  |   42|     36|void put_le(std::array<std::byte, Size>& bytes, T value) noexcept {
+  |   43|     36|    static_assert(Offset <= Size && sizeof(T) <= Size - Offset);
+  |   44|     36|    core::write_le<T>(std::span(bytes).template subspan<Offset, sizeof(T)>(), value);
+  |   45|     36|}
+  ------------------
+  | snapshot_file.cpp:_ZN10glifistore7storage12_GLOBAL__N_16put_leIjLm40ELm16384EEEvRNSt3__15arrayISt4byteXT1_EEET_:
+  |   42|     36|void put_le(std::array<std::byte, Size>& bytes, T value) noexcept {
+  |   43|     36|    static_assert(Offset <= Size && sizeof(T) <= Size - Offset);
+  |   44|     36|    core::write_le<T>(std::span(bytes).template subspan<Offset, sizeof(T)>(), value);
+  |   45|     36|}
+  ------------------
+  | snapshot_file.cpp:_ZN10glifistore7storage12_GLOBAL__N_16put_leIyLm48ELm16384EEEvRNSt3__15arrayISt4byteXT1_EEET_:
+  |   42|     36|void put_le(std::array<std::byte, Size>& bytes, T value) noexcept {
+  |   43|     36|    static_assert(Offset <= Size && sizeof(T) <= Size - Offset);
+  |   44|     36|    core::write_le<T>(std::span(bytes).template subspan<Offset, sizeof(T)>(), value);
+  |   45|     36|}
+  ------------------
+  | snapshot_file.cpp:_ZN10glifistore7storage12_GLOBAL__N_16put_leIyLm56ELm16384EEEvRNSt3__15arrayISt4byteXT1_EEET_:
+  |   42|     36|void put_le(std::array<std::byte, Size>& bytes, T value) noexcept {
+  |   43|     36|    static_assert(Offset <= Size && sizeof(T) <= Size - Offset);
+  |   44|     36|    core::write_le<T>(std::span(bytes).template subspan<Offset, sizeof(T)>(), value);
+  |   45|     36|}
+  ------------------
+  | snapshot_file.cpp:_ZN10glifistore7storage12_GLOBAL__N_16put_leIjLm44ELm16384EEEvRNSt3__15arrayISt4byteXT1_EEET_:
+  |   42|     36|void put_le(std::array<std::byte, Size>& bytes, T value) noexcept {
+  |   43|     36|    static_assert(Offset <= Size && sizeof(T) <= Size - Offset);
+  |   44|     36|    core::write_le<T>(std::span(bytes).template subspan<Offset, sizeof(T)>(), value);
+  |   45|     36|}
+  ------------------
+  | snapshot_file.cpp:_ZN10glifistore7storage12_GLOBAL__N_16put_leIjLm8ELm128EEEvRNSt3__15arrayISt4byteXT1_EEET_:
+  |   42|     18|void put_le(std::array<std::byte, Size>& bytes, T value) noexcept {
+  |   43|     18|    static_assert(Offset <= Size && sizeof(T) <= Size - Offset);
+  |   44|     18|    core::write_le<T>(std::span(bytes).template subspan<Offset, sizeof(T)>(), value);
+  |   45|     18|}
+  ------------------
+  | snapshot_file.cpp:_ZN10glifistore7storage12_GLOBAL__N_16put_leIjLm12ELm128EEEvRNSt3__15arrayISt4byteXT1_EEET_:
+  |   42|     18|void put_le(std::array<std::byte, Size>& bytes, T value) noexcept {
+  |   43|     18|    static_assert(Offset <= Size && sizeof(T) <= Size - Offset);
+  |   44|     18|    core::write_le<T>(std::span(bytes).template subspan<Offset, sizeof(T)>(), value);
+  |   45|     18|}
+  ------------------
+  | snapshot_file.cpp:_ZN10glifistore7storage12_GLOBAL__N_16put_leIyLm16ELm128EEEvRNSt3__15arrayISt4byteXT1_EEET_:
+  |   42|     18|void put_le(std::array<std::byte, Size>& bytes, T value) noexcept {
+  |   43|     18|    static_assert(Offset <= Size && sizeof(T) <= Size - Offset);
+  |   44|     18|    core::write_le<T>(std::span(bytes).template subspan<Offset, sizeof(T)>(), value);
+  |   45|     18|}
+  ------------------
+  | snapshot_file.cpp:_ZN10glifistore7storage12_GLOBAL__N_16put_leIyLm24ELm128EEEvRNSt3__15arrayISt4byteXT1_EEET_:
+  |   42|     18|void put_le(std::array<std::byte, Size>& bytes, T value) noexcept {
+  |   43|     18|    static_assert(Offset <= Size && sizeof(T) <= Size - Offset);
+  |   44|     18|    core::write_le<T>(std::span(bytes).template subspan<Offset, sizeof(T)>(), value);
+  |   45|     18|}
+  ------------------
+  | snapshot_file.cpp:_ZN10glifistore7storage12_GLOBAL__N_16put_leIyLm32ELm128EEEvRNSt3__15arrayISt4byteXT1_EEET_:
+  |   42|     18|void put_le(std::array<std::byte, Size>& bytes, T value) noexcept {
+  |   43|     18|    static_assert(Offset <= Size && sizeof(T) <= Size - Offset);
+  |   44|     18|    core::write_le<T>(std::span(bytes).template subspan<Offset, sizeof(T)>(), value);
+  |   45|     18|}
+  ------------------
+  | snapshot_file.cpp:_ZN10glifistore7storage12_GLOBAL__N_16put_leIyLm40ELm128EEEvRNSt3__15arrayISt4byteXT1_EEET_:
+  |   42|     18|void put_le(std::array<std::byte, Size>& bytes, T value) noexcept {
+  |   43|     18|    static_assert(Offset <= Size && sizeof(T) <= Size - Offset);
+  |   44|     18|    core::write_le<T>(std::span(bytes).template subspan<Offset, sizeof(T)>(), value);
+  |   45|     18|}
+  ------------------
+  | snapshot_file.cpp:_ZN10glifistore7storage12_GLOBAL__N_16put_leIjLm48ELm128EEEvRNSt3__15arrayISt4byteXT1_EEET_:
+  |   42|     18|void put_le(std::array<std::byte, Size>& bytes, T value) noexcept {
+  |   43|     18|    static_assert(Offset <= Size && sizeof(T) <= Size - Offset);
+  |   44|     18|    core::write_le<T>(std::span(bytes).template subspan<Offset, sizeof(T)>(), value);
+  |   45|     18|}
+  ------------------
+  | snapshot_file.cpp:_ZN10glifistore7storage12_GLOBAL__N_16put_leIjLm52ELm128EEEvRNSt3__15arrayISt4byteXT1_EEET_:
+  |   42|     18|void put_le(std::array<std::byte, Size>& bytes, T value) noexcept {
+  |   43|     18|    static_assert(Offset <= Size && sizeof(T) <= Size - Offset);
+  |   44|     18|    core::write_le<T>(std::span(bytes).template subspan<Offset, sizeof(T)>(), value);
+  |   45|     18|}
+  ------------------
+  | snapshot_file.cpp:_ZN10glifistore7storage12_GLOBAL__N_16put_leIyLm56ELm128EEEvRNSt3__15arrayISt4byteXT1_EEET_:
+  |   42|     18|void put_le(std::array<std::byte, Size>& bytes, T value) noexcept {
+  |   43|     18|    static_assert(Offset <= Size && sizeof(T) <= Size - Offset);
+  |   44|     18|    core::write_le<T>(std::span(bytes).template subspan<Offset, sizeof(T)>(), value);
+  |   45|     18|}
+  ------------------
+  | snapshot_file.cpp:_ZN10glifistore7storage12_GLOBAL__N_16put_leIyLm64ELm128EEEvRNSt3__15arrayISt4byteXT1_EEET_:
+  |   42|     18|void put_le(std::array<std::byte, Size>& bytes, T value) noexcept {
+  |   43|     18|    static_assert(Offset <= Size && sizeof(T) <= Size - Offset);
+  |   44|     18|    core::write_le<T>(std::span(bytes).template subspan<Offset, sizeof(T)>(), value);
+  |   45|     18|}
+  ------------------
+  | snapshot_file.cpp:_ZN10glifistore7storage12_GLOBAL__N_16put_leIyLm72ELm128EEEvRNSt3__15arrayISt4byteXT1_EEET_:
+  |   42|     18|void put_le(std::array<std::byte, Size>& bytes, T value) noexcept {
+  |   43|     18|    static_assert(Offset <= Size && sizeof(T) <= Size - Offset);
+  |   44|     18|    core::write_le<T>(std::span(bytes).template subspan<Offset, sizeof(T)>(), value);
+  |   45|     18|}
+  ------------------
+  | snapshot_file.cpp:_ZN10glifistore7storage12_GLOBAL__N_16put_leIjLm80ELm128EEEvRNSt3__15arrayISt4byteXT1_EEET_:
+  |   42|     18|void put_le(std::array<std::byte, Size>& bytes, T value) noexcept {
+  |   43|     18|    static_assert(Offset <= Size && sizeof(T) <= Size - Offset);
+  |   44|     18|    core::write_le<T>(std::span(bytes).template subspan<Offset, sizeof(T)>(), value);
+  |   45|     18|}
+  ------------------
+  | snapshot_file.cpp:_ZN10glifistore7storage12_GLOBAL__N_16put_leIyLm8ELm32EEEvRNSt3__15arrayISt4byteXT1_EEET_:
+  |   42|     18|void put_le(std::array<std::byte, Size>& bytes, T value) noexcept {
+  |   43|     18|    static_assert(Offset <= Size && sizeof(T) <= Size - Offset);
+  |   44|     18|    core::write_le<T>(std::span(bytes).template subspan<Offset, sizeof(T)>(), value);
+  |   45|     18|}
+  ------------------
+  | snapshot_file.cpp:_ZN10glifistore7storage12_GLOBAL__N_16put_leIyLm16ELm32EEEvRNSt3__15arrayISt4byteXT1_EEET_:
+  |   42|     18|void put_le(std::array<std::byte, Size>& bytes, T value) noexcept {
+  |   43|     18|    static_assert(Offset <= Size && sizeof(T) <= Size - Offset);
+  |   44|     18|    core::write_le<T>(std::span(bytes).template subspan<Offset, sizeof(T)>(), value);
+  |   45|     18|}
+  ------------------
+  | snapshot_file.cpp:_ZN10glifistore7storage12_GLOBAL__N_16put_leIjLm24ELm32EEEvRNSt3__15arrayISt4byteXT1_EEET_:
+  |   42|     18|void put_le(std::array<std::byte, Size>& bytes, T value) noexcept {
+  |   43|     18|    static_assert(Offset <= Size && sizeof(T) <= Size - Offset);
+  |   44|     18|    core::write_le<T>(std::span(bytes).template subspan<Offset, sizeof(T)>(), value);
+  |   45|     18|}
+  ------------------
+  | snapshot_file.cpp:_ZN10glifistore7storage12_GLOBAL__N_16put_leIjLm28ELm32EEEvRNSt3__15arrayISt4byteXT1_EEET_:
+  |   42|     18|void put_le(std::array<std::byte, Size>& bytes, T value) noexcept {
+  |   43|     18|    static_assert(Offset <= Size && sizeof(T) <= Size - Offset);
+  |   44|     18|    core::write_le<T>(std::span(bytes).template subspan<Offset, sizeof(T)>(), value);
+  |   45|     18|}
+  ------------------
+  | snapshot_file.cpp:_ZN10glifistore7storage12_GLOBAL__N_16put_leIyLm0ELm16400EEEvRNSt3__15arrayISt4byteXT1_EEET_:
+  |   42|     20|void put_le(std::array<std::byte, Size>& bytes, T value) noexcept {
+  |   43|     20|    static_assert(Offset <= Size && sizeof(T) <= Size - Offset);
+  |   44|     20|    core::write_le<T>(std::span(bytes).template subspan<Offset, sizeof(T)>(), value);
+  |   45|     20|}
+  ------------------
+  | snapshot_file.cpp:_ZN10glifistore7storage12_GLOBAL__N_16put_leIjLm8ELm16400EEEvRNSt3__15arrayISt4byteXT1_EEET_:
+  |   42|     20|void put_le(std::array<std::byte, Size>& bytes, T value) noexcept {
+  |   43|     20|    static_assert(Offset <= Size && sizeof(T) <= Size - Offset);
+  |   44|     20|    core::write_le<T>(std::span(bytes).template subspan<Offset, sizeof(T)>(), value);
+  |   45|     20|}
+  ------------------
+   46|       |
+   47|       |template <core::UnsignedInteger T, std::size_t Offset, std::size_t Size>
+   48|    946|[[nodiscard]] T get_le(const std::array<std::byte, Size>& bytes) noexcept {
+   49|    946|    static_assert(Offset <= Size && sizeof(T) <= Size - Offset);
+   50|    946|    return core::read_le<T>(std::span(bytes).template subspan<Offset, sizeof(T)>());
+   51|    946|}
+  ------------------
+  | snapshot_file.cpp:_ZN10glifistore7storage12_GLOBAL__N_16get_leIjLm8ELm16384EEET_RKNSt3__15arrayISt4byteXT1_EEE:
+  |   48|     82|[[nodiscard]] T get_le(const std::array<std::byte, Size>& bytes) noexcept {
+  |   49|     82|    static_assert(Offset <= Size && sizeof(T) <= Size - Offset);
+  |   50|     82|    return core::read_le<T>(std::span(bytes).template subspan<Offset, sizeof(T)>());
+  |   51|     82|}
+  ------------------
+  | snapshot_file.cpp:_ZN10glifistore7storage12_GLOBAL__N_16get_leIjLm12ELm16384EEET_RKNSt3__15arrayISt4byteXT1_EEE:
+  |   48|     82|[[nodiscard]] T get_le(const std::array<std::byte, Size>& bytes) noexcept {
+  |   49|     82|    static_assert(Offset <= Size && sizeof(T) <= Size - Offset);
+  |   50|     82|    return core::read_le<T>(std::span(bytes).template subspan<Offset, sizeof(T)>());
+  |   51|     82|}
+  ------------------
+  | snapshot_file.cpp:_ZN10glifistore7storage12_GLOBAL__N_16get_leIyLm24ELm16384EEET_RKNSt3__15arrayISt4byteXT1_EEE:
+  |   48|     82|[[nodiscard]] T get_le(const std::array<std::byte, Size>& bytes) noexcept {
+  |   49|     82|    static_assert(Offset <= Size && sizeof(T) <= Size - Offset);
+  |   50|     82|    return core::read_le<T>(std::span(bytes).template subspan<Offset, sizeof(T)>());
+  |   51|     82|}
+  ------------------
+  | snapshot_file.cpp:_ZN10glifistore7storage12_GLOBAL__N_16get_leIyLm16ELm16384EEET_RKNSt3__15arrayISt4byteXT1_EEE:
+  |   48|     66|[[nodiscard]] T get_le(const std::array<std::byte, Size>& bytes) noexcept {
+  |   49|     66|    static_assert(Offset <= Size && sizeof(T) <= Size - Offset);
+  |   50|     66|    return core::read_le<T>(std::span(bytes).template subspan<Offset, sizeof(T)>());
+  |   51|     66|}
+  ------------------
+  | snapshot_file.cpp:_ZN10glifistore7storage12_GLOBAL__N_16get_leIyLm32ELm16384EEET_RKNSt3__15arrayISt4byteXT1_EEE:
+  |   48|     66|[[nodiscard]] T get_le(const std::array<std::byte, Size>& bytes) noexcept {
+  |   49|     66|    static_assert(Offset <= Size && sizeof(T) <= Size - Offset);
+  |   50|     66|    return core::read_le<T>(std::span(bytes).template subspan<Offset, sizeof(T)>());
+  |   51|     66|}
+  ------------------
+  | snapshot_file.cpp:_ZN10glifistore7storage12_GLOBAL__N_16get_leIjLm40ELm16384EEET_RKNSt3__15arrayISt4byteXT1_EEE:
+  |   48|     66|[[nodiscard]] T get_le(const std::array<std::byte, Size>& bytes) noexcept {
+  |   49|     66|    static_assert(Offset <= Size && sizeof(T) <= Size - Offset);
+  |   50|     66|    return core::read_le<T>(std::span(bytes).template subspan<Offset, sizeof(T)>());
+  |   51|     66|}
+  ------------------
+  | snapshot_file.cpp:_ZN10glifistore7storage12_GLOBAL__N_16get_leIyLm48ELm16384EEET_RKNSt3__15arrayISt4byteXT1_EEE:
+  |   48|     66|[[nodiscard]] T get_le(const std::array<std::byte, Size>& bytes) noexcept {
+  |   49|     66|    static_assert(Offset <= Size && sizeof(T) <= Size - Offset);
+  |   50|     66|    return core::read_le<T>(std::span(bytes).template subspan<Offset, sizeof(T)>());
+  |   51|     66|}
+  ------------------
+  | snapshot_file.cpp:_ZN10glifistore7storage12_GLOBAL__N_16get_leIyLm56ELm16384EEET_RKNSt3__15arrayISt4byteXT1_EEE:
+  |   48|     66|[[nodiscard]] T get_le(const std::array<std::byte, Size>& bytes) noexcept {
+  |   49|     66|    static_assert(Offset <= Size && sizeof(T) <= Size - Offset);
+  |   50|     66|    return core::read_le<T>(std::span(bytes).template subspan<Offset, sizeof(T)>());
+  |   51|     66|}
+  ------------------
+  | snapshot_file.cpp:_ZN10glifistore7storage12_GLOBAL__N_16get_leIjLm8ELm128EEET_RKNSt3__15arrayISt4byteXT1_EEE:
+  |   48|     21|[[nodiscard]] T get_le(const std::array<std::byte, Size>& bytes) noexcept {
+  |   49|     21|    static_assert(Offset <= Size && sizeof(T) <= Size - Offset);
+  |   50|     21|    return core::read_le<T>(std::span(bytes).template subspan<Offset, sizeof(T)>());
+  |   51|     21|}
+  ------------------
+  | snapshot_file.cpp:_ZN10glifistore7storage12_GLOBAL__N_16get_leIjLm12ELm128EEET_RKNSt3__15arrayISt4byteXT1_EEE:
+  |   48|     21|[[nodiscard]] T get_le(const std::array<std::byte, Size>& bytes) noexcept {
+  |   49|     21|    static_assert(Offset <= Size && sizeof(T) <= Size - Offset);
+  |   50|     21|    return core::read_le<T>(std::span(bytes).template subspan<Offset, sizeof(T)>());
+  |   51|     21|}
+  ------------------
+  | snapshot_file.cpp:_ZN10glifistore7storage12_GLOBAL__N_16get_leIyLm64ELm128EEET_RKNSt3__15arrayISt4byteXT1_EEE:
+  |   48|     21|[[nodiscard]] T get_le(const std::array<std::byte, Size>& bytes) noexcept {
+  |   49|     21|    static_assert(Offset <= Size && sizeof(T) <= Size - Offset);
+  |   50|     21|    return core::read_le<T>(std::span(bytes).template subspan<Offset, sizeof(T)>());
+  |   51|     21|}
+  ------------------
+  | snapshot_file.cpp:_ZN10glifistore7storage12_GLOBAL__N_16get_leIyLm72ELm128EEET_RKNSt3__15arrayISt4byteXT1_EEE:
+  |   48|     21|[[nodiscard]] T get_le(const std::array<std::byte, Size>& bytes) noexcept {
+  |   49|     21|    static_assert(Offset <= Size && sizeof(T) <= Size - Offset);
+  |   50|     21|    return core::read_le<T>(std::span(bytes).template subspan<Offset, sizeof(T)>());
+  |   51|     21|}
+  ------------------
+  | snapshot_file.cpp:_ZN10glifistore7storage12_GLOBAL__N_16get_leIyLm16ELm128EEET_RKNSt3__15arrayISt4byteXT1_EEE:
+  |   48|     21|[[nodiscard]] T get_le(const std::array<std::byte, Size>& bytes) noexcept {
+  |   49|     21|    static_assert(Offset <= Size && sizeof(T) <= Size - Offset);
+  |   50|     21|    return core::read_le<T>(std::span(bytes).template subspan<Offset, sizeof(T)>());
+  |   51|     21|}
+  ------------------
+  | snapshot_file.cpp:_ZN10glifistore7storage12_GLOBAL__N_16get_leIyLm32ELm128EEET_RKNSt3__15arrayISt4byteXT1_EEE:
+  |   48|     21|[[nodiscard]] T get_le(const std::array<std::byte, Size>& bytes) noexcept {
+  |   49|     21|    static_assert(Offset <= Size && sizeof(T) <= Size - Offset);
+  |   50|     21|    return core::read_le<T>(std::span(bytes).template subspan<Offset, sizeof(T)>());
+  |   51|     21|}
+  ------------------
+  | snapshot_file.cpp:_ZN10glifistore7storage12_GLOBAL__N_16get_leIjLm48ELm128EEET_RKNSt3__15arrayISt4byteXT1_EEE:
+  |   48|     21|[[nodiscard]] T get_le(const std::array<std::byte, Size>& bytes) noexcept {
+  |   49|     21|    static_assert(Offset <= Size && sizeof(T) <= Size - Offset);
+  |   50|     21|    return core::read_le<T>(std::span(bytes).template subspan<Offset, sizeof(T)>());
+  |   51|     21|}
+  ------------------
+  | snapshot_file.cpp:_ZN10glifistore7storage12_GLOBAL__N_16get_leIyLm24ELm128EEET_RKNSt3__15arrayISt4byteXT1_EEE:
+  |   48|     21|[[nodiscard]] T get_le(const std::array<std::byte, Size>& bytes) noexcept {
+  |   49|     21|    static_assert(Offset <= Size && sizeof(T) <= Size - Offset);
+  |   50|     21|    return core::read_le<T>(std::span(bytes).template subspan<Offset, sizeof(T)>());
+  |   51|     21|}
+  ------------------
+  | snapshot_file.cpp:_ZN10glifistore7storage12_GLOBAL__N_16get_leIyLm40ELm128EEET_RKNSt3__15arrayISt4byteXT1_EEE:
+  |   48|     21|[[nodiscard]] T get_le(const std::array<std::byte, Size>& bytes) noexcept {
+  |   49|     21|    static_assert(Offset <= Size && sizeof(T) <= Size - Offset);
+  |   50|     21|    return core::read_le<T>(std::span(bytes).template subspan<Offset, sizeof(T)>());
+  |   51|     21|}
+  ------------------
+  | snapshot_file.cpp:_ZN10glifistore7storage12_GLOBAL__N_16get_leIjLm52ELm128EEET_RKNSt3__15arrayISt4byteXT1_EEE:
+  |   48|     21|[[nodiscard]] T get_le(const std::array<std::byte, Size>& bytes) noexcept {
+  |   49|     21|    static_assert(Offset <= Size && sizeof(T) <= Size - Offset);
+  |   50|     21|    return core::read_le<T>(std::span(bytes).template subspan<Offset, sizeof(T)>());
+  |   51|     21|}
+  ------------------
+  | snapshot_file.cpp:_ZN10glifistore7storage12_GLOBAL__N_16get_leIyLm56ELm128EEET_RKNSt3__15arrayISt4byteXT1_EEE:
+  |   48|     21|[[nodiscard]] T get_le(const std::array<std::byte, Size>& bytes) noexcept {
+  |   49|     21|    static_assert(Offset <= Size && sizeof(T) <= Size - Offset);
+  |   50|     21|    return core::read_le<T>(std::span(bytes).template subspan<Offset, sizeof(T)>());
+  |   51|     21|}
+  ------------------
+  | snapshot_file.cpp:_ZN10glifistore7storage12_GLOBAL__N_16get_leIyLm8ELm32EEET_RKNSt3__15arrayISt4byteXT1_EEE:
+  |   48|     18|[[nodiscard]] T get_le(const std::array<std::byte, Size>& bytes) noexcept {
+  |   49|     18|    static_assert(Offset <= Size && sizeof(T) <= Size - Offset);
+  |   50|     18|    return core::read_le<T>(std::span(bytes).template subspan<Offset, sizeof(T)>());
+  |   51|     18|}
+  ------------------
+  | snapshot_file.cpp:_ZN10glifistore7storage12_GLOBAL__N_16get_leIyLm16ELm32EEET_RKNSt3__15arrayISt4byteXT1_EEE:
+  |   48|     18|[[nodiscard]] T get_le(const std::array<std::byte, Size>& bytes) noexcept {
+  |   49|     18|    static_assert(Offset <= Size && sizeof(T) <= Size - Offset);
+  |   50|     18|    return core::read_le<T>(std::span(bytes).template subspan<Offset, sizeof(T)>());
+  |   51|     18|}
+  ------------------
+  | snapshot_file.cpp:_ZN10glifistore7storage12_GLOBAL__N_16get_leIjLm24ELm32EEET_RKNSt3__15arrayISt4byteXT1_EEE:
+  |   48|     18|[[nodiscard]] T get_le(const std::array<std::byte, Size>& bytes) noexcept {
+  |   49|     18|    static_assert(Offset <= Size && sizeof(T) <= Size - Offset);
+  |   50|     18|    return core::read_le<T>(std::span(bytes).template subspan<Offset, sizeof(T)>());
+  |   51|     18|}
+  ------------------
+  | snapshot_file.cpp:_ZN10glifistore7storage12_GLOBAL__N_16get_leIyLm0ELm16400EEET_RKNSt3__15arrayISt4byteXT1_EEE:
+  |   48|     23|[[nodiscard]] T get_le(const std::array<std::byte, Size>& bytes) noexcept {
+  |   49|     23|    static_assert(Offset <= Size && sizeof(T) <= Size - Offset);
+  |   50|     23|    return core::read_le<T>(std::span(bytes).template subspan<Offset, sizeof(T)>());
+  |   51|     23|}
+  ------------------
+  | snapshot_file.cpp:_ZN10glifistore7storage12_GLOBAL__N_16get_leIjLm12ELm16400EEET_RKNSt3__15arrayISt4byteXT1_EEE:
+  |   48|     21|[[nodiscard]] T get_le(const std::array<std::byte, Size>& bytes) noexcept {
+  |   49|     21|    static_assert(Offset <= Size && sizeof(T) <= Size - Offset);
+  |   50|     21|    return core::read_le<T>(std::span(bytes).template subspan<Offset, sizeof(T)>());
+  |   51|     21|}
+  ------------------
+  | snapshot_file.cpp:_ZN10glifistore7storage12_GLOBAL__N_16get_leIjLm80ELm128EEET_RKNSt3__15arrayISt4byteXT1_EEE:
+  |   48|     39|[[nodiscard]] T get_le(const std::array<std::byte, Size>& bytes) noexcept {
+  |   49|     39|    static_assert(Offset <= Size && sizeof(T) <= Size - Offset);
+  |   50|     39|    return core::read_le<T>(std::span(bytes).template subspan<Offset, sizeof(T)>());
+  |   51|     39|}
+  ------------------
+  | snapshot_file.cpp:_ZN10glifistore7storage12_GLOBAL__N_16get_leIjLm8ELm16EEET_RKNSt3__15arrayISt4byteXT1_EEE:
+  |   48|      2|[[nodiscard]] T get_le(const std::array<std::byte, Size>& bytes) noexcept {
+  |   49|      2|    static_assert(Offset <= Size && sizeof(T) <= Size - Offset);
+  |   50|      2|    return core::read_le<T>(std::span(bytes).template subspan<Offset, sizeof(T)>());
+  |   51|      2|}
+  ------------------
+   52|       |
+   53|       |template <std::size_t Size>
+   54|     72|void put_magic(std::array<std::byte, Size>& bytes, const std::array<char, 8>& magic) {
+   55|     72|    static_assert(Size >= 8);
+   56|    648|    for (std::size_t index = 0; index != magic.size(); ++index) {
+  ------------------
+  |  Branch (56:33): [True: 288, False: 36]
+  ------------------
+  |  Branch (56:33): [True: 144, False: 18]
+  |  Branch (56:33): [True: 144, False: 18]
+  ------------------
+   57|    576|        bytes[index] = static_cast<std::byte>(magic[index]);
+   58|    576|    }
+   59|     72|}
+  ------------------
+  | snapshot_file.cpp:_ZN10glifistore7storage12_GLOBAL__N_19put_magicILm16384EEEvRNSt3__15arrayISt4byteXT_EEERKNS4_IcLm8EEE:
+  |   54|     36|void put_magic(std::array<std::byte, Size>& bytes, const std::array<char, 8>& magic) {
+  |   55|     36|    static_assert(Size >= 8);
+  |   56|    324|    for (std::size_t index = 0; index != magic.size(); ++index) {
+  |  ------------------
+  |  |  Branch (56:33): [True: 288, False: 36]
+  |  ------------------
+  |   57|    288|        bytes[index] = static_cast<std::byte>(magic[index]);
+  |   58|    288|    }
+  |   59|     36|}
+  ------------------
+  | snapshot_file.cpp:_ZN10glifistore7storage12_GLOBAL__N_19put_magicILm128EEEvRNSt3__15arrayISt4byteXT_EEERKNS4_IcLm8EEE:
+  |   54|     18|void put_magic(std::array<std::byte, Size>& bytes, const std::array<char, 8>& magic) {
+  |   55|     18|    static_assert(Size >= 8);
+  |   56|    162|    for (std::size_t index = 0; index != magic.size(); ++index) {
+  |  ------------------
+  |  |  Branch (56:33): [True: 144, False: 18]
+  |  ------------------
+  |   57|    144|        bytes[index] = static_cast<std::byte>(magic[index]);
+  |   58|    144|    }
+  |   59|     18|}
+  ------------------
+  | snapshot_file.cpp:_ZN10glifistore7storage12_GLOBAL__N_19put_magicILm32EEEvRNSt3__15arrayISt4byteXT_EEERKNS4_IcLm8EEE:
+  |   54|     18|void put_magic(std::array<std::byte, Size>& bytes, const std::array<char, 8>& magic) {
+  |   55|     18|    static_assert(Size >= 8);
+  |   56|    162|    for (std::size_t index = 0; index != magic.size(); ++index) {
+  |  ------------------
+  |  |  Branch (56:33): [True: 144, False: 18]
+  |  ------------------
+  |   57|    144|        bytes[index] = static_cast<std::byte>(magic[index]);
+  |   58|    144|    }
+  |   59|     18|}
+  ------------------
+   60|       |
+   61|       |template <std::size_t Size>
+   62|    205|bool has_magic(const std::array<std::byte, Size>& bytes, const std::array<char, 8>& magic) {
+   63|    205|    static_assert(Size >= 8);
+   64|  1.76k|    for (std::size_t index = 0; index != magic.size(); ++index) {
+  ------------------
+  |  Branch (64:33): [True: 656, False: 82]
+  ------------------
+  |  Branch (64:33): [True: 168, False: 21]
+  ------------------
+  |  Branch (64:33): [True: 144, False: 18]
+  ------------------
+  |  Branch (64:33): [True: 672, False: 2]
+  ------------------
+   65|  1.64k|        if (bytes[index] != static_cast<std::byte>(magic[index])) {
+  ------------------
+  |  Branch (65:13): [True: 0, False: 656]
+  ------------------
+  |  Branch (65:13): [True: 0, False: 168]
+  ------------------
+  |  Branch (65:13): [True: 0, False: 144]
+  ------------------
+  |  Branch (65:13): [True: 82, False: 590]
+  ------------------
+   66|     82|            return false;
+   67|     82|        }
+   68|  1.64k|    }
+   69|    123|    return true;
+   70|    205|}
+  ------------------
+  | snapshot_file.cpp:_ZN10glifistore7storage12_GLOBAL__N_19has_magicILm16384EEEbRKNSt3__15arrayISt4byteXT_EEERKNS4_IcLm8EEE:
+  |   62|     82|bool has_magic(const std::array<std::byte, Size>& bytes, const std::array<char, 8>& magic) {
+  |   63|     82|    static_assert(Size >= 8);
+  |   64|    738|    for (std::size_t index = 0; index != magic.size(); ++index) {
+  |  ------------------
+  |  |  Branch (64:33): [True: 656, False: 82]
+  |  ------------------
+  |   65|    656|        if (bytes[index] != static_cast<std::byte>(magic[index])) {
+  |  ------------------
+  |  |  Branch (65:13): [True: 0, False: 656]
+  |  ------------------
+  |   66|      0|            return false;
+  |   67|      0|        }
+  |   68|    656|    }
+  |   69|     82|    return true;
+  |   70|     82|}
+  ------------------
+  | snapshot_file.cpp:_ZN10glifistore7storage12_GLOBAL__N_19has_magicILm128EEEbRKNSt3__15arrayISt4byteXT_EEERKNS4_IcLm8EEE:
+  |   62|     21|bool has_magic(const std::array<std::byte, Size>& bytes, const std::array<char, 8>& magic) {
+  |   63|     21|    static_assert(Size >= 8);
+  |   64|    189|    for (std::size_t index = 0; index != magic.size(); ++index) {
+  |  ------------------
+  |  |  Branch (64:33): [True: 168, False: 21]
+  |  ------------------
+  |   65|    168|        if (bytes[index] != static_cast<std::byte>(magic[index])) {
+  |  ------------------
+  |  |  Branch (65:13): [True: 0, False: 168]
+  |  ------------------
+  |   66|      0|            return false;
+  |   67|      0|        }
+  |   68|    168|    }
+  |   69|     21|    return true;
+  |   70|     21|}
+  ------------------
+  | snapshot_file.cpp:_ZN10glifistore7storage12_GLOBAL__N_19has_magicILm32EEEbRKNSt3__15arrayISt4byteXT_EEERKNS4_IcLm8EEE:
+  |   62|     18|bool has_magic(const std::array<std::byte, Size>& bytes, const std::array<char, 8>& magic) {
+  |   63|     18|    static_assert(Size >= 8);
+  |   64|    162|    for (std::size_t index = 0; index != magic.size(); ++index) {
+  |  ------------------
+  |  |  Branch (64:33): [True: 144, False: 18]
+  |  ------------------
+  |   65|    144|        if (bytes[index] != static_cast<std::byte>(magic[index])) {
+  |  ------------------
+  |  |  Branch (65:13): [True: 0, False: 144]
+  |  ------------------
+  |   66|      0|            return false;
+  |   67|      0|        }
+  |   68|    144|    }
+  |   69|     18|    return true;
+  |   70|     18|}
+  ------------------
+  | snapshot_file.cpp:_ZN10glifistore7storage12_GLOBAL__N_19has_magicILm16EEEbRKNSt3__15arrayISt4byteXT_EEERKNS4_IcLm8EEE:
+  |   62|     84|bool has_magic(const std::array<std::byte, Size>& bytes, const std::array<char, 8>& magic) {
+  |   63|     84|    static_assert(Size >= 8);
+  |   64|    674|    for (std::size_t index = 0; index != magic.size(); ++index) {
+  |  ------------------
+  |  |  Branch (64:33): [True: 672, False: 2]
+  |  ------------------
+  |   65|    672|        if (bytes[index] != static_cast<std::byte>(magic[index])) {
+  |  ------------------
+  |  |  Branch (65:13): [True: 82, False: 590]
+  |  ------------------
+  |   66|     82|            return false;
+  |   67|     82|        }
+  |   68|    672|    }
+  |   69|      2|    return true;
+  |   70|     84|}
+  ------------------
+   71|       |
+   72|    126|bool checksum_valid(std::span<const std::byte> bytes, std::size_t checksum_offset) {
+   73|    126|    const auto stored = core::read_le<std::uint32_t>(bytes, checksum_offset);
+   74|    126|    const auto calculated = core::crc32c_zeroed(bytes, checksum_offset, sizeof(std::uint32_t));
+   75|    126|    return stored && calculated && *stored == *calculated;
+  ------------------
+  |  Branch (75:12): [True: 126, False: 0]
+  |  Branch (75:22): [True: 126, False: 0]
+  |  Branch (75:36): [True: 121, False: 5]
+  ------------------
+   76|    126|}
+   77|       |
+   78|    115|bool zeroes(std::span<const std::byte> bytes) {
+   79|  1.24M|    return std::all_of(bytes.begin(), bytes.end(), [](std::byte byte) { return byte == std::byte{}; });
+   80|    115|}
+   81|       |
+   82|    106|std::uint64_t page_count(std::uint64_t length) {
+   83|       |    // All callers first admit length <= kMaxPayloadBytes.
+   84|    106|    return (length + kPageBytes - 1) / kPageBytes;
+   85|    106|}
+   86|       |
+   87|       |struct Header {
+   88|       |    std::uint64_t generation = 0;
+   89|       |    std::uint64_t length = 0;
+   90|       |    std::uint32_t payload_crc = 0;
+   91|       |    std::uint64_t identity_low = 0;
+   92|       |    std::uint64_t identity_high = 0;
+   93|       |};
+   94|       |
+   95|    107|bool valid_descriptor(const Header& header) {
+   96|    107|    return header.length <= kMaxPayloadBytes && (header.identity_low != 0 || header.identity_high != 0) &&
+  ------------------
+  |  Branch (96:12): [True: 103, False: 4]
+  |  Branch (96:50): [True: 103, False: 0]
+  |  Branch (96:78): [True: 0, False: 0]
+  ------------------
+   97|    107|           (header.generation != 0 || (header.length == 0 && header.payload_crc == 0)) &&
+  ------------------
+  |  Branch (97:13): [True: 87, False: 16]
+  |  Branch (97:40): [True: 15, False: 1]
+  |  Branch (97:62): [True: 15, False: 0]
+  ------------------
+   98|    107|           (header.length != 0 || header.payload_crc == 0);
+  ------------------
+  |  Branch (98:13): [True: 81, False: 21]
+  |  Branch (98:35): [True: 21, False: 0]
+  ------------------
+   99|    107|}
+  100|       |
+  101|     36|std::array<std::byte, kPageBytes> encode_header(const Header& header) {
+  102|     36|    std::array<std::byte, kPageBytes> bytes{};
+  103|     36|    put_magic(bytes, kMainMagic);
+  104|     36|    put_le<std::uint32_t, 8>(bytes, std::uint32_t{2});
+  105|     36|    put_le<std::uint32_t, 12>(bytes, std::uint32_t{kPageBytes});
+  106|     36|    put_le<std::uint64_t, 16>(bytes, header.generation);
+  107|     36|    put_le<std::uint64_t, 24>(bytes, kDataOffset);
+  108|     36|    put_le<std::uint64_t, 32>(bytes, header.length);
+  109|     36|    put_le<std::uint32_t, 40>(bytes, header.payload_crc);
+  110|     36|    put_le<std::uint64_t, 48>(bytes, header.identity_low);
+  111|     36|    put_le<std::uint64_t, 56>(bytes, header.identity_high);
+  112|     36|    put_le<std::uint32_t, 44>(bytes, crc32c(bytes));
+  113|     36|    return bytes;
+  114|     36|}
+  115|       |
+  116|     82|std::optional<Header> decode_header(const std::array<std::byte, kPageBytes>& bytes) {
+  117|     82|    if (!has_magic(bytes, kMainMagic) || get_le<std::uint32_t, 8>(bytes) != 2 ||
+  ------------------
+  |  Branch (117:9): [True: 0, False: 82]
+  |  Branch (117:9): [True: 16, False: 66]
+  |  Branch (117:42): [True: 0, False: 82]
+  ------------------
+  118|     82|        get_le<std::uint32_t, 12>(bytes) != kPageBytes || get_le<std::uint64_t, 24>(bytes) != kDataOffset ||
+  ------------------
+  |  Branch (118:9): [True: 0, False: 82]
+  |  Branch (118:59): [True: 14, False: 68]
+  ------------------
+  119|     82|        !checksum_valid(bytes, 44) || !zeroes(std::span{bytes}.subspan(64))) {
+  ------------------
+  |  Branch (119:9): [True: 2, False: 66]
+  |  Branch (119:39): [True: 0, False: 66]
+  ------------------
+  120|     16|        return std::nullopt;
+  121|     16|    }
+  122|     66|    Header header{get_le<std::uint64_t, 16>(bytes), get_le<std::uint64_t, 32>(bytes),
+  123|     66|                  get_le<std::uint32_t, 40>(bytes), get_le<std::uint64_t, 48>(bytes),
+  124|     66|                  get_le<std::uint64_t, 56>(bytes)};
+  125|     66|    return valid_descriptor(header) ? std::optional{header} : std::nullopt;
+  ------------------
+  |  Branch (125:12): [True: 62, False: 4]
+  ------------------
+  126|     82|}
+  127|       |
+  128|    100|bool same_identity(const Header& left, const Header& right) {
+  129|    100|    return left.identity_low == right.identity_low && left.identity_high == right.identity_high;
+  ------------------
+  |  Branch (129:12): [True: 99, False: 1]
+  |  Branch (129:55): [True: 99, False: 0]
+  ------------------
+  130|    100|}
+  131|       |
+  132|     50|bool same_snapshot(const Header& left, const Header& right) {
+  133|     50|    return same_identity(left, right) && left.generation == right.generation && left.length == right.length &&
+  ------------------
+  |  Branch (133:12): [True: 50, False: 0]
+  |  Branch (133:42): [True: 45, False: 5]
+  |  Branch (133:81): [True: 44, False: 1]
+  ------------------
+  134|     50|           left.payload_crc == right.payload_crc;
+  ------------------
+  |  Branch (134:12): [True: 44, False: 0]
+  ------------------
+  135|     50|}
+  136|       |
+  137|       |struct WalDescriptor {
+  138|       |    Header base;
+  139|       |    Header target;
+  140|       |    std::uint64_t frame_count = 0;
+  141|       |    std::uint32_t header_crc = 0;
+  142|       |};
+  143|       |
+  144|     18|std::array<std::byte, kWalHeaderBytes> encode_wal_header(const WalDescriptor& wal) {
+  145|     18|    std::array<std::byte, kWalHeaderBytes> bytes{};
+  146|     18|    put_magic(bytes, kWalMagic);
+  147|     18|    put_le<std::uint32_t, 8>(bytes, std::uint32_t{2});
+  148|     18|    put_le<std::uint32_t, 12>(bytes, std::uint32_t{kPageBytes});
+  149|     18|    put_le<std::uint64_t, 16>(bytes, wal.base.generation);
+  150|     18|    put_le<std::uint64_t, 24>(bytes, wal.target.generation);
+  151|     18|    put_le<std::uint64_t, 32>(bytes, wal.base.length);
+  152|     18|    put_le<std::uint64_t, 40>(bytes, wal.target.length);
+  153|     18|    put_le<std::uint32_t, 48>(bytes, wal.base.payload_crc);
+  154|     18|    put_le<std::uint32_t, 52>(bytes, wal.target.payload_crc);
+  155|     18|    put_le<std::uint64_t, 56>(bytes, wal.frame_count);
+  156|     18|    put_le<std::uint64_t, 64>(bytes, wal.base.identity_low);
+  157|     18|    put_le<std::uint64_t, 72>(bytes, wal.base.identity_high);
+  158|     18|    put_le<std::uint32_t, 80>(bytes, crc32c(bytes));
+  159|     18|    return bytes;
+  160|     18|}
+  161|       |
+  162|     21|std::optional<WalDescriptor> decode_wal_header(const std::array<std::byte, kWalHeaderBytes>& bytes) {
+  163|     21|    if (!has_magic(bytes, kWalMagic) || get_le<std::uint32_t, 8>(bytes) != 2 ||
+  ------------------
+  |  Branch (163:9): [True: 0, False: 21]
+  |  Branch (163:9): [True: 0, False: 21]
+  |  Branch (163:41): [True: 0, False: 21]
+  ------------------
+  164|     21|        get_le<std::uint32_t, 12>(bytes) != kPageBytes || !checksum_valid(bytes, 80) ||
+  ------------------
+  |  Branch (164:9): [True: 0, False: 21]
+  |  Branch (164:59): [True: 0, False: 21]
+  ------------------
+  165|     21|        !zeroes(std::span{bytes}.subspan(84))) {
+  ------------------
+  |  Branch (165:9): [True: 0, False: 21]
+  ------------------
+  166|      0|        return std::nullopt;
+  167|      0|    }
+  168|     21|    const auto low = get_le<std::uint64_t, 64>(bytes);
+  169|     21|    const auto high = get_le<std::uint64_t, 72>(bytes);
+  170|     21|    WalDescriptor wal{Header{get_le<std::uint64_t, 16>(bytes), get_le<std::uint64_t, 32>(bytes),
+  171|     21|                             get_le<std::uint32_t, 48>(bytes), low, high},
+  172|     21|                      Header{get_le<std::uint64_t, 24>(bytes), get_le<std::uint64_t, 40>(bytes),
+  173|     21|                             get_le<std::uint32_t, 52>(bytes), low, high},
+  174|     21|                      get_le<std::uint64_t, 56>(bytes), get_le<std::uint32_t, 80>(bytes)};
+  175|     21|    if (!valid_descriptor(wal.base) || !valid_descriptor(wal.target) ||
+  ------------------
+  |  Branch (175:9): [True: 1, False: 20]
+  |  Branch (175:40): [True: 0, False: 20]
+  ------------------
+  176|     21|        wal.base.generation == std::numeric_limits<std::uint64_t>::max() ||
+  ------------------
+  |  Branch (176:9): [True: 0, False: 20]
+  ------------------
+  177|     21|        wal.target.generation != wal.base.generation + 1 || wal.frame_count > page_count(wal.target.length)) {
+  ------------------
+  |  Branch (177:9): [True: 0, False: 20]
+  |  Branch (177:61): [True: 0, False: 20]
+  ------------------
+  178|      1|        return std::nullopt;
+  179|      1|    }
+  180|     20|    return wal;
+  181|     21|}
+  182|       |
+  183|     18|std::array<std::byte, kWalFooterBytes> encode_footer(const WalDescriptor& wal) {
+  184|     18|    std::array<std::byte, kWalFooterBytes> bytes{};
+  185|     18|    put_magic(bytes, kCommitMagic);
+  186|     18|    put_le<std::uint64_t, 8>(bytes, wal.target.generation);
+  187|     18|    put_le<std::uint64_t, 16>(bytes, wal.frame_count);
+  188|     18|    put_le<std::uint32_t, 24>(bytes, wal.header_crc);
+  189|     18|    put_le<std::uint32_t, 28>(bytes, crc32c(bytes));
+  190|     18|    return bytes;
+  191|     18|}
+  192|       |
+  193|     48|std::array<std::byte, kPageBytes> payload_page(std::span<const std::byte> payload, std::uint64_t page) {
+  194|     48|    std::array<std::byte, kPageBytes> image{};
+  195|     48|    const auto offset = static_cast<std::size_t>(page * kPageBytes);
+  196|     48|    const auto length = std::min(image.size(), payload.size() - offset);
+  197|     48|    std::copy_n(payload.begin() + static_cast<std::ptrdiff_t>(offset), length, image.begin());
+  198|     48|    return image;
+  199|     48|}
+  200|       |
+  201|     20|std::array<std::byte, kFrameBytes> encode_frame(std::span<const std::byte> payload, std::uint64_t page) {
+  202|     20|    std::array<std::byte, kFrameBytes> bytes{};
+  203|     20|    put_le<std::uint64_t, 0>(bytes, page);
+  204|     20|    const auto offset = static_cast<std::size_t>(page * kPageBytes);
+  205|     20|    const auto length = std::min(static_cast<std::size_t>(kPageBytes), payload.size() - offset);
+  206|     20|    std::copy_n(payload.begin() + static_cast<std::ptrdiff_t>(offset), length,
+  207|     20|                bytes.begin() + kFrameHeaderBytes);
+  208|     20|    put_le<std::uint32_t, 8>(bytes, crc32c(bytes));
+  209|     20|    return bytes;
+  210|     20|}
+  211|       |
+  212|       |} // namespace
+  213|       |
+  214|       |struct SnapshotFile::Impl {
+  215|       |    NativeFile main;
+  216|       |    NativeFile wal;
+  217|       |    Header header;
+  218|       |    Snapshot snapshot;
+  219|       |    bool poisoned = false;
+  220|       |
+  221|     24|    [[nodiscard]] Result<void> clear_wal() {
+  222|     24|        if (auto resized = wal.resize(0); !resized) {
+  ------------------
+  |  Branch (222:43): [True: 0, False: 24]
+  ------------------
+  223|      0|            return resized;
+  224|      0|        }
+  225|     24|        return wal.sync();
+  226|     24|    }
+  227|       |
+  228|     25|    [[nodiscard]] Result<void> load_checkpoint() {
+  229|     25|        const auto extent = main.size();
+  230|     25|        if (!extent) {
+  ------------------
+  |  Branch (230:13): [True: 0, False: 25]
+  ------------------
+  231|      0|            return std::unexpected(extent.error());
+  232|      0|        }
+  233|     25|        if (*extent % kPageBytes != 0 || *extent < kDataOffset + page_count(header.length) * kPageBytes) {
+  ------------------
+  |  Branch (233:13): [True: 0, False: 25]
+  |  Branch (233:42): [True: 1, False: 24]
+  ------------------
+  234|      1|            return std::unexpected(error(ErrorCode::corruption, "checkpoint page extent is invalid"));
+  235|      1|        }
+  236|     24|        Snapshot candidate{header.generation,
+  237|     24|                           std::vector<std::byte>(static_cast<std::size_t>(header.length))};
+  238|     24|        if (auto read = main.read(kDataOffset, candidate.payload); !read) {
+  ------------------
+  |  Branch (238:68): [True: 0, False: 24]
+  ------------------
+  239|      0|            return read;
+  240|      0|        }
+  241|     24|        if (crc32c(candidate.payload) != header.payload_crc) {
+  ------------------
+  |  Branch (241:13): [True: 1, False: 23]
+  ------------------
+  242|      1|            return std::unexpected(error(ErrorCode::corruption, "checkpoint payload checksum mismatch"));
+  243|      1|        }
+  244|     23|        if (header.length % kPageBytes != 0) {
+  ------------------
+  |  Branch (244:13): [True: 6, False: 17]
+  ------------------
+  245|      6|            std::array<std::byte, kPageBytes> last{};
+  246|      6|            if (auto read = main.read(kDataOffset + (page_count(header.length) - 1) * kPageBytes, last);
+  247|      6|                !read) {
+  ------------------
+  |  Branch (247:17): [True: 0, False: 6]
+  ------------------
+  248|      0|                return read;
+  249|      0|            }
+  250|      6|            if (!zeroes(std::span{last}.subspan(static_cast<std::size_t>(header.length % kPageBytes)))) {
+  ------------------
+  |  Branch (250:17): [True: 0, False: 6]
+  ------------------
+  251|      0|                return std::unexpected(error(ErrorCode::corruption, "checkpoint page padding is nonzero"));
+  252|      0|            }
+  253|      6|        }
+  254|     23|        snapshot = std::move(candidate);
+  255|     23|        return {};
+  256|     23|    }
+  257|       |
+  258|       |    [[nodiscard]] Result<void> publish(std::span<const std::byte> payload,
+  259|     22|                                       std::span<const std::uint64_t> pages, const Header& target) {
+  260|     26|        for (const auto page : pages) {
+  ------------------
+  |  Branch (260:30): [True: 26, False: 22]
+  ------------------
+  261|     26|            const auto image = payload_page(payload, page);
+  262|     26|            if (auto written = main.write(kDataOffset + page * kPageBytes, image); !written) {
+  ------------------
+  |  Branch (262:84): [True: 0, False: 26]
+  ------------------
+  263|      0|                return written;
+  264|      0|            }
+  265|     26|        }
+  266|     22|        if (auto synced = main.sync(); !synced) {
+  ------------------
+  |  Branch (266:40): [True: 0, False: 22]
+  ------------------
+  267|      0|            return synced;
+  268|      0|        }
+  269|     22|        const auto bytes = encode_header(target);
+  270|     22|        const auto first_slot = target.generation % 2;
+  271|     44|        for (const auto slot : {first_slot, std::uint64_t{1} - first_slot}) {
+  ------------------
+  |  Branch (271:30): [True: 44, False: 22]
+  ------------------
+  272|     44|            if (auto written = main.write(slot * kPageBytes, bytes); !written) {
+  ------------------
+  |  Branch (272:70): [True: 0, False: 44]
+  ------------------
+  273|      0|                return written;
+  274|      0|            }
+  275|     44|            if (auto synced = main.sync(); !synced) {
+  ------------------
+  |  Branch (275:44): [True: 0, False: 44]
+  ------------------
+  276|      0|                return synced;
+  277|      0|            }
+  278|     44|        }
+  279|     22|        header = target;
+  280|     22|        return {};
+  281|     22|    }
+  282|       |
+  283|     46|    [[nodiscard]] Result<void> recover() {
+  284|     46|        const auto wal_bytes = wal.size();
+  285|     46|        if (!wal_bytes) {
+  ------------------
+  |  Branch (285:13): [True: 0, False: 46]
+  ------------------
+  286|      0|            return std::unexpected(wal_bytes.error());
+  287|      0|        }
+  288|     46|        if (*wal_bytes == 0) {
+  ------------------
+  |  Branch (288:13): [True: 23, False: 23]
+  ------------------
+  289|     23|            return load_checkpoint();
+  290|     23|        }
+  291|     23|        if (*wal_bytes < kWalHeaderBytes) {
+  ------------------
+  |  Branch (291:13): [True: 2, False: 21]
+  ------------------
+  292|      2|            if (auto loaded = load_checkpoint(); !loaded) {
+  ------------------
+  |  Branch (292:50): [True: 0, False: 2]
+  ------------------
+  293|      0|                return loaded;
+  294|      0|            }
+  295|      2|            return clear_wal();
+  296|      2|        }
+  297|     21|        if (*wal_bytes > kMaxWalBytes) {
+  ------------------
+  |  Branch (297:13): [True: 0, False: 21]
+  ------------------
+  298|      0|            return std::unexpected(error(ErrorCode::corruption, "WAL exceeds the page format limit"));
+  299|      0|        }
+  300|     21|        std::array<std::byte, kWalHeaderBytes> wal_header{};
+  301|     21|        if (auto read = wal.read(0, wal_header); !read) {
+  ------------------
+  |  Branch (301:50): [True: 0, False: 21]
+  ------------------
+  302|      0|            return read;
+  303|      0|        }
+  304|     21|        const auto descriptor = decode_wal_header(wal_header);
+  305|     21|        if (!descriptor || !same_identity(descriptor->base, header)) {
+  ------------------
+  |  Branch (305:13): [True: 1, False: 20]
+  |  Branch (305:28): [True: 1, False: 19]
+  ------------------
+  306|      2|            return std::unexpected(error(ErrorCode::corruption, "invalid WAL header or database identity"));
+  307|      2|        }
+  308|     19|        const auto& transaction = *descriptor;
+  309|     19|        const auto footer_offset = kWalHeaderBytes + transaction.frame_count * kFrameBytes;
+  310|     19|        const auto expected_bytes = footer_offset + kWalFooterBytes;
+  311|     19|        if (*wal_bytes < expected_bytes) {
+  ------------------
+  |  Branch (311:13): [True: 0, False: 19]
+  ------------------
+  312|      0|            if (auto loaded = load_checkpoint(); !loaded) {
+  ------------------
+  |  Branch (312:50): [True: 0, False: 0]
+  ------------------
+  313|      0|                return loaded;
+  314|      0|            }
+  315|      0|            return clear_wal();
+  316|      0|        }
+  317|     19|        if (*wal_bytes != expected_bytes) {
+  ------------------
+  |  Branch (317:13): [True: 1, False: 18]
+  ------------------
+  318|      1|            return std::unexpected(error(ErrorCode::corruption, "unexpected trailing bytes in WAL"));
+  319|      1|        }
+  320|     18|        std::array<std::byte, kWalFooterBytes> footer{};
+  321|     18|        if (auto read = wal.read(footer_offset, footer); !read) {
+  ------------------
+  |  Branch (321:58): [True: 0, False: 18]
+  ------------------
+  322|      0|            return read;
+  323|      0|        }
+  324|     18|        if (!has_magic(footer, kCommitMagic) ||
+  ------------------
+  |  Branch (324:13): [True: 0, False: 18]
+  ------------------
+  325|     18|            get_le<std::uint64_t, 8>(footer) != transaction.target.generation ||
+  ------------------
+  |  Branch (325:13): [True: 0, False: 18]
+  ------------------
+  326|     18|            get_le<std::uint64_t, 16>(footer) != transaction.frame_count ||
+  ------------------
+  |  Branch (326:13): [True: 0, False: 18]
+  ------------------
+  327|     18|            get_le<std::uint32_t, 24>(footer) != transaction.header_crc || !checksum_valid(footer, 28)) {
+  ------------------
+  |  Branch (327:13): [True: 1, False: 17]
+  |  Branch (327:76): [True: 1, False: 16]
+  ------------------
+  328|      2|            return std::unexpected(error(ErrorCode::corruption, "invalid complete WAL commit marker"));
+  329|      2|        }
+  330|     16|        if (!same_snapshot(header, transaction.base) && !same_snapshot(header, transaction.target)) {
+  ------------------
+  |  Branch (330:13): [True: 4, False: 12]
+  |  Branch (330:57): [True: 2, False: 2]
+  ------------------
+  331|      2|            return std::unexpected(error(ErrorCode::corruption, "WAL disagrees with base or target root"));
+  332|      2|        }
+  333|     14|        Snapshot candidate{transaction.target.generation,
+  334|     14|                           std::vector<std::byte>(static_cast<std::size_t>(transaction.target.length))};
+  335|     14|        std::vector<std::uint64_t> pages;
+  336|     14|        pages.reserve(static_cast<std::size_t>(transaction.frame_count));
+  337|     14|        std::array<bool, kMaxPages> framed{};
+  338|     14|        const auto target_pages = page_count(transaction.target.length);
+  339|     31|        for (std::uint64_t index = 0; index != transaction.frame_count; ++index) {
+  ------------------
+  |  Branch (339:39): [True: 23, False: 8]
+  ------------------
+  340|     23|            std::array<std::byte, kFrameBytes> frame{};
+  341|     23|            if (auto read = wal.read(kWalHeaderBytes + index * kFrameBytes, frame); !read) {
+  ------------------
+  |  Branch (341:85): [True: 0, False: 23]
+  ------------------
+  342|      0|                return read;
+  343|      0|            }
+  344|     23|            const auto page = get_le<std::uint64_t, 0>(frame);
+  345|     23|            if (page >= target_pages || (!pages.empty() && page <= pages.back()) ||
+  ------------------
+  |  Branch (345:17): [True: 1, False: 22]
+  |  Branch (345:42): [True: 9, False: 13]
+  |  Branch (345:60): [True: 1, False: 8]
+  ------------------
+  346|     23|                get_le<std::uint32_t, 12>(frame) != 0 || !checksum_valid(frame, 8)) {
+  ------------------
+  |  Branch (346:17): [True: 1, False: 20]
+  |  Branch (346:58): [True: 2, False: 18]
+  ------------------
+  347|      5|                return std::unexpected(error(ErrorCode::corruption, "invalid or unordered WAL page frame"));
+  348|      5|            }
+  349|     18|            const auto offset = static_cast<std::size_t>(page * kPageBytes);
+  350|     18|            const auto length =
+  351|     18|                std::min(static_cast<std::size_t>(kPageBytes), candidate.payload.size() - offset);
+  352|     18|            const auto image = std::span{frame}.subspan(kFrameHeaderBytes);
+  353|     18|            if (!zeroes(image.subspan(length))) {
+  ------------------
+  |  Branch (353:17): [True: 1, False: 17]
+  ------------------
+  354|      1|                return std::unexpected(error(ErrorCode::corruption, "WAL page padding is nonzero"));
+  355|      1|            }
+  356|     17|            std::copy_n(image.begin(), length,
+  357|     17|                        candidate.payload.begin() + static_cast<std::ptrdiff_t>(offset));
+  358|     17|            framed[static_cast<std::size_t>(page)] = true;
+  359|     17|            pages.push_back(page);
+  360|     17|        }
+  361|      8|        const auto main_bytes = main.size();
+  362|      8|        if (!main_bytes) {
+  ------------------
+  |  Branch (362:13): [True: 0, False: 8]
+  ------------------
+  363|      0|            return std::unexpected(main_bytes.error());
+  364|      0|        }
+  365|      8|        const auto replay_extent = pages.empty()
+  ------------------
+  |  Branch (365:36): [True: 0, False: 8]
+  ------------------
+  366|      8|                                       ? *main_bytes
+  367|      8|                                       : std::max(*main_bytes, kDataOffset + (pages.back() + 1) * kPageBytes);
+  368|      8|        if (replay_extent % kPageBytes != 0) {
+  ------------------
+  |  Branch (368:13): [True: 1, False: 7]
+  ------------------
+  369|      1|            return std::unexpected(error(ErrorCode::corruption, "WAL cannot repair the partial main extent"));
+  370|      1|        }
+  371|     22|        for (std::uint64_t page = 0; page != target_pages; ++page) {
+  ------------------
+  |  Branch (371:38): [True: 16, False: 6]
+  ------------------
+  372|     16|            if (framed[static_cast<std::size_t>(page)]) {
+  ------------------
+  |  Branch (372:17): [True: 11, False: 5]
+  ------------------
+  373|     11|                continue;
+  374|     11|            }
+  375|      5|            if (page >= page_count(transaction.base.length) ||
+  ------------------
+  |  Branch (375:17): [True: 1, False: 4]
+  ------------------
+  376|      5|                *main_bytes < kDataOffset + (page + 1) * kPageBytes) {
+  ------------------
+  |  Branch (376:17): [True: 0, False: 4]
+  ------------------
+  377|      1|                return std::unexpected(error(ErrorCode::corruption, "missing unframed target page"));
+  378|      1|            }
+  379|      4|            std::array<std::byte, kPageBytes> image{};
+  380|      4|            if (auto read = main.read(kDataOffset + page * kPageBytes, image); !read) {
+  ------------------
+  |  Branch (380:80): [True: 0, False: 4]
+  ------------------
+  381|      0|                return read;
+  382|      0|            }
+  383|      4|            const auto offset = static_cast<std::size_t>(page * kPageBytes);
+  384|      4|            const auto length = std::min(image.size(), candidate.payload.size() - offset);
+  385|      4|            if (!zeroes(std::span{image}.subspan(length))) {
+  ------------------
+  |  Branch (385:17): [True: 0, False: 4]
+  ------------------
+  386|      0|                return std::unexpected(
+  387|      0|                    error(ErrorCode::corruption, "unframed target page padding is nonzero"));
+  388|      0|            }
+  389|      4|            std::copy_n(image.begin(), length,
+  390|      4|                        candidate.payload.begin() + static_cast<std::ptrdiff_t>(offset));
+  391|      4|        }
+  392|      6|        if (crc32c(candidate.payload) != transaction.target.payload_crc) {
+  ------------------
+  |  Branch (392:13): [True: 2, False: 4]
+  ------------------
+  393|      2|            return std::unexpected(
+  394|      2|                error(ErrorCode::corruption, "reconstructed WAL payload checksum mismatch"));
+  395|      2|        }
+  396|       |        // Main bytes may already be partly new. Only the validated reconstructed target is authoritative.
+  397|      4|        if (auto published = publish(candidate.payload, pages, transaction.target); !published) {
+  ------------------
+  |  Branch (397:85): [True: 0, False: 4]
+  ------------------
+  398|      0|            return published;
+  399|      0|        }
+  400|      4|        if (auto cleared = clear_wal(); !cleared) {
+  ------------------
+  |  Branch (400:41): [True: 0, False: 4]
+  ------------------
+  401|      0|            return cleared;
+  402|      0|        }
+  403|      4|        snapshot = std::move(candidate);
+  404|      4|        return {};
+  405|      4|    }
+  406|       |};
+  407|       |
+  408|     27|SnapshotFile::SnapshotFile(ConstructionToken, std::unique_ptr<Impl> impl) : impl_(std::move(impl)) {}
+  409|       |
+  410|     27|SnapshotFile::~SnapshotFile() = default;
+  411|       |
+  412|     60|[[nodiscard]] Result<std::unique_ptr<SnapshotFile>> SnapshotFile::open(const std::filesystem::path& path) {
+  413|     60|    try {
+  414|     60|        if (path.empty()) {
+  ------------------
+  |  Branch (414:13): [True: 1, False: 59]
+  ------------------
+  415|      1|            return std::unexpected(error(ErrorCode::invalid_argument, "database path is empty"));
+  416|      1|        }
+  417|     59|        auto impl = std::make_unique<Impl>();
+  418|     59|        const auto created = impl->main.open(path);
+  419|     59|        if (!created) {
+  ------------------
+  |  Branch (419:13): [True: 0, False: 59]
+  ------------------
+  420|      0|            return std::unexpected(created.error());
+  421|      0|        }
+  422|     59|        if (auto locked = impl->main.lock(); !locked) {
+  ------------------
+  |  Branch (422:46): [True: 1, False: 58]
+  ------------------
+  423|      1|            return std::unexpected(locked.error());
+  424|      1|        }
+  425|     58|        const auto main_bytes = impl->main.size();
+  426|     58|        if (!main_bytes) {
+  ------------------
+  |  Branch (426:13): [True: 0, False: 58]
+  ------------------
+  427|      0|            return std::unexpected(main_bytes.error());
+  428|      0|        }
+  429|     58|        if (*created) {
+  ------------------
+  |  Branch (429:13): [True: 14, False: 44]
+  ------------------
+  430|     14|            std::random_device random;
+  431|     14|            impl->header.identity_low = (std::uint64_t{random()} << 32) ^ random();
+  432|     14|            impl->header.identity_high = (std::uint64_t{random()} << 32) ^ random();
+  433|     14|            if (impl->header.identity_low == 0 && impl->header.identity_high == 0) {
+  ------------------
+  |  Branch (433:17): [True: 0, False: 14]
+  |  Branch (433:51): [True: 0, False: 0]
+  ------------------
+  434|      0|                impl->header.identity_low = 1;
+  435|      0|            }
+  436|     14|            const auto bytes = encode_header(impl->header);
+  437|     42|            for (std::uint64_t slot = 0; slot != 2; ++slot) {
+  ------------------
+  |  Branch (437:42): [True: 28, False: 14]
+  ------------------
+  438|     28|                if (auto written = impl->main.write(slot * kPageBytes, bytes); !written) {
+  ------------------
+  |  Branch (438:80): [True: 0, False: 28]
+  ------------------
+  439|      0|                    return std::unexpected(written.error());
+  440|      0|                }
+  441|     28|            }
+  442|     14|            if (auto synced = impl->main.sync(); !synced) {
+  ------------------
+  |  Branch (442:50): [True: 0, False: 14]
+  ------------------
+  443|      0|                return std::unexpected(synced.error());
+  444|      0|            }
+  445|     14|            if (auto synced = sync_parent(path); !synced) {
+  ------------------
+  |  Branch (445:50): [True: 0, False: 14]
+  ------------------
+  446|      0|                return std::unexpected(synced.error());
+  447|      0|            }
+  448|     44|        } else {
+  449|       |            // Detect the old container before even opening its WAL: no implicit migration.
+  450|     86|            for (const auto offset : {std::uint64_t{0}, kPageBytes}) {
+  ------------------
+  |  Branch (450:36): [True: 86, False: 42]
+  ------------------
+  451|     86|                if (*main_bytes >= offset + 16) {
+  ------------------
+  |  Branch (451:21): [True: 84, False: 2]
+  ------------------
+  452|     84|                    std::array<std::byte, 16> prefix{};
+  453|     84|                    if (auto read = impl->main.read(offset, prefix); !read) {
+  ------------------
+  |  Branch (453:70): [True: 0, False: 84]
+  ------------------
+  454|      0|                        return std::unexpected(read.error());
+  455|      0|                    }
+  456|     84|                    if (has_magic(prefix, kOldMainMagic) && get_le<std::uint32_t, 8>(prefix) == 1) {
+  ------------------
+  |  Branch (456:25): [True: 2, False: 82]
+  |  Branch (456:61): [True: 2, False: 0]
+  ------------------
+  457|      2|                        return std::unexpected(error(ErrorCode::unsupported,
+  458|      2|                                                     "snapshot container v1 requires explicit migration"));
+  459|      2|                    }
+  460|     84|                }
+  461|     86|            }
+  462|     42|            if (*main_bytes < kDataOffset || *main_bytes > kMaxFileBytes) {
+  ------------------
+  |  Branch (462:17): [True: 1, False: 41]
+  |  Branch (462:46): [True: 0, False: 41]
+  ------------------
+  463|      1|                return std::unexpected(error(ErrorCode::corruption, "invalid snapshot file size"));
+  464|      1|            }
+  465|     41|            std::array<std::byte, kPageBytes> first_bytes{};
+  466|     41|            std::array<std::byte, kPageBytes> second_bytes{};
+  467|     41|            if (auto read = impl->main.read(0, first_bytes); !read) {
+  ------------------
+  |  Branch (467:62): [True: 0, False: 41]
+  ------------------
+  468|      0|                return std::unexpected(read.error());
+  469|      0|            }
+  470|     41|            if (auto read = impl->main.read(kPageBytes, second_bytes); !read) {
+  ------------------
+  |  Branch (470:72): [True: 0, False: 41]
+  ------------------
+  471|      0|                return std::unexpected(read.error());
+  472|      0|            }
+  473|     41|            const auto first = decode_header(first_bytes);
+  474|     41|            const auto second = decode_header(second_bytes);
+  475|     41|            if (!first && !second) {
+  ------------------
+  |  Branch (475:17): [True: 11, False: 30]
+  |  Branch (475:27): [True: 9, False: 2]
+  ------------------
+  476|      9|                return std::unexpected(
+  477|      9|                    error(ErrorCode::corruption, "no valid GlifiStore relational v2 superblock"));
+  478|      9|            }
+  479|     32|            if (first && second &&
+  ------------------
+  |  Branch (479:17): [True: 30, False: 2]
+  |  Branch (479:26): [True: 30, False: 0]
+  ------------------
+  480|     32|                (!same_identity(*first, *second) ||
+  ------------------
+  |  Branch (480:18): [True: 0, False: 30]
+  ------------------
+  481|     30|                 (first->generation == second->generation && !same_snapshot(*first, *second)))) {
+  ------------------
+  |  Branch (481:19): [True: 30, False: 0]
+  |  Branch (481:62): [True: 0, False: 30]
+  ------------------
+  482|      0|                return std::unexpected(
+  483|      0|                    error(ErrorCode::corruption, "superblocks disagree on database identity or root"));
+  484|      0|            }
+  485|     32|            impl->header = first && (!second || first->generation >= second->generation) ? *first : *second;
+  ------------------
+  |  Branch (485:28): [True: 30, False: 2]
+  |  Branch (485:38): [True: 0, False: 30]
+  |  Branch (485:49): [True: 30, False: 0]
+  ------------------
+  486|     32|        }
+  487|     46|        auto wal_path = path;
+  488|     46|        wal_path += ".wal";
+  489|     46|        const auto wal_created = impl->wal.open(wal_path);
+  490|     46|        if (!wal_created) {
+  ------------------
+  |  Branch (490:13): [True: 0, False: 46]
+  ------------------
+  491|      0|            return std::unexpected(wal_created.error());
+  492|      0|        }
+  493|     46|        if (*wal_created) {
+  ------------------
+  |  Branch (493:13): [True: 14, False: 32]
+  ------------------
+  494|     14|            if (auto synced = impl->wal.sync(); !synced) {
+  ------------------
+  |  Branch (494:49): [True: 0, False: 14]
+  ------------------
+  495|      0|                return std::unexpected(synced.error());
+  496|      0|            }
+  497|     14|            if (auto synced = sync_parent(wal_path); !synced) {
+  ------------------
+  |  Branch (497:54): [True: 0, False: 14]
+  ------------------
+  498|      0|                return std::unexpected(synced.error());
+  499|      0|            }
+  500|     14|        }
+  501|     46|        if (auto recovered = impl->recover(); !recovered) {
+  ------------------
+  |  Branch (501:47): [True: 19, False: 27]
+  ------------------
+  502|     19|            return std::unexpected(recovered.error());
+  503|     19|        }
+  504|     27|        return std::make_unique<SnapshotFile>(ConstructionToken{}, std::move(impl));
+  505|     46|    } catch (const std::bad_alloc&) {
+  506|      0|        return std::unexpected(error(ErrorCode::limit, "insufficient memory to open snapshot"));
+  507|      0|    } catch (const std::exception& exception) {
+  508|      0|        return std::unexpected(
+  509|      0|            error(ErrorCode::io, std::string{"snapshot open failed: "} + exception.what()));
+  510|      0|    }
+  511|     60|}
+  512|       |
+  513|     19|[[nodiscard]] Result<Snapshot> SnapshotFile::read() {
+  514|     19|    if (impl_->poisoned) {
+  ------------------
+  |  Branch (514:9): [True: 0, False: 19]
+  ------------------
+  515|      0|        return std::unexpected(
+  516|      0|            error(ErrorCode::indeterminate, "snapshot file must be reopened after commit failure"));
+  517|      0|    }
+  518|     19|    try {
+  519|     19|        return impl_->snapshot;
+  520|     19|    } catch (const std::bad_alloc&) {
+  521|      0|        return std::unexpected(error(ErrorCode::limit, "insufficient memory to read snapshot"));
+  522|      0|    }
+  523|     19|}
+  524|       |
+  525|       |[[nodiscard]] Result<void> SnapshotFile::commit(std::span<const std::byte> payload,
+  526|     21|                                                std::uint64_t next_generation) {
+  527|     21|    if (impl_->poisoned) {
+  ------------------
+  |  Branch (527:9): [True: 0, False: 21]
+  ------------------
+  528|      0|        return std::unexpected(
+  529|      0|            error(ErrorCode::indeterminate, "snapshot file must be reopened after commit failure"));
+  530|      0|    }
+  531|     21|    if (payload.size() > kMaxPayloadBytes) {
+  ------------------
+  |  Branch (531:9): [True: 1, False: 20]
+  ------------------
+  532|      1|        return std::unexpected(error(ErrorCode::limit, "snapshot payload exceeds 64 MiB"));
+  533|      1|    }
+  534|     20|    if (impl_->header.generation == std::numeric_limits<std::uint64_t>::max() ||
+  ------------------
+  |  Branch (534:9): [True: 1, False: 19]
+  ------------------
+  535|     20|        next_generation != impl_->header.generation + 1) {
+  ------------------
+  |  Branch (535:9): [True: 1, False: 18]
+  ------------------
+  536|      2|        return std::unexpected(error(ErrorCode::conflict, "snapshot generation is not the next generation"));
+  537|      2|    }
+  538|     18|    try {
+  539|     18|        Snapshot next{next_generation, std::vector<std::byte>{payload.begin(), payload.end()}};
+  540|     18|        std::vector<std::uint64_t> pages;
+  541|     18|        const auto old_pages = page_count(impl_->header.length);
+  542|     18|        const auto new_pages = page_count(payload.size());
+  543|     46|        for (std::uint64_t page = 0; page != new_pages; ++page) {
+  ------------------
+  |  Branch (543:38): [True: 28, False: 18]
+  ------------------
+  544|     28|            if (page >= old_pages ||
+  ------------------
+  |  Branch (544:17): [True: 17, False: 11]
+  |  Branch (544:17): [True: 20, False: 8]
+  ------------------
+  545|     28|                payload_page(next.payload, page) != payload_page(impl_->snapshot.payload, page)) {
+  ------------------
+  |  Branch (545:17): [True: 3, False: 8]
+  ------------------
+  546|     20|                pages.push_back(page);
+  547|     20|            }
+  548|     28|        }
+  549|     18|        const Header target{next_generation, payload.size(), crc32c(next.payload), impl_->header.identity_low,
+  550|     18|                            impl_->header.identity_high};
+  551|     18|        WalDescriptor transaction{impl_->header, target, pages.size(), 0};
+  552|     18|        const auto wal_header = encode_wal_header(transaction);
+  553|     18|        transaction.header_crc = get_le<std::uint32_t, 80>(wal_header);
+  554|     18|        const auto footer = encode_footer(transaction);
+  555|       |        // All payload ownership and dirty-page discovery precede the first potentially effective operation.
+  556|     18|        impl_->poisoned = true;
+  557|     18|        const auto attempt = [&]() -> Result<void> {
+  558|     18|            if (auto resized = impl_->wal.resize(0); !resized) {
+  ------------------
+  |  Branch (558:54): [True: 0, False: 18]
+  ------------------
+  559|      0|                return resized;
+  560|      0|            }
+  561|     18|            if (auto written = impl_->wal.write(0, wal_header); !written) {
+  ------------------
+  |  Branch (561:65): [True: 0, False: 18]
+  ------------------
+  562|      0|                return written;
+  563|      0|            }
+  564|     18|            std::uint64_t offset = kWalHeaderBytes;
+  565|     20|            for (const auto page : pages) {
+  ------------------
+  |  Branch (565:34): [True: 20, False: 18]
+  ------------------
+  566|     20|                const auto frame = encode_frame(next.payload, page);
+  567|     20|                if (auto written = impl_->wal.write(offset, frame); !written) {
+  ------------------
+  |  Branch (567:69): [True: 0, False: 20]
+  ------------------
+  568|      0|                    return written;
+  569|      0|                }
+  570|     20|                offset += kFrameBytes;
+  571|     20|            }
+  572|     18|            if (auto written = impl_->wal.write(offset, footer); !written) {
+  ------------------
+  |  Branch (572:66): [True: 0, False: 18]
+  ------------------
+  573|      0|                return written;
+  574|      0|            }
+  575|     18|            if (auto synced = impl_->wal.sync(); !synced) {
+  ------------------
+  |  Branch (575:50): [True: 0, False: 18]
+  ------------------
+  576|      0|                return synced;
+  577|      0|            }
+  578|     18|            if (auto published = impl_->publish(next.payload, pages, target); !published) {
+  ------------------
+  |  Branch (578:79): [True: 0, False: 18]
+  ------------------
+  579|      0|                return published;
+  580|      0|            }
+  581|     18|            return impl_->clear_wal();
+  582|     18|        };
+  583|     18|        if (auto committed = attempt(); !committed) {
+  ------------------
+  |  Branch (583:41): [True: 0, False: 18]
+  ------------------
+  584|      0|            return std::unexpected(error(ErrorCode::indeterminate,
+  585|      0|                                         "commit outcome requires reopen: " + committed.error().message));
+  586|      0|        }
+  587|     18|        impl_->snapshot = std::move(next);
+  588|     18|        impl_->poisoned = false;
+  589|     18|        return {};
+  590|     18|    } catch (const std::bad_alloc&) {
+  591|      0|        return std::unexpected(error(impl_->poisoned ? ErrorCode::indeterminate : ErrorCode::limit,
+  ------------------
+  |  Branch (591:38): [True: 0, False: 0]
+  ------------------
+  592|      0|                                     "insufficient memory during snapshot commit"));
+  593|      0|    }
+  594|     18|}
+  595|       |
+  596|       |} // namespace glifistore::storage
+

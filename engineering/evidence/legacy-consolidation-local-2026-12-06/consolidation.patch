@@ -1,0 +1,2561 @@
+diff --git a/cli/main.cpp b/cli/main.cpp
+index 59c5cf3..aac1362 100644
+--- a/cli/main.cpp
++++ b/cli/main.cpp
+@@ -39,6 +39,7 @@ constexpr std::string_view kUsageHeading = "usage: glifistore [database.gsdb]\n"
+ constexpr std::string_view kCommandSeparator = ", ";
+ 
+ enum class Command { sql, begin, commit, rollback, consolidate, help, quit };
++enum class SessionAction { resume, close };
+ 
+ struct DotCommand {
+     std::string_view name;
+@@ -263,8 +264,8 @@ void report(const Error& error, bool terminal, bool include_offset = false) {
+ }
+ 
+ /// Routes a session command or SQL statement through the current transaction owner.
+-[[nodiscard]] Result<void> dispatch(Command command, std::string_view line, const Database& database,
+-                                    std::optional<Transaction>& transaction, bool terminal_output) {
++[[nodiscard]] Result<SessionAction> dispatch(Command command, std::string_view line, const Database& database,
++                                             std::optional<Transaction>& transaction, bool terminal_output) {
+     switch (command) {
+     case Command::begin: {
+         if (transaction) {
+@@ -275,7 +276,7 @@ void report(const Error& error, bool terminal, bool include_offset = false) {
+             return std::unexpected(std::move(started.error()));
+         }
+         transaction.emplace(std::move(*started));
+-        return {};
++        return SessionAction::resume;
+     }
+     case Command::commit: {
+         if (!transaction) {
+@@ -283,25 +284,31 @@ void report(const Error& error, bool terminal, bool include_offset = false) {
+         }
+         auto result = transaction->commit();
+         transaction.reset();
+-        return result;
++        if (!result) {
++            return std::unexpected(std::move(result.error()));
++        }
++        return SessionAction::resume;
+     }
+     case Command::rollback:
+         if (!transaction) {
+             return std::unexpected(Error{ErrorCode::invalid_argument, "no active transaction to roll back"});
+         }
+         transaction.reset();
+-        return {};
++        return SessionAction::resume;
+     case Command::consolidate:
+         if (transaction) {
+             return std::unexpected(
+                 Error{ErrorCode::invalid_argument, "cannot consolidate during a transaction"});
+         }
+-        return database.consolidate();
++        if (auto result = database.consolidate(); !result) {
++            return std::unexpected(std::move(result.error()));
++        }
++        return SessionAction::resume;
+     case Command::help:
+         std::cout << kUsage;
+-        return {};
++        return SessionAction::resume;
+     case Command::quit:
+-        std::unreachable(); // run_session handles termination before dispatch.
++        return SessionAction::close;
+     case Command::sql:
+         break;
+     }
+@@ -318,7 +325,7 @@ void report(const Error& error, bool terminal, bool include_offset = false) {
+         }
+         std::cout << '\n';
+     }
+-    return {};
++    return SessionAction::resume;
+ }
+ 
+ /// Runs the bounded line loop and rolls back an unfinished transaction on exit.
+@@ -344,13 +351,12 @@ int run_session(const Database& database, bool terminal_output, bool terminal_er
+             continue;
+         }
+         const auto command = command_for(line);
+-        if (command == Command::quit) {
+-            break;
+-        }
+         const auto result = dispatch(command, line, database, transaction, terminal_output);
+         if (!result) {
+             report(result.error(), terminal_errors, command == Command::sql);
+             failed = true;
++        } else if (*result == SessionAction::close) {
++            break;
+         }
+         // A buffered output failure must become visible before dispatching the next command.
+         if (!std::cout.flush() || std::ferror(stdout)) {
+diff --git a/docs/adr/0031-verify-and-install-v3-import.md b/docs/adr/0031-verify-and-install-v3-import.md
+index a3a942a..c7a8a88 100644
+--- a/docs/adr/0031-verify-and-install-v3-import.md
++++ b/docs/adr/0031-verify-and-install-v3-import.md
+@@ -10,6 +10,11 @@ are written and synchronized after the full graph. The private stage has no
+ live readers or prior acknowledged state. Its page emission requires no
+ incremental WAL commit. Stage failure discards private work.
+ 
++Source capture uses the live V2 main and WAL physical limits before admitting
++the caller's scratch budget. The normal V2 decoder checks the copied bytes
++and completes any recovery in scratch. The converter keeps its source locks
++and original file pair throughout that work.
++
+ Reopen the sealed stage through the ordinary V3 file decoder, verify the
+ typed logical graph against the source, then install it in one no-replace
+ namespace operation and synchronize the destination parent. Preserve the
+diff --git a/docs/roadmap.md b/docs/roadmap.md
+index 1d6a022..d084ade 100644
+--- a/docs/roadmap.md
++++ b/docs/roadmap.md
+@@ -125,6 +125,19 @@ publication and reopen. The live cutover gate still requires SQL mutation
+ integration and reclaiming retired content under its reader and recovery
+ horizons.
+ 
++Live open and offline migration now share recovered v2 catalog admission,
++including the checked generation and layout selection. The migration source
++copy uses the live physical WAL limits. V3 envelope, replay, reads and mutation
++plans use one reference geometry. The row-replacement planner rejects an
++off-path link that aliases its copied path before submitting any images.
++
++Retiring the live v2 writer requires parity for admitted SQL, including
++composite primary keys, persistent updates and deletes, and column
++consolidation. The current offline importer supports unary keys and
++rejects composite-key sources. Existing v2 files also require the offline
++reader at the cutover boundary. Its source locks, private recovery and
++destination verification preserve the migration contract.
++
+ | Gate | Implementation order | Required witnesses |
+ | --- | --- | --- |
+ | V3 storage | Explicit superblock, page and WAL codecs, bounded replay, root-only open and checked page fault-in | Golden bytes and offset tests, exact old/target replay at each barrier, failed pre-arm preservation, bounded replay memory and lazy detection of damaged pages |
+diff --git a/docs/spec/models/cli-session.md b/docs/spec/models/cli-session.md
+index f96da99..97aaad5 100644
+--- a/docs/spec/models/cli-session.md
++++ b/docs/spec/models/cli-session.md
+@@ -47,11 +47,15 @@ disposition. Library clients retain their process signal policy.
+ 
+ The immutable descriptor table supplies the exact names and order for both
+ command classification and the usage command list. After reading a nonempty
+-line, a leading dot admits at most six complete-name comparisons. A match for
+-`.quit` enters Closing directly. All other matches dispatch in the current
+-mode. Unmatched lines and lines beginning with any other byte take the existing
+-SQL route, with their original bytes and diagnostic offsets. The executable's
+-argument checks and the `.help` command use the same compile-time usage bytes.
++line, a leading dot admits at most six complete-name comparisons. Each command
++dispatch returns a checked outcome, either resume input, enter Closing or
++report a recoverable error. A match for `.quit` selects Closing with the
++transaction owner's state intact so the session performs its usual rollback.
++Other commands preserve or change the transaction mode according to their
++existing guarded transitions. Unmatched lines and lines beginning with any
++other byte take the existing SQL route with their original bytes and
++diagnostic offsets. The executable's argument checks and the `.help` command
++use the same compile-time usage bytes.
+ Each usage path applies its existing stream check and return status.
+ 
+ For `K` descriptors and maximum command-name length `L`, classification takes
+diff --git a/docs/spec/models/durable-paged-catalog.md b/docs/spec/models/durable-paged-catalog.md
+index 6892566..271544f 100644
+--- a/docs/spec/models/durable-paged-catalog.md
++++ b/docs/spec/models/durable-paged-catalog.md
+@@ -74,6 +74,28 @@ No row-window, group or ordering behavior moves to the new route. Lookup
+ cannot borrow from the mutable file cache outside the lock. A stalled
+ writer does not require blocking for this optimization.
+ 
++### Shared recovered-catalog admission
++
++The recovered snapshot is one borrowed extent and generation. Live open and
++offline import pass it to the same decode boundary before the snapshot owner
++can release the bytes. Generation zero with empty bytes admits an empty
++catalog. A nonzero generation requires bytes. The paged magic selects the
++paged decoder even on a truncated extent. All other nonempty inputs pass to
++the ordinary decoder. A decoder error precedes comparison of its admitted
++catalog generation with the enclosing snapshot. Known corruption keeps its
++code when the optional diagnostic cannot allocate. The two use modes keep
++their established message texts.
++
++On success, live open keeps the checked paged root or records the exact
++ordinary catalog extent. It may borrow its live database scheduler during
++ordinary decode. Offline import decodes without workers and removes the
++source root and fixed-offset mutation witnesses. It retains all logical
++schemas, values and ordering. The common boundary performs one decode and
++adds constant validation state. Import additionally clears at most one
++witness per table in a linear pass. It performs no I/O or publication. Verify
++both layouts, empty and missing payloads, generation disagreement, truncated
++paged bytes and the mode-specific ownership outcomes.
++
+ Validated full-page extents and bounded counts precede unchecked ordinal
+ access. Reopened leaf entries and live slots form a bijection. The existing
+ v2 recovery selects either the exact old or target payload according to the
+diff --git a/docs/spec/models/frontend-tooling.md b/docs/spec/models/frontend-tooling.md
+index d520708..7d9a12c 100644
+--- a/docs/spec/models/frontend-tooling.md
++++ b/docs/spec/models/frontend-tooling.md
+@@ -285,7 +285,8 @@ with bounds from [`state.hpp`](../../../src/core/state.hpp).
+ | `scan -> accepted` | DELETE installs its retained unselected private rows and returns the affected count. |
+ | `evaluate/group -> emit` | Produce an owning row after result row/cell/accounted-byte guards succeed. |
+ | `emit -> scan/group/accepted` | Continue with another row/group, or return the completed SELECT result after the selected traversal finishes. |
+-| `* -> rejected` | `ExecutionFailure` reaches `run_select`/`run_statement`; return its Error. Allocation and unrelated exceptions are separate exceptional exits. |
++| Statement admission selects SELECT | The mutable execution entry delegates to the const SELECT entry before inspecting a mutation target. Both entries share parameter validation, source resolution and checked result ownership. |
++| `* -> rejected` | An `ExecutionFailure` reaches a checked execution or staging boundary. Transfer its owned error unchanged to the Result. Allocation and unrelated exceptions are separate exceptional exits. |
+ 
+ Here `*` denotes only states reached inside that entry point's try block, not all
+ possible C++/OS failures. The data domain assumes valid catalog row/column shapes,
+@@ -321,14 +322,28 @@ exception-guarantee boundary: it can modify its supplied state before a later
+ error. The public Database statement path obtains atomicity by operating on a
+ separate candidate. It adopts that candidate after successful execution and
+ count-only catalog validation. See [`database.cpp`](../../../src/core/database.cpp).
+-**FE-EXEC-5.** GROUP BY uses ordered containers internally. The SQL output-order
+-contract requires [an explicit ORDER BY](select-ordering.md). The opt-in
+-[parallel materializer](parallel-select-materialization.md) copies consolidated
+-inputs before the existing traversal. Joins, cost planning, parallel predicate
+-and aggregate evaluation, and vector/SIMD operators remain open.
++This mutable path only acquires a target table for mutations. SELECT accepts
++both direct table names and FROM trees through the const selector. A relational
++SELECT has no separate mutation target to resolve. Dispatch uses the existing
++bounded statement discriminator and retains no new state. Checks compare
++the results of both entries for a FROM tree and confirm identical catalog bytes
++after evaluation.
++**FE-EXEC-5.** GROUP BY uses ordered containers internally.
++[ORDER BY](select-ordering.md) specifies result order. Eligible bound scans and
++exact reductions use [bounded batches](parallel-select-scans.md).
++[Prepared joins](relational-joins.md) settle their operand batches before
++projection. The opt-in [parallel materializer](parallel-select-materialization.md)
++copies consolidated inputs before the existing traversal.
++**FE-EXEC-6.** A prepared error transfers its diagnostic buffer to the checked
++boundary in constant time and auxiliary space, retaining its code, message and
++byte offset. No new diagnostic allocation is required after selection of the
++error. Admission may still fail while allocating the original diagnostic.
++An allocation-cut witness admits a long invalid-argument diagnostic and denies
++all later allocations at both SELECT and command evaluation boundaries.
+ 
+ Evidence: [engine](../../../tests/engine_tests.cpp),
+ [catalog](../../../tests/catalog_tests.cpp),
++[relational integration](../../../tests/relational_integration_tests.cpp),
+ [property](../../../tests/property_tests.cpp). Result-reference lifetime and
+ transaction/publication models are specified by the engine model, not replaced
+ by this executor abstraction.
+diff --git a/docs/spec/models/sql-logic-tests.md b/docs/spec/models/sql-logic-tests.md
+index 77392ed..0615ba2 100644
+--- a/docs/spec/models/sql-logic-tests.md
++++ b/docs/spec/models/sql-logic-tests.md
+@@ -47,6 +47,44 @@ expected results; optional differential execution compares the common supported
+ SQL semantics only. The reference dialect does not override the SQL:2023
+ contract.
+ 
++## Input admission and record ownership
++
++The parser first checks byte length and NUL, then admits physical lines and
++counts nonempty records over the same immutable script. Ignore comments
++after checking physical line limits. Blank lines close the preceding
++nonempty record. A record beyond the limit closed by a blank line reports
++that line. A final unterminated record beyond the limit reports the
++script-level record bound. Physical bounds take precedence over a malformed
++directive in an earlier record.
++
++After admission, the parser reads one noncomment line at a time as a source
++view. A blank line ends the current record. The parser retains owned SQL,
++result shape, and expected cells for each completed record. Directive
++tokenization needs at most five bounded views and one excess-word
++indication. A query label borrows its original token only during parsing.
++The label map stores the index of its first completed record and checks
++subsequent occurrences against that record's owned expected cells. It does
++not copy the first expected cells or outlive the input.
++
++CLI selectors and condition operands use case-insensitive ASCII matching
++at admission. Preserve the upstream name as an alias at that boundary, and
++report the canonical generic name during execution. Store a mask of the two
++supported engines in the parsed record. Every condition counts toward the
++existing limit, including one that changes no mask bits. An unknown
++`skipif` excludes neither engine. An unknown `onlyif` excludes both.
++`both` is a CLI selection and does not name one engine in a script
++condition. Dual execution retains GlifiStore-before-reference order.
++
++For `B` script bytes and `R` records,
++input admission and the record pass together take `O(B)` work before
++label lookup and comparison. A label lookup takes `O(log R)` comparisons
++of names bounded to 128 bytes, and cell equality costs at most work
++proportional to a repeated record's bytes. Parser scratch space is `O(R)`
++label entries with constant cursor and directive storage, in addition to
++the owned parsed results. Rejections never begin execution. Verify
++competing physical and directive errors, recognized and unknown conditions,
++and matching and conflicting labels, including nonadjacent repetitions.
++
+ Separate native tests cover concurrent writers, snapshots, commit outcomes and
+ reopen. SQL logic results do not establish locking, recovery, performance,
+ durability, structural coverage or certification. Corpus provenance alone does
+diff --git a/docs/spec/models/v2-import-source.md b/docs/spec/models/v2-import-source.md
+index 9cacdaa..46fb5cb 100644
+--- a/docs/spec/models/v2-import-source.md
++++ b/docs/spec/models/v2-import-source.md
+@@ -19,12 +19,12 @@ importing process or its current user.
+ | State | Guard and transition |
+ | --- | --- |
+ | Unopened | Open the existing source main without creating it. Take its exclusive lock, then open and lock the existing sidecar if present. No recovery or native write targets these handles. |
+-| Source locked | Read both physical extents. Require the v2 main envelope's physical bounds and the v2 sidecar extent cap. Admit copied bytes and their replay-growth reserve within the caller's budget before creating scratch. |
++| Source locked | Read both physical extents. Use the same main and WAL limits as the live v2 reader. An extent outside those limits returns `corruption`. If the extents fit the envelope but exceed the checked scratch reserve, return `limit`. These guards run before scratch creation or copying. |
+ | Capture | Exclusively create a private scratch directory with owner-only permissions. Copy the main and every existing sidecar byte through one fixed-capacity buffer into newly owned files. Close the scratch write handles before recovery. |
+ | Recover | Open the scratch main using normal v2 admission and recovery. The existing v2 reader validates identity, roots, frames, extent and checksum before accepting a complete logical payload. Recovery may change or create the scratch sidecar. |
+ | Decode | Accept an empty catalog only at generation zero. Decode any admitted nonempty legacy catalog through its ordinary or paged catalog decoder and require its generation to match the recovered envelope. Drop legacy-only offsets and roots. Close the scratch reader, remove its directory and return an owning catalog with the original file locks. |
+ | Admitted | The owner supplies a read-only borrow of the recovered catalog. The caller retains the owner through destination validation and publication. Destruction releases both locks. |
+-| Rejected | Attempt scratch removal and release any source locks. Return a checked error with the original main and sidecar bytes and names intact. Report a failed scratch removal after successful decode as an I/O error. An indeterminate recovery result for the private scratch copy is an import-source I/O error because there is no destination publication to reconcile. |
++| Rejected | Attempt scratch removal and release any source locks. Return a checked error with the original main and sidecar bytes and names intact. Report a failed scratch removal after successful decode as an I/O error. An indeterminate recovery result for the private scratch copy is an import-source I/O error because there is no destination publication to reconcile. Allocation exhaustion returns `limit` with an allocation-free diagnostic. When an I/O diagnostic cannot allocate, retain the I/O outcome and omit its text. |
+ 
+ ## Invariants and refinement
+ 
+@@ -35,12 +35,24 @@ importing process or its current user.
+ - Source locking follows main then WAL order. An absent WAL remains absent on
+   the original source. Opening through the live v2 owner would recover on the
+   source and therefore occurs only on the private copy.
++- The live reader and source copier derive the same physical WAL ceiling from
++  the current logical image capacity, page width, frame width, header and
++  footer. A WAL can have up to 20,480 frames. The source copy admits that
++  physical extent before the normal reader checks the actual frame count,
++  ordering, target extent and recovery outcome. This removes the stale 4,096
++  frame ceiling from the source-copy boundary.
+ - Scratch admission reserves `main bytes + 2 × WAL bytes`. A validated v2
+   replay cannot extend main beyond its previous extent by more than the bytes
+   in the WAL. Any missing target page requires a full after-image already
+   present in that stream. The budget counts file extents and excludes
+   filesystem bookkeeping and process memory. The v2 reader retains its own
+   payload and row limits.
++- Source preflight performs a bounded number of extent queries and constant
++  work before scratch creation. Capture copies `M + W` bytes for main extent
++  `M` and WAL extent `W`, using a shared 64 KiB stack buffer across the two
++  copies. Private recovery reads and writes within the admitted reserve and
++  owns the separately bounded logical catalog. The source bytes and order of
++  diagnostics for extent, budget and invalid content are preserved.
+ - Native exclusivity and private scratch ownership exclude cooperating file
+   mutations during capture. Resource exhaustion, native lock contention and
+   invalid or incomplete inputs retain the existing typed v2 outcomes wherever
+@@ -55,5 +67,9 @@ borrows format validation from `GFS-STORAGE-001`. The implementation is in
+ The [source-capture tests](../../../tests/offline_import_tests.cpp) cover missing or
+ locked files, exact copy budgets and cleanup, ordinary and paged catalogs,
+ complete WAL on an old main and source bytes intact after acceptance and
+-failure. Full migration still requires typed destination verification and an
++failure. A sparse incomplete sidecar beyond the former cutoff exercises the
++exact scratch budget and base checkpoint recovery. An extent one byte above
++the live format ceiling returns corruption before scratch creation. Forced
++allocation exhaustion checks the `limit` outcome and source preservation.
++Full migration still requires typed destination verification and an
+ independent namespace publication witness.
+diff --git a/docs/spec/models/v3-file-foundation.md b/docs/spec/models/v3-file-foundation.md
+index ca3d17f..b03e893 100644
+--- a/docs/spec/models/v3-file-foundation.md
++++ b/docs/spec/models/v3-file-foundation.md
+@@ -23,6 +23,18 @@ scratch page buffers. Recovery streams the ordered WAL, then reads framed
+ pages on demand by offset with bounded scratch. Neither path loads an entire
+ main payload or retains a frame list proportional to WAL length.
+ 
++The envelope codec, native reads, replay and private mutation planners use
++the same constant-time reference and anchor predicates. A nonnull reference
++admits a positive page ID and birth within its supplied extent and generation.
++A canonical empty anchor has a nonzero file identity, no pages and a null
++root. An initialized anchor binds its root to the anchor generation.
++Payload traversal excludes the anchor's root-set address where it expects
++a content page. The caller still checks its role, edge ordering and snapshot
++identity. Fresh tail placement requires an increasing page ID within the
++physical extent limit and the already admitted successor generation.
++This shared geometry adds no storage or I/O and keeps each caller's guard
++order and diagnostics.
++
+ ## Complete WAL admission and append-only addressing
+ 
+ During complete WAL inspection, record the bounded old-frame and fresh
+diff --git a/docs/spec/models/v3-page-cache.md b/docs/spec/models/v3-page-cache.md
+index ed6f4c8..7451996 100644
+--- a/docs/spec/models/v3-page-cache.md
++++ b/docs/spec/models/v3-page-cache.md
+@@ -10,7 +10,8 @@
+ retain its existing external serialization contract. `read_page` keeps its
+ checked copy contract. `pin_page` uses the cache. A pin owns one immutable
+ image, can move, and releases one admission count on destruction. Its byte
+-span borrows from that pin. The image and admission counter can outlive the
++span borrows from a live lvalue pin. The expression that requests a span
++from a temporary pin is rejected at compile time. The image and admission counter can outlive the
+ file owner. Pins can be read or released independently on other threads.
+ Moving or destroying a pin while another caller uses its borrowed span
+ violates the pin lifetime precondition.
+diff --git a/docs/spec/models/v3-row-update.md b/docs/spec/models/v3-row-update.md
+index 4b13dc0..2f14b61 100644
+--- a/docs/spec/models/v3-row-update.md
++++ b/docs/spec/models/v3-row-update.md
+@@ -34,7 +34,7 @@ allocation closure and the target high water separately.
+ | Witnessed | Encode one new row page containing the same RowId and successor version at slot one. In the new leaf replace just that directory entry with its new typed placement. |
+ | Copying | Walk from leaf to root. Re-encode every old branch at its reserved new address with only the routed child's reference changed. Preserve all separators, heights, sibling references and entries off the changed row. |
+ | Prepared | Return the owned images in destination order, fresh directory root, previous and replacement witnesses, and exact old directory refs replaced along the path. |
+-| Rejected | Discard all private images and return the checked error. Corrupt stored links return `corruption` and read failures propagate. An allocation failure returns `limit`, subject to diagnostic allocation. |
++| Rejected | Discard all private images and return the checked error. Corrupt stored links return `corruption` and read failures propagate. An allocation failure returns `limit` with an empty diagnostic. |
+ 
+ ## Invariants and refinement
+ 
+@@ -45,6 +45,17 @@ old witness therefore supplies a possible reachability check for a later
+ retirement plan. Displaced directory pages also require graph and reader
+ drain witnesses before retirement or reuse.
+ 
++Once the entire checked directory path has been captured, sort its physical
++IDs in bounded scratch. Copied row locations must reference content pages
++outside that path. An ancestor may retain a path reference only for the
++exact routed edge being replaced. Other child aliases to path IDs are
++corruption and discard the private plan. This check compares physical IDs,
++including aliases with a different birth. Exhausted diagnostic allocation
++keeps the selected corruption outcome. The check adds no page read. Sorting
++`H` path IDs costs `O(H log H)` with bounded scratch and each copied link
++uses `O(log H)` membership work. Witness a row location alias and a
++non-routed branch alias while accepting ordinary shared row pages.
++
+ With one checked read per old directory node and one old row-page read, the
+ planner consumes at most 34 reads and produces at most 34 complete images.
+ Scratch and role-entry storage are bounded by the fixed page size. Assuming
+diff --git a/src/catalog/legacy_import_source.cpp b/src/catalog/legacy_import_source.cpp
+index ddb5309..38f2b21 100644
+--- a/src/catalog/legacy_import_source.cpp
++++ b/src/catalog/legacy_import_source.cpp
+@@ -6,6 +6,7 @@
+ #include "catalog/paged_catalog.hpp"
+ #include "core/state.hpp"
+ #include "glifistore/storage/snapshot_file.hpp"
++#include "storage/snapshot_limits.hpp"
+ #include "vfs/native_file.hpp"
+ 
+ #include <algorithm>
+@@ -23,12 +24,7 @@ namespace {
+ 
+ using storage::SnapshotFile;
+ using vfs::detail::NativeFile;
+-
+-constexpr std::uint64_t kLegacyPageBytes = storage::kSnapshotPageBytes;
+-constexpr std::uint64_t kLegacyMinimumMainBytes = 2 * kLegacyPageBytes;
+-constexpr std::uint64_t kLegacyMaximumMainBytes = std::uint64_t{1} << 30;
+-// Storage legacy admits 4,096 full-page frames with 16-byte frame headers.
+-constexpr std::uint64_t kLegacyMaximumWalBytes = 128 + 4096 * (kLegacyPageBytes + 16) + 32;
++namespace layout = storage::snapshot_layout;
+ 
+ /// Derives the sidecar WAL path from its source main path.
+ std::filesystem::path wal_name(std::filesystem::path main) {
+@@ -65,8 +61,12 @@ class ScratchDirectory {
+         std::error_code failure;
+         std::filesystem::remove_all(path_, failure);
+         if (failure) {
+-            return std::unexpected(
+-                Error{ErrorCode::io, "remove private legacy import files: " + failure.message()});
++            try {
++                return std::unexpected(
++                    Error{ErrorCode::io, "remove private legacy import files: " + failure.message()});
++            } catch (const std::bad_alloc&) {
++                return std::unexpected(Error{ErrorCode::io, {}});
++            }
+         }
+         path_.clear();
+         return {};
+@@ -80,9 +80,9 @@ class ScratchDirectory {
+ [[nodiscard]] Result<void> copy_locked_file(const NativeFile& input, const std::filesystem::path& destination,
+                                             std::uint64_t extent) {
+     NativeFile output;
+-    const auto created = output.open(destination);
++    auto created = output.open(destination);
+     if (!created) {
+-        return std::unexpected(created.error());
++        return std::unexpected(std::move(created.error()));
+     }
+     if (!*created) {
+         return std::unexpected(Error{ErrorCode::conflict, "private legacy import file already exists"});
+@@ -103,30 +103,6 @@ class ScratchDirectory {
+     return {};
+ }
+ 
+-/// Checks the recovered generation and clears source-specific physical witnesses.
+-[[nodiscard]] Result<CatalogState> decode_recovered(std::uint64_t generation,
+-                                                    std::span<const std::byte> payload) {
+-    if (payload.empty()) {
+-        if (generation != 0) {
+-            return std::unexpected(Error{ErrorCode::corruption, "missing legacy catalog payload"});
+-        }
+-        return CatalogState{};
+-    }
+-    auto decoded = is_paged_catalog(payload) ? decode_paged_catalog(payload) : decode_catalog(payload);
+-    if (!decoded) {
+-        return decoded;
+-    }
+-    if (decoded->generation != generation) {
+-        return std::unexpected(Error{ErrorCode::corruption, "legacy catalog generation mismatch"});
+-    }
+-    // Future storage owners must derive their coordinates from the destination format.
+-    decoded->paged_root.reset();
+-    for (auto& [name, table] : decoded->tables) {
+-        table.fixed_point_layout.reset();
+-    }
+-    return decoded;
+-}
+-
+ } // namespace
+ 
+ struct LegacyImportSource::Impl {
+@@ -151,9 +127,9 @@ LegacyImportSource::~LegacyImportSource() = default;
+ LegacyImportSource::open(const std::filesystem::path& source, const std::filesystem::path& scratch_parent,
+                          std::uint64_t scratch_budget) try {
+     auto impl = std::make_unique<Impl>();
+-    const auto main_exists = impl->main.open_existing(source);
++    auto main_exists = impl->main.open_existing(source);
+     if (!main_exists) {
+-        return std::unexpected(main_exists.error());
++        return std::unexpected(std::move(main_exists.error()));
+     }
+     if (!*main_exists) {
+         return std::unexpected(Error{ErrorCode::io, "legacy source main does not exist"});
+@@ -161,27 +137,27 @@ LegacyImportSource::open(const std::filesystem::path& source, const std::filesys
+     if (auto locked = impl->main.lock(); !locked) {
+         return std::unexpected(std::move(locked.error()));
+     }
+-    const auto wal_exists = impl->wal.open_existing(wal_name(source));
++    auto wal_exists = impl->wal.open_existing(wal_name(source));
+     if (!wal_exists) {
+-        return std::unexpected(wal_exists.error());
++        return std::unexpected(std::move(wal_exists.error()));
+     }
+     std::uint64_t wal_extent = 0;
+     if (*wal_exists) {
+         if (auto locked = impl->wal.lock(); !locked) {
+             return std::unexpected(std::move(locked.error()));
+         }
+-        const auto extent = impl->wal.size();
++        auto extent = impl->wal.size();
+         if (!extent) {
+-            return std::unexpected(extent.error());
++            return std::unexpected(std::move(extent.error()));
+         }
+         wal_extent = *extent;
+     }
+-    const auto main_extent = impl->main.size();
++    auto main_extent = impl->main.size();
+     if (!main_extent) {
+-        return std::unexpected(main_extent.error());
++        return std::unexpected(std::move(main_extent.error()));
+     }
+-    if (*main_extent < kLegacyMinimumMainBytes || *main_extent > kLegacyMaximumMainBytes ||
+-        wal_extent > kLegacyMaximumWalBytes) {
++    if (*main_extent < layout::kDataOffset || *main_extent > layout::kMaxFileBytes ||
++        wal_extent > layout::kMaxWalBytes) {
+         return std::unexpected(Error{ErrorCode::corruption, "legacy source exceeds legacy physical bounds"});
+     }
+     // Every page that extends main during validated replay is present in the copied WAL.
+@@ -212,7 +188,8 @@ LegacyImportSource::open(const std::filesystem::path& source, const std::filesys
+         return std::unexpected(std::move(error));
+     }
+     const auto snapshot = (*recovered)->opened_snapshot();
+-    auto catalog = decode_recovered(snapshot.generation, snapshot.payload);
++    auto catalog =
++        decode_recovered_catalog(snapshot.generation, snapshot.payload, RecoveredCatalogUse::offline_import);
+     recovered->reset();
+     if (!catalog) {
+         return std::unexpected(std::move(catalog.error()));
+@@ -224,9 +201,13 @@ LegacyImportSource::open(const std::filesystem::path& source, const std::filesys
+     return std::make_unique<LegacyImportSource>(ConstructionToken{}, std::move(impl));
+ } catch (const std::bad_alloc&) {
+ 
+-    return std::unexpected(Error{ErrorCode::limit, "insufficient memory to read legacy source"});
++    return std::unexpected(Error{ErrorCode::limit, {}});
+ } catch (const std::exception& exception) {
+-    return std::unexpected(Error{ErrorCode::io, std::string("read legacy source: ") + exception.what()});
++    try {
++        return std::unexpected(Error{ErrorCode::io, std::string("read legacy source: ") + exception.what()});
++    } catch (const std::bad_alloc&) {
++        return std::unexpected(Error{ErrorCode::io, {}});
++    }
+ }
+ 
+ } // namespace glifistore::detail
+diff --git a/src/catalog/paged_catalog.cpp b/src/catalog/paged_catalog.cpp
+index 679b47a..4277a4d 100644
+--- a/src/catalog/paged_catalog.cpp
++++ b/src/catalog/paged_catalog.cpp
+@@ -27,6 +27,15 @@ using storage::detail::RecordSlotId;
+ using storage::detail::RowRecordPageBuilder;
+ using storage::detail::RowRecordPageView;
+ 
++/// Preserve a selected recovered-catalog failure under diagnostic exhaustion.
++[[nodiscard]] std::unexpected<Error> recovered_catalog_corruption(const char* message) noexcept {
++    try {
++        return std::unexpected(Error{ErrorCode::corruption, message});
++    } catch (const std::bad_alloc&) {
++        return std::unexpected(Error{ErrorCode::corruption, {}});
++    }
++}
++
+ constexpr std::array kMagicPrefix{std::byte{'G'}, std::byte{'S'}, std::byte{'C'}, std::byte{'A'},
+                                   std::byte{'T'}, std::byte{'0'}, std::byte{'0'}};
+ constexpr auto kOrdinaryVersion = std::byte{'1'};
+@@ -297,6 +306,39 @@ Result<std::optional<EncodedPagedCatalog>> encode_paged_catalog(const CatalogSta
+     }
+ }
+ 
++/// Select the canonical decoder, check its generation and settle its physical witnesses.
++Result<CatalogState> decode_recovered_catalog(std::uint64_t generation, std::span<const std::byte> payload,
++                                              RecoveredCatalogUse use, DatabaseState* codec_workers) {
++    const bool importing = use == RecoveredCatalogUse::offline_import;
++    if (payload.empty()) {
++        if (generation == 0) {
++            return CatalogState{};
++        }
++        return recovered_catalog_corruption(importing ? "missing legacy catalog payload"
++                                                      : "missing catalog payload");
++    }
++    const bool paged = is_paged_catalog(payload);
++    auto decoded =
++        paged ? decode_paged_catalog(payload) : decode_catalog(payload, importing ? nullptr : codec_workers);
++    if (!decoded) {
++        return decoded;
++    }
++    if (decoded->generation != generation) {
++        return recovered_catalog_corruption(importing ? "legacy catalog generation mismatch"
++                                                      : "catalog generation mismatch");
++    }
++    if (importing) {
++        // The destination derives its own physical row and catalog addresses.
++        decoded->paged_root.reset();
++        for (auto& [name, table] : decoded->tables) {
++            table.fixed_point_layout.reset();
++        }
++    } else if (!paged) {
++        decoded->canonical_catalog_extent = payload.size();
++    }
++    return decoded;
++}
++
+ /// Rebuilds rows from record pages and verifies the canonical schema and leaf.
+ Result<CatalogState> decode_paged_catalog(std::span<const std::byte> payload) {
+     if (payload.size() < kPageBytes) {
+diff --git a/src/catalog/paged_catalog.hpp b/src/catalog/paged_catalog.hpp
+index a7cf683..a8c6240 100644
+--- a/src/catalog/paged_catalog.hpp
++++ b/src/catalog/paged_catalog.hpp
+@@ -29,6 +29,15 @@ struct EncodedPagedCatalog {
+ /// Validates all bindings, then returns the owning catalog for this payload's generation.
+ [[nodiscard]] Result<CatalogState> decode_paged_catalog(std::span<const std::byte> payload);
+ 
++enum class RecoveredCatalogUse { runtime, offline_import };
++
++/// Admit the recovered bytes and their generation through one owning decode.
++/// The snapshot and optional runtime scheduler remain borrowed until return.
++[[nodiscard]] Result<CatalogState> decode_recovered_catalog(std::uint64_t generation,
++                                                            std::span<const std::byte> payload,
++                                                            RecoveredCatalogUse use,
++                                                            DatabaseState* codec_workers = nullptr);
++
+ /// Advances both generation fields in one private metadata page image after checking its descriptor.
+ [[nodiscard]] Result<void> advance_paged_catalog_generation(std::span<std::byte> header,
+                                                             std::uint64_t expected, std::uint64_t next,
+diff --git a/src/core/database.cpp b/src/core/database.cpp
+index c85f114..520801d 100644
+--- a/src/core/database.cpp
++++ b/src/core/database.cpp
+@@ -1061,26 +1061,14 @@ static concurrency::ParallelExecutor* try_database_executor(detail::DatabaseStat
+         if (!file) {
+             return std::unexpected(std::move(file.error()));
+         }
+-        if (const auto snapshot = (*file)->opened_snapshot(); !snapshot.payload.empty()) {
+-            const bool paged = detail::is_paged_catalog(snapshot.payload);
+-            auto* codec_workers = state->enable_parallel_catalog_codec ? state.get() : nullptr;
+-            auto decoded = paged ? detail::decode_paged_catalog(snapshot.payload)
+-                                 : detail::decode_catalog(snapshot.payload, codec_workers);
+-            if (!decoded) {
+-                return std::unexpected(std::move(decoded.error()));
+-            }
+-            if (decoded->generation != snapshot.generation) {
+-                return std::unexpected(
+-                    error_with_optional_text(ErrorCode::corruption, "catalog generation mismatch"));
+-            }
+-            if (!paged) {
+-                decoded->canonical_catalog_extent = snapshot.payload.size();
+-            }
+-            *catalog = std::move(*decoded);
+-        } else if (snapshot.generation != 0) {
+-            return std::unexpected(
+-                error_with_optional_text(ErrorCode::corruption, "missing catalog payload"));
+-        }
++        const auto snapshot = (*file)->opened_snapshot();
++        auto* codec_workers = state->enable_parallel_catalog_codec ? state.get() : nullptr;
++        auto decoded = detail::decode_recovered_catalog(snapshot.generation, snapshot.payload,
++                                                        detail::RecoveredCatalogUse::runtime, codec_workers);
++        if (!decoded) {
++            return std::unexpected(std::move(decoded.error()));
++        }
++        *catalog = std::move(*decoded);
+         state->enable_paged_bigint_rows = options.enable_paged_bigint_rows || catalog->paged_root.has_value();
+         if (!state->enable_paged_bigint_rows) {
+             (*file)->enable_deferred_sql_payload();
+diff --git a/src/execution/executor.cpp b/src/execution/executor.cpp
+index abfb23c..523f878 100644
+--- a/src/execution/executor.cpp
++++ b/src/execution/executor.cpp
+@@ -3490,11 +3490,7 @@ struct BoundBigintWhere {
+ 
+ /// Check the row-count product before charging the bound predicate.
+ void consume_bigint_predicate_work(std::size_t& budget, std::size_t rows, const BoundBigintWhere& where) {
+-    const auto work = core::checked_multiply(rows, where.work());
+-    if (!work) {
+-        throw ExecutionFailure{work.error()};
+-    }
+-    consume_work(budget, *work);
++    consume_work(budget, checked_result(core::checked_multiply(rows, where.work())));
+ }
+ 
+ /// Reverse directional comparisons when the column appears on the right operand.
+@@ -5719,10 +5715,10 @@ QueryResult execute_select(const sql::Select& statement, const Table& table,
+             input = InputRows{materialized};
+         }
+     }
+-    const auto row_count = joined_cardinality ? Result<std::size_t>{*joined_cardinality}
+-                                              : core::checked_add(input.base_size(), input.delta_size());
++    auto row_count = joined_cardinality ? Result<std::size_t>{*joined_cardinality}
++                                        : core::checked_add(input.base_size(), input.delta_size());
+     if (!row_count) {
+-        throw ExecutionFailure{row_count.error()};
++        throw ExecutionFailure{std::move(row_count.error())};
+     }
+     if (nullable_bound_count) {
+         consume_bigint_predicate_work(work_budget, *row_count, *bigint_where);
+@@ -8038,9 +8034,9 @@ QueryResult update(const sql::Update& statement, Table& table, std::span<const V
+                 [&indices](std::size_t index) { indices.push_back(index); });
+     const bool has_base = static_cast<bool>(table.base);
+     const InputRows input{table.base.get(), table.delta};
+-    const auto row_count = core::checked_add(input.base_size(), input.delta_size());
++    auto row_count = core::checked_add(input.base_size(), input.delta_size());
+     if (!row_count) {
+-        throw ExecutionFailure{row_count.error()};
++        throw ExecutionFailure{std::move(row_count.error())};
+     }
+     const auto width = table.columns.size();
+     DeltaRows rebuilt(table.delta.format());
+@@ -8110,9 +8106,9 @@ QueryResult erase(const sql::Delete& statement, Table& table, std::span<const Va
+     bind_predicate(statement.where, table, parameters, parameter_count, bindings);
+     const InputRows input{table.base.get(), table.delta};
+     const auto base_rows = input.base_size();
+-    const auto row_count = core::checked_add(base_rows, input.delta_size());
++    auto row_count = core::checked_add(base_rows, input.delta_size());
+     if (!row_count) {
+-        throw ExecutionFailure{row_count.error()};
++        throw ExecutionFailure{std::move(row_count.error())};
+     }
+     const auto predicate =
+         prepare_write_matches(table, input, statement.where, parameters, *row_count, write_workers);
+@@ -8192,8 +8188,8 @@ std::vector<Row> materialize(const Table& table) {
+             fail("SQL parameter count mismatch");
+         }
+         return result;
+-    } catch (const ExecutionFailure& failure) {
+-        return std::unexpected(failure.error);
++    } catch (ExecutionFailure& failure) {
++        return std::unexpected(std::move(failure.error));
+     }
+ }
+ 
+@@ -8261,8 +8257,8 @@ prepare_fixed_point(const Table& table, const sql::Update& statement, std::span<
+         return FixedPointMutation{ordinal, *column_index, *offset,
+                                   table.delta.bigint_cell_at(ordinal, *column_index),
+                                   std::get<std::int64_t>(updated)};
+-    } catch (const ExecutionFailure& failure) {
+-        return std::unexpected(failure.error);
++    } catch (ExecutionFailure& failure) {
++        return std::unexpected(std::move(failure.error));
+     }
+ }
+ 
+@@ -8343,9 +8339,9 @@ prepare_memory_point(const Table& table, const sql::Update& statement,
+         }
+     }
+     return plan;
+-} catch (const ExecutionFailure& failure) {
++} catch (ExecutionFailure& failure) {
+ 
+-    return std::unexpected(failure.error);
++    return std::unexpected(std::move(failure.error));
+ } catch (const std::bad_alloc&) {
+ 
+     return std::unexpected(Error{ErrorCode::limit, "insufficient memory to prepare point UPDATE"});
+@@ -8394,9 +8390,9 @@ Result<std::optional<MemoryPointDelete>> prepare_memory_delete(const Table& tabl
+         }
+     }
+     return plan;
+-} catch (const ExecutionFailure& failure) {
++} catch (ExecutionFailure& failure) {
+ 
+-    return std::unexpected(failure.error);
++    return std::unexpected(std::move(failure.error));
+ } catch (const std::bad_alloc&) {
+     return std::unexpected(Error{ErrorCode::limit, "insufficient memory to prepare point DELETE"});
+ }
+@@ -8867,45 +8863,49 @@ prepare_catalog_append(const Table& table, const sql::Insert& statement, std::sp
+             fail("SQL parameter count mismatch");
+         }
+         return AppendBatch{std::move(rows), std::move(order)};
+-    } catch (const ExecutionFailure& failure) {
+-        return std::unexpected(failure.error);
++    } catch (ExecutionFailure& failure) {
++        return std::unexpected(std::move(failure.error));
+     }
+ }
+ 
+-/// Validate arguments before dispatching and convert private execution failures to Results.
++/// Share the const selector and admit a mutable table only for a write target.
+ [[nodiscard]] Result<QueryResult> run_statement(CatalogState& state, const sql::Statement& statement,
+                                                 std::span<const Value> parameters,
+                                                 DatabaseState* write_workers) {
+     try {
+-        for (const auto& parameter : parameters) {
+-            validate_value(parameter);
+-        }
+-        std::size_t parameter_count = 0;
+-        auto result = std::visit(
+-            [&](const auto& command) -> QueryResult {
++        return std::visit(
++            [&](const auto& command) -> Result<QueryResult> {
+                 using Command = std::decay_t<decltype(command)>;
+-                if constexpr (std::is_same_v<Command, sql::CreateTable>) {
+-                    return create(state, command);
++                if constexpr (std::same_as<Command, sql::Select>) {
++                    return run_select(state, command, parameters);
+                 } else {
+-                    auto& table = find_table(state, command.table);
+-                    if constexpr (std::is_same_v<Command, sql::Insert>) {
+-                        return insert(command, table, parameters, parameter_count);
+-                    } else if constexpr (std::is_same_v<Command, sql::Select>) {
+-                        return select_root_block(command, state, parameters, parameter_count);
+-                    } else if constexpr (std::is_same_v<Command, sql::Update>) {
+-                        return update(command, table, parameters, parameter_count, write_workers);
+-                    } else {
+-                        return erase(command, table, parameters, parameter_count, write_workers);
++                    for (const auto& parameter : parameters) {
++                        validate_value(parameter);
+                     }
++                    std::size_t parameter_count = 0;
++                    auto result = [&] {
++                        if constexpr (std::same_as<Command, sql::CreateTable>) {
++                            return create(state, command);
++                        } else {
++                            auto& table = find_table(state, command.table);
++                            if constexpr (std::same_as<Command, sql::Insert>) {
++                                return insert(command, table, parameters, parameter_count);
++                            } else if constexpr (std::same_as<Command, sql::Update>) {
++                                return update(command, table, parameters, parameter_count, write_workers);
++                            } else {
++                                return erase(command, table, parameters, parameter_count, write_workers);
++                            }
++                        }
++                    }();
++                    if (parameter_count != parameters.size()) {
++                        fail("SQL parameter count mismatch");
++                    }
++                    return result;
+                 }
+             },
+             statement);
+-        if (parameter_count != parameters.size()) {
+-            fail("SQL parameter count mismatch");
+-        }
+-        return result;
+-    } catch (const ExecutionFailure& failure) {
+-        return std::unexpected(failure.error);
++    } catch (ExecutionFailure& failure) {
++        return std::unexpected(std::move(failure.error));
+     }
+ }
+ 
+diff --git a/src/storage/paged/allocation.cpp b/src/storage/paged/allocation.cpp
+index 8c823df..652993e 100644
+--- a/src/storage/paged/allocation.cpp
++++ b/src/storage/paged/allocation.cpp
+@@ -24,8 +24,7 @@ using wire_fields::put;
+ 
+ /// Check a reference against the owner's high-water mark, generation and identity.
+ [[nodiscard]] bool in_scope(const Anchor& anchor, PageRef ref) noexcept {
+-    return anchor.high_water <= kMaxPageId && ref.id != 0 && ref.id <= anchor.high_water && ref.birth != 0 &&
+-           ref.birth <= anchor.generation && (anchor.identity.low != 0 || anchor.identity.high != 0);
++    return anchor.high_water <= kMaxPageId && valid_ref(anchor, ref) && anchor.identity != Identity{};
+ }
+ 
+ /// Require nonempty, ordered, nonadjacent reusable ranges within the admitted extent.
+diff --git a/src/storage/paged/catalog_tree.cpp b/src/storage/paged/catalog_tree.cpp
+index 99de883..db9a575 100644
+--- a/src/storage/paged/catalog_tree.cpp
++++ b/src/storage/paged/catalog_tree.cpp
+@@ -38,14 +38,9 @@ using wire_fields::get;
+ using wire_fields::get_ref;
+ using wire_fields::put;
+ 
+-/// Check both parts of the reference against the owner's bounds.
+-bool within(PageRef ref, std::uint64_t high_water, std::uint64_t generation) noexcept {
+-    return ref.id > 0 && ref.id <= high_water && ref.birth > 0 && ref.birth <= generation;
+-}
+-
+ /// Reject a self-link and bound child birth by its parent.
+ bool valid_link(PageRef parent, PageRef child, std::uint64_t high_water) noexcept {
+-    return child.id != parent.id && within(child, high_water, parent.birth);
++    return child.id != parent.id && valid_ref(child, high_water, parent.birth);
+ }
+ 
+ /// Borrow name bytes without copying or changing their byte order.
+@@ -162,8 +157,8 @@ Result<PageImage> encode_node(PageRef page, Identity identity, std::uint8_t heig
+                               std::span<const Entry> entries) {
+     constexpr auto leaf = std::same_as<Entry, CatalogNameEntry>;
+     constexpr auto cell_bytes = leaf ? kLeafCellBytes : kBranchCellBytes;
+-    if (!within(page, kMaxPageId, page.birth) || identity == Identity{} || height > kMaxCatalogNameHeight ||
+-        (height == 0) != leaf || entries.size() < (leaf ? 1U : 2U)) {
++    if (!valid_ref(page, kMaxPageId, page.birth) || identity == Identity{} ||
++        height > kMaxCatalogNameHeight || (height == 0) != leaf || entries.size() < (leaf ? 1U : 2U)) {
+         return std::unexpected(Error{ErrorCode::invalid_argument, "invalid paged catalog name node"});
+     }
+     if (entries.size() > (kPagePayloadBytes - kHeaderBytes) / (cell_bytes + 1)) {
+@@ -254,14 +249,7 @@ Result<PageImage> encode_node(PageRef page, Identity identity, std::uint8_t heig
+ 
+ /// Check root ownership while admitting the canonical empty generation.
+ bool valid_catalog_name_root(const Anchor& owner, PageRef root) noexcept {
+-    if (owner.identity == Identity{} || owner.high_water > kMaxPageId) {
+-        return false;
+-    }
+-    if (owner.generation == 0) {
+-        return owner.high_water == 0 && owner.root.is_null() && root.is_null();
+-    }
+-    return within(owner.root, owner.high_water, owner.generation) && owner.root.birth == owner.generation &&
+-           (root.is_null() || valid_link(owner.root, root, owner.high_water));
++    return valid_anchor(owner) && (root.is_null() || valid_link(owner.root, root, owner.high_water));
+ }
+ 
+ /// Validate the descriptor's child links and any matching schema witness.
+@@ -836,20 +824,18 @@ plan_row_change(const Anchor& owner, PageRef root, std::string_view canonical_na
+         return std::unexpected(Error{ErrorCode::limit, "paged catalog revision exceeds its bounds"});
+     }
+     const auto generation = owner.generation + 1;
+-    const auto fresh = [&](PageRef ref) {
+-        return ref.id > owner.high_water && ref.id <= kMaxPageId && ref.birth == generation;
+-    };
+-    if (!fresh(row_directory)) {
++    if (!valid_tail_ref(row_directory, owner.high_water, generation)) {
+         return std::unexpected(Error{ErrorCode::invalid_argument, "invalid successor row directory"});
+     }
+-    if (insert && (insert->row_id == 0 || !fresh(insert->primary_index) ||
+-                   insert->primary_index.id == row_directory.id ||
+-                   std::max(row_directory.id, insert->primary_index.id) >= destinations.front().id)) {
++    if (insert &&
++        (insert->row_id == 0 || !valid_tail_ref(insert->primary_index, owner.high_water, generation) ||
++         insert->primary_index.id == row_directory.id ||
++         std::max(row_directory.id, insert->primary_index.id) >= destinations.front().id)) {
+         return std::unexpected(Error{ErrorCode::invalid_argument, "invalid paged catalog insert placement"});
+     }
+     auto previous = owner.high_water;
+     for (const auto destination : destinations) {
+-        if (!fresh(destination) || destination.id <= previous || destination.id == row_directory.id) {
++        if (!valid_tail_ref(destination, previous, generation) || destination.id == row_directory.id) {
+             return std::unexpected(Error{ErrorCode::invalid_argument, "invalid paged catalog destination"});
+         }
+         previous = destination.id;
+diff --git a/src/storage/paged/epochs.cpp b/src/storage/paged/epochs.cpp
+index 71b22dd..97724a7 100644
+--- a/src/storage/paged/epochs.cpp
++++ b/src/storage/paged/epochs.cpp
+@@ -21,8 +21,7 @@ bool matches_epoch(const Anchor& anchor, const RootSet& roots) noexcept {
+         return anchor.high_water == 0 && anchor.root.is_null() && roots.catalog.is_null() &&
+                roots.reusable.is_null() && roots.retirement.is_null() && roots.credit_count == 0;
+     }
+-    return anchor.root.id != 0 && anchor.root.id <= anchor.high_water &&
+-           anchor.root.birth == anchor.generation;
++    return valid_ref(anchor, anchor.root) && anchor.root.birth == anchor.generation;
+ }
+ 
+ } // namespace
+diff --git a/src/storage/paged/file.cpp b/src/storage/paged/file.cpp
+index 13d7489..653f96a 100644
+--- a/src/storage/paged/file.cpp
++++ b/src/storage/paged/file.cpp
+@@ -31,15 +31,6 @@ constexpr std::size_t kMaxCacheFrames = 64U * 1024U * 1024U / kPageBytes;
+ constexpr std::size_t kMaxCachePins = 4096;
+ constexpr std::size_t kSmallCacheFrames = 16;
+ 
+-/// Preserve the chosen outcome if optional diagnostic text cannot allocate.
+-[[nodiscard]] std::unexpected<Error> page_error(ErrorCode code, std::string_view message) noexcept {
+-    try {
+-        return std::unexpected(Error{code, std::string{message}});
+-    } catch (const std::bad_alloc&) {
+-        return std::unexpected(Error{code, {}});
+-    }
+-}
+-
+ /// Bound physical file, WAL, cache frame and pin capacities before opening.
+ [[nodiscard]] Result<void> admit_owner(Limits limits) {
+     if (limits.main_bytes < kDataOffset || limits.main_bytes > kMaxFileOffset || limits.wal_bytes == 0 ||
+@@ -51,11 +42,6 @@ constexpr std::size_t kSmallCacheFrames = 16;
+     return {};
+ }
+ 
+-/// Admit only nonzero page coordinates within the current root's extent and generation.
+-bool valid_page_ref(const Anchor& current, PageRef ref) noexcept {
+-    return ref.id != 0 && ref.id <= current.high_water && ref.birth != 0 && ref.birth <= current.generation;
+-}
+-
+ /// Read a checked main page and reject an unexpected role.
+ [[nodiscard]] Result<void> read_typed_main_page(const NativeFile& main, const Anchor& current, PageRef ref,
+                                                 PageKind kind, std::span<std::byte, kPageBytes> image) {
+@@ -185,7 +171,7 @@ std::span<const std::uint64_t> credits(const RootSet& roots) noexcept {
+         }
+         const auto page = decode_page(bytes);
+         if (!page || page->kind != PageKind::reserve || page->identity != owner.identity ||
+-            page->ref.id != id || !valid_page_ref(owner, page->ref)) {
++            page->ref.id != id || !valid_ref(owner, page->ref)) {
+             return std::unexpected(
+                 Error{ErrorCode::corruption, "paged credit has no canonical Reserve page"});
+         }
+@@ -330,7 +316,7 @@ void PagePin::release() noexcept {
+ }
+ 
+ /// Borrow immutable bytes while this pin retains its image owner.
+-std::span<const std::byte> PagePin::bytes() const noexcept {
++std::span<const std::byte> PagePin::bytes() const& noexcept {
+     return image_ ? std::span<const std::byte>{*image_} : std::span<const std::byte>{};
+ }
+ 
+@@ -696,7 +682,7 @@ Result<void> File::read_page(PageRef ref, PageKind kind, std::span<std::byte> de
+     if (!current) {
+         return std::unexpected(std::move(current.error()));
+     }
+-    if (destination.size() != kPageBytes || !valid_page_ref(*current, ref)) {
++    if (destination.size() != kPageBytes || !valid_ref(*current, ref)) {
+         return page_error(ErrorCode::invalid_argument, "invalid paged page read arguments");
+     }
+     if (kind != PageKind::reserve && std::ranges::binary_search(credits(impl_->roots), ref.id)) {
+@@ -716,7 +702,7 @@ Result<PagePin> File::pin_page(PageRef ref, PageKind kind) try {
+     if (!current) {
+         return std::unexpected(std::move(current.error()));
+     }
+-    if (!valid_page_ref(*current, ref)) {
++    if (!valid_ref(*current, ref)) {
+         return page_error(ErrorCode::invalid_argument, "invalid paged page pin reference");
+     }
+     auto& state = *impl_;
+diff --git a/src/storage/paged/file.hpp b/src/storage/paged/file.hpp
+index df70c67..1fec3bc 100644
+--- a/src/storage/paged/file.hpp
++++ b/src/storage/paged/file.hpp
+@@ -29,7 +29,9 @@ class PagePin {
+     PagePin& operator=(const PagePin&) = delete;
+     ~PagePin();
+ 
+-    [[nodiscard]] std::span<const std::byte> bytes() const noexcept;
++    /// Borrow the immutable image through this live pin.
++    [[nodiscard]] std::span<const std::byte> bytes() const& noexcept;
++    std::span<const std::byte> bytes() const&& = delete;
+ 
+   private:
+     friend class File;
+diff --git a/src/storage/paged/primary_insert.cpp b/src/storage/paged/primary_insert.cpp
+index 503a02f..1896852 100644
+--- a/src/storage/paged/primary_insert.cpp
++++ b/src/storage/paged/primary_insert.cpp
+@@ -48,22 +48,6 @@ struct Replacement {
+     std::optional<IndexChild> right;
+ };
+ 
+-/// Check the exact incarnation and address admission of a base reference.
+-[[nodiscard]] bool in_base(const Anchor& base, PageRef ref) noexcept {
+-    return ref.id > 0 && ref.id <= base.high_water && ref.birth > 0 && ref.birth <= base.generation;
+-}
+-
+-/// Check the enclosing root witness and canonical initial empty generation.
+-[[nodiscard]] bool valid_base(const Anchor& base) noexcept {
+-    if (base.identity == Identity{} || base.high_water > kMaxPageId) {
+-        return false;
+-    }
+-    if (base.generation == 0) {
+-        return base.high_water == 0 && base.root.is_null();
+-    }
+-    return in_base(base, base.root) && base.root.birth == base.generation;
+-}
+-
+ /// Decode the admitted eight-byte key from a BIGINT-bound checked view.
+ [[nodiscard]] std::int64_t bigint_key(const PrimaryIndexView& node, std::size_t ordinal) noexcept {
+     return std::bit_cast<std::int64_t>(
+@@ -80,7 +64,7 @@ struct Replacement {
+     auto seen = std::span(ids).first(node.size());
+     for (std::size_t ordinal = 0; ordinal < node.size(); ++ordinal) {
+         const auto child = *node.child(ordinal);
+-        if (!in_base(base, child) || child.id == base.root.id) {
++        if (!valid_content_ref(base, child)) {
+             return std::unexpected(Error{ErrorCode::corruption, "paged primary index child is outside base"});
+         }
+         seen[ordinal] = child.id;
+@@ -258,9 +242,9 @@ Result<PrimaryIndexInsertPlan> plan_bigint_primary_insert(const Anchor& base, Pa
+                                                           std::uint64_t row_id,
+                                                           std::span<const PageRef> destinations,
+                                                           const PrimaryIndexPageReader& reader) try {
+-    if (!valid_base(base) || binding.table_id == 0 || binding.schema_version == 0 ||
++    if (!valid_anchor(base) || binding.table_id == 0 || binding.schema_version == 0 ||
+         binding.key_column >= kMaxRowValueColumns || row_id == 0 || !reader ||
+-        (!root.is_null() && (!in_base(base, root) || root.id == base.root.id))) {
++        (!root.is_null() && !valid_content_ref(base, root))) {
+         return std::unexpected(Error{ErrorCode::invalid_argument, "invalid paged primary index insertion"});
+     }
+     if (binding.key_type != SqlType::bigint) {
+@@ -270,9 +254,10 @@ Result<PrimaryIndexInsertPlan> plan_bigint_primary_insert(const Anchor& base, Pa
+         destinations.size() > kMaxPrimaryIndexInsertImages) {
+         return std::unexpected(Error{ErrorCode::limit, "paged insertion exceeds generation or frame bounds"});
+     }
++    const auto generation = base.generation + 1;
+     auto previous = base.high_water;
+     for (const auto ref : destinations) {
+-        if (ref.id <= previous || ref.id > kMaxPageId || ref.birth != base.generation + 1) {
++        if (!valid_tail_ref(ref, previous, generation)) {
+             return std::unexpected(Error{ErrorCode::invalid_argument, "invalid paged index destination"});
+         }
+         previous = ref.id;
+diff --git a/src/storage/paged/replay.cpp b/src/storage/paged/replay.cpp
+index dd7d3ca..ad7c4c1 100644
+--- a/src/storage/paged/replay.cpp
++++ b/src/storage/paged/replay.cpp
+@@ -181,7 +181,7 @@ Result<WalScan> inspect_wal(const NativeFile& wal, std::uint64_t wal_quota, std:
+ /// Check root bounds, then verify the exact page identity and birth after reading.
+ Result<PageHeader> read_main_page(const NativeFile& main, const Anchor& anchor, PageRef ref,
+                                   std::span<std::byte, kPageBytes> image) {
+-    if (ref.id == 0 || ref.id > anchor.high_water || ref.birth == 0 || ref.birth > anchor.generation) {
++    if (!valid_ref(anchor, ref)) {
+         return std::unexpected(Error{ErrorCode::corruption, "paged reference is outside its committed root"});
+     }
+     const auto offset = page_offset(ref.id);
+@@ -205,8 +205,7 @@ Result<PageHeader> read_main_page(const NativeFile& main, const Anchor& anchor,
+ /// Locate reused frames by lookup and appended frames from contiguous tail coordinates.
+ Result<std::optional<std::uint64_t>> wal_overlay_frame(const WalHeader& header,
+                                                        const WalFrameLocations& locations, PageRef ref) {
+-    if (ref.id == 0 || ref.id > header.target.high_water || ref.birth == 0 ||
+-        ref.birth > header.target.generation) {
++    if (!valid_ref(header.target, ref)) {
+         return std::unexpected(Error{ErrorCode::corruption, "paged reference is outside the redo target"});
+     }
+     if (locations.reused_count > locations.reused_ids.size() || locations.reused_count > header.frame_count) {
+diff --git a/src/storage/paged/row_append.cpp b/src/storage/paged/row_append.cpp
+index a877363..b08e071 100644
+--- a/src/storage/paged/row_append.cpp
++++ b/src/storage/paged/row_append.cpp
+@@ -14,14 +14,9 @@ namespace {
+ 
+ constexpr std::size_t kMaxRowSlots = (kPagePayloadBytes - kRowPageHeaderBytes) / (kRowPageSlotBytes + 1);
+ 
+-/// Check a qualified reference against the committed anchor.
+-bool in_base(const Anchor& base, PageRef ref) noexcept {
+-    return ref.id > 0 && ref.id <= base.high_water && ref.birth > 0 && ref.birth <= base.generation;
+-}
+-
+ /// An immediate storage link cannot lead outside the base or into a routed ancestor.
+ bool valid_link(const Anchor& base, PageRef ref, std::span<const std::uint64_t> ancestors) noexcept {
+-    return in_base(base, ref) && ref.id != base.root.id && !std::ranges::binary_search(ancestors, ref.id);
++    return valid_content_ref(base, ref) && !std::ranges::binary_search(ancestors, ref.id);
+ }
+ 
+ struct BranchFrame {
+@@ -101,8 +96,7 @@ Result<RowDirectoryAppendPlan> plan_row_directory_append(const Anchor& base, Pag
+                                                          std::span<const PageRef> destinations,
+                                                          const RowUpdatePageReader& reader) try {
+     const auto* record = std::get_if<RowRecordLocation>(&entry.location);
+-    if (base.identity == Identity{} || base.high_water > kMaxPageId || !in_base(base, base.root) ||
+-        base.root.birth != base.generation || table == 0 || entry.row_id == 0 || !record ||
++    if (!valid_anchor(base) || base.generation == 0 || table == 0 || entry.row_id == 0 || !record ||
+         record->slot == 0 || record->slot > kMaxRowSlots ||
+         (!directory.is_null() && (!valid_link(base, directory, {}) || !reader))) {
+         return std::unexpected(Error{ErrorCode::invalid_argument, "invalid paged row append input"});
+@@ -113,14 +107,13 @@ Result<RowDirectoryAppendPlan> plan_row_directory_append(const Anchor& base, Pag
+             Error{ErrorCode::limit, "paged row append exceeds generation or frame bounds"});
+     }
+     const auto generation = base.generation + 1;
+-    if (entry.version != generation || record->page.birth != generation ||
+-        record->page.id <= base.high_water || record->page.id > kMaxPageId) {
++    if (entry.version != generation || !valid_tail_ref(record->page, base.high_water, generation)) {
+         return std::unexpected(
+             Error{ErrorCode::invalid_argument, "invalid paged row append record placement"});
+     }
+     auto last = base.high_water;
+     for (const auto ref : destinations) {
+-        if (ref.id <= last || ref.id > kMaxPageId || ref.birth != generation || ref.id == record->page.id) {
++        if (!valid_tail_ref(ref, last, generation) || ref.id == record->page.id) {
+             return std::unexpected(
+                 Error{ErrorCode::invalid_argument, "invalid paged row append destination"});
+         }
+diff --git a/src/storage/paged/row_update.cpp b/src/storage/paged/row_update.cpp
+index 982b897..45b3f73 100644
+--- a/src/storage/paged/row_update.cpp
++++ b/src/storage/paged/row_update.cpp
+@@ -3,6 +3,7 @@
+ 
+ #include "storage/paged/row_update.hpp"
+ 
++#include <algorithm>
+ #include <array>
+ #include <limits>
+ #include <new>
+@@ -12,22 +13,21 @@ namespace {
+ 
+ constexpr std::size_t kMaxUpdateImages = static_cast<std::size_t>(kMaxRowDirectoryHeight) + 2;
+ 
+-/// Check the page address and birth against the admitted base generation.
+-bool in_base(const Anchor& base, PageRef ref) noexcept {
+-    return ref.id > 0 && ref.id <= base.high_water && ref.birth > 0 && ref.birth <= base.generation;
+-}
+-
+ /// Copy checked row locations while replacing only the selected logical row.
+ Result<PageImage> copy_leaf(const Anchor& base, const RowDirectoryView& leaf, PageRef destination,
+-                            std::uint64_t table, const RowDirectoryEntry& replacement) {
++                            std::uint64_t table, const RowDirectoryEntry& replacement,
++                            std::span<const std::uint64_t> directory_ids) {
+     std::array<RowDirectoryEntry, kMaxRowDirectoryLeafEntries> entries;
+     for (std::size_t ordinal = 0; ordinal < leaf.size(); ++ordinal) {
+         const auto entry = *leaf.entry(ordinal);
+         const auto* row = std::get_if<RowRecordLocation>(&entry.location);
+-        if (row && (!in_base(base, row->page) || row->page.id == base.root.id)) {
++        if (row && !valid_content_ref(base, row->page)) {
+             return std::unexpected(
+                 Error{ErrorCode::corruption, "paged copied row lies outside the base anchor"});
+         }
++        if (row && std::ranges::binary_search(directory_ids, row->page.id)) {
++            return page_error(ErrorCode::corruption, "paged copied row aliases the update path");
++        }
+         entries[ordinal] = entry.row_id == replacement.row_id ? replacement : entry;
+     }
+     return encode_row_directory_leaf(destination, base.identity, table,
+@@ -42,12 +42,13 @@ struct DirectoryEdge {
+ 
+ /// Copy the ancestor and retarget exactly one matching qualified child edge.
+ Result<PageImage> copy_branch(const Anchor& base, const RowDirectoryView& branch, PageRef destination,
+-                              std::uint64_t table, DirectoryEdge edge) {
++                              std::uint64_t table, DirectoryEdge edge,
++                              std::span<const std::uint64_t> directory_ids) {
+     std::array<RowDirectoryChild, kMaxRowDirectoryBranchEntries> children;
+     bool copied{};
+     for (std::size_t ordinal = 0; ordinal < branch.size(); ++ordinal) {
+         auto child = *branch.child(ordinal);
+-        if (!in_base(base, child.page) || child.page.id == base.root.id) {
++        if (!valid_content_ref(base, child.page)) {
+             return std::unexpected(
+                 Error{ErrorCode::corruption, "paged copied directory child lies outside the base anchor"});
+         }
+@@ -58,6 +59,8 @@ Result<PageImage> copy_branch(const Anchor& base, const RowDirectoryView& branch
+             }
+             child.page = edge.replacement;
+             copied = true;
++        } else if (std::ranges::binary_search(directory_ids, child.page.id)) {
++            return page_error(ErrorCode::corruption, "paged copied directory child aliases the update path");
+         }
+         children[ordinal] = child;
+     }
+@@ -77,10 +80,9 @@ Result<RowUpdatePlan> plan_row_update(const Anchor& base, PageRef directory, std
+                                       std::span<const std::byte> canonical_record,
+                                       std::span<const PageRef> destinations,
+                                       const RowUpdatePageReader& reader) try {
+-    if (base.identity == Identity{} || base.high_water > kMaxPageId || !in_base(base, base.root) ||
+-        base.root.birth != base.generation || table == 0 || schema_version == 0 || row_id == 0 ||
++    if (!valid_anchor(base) || base.generation == 0 || table == 0 || schema_version == 0 || row_id == 0 ||
+         expected_version == 0 || expected_version > base.generation || canonical_record.empty() || !reader ||
+-        (!directory.is_null() && (!in_base(base, directory) || directory.id == base.root.id))) {
++        (!directory.is_null() && !valid_content_ref(base, directory))) {
+         return std::unexpected(Error{ErrorCode::invalid_argument, "invalid paged row update input"});
+     }
+     if (base.generation == std::numeric_limits<std::uint64_t>::max() ||
+@@ -95,14 +97,14 @@ Result<RowUpdatePlan> plan_row_update(const Anchor& base, PageRef directory, std
+     const auto generation = base.generation + 1;
+     auto previous_id = base.high_water;
+     for (const auto destination : destinations) {
+-        if (destination.id <= previous_id || destination.id > kMaxPageId || destination.birth != generation) {
++        if (!valid_tail_ref(destination, previous_id, generation)) {
+             return std::unexpected(
+                 Error{ErrorCode::invalid_argument, "invalid paged row update destination"});
+         }
+         previous_id = destination.id;
+     }
+     auto read_base = [&](PageRef ref, PageKind kind, std::span<std::byte> output) -> Result<void> {
+-        if (!in_base(base, ref) || ref.id == base.root.id) {
++        if (!valid_content_ref(base, ref)) {
+             return std::unexpected(Error{ErrorCode::corruption, "paged row update read is outside the base"});
+         }
+         return reader(ref, kind, output);
+@@ -111,6 +113,7 @@ Result<RowUpdatePlan> plan_row_update(const Anchor& base, PageRef directory, std
+     PageImage scratch;
+     RowUpdatePlan plan{};
+     std::array<std::uint64_t, kMaxUpdateImages - 1> minima;
++    std::array<std::uint64_t, kMaxUpdateImages - 1> path_ids;
+     auto current = directory;
+     std::optional<std::uint8_t> expected_height;
+     std::optional<std::uint64_t> lower;
+@@ -119,9 +122,9 @@ Result<RowUpdatePlan> plan_row_update(const Anchor& base, PageRef directory, std
+         if (auto read = read_base(current, PageKind::row_directory, scratch); !read) {
+             return std::unexpected(std::move(read.error()));
+         }
+-        const auto node = RowDirectoryView::open(scratch, current, base.identity, table);
++        auto node = RowDirectoryView::open(scratch, current, base.identity, table);
+         if (!node) {
+-            return std::unexpected(node.error());
++            return std::unexpected(std::move(node.error()));
+         }
+         if ((expected_height && node->height() != *expected_height) || (lower && node->minimum() != *lower) ||
+             (upper && node->maximum_fence() >= *upper)) {
+@@ -181,7 +184,11 @@ Result<RowUpdatePlan> plan_row_update(const Anchor& base, PageRef directory, std
+             return std::unexpected(std::move(encoded_row.error()));
+         }
+         row_image = std::move(*encoded_row);
+-        auto leaf = copy_leaf(base, *node, destinations[depth + 1], table, plan.replacement);
++        // Every copied link is checked against the entire routed path by physical ID.
++        const auto directory_ids = std::span{path_ids}.first(plan.displaced_directory.size());
++        std::ranges::transform(plan.displaced_directory, directory_ids.begin(), &PageRef::id);
++        std::ranges::sort(directory_ids);
++        auto leaf = copy_leaf(base, *node, destinations[depth + 1], table, plan.replacement, directory_ids);
+         if (!leaf) {
+             return std::unexpected(std::move(leaf.error()));
+         }
+@@ -192,15 +199,16 @@ Result<RowUpdatePlan> plan_row_update(const Anchor& base, PageRef directory, std
+         return std::unexpected(Error{ErrorCode::corruption, "paged row update directory height exceeded"});
+     }
+ 
++    const auto directory_ids = std::span{path_ids}.first(plan.displaced_directory.size());
+     for (auto depth = plan.displaced_directory.size() - 1; depth != 0; --depth) {
+         auto& image = plan.images[depth];
+-        const auto branch =
++        auto branch =
+             RowDirectoryView::open(image, plan.displaced_directory[depth - 1], base.identity, table);
+         if (!branch) {
+-            return std::unexpected(branch.error());
++            return std::unexpected(std::move(branch.error()));
+         }
+         const DirectoryEdge edge{minima[depth], plan.displaced_directory[depth], destinations[depth + 1]};
+-        auto updated = copy_branch(base, *branch, destinations[depth], table, edge);
++        auto updated = copy_branch(base, *branch, destinations[depth], table, edge, directory_ids);
+         if (!updated) {
+             return std::unexpected(std::move(updated.error()));
+         }
+@@ -210,7 +218,7 @@ Result<RowUpdatePlan> plan_row_update(const Anchor& base, PageRef directory, std
+     return plan;
+ } catch (const std::bad_alloc&) {
+ 
+-    return std::unexpected(Error{ErrorCode::limit, "cannot allocate paged row update plan"});
++    return std::unexpected(Error{ErrorCode::limit, {}});
+ }
+ 
+ } // namespace glifistore::storage::paged
+diff --git a/src/storage/paged/wire.cpp b/src/storage/paged/wire.cpp
+index 840f06c..d2d1570 100644
+--- a/src/storage/paged/wire.cpp
++++ b/src/storage/paged/wire.cpp
+@@ -8,6 +8,8 @@
+ 
+ #include <algorithm>
+ #include <limits>
++#include <new>
++#include <string>
+ #include <string_view>
+ #include <utility>
+ 
+@@ -78,23 +80,6 @@ void put_ref(std::span<std::byte, Extent> bytes, PageRef ref) noexcept {
+     return identity.low != 0 || identity.high != 0;
+ }
+ 
+-/// Check whether a nonnull reference belongs to the given generation and extent.
+-[[nodiscard]] bool valid_ref(PageRef ref, std::uint64_t high_water, std::uint64_t generation) noexcept {
+-    return ref.id != 0 && ref.id <= high_water && ref.birth != 0 && ref.birth <= generation;
+-}
+-
+-/// Validate the root witness and canonical initial empty generation.
+-[[nodiscard]] bool valid_anchor(const Anchor& anchor) noexcept {
+-    if (!valid_identity(anchor.identity) || anchor.high_water > kMaxPageId) {
+-        return false;
+-    }
+-    if (anchor.generation == 0) {
+-        return anchor.high_water == 0 && anchor.root.is_null();
+-    }
+-    return valid_ref(anchor.root, anchor.high_water, anchor.generation) &&
+-           anchor.root.birth == anchor.generation;
+-}
+-
+ /// Check page identity, role, reference and payload extent before encoding.
+ [[nodiscard]] bool valid_page(const PageHeader& page) noexcept {
+     return page.kind >= PageKind::root_set && page.kind <= PageKind::column_directory &&
+@@ -153,6 +138,15 @@ void put_ref(std::span<std::byte, Extent> bytes, PageRef ref) noexcept {
+ 
+ } // namespace
+ 
++/// Construct optional text for a checked paged failure.
++std::unexpected<Error> page_error(ErrorCode code, std::string_view message) noexcept {
++    try {
++        return std::unexpected(Error{code, std::string{message}});
++    } catch (const std::bad_alloc&) {
++        return std::unexpected(Error{code, {}});
++    }
++}
++
+ /// Convert a bounded logical page ID into the checked main-file offset.
+ Result<std::uint64_t> page_offset(std::uint64_t id) {
+     if (id == 0) {
+diff --git a/src/storage/paged/wire.hpp b/src/storage/paged/wire.hpp
+index 3ed12de..5daa012 100644
+--- a/src/storage/paged/wire.hpp
++++ b/src/storage/paged/wire.hpp
+@@ -10,9 +10,13 @@
+ #include <cstdint>
+ #include <limits>
+ #include <span>
++#include <string_view>
+ 
+ namespace glifistore::storage::paged {
+ 
++/// Keep a selected page error when its optional diagnostic cannot allocate.
++[[nodiscard]] std::unexpected<Error> page_error(ErrorCode code, std::string_view message) noexcept;
++
+ inline constexpr std::size_t kPageBytes = 16384;
+ inline constexpr std::size_t kPageHeaderBytes = 64;
+ inline constexpr std::size_t kPagePayloadBytes = kPageBytes - kPageHeaderBytes;
+@@ -57,6 +61,39 @@ struct Anchor {
+     [[nodiscard]] bool operator==(const Anchor&) const = default;
+ };
+ 
++/// Bound both coordinates of a nonnull reference by an admitted owner.
++[[nodiscard]] constexpr bool valid_ref(PageRef ref, std::uint64_t high_water,
++                                       std::uint64_t generation) noexcept {
++    return ref.id != 0 && ref.id <= high_water && ref.birth != 0 && ref.birth <= generation;
++}
++
++/// Check a qualified reference against a checkpoint's address and generation bounds.
++[[nodiscard]] constexpr bool valid_ref(const Anchor& anchor, PageRef ref) noexcept {
++    return valid_ref(ref, anchor.high_water, anchor.generation);
++}
++
++/// Admit the canonical empty anchor or the root witness for an initialized generation.
++[[nodiscard]] constexpr bool valid_anchor(const Anchor& anchor) noexcept {
++    if (anchor.identity == Identity{} || anchor.high_water > kMaxPageId) {
++        return false;
++    }
++    if (anchor.generation == 0) {
++        return anchor.high_water == 0 && anchor.root.is_null();
++    }
++    return valid_ref(anchor, anchor.root) && anchor.root.birth == anchor.generation;
++}
++
++/// Admit a content reference distinct from the anchor's physical root-set address.
++[[nodiscard]] constexpr bool valid_content_ref(const Anchor& anchor, PageRef ref) noexcept {
++    return ref.id != anchor.root.id && valid_ref(anchor, ref);
++}
++
++/// Admit a fresh tail address after the previous reservation at the given generation.
++[[nodiscard]] constexpr bool valid_tail_ref(PageRef ref, std::uint64_t previous,
++                                            std::uint64_t generation) noexcept {
++    return ref.id > previous && ref.id <= kMaxPageId && generation != 0 && ref.birth == generation;
++}
++
+ enum class PageKind : std::uint16_t {
+     root_set = 1,
+     reserve = 2,
+diff --git a/src/storage/snapshot_file.cpp b/src/storage/snapshot_file.cpp
+index b7ec177..9942b1c 100644
+--- a/src/storage/snapshot_file.cpp
++++ b/src/storage/snapshot_file.cpp
+@@ -28,31 +28,30 @@
+ namespace glifistore::storage {
+ namespace {
+ 
+-constexpr std::uint64_t kPageBytes = kSnapshotPageBytes;
+-constexpr std::uint64_t kDataOffset = 2 * kPageBytes;
+-constexpr std::uint64_t kMaxFileBytes = 1024 * 1024 * 1024;
+-constexpr std::uint64_t kMaxPages = kMaxSnapshotImageBytes / kPageBytes;
+-static_assert(kMaxSnapshotImageBytes % kPageBytes == 0);
++using snapshot_layout::kDataOffset;
++using snapshot_layout::kFrameBytes;
++using snapshot_layout::kFrameHeaderBytes;
++using snapshot_layout::kMaxFileBytes;
++using snapshot_layout::kMaxPages;
++using snapshot_layout::kMaxWalBytes;
++using snapshot_layout::kPageBytes;
++using snapshot_layout::kWalFooterBytes;
++using snapshot_layout::kWalHeaderBytes;
++
+ using PageOrdinal = std::uint16_t;
+ static_assert(kMaxPages - 1 <= std::numeric_limits<PageOrdinal>::max());
+-static_assert(kDataOffset + kMaxPages * kPageBytes <= kMaxFileBytes);
+ constexpr std::size_t kMaxFixedPatches = 2;
+ constexpr std::size_t kMaxFixedPatchPages = 2 * kMaxFixedPatches;
+ constexpr std::size_t kMaxSparseChecksumPages = 8;
+ constexpr std::size_t kSparseChecksumExtentRatio = 8;
+ constexpr std::size_t kMinimumDeferredPayloadBytes = 4U * 1024U * 1024U;
+ constexpr std::size_t kDeferredReadBytes = 16U * kSnapshotPageBytes;
+-constexpr std::size_t kWalHeaderBytes = 128;
+-constexpr std::size_t kFrameHeaderBytes = 16;
+-constexpr std::size_t kFrameBytes = kFrameHeaderBytes + kPageBytes;
+ constexpr std::size_t kWalFramesPerWindow = 64;
+ constexpr std::size_t kWalFramesPerWrite = 8;
+ constexpr std::size_t kMainPagesPerWrite = 16;
+ constexpr std::size_t kMinimumBatchedPages = 32;
+ constexpr std::size_t kMinimumParallelWalWindow = 8;
+ constexpr std::size_t kReplayFramesPerRead = 4;
+-constexpr std::size_t kWalFooterBytes = 32;
+-constexpr std::uint64_t kMaxWalBytes = kWalHeaderBytes + kMaxPages * kFrameBytes + kWalFooterBytes;
+ constexpr std::array<char, 8> kMainMagic = {'G', 'L', 'I', 'F', 'R', '0', '0', '2'};
+ constexpr std::array<char, 8> kWalMagic = {'G', 'L', 'I', 'F', 'W', '0', '0', '2'};
+ constexpr std::array<char, 8> kCommitMagic = {'G', 'L', 'I', 'F', 'C', '0', '0', '2'};
+diff --git a/src/storage/snapshot_limits.hpp b/src/storage/snapshot_limits.hpp
+index 3ab5fbd..caf1d15 100644
+--- a/src/storage/snapshot_limits.hpp
++++ b/src/storage/snapshot_limits.hpp
+@@ -3,11 +3,32 @@
+ 
+ #pragma once
+ 
++#include "glifistore/storage/snapshot_file.hpp"
++
+ #include <cstddef>
++#include <cstdint>
+ 
+ namespace glifistore::storage {
+ 
+ /// Maximum logical image admitted by the v2 snapshot container and its catalog codec.
+ inline constexpr std::size_t kMaxSnapshotImageBytes = 320 * 1024 * 1024;
+ 
++namespace snapshot_layout {
++
++/// Physical v2 limits shared by storage admission and offline source capture.
++inline constexpr std::uint64_t kPageBytes = kSnapshotPageBytes;
++inline constexpr std::uint64_t kDataOffset = 2 * kPageBytes;
++inline constexpr std::uint64_t kMaxFileBytes = std::uint64_t{1} << 30;
++inline constexpr std::uint64_t kMaxPages = kMaxSnapshotImageBytes / kPageBytes;
++inline constexpr std::size_t kWalHeaderBytes = 128;
++inline constexpr std::size_t kFrameHeaderBytes = 16;
++inline constexpr std::size_t kFrameBytes = kFrameHeaderBytes + kPageBytes;
++inline constexpr std::size_t kWalFooterBytes = 32;
++inline constexpr std::uint64_t kMaxWalBytes = kWalHeaderBytes + kMaxPages * kFrameBytes + kWalFooterBytes;
++
++static_assert(kMaxSnapshotImageBytes % kPageBytes == 0);
++static_assert(kDataOffset + kMaxPages * kPageBytes <= kMaxFileBytes);
++
++} // namespace snapshot_layout
++
+ } // namespace glifistore::storage
+diff --git a/tests/catalog_tests.cpp b/tests/catalog_tests.cpp
+index d5ab7ef..1e820c4 100644
+--- a/tests/catalog_tests.cpp
++++ b/tests/catalog_tests.cpp
+@@ -830,9 +830,38 @@ void durable_paged_catalog_codec() {
+     const auto rebuilt = take(encode_paged_catalog(decoded));
+     require(rebuilt && rebuilt->root == encoded->root && rebuilt->payload == encoded->payload,
+             "paged catalog bytes round-trip canonically");
+-    require(!is_paged_catalog(take(encode_catalog(original))) && is_paged_catalog(input.first<8>()),
++    const auto ordinary = take(encode_catalog(original));
++    require(!is_paged_catalog(ordinary) && is_paged_catalog(input.first<8>()),
+             "dispatch distinguishes ordinary and damaged paged payloads");
+ 
++    constexpr auto runtime = RecoveredCatalogUse::runtime;
++    constexpr auto importing = RecoveredCatalogUse::offline_import;
++    require(take(decode_recovered_catalog(0, {}, runtime)).tables.empty() &&
++                take(decode_recovered_catalog(0, {}, importing)).tables.empty(),
++            "both admission modes accept the initial empty catalog");
++    const auto live_ordinary = take(decode_recovered_catalog(42, ordinary, runtime));
++    const auto imported_ordinary = take(decode_recovered_catalog(42, ordinary, importing));
++    require(live_ordinary.canonical_catalog_extent == ordinary.size() &&
++                !imported_ordinary.canonical_catalog_extent &&
++                !imported_ordinary.tables.at("records").fixed_point_layout,
++            "only live ordinary open retains source extent and mutation witnesses");
++    const auto live_paged = take(decode_recovered_catalog(42, input, runtime));
++    const auto imported_paged = take(decode_recovered_catalog(42, input, importing));
++    require(live_paged.paged_root == 3 && !imported_paged.paged_root &&
++                std::ranges::equal(imported_paged.tables.at("records").delta[0], first.values),
++            "import drops the source root and retains the logical row");
++    const auto rejected_as = [](const Result<CatalogState>& result, std::string_view message) {
++        return !result && result.error().code == ErrorCode::corruption && result.error().message == message;
++    };
++    require(rejected_as(decode_recovered_catalog(42, {}, runtime), "missing catalog payload") &&
++                rejected_as(decode_recovered_catalog(42, {}, importing), "missing legacy catalog payload") &&
++                rejected_as(decode_recovered_catalog(41, ordinary, runtime), "catalog generation mismatch") &&
++                rejected_as(decode_recovered_catalog(41, input, importing),
++                            "legacy catalog generation mismatch") &&
++                rejected_as(decode_recovered_catalog(41, input.first<8>(), importing),
++                            "invalid paged catalog extent"),
++            "admission keeps mode diagnostics and rejects the malformed layout before generation comparison");
++
+     const auto corrupt = [](std::span<const std::byte> bytes) {
+         const auto result = decode_paged_catalog(bytes);
+         require(!result && result.error().code == ErrorCode::corruption, "malformed paged catalog admitted");
+diff --git a/tests/offline_import_tests.cpp b/tests/offline_import_tests.cpp
+index 4b8c917..b49c049 100644
+--- a/tests/offline_import_tests.cpp
++++ b/tests/offline_import_tests.cpp
+@@ -7,10 +7,12 @@
+ #include "catalog/paged_catalog.hpp"
+ #include "catalog/paged_catalog_reader.hpp"
+ #include "core/state.hpp"
++#include "glifistore/core/codec.hpp"
+ #include "glifistore/storage/snapshot_file.hpp"
+ #include "platform/private_scratch.hpp"
+ #include "storage/paged/file.hpp"
+ #include "storage/paged/import_publish.hpp"
++#include "storage/snapshot_limits.hpp"
+ #include "vfs/fault_hook.hpp"
+ #include "vfs/native_file.hpp"
+ 
+@@ -41,6 +43,7 @@ using storage::SnapshotFile;
+ using vfs::detail::NativeFile;
+ namespace fault = vfs::detail::testing;
+ namespace paged = storage::paged;
++namespace snapshot_layout = storage::snapshot_layout;
+ 
+ /// Raises the test diagnostic when the checked invariant fails.
+ void require(bool condition, std::string_view message) {
+@@ -146,6 +149,13 @@ void empty_and_missing_source(const Scratch& scratch) {
+     require(!too_small && too_small.error().code == ErrorCode::limit &&
+                 std::filesystem::is_empty(scratch.staging),
+             "invalid budget is rejected before capture");
++    const auto exhausted = [&] {
++        const test::AllocationFailure fail_all;
++        return LegacyImportSource::open(path, scratch.staging, before.size());
++    }();
++    require(!exhausted && exhausted.error().code == ErrorCode::limit && exhausted.error().message.empty() &&
++                std::filesystem::is_empty(scratch.staging),
++            "allocation exhaustion returns a checked limit before capture");
+     {
+         const auto source = take(LegacyImportSource::open(path, scratch.staging, before.size()));
+         require(source->catalog().generation == 0 && source->catalog().tables.empty(),
+@@ -160,6 +170,62 @@ void empty_and_missing_source(const Scratch& scratch) {
+     take(SnapshotFile::open(path)).reset();
+ }
+ 
++/// A sparse incomplete sidecar crosses the former copier ceiling without a large catalog allocation.
++void shared_snapshot_extent(const Scratch& scratch) {
++    const auto path = scratch.root / "wide-wal.gsdb";
++    const auto wal = wal_name(path);
++    take(SnapshotFile::open(path)).reset();
++    const auto main = bytes(path);
++    constexpr std::uint64_t frame_count = 4097;
++    constexpr auto header_bytes = snapshot_layout::kWalHeaderBytes;
++    constexpr auto footer_bytes = snapshot_layout::kWalFooterBytes;
++    constexpr auto frame_bytes = snapshot_layout::kFrameBytes;
++    constexpr std::uint64_t incomplete_bytes =
++        header_bytes + (frame_count - 1) * frame_bytes + footer_bytes + 1;
++    static_assert(incomplete_bytes < header_bytes + frame_count * frame_bytes + footer_bytes);
++    std::array<std::byte, header_bytes> header{};
++    constexpr std::string_view magic{"GLIFW002"};
++    std::ranges::copy(std::as_bytes(std::span{magic}), header.begin());
++    success(core::write_le<std::uint32_t>(header, 8, 2));
++    success(core::write_le<std::uint32_t>(header, 12, snapshot_layout::kPageBytes));
++    success(core::write_le<std::uint64_t>(header, 24, 1));
++    success(core::write_le<std::uint64_t>(header, 40, frame_count * snapshot_layout::kPageBytes));
++    success(core::write_le<std::uint64_t>(header, 56, frame_count));
++    success(core::write_le(header, 64, take(core::read_le<std::uint64_t>(main, 48))));
++    success(core::write_le(header, 72, take(core::read_le<std::uint64_t>(main, 56))));
++    success(core::write_le(header, 80, core::crc32c(header)));
++    {
++        NativeFile file;
++        require(take(file.open_existing(wal)), "incomplete sidecar exists");
++        success(file.write(0, header));
++        success(file.resize(incomplete_bytes));
++    }
++    const auto budget = main.size() + 2 * incomplete_bytes;
++    const auto reduced = LegacyImportSource::open(path, scratch.staging, budget - 1);
++    require(!reduced && reduced.error().code == ErrorCode::limit &&
++                std::filesystem::is_empty(scratch.staging),
++            "the live extent advances to the scratch-budget guard");
++    {
++        const auto source = take(LegacyImportSource::open(path, scratch.staging, budget));
++        require(source->catalog().generation == 0 && source->catalog().tables.empty(),
++                "the copied incomplete WAL recovers its base checkpoint");
++    }
++    {
++        NativeFile file;
++        require(take(file.open_existing(wal)), "original incomplete sidecar survives capture");
++        std::array<std::byte, header_bytes> original_header;
++        success(file.read(0, original_header));
++        require(original_header == header && take(file.size()) == incomplete_bytes,
++                "private replay leaves source sidecar geometry and header intact");
++        success(file.resize(snapshot_layout::kMaxWalBytes + 1));
++    }
++    const auto rejected = LegacyImportSource::open(path, scratch.staging, 0);
++    require(!rejected && rejected.error().code == ErrorCode::corruption && bytes(path) == main &&
++                std::filesystem::file_size(wal) == snapshot_layout::kMaxWalBytes + 1 &&
++                std::filesystem::is_empty(scratch.staging),
++            "one byte above the physical limit precedes budget rejection and creates no scratch");
++}
++
+ /// Checks that both paged fixtures preserve complete source bytes.
+ void paged_variants(const Scratch& scratch) {
+     for (const bool multipage : {false, true}) {
+@@ -688,6 +754,7 @@ void reject_composite_paged_import(const Scratch& scratch) {
+ int main() try {
+     const Scratch scratch;
+     empty_and_missing_source(scratch);
++    shared_snapshot_extent(scratch);
+     paged_variants(scratch);
+     source_pair_conflict_and_generation(scratch);
+     durable_wal_recovery(scratch);
+diff --git a/tests/paged_row_update_tests.cpp b/tests/paged_row_update_tests.cpp
+index 8ad3fea..d0a6e88 100644
+--- a/tests/paged_row_update_tests.cpp
++++ b/tests/paged_row_update_tests.cpp
+@@ -1,6 +1,7 @@
+ // SPDX-FileCopyrightText: 2026 GlifiStore contributors
+ // SPDX-License-Identifier: BSD-3-Clause
+ 
++#include "allocation_failure.hpp"
+ #include "storage/paged/catalog_tree.hpp"
+ #include "storage/paged/file.hpp"
+ #include "storage/paged/primary_insert.hpp"
+@@ -361,11 +362,81 @@ void publishes_primary_insert() {
+             "both committed rows preserve their exact typed values");
+ }
+ 
++/// Rejects off-route aliases without consulting unrelated pages.
++void rejects_update_path_aliases() {
++    constexpr paged::PageRef row{1, 1};
++    constexpr paged::PageRef leaf{2, 1};
++    constexpr paged::PageRef parent{4, 1};
++    constexpr paged::PageRef directory{5, 1};
++    constexpr std::array<paged::PageRef, 4> destinations{{{10, 2}, {11, 2}, {12, 2}, {13, 2}}};
++    const std::array columns{Column{"key", SqlType::bigint}};
++    const std::array values{Value{std::int64_t{42}}};
++    const auto old_record = take(paged::encode_row_values(values, columns, row, {}, std::nullopt, 128));
++    const auto replacement =
++        take(paged::encode_row_values(values, columns, destinations.front(), {}, std::nullopt, 128));
++    const std::array row_records{paged::RowRecordImage{10, 1, old_record.record}};
++    const std::array parent_edges{paged::RowDirectoryChild{10, leaf}, paged::RowDirectoryChild{30, {3, 1}}};
++
++    struct ReadImage {
++        paged::PageRef ref;
++        paged::PageKind kind;
++        paged::PageImage image;
++    };
++
++    for (const bool branch_alias : {false, true}) {
++        const auto untouched = branch_alias ? paged::PageRef{6, 1} : directory;
++        const std::array leaf_entries{
++            paged::RowDirectoryEntry{10, 1, paged::RowRecordLocation{row, 1}},
++            paged::RowDirectoryEntry{20, 1, paged::RowRecordLocation{untouched, 1}}};
++        const auto sibling = branch_alias ? leaf : paged::PageRef{7, 1};
++        const std::array root_edges{paged::RowDirectoryChild{10, parent},
++                                    paged::RowDirectoryChild{100, sibling}};
++        const std::array source{
++            ReadImage{row, paged::PageKind::row,
++                      take(paged::encode_row_page(row, kDatabase, kTable, kSchema, row_records))},
++            ReadImage{leaf, paged::PageKind::row_directory,
++                      take(paged::encode_row_directory_leaf(leaf, kDatabase, kTable, leaf_entries))},
++            ReadImage{parent, paged::PageKind::row_directory,
++                      take(paged::encode_row_directory_branch(parent, kDatabase, kTable, 1, parent_edges))},
++            ReadImage{directory, paged::PageKind::row_directory,
++                      take(paged::encode_row_directory_branch(directory, kDatabase, kTable, 2, root_edges))},
++        };
++        std::size_t reads{};
++        const paged::RowUpdatePageReader read = [&](paged::PageRef ref, paged::PageKind kind,
++                                                    std::span<std::byte> output) -> Result<void> {
++            ++reads;
++            const auto item = std::ranges::find(source, ref, &ReadImage::ref);
++            require(item != source.end() && item->kind == kind, "row update reads only its routed pages");
++            std::ranges::copy(item->image, output.begin());
++            return {};
++        };
++        const auto result = paged::plan_row_update(kBase, directory, kTable, kSchema, 10, 1,
++                                                   replacement.record, destinations, read);
++        const std::string_view expected = branch_alias
++                                              ? "paged copied directory child aliases the update path"
++                                              : "paged copied row aliases the update path";
++        require(!result && result.error().code == ErrorCode::corruption &&
++                    result.error().message == expected && reads == source.size(),
++                "row update rejects a copied link that aliases the path without another read");
++        reads = 0;
++        const auto under_exhaustion = [&] {
++            // Admit the private image and reference vectors, then exhaust diagnosis storage.
++            const glifistore::test::AllocationFailure exhausted{2};
++            return paged::plan_row_update(kBase, directory, kTable, kSchema, 10, 1, replacement.record,
++                                          destinations, read);
++        }();
++        require(!under_exhaustion && under_exhaustion.error().code == ErrorCode::corruption &&
++                    under_exhaustion.error().message.empty() && reads == source.size(),
++                "row update keeps corruption when the alias diagnostic cannot allocate");
++    }
++}
++
+ } // namespace
+ 
+ /// Runs atomic composition and reopen of copied row and catalog paths.
+ int main() {
+     try {
++        rejects_update_path_aliases();
+         publishes_two_level_update();
+         publishes_primary_insert();
+         std::cout << "paged row update tests passed\n";
+diff --git a/tests/paged_storage_tests.cpp b/tests/paged_storage_tests.cpp
+index 9d7d384..6cb547d 100644
+--- a/tests/paged_storage_tests.cpp
++++ b/tests/paged_storage_tests.cpp
+@@ -32,6 +32,12 @@ namespace {
+ using glifistore::ErrorCode;
+ namespace paged = glifistore::storage::paged;
+ 
++template <typename Pin>
++concept BorrowsPage = requires(Pin&& pin) { std::forward<Pin>(pin).bytes(); };
++
++static_assert(BorrowsPage<paged::PagePin&> && BorrowsPage<const paged::PagePin&>);
++static_assert(!BorrowsPage<paged::PagePin> && !BorrowsPage<const paged::PagePin>);
++
+ constexpr std::size_t kPageBytes = 16384;
+ constexpr std::size_t kDataStart = 2 * kPageBytes;
+ constexpr std::size_t kPageHeaderBytes = 64;
+@@ -508,7 +514,8 @@ void cached_page_allocation_failure(const Scratch& scratch, const RecoveryFixtur
+         require(retained && std::ranges::equal(retained->bytes(), fixture.original[2]),
+                 "failed misses preserve the old resident as an allocation-free hit");
+     }
+-    require(std::ranges::equal(take(file->pin_page({4, 2}, row)).bytes(), fixture.added[0]),
++    const auto recovered = take(file->pin_page({4, 2}, row));
++    require(std::ranges::equal(recovered.bytes(), fixture.added[0]),
+             "the rejected miss succeeds once allocation is available");
+     expect_pair(path, fixture.target_main(), {});
+ }
+diff --git a/tests/relational_integration_tests.cpp b/tests/relational_integration_tests.cpp
+index 61cca02..cf18003 100644
+--- a/tests/relational_integration_tests.cpp
++++ b/tests/relational_integration_tests.cpp
+@@ -1,8 +1,11 @@
+ // SPDX-FileCopyrightText: 2026 GlifiStore contributors
+ // SPDX-License-Identifier: BSD-3-Clause
+ 
++#include "allocation_failure.hpp"
++#include "core/state.hpp"
+ #include "execution/packed_bigint_match.hpp"
+ #include "glifistore/database.hpp"
++#include "glifistore/sql/parser.hpp"
+ #include "glifistore/storage/snapshot_file.hpp"
+ #include "scratch_directory.hpp"
+ 
+@@ -61,6 +64,51 @@ void rows_equal(const QueryResult& result, const std::vector<std::vector<Value>>
+     }
+ }
+ 
++/// A relational SELECT has no mutation-target name to resolve.
++void relational_statement_dispatch() {
++    glifistore::detail::CatalogState catalog;
++    const auto apply = [&](std::string_view input) {
++        return take(glifistore::detail::run_statement(catalog, take(glifistore::sql::parse(input)), {}));
++    };
++    apply("CREATE TABLE a (id BIGINT PRIMARY KEY)");
++    apply("CREATE TABLE b (id BIGINT PRIMARY KEY)");
++    apply("INSERT INTO a VALUES (1), (2)");
++    apply("INSERT INTO b VALUES (2), (3)");
++    const auto bytes = take(glifistore::detail::encode_catalog(catalog));
++    const auto syntax = take(glifistore::sql::parse("SELECT a.id FROM a JOIN b ON a.id = b.id"));
++    const auto& select = std::get<glifistore::sql::Select>(syntax);
++    require(select.from && select.table.empty(), "the SELECT must use a FROM tree");
++    const auto direct = take(glifistore::detail::run_select(catalog, select, {}));
++    const auto dispatched = take(glifistore::detail::run_statement(catalog, syntax, {}));
++    rows_equal(direct, {{2}});
++    rows_equal(dispatched, {{2}});
++    require(dispatched.columns == direct.columns &&
++                take(glifistore::detail::encode_catalog(catalog)) == bytes,
++            "both SELECT entries must preserve columns and catalog bytes");
++}
++
++/// Retain the selected diagnostic when only its original allocation can succeed.
++void execution_error_ownership() {
++    glifistore::detail::CatalogState catalog;
++    const auto syntax = take(glifistore::sql::parse("SELECT id FROM a WHERE id = ?"));
++    const auto deletion = take(glifistore::sql::parse("DELETE FROM a WHERE id = ?"));
++    const std::array<Value, 1> parameters{std::numeric_limits<double>::infinity()};
++    const auto read = [&] {
++        const glifistore::test::AllocationFailure exhausted{1};
++        return glifistore::detail::run_select(catalog, std::get<glifistore::sql::Select>(syntax), parameters);
++    }();
++    const auto write = [&] {
++        const glifistore::test::AllocationFailure exhausted{1};
++        return glifistore::detail::run_statement(catalog, deletion, parameters);
++    }();
++    for (const auto* result : {&read, &write}) {
++        require(!*result && result->error().code == ErrorCode::invalid_argument &&
++                    result->error().message == "non-finite DOUBLE values are unsupported" &&
++                    result->error().offset == 0,
++                "retain the first execution diagnostic through the Result boundary");
++    }
++}
++
+ void create_fixture(Database& db) {
+     take(db.execute("CREATE TABLE events(eid BIGINT PRIMARY KEY,bucket BIGINT,target BIGINT,"
+                     "doc TEXT,body TEXT) STORAGE HYBRID"));
+@@ -713,6 +761,8 @@ void paged_self_join() {
+ } // namespace
+ 
+ int main() try {
++    relational_statement_dispatch();
++    execution_error_ownership();
+     auto db = take(Database::open(":memory:", {.max_workers = 2, .enable_parallel_queries = true}));
+     create_fixture(db);
+     combined_query(db);
+diff --git a/tools/sqllogictest/main.cpp b/tools/sqllogictest/main.cpp
+index ba35bd5..3ef7c1f 100644
+--- a/tools/sqllogictest/main.cpp
++++ b/tools/sqllogictest/main.cpp
+@@ -16,6 +16,7 @@
+ #include <limits>
+ #include <map>
+ #include <memory>
++#include <optional>
+ #include <span>
+ #include <sstream>
+ #include <string>
+@@ -66,32 +67,59 @@ constexpr std::size_t kMaxDiagnosticBytes = 512;
+     return text;
+ }
+ 
+-/// Normalizes ASCII control words for case-insensitive script commands.
+-[[nodiscard]] std::string lower(std::string_view text) {
+-    std::string result(text);
+-    for (auto& value : result) {
+-        if (value >= 'A' && value <= 'Z') {
+-            value = static_cast<char>(value - 'A' + 'a');
+-        }
+-    }
+-    return result;
++/// Compares an input word against a lowercase ASCII control spelling.
++[[nodiscard]] bool matches_word(std::string_view input, std::string_view keyword) noexcept {
++    return std::ranges::equal(input, keyword, [](char entered, char expected) {
++        return (entered >= 'A' && entered <= 'Z' ? static_cast<char>(entered - 'A' + 'a') : entered) ==
++               expected;
++    });
+ }
+ 
+-/// Maps the legacy engine selector to the generic reference selector.
+-[[nodiscard]] std::string normalize_engine(std::string_view text) {
+-    auto engine = lower(text);
+-    if (engine == "sqlite") {
+-        return "reference";
++enum class Engine : unsigned { glifistore = 1U, reference = 2U };
++
++[[nodiscard]] constexpr unsigned engine_bit(Engine engine) noexcept {
++    return static_cast<unsigned>(engine);
++}
++
++constexpr std::array kEngines{Engine::glifistore, Engine::reference};
++constexpr unsigned kBothEngines = engine_bit(Engine::glifistore) | engine_bit(Engine::reference);
++constexpr unsigned kAvailableEngines =
++    GLIFISTORE_SQLITE_REFERENCE ? kBothEngines : engine_bit(Engine::glifistore);
++
++[[nodiscard]] constexpr std::string_view engine_name(Engine engine) noexcept {
++    return engine == Engine::glifistore ? "glifistore" : "reference";
++}
++
++/// Admits the upstream name at the input boundary for corpus and command compatibility.
++[[nodiscard]] unsigned engine_condition(std::string_view text) noexcept {
++    if (matches_word(text, "glifistore")) {
++        return engine_bit(Engine::glifistore);
++    }
++    if (matches_word(text, "reference") || matches_word(text, "sqlite")) {
++        return engine_bit(Engine::reference);
+     }
+-    return engine;
++    return 0;
+ }
+ 
+-/// Splits a trimmed control line into nonempty whitespace-delimited tokens.
+-[[nodiscard]] std::vector<std::string> words(std::string_view text) {
+-    std::vector<std::string> result;
++struct ControlWords {
++    std::array<std::string_view, 5> tokens{};
++    std::size_t count = 0;
++
++    [[nodiscard]] std::string_view operator[](std::size_t index) const noexcept {
++        return tokens[index];
++    }
++};
++
++/// Borrows the first five words and records whether the line has more.
++[[nodiscard]] ControlWords words(std::string_view text) noexcept {
++    ControlWords result;
+     while (!(text = trim(text)).empty()) {
++        if (result.count == result.tokens.size()) {
++            ++result.count;
++            break;
++        }
+         const auto end = text.find_first_of(" \t\r");
+-        result.emplace_back(text.substr(0, end));
++        result.tokens[result.count++] = text.substr(0, end);
+         if (end == std::string_view::npos) {
+             break;
+         }
+@@ -102,11 +130,6 @@ constexpr std::size_t kMaxDiagnosticBytes = 512;
+ 
+ enum class Sort { none, rows, values };
+ 
+-struct Condition {
+-    bool only = false;
+-    std::string engine;
+-};
+-
+ struct Record {
+     std::size_t line = 0;
+     bool query = false;
+@@ -114,15 +137,57 @@ struct Record {
+     std::string sql;
+     std::string types;
+     Sort sort = Sort::none;
+-    std::string label;
+     std::vector<std::string> expected;
+-    std::vector<Condition> conditions;
++    unsigned eligible_engines = kBothEngines;
+ };
+ 
+ using Script = std::vector<Record>;
++using Labels = std::map<std::string_view, std::size_t>;
+ 
+-/// Parses bounded script records, their engine conditions and expected results.
+-[[nodiscard]] Result<Script> parse(std::string_view input) {
++struct Line {
++    std::string_view text;
++    std::size_t number;
++};
++
++/// Advances through source views tied to one immutable script.
++class ScriptLines {
++  public:
++    explicit ScriptLines(std::string_view input) noexcept : remaining_(input) {}
++
++    [[nodiscard]] std::optional<Line> next() noexcept {
++        if (remaining_.empty()) {
++            return std::nullopt;
++        }
++        const auto end = remaining_.find('\n');
++        auto text = remaining_.substr(0, end);
++        remaining_.remove_prefix(end == std::string_view::npos ? remaining_.size() : end + 1);
++        if (text.ends_with('\r')) {
++            text.remove_suffix(1);
++        }
++        return Line{text, ++number_};
++    }
++
++    /// Skips comments and consumes the blank line that terminates the current record.
++    [[nodiscard]] std::optional<Line> next_in_record() noexcept {
++        while (const auto line = next()) {
++            const auto body = trim(line->text);
++            if (body.empty()) {
++                break;
++            }
++            if (body.front() != '#') {
++                return line;
++            }
++        }
++        return std::nullopt;
++    }
++
++  private:
++    std::string_view remaining_;
++    std::size_t number_ = 0;
++};
++
++/// Checks script-wide bounds before any directive can report a grammar error.
++[[nodiscard]] Result<std::size_t> admit_script(std::string_view input) {
+     if (input.size() > kMaxScriptBytes) {
+         return std::unexpected(failure("script exceeds 16 MiB"));
+     }
+@@ -130,154 +195,160 @@ using Script = std::vector<Record>;
+         return std::unexpected(failure("NUL byte in script"));
+     }
+ 
+-    struct Line {
+-        std::string_view text;
+-        std::size_t number;
+-    };
+-
+-    std::vector<std::vector<Line>> blocks;
+-    std::vector<Line> block;
+-    std::size_t line_number = 0;
+-    for (std::size_t cursor = 0; cursor < input.size();) {
+-        const auto end = input.find('\n', cursor);
+-        const auto extent = end == std::string_view::npos ? input.size() : end;
+-        auto line = input.substr(cursor, extent - cursor);
+-        if (!line.empty() && line.back() == '\r') {
+-            line.remove_suffix(1);
+-        }
+-        ++line_number;
+-        if (line_number > kMaxScriptLines) {
+-            return std::unexpected(failure("script line limit exceeded", line_number));
+-        }
+-        if (line.size() > kMaxSqlBytes) {
+-            return std::unexpected(failure("line exceeds 1 MiB", line_number));
+-        }
+-        if (trim(line).empty()) {
+-            if (!block.empty()) {
+-                blocks.push_back(std::move(block));
+-                block.clear();
+-                if (blocks.size() > kMaxRecords) {
+-                    return std::unexpected(failure("record limit exceeded", line_number));
+-                }
++    ScriptLines lines(input);
++    std::size_t records = 0;
++    bool in_record = false;
++    while (const auto line = lines.next()) {
++        if (line->number > kMaxScriptLines) {
++            return std::unexpected(failure("script line limit exceeded", line->number));
++        }
++        if (line->text.size() > kMaxSqlBytes) {
++            return std::unexpected(failure("line exceeds 1 MiB", line->number));
++        }
++        const auto body = trim(line->text);
++        if (body.empty()) {
++            if (std::exchange(in_record, false) && ++records > kMaxRecords) {
++                return std::unexpected(failure("record limit exceeded", line->number));
+             }
+-        } else if (trim(line).front() != '#') {
+-            block.push_back({line, line_number});
++        } else if (body.front() != '#') {
++            in_record = true;
+         }
+-        cursor = end == std::string_view::npos ? input.size() : end + 1;
+-    }
+-    if (!block.empty()) {
+-        blocks.push_back(std::move(block));
+     }
+-    if (blocks.empty() || blocks.size() > kMaxRecords) {
++    records += in_record ? 1U : 0U;
++    if (records == 0 || records > kMaxRecords) {
+         return std::unexpected(failure("script must contain 1 through 100000 records"));
+     }
+-    Script script;
+-    std::map<std::string, std::vector<std::string>> labels;
+-    for (const auto& lines : blocks) {
+-        Record record;
+-        record.line = lines.front().number;
+-        std::size_t header = 0;
+-        while (header < lines.size()) {
+-            const auto tokens = words(lines[header].text);
+-            if (tokens[0] != "skipif" && tokens[0] != "onlyif") {
+-                break;
+-            }
+-            if (tokens.size() != 2 || tokens[1].size() > 64) {
+-                return std::unexpected(failure("invalid engine condition", lines[header].number));
+-            }
+-            if (record.conditions.size() == 64) {
+-                return std::unexpected(failure("record condition limit exceeded", lines[header].number));
+-            }
+-            record.conditions.push_back({tokens[0] == "onlyif", normalize_engine(tokens[1])});
+-            ++header;
+-        }
+-        if (header == lines.size()) {
++    return records;
++}
++
++/// Builds one owned record from its admitted lines and verifies its query label.
++[[nodiscard]] Result<void> parse_record(ScriptLines& lines, Line first, Script& script, Labels& labels) {
++    Record record;
++    record.line = first.number;
++    auto tokens = words(first.text);
++    auto line_number = first.number;
++    std::size_t condition_count = 0;
++    while (tokens[0] == "skipif" || tokens[0] == "onlyif") {
++        if (tokens.count != 2 || tokens[1].size() > 64) {
++            return std::unexpected(failure("invalid engine condition", line_number));
++        }
++        if (condition_count == 64) {
++            return std::unexpected(failure("record condition limit exceeded", line_number));
++        }
++        ++condition_count;
++        const auto engine = engine_condition(tokens[1]);
++        record.eligible_engines &= tokens[0] == "onlyif" ? engine : ~engine;
++
++        const auto next = lines.next_in_record();
++        if (!next) {
+             return std::unexpected(failure("engine condition has no record", record.line));
+         }
+-        const auto tokens = words(lines[header].text);
+-        if (tokens[0] == "statement") {
+-            if (tokens.size() != 2 || (tokens[1] != "ok" && tokens[1] != "error")) {
+-                return std::unexpected(failure("expected statement ok or statement error", record.line));
++        tokens = words(next->text);
++        line_number = next->number;
++    }
++    std::string_view label;
++    if (tokens[0] == "statement") {
++        if (tokens.count != 2 || (tokens[1] != "ok" && tokens[1] != "error")) {
++            return std::unexpected(failure("expected statement ok or statement error", record.line));
++        }
++        record.success = tokens[1] == "ok";
++    } else if (tokens[0] == "query") {
++        record.query = true;
++        if (tokens.count < 2 || tokens.count > 4 || tokens[1].empty() || tokens[1].size() > kMaxColumns ||
++            tokens[1].find_first_not_of("IRT") != std::string_view::npos) {
++            return std::unexpected(failure("query requires 1 through 256 I/R/T columns", record.line));
++        }
++        record.types = tokens[1];
++        if (tokens.count >= 3) {
++            if (tokens[2] == "rowsort") {
++                record.sort = Sort::rows;
++            } else if (tokens[2] == "valuesort") {
++                record.sort = Sort::values;
++            } else if (tokens[2] != "nosort") {
++                return std::unexpected(failure("unsupported query sort mode", record.line));
+             }
+-            record.success = tokens[1] == "ok";
+-        } else if (tokens[0] == "query") {
+-            record.query = true;
+-            if (tokens.size() < 2 || tokens.size() > 4 || tokens[1].empty() ||
+-                tokens[1].size() > kMaxColumns || tokens[1].find_first_not_of("IRT") != std::string::npos) {
+-                return std::unexpected(failure("query requires 1 through 256 I/R/T columns", record.line));
+-            }
+-            record.types = tokens[1];
+-            if (tokens.size() >= 3) {
+-                if (tokens[2] == "rowsort") {
+-                    record.sort = Sort::rows;
+-                } else if (tokens[2] == "valuesort") {
+-                    record.sort = Sort::values;
+-                } else if (tokens[2] != "nosort") {
+-                    return std::unexpected(failure("unsupported query sort mode", record.line));
+-                }
+-            }
+-            if (tokens.size() == 4) {
+-                if (tokens[3].size() > 128) {
+-                    return std::unexpected(failure("query label exceeds 128 bytes", record.line));
+-                }
+-                record.label = tokens[3];
+-            }
+-        } else {
+-            return std::unexpected(failure("unsupported SLT directive: " + tokens[0], record.line));
+         }
+-        bool results = false;
+-        for (std::size_t index = header + 1; index < lines.size(); ++index) {
+-            const auto text = lines[index].text;
+-            if (record.query && !results && trim(text) == "----") {
+-                results = true;
+-                continue;
++        if (tokens.count == 4) {
++            if (tokens[3].size() > 128) {
++                return std::unexpected(failure("query label exceeds 128 bytes", record.line));
+             }
+-            if (results) {
+-                if (record.expected.size() == kMaxCells) {
+-                    return std::unexpected(failure("expected result cell limit exceeded", record.line));
+-                }
+-                record.expected.emplace_back(text);
+-            } else {
+-                if (text.size() > kMaxSqlBytes - record.sql.size() ||
+-                    (record.sql.size() == kMaxSqlBytes && !record.sql.empty())) {
+-                    return std::unexpected(failure("SQL exceeds 1 MiB", record.line));
+-                }
+-                if (!record.sql.empty()) {
+-                    record.sql += '\n';
+-                }
+-                if (text.size() > kMaxSqlBytes - record.sql.size()) {
+-                    return std::unexpected(failure("SQL exceeds 1 MiB", record.line));
+-                }
+-                record.sql += text;
++            label = tokens[3];
++        }
++    } else {
++        constexpr std::string_view prefix = "unsupported SLT directive: ";
++        const auto directive = tokens[0].substr(0, kMaxDiagnosticBytes - prefix.size());
++        return std::unexpected(failure(std::string(prefix) + std::string(directive), record.line));
++    }
++    bool results = false;
++    while (const auto line = lines.next_in_record()) {
++        const auto text = line->text;
++        if (record.query && !results && trim(text) == "----") {
++            results = true;
++            continue;
++        }
++        if (results) {
++            if (record.expected.size() == kMaxCells) {
++                return std::unexpected(failure("expected result cell limit exceeded", record.line));
+             }
++            record.expected.emplace_back(text);
++            continue;
+         }
+-        if (trim(record.sql).empty()) {
+-            return std::unexpected(failure("record has no SQL", record.line));
++        const auto separator_bytes = record.sql.empty() ? std::size_t{0} : std::size_t{1};
++        const auto remaining = kMaxSqlBytes - record.sql.size();
++        if (separator_bytes > remaining || text.size() > remaining - separator_bytes) {
++            return std::unexpected(failure("SQL exceeds 1 MiB", record.line));
+         }
+-        if (record.query) {
+-            if (!results) {
+-                return std::unexpected(
+-                    failure("query requires an explicit ---- results separator", record.line));
+-            }
+-            if (record.expected.size() % record.types.size() != 0) {
+-                return std::unexpected(failure("expected cells do not form complete rows", record.line));
+-            }
+-            if (record.expected.size() == 1) {
+-                const auto hash = words(record.expected.front());
+-                if (hash.size() == 5 && hash[1] == "values" && hash[2] == "hashing" && hash[3] == "to") {
+-                    return std::unexpected(
+-                        failure("hashed results are outside this SLT subset", record.line));
+-                }
++        if (separator_bytes != 0) {
++            record.sql += '\n';
++        }
++        record.sql += text;
++    }
++    if (trim(record.sql).empty()) {
++        return std::unexpected(failure("record has no SQL", record.line));
++    }
++    if (record.query) {
++        if (!results) {
++            return std::unexpected(failure("query requires an explicit ---- results separator", record.line));
++        }
++        if (record.expected.size() % record.types.size() != 0) {
++            return std::unexpected(failure("expected cells do not form complete rows", record.line));
++        }
++        if (record.expected.size() == 1) {
++            const auto hash = words(record.expected.front());
++            if (hash.count == 5 && hash[1] == "values" && hash[2] == "hashing" && hash[3] == "to") {
++                return std::unexpected(failure("hashed results are outside this SLT subset", record.line));
+             }
+-            if (!record.label.empty()) {
+-                const auto [found, inserted] = labels.emplace(record.label, record.expected);
+-                if (!inserted && found->second != record.expected) {
+-                    return std::unexpected(
+-                        failure("query label has inconsistent expected values", record.line));
+-                }
++        }
++        if (!label.empty()) {
++            const auto [found, inserted] = labels.emplace(label, script.size());
++            if (!inserted && script[found->second].expected != record.expected) {
++                return std::unexpected(failure("query label has inconsistent expected values", record.line));
+             }
+         }
+-        script.push_back(std::move(record));
++    }
++    script.push_back(std::move(record));
++    return {};
++}
++
++/// Admits the whole script, then builds its owned records without retaining a line table.
++[[nodiscard]] Result<Script> parse(std::string_view input) {
++    auto count = admit_script(input);
++    if (!count) {
++        return std::unexpected(std::move(count.error()));
++    }
++    Script script;
++    script.reserve(*count);
++    Labels labels;
++    ScriptLines lines(input);
++    while (const auto line = lines.next()) {
++        const auto body = trim(line->text);
++        if (body.empty() || body.front() == '#') {
++            continue;
++        }
++        auto parsed = parse_record(lines, *line, script, labels);
++        if (!parsed) {
++            return std::unexpected(std::move(parsed.error()));
++        }
+     }
+     return script;
+ }
+@@ -714,8 +785,8 @@ class ReferenceAdapter final : public Adapter {
+ #endif
+ 
+ /// Opens the selected in-memory engine with the runner's resource limits.
+-[[nodiscard]] Result<std::unique_ptr<Adapter>> connect(std::string_view engine) {
+-    if (engine == "glifistore") {
++[[nodiscard]] Result<std::unique_ptr<Adapter>> connect(Engine engine) {
++    if (engine == Engine::glifistore) {
+         auto database = glifistore::Database::open(":memory:");
+         if (!database) {
+             return std::unexpected(std::move(database.error()));
+@@ -723,7 +794,7 @@ class ReferenceAdapter final : public Adapter {
+         return std::unique_ptr<Adapter>(std::make_unique<GlifiStoreAdapter>(std::move(*database)));
+     }
+ #if GLIFISTORE_SQLITE_REFERENCE
+-    if (engine == "reference") {
++    if (engine == Engine::reference) {
+         const auto initialized = initialize_reference();
+         if (!initialized) {
+             return std::unexpected(initialized.error());
+@@ -753,7 +824,7 @@ class ReferenceAdapter final : public Adapter {
+             std::make_unique<ReferenceAdapter>(std::move(*budget), std::move(database)));
+     }
+ #endif
+-    return std::unexpected(failure("engine unavailable: " + std::string(engine)));
++    return std::unexpected(failure("engine unavailable: " + std::string(engine_name(engine))));
+ }
+ 
+ struct Counts {
+@@ -763,19 +834,14 @@ struct Counts {
+ };
+ 
+ /// Applies record conditions and compares checked statements and canonical query results.
+-[[nodiscard]] Result<Counts> execute(const Script& script, std::string_view engine) {
++[[nodiscard]] Result<Counts> execute(const Script& script, Engine engine) {
+     auto adapter = connect(engine);
+     if (!adapter) {
+         return std::unexpected(std::move(adapter.error()));
+     }
+     Counts counts;
+     for (const auto& record : script) {
+-        bool skipped = false;
+-        for (const auto& condition : record.conditions) {
+-            const bool matches = condition.engine == engine;
+-            skipped = skipped || (condition.only ? !matches : matches);
+-        }
+-        if (skipped) {
++        if ((record.eligible_engines & engine_bit(engine)) == 0) {
+             ++counts.skipped;
+             continue;
+         }
+@@ -869,15 +935,14 @@ struct Counts {
+     if (!parsed) {
+         return std::unexpected(parsed.error());
+     }
+-    for (const auto engine : {"glifistore"
+-#if GLIFISTORE_SQLITE_REFERENCE
+-                              ,
+-                              "reference"
+-#endif
+-         }) {
++    for (const auto engine : kEngines) {
++        if ((kAvailableEngines & engine_bit(engine)) == 0) {
++            continue;
++        }
+         auto run = execute(*parsed, engine);
+         if (!run || run->statements != 3 || run->queries != 2 || run->skipped != 0) {
+-            return std::unexpected(failure("self-test common corpus failed on " + std::string(engine) +
++            return std::unexpected(failure("self-test common corpus failed on " +
++                                           std::string(engine_name(engine)) +
+                                            (run ? "" : ": " + run.error().message)));
+         }
+         auto wrong = *parsed;
+@@ -916,28 +981,47 @@ struct Counts {
+     if (!skipped) {
+         return std::unexpected(skipped.error());
+     }
+-    auto checked = require(!execute(*skipped, "glifistore"), "all-skipped scripts must fail");
++    auto checked = require(!execute(*skipped, Engine::glifistore), "all-skipped scripts must fail");
+     if (!checked) {
+         return checked;
+     }
+-    checked =
+-        require(normalize_engine("SQLITE") == "reference" && normalize_engine("ReFeReNcE") == "reference",
+-                "legacy and generic reference selectors must normalize identically");
++    checked = require(engine_condition("SQLITE") == engine_bit(Engine::reference) &&
++                          engine_condition("ReFeReNcE") == engine_bit(Engine::reference),
++                      "upstream and generic reference selectors must normalize identically");
+     if (!checked) {
+         return checked;
+     }
+     auto conditional = parse("# comments are preprocessing, including CRLF\r\n"
+                              "statement ok\r\nCREATE TABLE chosen (id INTEGER)\r\n\r\n"
+                              "onlyif GLIFISTORE\r\nstatement ok\r\nINSERT INTO chosen VALUES (1)\r\n\r\n"
++                             "onlyif both\r\nstatement error\r\nnot valid SQL\r\n\r\n"
+                              "skipif glifistore\r\nstatement error\r\nnot valid SQL\r\n\r\n"
+-                             "query I nosort\r\nSELECT COUNT(*) FROM chosen\r\n----\r\n1\r\n");
++                             "skipif unknown\r\nstatement ok\r\nINSERT INTO chosen VALUES (2)\r\n\r\n"
++                             "query I nosort\r\nSELECT COUNT(*) FROM chosen\r\n----\r\n2\r\n");
+     if (!conditional) {
+         return std::unexpected(conditional.error());
+     }
+-    auto conditional_run = execute(*conditional, "glifistore");
+-    checked = require(conditional_run && conditional_run->statements == 2 && conditional_run->queries == 1 &&
+-                          conditional_run->skipped == 1,
+-                      "engine conditions and CRLF comments are explicit");
++    auto conditional_run = execute(*conditional, Engine::glifistore);
++    checked = require(conditional_run && conditional_run->statements == 3 && conditional_run->queries == 1 &&
++                          conditional_run->skipped == 2,
++                      "recognized and unknown engine conditions preserve their CRLF record behavior");
++    if (!checked) {
++        return checked;
++    }
++
++    const auto repeated_label = "query I nosort same\nSELECT 1\n----\n1\n\n"
++                                "query I nosort other\nSELECT 2\n----\n2\n\n"
++                                "query I nosort same\nSELECT 1\n----\n1";
++    checked = require(parse(repeated_label).has_value(), "nonadjacent equal query labels are admitted");
++    if (!checked) {
++        return checked;
++    }
++    std::string excessive_line = "not-a-directive\n";
++    excessive_line.append(kMaxSqlBytes + 1, 'x');
++    const auto admission = parse(excessive_line);
++    checked = require(!admission && admission.error().offset == 2 &&
++                          admission.error().message == "line exceeds 1 MiB",
++                      "whole-script bounds precede early directive errors");
+     if (!checked) {
+         return checked;
+     }
+@@ -947,7 +1031,7 @@ struct Counts {
+     }
+     // Missing-table SQL is an expected SQL failure; a successful SELECT placed
+     // in a statement record below is an infrastructure/script failure instead.
+-    checked = require(static_cast<bool>(execute(*wrong_statement, "glifistore")),
++    checked = require(static_cast<bool>(execute(*wrong_statement, Engine::glifistore)),
+                       "actual SQL errors remain valid error expectations");
+     if (!checked) {
+         return checked;
+@@ -957,7 +1041,7 @@ struct Counts {
+     if (!wrong_record) {
+         return std::unexpected(wrong_record.error());
+     }
+-    checked = require(!execute(*wrong_record, "glifistore"),
++    checked = require(!execute(*wrong_record, Engine::glifistore),
+                       "wrong record kind is not accepted as an expected SQL error");
+     if (!checked) {
+         return checked;
+@@ -1010,7 +1094,7 @@ struct Counts {
+     }
+     const auto prior_hard = sqlite3_hard_heap_limit64(-1);
+     const auto prior_soft = sqlite3_soft_heap_limit64(-1);
+-    auto reference = connect("reference");
++    auto reference = connect(Engine::reference);
+     if (!reference) {
+         return std::unexpected(reference.error());
+     }
+@@ -1054,7 +1138,7 @@ struct Counts {
+     if (!denied_expectation) {
+         return std::unexpected(denied_expectation.error());
+     }
+-    checked = require(!execute(*denied_expectation, "reference"),
++    checked = require(!execute(*denied_expectation, Engine::reference),
+                       "SQL reference profile denial cannot satisfy statement error");
+     if (!checked) {
+         return checked;
+@@ -1076,23 +1160,21 @@ int main(int argc, char** argv) {
+             std::cout << "SQL logic parser, normalization, adapter and negative checks passed\n";
+             return 0;
+         }
+-        std::string engine = "glifistore";
++        unsigned engines = engine_bit(Engine::glifistore);
+         int first_file = 1;
+         if (argc >= 3 && std::string_view(argv[1]) == "--engine") {
+-            engine = normalize_engine(argv[2]);
++            engines = matches_word(argv[2], "both") ? kBothEngines : engine_condition(argv[2]);
+             first_file = 3;
+         }
+-        if (argc <= first_file || (engine != "glifistore" && engine != "reference" && engine != "both")) {
++        if (argc <= first_file || engines == 0) {
+             std::cerr << "usage: glifistore_sqllogictest [--engine glifistore|reference|both] script...\n"
+                          "       glifistore_sqllogictest --self-test\n";
+             return 2;
+         }
+-#if !GLIFISTORE_SQLITE_REFERENCE
+-        if (engine != "glifistore") {
++        if ((engines & kAvailableEngines) != engines) {
+             std::cerr << "SQL reference adapter was not enabled at configuration\n";
+             return 2;
+         }
+-#endif
+         bool failed = false;
+         for (int index = first_file; index < argc; ++index) {
+             auto contents = read_script(argv[index]);
+@@ -1103,17 +1185,17 @@ int main(int argc, char** argv) {
+                 failed = true;
+                 continue;
+             }
+-            const std::vector<std::string> engines = engine == "both"
+-                                                         ? std::vector<std::string>{"glifistore", "reference"}
+-                                                         : std::vector<std::string>{engine};
+-            for (const auto& selected : engines) {
++            for (const auto selected : kEngines) {
++                if ((engines & engine_bit(selected)) == 0) {
++                    continue;
++                }
+                 const auto result = execute(*script, selected);
+                 if (!result) {
+-                    std::cerr << argv[index] << ':' << result.error().offset << " [" << selected
++                    std::cerr << argv[index] << ':' << result.error().offset << " [" << engine_name(selected)
+                               << "]: " << result.error().message << '\n';
+                     failed = true;
+                 } else {
+-                    std::cout << argv[index] << " [" << selected
++                    std::cout << argv[index] << " [" << engine_name(selected)
+                               << "]: passed; statements=" << result->statements
+                               << ", queries=" << result->queries << ", skipped=" << result->skipped << '\n';
+                 }

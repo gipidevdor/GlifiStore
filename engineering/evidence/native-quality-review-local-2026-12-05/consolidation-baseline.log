@@ -1,0 +1,21 @@
+Test project /tmp/glifistore-quality.ZkDYqJzK/source/build
+    Start 75: native_format
+1/2 Test #75: native_format ....................   Passed    2.42 sec
+    Start 52: concurrent_writer
+2/2 Test #52: concurrent_writer ................***Failed    0.98 sec
+real consolidation preserves a skipped ROW writer
+
+
+50% tests passed, 1 tests failed out of 2
+
+Label Time Summary:
+concurrency    =   0.98 sec*proc (1 test)
+integration    =   0.98 sec*proc (1 test)
+quick          =   3.39 sec*proc (2 tests)
+tooling        =   2.42 sec*proc (1 test)
+
+Total Test time (real) =   3.40 sec
+
+The following tests FAILED:
+	 52 - concurrent_writer (Failed)                        concurrency integration quick
+Errors while running CTest

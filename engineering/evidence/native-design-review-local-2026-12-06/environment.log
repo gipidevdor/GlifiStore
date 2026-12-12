@@ -1,0 +1,16 @@
+parent=ac628891894f69e5e4108436b67d50991424b866
+tree=7ce8ec6f062417505a956f46a58fba4cdc95f782
+source=761da5cb12822e1a72de35b47f6501d1bd9ea6a6
+Darwin arm64
+ProductName:		macOS
+ProductVersion:		27.2.1
+BuildVersion:		26B131
+Xcode 27.2
+Build version 27B52
+Apple clang version 21.0.0 (clang-2100.4.1.1)
+cmake version 4.5.1
+1.13.2
+clang-format version 21.1.8
+Homebrew LLVM version 23.1.6
+1.18.0
+dot - graphviz version 16.1.2 (20261121.0218)

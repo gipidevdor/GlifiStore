@@ -1,0 +1,28 @@
+ProductName:		macOS
+ProductVersion:		27.2.1
+BuildVersion:		26B131
+arm64
+hw.model: Mac16,3
+machdep.cpu.brand_string: Apple M4
+hw.ncpu: 10
+hw.memsize: 17179869184
+Apple clang version 21.0.0 (clang-2100.4.1.1)
+Target: arm64-apple-darwin27.2.0
+Thread model: posix
+InstalledDir: /Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin
+27.2
+cmake version 4.5.0
+1.13.2
+   File System Personality:   APFS
+   Protocol:                  Apple Fabric
+   Device Location:           Internal
+   Solid State:               Yes
+Filesystem      Size    Used   Avail Capacity iused ifree %iused  Mounted on
+/dev/disk3s5   460Gi   277Gi   157Gi    64%    2.9M  1.6G    0%   /System/Volumes/Data
+/private/tmp/glifistore-reference.uCiasX/release/glifistore_sqlite_comparison:
+	/opt/homebrew/opt/sqlite/lib/libsqlite3.dylib (compatibility version 9.0.0, current version 9.6.0)
+	/usr/lib/libc++.1.dylib (compatibility version 1.0.0, current version 2200.32.0)
+	/usr/lib/libSystem.B.dylib (compatibility version 1.0.0, current version 1359.40.3)
+Timing started 2026-11-30T19:38:58Z
+Observed system process CPU sum 155.2% and 2 processes at >=10% before timing
+Timing completed 2026-11-30T19:39:05Z

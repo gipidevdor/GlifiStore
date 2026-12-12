@@ -1,0 +1,51 @@
+# Architecture decision records
+
+Each record identifies the decision, its status and its verification scope.
+The [implementation overview](../architecture.md) describes the live engine.
+The [final integration gates](../roadmap.md#final-integration-gates) track the
+work required to adopt the paged HTAP design in live SQL.
+
+## Project baseline and native targets
+
+- [0001 Embedded relational HTAP](0001-relational-htap-reset.md)
+- [0002 SQL:2023 authority and determinism](0002-sql-standard-determinism.md)
+- [0003 C++23 concurrency and publication](0003-cpp23-concurrency.md)
+- [0004 Operational models](0004-operational-models.md)
+- [0010 Capacity and performance targets](0010-capacity-performance-target.md)
+- [0011 Wide schemas](0011-wide-column-capacity.md)
+- [0029 Apple-only product and macOS admission](0029-apple-only-product.md)
+
+## SQL, catalog and transactions
+
+- [0013 Table dependencies for concurrent writers](0013-concurrent-table-writers.md)
+- [0018 Shared delta row blocks](0018-shared-delta-row-blocks.md)
+- [0033 In-memory primary-key updates](0033-memory-primary-key-update.md)
+- [0034 Temporal and exact numeric encodings](0034-sql-temporal-decimal-types.md)
+- [0035 Time and interval encodings](0035-sql-time-and-interval-encodings.md)
+- [0036 Temporal and interval column modifiers](0036-temporal-column-modifiers.md)
+- [0037 Consolidation dependencies](0037-consolidation-table-dependencies.md)
+- [0039 Primary-key deletion](0039-primary-key-delete.md)
+- [0041 Relational read dependencies](0041-relational-read-dependencies.md)
+- [0047 Composite primary keys](0047-composite-primary-keys.md)
+
+## Native storage and I/O
+
+- [0009 macOS full file synchronization](0009-macos-full-sync.md)
+- [0015 Native file state and I/O admission](0015-native-io-admission.md)
+- [0027 Exclusive WAL ownership](0027-exclusive-wal-handles.md)
+
+## V3 storage and cutover
+
+- [0024 Paged HTAP architecture](0024-final-paged-htap.md)
+- [0030 Checked typed page roles](0030-v3-typed-pages.md)
+- [0032 Durable reserve credits](0032-v3-durable-reserve-credits.md)
+
+- [0048 V3-only SQL publication](0048-v3-sql-cutover.md)
+- [0049 Live V3 commit transfer](0049-v3-bulk-commit-transfer.md)
+- [0050 Consolidated BIGINT point updates](0050-consolidated-bigint-point-update.md)
+- [0051 V3 SQL point append](0051-v3-sql-point-append.md)
+
+The [decision archive](https://github.com/gipidevdor/GlifiStore/tree/8a004c20f530151a4fdf59fbe01f997856e1c95d/docs/adr)
+preserves the original records for retired components.
+
+Use the [decision record template](template.md) for a new ADR.

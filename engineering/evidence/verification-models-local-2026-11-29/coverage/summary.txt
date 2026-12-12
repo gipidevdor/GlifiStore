@@ -1,0 +1,17 @@
+Per-binary production coverage. Reports share sources; do not sum or average their metrics.
+glifistore_grammar_compiler: measured; reports/glifistore_grammar_compiler/summary.txt
+glifistore_sql_grammar_audit: measured; reports/glifistore_sql_grammar_audit/summary.txt
+glifistore: not_executed; no zero-coverage inference.
+glifistore_assurance: measured; reports/glifistore_assurance/summary.txt
+glifistore_cpp23_policy: measured; reports/glifistore_cpp23_policy/summary.txt
+glifistore_foundation_tests: measured; reports/glifistore_foundation_tests/summary.txt
+glifistore_scalar_tests: measured; reports/glifistore_scalar_tests/summary.txt
+glifistore_sql_tests: measured; reports/glifistore_sql_tests/summary.txt
+glifistore_storage_tests: measured; reports/glifistore_storage_tests/summary.txt
+glifistore_page_tests: measured; reports/glifistore_page_tests/summary.txt
+glifistore_engine_tests: measured; reports/glifistore_engine_tests/summary.txt
+glifistore_catalog_tests: measured; reports/glifistore_catalog_tests/summary.txt
+glifistore_concurrency_tests: measured; reports/glifistore_concurrency_tests/summary.txt
+glifistore_publication_tests: measured; reports/glifistore_publication_tests/summary.txt
+glifistore_parallel_tests: measured; reports/glifistore_parallel_tests/summary.txt
+glifistore_property_tests: measured; reports/glifistore_property_tests/summary.txt

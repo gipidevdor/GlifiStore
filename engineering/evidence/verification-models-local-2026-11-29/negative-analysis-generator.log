@@ -1,0 +1,4 @@
+CMake Error at cmake/QualityOptions.cmake:9 (message):
+  clang-tidy verification requires a Ninja or Makefile generator
+
+

@@ -1,0 +1,1181 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -127,7 +127,8 @@
+     src/catalog/paged_row_replacements.cpp src/catalog/legacy_import_source.cpp
+     src/catalog/paged_catalog_reader.cpp src/catalog/paged_catalog_identity.cpp
+     src/catalog/offline_catalog_import.cpp src/execution/executor.cpp src/execution/json_predicate.cpp src/platform/named_zone.cpp
+-    src/platform/ordered_sort_work.cpp src/platform/fulltext_word.cpp src/platform/packed_bigint_match.cpp)
++    src/platform/ordered_sort_work.cpp src/platform/fulltext_word.cpp src/platform/packed_bigint_match.cpp
++    src/platform/native_bigint_block.cpp)
+ add_library(glifistore_engine ${engine_catalog_sources})
+ add_library(GlifiStore::Engine ALIAS glifistore_engine)
+ target_link_libraries(glifistore_engine PUBLIC glifistore_storage glifistore_grammar
+diff --git a/docs/spec/models/borrowed-select-input.md b/docs/spec/models/borrowed-select-input.md
+--- a/docs/spec/models/borrowed-select-input.md
++++ b/docs/spec/models/borrowed-select-input.md
+@@ -295,6 +295,35 @@
+ The foundation test compares every ordered operand pair between the two map
+ instantiations at several key cardinalities, including signed extremes.
+ 
++### A single global group after a filter
++
++An aggregate without grouping columns has exactly one group, including an
++empty group. Its state can own the member ordinals directly. The ordinary
++predicate visits rows in logical order and retains the same evaluation and
++diagnostic sequence before HAVING, projection and output.
++
++| State and guard | Action and successor |
++| --- | --- |
++| `Bound`, local filter comparison against an already bound BIGINT or NULL and a native row delta without a base | Admit the typed scan only when all existing predicate work fits. Bind the comparison and column once. Otherwise use ordinary predicate evaluation. |
++| `Scan`, admitted native filter | Charge the complete predicate traversal and borrow one native block run at a time. Compare signed cells in logical order across gaps. A NULL comparison or a non-nullable `IS NULL` excludes all rows. `IS NOT NULL` includes the whole delta. |
++| `Scan`, selected row continues the initial logical prefix | Increase the group count. Keep the identity member range implicit. |
++| `Scan`, selected row follows an excluded ordinal | Materialize the admitted prefix once, then append this and subsequent matches in encounter order. |
++| `Group` | Use the first match as the representative, or the empty-group sentinel. Supply the same ordered membership to HAVING, aggregates, ranking and output. |
++| `Rejected` | Discard private membership. Ordinary evaluation owns insufficient-work and predicate failures. Any later aggregate reports its existing first ordered arithmetic or work failure. |
++
++After binding, admitted native comparisons cannot raise a row diagnostic.
++Charging the proven available WHERE budget before traversing those cells
++therefore leaves all later charges at the same balance. An ineligible plan
++does constant admission work and retains the original predicate evaluation.
++For `R` rows, `M` matches, `B` visited native block runs and `H` deletion
++gaps, the scan takes `O(R + B * (1 + log(1 + H)))` worst-case work. A sparse
++result owns `O(M)` ordinals, with amortized geometric growth. A result
++forming an initial prefix takes constant auxiliary space. The native scan
++and ordinary predicate both finish before any aggregate evaluates. No extra
++participant, input traversal or I/O is required. Check signed limits, empty,
++prefix and sparse membership, gap boundaries, boxed fallback, and the first
++arithmetic failure with a later compensating member.
++
+ ## Borrowed DELETE input [I]
+ 
+ DELETE enters `Bound` after its existing predicate and parameter binding. It
+diff --git a/docs/spec/models/catalog-ordered-bigint-keys.md b/docs/spec/models/catalog-ordered-bigint-keys.md
+--- a/docs/spec/models/catalog-ordered-bigint-keys.md
++++ b/docs/spec/models/catalog-ordered-bigint-keys.md
+@@ -143,6 +143,30 @@
+ | Inversion | Reconstruct membership using only the admitted base and logical delta key prefix. Packed storage and blocked decoding lend no reference to a reserved or deleted slot. |
+ | Finish | Authorize fixed-width and ordered-memory witnesses under their existing conditions. Discard borrowed membership before destroying or moving its owners. |
+ 
++### Native decoding of complete tagged tiles
++
++The private decoder admits the wire extent before lending a tile reader
++the paired byte and cell spans. On little-endian Apple ARM64, a tile has
++four nine-byte cells. Three overlapping 16-byte loads cover precisely tile
++bytes 0 through 35. A byte lookup selects the four tags. Proceed only when
++every tag is BIGINT. A lookup for each pair of cells selects the 16 payload
++bytes in wire order and stores them as two signed lanes. Source and
++destination owners are distinct, and the destination has four live slots.
++
++When a tile has a differing tag, advance neither span and use canonical
++scalar traversal at the start of that tile. A short tail or unsupported
++ISA also uses scalar traversal. The reader advances by nine bytes per
++accepted cell. The enclosing catalog continues to check only keys in the
++accepted prefix before handling any later malformed tag. The tile reader
++does not allocate, report diagnostics or publish rows.
++
++For `C` cells, decoding takes `O(C)` time and constant scratch, with only
++one failed tile attempt before fallback. Verify offsets that are unaligned
++to the native register and to the cell width, exact extent boundaries,
++signed extrema, malformed tags in every lane, and untouched output after
++the first differing tag. Compare block and full catalog decoding against
++the previous native Release codec before enabling native dispatch.
++
+ Packing changes neither the canonical field order nor the number of fields.
+ No typed key reference outlives codec admission. A scan of a full valid block
+ visits each input and output cell once and adds one key comparison per row in
+diff --git a/docs/spec/models/memory-primary-key-lookup.md b/docs/spec/models/memory-primary-key-lookup.md
+--- a/docs/spec/models/memory-primary-key-lookup.md
++++ b/docs/spec/models/memory-primary-key-lookup.md
+@@ -9,10 +9,11 @@
+ validated in-memory table's logical sequence of delta primary keys. It binds
+ the primary column and row count. It owns either the encounter order witness
+ or a shared immutable vector of one `u32` visible ordinal per row. The vector
+-orders exact homogeneous keys and contains each ordinal once. A table with an
+-immutable column base uses ordinary execution. The physical key bytes remain in
+-the table's own row blocks. Each probe retains the table owner for its entire
+-borrow, including comparison against TEXT values.
++orders exact homogeneous keys and contains each ordinal of the sequence at
++construction once. A table with an immutable column base uses ordinary
++execution. The physical key bytes remain in the table's own row blocks.
++Each probe retains the table owner for its entire borrow, including
++comparison against TEXT values.
+ 
+ A checked value domain contains nonnull BIGINT, finite REAL, TEXT, or BOOLEAN
+ according to the one bound primary column. The order and equality use the
+@@ -26,9 +27,9 @@
+ Packed and generic BIGINT rows expose the same signed key through a
+ representation-aware borrow. Permutation building and lookup compare the
+ stored integers directly when the whole delta is packed. Gap translation
+-is part of every packed ordinal access. Point DELETE remaps visible
+-ordinals as before. Point UPDATE writes the already validated signed value
+-through its detached block, preserving key position and owner lifetime.
++is part of every packed ordinal access. Point UPDATE writes the already
++validated signed value through its detached block, preserving key position
++and owner lifetime.
+ 
+ For a nonempty, strictly increasing BIGINT sequence, a distance of
+ `row_count - 1` between its endpoints proves that each step is exactly one.
+@@ -48,6 +49,9 @@
+ | Strictly increasing, nonempty BIGINT keys with exact endpoint distance | Mark the order witness `Dense`. A successful ascending append recomputes the endpoint guard and can leave either `Dense` or `Ordered`. |
+ | Proven ascending BIGINT append | After a successful private append with the exact catalog extent, record its new column and row count under the same ordered or dense guard. |
+ | Non-key update preserving row ordinals and key bytes | Reuse the lookup through copy-on-write. An observed table revision retains its existing conflict guard. |
++| Permuted, eligible point DELETE, no retained coordinates and at most 256 keys before the edit | Copy the bounded survivor permutation once, decrementing encounter ordinals above the removed row. The next lookup follows the direct ordinal search. |
++| Other permuted, eligible point DELETE with at least two survivors | Locate the live sorted rank and prepare the bounded successor deletion coordinates. Share the immutable original permutation with the predecessor. Install the coordinates only after the row removal succeeds. |
++| Permuted, eligible point DELETE leaving zero or one survivor | The survivor sequence is ordered. Prepare its witness directly and release the candidate's reference to the permutation. |
+ | Generic mutation changing keys, ordinals or placement | Rebuild for the changed table as part of successful private validation. Publication of other tables keeps their existing owners and immutable metadata. |
+ | Dense, eligible same-type probe | Reject keys below the first by signed comparison. Compute unsigned distance from the first and return it only when below the checked row count. |
+ | Other ordered or permuted, eligible same-type probe | Binary search the bound row order. Return the exact ordinal on equality and `Absent` otherwise. |
+@@ -60,6 +64,54 @@
+ key validation. Lookup metadata is never persisted. A catalog of unchanged
+ tables does not acquire new metadata as a side effect of another table's edit.
+ 
++### Bounded deletion coordinates
++
++For `H` removals since a permutation was built, keep `H` entries containing
++two independently sorted coordinates. The first is a boundary in live key
++order. If the removed original ranks are `p[i]` in ascending order, their
++stored boundaries are `p[i] - i`. The original rank for live rank `r` is
++`r + upper_bound(boundaries, r)`, where the upper bound denotes the number of
++boundaries at or below `r`. The second coordinate is the original encounter
++ordinal of a removed row. A retained original ordinal `o` maps to the live
++encounter ordinal `o - lower_bound(ordinals, o)`. The paired coordinates at
++the same index need not identify the same removed row. These transforms
++resolve live ranks without ever inspecting a removed key or its released
++TEXT cells.
++
++A deletion inserts its live key rank after equal boundaries, reducing every
++later boundary by one. It separately inserts its original encounter ordinal
++in increasing order. The new coordinates are immutable after staging. A
++failure leaves the previous coordinates and lookup intact. The enclosing
++row directory limits point deletions to one block of gaps, at most 64. Its
++fallback rebuilds the material row and key order when that limit is reached.
++Other mutations that change ordinals rebuild the lookup or install an
++independently checked ordered witness. No rank or ordinal metadata is
++persisted. An unfragmented permutation follows the direct ordinal search.
++
++After the first retained rank gap, a probe may borrow exact cells at original
++physical ordinals when the immutable permutation length equals the current
++physical row extent. At construction there were no pre-existing holes if
++these extents agree. The directory preserves its physical extent across
++eligible point removals and non-key updates. The rank translation supplies
++only surviving original ordinals. With this guard every comparison uses the
++admitted physical slot, and only an exact hit needs the original-to-live
++translation for the caller. A DELETE can use the same comparison route while
++its predecessor remains stable. If the permutation was built over already
++gapped rows, the original ordinals describe the live sequence at construction.
++That case translates through current encounter ordinals and the row directory.
++
++With `N` live keys and `H` retained gaps, binary search uses `O(log(1+N))`
++key comparisons and `O(log(1+N) log(2+H))` coordinate work. Key comparison
++may read the shorter TEXT key and each row lookup may independently resolve
++bounded row-directory gaps. Point preparation adds `O(H)` time and `O(H)`
++new bytes to stage the coordinate map. The direct branch copies at most 255
++surviving ordinals at an admitted small size. It avoids rank masking and
++coordinate searches on small lookups. The shared permutation retains four bytes per
++original row shared across pinned snapshots, and new coordinates retain
++eight bytes per removal plus owner metadata. Both paths use one participant
++and no I/O at this stage. Snapshot publication and the ordinary gap-limit
++fallback retain their existing resource bounds.
++
+ ## Refinement obligations
+ 
+ Exercise ordered and unsorted admitted keys across the bounded row range,
+@@ -71,4 +123,8 @@
+ file behavior with ordinary execution. Evaluate performance after correctness
+ by checking in-memory point execution at varied row counts and preserving the
+ compact memory bound of four ordinal bytes per unsorted row plus ownership
+-metadata.
++metadata. For bounded deletion, exercise adjacent sorted and encounter ranks,
++front and tail removals, repeated misses, a rebuild at the gap limit, pinned
++snapshots and boxed TEXT cells whose storage is released by deletion. Compare
++physical and logical borrowing against exact hits and misses for permutations
++built before and after the first row-directory gap.
+diff --git a/docs/spec/models/snapshot-crc-difference.md b/docs/spec/models/snapshot-crc-difference.md
+--- a/docs/spec/models/snapshot-crc-difference.md
++++ b/docs/spec/models/snapshot-crc-difference.md
+@@ -59,3 +59,40 @@
+ separately unaligned operands ending at allocation boundaries, overlap and
+ identical operands. The compile-time portable fallback also passes the
+ same suite when the CRC feature macro is disabled for that test build.
++
++## Bounded checksum reuse for a complete successor
++
++This refinement starts after complete-snapshot admission and page discovery
++under the exclusive file owner. At this point the live cache and healthy root
++describe the same logical payload. Discovery has either joined all page workers
++successfully or completed the serial comparison. Its ordered page list contains
++exactly the changed canonical images.
++
++| State and guard | Transition and outcome |
++| --- | --- |
++| `Discovered`, a parallel checksum completed successfully | Use its ordered fold as the prepared target checksum. |
++| `Discovered`, equal logical extents and no more than eight dirty pages whose full-page extent is at most one eighth of the payload | Borrow both admitted logical slices for each listed page. XOR their suffix-advanced differences into the cached root checksum. An empty list reuses that checksum directly. Enter `Prepared` with the resulting checksum. |
++| `Discovered`, any other extent or density without a completed checksum | Compute the ordinary CRC over the successor's logical bytes and enter `Prepared`. |
++| `Prepared` | Send the target descriptor and the existing ordered page list through the same WAL writer. The caller adopts the owned payload only after successful retirement. |
++
++With equal extents, equality of canonical images implies equality of their
++logical bytes. Thus every changed byte lies in one admitted page slice.
++Each slice ends at its own logical end, including a partial tail. The
++unchanged suffix length follows from the admitted successor extent minus
++that end. The equal-length XOR identity and linear suffix transform above
++then compose over disjoint page slices to produce the complete CRC. This
++uses the cache from the current healthy descriptor and reads the private
++successor only while its borrow is live. It introduces no allocations,
++executor submissions, file effects or new recoverable failures.
++
++Let `B` be the logical payload size, `P` the page size and `D` the number
++of changed pages. Without a trusted dirty hint, discovery must inspect both
++full payloads in the equal case. Reuse adds `O(D * (P + log B))` work to
++discovery and keeps the existing `O(D)` page list. Its guard caps additional
++logical slice reads at `B / 8` per operand. A declined attempt is a constant
++number of size comparisons and performs no delta work before the ordinary
++checksum. Retained space, ordered writes, WAL and recovery are those of the
++original commit. Verify independent whole-payload CRCs and exact reopened
++data for an unchanged commit, a sparse set with a partial tail, a dense set
++just above admission and an extent change. Measure the complete preparation
++and raw durable commit on matched bounded inputs.
+diff --git a/src/catalog/catalog_codec.cpp b/src/catalog/catalog_codec.cpp
+--- a/src/catalog/catalog_codec.cpp
++++ b/src/catalog/catalog_codec.cpp
+@@ -1,6 +1,7 @@
+ // SPDX-FileCopyrightText: 2026 GlifiStore contributors
+ // SPDX-License-Identifier: BSD-3-Clause
+ 
++#include "catalog/native_bigint_block.hpp"
+ #include "catalog/row_record_codec.hpp"
+ #include "core/bounded_borrowed_keys.hpp"
+ #include "core/memory_primary_key.hpp"
+@@ -402,16 +403,8 @@
+             return 0;
+         }
+         const auto encoded = input_.subspan(cursor_, cells.size() * kCatalogBigintCellBytes);
+-        std::size_t valid = 0;
+-        for (auto& cell : cells) {
+-            const auto offset = valid * kCatalogBigintCellBytes;
+-            if (encoded[offset] != static_cast<std::byte>(CellTag::bigint)) {
+-                break;
+-            }
+-            const auto payload = encoded.subspan(offset + kCatalogValueTagBytes).first<kCatalogBigintBytes>();
+-            cell = std::bit_cast<std::int64_t>(core::read_le<std::uint64_t>(payload));
+-            ++valid;
+-        }
++        const auto valid =
++            platform::decode_tagged_bigint_prefix(encoded, cells, static_cast<std::byte>(CellTag::bigint));
+         cursor_ += valid * kCatalogBigintCellBytes;
+         return valid;
+     }
+diff --git a/src/catalog/native_bigint_block.hpp b/src/catalog/native_bigint_block.hpp
+new file mode 100644
+--- /dev/null
++++ b/src/catalog/native_bigint_block.hpp
+@@ -0,0 +1,16 @@
++// SPDX-FileCopyrightText: 2026 GlifiStore contributors
++// SPDX-License-Identifier: BSD-3-Clause
++
++#pragma once
++
++#include <cstddef>
++#include <cstdint>
++#include <span>
++
++namespace glifistore::platform {
++
++/// Decode the valid tagged prefix into disjoint live cells. The input has exactly nine bytes per cell.
++[[nodiscard]] std::size_t decode_tagged_bigint_prefix(std::span<const std::byte> bytes,
++                                                      std::span<std::int64_t> cells, std::byte tag) noexcept;
++
++} // namespace glifistore::platform
+diff --git a/src/core/delta_rows.hpp b/src/core/delta_rows.hpp
+--- a/src/core/delta_rows.hpp
++++ b/src/core/delta_rows.hpp
+@@ -92,6 +92,11 @@
+         return directory_ ? directory_->size : 0;
+     }
+ 
++    /// Reports the stored row extent, including logically masked slots.
++    [[nodiscard]] std::size_t physical_row_count() const noexcept {
++        return directory_ ? directory_->physical_size() : 0;
++    }
++
+     /// Tests whether the owner contains any logical rows.
+     [[nodiscard]] bool empty() const noexcept {
+         return size() == 0;
+@@ -112,6 +117,20 @@
+     /// Borrow an admitted non-null BIGINT from either representation while the row owner stays stable.
+     [[nodiscard]] const std::int64_t& bigint_cell_at(std::size_t row, std::size_t column) const noexcept {
+         return stores_bigints() ? bigints_at(row)[column] : std::get<std::int64_t>((*this)[row][column]);
++    }
++
++    /// Borrow a BIGINT at a physical ordinal already proved to represent a live key.
++    [[nodiscard]] const std::int64_t& bigint_physical_key(std::size_t row,
++                                                          std::size_t column) const noexcept {
++        assert(row < physical_row_count() && column < directory_->layout.width);
++        return stores_bigints() ? directory_->row_at<std::int64_t>(row)[column]
++                                : std::get<std::int64_t>(directory_->row_at<Value>(row)[column]);
++    }
++
++    /// Borrow a boxed key whose physical ordinal the index already proved live.
++    [[nodiscard]] const Value& boxed_physical_key(std::size_t row, std::size_t column) const noexcept {
++        assert(!stores_bigints() && row < physical_row_count() && column < directory_->layout.width);
++        return directory_->row_at<Value>(row)[column];
+     }
+ 
+     /// Borrow the remaining logical rows in the integer block that contains index.
+diff --git a/src/core/memory_primary_key.cpp b/src/core/memory_primary_key.cpp
+--- a/src/core/memory_primary_key.cpp
++++ b/src/core/memory_primary_key.cpp
+@@ -19,6 +19,7 @@
+ 
+ static_assert(kMaxRows <= std::numeric_limits<std::uint32_t>::max());
+ static_assert(kMaxColumns <= std::numeric_limits<std::uint32_t>::max());
++constexpr std::uint32_t kMaxCompactPermutationRows = 256;
+ 
+ /// Checks that the supplied column is a supported non-null primary key in a delta-only table.
+ bool valid_primary(const Table& table, std::size_t column) noexcept {
+@@ -39,7 +40,7 @@
+         const auto last = table.delta.bigint_cell_at(last_ordinal - (removed == last_ordinal), column);
+         dense_bigint = bigint_key_distance(first, last) == rows - 1;
+     }
+-    return {static_cast<std::uint32_t>(column), static_cast<std::uint32_t>(rows), {}, dense_bigint};
++    return {static_cast<std::uint32_t>(column), static_cast<std::uint32_t>(rows), {}, {}, dense_bigint};
+ }
+ 
+ /// Checks the lookup against the table's current row owner before borrowing it.
+@@ -48,11 +49,102 @@
+         return nullptr;
+     }
+     const auto& lookup = *table.memory_primary_key;
++    const auto removed = lookup.deletions ? lookup.deletions->size() : 0;
+     if (!valid_primary(table, lookup.column) || lookup.row_count != table.delta.size() ||
+-        (lookup.order && lookup.order->size() != lookup.row_count)) {
++        removed > DeltaRows::kRowsPerBlock ||
++        (lookup.order ? lookup.order->size() != lookup.row_count + removed : removed != 0)) {
+         return nullptr;
+     }
+     return std::addressof(lookup);
++}
++
++/// Skip deleted sorted ranks and recover the original encounter ordinal.
++std::uint32_t original_permuted_ordinal(const MemoryPrimaryKeyLookup& lookup, std::size_t rank) noexcept {
++    if (lookup.deletions) {
++        const auto& deletions = *lookup.deletions;
++        if (rank >= deletions.front().rank_boundary) {
++            const auto upper =
++                std::ranges::upper_bound(deletions, rank, {}, &PermutedKeyDeletion::rank_boundary);
++            rank += static_cast<std::size_t>(upper - deletions.begin());
++        }
++    }
++    return (*lookup.order)[rank];
++}
++
++/// Convert an original survivor ordinal to its current live encounter position.
++std::uint32_t visible_original_ordinal(const MemoryPrimaryKeyLookup& lookup, std::uint32_t ordinal) noexcept {
++    if (!lookup.deletions) {
++        return ordinal;
++    }
++    const auto& deletions = *lookup.deletions;
++    const auto lower =
++        std::ranges::lower_bound(deletions, ordinal, {}, &PermutedKeyDeletion::original_ordinal);
++    return ordinal - static_cast<std::uint32_t>(lower - deletions.begin());
++}
++
++/// A permutation built before the first hole still indexes the retained physical slots.
++bool borrows_original_physical_rows(const Table& table, const MemoryPrimaryKeyLookup& lookup) noexcept {
++    return lookup.deletions && lookup.order->size() == table.delta.physical_row_count();
++}
++
++/// Search live ranks and borrow directly from physical slots when the owner proves the coordinates.
++template <typename Key, typename KeyAt, typename PhysicalKeyAt>
++std::size_t lower_permuted_rank(const MemoryPrimaryKeyLookup& lookup, const Key& key, const KeyAt& key_at,
++                                const PhysicalKeyAt& physical_key_at, bool physical) noexcept {
++    if (!lookup.deletions) {
++        const auto& order = *lookup.order;
++        const auto found = std::ranges::lower_bound(order, key, {}, key_at);
++        return static_cast<std::size_t>(found - order.begin());
++    }
++    const auto ranks = std::views::iota(std::size_t{0}, static_cast<std::size_t>(lookup.row_count));
++    const auto found =
++        physical
++            ? std::ranges::lower_bound(ranks, key, {},
++                                       [&](std::size_t rank) -> const Key& {
++                                           return physical_key_at(original_permuted_ordinal(lookup, rank));
++                                       })
++            : std::ranges::lower_bound(ranks, key, {}, [&](std::size_t rank) -> const Key& {
++                  return key_at(visible_original_ordinal(lookup, original_permuted_ordinal(lookup, rank)));
++              });
++    return static_cast<std::size_t>(found - ranks.begin());
++}
++
++/// Preserve direct lookup by remapping a short permutation in one bounded copy.
++std::shared_ptr<const std::vector<std::uint32_t>> compact_permutation(const MemoryPrimaryKeyLookup& lookup,
++                                                                      std::size_t rank, std::uint32_t row) {
++    const auto order = std::span<const std::uint32_t>{*lookup.order};
++    auto next = std::make_shared<std::vector<std::uint32_t>>(lookup.row_count - 1);
++    const auto remap = [row](std::uint32_t ordinal) noexcept {
++        return ordinal - static_cast<std::uint32_t>(ordinal > row);
++    };
++    std::ranges::transform(order.first(rank), next->begin(), remap);
++    std::ranges::transform(order.subspan(rank + 1), next->begin() + static_cast<std::ptrdiff_t>(rank), remap);
++    return next;
++}
++
++/// Insert each deletion coordinate in its own sorted sequence without moving permutation contents.
++std::shared_ptr<const std::vector<PermutedKeyDeletion>>
++prepare_permuted_deletions(const MemoryPrimaryKeyLookup& lookup, std::uint32_t rank, std::uint32_t row) {
++    const auto existing = lookup.deletions ? std::span<const PermutedKeyDeletion>{*lookup.deletions}
++                                           : std::span<const PermutedKeyDeletion>{};
++    const auto rank_position = static_cast<std::size_t>(
++        std::ranges::upper_bound(existing, rank, {}, &PermutedKeyDeletion::rank_boundary) - existing.begin());
++    const auto row_position = static_cast<std::size_t>(
++        std::ranges::lower_bound(existing, row, {}, &PermutedKeyDeletion::original_ordinal) -
++        existing.begin());
++    auto next = std::make_shared<std::vector<PermutedKeyDeletion>>();
++    next->reserve(existing.size() + 1);
++    for (std::size_t index = 0; index <= existing.size(); ++index) {
++        // Later rank boundaries lose one more live key. The stored original ordinals stay fixed.
++        const auto boundary = index < rank_position    ? existing[index].rank_boundary
++                              : index == rank_position ? rank
++                                                       : existing[index - 1].rank_boundary - 1U;
++        const auto ordinal = index < row_position    ? existing[index].original_ordinal
++                             : index == row_position ? row
++                                                     : existing[index - 1].original_ordinal;
++        next->push_back({boundary, ordinal});
++    }
++    return next;
+ }
+ 
+ } // namespace
+@@ -90,7 +182,7 @@
+     return std::unexpected(Error{ErrorCode::limit, "insufficient memory for primary-key lookup"});
+ }
+ 
+-/// Omits the removed key and remaps surviving ordinals without reordering them.
++/// Prepares a bounded rank and ordinal mask while sharing the original permutation.
+ Result<MemoryPrimaryKeyLookup> prepare_primary_key_after_delete(const Table& table, std::size_t row) try {
+     const auto* lookup = checked_lookup(table);
+     if (!lookup || row >= lookup->row_count) {
+@@ -102,30 +194,36 @@
+         return make_ordered_lookup(table, lookup->column, row);
+     }
+ 
+-    const auto order = std::span<const std::uint32_t>{*lookup->order};
+-    const auto find = [&](const auto& key_at) {
+-        return std::ranges::lower_bound(order, key_at(row), {}, key_at);
++    const bool physical = borrows_original_physical_rows(table, *lookup);
++    const auto column = lookup->column;
++    const auto find = [&](const auto& key_at, const auto& physical_key_at) {
++        return lower_permuted_rank(*lookup, key_at(row), key_at, physical_key_at, physical);
+     };
+-    const auto removed = static_cast<std::uint32_t>(row);
+-    const auto found =
+-        table.columns[lookup->column].type == SqlType::bigint
+-            ? find([&](std::size_t ordinal) -> const std::int64_t& {
+-                  return table.delta.bigint_cell_at(ordinal, lookup->column);
+-              })
+-            : find([&](std::size_t ordinal) -> const Value& { return table.delta[ordinal][lookup->column]; });
+-    if (found == order.end() || *found != removed) {
++    const auto rank =
++        table.columns[column].type == SqlType::bigint
++            ? find(
++                  [&](std::size_t ordinal) -> const std::int64_t& {
++                      return table.delta.bigint_cell_at(ordinal, column);
++                  },
++                  [&](std::size_t ordinal) -> const std::int64_t& {
++                      return table.delta.bigint_physical_key(ordinal, column);
++                  })
++            : find([&](std::size_t ordinal) -> const Value& { return table.delta[ordinal][column]; },
++                   [&](std::size_t ordinal) -> const Value& {
++                       return table.delta.boxed_physical_key(ordinal, column);
++                   });
++    if (rank == lookup->row_count) {
+         return std::unexpected(Error{ErrorCode::execution, "missing row in primary-key lookup"});
+     }
+-
+-    const auto rank = static_cast<std::size_t>(found - order.begin());
+-    auto successor = std::make_shared<std::vector<std::uint32_t>>(remaining);
+-    const auto remap = [removed](std::uint32_t ordinal) noexcept {
+-        return ordinal - static_cast<std::uint32_t>(ordinal > removed);
+-    };
+-    std::ranges::transform(order.first(rank), successor->begin(), remap);
+-    std::ranges::transform(order.subspan(rank + 1), successor->begin() + static_cast<std::ptrdiff_t>(rank),
+-                           remap);
+-    return MemoryPrimaryKeyLookup{lookup->column, remaining, std::move(successor)};
++    const auto ordinal = original_permuted_ordinal(*lookup, rank);
++    if (visible_original_ordinal(*lookup, ordinal) != row) {
++        return std::unexpected(Error{ErrorCode::execution, "missing row in primary-key lookup"});
++    }
++    if (!lookup->deletions && lookup->row_count <= kMaxCompactPermutationRows) {
++        return MemoryPrimaryKeyLookup{column, remaining, compact_permutation(*lookup, rank, ordinal)};
++    }
++    auto deletions = prepare_permuted_deletions(*lookup, static_cast<std::uint32_t>(rank), ordinal);
++    return MemoryPrimaryKeyLookup{column, remaining, lookup->order, std::move(deletions)};
+ } catch (const std::bad_alloc&) {
+ 
+     return std::unexpected(Error{ErrorCode::limit, "insufficient memory for primary-key deletion"});
+@@ -170,11 +268,30 @@
+     if (const auto* real = std::get_if<double>(&key); real && !std::isfinite(*real)) {
+         return {};
+     }
+-    const auto locate = [&](const auto& value, const auto& key_at) -> MemoryPrimaryKeyProbe {
+-        if (lookup->order) {
++    const auto locate = [&](const auto& value, const auto& key_at,
++                            const auto& physical_key_at) -> MemoryPrimaryKeyProbe {
++        if (lookup->order && !lookup->deletions) {
+             const auto row = std::ranges::lower_bound(*lookup->order, value, {}, key_at);
+             if (row != lookup->order->end() && key_at(*row) == value) {
+                 return {true, *row};
++            }
++            return {true, std::nullopt};
++        }
++        if (lookup->order) {
++            const bool physical = borrows_original_physical_rows(table, *lookup);
++            const auto rank = lower_permuted_rank(*lookup, value, key_at, physical_key_at, physical);
++            if (rank < lookup->row_count) {
++                const auto ordinal = original_permuted_ordinal(*lookup, rank);
++                if (physical) {
++                    if (physical_key_at(ordinal) == value) {
++                        return {true, visible_original_ordinal(*lookup, ordinal)};
++                    }
++                } else {
++                    const auto row = visible_original_ordinal(*lookup, ordinal);
++                    if (key_at(row) == value) {
++                        return {true, row};
++                    }
++                }
+             }
+         } else {
+             const auto rows = std::views::iota(std::size_t{0}, lookup->row_count);
+@@ -186,11 +303,18 @@
+         return {true, std::nullopt};
+     };
+     if (const auto* integer = std::get_if<std::int64_t>(&key)) {
+-        return locate(*integer, [&](std::size_t row) -> const std::int64_t& {
+-            return table.delta.bigint_cell_at(row, lookup->column);
+-        });
+-    }
+-    return locate(key, [&](std::size_t row) -> const Value& { return table.delta[row][lookup->column]; });
++        return locate(
++            *integer,
++            [&](std::size_t row) -> const std::int64_t& {
++                return table.delta.bigint_cell_at(row, lookup->column);
++            },
++            [&](std::size_t row) -> const std::int64_t& {
++                return table.delta.bigint_physical_key(row, lookup->column);
++            });
++    }
++    return locate(
++        key, [&](std::size_t row) -> const Value& { return table.delta[row][lookup->column]; },
++        [&](std::size_t row) -> const Value& { return table.delta.boxed_physical_key(row, lookup->column); });
+ }
+ 
+ } // namespace glifistore::detail
+diff --git a/src/core/memory_primary_key.hpp b/src/core/memory_primary_key.hpp
+--- a/src/core/memory_primary_key.hpp
++++ b/src/core/memory_primary_key.hpp
+@@ -16,12 +16,19 @@
+ 
+ struct Table;
+ 
++/// Each field is sorted independently in the immutable deletion coordinates.
++struct PermutedKeyDeletion {
++    std::uint32_t rank_boundary;
++    std::uint32_t original_ordinal;
++};
++
+ /// Binds the key order to the validated row sequence of a table owner.
+ struct MemoryPrimaryKeyLookup {
+     std::uint32_t column;
+     std::uint32_t row_count;
+-    // A null order witnesses strict encounter order. Otherwise each visible ordinal occurs once.
++    // A null order witnesses strict encounter order. Otherwise each original ordinal occurs once.
+     std::shared_ptr<const std::vector<std::uint32_t>> order;
++    std::shared_ptr<const std::vector<PermutedKeyDeletion>> deletions{};
+     bool dense_bigint = false;
+ };
+ 
+diff --git a/src/execution/executor.cpp b/src/execution/executor.cpp
+--- a/src/execution/executor.cpp
++++ b/src/execution/executor.cpp
+@@ -3500,7 +3500,7 @@
+ /// Select a concrete comparison outside the native scan loop.
+ template <typename Select>
+     requires std::invocable<Select&, std::equal_to<>>
+-auto select_native_bigint_count(BigintMatch match, Select select) noexcept {
++auto select_native_bigint_comparison(BigintMatch match, Select select) noexcept {
+     switch (match) {
+     case BigintMatch::equal:
+         return select(std::equal_to<>{});
+@@ -3522,6 +3522,38 @@
+     std::unreachable();
+ }
+ 
++/// Keep an initial run implicit and allocate membership only after a gap in the selection.
++template <typename Compare>
++    requires std::predicate<Compare, std::int64_t, std::int64_t>
++std::size_t collect_native_bigint_group(const DeltaRows& delta, std::size_t width,
++                                        const BoundBigintWhere& where, std::vector<std::size_t>& members) {
++    constexpr Compare compare;
++    assert(members.empty() && where.column < width);
++    std::size_t count = 0;
++    for (std::size_t row = 0; row < delta.size();) {
++        const auto cells = delta.bigint_block_at(row);
++        const auto rows = cells.size() / width;
++        assert(rows != 0);
++        for (std::size_t position = 0; position < rows; ++position) {
++            if (!compare(cells[position * width + where.column], where.key)) {
++                continue;
++            }
++            const auto selected_row = row + position;
++            // After the first excluded row, every match has a higher ordinal than its group index.
++            if (selected_row != count) {
++                if (members.empty()) {
++                    members.resize(count);
++                    std::iota(members.begin(), members.end(), std::size_t{0});
++                }
++                members.push_back(selected_row);
++            }
++            ++count;
++        }
++        row += rows;
++    }
++    return count;
++}
++
+ /// Accept a whole base only when its bounds and nullability prove every row matches.
+ bool includes_base(const BigintColumnBounds& bounds, const BoundBigintWhere& where) noexcept {
+     switch (where.match) {
+@@ -3556,7 +3588,7 @@
+         if (size >= DeltaRows::kRowsPerBlock) {
+             if (const auto integers = input.base->bigint_cells(where.column); !integers.empty()) {
+                 const auto select = []<typename Compare>(Compare) { return count_dense_bigints<Compare>; };
+-                if (const auto count = select_native_bigint_count(where.match, select)) {
++                if (const auto count = select_native_bigint_comparison(where.match, select)) {
+                     return reduce_select_count(workers, size, [&](WorkRange range) noexcept {
+                         return count(integers.subspan(rows.begin + range.begin, range.end - range.begin),
+                                      where.key);
+@@ -3565,7 +3597,7 @@
+                 return where.match == BigintMatch::present ? size : 0;
+             }
+             const auto select = []<typename Compare>(Compare) { return count_base_bigints<Compare>; };
+-            if (const auto count = select_native_bigint_count(where.match, select)) {
++            if (const auto count = select_native_bigint_comparison(where.match, select)) {
+                 const auto cells = std::span(input.base->columns[where.column]).subspan(rows.begin, size);
+                 return reduce_select_count(workers, size, [&](WorkRange range) noexcept {
+                     return count(cells.subspan(range.begin, range.end - range.begin), where.key);
+@@ -3578,7 +3610,7 @@
+             return width == 1 ? count_native_bigint_blocks<1, Compare>
+                               : count_native_bigint_blocks<2, Compare>;
+         };
+-        if (const auto count = select_native_bigint_count(where.match, select)) {
++        if (const auto count = select_native_bigint_comparison(where.match, select)) {
+             return reduce_select_count(workers, size, [&](WorkRange range) noexcept {
+                 return count(*input.delta, {rows.begin + range.begin, rows.begin + range.end}, where);
+             });
+@@ -5149,10 +5181,12 @@
+     const bool direct_counts = scan_workers && group_query && !statement.where && !statement.having &&
+                                group_indices.empty() &&
+                                std::ranges::all_of(statement.projections, direct_count_operand);
++    const bool packed_group = group_query && statement.where && group_indices.empty() && !table.base &&
++                              table.delta.stores_bigints() && !bindings->correlation_rows;
+     const bool materialize = materialization_workers && !direct_counts;
+     const bool has_bounds = table.base && !table.base->bigint_bounds.empty();
+     const auto bigint_where =
+-        (ordinary_rows && statement.where) || filtered_count || (!materialize && has_bounds)
++        (ordinary_rows && statement.where) || filtered_count || packed_group || (!materialize && has_bounds)
+             ? bind_bigint_where(table, statement.where, parameters, bindings)
+             : std::nullopt;
+     std::optional<ResidualWhere> local_residual;
+@@ -5591,18 +5625,38 @@
+         // A star or bound non-nullable column needs only cardinality, with its ordinary charge.
+         const GroupRows group{{}, count};
+         append(Evaluation{&table, &input, parameters, &group, &work_budget, kNoRow, bindings});
+-    } else if (group_indices.empty() && !statement.where) {
+-        const GroupRows group{{}, *row_count, direct_counts ? scan_workers : nullptr};
+-        append_group(group, *row_count == 0 ? kNoRow : 0);
++    } else if (group_indices.empty()) {
++        std::vector<std::size_t> members;
++        auto count = *row_count;
++        if (packed_group && bigint_where && *row_count <= work_budget / bigint_where->work()) {
++            // Admitted signed predicates cannot reject a row. Settle WHERE before subsequent aggregates.
++            consume_bigint_predicate_work(work_budget, *row_count, *bigint_where);
++            const auto select = []<typename Compare>(Compare) {
++                return collect_native_bigint_group<Compare>;
++            };
++            const auto collect = select_native_bigint_comparison(bigint_where->match, select);
++            count = collect ? collect(*input.delta, table.columns.size(), *bigint_where, members)
++                            : (bigint_where->match == BigintMatch::present ? *row_count : std::size_t{0});
++        } else if (statement.where) {
++            with_residual([&](const auto& matches) {
++                for (std::size_t row = first_row; row < *row_count; ++row) {
++                    if (matches(
++                            Evaluation{&table, &input, parameters, nullptr, &work_budget, row, bindings})) {
++                        members.push_back(row);
++                    }
++                }
++            });
++            count = members.size();
++        }
++        const GroupRows group{members, count, statement.where || direct_counts ? scan_workers : nullptr};
++        const auto representative = count == 0 ? kNoRow : members.empty() ? std::size_t{0} : members.front();
++        append_group(group, representative, statement.where ? &members : nullptr);
+     } else {
+         // Keep the map insertion, member ownership and output order shared by both key types.
+-        const auto collect_groups = [&](auto empty_key, const auto& group_key, const auto& key_less) {
+-            using Key = decltype(empty_key);
++        const auto collect_groups = [&](const auto& group_key, const auto& key_less) {
++            using Key = std::remove_cvref_t<std::invoke_result_t<decltype(group_key), std::size_t>>;
+             using Less = std::remove_cvref_t<decltype(key_less)>;
+             std::map<Key, std::vector<std::size_t>, Less> groups(key_less);
+-            if (group_indices.empty()) {
+-                groups.try_emplace(empty_key);
+-            }
+             with_residual([&](const auto& matches) {
+                 for (std::size_t row = first_row; row < *row_count; ++row) {
+                     if (matches(
+@@ -5631,7 +5685,6 @@
+             // Read each selected key once instead of resolving both row ordinals at every comparison.
+             const auto group_column = group_indices.front();
+             collect_groups(
+-                std::int64_t{},
+                 [&](std::size_t row) {
+                     return packed_groups ? packed_groups->bigints_at(row)[group_column]
+                                          : dense_group_key[row];
+@@ -5641,7 +5694,7 @@
+                     return left < right;
+                 });
+         } else {
+-            collect_groups(kNoRow, std::identity{}, [&](std::size_t left, std::size_t right) {
++            collect_groups(std::identity{}, [&](std::size_t left, std::size_t right) {
+                 if (!dense_group_key.empty()) {
+                     charge_key_comparison(work_budget, nullptr, nullptr);
+                     return dense_group_key[left] < dense_group_key[right];
+diff --git a/src/platform/native_bigint_block.cpp b/src/platform/native_bigint_block.cpp
+new file mode 100644
+--- /dev/null
++++ b/src/platform/native_bigint_block.cpp
+@@ -0,0 +1,51 @@
++// SPDX-FileCopyrightText: 2026 GlifiStore contributors
++// SPDX-License-Identifier: BSD-3-Clause
++
++#include "catalog/native_bigint_block.hpp"
++
++#include "glifistore/core/codec.hpp"
++#include "platform/target.hpp"
++
++#include <bit>
++#include <cassert>
++
++#if defined(__APPLE__) && defined(__aarch64__) && defined(__ARM_NEON) && defined(__AARCH64EL__)
++#include <arm_neon.h>
++#endif
++
++namespace glifistore::platform {
++
++std::size_t decode_tagged_bigint_prefix(std::span<const std::byte> bytes, std::span<std::int64_t> cells,
++                                        std::byte tag) noexcept {
++    constexpr std::size_t cell_bytes = 1 + sizeof(std::int64_t);
++    assert(bytes.size() / cell_bytes == cells.size() && bytes.size() % cell_bytes == 0);
++    std::size_t valid = 0;
++#if defined(__APPLE__) && defined(__aarch64__) && defined(__ARM_NEON) && defined(__AARCH64EL__)
++    constexpr std::size_t tile_cells = 4;
++    const uint8x8_t tags{0, 9, 18, 27, 0, 9, 18, 27};
++    const uint8x16_t first_pair{1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12, 13, 14, 15, 16, 17};
++    const uint8x16_t second_pair{19, 20, 21, 22, 23, 24, 25, 26, 40, 41, 42, 43, 44, 45, 46, 47};
++    const auto tag_word = std::to_integer<std::uint32_t>(tag) * 0x01010101U;
++    for (; cells.size() - valid >= tile_cells; valid += tile_cells) {
++        const auto* source = reinterpret_cast<const unsigned char*>(bytes.data()) + valid * cell_bytes;
++        // The last load ends at byte 35, exactly at the end of the admitted four-cell tile.
++        const uint8x16x3_t tile{{vld1q_u8(source), vld1q_u8(source + 16), vld1q_u8(source + 20)}};
++        if (vget_lane_u32(vreinterpret_u32_u8(vqtbl3_u8(tile, tags)), 0) != tag_word) {
++            break;
++        }
++        vst1q_s64(cells.data() + valid, vreinterpretq_s64_u8(vqtbl3q_u8(tile, first_pair)));
++        vst1q_s64(cells.data() + valid + 2, vreinterpretq_s64_u8(vqtbl3q_u8(tile, second_pair)));
++    }
++#endif
++    // Report the exact first mismatched tag and leave the rejected suffix untouched.
++    for (; valid < cells.size(); ++valid) {
++        const auto cell = bytes.subspan(valid * cell_bytes).first<cell_bytes>();
++        if (cell.front() != tag) {
++            break;
++        }
++        cells[valid] = std::bit_cast<std::int64_t>(core::read_le<std::uint64_t>(cell.subspan<1>()));
++    }
++    return valid;
++}
++
++} // namespace glifistore::platform
+diff --git a/src/storage/snapshot_file.cpp b/src/storage/snapshot_file.cpp
+--- a/src/storage/snapshot_file.cpp
++++ b/src/storage/snapshot_file.cpp
+@@ -36,6 +36,8 @@
+ static_assert(kDataOffset + kMaxPages * kPageBytes <= kMaxFileBytes);
+ constexpr std::size_t kMaxFixedPatches = 2;
+ constexpr std::size_t kMaxFixedPatchPages = 2 * kMaxFixedPatches;
++constexpr std::size_t kMaxSparseChecksumPages = 8;
++constexpr std::size_t kSparseChecksumExtentRatio = 8;
+ constexpr std::size_t kWalHeaderBytes = 128;
+ constexpr std::size_t kFrameHeaderBytes = 16;
+ constexpr std::size_t kFrameBytes = kFrameHeaderBytes + kPageBytes;
+@@ -934,6 +936,19 @@
+         for (auto page = shared; page < new_pages; ++page) {
+             pages.push_back(page);
+         }
++        if (!payload_checksum && previous.size() == payload.size() &&
++            pages.size() <= std::min(kMaxSparseChecksumPages,
++                                     payload.size() / (kSparseChecksumExtentRatio * kSnapshotPageBytes))) {
++            // Equal extent makes the dirty images disjoint equal-width replacements of the healthy root.
++            auto checksum = header.payload_crc;
++            for (const auto page : pages) {
++                const auto before = logical_page(previous, page);
++                const auto after = logical_page(payload, page);
++                const auto end = static_cast<std::size_t>(page * kPageBytes) + after.size();
++                checksum ^= replacement_crc_difference(before, after, payload.size() - end);
++            }
++            payload_checksum = checksum;
++        }
+         const Header target{next.generation, payload.size(),
+                             payload_checksum ? *payload_checksum : storage_crc32c(payload),
+                             header.identity_low, header.identity_high};
+diff --git a/tests/catalog_tests.cpp b/tests/catalog_tests.cpp
+--- a/tests/catalog_tests.cpp
++++ b/tests/catalog_tests.cpp
+@@ -2,6 +2,7 @@
+ // SPDX-License-Identifier: BSD-3-Clause
+ 
+ #include "allocation_failure.hpp"
++#include "catalog/native_bigint_block.hpp"
+ #include "catalog/paged_catalog.hpp"
+ #include "catalog/paged_rows.hpp"
+ #include "catalog/row_record_codec.hpp"
+@@ -1907,7 +1908,49 @@
+             "malformed dense cells precede a later duplicate key");
+ }
+ 
+-/// Checks that catalog replay retains primary encounter order.
++/// Compares the bulk native reader with the canonical byte codec at every tile boundary.
++void native_bigint_prefix_tiles() {
++    constexpr auto tag = std::byte{1};
++    constexpr std::size_t cell_bytes = 9;
++    constexpr std::int64_t untouched = 53;
++    std::array<std::int64_t, 35> expected;
++    for (std::size_t i = 0; i < expected.size(); ++i) {
++        expected[i] = std::bit_cast<std::int64_t>(0x0123456789abcdefULL * i);
++    }
++    expected[0] = std::numeric_limits<std::int64_t>::min();
++    expected[1] = std::numeric_limits<std::int64_t>::max();
++    for (std::size_t offset = 0; offset < 16; ++offset) {
++        for (std::size_t count = 0; count <= expected.size(); ++count) {
++            std::vector<std::byte> input(offset + count * cell_bytes);
++            const auto payload = std::span(input).subspan(offset);
++            std::vector<std::int64_t> output(count, untouched);
++            for (std::size_t i = 0; i < count; ++i) {
++                const auto cell = payload.subspan(i * cell_bytes).first<cell_bytes>();
++                cell.front() = tag;
++                glifistore::core::write_le<std::uint64_t>(cell.subspan<1>(),
++                                                          std::bit_cast<std::uint64_t>(expected[i]));
++            }
++            require(glifistore::platform::decode_tagged_bigint_prefix(payload, output, tag) == count &&
++                        std::ranges::equal(output, std::span(expected).first(count)),
++                    "complete native BIGINT tiles preserve the exact portable values");
++            for (std::size_t rejected = 0; rejected < count; ++rejected) {
++                std::ranges::fill(output, untouched);
++                auto& bad_tag = payload[rejected * cell_bytes];
++                bad_tag = std::byte{0};
++                require(glifistore::platform::decode_tagged_bigint_prefix(payload, output, tag) == rejected &&
++                            std::ranges::equal(std::span(output).first(rejected),
++                                               std::span(expected).first(rejected)) &&
++                            std::ranges::all_of(std::span(output).subspan(rejected),
++                                                [](auto cell) { return cell == untouched; }),
++                        "native BIGINT tile rejection preserves the valid prefix and leaves the suffix "
++                        "untouched");
++                bad_tag = tag;
++            }
++        }
++    }
++}
++
++/// Verifies ordered key membership and checked fallback in the enclosing codec.
+ void ordered_bigint_catalog_keys() {
+     using namespace glifistore;
+     using namespace glifistore::detail;
+@@ -2483,6 +2526,7 @@
+         fixed_point_catalog_coordinates();
+         borrowed_text_catalog_keys();
+         ordered_double_catalog_keys();
++        native_bigint_prefix_tiles();
+         bounded_catalog_key_probe();
+         disordered_decimal_and_temporal_catalog_keys();
+         consolidated_primary_key_order_is_derived();
+diff --git a/tests/concurrent_writer_tests.cpp b/tests/concurrent_writer_tests.cpp
+--- a/tests/concurrent_writer_tests.cpp
++++ b/tests/concurrent_writer_tests.cpp
+@@ -1015,6 +1015,116 @@
+         require(take(result.rows[row].get<std::int64_t>(0)).get() == id &&
+                     take(result.rows[row].get<std::int64_t>(1)).get() == score,
+                 "reopen preserves every packed key and the patched scalar");
++    }
++}
++
++/// Verify unsorted point deletions preserve both encounter and key coordinates in each owner.
++void permuted_primary_deletions() {
++    using namespace glifistore;
++    constexpr std::size_t count = 521;
++    const auto database = take(Database::open(":memory:"));
++    take(database.execute("CREATE TABLE permuted (id BIGINT PRIMARY KEY, score BIGINT NOT NULL)"));
++    std::array<std::int64_t, count> scores{};
++    std::array<bool, count> present{};
++    std::string insert = "INSERT INTO permuted VALUES ";
++    std::vector<Value> values;
++    for (std::size_t row = 0; row < count; ++row) {
++        const auto key = (row * 37) % count;
++        scores[key] = static_cast<std::int64_t>(row);
++        present[key] = true;
++        if (row != 0) {
++            insert += ',';
++        }
++        insert += "(?, ?)";
++        values.emplace_back(static_cast<std::int64_t>(key));
++        values.emplace_back(scores[key]);
++    }
++    take(database.execute(insert, std::span<const Value>{values}));
++    auto pinned = take(database.begin_transaction());
++    auto writer = take(database.begin_transaction());
++    constexpr auto erase = "DELETE FROM permuted WHERE id = ?";
++    constexpr auto lookup = "SELECT score FROM permuted WHERE id = ?";
++    const auto remove = [&](std::size_t key) {
++        const std::array<Value, 1> arguments{static_cast<std::int64_t>(key)};
++        require(take(writer.execute(erase, std::span<const Value>{arguments})).affected_rows == 1,
++                "the live key is removed once");
++        present[key] = false;
++        require(take(writer.query(lookup, arguments)).rows.empty(),
++                "the removed key is absent in the private lookup");
++    };
++    for (const auto key : {0U, 1U, 2U, 520U, 519U, 37U, 74U, 111U}) {
++        remove(key);
++    }
++    require(take(writer.execute(erase, std::int64_t{1})).affected_rows == 0,
++            "a repeated deletion uses a checked miss");
++    for (std::size_t key = 0; key < count; ++key) {
++        const std::array<Value, 1> arguments{static_cast<std::int64_t>(key)};
++        const auto hit = take(writer.query(lookup, arguments));
++        require(!present[key] ? hit.rows.empty()
++                              : hit.rows.size() == 1 &&
++                                    take(hit.rows.front().get<std::int64_t>(0)).get() == scores[key],
++                "the fragmented permutation resolves exact survivors and misses");
++    }
++
++    std::size_t removed = 8;
++    for (std::size_t key = 3; removed <= detail::DeltaRows::kRowsPerBlock; ++key) {
++        if (present[key]) {
++            remove(key);
++            ++removed;
++        }
++    }
++    require(take(writer.execute("UPDATE permuted SET score = -1 WHERE id = 128")).affected_rows == 1,
++            "point edits after the gap-limit rebuild still find the surviving key");
++    success(writer.commit());
++    require(scalar(database, "SELECT COUNT(*) FROM permuted") == static_cast<std::int64_t>(count - removed) &&
++                scalar(database, "SELECT score FROM permuted WHERE id = 128") == -1 &&
++                scalar(pinned, "SELECT score FROM permuted WHERE id = 128") == scores[128] &&
++                scalar(pinned, "SELECT score FROM permuted WHERE id = 1") == scores[1],
++            "the successor and pinned predecessor retain their separate key order");
++}
++
++/// Verify physical borrowing and logical fallback when released TEXT rows mask original slots.
++void permuted_text_row_coordinates() {
++    using namespace glifistore;
++    constexpr std::size_t count = 271;
++    detail::Table original;
++    original.columns = {{"key", SqlType::text, true, false, 0}};
++    const auto key_at = [](std::size_t row) -> Value {
++        return "key whose owned bytes overflow inline text capacity " + std::to_string(count - row);
++    };
++    for (std::size_t row = 0; row < count; ++row) {
++        original.delta.push_back(Row{{key_at(row)}});
++    }
++    for (const bool initially_gapped : {false, true}) {
++        auto table = original;
++        if (initially_gapped) {
++            require(table.delta.erase_one(0), "remove a physical row before building the permutation");
++        }
++        table.memory_primary_key = take(detail::build_memory_primary_key(table, 0, false));
++        const auto pinned = table;
++        for (const auto original_row : {3U, 1U, 64U}) {
++            const auto key = key_at(original_row);
++            const auto found = detail::probe_memory_primary_key(table, key);
++            require(found.admitted && found.row, "the boxed key has a live deletion coordinate");
++            auto successor = take(detail::prepare_primary_key_after_delete(table, *found.row));
++            require(successor.order == pinned.memory_primary_key->order && successor.deletions,
++                    "the successor shares the permutation before masking the boxed key");
++            require(table.delta.erase_one(*found.row), "the removed TEXT slot releases its owned key");
++            table.memory_primary_key = std::move(successor);
++        }
++        std::size_t live = 0;
++        for (std::size_t row = 0; row < count; ++row) {
++            const auto key = key_at(row);
++            const auto found = detail::probe_memory_primary_key(table, key);
++            const auto old = detail::probe_memory_primary_key(pinned, key);
++            const bool missing = (initially_gapped && row == 0) || row == 1 || row == 3 || row == 64;
++            require(found.admitted && found.row == (missing ? std::nullopt : std::optional{live}) &&
++                        old.admitted &&
++                        old.row == (initially_gapped && row == 0 ? std::nullopt
++                                                                 : std::optional{row - initially_gapped}),
++                    "both boxed owners resolve exact positions without reading an erased key");
++            live += !missing;
++        }
+     }
+ }
+ 
+@@ -1049,6 +1159,8 @@
+         threaded_disjoint_writers(scratch.path() / "threaded.gsdb");
+         file_reopen_and_terminal_ownership(scratch);
+         packed_primary_file_gaps(scratch);
++        permuted_primary_deletions();
++        permuted_text_row_coordinates();
+         std::cout << "concurrent table writer tests passed\n";
+         return 0;
+     } catch (const std::exception& failure) {
+diff --git a/tests/engine_tests.cpp b/tests/engine_tests.cpp
+--- a/tests/engine_tests.cpp
++++ b/tests/engine_tests.cpp
+@@ -518,6 +518,76 @@
+     require(!overflow && overflow.error().code == ErrorCode::invalid_argument &&
+                 overflow.error().message == "BIGINT overflow",
+             "budget fallback reports an admitted prefix overflow before exhausting work");
++}
++
++/// Verify that packed global filters retain the same ordered aggregate members as boxed storage.
++void packed_filtered_global_aggregate() {
++    using namespace glifistore;
++    auto database = take(Database::open(":memory:", DatabaseOptions{.max_workers = 1}));
++    take(database.execute("CREATE TABLE packed_group (id BIGINT PRIMARY KEY, flag BIGINT NOT NULL, "
++                          "amount BIGINT NOT NULL) STORAGE ROW"));
++    take(database.execute("CREATE TABLE boxed_group (id BIGINT PRIMARY KEY, flag BIGINT NOT NULL, "
++                          "amount BIGINT) STORAGE ROW"));
++    const auto flag = [](std::int64_t row) { return row % 7 == 4 ? std::int64_t{1} : std::int64_t{-1}; };
++    std::string tuples;
++    for (std::int64_t row = 0; row < 132; ++row) {
++        if (row != 0) {
++            tuples += ", ";
++        }
++        tuples += "(" + std::to_string(row) + ", " + std::to_string(flag(row)) + ", " +
++                  std::to_string(row - 65) + ")";
++    }
++    take(database.execute("INSERT INTO packed_group VALUES " + tuples));
++    take(database.execute("INSERT INTO boxed_group VALUES " + tuples));
++    auto pinned = take(database.begin_transaction());
++    for (const auto table : {"packed_group", "boxed_group"}) {
++        for (const auto id : {63, 64}) {
++            take(database.execute(std::string("DELETE FROM ") + table + " WHERE id = ?", id));
++        }
++    }
++    const auto verify = [&](std::string_view predicate, std::span<const Value> parameters,
++                            const auto& matches) {
++        const auto expected = [&](bool skip_deleted) {
++            std::int64_t sum = 0;
++            std::int64_t count = 0;
++            for (std::int64_t row = 0; row < 132; ++row) {
++                if ((!skip_deleted || (row != 63 && row != 64)) && matches(row)) {
++                    sum += row - 65;
++                    ++count;
++                }
++            }
++            return std::vector<Value>{count == 0 ? Value{} : Value{sum}, count};
++        };
++        const auto query = [&](std::string_view table) {
++            return "SELECT SUM(amount), COUNT(*) FROM " + std::string(table) + " WHERE " +
++                   std::string(predicate);
++        };
++        const auto native = take(database.query(query("packed_group"), parameters));
++        const auto boxed = take(database.query(query("boxed_group"), parameters));
++        const auto before = take(pinned.query(query("packed_group"), parameters));
++        require(native.rows.size() == 1 && native.rows.front().values == expected(true) &&
++                    boxed.rows.size() == 1 && boxed.rows.front().values == native.rows.front().values &&
++                    before.rows.size() == 1 && before.rows.front().values == expected(false),
++                "packed, boxed and pinned global aggregates preserve exact filtered members");
++    };
++    verify("flag IS NOT NULL", {}, [](std::int64_t) { return true; });
++    verify("flag IS NULL", {}, [](std::int64_t) { return false; });
++    const std::array end{Value{std::int64_t{68}}};
++    verify("? > id", end, [](std::int64_t row) { return row < 68; });
++    verify("flag < 0", {}, [&](std::int64_t row) { return flag(row) < 0; });
++    const std::array absent{Value{}};
++    verify("flag = ?", absent, [](std::int64_t) { return false; });
++
++    take(database.execute("CREATE TABLE edge_group (id BIGINT PRIMARY KEY, n BIGINT NOT NULL)"));
++    take(
++        database.execute("INSERT INTO edge_group VALUES (0, 9223372036854775807), (1, -1), (2, 2), (3, -2)"));
++    for (const auto predicate : {"id >= 0", "id <> 1"}) {
++        const auto overflow = database.query(std::string("SELECT SUM(n) FROM edge_group WHERE ") + predicate);
++        require(!overflow && overflow.error().message == "BIGINT overflow",
++                "the packed global filter retains the first overflowing prefix");
++    }
++    const auto skipped = take(database.query("SELECT SUM(n) FROM edge_group WHERE id <> 1 OFFSET 1 ROW"));
++    require(skipped.rows.empty(), "offset skips the filtered global projection and its overflow");
+ }
+ 
+ /// Checks that a cached SUM charges all logical work and a fallback keeps prefix overflow precedence.
+@@ -5303,6 +5373,7 @@
+         native_bigint_delta(scratch);
+         staged_native_bigint_batch(scratch);
+         dense_native_bigint_sum();
++        packed_filtered_global_aggregate();
+         consolidated_bigint_sum(scratch);
+         sql_min_max_contract();
+         durable_paged_point_queries(scratch);
+diff --git a/tests/storage_tests.cpp b/tests/storage_tests.cpp
+--- a/tests/storage_tests.cpp
++++ b/tests/storage_tests.cpp
+@@ -634,6 +634,42 @@
+     const auto reopened = take(database->read());
+     require(reopened.generation == 5 && reopened.payload == initial,
+             "owned shrink restores canonical padding and reopens");
++}
++
++/// Compares bounded checksum reuse and full-checksum fallback with an independent CRC.
++void full_snapshot_sparse_checksum(const Scratch& scratch) {
++    const auto path = scratch.path("full-snapshot-sparse-checksum");
++    auto database = take(SnapshotFile::open(path));
++    std::vector<std::byte> payload(24 * kPageBytes + 29, std::byte{0x3c});
++
++    const auto commit_and_reopen = [&](std::uint64_t generation) {
++        success(database->commit_owned(Snapshot{generation, payload}));
++        const auto raw = read_file(path);
++        const auto expected_crc = checksum(payload);
++        require(load(raw, 40, 4) == expected_crc && load(raw, kPageBytes + 40, 4) == expected_crc &&
++                    std::filesystem::file_size(wal_path(path)) == 0,
++                "the retired checkpoint mirrors the independently computed target checksum");
++        database.reset();
++        database = take(SnapshotFile::open(path));
++        const auto reopened = take(database->read());
++        require(reopened.generation == generation && reopened.payload == payload,
++                "the checkpoint reopens at the exact acknowledged generation and payload");
++    };
++
++    commit_and_reopen(1);
++    commit_and_reopen(2);
++    payload[3] = std::byte{0x11};
++    payload[7 * kPageBytes] = std::byte{0x22};
++    payload.back() = std::byte{0x33};
++    commit_and_reopen(3);
++
++    // Four modified pages exceed the three-page allowance for this extent.
++    for (std::size_t page = 1; page <= 4; ++page) {
++        payload[page * kPageBytes + 1] = std::byte{0x44};
++    }
++    commit_and_reopen(4);
++    payload.push_back(std::byte{});
++    commit_and_reopen(5);
+ }
+ 
+ /// Checks acknowledged fixed patch publishes exact payload and empties WAL.
+@@ -1065,6 +1101,7 @@
+         checksum_valid_wal_extent_boundaries(scratch);
+         incremental_pages_and_retained_tail(scratch);
+         owned_commit_preserves_input_and_canonical_padding(scratch);
++        full_snapshot_sparse_checksum(scratch);
+         fixed_commit_matches_full_payload(scratch);
+         page_images_match_full_payload(scratch);
+         reconstruct_before_replay_and_old_crc(scratch);

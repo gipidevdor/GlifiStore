@@ -1,0 +1,30 @@
+revision=5c23115931bee0b995cea1f1f4d99c6ce8c71dea
+2026-12-06T14:02:37Z
+Darwin arm64
+ProductName:		macOS
+ProductVersion:		27.2.1
+BuildVersion:		26B131
+Xcode 27.2
+Build version 27B52
+27.2
+Apple clang version 21.0.0 (clang-2100.4.1.1)
+cmake version 4.5.1
+1.13.2
+Mac16,3
+17179869184
+Apple M4
+10
+Now drawing from 'AC Power'
+Filesystem      Size    Used   Avail Capacity iused ifree %iused  Mounted on
+/dev/disk3s5   460Gi   280Gi   154Gi    65%    3.0M  1.6G    0%   /System/Volumes/Data
+   File System Personality:   APFS
+   Protocol:                  Apple Fabric
+   Device Location:           Internal
+   Solid State:               Yes
+3.54.1 2026-10-16 14:45:20 555e07ef33f69a0957d24d8e555b702464a131d6f1607f4c3c1e4551e8e6ca76 (64-bit)
+/tmp/glifistore-reference.llr5GOMm/release/glifistore_sqlite_comparison:
+	/opt/homebrew/opt/sqlite/lib/libsqlite3.dylib (compatibility version 9.0.0, current version 9.6.0)
+	/System/Library/Frameworks/CoreFoundation.framework/Versions/A/CoreFoundation (compatibility version 150.0.0, current version 5027.1.8)
+	/usr/lib/libc++.1.dylib (compatibility version 1.0.0, current version 2200.32.0)
+	/usr/lib/libSystem.B.dylib (compatibility version 1.0.0, current version 1359.40.3)
+71fe46b392955c6149b0b35d8d5008989dc41457c8c7d0091201d11d9a2a0d6b  /opt/homebrew/opt/sqlite/lib/libsqlite3.dylib

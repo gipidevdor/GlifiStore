@@ -1,0 +1,26 @@
+Native macOS arm64 JSON prefix equivalence
+
+Apple clang version 21.0.0 (clang-2100.4.1.1)
+Target: arm64-apple-darwin27.2.0
+
+Source identity
+1906977f04604bd517bce3dc0042b1b72a5bd64c91eedde47c8018ac888ba2a7  prior src/execution/json_predicate.cpp (preceding manifest and exported HEAD agree)
+25ceb205e8dfa944384da17b698d8e85c9f74570a4730faec2b44aba1ed0540d  src/execution/json_predicate.cpp
+145c2b3e302e5931f322d3ca6f38be6fcc99527e0cf84bbc6613613498425e85  json_prefix_oracle.cpp
+
+Reproduction from the candidate source root
+
+git show 7e32b54bc63594e65008616d718f71e152fbe53c:src/execution/json_predicate.cpp > "$SCRATCH/prior.cpp"
+xcrun clang++ -std=c++23 -O2 -Wall -Wextra -Werror -Isrc -Iinclude "$ORACLE" "$SCRATCH/prior.cpp" -o "$SCRATCH/prior"
+xcrun clang++ -std=c++23 -g -O1 -fsanitize=address,undefined -Wall -Wextra -Werror -Isrc -Iinclude "$ORACLE" src/execution/json_predicate.cpp -o "$SCRATCH/current"
+"$SCRATCH/prior" > "$SCRATCH/prior.results"
+ASAN_OPTIONS=halt_on_error=1 UBSAN_OPTIONS=halt_on_error=1 "$SCRATCH/current" > "$SCRATCH/current.results"
+cmp "$SCRATCH/prior.results" "$SCRATCH/current.results"
+sdk=$(xcrun --show-sdk-path)
+/opt/homebrew/opt/llvm/bin/clang-tidy --quiet "--config-file=$PWD/.clang-tidy" src/execution/json_predicate.cpp -- -std=c++23 -I"$PWD/src" -I"$PWD/include" -isysroot "$sdk"
+
+Prior and instrumented candidate exited 0. Byte comparison exited 0.
+Every prefix of 35 documents crossed with 16 bound paths, including late malformed bytes and depth limits.
+Outcome lines: 20208
+d5bebb14bd928b0464bab579e657d7a67f0afe726817de677c38c4b202b84e78  current.results
+Scoped clang-tidy exited 0.

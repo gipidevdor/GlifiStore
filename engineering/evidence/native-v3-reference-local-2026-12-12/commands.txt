@@ -1,0 +1,31 @@
+# SPDX-FileCopyrightText: 2026 GlifiStore contributors
+# SPDX-License-Identifier: BSD-3-Clause
+
+# From the repository root with the pinned formatter and native reference library installed.
+reference_prefix=/opt/homebrew/opt/sqlite
+cmake --preset release -DGLIFISTORE_SQLITE_REFERENCE=ON -DGLIFISTORE_SQLITE_COMPARISON=ON \
+  -DSQLite3_INCLUDE_DIR="$reference_prefix/include" -DSQLite3_LIBRARY="$reference_prefix/lib/libsqlite3.dylib"
+cmake --build --preset release --target glifistore_reference_scale glifistore_sqlite_comparison
+ctest --test-dir build -L comparison --output-on-failure --no-tests=error
+
+evidence=engineering/evidence/native-v3-reference-local-2026-12-12
+stage=$(mktemp -d "${TMPDIR:-/tmp}/glifistore-v3-comparison.XXXXXXXX")
+mkdir -p "$stage/scale-src/benchmarks"
+cp benchmarks/reference_scale.cpp "$stage/scale-src/benchmarks/"
+patch -d "$stage/scale-src" -p1 -i "$(pwd)/$evidence/join-limit.patch"
+xcrun clang++ -std=c++23 -arch arm64 -O3 -DNDEBUG -Wall -Wextra -Wpedantic -Werror \
+  -Wconversion -Wshadow -Wold-style-cast -Wimplicit-fallthrough -Werror=unused-result \
+  -I benchmarks -I src -I include -I "$reference_prefix/include" "$stage/scale-src/benchmarks/reference_scale.cpp" \
+  build/libglifistore_engine.a build/libglifistore_storage.a build/libglifistore_grammar.a build/libglifistore_foundation.a \
+  -framework CoreFoundation "$reference_prefix/lib/libsqlite3.dylib" -o "$stage/reference-scale-admitted"
+
+# The original unmodified probe reports the 1M-rows join rejection on the two native modes.
+for arm in delta consolidated; do
+  for columns in 10 30; do
+    build/glifistore_reference_scale "$arm" durable single 1000000 "$columns" "$stage/admission-$arm-$columns"
+  done
+done
+
+python3 "$evidence/run.py" --scale build/glifistore_reference_scale \
+  --admitted-scale "$stage/reference-scale-admitted" --point build/glifistore_sqlite_comparison \
+  --scratch "$stage" --output "$stage"

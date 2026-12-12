@@ -1,0 +1,14 @@
+-- GlifiStore target: macos; architecture(s): arm64; VFS: darwin; Apple-only product; native macOS admission
+-- Performing Test GLIFISTORE_COMPILER_TARGET_MATCHES
+-- Performing Test GLIFISTORE_COMPILER_TARGET_MATCHES - Success
+-- Performing Test GLIFISTORE_CPP23_CONTRACT_COMPILES
+-- Performing Test GLIFISTORE_CPP23_CONTRACT_COMPILES - Success
+-- Performing Test GLIFISTORE_IGNORED_RESULT_COMPILES
+-- Performing Test GLIFISTORE_IGNORED_RESULT_COMPILES - Failed
+-- Performing Test GLIFISTORE_REFERENCE_RESOURCE_API
+-- Performing Test GLIFISTORE_REFERENCE_RESOURCE_API - Failed
+-- SQL logic reference unavailable: development headers/library lack the resource-limit API
+-- SQL logic reference disabled; GlifiStore SQL logic tests remain enabled
+-- Configuring done (4.2s)
+-- Generating done (0.7s)
+-- Build files have been written to: /tmp/glifistore-system-laws.ShG2RZ5t/fuzz-source/build

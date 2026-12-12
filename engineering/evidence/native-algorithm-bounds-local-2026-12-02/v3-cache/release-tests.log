@@ -1,0 +1,45 @@
+Start testing: Dec 02 08:59 CET
+----------------------------------------------------------
+63/64 Testing: native_format
+63/64 Test: native_format
+Command: "/opt/homebrew/bin/cmake" "-DROOT=/var/folders/07/57bk4fl91n9_9gk_j124c_q80000gn/T/glifistore-bounds.okduWSgU/work" "-DMODE=check" "-P" "/var/folders/07/57bk4fl91n9_9gk_j124c_q80000gn/T/glifistore-bounds.okduWSgU/work/scripts/format.cmake"
+Directory: /var/folders/07/57bk4fl91n9_9gk_j124c_q80000gn/T/glifistore-bounds.okduWSgU/release-current
+"native_format" start time: Dec 02 08:59 CET
+Output:
+----------------------------------------------------------
+-- Checked 187 native source files with clang-format 21.1.8 (check)
+<end of output>
+Test time =   2.04 sec
+----------------------------------------------------------
+Test Passed.
+"native_format" end time: Dec 02 08:59 CET
+"native_format" time elapsed: 00:00:02
+----------------------------------------------------------
+
+30/64 Testing: paged_storage
+30/64 Test: paged_storage
+Command: "/var/folders/07/57bk4fl91n9_9gk_j124c_q80000gn/T/glifistore-bounds.okduWSgU/release-current/glifistore_paged_storage_tests"
+Directory: /var/folders/07/57bk4fl91n9_9gk_j124c_q80000gn/T/glifistore-bounds.okduWSgU/release-current
+"paged_storage" start time: Dec 02 08:59 CET
+Output:
+----------------------------------------------------------
+Paged WAL ownership admission preserves a shared empty sidecar
+Paged create, append commit, root-only open, lazy checks, redo and rejection passed
+<end of output>
+Test time =   0.49 sec
+----------------------------------------------------------
+Test Passed.
+"paged_storage" end time: Dec 02 08:59 CET
+"paged_storage" time elapsed: 00:00:00
+----------------------------------------------------------
+
+End testing: Dec 02 08:59 CET
+
+concurrency =   0.49 sec*proc
+
+quick =   2.54 sec*proc
+
+storage =   0.49 sec*proc
+
+tooling =   2.04 sec*proc
+

@@ -1,0 +1,3 @@
+3:-- Checked 189 native source files with clang-format 21.1.8 (check)
+201:-- Official SQL grammar audit and 15265 IR nodes reproduced across input and output paths
+203:C++23 scoped policy passed: 146 owned source files

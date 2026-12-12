@@ -1,0 +1,23 @@
+Selected file statistics by executable. Source overlap precludes summing these counts.
+
+glifistore_column_block_tests src/platform/byte_delta_selection.cpp: 48/50 lines; 15/16 branch outcomes
+glifistore_column_block_tests src/storage/column/bigint_column_block.cpp: 259/261 lines; 163/164 branch outcomes
+
+glifistore_sql_tests src/parser/parser.cpp: 448/475 lines; 220/255 branch outcomes
+
+glifistore_capacity_tests src/execution/executor.cpp: 897/1622 lines; 418/1066 branch outcomes
+
+glifistore_index_branch_tests src/storage/index/branch_page.cpp: 151/161 lines; 72/92 branch outcomes
+glifistore_index_branch_tests src/storage/index/leaf_page.cpp: 211/296 lines; 65/138 branch outcomes
+
+glifistore_row_record_tests src/storage/record/row_record_page.cpp: 162/169 lines; 75/84 branch outcomes
+
+glifistore_fault_tests src/storage/pager/page_file.cpp: 179/380 lines; 81/210 branch outcomes
+
+glifistore_metal_bigint_count_tests src/platform/metal_bigint_count.mm: 194/228 lines; 87/114 branch outcomes
+
+Column review: all four dispatch cases and both vector-loop outcomes executed.
+The default case is unreachable after checked width admission. The NEON-disabled build exercises portable fallback.
+Metal review: exact count tests activate the all-invalid, compacted, direct and two-dispatch paths.
+Host source coverage leaves hardware resource failures and GPU shader branch coverage open.
+Pager review: native fault injection exercises returned sync errors on both fresh and already visible names.

@@ -1,0 +1,6 @@
+3c1af57fe6967e5622a1f56f6cac90e65c1d83d523e8fc4b24b08c487468db27 preceding src/storage/paged/row_update.cpp
+/usr/bin/c++ -I/Users/gpicchiarelli/Documents/GlifiStore/src -I/Users/gpicchiarelli/Documents/GlifiStore/include -O3 -DNDEBUG -std=c++23 -arch arm64 -Wall -Wextra -Wpedantic -Werror -Wconversion -Wshadow -Wold-style-cast -Wimplicit-fallthrough -Werror=unused-result -o /tmp/glifistore-legacy.yk4CRXGQ/preceding-row-update.o -c /tmp/glifistore-legacy.yk4CRXGQ/prior-src/src/storage/paged/row_update.cpp
+/usr/bin/c++ -arch arm64 /tmp/glifistore-legacy.yk4CRXGQ/release/CMakeFiles/glifistore_paged_row_update_tests.dir/tests/paged_row_update_tests.cpp.o /tmp/glifistore-legacy.yk4CRXGQ/preceding-row-update.o /tmp/glifistore-legacy.yk4CRXGQ/release/libglifistore_storage.a /tmp/glifistore-legacy.yk4CRXGQ/release/libglifistore_foundation.a -o /tmp/glifistore-legacy.yk4CRXGQ/preceding-row-update-tests
+Preceding planner plus current fixture exited 1.
+paged row update tests passed
+paged row update tests failed: row update rejects a copied link that aliases the path without another read

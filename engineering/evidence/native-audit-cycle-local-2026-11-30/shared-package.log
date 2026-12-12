@@ -1,0 +1,36 @@
+Native shared installation regression, 2026-11-30
+macOS 27.2.1 arm64, Apple Clang 21.0.0 (clang-2100.4.1.1), CMake 4.5.0, Ninja 1.13.2
+Candidate verified on Apple-only integration base da70e11.
+
+Configure and build from the checkout with a fresh temporary directory:
+  cmake -S . -B "$package_work/build" -G Ninja -DCMAKE_BUILD_TYPE=Release \
+    -DBUILD_SHARED_LIBS=ON -DBUILD_TESTING=OFF -DGLIFISTORE_SQLITE_REFERENCE=OFF \
+    '-DCMAKE_INSTALL_BINDIR=apps/sql' '-DCMAKE_INSTALL_LIBDIR=runtime libs'
+  cmake --build "$package_work/build" --target glifistore --parallel 2
+  cmake -DBUILD_DIR="$package_work/build" -P scripts/verify-install.cmake
+
+Before adding the install runpath, a shared GlifiStore build installed to the
+staged prefix but the installed executable aborted (shell status 134):
+  Library not loaded: @rpath/libglifistore_engine.dylib
+  Reason: no LC_RPATH's found
+  Start installed CLI failed (Subprocess aborted).
+
+After the fix, the same smoke check passed:
+  -- Start installed CLI
+  -- Configure standalone installed-package consumer
+  -- Build standalone consumer
+  -- Run standalone consumer
+  1/1 Test #1: quickstart .......................   Passed    0.16 sec
+  -- Installed-package smoke test passed; temporary workspace removed
+
+The separate relocation check installed into another prefix, renamed the whole
+prefix to a directory with spaces and ran the installed executable with both
+DYLD_LIBRARY_PATH and DYLD_FALLBACK_LIBRARY_PATH unset:
+  cmake --install "$package_work/build" --prefix "$package_work/package"
+  mv "$package_work/package" "$package_work/package relocated"
+  env -u DYLD_LIBRARY_PATH -u DYLD_FALLBACK_LIBRARY_PATH \
+    "$package_work/package relocated/apps/sql/glifistore" --help
+
+Relocated CLI exited 0 and printed usage. `otool -l` reported these LC_RPATHs:
+  apps/sql/glifistore: @loader_path/../../runtime libs
+  runtime libs/libglifistore_engine.dylib: @loader_path

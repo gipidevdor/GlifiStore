@@ -1,0 +1,31 @@
+Use a detached worktree at ce72acc1d0994b3f7e55ce8a45ad0bd1972ee940.
+Verify SOURCE_SHA256SUMS at the worktree root. Use the pinned formatter
+and the library/header versions listed in the configuration and linkage.
+Set BUILD, EVIDENCE and SCRATCH to absolute paths. HISTORY points to
+engineering/evidence/native-reference-current-local-2026-11-30.
+The build receives a clean checkout, with artifact output elsewhere.
+
+  cmake -S . -B "$BUILD" -G Ninja -DCMAKE_BUILD_TYPE=Release \
+    -DCMAKE_EXPORT_COMPILE_COMMANDS=ON -DBUILD_TESTING=ON \
+    -DGLIFISTORE_SQLITE_REFERENCE=ON -DGLIFISTORE_SQLITE_COMPARISON=ON \
+    -DGLIFISTORE_EXPERIMENTAL_METAL=OFF \
+    -DSQLite3_INCLUDE_DIR=/opt/homebrew/opt/sqlite/include \
+    -DSQLite3_LIBRARY=/opt/homebrew/opt/sqlite/lib/libsqlite3.dylib
+  cmake --build "$BUILD" --parallel 6
+  ctest --test-dir "$BUILD" --output-on-failure --parallel 3
+
+Use a fresh scratch directory with separate executable, data and raw output
+paths. Timed runs follow one another after the tests and builds complete.
+
+  mkdir -p "$SCRATCH/probes" "$SCRATCH/data" "$SCRATCH/raw"
+  cp "$HISTORY/single-backend.cpp" "$EVIDENCE/warm-reads.cpp" "$SCRATCH/probes/"
+  python3 "$EVIDENCE/build-adapter.py" "$BUILD" "$SCRATCH/probes/single-backend.cpp" "$SCRATCH/rss"
+  python3 "$EVIDENCE/build-adapter.py" "$BUILD" "$SCRATCH/probes/warm-reads.cpp" "$SCRATCH/reads"
+  python3 "$HISTORY/run-paired.py" "$BUILD/glifistore_sqlite_comparison" "$SCRATCH/data" "$SCRATCH/raw/paired"
+  python3 "$HISTORY/run-rss.py" "$SCRATCH/rss" "$SCRATCH/data" "$SCRATCH"
+  python3 "$EVIDENCE/run-warm-reads.py" "$SCRATCH/reads" "$SCRATCH/data" "$SCRATCH/raw/warm-reads.jsonl"
+  python3 "$EVIDENCE/summarize.py" "$SCRATCH/raw" "$(git rev-parse HEAD)" > "$SCRATCH/summary.json"
+
+Follow extended/extended-reproduction.txt for the isolated eight-UPDATE
+and optional paged point populations. Follow prepared/reproduction.txt
+for the memory-only prepared INSERT control.

@@ -1,0 +1,215 @@
+// SPDX-FileCopyrightText: 2026 GlifiStore contributors
+// SPDX-License-Identifier: BSD-3-Clause
+
+#include "storage/paged/row_cursor.hpp"
+
+#include <algorithm>
+#include <array>
+#include <new>
+#include <utility>
+
+namespace glifistore::storage::paged {
+namespace {
+
+using glifistore::detail::failure_with_optional_text;
+
+/// Keep content reads within the epoch and outside its reserved addresses.
+[[nodiscard]] bool content_page(const RootEpoch& epoch, PageRef ref) noexcept {
+    const auto& roots = epoch.roots();
+    const auto credits = std::span{roots.credits}.first(roots.credit_count);
+    return valid_content_ref(epoch.anchor(), ref) && !std::ranges::binary_search(credits, ref.id);
+}
+
+} // namespace
+
+struct RowDirectoryCursor::Impl {
+    enum class State { active, ended, rejected };
+
+    struct Edge {
+        PageRef ref;
+        std::optional<std::uint8_t> height{};
+        std::optional<std::uint64_t> lower{};
+        std::optional<std::uint64_t> upper{};
+    };
+
+    struct Frame {
+        PageImage image;
+        PageRef ref;
+        std::optional<RowDirectoryView> node;
+        std::optional<std::uint64_t> upper;
+        std::size_t next_slot = 0;
+    };
+
+    Impl(std::shared_ptr<const RootEpoch> root_epoch, const TableDescriptor& descriptor,
+         const Reader& read_page, RowCursorLimits admitted_limits)
+        : epoch(std::move(root_epoch)), table(descriptor), reader(read_page), limits(admitted_limits),
+          state(table.row_directory.is_null() ? State::ended : State::active) {}
+
+    /// A page on the active path already has a checked directory role.
+    [[nodiscard]] bool on_path(PageRef ref) const noexcept {
+        return std::ranges::any_of(std::span(frames).first(depth),
+                                   [ref](const auto& frame) { return frame->ref.id == ref.id; });
+    }
+
+    /// Extend the path only after the referenced node matches its parent edge.
+    [[nodiscard]] Result<void> descend(const Edge& edge) {
+        if (!content_page(*epoch, edge.ref) || depth == frames.size() || on_path(edge.ref)) {
+            return failure_with_optional_text(
+                ErrorCode::corruption, "paged cursor directory reference escapes its checkpoint or path");
+        }
+        if (limits.max_page_reads == 0) {
+            return failure_with_optional_text(ErrorCode::limit, "paged cursor page budget exhausted");
+        }
+        auto& allocation = frames[depth];
+        if (!allocation) {
+            allocation = std::make_unique<Frame>();
+        }
+        auto& frame = *allocation;
+        --limits.max_page_reads;
+        if (auto loaded = reader(edge.ref, PageKind::row_directory, frame.image); !loaded) {
+            return loaded;
+        }
+        auto node = RowDirectoryView::open(frame.image, edge.ref, epoch->anchor().identity, table.table_id);
+        if (!node) {
+            return std::unexpected(std::move(node.error()));
+        }
+        if ((edge.height && node->height() != *edge.height) ||
+            (edge.lower && node->minimum() != *edge.lower) ||
+            (edge.upper && node->maximum_fence() >= *edge.upper)) {
+            return failure_with_optional_text(ErrorCode::corruption,
+                                              "paged cursor directory edge does not match");
+        }
+        frame.ref = edge.ref;
+        frame.node = *node;
+        frame.upper = edge.upper;
+        frame.next_slot = 0;
+        ++depth;
+        return {};
+    }
+
+    /// Open the next child with an exact lower fence and the nearest upper fence.
+    [[nodiscard]] Result<void> descend_child(Frame& frame) {
+        const auto child = frame.node->child(frame.next_slot++);
+        const auto sibling = frame.node->child(frame.next_slot);
+        const auto upper = sibling ? std::optional{sibling->minimum} : frame.upper;
+        return descend(
+            {child->page, static_cast<std::uint8_t>(frame.node->height() - 1), child->minimum, upper});
+    }
+
+    /// Charge each visited identity. Its locator still needs a checked payload read.
+    [[nodiscard]] Result<std::optional<RowDirectoryEntry>> visit(Frame& frame) {
+        if (limits.max_row_visits == 0) {
+            return failure_with_optional_text(ErrorCode::limit, "paged cursor row budget exhausted");
+        }
+        --limits.max_row_visits;
+        const auto entry = frame.node->entry(frame.next_slot++);
+        if (!entry || entry->row_id <= previous_row || entry->row_id > table.row_id_high_water ||
+            entry->version > table.revision) {
+            return failure_with_optional_text(ErrorCode::corruption,
+                                              "paged cursor row escapes its table identity or revision");
+        }
+        previous_row = entry->row_id;
+        if (std::holds_alternative<RowTombstone>(entry->location)) {
+            return std::nullopt;
+        }
+        if (const auto* record = std::get_if<RowRecordLocation>(&entry->location)) {
+            if (!content_page(*epoch, record->page) || on_path(record->page)) {
+                return failure_with_optional_text(
+                    ErrorCode::corruption, "paged cursor record reference escapes its checkpoint or path");
+            }
+        } else if (table.segment_manifest.is_null()) {
+            return failure_with_optional_text(ErrorCode::corruption,
+                                              "paged cursor segment location has no manifest");
+        }
+        return entry;
+    }
+
+    /// Visit left-to-right leaves with a bounded stack and stop at the first live entry.
+    [[nodiscard]] Result<std::optional<RowDirectoryEntry>> advance() {
+        if (depth == 0) {
+            if (auto root = descend({table.row_directory}); !root) {
+                return std::unexpected(std::move(root.error()));
+            }
+        }
+        while (depth != 0) {
+            auto& frame = *frames[depth - 1];
+            if (frame.next_slot == frame.node->size()) {
+                --depth;
+                continue;
+            }
+            if (frame.node->height() != 0) {
+                if (auto child = descend_child(frame); !child) {
+                    return std::unexpected(std::move(child.error()));
+                }
+                continue;
+            }
+            auto entry = visit(frame);
+            if (!entry || *entry) {
+                return entry;
+            }
+        }
+        return std::nullopt;
+    }
+
+    /// Drop traversal memory at a terminal result while retaining checkpoint authority.
+    void finish(State terminal) noexcept {
+        frames = {};
+        depth = 0;
+        state = terminal;
+    }
+
+    std::shared_ptr<const RootEpoch> epoch;
+    TableDescriptor table;
+    Reader reader;
+    RowCursorLimits limits;
+    State state;
+    std::array<std::unique_ptr<Frame>, kMaxRowDirectoryHeight + 1> frames;
+    std::size_t depth = 0;
+    std::uint64_t previous_row = 0;
+};
+
+RowDirectoryCursor::RowDirectoryCursor(std::unique_ptr<Impl> impl) noexcept : impl_(std::move(impl)) {}
+
+RowDirectoryCursor::RowDirectoryCursor(RowDirectoryCursor&&) noexcept = default;
+RowDirectoryCursor& RowDirectoryCursor::operator=(RowDirectoryCursor&&) noexcept = default;
+RowDirectoryCursor::~RowDirectoryCursor() = default;
+
+/// Validate the admitted descriptor before creating any traversal state.
+Result<RowDirectoryCursor> RowDirectoryCursor::open(std::shared_ptr<const RootEpoch> epoch,
+                                                    const TableDescriptor& table, const Reader& reader,
+                                                    RowCursorLimits limits) try {
+    if (!epoch || !reader || !valid_anchor(epoch->anchor()) || table.table_id == 0 ||
+        table.schema_version == 0 || table.revision == 0 || table.revision > epoch->anchor().generation ||
+        (!table.row_directory.is_null() &&
+         (table.row_id_high_water == 0 || !content_page(*epoch, table.row_directory))) ||
+        (!table.segment_manifest.is_null() && !content_page(*epoch, table.segment_manifest))) {
+        return failure_with_optional_text(ErrorCode::invalid_argument, "invalid paged row cursor binding");
+    }
+    return RowDirectoryCursor{std::make_unique<Impl>(std::move(epoch), table, reader, limits)};
+} catch (const std::bad_alloc&) {
+
+    return failure_with_optional_text(ErrorCode::limit, "cannot allocate paged row cursor");
+}
+
+/// Expose only complete locators and close on the first failure.
+Result<std::optional<RowDirectoryEntry>> RowDirectoryCursor::next() try {
+    if (!impl_ || impl_->state == Impl::State::rejected) {
+        return failure_with_optional_text(ErrorCode::closed, "paged row cursor is closed");
+    }
+    if (impl_->state == Impl::State::ended) {
+        return std::nullopt;
+    }
+    auto result = impl_->advance();
+    if (!result) {
+        impl_->finish(Impl::State::rejected);
+    } else if (!*result) {
+        impl_->finish(Impl::State::ended);
+    }
+    return result;
+} catch (const std::bad_alloc&) {
+
+    impl_->finish(Impl::State::rejected);
+    return failure_with_optional_text(ErrorCode::limit, "cannot allocate paged row cursor frame");
+}
+
+} // namespace glifistore::storage::paged

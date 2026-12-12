@@ -1,0 +1,48 @@
+Native Release C++23 on Apple M4 arm64 with Apple Clang 21.0.0, SDK 27.2 and APFS.
+Run from the repository root. Select the exact sources in SOURCE_SHA256SUMS.
+
+    repo="$PWD"
+    evidence="$repo/engineering/evidence/native-review-followup-local-2026-11-30"
+    scratch="$(mktemp -d)"
+    trap 'rm -rf -- "$scratch"' EXIT
+    export SDKROOT="$(xcrun --sdk macosx --show-sdk-path)"
+    compiler=/usr/bin/clang++
+
+Experimental Metal order, with separate object compilation and no LTO.
+
+    "$compiler" -std=c++23 -O3 -DNDEBUG -Iinclude -Isrc -c "$evidence/metal-ordered-probe.cpp" -o "$scratch/order-probe.o"
+    "$compiler" -std=c++23 -O3 -DNDEBUG -fobjc-arc -Iinclude -Isrc -c src/platform/metal_bigint_order.mm -o "$scratch/order.o"
+    "$compiler" "$scratch/order-probe.o" "$scratch/order.o" -framework Metal -framework Foundation -o "$scratch/order-probe"
+    "$scratch/order-probe" gpu-first
+    "$scratch/order-probe" automatic-first
+
+Alternate the opening order across four runs and keep the six warm pairs
+per shape per run, yielding 24 pairs per shape. Setup and independent stable
+permutation construction precede the clock. GPU API
+validation is disabled for timing and enabled separately in native tests.
+
+V2 redo reconstruction uses an independent wire fixture from the frozen storage
+tests. The selected and reference binaries use the same fixture and checksum TU.
+
+    baseline=0b6a659c9614f51eff57c95730cad2f5909dad1f
+    git show "$baseline:tests/storage_tests.cpp" > "$scratch/fixture.hpp"
+    git show "$baseline:src/storage/snapshot_file.cpp" > "$scratch/baseline.cpp"
+    cp src/storage/snapshot_file.cpp "$scratch/selected.cpp"
+    cp "$evidence/replay-sparse-probe.cpp" "$scratch/probe.cpp"
+    shasum -a 256 "$scratch/baseline.cpp" "$scratch/selected.cpp" "$scratch/fixture.hpp"
+    for arm in baseline selected; do
+        "$compiler" -std=c++23 -O3 -DNDEBUG -I"$repo/include" -I"$repo/src" \
+            "$scratch/probe.cpp" "$scratch/$arm.cpp" src/platform/snapshot_checksum.cpp -o "$scratch/probe-$arm"
+    done
+    mkdir "$scratch/fixture"
+    "$scratch/probe-baseline" setup "$scratch/fixture"
+    batch=0
+    for arm in baseline selected selected baseline selected baseline baseline selected; do
+        "$scratch/probe-$arm" run "$scratch/fixture" "$arm" "$batch"
+        batch=$((batch + 1))
+    done
+
+The frozen reference snapshot_file.cpp SHA-256 is 4efafcbe9577f1872b51e25063aacb0f01dcf35919c98c87fc50ad48b9f6c8d4.
+The storage test fixture SHA-256 is 923884836cd5f98295283801884df5d8ecebd4fceef3ca5ec62141e85261a3ac.
+The two-frame fixture leaves 1,022 unchanged pages. The selected replay uses
+three gap reads and one partial-page padding read before checking the full CRC.

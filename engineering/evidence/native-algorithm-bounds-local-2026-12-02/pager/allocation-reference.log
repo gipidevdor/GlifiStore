@@ -1,0 +1,7 @@
+ctest --test-dir RELEASE -R '^paged_allocation$' --output-on-failure --no-tests=error
+native_format passed
+paged_allocation passed
+2/2 tests passed
+The enlarged allocation suite was linked separately to the pre-turn
+and candidate native Release static libraries. Both runs reported
+'paged allocation tests passed'.

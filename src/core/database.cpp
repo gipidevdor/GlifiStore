@@ -1,0 +1,1443 @@
+// SPDX-FileCopyrightText: 2026 GlifiStore contributors
+// SPDX-License-Identifier: BSD-3-Clause
+
+#include "glifistore/database.hpp"
+
+#include "catalog/paged_catalog_reader.hpp"
+#include "catalog/paged_catalog_writer.hpp"
+#include "concurrency/work_ranges.hpp"
+#include "core/memory_primary_key.hpp"
+#include "core/state.hpp"
+#include "execution/memory_point_update.hpp"
+#include "glifistore/core/codec.hpp"
+#include "glifistore/sql/parser.hpp"
+
+#ifdef GLIFISTORE_VFS_FAULT_TESTING
+#include "core/consolidation_test_hook.hpp"
+#endif
+
+#include <algorithm>
+#include <array>
+#include <cassert>
+#include <concepts>
+#include <functional>
+#include <iterator>
+#include <limits>
+#include <memory>
+#include <mutex>
+#include <new>
+#include <optional>
+#include <span>
+#include <string>
+#include <string_view>
+#include <thread>
+#include <type_traits>
+#include <utility>
+#include <variant>
+#include <vector>
+
+namespace glifistore {
+namespace {
+
+/// Acquires a catalog snapshot and rechecks poison after pinning its owner.
+[[nodiscard]] Result<std::shared_ptr<const detail::CatalogState>> pin_catalog(detail::DatabaseState* state) {
+    if (!state) {
+        return detail::failure_with_optional_text(ErrorCode::closed, "database was moved");
+    }
+    if (state->poisoned.load(std::memory_order_acquire)) {
+        return detail::failure_with_optional_text(ErrorCode::indeterminate,
+                                                  "database requires close and reopen");
+    }
+    auto snapshot = state->current.snapshot();
+    if (!snapshot) {
+        return snapshot;
+    }
+    if (state->poisoned.load(std::memory_order_acquire)) {
+        return detail::failure_with_optional_text(ErrorCode::indeterminate,
+                                                  "database requires close and reopen");
+    }
+    return snapshot;
+}
+
+/// Records the first use of a table within the dependency cap.
+[[nodiscard]] Result<void> observe(detail::TransactionState& transaction, const std::string& table) {
+    auto& observed = transaction.observed_tables;
+    const auto position = observed.lower_bound(table);
+    if (position != observed.end() && *position == table) {
+        return {};
+    }
+    if (observed.size() >= detail::kMaxObservedTables) {
+        return std::unexpected(Error{ErrorCode::limit, "transaction table observation limit exceeded"});
+    }
+    observed.emplace_hint(position, table);
+    return {};
+}
+
+[[nodiscard]] Result<void> observe_select(detail::TransactionState& transaction, const sql::Select& select);
+
+/// Visits the underlying catalog names in FROM order, descending into derived query blocks.
+[[nodiscard]] Result<void> observe_source(detail::TransactionState& transaction,
+                                          const sql::TableReference& source) {
+    switch (source.kind) {
+    case sql::TableReference::Kind::named:
+        return observe(transaction, source.table);
+    case sql::TableReference::Kind::derived:
+        return observe_select(transaction, *source.query);
+    case sql::TableReference::Kind::joined:
+        if (auto left = observe_source(transaction, *source.left); !left) {
+            return left;
+        }
+        return observe_source(transaction, *source.right);
+    }
+    return std::unexpected(Error{ErrorCode::execution, "invalid table reference"});
+}
+
+/// Records sources in the pinned query tree before binding can observe catalog state.
+[[nodiscard]] Result<void> observe_select(detail::TransactionState& transaction, const sql::Select& select) {
+    auto from = select.from ? observe_source(transaction, *select.from) : observe(transaction, select.table);
+    if (!from) {
+        return from;
+    }
+    for (const auto& nested : select.subqueries) {
+        if (auto result = observe_select(transaction, *nested); !result) {
+            return result;
+        }
+    }
+    return {};
+}
+
+/// Compares observed table existence and revisions with the current generation.
+[[nodiscard]] bool dependencies_match(const detail::TransactionState& transaction,
+                                      const detail::CatalogState& current) {
+    for (const auto& name : transaction.observed_tables) {
+        const auto before = transaction.snapshot->tables.find(name);
+        const auto now = current.tables.find(name);
+        if ((before == transaction.snapshot->tables.end()) != (now == current.tables.end())) {
+            return false;
+        }
+        if (before != transaction.snapshot->tables.end() && before->second.revision != now->second.revision) {
+            return false;
+        }
+    }
+    return true;
+}
+
+struct CommitMetadataGuard {
+    /// Saves the generation before commit metadata changes.
+    explicit CommitMetadataGuard(detail::CatalogState& candidate)
+        : catalog(candidate), generation(catalog.generation) {}
+
+    /// Restores the original generation and changed revisions on failure.
+    ~CommitMetadataGuard() noexcept {
+        if (armed) {
+            catalog.generation = generation;
+            for (std::size_t index = 0; index < count; ++index) {
+                revisions[index].first->revision = revisions[index].second;
+            }
+        }
+    }
+
+    CommitMetadataGuard(const CommitMetadataGuard&) = delete;
+    CommitMetadataGuard& operator=(const CommitMetadataGuard&) = delete;
+
+    // The local merged owner outlives the guard even if the transaction terminates.
+    detail::CatalogState& catalog;
+    std::uint64_t generation;
+    std::array<std::pair<detail::Table*, std::uint64_t>, detail::kMaxTables> revisions{};
+    std::size_t count = 0;
+    bool armed = true;
+};
+
+/// Checks the new catalog extent after removing and adding encoded bytes.
+[[nodiscard]] constexpr Result<std::size_t> replace_catalog_bytes(std::size_t extent, std::size_t removed,
+                                                                  std::size_t added) {
+    if (extent > detail::kMaxCatalogBytes || removed > extent) {
+        return std::unexpected(Error{ErrorCode::execution, "invalid memory catalog extent proof"});
+    }
+    const auto retained = extent - removed;
+    if (added > detail::kMaxCatalogBytes - retained) {
+        return std::unexpected(Error{ErrorCode::limit, "SQL catalog exceeds 320 MiB limit"});
+    }
+    return retained + added;
+}
+
+/// Applies the private extent difference to a catalog whose disjoint merge has been admitted.
+[[nodiscard]] constexpr Result<std::size_t> rebase_catalog_bytes(std::size_t latest, std::size_t base,
+                                                                 std::size_t target) {
+    const auto shared = std::min(base, target);
+    return replace_catalog_bytes(latest, base - shared, target - shared);
+}
+
+/// Checks the identity, inversion and admissible rebase on both sides of the byte cap.
+consteval bool catalog_extent_laws() {
+    constexpr auto capacity = detail::kMaxCatalogBytes;
+    constexpr std::array<std::size_t, 6> extents{0, 1, 2, capacity - 2, capacity - 1, capacity};
+    for (const auto base : extents) {
+        if (replace_catalog_bytes(base, 0, 0) != base) {
+            return false;
+        }
+        for (const auto target : extents) {
+            if (rebase_catalog_bytes(base, base, target) != target) {
+                return false;
+            }
+            for (const auto latest : extents) {
+                const auto expected = static_cast<std::int64_t>(latest) + static_cast<std::int64_t>(target) -
+                                      static_cast<std::int64_t>(base);
+                const auto rebased = rebase_catalog_bytes(latest, base, target);
+                if (expected < 0) {
+                    if (rebased || rebased.error().code != ErrorCode::execution) {
+                        return false;
+                    }
+                } else if (expected > static_cast<std::int64_t>(capacity)) {
+                    if (rebased || rebased.error().code != ErrorCode::limit) {
+                        return false;
+                    }
+                } else if (rebased != static_cast<std::size_t>(expected) ||
+                           rebase_catalog_bytes(*rebased, target, base) != latest) {
+                    return false;
+                }
+            }
+        }
+    }
+    const auto invalid_extent = replace_catalog_bytes(capacity + 1, 0, capacity);
+    const auto invalid_removal = replace_catalog_bytes(0, 1, capacity + 1);
+    return !invalid_extent && invalid_extent.error().code == ErrorCode::execution && !invalid_removal &&
+           invalid_removal.error().code == ErrorCode::execution;
+}
+
+static_assert(catalog_extent_laws());
+
+/// Publish compatible writes and release the context only after a terminal outcome.
+[[nodiscard]] Result<void> publish(std::unique_ptr<detail::TransactionState>& context) {
+    assert(context);
+    auto& transaction = *context;
+    // The local owner keeps the authority alive through the writer lock after context release.
+    const auto owner = transaction.database;
+    auto& database = *owner;
+    if (!transaction.working) {
+        if (database.poisoned.load(std::memory_order_acquire)) {
+            return detail::failure_with_optional_text(ErrorCode::indeterminate,
+                                                      "database requires close and reopen after I/O failure");
+        }
+        context.reset();
+        return {};
+    }
+    const std::lock_guard lock(database.commit_mutex);
+    if (database.poisoned.load(std::memory_order_acquire)) {
+        return detail::failure_with_optional_text(ErrorCode::indeterminate,
+                                                  "database requires close and reopen after I/O failure");
+    }
+    const auto& current = database.current.current_for_writer();
+    const bool unchanged = current == transaction.snapshot;
+    if (!unchanged && !dependencies_match(transaction, *current)) {
+        context.reset();
+        return detail::failure_with_optional_text(ErrorCode::conflict,
+                                                  "observed table changed; transaction rolled back");
+    }
+    if (current->generation == std::numeric_limits<std::uint64_t>::max()) {
+        return std::unexpected(Error{ErrorCode::limit, "generation exhausted"});
+    }
+    auto& working = *transaction.working;
+    auto validated_extent = unchanged ? working.validated_extent : std::nullopt;
+    if (!unchanged && working.memory_point_only) {
+        const auto base = transaction.snapshot->canonical_catalog_extent;
+        const auto target = working.validated_extent;
+        const auto latest = current->canonical_catalog_extent;
+        if (!base || !target || !latest) {
+            return std::unexpected(Error{ErrorCode::execution, "missing memory catalog extent proof"});
+        }
+        // These point mutations preserve the schema and cannot grow row or cell counts.
+        auto rebased = rebase_catalog_bytes(*latest, *base, *target);
+        if (!rebased) {
+            return std::unexpected(std::move(rebased.error()));
+        }
+        validated_extent = *rebased;
+    }
+    std::shared_ptr<detail::CatalogState> merged;
+    if (unchanged) {
+        merged = working.catalog;
+    } else {
+        try {
+            merged = std::make_shared<detail::CatalogState>(*current);
+            for (const auto& name : transaction.written_tables) {
+                const auto source = working.catalog->tables.find(name);
+                if (source == working.catalog->tables.end()) {
+                    return std::unexpected(Error{ErrorCode::execution, "missing private written table"});
+                }
+                merged->tables.insert_or_assign(name, source->second);
+            }
+        } catch (const std::bad_alloc&) {
+            return std::unexpected(Error{ErrorCode::limit, {}});
+        }
+    }
+    // Populate bounded restoration metadata before mutating the reused private catalog.
+    CommitMetadataGuard metadata(*merged);
+    for (const auto& name : transaction.written_tables) {
+        const auto table = merged->tables.find(name);
+        if (table == merged->tables.end() || metadata.count == metadata.revisions.size()) {
+            return std::unexpected(Error{ErrorCode::execution, "invalid private written table set"});
+        }
+        metadata.revisions[metadata.count] = {&table->second, table->second.revision};
+        ++metadata.count;
+    }
+    merged->generation = current->generation + 1;
+    for (std::size_t index = 0; index < metadata.count; ++index) {
+        metadata.revisions[index].first->revision = merged->generation;
+    }
+    if (!validated_extent) {
+        auto valid = detail::validate_catalog(*merged);
+        if (!valid) {
+            return std::unexpected(std::move(valid.error()));
+        }
+        validated_extent = *valid;
+        if (unchanged) {
+            working.validated_extent = *valid;
+        }
+    }
+    std::optional<detail::PagedCatalogCommitPlan> file_plan;
+    if (database.file) {
+        if ((working.point_update_ordinal || working.point_append) &&
+            transaction.written_tables.size() == 1) {
+            const auto& name = *transaction.written_tables.begin();
+            const auto before = transaction.snapshot->tables.find(name);
+            const auto after = merged->tables.find(name);
+            if (before == transaction.snapshot->tables.end() || after == merged->tables.end()) {
+                return detail::failure_with_optional_text(ErrorCode::execution,
+                                                          "missing SQL point write witness");
+            }
+            auto plan =
+                working.point_append
+                    ? detail::plan_catalog_primary_append(*database.file, name, before->second, after->second)
+                    : detail::plan_catalog_primary_update(*database.file, name, before->second, after->second,
+                                                          *working.point_update_ordinal);
+            if (!plan) {
+                return std::unexpected(std::move(plan.error()));
+            }
+            if (*plan) {
+                if ((**plan).target().generation != merged->generation) {
+                    return detail::failure_with_optional_text(ErrorCode::corruption,
+                                                              "paged point write successor differs");
+                }
+                file_plan.emplace(std::move(**plan));
+            }
+        } else if (working.point_erase && transaction.written_tables.size() == 1) {
+            const auto& erase = *working.point_erase;
+            auto plan = detail::plan_catalog_primary_erase(
+                *database.file, *transaction.written_tables.begin(), erase.key, erase.row_id);
+            if (!plan) {
+                return std::unexpected(std::move(plan.error()));
+            }
+            if (!*plan || (**plan).target().generation != merged->generation) {
+                return detail::failure_with_optional_text(ErrorCode::corruption,
+                                                          "paged point erase successor differs");
+            }
+            file_plan.emplace(std::move(**plan));
+        }
+        if (!file_plan) {
+            const auto change = working.consolidation ? detail::PagedCatalogChange::consolidation
+                                                      : detail::PagedCatalogChange::logical;
+            auto plan =
+                detail::plan_catalog_publication(*database.file, *merged, transaction.written_tables, change);
+            if (!plan) {
+                return std::unexpected(std::move(plan.error()));
+            }
+            file_plan.emplace(std::move(*plan));
+        }
+    }
+    // Prepare all publication storage before crossing the persistence boundary. The merged
+    // catalog has one mutable local owner; after publication it is only accessed as const.
+    auto prepared = concurrency::ImmutablePublication<detail::CatalogState>::prepare(merged);
+    if (!prepared) {
+        return std::unexpected(std::move(prepared.error()));
+    }
+    if (file_plan) {
+        auto committed = detail::publish_paged_catalog(*database.file, *file_plan);
+        if (!committed) {
+            if (committed.error().code == ErrorCode::indeterminate) {
+                database.poisoned.store(true, std::memory_order_release);
+                context.reset();
+            }
+            // Return the existing diagnostic without allocating after persistence.
+            return std::unexpected(std::move(committed.error()));
+        }
+    }
+    merged->canonical_catalog_extent = validated_extent;
+    metadata.armed = false;
+    database.current.publish(std::move(*prepared));
+    context.reset();
+    return {};
+}
+
+using WorkingCatalog = detail::TransactionState::WorkingCatalog;
+
+/// Owns a provisional written-table entry until the caller installs its candidate.
+class WriteRegistration {
+  public:
+    WriteRegistration(detail::TransactionState& transaction, const std::string& table) {
+        const auto [entry, inserted] = transaction.written_tables.insert(table);
+        if (inserted) {
+            pending_ = &transaction.written_tables;
+            entry_ = entry;
+        }
+    }
+
+    WriteRegistration(const WriteRegistration&) = delete;
+    WriteRegistration& operator=(const WriteRegistration&) = delete;
+
+    ~WriteRegistration() {
+        if (pending_) [[unlikely]] {
+            pending_->erase(entry_);
+        }
+    }
+
+    void finish() noexcept {
+        pending_ = nullptr;
+    }
+
+  private:
+    decltype(detail::TransactionState::written_tables)* pending_ = nullptr;
+    decltype(detail::TransactionState::written_tables)::iterator entry_{};
+};
+
+static_assert(std::is_nothrow_move_constructible_v<WorkingCatalog>);
+
+/// Stages an append against the owning catalog before acquiring its writable rows.
+[[nodiscard]] Result<std::optional<QueryResult>> stage_append(detail::TransactionState& transaction,
+                                                              const detail::CatalogState& visible,
+                                                              const sql::Insert& insert,
+                                                              std::span<const Value> parameters) {
+    const auto& working = transaction.working;
+    const auto prior_extent = working ? working->validated_extent : visible.canonical_catalog_extent;
+    if (!prior_extent) {
+        return std::nullopt;
+    }
+    // A private lookup already identifies the writable table if this append is admitted.
+    const auto editable =
+        working ? working->catalog->tables.find(insert.table) : decltype(working->catalog->tables.begin()){};
+    const auto found = working ? editable : visible.tables.find(insert.table);
+    if (found == visible.tables.end()) {
+        return std::nullopt;
+    }
+    const auto& table = found->second;
+    const bool composite = !table.primary_key_columns.empty();
+    const auto* composite_order = detail::checked_composite_key_order(table);
+    const bool ordered_prefix =
+        table.delta.empty() || (composite ? (composite_order && composite_order->ordered())
+                                          : ((working && working->append_order_table == &table) ||
+                                             detail::checked_ordered_memory_primary_key(table)));
+    // An unchecked published prefix might need two scans if speculation fails.
+    if (!working && !ordered_prefix &&
+        (composite ? composite_order == nullptr : std::ranges::any_of(table.columns, &Column::primary_key))) {
+        return std::nullopt;
+    }
+    auto* write_workers = transaction.database->enable_parallel_writes ? transaction.database.get() : nullptr;
+    auto staged = detail::prepare_catalog_append(table, insert, parameters, ordered_prefix, write_workers);
+    if (!staged) {
+        return std::unexpected(std::move(staged.error()));
+    }
+    if (!*staged) {
+        return std::nullopt;
+    }
+    auto& batch = **staged;
+    const auto row_count = insert.rows.size();
+    const auto* borrowed = std::get_if<detail::AppendBatch::BorrowedCells>(&batch.rows);
+
+    const auto remaining_cells = [&] {
+        if (working && working->append_remaining_cells) {
+            return *working->append_remaining_cells;
+        }
+        // Prior validation bounds all logical dimensions and their sum.
+        std::size_t occupied = 0;
+        for (const auto& [name, existing] : visible.tables) {
+            const auto base_rows = existing.base ? existing.base->row_count : 0;
+            occupied += (base_rows + existing.delta.size()) * existing.columns.size();
+        }
+        return detail::kMaxCells - occupied;
+    }();
+    const auto width = table.columns.size();
+    if (row_count > remaining_cells / width) {
+        return std::nullopt;
+    }
+    const auto extent =
+        borrowed ? replace_catalog_bytes(*prior_extent, 0, borrowed->encoded_bytes)
+                 : detail::measure_catalog_append(std::get<std::vector<Row>>(batch.rows), *prior_extent);
+    if (!extent) {
+        return std::nullopt;
+    }
+
+    const bool point_append = !working && transaction.database->file && row_count == 1 &&
+                              !table.delta.empty() && table.delta.stores_bigints() &&
+                              detail::has_ordered_memory_primary_key(table) &&
+                              width <= detail::kMaxPagedPrimaryPointColumns;
+    auto candidate = working ? working->catalog : std::make_shared<detail::CatalogState>(visible);
+    auto& target = working ? editable->second : candidate->tables.find(found->first)->second;
+    auto identities = target.row_ids;
+    if (auto appended = identities.append(row_count); !appended) {
+        return std::unexpected(std::move(appended.error()));
+    }
+    WriteRegistration write{transaction, found->first};
+    if (borrowed && borrowed->boxed) {
+        // Own every cell before any destination row can change on an allocation failure.
+        std::vector<Value> owned_cells(borrowed->cells.begin(), borrowed->cells.end());
+        target.delta.append_checked_values(owned_cells, width);
+    } else if (borrowed) {
+        target.delta.append_checked_bigints(borrowed->cells, width);
+    } else {
+        target.delta.append(std::get<std::vector<Row>>(batch.rows));
+    }
+    target.row_ids = std::move(identities);
+    detail::record_ordered_memory_primary_key(target);
+    if (composite) {
+        target.composite_key_order = std::move(batch.composite_key_order);
+    }
+    transaction.working.emplace(WorkingCatalog{.catalog = std::move(candidate),
+                                               .validated_extent = *extent,
+                                               .append_order_table = composite ? nullptr : &target,
+                                               .append_remaining_cells = remaining_cells - row_count * width,
+                                               .point_append = point_append});
+    write.finish();
+    QueryResult result;
+    result.affected_rows = row_count;
+    return result;
+}
+
+/// Stages a keyed edit and updates the catalog byte extent from the changed cells.
+[[nodiscard]] Result<std::optional<QueryResult>> stage_logical_point(detail::TransactionState& transaction,
+                                                                     const detail::CatalogState& visible,
+                                                                     const sql::Update& update,
+                                                                     std::span<const Value> parameters) try {
+    const auto extent =
+        transaction.working ? transaction.working->validated_extent : visible.canonical_catalog_extent;
+    const auto found = visible.tables.find(update.table);
+    if (!extent || found == visible.tables.end()) {
+        return std::nullopt;
+    }
+    auto prepared = detail::prepare_memory_point(found->second, update, parameters);
+    if (!prepared) {
+        return std::unexpected(std::move(prepared.error()));
+    }
+    if (!*prepared) {
+        return std::nullopt;
+    }
+    auto& edit = **prepared;
+    auto next_extent = replace_catalog_bytes(*extent, edit.replaced_bytes, edit.replacement_bytes);
+    if (!next_extent) {
+        return std::unexpected(std::move(next_extent.error()));
+    }
+
+    const auto& source = found->second;
+    const bool point_only = !transaction.working || transaction.working->memory_point_only;
+    const bool native_key =
+        source.base ? source.base->ordered_bigint_primary.has_value() : source.memory_primary_key.has_value();
+    const auto native_ordinal = !transaction.working && source.row_ids.active() && native_key &&
+                                        source.columns.size() <= detail::kMaxPagedPrimaryPointColumns
+                                    ? edit.row
+                                    : std::nullopt;
+    auto candidate =
+        transaction.working ? transaction.working->catalog : std::make_shared<detail::CatalogState>(visible);
+    WriteRegistration write{transaction, found->first};
+    if (edit.row) {
+        auto& target = candidate->tables.find(found->first)->second;
+        if (target.base) {
+            auto next = std::make_shared<detail::ColumnSegment>(*target.base);
+            for (const auto& replacement : edit.edits()) {
+                next->replace_bigint_cell(*edit.row, replacement.column,
+                                          std::get<std::int64_t>(replacement.value));
+            }
+            target.base = std::move(next);
+        } else if (target.delta.stores_bigints()) {
+            const auto cells = target.delta.mutable_bigints_at(*edit.row);
+            for (const auto& replacement : edit.edits()) {
+                cells[replacement.column] = std::get<std::int64_t>(replacement.value);
+            }
+        } else {
+            const auto replacements = edit.edits();
+            target.delta.update_boxed_row(
+                *edit.row, replacements.size(),
+                [replacements](std::size_t i) noexcept { return replacements[i].column; },
+                [replacements](std::size_t i) noexcept -> Value& { return replacements[i].value; });
+        }
+    }
+    transaction.working.emplace(WorkingCatalog{.catalog = std::move(candidate),
+                                               .validated_extent = *next_extent,
+                                               .memory_point_only = point_only,
+                                               .point_update_ordinal = native_ordinal});
+    write.finish();
+    QueryResult result;
+    result.affected_rows = edit.row.has_value() ? 1 : 0;
+    return result;
+} catch (const std::bad_alloc&) {
+
+    return detail::failure_with_optional_text(ErrorCode::limit, "insufficient memory to stage point update");
+}
+
+/// Stages one ordered removal or a checked miss without traversing the survivors.
+[[nodiscard]] Result<std::optional<QueryResult>> stage_logical_delete(detail::TransactionState& transaction,
+                                                                      const detail::CatalogState& visible,
+                                                                      const sql::Delete& statement,
+                                                                      std::span<const Value> parameters) try {
+    const auto& working = transaction.working;
+    const auto extent = working ? working->validated_extent : visible.canonical_catalog_extent;
+    const auto found = visible.tables.find(statement.table);
+    if (!extent || found == visible.tables.end()) {
+        return std::nullopt;
+    }
+    auto prepared = detail::prepare_memory_delete(found->second, statement, parameters);
+    if (!prepared) {
+        return std::unexpected(std::move(prepared.error()));
+    }
+    if (!*prepared) {
+        return std::nullopt;
+    }
+    const auto& deletion = **prepared;
+    const auto row = deletion.row;
+    const auto& source = found->second;
+    std::optional<detail::TransactionState::PointErase> point_erase;
+    // At most 32 bounded schema names and cell payloads fit the native point read budgets.
+    if (!working && row && !deletion.composite_rank && source.row_ids.active() && source.memory_primary_key &&
+        source.columns.size() <= detail::kMaxPagedPrimaryPointColumns) {
+        const auto column = source.memory_primary_key->column;
+        if (source.columns[column].type == SqlType::bigint) {
+            point_erase.emplace(source.delta.bigint_cell_at(*row, column), source.row_ids.id_at(*row));
+        }
+    }
+    std::optional<detail::MemoryPrimaryKeyLookup> successor;
+    std::optional<detail::MemoryKeyOrder> composite_successor;
+    if (row) {
+        if (!found->second.delta.can_erase_one()) {
+            return std::nullopt;
+        }
+        if (found->second.primary_key_columns.empty()) {
+            auto lookup = detail::prepare_primary_key_after_delete(found->second, *row);
+            if (!lookup) {
+                return std::unexpected(std::move(lookup.error()));
+            }
+            successor.emplace(std::move(*lookup));
+        } else {
+            if (!deletion.composite_rank) {
+                return std::nullopt;
+            }
+            auto lookup =
+                detail::prepare_composite_key_after_delete(found->second, *row, *deletion.composite_rank);
+            if (!lookup) {
+                return std::unexpected(std::move(lookup.error()));
+            }
+            composite_successor.emplace(std::move(*lookup));
+        }
+    }
+    const auto next_extent = replace_catalog_bytes(*extent, deletion.removed_bytes, 0);
+    if (!next_extent) {
+        return std::unexpected(std::move(next_extent.error()));
+    }
+
+    const bool point_only = !working || working->memory_point_only;
+    auto candidate = working ? working->catalog : std::make_shared<detail::CatalogState>(visible);
+    WriteRegistration write{transaction, found->first};
+    if (row) {
+        auto& table = candidate->tables.find(found->first)->second;
+        auto identities = table.row_ids;
+        if (auto erased = identities.erase_one(*row); !erased) {
+            return std::unexpected(std::move(erased.error()));
+        }
+        // The delta prepares its gap map and private block before installing either edit.
+        if (!table.delta.erase_one(*row)) {
+            return std::nullopt;
+        }
+        table.row_ids = std::move(identities);
+        table.memory_primary_key = std::move(successor);
+        table.composite_key_order = std::move(composite_successor);
+    }
+    transaction.working.emplace(WorkingCatalog{.catalog = std::move(candidate),
+                                               .validated_extent = *next_extent,
+                                               .memory_point_only = point_only,
+                                               .point_erase = point_erase});
+    write.finish();
+    QueryResult result;
+    result.affected_rows = row.has_value() ? 1 : 0;
+    return result;
+} catch (const std::bad_alloc&) {
+
+    return detail::failure_with_optional_text(ErrorCode::limit, "insufficient memory to stage point DELETE");
+}
+
+struct CachedStatement {
+    std::string text;
+    sql::Statement statement;
+};
+
+struct PreparedStatement {
+    std::reference_wrapper<const sql::Statement> statement;
+    std::shared_ptr<const CachedStatement> retained;
+
+    /// Borrows the prepared syntax while its local or cached owner remains live.
+    [[nodiscard]] const sql::Statement& get() const noexcept {
+        return statement.get();
+    }
+};
+
+struct StatementCache {
+    std::shared_ptr<const CachedStatement> entry;
+    std::optional<std::size_t> last_parse;
+};
+
+/// Bounds the retained INSERT syntax independently of the schema and bound values.
+[[nodiscard]] bool bounded_positional_insert(const sql::Statement& statement) noexcept {
+    constexpr std::size_t kMaxRetainedParameters = 512;
+    const auto* insert = std::get_if<sql::Insert>(&statement);
+    if (!insert || !insert->columns.empty() || insert->rows.empty()) {
+        return false;
+    }
+    const auto width = insert->rows.front().size();
+    if (width == 0 || insert->rows.size() > kMaxRetainedParameters / width) {
+        return false;
+    }
+    std::size_t parameter = 0;
+    for (const auto& row : insert->rows) {
+        if (row.size() != width) {
+            return false;
+        }
+        for (const auto& expression : row) {
+            if (!expression || expression->kind != sql::Expression::Kind::parameter ||
+                expression->parameter_index != parameter) {
+                return false;
+            }
+            ++parameter;
+        }
+    }
+    return true;
+}
+
+/// Reuses an exact SQL cache hit or parses syntax for local or cached ownership.
+[[nodiscard]] Result<PreparedStatement> prepare_statement(const detail::DatabaseState& database,
+                                                          std::string_view input, bool read_only,
+                                                          std::optional<sql::Statement>& local_owner) {
+    if (database.poisoned.load(std::memory_order_acquire)) {
+        return detail::failure_with_optional_text(ErrorCode::indeterminate,
+                                                  "database requires close and reopen");
+    }
+    constexpr std::size_t kMaxRetainedSqlBytes = 1024;
+    constexpr std::size_t kMaxRetainedPositionalBytes = 2048;
+    StatementCache* cache = nullptr;
+    if (input.size() <= kMaxRetainedPositionalBytes) {
+        thread_local StatementCache local;
+        cache = &local;
+        if (cache->entry && cache->entry->text == input) {
+            if (read_only && !std::holds_alternative<sql::Select>(cache->entry->statement)) {
+                return detail::failure_with_optional_text(ErrorCode::invalid_argument,
+                                                          "query requires SELECT");
+            }
+            return PreparedStatement{cache->entry->statement, cache->entry};
+        }
+    }
+    auto statement = sql::parse(input);
+    if (!statement) {
+        return std::unexpected(std::move(statement.error()));
+    }
+    if (read_only && !std::holds_alternative<sql::Select>(*statement)) {
+        return detail::failure_with_optional_text(ErrorCode::invalid_argument, "query requires SELECT");
+    }
+    if (cache && (input.size() <= kMaxRetainedSqlBytes || bounded_positional_insert(*statement))) {
+        const auto fingerprint = std::hash<std::string_view>{}(input);
+        if (std::exchange(cache->last_parse, fingerprint) == fingerprint &&
+            std::ranges::all_of(input, [](char byte) { return static_cast<unsigned char>(byte) <= 0x7f; })) {
+            // Non-ASCII whitespace classification can change with the calling thread's C locale.
+            static_assert(std::is_nothrow_move_constructible_v<sql::Statement>);
+            try {
+                auto text = std::string(input);
+                // Forward the statement after allocation so a failed promotion leaves it available.
+                cache->entry =
+                    std::make_shared<const CachedStatement>(std::move(text), std::move(*statement));
+                return PreparedStatement{cache->entry->statement, cache->entry};
+            } catch (const std::bad_alloc&) {
+                // Optional retention does not change statement admission.
+            }
+        }
+    }
+    return PreparedStatement{local_owner.emplace(std::move(*statement)), {}};
+}
+
+/// Selects the available scan and pager paths for the borrowed catalog.
+[[nodiscard]] Result<QueryResult> read_catalog(detail::DatabaseState& database,
+                                               const detail::CatalogState& visible, const sql::Select& select,
+                                               std::span<const Value> parameters, bool published) {
+    auto* materialization_workers = database.enable_parallel_queries ? &database : nullptr;
+    auto* scan_workers = database.enable_parallel_select_scans ? &database : nullptr;
+    return detail::run_select(visible, select, parameters, materialization_workers, scan_workers,
+                              published && static_cast<bool>(database.file));
+}
+
+/// Binds the statement to a transaction view and stages only validated mutations.
+[[nodiscard]] Result<QueryResult> evaluate(detail::TransactionState* transaction, std::string_view input,
+                                           std::span<const Value> parameters, bool read_only) try {
+    if (!transaction) {
+        return detail::failure_with_optional_text(ErrorCode::closed, "transaction is inactive");
+    }
+    std::optional<sql::Statement> local_owner;
+    auto statement = prepare_statement(*transaction->database, input, read_only, local_owner);
+    if (!statement) {
+        return std::unexpected(std::move(statement.error()));
+    }
+    const auto& parsed = statement->get();
+    const auto& visible = transaction->working ? *transaction->working->catalog : *transaction->snapshot;
+    if (const auto* select = std::get_if<sql::Select>(&parsed)) {
+        if (auto observed = observe_select(*transaction, *select); !observed) {
+            return std::unexpected(std::move(observed.error()));
+        }
+        return read_catalog(*transaction->database, visible, *select, parameters, !transaction->working);
+    }
+    const auto& table = std::visit([](const auto& ast) -> const std::string& { return ast.table; }, parsed);
+    if (auto observed = observe(*transaction, table); !observed) {
+        return std::unexpected(std::move(observed.error()));
+    }
+    if (const auto* insert = std::get_if<sql::Insert>(&parsed)) {
+        auto appended = stage_append(*transaction, visible, *insert, parameters);
+        if (!appended) {
+            return std::unexpected(std::move(appended.error()));
+        }
+        if (*appended) {
+            return std::move(**appended);
+        }
+    }
+    if (const auto* update = std::get_if<sql::Update>(&parsed)) {
+        auto staged = stage_logical_point(*transaction, visible, *update, parameters);
+        if (!staged) {
+            return std::unexpected(std::move(staged.error()));
+        }
+        if (*staged) {
+            return std::move(**staged);
+        }
+    }
+    if (const auto* deletion = std::get_if<sql::Delete>(&parsed)) {
+        auto staged = stage_logical_delete(*transaction, visible, *deletion, parameters);
+        if (!staged) {
+            return std::unexpected(std::move(staged.error()));
+        }
+        if (*staged) {
+            return std::move(**staged);
+        }
+    }
+
+    // A failed statement leaves both the snapshot and earlier successful statements untouched.
+    auto candidate = std::make_shared<detail::CatalogState>(visible);
+    auto* write_workers =
+        transaction->database->enable_parallel_writes ? transaction->database.get() : nullptr;
+    auto result = detail::run_statement(*candidate, parsed, parameters, write_workers);
+    if (!result) {
+        return result;
+    }
+    if (transaction->database->file) {
+        auto& identities = candidate->tables.find(table)->second.row_ids;
+        if (std::holds_alternative<sql::CreateTable>(parsed)) {
+            if (auto active = identities.finish_recovery(0); !active) {
+                return std::unexpected(std::move(active.error()));
+            }
+        } else if (std::holds_alternative<sql::Insert>(parsed)) {
+            if (auto appended = identities.append(result->affected_rows); !appended) {
+                return std::unexpected(std::move(appended.error()));
+            }
+        }
+    }
+    auto valid = detail::validate_memory_catalog(*candidate, table);
+    if (!valid) {
+        return std::unexpected(std::move(valid.error()));
+    }
+    // Allocate the write-set entry before installing the successful candidate.
+    WriteRegistration write{*transaction, table};
+    transaction->working.emplace(WorkingCatalog{std::move(candidate), *valid});
+    write.finish();
+    return result;
+} catch (const std::bad_alloc&) {
+
+    return std::unexpected(Error{ErrorCode::limit, {}});
+}
+
+/// Visits the requested column range in base-then-delta order.
+template <typename Visit>
+    requires std::invocable<Visit&, std::size_t, const Value&>
+void visit_consolidation_cells(const detail::Table& table, std::size_t column, detail::WorkRange range,
+                               Visit visit) {
+    const auto base_rows = table.base ? table.base->row_count : 0;
+    const auto base_end = std::min(range.end, base_rows);
+    Value scratch;
+    for (auto index = range.begin; index < base_end; ++index) {
+        visit(index, table.base->read_cell(index, column, scratch));
+    }
+    for (auto index = std::max(range.begin, base_rows); index < range.end; ++index) {
+        visit(index, table.delta.read_cell(index - base_rows, column, scratch));
+    }
+}
+
+/// Visits a checked NOT NULL BIGINT without boxing an already dense source cell.
+template <typename Visit>
+    requires std::invocable<Visit&, std::size_t, std::int64_t>
+void visit_consolidation_bigints(const detail::Table& table, std::size_t column, detail::WorkRange range,
+                                 Visit visit) {
+    const auto base_rows = table.base ? table.base->row_count : 0;
+    const auto base_end = std::min(range.end, base_rows);
+    if (range.begin < base_end) {
+        const auto integers = table.base->bigint_cells(column);
+        if (integers.empty()) {
+            const auto& cells = table.base->columns[column];
+            for (auto index = range.begin; index < base_end; ++index) {
+                visit(index, std::get<std::int64_t>(cells[index]));
+            }
+        } else {
+            for (auto index = range.begin; index < base_end; ++index) {
+                visit(index, integers[index]);
+            }
+        }
+    }
+    const auto delta_begin = std::max(range.begin, base_rows);
+    if (table.delta.stores_bigints()) {
+        const auto width = table.columns.size();
+        for (auto index = delta_begin; index < range.end;) {
+            // Resolve one visible run per block or gap, then consume only this job's slice.
+            const auto cells = table.delta.bigint_block_at(index - base_rows);
+            const auto end = index + std::min(cells.size() / width, range.end - index);
+            for (auto offset = column; index < end; offset += width) {
+                visit(index++, cells[offset]);
+            }
+        }
+    } else {
+        for (auto index = delta_begin; index < range.end; ++index) {
+            visit(index, std::get<std::int64_t>(table.delta[index - base_rows][column]));
+        }
+    }
+}
+
+} // namespace
+
+/// Reuses or creates the worker pool under its owner mutex.
+[[nodiscard]] Result<concurrency::ParallelExecutor*>
+detail::acquire_executor(detail::DatabaseState& database) {
+    const std::lock_guard lock(database.executor_mutex);
+    if (!database.executor) {
+        auto created = concurrency::ParallelExecutor::create(database.max_workers);
+        if (!created) {
+            return std::unexpected(std::move(created.error()));
+        }
+        database.executor = std::move(*created);
+    }
+    return database.executor.get();
+}
+
+/// Opens a database using the standard option set.
+[[nodiscard]] Result<Database> Database::open(const std::filesystem::path& path) {
+    return open(path, DatabaseOptions{});
+}
+
+/// Validates options, recovers durable state when present and publishes the initial catalog.
+[[nodiscard]] Result<Database> Database::open(const std::filesystem::path& path,
+                                              DatabaseOptions options) try {
+    if (path.empty()) {
+        return detail::failure_with_optional_text(ErrorCode::invalid_argument, "database path is empty");
+    }
+    if (options.max_workers > 16) {
+        return detail::failure_with_optional_text(ErrorCode::invalid_argument,
+                                                  "max_workers must be between 0 and 16");
+    }
+    const auto& thresholds = options.parallel_thresholds;
+    if (thresholds.select_materialization_min_rows == 0 || thresholds.select_materialization_min_cells == 0 ||
+        thresholds.select_scan_min_rows == 0 || thresholds.consolidation_min_rows == 0 ||
+        thresholds.catalog_consolidation_min_cells == 0 || thresholds.consolidation_range_min_rows == 0 ||
+        thresholds.select_projection_min_cells == 0 || thresholds.write_preparation_min_rows == 0 ||
+        thresholds.append_preparation_min_key_cells == 0) {
+        return detail::failure_with_optional_text(ErrorCode::invalid_argument,
+                                                  "parallel thresholds must be positive");
+    }
+    auto state = std::make_shared<detail::DatabaseState>();
+    if (!state->current.metadata_is_lock_free() || !state->poisoned.is_lock_free()) {
+        return detail::failure_with_optional_text(ErrorCode::unsupported,
+                                                  "native lock-free snapshot metadata is required");
+    }
+    state->max_workers = options.max_workers == 0
+                             ? std::clamp<std::size_t>(std::thread::hardware_concurrency(), 1, 8)
+                             : options.max_workers;
+    state->enable_parallel_queries = options.enable_parallel_queries;
+    state->enable_catalog_wide_consolidation = options.enable_catalog_wide_consolidation;
+    state->enable_parallel_select_scans = options.enable_parallel_select_scans;
+    state->enable_parallel_consolidation_ranges = options.enable_parallel_consolidation_ranges;
+    state->enable_parallel_writes = options.enable_parallel_writes;
+    state->parallel_thresholds = thresholds;
+    auto catalog = std::make_shared<detail::CatalogState>();
+    if (path != ":memory:") {
+        auto file = storage::paged::File::open_or_create(path);
+        if (!file) {
+            return std::unexpected(std::move(file.error()));
+        }
+        auto decoded = detail::recover_paged_catalog(**file);
+        if (!decoded) {
+            return std::unexpected(std::move(decoded.error()));
+        }
+        *catalog = std::move(*decoded);
+        state->file = std::move(*file);
+    } else {
+        auto extent = detail::validate_catalog(*catalog);
+        if (!extent) {
+            return std::unexpected(std::move(extent.error()));
+        }
+        catalog->canonical_catalog_extent = *extent;
+    }
+    auto prepared = concurrency::ImmutablePublication<detail::CatalogState>::prepare(std::move(catalog));
+    if (!prepared) {
+        return std::unexpected(std::move(prepared.error()));
+    }
+    state->current.publish(std::move(*prepared));
+    return Database(std::move(state));
+} catch (const std::bad_alloc&) {
+
+    return std::unexpected(Error{ErrorCode::limit, {}});
+}
+
+/// Pins the current catalog for a new private transaction.
+[[nodiscard]] Result<Transaction> Database::begin_transaction() const try {
+    auto snapshot = pin_catalog(state_.get());
+    if (!snapshot) {
+        return std::unexpected(std::move(snapshot.error()));
+    }
+    return Transaction(std::make_unique<detail::TransactionState>(state_, std::move(*snapshot)));
+} catch (const std::bad_alloc&) {
+
+    return std::unexpected(Error{ErrorCode::limit, {}});
+}
+
+/// Executes and commits one statement within a scoped transaction.
+[[nodiscard]] Result<QueryResult> Database::execute(std::string_view input,
+                                                    std::span<const Value> parameters) const {
+    auto transaction = begin_transaction();
+    if (!transaction) {
+        return std::unexpected(std::move(transaction.error()));
+    }
+    auto result = transaction->execute(input, parameters);
+    if (!result) {
+        return result;
+    }
+    auto committed = transaction->commit();
+    if (!committed) {
+        return std::unexpected(std::move(committed.error()));
+    }
+    return result;
+}
+
+/// Runs read-only syntax against a pinned publication.
+[[nodiscard]] Result<QueryResult> Database::query(std::string_view input,
+                                                  std::span<const Value> parameters) const try {
+    auto snapshot = pin_catalog(state_.get());
+    if (!snapshot) {
+        return std::unexpected(std::move(snapshot.error()));
+    }
+    std::optional<sql::Statement> local_owner;
+    auto statement = prepare_statement(*state_, input, true, local_owner);
+    if (!statement) {
+        return std::unexpected(std::move(statement.error()));
+    }
+    return read_catalog(*state_, **snapshot, std::get<sql::Select>(statement->get()), parameters, true);
+} catch (const std::bad_alloc&) {
+
+    return std::unexpected(Error{ErrorCode::limit, {}});
+}
+
+namespace {
+
+/// Builds eligible column segments in a private catalog before commit can begin.
+[[nodiscard]] Result<void> prepare_consolidation(detail::TransactionState& context) try {
+    struct Plan {
+        detail::Table& table;
+        std::shared_ptr<detail::ColumnSegment> segment;
+
+        /// Checks the combined row extent and allocates the destination segment.
+        [[nodiscard]] static Result<Plan> prepare(detail::Table& table) {
+            const auto base_rows = table.base ? table.base->row_count : 0;
+            const auto combined = core::checked_add(base_rows, table.delta.size());
+            if (!combined) {
+                return std::unexpected(combined.error());
+            }
+            auto segment = std::make_shared<detail::ColumnSegment>();
+            segment->row_count = *combined;
+            segment->prepare_columns(table.columns);
+            return Plan{table, std::move(segment)};
+        }
+
+        /// Borrows a complete dense prefix with matching bounds when requested.
+        [[nodiscard]] std::span<const std::int64_t> reusable_dense_base(std::size_t column,
+                                                                        bool collect_bounds) const noexcept {
+            if (!table.base) {
+                return {};
+            }
+            const auto cells = table.base->bigint_cells(column);
+            if (cells.size() != table.base->row_count || cells.empty()) {
+                return {};
+            }
+            if (collect_bounds) {
+                const auto& summaries = table.base->bigint_bounds;
+                if (column >= summaries.size() || !summaries[column].has_value ||
+                    summaries[column].has_null) {
+                    return {};
+                }
+            }
+            return cells;
+        }
+
+        /// Copies one complete column and accumulates its bounds in input order.
+        void build_column(std::size_t column) const {
+            const auto& descriptor = table.columns[column];
+            auto* bounds = segment->build_bounds(column, descriptor.type);
+            detail::WorkRange rows{0, segment->row_count};
+            if (detail::ColumnSegment::stores_dense_bigints(descriptor)) {
+                auto& output = segment->build_bigint_column(column);
+                output.reserve(segment->row_count);
+                const auto base = reusable_dense_base(column, bounds != nullptr);
+                if (!base.empty()) {
+                    output.insert(output.end(), base.begin(), base.end());
+                    if (bounds) {
+                        bounds->merge(table.base->bigint_bounds[column]);
+                    }
+                    rows.begin = base.size();
+                }
+                visit_consolidation_bigints(table, column, rows, [&](std::size_t, std::int64_t value) {
+                    output.push_back(value);
+                    if (bounds) {
+                        bounds->include(value);
+                    }
+                });
+            } else {
+                auto& output = segment->columns[column];
+                output.reserve(segment->row_count);
+                visit_consolidation_cells(table, column, rows, [&](std::size_t, const Value& value) {
+                    output.push_back(value);
+                    if (bounds) {
+                        bounds->include(value);
+                    }
+                });
+            }
+        }
+
+        /// Size the selected representation before dispatching disjoint writes.
+        void resize_column(std::size_t column, std::size_t size) const {
+            if (detail::ColumnSegment::stores_dense_bigints(table.columns[column])) {
+                segment->build_bigint_column(column).resize(size);
+            } else {
+                segment->columns[column].resize(size);
+            }
+        }
+
+        /// Writes a disjoint column slice and summarizes its assigned inputs.
+        void build_range(std::size_t column, detail::WorkRange range,
+                         detail::BigintColumnBounds& summary) const {
+            const auto& descriptor = table.columns[column];
+            const auto collect_bounds = segment->build_bounds(column, descriptor.type) != nullptr;
+            if (detail::ColumnSegment::stores_dense_bigints(descriptor)) {
+                auto& output = segment->build_bigint_column(column);
+                const auto base = reusable_dense_base(column, collect_bounds);
+                const auto end = std::min(base.size(), range.end);
+                if (range.begin < end) {
+                    const auto length = end - range.begin;
+                    std::ranges::copy(base.subspan(range.begin, length),
+                                      std::span(output).subspan(range.begin, length).begin());
+                    // Attribute the complete predecessor summary to the first slice only.
+                    if (collect_bounds && range.begin == 0) {
+                        summary.merge(table.base->bigint_bounds[column]);
+                    }
+                    range.begin = end;
+                }
+                visit_consolidation_bigints(table, column, range, [&](std::size_t index, std::int64_t value) {
+                    output[index] = value;
+                    if (collect_bounds) {
+                        summary.include(value);
+                    }
+                });
+            } else {
+                auto& output = segment->columns[column];
+                visit_consolidation_cells(table, column, range, [&](std::size_t index, const Value& value) {
+                    output[index] = value;
+                    if (collect_bounds) {
+                        summary.include(value);
+                    }
+                });
+            }
+        }
+
+        /// Folds one range summary into its destination column bounds.
+        void merge_range_bounds(std::size_t column, const detail::BigintColumnBounds& summary) const {
+            if (auto* bounds = segment->build_bounds(column, table.columns[column].type)) {
+                bounds->merge(summary);
+            }
+        }
+
+        /// Records an ordered key witness when verified, then installs the new column base.
+        void install() {
+            const auto primary = std::ranges::find(table.columns, true, &Column::primary_key);
+            if (primary != table.columns.end() && primary->type == SqlType::bigint) {
+                const auto ordinal = static_cast<std::size_t>(primary - table.columns.begin());
+                const bool ordered_delta = !table.base && detail::has_ordered_memory_primary_key(table);
+                const auto keys = segment->bigint_cells(ordinal);
+                if (ordered_delta || std::ranges::adjacent_find(keys, std::greater_equal<>{}) == keys.end()) {
+                    segment->ordered_bigint_primary = ordinal;
+                }
+            }
+            table.base = std::move(segment);
+            table.composite_key_order.reset();
+            table.delta.clear();
+            table.memory_primary_key.reset();
+        }
+    };
+
+    struct ColumnJob {
+        std::size_t plan;
+        std::size_t column;
+    };
+
+    auto& database = *context.database;
+    const auto eligible = [](const auto& entry) {
+        return entry.second.storage != StorageMode::row && !entry.second.delta.empty();
+    };
+    const auto first_eligible = std::ranges::find_if(context.snapshot->tables, eligible);
+    if (first_eligible == context.snapshot->tables.end()) {
+        return {};
+    }
+    // Consolidation preserves the catalog's canonical width: the same cells
+    // move between two segments whose row counts both occupy fixed-width fields.
+    auto& working = context.working.emplace(detail::TransactionState::WorkingCatalog{
+        .catalog = std::make_shared<detail::CatalogState>(*context.snapshot),
+        .validated_extent = context.snapshot->canonical_catalog_extent,
+        .consolidation = true});
+    auto& tables = working.catalog->tables;
+    std::array<detail::Table*, detail::kMaxTables> selection;
+    std::size_t selected_count = 0;
+    for (auto entry = tables.find(first_eligible->first); entry != tables.end();
+         entry = std::find_if(std::next(entry), tables.end(), eligible)) {
+        auto& [name, table] = *entry;
+        // The merge may retain a newer version of any table outside this plan.
+        if (auto observed = observe(context, name); !observed) {
+            return std::unexpected(std::move(observed.error()));
+        }
+        context.written_tables.insert(name);
+        selection[selected_count++] = &table;
+    }
+    const auto selected = std::span(selection).first(selected_count);
+    const auto run = [&database] [[nodiscard]] (std::size_t count, bool parallel,
+                                                const auto& callback) -> Result<void> {
+        if (parallel) {
+            auto executor = detail::acquire_executor(database);
+            if (!executor) {
+                return std::unexpected(std::move(executor.error()));
+            }
+            auto completed = (*executor)->parallel_for(count, callback);
+            if (completed || completed.error().code != ErrorCode::busy) {
+                return completed;
+            }
+            // Batch admission reports busy before any callback runs.
+        }
+        for (std::size_t index = 0; index < count; ++index) {
+            callback(index);
+        }
+        return {};
+    };
+    // True means the opted-in schedule completed, including an executor fallback.
+    const auto run_ranges = [&database] [[nodiscard]] (std::span<Plan> plans,
+                                                       std::size_t columns) -> Result<bool> {
+        if (!database.enable_parallel_consolidation_ranges || columns == 0 ||
+            columns >= database.max_workers) {
+            return false;
+        }
+        const auto range_cap = 1 + (database.max_workers - 1) / columns;
+        const auto range_count = [&](const Plan& plan) {
+            if (plan.segment->row_count < database.parallel_thresholds.consolidation_range_min_rows) {
+                return std::size_t{1};
+            }
+            return std::clamp(plan.segment->row_count / database.parallel_thresholds.consolidation_min_rows,
+                              std::size_t{1}, range_cap);
+        };
+        if (std::ranges::none_of(plans, [&](const Plan& plan) { return range_count(plan) > 1; })) {
+            return false;
+        }
+
+        const auto build_on_caller = [&](bool ranges_prepared) {
+            for (const auto& plan : plans) {
+                const bool reset = ranges_prepared && range_count(plan) > 1;
+                for (std::size_t column = 0; column < plan.table.columns.size(); ++column) {
+                    if (reset) {
+                        plan.resize_column(column, 0);
+                    }
+                    plan.build_column(column);
+                }
+            }
+        };
+        struct RangeJob {
+            const Plan& plan;
+            std::size_t column;
+            std::optional<detail::WorkRange> range{};
+            detail::BigintColumnBounds summary{};
+        };
+
+        auto executor = detail::acquire_executor(database);
+        if (!executor) {
+            if (executor.error().code != ErrorCode::busy && executor.error().code != ErrorCode::limit) {
+                return std::unexpected(std::move(executor.error()));
+            }
+            build_on_caller(false);
+            return true;
+        }
+        std::vector<RangeJob> jobs;
+        jobs.reserve(columns * range_cap);
+        for (const auto& plan : plans) {
+            const detail::WorkRanges ranges{plan.segment->row_count, range_count(plan)};
+            for (std::size_t column = 0; column < plan.table.columns.size(); ++column) {
+                if (ranges.count() == 1) {
+                    jobs.push_back({plan, column});
+                    continue;
+                }
+                plan.resize_column(column, plan.segment->row_count);
+                for (std::size_t index = 0; index < ranges.count(); ++index) {
+                    jobs.push_back({plan, column, ranges.range(index)});
+                }
+            }
+        }
+        auto completed = (*executor)->parallel_for(jobs.size(), [&](std::size_t index) {
+            auto& job = jobs[index];
+            if (job.range) {
+                job.plan.build_range(job.column, *job.range, job.summary);
+            } else {
+                job.plan.build_column(job.column);
+            }
+        });
+        if (!completed) {
+            if (completed.error().code != ErrorCode::busy) {
+                return std::unexpected(std::move(completed.error()));
+            }
+            // Admission precedes every callback. Prepared columns contain only default values.
+            build_on_caller(true);
+            return true;
+        }
+        for (const auto& job : jobs) {
+            if (job.range) {
+                job.plan.merge_range_bounds(job.column, job.summary);
+            }
+        }
+        return true;
+    };
+
+    if (database.enable_catalog_wide_consolidation && database.max_workers > 1) {
+        std::vector<Plan> plans;
+        std::vector<ColumnJob> jobs;
+        std::size_t cell_count = 0;
+        for (auto* table : selected) {
+            auto plan = Plan::prepare(*table);
+            if (!plan) {
+                return std::unexpected(std::move(plan.error()));
+            }
+            const auto cells = core::checked_multiply(plan->segment->row_count, table->columns.size());
+            if (!cells) {
+                return std::unexpected(cells.error());
+            }
+            const auto combined = core::checked_add(cell_count, *cells);
+            if (!combined) {
+                return std::unexpected(combined.error());
+            }
+            cell_count = *combined;
+            for (std::size_t column = 0; column < table->columns.size(); ++column) {
+                jobs.push_back({plans.size(), column});
+            }
+            plans.push_back(std::move(*plan));
+        }
+        const bool enough_cells = cell_count >= database.parallel_thresholds.catalog_consolidation_min_cells;
+        auto ranged = enough_cells ? run_ranges(plans, jobs.size()) : Result<bool>{false};
+        if (!ranged) {
+            return std::unexpected(std::move(ranged.error()));
+        }
+        if (!*ranged) {
+            auto completed = run(jobs.size(), jobs.size() > 1 && enough_cells, [&](std::size_t index) {
+                const auto& job = jobs[index];
+                plans[job.plan].build_column(job.column);
+            });
+            if (!completed) {
+                return std::unexpected(std::move(completed.error()));
+            }
+        }
+        for (auto& plan : plans) {
+            plan.install();
+        }
+        return {};
+    }
+
+    for (auto* table : selected) {
+        auto plan = Plan::prepare(*table);
+        if (!plan) {
+            return std::unexpected(std::move(plan.error()));
+        }
+        const auto columns = table->columns.size();
+        auto ranged = run_ranges(std::span(&*plan, 1), columns);
+        if (!ranged) {
+            return std::unexpected(std::move(ranged.error()));
+        }
+        if (!*ranged) {
+            const bool parallel =
+                database.max_workers > 1 && columns > 1 &&
+                plan->segment->row_count >= database.parallel_thresholds.consolidation_min_rows;
+            auto completed = run(columns, parallel, [&](std::size_t column) { plan->build_column(column); });
+            if (!completed) {
+                return std::unexpected(std::move(completed.error()));
+            }
+        }
+        plan->install();
+    }
+    return {};
+} catch (const std::bad_alloc&) {
+
+    return std::unexpected(Error{ErrorCode::limit, {}});
+}
+
+} // namespace
+
+/// Publishes all prepared column segments through one transaction.
+[[nodiscard]] Result<void> Database::consolidate() const {
+    auto transaction = begin_transaction();
+    if (!transaction) {
+        return std::unexpected(std::move(transaction.error()));
+    }
+    auto& context = *transaction->state_;
+    if (auto prepared = prepare_consolidation(context); !prepared) {
+        return prepared;
+    }
+    if (!context.working) {
+        return {};
+    }
+#ifdef GLIFISTORE_VFS_FAULT_TESTING
+    detail::consolidation_testing::observe_before_commit();
+#endif
+    return transaction->commit();
+}
+
+/// Takes ownership of the private transaction state.
+Transaction::Transaction(std::unique_ptr<detail::TransactionState> state) : state_(std::move(state)) {}
+
+Transaction::Transaction(Transaction&&) noexcept = default;
+Transaction& Transaction::operator=(Transaction&&) noexcept = default;
+Transaction::~Transaction() = default;
+
+/// Executes one statement within the transaction view and write set.
+[[nodiscard]] Result<QueryResult> Transaction::execute(std::string_view input,
+                                                       std::span<const Value> parameters) {
+    return evaluate(state_.get(), input, parameters, false);
+}
+
+/// Evaluates read-only syntax within the transaction view.
+[[nodiscard]] Result<QueryResult> Transaction::query(std::string_view input,
+                                                     std::span<const Value> parameters) {
+    return evaluate(state_.get(), input, parameters, true);
+}
+
+/// Rejects an inactive transaction and publishes its admitted working state.
+[[nodiscard]] Result<void> Transaction::commit() {
+    if (!state_) {
+        return detail::failure_with_optional_text(ErrorCode::closed, "transaction is inactive");
+    }
+    return publish(state_);
+}
+
+/// Drops the private state and releases its snapshot borrow.
+void Transaction::rollback() noexcept {
+    state_.reset();
+}
+
+} // namespace glifistore

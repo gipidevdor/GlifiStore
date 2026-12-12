@@ -1,0 +1,101 @@
+// SPDX-FileCopyrightText: 2026 GlifiStore contributors
+// SPDX-License-Identifier: BSD-3-Clause
+
+#pragma once
+
+#include "storage/paged/rows.hpp"
+#include "storage/paged/wire.hpp"
+
+#include <cstddef>
+#include <filesystem>
+#include <memory>
+#include <optional>
+#include <span>
+
+namespace glifistore::storage::paged {
+
+struct Limits {
+    std::uint64_t main_bytes = kMaxFileOffset;
+    std::uint64_t wal_bytes = std::uint64_t{1} << 30;
+    std::size_t cache_frames = 64;
+    std::size_t cache_pins = 256;
+};
+
+/// A move-only owner of one checked immutable page image. The borrowed view
+/// expires with the pin. Pins may outlive File and be released on other threads.
+class PagePin {
+  public:
+    PagePin(PagePin&&) noexcept = default;
+    PagePin& operator=(PagePin&& other) noexcept;
+    PagePin(const PagePin&) = delete;
+    PagePin& operator=(const PagePin&) = delete;
+    ~PagePin();
+
+    /// Borrow the immutable image through this live pin.
+    [[nodiscard]] std::span<const std::byte> bytes() const& noexcept;
+    std::span<const std::byte> bytes() const&& = delete;
+
+  private:
+    friend class File;
+    struct Budget;
+
+    PagePin(std::shared_ptr<const PageImage> image, std::shared_ptr<Budget> budget) noexcept;
+    void release() noexcept;
+
+    std::shared_ptr<const PageImage> image_;
+    std::shared_ptr<Budget> budget_;
+};
+
+/// Internal, exclusively open paged owner. Callers serialize all operations on one handle.
+class File {
+    struct Impl;
+
+    class ConstructionToken {
+        friend class File;
+        ConstructionToken() = default;
+    };
+
+  public:
+    explicit File(ConstructionToken, std::unique_ptr<Impl> impl) noexcept;
+    ~File();
+    File(const File&) = delete;
+    File& operator=(const File&) = delete;
+
+    /// The caller reserves the main and WAL names in the destination namespace.
+    [[nodiscard]] static Result<std::unique_ptr<File>> create(const std::filesystem::path& path,
+                                                              Identity identity, Limits limits = {});
+    [[nodiscard]] static Result<std::unique_ptr<File>> open(const std::filesystem::path& path,
+                                                            Limits limits = {});
+    /// Open an existing V3 file, or use the supplied identity to create a definitely absent main.
+    /// Open an existing owner or use the native random source for a new file.
+    [[nodiscard]] static Result<std::unique_ptr<File>> open_or_create(const std::filesystem::path& path);
+
+    [[nodiscard]] static Result<std::unique_ptr<File>> open_or_create(const std::filesystem::path& path,
+                                                                      Identity identity, Limits limits = {});
+
+    /// Return the immutable limits admitted when this owner was opened.
+    [[nodiscard]] Limits limits() const noexcept;
+    [[nodiscard]] Result<Anchor> anchor() const;
+    [[nodiscard]] Result<RootSet> root_set() const;
+    /// Copies one checked page. A rejected call leaves the destination untouched.
+    [[nodiscard]] Result<void> read_page(PageRef ref, PageKind kind, std::span<std::byte> destination) const;
+    /// Fill a private scratch page and borrow its checked row view until its bytes change.
+    /// A rejected call may overwrite scratch and returns no view.
+    [[nodiscard]] Result<RowPageView> read_row_page(PageRef ref, std::uint64_t table,
+                                                    std::uint64_t schema_version, PageImage& scratch) const;
+    /// Pins an immutable page through the owner's bounded clean cache.
+    [[nodiscard]] Result<PagePin> pin_page(PageRef ref, PageKind kind);
+    /// Ordered images cover the complete new tail and can consume durable Reserve credits.
+    /// A consumed credit loses its old cache entry while outstanding pins retain their bytes.
+    /// Submitted images must remain immutable until the synchronous call returns.
+    [[nodiscard]] Result<void> commit(const Anchor& target, std::span<const PageImage> images);
+
+  private:
+    [[nodiscard]] Result<Anchor> admit_page_read(PageRef ref, PageKind kind, std::size_t extent) const;
+    [[nodiscard]] static Result<std::unique_ptr<File>>
+    open_impl(const std::filesystem::path& path, Limits limits, std::optional<Identity> create_identity);
+
+    std::unique_ptr<Impl> impl_;
+};
+
+} // namespace glifistore::storage::paged

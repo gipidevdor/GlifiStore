@@ -1,0 +1,38 @@
+Test project /tmp/gfs-review.R0tjhd/races
+      Start 77: native_format
+ 1/12 Test #77: native_format ....................   Passed    2.51 sec
+      Start  1: darwin_scheduling
+      Start 12: engine
+ 2/12 Test  #1: darwin_scheduling ................   Passed    2.39 sec
+      Start 13: catalog
+ 3/12 Test #13: catalog ..........................   Passed   11.85 sec
+      Start 14: concurrency
+ 4/12 Test #14: concurrency ......................   Passed    0.44 sec
+      Start 15: publication
+ 5/12 Test #15: publication ......................   Passed    0.47 sec
+      Start 16: parallel
+ 6/12 Test #16: parallel .........................   Passed    3.75 sec
+      Start 21: paged_epoch
+ 7/12 Test #21: paged_epoch ......................   Passed    0.18 sec
+      Start 30: paged_storage
+ 8/12 Test #30: paged_storage ....................   Passed    2.92 sec
+      Start 47: parallel_snapshot_pages
+ 9/12 Test #47: parallel_snapshot_pages ..........   Passed    6.74 sec
+      Start 52: concurrent_writer
+10/12 Test #12: engine ...........................   Passed   33.34 sec
+      Start 54: consolidation_interleaving
+11/12 Test #52: concurrent_writer ................   Passed    4.73 sec
+12/12 Test #54: consolidation_interleaving .......   Passed    0.85 sec
+
+100% tests passed out of 12
+
+Label Time Summary:
+concurrency    =  67.66 sec*proc (11 tests)
+fault          =   6.74 sec*proc (1 test)
+integration    =   5.58 sec*proc (2 tests)
+quick          =  62.58 sec*proc (10 tests)
+storage        =  10.69 sec*proc (4 tests)
+tooling        =   4.90 sec*proc (2 tests)
+unit           =  11.85 sec*proc (1 test)
+
+Total Test time (real) =  36.73 sec

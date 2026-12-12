@@ -1,0 +1,603 @@
+// SPDX-FileCopyrightText: 2026 GlifiStore contributors
+// SPDX-License-Identifier: BSD-3-Clause
+
+#include "allocation_failure.hpp"
+#include "catalog/paged_catalog_reader.hpp"
+#include "catalog/paged_catalog_writer.hpp"
+#include "catalog/paged_primary_read.hpp"
+#include "core/state.hpp"
+#include "glifistore/sql/parser.hpp"
+#include "scratch_directory.hpp"
+#include "storage/paged/primary_insert.hpp"
+#include "storage/paged/row_values.hpp"
+
+#include <array>
+#include <bit>
+#include <cstdint>
+#include <cstdlib>
+#include <filesystem>
+#include <initializer_list>
+#include <iostream>
+#include <limits>
+#include <memory>
+#include <stdexcept>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+namespace {
+
+using namespace glifistore;
+namespace paged = glifistore::storage::paged;
+
+constexpr paged::Identity kDatabase{23, 71};
+
+/// Raise a diagnostic if the witness fails.
+void require(bool condition, std::string_view message) {
+    if (!condition) {
+        throw std::runtime_error(std::string(message));
+    }
+}
+
+/// Extract the checked result or preserve its diagnostic.
+template <typename T> T take(Result<T> result) {
+    if (!result) {
+        throw std::runtime_error(result.error().message);
+    }
+    return std::move(*result);
+}
+
+/// Preserve the diagnostic from a rejected operation.
+void success(Result<void> result) {
+    if (!result) {
+        throw std::runtime_error(result.error().message);
+    }
+}
+
+/// Require the exact checked outcome.
+template <typename T> void rejects(const Result<T>& result, ErrorCode code, std::string_view message) {
+    require(!result && result.error().code == code, message);
+}
+
+/// Form private, SQL-defined catalog values through the normal parser and executor.
+detail::CatalogState catalog(std::initializer_list<std::string_view> statements) {
+    detail::CatalogState state;
+    for (const auto text : statements) {
+        const auto statement = take(sql::parse(text));
+        take(detail::run_statement(state, statement, {}));
+    }
+    return state;
+}
+
+using Reading = std::pair<std::uint64_t, std::vector<Value>>;
+
+/// Collect the typed values verified by the catalog walker.
+detail::PagedCatalogVisitor collect_rows(std::vector<Reading>& rows) {
+    return {.row = [&rows](const paged::TableDescriptor& table, std::uint64_t, std::uint64_t,
+                           const Row& row) -> Result<void> {
+        rows.emplace_back(table.table_id, row.values);
+        return {};
+    }};
+}
+
+/// Add populated tables exactly once while retaining the previous rooted graph.
+void publish_and_reopen(const std::filesystem::path& directory) {
+    auto first = catalog({"CREATE TABLE zebra (id BIGINT PRIMARY KEY, payload TEXT) STORAGE ROW"});
+    const auto insert = take(sql::parse("INSERT INTO zebra VALUES (?, ?)"));
+    const std::string large_text(2500, 'z');
+    const std::array<Value, 2> populated{std::int64_t{-7}, large_text};
+    take(detail::run_statement(first, insert, populated));
+    const auto second = catalog({"CREATE TABLE alpha (flag BOOLEAN)", "INSERT INTO alpha VALUES (TRUE)"});
+
+    const auto path = directory / "catalog.gsdb";
+    std::vector<Reading> rows;
+    const std::vector<Reading> old_rows{{1, {std::int64_t{-7}, large_text}}};
+    paged::Anchor committed;
+    {
+        const auto file = take(paged::File::create(path, kDatabase));
+        auto other = take(paged::File::create(directory / "other.gsdb", kDatabase));
+        const auto initial = take(file->anchor());
+        const auto first_plan = take(detail::plan_catalog_additions(*file, first));
+        const auto competing = take(detail::plan_catalog_additions(*file, second));
+        require(first_plan.base() == initial && take(file->anchor()) == initial &&
+                    std::filesystem::file_size(path) == paged::kDataOffset,
+                "planning leaves the durable file unchanged");
+        rejects(detail::publish_paged_catalog(*other, first_plan), ErrorCode::invalid_argument,
+                "an anchor with equal bytes does not authorize another file owner");
+        require(take(other->anchor()) == initial, "owner rejection preserves the other file");
+        success(detail::publish_paged_catalog(*file, first_plan));
+        const auto old_anchor = take(file->anchor());
+        const auto old_roots = take(file->root_set());
+        const auto old_metadata = take(detail::read_paged_catalog_metadata(*file));
+        require(old_anchor == first_plan.target() && old_metadata.table_id_high_water == 1 &&
+                    old_metadata.tables.size() == 1 && old_metadata.tables.front().name == "zebra" &&
+                    old_metadata.tables.front().table_id == 1,
+                "publish the first exact table ID");
+        rejects(detail::publish_paged_catalog(*file, competing), ErrorCode::conflict,
+                "a competing private plan needs a fresh base");
+        rejects(detail::plan_catalog_additions(*file, first), ErrorCode::conflict,
+                "an existing name cannot be replaced by an addition");
+        require(take(file->anchor()) == old_anchor, "conflicts preserve the committed anchor");
+
+        const auto next = take(detail::plan_catalog_additions(*file, second));
+        success(detail::publish_paged_catalog(*file, next));
+        const auto metadata = take(detail::read_paged_catalog_metadata(*file));
+        require(metadata.table_id_high_water == 2 && metadata.tables.size() == 2 &&
+                    metadata.tables[0].name == "alpha" && metadata.tables[0].table_id == 2 &&
+                    metadata.tables[1].name == "zebra" && metadata.tables[1].table_id == 1 &&
+                    metadata.tables[1].descriptor == old_metadata.tables.front().descriptor,
+                "name insertion preserves the prior descriptor and TableId");
+
+        const auto retained_reader = [&file](paged::PageRef ref, paged::PageKind kind,
+                                             std::span<std::byte> bytes) {
+            return file->read_page(ref, kind, bytes);
+        };
+        require(
+            take(detail::read_paged_catalog(old_anchor, old_roots, {}, retained_reader, collect_rows(rows)))
+                        .table_id_high_water == 1 &&
+                rows == old_rows,
+            "the prior root retains the original typed row after publication");
+
+        committed = next.target();
+    }
+
+    const auto file = take(paged::File::open(path));
+    const auto point = take(detail::read_paged_primary_row(*file, "zebra", Value{std::int64_t{-7}}));
+    require(point && point->values == old_rows.front().second,
+            "reopen serves the exact SQL-created row through its durable key");
+    rows.clear();
+    const std::vector<Reading> expected{{2, {true}}, {1, {std::int64_t{-7}, large_text}}};
+    require(take(file->anchor()) == committed &&
+                take(detail::read_paged_catalog(*file, {}, collect_rows(rows))).table_id_high_water == 2 &&
+                rows == expected,
+            "reopen verifies both tables, unary keys and overflow cells");
+}
+
+/// Reject inadmissible profiles and extent failures before writing the file.
+void reject_private_preparation(const std::filesystem::path& directory) {
+    const auto simple = catalog({"CREATE TABLE fine (id BIGINT)"});
+    const auto tuple = catalog({"CREATE TABLE tuple_key (a BIGINT, b BIGINT, PRIMARY KEY (a, b))"});
+    const auto main = directory / "main-quota.gsdb";
+    const auto wal = directory / "wal-quota.gsdb";
+    auto small_main = take(paged::File::create(main, kDatabase, {.main_bytes = take(paged::main_extent(4))}));
+    auto small_wal = take(paged::File::create(wal, kDatabase, {.wal_bytes = take(paged::wal_extent(4))}));
+    rejects(detail::plan_catalog_additions(*small_main, simple), ErrorCode::limit,
+            "the plan accounts for new descriptors and roots against the owner's main quota");
+    rejects(detail::plan_catalog_additions(*small_wal, simple), ErrorCode::limit,
+            "the plan accounts for frames against the owner's WAL quota");
+    rejects(detail::plan_catalog_additions(*small_main, tuple), ErrorCode::unsupported,
+            "tuple metadata does not authorize a durable tuple index");
+    const auto out_of_memory = [&] {
+        const test::AllocationFailure exhausted;
+        return detail::plan_catalog_additions(*small_main, simple);
+    }();
+    require(!out_of_memory && out_of_memory.error().code == ErrorCode::limit &&
+                out_of_memory.error().message.empty(),
+            "metadata allocation rejection retains its code under sustained exhaustion");
+    require(take(small_main->anchor()).generation == 0 && take(small_wal->anchor()).generation == 0 &&
+                std::filesystem::file_size(main) == paged::kDataOffset &&
+                std::filesystem::file_size(wal) == paged::kDataOffset,
+            "private rejections leave both files at their original extent");
+}
+
+/// Publish the tombstone and key change together and retain the prior row graph.
+void erase_and_reopen(const std::filesystem::path& directory) {
+    const auto initial = catalog({"CREATE TABLE ledger (id BIGINT PRIMARY KEY, note TEXT) STORAGE ROW",
+                                  "INSERT INTO ledger VALUES (-5, 'before'), (19, 'survivor')"});
+    const auto path = directory / "erase.gsdb";
+    const Value removed{std::int64_t{-5}};
+    const Value retained{std::int64_t{19}};
+    {
+        const auto file = take(paged::File::open_or_create(path, kDatabase));
+        auto create = take(detail::plan_catalog_additions(*file, initial));
+        success(detail::publish_paged_catalog(*file, create));
+        const auto old_anchor = take(file->anchor());
+        const auto old_roots = take(file->root_set());
+        const auto old_reader = [&file](paged::PageRef ref, paged::PageKind kind,
+                                        std::span<std::byte> bytes) {
+            return file->read_page(ref, kind, bytes);
+        };
+        require(!take(detail::plan_catalog_primary_erase(*file, "ledger", 0)),
+                "absent primary key needs no write plan");
+        rejects(detail::plan_catalog_primary_erase(*file, "ledger", 0, 1), ErrorCode::corruption,
+                "a native miss cannot erase the checked SQL RowId");
+        rejects(detail::plan_catalog_primary_erase(*file, "ledger", -5, 2), ErrorCode::corruption,
+                "the native key must name the exact checked SQL RowId");
+        auto erase = take(detail::plan_catalog_primary_erase(*file, "ledger", -5));
+        auto competing = take(detail::plan_catalog_primary_erase(*file, "ledger", 19));
+        require(erase && competing && erase->base() == old_anchor && take(file->anchor()) == old_anchor,
+                "preparation preserves the current file generation");
+        success(detail::publish_paged_catalog(*file, *erase));
+        rejects(detail::publish_paged_catalog(*file, *competing), ErrorCode::conflict,
+                "a previously prepared erase cannot publish after the base changes");
+        require(!take(detail::read_paged_primary_row(*file, "ledger", removed)), "deleted key is absent");
+        const auto survivor = take(detail::read_paged_primary_row(*file, "ledger", retained));
+        require(survivor && survivor->values == std::vector<Value>{retained, std::string{"survivor"}},
+                "the other slot on the old record page stays readable");
+        const auto old =
+            take(detail::read_paged_primary_row(old_anchor, old_roots, "ledger", removed, old_reader));
+        require(old && old->values == std::vector<Value>{removed, std::string{"before"}},
+                "the retained generation still observes its original row and key");
+        const auto once = take(detail::read_paged_catalog(*file));
+        require(once.live_rows == 1 && once.tombstones == 1 && once.primary_keys == 1,
+                "the durable graph agrees on its typed live rows and index");
+
+        auto last = take(detail::plan_catalog_primary_erase(*file, "ledger", 19));
+        require(last.has_value(), "remove the last key");
+        success(detail::publish_paged_catalog(*file, *last));
+    }
+
+    const auto file = take(paged::File::open(path));
+    const detail::PagedCatalogVisitor visitor{
+        .table = [](const paged::TableDescriptor& table, const paged::SchemaDefinition&) -> Result<void> {
+            require(table.row_id_high_water == 2 && table.primary_index.is_null(),
+                    "erasure retains issued RowIds and empties the durable index");
+            return {};
+        }};
+    const auto empty = take(detail::read_paged_catalog(*file, {}, visitor));
+    require(empty.live_rows == 0 && empty.tombstones == 2 && empty.primary_keys == 0 &&
+                !take(detail::read_paged_primary_row(*file, "ledger", retained)),
+            "reopen preserves both erasures with the expected null index");
+}
+
+/// Exercise the SQL erase budget above the ordinary point reader's capped request count.
+void erase_at_full_name_probe_budget(const std::filesystem::path& directory) {
+    constexpr std::size_t kSuffixWidth = 3;
+    const Column key_column{"id", SqlType::bigint, true, false};
+    const Value key{std::int64_t{-31}};
+    const auto path = directory / "shared-name-prefix.gsdb";
+    const auto file = take(paged::File::open_or_create(path, kDatabase));
+    std::string chosen_name;
+    {
+        detail::CatalogState initial;
+        const std::string shared(paged::kMaxCatalogNameBytes - kSuffixWidth, 'p');
+        for (std::size_t table = 0; table < detail::kMaxTables; ++table) {
+            std::string name = shared;
+            const auto digits = std::to_string(table);
+            name.append(kSuffixWidth - digits.size(), '0');
+            name += digits;
+            auto& target = initial.tables[std::move(name)];
+            target.columns = std::vector<Column>{key_column};
+            target.delta = detail::DeltaRows(detail::DeltaRows::Format::bigints);
+        }
+        auto& [name, target] = *initial.tables.begin();
+        chosen_name = name;
+        std::array<Row, 1> rows{Row{{key}}};
+        target.delta.append(rows);
+        take(detail::validate_catalog(initial));
+        auto create = take(detail::plan_catalog_additions(*file, initial));
+        success(detail::publish_paged_catalog(*file, create));
+    }
+
+    const auto old = take(file->anchor());
+    const auto ordinary = detail::read_paged_primary_row(*file, chosen_name, key);
+    require(!ordinary && ordinary.error().code == ErrorCode::limit &&
+                ordinary.error().message == "paged point read budget exhausted" &&
+                take(file->anchor()) == old,
+            "shared name prefixes exhaust the ordinary probe before any write");
+    const auto erase = take(detail::plan_catalog_primary_erase(*file, chosen_name, -31, 1));
+    require(erase && take(file->anchor()) == old, "SQL admission finishes the same checked point read");
+    success(detail::publish_paged_catalog(*file, *erase));
+    const auto summary = take(detail::read_paged_catalog(*file));
+    require(summary.tables == detail::kMaxTables && summary.live_rows == 0 && summary.tombstones == 1,
+            "the wide catalog survives and the original row becomes a single tombstone");
+}
+
+/// Stage a logical replacement and a placement change through the public-file writer.
+void stage_sql_successors(const std::filesystem::path& directory) {
+    auto candidate = catalog({"CREATE TABLE alpha (a BIGINT, b BIGINT, PRIMARY KEY (a, b))",
+                              "INSERT INTO alpha VALUES (1, 2), (1, 4)",
+                              "CREATE TABLE zebra (k BIGINT PRIMARY KEY) STORAGE HYBRID",
+                              "INSERT INTO zebra VALUES (17), (25), (39)"});
+    for (auto& [name, table] : candidate.tables) {
+        static_cast<void>(name);
+        success(table.row_ids.finish_recovery(0));
+        success(table.row_ids.append(table.delta.size()));
+        table.revision = 1;
+    }
+    candidate.generation = 1;
+    const auto path = directory / "sql-successor.gsdb";
+    const auto file = take(paged::File::create(path, kDatabase));
+    rejects(detail::plan_catalog_publication(*file, candidate, {"zebra"}), ErrorCode::invalid_argument,
+            "a newly added table must be in the exact write set");
+    const auto initial = take(detail::plan_catalog_publication(*file, candidate, {"alpha", "zebra"}));
+    success(detail::publish_paged_catalog(*file, initial));
+    const auto first = take(detail::read_paged_catalog_metadata(*file));
+    require(first.tables.size() == 2 && first.tables[0].table.primary_index.is_null() &&
+                !first.tables[1].table.primary_index.is_null(),
+            "a typed unary index and the composite schema use the same V3 root");
+
+    take(detail::run_statement(candidate, take(sql::parse("DELETE FROM zebra WHERE k = 25")), {}));
+    candidate.generation = 2;
+    candidate.tables.at("zebra").revision = 2;
+    const auto update = take(detail::plan_catalog_publication(*file, candidate, {"zebra"}));
+    success(detail::publish_paged_catalog(*file, update));
+    const auto second = take(detail::read_paged_catalog_metadata(*file));
+    require(second.tables[0].descriptor == first.tables[0].descriptor &&
+                second.tables[1].table_id == first.tables[1].table_id &&
+                second.tables[1].table.schema == first.tables[1].table.schema &&
+                second.tables[1].table.row_id_high_water == 3,
+            "touched tables retain their stable schema and identity; untouched descriptors are shared");
+    std::vector<std::uint64_t> rows;
+    const detail::PagedCatalogVisitor visitor{
+        .row = [&rows, table_id = second.tables[1].table_id](const paged::TableDescriptor& table,
+                                                             std::uint64_t row, std::uint64_t,
+                                                             const Row&) -> Result<void> {
+            if (table.table_id == table_id) {
+                rows.push_back(row);
+            }
+            return {};
+        }};
+    const detail::PagedCatalogReadLimits inspect_rows{.verify_primary_keys = false};
+    require(take(detail::read_paged_catalog(*file, inspect_rows, visitor)).live_rows == 4 &&
+                rows == std::vector<std::uint64_t>{1, 3},
+            "deletion preserves the remaining stable RowIds and composite rows");
+
+    auto& zebra = candidate.tables.at("zebra");
+    auto segment = std::make_shared<detail::ColumnSegment>();
+    segment->row_count = 2;
+    segment->prepare_columns(zebra.columns);
+    auto& cells = segment->build_bigint_column(0);
+    cells.push_back(17);
+    cells.push_back(39);
+    zebra.base = std::move(segment);
+    zebra.delta = detail::DeltaRows{detail::DeltaRows::Format::bigints};
+    candidate.generation = 3;
+    const auto layout = take(detail::plan_catalog_publication(*file, candidate, {"zebra"},
+                                                              detail::PagedCatalogChange::consolidation));
+    require(layout.page_count() == 4, "consolidation writes descriptor, name, identity and root pages");
+    success(detail::publish_paged_catalog(*file, layout));
+    const auto third = take(detail::read_paged_catalog_metadata(*file));
+    require(third.tables[1].table.consolidated_rows == 2 &&
+                third.tables[1].table.row_directory == second.tables[1].table.row_directory &&
+                third.tables[1].table.primary_index == second.tables[1].table.primary_index,
+            "consolidation preserves the exact physical data and index roots");
+}
+
+/// Exact SQL point deletion chooses the tombstone publisher without copying survivors.
+void erase_through_public_sql(const std::filesystem::path& directory) {
+    const auto path = directory / "sql-point-erase.gsdb";
+    {
+        const auto database = take(Database::open(path));
+        take(database.execute("CREATE TABLE ledger (id BIGINT PRIMARY KEY, rev BIGINT) STORAGE ROW"));
+        take(database.execute("CREATE TABLE independent (n BIGINT)"));
+        take(database.execute("INSERT INTO ledger VALUES (3, 10), (7, 20), (12, 30)"));
+        auto prior = take(database.begin_transaction());
+        auto deletion = take(database.begin_transaction());
+        require(take(deletion.execute("DELETE FROM ledger WHERE id = 7")).affected_rows == 1,
+                "SQL prepares one exact primary deletion");
+        require(take(deletion.query("SELECT id FROM ledger")).rows.size() == 2,
+                "a private query sees the erase without losing its durable witness");
+        take(database.execute("INSERT INTO independent VALUES (1)"));
+        success(deletion.commit());
+        require(take(prior.query("SELECT id FROM ledger WHERE id = 7")).rows.size() == 1,
+                "the pinned SQL catalog observes its original row");
+    }
+
+    {
+        const auto file = take(paged::File::open(path));
+        const auto stats = take(detail::read_paged_catalog(*file));
+        require(stats.live_rows == 3 && stats.primary_keys == 2 && stats.tombstones == 1,
+                "a disjoint rebase commits the native tombstone and surviving keys");
+    }
+    const auto reopened = take(Database::open(path));
+    require(take(reopened.query("SELECT id FROM ledger WHERE id = 7")).rows.empty(),
+            "public reopen sees the native deletion");
+    require(take(reopened.execute("INSERT INTO ledger VALUES (7, 50)")).affected_rows == 1,
+            "the erased key can be reissued to a fresh RowId after reopen");
+}
+
+/// Directory leaves cross record-page boundaries and advance through disjoint RowId runs.
+void packed_directory_runs(const std::filesystem::path& directory) {
+    auto candidate = catalog({"CREATE TABLE packed (ordinal BIGINT NOT NULL, payload TEXT) STORAGE ROW"});
+    constexpr auto leaf = paged::kMaxRowDirectoryLeafEntries;
+    constexpr auto rows = 2 * leaf + 5;
+    constexpr auto normal_bytes = std::size_t{33};
+    constexpr auto record_bytes = 8 + 9 + 5 + normal_bytes;
+    constexpr auto slots =
+        (paged::kPagePayloadBytes - paged::kRowPageHeaderBytes) / (paged::kRowPageSlotBytes + record_bytes);
+    constexpr auto overflow = slots + 5;
+    const std::string normal(normal_bytes, 'a');
+    const std::string large(paged::kInlineTextBytes + 1, 'b');
+    std::string insert = "INSERT INTO packed VALUES ";
+    std::vector<Value> values;
+    values.reserve(2 * rows);
+    auto& table = candidate.tables.at("packed");
+    for (std::size_t ordinal = 0; ordinal < rows; ++ordinal) {
+        insert += ordinal == 0 ? "(?, ?)" : ", (?, ?)";
+        values.emplace_back(static_cast<std::int64_t>(ordinal));
+        values.emplace_back(ordinal == overflow ? large : normal);
+        success(table.row_ids.append_recovered(2 * ordinal + 1));
+    }
+    constexpr auto high_water = 2 * rows + 1;
+    success(table.row_ids.finish_recovery(high_water));
+    take(detail::run_statement(candidate, take(sql::parse(insert)), values));
+    const auto file = take(paged::File::create(directory / "packed-directory.gsdb", kDatabase));
+    const auto plan = take(detail::plan_catalog_additions(*file, candidate));
+    success(detail::publish_paged_catalog(*file, plan));
+    const auto definition = take(detail::read_paged_catalog_metadata(*file)).tables.front().table;
+    const auto read = [&file](paged::PageRef ref, paged::PageKind kind, std::span<std::byte> bytes) {
+        return file->read_page(ref, kind, bytes);
+    };
+    const auto location = [&](std::size_t ordinal) {
+        const auto row = take(paged::lookup_row_directory(definition.row_directory, kDatabase,
+                                                          definition.table_id, 2 * ordinal + 1, read));
+        require(row.has_value(), "a live sparse identity reaches its durable slot");
+        return std::get<paged::RowRecordLocation>(row->location);
+    };
+    require(location(slots).page.id > location(0).page.id + 1,
+            "overflow creates a physical gap between the first and second record pages");
+    const auto end_of_leaf = location(leaf - 1);
+    const auto start_of_leaf = location(leaf);
+    require(end_of_leaf.page == start_of_leaf.page && start_of_leaf.slot == end_of_leaf.slot + 1,
+            "directory leaf boundary retains a record page and advances its local slot");
+    std::size_t ordinal = 0;
+    const detail::PagedCatalogVisitor visitor{.row = [&](const paged::TableDescriptor& observed,
+                                                         std::uint64_t id, std::uint64_t version,
+                                                         const Row& row) -> Result<void> {
+        require(observed.row_id_high_water == high_water && id == 2 * ordinal + 1 &&
+                    version == plan.target().generation && row.values[0] == values[2 * ordinal] &&
+                    row.values[1] == values[2 * ordinal + 1],
+                "every page, slot, stable identity and exact payload agree in encounter order");
+        ++ordinal;
+        return {};
+    }};
+    require(take(detail::read_paged_catalog(*file, {}, visitor)).live_rows == rows && ordinal == rows,
+            "the final partial leaf consumes exactly its remaining identities");
+}
+
+/// Check full leaves, signed extremes and permutation fallback against stable physical rows.
+void packed_primary_index_order(const std::filesystem::path& directory, bool inverted) {
+    auto candidate = catalog({"CREATE TABLE keyed (n BIGINT NOT NULL, id BIGINT PRIMARY KEY) STORAGE ROW"});
+    constexpr auto leaf = paged::kMaxBigintPrimaryIndexLeafEntries;
+    constexpr auto rows = leaf + 9;
+    const auto key_at = [inverted](std::size_t ordinal) -> std::int64_t {
+        const auto rank = inverted && ordinal < 2 ? 1 - ordinal : ordinal;
+        if (rank == 0) {
+            return std::numeric_limits<std::int64_t>::min();
+        }
+        if (rank == rows - 1) {
+            return std::numeric_limits<std::int64_t>::max();
+        }
+        return static_cast<std::int64_t>(rank) - 500;
+    };
+    auto& table = candidate.tables.at("keyed");
+    for (std::size_t ordinal = 0; ordinal < rows; ++ordinal) {
+        const auto cells = table.delta.append_bigints_row(table.columns.size());
+        cells[0] = static_cast<std::int64_t>(ordinal);
+        cells[1] = key_at(ordinal);
+        success(table.row_ids.append_recovered(3 * ordinal + 1));
+    }
+    success(table.row_ids.finish_recovery(3 * rows));
+    const auto path = directory / (inverted ? "inverted-key-order.gsdb" : "strict-key-order.gsdb");
+    {
+        const auto file = take(paged::File::create(path, kDatabase));
+        const auto plan = take(detail::plan_catalog_additions(*file, candidate));
+        success(detail::publish_paged_catalog(*file, plan));
+    }
+    auto file = take(paged::File::open(path));
+    const auto summary = take(detail::read_paged_catalog(*file));
+    require(summary.live_rows == rows && summary.primary_keys == rows,
+            "the ordered source and inverted fallback each retain the complete primary index");
+    for (const auto ordinal : std::array{std::size_t{0}, std::size_t{1}, leaf - 1, leaf, rows - 1}) {
+        detail::PagedPrimaryReadWitness witness{};
+        const auto found =
+            take(detail::read_paged_primary_row(*file, "keyed", Value{key_at(ordinal)}, {}, &witness));
+        require(found && found->values[0] == Value{static_cast<std::int64_t>(ordinal)} &&
+                    found->values[1] == Value{key_at(ordinal)} && witness.row_id == 3 * ordinal + 1 &&
+                    witness.index.key_column == 1,
+                "each signed separator keeps its source column and exact stable RowId");
+    }
+}
+
+/// Exact SQL point updates retain the index and untouched record versions across a disjoint rebase.
+void update_through_public_sql(const std::filesystem::path& directory) {
+    const auto path = directory / "sql-point-update.gsdb";
+    constexpr auto kRows = paged::kMaxRowDirectoryLeafEntries + 1;
+    constexpr std::string_view kLookup = "SELECT tick, signed_zero FROM tracked WHERE id = 5";
+    constexpr auto kNegativeZero = std::uint64_t{1} << 63U;
+    {
+        const auto database = take(Database::open(path));
+        take(database.execute("CREATE TABLE tracked (id BIGINT PRIMARY KEY, payload TEXT, tick BIGINT, "
+                              "signed_zero REAL) STORAGE ROW"));
+        take(database.execute("CREATE TABLE independent (n BIGINT)"));
+        std::string insert = "INSERT INTO tracked VALUES ";
+        std::vector<Value> values(kRows, Value{-0.0});
+        for (std::size_t row = 0; row < kRows; ++row) {
+            if (row != 0) {
+                insert += ", ";
+            }
+            insert += "(" + std::to_string(row) + ", 'before', 2, ?)";
+        }
+        require(take(database.execute(insert, std::span<const Value>{values})).affected_rows == kRows,
+                "seed enough rows to grow the directory");
+    }
+
+    paged::Anchor old_anchor;
+    paged::RootSet old_roots;
+    paged::TableDescriptor old_table{};
+    {
+        const auto file = take(paged::File::open(path));
+        old_anchor = take(file->anchor());
+        old_roots = take(file->root_set());
+        old_table = take(detail::read_paged_catalog_metadata(*file)).tables.back().table;
+        const auto recovered = take(detail::recover_paged_catalog(*file));
+        const auto& original = recovered.tables.at("tracked");
+        auto stale = original;
+        constexpr std::array<std::size_t, 1> column{3};
+        std::array<Value, 1> opposite_zero{0.0};
+        stale.delta.update_row(5, column, opposite_zero);
+        rejects(detail::plan_catalog_primary_update(*file, "tracked", stale, original, 5),
+                ErrorCode::corruption, "equal numeric values cannot replace an exact old record witness");
+        require(take(file->anchor()) == old_anchor, "mismatched old bytes leave the base generation intact");
+    }
+    {
+        const auto database = take(Database::open(path));
+        auto prior = take(database.begin_transaction());
+        auto writer = take(database.begin_transaction());
+        require(take(writer.execute("UPDATE tracked SET tick = tick + 9 WHERE id = 5")).affected_rows == 1,
+                "the logical point evaluator stages one non-key change");
+        const auto failure = writer.execute("UPDATE tracked SET tick = 1 / 0 WHERE id = 5");
+        require(!failure && failure.error().code == ErrorCode::invalid_argument &&
+                    failure.error().message == "invalid BIGINT division",
+                "the ordinary assignment diagnostic preserves the original private point witness");
+        require(take(writer.query(kLookup)).rows.front().values.front() == Value{std::int64_t{11}},
+                "private reads see the new value and retain the commit observation");
+        take(database.execute("INSERT INTO independent VALUES (1)"));
+        const auto prior_extent = std::filesystem::file_size(path);
+        success(writer.commit());
+        require(std::filesystem::file_size(path) - prior_extent == 7 * paged::kPageBytes,
+                "publish just the record, two directory pages, descriptor, name and checkpoint roots");
+        require(take(prior.query(kLookup)).rows.front().values.front() == Value{std::int64_t{2}},
+                "the retained SQL reader sees its original row");
+    }
+    {
+        const auto file = take(paged::File::open(path));
+        const auto metadata = take(detail::read_paged_catalog_metadata(*file));
+        const auto& current = metadata.tables.back().table;
+        require(current.table_id == old_table.table_id && current.schema == old_table.schema &&
+                    current.primary_index == old_table.primary_index &&
+                    current.row_id_high_water == old_table.row_id_high_water &&
+                    current.row_directory != old_table.row_directory,
+                "point replacement shares the durable schema and key without reissuing identities");
+        const auto read = [&file](paged::PageRef ref, paged::PageKind kind, std::span<std::byte> bytes) {
+            return file->read_page(ref, kind, bytes);
+        };
+        const Value key{std::int64_t{5}};
+        const auto prior = take(detail::read_paged_primary_row(old_anchor, old_roots, "tracked", key, read));
+        const auto successor = take(detail::read_paged_primary_row(*file, "tracked", key));
+        require(prior && successor && prior->values[2] == Value{std::int64_t{2}} &&
+                    successor->values[2] == Value{std::int64_t{11}} &&
+                    std::bit_cast<std::uint64_t>(std::get<double>(successor->values[3])) == kNegativeZero,
+                "both V3 roots retain exact typed bytes across restart");
+    }
+    const auto database = take(Database::open(path));
+    const auto before_extent = std::filesystem::file_size(path);
+    const std::string large_text(paged::kInlineTextBytes + 1, 'x');
+    require(take(database.execute("UPDATE tracked SET payload = ? WHERE id = 5", large_text)).affected_rows ==
+                    1 &&
+                std::filesystem::file_size(path) - before_extent > 7 * paged::kPageBytes,
+            "a result with overflow safely chooses ordinary typed publication");
+}
+
+} // namespace
+
+int main() try {
+    const glifistore::test::ScratchDirectory scratch;
+    publish_and_reopen(scratch.path());
+    reject_private_preparation(scratch.path());
+    erase_and_reopen(scratch.path());
+    erase_at_full_name_probe_budget(scratch.path());
+    stage_sql_successors(scratch.path());
+    erase_through_public_sql(scratch.path());
+    packed_directory_runs(scratch.path());
+    packed_primary_index_order(scratch.path(), false);
+    packed_primary_index_order(scratch.path(), true);
+    update_through_public_sql(scratch.path());
+    return EXIT_SUCCESS;
+} catch (const std::exception& error) {
+
+    std::cerr << error.what() << '\n';
+    return EXIT_FAILURE;
+}

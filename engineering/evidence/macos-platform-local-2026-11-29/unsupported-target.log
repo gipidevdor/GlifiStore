@@ -1,0 +1,5 @@
+CMake Error at cmake/Platform.cmake:21 (message):
+  No admitted GlifiStore native backend for target 'FreeBSD'.  Add a platform
+  adapter and its contract before enabling this target.
+
+

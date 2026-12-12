@@ -1,0 +1,4 @@
+-- analyze: configure (log: /private/tmp/glifistore-quality-next.5vedR2s9/candidate-source/build/verification/analyze-configure.log)
+-- analyze: build (log: /private/tmp/glifistore-quality-next.5vedR2s9/candidate-source/build/verification/analyze-build.log)
+-- analyze: tool-version (log: /private/tmp/glifistore-quality-next.5vedR2s9/candidate-source/build/verification/analyze-tool-version.log)
+-- analyze: all selected checks passed; logs: /private/tmp/glifistore-quality-next.5vedR2s9/candidate-source/build/verification

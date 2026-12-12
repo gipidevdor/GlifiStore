@@ -1,0 +1,53 @@
+{
+  "verified_utc": "2026-11-29T15:17:32.324505+00:00",
+  "repository": "gipidevdor/GlifiStore",
+  "old_repository_id": 1297187590,
+  "new_repository_id": 1476755927,
+  "source_revision": "6e24c2814f219f754f5bdedb8a19bd7170079069",
+  "visibility": "public",
+  "default_branch": "main",
+  "branches": [
+    {
+      "name": "main",
+      "sha": "6e24c2814f219f754f5bdedb8a19bd7170079069"
+    }
+  ],
+  "counts": {
+    "pull_requests": 0,
+    "issues": 0,
+    "tags": 0,
+    "releases": 0
+  },
+  "languages": {
+    "C++": 289446
+  },
+  "settings_restored": [
+    "description",
+    "homepage",
+    "has_issues",
+    "has_projects",
+    "has_wiki",
+    "has_discussions",
+    "allow_merge_commit",
+    "allow_squash_merge",
+    "allow_rebase_merge",
+    "allow_auto_merge",
+    "allow_update_branch",
+    "delete_branch_on_merge",
+    "web_commit_signoff_required",
+    "has_downloads",
+    "topics",
+    "actions_permissions",
+    "workflow_permissions",
+    "private_vulnerability_reporting"
+  ],
+  "pages": {
+    "url": "https://gipidevdor.github.io/GlifiStore/",
+    "build_type": "workflow",
+    "https_enforced": true,
+    "deployment_branches": [
+      "main"
+    ]
+  },
+  "workflow_publication_status": "Pending initial push after restoring Actions permissions"
+}

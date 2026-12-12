@@ -1,0 +1,751 @@
+// SPDX-FileCopyrightText: 2026 GlifiStore contributors
+// SPDX-License-Identifier: BSD-3-Clause
+
+#include "catalog/paged_catalog_identity.hpp"
+#include "catalog/paged_catalog_reader.hpp"
+#include "catalog/paged_primary_read.hpp"
+#include "core/state.hpp"
+#include "platform/private_scratch.hpp"
+#include "storage/paged/catalog_tree.hpp"
+#include "storage/paged/file.hpp"
+#include "storage/paged/overflow.hpp"
+#include "storage/paged/primary_index.hpp"
+#include "storage/paged/row_values.hpp"
+#include "storage/paged/rows.hpp"
+
+#include <algorithm>
+#include <array>
+#include <bit>
+#include <cstdlib>
+#include <filesystem>
+#include <functional>
+#include <iostream>
+#include <optional>
+#include <stdexcept>
+#include <string>
+#include <string_view>
+#include <system_error>
+#include <utility>
+#include <vector>
+
+namespace {
+
+using namespace glifistore;
+namespace paged = storage::paged;
+using detail::PagedCatalogPageReader;
+using detail::PagedCatalogReadLimits;
+using detail::PagedCatalogSummary;
+using detail::PagedCatalogTableSummary;
+using detail::PagedCatalogVisitor;
+using detail::PagedPrimaryReadLimits;
+using detail::read_paged_catalog;
+using detail::read_paged_primary_row;
+
+constexpr paged::Identity kDatabase{109, 20};
+constexpr std::uint64_t kGeneration = 1;
+constexpr std::uint64_t kSchemaVersion = 4;
+constexpr std::size_t kBytes = 2 * 1024 * 1024;
+
+/// Raises the test diagnostic when the checked invariant fails.
+void require(bool condition, std::string_view message) {
+    if (!condition) {
+        throw std::runtime_error(std::string(message));
+    }
+}
+
+/// Unwraps a successful result and preserves the engine diagnostic on failure.
+template <typename T> T take(Result<T> result) {
+    if (!result) {
+        throw std::runtime_error(result.error().message);
+    }
+    return std::move(*result);
+}
+
+/// Requires the checked error code so a different failure does not satisfy the witness.
+template <typename T> void rejects(const Result<T>& result, ErrorCode code, std::string_view message) {
+    require(!result && result.error().code == code, message);
+}
+
+/// Converts an unexpected failure into a test diagnostic.
+void success(Result<void> result) {
+    if (!result) {
+        throw std::runtime_error(result.error().message);
+    }
+}
+
+enum class Flaw {
+    none,
+    name_fence,
+    name_schema,
+    duplicate_table,
+    row_fence,
+    row_high_water,
+    row_slot,
+    row_schema,
+    key_extra,
+    key_missing,
+    key_wrong_row,
+    key_fence,
+    segment,
+    escaped_child,
+    missing_identity_root
+};
+
+struct Fixture {
+    std::vector<paged::PageImage> pages;
+    paged::Anchor anchor;
+    paged::RootSet roots;
+    std::size_t row_page_reads{};
+    std::size_t index_page_reads{};
+    std::size_t directory_page_reads{};
+    std::size_t page_reads{};
+
+    /// Computes the next page reference from the fixture’s current image count.
+    [[nodiscard]] paged::PageRef next() const noexcept {
+        return {pages.size() + 1U, kGeneration};
+    }
+
+    /// Appends one canonical page and returns the reference used to address it.
+    [[nodiscard]] paged::PageRef add(Result<paged::PageImage> image) {
+        const auto ref = next();
+        pages.push_back(take(std::move(image)));
+        return ref;
+    }
+
+    /// Binds the anchor to the next fixture reference and installs the root set there.
+    void root(paged::PageRef catalog) {
+        const auto ref = next();
+        anchor = {kGeneration, ref.id, kDatabase, ref};
+        roots.generation = kGeneration;
+        roots.high_water = ref.id;
+        roots.catalog = catalog;
+        require(add(paged::encode_root_set(anchor, roots)) == ref, "root lands at its planned reference");
+    }
+
+    /// Publishes a name tree only through its checked TableId authority.
+    void catalog_root(paged::PageRef names, std::uint64_t table_ids) {
+        root(add(detail::encode_catalog_identity_root(next(), kDatabase, {table_ids, names})));
+    }
+
+    /// Loans a checked image reader and counts its ordered requests.
+    [[nodiscard]] PagedCatalogPageReader reader() {
+        return [this](paged::PageRef ref, paged::PageKind kind, std::span<std::byte> bytes) -> Result<void> {
+            ++page_reads;
+            row_page_reads += kind == paged::PageKind::row;
+            index_page_reads += kind == paged::PageKind::index;
+            directory_page_reads += kind == paged::PageKind::row_directory;
+            if (ref.id == 0 || ref.id > pages.size() || ref.birth != kGeneration) {
+                return std::unexpected(Error{ErrorCode::io, "fixture page missing"});
+            }
+            std::ranges::copy(pages[static_cast<std::size_t>(ref.id - 1)], bytes.begin());
+            return {};
+        };
+    }
+
+    /// Loads the fixture's checked images through the bounded catalog reader.
+    [[nodiscard]] Result<PagedCatalogSummary> read(PagedCatalogReadLimits limits = {},
+                                                   const PagedCatalogVisitor& visitor = {}) {
+        return read_paged_catalog(anchor, roots, limits, reader(), visitor);
+    }
+};
+
+/// Builds a linked overflow stream and records the chunk references.
+paged::PageRef overflow(Fixture& fixture, paged::OverflowOwner owner, std::span<const std::byte> bytes) {
+    std::vector<paged::PageRef> chunks;
+    for (std::size_t offset = 0; offset < bytes.size();) {
+        const auto chunk = bytes.subspan(offset, std::min(paged::kOverflowChunkBytes, bytes.size() - offset));
+        chunks.push_back(fixture.add(paged::encode_overflow_chunk(
+            fixture.next(), kDatabase, owner, static_cast<std::uint32_t>(chunks.size()), chunk)));
+        offset += chunk.size();
+    }
+    return fixture.add(paged::encode_overflow_index(fixture.next(), kDatabase, owner, chunks));
+}
+
+/// Builds the table definition required by the fixture.
+paged::PageRef schema(Fixture& fixture, std::string_view name, std::span<const Column> columns,
+                      std::uint64_t table, std::span<const std::size_t> key = {}) {
+    const auto definition = take(paged::encode_schema_definition(name, columns, kBytes, key));
+    const auto root = fixture.next();
+    for (std::size_t offset = 0; offset < definition.size();) {
+        const auto count = std::min(paged::kSchemaChunkBytes, definition.size() - offset);
+        const auto ref = fixture.next();
+        const auto next =
+            offset + count == definition.size() ? paged::PageRef{} : paged::PageRef{ref.id + 1, ref.birth};
+        require(fixture.add(paged::encode_schema_chunk(ref, kDatabase, {table, kSchemaVersion},
+                                                       definition.size(), offset, next,
+                                                       std::span(definition).subspan(offset, count))) == ref,
+                "schema chunk lands at its planned address");
+        offset += count;
+    }
+    return root;
+}
+
+/// Creates a name spanning more than one overflow chunk.
+std::string long_label() {
+    std::string label(paged::kOverflowChunkBytes + 33, 't');
+    label.back() = '\0';
+    return label;
+}
+
+/// Builds a catalog fixture with shared row-page slots, overflow text and optional injected flaws.
+Fixture fixture_for(Flaw flaw = Flaw::none, std::uint64_t table_id_high_water = 3,
+                    std::uint64_t consolidated_rows = 0) {
+    Fixture fixture;
+    constexpr std::uint64_t table = 1;
+    const auto label = long_label();
+    const auto label_index = overflow(fixture, {table, 7, 0, label.size()}, std::as_bytes(std::span(label)));
+    const std::array<Column, 4> columns{
+        Column{"label", SqlType::text}, Column{"id", SqlType::bigint, true, false},
+        Column{"real", SqlType::real}, Column{"flag", SqlType::boolean, false, false}};
+    const std::array<Value, 4> first{std::monostate{}, std::int64_t{80}, -0.0, true};
+    const std::array<Value, 4> last{label, std::int64_t{10}, 9.25, false};
+    const auto row = fixture.next();
+    const auto record_a = take(paged::encode_row_values(first, columns, row, {}, std::nullopt, kBytes));
+    const std::array refs{paged::RowValueOverflow{0, label_index}};
+    const auto record_b = take(paged::encode_row_values(last, columns, row, refs, std::nullopt, kBytes));
+    const std::array records{paged::RowRecordImage{2, 1, record_a.record},
+                             paged::RowRecordImage{7, 1, record_b.record}};
+    const auto row_schema = flaw == Flaw::row_schema ? kSchemaVersion + 1 : kSchemaVersion;
+    require(fixture.add(paged::encode_row_page(row, kDatabase, table, row_schema, records)) == row,
+            "both live slots share a checked row page");
+
+    const std::array first_entries{paged::RowDirectoryEntry{2, 1, paged::RowRecordLocation{row, 1}},
+                                   paged::RowDirectoryEntry{4, 1, paged::RowTombstone{}}};
+    const auto left =
+        fixture.add(paged::encode_row_directory_leaf(fixture.next(), kDatabase, table, first_entries));
+    paged::RowLocation location =
+        paged::RowRecordLocation{row, static_cast<std::uint16_t>(flaw == Flaw::row_slot ? 1 : 2)};
+    if (flaw == Flaw::segment) {
+        location = paged::SegmentRowLocation{1, 0};
+    }
+    const std::array last_entries{paged::RowDirectoryEntry{7, 1, location}};
+    const auto right =
+        fixture.add(paged::encode_row_directory_leaf(fixture.next(), kDatabase, table, last_entries));
+    const std::array children{paged::RowDirectoryChild{2, left},
+                              paged::RowDirectoryChild{flaw == Flaw::row_fence ? 6U : 7U, right}};
+    const auto directory =
+        fixture.add(paged::encode_row_directory_branch(fixture.next(), kDatabase, table, 1, children));
+
+    const paged::PrimaryIndexBinding binding{table, kSchemaVersion, SqlType::bigint, 1};
+    const std::uint64_t selected = flaw == Flaw::key_wrong_row ? 2 : 7;
+    const std::array key_left{paged::PrimaryIndexEntry{std::cref(last[1]), selected}};
+    const auto key_leaf_a =
+        fixture.add(paged::encode_primary_index_leaf(fixture.next(), kDatabase, binding, key_left));
+    const Value extra{std::int64_t{90}};
+    const auto key_right = std::array{paged::PrimaryIndexEntry{std::cref(first[1]), 2},
+                                      paged::PrimaryIndexEntry{std::cref(extra), 2}};
+    const auto key_leaf_b = fixture.add(paged::encode_primary_index_leaf(
+        fixture.next(), kDatabase, binding, std::span(key_right).first(flaw == Flaw::key_extra ? 2 : 1)));
+    const Value bad_fence{std::int64_t{9}};
+    const auto key_fences = std::array{
+        paged::PrimaryIndexChild{std::cref(flaw == Flaw::key_fence ? bad_fence : last[1]), key_leaf_a},
+        paged::PrimaryIndexChild{std::cref(first[1]), key_leaf_b}};
+    const auto index =
+        fixture.add(paged::encode_primary_index_branch(fixture.next(), kDatabase, binding, 1, key_fences));
+
+    const auto schema_a = schema(fixture, flaw == Flaw::name_schema ? "alas" : "alpha", columns, table);
+    const auto definition_a =
+        fixture.add(paged::encode_table_descriptor(fixture.next(), kDatabase,
+                                                   {table,
+                                                    kSchemaVersion,
+                                                    1,
+                                                    flaw == Flaw::row_high_water ? 6U : 7U,
+                                                    StorageMode::hybrid,
+                                                    schema_a,
+                                                    directory,
+                                                    flaw == Flaw::key_missing ? paged::PageRef{} : index,
+                                                    {},
+                                                    consolidated_rows}));
+    const std::array unkeyed{Column{"unkeyed", SqlType::real}};
+    const auto beta_id = flaw == Flaw::duplicate_table ? 1U : 2U;
+    const auto schema_b = schema(fixture, "beta", unkeyed, beta_id);
+    const auto schema_b_ref = flaw == Flaw::escaped_child ? paged::PageRef{1000, 1} : schema_b;
+    const auto definition_b = fixture.add(paged::encode_table_descriptor(
+        fixture.next(), kDatabase,
+        {beta_id, kSchemaVersion, 1, 0, StorageMode::column, schema_b_ref, {}, {}, {}}));
+    const auto schema_c = schema(fixture, "gamma", unkeyed, 3);
+    const auto definition_c = fixture.add(paged::encode_table_descriptor(
+        fixture.next(), kDatabase, {3, kSchemaVersion, 1, 0, StorageMode::row, schema_c, {}, {}, {}}));
+    const std::array first_table{paged::CatalogNameEntry{"alpha", table, definition_a}};
+    const auto catalog_a =
+        fixture.add(paged::encode_catalog_name_leaf(fixture.next(), kDatabase, first_table));
+    const std::array other_tables{paged::CatalogNameEntry{"beta", beta_id, definition_b},
+                                  paged::CatalogNameEntry{"gamma", 3, definition_c}};
+    const auto catalog_b =
+        fixture.add(paged::encode_catalog_name_leaf(fixture.next(), kDatabase, other_tables));
+    const std::array catalogs{paged::CatalogNameChild{flaw == Flaw::name_fence ? "al" : "alpha", catalog_a},
+                              paged::CatalogNameChild{"beta", catalog_b}};
+    const auto names = fixture.add(paged::encode_catalog_name_branch(fixture.next(), kDatabase, 1, catalogs));
+    if (flaw == Flaw::missing_identity_root) {
+        fixture.root(names);
+    } else {
+        fixture.catalog_root(names, table_id_high_water);
+    }
+    return fixture;
+}
+
+/// Checks that second row includes exact text from multiple checked overflow chunks.
+void verify_visitor(const std::function<Result<PagedCatalogSummary>(const PagedCatalogVisitor&)>& verify) {
+    std::vector<std::string> seen_tables;
+    std::vector<std::uint64_t> seen_rows;
+    std::vector<StorageMode> seen_layouts;
+    std::size_t table_finishes = 0;
+    const PagedCatalogVisitor visitor{
+        .table = [&](const paged::TableDescriptor& table,
+                     const paged::SchemaDefinition& schema) -> Result<void> {
+            seen_tables.push_back(schema.table_name);
+            seen_layouts.push_back(table.requested_layout);
+            require(table.table_id == seen_tables.size() && table.schema_version == kSchemaVersion,
+                    "preserve table identities and schema versions in name order");
+            return {};
+        },
+        .row = [&](const paged::TableDescriptor& table, std::uint64_t id, std::uint64_t version,
+                   const Row& row) -> Result<void> {
+            seen_rows.push_back(id);
+            require(table.table_id == 1 && version == 1, "row retains table and version witnesses");
+            if (id == 2) {
+                require(row.values == std::vector<Value>{std::monostate{}, std::int64_t{80}, -0.0, true} &&
+                            std::bit_cast<std::uint64_t>(std::get<double>(row.values[2])) ==
+                                std::bit_cast<std::uint64_t>(-0.0),
+                        "first row preserves NULL and exact signed zero bits");
+            } else {
+                require(row.values == std::vector<Value>{long_label(), std::int64_t{10}, 9.25, false},
+                        "second row includes exact text from multiple checked overflow chunks");
+            }
+            return {};
+        },
+        .finish_table = [&](const paged::TableDescriptor& table,
+                            const PagedCatalogTableSummary& summary) -> Result<void> {
+            ++table_finishes;
+            require(summary.live_rows == (table.table_id == 1 ? 2U : 0U) &&
+                        summary.tombstones == (table.table_id == 1 ? 1U : 0U) &&
+                        summary.primary_keys == summary.live_rows,
+                    "table return includes complete ordered directory and exact key proofs");
+            return {};
+        }};
+    const auto summary = take(verify(visitor));
+    require(summary.tables == 3 && summary.live_rows == 2 && summary.tombstones == 1 &&
+                summary.primary_keys == 2,
+            "complete graph result returns final aggregate counts");
+    require(seen_tables == std::vector<std::string>{"alpha", "beta", "gamma"} && table_finishes == 3 &&
+                seen_layouts ==
+                    std::vector<StorageMode>{StorageMode::hybrid, StorageMode::column, StorageMode::row} &&
+                seen_rows == std::vector<std::uint64_t>{2, 7},
+            "traverse names and sparse rows in order and preserve requested layouts");
+}
+
+/// Checks that durable high water survives file reopen and can exceed live IDs.
+void local_and_persisted() {
+    auto fixture = fixture_for();
+    verify_visitor([&](const PagedCatalogVisitor& visitor) -> Result<PagedCatalogSummary> {
+        auto summary = take(fixture.read({}, visitor));
+        require(summary.table_id_high_water == 3, "the populated graph carries a checked table counter");
+        return summary;
+    });
+    require(
+        fixture.row_page_reads == 1 && fixture.index_page_reads == 7,
+        "a repeated physical row page is reused while each expected point and full index path is checked");
+    fixture = fixture_for(Flaw::none, 58);
+    const auto* configured = std::getenv("GLIFISTORE_TEST_DIRECTORY");
+    const auto parent =
+        configured ? std::filesystem::path{configured} : std::filesystem::temp_directory_path();
+    std::filesystem::create_directories(parent);
+
+    struct Scratch {
+        std::filesystem::path root;
+
+        /// Removes the private fixture directory after its handles are released.
+        ~Scratch() {
+            std::error_code ignored;
+            std::filesystem::remove_all(root, ignored);
+        }
+    } scratch{take(platform::create_private_scratch(parent))};
+
+    const auto path = scratch.root / "graph.gsdb";
+    {
+        const auto file = take(paged::File::create(path, kDatabase));
+        success(file->commit(fixture.anchor, fixture.pages));
+    }
+    const auto file = take(paged::File::open(path));
+    const auto row = take(read_paged_primary_row(*file, "alpha", std::int64_t{10}));
+    require(row && row->values == std::vector<Value>{long_label(), std::int64_t{10}, 9.25, false},
+            "reopen and read the complete typed row through the V3 page cache");
+    verify_visitor([&](const PagedCatalogVisitor& visitor) -> Result<PagedCatalogSummary> {
+        auto summary = take(read_paged_catalog(*file, {}, visitor));
+        require(summary.table_id_high_water == 58,
+                "durable high water survives file reopen and can exceed live IDs");
+        return summary;
+    });
+}
+
+/// Exercises the full SQL owner reconstruction through durable V3 pages and checked key leaves.
+void recover_sql_catalog() {
+    struct Scratch {
+        std::filesystem::path root;
+
+        ~Scratch() {
+            std::error_code ignored;
+            std::filesystem::remove_all(root, ignored);
+        }
+    } scratch{take(platform::create_private_scratch(std::filesystem::temp_directory_path()))};
+
+    for (const auto prefix : {std::uint64_t{0}, std::uint64_t{1}, std::uint64_t{2}}) {
+        const auto fixture = fixture_for(Flaw::none, 58, prefix);
+        const auto path = scratch.root / ("recovered-" + std::to_string(prefix) + ".gsdb");
+        {
+            const auto file = take(paged::File::create(path, kDatabase));
+            success(file->commit(fixture.anchor, fixture.pages));
+        }
+        const auto file = take(paged::File::open(path));
+        const auto catalog = take(detail::recover_paged_catalog(*file));
+        const auto& table = catalog.tables.at("alpha");
+        require(catalog.generation == kGeneration && table.revision == kGeneration &&
+                    table.row_ids.id_at(0) == 2 && table.row_ids.id_at(1) == 7 &&
+                    table.row_ids.high_water() == 7,
+                "recovery keeps the exact current generation and sparse stable row identities");
+        require(table.delta.size() == 2 - prefix && (table.base ? table.base->row_count : 0) == prefix,
+                "the consolidated prefix and row delta reopen under their own SQL owners");
+        const auto row = [&](std::size_t ordinal) {
+            std::vector<Value> values;
+            Value scratch;
+            for (std::size_t column = 0; column < table.columns.size(); ++column) {
+                values.push_back(ordinal < prefix ? table.base->read_cell(ordinal, column, scratch)
+                                                  : table.delta.read_cell(ordinal - prefix, column, scratch));
+            }
+            return values;
+        };
+        const auto first = row(0);
+        require(first == std::vector<Value>{std::monostate{}, std::int64_t{80}, -0.0, true} &&
+                    row(1) == std::vector<Value>{long_label(), std::int64_t{10}, 9.25, false} &&
+                    std::bit_cast<std::uint64_t>(std::get<double>(first[2])) ==
+                        std::bit_cast<std::uint64_t>(-0.0),
+                "SQL recovery preserves typed values, signed zero, and RowId encounter order");
+        if (prefix == 0) {
+            const auto lookup = detail::probe_memory_primary_key(table, std::int64_t{10});
+            require(lookup.admitted && lookup.row == 1, "checked leaf order installs a private lookup");
+        }
+    }
+
+    for (const auto [flaw, prefix] :
+         {std::pair{Flaw::key_wrong_row, std::uint64_t{0}}, std::pair{Flaw::none, std::uint64_t{3}}}) {
+        const auto fixture = fixture_for(flaw, 3, prefix);
+        const auto path = scratch.root / ("rejected-" + std::to_string(prefix) + ".gsdb");
+        const auto file = take(paged::File::create(path, kDatabase));
+        success(file->commit(fixture.anchor, fixture.pages));
+        rejects(detail::recover_paged_catalog(*file), ErrorCode::corruption,
+                "contradictory physical row ownership exposes no SQL catalog");
+    }
+
+    for (const auto flaw : {Flaw::row_schema, Flaw::row_slot}) {
+        const auto fixture = fixture_for(flaw);
+        const auto path =
+            scratch.root / ("rejected-row-" + std::to_string(std::to_underlying(flaw)) + ".gsdb");
+        const auto file = take(paged::File::create(path, kDatabase));
+        success(file->commit(fixture.anchor, fixture.pages));
+        const auto ordinary = read_paged_catalog(*file);
+        const auto direct = detail::recover_paged_catalog(*file);
+        require(!ordinary && !direct && ordinary.error().code == ErrorCode::corruption &&
+                    direct.error().code == ordinary.error().code &&
+                    direct.error().message == ordinary.error().message,
+                "private record read preserves the ordinary row owner or slot failure");
+    }
+}
+
+/// Fills full and short native column tiles through the public consolidated reopen path.
+void recover_dense_column_tiles() {
+    struct Scratch {
+        std::filesystem::path root;
+
+        ~Scratch() {
+            std::error_code ignored;
+            std::filesystem::remove_all(root, ignored);
+        }
+    } scratch{take(platform::create_private_scratch(std::filesystem::temp_directory_path()))};
+
+    const auto path = scratch.root / "tiles.gsdb";
+    constexpr std::size_t kBaseRows = 321;
+    constexpr std::size_t kTailRows = 3;
+    detail::BigintColumnBounds expected_bounds;
+    {
+        const auto database = take(Database::open(path));
+        take(database.execute("CREATE TABLE packed (id BIGINT PRIMARY KEY NOT NULL, v BIGINT NOT NULL)"));
+        take(database.execute("CREATE TABLE tiny (v BIGINT NOT NULL)"));
+        take(database.execute("INSERT INTO tiny VALUES (-19)"));
+        auto transaction = take(database.begin_transaction());
+        std::string insert = "INSERT INTO packed VALUES ";
+        std::vector<Value> values;
+        for (std::size_t row = 0; row < kBaseRows; ++row) {
+            if (row != 0) {
+                insert += ", ";
+            }
+            insert += "(?, ?)";
+            const auto v = 7 - 2 * static_cast<std::int64_t>(row);
+            expected_bounds.include(v);
+            values.emplace_back(static_cast<std::int64_t>(row));
+            values.emplace_back(v);
+        }
+        require(take(transaction.execute(insert, values)).affected_rows == kBaseRows,
+                "write every source row on the normal SQL path");
+        success(transaction.commit());
+        success(database.consolidate());
+        take(database.execute("INSERT INTO packed VALUES (321, -635), (322, -637), (323, -639)"));
+    }
+
+    {
+        const auto file = take(paged::File::open(path));
+        const auto catalog = take(detail::recover_paged_catalog(*file));
+        const auto& packed = catalog.tables.at("packed");
+        const auto& tiny = catalog.tables.at("tiny");
+        require(packed.base && packed.base->row_count == kBaseRows && packed.delta.size() == kTailRows &&
+                    tiny.base && tiny.base->row_count == 1 && tiny.base->bigint_cell_at(0, 0) == -19,
+                "full, short and terminal native tiles coexist with a checked packed delta");
+        const auto bounds = packed.base->bigint_bounds.at(1);
+        require(bounds.maximum == expected_bounds.maximum && bounds.minimum == expected_bounds.minimum &&
+                    bounds.modular_sum == expected_bounds.modular_sum && bounds.has_value && !bounds.has_null,
+                "per-tile folds preserve signed extrema, modular sum and NULL witnesses");
+    }
+
+    const auto database = take(Database::open(path));
+    const auto rows = take(database.query("SELECT id,v FROM packed ORDER BY id"));
+    require(rows.rows.size() == kBaseRows + kTailRows, "reopen exposes the exact complete row sequence");
+    for (std::size_t row = 0; row < rows.rows.size(); ++row) {
+        const auto id = static_cast<std::int64_t>(row);
+        require(rows.rows[row].values == std::vector<Value>{id, 7 - 2 * id},
+                "every recovered native cell preserves its exact encounter ordinal across tile boundaries");
+    }
+}
+
+/// Composite SQL identity is checked before a privately recovered owner can escape.
+void recover_composite_keys() {
+    struct Scratch {
+        std::filesystem::path root;
+
+        ~Scratch() {
+            std::error_code ignored;
+            std::filesystem::remove_all(root, ignored);
+        }
+    } scratch{take(platform::create_private_scratch(std::filesystem::temp_directory_path()))};
+
+    for (const bool duplicate : {false, true}) {
+        Fixture fixture;
+        constexpr std::array<std::size_t, 2> key{1, 0};
+        const std::array<Column, 2> columns{Column{"a", SqlType::bigint, false, false},
+                                            Column{"b", SqlType::text, false, false}};
+        const auto definition = schema(fixture, "composite", columns, 1, key);
+        const auto page = fixture.next();
+        const std::array<Value, 2> first{std::int64_t{4}, std::string{"x"}};
+        const std::array<Value, 2> second{std::int64_t{duplicate ? 4 : 6}, std::string{"x"}};
+        const auto record_a = take(paged::encode_row_values(first, columns, page, {}, std::nullopt, kBytes));
+        const auto record_b = take(paged::encode_row_values(second, columns, page, {}, std::nullopt, kBytes));
+        const std::array records{paged::RowRecordImage{1, 1, record_a.record},
+                                 paged::RowRecordImage{2, 1, record_b.record}};
+        require(fixture.add(paged::encode_row_page(page, kDatabase, 1, kSchemaVersion, records)) == page,
+                "compound rows keep their exact page coordinates");
+        const std::array entries{paged::RowDirectoryEntry{1, 1, paged::RowRecordLocation{page, 1}},
+                                 paged::RowDirectoryEntry{2, 1, paged::RowRecordLocation{page, 2}}};
+        const auto directory =
+            fixture.add(paged::encode_row_directory_leaf(fixture.next(), kDatabase, 1, entries));
+        const auto descriptor = fixture.add(paged::encode_table_descriptor(
+            fixture.next(), kDatabase,
+            {1, kSchemaVersion, 1, 2, StorageMode::row, definition, directory, {}, {}}));
+        const std::array names{paged::CatalogNameEntry{"composite", 1, descriptor}};
+        fixture.catalog_root(fixture.add(paged::encode_catalog_name_leaf(fixture.next(), kDatabase, names)),
+                             1);
+        const auto file = take(
+            paged::File::create(scratch.root / (duplicate ? "duplicate.gsdb" : "valid.gsdb"), kDatabase));
+        success(file->commit(fixture.anchor, fixture.pages));
+        auto catalog = detail::recover_paged_catalog(*file);
+        if (duplicate) {
+            rejects(catalog, ErrorCode::corruption, "equal composite keys reject even without an index root");
+        } else {
+            require(catalog &&
+                        catalog->tables.at("composite").primary_key_columns ==
+                            std::vector<std::size_t>{1, 0} &&
+                        detail::checked_composite_key_order(catalog->tables.at("composite")),
+                    "recovery retains declared composite key order and unique typed tuples");
+        }
+    }
+}
+
+/// Checks branch fences compare exact names sharing a prefix beyond one page.
+void external_names_and_key() {
+    std::string first_name(paged::kMaxInlineCatalogNameBytes + 100, 'n');
+    std::string second_name = first_name;
+    first_name.back() = '\0';
+    second_name.back() = static_cast<char>(0xFF);
+    const std::string text = long_label();
+    const std::array<Value, 1> values{text};
+    const std::array<Column, 1> columns{Column{"key", SqlType::text, true, false}};
+
+    for (const bool wrong_schema : {false, true}) {
+        Fixture fixture;
+        const auto text_index = overflow(fixture, {1, 1, 0, text.size()}, std::as_bytes(std::span(text)));
+        const auto row = fixture.next();
+        const std::array refs{paged::RowValueOverflow{0, text_index}};
+        const auto encoded = take(paged::encode_row_values(values, columns, row, refs, std::nullopt, kBytes));
+        const std::array records{paged::RowRecordImage{1, 1, encoded.record}};
+        require(fixture.add(paged::encode_row_page(row, kDatabase, 1, kSchemaVersion, records)) == row,
+                "external primary key row gets its expected witness");
+        const std::array rows{paged::RowDirectoryEntry{1, 1, paged::RowRecordLocation{row, 1}}};
+        const auto directory =
+            fixture.add(paged::encode_row_directory_leaf(fixture.next(), kDatabase, 1, rows));
+        const std::array keys{
+            paged::PrimaryIndexEntry{std::cref(values[0]), 1, paged::PrimaryIndexOverflow{1, text_index}}};
+        const auto index = fixture.add(paged::encode_primary_index_leaf(
+            fixture.next(), kDatabase, {1, kSchemaVersion, SqlType::text, 0}, keys));
+
+        const auto first_schema = schema(fixture, first_name, columns, 1);
+        const auto other_schema = wrong_schema ? schema(fixture, first_name, columns, 1) : first_schema;
+        const auto second_schema = schema(fixture, second_name, columns, 2);
+        const auto descriptor_a = fixture.add(paged::encode_table_descriptor(
+            fixture.next(), kDatabase,
+            {1, kSchemaVersion, 1, 1, StorageMode::row, first_schema, directory, index, {}}));
+        const auto descriptor_b = fixture.add(paged::encode_table_descriptor(
+            fixture.next(), kDatabase,
+            {2, kSchemaVersion, 1, 0, StorageMode::row, second_schema, {}, {}, {}}));
+        const paged::CatalogNameOverflow overflow_a{other_schema, 1, kSchemaVersion};
+        const paged::CatalogNameOverflow overflow_b{second_schema, 2, kSchemaVersion};
+        const std::array names_a{paged::CatalogNameEntry{first_name, 1, descriptor_a, overflow_a}};
+        const std::array names_b{paged::CatalogNameEntry{second_name, 2, descriptor_b, overflow_b}};
+        const auto catalog_a =
+            fixture.add(paged::encode_catalog_name_leaf(fixture.next(), kDatabase, names_a));
+        const auto catalog_b =
+            fixture.add(paged::encode_catalog_name_leaf(fixture.next(), kDatabase, names_b));
+        const std::array names{paged::CatalogNameChild{first_name, catalog_a, overflow_a},
+                               paged::CatalogNameChild{second_name, catalog_b, overflow_b}};
+        const auto catalog =
+            fixture.add(paged::encode_catalog_name_branch(fixture.next(), kDatabase, 1, names));
+        fixture.catalog_root(catalog, 2);
+
+        if (wrong_schema) {
+            rejects(fixture.read(), ErrorCode::corruption,
+                    "exact even identical long name bytes cannot substitute another schema incarnation");
+        } else {
+            std::vector<std::string> seen;
+            const PagedCatalogVisitor visitor{
+                .table = [&](const paged::TableDescriptor&,
+                             const paged::SchemaDefinition& schema) -> Result<void> {
+                    seen.push_back(schema.table_name);
+                    return {};
+                },
+                .row = [&](const paged::TableDescriptor&, std::uint64_t id, std::uint64_t,
+                           const Row& value) -> Result<void> {
+                    require(id == 1 && value.values.size() == 1 && value.values[0] == values[0],
+                            "long primary key bytes are the typed value they index");
+                    return {};
+                }};
+            const auto checked = take(fixture.read({}, visitor));
+            require(checked.tables == 2 && checked.primary_keys == 1 &&
+                        seen == std::vector<std::string>{first_name, second_name},
+                    "branch fences compare exact names sharing a prefix beyond one page");
+        }
+    }
+}
+
+/// Checks page budget limits graph reads before invoking the next callback.
+void errors_and_limits() {
+    for (const auto flaw :
+         {Flaw::name_fence, Flaw::name_schema, Flaw::duplicate_table, Flaw::row_fence, Flaw::row_high_water,
+          Flaw::row_slot, Flaw::row_schema, Flaw::key_extra, Flaw::key_missing, Flaw::key_wrong_row,
+          Flaw::key_fence, Flaw::escaped_child, Flaw::missing_identity_root}) {
+        auto fixture = fixture_for(flaw);
+        rejects(fixture.read(), ErrorCode::corruption, "contradictory typed graph witness rejects");
+    }
+    auto segmented = fixture_for(Flaw::segment);
+    rejects(segmented.read(), ErrorCode::unsupported, "a segment owner requires its authoritative reader");
+
+    auto extra = fixture_for(Flaw::key_extra);
+    const auto unchecked = take(extra.read(PagedCatalogReadLimits{.verify_primary_keys = false}));
+    require(unchecked.live_rows == 2 && unchecked.primary_keys == 0 && extra.index_page_reads == 0,
+            "an explicitly unverified key tree is omitted from proofs and visited reads");
+
+    auto limited = fixture_for();
+    rejects(limited.read(PagedCatalogReadLimits{.max_page_reads = 1}), ErrorCode::limit,
+            "page budget limits graph reads before invoking the next callback");
+    require(limited.page_reads == 1, "read budget stops at its exact read count");
+    rejects(limited.read(PagedCatalogReadLimits{.max_tables = 1}), ErrorCode::limit,
+            "table budget is honored");
+    rejects(limited.read(PagedCatalogReadLimits{.schema_bytes = 12}), ErrorCode::limit,
+            "schema budget is honored");
+    rejects(limited.read(PagedCatalogReadLimits{.row_bytes = 128}), ErrorCode::limit,
+            "materialized overflow text remains under the row budget");
+    require(take(limited.read()).tables == 3, "budget rejection does not affect a subsequent verification");
+    std::size_t visited = 0;
+    const PagedCatalogVisitor rejected_visitor{
+        .row = [&](const paged::TableDescriptor&, std::uint64_t, std::uint64_t, const Row&) -> Result<void> {
+            ++visited;
+            return std::unexpected(Error{ErrorCode::execution, "verification caller rejected the first row"});
+        }};
+    rejects(limited.read({}, rejected_visitor), ErrorCode::execution, "visitor failure propagates");
+    require(visited == 1, "no later row is emitted following visitor rejection");
+    limited.roots.generation += 1;
+    rejects(limited.read(), ErrorCode::invalid_argument, "mismatching snapshot witnesses reject");
+    auto foreign = fixture_for();
+    foreign.anchor.identity.high += 1;
+    rejects(foreign.read(), ErrorCode::corruption, "a checksummed image from a foreign database rejects");
+
+    Fixture empty;
+    empty.anchor.identity = kDatabase;
+    const auto summary = take(empty.read(PagedCatalogReadLimits{.max_page_reads = 0, .max_tables = 0}));
+    require(summary.tables == 0 && summary.page_reads == 0 && summary.table_id_high_water == 0,
+            "an admitted new empty catalog visits no pages and has no issued tables");
+
+    empty.catalog_root({}, 55);
+    const auto retired = take(empty.read());
+    require(retired.tables == 0 && retired.page_reads == 1 && retired.table_id_high_water == 55,
+            "an emptied catalog retains its counter");
+    auto underreported = fixture_for(Flaw::none, 2);
+    rejects(underreported.read(), ErrorCode::corruption, "catalog counter cannot be less than a live ID");
+}
+
+/// Exercise a complete typed point read without traversing unrelated records.
+void indexed_row_read() {
+    const Value key{std::int64_t{10}};
+    auto fixture = fixture_for(Flaw::escaped_child, 3);
+    const auto row =
+        take(read_paged_primary_row(fixture.anchor, fixture.roots, "alpha", key, fixture.reader()));
+    require(row && row->values == std::vector<Value>{long_label(), key, 9.25, false},
+            "read exactly the indexed row, including its overflow, despite an unrelated invalid table");
+    require(fixture.row_page_reads == 1 && fixture.index_page_reads == 2 && fixture.directory_page_reads == 2,
+            "index hit follows one index path and one row-directory path");
+
+    auto miss = fixture_for(Flaw::none, 3);
+    require(!take(read_paged_primary_row(miss.anchor, miss.roots, "alpha", std::int64_t{9}, miss.reader())) &&
+                miss.directory_page_reads == 0 && miss.row_page_reads == 0,
+            "an exact miss does not read the row directory or records");
+    rejects(read_paged_primary_row(miss.anchor, miss.roots, "absent", key, miss.reader()),
+            ErrorCode::execution, "missing table has a distinct checked outcome");
+
+    auto limited = fixture_for(Flaw::none, 3);
+    rejects(read_paged_primary_row(limited.anchor, limited.roots, "alpha", key, limited.reader(),
+                                   PagedPrimaryReadLimits{.max_page_reads = 3}),
+            ErrorCode::limit, "charge every attempted read at the bound");
+    require(limited.page_reads == 3 && limited.row_page_reads == 0,
+            "read budget failure has the exact prefix and allocates no output row");
+    rejects(read_paged_primary_row(limited.anchor, limited.roots, "alpha", key, limited.reader(),
+                                   PagedPrimaryReadLimits{.row_bytes = 128}),
+            ErrorCode::limit, "point overflow observes the checked row byte budget");
+
+    for (const auto flaw : {Flaw::name_schema, Flaw::row_high_water, Flaw::row_slot, Flaw::key_wrong_row}) {
+        auto bad = fixture_for(flaw, 3);
+        rejects(read_paged_primary_row(bad.anchor, bad.roots, "alpha", key, bad.reader()),
+                ErrorCode::corruption, "a contradictory indexed row witness rejects");
+    }
+}
+
+} // namespace
+
+/// Runs bounded catalog traversal, typed row and malformed-link witnesses.
+int main() try {
+    local_and_persisted();
+    recover_sql_catalog();
+    recover_dense_column_tiles();
+    recover_composite_keys();
+    external_names_and_key();
+    errors_and_limits();
+    indexed_row_read();
+} catch (const std::exception& error) {
+
+    std::cerr << error.what() << '\n';
+    return 1;
+}

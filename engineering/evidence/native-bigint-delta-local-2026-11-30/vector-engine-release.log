@@ -1,0 +1,14 @@
+Test project /private/tmp/glifistore-bigint-delta.xTvjae/build
+    Start 66: native_format
+1/2 Test #66: native_format ....................   Passed    1.82 sec
+    Start 12: engine
+2/2 Test #12: engine ...........................   Passed    1.11 sec
+
+100% tests passed out of 2
+
+Label Time Summary:
+concurrency    =   1.11 sec*proc (1 test)
+quick          =   2.94 sec*proc (2 tests)
+tooling        =   1.82 sec*proc (1 test)
+
+Total Test time (real) =   2.94 sec

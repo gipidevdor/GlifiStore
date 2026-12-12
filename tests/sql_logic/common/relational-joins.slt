@@ -1,0 +1,292 @@
+# SPDX-FileCopyrightText: 2026 GlifiStore contributors
+# SPDX-License-Identifier: BSD-3-Clause
+
+# joins-left-schema
+statement ok
+CREATE TABLE jl(lid BIGINT PRIMARY KEY,k BIGINT);
+
+# joins-right-schema
+statement ok
+CREATE TABLE jr(rid BIGINT PRIMARY KEY,k BIGINT);
+
+# joins-empty-schema
+statement ok
+CREATE TABLE je(eid BIGINT);
+
+# joins-left-data
+statement ok
+INSERT INTO jl VALUES(1,10),(2,10),(3,NULL),(4,20);
+
+# joins-right-data
+statement ok
+INSERT INTO jr VALUES(7,10),(8,10),(9,NULL),(10,30);
+
+query II nosort joins-inner-multiplicity
+SELECT a.lid,b.rid FROM jl AS a INNER JOIN jr AS b ON b.k=a.k ORDER BY a.lid,b.rid;
+----
+1
+7
+1
+8
+2
+7
+2
+8
+
+query II nosort joins-left-preserved
+SELECT a.lid,b.rid FROM jl a LEFT OUTER JOIN jr b ON a.k=b.k ORDER BY a.lid,b.rid;
+----
+1
+7
+1
+8
+2
+7
+2
+8
+3
+NULL
+4
+NULL
+
+query II nosort joins-right-preserved
+SELECT a.lid,b.rid FROM jl a RIGHT JOIN jr b ON a.k=b.k ORDER BY b.rid,a.lid;
+----
+1
+7
+2
+7
+1
+8
+2
+8
+NULL
+9
+NULL
+10
+
+query II nosort joins-full-preserved
+SELECT a.lid,b.rid FROM jl a FULL OUTER JOIN jr b ON a.k=b.k ORDER BY a.lid NULLS LAST,b.rid;
+----
+1
+7
+1
+8
+2
+7
+2
+8
+3
+NULL
+4
+NULL
+NULL
+9
+NULL
+10
+
+query I nosort joins-cross-product
+SELECT COUNT(*) FROM jl CROSS JOIN jr;
+----
+16
+
+query III nosort joins-cross-empty-full
+SELECT COUNT(*),COUNT(e.eid),COUNT(b.rid) FROM jl a CROSS JOIN je e FULL JOIN jr b ON a.k=b.k;
+----
+4
+0
+4
+
+query II nosort joins-qualified-star
+SELECT b.* FROM jl a JOIN jr b ON a.k IS NOT DISTINCT FROM b.k WHERE a.lid=3 ORDER BY b.rid;
+----
+9
+NULL
+
+query III nosort joins-separated-group-keys
+SELECT a.k AS ak,b.k AS bk,COUNT(*) AS n FROM jl a FULL JOIN jr b ON a.k=b.k GROUP BY a.k,b.k ORDER BY ak NULLS LAST,bk NULLS LAST;
+----
+10
+10
+4
+20
+NULL
+1
+NULL
+30
+1
+NULL
+NULL
+2
+
+query I nosort joins-non-equality-left
+SELECT COUNT(*) FROM jl a LEFT JOIN jr b ON a.k<b.k;
+----
+4
+
+query II nosort joins-self-chained
+SELECT a.lid AS lhs,c.lid AS rhs FROM jl a JOIN jr b ON a.k=b.k JOIN jl c ON b.k=c.k WHERE a.lid=1 AND c.lid=2 ORDER BY lhs,rhs;
+----
+1
+2
+1
+2
+
+query III nosort joins-using-inner
+SELECT COUNT(*),COUNT(a.lid),COUNT(b.rid) FROM jl a JOIN jr b USING(k);
+----
+4
+4
+4
+
+query III nosort joins-using-left
+SELECT COUNT(*),COUNT(a.lid),COUNT(b.rid) FROM jl a LEFT JOIN jr b USING(k);
+----
+6
+6
+4
+
+query III nosort joins-using-right
+SELECT COUNT(*),COUNT(a.lid),COUNT(b.rid) FROM jl a RIGHT OUTER JOIN jr b USING(k);
+----
+6
+4
+6
+
+query IIIII nosort joins-using-full-originals
+SELECT a.lid,b.rid,k,a.k,b.k FROM jl a FULL JOIN jr b USING(k) ORDER BY a.lid NULLS LAST,b.rid;
+----
+1
+7
+10
+10
+10
+1
+8
+10
+10
+10
+2
+7
+10
+10
+10
+2
+8
+10
+10
+10
+3
+NULL
+NULL
+NULL
+NULL
+4
+NULL
+20
+20
+NULL
+NULL
+9
+NULL
+NULL
+NULL
+NULL
+10
+30
+NULL
+30
+
+query II nosort joins-natural-inner
+SELECT COUNT(*),COUNT(k) FROM jl NATURAL INNER JOIN jr;
+----
+4
+4
+
+query III nosort joins-natural-left
+SELECT COUNT(*),COUNT(k),COUNT(rid) FROM jl NATURAL LEFT OUTER JOIN jr;
+----
+6
+5
+4
+
+query III nosort joins-natural-right
+SELECT COUNT(*),COUNT(k),COUNT(lid) FROM jl NATURAL RIGHT JOIN jr;
+----
+6
+5
+4
+
+query III rowsort joins-natural-full-groups
+SELECT k,COUNT(*),COUNT(lid) FROM jl NATURAL FULL OUTER JOIN jr GROUP BY k;
+----
+10
+4
+4
+20
+1
+1
+30
+1
+0
+NULL
+2
+1
+
+query II nosort joins-natural-empty-no-common
+SELECT COUNT(*),COUNT(eid) FROM jl NATURAL LEFT JOIN je;
+----
+4
+0
+
+query IIII nosort joins-chained-merged-key
+SELECT a.lid,b.rid,c.lid,k FROM (jl a FULL JOIN jr b USING(k)) JOIN jl c USING(k) WHERE a.lid=1 AND c.lid=2 ORDER BY b.rid;
+----
+1
+7
+2
+10
+1
+8
+2
+10
+
+query III nosort joins-parenthesized-right-operand
+SELECT a.lid,b.rid,c.lid FROM jl a LEFT JOIN (jr b INNER JOIN jl c ON b.k=c.k AND c.lid=2) ON a.k=b.k ORDER BY a.lid,b.rid;
+----
+1
+7
+2
+1
+8
+2
+2
+7
+2
+2
+8
+2
+3
+NULL
+NULL
+4
+NULL
+NULL
+
+query II nosort joins-comma-explicit-sources
+SELECT b.rid,c.lid FROM jl a, jr b JOIN jl c ON b.k=c.k WHERE a.lid=1 AND c.lid=2 ORDER BY b.rid;
+----
+7
+2
+8
+2
+
+query III nosort joins-derived-right-operand
+SELECT a.lid,x.rid,k FROM jl a RIGHT JOIN (SELECT rid,k FROM jr WHERE rid>8) AS x USING(k) ORDER BY x.rid;
+----
+NULL
+9
+NULL
+NULL
+10
+30

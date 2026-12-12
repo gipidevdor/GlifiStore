@@ -1,0 +1,32 @@
+100008894: ad400500    	ldp	q0, q1, [x8]
+100008898: ad000400    	stp	q0, q1, [x0]
+100008bb0: ad400500    	ldp	q0, q1, [x8]
+100008bb4: ad000400    	stp	q0, q1, [x0]
+100008bec: ad7f0941    	ldp	q1, q2, [x10, #-0x20]
+100008bf0: acc21143    	ldp	q3, q4, [x10], #0x40
+100008bf4: 6ea03425    	cmhi.4s	v5, v1, v0
+100008bf8: 6ea03446    	cmhi.4s	v6, v2, v0
+100008bfc: 6ea03467    	cmhi.4s	v7, v3, v0
+100008c00: 6ea03490    	cmhi.4s	v16, v4, v0
+100008c04: 4ea58421    	add.4s	v1, v1, v5
+100008c08: 4ea68442    	add.4s	v2, v2, v6
+100008c0c: 4ea78463    	add.4s	v3, v3, v7
+100008c10: 4eb08484    	add.4s	v4, v4, v16
+100008c14: ad3f0921    	stp	q1, q2, [x9, #-0x20]
+100008c18: ac821123    	stp	q3, q4, [x9], #0x40
+100008c60: 6ea03422    	cmhi.4s	v2, v1, v0
+100008c64: 4ea28421    	add.4s	v1, v1, v2
+100008d50: ad7f0981    	ldp	q1, q2, [x12, #-0x20]
+100008d54: acc21183    	ldp	q3, q4, [x12], #0x40
+100008d58: 6ea03425    	cmhi.4s	v5, v1, v0
+100008d5c: 6ea03446    	cmhi.4s	v6, v2, v0
+100008d60: 6ea03467    	cmhi.4s	v7, v3, v0
+100008d64: 6ea03490    	cmhi.4s	v16, v4, v0
+100008d68: 4ea58421    	add.4s	v1, v1, v5
+100008d6c: 4ea68442    	add.4s	v2, v2, v6
+100008d70: 4ea78463    	add.4s	v3, v3, v7
+100008d74: 4eb08484    	add.4s	v4, v4, v16
+100008d78: ad3f09a1    	stp	q1, q2, [x13, #-0x20]
+100008d7c: ac8211a3    	stp	q3, q4, [x13], #0x40
+100008dd0: 6ea03422    	cmhi.4s	v2, v1, v0
+100008dd4: 4ea28421    	add.4s	v1, v1, v2

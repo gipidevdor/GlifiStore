@@ -1,0 +1,35 @@
+2026-12-05T07:40:14Z
+ProductName:		macOS
+ProductVersion:		27.2.1
+BuildVersion:		26B131
+Darwin arm64
+Mac16,3
+Apple M4
+10
+17179869184
+Apple clang version 21.0.0 (clang-2100.4.1.1)
+Target: arm64-apple-darwin27.2.0
+Thread model: posix
+InstalledDir: /Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin
+27.2
+cmake version 4.5.1
+1.13.2
+clang-format version 21.1.8
+3.54.1 2026-10-16 14:45:20 555e07ef33f69a0957d24d8e555b702464a131d6f1607f4c3c1e4551e8e6ca76 (64-bit)
+/tmp/glifistore-comparison.bU5pGACN/source/build/glifistore_sqlite_comparison:
+	/opt/homebrew/opt/sqlite/lib/libsqlite3.dylib (compatibility version 9.0.0, current version 9.6.0)
+	/System/Library/Frameworks/CoreFoundation.framework/Versions/A/CoreFoundation (compatibility version 150.0.0, current version 5027.1.8)
+	/usr/lib/libc++.1.dylib (compatibility version 1.0.0, current version 2200.32.0)
+	/usr/lib/libSystem.B.dylib (compatibility version 1.0.0, current version 1359.40.3)
+Filesystem      Size    Used   Avail Capacity iused ifree %iused  Mounted on
+/dev/disk3s5   460Gi   275Gi   160Gi    64%    2.9M  1.7G    0%   /System/Volumes/Data
+Now drawing from 'AC Power'
+55972c3dba4aef83706eb39298d5efa12f84f714
+   File System Personality:   APFS
+   Type (Bundle):             apfs
+   Protocol:                  Apple Fabric
+   Device Location:           Internal
+   Solid State:               Yes
+Note: No thermal warning level has been recorded
+Note: No performance warning level has been recorded
+Note: No CPU power status has been recorded

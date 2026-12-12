@@ -1,0 +1,37 @@
+{
+  "metal_bigint_count.mm": {
+    "branches": {
+      "count": 94,
+      "covered": 67,
+      "notcovered": 27,
+      "percent": 71.27659574468085
+    },
+    "functions": {
+      "count": 9,
+      "covered": 8,
+      "percent": 88.88888888888889
+    },
+    "instantiations": {
+      "count": 9,
+      "covered": 8,
+      "percent": 88.88888888888889
+    },
+    "lines": {
+      "count": 175,
+      "covered": 141,
+      "percent": 80.57142857142857
+    },
+    "mcdc": {
+      "count": 0,
+      "covered": 0,
+      "notcovered": 0,
+      "percent": 0
+    },
+    "regions": {
+      "count": 128,
+      "covered": 113,
+      "notcovered": 15,
+      "percent": 88.28125
+    }
+  }
+}

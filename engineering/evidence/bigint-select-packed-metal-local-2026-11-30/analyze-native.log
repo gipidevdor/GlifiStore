@@ -1,0 +1,8 @@
+Homebrew LLVM version 23.1.5
+  Optimized build.
+[1/5] (1/2) Processing file /Users/gpicchiarelli/Documents/GlifiStore/src/execution/executor.cpp.
+[1/5] (2/2) Processing file /Users/gpicchiarelli/Documents/GlifiStore/src/execution/executor.cpp.
+[2/5] Processing file /Users/gpicchiarelli/Documents/GlifiStore/src/storage/column/bigint_column_block.cpp.
+[3/5] Processing file /Users/gpicchiarelli/Documents/GlifiStore/src/platform/metal_bigint_count.mm.
+[4/5] Processing file /Users/gpicchiarelli/Documents/GlifiStore/benchmarks/select_rss.cpp.
+[5/5] Processing file /Users/gpicchiarelli/Documents/GlifiStore/benchmarks/metal_bigint_count_batch.cpp.

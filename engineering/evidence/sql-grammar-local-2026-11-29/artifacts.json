@@ -1,0 +1,35 @@
+{
+  "scope": "Observed artifacts from one fixed-toolchain local campaign; binary hashes do not establish cross-build reproducibility.",
+  "artifacts": {
+    "prototype_grammar": {
+      "path": "grammar/sql.ebnf",
+      "bytes": 1850,
+      "sha256": "c5b6b530262d946dae577ec12e8ba86189ab8fd252c899996fd054908cad3ddf"
+    },
+    "prototype_generator": {
+      "path": "build/glifistore_grammar_compiler",
+      "bytes": 1100808,
+      "sha256": "808cc60c52fea88aab1822775a4d913de95f21474a784efdbee720267a31e502"
+    },
+    "prototype_generated_header": {
+      "path": "build/generated/glifistore/sql/generated_grammar.hpp",
+      "bytes": 43860,
+      "sha256": "1a850da6b9b40e508d6ee7b699b10a22f4e40d2022708f0721a499126dec207e"
+    },
+    "official_source": {
+      "path": "grammar/iso/sql-foundation-2023.bnf.xml",
+      "bytes": 596114,
+      "sha256": "e8f69aea3a3a300d710c9be8aaa35e0c14044ba4f4f471b9c3bf35b6a7309ff6"
+    },
+    "official_auditor": {
+      "path": "build/glifistore_sql_grammar_audit",
+      "bytes": 988976,
+      "sha256": "a8aeaea84b289d30a8b8048e57150f748f78d137b50d8d55006bf4072671b150"
+    },
+    "official_audit_report": {
+      "path": "build/generated/sql-standard-audit.json",
+      "bytes": 2997,
+      "sha256": "44682536a93403de258830b67f606a76aa6ed04307bfb6ca9b046bff690d5f55"
+    }
+  }
+}

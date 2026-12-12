@@ -1,0 +1,17 @@
+https://github.com/duckdb/duckdb/releases/download/v1.5.6/libduckdb-osx-universal.zip	sha256:e0bc007d9b0094c0970ac1847a8601d10aad07cbd2910ce586ec810f77b638d6
+e0bc007d9b0094c0970ac1847a8601d10aad07cbd2910ce586ec810f77b638d6  libduckdb.zip
+e85f70155b5948c8575e59f66e60d43575cec8b252293534c9e8598eb313a293  lib/duckdb.h
+75a519cb914ae36ca22cff0995a8a2e8c9a46990b8c0a479514f741a0d93f344  lib/libduckdb.dylib
+/tmp/glifistore-reference-audit.UkbOD3Vl/large/analytical-scale:
+	/opt/homebrew/opt/sqlite/lib/libsqlite3.dylib (compatibility version 9.0.0, current version 9.6.0)
+	@rpath/libduckdb.dylib (compatibility version 0.0.0, current version 0.0.0)
+	/System/Library/Frameworks/CoreFoundation.framework/Versions/A/CoreFoundation (compatibility version 150.0.0, current version 5027.1.8)
+	/usr/lib/libc++.1.dylib (compatibility version 1.0.0, current version 2200.32.0)
+	/usr/lib/libSystem.B.dylib (compatibility version 1.0.0, current version 1359.40.3)
+ce50e2b787353a7784df3de96808317c1dc4b0447fb395ff002264a92914ce74  /tmp/glifistore-reference-audit.UkbOD3Vl/large/analytical-scale.cpp
+70e5d0b72e7a4158dc0b2d850bc966fc2e3fd5e32f37d0450a35c63f09dd8443  /tmp/glifistore-reference-audit.UkbOD3Vl/large/analytical-scale
+Darwin arm64
+ProductName:		macOS
+ProductVersion:		27.2.1
+BuildVersion:		26B131
+Apple clang version 21.0.0 (clang-2100.4.1.1)

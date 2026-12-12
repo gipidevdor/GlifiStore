@@ -1,0 +1,43 @@
+Apple M4 arm64, macOS 27.2.1 (26B131), SDK 27.2, Apple Clang 21.0.0.
+The control is the actual preceding working tree with blockwise Value
+catalog reopen and native BIGINT reopen already present. Both builds use
+C++23, -O3, -DNDEBUG and the earlier seven-shape exact catalog probe.
+
+Source SHA-256
+0320ea359f80e57d6a58106acc87e4d65327462b7aeae190a7fde1085f49aa53 control src/catalog/catalog_codec.cpp
+17a18ad509098f8eca1e83ac05171b4dab3af5538ff9a3a7fcb4cc7b9442152c control src/core/delta_rows.hpp
+5a339106f8a79f3c0cba5653ba41fe321f7ac8262525376f3178d3e3d0bdcedf candidate src/catalog/catalog_codec.cpp
+1565f347920cb9924b6cb1357ca8c876bcb2ed191e740a5bcea21f89bd9f3873 candidate src/core/delta_rows.hpp
+
+From the repository root, set SCRATCH and EVIDENCE to absolute directories.
+EVIDENCE contains this record. The probe and build scripts are preserved in
+the block-suffix campaign directory, linked below as PROBE_SOURCE.
+
+  PROBE_SOURCE=engineering/evidence/native-block-suffix-local-2026-12-01/storage
+  mkdir -p "$SCRATCH/control/src/catalog" "$SCRATCH/control/src/core" "$SCRATCH/evidence"
+  cp src/catalog/catalog_codec.cpp "$SCRATCH/control/src/catalog/"
+  cp src/core/delta_rows.hpp "$SCRATCH/control/src/core/"
+  cp "$PROBE_SOURCE/value_delta_probe.cpp" "$PROBE_SOURCE/value_delta_witness.cpp" "$SCRATCH/evidence/"
+  (cd "$SCRATCH/control" && patch -p1 < "$EVIDENCE/catalog-schema-control.patch")
+  for variant in baseline candidate; do
+      sh "$PROBE_SOURCE/build_value_delta_probe.sh" "$SCRATCH" "$variant"
+      "$SCRATCH/$variant" "$SCRATCH/$variant-wire"
+  done
+  for shape in tiny nullable keyed2 keyed8 unordered mixed native; do
+      cmp "$SCRATCH/baseline-wire-$shape" "$SCRATCH/candidate-wire-$shape"
+  done
+  python3 "$PROBE_SOURCE/run_value_delta_probe.py" "$SCRATCH"
+  for variant in baseline candidate; do
+      sh "$PROBE_SOURCE/build_value_delta_witness.sh" "$SCRATCH" "$variant"
+      ASAN_OPTIONS=halt_on_error=1 UBSAN_OPTIONS=halt_on_error=1 \
+          "$SCRATCH/$variant-witness" > "$SCRATCH/$variant-witness.log" 2>&1
+  done
+  cmp "$SCRATCH/baseline-witness.log" "$SCRATCH/candidate-witness.log"
+
+Each native process verifies the exact reopened cells, measured encoded
+extent and canonical re-encoding. All seven original fixture payloads
+were compared directly before the nine alternating process pairs, which
+also check equal encoded extents and CRC32C. Times are process medians
+over nine local samples. The separate sanitizer witness checks duplicate
+key and malformed BOOLEAN precedence in both same-row orders after a
+delta block boundary.

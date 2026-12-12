@@ -1,0 +1,106 @@
+[0/2] Re-checking globbed directories...
+[1/104] Checking mandatory pinned native formatting
+-- Checked 202 native source files with clang-format 21.1.8 (check)
+[2/104] Building CXX object CMakeFiles/glifistore_foundation.dir/src/memory/arena.cpp.o
+[3/104] Building CXX object CMakeFiles/glifistore_grammar_compiler.dir/tools/grammar_compiler/main.cpp.o
+[4/104] Linking CXX executable glifistore_grammar_compiler
+[5/104] Building CXX object CMakeFiles/glifistore_foundation.dir/src/types/scalars.cpp.o
+[6/104] Building CXX object CMakeFiles/glifistore_storage.dir/src/platform/snapshot_checksum.cpp.o
+[7/104] Building CXX object CMakeFiles/glifistore_storage.dir/src/platform/crc32c_shift.cpp.o
+[8/104] Building CXX object CMakeFiles/glifistore_foundation.dir/src/concurrency/parallel_executor.cpp.o
+[9/104] Linking CXX static library libglifistore_foundation.a
+[10/104] Generating generated/glifistore/sql/generated_grammar.hpp
+[11/104] Building CXX object CMakeFiles/glifistore_storage.dir/src/platform/byte_delta_selection.cpp.o
+[12/104] Building CXX object CMakeFiles/glifistore_grammar.dir/src/platform/sql_quote_scan.cpp.o
+[13/104] Building CXX object CMakeFiles/glifistore_grammar.dir/src/platform/sql_space_scan.cpp.o
+[14/104] Building CXX object CMakeFiles/glifistore_grammar.dir/src/lexer/lexer.cpp.o
+[15/104] Building CXX object CMakeFiles/glifistore_storage.dir/src/storage/pager/page_file.cpp.o
+[16/104] Building CXX object CMakeFiles/glifistore_storage.dir/src/storage/snapshot_file.cpp.o
+[17/104] Building CXX object CMakeFiles/glifistore_storage.dir/src/storage/buffer/buffer_pool.cpp.o
+[18/104] Building CXX object CMakeFiles/glifistore_grammar.dir/src/parser/parser.cpp.o
+[19/104] Building CXX object CMakeFiles/glifistore_storage.dir/src/storage/index/leaf_page.cpp.o
+[20/104] Building CXX object CMakeFiles/glifistore_storage.dir/src/storage/index/tree_lookup.cpp.o
+[21/104] Building CXX object CMakeFiles/glifistore_storage.dir/src/storage/index/branch_page.cpp.o
+[22/104] Building CXX object CMakeFiles/glifistore_storage.dir/src/storage/record/row_record_page.cpp.o
+[23/104] Building CXX object CMakeFiles/glifistore_storage.dir/src/storage/paged/wire.cpp.o
+[24/104] Building CXX object CMakeFiles/glifistore_storage.dir/src/storage/index/tree_insert.cpp.o
+[25/104] Building CXX object CMakeFiles/glifistore_storage.dir/src/storage/paged/replay.cpp.o
+[26/104] Building CXX object CMakeFiles/glifistore_storage.dir/src/storage/paged/epochs.cpp.o
+[27/104] Building CXX object CMakeFiles/glifistore_storage.dir/src/storage/paged/allocation.cpp.o
+[28/104] Building CXX object CMakeFiles/glifistore_storage.dir/src/storage/paged/rows.cpp.o
+[29/104] Building CXX object CMakeFiles/glifistore_storage.dir/src/storage/paged/file.cpp.o
+[30/104] Building CXX object CMakeFiles/glifistore_storage.dir/src/storage/paged/table_descriptor.cpp.o
+[31/104] Building CXX object CMakeFiles/glifistore_storage.dir/src/storage/paged/overflow.cpp.o
+[32/104] Building CXX object CMakeFiles/glifistore_storage.dir/src/storage/paged/import_publish.cpp.o
+[33/104] Building CXX object CMakeFiles/glifistore_storage.dir/src/storage/paged/row_values.cpp.o
+[34/104] Building CXX object CMakeFiles/glifistore_storage.dir/src/storage/paged/schema.cpp.o
+[35/104] Building CXX object CMakeFiles/glifistore_storage.dir/src/storage/paged/catalog_tree.cpp.o
+[36/104] Building CXX object CMakeFiles/glifistore_storage.dir/src/storage/paged/row_update.cpp.o
+[37/104] Linking CXX static library libglifistore_grammar.a
+[38/104] Building CXX object CMakeFiles/glifistore_storage.dir/src/storage/paged/primary_index.cpp.o
+[39/104] Building CXX object CMakeFiles/glifistore_storage.dir/src/storage/column/bigint_column_block.cpp.o
+[40/104] Linking CXX static library libglifistore_storage.a
+[41/104] Building CXX object CMakeFiles/glifistore_engine.dir/src/core/memory_primary_key.cpp.o
+[42/104] Building CXX object CMakeFiles/glifistore_engine.dir/src/core/database.cpp.o
+[43/104] Building CXX object CMakeFiles/glifistore_engine.dir/src/catalog/paged_catalog.cpp.o
+[44/104] Building CXX object CMakeFiles/glifistore_engine.dir/src/catalog/catalog_codec.cpp.o
+[45/104] Building CXX object CMakeFiles/glifistore_engine.dir/src/catalog/paged_rows.cpp.o
+[46/104] Building CXX object CMakeFiles/glifistore_engine.dir/src/catalog/legacy_import_source.cpp.o
+[47/104] Building CXX object CMakeFiles/glifistore_engine.dir/src/catalog/paged_row_replacements.cpp.o
+[48/104] Building CXX object CMakeFiles/glifistore_engine.dir/src/catalog/paged_catalog_identity.cpp.o
+[49/104] Building CXX object CMakeFiles/glifistore_engine.dir/src/catalog/paged_catalog_reader.cpp.o
+[50/104] Building CXX object CMakeFiles/glifistore_engine.dir/src/execution/json_predicate.cpp.o
+[51/104] Building CXX object CMakeFiles/glifistore_engine.dir/src/catalog/offline_catalog_import.cpp.o
+[52/104] Building CXX object CMakeFiles/glifistore_engine.dir/src/platform/ordered_sort_work.cpp.o
+[53/104] Building CXX object CMakeFiles/glifistore_engine.dir/src/platform/fulltext_word.cpp.o
+[54/104] Building CXX object CMakeFiles/glifistore_engine.dir/src/platform/packed_bigint_match.cpp.o
+[55/104] Building CXX object CMakeFiles/glifistore_engine.dir/src/platform/named_zone.cpp.o
+[56/104] Building CXX object CMakeFiles/glifistore_cpp23_policy.dir/tools/cpp23_policy/main.cpp.o
+[57/104] Linking CXX executable glifistore_cpp23_policy
+[58/104] Building CXX object CMakeFiles/glifistore_fault_engine.dir/src/platform/snapshot_checksum.cpp.o
+[59/104] Building CXX object CMakeFiles/glifistore_fault_engine.dir/src/platform/crc32c_shift.cpp.o
+[60/104] Building CXX object CMakeFiles/glifistore.dir/cli/main.cpp.o
+[61/104] Building CXX object CMakeFiles/glifistore_fault_engine.dir/src/storage/pager/page_file.cpp.o
+[62/104] Building CXX object CMakeFiles/glifistore_fault_engine.dir/src/storage/snapshot_file.cpp.o
+[63/104] Building CXX object CMakeFiles/glifistore_fault_engine.dir/src/storage/buffer/buffer_pool.cpp.o
+[64/104] Building CXX object CMakeFiles/glifistore_fault_engine.dir/src/storage/index/leaf_page.cpp.o
+[65/104] Building CXX object CMakeFiles/glifistore_fault_engine.dir/src/storage/index/branch_page.cpp.o
+[66/104] Building CXX object CMakeFiles/glifistore_fault_engine.dir/src/storage/index/tree_lookup.cpp.o
+[67/104] Building CXX object CMakeFiles/glifistore_fault_engine.dir/src/storage/record/row_record_page.cpp.o
+[68/104] Building CXX object CMakeFiles/glifistore_fault_engine.dir/src/storage/index/tree_insert.cpp.o
+[69/104] Building CXX object CMakeFiles/glifistore_fault_engine.dir/src/storage/paged/wire.cpp.o
+[70/104] Building CXX object CMakeFiles/glifistore_fault_engine.dir/src/storage/paged/replay.cpp.o
+[71/104] Building CXX object CMakeFiles/glifistore_fault_engine.dir/src/storage/paged/allocation.cpp.o
+[72/104] Building CXX object CMakeFiles/glifistore_fault_engine.dir/src/storage/paged/file.cpp.o
+[73/104] Building CXX object CMakeFiles/glifistore_fault_engine.dir/src/storage/paged/epochs.cpp.o
+[74/104] Building CXX object CMakeFiles/glifistore_fault_engine.dir/src/storage/paged/rows.cpp.o
+[75/104] Building CXX object CMakeFiles/glifistore_fault_engine.dir/src/storage/paged/table_descriptor.cpp.o
+[76/104] Building CXX object CMakeFiles/glifistore_fault_engine.dir/src/storage/paged/overflow.cpp.o
+[77/104] Building CXX object CMakeFiles/glifistore_fault_engine.dir/src/storage/paged/import_publish.cpp.o
+[78/104] Building CXX object CMakeFiles/glifistore_fault_engine.dir/src/storage/paged/row_values.cpp.o
+[79/104] Building CXX object CMakeFiles/glifistore_fault_engine.dir/src/storage/paged/catalog_tree.cpp.o
+[80/104] Building CXX object CMakeFiles/glifistore_fault_engine.dir/src/storage/paged/schema.cpp.o
+[81/104] Building CXX object CMakeFiles/glifistore_fault_engine.dir/src/storage/paged/row_update.cpp.o
+[82/104] Building CXX object CMakeFiles/glifistore_fault_engine.dir/src/storage/paged/primary_index.cpp.o
+[83/104] Building CXX object CMakeFiles/glifistore_fault_engine.dir/src/core/memory_primary_key.cpp.o
+[84/104] Building CXX object CMakeFiles/glifistore_fault_engine.dir/src/core/database.cpp.o
+[85/104] Building CXX object CMakeFiles/glifistore_fault_engine.dir/src/catalog/paged_catalog.cpp.o
+[86/104] Building CXX object CMakeFiles/glifistore_fault_engine.dir/src/catalog/catalog_codec.cpp.o
+[87/104] Building CXX object CMakeFiles/glifistore_fault_engine.dir/src/catalog/paged_rows.cpp.o
+[88/104] Building CXX object CMakeFiles/glifistore_fault_engine.dir/src/catalog/paged_row_replacements.cpp.o
+[89/104] Building CXX object CMakeFiles/glifistore_fault_engine.dir/src/catalog/legacy_import_source.cpp.o
+[90/104] Building CXX object CMakeFiles/glifistore_fault_engine.dir/src/catalog/paged_catalog_identity.cpp.o
+[91/104] Building CXX object CMakeFiles/glifistore_fault_engine.dir/src/catalog/paged_catalog_reader.cpp.o
+[92/104] Building CXX object CMakeFiles/glifistore_engine.dir/src/execution/executor.cpp.o
+[93/104] Linking CXX static library libglifistore_engine.a
+[94/104] Building CXX object CMakeFiles/glifistore_fault_engine.dir/src/execution/json_predicate.cpp.o
+[95/104] Building CXX object CMakeFiles/glifistore_fault_engine.dir/src/catalog/offline_catalog_import.cpp.o
+[96/104] Building CXX object CMakeFiles/glifistore_fault_engine.dir/src/platform/ordered_sort_work.cpp.o
+[97/104] Building CXX object CMakeFiles/glifistore_fault_engine.dir/src/platform/fulltext_word.cpp.o
+[98/104] Building CXX object CMakeFiles/glifistore_fault_engine.dir/src/platform/named_zone.cpp.o
+[99/104] Linking CXX executable glifistore
+[100/104] Building CXX object CMakeFiles/glifistore_fault_engine.dir/src/platform/packed_bigint_match.cpp.o
+[101/104] Generating verification/cpp23-policy.stamp
+C++23 scoped policy passed: 156 owned source files
+[102/104] Building CXX object CMakeFiles/glifistore_fault_engine.dir/src/execution/executor.cpp.o
+[103/104] Linking CXX static library libglifistore_fault_engine.a

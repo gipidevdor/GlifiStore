@@ -1,0 +1,17 @@
+Test project /Users/gpicchiarelli/Documents/GlifiStore/build
+    Start  6: engine
+1/4 Test  #6: engine ...........................   Passed    0.71 sec
+    Start  8: concurrency
+2/4 Test  #8: concurrency ......................   Passed    0.41 sec
+    Start  9: publication
+3/4 Test  #9: publication ......................   Passed    0.55 sec
+    Start 10: parallel
+4/4 Test #10: parallel .........................   Passed    0.25 sec
+
+100% tests passed out of 4
+
+Label Time Summary:
+concurrency    =   1.92 sec*proc (4 tests)
+quick          =   1.92 sec*proc (4 tests)
+
+Total Test time (real) =   1.93 sec

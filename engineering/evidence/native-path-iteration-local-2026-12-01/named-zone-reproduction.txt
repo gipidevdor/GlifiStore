@@ -1,0 +1,12 @@
+Use the verified integrated source recorded in SOURCE_SHA256SUMS.
+In a disposable copy apply named-zone-control.patch with patch -p1.
+The patch reverses only the candidate named-zone source.
+
+From the candidate and then the control checkout compile the same probe:
+  xcrun clang++ -std=c++23 -O3 -DNDEBUG -Iinclude -Isrc NAMED_ZONE_PROBE \
+    src/platform/named_zone.cpp src/types/scalars.cpp -framework CoreFoundation -o OUTPUT
+
+Place the control and candidate binaries at baseline/zone and candidate/zone under
+one scratch directory. Run python3 run-named-zone.py SCRATCH. Each binary checks
+the explicit fixture mappings and round trips before timing. The driver also
+compares digests and candidate counts exactly across process pairs.

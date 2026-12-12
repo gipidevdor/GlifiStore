@@ -1,0 +1,17 @@
+Native Apple M4 arm64, macOS 27.2.1 (26B131), macOS SDK 27.2, Apple Clang 21.0.0.
+Run from the source root with metal_evidence set to the absolute evidence directory.
+
+metal_scratch=$(mktemp -d /private/tmp/glifistore-metal-compare.XXXXXXXX)
+git show 0d7c5285f4c79ed12c1c2216e08e3dd48d54d3a6:src/platform/metal_bigint_count.mm > "$metal_scratch/reference.mm"
+metal_flags=(-std=c++23 -fobjc-arc -O3 -DNDEBUG -Wall -Wextra -Wpedantic -Werror -Wconversion -Wsign-conversion -Wshadow -Wold-style-cast -Werror=unused-result -Iinclude -Isrc -Isrc/platform)
+c++ "${metal_flags[@]}" -DMetalBigintCount=ReferenceMetalBigintCount -c "$metal_scratch/reference.mm" -o "$metal_scratch/reference.o"
+c++ "${metal_flags[@]}" "$metal_evidence/metal-prepared-probe.cpp" "$metal_scratch/reference.o" src/platform/metal_bigint_count.mm -framework Metal -framework Foundation -o "$metal_scratch/compare"
+for process in 1 2 3 4; do
+    order=reference-first
+    if [ $((process % 2)) -eq 0 ]; then order=candidate-first; fi
+    "$metal_scratch/compare" "$order" > "$metal_scratch/counts-$process.csv" 2> "$metal_scratch/open-$process.csv"
+done
+
+Every process opens both variants and evaluates two fixed tilings, nine shapes and three batch widths. For each shape and width, three warmup samples precede ten scored samples. One pair alternates which variant runs first and shares the same typed input and changing thresholds. Both variants check the complete output outside the interval before recording it. Per variant and sample there are one preparation, one first invocation and four timed warm invocations. Separate startup times capture the first Metal context and subsequent shader compilation in process order. Preparation plus first includes native shared buffer writes, while both invocation timings include encoding, one terminal wait and readback. Times are nanoseconds.
+
+Preserve process order and add the process number to each count row. Compare matched samples by process, tiling, shape, thresholds and sample. Warm time divides warm_ns by warm_calls. One-invocation lifecycle adds prepare_ns and first_ns for that sample. Record every opening with the process and opening order. The earlier private path is the preparation used at the archived commit above. All timings cover the experimental typed API and are independent of SQL.

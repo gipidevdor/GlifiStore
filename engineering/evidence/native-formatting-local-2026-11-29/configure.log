@@ -1,0 +1,21 @@
+$ cmake -S /var/folders/07/57bk4fl91n9_9gk_j124c_q80000gn/T/glifistore-format-20261129-annpfbrd/source -B /var/folders/07/57bk4fl91n9_9gk_j124c_q80000gn/T/glifistore-format-20261129-annpfbrd/source/build -G Ninja -DCMAKE_BUILD_TYPE=Debug -DCMAKE_CXX_COMPILER=/usr/bin/clang++ -DBUILD_TESTING=ON -DGLIFISTORE_SANITIZERS=ON -DGLIFISTORE_SQLITE_COMPARISON=OFF -DGLIFISTORE_SQLITE_REFERENCE=OFF
+-- The CXX compiler identification is AppleClang 21.0.0.21000401
+-- Detecting CXX compiler ABI info
+-- Detecting CXX compiler ABI info - done
+-- Check for working CXX compiler: /usr/bin/clang++ - skipped
+-- Detecting CXX compile features
+-- Detecting CXX compile features - done
+-- GlifiStore target: macos; architecture(s): arm64; VFS: posix; current optimization and verification priority
+-- Performing Test GLIFISTORE_COMPILER_TARGET_MATCHES
+-- Performing Test GLIFISTORE_COMPILER_TARGET_MATCHES - Success
+-- Performing Test CMAKE_HAVE_LIBC_PTHREAD
+-- Performing Test CMAKE_HAVE_LIBC_PTHREAD - Success
+-- Found Threads: TRUE
+-- Performing Test GLIFISTORE_CPP23_CONTRACT_COMPILES
+-- Performing Test GLIFISTORE_CPP23_CONTRACT_COMPILES - Success
+-- Performing Test GLIFISTORE_IGNORED_RESULT_COMPILES
+-- Performing Test GLIFISTORE_IGNORED_RESULT_COMPILES - Failed
+-- SQLite test-only reference disabled; GlifiStore SQL logic tests remain enabled
+-- Configuring done (2.1s)
+-- Generating done (0.1s)
+-- Build files have been written to: /var/folders/07/57bk4fl91n9_9gk_j124c_q80000gn/T/glifistore-format-20261129-annpfbrd/source/build

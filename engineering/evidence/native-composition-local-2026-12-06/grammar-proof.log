@@ -1,0 +1,7 @@
+Actual prior source 8e062930367d1816f5731bf4cc4343543635b242
+Candidate source 6cb4953ec33de2c590a1d9c67d0077090c9f7c64
+grammar compiler self-tests passed
+grammar compiler self-tests passed
+  190235 /tmp/glifistore-composition.wythbaBr/candidate-generated.hpp
+836bd33bcbc5f18a7c3f6b232c15c966b62bae62007104b1d726d9fdba77622c  /tmp/glifistore-composition.wythbaBr/prior-generated.hpp
+836bd33bcbc5f18a7c3f6b232c15c966b62bae62007104b1d726d9fdba77622c  /tmp/glifistore-composition.wythbaBr/candidate-generated.hpp

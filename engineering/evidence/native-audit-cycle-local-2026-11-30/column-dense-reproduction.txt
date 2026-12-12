@@ -1,0 +1,33 @@
+Dense BIGINT column codec, Apple M4 arm64, macOS 27.2.1 (26B131)
+Apple Clang 21.0.0 (clang-2100.4.1.1), macOS SDK 27.2, optimized C++23
+Baseline ac316758f50e7bb3bc3b54e9846788d423d28d26
+Candidate production sources are recorded in SOURCE_SHA256SUMS.
+
+From the repository root:
+
+scratch=$(mktemp -d "${TMPDIR:-/tmp}/glifistore-dense-probe.XXXXXX")
+probe=engineering/evidence/native-audit-cycle-local-2026-11-30/column-dense-probe.cpp
+column=src/storage/column/bigint_column_block.cpp
+platform=src/platform/byte_delta_selection.cpp
+git show "ac316758f50e7bb3bc3b54e9846788d423d28d26:$column" > "$scratch/column-baseline.cpp"
+/usr/bin/clang++ -std=c++23 -O3 -DNDEBUG -Wall -Wextra -Werror -Iinclude -Isrc "$probe" \
+  "$scratch/column-baseline.cpp" "$platform" -o "$scratch/baseline"
+/usr/bin/clang++ -std=c++23 -O3 -DNDEBUG -Wall -Wextra -Werror -Iinclude -Isrc "$probe" \
+  "$column" "$platform" -o "$scratch/candidate"
+
+Run 11 pairs, baseline first for odd pairs and candidate first for even pairs.
+Prefix each row with pair number and variant. Both use the same fixed input and
+perform 4096 calls per timed interval. Opening borrows the exact unaligned block.
+Encoding includes allocation of the complete owner and extracts one byte and its
+extent from each result. The probe verifies every decoded ordinal before timing.
+The sample sums and full canonical-byte hashes must match across each fixture.
+Compare the same width, row count, validity mode and operation within each pair.
+
+To inspect the generated validator:
+  /usr/bin/clang++ -std=c++23 -O3 -DNDEBUG -Iinclude -Isrc -S "$column" -o "$scratch/column.s"
+
+Inside BigintColumnBlockView::open the Apple compiler emits an 8-byte CNT for the
+one-bit reduction and UMINV/UMAXV reductions over byte, halfword and word lanes
+for admitted aligned widths. The 64-bit path includes CSEL for unsigned min/max.
+The loops and rare failure recovery keep their control branches. The assembly
+only identifies instructions; no branch-miss counters were collected.

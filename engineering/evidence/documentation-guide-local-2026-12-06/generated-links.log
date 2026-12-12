@@ -1,0 +1,5 @@
+Inspected 9182 local links and anchors across 176 generated HTML pages.
+Validated 29 distinct linked repository paths.
+All 23 unresolved fragments also occur on the preceding revision.
+The 1 visible index exception is the generated enums index letter anchor.
+All links in the four guides resolve. Their sections appear in the generated navigation, and the included C++ example renders.

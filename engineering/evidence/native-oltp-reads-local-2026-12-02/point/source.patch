@@ -1,0 +1,253 @@
+diff --git a/src/core/database.cpp b/src/core/database.cpp
+index d50ca8a..7afdf75 100644
+--- a/src/core/database.cpp
++++ b/src/core/database.cpp
+@@ -538,8 +538,9 @@ constexpr std::size_t kMaximumPointEdits = 16;
+     auto* materialization_workers = database.enable_parallel_queries ? &database : nullptr;
+     auto* scan_workers = database.enable_parallel_select_scans ? &database : nullptr;
+     auto* paged_source = published && visible.paged_root ? &database : nullptr;
++    const bool published_file = published && database.file && !visible.paged_root;
+     return detail::run_select(visible, select, parameters, materialization_workers, paged_source,
+-                              scan_workers);
++                              scan_workers, published_file);
+ }
+ 
+ [[nodiscard]] Result<QueryResult> evaluate(detail::TransactionState* transaction, std::string_view input,
+diff --git a/src/core/state.hpp b/src/core/state.hpp
+index ddacbe1..5bc55d2 100644
+--- a/src/core/state.hpp
++++ b/src/core/state.hpp
+@@ -179,10 +179,9 @@ using AppendBatch = std::variant<std::vector<Row>, std::vector<std::int64_t>>;
+                                                                         bool ordered_prefix);
+ [[nodiscard]] Result<std::optional<FixedPointMutation>>
+ prepare_fixed_point(const Table& table, const sql::Update& statement, std::span<const Value> parameters);
+-[[nodiscard]] Result<QueryResult> run_select(const CatalogState& state, const sql::Select& statement,
+-                                             std::span<const Value> parameters,
+-                                             DatabaseState* materialization_workers = nullptr,
+-                                             DatabaseState* paged_source = nullptr,
+-                                             DatabaseState* scan_workers = nullptr);
++[[nodiscard]] Result<QueryResult>
++run_select(const CatalogState& state, const sql::Select& statement, std::span<const Value> parameters,
++           DatabaseState* materialization_workers = nullptr, DatabaseState* paged_source = nullptr,
++           DatabaseState* scan_workers = nullptr, bool published_file = false);
+ 
+ } // namespace glifistore::detail
+diff --git a/src/execution/executor.cpp b/src/execution/executor.cpp
+index 464bb9e..555afb1 100644
+--- a/src/execution/executor.cpp
++++ b/src/execution/executor.cpp
+@@ -1843,6 +1843,49 @@ MemoryPrimaryKeyProbe probe_nullable_memory_primary_key(const Table& table, cons
+                                                        : probe_memory_primary_key(table, key);
+ }
+ 
++std::optional<std::size_t> ordered_bigint_primary_column(const Table& table, bool published_file) noexcept {
++    if (table.base || table.delta.stores_bigints() || table.delta.size() > kMaxRows) {
++        return std::nullopt;
++    }
++    if (has_ordered_memory_primary_key(table)) {
++        return table.memory_primary_key->column;
++    }
++    if (published_file && table.fixed_point_layout) {
++        const auto column = table.fixed_point_layout->primary;
++        if (column < table.columns.size() && table.columns[column].primary_key &&
++            table.columns[column].type == SqlType::bigint && !table.columns[column].nullable) {
++            return column;
++        }
++    }
++    return std::nullopt;
++}
++
++std::size_t ordered_bigint_bound(const Table& table, std::size_t column, std::int64_t key,
++                                 bool upper_bound = false) noexcept {
++    const auto rows = table.delta.view();
++    if (rows.empty()) {
++        return 0;
++    }
++    const auto key_at = [column](std::span<const Value> row) { return std::get<std::int64_t>(row[column]); };
++    const auto first = key_at(rows.front());
++    const auto last = key_at(rows.back());
++    if (key < first) {
++        return 0;
++    }
++    if (key > last) {
++        return table.delta.size();
++    }
++    const auto distance = [](std::int64_t left, std::int64_t right) {
++        return static_cast<std::uint64_t>(right) - static_cast<std::uint64_t>(left);
++    };
++    if (distance(first, last) == table.delta.size() - 1) {
++        return static_cast<std::size_t>(distance(first, key)) + static_cast<std::size_t>(upper_bound);
++    }
++    const auto end = upper_bound ? std::ranges::upper_bound(rows, key, {}, key_at)
++                                 : std::ranges::lower_bound(rows, key, {}, key_at);
++    return static_cast<std::size_t>(end - rows.begin());
++}
++
+ const sql::Expression* direct_count_operand(const sql::Expr& projection) noexcept {
+     using Kind = sql::Expression::Kind;
+     if (projection->kind != Kind::call || projection->name != "count") {
+@@ -1856,7 +1899,7 @@ const sql::Expression* direct_count_operand(const sql::Expr& projection) noexcep
+ QueryResult select(const sql::Select& statement, const Table& table, std::span<const Value> parameters,
+                    std::size_t& parameter_count, DatabaseState* materialization_workers = nullptr,
+                    std::optional<PagedSelectSource> paged = std::nullopt,
+-                   DatabaseState* scan_workers = nullptr) {
++                   DatabaseState* scan_workers = nullptr, bool published_file = false) {
+     using Kind = sql::Expression::Kind;
+     std::size_t projection_count = 0;
+     bool oversized = false;
+@@ -2017,10 +2060,20 @@ QueryResult select(const sql::Select& statement, const Table& table, std::span<c
+         first_row = input.base_size();
+         consume_bigint_predicate_work(work_budget, first_row, *bigint_where);
+     }
+-    MemoryPrimaryKeyProbe memory_point;
+-    if (statement.where && table.memory_primary_key && ((ordinary_rows && streaming) || filtered_count)) {
+-        if (const auto* key = memory_point_key(table, statement.where, parameters)) {
+-            memory_point = probe_nullable_memory_primary_key(table, *key);
++    MemoryPrimaryKeyProbe key_point;
++    if (statement.where && ((ordinary_rows && streaming) || filtered_count)) {
++        if (table.memory_primary_key) {
++            if (const auto* key = memory_point_key(table, statement.where, parameters)) {
++                key_point = probe_nullable_memory_primary_key(table, *key);
++            }
++        } else if (published_file && bigint_where && bigint_where->match == BigintMatch::equal &&
++                   ordered_bigint_primary_column(table, published_file) == bigint_where->column) {
++            const auto ordinal = ordered_bigint_bound(table, bigint_where->column, bigint_where->key);
++            key_point.admitted = true;
++            if (ordinal < *row_count &&
++                std::get<std::int64_t>(table.delta[ordinal][bigint_where->column]) == bigint_where->key) {
++                key_point.row = ordinal;
++            }
+         }
+     }
+     std::size_t result_bytes = 0;
+@@ -2078,12 +2131,12 @@ QueryResult select(const sql::Select& statement, const Table& table, std::span<c
+                 return result;
+             }
+         }
+-        if (memory_point.admitted) {
+-            const auto prefix = memory_point.row ? *memory_point.row + 1 : *row_count;
++        if (key_point.admitted) {
++            const auto prefix = key_point.row ? *key_point.row + 1 : *row_count;
+             consume_work(work_budget, prefix * kComparisonPredicateWork);
+-            if (memory_point.row) {
+-                append(Evaluation{&table, &input, parameters, nullptr, &work_budget, *memory_point.row,
+-                                  bindings});
++            if (key_point.row) {
++                append(
++                    Evaluation{&table, &input, parameters, nullptr, &work_budget, *key_point.row, bindings});
+                 if (remaining != std::uint64_t{0}) {
+                     consume_work(work_budget, (*row_count - prefix) * kComparisonPredicateWork);
+                 }
+@@ -2146,11 +2199,11 @@ QueryResult select(const sql::Select& statement, const Table& table, std::span<c
+         } else {
+             scan([&](const Evaluation& evaluation) { return selected(statement.where, evaluation); });
+         }
+-    } else if (filtered_count && (memory_point.admitted || bigint_where)) {
++    } else if (filtered_count && (key_point.admitted || bigint_where)) {
+         const auto count = [&] {
+-            if (memory_point.admitted) {
++            if (key_point.admitted) {
+                 consume_work(work_budget, *row_count * kComparisonPredicateWork);
+-                return std::size_t{memory_point.row.has_value()};
++                return std::size_t{key_point.row.has_value()};
+             }
+             consume_bigint_predicate_work(work_budget, *row_count - first_row, *bigint_where);
+             return count_filtered_bigints(input, table.columns.size(), *bigint_where, {first_row, *row_count},
+@@ -2470,7 +2523,8 @@ std::vector<Row> materialize(const Table& table) {
+ [[nodiscard]] Result<QueryResult> run_select(const CatalogState& state, const sql::Select& statement,
+                                              std::span<const Value> parameters,
+                                              DatabaseState* materialization_workers,
+-                                             DatabaseState* paged_source, DatabaseState* scan_workers) {
++                                             DatabaseState* paged_source, DatabaseState* scan_workers,
++                                             bool published_file) {
+     try {
+         for (const auto& parameter : parameters) {
+             validate_value(parameter);
+@@ -2479,7 +2533,7 @@ std::vector<Row> materialize(const Table& table) {
+         const auto paged =
+             paged_source ? std::optional{PagedSelectSource{state, *paged_source}} : std::nullopt;
+         auto result = select(statement, find_table(state, statement.table), parameters, parameter_count,
+-                             materialization_workers, paged, scan_workers);
++                             materialization_workers, paged, scan_workers, published_file);
+         if (parameter_count != parameters.size()) {
+             fail("SQL parameter count mismatch");
+         }
+diff --git a/tests/engine_tests.cpp b/tests/engine_tests.cpp
+index acc3ca6..dfb6cca 100644
+--- a/tests/engine_tests.cpp
++++ b/tests/engine_tests.cpp
+@@ -456,6 +456,66 @@ void durable_paged_point_queries(const Scratch& scratch) {
+             "an ineligible new catalog reopens with both tables and ordinary row storage");
+ }
+ 
++void ordinary_file_point_queries(const Scratch& scratch) {
++    using namespace glifistore;
++    const auto path = scratch.directory / "ordinary-point-queries.gsdb";
++    constexpr auto smallest = std::numeric_limits<std::int64_t>::min();
++    constexpr auto largest = std::numeric_limits<std::int64_t>::max();
++    const auto expect = [](auto& reader, std::int64_t key, std::int64_t value) {
++        const std::array<Value, 1> parameter{key};
++        const auto result = take(reader.query("SELECT v AS amount FROM items WHERE ? = id", parameter));
++        require(result.columns == std::vector<std::string>{"amount"} && result.rows.size() == 1 &&
++                    result.rows.front().values == std::vector<Value>{value},
++                "ordinary point read resolves the physical row and projected alias");
++    };
++    {
++        auto database = take(Database::open(path, DatabaseOptions{1}));
++        take(database.execute(
++            "CREATE TABLE items (v BIGINT NOT NULL, id BIGINT PRIMARY KEY NOT NULL) STORAGE ROW"));
++        require(take(database.query("SELECT v FROM items WHERE id = 1")).rows.empty(),
++                "an empty ordered table admits a point miss");
++        take(database.execute("INSERT INTO items VALUES (10, ?), (20, -2), (30, ?)", smallest, largest));
++        expect(database, smallest, 10);
++        expect(database, largest, 30);
++        const std::array<Value, 1> hit{std::int64_t{-2}};
++        const auto counted = take(database.query("SELECT COUNT(v) FROM items WHERE id = ?", hit));
++        require(counted.rows.front().values == std::vector<Value>{std::int64_t{1}},
++                "filtered COUNT observes the one matched primary key");
++        const std::array<Value, 1> null{std::monostate{}};
++        require(
++            take(database.query("SELECT v / 0 FROM items WHERE id = 0")).rows.empty() &&
++                take(database.query("SELECT v / 0 FROM items WHERE id = ?", null)).rows.empty() &&
++                take(database.query("SELECT v / 0 FROM items WHERE id = ? OFFSET 1 ROWS", hit)).rows.empty(),
++            "key misses and offsets suppress projection evaluation");
++        const auto failure = database.query("SELECT v / 0 FROM items WHERE id = ? FETCH FIRST ROW ONLY", hit);
++        const std::array<Value, 1> unexpected_parameter{std::int64_t{5}};
++        const auto extra = database.query("SELECT v FROM items WHERE id = 0", unexpected_parameter);
++        require(!failure && failure.error().message == "invalid BIGINT division" && !extra &&
++                    extra.error().message == "SQL parameter count mismatch",
++                "point reads keep projection errors and final parameter checks");
++
++        auto pinned = take(database.begin_transaction());
++        auto writer = take(database.begin_transaction());
++        take(writer.execute("UPDATE items SET v = 21 WHERE id = ?", -2));
++        expect(writer, -2, 21);
++        expect(database, -2, 20);
++        success(writer.commit());
++        expect(database, -2, 21);
++        expect(pinned, -2, 20);
++    }
++
++    auto reopened = take(Database::open(path, DatabaseOptions{1}));
++    expect(reopened, -2, 21);
++    auto pinned = take(reopened.begin_transaction());
++    auto writer = take(reopened.begin_transaction());
++    take(writer.execute("UPDATE items SET id = 42 WHERE id = ?", smallest));
++    expect(writer, 42, 10);
++    expect(reopened, smallest, 10);
++    success(writer.commit());
++    expect(reopened, 42, 10);
++    expect(pinned, smallest, 10);
++}
++
+ void multipage_catalog_point_queries(const Scratch& scratch) {
+     using namespace glifistore;
+     const auto path = scratch.directory / "multipage-point-queries.gsdb";
+@@ -2449,6 +2509,7 @@ int main() {
+         staged_native_bigint_batch(scratch);
+         dense_native_bigint_sum();
+         durable_paged_point_queries(scratch);
++        ordinary_file_point_queries(scratch);
+         multipage_catalog_point_queries(scratch);
+         concurrent_snapshots();
+         parameter_contract();

@@ -1,0 +1,65 @@
+Test project /Users/gpicchiarelli/Documents/GlifiStore/build
+      Start  1: foundation
+      Start  2: scalar
+ 1/25 Test  #1: foundation ...........................   Passed    0.22 sec
+      Start  3: sql
+ 2/25 Test  #3: sql ..................................   Passed    0.19 sec
+      Start  4: storage
+ 3/25 Test  #2: scalar ...............................   Passed    0.57 sec
+      Start  5: page
+ 4/25 Test  #5: page .................................   Passed    0.30 sec
+      Start  6: engine
+ 5/25 Test  #6: engine ...............................   Passed    0.63 sec
+      Start  7: catalog
+ 6/25 Test  #4: storage ..............................   Passed    1.20 sec
+      Start  8: concurrency
+ 7/25 Test  #8: concurrency ..........................   Passed    0.23 sec
+      Start  9: publication
+ 8/25 Test  #9: publication ..........................   Passed    0.32 sec
+      Start 10: parallel
+ 9/25 Test #10: parallel .............................   Passed    0.19 sec
+      Start 11: property
+10/25 Test  #7: catalog ..............................   Passed    1.08 sec
+      Start 12: vfs
+11/25 Test #12: vfs ..................................   Passed    0.17 sec
+      Start 13: grammar_analysis
+12/25 Test #13: grammar_analysis .....................   Passed    0.03 sec
+      Start 14: grammar_check
+13/25 Test #14: grammar_check ........................   Passed    0.03 sec
+      Start 15: grammar_generation_reproducibility
+14/25 Test #15: grammar_generation_reproducibility ...   Passed    0.10 sec
+      Start 16: iso_grammar_auditor
+15/25 Test #11: property .............................   Passed    1.09 sec
+      Start 17: iso_grammar_provenance
+16/25 Test #17: iso_grammar_provenance ...............   Passed    0.01 sec
+      Start 18: iso_grammar_reproducibility
+17/25 Test #16: iso_grammar_auditor ..................   Passed    0.65 sec
+      Start 19: assurance_parser
+18/25 Test #19: assurance_parser .....................   Passed    0.03 sec
+      Start 20: assurance_metadata
+19/25 Test #20: assurance_metadata ...................   Passed    0.03 sec
+      Start 21: cpp23_policy_self_test
+20/25 Test #21: cpp23_policy_self_test ...............   Passed    0.04 sec
+      Start 22: cpp23_policy_repository
+21/25 Test #18: iso_grammar_reproducibility ..........   Passed    0.74 sec
+      Start 23: platform_configuration
+22/25 Test #23: platform_configuration ...............   Passed    0.03 sec
+      Start 24: fault
+23/25 Test #22: cpp23_policy_repository ..............   Passed    0.72 sec
+      Start 25: cli_session
+24/25 Test #25: cli_session ..........................   Passed    0.95 sec
+25/25 Test #24: fault ................................   Passed   11.40 sec
+
+100% tests passed out of 25
+
+Label Time Summary:
+concurrency    =   1.37 sec*proc (4 tests)
+fault          =  11.40 sec*proc (1 test)
+integration    =   0.95 sec*proc (1 test)
+property       =   1.09 sec*proc (1 test)
+quick          =   7.51 sec*proc (22 tests)
+storage        =  13.07 sec*proc (4 tests)
+tooling        =   2.41 sec*proc (11 tests)
+unit           =   2.06 sec*proc (4 tests)
+
+Total Test time (real) =  15.62 sec

@@ -1,0 +1,2 @@
+/tmp/glifistore-composition.wythbaBr/fuzz-source/src/parser/parser.cpp:983:40: warning: missing field 'table' initializer [-Wmissing-designated-field-initializers]
+/tmp/glifistore-composition.wythbaBr/fuzz-source/src/parser/parser.cpp:1056:74: warning: missing field 'using_columns' initializer [-Wmissing-designated-field-initializers]

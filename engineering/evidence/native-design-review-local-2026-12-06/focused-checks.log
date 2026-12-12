@@ -1,0 +1,16 @@
+
+glifistore_sql_tests: replace only src/parser/parser.cpp with its bytes at ac628891894f69e5e4108436b67d50991424b866
+/usr/bin/c++ -I/tmp/glifistore-design-review.A7bNvNAj/release/generated -I/tmp/glifistore-design-review.A7bNvNAj/source/src -I/tmp/glifistore-design-review.A7bNvNAj/source/include -O3 -DNDEBUG -std=c++23 -arch arm64 -Wall -Wextra -Wpedantic -Werror -Wconversion -Wshadow -Wold-style-cast -Wimplicit-fallthrough -Werror=unused-result -o /tmp/glifistore-design-review.A7bNvNAj/parser-previous.o -c /tmp/glifistore-design-review.A7bNvNAj/parser-previous.cpp
+/usr/bin/c++ /tmp/glifistore-design-review.A7bNvNAj/parser-previous.o -O3 -DNDEBUG -arch arm64 -Wl,-search_paths_first -Wl,-headerpad_max_install_names CMakeFiles/glifistore_sql_tests.dir/tests/sql_tests.cpp.o -o /tmp/glifistore-design-review.A7bNvNAj/glifistore_sql_tests-prior libglifistore_engine.a libglifistore_storage.a libglifistore_grammar.a libglifistore_foundation.a -framework CoreFoundation
+Prior exit 0
+SQL lexer, Pratt AST and generated grammar tests passed
+Candidate exit 0
+SQL lexer, Pratt AST and generated grammar tests passed
+
+glifistore_paged_primary_index_tests: replace only src/storage/paged/primary_insert.cpp with its bytes at ac628891894f69e5e4108436b67d50991424b866
+/usr/bin/c++ -I/tmp/glifistore-design-review.A7bNvNAj/source/src -I/tmp/glifistore-design-review.A7bNvNAj/source/include -O3 -DNDEBUG -std=c++23 -arch arm64 -Wall -Wextra -Wpedantic -Werror -Wconversion -Wshadow -Wold-style-cast -Wimplicit-fallthrough -Werror=unused-result -o /tmp/glifistore-design-review.A7bNvNAj/primary_insert-previous.o -c /tmp/glifistore-design-review.A7bNvNAj/primary_insert-previous.cpp
+/usr/bin/c++ /tmp/glifistore-design-review.A7bNvNAj/primary_insert-previous.o -O3 -DNDEBUG -arch arm64 -Wl,-search_paths_first -Wl,-headerpad_max_install_names CMakeFiles/glifistore_paged_primary_index_tests.dir/tests/paged_primary_index_tests.cpp.o -o /tmp/glifistore-design-review.A7bNvNAj/glifistore_paged_primary_index_tests-prior libglifistore_storage.a libglifistore_foundation.a
+Prior exit 1
+paged primary index tests failed: a retained edge cannot point to a displaced physical page
+Candidate exit 0
+paged primary index tests passed

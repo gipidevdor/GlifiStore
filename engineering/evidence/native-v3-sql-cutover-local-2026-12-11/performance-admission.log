@@ -1,0 +1,4 @@
+Qualification not admitted: pinned input differs for select_rss.cpp
+Pinned RSS fixture SHA-256: 00522c7adc6fdbb2ea5780be4955922d50342282876f1b49bb68ee4172dd81f8
+V3 RSS fixture SHA-256: 5ea0c9881a780a714eba11d43fb2e2c3e36ecedc5e2844c36e4c6f931ec6ac98
+The pinned RSS fixture linked the retired snapshot encoder to verify the V2 wire image.

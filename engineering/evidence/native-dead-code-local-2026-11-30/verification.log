@@ -1,0 +1,241 @@
+cmake --preset debug -G Ninja -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
+cmake --build build --parallel 3 --target glifistore_grammar
+cmake --preset debug -DGLIFISTORE_BENCHMARKS=ON -DGLIFISTORE_SQLITE_COMPARISON=ON -DGLIFISTORE_EXPERIMENTAL_METAL=ON -DSQLite3_INCLUDE_DIR=/opt/homebrew/opt/sqlite/include -DSQLite3_LIBRARY=/opt/homebrew/opt/sqlite/lib/libsqlite3.dylib
+scripts/dev.sh format
+scripts/dev.sh format-check
+scripts/dev.sh verify
+Test project /var/folders/07/57bk4fl91n9_9gk_j124c_q80000gn/T/glifistore-dead-code.W290w9NF/work/build
+      Start 64: native_format
+ 1/65 Test #64: native_format ......................................   Passed    1.53 sec
+      Start 40: fault_campaign_0
+      Start 41: fault_campaign_1
+ 2/65 Test #40: fault_campaign_0 ...................................   Passed   12.96 sec
+      Start  1: darwin_scheduling
+ 3/65 Test  #1: darwin_scheduling ..................................   Passed    0.26 sec
+      Start  2: metal_bigint_filter
+ 4/65 Test  #2: metal_bigint_filter ................................   Passed    0.47 sec
+      Start  3: metal_bigint_order
+ 5/65 Test #41: fault_campaign_1 ...................................   Passed   13.89 sec
+      Start  4: metal_bigint_count
+ 6/65 Test  #3: metal_bigint_order .................................   Passed    4.68 sec
+      Start  5: foundation
+ 7/65 Test  #5: foundation .........................................   Passed    0.84 sec
+      Start  6: scalar
+ 8/65 Test  #6: scalar .............................................   Passed    0.65 sec
+      Start  7: sql
+ 9/65 Test  #7: sql ................................................   Passed    0.71 sec
+      Start  8: storage
+10/65 Test  #4: metal_bigint_count .................................   Passed    7.91 sec
+      Start  9: page
+11/65 Test  #8: storage ............................................   Passed    2.80 sec
+      Start 10: buffer_index
+12/65 Test  #9: page ...............................................   Passed    2.17 sec
+      Start 11: index_branch
+13/65 Test #11: index_branch .......................................   Passed    0.84 sec
+      Start 12: index_insert
+14/65 Test #12: index_insert .......................................   Passed    1.62 sec
+      Start 13: row_record
+15/65 Test #10: buffer_index .......................................   Passed    3.11 sec
+      Start 14: column_block
+16/65 Test #13: row_record .........................................   Passed    1.05 sec
+      Start 15: engine
+17/65 Test #14: column_block .......................................   Passed    1.77 sec
+      Start 16: catalog
+18/65 Test #16: catalog ............................................   Passed    0.77 sec
+      Start 17: concurrency
+19/65 Test #17: concurrency ........................................   Passed    0.25 sec
+      Start 18: publication
+20/65 Test #18: publication ........................................   Passed    0.32 sec
+      Start 19: parallel
+21/65 Test #19: parallel ...........................................   Passed    1.48 sec
+      Start 20: property
+22/65 Test #20: property ...........................................   Passed    0.91 sec
+      Start 21: vfs
+23/65 Test #21: vfs ................................................   Passed    0.17 sec
+      Start 22: v3_wire
+24/65 Test #22: v3_wire ............................................   Passed    0.20 sec
+      Start 23: v3_allocation
+25/65 Test #15: engine .............................................   Passed    5.03 sec
+      Start 24: v3_epoch
+26/65 Test #23: v3_allocation ......................................   Passed    0.20 sec
+      Start 25: v3_rows
+27/65 Test #24: v3_epoch ...........................................   Passed    0.19 sec
+      Start 26: v3_overflow
+28/65 Test #25: v3_rows ............................................   Passed    0.19 sec
+      Start 27: v3_table_descriptor
+29/65 Test #26: v3_overflow ........................................   Passed    0.19 sec
+      Start 28: v3_storage
+30/65 Test #27: v3_table_descriptor ................................   Passed    0.18 sec
+      Start 29: grammar_analysis
+31/65 Test #29: grammar_analysis ...................................   Passed    0.02 sec
+      Start 30: grammar_check
+32/65 Test #30: grammar_check ......................................   Passed    0.04 sec
+      Start 31: grammar_generation_reproducibility
+33/65 Test #31: grammar_generation_reproducibility .................   Passed    0.11 sec
+      Start 32: iso_grammar_auditor
+34/65 Test #28: v3_storage .........................................   Passed    0.75 sec
+      Start 33: iso_grammar_provenance
+35/65 Test #33: iso_grammar_provenance .............................   Passed    0.01 sec
+      Start 34: iso_grammar_reproducibility
+36/65 Test #32: iso_grammar_auditor ................................   Passed    0.59 sec
+      Start 35: assurance_parser
+37/65 Test #35: assurance_parser ...................................   Passed    0.19 sec
+      Start 36: assurance_metadata
+38/65 Test #36: assurance_metadata .................................   Passed    0.07 sec
+      Start 37: cpp23_policy_self_test
+39/65 Test #37: cpp23_policy_self_test .............................   Passed    0.03 sec
+      Start 38: cpp23_policy_repository
+40/65 Test #34: iso_grammar_reproducibility ........................   Passed    1.67 sec
+      Start 39: platform_configuration
+41/65 Test #38: cpp23_policy_repository ............................   Passed    2.34 sec
+      Start 42: fault
+42/65 Test #39: platform_configuration .............................   Passed    1.54 sec
+      Start 43: parallel_snapshot_pages
+43/65 Test #43: parallel_snapshot_pages ............................   Passed    1.80 sec
+      Start 44: v3_fault
+44/65 Test #44: v3_fault ...........................................   Passed    1.21 sec
+      Start 45: v2_import
+45/65 Test #45: v2_import ..........................................   Passed    0.67 sec
+      Start 46: macos_sync
+46/65 Test #46: macos_sync .........................................   Passed    0.17 sec
+      Start 47: capacity
+47/65 Test #42: fault ..............................................   Passed    5.51 sec
+      Start 48: concurrent_writer
+48/65 Test #48: concurrent_writer ..................................   Passed    2.27 sec
+      Start 49: concurrent_writer_fault
+49/65 Test #47: capacity ...........................................   Passed    3.50 sec
+      Start 50: sql_logic_runner
+50/65 Test #50: sql_logic_runner ...................................   Passed    0.35 sec
+      Start 51: sql_logic_provenance
+51/65 Test #51: sql_logic_provenance ...............................   Passed    0.03 sec
+      Start 52: sql_logic_common_glifistore_common_slt
+52/65 Test #52: sql_logic_common_glifistore_common_slt .............   Passed    0.04 sec
+      Start 53: sql_logic_common_sqlite_expr_slt
+53/65 Test #53: sql_logic_common_sqlite_expr_slt ...................   Passed    0.04 sec
+      Start 54: sql_logic_common_sqlite_null_slt
+54/65 Test #54: sql_logic_common_sqlite_null_slt ...................   Passed    0.03 sec
+      Start 55: sql_logic_common_sqlite_select_slt
+55/65 Test #55: sql_logic_common_sqlite_select_slt .................   Passed    0.03 sec
+      Start 56: sql_logic_common_sqlite_select2_slt
+56/65 Test #56: sql_logic_common_sqlite_select2_slt ................   Passed    0.03 sec
+      Start 57: sql_logic_glifistore_contracts_slt
+57/65 Test #57: sql_logic_glifistore_contracts_slt .................   Passed    0.03 sec
+      Start 58: sql_logic_reference_common_glifistore_common_slt
+58/65 Test #58: sql_logic_reference_common_glifistore_common_slt ...   Passed    0.04 sec
+      Start 59: sql_logic_reference_common_sqlite_expr_slt
+59/65 Test #59: sql_logic_reference_common_sqlite_expr_slt .........   Passed    0.05 sec
+      Start 60: sql_logic_reference_common_sqlite_null_slt
+60/65 Test #60: sql_logic_reference_common_sqlite_null_slt .........   Passed    0.03 sec
+      Start 61: sql_logic_reference_common_sqlite_select_slt
+61/65 Test #61: sql_logic_reference_common_sqlite_select_slt .......   Passed    0.03 sec
+      Start 62: sql_logic_reference_common_sqlite_select2_slt
+62/65 Test #62: sql_logic_reference_common_sqlite_select2_slt ......   Passed    0.03 sec
+      Start 63: cli_session
+63/65 Test #63: cli_session ........................................   Passed    1.29 sec
+      Start 65: native_format_gate
+64/65 Test #49: concurrent_writer_fault ............................   Passed    5.72 sec
+65/65 Test #65: native_format_gate .................................   Passed    4.84 sec
+
+100% tests passed out of 65
+
+Label Time Summary:
+capacity        =   3.50 sec*proc (1 test)
+concurrency     =  13.13 sec*proc (10 tests)
+differential    =   0.19 sec*proc (5 tests)
+experimental    =  13.06 sec*proc (3 tests)
+fault           =  41.76 sec*proc (7 tests)
+integration     =   9.29 sec*proc (3 tests)
+metal           =  13.06 sec*proc (3 tests)
+property        =   0.91 sec*proc (1 test)
+quick           =  45.45 sec*proc (53 tests)
+sql_logic       =   0.78 sec*proc (13 tests)
+storage         =  55.61 sec*proc (22 tests)
+tooling         =  13.62 sec*proc (16 tests)
+unit            =   4.73 sec*proc (5 tests)
+
+Total Test time (real) =  52.74 sec
+-- Install into smoke workspace
+-- Installing: /var/folders/07/57bk4fl91n9_9gk_j124c_q80000gn/T/glifistore-dead-code.W290w9NF/work/build/install-smoke-4e0699cfb462/prefix/lib/libglifistore_foundation.a
+-- Installing: /var/folders/07/57bk4fl91n9_9gk_j124c_q80000gn/T/glifistore-dead-code.W290w9NF/work/build/install-smoke-4e0699cfb462/prefix/lib/libglifistore_grammar.a
+-- Installing: /var/folders/07/57bk4fl91n9_9gk_j124c_q80000gn/T/glifistore-dead-code.W290w9NF/work/build/install-smoke-4e0699cfb462/prefix/lib/libglifistore_storage.a
+-- Installing: /var/folders/07/57bk4fl91n9_9gk_j124c_q80000gn/T/glifistore-dead-code.W290w9NF/work/build/install-smoke-4e0699cfb462/prefix/lib/libglifistore_engine.a
+-- Installing: /var/folders/07/57bk4fl91n9_9gk_j124c_q80000gn/T/glifistore-dead-code.W290w9NF/work/build/install-smoke-4e0699cfb462/prefix/bin/glifistore
+-- Installing: /var/folders/07/57bk4fl91n9_9gk_j124c_q80000gn/T/glifistore-dead-code.W290w9NF/work/build/install-smoke-4e0699cfb462/prefix/include
+-- Installing: /var/folders/07/57bk4fl91n9_9gk_j124c_q80000gn/T/glifistore-dead-code.W290w9NF/work/build/install-smoke-4e0699cfb462/prefix/include/glifistore
+-- Installing: /var/folders/07/57bk4fl91n9_9gk_j124c_q80000gn/T/glifistore-dead-code.W290w9NF/work/build/install-smoke-4e0699cfb462/prefix/include/glifistore/core
+-- Installing: /var/folders/07/57bk4fl91n9_9gk_j124c_q80000gn/T/glifistore-dead-code.W290w9NF/work/build/install-smoke-4e0699cfb462/prefix/include/glifistore/core/codec.hpp
+-- Installing: /var/folders/07/57bk4fl91n9_9gk_j124c_q80000gn/T/glifistore-dead-code.W290w9NF/work/build/install-smoke-4e0699cfb462/prefix/include/glifistore/memory
+-- Installing: /var/folders/07/57bk4fl91n9_9gk_j124c_q80000gn/T/glifistore-dead-code.W290w9NF/work/build/install-smoke-4e0699cfb462/prefix/include/glifistore/memory/arena.hpp
+-- Installing: /var/folders/07/57bk4fl91n9_9gk_j124c_q80000gn/T/glifistore-dead-code.W290w9NF/work/build/install-smoke-4e0699cfb462/prefix/include/glifistore/vector.hpp
+-- Installing: /var/folders/07/57bk4fl91n9_9gk_j124c_q80000gn/T/glifistore-dead-code.W290w9NF/work/build/install-smoke-4e0699cfb462/prefix/include/glifistore/database.hpp
+-- Installing: /var/folders/07/57bk4fl91n9_9gk_j124c_q80000gn/T/glifistore-dead-code.W290w9NF/work/build/install-smoke-4e0699cfb462/prefix/include/glifistore/storage
+-- Installing: /var/folders/07/57bk4fl91n9_9gk_j124c_q80000gn/T/glifistore-dead-code.W290w9NF/work/build/install-smoke-4e0699cfb462/prefix/include/glifistore/storage/page_file.hpp
+-- Installing: /var/folders/07/57bk4fl91n9_9gk_j124c_q80000gn/T/glifistore-dead-code.W290w9NF/work/build/install-smoke-4e0699cfb462/prefix/include/glifistore/storage/buffer_pool.hpp
+-- Installing: /var/folders/07/57bk4fl91n9_9gk_j124c_q80000gn/T/glifistore-dead-code.W290w9NF/work/build/install-smoke-4e0699cfb462/prefix/include/glifistore/storage/snapshot_file.hpp
+-- Installing: /var/folders/07/57bk4fl91n9_9gk_j124c_q80000gn/T/glifistore-dead-code.W290w9NF/work/build/install-smoke-4e0699cfb462/prefix/include/glifistore/error.hpp
+-- Installing: /var/folders/07/57bk4fl91n9_9gk_j124c_q80000gn/T/glifistore-dead-code.W290w9NF/work/build/install-smoke-4e0699cfb462/prefix/include/glifistore/concurrency
+-- Installing: /var/folders/07/57bk4fl91n9_9gk_j124c_q80000gn/T/glifistore-dead-code.W290w9NF/work/build/install-smoke-4e0699cfb462/prefix/include/glifistore/concurrency/spsc_queue.hpp
+-- Installing: /var/folders/07/57bk4fl91n9_9gk_j124c_q80000gn/T/glifistore-dead-code.W290w9NF/work/build/install-smoke-4e0699cfb462/prefix/include/glifistore/concurrency/immutable_publication.hpp
+-- Installing: /var/folders/07/57bk4fl91n9_9gk_j124c_q80000gn/T/glifistore-dead-code.W290w9NF/work/build/install-smoke-4e0699cfb462/prefix/include/glifistore/concurrency/parallel_executor.hpp
+-- Installing: /var/folders/07/57bk4fl91n9_9gk_j124c_q80000gn/T/glifistore-dead-code.W290w9NF/work/build/install-smoke-4e0699cfb462/prefix/include/glifistore/types.hpp
+-- Installing: /var/folders/07/57bk4fl91n9_9gk_j124c_q80000gn/T/glifistore-dead-code.W290w9NF/work/build/install-smoke-4e0699cfb462/prefix/include/glifistore/scalars.hpp
+-- Installing: /var/folders/07/57bk4fl91n9_9gk_j124c_q80000gn/T/glifistore-dead-code.W290w9NF/work/build/install-smoke-4e0699cfb462/prefix/include/glifistore/sql
+-- Installing: /var/folders/07/57bk4fl91n9_9gk_j124c_q80000gn/T/glifistore-dead-code.W290w9NF/work/build/install-smoke-4e0699cfb462/prefix/include/glifistore/sql/parser.hpp
+-- Installing: /var/folders/07/57bk4fl91n9_9gk_j124c_q80000gn/T/glifistore-dead-code.W290w9NF/work/build/install-smoke-4e0699cfb462/prefix/include/glifistore/sql/lexer.hpp
+-- Installing: /var/folders/07/57bk4fl91n9_9gk_j124c_q80000gn/T/glifistore-dead-code.W290w9NF/work/build/install-smoke-4e0699cfb462/prefix/include/glifistore/sql/ast.hpp
+-- Installing: /var/folders/07/57bk4fl91n9_9gk_j124c_q80000gn/T/glifistore-dead-code.W290w9NF/work/build/install-smoke-4e0699cfb462/prefix/lib/cmake/GlifiStore/GlifiStoreTargets.cmake
+-- Installing: /var/folders/07/57bk4fl91n9_9gk_j124c_q80000gn/T/glifistore-dead-code.W290w9NF/work/build/install-smoke-4e0699cfb462/prefix/lib/cmake/GlifiStore/GlifiStoreTargets-debug.cmake
+-- Installing: /var/folders/07/57bk4fl91n9_9gk_j124c_q80000gn/T/glifistore-dead-code.W290w9NF/work/build/install-smoke-4e0699cfb462/prefix/lib/cmake/GlifiStore/GlifiStoreConfig.cmake
+-- Installing: /var/folders/07/57bk4fl91n9_9gk_j124c_q80000gn/T/glifistore-dead-code.W290w9NF/work/build/install-smoke-4e0699cfb462/prefix/lib/cmake/GlifiStore/GlifiStoreConfigVersion.cmake
+-- Start installed CLI
+usage: glifistore [database.gsdb]
+One SQL statement per input line.
+.begin, .commit, .rollback, .consolidate, .help, .quit
+-- Installed package rejected six unsupported OS targets and a cross-build
+-- Installed package rejected a synthetic non-macOS Apple SDK family
+-- Configure standalone installed-package consumer
+-- The CXX compiler identification is AppleClang 21.0.0.21000401
+-- Detecting CXX compiler ABI info
+-- Detecting CXX compiler ABI info - done
+-- Check for working CXX compiler: /usr/bin/c++ - skipped
+-- Detecting CXX compile features
+-- Detecting CXX compile features - done
+-- Performing Test CMAKE_HAVE_LIBC_PTHREAD
+-- Performing Test CMAKE_HAVE_LIBC_PTHREAD - Success
+-- Found Threads: TRUE
+-- Configuring done (0.7s)
+-- Generating done (0.0s)
+-- Build files have been written to: /var/folders/07/57bk4fl91n9_9gk_j124c_q80000gn/T/glifistore-dead-code.W290w9NF/work/build/install-smoke-4e0699cfb462/consumer
+-- Build standalone consumer
+[1/2] Building CXX object CMakeFiles/glifistore_quickstart.dir/main.cpp.o
+[2/2] Linking CXX executable glifistore_quickstart
+-- Run standalone consumer
+Test project /var/folders/07/57bk4fl91n9_9gk_j124c_q80000gn/T/glifistore-dead-code.W290w9NF/work/build/install-smoke-4e0699cfb462/consumer
+    Start 1: quickstart
+1/1 Test #1: quickstart .......................   Passed    0.30 sec
+
+100% tests passed out of 1
+
+Total Test time (real) =   0.31 sec
+-- Installed-package smoke test passed; temporary workspace removed
+cmake --preset sanitizers -DGLIFISTORE_SQLITE_COMPARISON=ON
+cmake --build build --parallel 3 --target glifistore_sqlite_comparison
+ASAN_OPTIONS=halt_on_error=1 UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 ctest --preset sanitizers -R '^sqlite_'
+Test project /var/folders/07/57bk4fl91n9_9gk_j124c_q80000gn/T/glifistore-dead-code.W290w9NF/work/build
+    Start 67: native_format
+1/4 Test #67: native_format ....................   Passed    1.51 sec
+    Start 63: sqlite_comparison_smoke
+    Start 64: sqlite_point_update_memory
+2/4 Test #63: sqlite_comparison_smoke ..........   Passed    0.30 sec
+    Start 65: sqlite_point_update_file
+3/4 Test #64: sqlite_point_update_memory .......   Passed    0.31 sec
+4/4 Test #65: sqlite_point_update_file .........   Passed    0.12 sec
+
+100% tests passed out of 4
+
+Label Time Summary:
+comparison    =   0.73 sec*proc (3 tests)
+quick         =   1.51 sec*proc (1 test)
+tooling       =   2.24 sec*proc (4 tests)
+
+Total Test time (real) =   1.93 sec

@@ -1,0 +1,8 @@
+[ 10%] Built target glifistore_grammar_compiler
+[ 30%] Built target glifistore_foundation
+[ 50%] Built target glifistore_grammar
+[ 70%] Built target glifistore_storage
+[ 90%] Built target glifistore_engine
+[ 95%] Building CXX object CMakeFiles/glifistore_sqllogictest.dir/tools/sqllogictest/main.cpp.o
+[100%] Linking CXX executable glifistore_sqllogictest
+[100%] Built target glifistore_sqllogictest

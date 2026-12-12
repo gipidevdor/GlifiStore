@@ -1,0 +1,5 @@
+First-session SQL transcript and fresh-process reopen passed.
+'2\t100\n1\t42\n2\t58\n'
+All four schema guide blocks matched their expected rows in memory and on file.
+The two intentional constraint failures preserved the batch boundary and gave CLI status 1.
+Fresh-process reopen confirmed the four committed rows.

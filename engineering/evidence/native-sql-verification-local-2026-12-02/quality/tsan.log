@@ -1,0 +1,36 @@
+Test project /Users/gpicchiarelli/Documents/GlifiStore/build
+      Start 75: native_format
+ 1/11 Test #75: native_format ....................   Passed    2.39 sec
+      Start  1: darwin_scheduling
+ 2/11 Test  #1: darwin_scheduling ................   Passed    2.37 sec
+      Start 12: engine
+ 3/11 Test #12: engine ...........................   Passed   25.68 sec
+      Start 13: catalog
+ 4/11 Test #13: catalog ..........................   Passed    8.97 sec
+      Start 14: concurrency
+ 5/11 Test #14: concurrency ......................   Passed    0.44 sec
+      Start 15: publication
+ 6/11 Test #15: publication ......................   Passed    0.49 sec
+      Start 16: parallel
+ 7/11 Test #16: parallel .........................   Passed    3.37 sec
+      Start 21: paged_epoch
+ 8/11 Test #21: paged_epoch ......................   Passed    0.20 sec
+      Start 30: paged_storage
+ 9/11 Test #30: paged_storage ....................   Passed    2.20 sec
+      Start 47: parallel_snapshot_pages
+10/11 Test #47: parallel_snapshot_pages ..........   Passed    4.86 sec
+      Start 52: concurrent_writer
+11/11 Test #52: concurrent_writer ................   Passed    2.60 sec
+
+100% tests passed out of 11
+
+Label Time Summary:
+concurrency    =  51.17 sec*proc (10 tests)
+fault          =   4.86 sec*proc (1 test)
+integration    =   2.60 sec*proc (1 test)
+quick          =  48.70 sec*proc (10 tests)
+storage        =   7.25 sec*proc (3 tests)
+tooling        =   4.75 sec*proc (2 tests)
+unit           =   8.97 sec*proc (1 test)
+
+Total Test time (real) =  53.57 sec

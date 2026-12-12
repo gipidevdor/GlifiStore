@@ -1,0 +1,9 @@
+Identical row-directory fixtures; only src/storage/paged/row_append.cpp varies.
+clang++ -std=c++23 -O2 -Wall -Wextra -Wpedantic -Wconversion -Wshadow -Werror -ftrivial-auto-var-init=pattern
+5953b6aac69a9d82fb7794bd73ff6b911f4e4e7c3b9bd24270d02b910b3f0096  /tmp/glifistore-architecture.0xp8zY7U/row-append-prior.cpp
+7850121820b8db71b8b4f8b5124bcbc048190739f8b351b81f4dd7d02e734914  src/storage/paged/row_append.cpp
+d29d658a6434d408eaefb499d751136a37e984500e8dbaeb9b2656fd4fd09ad8  tests/paged_rows_tests.cpp
+prior exit 1
+a retained sibling cannot point into the completed append path
+candidate exit 0
+paged row page and directory checks passed

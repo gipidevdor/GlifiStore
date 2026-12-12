@@ -1,0 +1,28 @@
+Native baseline 6b1420cd3731fa40292ab30163103155dc92fd9e compared with 6b1420cd3731fa40292ab30163103155dc92fd9e
+reads memory single: 7 verified pairs
+reads memory composite: 7 verified pairs
+reads file single: 7 verified pairs
+reads file composite: 7 verified pairs
+writes memory single: 7 verified pairs
+writes memory composite: 7 verified pairs
+writes file single: 7 verified pairs
+writes file composite: 7 verified pairs
+rss mixed text_filter: 7 verified pairs
+rss mixed count_bigint_mixed: 7 verified pairs
+rss mixed page_bigint_null: 7 verified pairs
+writes memory single: 21 verified pairs
+PASS reads file single point_hit 0.9983 <= 1.1000 (7 pairs)
+PASS reads file single point_miss 1.0000 <= 1.1000 (7 pairs)
+PASS reads file single range_16 1.0000 <= 1.1000 (7 pairs)
+PASS reads file composite point_hit_and 1.0000 <= 1.1000 (7 pairs)
+PASS reads file composite range_16 1.0000 <= 1.1000 (7 pairs)
+PASS writes memory single insert_ns 0.9944 <= 1.1000 (7 pairs)
+PASS writes memory single delete_ns 1.0091 <= 1.1000 (21 pairs)
+PASS writes memory composite insert_ns 0.9984 <= 1.1000 (7 pairs)
+PASS writes file single insert_ns 0.9993 <= 1.1000 (7 pairs)
+PASS writes file single peak_rss_bytes 1.0000 <= 1.0100 (7 pairs)
+PASS writes file composite insert_ns 1.0099 <= 1.1000 (7 pairs)
+PASS writes file composite peak_rss_bytes 1.0000 <= 1.0100 (7 pairs)
+PASS rss mixed count_bigint_mixed elapsed_ns 0.9687 <= 1.1000 (7 pairs)
+PASS rss mixed page_bigint_null elapsed_ns 0.9988 <= 1.1000 (7 pairs)
+PASS rss mixed page_bigint_null peak_rss_bytes 1.0000 <= 1.0100 (7 pairs)

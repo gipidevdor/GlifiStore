@@ -1,0 +1,8 @@
+Strict C++23 native ASan/UBSan isolated checks
+Row-record golden, stable slots, compaction, 1200 oracle operations and pager reopen passed
+page and buffer tests passed
+Fault hook returns I/O failure before each PageFile parent directory request
+Reference 0d7c5285f4c79ed12c1c2216e08e3dd48d54d3a6
+second_open=admitted parent_failures=1
+Candidate
+second_open=rejected parent_failures=2

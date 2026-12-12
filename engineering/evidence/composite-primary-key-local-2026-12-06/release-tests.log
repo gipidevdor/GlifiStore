@@ -1,0 +1,199 @@
+Test project /tmp/glifistore-composite-native.GXq3CX4Z/release
+      Start 89: native_format
+ 1/90 Test #89: native_format ..........................................   Passed    2.73 sec
+      Start 46: fault_campaign_1
+      Start 45: fault_campaign_0
+      Start 54: concurrent_writer_fault
+ 2/90 Test #54: concurrent_writer_fault ................................   Passed   17.03 sec
+      Start  7: buffer_index
+ 3/90 Test  #7: buffer_index ...........................................   Passed    6.40 sec
+      Start 90: native_format_gate
+ 4/90 Test #45: fault_campaign_0 .......................................   Passed   24.56 sec
+      Start 53: concurrent_writer
+ 5/90 Test #46: fault_campaign_1 .......................................   Passed   24.98 sec
+      Start 12: engine
+ 6/90 Test #90: native_format_gate .....................................   Passed    6.78 sec
+      Start 47: fault
+ 7/90 Test #53: concurrent_writer ......................................   Passed    6.65 sec
+      Start  6: page
+ 8/90 Test #12: engine .................................................   Passed    6.22 sec
+      Start  5: storage
+ 9/90 Test  #6: page ...................................................   Passed    3.61 sec
+      Start 49: paged_fault
+10/90 Test  #5: storage ................................................   Passed    4.59 sec
+      Start 50: offline_import
+11/90 Test #49: paged_fault ............................................   Passed    3.40 sec
+      Start  9: index_insert
+12/90 Test #47: fault ..................................................   Passed    8.05 sec
+      Start 44: platform_configuration
+13/90 Test #50: offline_import .........................................   Passed    2.90 sec
+      Start 84: documentation_policy
+14/90 Test #44: platform_configuration .................................   Passed    1.58 sec
+      Start 55: consolidation_interleaving
+15/90 Test  #9: index_insert ...........................................   Passed    1.74 sec
+      Start 88: cli_session
+16/90 Test #84: documentation_policy ...................................   Passed    1.52 sec
+      Start 48: parallel_snapshot_pages
+17/90 Test #55: consolidation_interleaving .............................   Passed    1.03 sec
+      Start  8: index_branch
+18/90 Test #88: cli_session ............................................   Passed    1.27 sec
+      Start 86: verification_command_record
+19/90 Test  #8: index_branch ...........................................   Passed    0.87 sec
+      Start 31: paged_storage
+20/90 Test #48: parallel_snapshot_pages ................................   Passed    1.58 sec
+      Start 17: parallel
+21/90 Test #86: verification_command_record ............................   Passed    0.63 sec
+      Start 85: install_smoke_layout
+22/90 Test #85: install_smoke_layout ...................................   Passed    0.22 sec
+      Start 52: capacity
+23/90 Test #52: capacity ...............................................   Passed    0.42 sec
+      Start 83: sqlite_point_update_file
+24/90 Test #17: parallel ...............................................   Passed    0.98 sec
+      Start 13: relational_integration
+25/90 Test #31: paged_storage ..........................................   Passed    1.24 sec
+      Start 30: paged_row_update
+26/90 Test #83: sqlite_point_update_file ...............................   Passed    0.42 sec
+      Start 18: property
+27/90 Test #13: relational_integration .................................   Passed    0.35 sec
+      Start 39: iso_grammar_reproducibility
+28/90 Test #30: paged_row_update .......................................   Passed    0.26 sec
+      Start 14: catalog
+29/90 Test #18: property ...............................................   Passed    0.30 sec
+      Start  2: foundation
+30/90 Test  #2: foundation .............................................   Passed    0.13 sec
+      Start  4: sql
+31/90 Test #14: catalog ................................................   Passed    0.25 sec
+      Start 26: paged_catalog_tree
+32/90 Test  #4: sql ....................................................   Passed    0.10 sec
+      Start 32: paged_catalog_reader
+33/90 Test #26: paged_catalog_tree .....................................   Passed    0.21 sec
+      Start 87: development_test_entrypoint
+34/90 Test #32: paged_catalog_reader ...................................   Passed    0.15 sec
+      Start 10: row_record
+35/90 Test #10: row_record .............................................   Passed    0.11 sec
+      Start  3: scalar
+36/90 Test #87: development_test_entrypoint ............................   Passed    0.23 sec
+      Start 11: column_block
+37/90 Test #39: iso_grammar_reproducibility ............................   Passed    0.73 sec
+      Start 19: vfs
+38/90 Test  #3: scalar .................................................   Passed    0.18 sec
+      Start 56: sql_logic_runner
+39/90 Test #19: vfs ....................................................   Passed    0.07 sec
+      Start 40: assurance_parser
+40/90 Test #11: column_block ...........................................   Passed    0.08 sec
+      Start 81: sqlite_comparison_smoke
+41/90 Test #81: sqlite_comparison_smoke ................................   Passed    0.01 sec
+      Start 15: concurrency
+42/90 Test #40: assurance_parser .......................................   Passed    0.05 sec
+      Start  1: darwin_scheduling
+43/90 Test  #1: darwin_scheduling ......................................   Passed    0.01 sec
+      Start 51: macos_sync
+44/90 Test #15: concurrency ............................................   Passed    0.06 sec
+      Start 16: publication
+45/90 Test #51: macos_sync .............................................   Passed    0.01 sec
+      Start 33: paged_catalog_identity
+46/90 Test #16: publication ............................................   Passed    0.06 sec
+      Start 20: paged_wire
+47/90 Test #33: paged_catalog_identity .................................   Passed    0.06 sec
+      Start 28: paged_schema
+48/90 Test #20: paged_wire .............................................   Passed    0.00 sec
+      Start 29: paged_primary_index
+49/90 Test #28: paged_schema ...........................................   Passed    0.01 sec
+      Start 23: paged_rows
+50/90 Test #56: sql_logic_runner .......................................   Passed    0.17 sec
+51/90 Test #29: paged_primary_index ....................................   Passed    0.01 sec
+      Start 27: paged_row_values
+      Start 21: paged_allocation
+52/90 Test #27: paged_row_values .......................................   Passed    0.00 sec
+      Start 22: paged_epoch
+53/90 Test #23: paged_rows .............................................   Passed    0.02 sec
+      Start 24: paged_overflow
+54/90 Test #21: paged_allocation .......................................   Passed    0.01 sec
+      Start 25: paged_table_descriptor
+55/90 Test #22: paged_epoch ............................................   Passed    0.01 sec
+      Start 43: cpp23_policy_repository
+56/90 Test #24: paged_overflow .........................................   Passed    0.01 sec
+      Start 36: grammar_generation_reproducibility
+57/90 Test #25: paged_table_descriptor .................................   Passed    0.01 sec
+      Start 57: sql_logic_provenance
+58/90 Test #43: cpp23_policy_repository ................................   Passed    0.05 sec
+      Start 41: assurance_metadata
+59/90 Test #36: grammar_generation_reproducibility .....................   Passed    0.05 sec
+      Start 37: iso_grammar_auditor
+60/90 Test #57: sql_logic_provenance ...................................   Passed    0.05 sec
+      Start 38: iso_grammar_provenance
+61/90 Test #37: iso_grammar_auditor ....................................   Passed    0.01 sec
+      Start 70: sql_logic_glifistore_relational_join_errors_slt
+62/90 Test #41: assurance_metadata .....................................   Passed    0.02 sec
+      Start 73: sql_logic_reference_common_glifistore_common_slt
+63/90 Test #38: iso_grammar_provenance .................................   Passed    0.01 sec
+      Start 69: sql_logic_glifistore_exact_scalars_windows_slt
+64/90 Test #70: sql_logic_glifistore_relational_join_errors_slt ........   Passed    0.01 sec
+65/90 Test #73: sql_logic_reference_common_glifistore_common_slt .......   Passed    0.01 sec
+      Start 77: sql_logic_reference_common_sqlite_expr_slt
+      Start 74: sql_logic_reference_common_mutation_predicates_slt
+66/90 Test #69: sql_logic_glifistore_exact_scalars_windows_slt .........   Passed    0.01 sec
+      Start 79: sql_logic_reference_common_sqlite_select_slt
+67/90 Test #77: sql_logic_reference_common_sqlite_expr_slt .............   Passed    0.01 sec
+      Start 60: sql_logic_common_glifistore_common_slt
+68/90 Test #74: sql_logic_reference_common_mutation_predicates_slt .....   Passed    0.01 sec
+      Start 71: sql_logic_reference_common_advanced_relations_slt
+69/90 Test #79: sql_logic_reference_common_sqlite_select_slt ...........   Passed    0.02 sec
+      Start 75: sql_logic_reference_common_relational_joins_slt
+70/90 Test #60: sql_logic_common_glifistore_common_slt .................   Passed    0.01 sec
+      Start 72: sql_logic_reference_common_conditional_relations_slt
+71/90 Test #71: sql_logic_reference_common_advanced_relations_slt ......   Passed    0.01 sec
+72/90 Test #75: sql_logic_reference_common_relational_joins_slt ........   Passed    0.01 sec
+      Start 68: sql_logic_glifistore_contracts_slt
+      Start 76: sql_logic_reference_common_select_expressions_slt
+73/90 Test #72: sql_logic_reference_common_conditional_relations_slt ...   Passed    0.01 sec
+      Start 64: sql_logic_common_sqlite_expr_slt
+74/90 Test #68: sql_logic_glifistore_contracts_slt .....................   Passed    0.01 sec
+      Start 82: sqlite_point_update_memory
+75/90 Test #76: sql_logic_reference_common_select_expressions_slt ......   Passed    0.01 sec
+      Start 78: sql_logic_reference_common_sqlite_null_slt
+76/90 Test #64: sql_logic_common_sqlite_expr_slt .......................   Passed    0.01 sec
+77/90 Test #82: sqlite_point_update_memory .............................   Passed    0.01 sec
+      Start 58: sql_logic_common_advanced_relations_slt
+      Start 80: sql_logic_reference_common_sqlite_select2_slt
+78/90 Test #78: sql_logic_reference_common_sqlite_null_slt .............   Passed    0.01 sec
+      Start 66: sql_logic_common_sqlite_select_slt
+79/90 Test #58: sql_logic_common_advanced_relations_slt ................   Passed    0.01 sec
+      Start 62: sql_logic_common_relational_joins_slt
+80/90 Test #80: sql_logic_reference_common_sqlite_select2_slt ..........   Passed    0.01 sec
+      Start 67: sql_logic_common_sqlite_select2_slt
+81/90 Test #66: sql_logic_common_sqlite_select_slt .....................   Passed    0.01 sec
+      Start 59: sql_logic_common_conditional_relations_slt
+82/90 Test #62: sql_logic_common_relational_joins_slt ..................   Passed    0.01 sec
+      Start 63: sql_logic_common_select_expressions_slt
+83/90 Test #67: sql_logic_common_sqlite_select2_slt ....................   Passed    0.01 sec
+84/90 Test #59: sql_logic_common_conditional_relations_slt .............   Passed    0.01 sec
+      Start 61: sql_logic_common_mutation_predicates_slt
+      Start 65: sql_logic_common_sqlite_null_slt
+85/90 Test #63: sql_logic_common_select_expressions_slt ................   Passed    0.01 sec
+      Start 34: grammar_analysis
+86/90 Test #65: sql_logic_common_sqlite_null_slt .......................   Passed    0.01 sec
+87/90 Test #61: sql_logic_common_mutation_predicates_slt ...............   Passed    0.01 sec
+      Start 35: grammar_check
+      Start 42: cpp23_policy_self_test
+88/90 Test #34: grammar_analysis .......................................   Passed    0.01 sec
+89/90 Test #35: grammar_check ..........................................   Passed    0.01 sec
+90/90 Test #42: cpp23_policy_self_test .................................   Passed    0.01 sec
+
+100% tests passed out of 90
+
+Label Time Summary:
+capacity        =   0.42 sec*proc (1 test)
+comparison      =   0.43 sec*proc (3 tests)
+concurrency     =  18.45 sec*proc (12 tests)
+differential    =   0.11 sec*proc (10 tests)
+fault           =  82.50 sec*proc (7 tests)
+integration     =  26.34 sec*proc (5 tests)
+property        =   0.30 sec*proc (1 test)
+quick           =  50.01 sec*proc (77 tests)
+sql_logic       =   0.46 sec*proc (25 tests)
+storage         = 102.93 sec*proc (30 tests)
+tooling         =  15.31 sec*proc (23 tests)
+unit            =   0.74 sec*proc (5 tests)
+
+Total Test time (real) =  47.35 sec

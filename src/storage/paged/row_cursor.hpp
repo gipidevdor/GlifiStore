@@ -1,0 +1,56 @@
+// SPDX-FileCopyrightText: 2026 GlifiStore contributors
+// SPDX-License-Identifier: BSD-3-Clause
+
+#pragma once
+
+#include "storage/paged/epochs.hpp"
+#include "storage/paged/rows.hpp"
+#include "storage/paged/table_descriptor.hpp"
+
+#include <cstddef>
+#include <cstdint>
+#include <functional>
+#include <limits>
+#include <memory>
+#include <optional>
+#include <span>
+
+namespace glifistore::storage::paged {
+
+struct RowCursorLimits {
+    std::uint64_t max_page_reads = std::numeric_limits<std::uint64_t>::max();
+    std::uint64_t max_row_visits = std::numeric_limits<std::uint64_t>::max();
+};
+
+/// A checked traversal of one table directory in one retained checkpoint.
+class RowDirectoryCursor {
+    struct Impl;
+
+  public:
+    using Reader = std::function<Result<void>(PageRef, PageKind, std::span<std::byte>)>;
+
+    /// Retain the checked epoch and a copy of the callback. Open performs no I/O.
+    /// The caller serializes access and keeps the bound table and callback's borrowed
+    /// dependencies valid for reads of this checkpoint.
+    [[nodiscard]] static Result<RowDirectoryCursor> open(std::shared_ptr<const RootEpoch> epoch,
+                                                         const TableDescriptor& table, const Reader& reader,
+                                                         RowCursorLimits limits = {});
+
+    RowDirectoryCursor(RowDirectoryCursor&&) noexcept;
+    RowDirectoryCursor& operator=(RowDirectoryCursor&&) noexcept;
+    RowDirectoryCursor(const RowDirectoryCursor&) = delete;
+    RowDirectoryCursor& operator=(const RowDirectoryCursor&) = delete;
+    ~RowDirectoryCursor();
+
+    /// Return the next live locator in RowId order, or end. Records and column pages
+    /// remain unread. Consume returned coordinates only under the retained checkpoint.
+    /// An error closes the traversal and is returned by the call that encounters it.
+    [[nodiscard]] Result<std::optional<RowDirectoryEntry>> next();
+
+  private:
+    explicit RowDirectoryCursor(std::unique_ptr<Impl> impl) noexcept;
+
+    std::unique_ptr<Impl> impl_;
+};
+
+} // namespace glifistore::storage::paged

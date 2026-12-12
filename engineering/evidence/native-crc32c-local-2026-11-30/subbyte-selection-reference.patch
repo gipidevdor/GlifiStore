@@ -1,0 +1,13 @@
+--- block-reference.cpp
++++ block-selected.cpp
+@@ -406,0 +407,10 @@
++        }
++    } else if (width_ == 2 || width_ == 4) {
++        auto selected =
++            select_subbyte_deltas(deltas_, rows_, width_, static_cast<std::uint8_t>(lower_delta),
++                                  static_cast<std::uint8_t>(std::min(upper_delta, greatest_delta_)));
++        if (selected) {
++            for (std::size_t byte = 0; byte < validity_.size(); byte += sizeof(std::uint64_t)) {
++                (*selected)[byte / sizeof(std::uint64_t)] &= read_word_prefix(validity_.subspan(byte));
++            }
++            return *selected;

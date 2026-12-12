@@ -1,0 +1,1615 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 69e3a8e..b0a305c 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -128,7 +128,7 @@ set(engine_catalog_sources src/core/database.cpp src/core/memory_primary_key.cpp
+     src/catalog/paged_catalog_reader.cpp src/catalog/paged_catalog_identity.cpp
+     src/catalog/offline_catalog_import.cpp src/execution/executor.cpp src/execution/json_predicate.cpp src/platform/named_zone.cpp
+     src/platform/ordered_sort_work.cpp src/platform/fulltext_word.cpp src/platform/packed_bigint_match.cpp
+-    src/platform/native_bigint_block.cpp)
++    src/platform/native_bigint_block.cpp src/platform/packed_bigint_storage.cpp)
+ add_library(glifistore_engine ${engine_catalog_sources})
+ add_library(GlifiStore::Engine ALIAS glifistore_engine)
+ target_link_libraries(glifistore_engine PUBLIC glifistore_storage glifistore_grammar
+diff --git a/docs/adr/0046-borrowed-wal-write-vectors.md b/docs/adr/0046-borrowed-wal-write-vectors.md
+new file mode 100644
+index 0000000..7f1b503
+--- /dev/null
++++ b/docs/adr/0046-borrowed-wal-write-vectors.md
+@@ -0,0 +1,19 @@
++# ADR 0046 — Borrow the images in large WAL transfers
++
++Accepted on 2026-12-06 for GFS-STORAGE-001 and GFS-PAGE-WAL-001.
++
++The large WAL write route already groups at most eight frames per
++request. Encode only their headers in private scratch. Borrow each
++logical image and the immutable zero padding through one bounded
++positional write vector on Darwin. The small route retains its original
++single-frame transfer. The ordinary main-file, root and sync sequence
++also retains its existing transfer contract.
++
++The borrowed slices are immutable until the synchronous transfer
++ends. A native short write advances to the exact remaining suffix,
++including a cut inside a header, image or padding. Fault observation
++keeps one event with the same offset and extent for each logical
++request. The older availability path issues the same ordered slices
++through positional writes. Both implementations preserve the byte
++prefix and recovery contract of an interrupted request. See the
++[operational model](../spec/models/incremental-page-wal.md#borrowed-wal-write-vectors).
+diff --git a/docs/spec/models/borrowed-select-input.md b/docs/spec/models/borrowed-select-input.md
+index cd1e186..640b278 100644
+--- a/docs/spec/models/borrowed-select-input.md
++++ b/docs/spec/models/borrowed-select-input.md
+@@ -76,7 +76,7 @@ aggregate leaving its outer SELECT ungrouped.
+ | `ChooseInput`, eligible opt-in batch can start | Reuse the existing parallel materializer and wait for all callbacks. On success view the joined row vector. Propagate the documented non-admission errors. |
+ | `ChooseInput`, startup returns `busy` or `limit`, or batch admission returns `busy` before callbacks | Use the direct view. Busy batch admission may transiently allocate private row descriptors before the attempt. No cell copies are required for fallback. |
+ | `Scan`, ordinary SELECT | Visit logical ordinals in order, evaluate WHERE, advance OFFSET only for selected rows, then emit or stop after the last unordered FETCH row. |
+-| `Scan → Group` | Evaluate WHERE in ordinal order. Grouped queries charge then compare borrowed key cells in GROUP BY column order and store member ordinals. An admitted single native BIGINT key may be read once per matching input ordinal and used as a signed map key. Preserve the first selected ordinal as the representative of equivalent keys. |
++| `Scan → Group` | Evaluate WHERE in ordinal order. Grouped queries charge then compare borrowed key cells in GROUP BY column order. Store member ordinals or an admitted cardinality. An admitted single native BIGINT key may be read once per matching input ordinal and used as a signed map key. Preserve the first selected ordinal as the representative of equivalent keys. |
+ | `Scan → Group`, aggregate without GROUP BY | Keep the single aggregate bucket, including for empty input. Key comparison has zero columns and never accesses a representative cell. |
+ | `Group → Emit` | Iterate groups in the same lexicographic Value order as owned vector keys. Evaluate aggregate members in input order. An empty aggregate bucket has no current row. |
+ | `Emit → Sort → Done` | Retain existing owning projection, result bounds, ORDER BY comparison/work accounting and slice behavior. Return no borrowed cells. |
+@@ -281,7 +281,7 @@ FETCH after binding.
+ 
+ The path uses the reviewed Apple arm64 machine, compiler, SDK and libc++
+ configuration from the [ordering work witness](ordered-bigint-range-select.md#exact-sort-work-on-the-qualified-native-library).
+-Both maps call `operator[](const key_type&)` with a nontransparent charged
++Both key routes call `operator[](const key_type&)` with a nontransparent charged
+ comparator. In the reviewed libc++ implementation this inserts through the
+ same `__tree` search and rebalancing. These depend on comparator results and
+ prior insertions. Signed key order and equality match the ordinary BIGINT
+@@ -295,14 +295,34 @@ For `M` matching rows, `G` groups and `H` gap intervals, a packed input
+ resolves `M` keys in `O(M (1 + log(1 + H)))` worst-case work. A dense input
+ reads keys in `O(M)` work. The native map carries out `O(M log(1 + G))`
+ constant-size signed comparisons. The ordinary map may resolve both row
+-locations at each comparison. Both maps retain `O(G)` keys and `O(M)` member
+-ordinals with amortized geometric member storage. There is no extra input
++locations at each comparison. Both maps retain `O(G)` keys. Ordinary membership
++retains `O(M)` ordinals with amortized geometric storage. There is no extra input
+ traversal, I/O or participant. Declined admission costs a fixed number of
+ layout checks. Check fully signed extremes, skew, visible gaps and a pinned
+ snapshot, mixed storage, and equality against the ordinary boxed path.
+ The foundation test compares every ordered operand pair between the two map
+ instantiations at several key cardinalities, including signed extremes.
+ 
++### Group cardinality and representative
++
++| From and guard | Action and successor |
++| --- | --- |
++| `Bound → Scan`, explicit grouping, qualified comparison library, no HAVING or active ranking, every bound projection is a direct grouping column or `COUNT(*)` | Store the first surviving ordinal and the member count in each private group node. Use the same key route as the ordinary membership map. |
++| `Scan → Group`, WHERE selects a row | Perform the existing map lookup in input order. Initialize the first representative once and add one to the cardinality. The checked input extent bounds every cardinality. |
++| `Group → Emit`, grouping completed | Iterate the same sorted keys and evaluate using the existing representative and a count-only `GroupRows`. Direct columns read the representative. Each star count charges and returns the cardinality. No bound expression can request a member ordinal. |
++| Active state → `Error` | Discard private grouping and result state on rejection. WHERE evaluation, comparison operands and work, output evaluation, and pagination retain their existing sequence. |
++
++The qualified `__tree` lookup and rebalance depend only on key and comparator,
++so changing the mapped value within either key route preserves each charged
++comparison. Other library configurations, expressions that can visit group
++members, and HAVING or active ranking use the existing membership path. The
++shape check costs at most one pass over the already bound projections. For `M`
++selected rows and `G` groups, the admitted path keeps `O(G)` retained grouping
++storage and adds `O(1)` work per successful lookup. Key comparison costs and
++the `O(M log(1 + G))` comparison bound are unchanged. Output storage, I/O and
++participant counts are unchanged. Verify skew, nullable and signed keys,
++mixed input owners, offset and fetch, and work rejection against ordinary grouping.
++
+ ### A single global group after a filter
+ 
+ An aggregate without grouping columns has exactly one group, including an
+diff --git a/docs/spec/models/catalog-codec-bounds.md b/docs/spec/models/catalog-codec-bounds.md
+index 3823ca7..3a77467 100644
+--- a/docs/spec/models/catalog-codec-bounds.md
++++ b/docs/spec/models/catalog-codec-bounds.md
+@@ -204,6 +204,27 @@ malformed cell after a valid prefix crossing a block boundary, with a
+ later invalid cell present. Resource and storage recovery contracts
+ remain in FE-CODEC.
+ 
++## Native tagged BIGINT emission
++
++When a fixed-width BIGINT run fits the existing writer bounds, the writer
++admits the same keys in encounter order and obtains one private output span.
++A run of at least 32 cells can use the native emitter. Each complete
++four-cell tile reads four live signed words. In little-endian ARM64 mode,
++two byte permutations and a final four-byte write place the tag and exact
++payload of each word in the admitted 36-byte extent. The tail and fallback
++use the explicit little-endian codec. No byte outside the admitted span
++can be read or written by the emitter. If the run's extent is insufficient,
++the existing per-cell checks and first applicable diagnostic still govern.
++
++A tile cannot allocate, reject or publish independently. It fills the
++private writer with exactly the bytes from the ordinary path. The current
++direct writer, stale-extent retry and growing writer retain their bounds
++and ownership. For `C` emitted cells, work and output are `O(C)`, with
++constant additional scratch and unchanged persistence and I/O. Verify
++empty, short, unaligned and partial tile spans, arbitrary signed bits,
++byte sentinels, stale-extent retry and the first diagnostic at the output
++cap. Compare matched native full encoding and a small scalar control.
++
+ ## Value delta block reopen
+ 
+ An admitted Value delta with at least 64 rows can fill the occupied tail
+@@ -262,19 +283,28 @@ general delta append retain their existing editable and shared modes.
+ | State and event | Guard, transition and outcome |
+ | --- | --- |
+ | Reserved, prepare next block | The private decoder is at a block boundary with a positive remaining row count. The reserved directory can accommodate any new section reference. Prepare one block owner and, only at their boundaries, one group and one section owner. |
+-| Prepared, attach | Attach all prepared owners along the private editable path, then admit exactly the lesser of the remaining rows and block capacity. The returned initialized span contains only the admitted rows. |
++| Prepared, attach | Attach all prepared owners along the private editable path, then admit exactly the lesser of the remaining rows and block capacity. The returned span contains only the admitted live objects. A complete native block starts without default values. Partial native blocks and boxed blocks retain initialized storage. |
+ | Attached, decode cells | Use the current block decoder, including any ordinary cell fallback. Every earlier cell address remains stable. |
+ | Any active state, reject | Discard the private table. Preserve the current checked byte, schema and key diagnostics and the enclosing allocation failure contract. |
+ 
+ Section capacity and ownership are established by the private decoder before
+-block preparation. No allocation can occur during attachment. The logical block
+-boundaries, short last block, buffer initialization, row addresses and post-open
+-copy-on-write path are unchanged. The prepared owners are held in a fixed number
+-of local slots, eliminating the temporary vector allocation for each one-block
+-append. For admitted row count `N`, width `W` and block capacity `R`, allocation
+-and attachment cost is `O(ceil(N/R))` excluding cell initialization. Cell
+-initialization, decode and retained storage remain `O(N*W)` on fixed-width
+-inputs. Text transfers and disordered-key fallback retain their existing bounds.
++block preparation. No allocation can occur during attachment. In the complete
++native mode, every word is assigned either by the admitted prefix or by the
++ordinary reader before a final success. The key check borrows only previously
++decoded words and the current word. A rejected private block can be destroyed
++without reading any untouched words. A complete block enters the ordinary
++published copy-on-write path only after all cells are assigned. A partial block,
++short append and ordinary mutation use the initialized mode. Both native modes
++use the same owner and spans. Cloning a published block copies already assigned
++words directly into a new native owner.
++
++The prepared owners use a fixed number of local slots. For admitted row count
++`N`, width `W` and block capacity `R`, owner allocation and attachment require
++`O(ceil(N/R))` operations excluding cell writes. Decode still uses `O(N*W)`
++time and retained native words, with no preceding zero pass over complete
++native blocks. A clone copies one block in `O(R*W)` time and space. Format,
++row layout, key order, auxiliary storage and I/O are unchanged. Text transfers
++and disordered-key fallback retain their established bounds.
+ 
+ Verify a partial tail across a directory section boundary, checked failures at
+ that boundary, re-encoded bytes, and later appends to both private and shared
+diff --git a/docs/spec/models/delta-row-directory.md b/docs/spec/models/delta-row-directory.md
+index 59d5127..9b74569 100644
+--- a/docs/spec/models/delta-row-directory.md
++++ b/docs/spec/models/delta-row-directory.md
+@@ -47,6 +47,48 @@ The section and group bitmaps have no persisted fields. Catalog validation,
+ visible row order, SQL outcomes and encoded bytes refine the original dense
+ sequence. Generic DELETE and consolidation use the existing row replacement paths.
+ 
++## Page-backed packed append groups
++
++An editable packed directory has a private, monotone block slot cursor.
++Past the first 32 block ordinals, when 16 blocks of the directory's
++fixed geometry require at least 32 KiB, try one native anonymous mapping for
++the next 16 blocks. A failed mapping uses the ordinary allocator. Mixed
++layouts, narrow packed blocks, the initial prefix, and ordinary point
++detaches retain ordinary storage. Native block append and private catalog
++decode use the same guarded slot preparation.
++
++| State and guard | Transition and outcome |
++| --- | --- |
++| `Preparing`, mapped slot is available | Borrow the next unassigned extent and give the prepared block a shared owner. Write only that slot, either initializing it or using the existing full-overwrite contract. |
++| `Preparing`, slot cursor is exhausted | Try the bounded mapping. A refused map selects the ordinary allocator for the next 16 blocks in this cursor. |
++| `Preparing`, append attaches successfully | Advance the real cursor only after every allocation and child attachment succeeds. Existing cells retain their addresses and ownership bits. |
++| `Preparing`, allocation fails | Discard the private cursor copy and staged block owners. Existing slots are unchanged. Any abandoned unassigned slots will be initialized or fully overwritten before reuse. |
++| `Frozen`, detach | Start a new empty cursor in the private directory. Inherit block owners and editable bits according to the existing COW model. Point detachment copies the checked block into independent ordinary storage. |
++| Last owner releases a mapping | Release the anonymous extent through the platform owner. A pinned directory, copied child owner or live borrow keeps the mapping alive. |
++
++Mapping ownership does not confer write permission. The directory's private
++cursor can grant only unassigned slots. Every accessible block retains its
++mapping independently. No mapped byte supplies a persisted object or changes
++the tagged encoding, logical row count, or validated key witnesses. The
++cursor's only persistent effect is private memory ownership, and its update
++does not allocate. The allocator failure boundary and reference validity are
++the same as for an ordinary block.
++
++For `D` appended blocks with fixed cell capacity `C`, preparation continues
++to take `O(D C)` time with `O(D)` staged block owners. After the ordinary
++prefix, every complete mapping serves 16 blocks. A mapping reserves a 64 KiB
++typed extent and assigns at most `16 C * sizeof(BIGINT)` bytes of it. It does
++not initialize unused slots. One pinned block can retain the entire extent.
++The active cursor keeps at most one partially assigned extent. Detachment
++copies at most one block for a point edit. Mixed and small operations retain
++the original word allocation geometry. Verify shape boundaries, a failure
++near a newly mapped group, a pinned older owner across mutation and
++consolidation, exact reopen bytes and reclaiming large arrays after live
++references end. Compare fresh-process RSS for packed durable loads,
++consolidation and same-process reopen, with narrow and small controls.
++Allocator-zone counters exclude mapped bytes and cannot estimate the
++complete owned cell payload.
++
+ Verification covers edits on either side of a section boundary, a frozen
+ partial tail append across a new section, varied historical visible counts,
+ untouched cell identity and ordered serialization. Compare exact native
+diff --git a/docs/spec/models/incremental-page-wal.md b/docs/spec/models/incremental-page-wal.md
+index dd53207..9a97706 100644
+--- a/docs/spec/models/incremental-page-wal.md
++++ b/docs/spec/models/incremental-page-wal.md
+@@ -87,11 +87,11 @@ native call sequence for equal inputs and transfer admission.
+ #### Batched native transfers
+ 
+ For at least 32 changed pages, the WAL writer groups at most eight complete
+-frames per exact positional request. The header and footer keep separate
+-requests. All slots used by a batch contain the canonical frame image before
+-the write begins. Unused slots are neither read nor transferred. With fewer
+-changed pages, each frame retains its individual request. The batch partition
+-depends only on the checked page list, including when a worker batch falls back.
++frames per exact positional request. The WAL header and footer keep separate
++requests. Prepare every emitted frame header before transferring the request.
++With fewer changed pages, each frame retains its individual request. The batch
++partition depends only on the checked page list, including when a worker batch
++falls back.
+ 
+ Main application using a complete payload and at least 32 changed pages may
+ combine runs of at most sixteen adjacent full pages into one exact positional
+@@ -107,9 +107,9 @@ from it. Keep the poison and first checked native error. Each hardware sync
+ and the first matching root remain in their previous order.
+ 
+ For `D` ordered changed pages, run discovery and grouping take `O(D)` time
+-and constant metadata. Frame encoding takes `O(D * B)` time in page bytes `B`.
+-The large WAL route needs at most eight frame images, with no additional
+-heap allocation. A main run requires constant auxiliary space. I/O bytes and
++and constant metadata. Frame validation and checksumming take `O(D * B)` time
++in page bytes `B`. The large WAL route borrows at most eight frame images with
++no additional heap allocation. A main run requires constant auxiliary space. I/O bytes and
+ sync count retain their original bounds. WAL requests fall to at most one per
+ eight frames within a checksum window, plus its tail. Worst-case fragmented
+ main changes still issue one request per page. Verify exact request extents,
+@@ -117,6 +117,34 @@ portable frame checksums and byte-exact reopen, including interruption inside
+ a frame, inside a post-sync main run, a gap, and a final partial image.
+ See [ADR 0045](../../adr/0045-bounded-checkpoint-write-batches.md).
+ 
++#### Borrowed WAL write vectors
++
++| State and guard | Transition and outcome |
++| --- | --- |
++| Armed and the large write batch is next | Borrow live immutable images from the checked payload or staged owners. Encode each 16-byte header with the exact canonical CRC, using a completed worker result when present. Append each header, its image and any canonical zero padding in wire order. |
++| Ready to execute the positional request | Admit at most 17 nonempty buffers. Check the total fits the native result count and the file endpoint fits the descriptor's offset domain. The payload can have at most one final partial image. |
++| Native write completes a positive prefix | Advance the descriptor offset and the vector cursor by that exact count. Discard completely used segments and advance within a partial segment. The next attempt receives precisely the uncopied suffix. An interruption retries from the same cursor. |
++| Native request returns a checked error | Stop the logical transfer at its current prefix. The source bytes and outstanding WAL recovery obligations retain their owners. No later frame or footer is attempted. |
++| Request completes | Release the borrows. Reuse header and vector slots for the next request or write the footer if all frames completed. |
++
++One logical observation describes the same file offset and total wire bytes
++as the previous contiguous batch. An injected prefix narrows only the transfer
++extent and may end inside any segment. Kernels with the native vector call
++perform one synchronous request in the normal case. Older native deployment
++versions issue the same suffix through checked positional writes. Bounds and ordering
++are checked before the observer and no borrowed address is retained afterwards.
++
++For `F` admitted frames and `S` nonempty slices, `F <= 8` and `S <= 17`.
++Header and descriptor construction take `O(F + S)` time and space. Native
++transfer progress performs at most one iteration per positively written byte,
++excluding the existing interruption retry contract. Segment advancement takes
++`O(S)` in total in addition to that progress. Canonical padding uses one
++immutable page. Standalone small frame encoding retains one frame of scratch.
++Verify exact bytes, file-offset guards, torn headers, torn images, final zero
++padding and the same ordered WAL and main effects. Compare large and small
++end-to-end native writes and fresh-process peak RSS. See
++[ADR 0046](../../adr/0046-borrowed-wal-write-vectors.md).
++
+ For a complete same-extent borrowed commit, the verified cache stays live
+ and unchanged throughout comparison, CRC preparation, WAL and main writes.
+ Public reads only return owning copies or copy to caller-supplied pages.
+diff --git a/docs/spec/models/native-io-admission.md b/docs/spec/models/native-io-admission.md
+index 26cd0fe..f0fd5e2 100644
+--- a/docs/spec/models/native-io-admission.md
++++ b/docs/spec/models/native-io-admission.md
+@@ -29,6 +29,7 @@ this guard is not validation of arbitrary native addresses.
+ | existing acquisition | Request nonblocking acquisition and decline terminal attachment. Check the actual candidate descriptor with `fstat`. If it names a regular file, clear the acquisition-only nonblocking status before adoption. An unsupported descriptor kind gives `invalid_argument`. A native open, inspection or flag error gives `io` with its captured operation and errno. Close a rejected descriptor before constructing the diagnostic and retain `unopened`. |
+ | lock/size/read/write/resize/sync, unopened | Return `closed` before any native operation. This state check precedes range admission. |
+ | read/write, owned | Check the complete representable range before buffer access or OS calls. Failure gives `limit` with unchanged bytes/extent. Empty admitted spans return success without native transfer. |
++| positional write vector, owned | Admit one through 17 nonempty borrowed slices. Sum within the positive native transfer count and admit the complete range before observation. The transfer borrows only the selected logical prefix, preserves strictly positive progress and retains no addresses on return. |
+ | resize, owned | Check length <= `M` before native truncation. Failure gives `limit` with unchanged extent. |
+ | admitted transfer | Darwin requests at most `SSIZE_MAX`. Retry admitted EINTR as before. Advance completed only by a positive count at most the request. EOF gives `corruption`; zero write or an impossible transferred count gives `io`. A failure may expose or persist a transferred prefix. |
+ | native failure | Capture the native error before formatting or another native operation. Return its existing checked error class plus operation/numeric code. Do not infer rollback from the error. |
+@@ -45,6 +46,12 @@ lock. Destruction releases that original resource exactly once.
+ formatting. The existing owning `std::string` diagnostic can still allocate and
+ raise an uncovered resource exception; this is separate from the checked normal
+ return outcomes. A stale success errno is never interpreted as failure.
++The vector adapter uses a bounded array of native descriptors. A positive
++short result advances the first descriptor and its partial base pointer
++without re-listing the earlier slices. The availability fallback keeps the
++same byte stream and error mapping using ordinary positional slices. The
++fault observer sees the admitted logical vector as one write and can shorten
++its prefix through any descriptor.
+ **NIO-4:** existing admitted transfer and file-sync requests keep their order,
+ including macOS full sync without a weaker fallback. No persistence bytes change.
+ **NIO-5:** no existing descriptor becomes an owner until its type has been
+diff --git a/docs/spec/models/parallel-wal-frame-preparation.md b/docs/spec/models/parallel-wal-frame-preparation.md
+index 61ceac7..6d917ac 100644
+--- a/docs/spec/models/parallel-wal-frame-preparation.md
++++ b/docs/spec/models/parallel-wal-frame-preparation.md
+@@ -12,7 +12,7 @@ describes the full v2 commit's frame stage. The database caller retains the
+ file owner under the commit mutex. Page discovery and payload CRC have
+ completed. The ordered page list, logical page images, target descriptor,
+ and the original WAL header and footer are fixed. The caller owns the
+-checksum slots and a bounded encoded-frame window. All borrowed buffers live
++checksum slots and bounded transfer descriptors. All borrowed buffers live
+ through completion.
+ 
+ The engine can supply its existing executor for qualified work. Storage
+@@ -32,7 +32,7 @@ frame preparation.
+ | `PreparingWindow` | Compute each assigned CRC32C over the little-endian page number, zeroed checksum and reserved bytes, logical image and canonical zero padding. Tasks write disjoint checksum slots. They acquire no locks and perform no native I/O. |
+ | `Joining`, batch succeeds | Use the checksums only after every started task acknowledges completion. Transition to `WritingWindow`. |
+ | `Joining`, batch fails, including error reporting allocation failure | Discard the private results after quiescence. Encode and checksum the remaining frames on the caller in the original sequence. |
+-| `WritingWindow` | Encode frames and write them at their established offsets in order, batching up to eight frames per request for at least 32 changed pages. A failure stops subsequent attempts. Reuse checksum slots only after the caller consumes their window. |
++| `WritingWindow` | Encode headers and borrow image slices in order, batching up to eight frames per request for at least 32 changed pages. Small transfers encode one complete frame. A failure stops subsequent attempts. Reuse checksum slots only after the caller consumes their window. |
+ | `Footer`, every frame was written | Write the same footer and continue with the original WAL synchronization, main-file publication and retirement sequence. |
+ 
+ ## Invariants and refinement
+@@ -43,8 +43,9 @@ frame preparation.
+   streams the same input into the storage CRC32C and advances its raw
+   remainder through any zero padding. Its checksum slot names exactly one
+   immutable image and ordinal.
+-- At most eight 16,400-byte frames and 64 32-bit checksums bound the caller's
+-  staging buffers. Each checksum belongs to one task range.
++- At most eight 16-byte headers, 17 slice descriptors and 64 32-bit checksums
++  bound the large route's staging buffers. A small route owns one encoded
++  frame. Each checksum belongs to one task range.
+   The extent cap bounds frame counts, index arithmetic and write offsets.
+ - The first persistent effect, poison boundary, ordered wire offsets,
+   thread-confined fault observer and retirement sequence retain the v2
+diff --git a/src/catalog/catalog_codec.cpp b/src/catalog/catalog_codec.cpp
+index 1a675ca..55adcb0 100644
+--- a/src/catalog/catalog_codec.cpp
++++ b/src/catalog/catalog_codec.cpp
+@@ -188,10 +188,7 @@ template <bool Emit, bool Direct = false> class Writer {
+                 return std::span{output_}.subspan(previous, bytes);
+             }
+         }();
+-        for (const auto cell : cells) {
+-            write_bigint(output.first<kCatalogBigintCellBytes>(), cell);
+-            output = output.subspan(kCatalogBigintCellBytes);
+-        }
++        platform::encode_tagged_bigints(cells, output, static_cast<std::byte>(CellTag::bigint));
+     }
+ 
+     /// Dispatches a scalar to its tagged catalog encoding.
+diff --git a/src/catalog/native_bigint_block.hpp b/src/catalog/native_bigint_block.hpp
+index 14fc63d..4e1664d 100644
+--- a/src/catalog/native_bigint_block.hpp
++++ b/src/catalog/native_bigint_block.hpp
+@@ -13,4 +13,8 @@ namespace glifistore::platform {
+ [[nodiscard]] std::size_t decode_tagged_bigint_prefix(std::span<const std::byte> bytes,
+                                                       std::span<std::int64_t> cells, std::byte tag) noexcept;
+ 
++/// Encode admitted native cells into exactly nine output bytes per cell.
++void encode_tagged_bigints(std::span<const std::int64_t> cells, std::span<std::byte> bytes,
++                           std::byte tag) noexcept;
++
+ } // namespace glifistore::platform
+diff --git a/src/core/delta_rows.hpp b/src/core/delta_rows.hpp
+index 303baa0..532edc1 100644
+--- a/src/core/delta_rows.hpp
++++ b/src/core/delta_rows.hpp
+@@ -3,6 +3,7 @@
+ 
+ #pragma once
+ 
++#include "core/packed_bigint_storage.hpp"
+ #include "core/table_columns.hpp"
+ #include "glifistore/types.hpp"
+ 
+@@ -140,9 +141,8 @@ class DeltaRows {
+         assert(stores_bigints() && index < size());
+         const auto [physical, available] = directory_->block_run(index);
+         const auto& layout = directory_->layout;
+-        const auto& cells =
+-            std::get<std::vector<std::int64_t>>(directory_->block_at(layout.block(physical)).cells);
+-        return std::span{cells}.subspan(layout.offset(physical), available * layout.width);
++        const auto cells = directory_->block_at(layout.block(physical)).view<std::int64_t>();
++        return cells.subspan(layout.offset(physical), available * layout.width);
+     }
+ 
+     /// In integer mode, the returned reference is valid until the caller reuses scratch.
+@@ -396,9 +396,13 @@ class DeltaRows {
+         assert(layout.width == width && layout.slot(target.size) == 0);
+         const auto rows = std::min(remaining_rows, layout.rows());
+         assert(rows <= std::numeric_limits<std::size_t>::max() - target.size);
+-        auto block_owner = std::make_shared<Block>(layout, format_);
+-        const auto cells = std::span{std::get<std::vector<Cell>>(block_owner->cells)}.first(rows * width);
++        // A complete native block will be consumed entirely by the private decoder or discarded.
++        const bool overwrite = std::same_as<Cell, std::int64_t> && rows == layout.rows();
++        auto slab = target.slab;
++        auto block_owner = prepare_block(layout, format_, layout.block(target.size), slab, overwrite);
++        const auto cells = block_owner->view<Cell>().first(rows * width);
+         attach_decode_block(target, std::move(block_owner), rows);
++        target.slab = std::move(slab);
+         return cells;
+     }
+ 
+@@ -423,6 +427,10 @@ class DeltaRows {
+ 
+     static constexpr std::size_t kBlocksPerGroup = 32;
+     static constexpr std::size_t kGroupsPerSection = 8;
++    static constexpr std::size_t kMaxCellsPerBlock = 512;
++    static constexpr std::size_t kBlocksPerSlab = 16;
++    static constexpr std::size_t kMinimumSlabBytes = 32 * 1024;
++    static_assert(kBlocksPerSlab * kMaxCellsPerBlock <= platform::kPackedBigintSlabCells);
+     static constexpr std::size_t kNoDeletionGap = std::numeric_limits<std::size_t>::max();
+     using DeletionGaps = std::vector<std::uint32_t>;
+ 
+@@ -456,18 +464,118 @@ class DeltaRows {
+         }
+     };
+ 
++    class NativeCells {
++        struct Release {
++            std::shared_ptr<std::int64_t[]> slab;
++
++            /// An ordinary array owns its words directly. A mapped slot releases its slab owner.
++            void operator()(std::int64_t* words) const noexcept {
++                if (!slab) {
++                    std::default_delete<std::int64_t[]>{}(words);
++                }
++            }
++        };
++
++        using Words = std::unique_ptr<std::int64_t[], Release>;
++
++        /// Preserve the slot address when moving its slab owner into the deleter.
++        [[nodiscard]] static Words claim(std::shared_ptr<std::int64_t[]>& words) noexcept {
++            auto* const start = words.get();
++            return Words{start, Release{std::move(words)}};
++        }
++
++      public:
++        /// Allocate live signed objects, initializing spare slots in the ordinary mode.
++        NativeCells(std::size_t count, bool overwrite)
++            : words_((overwrite ? std::make_unique_for_overwrite<std::int64_t[]>(count)
++                                : std::make_unique<std::int64_t[]>(count))
++                         .release()),
++              count_(count) {}
++
++        /// Own this mapping slot and initialize it before any partial block use.
++        NativeCells(std::shared_ptr<std::int64_t[]> words, std::size_t count, bool overwrite) noexcept
++            : words_(claim(words)), count_(count) {
++            if (!overwrite) {
++                std::ranges::fill(view(), std::int64_t{0});
++            }
++        }
++
++        /// Copy an admitted native block directly into its detached owner.
++        NativeCells(const NativeCells& source) : NativeCells(source.count_, true) {
++            std::ranges::copy(source.view(), words_.get());
++        }
++
++        NativeCells(NativeCells&&) noexcept = default;
++
++        /// Borrow the allocated cells while this exclusive owner stays in place.
++        [[nodiscard]] std::span<std::int64_t> view() noexcept {
++            return {words_.get(), count_};
++        }
++
++        /// Borrow the allocated cells through a read-only owner.
++        [[nodiscard]] std::span<const std::int64_t> view() const noexcept {
++            return {words_.get(), count_};
++        }
++
++      private:
++        Words words_;
++        std::size_t count_;
++    };
++
+     struct Block {
+-        using Cells = std::variant<std::vector<Value>, std::vector<std::int64_t>>;
++        using Cells = std::variant<std::vector<Value>, NativeCells>;
+ 
+         /// Allocates a full block using the selected cell representation.
+-        Block(Layout layout, Format format)
++        Block(Layout layout, Format format, bool overwrite = false)
+             : cells(format == Format::bigints
+-                        ? Cells(std::in_place_type<std::vector<std::int64_t>>, layout.rows() * layout.width)
++                        ? Cells(std::in_place_type<NativeCells>, layout.rows() * layout.width, overwrite)
+                         : Cells(std::in_place_type<std::vector<Value>>, layout.rows() * layout.width)) {}
+ 
++        /// Attach a checked slot to a native block while keeping its backing alive.
++        Block(std::shared_ptr<std::int64_t[]> words, std::size_t count, bool overwrite) noexcept
++            : cells(std::in_place_type<NativeCells>, std::move(words), count, overwrite) {}
++
++        /// Borrow one typed block without converting or copying any cells.
++        template <typename Cell, typename Self>
++        [[nodiscard]] std::span<std::conditional_t<std::is_const_v<Self>, const Cell, Cell>>
++        view(this Self& block) noexcept {
++            if constexpr (std::same_as<Cell, std::int64_t>) {
++                return std::get<NativeCells>(block.cells).view();
++            } else {
++                return std::span{std::get<std::vector<Value>>(block.cells)};
++            }
++        }
++
+         Cells cells;
+     };
+ 
++    struct PackedSlab {
++        std::shared_ptr<std::int64_t[]> words;
++        std::size_t used = kBlocksPerSlab;
++    };
++
++    /// Stage a fresh block, assigning a bounded native slot only for substantial packed extents.
++    [[nodiscard]] static std::shared_ptr<Block> prepare_block(Layout layout, Format format, std::size_t index,
++                                                              PackedSlab& slab, bool overwrite = false) {
++        constexpr auto kMinimumCells = kMinimumSlabBytes / (kBlocksPerSlab * sizeof(std::int64_t));
++        const auto cells = layout.rows() * layout.width;
++        if (format != Format::bigints || index < kBlocksPerGroup || cells < kMinimumCells ||
++            cells > kMaxCellsPerBlock) {
++            return std::make_shared<Block>(layout, format, overwrite);
++        }
++        if (slab.used == kBlocksPerSlab) {
++            slab.words = platform::map_packed_bigint_cells(kBlocksPerSlab * cells);
++            slab.used = 0;
++        }
++        const auto slot = slab.used++;
++        if (!slab.words) {
++            // Amortize a refused native mapping over the same bounded number of blocks.
++            return std::make_shared<Block>(layout, format, overwrite);
++        }
++        auto* const start = slab.words.get() + slot * cells;
++        return std::make_shared<Block>(std::shared_ptr<std::int64_t[]>(slab.words, start), cells, overwrite);
++    }
++
+     template <typename Child, std::size_t Count, std::unsigned_integral Mask>
+         requires(Count > 0 && Count <= std::numeric_limits<Mask>::digits)
+     struct ChildSlots {
+@@ -596,8 +704,7 @@ class DeltaRows {
+         /// Borrows the typed cell span for a logical row.
+         template <typename Cell>
+         [[nodiscard]] std::span<const Cell> row_at(std::size_t ordinal) const noexcept {
+-            const auto& cells = std::get<std::vector<Cell>>(block_at(layout.block(ordinal)).cells);
+-            return std::span{cells}.subspan(layout.offset(ordinal), layout.width);
++            return block_at(layout.block(ordinal)).view<Cell>().subspan(layout.offset(ordinal), layout.width);
+         }
+ 
+         /// Borrows the writable block suffix after checking private ownership.
+@@ -610,8 +717,7 @@ class DeltaRows {
+             auto& owner = *slot.section->children[group % kGroupsPerSection];
+             const auto local_block = block % kBlocksPerGroup;
+             assert(owner.editable(local_block));
+-            auto& cells = std::get<std::vector<Cell>>(owner.children[local_block]->cells);
+-            return std::span{cells}.subspan(layout.offset(ordinal));
++            return owner.children[local_block]->view<Cell>().subspan(layout.offset(ordinal));
+         }
+ 
+         /// Restricts a writable block suffix to one row.
+@@ -621,6 +727,7 @@ class DeltaRows {
+ 
+         const Layout layout;
+         std::vector<SectionSlot> sections;
++        PackedSlab slab;
+         std::size_t size = 0;
+         std::size_t first_gap = kNoDeletionGap;
+         std::shared_ptr<const DeletionGaps> deletions;
+@@ -653,7 +760,6 @@ class DeltaRows {
+         if (directory_) {
+             return directory_->layout;
+         }
+-        constexpr std::size_t kMaxCellsPerBlock = 512;
+         // Either rows * width fits the cell allowance or the block contains one wide row.
+         const auto rows = std::clamp(kMaxCellsPerBlock / width, std::size_t{1}, kRowsPerBlock);
+         return {width, std::countr_zero(std::bit_floor(rows))};
+@@ -846,8 +952,9 @@ class DeltaRows {
+         }
+         std::vector<std::shared_ptr<Block>> pending_blocks;
+         pending_blocks.reserve(required_blocks - old_blocks);
++        auto slab = target.slab;
+         for (auto index = old_blocks; index < required_blocks; ++index) {
+-            pending_blocks.push_back(std::make_shared<Block>(layout, format_));
++            pending_blocks.push_back(prepare_block(layout, format_, index, slab));
+         }
+         const auto capacity = target.sections.capacity();
+         if (required_sections > capacity) {
+@@ -877,6 +984,7 @@ class DeltaRows {
+         for (auto& block : pending_blocks) {
+             target.attach_block(old_blocks++, std::move(block));
+         }
++        target.slab = std::move(slab);
+         if (detached) {
+             directory_ = std::move(detached);
+         }
+diff --git a/src/core/packed_bigint_storage.hpp b/src/core/packed_bigint_storage.hpp
+new file mode 100644
+index 0000000..b27d301
+--- /dev/null
++++ b/src/core/packed_bigint_storage.hpp
+@@ -0,0 +1,17 @@
++// SPDX-FileCopyrightText: 2026 GlifiStore contributors
++// SPDX-License-Identifier: BSD-3-Clause
++
++#pragma once
++
++#include <cstddef>
++#include <cstdint>
++#include <memory>
++
++namespace glifistore::platform {
++
++inline constexpr std::size_t kPackedBigintSlabCells = 64 * 1024 / sizeof(std::int64_t);
++
++/// Own one bounded private, writable extent. An unavailable mapping returns an empty owner.
++[[nodiscard]] std::shared_ptr<std::int64_t[]> map_packed_bigint_cells(std::size_t count);
++
++} // namespace glifistore::platform
+diff --git a/src/execution/executor.cpp b/src/execution/executor.cpp
+index 150ea77..f4e2678 100644
+--- a/src/execution/executor.cpp
++++ b/src/execution/executor.cpp
+@@ -5696,28 +5696,64 @@ QueryResult execute_select(const sql::Select& statement, const Table& table,
+         const auto representative = count == 0 ? kNoRow : members.empty() ? std::size_t{0} : members.front();
+         append_group(group, representative, statement.where ? &members : nullptr);
+     } else {
+-        // Keep the map insertion, member ownership and output order shared by both key types.
+-        const auto collect_groups = [&](const auto& group_key, const auto& key_less) {
++        struct GroupCardinality {
++            std::size_t representative = kNoRow;
++            std::size_t count = 0;
++        };
++
++        const bool qualified_comparisons = platform::has_qualified_comparison_work();
++        const bool summarize_groups =
++            qualified_comparisons && !ranked && !statement.having &&
++            std::ranges::all_of(projections, [](const SelectProjection& projection) {
++                if (!projection.expression) {
++                    return true;
++                }
++                const auto* operand = direct_count_operand(*projection.expression);
++                return operand && operand->kind == Kind::star;
++            });
++        // Both membership representations use the same charged key lookup and encounter order.
++        const auto collect = [&]<class Membership>(std::type_identity<Membership>, const auto& group_key,
++                                                   const auto& key_less) {
+             using Key = std::remove_cvref_t<std::invoke_result_t<decltype(group_key), std::size_t>>;
+             using Less = std::remove_cvref_t<decltype(key_less)>;
+-            std::map<Key, std::vector<std::size_t>, Less> groups(key_less);
++            std::map<Key, Membership, Less> groups(key_less);
+             with_residual([&](const auto& matches) {
+                 for (std::size_t row = first_row; row < *row_count; ++row) {
+                     if (matches(
+                             Evaluation{&table, &input, parameters, nullptr, &work_budget, row, bindings})) {
+                         const auto key = group_key(row);
+-                        groups[key].push_back(row);
++                        auto& members = groups[key];
++                        if constexpr (std::same_as<Membership, GroupCardinality>) {
++                            if (members.count++ == 0) {
++                                members.representative = row;
++                            }
++                        } else {
++                            members.push_back(row);
++                        }
+                     }
+                 }
+             });
+             for (auto& [key, members] : groups) {
+-                const GroupRows group{members, members.size(), scan_workers};
+-                append_group(group, members.empty() ? kNoRow : members.front(), &members);
++                if constexpr (std::same_as<Membership, GroupCardinality>) {
++                    // Bound projections read the first row or the count, so no member span is needed.
++                    const GroupRows group{{}, members.count};
++                    append_group(group, members.representative);
++                } else {
++                    const GroupRows group{members, members.size(), scan_workers};
++                    append_group(group, members.front(), &members);
++                }
+                 if (remaining == std::uint64_t{0}) {
+                     break;
+                 }
+             }
+         };
++        const auto collect_groups = [&](const auto& group_key, const auto& key_less) {
++            if (summarize_groups) {
++                collect(std::type_identity<GroupCardinality>{}, group_key, key_less);
++            } else {
++                collect(std::type_identity<std::vector<std::size_t>>{}, group_key, key_less);
++            }
++        };
+         const bool single_group_key = group_indices.size() == 1;
+         const auto dense_group_key = single_group_key && input.base && input.delta_size() == 0
+                                          ? input.base->bigint_cells(group_indices.front())
+@@ -5725,7 +5761,7 @@ QueryResult execute_select(const sql::Select& statement, const Table& table,
+         const auto* packed_groups =
+             single_group_key && !input.base && input.delta && input.delta->stores_bigints() ? input.delta
+                                                                                             : nullptr;
+-        if ((packed_groups || !dense_group_key.empty()) && platform::has_qualified_comparison_work()) {
++        if ((packed_groups || !dense_group_key.empty()) && qualified_comparisons) {
+             // Read each selected key once instead of resolving both row ordinals at every comparison.
+             const auto group_column = group_indices.front();
+             collect_groups(
+diff --git a/src/platform/darwin_file.hpp b/src/platform/darwin_file.hpp
+index 388291a..23bb414 100644
+--- a/src/platform/darwin_file.hpp
++++ b/src/platform/darwin_file.hpp
+@@ -8,6 +8,8 @@
+ #include "platform/target.hpp"
+ 
+ #include <algorithm>
++#include <array>
++#include <cassert>
+ #include <cerrno>
+ #include <cstddef>
+ #include <cstdint>
+@@ -18,6 +20,7 @@
+ #include <string_view>
+ #include <sys/file.h>
+ #include <sys/stat.h>
++#include <sys/uio.h>
+ #include <unistd.h>
+ #include <utility>
+ 
+@@ -30,6 +33,8 @@ inline Error io_error(std::string_view operation, int native_code) {
+ 
+ class DarwinFile {
+   public:
++    static constexpr std::size_t kMaxWriteSlices = 17;
++
+     DarwinFile() = default;
+ 
+     /// Close the descriptor if acquisition completed before destruction.
+@@ -73,6 +78,34 @@ class DarwinFile {
+         return admit_native_range<off_t>(offset, bytes);
+     }
+ 
++    /// Validate every borrowed slice and the aggregate positional transfer.
++    [[nodiscard]] Result<std::size_t>
++    admit_write_slices(std::uint64_t offset, std::span<const std::span<const std::byte>> slices) const {
++        if (auto owned = admit_owned(); !owned) {
++            return std::unexpected(std::move(owned.error()));
++        }
++        if (slices.empty() || slices.size() > kMaxWriteSlices) {
++            return std::unexpected(
++                Error{ErrorCode::invalid_argument, "invalid positional write slice count"});
++        }
++        constexpr auto kMaxTransfer = static_cast<std::size_t>(std::numeric_limits<ssize_t>::max());
++        std::size_t total = 0;
++        for (const auto slice : slices) {
++            if (slice.empty()) {
++                return std::unexpected(Error{ErrorCode::invalid_argument, "empty positional write slice"});
++            }
++            if (slice.size() > kMaxTransfer - total) {
++                return std::unexpected(
++                    Error{ErrorCode::limit, "positional write exceeds native transfer limit"});
++            }
++            total += slice.size();
++        }
++        if (auto range = admit_native_range<off_t>(offset, total); !range) {
++            return std::unexpected(std::move(range.error()));
++        }
++        return total;
++    }
++
+     /// Reject a requested extent that cannot be passed to ftruncate.
+     [[nodiscard]] Result<void> admit_resize(std::uint64_t bytes) const {
+         if (auto admitted = admit_owned(); !admitted) {
+@@ -200,6 +233,70 @@ class DarwinFile {
+         return {};
+     }
+ 
++    /// Write an admitted vector or its shortened fault prefix without copying any data.
++    [[nodiscard]] Result<void> write_admitted_slices(std::uint64_t offset,
++                                                     std::span<const std::span<const std::byte>> slices,
++                                                     std::size_t bytes) {
++        if (bytes == 0) {
++            return {};
++        }
++        if (__builtin_available(macOS 11.0, *)) {
++            std::array<iovec, kMaxWriteSlices> vectors;
++            std::size_t count = 0;
++            auto unlisted = bytes;
++            for (const auto slice : slices) {
++                const auto size = std::min(slice.size(), unlisted);
++                // The native descriptor uses void*, but positional write only borrows its bytes.
++                vectors[count++] = {const_cast<std::byte*>(slice.data()), size};
++                unlisted -= size;
++                if (unlisted == 0) {
++                    break;
++                }
++            }
++            assert(unlisted == 0 && count <= vectors.size());
++            std::size_t first = 0;
++            std::size_t completed = 0;
++            while (completed < bytes) {
++                const auto transferred =
++                    ::pwritev(descriptor_, vectors.data() + first, static_cast<int>(count - first),
++                              static_cast<off_t>(offset + completed));
++                if (transferred < 0) {
++                    const int native_code = errno;
++                    if (native_code == EINTR) {
++                        continue;
++                    }
++                    return std::unexpected(io_error("write database file", native_code));
++                }
++                auto progress = static_cast<std::size_t>(transferred);
++                if (progress == 0 || progress > bytes - completed) {
++                    return std::unexpected(Error{ErrorCode::io, "invalid native vector write count"});
++                }
++                completed += progress;
++                while (first < count && progress >= vectors[first].iov_len) {
++                    progress -= vectors[first++].iov_len;
++                }
++                if (progress != 0) {
++                    auto& current = vectors[first];
++                    current.iov_base = static_cast<std::byte*>(current.iov_base) + progress;
++                    current.iov_len -= progress;
++                }
++            }
++            return {};
++        }
++        for (const auto slice : slices) {
++            const auto part = slice.first(std::min(slice.size(), bytes));
++            if (auto written = write(offset, part); !written) {
++                return written;
++            }
++            bytes -= part.size();
++            if (bytes == 0) {
++                break;
++            }
++            offset += part.size();
++        }
++        return {};
++    }
++
+     /// Validate the target extent before requesting a checked truncate.
+     [[nodiscard]] Result<void> resize(std::uint64_t bytes) {
+         if (auto admitted = admit_resize(bytes); !admitted) {
+diff --git a/src/platform/native_bigint_block.cpp b/src/platform/native_bigint_block.cpp
+index b9eb243..7d4d8e7 100644
+--- a/src/platform/native_bigint_block.cpp
++++ b/src/platform/native_bigint_block.cpp
+@@ -8,6 +8,7 @@
+ 
+ #include <bit>
+ #include <cassert>
++#include <cstring>
+ 
+ #if defined(__APPLE__) && defined(__aarch64__) && defined(__ARM_NEON) && defined(__AARCH64EL__)
+ #include <arm_neon.h>
+@@ -48,4 +49,39 @@ std::size_t decode_tagged_bigint_prefix(std::span<const std::byte> bytes, std::s
+     return valid;
+ }
+ 
++/// Emit each complete native tile and use the explicit byte codec for its tail.
++void encode_tagged_bigints(std::span<const std::int64_t> cells, std::span<std::byte> bytes,
++                           std::byte tag) noexcept {
++    constexpr std::size_t cell_bytes = 1 + sizeof(std::int64_t);
++    assert(bytes.size() / cell_bytes == cells.size() && bytes.size() % cell_bytes == 0);
++    std::size_t written = 0;
++#if defined(__APPLE__) && defined(__aarch64__) && defined(__ARM_NEON) && defined(__AARCH64EL__)
++    constexpr std::size_t tile_cells = 4;
++    // Out-of-range lanes become zero before insertion of the tag lanes.
++    const uint8x16_t map_head{255, 0, 1, 2, 3, 4, 5, 6, 7, 255, 8, 9, 10, 11, 12, 13};
++    const uint8x16_t map_middle{14, 15, 255, 16, 17, 18, 19, 20, 21, 22, 23, 255, 24, 25, 26, 27};
++    const auto tag_byte = std::to_integer<std::uint8_t>(tag);
++    const uint8x16_t tags_head{tag_byte, 0, 0, 0, 0, 0, 0, 0, 0, tag_byte, 0, 0, 0, 0, 0, 0};
++    const uint8x16_t tags_middle{0, 0, tag_byte, 0, 0, 0, 0, 0, 0, 0, 0, tag_byte, 0, 0, 0, 0};
++    for (; cells.size() - written >= tile_cells; written += tile_cells) {
++        auto* const destination = reinterpret_cast<std::uint8_t*>(bytes.data()) + written * cell_bytes;
++        const auto* const source = cells.data() + written;
++        const uint8x16x2_t vectors{
++            {vreinterpretq_u8_s64(vld1q_s64(source)), vreinterpretq_u8_s64(vld1q_s64(source + 2))}};
++        const auto head = vorrq_u8(vqtbl1q_u8(vectors.val[0], map_head), tags_head);
++        const auto middle = vorrq_u8(vqtbl2q_u8(vectors, map_middle), tags_middle);
++        // The last four bytes come directly from the final little-endian word.
++        const auto tail = vgetq_lane_u32(vreinterpretq_u32_u8(vectors.val[1]), 3);
++        vst1q_u8(destination, head);
++        vst1q_u8(destination + 16, middle);
++        std::memcpy(destination + 32, &tail, sizeof(tail));
++    }
++#endif
++    for (; written < cells.size(); ++written) {
++        auto cell = bytes.subspan(written * cell_bytes).first<cell_bytes>();
++        cell.front() = tag;
++        core::write_le<std::uint64_t>(cell.subspan<1>(), std::bit_cast<std::uint64_t>(cells[written]));
++    }
++}
++
+ } // namespace glifistore::platform
+diff --git a/src/platform/packed_bigint_storage.cpp b/src/platform/packed_bigint_storage.cpp
+new file mode 100644
+index 0000000..cde1151
+--- /dev/null
++++ b/src/platform/packed_bigint_storage.cpp
+@@ -0,0 +1,49 @@
++// SPDX-FileCopyrightText: 2026 GlifiStore contributors
++// SPDX-License-Identifier: BSD-3-Clause
++
++#include "core/packed_bigint_storage.hpp"
++
++#include <array>
++#include <cstddef>
++#include <cstdint>
++#include <memory>
++#include <sys/mman.h>
++
++namespace glifistore::platform {
++
++namespace {
++
++struct PackedBigintExtent {
++    std::array<std::int64_t, kPackedBigintSlabCells> cells;
++
++    /// Begin the array lifetime without touching unassigned pages.
++    PackedBigintExtent() noexcept {}
++};
++
++static_assert(sizeof(PackedBigintExtent) == 64 * 1024);
++
++} // namespace
++
++/// Own an independent writable extent, or report native mapping refusal for allocator fallback.
++[[nodiscard]] std::shared_ptr<std::int64_t[]> map_packed_bigint_cells(std::size_t count) {
++    if (count == 0 || count > kPackedBigintSlabCells) {
++        return {};
++    }
++    constexpr auto bytes = sizeof(PackedBigintExtent);
++    void* const backing = ::mmap(nullptr, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
++    if (backing == MAP_FAILED) {
++        return {};
++    }
++    if (backing == nullptr) {
++        static_cast<void>(::munmap(backing, bytes));
++        return {};
++    }
++    auto* const extent = std::construct_at(static_cast<PackedBigintExtent*>(backing));
++    // Each admitted block initializes its live objects before any read.
++    return {extent->cells.data(), [extent](std::int64_t*) noexcept {
++                std::destroy_at(extent);
++                static_cast<void>(::munmap(extent, sizeof(PackedBigintExtent)));
++            }};
++}
++
++} // namespace glifistore::platform
+diff --git a/src/storage/snapshot_file.cpp b/src/storage/snapshot_file.cpp
+index 630815e..73f8227 100644
+--- a/src/storage/snapshot_file.cpp
++++ b/src/storage/snapshot_file.cpp
+@@ -74,6 +74,7 @@ using detail::padding_is_zero;
+ using detail::storage_crc32c;
+ using vfs::detail::NativeFile;
+ using vfs::detail::sync_parent;
++static_assert(2 * kWalFramesPerWrite + 1 <= NativeFile::kMaxWriteSlices);
+ 
+ /// Write a fixed-offset field after proving its extent at compile time.
+ template <core::UnsignedInteger T, std::size_t Offset, std::size_t Size>
+@@ -298,7 +299,6 @@ struct PageImages {
+ };
+ 
+ using WalFrame = std::array<std::byte, kFrameBytes>;
+-static_assert(sizeof(WalFrame) == kFrameBytes);
+ 
+ /// Fill the frame prefix, page bytes and padding before storing its CRC.
+ void encode_frame(WalFrame& bytes, std::uint64_t page, std::span<const std::byte> image,
+@@ -324,6 +324,33 @@ std::uint32_t frame_checksum(std::uint64_t page, std::span<const std::byte> imag
+                         : ~detail::storage_crc32c_advance_zeroes(~checksum.checksum(), padding);
+ }
+ 
++/// Send the canonical frame headers and borrowed images as one ordered positional transfer.
++[[nodiscard]] Result<void> write_borrowed_frames(NativeFile& wal, std::uint64_t offset,
++                                                 std::span<const std::uint64_t> pages, PageImages images,
++                                                 std::size_t first, std::size_t count,
++                                                 std::span<const std::uint32_t> checksums) {
++    static constexpr PageImage kZeroPadding{};
++    std::array<std::array<std::byte, kFrameHeaderBytes>, kWalFramesPerWrite> headers;
++    std::array<std::span<const std::byte>, 2 * kWalFramesPerWrite + 1> slices;
++    std::size_t used = 0;
++    for (std::size_t slot = 0; slot < count; ++slot) {
++        const auto page = pages[first + slot];
++        const auto image = images.get(first + slot, page);
++        auto& header = headers[slot];
++        header.fill(std::byte{});
++        put_le<std::uint64_t, 0>(header, page);
++        put_le<std::uint32_t, 8>(header, checksums.empty() ? frame_checksum(page, image) : checksums[slot]);
++        slices[used++] = header;
++        slices[used++] = image;
++        if (image.size() < kPageBytes) {
++            // Only the final logical page can be partial.
++            assert(slot + 1 == count);
++            slices[used++] = std::span(kZeroPadding).first(kPageBytes - image.size());
++        }
++    }
++    return wal.write_slices(offset, std::span(slices).first(used));
++}
++
+ /// Assign disjoint frame-index ranges to workers and report whether preparation completed.
+ bool prepare_wal_checksums(concurrency::ParallelExecutor& executor, std::span<const std::uint64_t> pages,
+                            PageImages images, std::size_t first, std::span<std::uint32_t> checksums) {
+@@ -909,9 +936,10 @@ void SnapshotFile::enable_deferred_sql_payload() noexcept {
+                 return written;
+             }
+             std::uint64_t offset = kWalHeaderBytes;
+-            std::array<WalFrame, kWalFramesPerWrite> frames;
++            WalFrame frame;
+             std::array<std::uint32_t, kWalFramesPerWindow> checksums;
+-            const auto write_capacity = pages.size() >= kMinimumBatchedPages ? frames.size() : 1;
++            const bool batch = pages.size() >= kMinimumBatchedPages;
++            const auto write_capacity = batch ? kWalFramesPerWrite : 1;
+             for (std::size_t first = 0; first < pages.size();) {
+                 const auto count = std::min(capacity, pages.size() - first);
+                 const bool prepared = frame_executor && count >= kMinimumParallelWalWindow &&
+@@ -922,18 +950,24 @@ void SnapshotFile::enable_deferred_sql_payload() noexcept {
+                 }
+                 for (std::size_t consumed = 0; consumed < count;) {
+                     const auto write_count = std::min(write_capacity, count - consumed);
+-                    for (std::size_t slot = 0; slot < write_count; ++slot) {
+-                        const auto index = consumed + slot;
+-                        const auto page = pages[first + index];
+-                        const auto checksum = prepared ? std::optional{checksums[index]} : std::nullopt;
+-                        encode_frame(frames[slot], page, images.get(first + index, page), checksum);
+-                    }
+-                    // Send the initialized frame slots only, in their original wire order.
+-                    const auto bytes = std::as_bytes(std::span(frames).first(write_count));
+-                    if (auto written = wal.write(offset, bytes); !written) {
++                    const auto ready =
++                        prepared ? std::span<const std::uint32_t>(checksums).subspan(consumed, write_count)
++                                 : std::span<const std::uint32_t>{};
++                    auto written = [&]() -> Result<void> {
++                        if (batch) {
++                            return write_borrowed_frames(wal, offset, pages, images, first + consumed,
++                                                         write_count, ready);
++                        }
++                        const auto index = first + consumed;
++                        const auto page = pages[index];
++                        encode_frame(frame, page, images.get(index, page),
++                                     ready.empty() ? std::nullopt : std::optional{ready.front()});
++                        return wal.write(offset, frame);
++                    }();
++                    if (!written) {
+                         return written;
+                     }
+-                    offset += bytes.size();
++                    offset += write_count * kFrameBytes;
+                     consumed += write_count;
+                 }
+                 first += count;
+diff --git a/src/vfs/native_file.hpp b/src/vfs/native_file.hpp
+index 01f838d..79280e2 100644
+--- a/src/vfs/native_file.hpp
++++ b/src/vfs/native_file.hpp
+@@ -7,6 +7,8 @@
+ #include "platform/native_file.hpp"
+ #ifdef GLIFISTORE_VFS_FAULT_TESTING
+ #include "vfs/fault_hook.hpp"
++
++#include <concepts>
+ #endif
+ 
+ #include <cstddef>
+@@ -20,6 +22,8 @@ namespace glifistore::vfs::detail {
+ 
+ class NativeFile {
+   public:
++    static constexpr auto kMaxWriteSlices = platform::NativeFileBackend::kMaxWriteSlices;
++
+     NativeFile() = default;
+ 
+     ~NativeFile() = default;
+@@ -84,37 +88,64 @@ class NativeFile {
+         if (auto admitted = backend_.admit_transfer(offset, bytes.size()); !admitted) {
+             return admitted;
+         }
+-        const auto requested = bytes.size();
++        return observe_write(offset, bytes.size(),
++                             [&](std::size_t count) { return backend_.write(offset, bytes.first(count)); });
++#else
++        return backend_.write(offset, bytes);
++#endif
++    }
++
++    /// Expose a private scatter input as the same single checked positional write.
++    [[nodiscard]] Result<void> write_slices(std::uint64_t offset,
++                                            std::span<const std::span<const std::byte>> slices) {
++        auto requested = backend_.admit_write_slices(offset, slices);
++        if (!requested) {
++            return std::unexpected(std::move(requested.error()));
++        }
++#ifdef GLIFISTORE_VFS_FAULT_TESTING
++        return observe_write(offset, *requested, [&](std::size_t count) {
++            return backend_.write_admitted_slices(offset, slices, count);
++        });
++#else
++        return backend_.write_admitted_slices(offset, slices, *requested);
++#endif
++    }
++
++#ifdef GLIFISTORE_VFS_FAULT_TESTING
++  private:
++    /// Narrow only the completed extent, leaving the observer's original bytes and offset intact.
++    template <std::invocable<std::size_t> Transfer>
++    [[nodiscard]] Result<void> observe_write(std::uint64_t offset, std::size_t requested, Transfer transfer) {
+         const auto decision = testing::observe(
+             {testing::Operation::write, testing::Boundary::before, observed_path_, offset, requested, 0});
++        auto count = requested;
+         if (decision.effect == testing::Effect::write_prefix) {
+-            assert(decision.prefix_bytes < bytes.size());
+-            bytes = bytes.first(decision.prefix_bytes);
++            assert(decision.prefix_bytes < requested);
++            count = decision.prefix_bytes;
+         } else if (decision.effect != testing::Effect::proceed) {
+             return std::unexpected(testing::injected_error(decision.effect));
+         }
+-#endif
+-        if (auto written = backend_.write(offset, bytes); !written) {
++        if (auto written = transfer(count); !written) {
+             return written;
+         }
+-#ifdef GLIFISTORE_VFS_FAULT_TESTING
+         if (decision.effect == testing::Effect::write_prefix) {
+             // This notification describes the selected fault's completed prefix;
+             // the operation is already committed to returning failure.
+             static_cast<void>(testing::observe({testing::Operation::write, testing::Boundary::partial,
+-                                                observed_path_, offset, requested, bytes.size()}));
++                                                observed_path_, offset, requested, count}));
+             return std::unexpected(testing::injected_error(testing::Effect::fail_io));
+         }
+-        const auto after = testing::observe({testing::Operation::write, testing::Boundary::after,
+-                                             observed_path_, offset, requested, bytes.size()});
++        const auto after = testing::observe(
++            {testing::Operation::write, testing::Boundary::after, observed_path_, offset, requested, count});
+         if (after.effect != testing::Effect::proceed) {
+             assert(after.effect != testing::Effect::write_prefix);
+             return std::unexpected(testing::injected_error(after.effect));
+         }
+-#endif
+         return {};
+     }
++#endif
+ 
++  public:
+     /// Expose hook boundaries around native truncation after checking the target extent.
+     [[nodiscard]] Result<void> resize(std::uint64_t bytes) {
+ #ifdef GLIFISTORE_VFS_FAULT_TESTING
+diff --git a/tests/catalog_tests.cpp b/tests/catalog_tests.cpp
+index 6785eaa..36ffa17 100644
+--- a/tests/catalog_tests.cpp
++++ b/tests/catalog_tests.cpp
+@@ -1976,11 +1976,12 @@ void dense_bigint_catalog_base() {
+             "the exact first incomplete tile cell supplies the scalar diagnostic");
+ }
+ 
+-/// Compares the bulk native reader with the canonical byte codec at every tile boundary.
++/// Compares both native tagged codecs with canonical bytes at every tile boundary.
+ void native_bigint_prefix_tiles() {
+-    constexpr auto tag = std::byte{1};
+     constexpr std::size_t cell_bytes = 9;
+     constexpr std::int64_t untouched = 53;
++    constexpr auto guard = std::byte{0x4c};
++    const auto is_guard = [](std::byte byte) { return byte == guard; };
+     std::array<std::int64_t, 35> expected;
+     for (std::size_t i = 0; i < expected.size(); ++i) {
+         expected[i] = std::bit_cast<std::int64_t>(0x0123456789abcdefULL * i);
+@@ -1988,6 +1989,7 @@ void native_bigint_prefix_tiles() {
+     expected[0] = std::numeric_limits<std::int64_t>::min();
+     expected[1] = std::numeric_limits<std::int64_t>::max();
+     for (std::size_t offset = 0; offset < 16; ++offset) {
++        const auto tag = static_cast<std::byte>(offset == 0 ? 1 : 0x80U + offset);
+         for (std::size_t count = 0; count <= expected.size(); ++count) {
+             std::vector<std::byte> input(offset + count * cell_bytes);
+             const auto payload = std::span(input).subspan(offset);
+@@ -1998,6 +2000,13 @@ void native_bigint_prefix_tiles() {
+                 glifistore::core::write_le<std::uint64_t>(cell.subspan<1>(),
+                                                           std::bit_cast<std::uint64_t>(expected[i]));
+             }
++            std::vector<std::byte> encoded(input.size() + 16, guard);
++            const auto admitted = std::span(encoded).subspan(offset, count * cell_bytes);
++            glifistore::platform::encode_tagged_bigints(std::span(expected).first(count), admitted, tag);
++            require(std::ranges::equal(admitted, payload) &&
++                        std::ranges::all_of(std::span(encoded).first(offset), is_guard) &&
++                        std::ranges::all_of(std::span(encoded).last(16), is_guard),
++                    "native BIGINT emission preserves every canonical byte and surrounding guard");
+             require(glifistore::platform::decode_tagged_bigint_prefix(payload, output, tag) == count &&
+                         std::ranges::equal(output, std::span(expected).first(count)),
+                     "complete native BIGINT tiles preserve the exact portable values");
+@@ -2534,6 +2543,48 @@ void wide_delta_deletion_gap_bound() {
+             "removing the final row can release a directory at its gap cap");
+ }
+ 
++/// Retry every allocation cut at a packed backing boundary without changing pinned input.
++void packed_backing_allocation_cuts() {
++    using glifistore::detail::DeltaRows;
++    constexpr std::size_t kWidth = 30;
++    constexpr std::size_t kPrefix = 512;
++    constexpr std::size_t kAppend = 32;
++    DeltaRows original{DeltaRows::Format::bigints};
++    const std::vector<std::int64_t> prefix(kPrefix * kWidth, -7);
++    const std::vector<std::int64_t> suffix(kAppend * kWidth, 73);
++    original.append_bigints(prefix, kWidth);
++    const auto* const first = original.bigints_at(0).data();
++    const auto* const last = original.bigints_at(kPrefix - 1).data();
++    bool completed = false;
++    for (std::size_t cut = 0; cut != 32; ++cut) {
++        auto candidate = original;
++        bool rejected = false;
++        try {
++            const glifistore::test::AllocationFailure failure(cut);
++            candidate.append_bigints(suffix, kWidth);
++        } catch (const std::bad_alloc&) {
++            rejected = true;
++        }
++        require(original.size() == kPrefix && original.bigints_at(0).data() == first &&
++                    original.bigints_at(kPrefix - 1).data() == last && last[kWidth - 1] == -7,
++                "the admitted predecessor stays immutable at each allocation cut");
++        if (rejected) {
++            require(candidate.size() == kPrefix && candidate.bigints_at(kPrefix - 1).data() == last,
++                    "allocation failure leaves all staged append slots unpublished");
++            candidate.append_bigints(suffix, kWidth);
++        }
++        require(candidate.size() == kPrefix + kAppend && candidate.bigints_at(kPrefix).front() == 73 &&
++                    candidate.bigints_at(kPrefix + kAppend - 1).back() == 73 &&
++                    candidate.bigints_at(kPrefix - 1).data() == last,
++                "a successful or retried append fills only the new checked slots");
++        if (!rejected) {
++            completed = true;
++            break;
++        }
++    }
++    require(completed, "the cut sweep reaches the successful packed append");
++}
++
+ /// Checks a wide-row edit detaches only its two-slot or one-slot block.
+ void wide_delta_row_blocks() {
+     using namespace glifistore;
+@@ -2568,6 +2619,7 @@ int main() {
+         generic_dml_primary_key_validation();
+         round_trip();
+         codec_allocation_failure();
++        packed_backing_allocation_cuts();
+         column_bounds_are_derived();
+         golden_catalog_bytes_and_segment_bounds();
+         golden_native_bigint_delta();
+diff --git a/tests/engine_tests.cpp b/tests/engine_tests.cpp
+index b43d6e2..8091ae0 100644
+--- a/tests/engine_tests.cpp
++++ b/tests/engine_tests.cpp
+@@ -2464,7 +2464,8 @@ void grouping_comparison_budget() {
+     success(database.consolidate());
+     take(database.execute(insert, std::span<const Value>{parameters}));
+ 
+-    std::string projection = "SELECT COUNT(*)";
++    constexpr std::string_view kSelectCount = "SELECT COUNT(*)";
++    std::string projection{kSelectCount};
+     constexpr std::size_t kProjections = 3990;
+     for (std::size_t column = 1; column < kProjections; ++column) {
+         projection += ", COUNT(*)";
+@@ -2477,8 +2478,12 @@ void grouping_comparison_budget() {
+                                     [](const Value& value) { return value == Value{std::int64_t{2500}}; }),
+             "ungrouped aggregate fits the statement work budget");
+     const auto exhausted = database.query(projection + " FROM grouped_work GROUP BY label");
++    const auto reference_exhausted = database.query(
++        "SELECT COUNT(*) + 0" + projection.substr(kSelectCount.size()) + " FROM grouped_work GROUP BY label");
+     require(!exhausted && exhausted.error().code == ErrorCode::limit &&
+-                exhausted.error().message == "statement exceeds 10 million execution steps",
++                exhausted.error().message == "statement exceeds 10 million execution steps" &&
++                !reference_exhausted && reference_exhausted.error().code == exhausted.error().code &&
++                reference_exhausted.error().message == exhausted.error().message,
+             "grouped TEXT key work draws from the aggregate work budget");
+     const auto admitted = take(database.query("SELECT COUNT(*) FROM grouped_work GROUP BY label"));
+     require(admitted.rows.size() == 1 && admitted.rows[0].values == std::vector<Value>{std::int64_t{2500}},
+@@ -3103,6 +3108,47 @@ void native_bigint_group_keys() {
+             "gapped and consolidated grouping remain isolated from the pinned input");
+ }
+ 
++/// Compares count-only grouping with member-based grouping on both key routes.
++void grouped_count_cardinality() {
++    using namespace glifistore;
++    auto db = take(Database::open(":memory:", DatabaseOptions{.max_workers = 1}));
++    take(db.execute(
++        "CREATE TABLE group_counts (id BIGINT PRIMARY KEY, bucket BIGINT NOT NULL) STORAGE HYBRID"));
++    take(db.execute("CREATE TABLE text_counts (id BIGINT PRIMARY KEY, bucket TEXT) STORAGE HYBRID"));
++    take(db.execute("INSERT INTO group_counts VALUES (0, 3), (1, -8), (2, 0), (3, 3), (4, -8), (5, 3)"));
++    take(db.execute(
++        "INSERT INTO text_counts VALUES (0, 'z'), (1, NULL), (2, 'a'), (3, 'z'), (4, NULL), (5, 'z')"));
++    const auto verify = [&](std::string_view table, Value key, std::int64_t count) {
++        const auto suffix = " FROM " + std::string(table) +
++                            " WHERE id > 0 GROUP BY bucket "
++                            "OFFSET 2 ROWS FETCH NEXT ROW ONLY";
++        const auto result = take(db.query("SELECT bucket, COUNT(*) AS frequency" + suffix));
++        const auto reference = take(db.query("SELECT bucket, COUNT(*) + 0 AS frequency" + suffix));
++        require(result.rows.size() == 1 && result.rows.front().values == std::vector<Value>{key, count} &&
++                    result.columns == reference.columns &&
++                    std::ranges::equal(result.rows, reference.rows, {}, &Row::values, &Row::values),
++                "count-only groups preserve representative values, counts, and the streaming window");
++    };
++    verify("group_counts", std::int64_t{3}, 2);
++    verify("text_counts", std::string("z"), 2);
++    success(db.consolidate());
++    verify("group_counts", std::int64_t{3}, 2);
++    verify("text_counts", std::string("z"), 2);
++    take(db.execute("INSERT INTO group_counts VALUES (6, 3)"));
++    take(db.execute("INSERT INTO text_counts VALUES (6, 'z')"));
++    verify("group_counts", std::int64_t{3}, 3);
++    verify("text_counts", std::string("z"), 3);
++    const auto ordered =
++        take(db.query("SELECT bucket, COUNT(*) AS frequency FROM text_counts GROUP BY bucket "
++                      "ORDER BY frequency DESC FETCH FIRST ROW ONLY"));
++    require(ordered.rows.size() == 1 &&
++                ordered.rows.front().values == std::vector<Value>{std::string("z"), std::int64_t{4}},
++            "ordered grouping uses cardinalities before selecting the result window");
++    const auto empty =
++        take(db.query("SELECT bucket, COUNT(*) FROM text_counts WHERE id < 0 GROUP BY bucket"));
++    require(empty.rows.empty(), "explicit grouping over no matching rows returns no group");
++}
++
+ /// Checks that dense key resolves the final row at both signed bounds and across zero.
+ void dense_memory_primary_keys() {
+     using namespace glifistore;
+@@ -5656,6 +5702,7 @@ int main() {
+         memory_primary_key_deletes();
+         packed_bigint_primary_key_mutations();
+         native_bigint_group_keys();
++        grouped_count_cardinality();
+         dense_memory_primary_keys();
+         memory_primary_key_reads();
+         memory_point_extent_rebase();
+diff --git a/tests/fault_tests.cpp b/tests/fault_tests.cpp
+index 51632de..ca0fa20 100644
+--- a/tests/fault_tests.cpp
++++ b/tests/fault_tests.cpp
+@@ -1328,6 +1328,7 @@ void batched_snapshot_writes(const Scratch& scratch) {
+         {{0, 3}, {4, 16}, {21, 14}, {35, 1}}};
+     std::size_t run = 0;
+     std::size_t wal_cut = kNoTarget;
++    std::size_t last_wal_cut = kNoTarget;
+     std::size_t main_cut = kNoTarget;
+     std::size_t copied_frames = 0;
+     for (std::size_t ordinal = 0; ordinal < scenario.trace.count; ++ordinal) {
+@@ -1343,6 +1344,7 @@ void batched_snapshot_writes(const Scratch& scratch) {
+             if (wal_cut == kNoTarget) {
+                 wal_cut = ordinal;
+             }
++            last_wal_cut = ordinal;
+             copied_frames += expected;
+         } else if (!event.wal && event.offset >= kDataOffset) {
+             require(run < expected_runs.size(), "main run count is bounded");
+@@ -1355,16 +1357,27 @@ void batched_snapshot_writes(const Scratch& scratch) {
+         }
+     }
+     require(copied_frames == kChanged && run == expected_runs.size() && wal_cut != kNoTarget &&
+-                main_cut != kNoTarget,
++                last_wal_cut != kNoTarget && main_cut != kNoTarget,
+             "the baseline reaches both multi-image write cuts");
+-    for (const auto cut : {wal_cut, main_cut}) {
++    // Inside the next header, inside its image, inside final padding, then in a main run.
++    const std::array cuts{
++        std::pair{wal_cut, static_cast<std::size_t>(kWalFrameBytes + 7)},
++        std::pair{wal_cut, static_cast<std::size_t>(kWalFrameBytes + 16 + 7)},
++        std::pair{last_wal_cut, static_cast<std::size_t>(kWalFrameBytes + 16 + 31 + 7)},
++        std::pair{main_cut, static_cast<std::size_t>(kPageBytes + 7)},
++    };
++    for (const auto [cut, prefix] : cuts) {
+         copy_pair(scenario.seed, path);
+         Trace injected;
+         injected.target = cut;
+         injected.action = Action::prefix_io;
+-        injected.prefix = static_cast<std::size_t>(cut == wal_cut ? kWalFrameBytes : kPageBytes) + 7;
++        injected.prefix = prefix;
+         run_commit(path, scenario, injected);
+-        verify_scenario(path, scenario, cut == wal_cut ? Expected::old : Expected::next);
++        if (cut != main_cut) {
++            require(std::filesystem::file_size(wal_path(path)) == scenario.trace.events[cut].offset + prefix,
++                    "interrupted vector writes exactly the requested WAL prefix");
++        }
++        verify_scenario(path, scenario, cut == main_cut ? Expected::next : Expected::old);
+     }
+     remove_pair(path);
+     remove_pair(scenario.seed);
+diff --git a/tests/foundation_tests.cpp b/tests/foundation_tests.cpp
+index 06a9c9c..f5845dc 100644
+--- a/tests/foundation_tests.cpp
++++ b/tests/foundation_tests.cpp
+@@ -154,12 +154,18 @@ void compact_row_sort_trace_contract() {
+     }
+ }
+ 
+-/// Verify that signed map keys preserve every comparison charged by ordinal keys.
++/// Verify that signed keys and count-only membership preserve each charged comparison.
+ void native_group_key_trace_contract() {
+     if (!glifistore::platform::has_qualified_comparison_work()) {
+         return;
+     }
+     using Comparison = std::array<std::int64_t, 2>;
++
++    struct GroupCount {
++        std::size_t first = 0;
++        std::size_t count = 0;
++    };
++
+     constexpr std::size_t count = 2'048;
+     for (const auto modulus : {std::int64_t{1}, std::int64_t{23}, std::int64_t{733}}) {
+         std::array<std::int64_t, count> keys;
+@@ -174,9 +180,9 @@ void native_group_key_trace_contract() {
+             trace.push_back({keys[left], keys[right]});
+             return keys[left] < keys[right];
+         };
+-        std::map<std::size_t, std::size_t, decltype(compare_rows)> rows(compare_rows);
++        std::map<std::size_t, std::vector<std::size_t>, decltype(compare_rows)> rows(compare_rows);
+         for (std::size_t row = 0; row < count; ++row) {
+-            ++rows[row];
++            rows[row].push_back(row);
+         }
+         std::size_t examined = 0;
+         const auto compare_keys = [&](std::int64_t left, std::int64_t right) {
+@@ -184,12 +190,39 @@ void native_group_key_trace_contract() {
+                     "native grouping compares the same key pair at each insertion step");
+             return left < right;
+         };
+-        std::map<std::int64_t, std::size_t, decltype(compare_keys)> groups(compare_keys);
++        std::map<std::int64_t, std::vector<std::size_t>, decltype(compare_keys)> groups(compare_keys);
++        std::size_t ordinal = 0;
+         for (const auto key : keys) {
+-            ++groups[key];
++            groups[key].push_back(ordinal++);
+         }
+         require(examined == trace.size() && groups.size() == rows.size(),
+                 "native grouping accounts for every charged comparison");
++        const auto verify_cardinality = [&](const auto& key_at, const auto& less) {
++            using Key = std::remove_cvref_t<std::invoke_result_t<decltype(key_at), std::size_t>>;
++            using Less = std::remove_cvref_t<decltype(less)>;
++            std::map<Key, GroupCount, Less> summaries(less);
++            examined = 0;
++            for (std::size_t row = 0; row < count; ++row) {
++                const auto key = key_at(row);
++                auto& summary = summaries[key];
++                if (summary.count++ == 0) {
++                    summary.first = row;
++                }
++            }
++            require(examined == trace.size() && summaries.size() == groups.size(),
++                    "count-only membership accounts for every charged comparison");
++            auto reference = groups.begin();
++            for (const auto& [key, summary] : summaries) {
++                require(summary.first == reference->second.front() &&
++                            summary.count == reference->second.size(),
++                        "count-only membership preserves group order, first ordinal, and count");
++                ++reference;
++            }
++        };
++        verify_cardinality([&](std::size_t row) { return keys[row]; }, compare_keys);
++        verify_cardinality(std::identity{}, [&](std::size_t left, std::size_t right) {
++            return compare_keys(keys[left], keys[right]);
++        });
+     }
+ }
+ 
+diff --git a/tests/parallel_tests.cpp b/tests/parallel_tests.cpp
+index 7799623..dda382d 100644
+--- a/tests/parallel_tests.cpp
++++ b/tests/parallel_tests.cpp
+@@ -27,6 +27,7 @@
+ #include <system_error>
+ #include <thread>
+ #include <utility>
++#include <vector>
+ 
+ namespace {
+ 
+@@ -749,6 +750,75 @@ void fragmented_packed_range_consolidation() {
+     require_same_rows(expected, take(packed.query(query)));
+ }
+ 
++/// Verify that packed backing lifetimes cross appends, a private edit and consolidation.
++void wide_packed_backing_lifetime() {
++    using namespace glifistore;
++    constexpr std::size_t kWidth = 30;
++    constexpr std::size_t kBatch = 32;
++    constexpr std::size_t kRows = 832;
++    constexpr std::int64_t kChangedKey = 768;
++    constexpr std::int64_t kReplacement = -418;
++    constexpr std::string_view kSelect = "SELECT id, c1, c29 FROM wide_backing ORDER BY id";
++    const glifistore::test::ScratchDirectory scratch;
++    const auto path = scratch.path() / "wide-backing.gsdb";
++    const DatabaseOptions options{.max_workers = 1};
++    std::string schema = "CREATE TABLE wide_backing (id BIGINT PRIMARY KEY";
++    std::string insert = "INSERT INTO wide_backing VALUES ";
++    for (std::size_t column = 1; column < kWidth; ++column) {
++        schema += ", c" + std::to_string(column) + " BIGINT NOT NULL";
++    }
++    schema += ')';
++    for (std::size_t row = 0; row < kBatch; ++row) {
++        insert += row == 0 ? "(?" : ",(?";
++        for (std::size_t column = 1; column < kWidth; ++column) {
++            insert += ",?";
++        }
++        insert += ')';
++    }
++    const auto expect = [](const QueryResult& result, bool updated) {
++        require(result.rows.size() == kRows, "the wide packed shape keeps every row");
++        for (std::size_t row = 0; row < kRows; ++row) {
++            const auto key = static_cast<std::int64_t>(row);
++            const std::array<Value, 3> wanted{
++                key, updated && key == kChangedKey ? kReplacement : key * 32 + 1, key * 32 + 29};
++            require(std::ranges::equal(result.rows[row].values, wanted),
++                    "packed backing preserves the exact values across blocks");
++        }
++    };
++    {
++        auto database = take(Database::open(path, options));
++        take(database.execute(schema));
++        auto writer = take(database.begin_transaction());
++        std::vector<Value> cells(kBatch * kWidth);
++        for (std::size_t start = 0; start < kRows; start += kBatch) {
++            for (std::size_t row = 0; row < kBatch; ++row) {
++                const auto key = static_cast<std::int64_t>(start + row);
++                cells[row * kWidth] = key;
++                for (std::size_t column = 1; column < kWidth; ++column) {
++                    cells[row * kWidth + column] = key * 32 + static_cast<std::int64_t>(column);
++                }
++            }
++            require(take(writer.execute(insert, cells)).affected_rows == kBatch,
++                    "each packed append consumes the complete checked batch");
++        }
++        success(writer.commit());
++        expect(take(database.query(kSelect)), false);
++    }
++    {
++        auto database = take(Database::open(path, options));
++        auto pinned = take(database.begin_transaction());
++        const std::array<Value, 2> edit{kReplacement, kChangedKey};
++        require(take(database.execute("UPDATE wide_backing SET c1 = ? WHERE id = ?", edit)).affected_rows ==
++                    1,
++                "the point edit detaches an inherited packed block");
++        success(database.consolidate());
++        expect(take(database.query(kSelect)), true);
++        expect(take(pinned.query(kSelect)), false);
++    }
++    auto reopened = take(Database::open(path, options));
++    expect(take(reopened.query(kSelect)), true);
++}
++
+ /// Checks that default range consolidation and count scans preserve the exact integer results.
+ void default_range_consolidation() {
+     using glifistore::Database;
+@@ -871,6 +941,7 @@ int main() {
+         catalog_wide_consolidation();
+         row_range_consolidation();
+         fragmented_packed_range_consolidation();
++        wide_packed_backing_lifetime();
+         default_range_consolidation();
+         consolidated_filtered_bigints();
+         std::cout << "parallel executor tests passed\n";
+diff --git a/tests/vfs_tests.cpp b/tests/vfs_tests.cpp
+index c854d91..7135657 100644
+--- a/tests/vfs_tests.cpp
++++ b/tests/vfs_tests.cpp
+@@ -152,6 +152,40 @@ void transfers_and_resize(const std::filesystem::path& path) {
+     // These calls establish observed native return values, not physical durability.
+ }
+ 
++/// Verify borrowed slices concatenate at the admitted offset and reject invalid shape or range.
++void positional_write_slices(const std::filesystem::path& path) {
++    constexpr std::array prefix{std::byte{1}, std::byte{2}};
++    constexpr std::array body{std::byte{3}, std::byte{4}, std::byte{5}};
++    constexpr std::array tail{std::byte{6}};
++    const std::array<std::span<const std::byte>, 3> slices{prefix, body, tail};
++    NativeFile file;
++    const auto closed = file.write_slices(0, {});
++    require(!closed && closed.error().code == ErrorCode::closed,
++            "owner admission precedes vector shape validation");
++    require(take(file.open(path)), "create positional slice fixture");
++    success(file.lock());
++    success(file.write_slices(3, slices));
++    constexpr std::array expected{std::byte{},  std::byte{},  std::byte{},  std::byte{1}, std::byte{2},
++                                  std::byte{3}, std::byte{4}, std::byte{5}, std::byte{6}};
++    auto actual = expected;
++    actual.fill(std::byte{0xff});
++    const std::array<std::span<const std::byte>, 2> invalid{prefix, {}};
++    const auto empty = file.write_slices(0, {});
++    const auto empty_part = file.write_slices(0, invalid);
++    std::array<std::span<const std::byte>, NativeFile::kMaxWriteSlices + 1> excessive;
++    excessive.fill(tail);
++    const auto too_many = file.write_slices(0, excessive);
++    const auto overflow = file.write_slices(platform::NativeFileBackend::maximum_offset() - 3, slices);
++    require(!empty && empty.error().code == ErrorCode::invalid_argument && !empty_part &&
++                empty_part.error().code == ErrorCode::invalid_argument && !too_many &&
++                too_many.error().code == ErrorCode::invalid_argument && !overflow &&
++                overflow.error().code == ErrorCode::limit,
++            "invalid vectors reject before file effects");
++    success(file.read(0, actual));
++    require(actual == expected && take(file.size()) == expected.size(),
++            "slice order, prefix and exact file extent survive rejected requests");
++}
++
+ /// Requires the native I/O error when opening below a missing parent directory.
+ void failed_open(const std::filesystem::path& root) {
+     NativeFile file;
+@@ -354,6 +388,7 @@ int main() {
+         scratch_scopes_are_independent(scratch);
+         exclusive_ownership(scratch.path() / "ownership.dat");
+         transfers_and_resize(scratch.path() / "transfers.dat");
++        positional_write_slices(scratch.path() / "vector.dat");
+         failed_open(scratch.path());
+         admission_and_owner_preservation(scratch.path());
+         existing_regular_file_admission(scratch.path());

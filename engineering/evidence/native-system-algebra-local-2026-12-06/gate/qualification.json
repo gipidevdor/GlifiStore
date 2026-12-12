@@ -1,0 +1,185 @@
+{
+  "decisions": [
+    {
+      "case": {
+        "metric": "point_hit",
+        "mode": "file",
+        "phase": "reads",
+        "workload": "single"
+      },
+      "limit": "11/10",
+      "pairs": 7,
+      "ratio": "625/583",
+      "result": "pass"
+    },
+    {
+      "case": {
+        "metric": "point_miss",
+        "mode": "file",
+        "phase": "reads",
+        "workload": "single"
+      },
+      "limit": "11/10",
+      "pairs": 7,
+      "ratio": "417/416",
+      "result": "pass"
+    },
+    {
+      "case": {
+        "metric": "range_16",
+        "mode": "file",
+        "phase": "reads",
+        "workload": "single"
+      },
+      "limit": "11/10",
+      "pairs": 7,
+      "ratio": "244/235",
+      "result": "pass"
+    },
+    {
+      "case": {
+        "metric": "point_hit_and",
+        "mode": "file",
+        "phase": "reads",
+        "workload": "composite"
+      },
+      "limit": "11/10",
+      "pairs": 7,
+      "ratio": "792/791",
+      "result": "pass"
+    },
+    {
+      "case": {
+        "metric": "range_16",
+        "mode": "file",
+        "phase": "reads",
+        "workload": "composite"
+      },
+      "limit": "11/10",
+      "pairs": 7,
+      "ratio": "1833/1792",
+      "result": "pass"
+    },
+    {
+      "case": {
+        "metric": "insert_ns",
+        "mode": "memory",
+        "phase": "writes",
+        "workload": "single"
+      },
+      "limit": "11/10",
+      "pairs": 7,
+      "ratio": "1308833/1294708",
+      "result": "pass"
+    },
+    {
+      "case": {
+        "metric": "delete_ns",
+        "mode": "memory",
+        "phase": "writes",
+        "workload": "single"
+      },
+      "limit": "11/10",
+      "pairs": 21,
+      "ratio": "9000/10291",
+      "result": "pass"
+    },
+    {
+      "case": {
+        "metric": "insert_ns",
+        "mode": "memory",
+        "phase": "writes",
+        "workload": "composite"
+      },
+      "limit": "11/10",
+      "pairs": 7,
+      "ratio": "6019292/6033625",
+      "result": "pass"
+    },
+    {
+      "case": {
+        "metric": "insert_ns",
+        "mode": "file",
+        "phase": "writes",
+        "workload": "single"
+      },
+      "limit": "11/10",
+      "pairs": 7,
+      "ratio": "24009458/24782959",
+      "result": "pass"
+    },
+    {
+      "case": {
+        "metric": "peak_rss_bytes",
+        "mode": "file",
+        "phase": "writes",
+        "workload": "single"
+      },
+      "limit": "101/100",
+      "pairs": 7,
+      "ratio": "520/519",
+      "result": "pass"
+    },
+    {
+      "case": {
+        "metric": "insert_ns",
+        "mode": "file",
+        "phase": "writes",
+        "workload": "composite"
+      },
+      "limit": "11/10",
+      "pairs": 7,
+      "ratio": "33013292/33006875",
+      "result": "pass"
+    },
+    {
+      "case": {
+        "metric": "peak_rss_bytes",
+        "mode": "file",
+        "phase": "writes",
+        "workload": "composite"
+      },
+      "limit": "101/100",
+      "pairs": 7,
+      "ratio": "1140/1139",
+      "result": "pass"
+    },
+    {
+      "case": {
+        "metric": "elapsed_ns",
+        "mode": "mixed",
+        "phase": "rss",
+        "workload": "count_bigint_mixed"
+      },
+      "limit": "11/10",
+      "pairs": 7,
+      "ratio": "110417/109333",
+      "result": "pass"
+    },
+    {
+      "case": {
+        "metric": "elapsed_ns",
+        "mode": "mixed",
+        "phase": "rss",
+        "workload": "page_bigint_null"
+      },
+      "limit": "11/10",
+      "pairs": 7,
+      "ratio": "2291/2209",
+      "result": "pass"
+    },
+    {
+      "case": {
+        "metric": "peak_rss_bytes",
+        "mode": "mixed",
+        "phase": "rss",
+        "workload": "page_bigint_null"
+      },
+      "limit": "101/100",
+      "pairs": 7,
+      "ratio": "1",
+      "result": "pass"
+    }
+  ],
+  "result": "pass"
+}

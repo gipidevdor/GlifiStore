@@ -1,0 +1,782 @@
+diff --git a/cli/main.cpp b/cli/main.cpp
+index 50e548a..b5f98b3 100644
+--- a/cli/main.cpp
++++ b/cli/main.cpp
+@@ -1,13 +1,17 @@
+ #include "glifistore/database.hpp"
+ 
++#include <array>
++#include <charconv>
+ #include <cstddef>
+ #include <cstdio>
+ #include <exception>
+ #include <iostream>
+ #include <limits>
+ #include <optional>
++#include <stdexcept>
+ #include <string>
+ #include <string_view>
++#include <system_error>
+ #include <type_traits>
+ #include <utility>
+ #include <variant>
+@@ -83,6 +87,15 @@ void print(const glifistore::Value& value) {
+                 std::cout << "NULL";
+             } else if constexpr (std::is_same_v<T, bool>) {
+                 std::cout << (item ? "TRUE" : "FALSE");
++            } else if constexpr (std::is_same_v<T, double>) {
++                // Room for the round-trip digits, signs, radix point and exponent of a DOUBLE.
++                std::array<char, std::numeric_limits<double>::max_digits10 + 16> text;
++                const auto [end, error] =
++                    std::to_chars(text.data(), text.data() + text.size(), item, std::chars_format::general);
++                if (error != std::errc{}) {
++                    throw std::runtime_error("could not format DOUBLE output");
++                }
++                std::cout.write(text.data(), end - text.data());
+             } else {
+                 std::cout << item;
+             }
+diff --git a/cmake/CheckCliSession.cmake b/cmake/CheckCliSession.cmake
+index 711c96c..1c47c00 100644
+--- a/cmake/CheckCliSession.cmake
++++ b/cmake/CheckCliSession.cmake
+@@ -70,6 +70,11 @@ check_session(oversized_line "${insert}${over_padding}\n${insert}${over_padding}
+     1 "3\t60\n" "^input line exceeds 1 MiB limit\ninput line exceeds 1 MiB limit\ninput line exceeds 1 MiB limit\n$")
+ check_session(reopen "\r\n${query}" 0 "3\t60\n" "^$")
+ 
++check_session(roundtrip_double [=[CREATE TABLE real_output (id BIGINT PRIMARY KEY, value DOUBLE);
++INSERT INTO real_output VALUES (1, 1.0000000000000002), (2, 1.0000000000000004), (3, -0.0), (4, 0.1);
++SELECT id, value FROM real_output ORDER BY id;
++]=] 0 "1\t1.0000000000000002\n2\t1.0000000000000004\n3\t-0\n4\t0.1\n" "^$")
++
+ execute_process(COMMAND "${CLI}" --help RESULT_VARIABLE status OUTPUT_VARIABLE output
+     ERROR_VARIABLE diagnostics TIMEOUT 15)
+ if(NOT status STREQUAL "0" OR NOT output MATCHES "\\.begin, \\.commit, \\.rollback" OR NOT diagnostics STREQUAL "")
+diff --git a/docs/spec/models/borrowed-select-input.md b/docs/spec/models/borrowed-select-input.md
+index 5d24eee..fb0e831 100644
+--- a/docs/spec/models/borrowed-select-input.md
++++ b/docs/spec/models/borrowed-select-input.md
+@@ -141,6 +141,38 @@ parameter-count check and existing catalog-wide validation precede installation.
+ Refinement compares logical visit order, work charges, typed values, selected
+ rows, affected counts, and accepted layouts against the owning materialization.
+ 
++### Private mutation staging bounds [I]
++
++This refinement uses the existing private statement candidate and the same
++ownership, memory/file modes and synchronous execution as the enclosing model.
++The admitted catalog bounds existing row and cell geometry and has a positive
++width for every table. The SQL parser supplies an owning statement and the
++executor borrows its values and caller parameters for the call.
++
++| State and guard | Transition and outcome |
++| --- | --- |
++| `Bound`, INSERT column names resolved and the existing per-table row check passed | Compare submitted rows with the remaining per-table cell allowance divided by schema width. Every inserted row retains one cell per schema column, including unspecified NULLs. A batch that would exceed 1,000,000 cells returns `limit` before allocating or evaluating a row. Otherwise enter the existing row evaluation and validation states. |
++| `Scan`, UPDATE has evaluated and coerced a selected assignment | Keep a private counter of the raw TEXT bytes retained by assignments to the current and earlier rows. If adding a TEXT value would exceed 64 MiB, return `limit` before installing it and before any further assignment or row. Otherwise account for the value and complete normal row staging. |
++| `Validate`, accepted geometry and staging | Apply existing schema, key, catalog byte and catalog-wide cell checks before installing a working catalog. |
++| `Rejected` | Discard the candidate and any borrowed views. Earlier successful statements, published rows and file bytes retain their existing visibility and lifetime. |
++
++The UPDATE lower bound excludes stored cells outside the assignments and
++the encoded overhead of all values. Each selected row is visited once and
++duplicate assignments are rejected during binding, so a counted TEXT value
++cannot be overwritten later by the statement. A replacement value is owned
++before it is counted, with at most one extra admitted TEXT value above the
++accounted bound. This counter does not bound total process memory or already
++admitted snapshot ownership. Tests compare successful and rejected mutation
++results, including a too-wide INSERT with a later VALUES error, a prior
++assignment error before TEXT exhaustion, and a later evaluation error after
++exhaustion. The known dimension error follows column and row admission and
++precedes VALUES evaluation. UPDATE retains expression and coercion order
++through the first provable resource rejection. The whole-catalog guards keep
++their existing authority. No additional persistence or synchronization is
++introduced. Trace these checked statement outcomes to `GFS-SQL-001` and
++`GFS-TX-001` with native engine evidence for `src/execution/executor.cpp` and
++`tests/engine_tests.cpp`. Total concurrent memory admission stays open.
++
+ ## GROUP BY comparison work [I]
+ 
+ The existing GROUP BY comparison now uses the statement work budget with the
+diff --git a/docs/spec/models/catalog-ordered-bigint-keys.md b/docs/spec/models/catalog-ordered-bigint-keys.md
+index ad21e45..7aceb3d 100644
+--- a/docs/spec/models/catalog-ordered-bigint-keys.md
++++ b/docs/spec/models/catalog-ordered-bigint-keys.md
+@@ -32,10 +32,11 @@ Encode and count-only borrow stable values from the input catalog.
+ Decode's primary column contains the keys already decoded for the base
+ segment, and its private delta owner contains the already completed delta
+ records. At any key visit, all earlier admitted keys are available in
+-those owners. The current key itself may still be local to the cell being
+-decoded. Decode retains the original owning membership set for fallback
+-and for other types. There is no borrow into mutable decode storage that
+-outlives the replay. No mode retries on failure or publishes partial state.
++those owners. The original implementation of this refinement retained
++owning decoder membership for fallback and other types. The
++[borrowed decoder refinement](#borrowed-membership-during-decoding-i)
++defines the current lifetime and storage contract. No mode retries on failure
++or publishes partial state.
+ 
+ | State and event | Guard, action and outcome |
+ | --- | --- |
+@@ -59,8 +60,8 @@ outlives the replay. No mode retries on failure or publishes partial state.
+ - `Membership` equals the set of all keys accepted so far. Reconstruction
+   therefore preserves the same duplicate decision at the current key.
+   Existing errors in subsequent columns, dimensions, lengths and tags
+-  cannot preempt it. Replay adds no new checked codec outcome. Its membership set has the same
+-  owned or borrowed key representation as the original traversal.
++  cannot preempt it. Replay adds no new checked codec outcome. Ownership of
++  membership entries follows the mode's current refinement.
+ - Successful encode bytes, byte counts, decode values and point layout
+   geometry are unchanged. The catalog and v2 durability contracts remain
+   under the same authority. Memory for ordered BIGINT validation is
+@@ -76,3 +77,52 @@ payloads. Bounded native reopen measurements compare the original and refined
+ builds against identical 60,000-row mixed base/delta fixtures. A late-disorder
+ control swaps only the final two keys and exercises a near-maximum prefix. This model leaves exhaustive
+ allocator-fault coverage and formal implementation refinement open.
++
++## Borrowed membership during decoding [I]
++
++This refinement keeps the existing grammar, wire bytes, encounter order and
++checked outcomes. The membership set stores read-only references to checked
++`Value` cells instead of owning copies. All reads and appends take place in the
++private decoder on the calling thread. The input span, schema, base column
++vectors, current delta row and completed delta rows retain their existing owners.
++No reference is returned with the decoded catalog.
++
++The membership relation begins `Empty`, enters `Base` or `Delta` when the
++corresponding segment extent is admitted, then enters `Finished` or `Rejected`.
++Ordered BIGINT validation keeps its existing ordered, replay and membership
++modes. A table with no primary key does not visit the set. Positive base row
++count allocates and attaches a private segment. Each base column reserves its
++admitted row count before cells are appended to that column. Each current delta
++row reserves its admitted schema width before reading any cells.
++
++| State and event | Guard, transition and outcome |
++| --- | --- |
++| `Base`, visit cell | Decode and validate the cell. Move it into its reserved column before checking its key. Check membership immediately at the primary column visit, before reading another cell or changing its bounds. |
++| `Delta`, visit cell | Decode and validate the cell. Move it into the reserved current row and check the primary key immediately. A malformed later cell cannot take precedence over a previously rejected key. |
++| `Delta`, finish row | Append the current row through the existing private delta owner. All allocations precede transfer. Successful transfer moves its default-allocator cell vector into its stable append-only block while preserving references to its elements. |
++| `Base` or `Delta`, BIGINT fallback | Replay exactly the admitted prefix into the same borrowed set. The current base cell can already be present in its column. The prefix count excludes it. The current delta row is local until all its cells pass. |
++| Any active state, reject | Destroy the membership set before the current row and candidate table. Read or allocation failures publish no partial state and retain the enclosing codec's checked or exceptional outcome. |
++| `Base` or `Delta`, finish table | Destroy the set before moving the validated table to its catalog. Return the existing owning catalog only after all tables and trailing bytes are checked. |
++
++**CAT-KEY-1.** Each borrowed cell is live and immutable until the set is destroyed.
++Reserve prevents reallocation of a partially populated base column or current
++delta row. Decoding never clones or exposes the delta directory. A block append
++can extend the directory and fill a private tail, while completed rows stay in
++their existing blocks. If a later append fails while allocating, the current row
++still owns its cell vector through cleanup. This uses the private decoder's
++exclusive append-only state and the default allocator's ownership transfer,
++with no request for a stable borrow from a general `DeltaRows` caller.
++
++**CAT-KEY-2.** The same variant hash and value equality check the same admitted
++keys in the same order. Replay consumes only the checked prefix and leaves the
++fixed-width point-layout admission unchanged. The set retains one fixed-size
++reference key per admitted value and does not copy TEXT payload bytes. Set node
++and bucket allocation remain bounded by the existing admitted primary-key count.
++There is no new retry, publication or durable transition.
++
++Verify exact decode and re-encode bytes across base and multiple delta blocks,
++including empty, embedded-zero and long TEXT keys. Use duplicate base, delta
++and cross-segment keys with a malformed later cell to witness old diagnostic
++precedence. Compare native process peak RSS and reopen time against the owning
++set on the same persistent fixtures. Allocation exhaustion and formal C++
++lifetime refinement remain open.
+diff --git a/docs/spec/models/catalog-wide-consolidation.md b/docs/spec/models/catalog-wide-consolidation.md
+index 9e0b07d..5714ac8 100644
+--- a/docs/spec/models/catalog-wide-consolidation.md
++++ b/docs/spec/models/catalog-wide-consolidation.md
+@@ -9,9 +9,10 @@
+ `Q = {Capture, Plan, Transform, Join, Install, Publish, Complete, Rejected}` and
+ `Q0 = {Capture}` for `Database::consolidate()`. The call acquires one transaction
+ and retains its catalog snapshot through completion. The transaction's private
+-candidate owns copies of delta rows and shares existing immutable bases. Each plan
+-borrows its candidate table and owns one new segment. Each job stores the index
+-of one plan and one column. The transaction and plans outlive all jobs.
++candidate shares existing immutable row blocks and column bases while owning
++its table metadata. Each plan borrows its candidate table and owns one new
++segment. Each job stores the index of one plan and one column. The transaction
++and plans outlive all jobs.
+ 
+ The default per-table schedule keeps its existing admission guard and processing
+ order. Catalog-wide scheduling is explicit opt-in, and a worker setting of one
+@@ -25,8 +26,9 @@ limits and one database-owned executor.
+ 
+ | From | Guard and action | Outcome and successor |
+ | --- | --- | --- |
+-| `Capture` | Begin a transaction and copy its snapshot privately. | `Plan` or the existing begin/allocation failure. |
+-| `Plan` | For each eligible table, check combined base and delta row count, allocate a private segment and prepare one job per column. The per-table mode prepares one table at a time. | `Transform`. An empty plan finishes without a commit. Invalid bounds or allocation failures discard the private candidate. |
++| `Capture` | Begin a transaction and find no eligible table in its immutable snapshot. | `Complete` without a private catalog, recorded dependencies, executor admission or commit. A begin failure keeps its existing outcome. |
++| `Capture` | The pinned snapshot contains an eligible table. Copy the catalog privately and record the existing dependencies. | `Plan` or the existing allocation failure. |
++| `Plan` | For each eligible table, check combined base and delta row count, allocate a private segment and prepare one job per column. The per-table mode prepares one table at a time. | `Transform`. Invalid bounds or allocation failures discard the private candidate. |
+ | `Transform` | In catalog-wide mode admit parallel work only with at least two jobs and at least 512 combined cells, equivalent to the smallest existing parallel per-table batch. Use checked arithmetic to sum work from known table dimensions. Smaller workloads run on the caller. | An acquired executor runs the batch or returns a startup error. Batch admission `busy` runs the same jobs on the caller because it precedes callbacks. |
+ | `Transform -> Join` | A job copies the immutable base and corresponding delta cells, in row order, into its own output column. Container shapes stay fixed except for the job's output vector. | A joined success allows installation. A callback error is quiescent before the private candidate is destroyed. Existing executor errors and serial allocation exception behavior apply. |
+ | `Join -> Install` | All required jobs succeeded. Move the produced segment owner to each table and clear its delta. The per-table mode repeats planning as needed. | `Publish` after all tables are ready. |
+@@ -54,6 +56,12 @@ limits and one database-owned executor.
+   eligible table's shared delta blocks until join.
+   This describes admitted data sizes. Actual memory use depends on value sizes,
+   allocation and the number of concurrently retained snapshots.
++- **CATPAR-5:** The no-op and planning paths apply the same eligibility
++  predicate to the captured generation. Concurrent publication cannot change a
++  pinned input. A no-op keeps persisted bytes, generation and table revisions
++  unchanged. The nonempty path retains its existing conservative observation of
++  all captured tables. Their number fits the observation limit, so skipping
++  observation on the no-op cannot hide a checked budget failure.
+ 
+ Correspondence requires matching catalog state, eligibility, work dimensions,
+ base/delta order and failure successors between both schedules. The executor
+@@ -69,7 +77,10 @@ Compare the default, explicit serial and opt-in schedules on multiple eligible
+ one-column tables, a wider table, an ineligible row table, existing bases with
+ new deltas and an older pinned snapshot. A concurrent consolidation case may
+ produce a generation conflict, and must preserve complete rows and snapshot
+-ownership. Existing executor tests witness busy rejection and quiescent callback
++ownership. Verify the no-op on a persisted ROW delta and an already consolidated
++COLUMN table with a pending writer and an older reader. Check that the writer's
++commit still succeeds and that reopening observes only the expected generations.
++Existing executor tests witness busy rejection and quiescent callback
+ failure. Observe results through ordinary SQL and preserve native sanitizer and
+ any performance evidence separately. Scheduler fairness, physical durability,
+ and whole-operation lock-free behavior remain outside this contract.
+diff --git a/docs/spec/models/cli-session.md b/docs/spec/models/cli-session.md
+index 9b2eebc..6b865e8 100644
+--- a/docs/spec/models/cli-session.md
++++ b/docs/spec/models/cli-session.md
+@@ -48,10 +48,17 @@ and checks its stream state before returning 0.
+   CR and the stream terminator. Draining may wait for more input, but it does not
+   retain the remainder of an oversized line. There are no background workers or
+   shell-owned disk writes.
++- Finite DOUBLE output uses a locale-independent decimal spelling that parses
++  back to the same DOUBLE, including the sign of zero. Convert into bounded
++  temporary storage before sending the cell to stdout. A conversion failure
++  ends the session through the checked error path. BIGINT, TEXT, BOOLEAN,
++  NULL and tab/newline separators retain their existing representation.
+ - Process checks should exercise autocommit and explicit writes, visibility of
+   pending writes, statement errors followed by commit, explicit rollback, EOF
+   and `.quit` cleanup, invalid command modes, CRLF, exact and oversized limits,
+-  and reopen through a separate invocation. The checks observe process status,
++  and reopen through a separate invocation. Check DOUBLE values that the old
++  six-significant-digit stream format rendered identically, plus negative zero.
++  The checks observe process status,
+   output and the committed database through the same CLI entry point. External
+   stream endpoint delivery, OS signals and injected allocation faults remain
+   outside those checks.
+diff --git a/src/catalog/catalog_codec.cpp b/src/catalog/catalog_codec.cpp
+index 333ce27..a89edf8 100644
+--- a/src/catalog/catalog_codec.cpp
++++ b/src/catalog/catalog_codec.cpp
+@@ -275,18 +275,14 @@ struct KeyEqual {
+     }
+ };
+ 
+-template <bool Borrow> class PrimaryKeys {
+-    using Set = std::conditional_t<Borrow, std::unordered_set<BorrowedKey, KeyHash, KeyEqual>,
+-                                   std::unordered_set<Value>>;
+-
++class PrimaryKeys {
+   public:
+     PrimaryKeys(const Table& table, std::optional<std::size_t> primary)
+         : ordered_column_(primary && table.columns[*primary].type == SqlType::bigint ? primary
+                                                                                      : std::nullopt) {}
+ 
+-    // The current cell has passed schema admission. Its earlier keys are already in the catalog
+-    // or, while decoding the base, in the column under construction.
+-    void check(const Value& value, const Table& table, std::span<const Value> decoding_base = {}) {
++    // The current cell has passed schema admission. All admitted cells retain stable owners.
++    void check(const Value& value, const Table& table) {
+         if (ordered_column_) {
+             const auto key = std::get<std::int64_t>(value);
+             if (!last_ || key > *last_) {
+@@ -297,7 +293,7 @@ template <bool Borrow> class PrimaryKeys {
+             if (key == *last_) {
+                 fail("duplicate persisted PRIMARY KEY");
+             }
+-            replay(table, decoding_base);
++            replay(table);
+             ordered_column_.reset();
+         }
+         if (!keys_.insert(value).second) {
+@@ -310,9 +306,10 @@ template <bool Borrow> class PrimaryKeys {
+     }
+ 
+   private:
+-    void replay(const Table& table, std::span<const Value> decoding_base) {
++    void replay(const Table& table) {
+         const auto column = *ordered_column_;
+-        const auto base = table.base ? std::span<const Value>(table.base->columns[column]) : decoding_base;
++        const auto base =
++            table.base ? std::span<const Value>(table.base->columns[column]) : std::span<const Value>{};
+         const auto base_prefix = std::min(base.size(), prefix_size_);
+         for (const auto& value : base.first(base_prefix)) {
+             keys_.insert(value);
+@@ -322,7 +319,7 @@ template <bool Borrow> class PrimaryKeys {
+         }
+     }
+ 
+-    Set keys_;
++    std::unordered_set<BorrowedKey, KeyHash, KeyEqual> keys_;
+     std::optional<std::size_t> ordered_column_;
+     std::optional<std::int64_t> last_;
+     std::size_t prefix_size_ = 0;
+@@ -344,6 +341,77 @@ std::optional<FixedPointLayout> point_layout(const Table& table, std::optional<s
+     return FixedPointLayout{row_begin, *stride, *primary};
+ }
+ 
++void decode_table_rows(Reader& reader, Table& table, std::optional<std::size_t> primary,
++                       std::size_t& total_cells) {
++    const auto row_bytes = minimum_row_bytes(table.columns);
++    if (row_bytes == 0) {
++        fail("invalid minimum catalog row width");
++    }
++    // The private table and current row outlive every reference in the key set.
++    Row record;
++    PrimaryKeys keys(table, primary);
++    const auto base_rows = reader.integer(8);
++    if (base_rows > kMaxRows || (base_rows != 0 && table.storage == StorageMode::row)) {
++        fail("invalid base column segment size");
++    }
++    account_cells(static_cast<std::size_t>(base_rows), table.columns.size(), total_cells);
++    constexpr std::size_t delta_count_bytes = 8;
++    if (base_rows != 0) {
++        if (reader.remaining() < delta_count_bytes ||
++            base_rows > (reader.remaining() - delta_count_bytes) / row_bytes) {
++            fail("truncated base column segment");
++        }
++        auto segment = std::make_shared<ColumnSegment>();
++        segment->row_count = static_cast<std::size_t>(base_rows);
++        segment->columns.resize(table.columns.size());
++        segment->prepare_bounds(table.columns);
++        table.base = segment;
++        for (std::size_t column = 0; column < table.columns.size(); ++column) {
++            auto& cells = segment->columns[column];
++            cells.reserve(static_cast<std::size_t>(base_rows));
++            auto* bounds = segment->build_bounds(column, table.columns[column].type);
++            for (std::size_t row = 0; row < base_rows; ++row) {
++                auto value = reader.value();
++                check_value(value, table.columns[column]);
++                cells.push_back(std::move(value));
++                if (primary && *primary == column) {
++                    keys.check(cells.back(), table);
++                }
++                if (bounds) {
++                    bounds->include(cells.back());
++                }
++            }
++        }
++    }
++    const auto delta_rows = reader.integer(delta_count_bytes);
++    if (delta_rows > kMaxRows - base_rows) {
++        fail("invalid delta record count");
++    }
++    account_cells(static_cast<std::size_t>(delta_rows), table.columns.size(), total_cells);
++    if (delta_rows > reader.remaining() / row_bytes) {
++        fail("truncated delta records");
++    }
++    const auto row_begin = reader.position();
++    table.delta.reserve(static_cast<std::size_t>(delta_rows));
++    for (std::size_t row = 0; row < delta_rows; ++row) {
++        record.values.clear();
++        record.values.reserve(table.columns.size());
++        for (std::size_t column = 0; column < table.columns.size(); ++column) {
++            auto value = reader.value();
++            check_value(value, table.columns[column]);
++            record.values.push_back(std::move(value));
++            if (primary && *primary == column) {
++                keys.check(record.values.back(), table);
++            }
++        }
++        // Append prepares all allocations before transferring the cell vector into its stable block.
++        table.delta.append(std::span{&record, 1});
++    }
++    if (keys.ordered()) {
++        table.fixed_point_layout = point_layout(table, primary, row_begin);
++    }
++}
++
+ template <bool Emit>
+ [[nodiscard]] Result<void> traverse_catalog(const CatalogState& state, Writer<Emit>& writer,
+                                             std::span<std::optional<FixedPointLayout>> layouts = {}) {
+@@ -378,7 +446,7 @@ template <bool Emit>
+                 writer.integer(column.max_length, 4);
+             }
+             // Any fallback membership borrows from the stable catalog for this traversal.
+-            PrimaryKeys<true> keys(table, primary);
++            PrimaryKeys keys(table, primary);
+             writer.integer(base_rows, 8);
+             if (table.base) {
+                 for (std::size_t column_index = 0; column_index < table.columns.size(); ++column_index) {
+@@ -572,70 +640,7 @@ encode_row_record(std::span<const Value> values, std::span<const Column> columns
+                 column.max_length = static_cast<std::uint32_t>(reader.integer(4));
+                 table.columns.push_back(std::move(column));
+             }
+-            const auto primary = check_schema(table);
+-            const auto row_bytes = minimum_row_bytes(table.columns);
+-            if (row_bytes == 0) {
+-                fail("invalid minimum catalog row width");
+-            }
+-            PrimaryKeys<false> keys(table, primary);
+-            const auto base_rows = reader.integer(8);
+-            if (base_rows > kMaxRows || (base_rows != 0 && table.storage == StorageMode::row)) {
+-                fail("invalid base column segment size");
+-            }
+-            account_cells(static_cast<std::size_t>(base_rows), table.columns.size(), total_cells);
+-            constexpr std::size_t delta_count_bytes = 8;
+-            if (base_rows != 0) {
+-                if (reader.remaining() < delta_count_bytes ||
+-                    base_rows > (reader.remaining() - delta_count_bytes) / row_bytes) {
+-                    fail("truncated base column segment");
+-                }
+-                auto segment = std::make_shared<ColumnSegment>();
+-                segment->row_count = static_cast<std::size_t>(base_rows);
+-                segment->columns.resize(table.columns.size());
+-                segment->prepare_bounds(table.columns);
+-                for (std::size_t column = 0; column < table.columns.size(); ++column) {
+-                    segment->columns[column].reserve(static_cast<std::size_t>(base_rows));
+-                    auto* bounds = segment->build_bounds(column, table.columns[column].type);
+-                    for (std::size_t row = 0; row < base_rows; ++row) {
+-                        auto value = reader.value();
+-                        check_value(value, table.columns[column]);
+-                        if (primary && *primary == column) {
+-                            keys.check(value, table, segment->columns[column]);
+-                        }
+-                        if (bounds) {
+-                            bounds->include(value);
+-                        }
+-                        segment->columns[column].push_back(std::move(value));
+-                    }
+-                }
+-                table.base = std::move(segment);
+-            }
+-            const auto delta_rows = reader.integer(delta_count_bytes);
+-            if (delta_rows > kMaxRows - base_rows) {
+-                fail("invalid delta record count");
+-            }
+-            account_cells(static_cast<std::size_t>(delta_rows), table.columns.size(), total_cells);
+-            if (delta_rows > reader.remaining() / row_bytes) {
+-                fail("truncated delta records");
+-            }
+-            const auto row_begin = reader.position();
+-            table.delta.reserve(static_cast<std::size_t>(delta_rows));
+-            for (std::size_t row = 0; row < delta_rows; ++row) {
+-                Row record;
+-                record.values.reserve(table.columns.size());
+-                for (std::size_t column = 0; column < table.columns.size(); ++column) {
+-                    auto value = reader.value();
+-                    check_value(value, table.columns[column]);
+-                    if (primary && *primary == column) {
+-                        keys.check(value, table);
+-                    }
+-                    record.values.push_back(std::move(value));
+-                }
+-                table.delta.push_back(std::move(record));
+-            }
+-            if (keys.ordered()) {
+-                table.fixed_point_layout = point_layout(table, primary, row_begin);
+-            }
++            decode_table_rows(reader, table, check_schema(table), total_cells);
+             if (!state.tables.emplace(std::move(name), std::move(table)).second) {
+                 fail("duplicate persisted table name");
+             }
+diff --git a/src/core/database.cpp b/src/core/database.cpp
+index 1134936..1397cb6 100644
+--- a/src/core/database.cpp
++++ b/src/core/database.cpp
+@@ -651,6 +651,13 @@ detail::acquire_executor(detail::DatabaseState& database) {
+ 
+     auto& context = *transaction->state_;
+     auto& database = *context.database;
++    const auto eligible = [](const detail::Table& table) {
++        return table.storage != StorageMode::row && !table.delta.empty();
++    };
++    if (std::ranges::none_of(context.snapshot->tables,
++                             [&](const auto& entry) { return eligible(entry.second); })) {
++        return {};
++    }
+     auto& working = context.working.emplace(detail::TransactionState::WorkingCatalog{
+         std::make_shared<detail::CatalogState>(*context.snapshot), std::nullopt});
+     for (const auto& [name, table] : working.catalog->tables) {
+@@ -659,9 +666,6 @@ detail::acquire_executor(detail::DatabaseState& database) {
+         }
+         context.written_tables.insert(name);
+     }
+-    const auto eligible = [](const detail::Table& table) {
+-        return table.storage != StorageMode::row && !table.delta.empty();
+-    };
+     const auto run = [&database] [[nodiscard]] (std::size_t count, bool parallel,
+                                                 const auto& callback) -> Result<void> {
+         if (parallel) {
+@@ -708,9 +712,6 @@ detail::acquire_executor(detail::DatabaseState& database) {
+             }
+             plans.push_back(std::move(*plan));
+         }
+-        if (plans.empty()) {
+-            return {};
+-        }
+         const auto completed =
+             run(jobs.size(), jobs.size() > 1 && cell_count >= kMinimumParallelCells, [&](std::size_t index) {
+                 const auto& job = jobs[index];
+@@ -725,7 +726,6 @@ detail::acquire_executor(detail::DatabaseState& database) {
+         return transaction->commit();
+     }
+ 
+-    bool changed = false;
+     for (auto& [name, table] : working.catalog->tables) {
+         if (!eligible(table)) {
+             continue;
+@@ -742,10 +742,6 @@ detail::acquire_executor(detail::DatabaseState& database) {
+             return std::unexpected(completed.error());
+         }
+         plan->install();
+-        changed = true;
+-    }
+-    if (!changed) {
+-        return {};
+     }
+     return transaction->commit();
+ }
+diff --git a/src/execution/executor.cpp b/src/execution/executor.cpp
+index 6a15d9a..f85e45d 100644
+--- a/src/execution/executor.cpp
++++ b/src/execution/executor.cpp
+@@ -1380,9 +1380,14 @@ void evaluate_insert_rows(const sql::Insert& statement, const Table& table, std:
+         }
+     }
+     const auto previous_rows = table.delta.size() + (table.base ? table.base->row_count : 0);
+-    if (statement.rows.size() > kMaxRows - previous_rows) {
++    if (previous_rows > kMaxRows || statement.rows.size() > kMaxRows - previous_rows) {
+         fail("table exceeds row limit", ErrorCode::limit);
+     }
++    // The admitted schema has positive width, including for a sparse INSERT.
++    const auto cell_row_limit = kMaxCells / table.columns.size();
++    if (previous_rows > cell_row_limit || statement.rows.size() > cell_row_limit - previous_rows) {
++        fail("table exceeds row or cell limit", ErrorCode::limit);
++    }
+     for (const auto& source : statement.rows) {
+         if (source.size() != indices.size()) {
+             fail("VALUES count does not match INSERT columns");
+@@ -1428,6 +1433,7 @@ QueryResult update(const sql::Update& statement, Table& table, std::span<const V
+     const bool has_base = static_cast<bool>(table.base);
+     auto materialized = has_base ? materialize(table) : std::vector<Row>{};
+     QueryResult result;
++    auto replacement_text_budget = kMaxSnapshotBytes;
+     {
+         const auto input = has_base ? InputRows{nullptr, materialized} : InputRows{nullptr, table.delta};
+         std::vector<Value> prepared;
+@@ -1442,8 +1448,16 @@ QueryResult update(const sql::Update& statement, Table& table, std::span<const V
+             // Own every RHS value before detaching the selected block or changing any cell.
+             prepared.clear();
+             for (std::size_t index = 0; index < indices.size(); ++index) {
+-                prepared.push_back(coerce(evaluate(statement.assignments[index].value, context),
+-                                          table.columns[indices[index]]));
++                auto value = coerce(evaluate(statement.assignments[index].value, context),
++                                    table.columns[indices[index]]);
++                if (const auto* text = std::get_if<std::string>(&value)) {
++                    // This target cell retains these bytes until final catalog validation.
++                    if (text->size() > replacement_text_budget) {
++                        fail("catalog snapshot exceeds 64 MiB limit", ErrorCode::limit);
++                    }
++                    replacement_text_budget -= text->size();
++                }
++                prepared.push_back(std::move(value));
+             }
+             auto& row = has_base ? materialized[ordinal] : table.delta.mutable_at(ordinal);
+             for (std::size_t index = 0; index < indices.size(); ++index) {
+diff --git a/tests/catalog_tests.cpp b/tests/catalog_tests.cpp
+index c9b6103..126d3e6 100644
+--- a/tests/catalog_tests.cpp
++++ b/tests/catalog_tests.cpp
+@@ -969,6 +969,62 @@ void fixed_point_catalog_coordinates() {
+             "ordinary encode and decode reject an unsorted layout only for point preparation");
+ }
+ 
++void borrowed_text_catalog_keys() {
++    using namespace glifistore;
++    using namespace glifistore::detail;
++
++    constexpr std::size_t base_rows = 3;
++    constexpr auto delta_rows = 2 * DeltaRows::kRowsPerBlock + 3;
++    const auto key = [](std::size_t ordinal) {
++        std::string text(257, 'x');
++        text[1] = '\0';
++        text[2] = static_cast<char>(ordinal);
++        return text;
++    };
++
++    CatalogState original;
++    auto& table = original.tables["keyed_text"];
++    table.storage = StorageMode::hybrid;
++    table.columns = {{"key", SqlType::text, true, false, 0}, {"flag", SqlType::boolean, false, false, 0}};
++    auto base = std::make_shared<ColumnSegment>();
++    base->row_count = base_rows;
++    base->columns = {{std::string{}, key(1), key(2)}, {false, false, false}};
++    table.base = std::move(base);
++    for (std::size_t ordinal = base_rows; ordinal < base_rows + delta_rows; ++ordinal) {
++        table.delta.push_back(Row{{key(ordinal), true}});
++    }
++
++    const auto encoded = take(encode_catalog(original));
++    const auto decoded = take(decode_catalog(encoded));
++    require(take(encode_catalog(decoded)) == encoded &&
++                std::ranges::equal(materialize(table), materialize(decoded.tables.at("keyed_text")), {},
++                                   &Row::values, &Row::values),
++            "decoded TEXT keys retain their owning bytes across multiple delta blocks");
++
++    auto malformed = encoded;
++    malformed.back() = std::byte{2};
++    const auto malformed_flag = decode_catalog(malformed);
++    require(!malformed_flag && malformed_flag.error().message == "invalid persisted BOOLEAN",
++            "the final malformed flag rejects a catalog with distinct keys");
++
++    const auto duplicate = [&](std::size_t previous, std::size_t repeated) {
++        auto bytes = malformed;
++        const auto repeated_text = key(repeated);
++        const auto replaced = std::ranges::search(bytes, std::as_bytes(std::span(repeated_text)));
++        require(!replaced.empty(), "fixture includes the exact repeated key envelope");
++        const auto previous_text = key(previous);
++        std::ranges::copy(std::as_bytes(std::span(previous_text)), replaced.begin());
++        const auto rejected = decode_catalog(bytes);
++        require(!rejected && rejected.error().code == ErrorCode::corruption &&
++                    rejected.error().message == "duplicate persisted PRIMARY KEY",
++                "TEXT duplicate detection precedes a later malformed cell");
++    };
++    const auto last = base_rows + delta_rows - 1;
++    duplicate(1, 2);
++    duplicate(1, last);
++    duplicate(base_rows, last);
++}
++
+ void ordered_bigint_catalog_keys() {
+     using namespace glifistore;
+     using namespace glifistore::detail;
+@@ -1140,6 +1196,7 @@ int main() {
+         narrow_updates();
+         working_extent_publication();
+         fixed_point_catalog_coordinates();
++        borrowed_text_catalog_keys();
+         ordered_bigint_catalog_keys();
+         shared_delta_row_blocks();
+         std::cout << "catalog codec layout, truncation and constraint tests passed\n";
+diff --git a/tests/concurrent_writer_tests.cpp b/tests/concurrent_writer_tests.cpp
+index 17ba635..58a792f 100644
+--- a/tests/concurrent_writer_tests.cpp
++++ b/tests/concurrent_writer_tests.cpp
+@@ -744,6 +744,37 @@ void file_reopen_and_terminal_ownership(const Scratch& scratch) {
+             "transient revision initialization after reopen admits disjoint writers");
+ }
+ 
++void no_op_consolidation(const Scratch& scratch) {
++    using namespace glifistore;
++    for (const bool catalog_wide : {false, true}) {
++        const auto path = scratch.directory / (catalog_wide ? "compact-wide.gsdb" : "compact-table.gsdb");
++        {
++            auto database = take(Database::open(
++                path, DatabaseOptions{.max_workers = 4, .enable_catalog_wide_consolidation = catalog_wide}));
++            take(database.execute("CREATE TABLE retained_rows (value BIGINT) STORAGE ROW"));
++            take(database.execute("INSERT INTO retained_rows VALUES (10)"));
++            success(database.consolidate());
++            take(database.execute("CREATE TABLE retained_columns (value BIGINT) STORAGE COLUMN"));
++            take(database.execute("INSERT INTO retained_columns VALUES (20)"));
++            success(database.consolidate());
++
++            auto reader = take(database.begin_transaction());
++            auto writer = take(database.begin_transaction());
++            take(writer.execute("UPDATE retained_rows SET value = 11"));
++            success(database.consolidate());
++            success(writer.commit());
++            success(database.consolidate());
++            require(scalar(reader, "SELECT value FROM retained_rows") == 10 &&
++                        scalar(database, "SELECT value FROM retained_rows") == 11 &&
++                        scalar(database, "SELECT value FROM retained_columns") == 20,
++                    "no-op consolidation retains pinned rows, the pending write and the column base");
++        }
++        auto file = take(storage::SnapshotFile::open(path));
++        require(take(file->layout()).generation == 6,
++                "only four setup statements, the real consolidation and the row update publish");
++    }
++}
++
+ } // namespace
+ 
+ int main() {
+@@ -766,6 +797,7 @@ int main() {
+         merged_catalog_admission();
+         revisions_are_not_persisted();
+         consolidation_dependencies();
++        no_op_consolidation(scratch);
+         threaded_disjoint_writers(":memory:");
+         threaded_disjoint_writers(scratch.directory / "threaded.gsdb");
+         file_reopen_and_terminal_ownership(scratch);
+diff --git a/tests/engine_tests.cpp b/tests/engine_tests.cpp
+index a0e853c..9cac3b6 100644
+--- a/tests/engine_tests.cpp
++++ b/tests/engine_tests.cpp
+@@ -1164,6 +1164,65 @@ void text_predicate_comparison_budget() {
+             "NULL comparisons produce no matching rows");
+ }
+ 
++void mutation_staging_bounds() {
++    using namespace glifistore;
++    auto db = take(Database::open(":memory:", DatabaseOptions{.max_workers = 1}));
++
++    constexpr std::size_t wide_columns = 1024;
++    constexpr std::size_t wide_row_limit = 1'000'000 / wide_columns;
++    std::string schema = "CREATE TABLE wide_write (id BIGINT PRIMARY KEY";
++    for (std::size_t column = 1; column < wide_columns; ++column) {
++        schema += ", c" + std::to_string(column) + " BIGINT";
++    }
++    schema += ") STORAGE ROW";
++    take(db.execute(schema));
++    auto writer = take(db.begin_transaction());
++    require(take(writer.execute("INSERT INTO wide_write (id) VALUES (0)")).affected_rows == 1,
++            "admitted sparse INSERT retains one cell per schema column");
++    std::string oversized = "INSERT INTO wide_write (id) VALUES (1)";
++    for (std::size_t row = 2; row < wide_row_limit; ++row) {
++        oversized += ", (" + std::to_string(row) + ")";
++    }
++    oversized += ", (?)";
++    const auto rejected_insert = writer.execute(oversized);
++    require(!rejected_insert && rejected_insert.error().code == ErrorCode::limit &&
++                rejected_insert.error().message == "table exceeds row or cell limit",
++            "unavoidable INSERT cell excess precedes evaluation of the missing parameter");
++    const auto retained = take(writer.query("SELECT id FROM wide_write"));
++    require(retained.rows.size() == 1 &&
++                retained.rows.front().values == std::vector<Value>{std::int64_t{0}} &&
++                take(db.query("SELECT id FROM wide_write")).rows.empty(),
++            "rejected sparse INSERT preserves earlier private rows and published visibility");
++    success(writer.commit());
++
++    take(db.execute("CREATE TABLE text_write (id BIGINT PRIMARY KEY, body TEXT, score BIGINT) STORAGE ROW"));
++    constexpr std::size_t text_rows = 66; // Exhaust 64 MiB before reaching the final row.
++    std::string insert = "INSERT INTO text_write (id) VALUES (0)";
++    for (std::size_t row = 1; row < text_rows; ++row) {
++        insert += ", (" + std::to_string(row) + ")";
++    }
++    take(db.execute(insert));
++    writer = take(db.begin_transaction());
++    const std::string payload(1024 * 1024, 'x');
++    require(take(writer.execute("UPDATE text_write SET body = ? WHERE id = 0", payload)).affected_rows == 1,
++            "selected 1 MiB replacement fits the catalog allowance");
++    const auto earlier_error = writer.execute("UPDATE text_write SET body = ?, score = 1 / id", payload);
++    require(!earlier_error && earlier_error.error().message == "invalid BIGINT division",
++            "assignment evaluation errors retain precedence before TEXT exhaustion");
++    const auto rejected_update =
++        writer.execute("UPDATE text_write SET body = ?, score = 1 / (65 - id)", payload);
++    require(!rejected_update && rejected_update.error().code == ErrorCode::limit &&
++                rejected_update.error().message == "catalog snapshot exceeds 64 MiB limit",
++            "retained TEXT bytes prove an UPDATE will exceed the catalog bound before its last row");
++    const auto changed = take(writer.query("SELECT id, body, score FROM text_write WHERE body IS NOT NULL"));
++    require(changed.rows.size() == 1 && take(changed.rows.front().get<std::int64_t>(0)).get() == 0 &&
++                take(changed.rows.front().get<std::string>(1)).get() == payload &&
++                std::holds_alternative<std::monostate>(changed.rows.front().values[2]) &&
++                take(db.query("SELECT id FROM text_write WHERE body IS NOT NULL")).rows.empty(),
++            "rejected TEXT UPDATE preserves the exact earlier private row and published snapshot");
++    success(writer.commit());
++}
++
+ } // namespace
+ 
+ int main() {
+@@ -1190,6 +1249,7 @@ int main() {
+         filtered_bigint_count();
+         filtered_bigint_select_windows();
+         text_predicate_comparison_budget();
++        mutation_staging_bounds();
+         std::cout << "engine tests passed\n";
+         return 0;
+     } catch (const std::exception& error) {

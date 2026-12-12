@@ -1,0 +1,519 @@
+// SPDX-FileCopyrightText: 2026 GlifiStore contributors
+// SPDX-License-Identifier: BSD-3-Clause
+
+#include "storage/column/bigint_column_block.hpp"
+#include "storage/paged/bigint_column_page.hpp"
+
+#include <algorithm>
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <iostream>
+#include <limits>
+#include <memory>
+#include <optional>
+#include <span>
+#include <stdexcept>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+namespace {
+
+using glifistore::ErrorCode;
+using glifistore::storage::detail::BigintBlockSelection;
+using glifistore::storage::detail::BigintColumnBlockView;
+using glifistore::storage::detail::encode_bigint_column_block;
+using glifistore::storage::detail::kBigintColumnBlockBytes;
+using glifistore::storage::detail::kBigintColumnBlockRows;
+
+constexpr auto kMin = std::numeric_limits<std::int64_t>::min();
+constexpr auto kMax = std::numeric_limits<std::int64_t>::max();
+
+/// Raises the test diagnostic when the checked invariant fails.
+void require(bool condition, std::string_view message) {
+    if (!condition) {
+        throw std::runtime_error(std::string{message});
+    }
+}
+
+/// Unwraps a successful result and preserves the engine diagnostic on failure.
+template <typename T> T take(glifistore::Result<T> result) {
+    if (!result) {
+        throw std::runtime_error(result.error().message);
+    }
+    return std::move(*result);
+}
+
+/// Compares the returned diagnostic with the error expected by the fixture.
+template <typename T>
+void expect_error(const glifistore::Result<T>& result, ErrorCode code, std::string_view message) {
+    require(!result && result.error().code == code, message);
+}
+
+constexpr std::array kGolden{
+    std::byte{'G'},  std::byte{'C'},  std::byte{'B'},  std::byte{'1'},  std::byte{5},
+    std::byte{0},    std::byte{2},    std::byte{1},    std::byte{0xfe}, std::byte{0xff},
+    std::byte{0xff}, std::byte{0xff}, std::byte{0xff}, std::byte{0xff}, std::byte{0xff},
+    std::byte{0x7f}, std::byte{0x1d}, std::byte{0x70}, std::byte{0x03},
+};
+
+/// Reads one validity bit and treats an omitted bitmap as all valid.
+bool valid(std::span<const std::uint64_t> validity, std::size_t row) {
+    return validity.empty() || ((validity[row / 64] >> (row % 64)) & 1U) != 0;
+}
+
+/// Compares decoded values, NULL lanes and inclusive selection masks with a scalar oracle.
+void compare_scalar(const BigintColumnBlockView& block, std::span<const std::int64_t> values,
+                    std::span<const std::uint64_t> validity, std::span<const std::int64_t> boundaries) {
+    require(block.size() == values.size(), "logical block count matches input column");
+    for (std::size_t row = 0; row < values.size(); ++row) {
+        const auto decoded = take(block.value_at(row));
+        if (valid(validity, row)) {
+            require(decoded == values[row], "decoded BIGINT agrees with scalar row");
+        } else {
+            require(!decoded, "decoded invalid lane is NULL");
+        }
+    }
+    expect_error(block.value_at(values.size()), ErrorCode::invalid_argument,
+                 "read at logical end is rejected");
+    for (const auto lower : boundaries) {
+        for (const auto upper : boundaries) {
+            BigintBlockSelection expected{};
+            for (std::size_t row = 0; row < values.size(); ++row) {
+                if (valid(validity, row) && lower <= values[row] && values[row] <= upper) {
+                    expected[row / 64] |= std::uint64_t{1} << (row % 64);
+                }
+            }
+            require(block.select_inclusive(lower, upper) == expected, "inclusive filter preserves ordinals");
+        }
+    }
+}
+
+/// Checks that all-NULL block has zero base and no delta payload.
+void canonical_golden_and_null_lanes() {
+    std::array<std::int64_t, 5> values{-2, kMax, 1, -1, 1};
+    constexpr std::array<std::uint64_t, 1> validity{0x1d};
+    const auto encoded = take(encode_bigint_column_block({values, validity}));
+    require(std::ranges::equal(encoded, kGolden), "exact nullable block encoding");
+    values[1] = kMin;
+    require(take(encode_bigint_column_block({values, validity})) == encoded,
+            "NULL lane contents cannot affect encoded bytes");
+
+    constexpr std::array<std::int64_t, 6> boundaries{kMin, -2, -1, 0, 1, kMax};
+    compare_scalar(take(BigintColumnBlockView::open(encoded)), values, validity, boundaries);
+
+    constexpr std::array<std::uint64_t, 1> all_valid{0x1f};
+    const auto dense = take(encode_bigint_column_block({values, {}}));
+    require(dense == take(encode_bigint_column_block({values, all_valid})),
+            "explicit all-valid input canonicalizes to dense mode");
+    require(dense[7] == std::byte{}, "dense mode stores no validity bitmap");
+    compare_scalar(take(BigintColumnBlockView::open(dense)), values, all_valid, boundaries);
+
+    constexpr std::array<std::uint64_t, 1> all_null{0};
+    const auto nullable = take(encode_bigint_column_block({values, all_null}));
+    require(nullable.size() == 17 && std::ranges::all_of(std::span{nullable}.subspan(8),
+                                                         [](std::byte byte) { return byte == std::byte{}; }),
+            "all-NULL block has zero base and no delta payload");
+    compare_scalar(take(BigintColumnBlockView::open(nullable)), values, all_null, boundaries);
+}
+
+/// Checks canonical minimal width across all 65 widths.
+void all_widths_and_bitmap_word_boundaries() {
+    constexpr std::array<std::uint64_t, 2> validity{0xbfff'ffff'ffff'ffff, 0b101};
+    for (unsigned width = 0; width <= 64; ++width) {
+        const auto maximum = width == 64 ? kMax : kMin + static_cast<std::int64_t>((1ULL << width) - 1);
+        std::array<std::int64_t, 67> values{};
+        for (std::size_t row = 0; row < values.size(); ++row) {
+            values[row] = row % 7 == 0 ? kMin : maximum;
+        }
+        if (width >= 2) {
+            values[2] = kMin + 1;
+            values[3] = maximum - 1;
+        }
+        for (const auto bitmap :
+             {std::span<const std::uint64_t>{}, std::span<const std::uint64_t>{validity}}) {
+            const auto encoded = take(encode_bigint_column_block({values, bitmap}));
+            require(encoded[6] == static_cast<std::byte>(width),
+                    "canonical minimal width across all 65 widths");
+
+            const auto payload_start = std::size_t{16} + (bitmap.empty() ? 0 : (values.size() + 7) / 8);
+            const auto bit_count = values.size() * width;
+            std::vector<std::byte> reference((bit_count + 7) / 8);
+            std::array<std::byte, 9> reference_validity{};
+            for (std::size_t row = 0; row < values.size(); ++row) {
+                if (!valid(bitmap, row)) {
+                    continue;
+                }
+                reference_validity[row / 8] |= static_cast<std::byte>(1U << (row % 8));
+                const auto delta = static_cast<std::uint64_t>(values[row]) - static_cast<std::uint64_t>(kMin);
+                for (unsigned bit = 0; bit < width; ++bit) {
+                    if (((delta >> bit) & 1U) != 0) {
+                        const auto address = row * width + bit;
+                        reference[address / 8] |= static_cast<std::byte>(1U << (address % 8));
+                    }
+                }
+            }
+            require(std::ranges::equal(std::span{encoded}.subspan(payload_start), reference),
+                    "every packed bit matches independent per-bit encoder");
+            if (bitmap.empty()) {
+                constexpr std::array all_present{std::numeric_limits<std::uint64_t>::max(),
+                                                 std::uint64_t{0b111}};
+                require(take(encode_bigint_column_block({values, all_present})) == encoded,
+                        "explicit all-valid input preserves the dense bytes at every width");
+            } else {
+                require(std::ranges::equal(std::span{encoded}.subspan(16, 9), reference_validity),
+                        "nullable validity bytes match independent ordinal bits");
+            }
+
+            const std::array boundaries{kMin, kMin + 1, maximum, std::int64_t{0}, kMax};
+            compare_scalar(take(BigintColumnBlockView::open(encoded)), values, bitmap, boundaries);
+        }
+    }
+}
+
+/// Checks capacity and invalid geometry at the largest admitted encoded block.
+void maximum_block_and_admission() {
+    std::array<std::int64_t, kBigintColumnBlockRows> rows;
+    std::ranges::fill(rows, kMax);
+    rows[0] = kMin;
+    rows.back() = 1;
+    std::array<std::uint64_t, 4> validity;
+    validity.fill(std::numeric_limits<std::uint64_t>::max());
+    validity[0] ^= std::uint64_t{1} << 1;
+
+    const auto encoded = take(encode_bigint_column_block({rows, validity}));
+    require(encoded.size() == kBigintColumnBlockBytes, "maximum block reaches exact admitted byte bound");
+    constexpr std::array<std::int64_t, 5> boundaries{kMin, -1, 0, 1, kMax};
+    compare_scalar(take(BigintColumnBlockView::open(encoded)), rows, validity, boundaries);
+
+    const std::array<std::int64_t, kBigintColumnBlockRows + 1> too_many{};
+    expect_error(encode_bigint_column_block({too_many, {}}), ErrorCode::limit, "excess rows rejected");
+    expect_error(encode_bigint_column_block({{}, {}}), ErrorCode::invalid_argument, "empty block rejected");
+    expect_error(encode_bigint_column_block({rows, std::span{validity}.first(3)}),
+                 ErrorCode::invalid_argument, "truncated input bitmap rejected");
+    expect_error(encode_bigint_column_block({std::span{rows}.first(1), validity}),
+                 ErrorCode::invalid_argument, "excess input bitmap words rejected");
+    expect_error(encode_bigint_column_block({std::span{rows}.first(1), std::span{validity}.first(1)}),
+                 ErrorCode::invalid_argument, "set input bitmap padding rejected");
+}
+
+/// Checks that unaligned word and exact-length tail reads match scalar values.
+void unaligned_exact_extent_at_word_boundaries() {
+    constexpr auto sign_bit = std::uint64_t{1} << 63;
+    constexpr std::array counts{2U,  3U,  4U,  5U,  6U,   7U,   8U,   9U,   15U,  16U,  17U,  31U, 32U,
+                                33U, 63U, 64U, 65U, 127U, 128U, 129U, 191U, 192U, 193U, 255U, 256U};
+    for (unsigned width = 0; width <= 64; ++width) {
+        const auto mask = std::numeric_limits<std::uint64_t>::max() >> (width == 0 ? 0 : 64 - width);
+        for (const auto count : counts) {
+            std::array<std::int64_t, kBigintColumnBlockRows> values{};
+            BigintBlockSelection dense{};
+            BigintBlockSelection validity{};
+            for (std::size_t row = 0; row < count; ++row) {
+                auto delta = width == 0 ? 0 : (row * 0x9e37'79b9'7f4a'7c15ULL) & mask;
+                if (width != 0 && row == 1) {
+                    delta = mask;
+                }
+                values[row] = delta < sign_bit ? kMin + static_cast<std::int64_t>(delta)
+                                               : static_cast<std::int64_t>(delta - sign_bit);
+                const auto bit = std::uint64_t{1} << (row % 64);
+                dense[row / 64] |= bit;
+                if (row % 3 != 2) {
+                    validity[row / 64] |= bit;
+                }
+            }
+
+            const auto input = std::span{values}.first(count);
+            const auto words = std::span<const std::uint64_t>{validity}.first((count + 63) / 64);
+            for (const auto bits : {std::span<const std::uint64_t>{}, words}) {
+                const auto encoded = take(encode_bigint_column_block({input, bits}));
+                const auto storage = std::make_unique_for_overwrite<std::byte[]>(encoded.size() + 1);
+                const std::span shifted{storage.get() + 1, encoded.size()};
+                std::ranges::copy(encoded, shifted.begin());
+                const auto view = take(BigintColumnBlockView::open(shifted));
+                require(view.select_inclusive(kMin, kMax) == (bits.empty() ? dense : validity),
+                        "wide mask preserves valid ordinals at every checked word boundary");
+                BigintBlockSelection zeroes{};
+                for (std::size_t row = 0; row < count; ++row) {
+                    const auto expected = valid(bits, row) ? std::optional{values[row]} : std::nullopt;
+                    require(take(view.value_at(row)) == expected,
+                            "unaligned word and exact-length tail reads match scalar values");
+                    if (expected == kMin) {
+                        zeroes[row / 64] |= std::uint64_t{1} << (row % 64);
+                    }
+                }
+                if (width == 1) {
+                    require(view.select_inclusive(kMin, kMin) == zeroes,
+                            "single-bit complement preserves NULLs and padding at exact extent");
+                }
+                if (width == 8 || width == 16 || width == 32 || width == 64) {
+                    const std::array boundaries{kMin, kMin + 1, values[1] - 1, values[1], kMax};
+                    compare_scalar(view, input, bits, boundaries);
+                }
+            }
+        }
+    }
+}
+
+/// Checks that grouped range fixture has a seven-bit delta width.
+void grouped_seven_bit_selection() {
+    constexpr std::int64_t base = -59;
+    constexpr std::array boundaries{kMin,      base - 1,   base,       base + 1,   base + 37,
+                                    base + 99, base + 126, base + 127, base + 128, kMax};
+    for (const auto rows : {7U,  8U,  9U,  15U, 16U, 17U, 63U, 64U, 65U, 66U,  67U,  68U,  69U,  70U, 71U,
+                            72U, 73U, 74U, 75U, 76U, 77U, 78U, 79U, 80U, 127U, 128U, 129U, 255U, 256U}) {
+        std::array<std::int64_t, kBigintColumnBlockRows> values{};
+        BigintBlockSelection validity{};
+        for (std::size_t row = 0; row < rows; ++row) {
+            values[row] = base + static_cast<std::int64_t>((row * 43) % 128);
+            if (row % 3 != 2) {
+                validity[row / 64] |= std::uint64_t{1} << (row % 64);
+            }
+        }
+        values[1] = base + 127;
+        const auto input = std::span{values}.first(rows);
+        const auto words = std::span<const std::uint64_t>{validity}.first((rows + 63) / 64);
+        for (const auto bits : {std::span<const std::uint64_t>{}, words}) {
+            const auto encoded = take(encode_bigint_column_block({input, bits}));
+            require(encoded[6] == std::byte{7}, "grouped range fixture has a seven-bit delta width");
+            const auto storage = std::make_unique_for_overwrite<std::byte[]>(encoded.size() + 1);
+            const std::span shifted{storage.get() + 1, encoded.size()};
+            std::ranges::copy(encoded, shifted.begin());
+            compare_scalar(take(BigintColumnBlockView::open(shifted)), input, bits, boundaries);
+        }
+    }
+}
+
+/// Checks that fixture uses compact packed width.
+void packed_subbyte_selection() {
+    constexpr std::int64_t kBase = -19;
+    for (const auto width : {2U, 3U, 4U, 5U, 6U}) {
+        const auto maximum = (std::uint64_t{1} << width) - 1;
+        std::vector<std::int64_t> boundaries;
+        for (auto bound = kBase - 1; bound <= kBase + static_cast<std::int64_t>(maximum) + 1; ++bound) {
+            boundaries.push_back(bound);
+        }
+        for (const auto rows : {2U, 3U, 15U, 16U, 17U, 31U, 32U, 33U, 63U, 64U, 65U, 127U, 128U, 129U, 191U,
+                                192U, 193U, 255U, 256U}) {
+            std::array<std::int64_t, kBigintColumnBlockRows> values{};
+            BigintBlockSelection validity{};
+            for (std::size_t row = 0; row < rows; ++row) {
+                values[row] = kBase + static_cast<std::int64_t>(((row ^ (row >> 3)) * 13) & maximum);
+                if (row % 7 != 2 && row % 5 != 3) {
+                    validity[row / 64] |= std::uint64_t{1} << (row % 64);
+                }
+            }
+            values[1] = kBase + static_cast<std::int64_t>(maximum);
+            const auto input = std::span{values}.first(rows);
+            const auto bitmap = std::span<const std::uint64_t>{validity}.first((rows + 63) / 64);
+            for (const auto bits : {std::span<const std::uint64_t>{}, bitmap}) {
+                const auto encoded = take(encode_bigint_column_block({input, bits}));
+                require(encoded[6] == static_cast<std::byte>(width), "fixture uses compact packed width");
+                const auto storage = std::make_unique_for_overwrite<std::byte[]>(encoded.size() + 1);
+                const std::span unaligned{storage.get() + 1, encoded.size()};
+                std::ranges::copy(encoded, unaligned.begin());
+                compare_scalar(take(BigintColumnBlockView::open(unaligned)), input, bits, boundaries);
+            }
+        }
+    }
+}
+
+/// Rejects malformed or noncanonical column blocks without changing their bytes.
+void malformed_block_rejection() {
+    for (std::size_t length = 0; length < kGolden.size(); ++length) {
+        expect_error(BigintColumnBlockView::open(std::span{kGolden}.first(length)), ErrorCode::corruption,
+                     "truncated column block rejected");
+    }
+    auto trailing = std::vector<std::byte>(kGolden.begin(), kGolden.end());
+    trailing.push_back(std::byte{});
+    expect_error(BigintColumnBlockView::open(trailing), ErrorCode::corruption, "trailing byte rejected");
+    const std::vector<std::byte> oversized(kBigintColumnBlockBytes + 1);
+    expect_error(BigintColumnBlockView::open(oversized), ErrorCode::corruption, "oversized block rejected");
+
+    for (const auto& [offset, byte] :
+         {std::pair{0U, std::byte{'X'}}, std::pair{4U, std::byte{0}}, std::pair{5U, std::byte{1}},
+          std::pair{6U, std::byte{65}}, std::pair{7U, std::byte{2}}, std::pair{16U, std::byte{0x9d}},
+          std::pair{16U, std::byte{0x1f}}, std::pair{17U, std::byte{0x74}}, std::pair{17U, std::byte{0x71}},
+          std::pair{18U, std::byte{0x83}}}) {
+        auto damaged = kGolden;
+        damaged[offset] = byte;
+        const auto preserved = damaged;
+        expect_error(BigintColumnBlockView::open(damaged), ErrorCode::corruption,
+                     "invalid header, padding, base, NULL delta or validity mode rejected");
+        require(damaged == preserved, "rejected column input stays byte-identical");
+    }
+
+    auto too_wide = kGolden;
+    too_wide[17] = std::byte{0x50};
+    too_wide[18] = std::byte{0x01};
+    expect_error(BigintColumnBlockView::open(too_wide), ErrorCode::corruption,
+                 "nonminimal bit width rejected");
+
+    auto overflowing = kGolden;
+    std::ranges::fill(std::span{overflowing}.subspan(8, 8), std::byte{0xff});
+    expect_error(BigintColumnBlockView::open(overflowing), ErrorCode::corruption,
+                 "unsigned base plus delta overflow rejected");
+
+    constexpr std::array<std::int64_t, 4> values{};
+    constexpr std::array<std::uint64_t, 1> all_null{0};
+    auto invalid_null = take(encode_bigint_column_block({values, all_null}));
+    invalid_null[8] = std::byte{1};
+    expect_error(BigintColumnBlockView::open(invalid_null), ErrorCode::corruption,
+                 "nonzero all-NULL base rejected");
+}
+
+/// Checks dense validation reports the earliest overflowing row.
+void dense_validation_preserves_error_ordinals() {
+    constexpr std::size_t kFirstNonzero = 65;
+    for (const auto width : {1U, 8U, 16U, 32U, 64U}) {
+        const auto maximum = width == 64 ? kMax : kMin + static_cast<std::int64_t>((1ULL << width) - 1);
+        std::array<std::int64_t, 130> values;
+        values.fill(kMin);
+        values[kFirstNonzero] = maximum;
+        values.back() = maximum;
+        const auto encoded = take(encode_bigint_column_block({values, {}}));
+        auto corrupt = encoded;
+        std::ranges::fill(std::span{corrupt}.subspan(8, 8), std::byte{0xff});
+        const auto overflow = BigintColumnBlockView::open(corrupt);
+        expect_error(overflow, ErrorCode::corruption, "multiple dense overflows are rejected");
+        require(overflow.error().offset == kFirstNonzero &&
+                    overflow.error().message == "BIGINT column delta overflows",
+                "dense validation reports the earliest overflowing row");
+
+        corrupt = encoded;
+        auto payload = std::span{corrupt}.subspan(16);
+        std::ranges::fill(payload, std::byte{0xff});
+        if (width == 1) {
+            payload.back() = std::byte{0x03};
+        }
+        const auto missing_base = BigintColumnBlockView::open(corrupt);
+        expect_error(missing_base, ErrorCode::corruption, "dense block without its base is rejected");
+        require(missing_base.error().message == "noncanonical BIGINT column block",
+                "absent base reaches canonicality validation");
+
+        std::ranges::fill(payload, std::byte{});
+        const auto excessive_width = BigintColumnBlockView::open(corrupt);
+        expect_error(excessive_width, ErrorCode::corruption, "dense block with nonminimal width is rejected");
+        require(excessive_width.error().message == "noncanonical BIGINT column block",
+                "nonminimal width reaches canonicality validation");
+    }
+}
+
+/// Checks that nullable validation preserves the earliest corruption diagnosis.
+void nullable_validation_preserves_error_ordinals() {
+    std::array<std::int64_t, 130> values;
+    values.fill(kMin);
+    values[65] = kMin + 1;
+    values[129] = kMin + 1;
+    constexpr auto all = std::numeric_limits<std::uint64_t>::max();
+    constexpr std::array validity{all >> 1, all, std::uint64_t{0b10}};
+    const auto encoded = take(encode_bigint_column_block({values, validity}));
+    require(encoded[6] == std::byte{1}, "competing nullable errors use width one");
+    const auto fail_at = [](std::span<const std::byte> bytes, std::size_t row, std::string_view message) {
+        const auto result = BigintColumnBlockView::open(bytes);
+        expect_error(result, ErrorCode::corruption, "invalid nullable delta is rejected");
+        require(result.error().offset == row && result.error().message == message,
+                "nullable validation preserves the earliest corruption diagnosis");
+    };
+    auto corrupt = encoded;
+    auto deltas = std::span{corrupt}.subspan(16 + 17);
+    deltas.back() |= std::byte{1};
+    fail_at(corrupt, 128, "nonzero BIGINT column delta for NULL");
+    std::ranges::fill(std::span{corrupt}.subspan(8, 8), std::byte{0xff});
+    fail_at(corrupt, 65, "BIGINT column delta overflows");
+    deltas[7] |= std::byte{0x80};
+    fail_at(corrupt, 63, "nonzero BIGINT column delta for NULL");
+
+    corrupt = encoded;
+    std::ranges::fill(std::span{corrupt}.subspan(16, 16), std::byte{0xff});
+    corrupt[32] = std::byte{0x03};
+    fail_at(corrupt, 0, "noncanonical BIGINT column block");
+
+    constexpr std::array<std::uint64_t, 3> absent{};
+    auto all_null = take(encode_bigint_column_block({values, absent}));
+    const auto view = take(BigintColumnBlockView::open(all_null));
+    require(!take(view.value_at(129)) && view.select_inclusive(kMin, kMax) == BigintBlockSelection{},
+            "multiword all-NULL block has no valid ordinals");
+    all_null[8] = std::byte{1};
+    fail_at(all_null, 0, "noncanonical BIGINT column block");
+}
+
+/// A V3 column page is usable only under its exact segment and schema binding.
+void paged_column_block_binding() {
+    namespace paged = glifistore::storage::paged;
+    constexpr paged::PageRef ref{7, 3};
+    constexpr paged::Anchor anchor{4, 12, {34, 57}, {12, 4}};
+    const paged::BigintColumnPageBinding binding{1, 3, 5, 256, 7, 3, true};
+    const std::array values{kMin, std::int64_t{0}, kMax};
+    const std::array validity{std::uint64_t{0b101}};
+    const auto encoded =
+        take(paged::encode_bigint_column_page(ref, anchor.identity, binding, {values, validity}));
+    auto block = take(paged::open_bigint_column_page(encoded, anchor, ref, binding));
+    const std::array boundaries{kMin, std::int64_t{-1}, std::int64_t{0}, kMax};
+    compare_scalar(block, values, validity, boundaries);
+    expect_error(block.value_at(3), ErrorCode::invalid_argument, "short final block bounds its last lane");
+
+    auto other = binding;
+    other.column += 1;
+    expect_error(paged::open_bigint_column_page(encoded, anchor, ref, other), ErrorCode::corruption,
+                 "identical values do not authorize a different column");
+    other = binding;
+    other.first_ordinal += kBigintColumnBlockRows;
+    expect_error(paged::open_bigint_column_page(encoded, anchor, ref, other), ErrorCode::corruption,
+                 "page must own the exact ordinal interval");
+    expect_error(paged::open_bigint_column_page(encoded, anchor, {ref.id, ref.birth + 1}, binding),
+                 ErrorCode::corruption, "birth binds the physical incarnation");
+
+    other = binding;
+    other.nullable = false;
+    expect_error(paged::open_bigint_column_page(encoded, anchor, ref, other), ErrorCode::corruption,
+                 "the V3 block cannot supply NULL to a NOT NULL schema");
+    expect_error(paged::encode_bigint_column_page(ref, anchor.identity, other, {values, validity}),
+                 ErrorCode::invalid_argument, "a private plan rejects NULL prior to producing an image");
+    const auto dense = take(paged::encode_bigint_column_page(ref, anchor.identity, other, {values, {}}));
+    require(!take(paged::open_bigint_column_page(dense, anchor, ref, other)).has_nulls(),
+            "a dense signed-extreme page satisfies the schema");
+
+    const auto header = take(paged::decode_page(encoded));
+    const auto rewrapped = std::span{encoded}.subspan(paged::kPageHeaderBytes, header.payload_size);
+    std::vector<std::byte> payload(rewrapped.begin(), rewrapped.end());
+    constexpr std::size_t nested_tag = 40;
+    payload[nested_tag] = std::byte{};
+    const auto malformed =
+        take(paged::encode_page(paged::PageKind::column_block, ref, anchor.identity, payload));
+    const auto error = paged::open_bigint_column_page(malformed, anchor, ref, binding);
+    expect_error(error, ErrorCode::corruption, "nested block tag is checked after the valid V3 envelope");
+    const auto competing = paged::open_bigint_column_page(malformed, anchor, ref, other);
+    require(!competing && competing.error().code == error.error().code &&
+                competing.error().message == error.error().message &&
+                competing.error().offset == error.error().offset,
+            "schema nullability cannot preempt the nested codec's first ordered failure");
+    other.column += 1;
+    const auto unbound = paged::open_bigint_column_page(malformed, anchor, ref, other);
+    require(!unbound && unbound.error().message == "paged BIGINT column owner differs",
+            "mismatched owner wins against malformed nested data");
+}
+
+} // namespace
+
+/// Runs column codec round trips, scalar oracles and malformed-block cases.
+int main() {
+    try {
+        canonical_golden_and_null_lanes();
+        all_widths_and_bitmap_word_boundaries();
+        maximum_block_and_admission();
+        unaligned_exact_extent_at_word_boundaries();
+        grouped_seven_bit_selection();
+        packed_subbyte_selection();
+        malformed_block_rejection();
+        dense_validation_preserves_error_ordinals();
+        nullable_validation_preserves_error_ordinals();
+        paged_column_block_binding();
+        std::cout << "BIGINT column blocks passed canonical bytes, 65 widths, nullable range and corruption "
+                     "checks\n";
+    } catch (const std::exception& error) {
+        std::cerr << error.what() << '\n';
+        return 1;
+    }
+}

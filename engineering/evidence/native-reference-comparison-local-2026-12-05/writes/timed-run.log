@@ -1,0 +1,9 @@
+prepared INSERT: 24 exact triples verified
+variable_width_point_update/file/1000: 9 exact pairs verified
+variable_width_point_update/file/100000: 9 exact pairs verified
+batch8_warm_reopen/memory/50000: 9 exact pairs verified
+batch8_warm_reopen/file/50000: 9 exact pairs verified
+batch8_warm_reopen/memory/100000: 9 exact pairs verified
+batch8_warm_reopen/file/100000: 9 exact pairs verified
+keyed_delete/file/1000: 9 exact pairs verified
+keyed_delete/file/100000: 9 exact pairs verified

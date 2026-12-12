@@ -1,0 +1,9 @@
+source-base=d643080ca8a94b268651197f71570a745f664a0c
+generator=Ninja
+cmake-version=4.5.1
+compiler=Apple clang version 21.0.0 (clang-2100.4.1.1)
+sdk-version=27.2
+formatter-version=21.1.8
+analysis-version=Homebrew LLVM 23.1.6
+reference-include-option=-DSQLite3_INCLUDE_DIR=/opt/homebrew/opt/sqlite/include
+reference-library-option=-DSQLite3_LIBRARY=/opt/homebrew/opt/sqlite/lib/libsqlite3.dylib

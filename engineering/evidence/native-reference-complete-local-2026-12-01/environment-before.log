@@ -1,0 +1,26 @@
+2026-12-01T18:43:03+01:00
+ce72acc1d0994b3f7e55ce8a45ad0bd1972ee940
+ProductName:		macOS
+ProductVersion:		27.2.1
+BuildVersion:		26B131
+hw.model: Mac16,3
+hw.memsize: 17179869184
+machdep.cpu.brand_string: Apple M4
+hw.logicalcpu: 10
+Apple clang version 21.0.0 (clang-2100.4.1.1)
+Target: arm64-apple-darwin27.2.0
+Thread model: posix
+InstalledDir: /Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin
+27.2
+cmake version 4.5.1
+
+CMake suite maintained and supported by Kitware (kitware.com/cmake).
+1.13.2
+3.54.1 2026-10-16 14:45:20 555e07ef33f69a0957d24d8e555b702464a131d6f1607f4c3c1e4551e8e6ca76 (64-bit)
+Filesystem      Size    Used   Avail Capacity iused ifree %iused  Mounted on
+/dev/disk3s5   460Gi   285Gi   149Gi    66%    2.9M  1.6G    0%   /System/Volumes/Data
+18:43  up 5 days,  5:07, 2 users, load averages: 1.82 3.79 3.11
+   Device Node:               /dev/disk3s5
+   File System Personality:   APFS
+   Device Location:           Internal
+   Solid State:               Yes

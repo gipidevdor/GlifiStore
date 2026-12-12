@@ -1,0 +1,11 @@
+Actual prior source 8f954dbf1db1639fa4d05d2e52e4e951ff795502
+Candidate source cfd5660068cd5e85c475b1ca02e2da050b6ae7c0
+  190235 /private/tmp/glifistore-tool-quality.6JzGyx5x/tool-proofs/grammar/candidate.hpp
+836bd33bcbc5f18a7c3f6b232c15c966b62bae62007104b1d726d9fdba77622c  /private/tmp/glifistore-tool-quality.6JzGyx5x/tool-proofs/grammar/prior.hpp
+836bd33bcbc5f18a7c3f6b232c15c966b62bae62007104b1d726d9fdba77622c  /private/tmp/glifistore-tool-quality.6JzGyx5x/tool-proofs/grammar/candidate.hpp
+-- Grammar generation reproduced 190235 bytes and verified staged replacement
+grammar: cannot write generated header: /private/tmp/glifistore-tool-quality.6JzGyx5x/tool-proofs/grammar/preceding-grammar-limited.hpp
+preceding-grammar status 1 output bytes 1024
+grammar: cannot write file: /private/tmp/glifistore-tool-quality.6JzGyx5x/tool-proofs/grammar/.glifistore-staging-933169669880791-0/output
+grammar_compiler status 1 output bytes 26
+Assurance parser regressions passed

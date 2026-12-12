@@ -1,0 +1,157 @@
+# First session with SQL and C++ {#usage_guide}
+
+GlifiStore runs inside the process that opens it. Use the command-line client
+to explore SQL and the installed C++ library to embed the same engine. Opening
+a file creates or recovers a V3 database. `:memory:` gives each open an
+independent database whose contents last as long as its owners.
+
+@tableofcontents
+
+## Run a file-backed SQL session
+
+Build the CLI from the repository root with a native macOS C++23 toolchain,
+CMake 3.25 or later and the formatter version pinned in `.clang-format-version`.
+The [build guide](https://github.com/gipidevdor/GlifiStore/blob/main/docs/development/building.md)
+shows the prerequisites and installation commands.
+
+```sh
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build --target glifistore --parallel 3
+```
+
+Create a fresh file in a scratch directory. The CLI accepts one complete SQL
+statement per line, up to 1 MiB. Dot commands occupy whole lines of their own.
+
+```sh
+scratch=$(mktemp -d)
+build/glifistore "$scratch/readings.gsdb" <<'SQL'
+CREATE TABLE readings (id BIGINT PRIMARY KEY, amount BIGINT) STORAGE HYBRID;
+.begin
+INSERT INTO readings VALUES (1, 42), (2, 58);
+SELECT COUNT(*), SUM(amount) FROM readings;
+.commit
+.quit
+SQL
+```
+
+The SELECT prints `2` and `100` separated by a tab. It sees the two private
+inserts because it runs in their transaction. The schema was created in
+autocommit mode. The inserts become visible to new transactions after
+`.commit` succeeds.
+
+After the first process exits, open the same path and read the committed data.
+
+```sh
+printf '%s\n' 'SELECT id, amount FROM readings ORDER BY id;' |
+  build/glifistore "$scratch/readings.gsdb"
+```
+
+The two output records contain `1` and `42`, then `2` and `58`, with a tab
+between the fields of each record. `ORDER BY id` makes the order explicit.
+The main file and its companion `.wal` form one database during writes and
+recovery. Another process can acquire the file after the first owner and its
+remaining transactions release it. See @ref storage_format for file admission
+and recovery.
+
+| CLI action | Effect |
+| --- | --- |
+| SQL outside an explicit transaction | Execute one statement in autocommit mode. |
+| `.begin` | Pin a snapshot and group subsequent statements into one explicit transaction. |
+| `.commit` | Attempt to publish the transaction and end the CLI's explicit mode. |
+| `.rollback` | Discard the private changes and return to autocommit. |
+| `.consolidate` | In autocommit mode, consolidate eligible tables through an ordinary write transaction. |
+| `.quit` or end of input | Close the session. An active transaction is rolled back and the process returns status 1. |
+
+A failed SQL statement leaves earlier successful private writes available
+to a later commit in that same transaction. The CLI remembers each reported
+error and exits with status 1 even if later commands succeed. An output failure
+ends dispatch and drops the open transaction's private work. Any commits that
+already succeeded still stand. Check both process status and database state
+before rerunning a failed script.
+
+Redirected output preserves the bytes of a TEXT value, including any tabs or
+newlines inside it. The C++ row API preserves cell boundaries and types.
+
+## Read a related row and consolidate
+
+A lateral input can refer to a row from the join's left side. Here the query
+looks up the next reading by its ID. LEFT JOIN preserves reading 2 when
+reading 3 is missing.
+
+```sh
+build/glifistore "$scratch/readings.gsdb" <<'SQL'
+SELECT r.id, d.next_amount FROM readings r LEFT JOIN LATERAL (SELECT n.amount AS next_amount FROM readings n WHERE n.id = r.id + 1) d ON TRUE ORDER BY r.id;
+.consolidate
+SELECT COUNT(*), SUM(amount) FROM readings;
+.quit
+SQL
+```
+
+The join prints `1` with `58`, then `2` with `NULL`. The aggregate still
+prints `2` and `100`. Consolidation moves eligible rows into an immutable
+column base for subsequent snapshots and records the layout for reopen.
+See @ref database_schema for placement rules and @ref runtime_architecture
+for supported execution paths.
+
+## Embed the library
+
+Include `<glifistore/database.hpp>`, link CMake target `GlifiStore::Engine`
+and use `find_package(GlifiStore CONFIG REQUIRED)` for the installed package.
+The example below is the standalone package smoke test. It opens an in-memory
+database, binds the two invoice fields through `?`, commits, and reads back
+`Invoices: 2, total: 50`.
+
+@include main.cpp
+
+Choose the entry point by its visibility and commit behavior.
+
+| Entry point | Visibility | Effect of a successful call |
+| --- | --- | --- |
+| `Database::query` | One pinned committed snapshot | Return SELECT rows. |
+| `Database::execute` | One implicit transaction | Return rows or a mutation count after committing that statement. |
+| `Transaction::query` | Pinned snapshot plus the transaction's private writes | Return SELECT rows and keep the transaction active. |
+| `Transaction::execute` | Pinned snapshot plus the transaction's private writes | Stage a mutation or return SELECT rows. The caller still owns commit. |
+| `Transaction::commit` | Admitted private changes | Publish a write generation or complete a read-only transaction. Success releases the active context. |
+
+Pass typed arguments to `execute` or pass a span of `glifistore::Value` to
+either SQL entry point. Bindings fill positional `?` markers in order. A bound
+string goes through the TEXT value path with the value's own length and type.
+Identifiers and SQL syntax remain part of the SQL text. `query` accepts
+`SELECT` only. See @ref api_database for the overloads and @ref database_schema
+for supported scalar and key types.
+
+Each operation returns a `Result<T>`. Check it before dereferencing it. A
+successful query owns its rows and labels even after the snapshot, transaction
+or database has been released. `Row::get<T>(ordinal)` checks the exact stored
+type and returns a borrowed const reference through `cell->get()` after the
+result succeeds. Keep the row alive at the same location and leave the cell
+unchanged while using that reference. SQL NULL is a `std::monostate` in
+`Value`. Use a value copy if the caller needs to keep the cell independently
+of its row.
+
+Keep each transaction on its calling thread. Concurrent application requests
+can share one open `Database` and use distinct transactions. The runtime
+holds immutable snapshots and serializes write publication. An unfinished
+transaction releases its private work when its handle is destroyed.
+See @ref runtime_architecture for the visibility timeline.
+
+## Diagnose failures and choose the next action
+
+Use the programmatic `ErrorCode` to decide how to respond. The diagnostic
+message can be empty if allocating it fails. For errors that identify a
+source position, the offset counts bytes from the start of the SQL text,
+starting at zero.
+
+| What the caller observes | Appropriate next action |
+| --- | --- |
+| Syntax, argument, constraint or limit rejection during a statement | Fix the SQL or inputs, or split the work within the admitted budget. In an explicit transaction, decide whether to retain or roll back earlier private writes. |
+| `busy` opening a file or acquiring a snapshot | Release the prior file owner or retry acquisition according to the application's bounded policy. |
+| `conflict` at commit | The stale writer has rolled back. Begin a fresh transaction, read its dependencies again, and decide whether the application still wants to apply the change. |
+| Known persistence rejection with an active C++ transaction | The public generation stays in place. Resolve the cause and retry the commit if appropriate, or roll back the retained private changes. A failed CLI `.commit` already ended that CLI transaction. |
+| `indeterminate` after a persistence attempt | Stop using the affected database. An active transaction can retain the file owner after the original handle is released. Roll back or destroy the remaining transaction handles, release the database, and reopen the same file pair. Inspect the recovered state before attempting the operation again. |
+| `corruption` on open | Preserve the main file and WAL for diagnosis. Use a known-good copy or the documented recovery path for that failure. |
+
+For a complete description of conflicts, errors and ownership see the
+[client contract](https://github.com/gipidevdor/GlifiStore/blob/main/docs/spec/client-semantics-v1.md).
+The [SQL conformance guide](https://github.com/gipidevdor/GlifiStore/blob/main/docs/spec/sql-conformance.md)
+records the implemented subset and its limits.

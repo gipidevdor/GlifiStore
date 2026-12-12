@@ -1,0 +1,24 @@
+The scratch checkout and profile directories share the same frozen source.
+The toolchain uses the native Apple compiler and the pinned formatter.
+The profile tests write databases under distinct scratch directories.
+
+cmake -S "$SOURCE" -B "$RELEASE" -G Ninja -DCMAKE_BUILD_TYPE=Release -DGLIFISTORE_SQLITE_REFERENCE=ON -DGLIFISTORE_SQLITE_COMPARISON=ON -DCMAKE_PREFIX_PATH=/opt/homebrew/opt/sqlite
+cmake --build "$RELEASE" --parallel 5
+ctest --test-dir "$RELEASE" --parallel 3 --output-on-failure --timeout 120 --no-tests=error
+cmake -DBUILD_DIR="$RELEASE" -P "$SOURCE/scripts/verify-install.cmake"
+
+cmake -S "$SOURCE" -B "$ASAN" -G Ninja -DCMAKE_BUILD_TYPE=Debug -DGLIFISTORE_SANITIZERS=ON -DGLIFISTORE_SQLITE_REFERENCE=ON -DGLIFISTORE_SQLITE_COMPARISON=ON -DCMAKE_PREFIX_PATH=/opt/homebrew/opt/sqlite
+cmake --build "$ASAN" --parallel 3
+ASAN_OPTIONS=halt_on_error=1 UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 ctest --test-dir "$ASAN" --parallel 3 --output-on-failure --timeout 120 --no-tests=error
+
+cmake -S "$SOURCE" -B "$RACES" -G Ninja -DCMAKE_BUILD_TYPE=Debug -DGLIFISTORE_THREAD_SANITIZER=ON
+cmake --build "$RACES" --parallel 2 --target glifistore_race_checks glifistore_concurrent_writer_fault_tests
+TSAN_OPTIONS=halt_on_error=1 ctest --test-dir "$RACES" --parallel 1 -L '^concurrency$' --output-on-failure --timeout 120 --no-tests=error
+TSAN_OPTIONS=halt_on_error=1 ctest --test-dir "$RACES" --parallel 1 -R '^concurrent_writer_fault$' --output-on-failure --timeout 120 --no-tests=error
+
+cd "$SOURCE"
+cmake --build --preset analyze --parallel 5
+CXX=/usr/bin/clang++ scripts/dev.sh analyze
+scripts/dev.sh format
+scripts/dev.sh format-check
+cmake -P scripts/check-documentation.cmake

@@ -1,0 +1,50 @@
+Native comparison of ORDER BY semantics and checked work
+27.2.1
+Apple clang version 21.0.0 (clang-2100.4.1.1)
+
+Prior source 45014c6cdfd18e87993ea97e39e6fb58bed54272
+a56b8152762933c5503d93d3fbc036aa56f226640b494d15c080bc14a964755d  -
+Candidate source src/execution/executor.cpp
+c4d4b08c55f5b49578d2f1ad35784ef0f42d62c7a3bfb2c988a913c0ae52bbaf  src/execution/executor.cpp
+
+27744 pairs and option/budget combinations preserve order, limit diagnostics and remaining work
+
+The oracle covers the scalar ORDER BY comparator with two keys under all
+direction/placement combinations and six initial budgets. Its values cover
+NULL, TEXT of unequal and non-trivial lengths (including an embedded NUL),
+BIGINT and DOUBLE endpoints, BOOLEAN and DATE. It compares the taken branch,
+exact limit diagnostic and remaining counter. It does not time the comparison.
+
+Reproduce from the candidate source root. Copy order-parity.cpp to an owned
+scratch directory, then run the following to compile and exercise both exact
+definitions with a common policy and native scalar types.
+
+export ORDER_PARITY_WORK=SCRATCH
+python3 - <<'PY'
+from pathlib import Path
+import os
+import subprocess
+
+out = Path(os.environ["ORDER_PARITY_WORK"])
+name = "src/execution/executor.cpp"
+prior = subprocess.check_output(["git", "show", "45014c6:" + name], text=True)
+candidate = Path(name).read_text()
+
+def section(text, start, end):
+    return text[text.index(start):text.index(end, text.index(start))]
+
+common = section(prior, "int compare_integer_real", "struct InputRows")
+common += section(prior, "void consume_work(std::size_t&", "/// Apply the text-specific work")
+common += section(prior, "struct BoundSortKey", "struct SelectProjection")
+common += section(prior, "void charge_key_comparison", "/// Compute ranks")
+baseline = section(prior, "bool ordered_before(", "/// Sort charged candidates")
+changed = section(candidate, "[[nodiscard]] int compare_ordered_cells(", "/// Compute ranks")
+changed += section(candidate, "bool ordered_before(", "/// Sort charged candidates")
+(out / "comparators.inc").write_text(
+    common + baseline.replace("ordered_before(", "before_prior(")
+    + changed.replace("ordered_before(", "before_candidate(")
+)
+PY
+/usr/bin/clang++ -std=c++23 -O2 -Wall -Wextra -Wpedantic -Wconversion -Wshadow -Werror -Iinclude -Isrc \
+    "$ORDER_PARITY_WORK/order-parity.cpp" src/types/scalars.cpp -o "$ORDER_PARITY_WORK/order-parity"
+"$ORDER_PARITY_WORK/order-parity"

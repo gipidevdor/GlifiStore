@@ -1,0 +1,32 @@
+{
+  "observed_at_utc": "2026-12-12T07:18:42+00:00",
+  "host": "ProductName:\t\tmacOS\nProductVersion:\t\t27.2.1\nBuildVersion:\t\t26B131",
+  "architecture": "arm64",
+  "cpu": "Apple M4",
+  "logical_cpu_count": 10,
+  "memory_bytes": 17179869184,
+  "compiler": "Apple clang version 21.0.0 (clang-2100.4.1.1)\nTarget: arm64-apple-darwin27.2.0\nThread model: posix\nInstalledDir: /Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin",
+  "git_head": "8a004c20f530151a4fdf59fbe01f997856e1c95d",
+  "git_dirty": true,
+  "process_repeats": 3,
+  "glifistore_scale_worker_cap": 8,
+  "binaries": {
+    "scale": {
+      "path": "/Users/gpicchiarelli/Documents/GlifiStore/build/glifistore_reference_scale",
+      "sha256": "dbb4aefef703ddcebc845cbf3308346da737a4773002359e60162528de2b6c06",
+      "linkage": "/Users/gpicchiarelli/Documents/GlifiStore/build/glifistore_reference_scale:\n\t/opt/homebrew/opt/sqlite/lib/libsqlite3.dylib (compatibility version 9.0.0, current version 9.6.0)\n\t/System/Library/Frameworks/CoreFoundation.framework/Versions/A/CoreFoundation (compatibility version 150.0.0, current version 5027.1.8)\n\t/usr/lib/libc++.1.dylib (compatibility version 1.0.0, current version 2200.32.0)\n\t/usr/lib/libSystem.B.dylib (compatibility version 1.0.0, current version 1359.40.3)"
+    },
+    "scale_with_omission": {
+      "path": "/private/var/folders/07/57bk4fl91n9_9gk_j124c_q80000gn/T/glifistore-v3-comparison.WBvRaTS0/reference-scale-admitted",
+      "sha256": "306abec00cc7bdd276a4d6b88713eb27fb7a8172b4f0b3b47b85a571c30eddbf",
+      "linkage": "/private/var/folders/07/57bk4fl91n9_9gk_j124c_q80000gn/T/glifistore-v3-comparison.WBvRaTS0/reference-scale-admitted:\n\t/System/Library/Frameworks/CoreFoundation.framework/Versions/A/CoreFoundation (compatibility version 150.0.0, current version 5027.1.8)\n\t/opt/homebrew/opt/sqlite/lib/libsqlite3.dylib (compatibility version 9.0.0, current version 9.6.0)\n\t/usr/lib/libc++.1.dylib (compatibility version 1.0.0, current version 2200.32.0)\n\t/usr/lib/libSystem.B.dylib (compatibility version 1.0.0, current version 1359.40.3)"
+    },
+    "point": {
+      "path": "/Users/gpicchiarelli/Documents/GlifiStore/build/glifistore_sqlite_comparison",
+      "sha256": "fd8f7a079153ad828d5a90557215dec602c4f65603c75dab20df5872fbf6b527",
+      "linkage": "/Users/gpicchiarelli/Documents/GlifiStore/build/glifistore_sqlite_comparison:\n\t/opt/homebrew/opt/sqlite/lib/libsqlite3.dylib (compatibility version 9.0.0, current version 9.6.0)\n\t/System/Library/Frameworks/CoreFoundation.framework/Versions/A/CoreFoundation (compatibility version 150.0.0, current version 5027.1.8)\n\t/usr/lib/libc++.1.dylib (compatibility version 1.0.0, current version 2200.32.0)\n\t/usr/lib/libSystem.B.dylib (compatibility version 1.0.0, current version 1359.40.3)"
+    }
+  },
+  "scale_process_count": 54,
+  "scale_scratch_bytes_removed": 5039894528
+}

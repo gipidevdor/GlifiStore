@@ -1,0 +1,83 @@
+$ ['cmake', '-S', '/private/tmp/glifistore-laws.u0kXzpw5/prior-source', '-B', '/private/tmp/glifistore-laws.u0kXzpw5/prior']
+-- GlifiStore target: macos; architecture(s): arm64; VFS: darwin; Apple-only product; native macOS admission
+-- Performing Test GLIFISTORE_COMPILER_TARGET_MATCHES
+-- Performing Test GLIFISTORE_COMPILER_TARGET_MATCHES - Success
+-- Performing Test GLIFISTORE_CPP23_CONTRACT_COMPILES
+-- Performing Test GLIFISTORE_CPP23_CONTRACT_COMPILES - Success
+-- Performing Test GLIFISTORE_IGNORED_RESULT_COMPILES
+-- Performing Test GLIFISTORE_IGNORED_RESULT_COMPILES - Failed
+-- Found SQLite3: /opt/homebrew/opt/sqlite/lib/libsqlite3.dylib (found suitable version "3.54.1", minimum required is "3.39")
+-- Performing Test GLIFISTORE_REFERENCE_RESOURCE_API
+-- Performing Test GLIFISTORE_REFERENCE_RESOURCE_API - Success
+-- SQL logic reference enabled: 3.54.1
+-- Found SQLite3: /opt/homebrew/opt/sqlite/lib/libsqlite3.dylib (found suitable version "3.54.1", minimum required is "3.8.8.2")
+-- Configuring done (2.1s)
+-- Generating done (0.1s)
+-- Build files have been written to: /private/tmp/glifistore-laws.u0kXzpw5/prior
+$ ['cmake', '--build', '/private/tmp/glifistore-laws.u0kXzpw5/prior', '--target', 'glifistore_engine', '--parallel', '3']
+[0/2] Re-checking globbed directories...
+[1/62] Checking mandatory pinned native formatting
+-- Checked 217 native source files with clang-format 21.1.8 (check)
+[2/62] Building CXX object CMakeFiles/glifistore_foundation.dir/src/memory/arena.cpp.o
+[3/62] Building CXX object CMakeFiles/glifistore_foundation.dir/src/concurrency/parallel_executor.cpp.o
+[4/62] Building CXX object CMakeFiles/glifistore_foundation.dir/src/types/scalars.cpp.o
+[5/62] Linking CXX static library libglifistore_foundation.a
+[6/62] Building CXX object CMakeFiles/glifistore_storage.dir/src/platform/crc32c_shift.cpp.o
+[7/62] Building CXX object CMakeFiles/glifistore_storage.dir/src/platform/snapshot_checksum.cpp.o
+[8/62] Building CXX object CMakeFiles/glifistore_storage.dir/src/platform/byte_delta_selection.cpp.o
+[9/62] Building CXX object CMakeFiles/glifistore_grammar_compiler.dir/tools/grammar_compiler/main.cpp.o
+[10/62] Linking CXX executable glifistore_grammar_compiler
+[11/62] Generating generated/glifistore/sql/generated_grammar.hpp
+[12/62] Building CXX object CMakeFiles/glifistore_storage.dir/src/storage/pager/page_file.cpp.o
+[13/62] Building CXX object CMakeFiles/glifistore_storage.dir/src/storage/snapshot_file.cpp.o
+[14/62] Building CXX object CMakeFiles/glifistore_grammar.dir/src/lexer/lexer.cpp.o
+[15/62] Building CXX object CMakeFiles/glifistore_grammar.dir/src/platform/sql_quote_scan.cpp.o
+[16/62] Building CXX object CMakeFiles/glifistore_grammar.dir/src/platform/sql_space_scan.cpp.o
+[17/62] Building CXX object CMakeFiles/glifistore_storage.dir/src/storage/buffer/buffer_pool.cpp.o
+[18/62] Building CXX object CMakeFiles/glifistore_storage.dir/src/storage/index/leaf_page.cpp.o
+[19/62] Building CXX object CMakeFiles/glifistore_storage.dir/src/storage/index/tree_lookup.cpp.o
+[20/62] Building CXX object CMakeFiles/glifistore_storage.dir/src/storage/index/branch_page.cpp.o
+[21/62] Building CXX object CMakeFiles/glifistore_storage.dir/src/storage/record/row_record_page.cpp.o
+[22/62] Building CXX object CMakeFiles/glifistore_storage.dir/src/storage/index/tree_insert.cpp.o
+[23/62] Building CXX object CMakeFiles/glifistore_storage.dir/src/storage/paged/wire.cpp.o
+[24/62] Building CXX object CMakeFiles/glifistore_grammar.dir/src/parser/parser.cpp.o
+[25/62] Building CXX object CMakeFiles/glifistore_storage.dir/src/storage/paged/replay.cpp.o
+[26/62] Building CXX object CMakeFiles/glifistore_storage.dir/src/storage/paged/epochs.cpp.o
+[27/62] Building CXX object CMakeFiles/glifistore_storage.dir/src/storage/paged/allocation.cpp.o
+[28/62] Building CXX object CMakeFiles/glifistore_storage.dir/src/storage/paged/file.cpp.o
+[29/62] Building CXX object CMakeFiles/glifistore_storage.dir/src/storage/paged/overflow.cpp.o
+[30/62] Building CXX object CMakeFiles/glifistore_storage.dir/src/storage/paged/rows.cpp.o
+[31/62] Building CXX object CMakeFiles/glifistore_storage.dir/src/storage/paged/table_descriptor.cpp.o
+[32/62] Building CXX object CMakeFiles/glifistore_storage.dir/src/storage/paged/import_publish.cpp.o
+[33/62] Building CXX object CMakeFiles/glifistore_storage.dir/src/storage/paged/catalog_tree.cpp.o
+[34/62] Building CXX object CMakeFiles/glifistore_storage.dir/src/storage/paged/row_values.cpp.o
+[35/62] Building CXX object CMakeFiles/glifistore_storage.dir/src/storage/paged/schema.cpp.o
+[36/62] Building CXX object CMakeFiles/glifistore_storage.dir/src/storage/paged/row_append.cpp.o
+[37/62] Building CXX object CMakeFiles/glifistore_storage.dir/src/storage/paged/primary_index.cpp.o
+[38/62] Building CXX object CMakeFiles/glifistore_storage.dir/src/storage/paged/primary_insert.cpp.o
+[39/62] Linking CXX static library libglifistore_grammar.a
+[40/62] Building CXX object CMakeFiles/glifistore_storage.dir/src/storage/column/bigint_column_block.cpp.o
+[41/62] Building CXX object CMakeFiles/glifistore_storage.dir/src/storage/paged/row_update.cpp.o
+[42/62] Linking CXX static library libglifistore_storage.a
+[43/62] Building CXX object CMakeFiles/glifistore_engine.dir/src/core/memory_primary_key.cpp.o
+[44/62] Building CXX object CMakeFiles/glifistore_engine.dir/src/core/database.cpp.o
+[45/62] Building CXX object CMakeFiles/glifistore_engine.dir/src/catalog/paged_catalog.cpp.o
+[46/62] Building CXX object CMakeFiles/glifistore_engine.dir/src/catalog/catalog_codec.cpp.o
+[47/62] Building CXX object CMakeFiles/glifistore_engine.dir/src/catalog/paged_rows.cpp.o
+[48/62] Building CXX object CMakeFiles/glifistore_engine.dir/src/catalog/legacy_import_source.cpp.o
+[49/62] Building CXX object CMakeFiles/glifistore_engine.dir/src/catalog/paged_catalog_reader.cpp.o
+[50/62] Building CXX object CMakeFiles/glifistore_engine.dir/src/catalog/paged_row_replacements.cpp.o
+[51/62] Building CXX object CMakeFiles/glifistore_engine.dir/src/catalog/paged_catalog_identity.cpp.o
+[52/62] Building CXX object CMakeFiles/glifistore_engine.dir/src/execution/json_predicate.cpp.o
+[53/62] Building CXX object CMakeFiles/glifistore_engine.dir/src/platform/named_zone.cpp.o
+[54/62] Building CXX object CMakeFiles/glifistore_engine.dir/src/platform/ordered_sort_work.cpp.o
+[55/62] Building CXX object CMakeFiles/glifistore_engine.dir/src/platform/fulltext_word.cpp.o
+[56/62] Building CXX object CMakeFiles/glifistore_engine.dir/src/platform/packed_bigint_match.cpp.o
+[57/62] Building CXX object CMakeFiles/glifistore_engine.dir/src/platform/native_bigint_block.cpp.o
+[58/62] Building CXX object CMakeFiles/glifistore_engine.dir/src/platform/packed_bigint_storage.cpp.o
+[59/62] Building CXX object CMakeFiles/glifistore_engine.dir/src/catalog/offline_catalog_import.cpp.o
+[60/62] Building CXX object CMakeFiles/glifistore_engine.dir/src/execution/executor.cpp.o
+[61/62] Linking CXX static library libglifistore_engine.a
+$ ['/Applications/Xcode.app/Contents/Developer/usr/bin/python3', '/private/tmp/glifistore-laws.u0kXzpw5/gate/qualified-probes-xh0htjn8/sources/build-adapter.py', '/private/tmp/glifistore-laws.u0kXzpw5/prior', '/private/tmp/glifistore-laws.u0kXzpw5/gate/qualified-probes-xh0htjn8/sources/reads/text-reads.cpp', '/private/tmp/glifistore-laws.u0kXzpw5/gate/qualified-probes-xh0htjn8/prior/reads']
+$ ['/Applications/Xcode.app/Contents/Developer/usr/bin/python3', '/private/tmp/glifistore-laws.u0kXzpw5/gate/qualified-probes-xh0htjn8/sources/build-adapter.py', '/private/tmp/glifistore-laws.u0kXzpw5/prior', '/private/tmp/glifistore-laws.u0kXzpw5/gate/qualified-probes-xh0htjn8/sources/writes/text-key-writes.cpp', '/private/tmp/glifistore-laws.u0kXzpw5/gate/qualified-probes-xh0htjn8/prior/writes']
+$ ['/Applications/Xcode.app/Contents/Developer/usr/bin/python3', '/private/tmp/glifistore-laws.u0kXzpw5/gate/qualified-probes-xh0htjn8/sources/build-adapter.py', '/private/tmp/glifistore-laws.u0kXzpw5/prior', '/private/tmp/glifistore-laws.u0kXzpw5/gate/qualified-probes-xh0htjn8/sources/select_rss.cpp', '/private/tmp/glifistore-laws.u0kXzpw5/gate/qualified-probes-xh0htjn8/prior/rss']

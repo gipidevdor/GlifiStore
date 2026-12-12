@@ -1,0 +1,71 @@
+--- a/src/execution/executor.cpp
++++ b/src/execution/executor.cpp
+@@ -899,6 +898,0 @@
+-void charge_key_comparison(std::size_t& work_budget, const std::string* left, const std::string* right) {
+-    constexpr std::size_t kTextBytesPerWorkUnit = 64;
+-    const auto text_units = left && right ? std::min(left->size(), right->size()) / kTextBytesPerWorkUnit : 0;
+-    consume_work(work_budget, 1 + text_units);
+-}
+-
+@@ -906,0 +901 @@
++    constexpr std::size_t kTextBytesPerWorkUnit = 64;
+@@ -912 +907,4 @@
+-        charge_key_comparison(work_budget, left_text, right_text);
++        const auto text_units = left_text && right_text
++                                    ? std::min(left_text->size(), right_text->size()) / kTextBytesPerWorkUnit
++                                    : 0;
++        consume_work(work_budget, 1 + text_units);
+@@ -1280,2 +1277,0 @@
+-                charge_key_comparison(work_budget, std::get_if<std::string>(&first),
+-                                      std::get_if<std::string>(&second));
+@@ -1451,14 +1447,2 @@
+-    const InputRows input{table.base.get(), table.delta};
+-    const auto base_rows = input.base_size();
+-    const auto row_count = core::checked_add(base_rows, input.delta_size());
+-    if (!row_count) {
+-        throw ExecutionFailure{row_count.error()};
+-    }
+-    const auto matches = [&](std::size_t ordinal) {
+-        return selected(statement.where,
+-                        Evaluation{&table, &input, parameters, nullptr, &work_budget, ordinal});
+-    };
+-    std::size_t first_deleted = 0;
+-    while (first_deleted < *row_count && !matches(first_deleted)) {
+-        ++first_deleted;
+-    }
++    auto rows = materialize(table);
++    const InputRows input{nullptr, rows};
+@@ -1466,9 +1449,0 @@
+-    if (first_deleted == *row_count) {
+-        if (input.base) {
+-            auto retained = DeltaRows{materialize(table)};
+-            table.base.reset();
+-            table.delta = std::move(retained);
+-        }
+-        return result;
+-    }
+-
+@@ -1476,16 +1451,4 @@
+-    remaining.reserve(first_deleted);
+-    const auto append_survivor = [&](std::size_t ordinal) {
+-        if (ordinal < base_rows) {
+-            Row row;
+-            copy_base_row(row, *input.base, ordinal);
+-            remaining.push_back(std::move(row));
+-        } else {
+-            remaining.push_back(input.delta_row(ordinal - base_rows));
+-        }
+-    };
+-    for (std::size_t ordinal = 0; ordinal < first_deleted; ++ordinal) {
+-        append_survivor(ordinal);
+-    }
+-    result.affected_rows = 1;
+-    for (std::size_t ordinal = first_deleted + 1; ordinal < *row_count; ++ordinal) {
+-        if (matches(ordinal)) {
++    remaining.reserve(rows.size());
++    for (std::size_t ordinal = 0; ordinal < rows.size(); ++ordinal) {
++        if (selected(statement.where,
++                     Evaluation{&table, &input, parameters, nullptr, &work_budget, ordinal})) {
+@@ -1494 +1457 @@
+-            append_survivor(ordinal);
++            remaining.push_back(std::move(rows[ordinal]));

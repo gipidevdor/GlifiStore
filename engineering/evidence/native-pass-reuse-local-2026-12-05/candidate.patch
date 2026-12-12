@@ -1,0 +1,1773 @@
+diff --git a/cli/main.cpp b/cli/main.cpp
+--- a/cli/main.cpp
++++ b/cli/main.cpp
+@@ -12,7 +12,9 @@
+ #include <exception>
+ #include <iostream>
+ #include <limits>
++#include <memory>
+ #include <optional>
++#include <span>
+ #include <stdexcept>
+ #include <string>
+ #include <string_view>
+@@ -30,6 +32,8 @@
+ using glifistore::Transaction;
+ 
+ constexpr std::size_t kMaxLineBytes = 1024 * 1024;
++constexpr std::size_t kShortBufferBytes = 4096;
++constexpr std::size_t kLongBufferBytes = kMaxLineBytes + 2;
+ constexpr std::string_view kUsageHeading = "usage: glifistore [database.gsdb]\n"
+                                            "One SQL statement per input line.\n";
+ constexpr std::string_view kCommandSeparator = ", ";
+@@ -81,34 +85,48 @@
+     return Command::sql;
+ }
+ 
+-/// Reads one bounded line, drains oversized input and normalizes a terminal carriage return.
+-[[nodiscard]] Result<std::optional<std::string_view>> read_line(std::string& buffer) {
++/// Read short lines in place and continue a full first segment in the reusable long buffer.
++[[nodiscard]] Result<std::optional<std::string_view>> read_line(std::span<char> short_buffer,
++                                                                std::unique_ptr<char[]>& long_buffer) {
+     auto& input = std::cin;
+-    input.getline(buffer.data(), static_cast<std::streamsize>(buffer.size()));
+-    if (input.bad() || std::ferror(stdin)) {
+-        return std::unexpected(Error{ErrorCode::io, "could not read standard input"});
+-    }
+-    const auto count = static_cast<std::size_t>(input.gcount());
+-    if (input.eof() && count == 0) {
+-        return std::nullopt;
+-    }
+-    if (input.fail()) {
+-        input.clear();
+-        input.ignore(std::numeric_limits<std::streamsize>::max(), '\n');
++    auto buffer = long_buffer ? std::span{long_buffer.get(), kLongBufferBytes} : short_buffer;
++    std::size_t prefix = 0;
++    while (true) {
++        input.getline(buffer.data() + prefix, static_cast<std::streamsize>(buffer.size() - prefix));
+         if (input.bad() || std::ferror(stdin)) {
+             return std::unexpected(Error{ErrorCode::io, "could not read standard input"});
+         }
+-        return std::unexpected(Error{ErrorCode::limit, "input line exceeds 1 MiB limit"});
+-    }
+-    // getline counts the delimiter when it finds one; the delimiter is not stored.
+-    std::string_view line(buffer.data(), input.eof() ? count : count - 1);
+-    if (line.ends_with('\r')) {
+-        line.remove_suffix(1);
+-    }
+-    if (line.size() > kMaxLineBytes) {
+-        return std::unexpected(Error{ErrorCode::limit, "input line exceeds 1 MiB limit"});
+-    }
+-    return line;
++        const auto count = static_cast<std::size_t>(input.gcount());
++        if (input.eof() && count == 0 && prefix == 0) {
++            return std::nullopt;
++        }
++        if (input.fail() && !input.eof()) {
++            input.clear();
++            if (!long_buffer) {
++                // The short read filled its payload without consuming a delimiter.
++                long_buffer = std::make_unique_for_overwrite<char[]>(kLongBufferBytes);
++                std::copy_n(buffer.data(), count, long_buffer.get());
++                buffer = std::span{long_buffer.get(), kLongBufferBytes};
++                prefix = count;
++                continue;
++            }
++            input.ignore(std::numeric_limits<std::streamsize>::max(), '\n');
++            if (input.bad() || std::ferror(stdin)) {
++                return std::unexpected(Error{ErrorCode::io, "could not read standard input"});
++            }
++            break;
++        }
++        // getline counts a consumed delimiter without storing it.
++        std::string_view line(buffer.data(), prefix + (input.eof() ? count : count - 1));
++        if (line.ends_with('\r')) {
++            line.remove_suffix(1);
++        }
++        if (line.size() <= kMaxLineBytes) {
++            return line;
++        }
++        break;
++    }
++    return std::unexpected(Error{ErrorCode::limit, "input line exceeds 1 MiB limit"});
+ }
+ 
+ /// Recognize a single scalar in a nonempty terminal byte span.
+@@ -291,11 +309,12 @@
+ 
+ /// Runs the bounded line loop and rolls back an unfinished transaction on exit.
+ int run_session(const Database& database, bool terminal_output, bool terminal_errors) {
+-    std::string buffer(kMaxLineBytes + 2, '\0');
++    std::array<char, kShortBufferBytes> short_buffer;
++    std::unique_ptr<char[]> long_buffer;
+     std::optional<Transaction> transaction;
+     bool failed = false;
+     while (true) {
+-        const auto input = read_line(buffer);
++        const auto input = read_line(short_buffer, long_buffer);
+         if (!input) {
+             report(input.error(), terminal_errors);
+             failed = true;
+diff --git a/cmake/CheckCliSession.cmake b/cmake/CheckCliSession.cmake
+--- a/cmake/CheckCliSession.cmake
++++ b/cmake/CheckCliSession.cmake
+@@ -63,6 +63,12 @@
+ set(query "SELECT COUNT(*), SUM(amount) FROM ledger;")
+ check_session(exact_dot_command ".quit \n${query}\n.quit\n${query}\n" 1 "3\t60\n" "^[^\n]+ at 0\n$")
+ string(LENGTH "${query}" query_size)
++math(EXPR short_padding_size "4095 - ${query_size}")
++string(REPEAT " " ${short_padding_size} short_padding)
++check_session(short_buffer_boundary "${query}${short_padding}\n${query}${short_padding}\r\n${query}\n"
++    0 "3\t60\n3\t60\n3\t60\n" "^$")
++check_session(short_buffer_exact_eof "${query}${short_padding}" 0 "3\t60\n" "^$")
++check_session(short_buffer_spill_eof "${query}${short_padding} " 0 "3\t60\n" "^$")
+ math(EXPR padding_size "1048576 - ${query_size}")
+ string(REPEAT " " ${padding_size} exact_padding)
+ check_session(exact_line "${query}${exact_padding}\r\n${query}${exact_padding}" 0 "3\t60\n3\t60\n" "^$")
+diff --git a/cmake/CheckDocumentationPolicy.cmake b/cmake/CheckDocumentationPolicy.cmake
+--- a/cmake/CheckDocumentationPolicy.cmake
++++ b/cmake/CheckDocumentationPolicy.cmake
+@@ -36,6 +36,8 @@
+ expect_result(excluded_technical_inputs 0 "1 source files checked" ${check})
+ 
+ foreach(relative IN ITEMS
++        ".current.MD"
++        "..current.MD"
+         ".hidden/current.MD"
+         "site/index.html"
+         "site/styles/layout.CSS"
+@@ -57,6 +59,12 @@
+     endif()
+     file(REMOVE "${input}")
+ endforeach()
++
++# These paths have the reverse order in the recursive walk and in the final inventory.
++file(WRITE "${fixture}/site/first.md" "${external_name}\n")
++file(WRITE "${fixture}/site/first/nested.md" "${external_name}\n")
++expect_result(first_policy_error 1 "generically: site/first[.]md" ${check})
++file(REMOVE "${fixture}/site/first.md" "${fixture}/site/first/nested.md")
+ 
+ set(bad_name "${fixture}/site/${external_name}.html")
+ file(WRITE "${bad_name}" "<p>External reference engine</p>\n")
+diff --git a/include/glifistore/concurrency/immutable_publication.hpp b/include/glifistore/concurrency/immutable_publication.hpp
+--- a/include/glifistore/concurrency/immutable_publication.hpp
++++ b/include/glifistore/concurrency/immutable_publication.hpp
+@@ -133,15 +133,14 @@
+      */
+     void publish(Prepared&& prepared) noexcept {
+         assert(prepared.node_);
+-        collect();
+         Node* const next = prepared.node_.get();
+         [[maybe_unused]] Node* const previous = published_.exchange(next, std::memory_order_seq_cst);
+         assert(previous == current_.get());
+         auto previous_owner = std::move(current_);
+         current_ = std::move(prepared.node_);
+         if (previous_owner) {
+-            // collect() retained at most one distinct node per hazard slot. This extra slot
+-            // accommodates the generation retired by the exchange without allocating.
++            // The preceding publisher boundary retained at most one node per hazard slot.
++            // The spare slot holds this retirement until the single post-exchange collection.
+             assert(retired_count_ < retired_.size());
+             retired_[retired_count_++] = std::move(previous_owner);
+         }
+diff --git a/scripts/check-documentation.cmake b/scripts/check-documentation.cmake
+--- a/scripts/check-documentation.cmake
++++ b/scripts/check-documentation.cmake
+@@ -16,10 +16,8 @@
+ # Traverse one directory at a time so excluded generated/dependency trees are
+ # never inventoried. Exact raw source and provenance remain technical evidence.
+ function(doc_policy_collect directory output)
+-    file(GLOB entries LIST_DIRECTORIES true
+-        "${directory}/*" "${directory}/.[!.]*" "${directory}/..?*")
+-    list(REMOVE_DUPLICATES entries)
+-    list(SORT entries)
++    # CMake globs include dot-prefixed entries and return sorted, unique paths.
++    file(GLOB entries LIST_DIRECTORIES true "${directory}/*")
+     set(documents)
+     foreach(entry IN LISTS entries)
+         file(RELATIVE_PATH relative "${DOC_POLICY_ROOT}" "${entry}")
+diff --git a/src/catalog/paged_catalog.cpp b/src/catalog/paged_catalog.cpp
+--- a/src/catalog/paged_catalog.cpp
++++ b/src/catalog/paged_catalog.cpp
+@@ -12,6 +12,7 @@
+ 
+ #include <algorithm>
+ #include <array>
++#include <map>
+ #include <new>
+ #include <utility>
+ #include <variant>
+@@ -19,6 +20,7 @@
+ namespace glifistore::detail {
+ namespace {
+ 
++using storage::detail::IndexLeafEntry;
+ using storage::detail::IndexLeafView;
+ using storage::detail::RecordSlotId;
+ using storage::detail::RowRecordPageView;
+@@ -45,6 +47,32 @@
+ static_assert(kGenerationOffset == kCatalogGenerationOffset);
+ static_assert(kGenerationOffset == kMagicPrefix.size() + 1);
+ static_assert((kMaxPagedCatalogRecordPages + 2) * kPageBytes <= kMaxSnapshotBytes);
++static_assert(kMaximumRows <=
++              storage::detail::max_fixed_index_leaf_entries(kPageBytes, sizeof(std::uint64_t)));
++
++using PackedKey = decltype(paged_bigint_key(std::int64_t{}));
++
++struct LeafRow {
++    PackedKey key;
++    std::uint64_t locator;
++};
++
++/// Admit the next row key at its original encounter, without reopening any generated page.
++[[nodiscard]] bool admit_key(std::span<const LeafRow> prefix, const LeafRow& row,
++                             std::map<PackedKey, std::uint64_t>& membership) {
++    if (membership.empty()) {
++        if (prefix.empty() || prefix.back().key < row.key) {
++            return true;
++        }
++        if (prefix.back().key == row.key) {
++            return false;
++        }
++        for (const auto& [key, locator] : prefix) {
++            membership.emplace_hint(membership.end(), key, locator);
++        }
++    }
++    return membership.try_emplace(row.key, row.locator).second;
++}
+ 
+ /// Returns the format byte only after the catalog prefix matches.
+ [[nodiscard]] std::byte catalog_version(std::span<const std::byte> payload) noexcept {
+@@ -167,13 +195,12 @@
+ 
+         std::vector<std::byte> bytes(2 * kPageBytes);
+         const auto record_page = [&bytes]() noexcept { return std::span{bytes}.last<kPageBytes>(); };
+-        std::array<std::byte, kPageBytes> leaf;
+         if (auto initialized = storage::detail::initialize_row_record_page(record_page()); !initialized) {
+             return std::unexpected(std::move(initialized.error()));
+         }
+-        if (auto initialized = storage::detail::initialize_index_leaf(leaf); !initialized) {
+-            return std::unexpected(std::move(initialized.error()));
+-        }
++        std::array<LeafRow, kMaximumRows> leaf_rows;
++        std::map<PackedKey, std::uint64_t> membership;
++        std::size_t row_count = 0;
+         std::size_t record_pages = 1;
+         bool page_has_rows = false;
+         for (const auto row : table.delta.view()) {
+@@ -207,15 +234,32 @@
+             if (!locator) {
+                 return std::unexpected(locator.error());
+             }
+-            if (auto indexed = storage::detail::insert_index_leaf(leaf, {key, *locator}); !indexed) {
+-                if (indexed.error().code == ErrorCode::constraint) {
+-                    return std::unexpected(Error{ErrorCode::corruption, "duplicate persisted PRIMARY KEY"});
+-                }
+-                return std::unexpected(std::move(indexed.error()));
+-            }
+-        }
+-
+-        bytes.insert(bytes.end(), leaf.begin(), leaf.end());
++            const LeafRow entry{key, *locator};
++            if (!admit_key(std::span{leaf_rows}.first(row_count), entry, membership)) {
++                return std::unexpected(Error{ErrorCode::corruption, "duplicate persisted PRIMARY KEY"});
++            }
++            leaf_rows[row_count++] = entry;
++        }
++
++        std::array<IndexLeafEntry, kMaximumRows> leaf_entries;
++        auto entries = std::span{leaf_entries}.first(row_count);
++        const auto prepare_entries = [entries](const auto& ordered_rows) {
++            auto output = entries.begin();
++            for (const auto& [key, locator] : ordered_rows) {
++                *output++ = IndexLeafEntry{key, locator};
++            }
++        };
++        if (membership.empty()) {
++            prepare_entries(std::span{leaf_rows}.first(row_count));
++        } else {
++            prepare_entries(membership);
++        }
++        bytes.resize((record_pages + 2) * kPageBytes);
++        if (auto indexed =
++                storage::detail::encode_ordered_index_leaf(std::span{bytes}.last<kPageBytes>(), entries);
++            !indexed) {
++            return std::unexpected(std::move(indexed.error()));
++        }
+         const auto header = std::span{bytes}.first<kPageBytes>();
+         const bool single = record_pages == 1 && table.delta.size() <= kLegacyMaximumRows;
+         const auto root = static_cast<storage::PageId>(record_pages + kFirstRecordPage);
+diff --git a/src/core/database.cpp b/src/core/database.cpp
+--- a/src/core/database.cpp
++++ b/src/core/database.cpp
+@@ -21,6 +21,7 @@
+ #include <bit>
+ #include <concepts>
+ #include <functional>
++#include <iterator>
+ #include <limits>
+ #include <memory>
+ #include <mutex>
+@@ -80,13 +81,15 @@
+ 
+ /// Records the first use of a table within the dependency cap.
+ [[nodiscard]] Result<void> observe(detail::TransactionState& transaction, const std::string& table) {
+-    if (transaction.observed_tables.contains(table)) {
++    auto& observed = transaction.observed_tables;
++    const auto position = observed.lower_bound(table);
++    if (position != observed.end() && *position == table) {
+         return {};
+     }
+-    if (transaction.observed_tables.size() >= detail::kMaxObservedTables) {
++    if (observed.size() >= detail::kMaxObservedTables) {
+         return std::unexpected(Error{ErrorCode::limit, "transaction table observation limit exceeded"});
+     }
+-    transaction.observed_tables.insert(table);
++    observed.emplace_hint(position, table);
+     return {};
+ }
+ 
+@@ -431,8 +434,14 @@
+                                                               std::span<const Value> parameters) {
+     const auto& working = transaction.working;
+     const auto prior_extent = working ? working->validated_extent : visible.canonical_catalog_extent;
+-    const auto found = visible.tables.find(insert.table);
+-    if (!prior_extent || found == visible.tables.end()) {
++    if (!prior_extent) {
++        return std::nullopt;
++    }
++    // A private lookup already identifies the writable table if this append is admitted.
++    const auto editable =
++        working ? working->catalog->tables.find(insert.table) : decltype(working->catalog->tables.begin()){};
++    const auto found = working ? editable : visible.tables.find(insert.table);
++    if (found == visible.tables.end()) {
+         return std::nullopt;
+     }
+     const auto& table = found->second;
+@@ -453,13 +462,20 @@
+     const auto row_count = insert.rows.size();
+     const auto* native_cells = std::get_if<std::span<const Value>>(&batch);
+ 
+-    // The complete prior validation bounds every factor and their sum.
+-    std::size_t cells = 0;
+-    for (const auto& [name, existing] : visible.tables) {
+-        const auto base_rows = existing.base ? existing.base->row_count : 0;
+-        cells += (base_rows + existing.delta.size()) * existing.columns.size();
+-    }
+-    if (row_count > (detail::kMaxCells - cells) / table.columns.size()) {
++    const auto remaining_cells = [&] {
++        if (working && working->append_remaining_cells) {
++            return *working->append_remaining_cells;
++        }
++        // Prior validation bounds all logical dimensions and their sum.
++        std::size_t occupied = 0;
++        for (const auto& [name, existing] : visible.tables) {
++            const auto base_rows = existing.base ? existing.base->row_count : 0;
++            occupied += (base_rows + existing.delta.size()) * existing.columns.size();
++        }
++        return detail::kMaxCells - occupied;
++    }();
++    const auto width = table.columns.size();
++    if (row_count > remaining_cells / width) {
+         return std::nullopt;
+     }
+     static_assert(detail::kMaxCells <=
+@@ -473,11 +489,11 @@
+     }
+ 
+     auto candidate = working ? working->catalog : std::make_shared<detail::CatalogState>(visible);
+-    auto& target = candidate->tables.find(found->first)->second;
++    auto& target = working ? editable->second : candidate->tables.find(found->first)->second;
+     const auto [entry, inserted] = transaction.written_tables.insert(found->first);
+     try {
+         if (native_cells) {
+-            target.delta.append_checked_bigints(*native_cells, table.columns.size());
++            target.delta.append_checked_bigints(*native_cells, width);
+         } else {
+             target.delta.append(std::get<std::vector<Row>>(batch));
+         }
+@@ -490,7 +506,10 @@
+     target.fixed_point_layout.reset();
+     detail::record_ordered_memory_primary_key(target);
+     transaction.working.emplace(detail::TransactionState::WorkingCatalog{
+-        .catalog = std::move(candidate), .validated_extent = *extent, .append_order_table = &target});
++        .catalog = std::move(candidate),
++        .validated_extent = *extent,
++        .append_order_table = &target,
++        .append_remaining_cells = remaining_cells - row_count * width});
+     QueryResult result;
+     result.affected_rows = row_count;
+     return result;
+@@ -1195,28 +1214,32 @@
+     };
+ 
+     auto& database = *context.database;
+-    const auto eligible = [](const detail::Table& table) {
+-        return table.storage != StorageMode::row && !table.delta.empty();
++    const auto eligible = [](const auto& entry) {
++        return entry.second.storage != StorageMode::row && !entry.second.delta.empty();
+     };
+-    if (std::ranges::none_of(context.snapshot->tables,
+-                             [&](const auto& entry) { return eligible(entry.second); })) {
++    const auto first_eligible = std::ranges::find_if(context.snapshot->tables, eligible);
++    if (first_eligible == context.snapshot->tables.end()) {
+         return {};
+     }
+-    // Consolidation preserves the ordinary file's canonical width: the same cells
++    // Consolidation preserves the catalog's canonical width: the same cells
+     // move between two segments whose row counts both occupy fixed-width fields.
+-    const auto extent = database.file ? context.snapshot->canonical_catalog_extent : std::nullopt;
+-    auto& working = context.working.emplace(detail::TransactionState::WorkingCatalog{
+-        std::make_shared<detail::CatalogState>(*context.snapshot), extent});
+-    for (const auto& [name, table] : working.catalog->tables) {
++    auto& working = context.working.emplace(
++        detail::TransactionState::WorkingCatalog{std::make_shared<detail::CatalogState>(*context.snapshot),
++                                                 context.snapshot->canonical_catalog_extent});
++    auto& tables = working.catalog->tables;
++    std::array<detail::Table*, detail::kMaxTables> selection;
++    std::size_t selected_count = 0;
++    for (auto entry = tables.find(first_eligible->first); entry != tables.end();
++         entry = std::find_if(std::next(entry), tables.end(), eligible)) {
++        auto& [name, table] = *entry;
+         // The merge may retain a newer version of any table outside this plan.
+-        if (!eligible(table)) {
+-            continue;
+-        }
+         if (auto observed = observe(context, name); !observed) {
+             return std::unexpected(std::move(observed.error()));
+         }
+         context.written_tables.insert(name);
+-    }
++        selection[selected_count++] = &table;
++    }
++    const auto selected = std::span(selection).first(selected_count);
+     const auto run = [&database] [[nodiscard]] (std::size_t count, bool parallel,
+                                                 const auto& callback) -> Result<void> {
+         if (parallel) {
+@@ -1323,15 +1346,12 @@
+         std::vector<Plan> plans;
+         std::vector<ColumnJob> jobs;
+         std::size_t cell_count = 0;
+-        for (auto& [name, table] : working.catalog->tables) {
+-            if (!eligible(table)) {
+-                continue;
+-            }
+-            auto plan = Plan::prepare(table);
++        for (auto* table : selected) {
++            auto plan = Plan::prepare(*table);
+             if (!plan) {
+                 return std::unexpected(std::move(plan.error()));
+             }
+-            const auto cells = core::checked_multiply(plan->segment->row_count, table.columns.size());
++            const auto cells = core::checked_multiply(plan->segment->row_count, table->columns.size());
+             if (!cells) {
+                 return std::unexpected(cells.error());
+             }
+@@ -1340,7 +1360,7 @@
+                 return std::unexpected(combined.error());
+             }
+             cell_count = *combined;
+-            for (std::size_t column = 0; column < table.columns.size(); ++column) {
++            for (std::size_t column = 0; column < table->columns.size(); ++column) {
+                 jobs.push_back({plans.size(), column});
+             }
+             plans.push_back(std::move(*plan));
+@@ -1365,24 +1385,21 @@
+         return {};
+     }
+ 
+-    for (auto& [name, table] : working.catalog->tables) {
+-        if (!eligible(table)) {
+-            continue;
+-        }
+-        auto plan = Plan::prepare(table);
++    for (auto* table : selected) {
++        auto plan = Plan::prepare(*table);
+         if (!plan) {
+             return std::unexpected(std::move(plan.error()));
+         }
+-        auto ranged = run_ranges(std::span(&*plan, 1), table.columns.size());
++        const auto columns = table->columns.size();
++        auto ranged = run_ranges(std::span(&*plan, 1), columns);
+         if (!ranged) {
+             return std::unexpected(std::move(ranged.error()));
+         }
+         if (!*ranged) {
+             const bool parallel =
+-                database.max_workers > 1 && table.columns.size() > 1 &&
++                database.max_workers > 1 && columns > 1 &&
+                 plan->segment->row_count >= database.parallel_thresholds.consolidation_min_rows;
+-            auto completed =
+-                run(table.columns.size(), parallel, [&](std::size_t column) { plan->build_column(column); });
++            auto completed = run(columns, parallel, [&](std::size_t column) { plan->build_column(column); });
+             if (!completed) {
+                 return std::unexpected(std::move(completed.error()));
+             }
+diff --git a/src/core/state.hpp b/src/core/state.hpp
+--- a/src/core/state.hpp
++++ b/src/core/state.hpp
+@@ -203,6 +203,8 @@
+         std::vector<FixedPointMutation> point_updates{};
+         // An ascending primary-key witness belongs only to this private candidate.
+         const Table* append_order_table{};
++        // Exact remaining catalog cells after a successful checked append to this owner.
++        std::optional<std::size_t> append_remaining_cells{};
+         // The only persisted change is the generation if the original snapshot still owns the file.
+         bool file_delete_misses_only = false;
+         bool memory_point_only = false;
+diff --git a/src/execution/executor.cpp b/src/execution/executor.cpp
+--- a/src/execution/executor.cpp
++++ b/src/execution/executor.cpp
+@@ -403,8 +403,11 @@
+     std::vector<Type>* column_types = nullptr;
+ };
+ 
++struct PreparedNamedSubquery;
++
+ struct SubqueryEntry {
+     SubqueryDescription description;
++    std::unique_ptr<PreparedNamedSubquery> named;
+     std::optional<std::vector<Row>> rows;
+     bool has_null = false;
+ };
+@@ -457,6 +460,7 @@
+     std::string_view relation_name;
+     RankingPlan* ranking = nullptr;
+     bool bind_ranking = false;
++    bool has_aggregate = false;
+     SubqueryScope* subqueries = nullptr;
+     std::span<const Type> source_types{};
+     std::span<const CorrelationColumn> correlations{};
+@@ -1022,6 +1026,7 @@
+         if (node.name != "sum" && node.name != "count" && !extrema) {
+             fail("unsupported function", ErrorCode::unsupported);
+         }
++        bindings.has_aggregate = true;
+         if (node.children[0]->kind == Kind::star) {
+             if (node.name != "count") {
+                 fail("only COUNT accepts a star argument");
+@@ -3667,14 +3672,6 @@
+             fail("duplicate PRIMARY KEY", ErrorCode::constraint);
+         }
+     }
+-}
+-
+-/// Detect aggregate calls recursively for projection binding.
+-bool contains_aggregate(const sql::Expr& expression) {
+-    if (expression->kind == sql::Expression::Kind::call) {
+-        return true;
+-    }
+-    return std::ranges::any_of(expression->children, contains_aggregate);
+ }
+ 
+ /// Require every nonaggregate column reference to belong to the group key.
+@@ -4107,93 +4104,125 @@
+     std::size_t ordinal;
+ };
+ 
+-/// Order compact integer keys, account for the original sort work and gather only the retained rows.
++/// Admit only the bounded projection and sort shape qualified by the native comparison oracle.
++bool admits_compact_bigint_order(const Table& table, std::size_t row_count,
++                                 std::span<const SelectProjection> projections,
++                                 std::span<const BoundSortKey> keys, std::uint64_t offset,
++                                 std::uint64_t fetch) noexcept {
++    constexpr std::size_t kMinimumRows = 64;
++    constexpr std::size_t kMaxWindowRows = 64;
++    static_assert(kMaxQueryCells <= kMaxQueryBytes / kDecimalCellBytes);
++    if (row_count < kMinimumRows || keys.empty() || keys.size() > 2 || fetch > kMaxWindowRows ||
++        offset > kMaxWindowRows - fetch || row_count > kMaxQueryRows ||
++        row_count > kMaxQueryCells / projections.size() || !platform::has_qualified_row_sort()) {
++        return false;
++    }
++    return std::ranges::none_of(projections,
++                                [&](const SelectProjection& projection) {
++                                    return projection.expression ||
++                                           table.columns[projection.column].type == SqlType::text;
++                                }) &&
++           std::ranges::all_of(keys, [&](const BoundSortKey& key) {
++               const auto& column = table.columns[projections[key.index].column];
++               return column.type == SqlType::bigint && !column.nullable;
++           });
++}
++
++/// Gather each eligible ordinal with its compact signed sort keys.
++void collect_bigint_order(const InputRows& input, std::size_t width, WorkRange rows,
++                          std::span<const SelectProjection> projections, std::span<const BoundSortKey> keys,
++                          std::vector<BigintOrderCandidate>& candidates, const auto& accepts) {
++    const auto first_key = keys.front();
++    const auto second_key = keys.back();
++    const bool two_keys = keys.size() == 2;
++    const auto first_column = projections[first_key.index].column;
++    const auto second_column = projections[second_key.index].column;
++    const std::int64_t first_mask = first_key.descending ? -1 : 0;
++    const std::int64_t second_mask = second_key.descending ? -1 : 0;
++
++    const auto collect = [&](std::size_t row, const auto& cell_at, const auto& key_at) {
++        if (accepts(cell_at)) {
++            const auto first = key_at(first_column);
++            const auto second = two_keys ? key_at(second_column) : first;
++            // Bitwise complement reverses the signed order, including both endpoints.
++            candidates.push_back({first ^ first_mask, second ^ second_mask, row});
++        }
++    };
++    if (!input.base && input.delta && input.delta->stores_bigints()) {
++        for (auto row = rows.begin; row < rows.end;) {
++            const auto block = input.delta->bigint_block_at(row);
++            const auto count = std::min(rows.end - row, block.size() / width);
++            for (std::size_t position = 0; position < count; ++position, ++row) {
++                const auto key_at = [&](std::size_t column) { return block[position * width + column]; };
++                collect(row, [&](std::size_t column) -> Value { return key_at(column); }, key_at);
++            }
++        }
++        return;
++    }
++    Value scratch;
++    for (auto row = rows.begin; row < rows.end; ++row) {
++        const auto cell_at = [&](std::size_t column) -> const Value& {
++            return input.value(row, column, scratch);
++        };
++        collect(row, cell_at, [&](std::size_t column) { return std::get<std::int64_t>(cell_at(column)); });
++    }
++}
++
++/// Preserve the reference comparison charges and gather only the retained rows.
++std::vector<Row> finish_compact_bigint_order(const InputRows& input,
++                                             std::span<const SelectProjection> projections,
++                                             std::vector<BigintOrderCandidate>& candidates, bool two_keys,
++                                             std::uint64_t offset, std::uint64_t fetch,
++                                             std::size_t& work_budget) {
++    if (offset >= candidates.size()) {
++        return {};
++    }
++    // Both record types enter the same comparison-driven libc++ sort.
++    std::ranges::sort(candidates, [&](const BigintOrderCandidate& left, const BigintOrderCandidate& right) {
++        consume_work(work_budget, 1);
++        if (left.first != right.first) {
++            return left.first < right.first;
++        }
++        if (two_keys) {
++            consume_work(work_budget, 1);
++            return left.second < right.second;
++        }
++        return false;
++    });
++    const auto begin = static_cast<std::size_t>(offset);
++    const auto end = std::min(static_cast<std::size_t>(offset + fetch), candidates.size());
++    std::vector<Row> result;
++    result.reserve(end - begin);
++    Value scratch;
++    for (auto index = begin; index < end; ++index) {
++        auto& row = result.emplace_back();
++        row.values.reserve(projections.size());
++        for (const auto& projection : projections) {
++            row.values.push_back(input.value(candidates[index].ordinal, projection.column, scratch));
++        }
++    }
++    return result;
++}
++
++/// Collect every eligible row after charging the unfiltered projection bound.
+ std::optional<std::vector<Row>>
+ compact_bigint_order_window(const Table& table, const InputRows& input, std::size_t row_count,
+                             std::span<const SelectProjection> projections, std::span<const BoundSortKey> keys,
+                             std::uint64_t offset, std::uint64_t fetch, std::size_t& work_budget) {
+-    constexpr std::size_t kMinimumRows = 64;
+-    constexpr std::size_t kMaxWindowRows = 64;
+-    if (row_count < kMinimumRows || keys.empty() || keys.size() > 2 || fetch > kMaxWindowRows ||
+-        offset > kMaxWindowRows - fetch || row_count > kMaxQueryRows ||
+-        row_count > kMaxQueryCells / projections.size() || !platform::has_qualified_row_sort()) {
++    if (!admits_compact_bigint_order(table, row_count, projections, keys, offset, fetch)) {
+         return std::nullopt;
+     }
+-    if (std::ranges::any_of(projections,
+-                            [&](const SelectProjection& projection) {
+-                                return projection.expression ||
+-                                       table.columns[projection.column].type == SqlType::text;
+-                            }) ||
+-        std::ranges::any_of(keys, [&](const BoundSortKey& key) {
+-            const auto& column = table.columns[projections[key.index].column];
+-            return column.type != SqlType::bigint || column.nullable;
+-        })) {
+-        return std::nullopt;
+-    }
+-    static_assert(kMaxQueryCells <= kMaxQueryBytes / kDecimalCellBytes);
+     const auto cells = row_count * projections.size();
+     if (cells > work_budget) {
+         return std::nullopt;
+     }
+-    const auto first_key = keys.front();
+-    const bool two_keys = keys.size() == 2;
+-    const auto second_key = keys.back();
+-    const auto first_column = projections[first_key.index].column;
+-    const auto second_column = projections[second_key.index].column;
+-    const std::int64_t first_mask = first_key.descending ? -1 : 0;
+-    const std::int64_t second_mask = second_key.descending ? -1 : 0;
+-
+     consume_work(work_budget, cells);
+     std::vector<BigintOrderCandidate> candidates;
+     candidates.reserve(row_count);
+-    const auto collect = [&](std::size_t row, std::int64_t first, std::int64_t second) {
+-        // Bitwise complement reverses the signed order, including both endpoints.
+-        candidates.push_back({first ^ first_mask, second ^ second_mask, row});
+-    };
+-    if (!input.base && input.delta && input.delta->stores_bigints()) {
+-        const auto width = table.columns.size();
+-        for (std::size_t row = 0; row < row_count;) {
+-            const auto block = input.delta->bigint_block_at(row);
+-            for (std::size_t position = 0; position < block.size(); position += width) {
+-                collect(row++, block[position + first_column], block[position + second_column]);
+-            }
+-        }
+-    } else {
+-        for (std::size_t row = 0; row < row_count; ++row) {
+-            Value scratch;
+-            const auto first = std::get<std::int64_t>(input.value(row, first_column, scratch));
+-            const auto second = std::get<std::int64_t>(input.value(row, second_column, scratch));
+-            collect(row, first, second);
+-        }
+-    }
+-
+-    // Both record types enter the same comparison-driven libc++ sort. Account
+-    // for the original key prefix before returning its exact comparison.
+-    std::ranges::sort(candidates, [&](const BigintOrderCandidate& left, const BigintOrderCandidate& right) {
+-        consume_work(work_budget, 1);
+-        if (left.first != right.first) {
+-            return left.first < right.first;
+-        }
+-        if (two_keys) {
+-            consume_work(work_budget, 1);
+-            return left.second < right.second;
+-        }
+-        return false;
+-    });
+-
+-    const auto begin = static_cast<std::size_t>(offset);
+-    const auto end = std::min(static_cast<std::size_t>(offset + fetch), row_count);
+-    std::vector<Row> result;
+-    result.reserve(end - begin);
+-    for (auto index = begin; index < end; ++index) {
+-        auto& row = result.emplace_back();
+-        row.values.reserve(projections.size());
+-        for (const auto& projection : projections) {
+-            Value scratch;
+-            row.values.push_back(input.value(candidates[index].ordinal, projection.column, scratch));
+-        }
+-    }
+-    return result;
++    collect_bigint_order(input, table.columns.size(), {0, row_count}, projections, keys, candidates,
++                         [](const auto&) noexcept { return true; });
++    return finish_compact_bigint_order(input, projections, candidates, keys.size() == 2, offset, fetch,
++                                       work_budget);
+ }
+ 
+ /// Admit guarded filters, order compact matching keys and materialize the bounded output.
+@@ -4203,8 +4232,6 @@
+                                      std::span<const BoundSortKey> keys, const sql::Expr& predicate,
+                                      const std::optional<BoundBigintWhere>& bigint_where,
+                                      std::uint64_t offset, std::uint64_t fetch, std::size_t& work_budget) {
+-    constexpr std::size_t kMinimumRows = 64;
+-    constexpr std::size_t kMaxWindowRows = 64;
+     const auto row_count = rows.end - rows.begin;
+     if (predicate->kind == sql::Expression::Kind::literal &&
+         std::holds_alternative<bool>(predicate->literal) && std::get<bool>(predicate->literal)) {
+@@ -4221,23 +4248,9 @@
+         }
+         return window;
+     }
+-    if (row_count < kMinimumRows || keys.empty() || keys.size() > 2 || fetch > kMaxWindowRows ||
+-        offset > kMaxWindowRows - fetch || row_count > kMaxQueryRows ||
+-        row_count > kMaxQueryCells / projections.size() || !platform::has_qualified_row_sort()) {
++    if (!admits_compact_bigint_order(table, row_count, projections, keys, offset, fetch)) {
+         return std::nullopt;
+     }
+-    if (std::ranges::any_of(projections,
+-                            [&](const SelectProjection& projection) {
+-                                return projection.expression ||
+-                                       table.columns[projection.column].type == SqlType::text;
+-                            }) ||
+-        std::ranges::any_of(keys, [&](const BoundSortKey& key) {
+-            const auto& column = table.columns[projections[key.index].column];
+-            return column.type != SqlType::bigint || column.nullable;
+-        })) {
+-        return std::nullopt;
+-    }
+-    static_assert(kMaxQueryCells <= kMaxQueryBytes / kDecimalCellBytes);
+     const auto predicate_work = row_count * (bigint_where ? bigint_where->work() : 1U);
+     const auto cell_bound = row_count * projections.size();
+     if (predicate_work > work_budget || cell_bound > work_budget - predicate_work) {
+@@ -4248,83 +4261,20 @@
+         consume_work(work_budget, predicate_work);
+         return std::vector<Row>{};
+     }
+-    const auto first_key = keys.front();
+-    const bool two_keys = keys.size() == 2;
+-    const auto second_key = keys.back();
+-    const auto first_column = projections[first_key.index].column;
+-    const auto second_column = projections[second_key.index].column;
+-    const std::int64_t first_mask = first_key.descending ? -1 : 0;
+-    const std::int64_t second_mask = second_key.descending ? -1 : 0;
+-
+     std::vector<BigintOrderCandidate> candidates;
+-    const auto collect = [&](std::size_t row, std::int64_t first, std::int64_t second) {
+-        // Bitwise complement reverses the signed order, including both endpoints.
+-        candidates.push_back({first ^ first_mask, second ^ second_mask, row});
+-    };
+-    const auto scan = [&](const auto& accepts) {
+-        if (!input.base && input.delta && input.delta->stores_bigints()) {
+-            const auto width = table.columns.size();
+-            for (auto row = rows.begin; row < rows.end;) {
+-                const auto block = input.delta->bigint_block_at(row);
+-                for (std::size_t position = 0; position < block.size(); position += width, ++row) {
+-                    if (accepts([&](std::size_t column) -> Value { return block[position + column]; })) {
+-                        collect(row, block[position + first_column], block[position + second_column]);
+-                    }
+-                }
+-            }
+-            return;
+-        }
+-        for (auto row = rows.begin; row < rows.end; ++row) {
+-            Value scratch;
+-            const auto cell_at = [&](std::size_t column) -> const Value& {
+-                return input.value(row, column, scratch);
+-            };
+-            if (accepts(cell_at)) {
+-                const auto first = std::get<std::int64_t>(cell_at(first_column));
+-                const auto second = std::get<std::int64_t>(cell_at(second_column));
+-                collect(row, first, second);
+-            }
+-        }
+-    };
+     const auto column = bigint_where->column;
+     with_bigint_matcher(
+         *bigint_where,
+-        [&](const auto& matches) { scan([&](const auto& cell_at) { return matches(cell_at(column)); }); },
++        [&](const auto& matches) {
++            collect_bigint_order(input, table.columns.size(), rows, projections, keys, candidates,
++                                 [&](const auto& cell_at) { return matches(cell_at(column)); });
++        },
+         [] {});
+ 
+     // Admission bounds every presort prefix, so these charges can be combined.
+     consume_work(work_budget, predicate_work + candidates.size() * projections.size());
+-    if (offset >= candidates.size()) {
+-        return std::vector<Row>{};
+-    }
+-
+-    // Both record types enter the same comparison-driven libc++ sort. Account
+-    // for the original key prefix before returning its exact comparison.
+-    std::ranges::sort(candidates, [&](const BigintOrderCandidate& left, const BigintOrderCandidate& right) {
+-        consume_work(work_budget, 1);
+-        if (left.first != right.first) {
+-            return left.first < right.first;
+-        }
+-        if (two_keys) {
+-            consume_work(work_budget, 1);
+-            return left.second < right.second;
+-        }
+-        return false;
+-    });
+-
+-    const auto begin = static_cast<std::size_t>(offset);
+-    const auto end = std::min(static_cast<std::size_t>(offset + fetch), candidates.size());
+-    std::vector<Row> result;
+-    result.reserve(end - begin);
+-    for (auto index = begin; index < end; ++index) {
+-        auto& row = result.emplace_back();
+-        row.values.reserve(projections.size());
+-        for (const auto& projection : projections) {
+-            Value scratch;
+-            row.values.push_back(input.value(candidates[index].ordinal, projection.column, scratch));
+-        }
+-    }
+-    return result;
++    return finish_compact_bigint_order(input, projections, candidates, keys.size() == 2, offset, fetch,
++                                       work_budget);
+ }
+ 
+ /// Account for each result cell's typed payload before acquiring output ownership.
+@@ -4946,6 +4896,11 @@
+     std::unique_ptr<ResidualWhere> lateral_residual;
+ };
+ 
++struct PreparedNamedSubquery {
++    const Table& table;
++    PreparedSelect select;
++};
++
+ /// Bind SELECT metadata before materializing any rows, including for a skipped SELECT.
+ PreparedSelect
+ prepare_select(const sql::Select& statement, const Table& table, std::span<const Value> parameters,
+@@ -5066,7 +5021,7 @@
+     }
+     expression_bindings.bind_ranking = false;
+     bind_predicate(statement.where, table, parameters, parameter_count, expression_bindings);
+-    prepared.group_query = statement.having || std::ranges::any_of(statement.projections, contains_aggregate);
++    prepared.group_query = statement.having || expression_bindings.has_aggregate;
+     std::set<std::string> group_columns;
+     auto& group_indices = prepared.group_indices;
+     const auto& group_qualifiers = statement.group_by_qualifiers;
+@@ -5700,18 +5655,31 @@
+ /// Bind every source and projection in its own scope, even when the caller will never demand a row.
+ const SubqueryDescription& describe_subquery(const sql::Expression& node, SubqueryScope& scope) {
+     const auto [found, inserted] = scope.entries.try_emplace(node.subquery.get());
+-    auto& description = found->second.description;
++    auto& entry = found->second;
++    auto& description = entry.description;
+     if (inserted) {
+-        description.describe = true;
+         description.exists = node.name == "exists";
+         description.scalar = node.name == "scalar";
+-        static_cast<void>(select_from_catalog(*node.subquery, scope.catalog, scope.parameters,
+-                                              scope.parameter_count, nullptr, std::nullopt, nullptr, false,
+-                                              &scope, &description, &scope.work));
++        const auto* table = node.subquery->from ? nullptr : &find_table(scope.catalog, node.subquery->table);
++        std::optional<PreparedSelect> prepared;
++        if (table) {
++            prepared.emplace(prepare_select(*node.subquery, *table, scope.parameters, scope.parameter_count,
++                                            &scope, &description, {}));
++        } else {
++            description.describe = true;
++            static_cast<void>(select_from_catalog(*node.subquery, scope.catalog, scope.parameters,
++                                                  scope.parameter_count, nullptr, std::nullopt, nullptr,
++                                                  false, &scope, &description, &scope.work));
++            description.describe = false;
++        }
+         if (!description.exists && description.width != 1) {
+             fail("scalar and membership subqueries require exactly one result column");
+         }
+-        description.describe = false;
++        if (prepared) {
++            // Expression subqueries consume the checked shape and values without returning labels.
++            std::vector<std::string>{}.swap(prepared->columns);
++            entry.named = std::make_unique<PreparedNamedSubquery>(*table, std::move(*prepared));
++        }
+     }
+     return description;
+ }
+@@ -5722,10 +5690,17 @@
+     if (entry.rows) {
+         return entry;
+     }
+-    auto rows =
+-        select_from_catalog(*node.subquery, scope.catalog, scope.parameters, scope.parameter_count, nullptr,
+-                            std::nullopt, nullptr, false, &scope, &entry.description, &scope.work)
++    auto rows = [&] {
++        if (auto named = std::move(entry.named)) {
++            return execute_select(*node.subquery, named->table, scope.parameters, scope.parameter_count,
++                                  named->select, nullptr, std::nullopt, nullptr, false, &scope.work)
++                .rows;
++        }
++        return select_from_catalog(*node.subquery, scope.catalog, scope.parameters, scope.parameter_count,
++                                   nullptr, std::nullopt, nullptr, false, &scope, &entry.description,
++                                   &scope.work)
+             .rows;
++    }();
+     if (entry.description.scalar && rows.size() > 1) {
+         fail("scalar subquery returned more than one row", ErrorCode::execution);
+     }
+diff --git a/src/storage/index/leaf_page.cpp b/src/storage/index/leaf_page.cpp
+--- a/src/storage/index/leaf_page.cpp
++++ b/src/storage/index/leaf_page.cpp
+@@ -24,9 +24,9 @@
+ constexpr std::size_t kNextOffset = 8;
+ constexpr std::size_t kSlotBytes = sizeof(std::uint16_t);
+ constexpr std::size_t kCellHeaderBytes = sizeof(std::uint16_t) + sizeof(std::uint64_t);
+-constexpr std::size_t kEntryOverhead = kSlotBytes + kCellHeaderBytes;
+ 
+ static_assert(kMaxIndexPageBytes <= std::numeric_limits<std::uint16_t>::max());
++static_assert(kIndexLeafEntryOverhead == kSlotBytes + kCellHeaderBytes);
+ 
+ /// Decode an admitted fixed-width leaf field in little-endian order.
+ template <core::UnsignedInteger T> [[nodiscard]] T number_at(IndexKey page, std::size_t offset) noexcept {
+@@ -114,7 +114,7 @@
+     auto best_difference = std::numeric_limits<std::size_t>::max();
+     std::size_t prefix = 0;
+     for (std::size_t cut = 1; cut < count; ++cut) {
+-        prefix += kEntryOverhead + entry_at(cut - 1).key.size();
++        prefix += kIndexLeafEntryOverhead + entry_at(cut - 1).key.size();
+         const auto suffix = total - prefix;
+         if (prefix <= capacity && suffix <= capacity) {
+             const auto difference = std::max(prefix, suffix) - std::min(prefix, suffix);
+@@ -242,6 +242,33 @@
+     return {};
+ }
+ 
++/// Plan the leaf before touching the destination, then emit each cell and slot once.
++Result<void> encode_ordered_index_leaf(std::span<std::byte> page, std::span<const IndexLeafEntry> entries,
++                                       PageId next_page) {
++    if (!index_page_extent(page.size()) || index_page_spans_overlap(page, std::as_bytes(entries))) {
++        return std::unexpected(Error{ErrorCode::invalid_argument, "invalid ordered index leaf destination"});
++    }
++    auto remaining = page.size() - kIndexPageHeaderBytes;
++    IndexKey previous;
++    for (const auto& entry : entries) {
++        if (auto admitted = admit_entry(page, entry); !admitted) {
++            return admitted;
++        }
++        if (!previous.empty() && compare_index_keys(previous, entry.key) >= 0) {
++            return std::unexpected(Error{ErrorCode::invalid_argument, "index leaf keys are not ordered"});
++        }
++        const auto required = kIndexLeafEntryOverhead + entry.key.size();
++        if (required > remaining) {
++            return std::unexpected(Error{ErrorCode::limit, "index leaf has insufficient space"});
++        }
++        remaining -= required;
++        previous = entry.key;
++    }
++    write_entries(page, 0, entries.size(), next_page,
++                  [entries](std::size_t index) { return entries[index]; });
++    return {};
++}
++
+ /// Check uniqueness and capacity, then shift the packed region and directory.
+ Result<void> insert_index_leaf(std::span<std::byte> page, IndexLeafEntry entry) {
+     const auto view = IndexLeafView::open(page);
+@@ -335,7 +362,7 @@
+         return (*view)[ordinal - (ordinal > index ? 1 : 0)];
+     };
+     const auto count = view->size() + 1;
+-    const auto total = view->used_bytes() + kEntryOverhead + entry.key.size();
++    const auto total = view->used_bytes() + kIndexLeafEntryOverhead + entry.key.size();
+     const auto cut = choose_cut(count, total, left.size() - kIndexPageHeaderBytes, entry_at);
+     if (!cut) {
+         return std::unexpected(Error{ErrorCode::limit, "cannot split index leaf into two nonempty pages"});
+diff --git a/src/storage/index/leaf_page.hpp b/src/storage/index/leaf_page.hpp
+--- a/src/storage/index/leaf_page.hpp
++++ b/src/storage/index/leaf_page.hpp
+@@ -17,6 +17,16 @@
+     IndexKey key;
+     std::uint64_t record_id;
+ };
++
++inline constexpr std::size_t kIndexLeafEntryOverhead = 2 * sizeof(std::uint16_t) + sizeof(std::uint64_t);
++
++/// Bound the number of entries of a common admitted width in one leaf.
++[[nodiscard]] constexpr std::size_t max_fixed_index_leaf_entries(std::size_t page_bytes,
++                                                                 std::size_t key_bytes) noexcept {
++    return key_bytes != 0 && key_bytes <= max_index_key_bytes(page_bytes)
++               ? (page_bytes - kIndexPageHeaderBytes) / (kIndexLeafEntryOverhead + key_bytes)
++               : 0;
++}
+ 
+ /// Borrows an immutable checked page. Every mutation invalidates the view and its keys.
+ class IndexLeafView {
+@@ -54,6 +64,11 @@
+ /// The caller exclusively owns writable page spans for the operation.
+ /// Inserted key bytes and two-page destinations must be disjoint.
+ [[nodiscard]] Result<void> initialize_index_leaf(std::span<std::byte> page, PageId next_page = 0);
++/// Emit one leaf after checking the complete ordered sequence. Entries and their keys must be disjoint
++/// from the page. A rejection leaves the destination unchanged.
++[[nodiscard]] Result<void> encode_ordered_index_leaf(std::span<std::byte> page,
++                                                     std::span<const IndexLeafEntry> entries,
++                                                     PageId next_page = 0);
+ /// Reject an existing key or insufficient space before changing the exclusive page.
+ [[nodiscard]] Result<void> insert_index_leaf(std::span<std::byte> page, IndexLeafEntry entry);
+ /// Return false if the key is absent and preserve the successor link on deletion.
+diff --git a/src/storage/paged/allocation.cpp b/src/storage/paged/allocation.cpp
+--- a/src/storage/paged/allocation.cpp
++++ b/src/storage/paged/allocation.cpp
+@@ -3,7 +3,7 @@
+ 
+ #include "storage/paged/allocation.hpp"
+ 
+-#include "glifistore/core/codec.hpp"
++#include "storage/paged/wire_fields.hpp"
+ 
+ #include <algorithm>
+ #include <limits>
+@@ -19,17 +19,8 @@
+ constexpr std::size_t kMaxRetired = (kPagePayloadBytes - kLeafHeader) / kRetiredWidth;
+ constexpr std::uint16_t kLeafVersion = 1;
+ 
+-/// Decode a little-endian allocation field from an admitted offset.
+-template <core::UnsignedInteger T>
+-[[nodiscard]] T load(std::span<const std::byte> bytes, std::size_t offset) noexcept {
+-    return core::read_le<T>(std::span<const std::byte, sizeof(T)>{bytes.data() + offset, sizeof(T)});
+-}
+-
+-/// Write a fixed-width field into a checked ledger slot.
+-template <core::UnsignedInteger T>
+-void store(std::span<std::byte> bytes, std::size_t offset, T value) noexcept {
+-    core::write_le<T>(std::span<std::byte, sizeof(T)>{bytes.data() + offset, sizeof(T)}, value);
+-}
++using wire_fields::get;
++using wire_fields::put;
+ 
+ /// Check a reference against the owner's high-water mark, generation and identity.
+ [[nodiscard]] bool in_scope(const Anchor& anchor, PageRef ref) noexcept {
+@@ -66,8 +57,8 @@
+ 
+ /// Write the version and entry count into the canonical ledger prefix.
+ void write_leaf_header(std::span<std::byte> body, std::size_t entries) noexcept {
+-    store(body, 0, kLeafVersion);
+-    store(body, 4, static_cast<std::uint16_t>(entries));
++    put(body, 0, kLeafVersion);
++    put(body, 4, static_cast<std::uint16_t>(entries));
+ }
+ 
+ /// Decode a ledger page and bound its slot count against the exact payload.
+@@ -83,9 +74,9 @@
+         return std::unexpected(Error{ErrorCode::corruption, "paged allocation leaf binding mismatch"});
+     }
+     const auto body = image.subspan(kPageHeaderBytes, header->payload_size);
+-    const auto count = load<std::uint16_t>(body, 4);
+-    if (load<std::uint16_t>(body, 0) != kLeafVersion || load<std::uint16_t>(body, 2) != 0 ||
+-        load<std::uint16_t>(body, 6) != 0 || count == 0 || count > max_entries ||
++    const auto count = get<std::uint16_t>(body, 4);
++    if (get<std::uint16_t>(body, 0) != kLeafVersion || get<std::uint16_t>(body, 2) != 0 ||
++        get<std::uint16_t>(body, 6) != 0 || count == 0 || count > max_entries ||
+         body.size() != kLeafHeader + count * width) {
+         return std::unexpected(Error{ErrorCode::corruption, "invalid paged allocation leaf body"});
+     }
+@@ -177,8 +168,8 @@
+     write_leaf_header(body, ranges.size());
+     std::size_t offset = kLeafHeader;
+     for (const auto& range : ranges) {
+-        store(body, offset, range.first);
+-        store(body, offset + 8, range.last);
++        put(body, offset, range.first);
++        put(body, offset + 8, range.last);
+         offset += kRangeWidth;
+     }
+     return encode_page(PageKind::reusable, ref, anchor.identity, std::span(body).first(offset));
+@@ -194,7 +185,7 @@
+     std::vector<ReusableRange> ranges;
+     ranges.reserve(records->size() / kRangeWidth);
+     for (std::size_t offset = 0; offset < records->size(); offset += kRangeWidth) {
+-        ranges.push_back({load<std::uint64_t>(*records, offset), load<std::uint64_t>(*records, offset + 8)});
++        ranges.push_back({get<std::uint64_t>(*records, offset), get<std::uint64_t>(*records, offset + 8)});
+     }
+     if (!valid_ranges(ranges, anchor.high_water) || contains(ranges, ref.id)) {
+         return std::unexpected(Error{ErrorCode::corruption, "invalid paged reusable ranges"});
+@@ -219,9 +210,9 @@
+     write_leaf_header(body, entries.size());
+     std::size_t offset = kLeafHeader;
+     for (const auto& entry : entries) {
+-        store(body, offset, entry.ref.id);
+-        store(body, offset + 8, entry.ref.birth);
+-        store(body, offset + 16, entry.retired);
++        put(body, offset, entry.ref.id);
++        put(body, offset + 8, entry.ref.birth);
++        put(body, offset + 16, entry.retired);
+         offset += kRetiredWidth;
+     }
+     return encode_page(PageKind::retirement, ref, anchor.identity, std::span(body).first(offset));
+@@ -237,8 +228,8 @@
+     std::vector<RetiredPage> entries;
+     entries.reserve(records->size() / kRetiredWidth);
+     for (std::size_t offset = 0; offset < records->size(); offset += kRetiredWidth) {
+-        entries.push_back({{load<std::uint64_t>(*records, offset), load<std::uint64_t>(*records, offset + 8)},
+-                           load<std::uint64_t>(*records, offset + 16)});
++        entries.push_back({{get<std::uint64_t>(*records, offset), get<std::uint64_t>(*records, offset + 8)},
++                           get<std::uint64_t>(*records, offset + 16)});
+     }
+     if (!valid_retirement(entries, anchor.high_water, ref)) {
+         return std::unexpected(Error{ErrorCode::corruption, "invalid paged retirement entries"});
+diff --git a/src/storage/paged/catalog_tree.cpp b/src/storage/paged/catalog_tree.cpp
+--- a/src/storage/paged/catalog_tree.cpp
++++ b/src/storage/paged/catalog_tree.cpp
+@@ -3,8 +3,8 @@
+ 
+ #include "storage/paged/catalog_tree.hpp"
+ 
+-#include "glifistore/core/codec.hpp"
+ #include "storage/paged/schema.hpp"
++#include "storage/paged/wire_fields.hpp"
+ 
+ #include <algorithm>
+ #include <array>
+@@ -34,21 +34,9 @@
+ static_assert((kDefinitionPrefixBytes + kMaxCatalogNameBytes + kSchemaChunkBytes - 1) / kSchemaChunkBytes ==
+               65);
+ 
+-/// Decode a little-endian field within the already admitted node bytes.
+-template <core::UnsignedInteger T> T get(std::span<const std::byte> bytes, std::size_t offset) noexcept {
+-    return core::read_le<T>(bytes.subspan(offset).first<sizeof(T)>());
+-}
+-
+-/// Write a little-endian field to a checked wire offset.
+-template <core::UnsignedInteger T>
+-void put(std::span<std::byte> bytes, std::size_t offset, T value) noexcept {
+-    core::write_le<T>(bytes.subspan(offset).first<sizeof(T)>(), value);
+-}
+-
+-/// Read the page ID and birth generation as a single reference.
+-PageRef get_ref(std::span<const std::byte> cell, std::size_t offset) noexcept {
+-    return {get<std::uint64_t>(cell, offset), get<std::uint64_t>(cell, offset + 8)};
+-}
++using wire_fields::get;
++using wire_fields::get_ref;
++using wire_fields::put;
+ 
+ /// Check both parts of the reference against the owner's bounds.
+ bool within(PageRef ref, std::uint64_t high_water, std::uint64_t generation) noexcept {
+diff --git a/src/storage/paged/overflow.cpp b/src/storage/paged/overflow.cpp
+--- a/src/storage/paged/overflow.cpp
++++ b/src/storage/paged/overflow.cpp
+@@ -3,7 +3,7 @@
+ 
+ #include "storage/paged/overflow.hpp"
+ 
+-#include "glifistore/core/codec.hpp"
++#include "storage/paged/wire_fields.hpp"
+ 
+ #include <algorithm>
+ #include <array>
+@@ -17,21 +17,13 @@
+ static_assert(kOverflowChunkBytes == kPagePayloadBytes - kBodyPrefixBytes);
+ static_assert(kMaxOverflowChunks == (kPagePayloadBytes - kBodyPrefixBytes) / kRefBytes);
+ 
+-/// Read an overflow field at an already checked wire offset.
+-template <core::UnsignedInteger T> T get(std::span<const std::byte> bytes, std::size_t offset) noexcept {
+-    return core::read_le<T>(bytes.subspan(offset).first<sizeof(T)>());
+-}
+-
+-/// Write an overflow field in canonical little-endian order.
+-template <core::UnsignedInteger T>
+-void put(std::span<std::byte> bytes, std::size_t offset, T value) noexcept {
+-    core::write_le<T>(bytes.subspan(offset).first<sizeof(T)>(), value);
+-}
++using wire_fields::get;
++using wire_fields::put;
+ 
+ /// Require a qualified page and nonempty value bound to a table and row.
+ bool valid_owner(PageRef ref, Identity identity, OverflowOwner owner) noexcept {
+-    return ref.id > 0 && ref.id <= kMaxPageId && ref.birth > 0 && identity != Identity{} && owner.table > 0 &&
+-           owner.row > 0 && owner.logical_bytes > 0;
++    return wire_fields::valid_table_owner(ref, identity, owner.table) && owner.row > 0 &&
++           owner.logical_bytes > 0;
+ }
+ 
+ /// Round the admitted nonempty logical value up to whole chunks.
+@@ -52,7 +44,7 @@
+ /// Read the qualified chunk reference at its fixed directory position.
+ PageRef get_ref(std::span<const std::byte> body, std::size_t ordinal) noexcept {
+     const auto offset = kBodyPrefixBytes + ordinal * kRefBytes;
+-    return {get<std::uint64_t>(body, offset), get<std::uint64_t>(body, offset + 8)};
++    return wire_fields::get_ref(body, offset);
+ }
+ 
+ /// Reject out-of-epoch references and sort their IDs to detect aliases.
+diff --git a/src/storage/paged/primary_index.cpp b/src/storage/paged/primary_index.cpp
+--- a/src/storage/paged/primary_index.cpp
++++ b/src/storage/paged/primary_index.cpp
+@@ -3,9 +3,9 @@
+ 
+ #include "storage/paged/primary_index.hpp"
+ 
+-#include "glifistore/core/codec.hpp"
+ #include "storage/index/page_keys.hpp"
+ #include "storage/paged/row_values.hpp"
++#include "storage/paged/wire_fields.hpp"
+ #include "storage/scalar_codec.hpp"
+ 
+ #include <algorithm>
+@@ -28,16 +28,8 @@
+ static_assert(kMaxPrimaryKeyBytes <= kMaxOverflowBytes);
+ static_assert(kMaxRowValueColumns <= kExternalSlot);
+ 
+-/// Read a fixed-width field from admitted index bytes.
+-template <core::UnsignedInteger T> T get(std::span<const std::byte> bytes, std::size_t offset) noexcept {
+-    return core::read_le<T>(bytes.subspan(offset).first<sizeof(T)>());
+-}
+-
+-/// Write a fixed-width field into a checked index slot.
+-template <core::UnsignedInteger T>
+-void put(std::span<std::byte> bytes, std::size_t offset, T value) noexcept {
+-    core::write_le<T>(bytes.subspan(offset).first<sizeof(T)>(), value);
+-}
++using wire_fields::get;
++using wire_fields::put;
+ 
+ /// Map each admitted SQL type to its stable primary-key wire tag.
+ std::uint8_t type_tag(SqlType type) noexcept {
+diff --git a/src/storage/paged/row_values.cpp b/src/storage/paged/row_values.cpp
+--- a/src/storage/paged/row_values.cpp
++++ b/src/storage/paged/row_values.cpp
+@@ -3,7 +3,7 @@
+ 
+ #include "storage/paged/row_values.hpp"
+ 
+-#include "glifistore/core/codec.hpp"
++#include "storage/paged/wire_fields.hpp"
+ #include "storage/scalar_codec.hpp"
+ 
+ #include <algorithm>
+@@ -91,15 +91,8 @@
+     PageRef ref;
+ };
+ 
+-/// Decode an admitted stream field in little-endian order.
+-template <core::UnsignedInteger T> T get(std::span<const std::byte> bytes, std::size_t offset) noexcept {
+-    return core::read_le<T>(bytes.subspan(offset).first<sizeof(T)>());
+-}
+-
+-/// Write the leading fixed-width field into a checked byte span.
+-template <core::UnsignedInteger T> void put(std::span<std::byte> bytes, T value) noexcept {
+-    core::write_le(bytes.first<sizeof(T)>(), value);
+-}
++using wire_fields::get;
++using wire_fields::put;
+ 
+ /// Require a nonzero page address and birth within the wire domain.
+ bool valid_ref(PageRef ref) noexcept {
+diff --git a/src/storage/paged/rows.cpp b/src/storage/paged/rows.cpp
+--- a/src/storage/paged/rows.cpp
++++ b/src/storage/paged/rows.cpp
+@@ -3,7 +3,7 @@
+ 
+ #include "storage/paged/rows.hpp"
+ 
+-#include "glifistore/core/codec.hpp"
++#include "storage/paged/wire_fields.hpp"
+ #include "storage/snapshot_checksum.hpp"
+ 
+ #include <algorithm>
+@@ -21,32 +21,11 @@
+ 
+ enum class LocationTag : std::uint8_t { tombstone, record, segment };
+ 
+-/// Decode a fixed-width field after row-page geometry admission.
+-template <core::UnsignedInteger T> T get(std::span<const std::byte> bytes, std::size_t offset) noexcept {
+-    return core::read_le<T>(bytes.subspan(offset).first<sizeof(T)>());
+-}
+-
+-/// Write the field at its checked little-endian wire offset.
+-template <core::UnsignedInteger T>
+-void put(std::span<std::byte> bytes, std::size_t offset, T value) noexcept {
+-    core::write_le<T>(bytes.subspan(offset).first<sizeof(T)>(), value);
+-}
+-
+-/// Read both coordinates of the qualified storage reference.
+-PageRef get_ref(std::span<const std::byte> bytes, std::size_t offset) noexcept {
+-    return {get<std::uint64_t>(bytes, offset), get<std::uint64_t>(bytes, offset + 8)};
+-}
+-
+-/// Emit the page ID and birth in adjacent wire fields.
+-void put_ref(std::span<std::byte> bytes, std::size_t offset, PageRef ref) noexcept {
+-    put(bytes, offset, ref.id);
+-    put(bytes, offset + 8, ref.birth);
+-}
+-
+-/// Check the nonzero table, page and database identities before encoding.
+-bool valid_owner(PageRef ref, Identity identity, std::uint64_t table) noexcept {
+-    return ref.id > 0 && ref.id <= kMaxPageId && ref.birth > 0 && identity != Identity{} && table > 0;
+-}
++using wire_fields::get;
++using wire_fields::get_ref;
++using wire_fields::put;
++using wire_fields::put_ref;
++using wire_fields::valid_table_owner;
+ 
+ /// Reject self-links and births newer than the containing page.
+ bool valid_child(PageRef parent, PageRef child) noexcept {
+@@ -148,7 +127,7 @@
+ [[nodiscard]] Result<PageImage> encode_row_page(PageRef ref, Identity identity, std::uint64_t table,
+                                                 std::uint64_t schema_version,
+                                                 std::span<const RowRecordImage> records) {
+-    if (!valid_owner(ref, identity, table) || schema_version == 0 || records.empty()) {
++    if (!valid_table_owner(ref, identity, table) || schema_version == 0 || records.empty()) {
+         return std::unexpected(Error{ErrorCode::invalid_argument, "invalid paged row-page descriptor"});
+     }
+     if (records.size() > kMaxRowSlots) {
+@@ -189,7 +168,7 @@
+ [[nodiscard]] Result<RowPageView> RowPageView::open(std::span<const std::byte> page, PageRef ref,
+                                                     Identity identity, std::uint64_t table,
+                                                     std::uint64_t schema_version) {
+-    if (!valid_owner(ref, identity, table) || schema_version == 0) {
++    if (!valid_table_owner(ref, identity, table) || schema_version == 0) {
+         return std::unexpected(Error{ErrorCode::invalid_argument, "invalid expected paged row-page owner"});
+     }
+     const auto checked = checked_body(page, ref, identity, PageKind::row);
+@@ -242,7 +221,7 @@
+ /// Encode ordered row IDs and checked records or tombstones at height zero.
+ [[nodiscard]] Result<PageImage> encode_row_directory_leaf(PageRef ref, Identity identity, std::uint64_t table,
+                                                           std::span<const RowDirectoryEntry> entries) {
+-    if (!valid_owner(ref, identity, table) || entries.empty()) {
++    if (!valid_table_owner(ref, identity, table) || entries.empty()) {
+         return std::unexpected(
+             Error{ErrorCode::invalid_argument, "invalid paged row-directory leaf descriptor"});
+     }
+@@ -273,7 +252,7 @@
+ [[nodiscard]] Result<PageImage> encode_row_directory_branch(PageRef ref, Identity identity,
+                                                             std::uint64_t table, std::uint8_t height,
+                                                             std::span<const RowDirectoryChild> children) {
+-    if (!valid_owner(ref, identity, table) || height == 0 || height > kMaxRowDirectoryHeight ||
++    if (!valid_table_owner(ref, identity, table) || height == 0 || height > kMaxRowDirectoryHeight ||
+         children.size() < 2) {
+         return std::unexpected(
+             Error{ErrorCode::invalid_argument, "invalid paged row-directory branch descriptor"});
+@@ -302,7 +281,7 @@
+ /// Check directory ownership, level, slot extent and key order before traversal.
+ [[nodiscard]] Result<RowDirectoryView> RowDirectoryView::open(std::span<const std::byte> page, PageRef ref,
+                                                               Identity identity, std::uint64_t table) {
+-    if (!valid_owner(ref, identity, table)) {
++    if (!valid_table_owner(ref, identity, table)) {
+         return std::unexpected(
+             Error{ErrorCode::invalid_argument, "invalid expected paged row-directory owner"});
+     }
+diff --git a/src/storage/paged/schema.cpp b/src/storage/paged/schema.cpp
+--- a/src/storage/paged/schema.cpp
++++ b/src/storage/paged/schema.cpp
+@@ -3,7 +3,7 @@
+ 
+ #include "storage/paged/schema.hpp"
+ 
+-#include "glifistore/core/codec.hpp"
++#include "storage/paged/wire_fields.hpp"
+ #include "storage/scalar_codec.hpp"
+ 
+ #include <array>
+@@ -25,16 +25,8 @@
+               kDefinitionPrefixBytes + kMaxSchemaNameBytes +
+                   std::uint64_t{kMaxSchemaColumns} * (kColumnPrefixBytes + kMaxSchemaNameBytes));
+ 
+-/// Decode a little-endian field within the admitted definition or chunk.
+-template <core::UnsignedInteger T> T get(std::span<const std::byte> bytes, std::size_t offset) noexcept {
+-    return core::read_le<T>(bytes.subspan(offset).first<sizeof(T)>());
+-}
+-
+-/// Write the fixed-width field into a checked output span.
+-template <core::UnsignedInteger T>
+-void put(std::span<std::byte> bytes, std::size_t offset, T value) noexcept {
+-    core::write_le<T>(bytes.subspan(offset).first<sizeof(T)>(), value);
+-}
++using wire_fields::get;
++using wire_fields::put;
+ 
+ /// Map each admitted SQL type to a stable persisted type tag.
+ std::optional<std::uint8_t> type_tag(SqlType type) noexcept {
+diff --git a/src/storage/paged/table_descriptor.cpp b/src/storage/paged/table_descriptor.cpp
+--- a/src/storage/paged/table_descriptor.cpp
++++ b/src/storage/paged/table_descriptor.cpp
+@@ -3,7 +3,7 @@
+ 
+ #include "storage/paged/table_descriptor.hpp"
+ 
+-#include "glifistore/core/codec.hpp"
++#include "storage/paged/wire_fields.hpp"
+ 
+ #include <algorithm>
+ #include <array>
+@@ -17,27 +17,11 @@
+ constexpr std::size_t kBodyBytes = 104;
+ constexpr std::uint16_t kVersion = 1;
+ 
+-/// Read an admitted descriptor field in little-endian order.
+-template <core::UnsignedInteger T> T get(std::span<const std::byte> bytes, std::size_t offset) noexcept {
+-    return core::read_le<T>(bytes.subspan(offset).first<sizeof(T)>());
+-}
+-
+-/// Write a fixed-width descriptor field at its checked position.
+-template <core::UnsignedInteger T>
+-void put(std::span<std::byte> bytes, std::size_t offset, T value) noexcept {
+-    core::write_le<T>(bytes.subspan(offset).first<sizeof(T)>(), value);
+-}
+-
+-/// Decode both coordinates of a qualified child reference.
+-PageRef get_ref(std::span<const std::byte> bytes, std::size_t offset) noexcept {
+-    return {get<std::uint64_t>(bytes, offset), get<std::uint64_t>(bytes, offset + 8)};
+-}
+-
+-/// Encode the adjacent page ID and birth fields.
+-void put_ref(std::span<std::byte> bytes, std::size_t offset, PageRef ref) noexcept {
+-    put(bytes, offset, ref.id);
+-    put(bytes, offset + 8, ref.birth);
+-}
++using wire_fields::get;
++using wire_fields::get_ref;
++using wire_fields::put;
++using wire_fields::put_ref;
++using wire_fields::valid_table_owner;
+ 
+ /// Map the admitted table layout to its stable wire tag.
+ std::optional<std::byte> layout_tag(StorageMode mode) noexcept {
+@@ -66,11 +50,6 @@
+     default:
+         return std::nullopt;
+     }
+-}
+-
+-/// Require a nonzero page and database identity for the descriptor.
+-bool valid_owner(PageRef page, Identity identity, std::uint64_t table) noexcept {
+-    return page.id > 0 && page.id <= kMaxPageId && page.birth > 0 && identity != Identity{} && table > 0;
+ }
+ 
+ /// Validate schema, revision, row-ID bounds and qualified child links.
+@@ -110,7 +89,7 @@
+ [[nodiscard]] Result<PageImage> encode_table_descriptor(PageRef ref, Identity identity,
+                                                         const TableDescriptor& table) {
+     const auto tag = layout_tag(table.requested_layout);
+-    if (!tag || !valid_owner(ref, identity, table.table_id) || !valid_body(ref, table)) {
++    if (!tag || !valid_table_owner(ref, identity, table.table_id) || !valid_body(ref, table)) {
+         return std::unexpected(Error{ErrorCode::invalid_argument, "invalid paged table descriptor"});
+     }
+ 
+@@ -134,7 +113,7 @@
+ [[nodiscard]] Result<TableDescriptor> decode_table_descriptor(std::span<const std::byte> page, PageRef ref,
+                                                               Identity identity,
+                                                               std::uint64_t expected_table_id) {
+-    if (!valid_owner(ref, identity, expected_table_id)) {
++    if (!valid_table_owner(ref, identity, expected_table_id)) {
+         return std::unexpected(Error{ErrorCode::invalid_argument, "invalid expected paged table owner"});
+     }
+     const auto header = decode_page(page);
+diff --git a/src/storage/paged/wire_fields.hpp b/src/storage/paged/wire_fields.hpp
+new file mode 100644
+--- /dev/null
++++ b/src/storage/paged/wire_fields.hpp
+@@ -0,0 +1,48 @@
++// SPDX-FileCopyrightText: 2026 GlifiStore contributors
++// SPDX-License-Identifier: BSD-3-Clause
++
++#pragma once
++
++#include "glifistore/core/codec.hpp"
++#include "storage/paged/wire.hpp"
++
++#include <cstddef>
++#include <cstdint>
++#include <span>
++
++namespace glifistore::storage::paged::wire_fields {
++
++/// Read a little-endian integer from a field whose offset and width were admitted by its role.
++template <core::UnsignedInteger T>
++[[nodiscard]] T get(std::span<const std::byte> bytes, std::size_t offset) noexcept {
++    return core::read_le<T>(bytes.subspan(offset).first<sizeof(T)>());
++}
++
++/// Write the exact little-endian width into an admitted field of the private wire body.
++template <core::UnsignedInteger T>
++void put(std::span<std::byte> bytes, std::size_t offset, T value) noexcept {
++    core::write_le<T>(bytes.subspan(offset).first<sizeof(T)>(), value);
++}
++
++/// Write a field at the beginning of its admitted subspan.
++template <core::UnsignedInteger T> void put(std::span<std::byte> field, T value) noexcept {
++    put(field, 0, value);
++}
++
++/// Decode the two adjacent coordinates of an admitted page reference.
++[[nodiscard]] inline PageRef get_ref(std::span<const std::byte> bytes, std::size_t offset) noexcept {
++    return {get<std::uint64_t>(bytes, offset), get<std::uint64_t>(bytes, offset + sizeof(std::uint64_t))};
++}
++
++/// Encode both coordinates of a qualified reference into its admitted span.
++inline void put_ref(std::span<std::byte> bytes, std::size_t offset, PageRef ref) noexcept {
++    put(bytes, offset, ref.id);
++    put(bytes, offset + sizeof(ref.id), ref.birth);
++}
++
++/// Require a nonzero page, database identity and table ID before admitting a table-owned body.
++[[nodiscard]] inline bool valid_table_owner(PageRef page, Identity identity, std::uint64_t table) noexcept {
++    return page.id > 0 && page.id <= kMaxPageId && page.birth > 0 && identity != Identity{} && table > 0;
++}
++
++} // namespace glifistore::storage::paged::wire_fields
+diff --git a/tests/concurrent_writer_tests.cpp b/tests/concurrent_writer_tests.cpp
+--- a/tests/concurrent_writer_tests.cpp
++++ b/tests/concurrent_writer_tests.cpp
+@@ -636,7 +636,11 @@
+     success(database.consolidate());
+     auto writer = take(database.begin_transaction());
+     take(writer.execute("INSERT INTO entries VALUES (2, NULL, 'x', FALSE)"));
++    take(writer.execute("CREATE TABLE other_entries (id BIGINT NOT NULL, flag BOOLEAN)"));
++    take(writer.execute("INSERT INTO other_entries VALUES (11, TRUE), (12, NULL)"));
+     take(writer.execute("INSERT INTO entries VALUES (3, -0.5, NULL, TRUE), (4, 1.25, 'xyz', NULL)"));
++    require(scalar(writer, "SELECT COUNT(*) FROM other_entries") == 2,
++            "a new private owner and successive appends to both tables retain their geometry");
+     const auto result = take(writer.query("SELECT id, weight, label, flag FROM entries ORDER BY id"));
+     const std::array<std::vector<Value>, 4> expected{{
+         {std::int64_t{1}, 1.5, std::string{"seed"}, true},
+diff --git a/tests/engine_tests.cpp b/tests/engine_tests.cpp
+--- a/tests/engine_tests.cpp
++++ b/tests/engine_tests.cpp
+@@ -1845,6 +1845,29 @@
+                                              parameters));
+     require(parameterized.rows.front().values.front() == Value{std::int64_t{18}},
+             "nested query markers follow global source order");
++    constexpr auto sliced = "SELECT (SELECT DISTINCT m.k FROM members m WHERE m.k >= ? ORDER BY k "
++                            "OFFSET ? ROWS FETCH NEXT ? ROWS ONLY) FROM outer_rows";
++    for (const auto offset : {std::int64_t{0}, std::int64_t{1}}) {
++        const std::array<Value, 3> slice{std::int64_t{7}, offset, std::int64_t{1}};
++        const auto result = take(db.query(sliced, slice));
++        require(result.rows.size() == 1 &&
++                    result.rows.front().values ==
++                        std::vector<Value>{offset == 0 ? std::int64_t{7} : std::int64_t{9007199254740993}},
++                "bound subquery ordering and pagination use each call's parameters");
++    }
++    one("SELECT (SELECT k FROM (SELECT k FROM members) AS copies WHERE k > 7) FROM outer_rows",
++        {std::int64_t{9007199254740993}});
++    const auto binding_error =
++        db.query("SELECT CASE WHEN TRUE THEN v ELSE (SELECT missing FROM members WHERE absent IS NULL) END "
++                 "FROM outer_rows");
++    require(!binding_error && binding_error.error().message == "unknown column: missing",
++            "an unvisited inner projection binds before its inner predicate");
++    const auto evaluation_error =
++        db.query("SELECT (SELECT 1 / 0 FROM members WHERE k = 7), 9223372036854775807 + 1 FROM outer_rows");
++    require(!evaluation_error && evaluation_error.error().message == "invalid BIGINT division",
++            "demanded evaluation errors precede the next projection's error");
++    one("SELECT CASE WHEN TRUE THEN v ELSE (SELECT SUM(k) FROM members) END FROM outer_rows",
++        {std::int64_t{1}});
+     const auto empty_type = db.query("SELECT (SELECT tag FROM members WHERE FALSE) + 1 FROM outer_rows");
+     require(!empty_type, "an empty scalar result retains its TEXT binding domain");
+     auto observed = take(db.begin_transaction());
+@@ -2383,6 +2406,8 @@
+         take(database.execute("CREATE TABLE grouped_sales (g BIGINT, amount BIGINT, having BIGINT)"));
+         verify_one(database.query("SELECT COUNT(*) FROM grouped_sales HAVING COUNT(*) = 0"), std::int64_t{0},
+                    "HAVING sees an empty implicit group");
++        verify_one(database.query("SELECT CASE WHEN TRUE THEN 23 ELSE SUM(amount) END FROM grouped_sales"),
++                   std::int64_t{23}, "an aggregate in an unchosen arm establishes the empty global group");
+         require(take(database.query("SELECT COUNT(*) FROM grouped_sales GROUP BY g HAVING COUNT(*) = 0"))
+                     .rows.empty(),
+                 "empty input creates no explicit groups");
+diff --git a/tests/index_branch_tests.cpp b/tests/index_branch_tests.cpp
+--- a/tests/index_branch_tests.cpp
++++ b/tests/index_branch_tests.cpp
+@@ -52,15 +52,18 @@
+ using glifistore::storage::SnapshotPageUpdate;
+ using glifistore::storage::detail::BranchSeparator;
+ using glifistore::storage::detail::build_index_branch;
++using glifistore::storage::detail::encode_ordered_index_leaf;
+ using glifistore::storage::detail::erase_row_record;
+ using glifistore::storage::detail::find_index_record;
+ using glifistore::storage::detail::IndexBranchView;
++using glifistore::storage::detail::IndexLeafEntry;
+ using glifistore::storage::detail::IndexLeafView;
+ using glifistore::storage::detail::initialize_index_leaf;
+ using glifistore::storage::detail::initialize_row_record_page;
+ using glifistore::storage::detail::insert_index_leaf;
+ using glifistore::storage::detail::insert_row_record;
+ using glifistore::storage::detail::insert_split_index_leaf;
++using glifistore::storage::detail::max_fixed_index_leaf_entries;
+ using glifistore::storage::detail::split_index_branch;
+ 
+ /// Raises the test diagnostic when the checked invariant fails.
+@@ -628,6 +631,116 @@
+     }
+ }
+ 
++/// Checks complete leaf output and keeps rejected entry sequences out of the destination.
++void complete_leaf_encoder() {
++    std::array<std::byte, 4096> page;
++    page.fill(std::byte{0x91});
++    const auto prior = page;
++    constexpr auto count = max_fixed_index_leaf_entries(page.size(), 2);
++    std::array<std::array<std::byte, 2>, count + 1> keys;
++    std::array<IndexLeafEntry, count + 1> entries;
++    for (std::size_t index = 0; index < keys.size(); ++index) {
++        keys[index] = key_for(static_cast<unsigned>(index));
++        entries[index] = {keys[index], index + 1};
++    }
++    const auto too_many = encode_ordered_index_leaf(page, entries);
++    require(!too_many && too_many.error().code == ErrorCode::limit && page == prior,
++            "excess entries leave the replacement image untouched");
++    const std::array reversed{entries[1], entries[0]};
++    const auto inverted = encode_ordered_index_leaf(page, reversed);
++    const std::array overlapping{IndexLeafEntry{std::span{page}.first<2>(), 1}};
++    const auto aliased = encode_ordered_index_leaf(page, overlapping);
++    require(!inverted && inverted.error().code == ErrorCode::invalid_argument && !aliased &&
++                aliased.error().code == ErrorCode::invalid_argument && page == prior,
++            "unordered and aliased inputs preserve the entire page");
++
++    take(encode_ordered_index_leaf(page, std::span{entries}.first<count>(), 51));
++    std::array<std::byte, 4096> incremental;
++    take(initialize_index_leaf(incremental, 51));
++    for (const auto& entry : std::span{entries}.first<count>() | std::views::reverse) {
++        take(insert_index_leaf(incremental, entry));
++    }
++    require(page == incremental, "full ordered emission matches reverse incremental insertion exactly");
++}
++
++/// Compares every locator and leaf byte for ordered and inverted full-catalog inputs.
++void paged_full_catalog_leaf_matches_incremental() {
++    using namespace glifistore;
++    using namespace glifistore::detail;
++    using storage::detail::RowRecordPageView;
++    for (const std::size_t row_count : {17U, 512U}) {
++        for (const bool inverted : {false, true}) {
++            CatalogState state;
++            state.generation = 1;
++            auto& table = state.tables["items"];
++            table.storage = StorageMode::row;
++            table.columns = {{"id", SqlType::bigint, true, false}, {"label", SqlType::text, false}};
++            for (std::size_t ordinal = 0; ordinal < row_count; ++ordinal) {
++                const auto rank = inverted ? (5 * ordinal + 1) % row_count : ordinal;
++                // In token order, adjacent ranks share the low byte and differ at the sign bit.
++                const auto bits =
++                    static_cast<std::uint64_t>(rank / 2) | (static_cast<std::uint64_t>(rank % 2) << 63U);
++                table.delta.push_back(
++                    Row{{std::bit_cast<std::int64_t>(bits), std::string(143 + ordinal % 13, 'q')}});
++            }
++            const auto encoded = take(encode_paged_catalog(state));
++            require(encoded && (row_count == 17 ? encoded->root == 3 : encoded->root > 3),
++                    "test reaches both admitted paged catalog layouts");
++            const auto image = std::span{encoded->payload};
++            std::array<std::byte, kSnapshotPageBytes> incremental;
++            take(initialize_index_leaf(incremental));
++            std::size_t ordinal = 0;
++            for (std::size_t page = 2; page < encoded->root; ++page) {
++                const auto record_page = take(RowRecordPageView::open(
++                    image.subspan((page - 1) * kSnapshotPageBytes, kSnapshotPageBytes)));
++                for (std::size_t slot = 1; slot <= record_page.slot_count(); ++slot) {
++                    require(ordinal < table.delta.size(), "no extra locator in the record pages");
++                    const auto key = paged_bigint_key(std::get<std::int64_t>(table.delta[ordinal++][0]));
++                    const auto locator = take(pack_paged_row_locator(page, static_cast<std::uint16_t>(slot)));
++                    take(insert_index_leaf(incremental, {key, locator}));
++                }
++            }
++            require(ordinal == row_count && std::ranges::equal(image.last<kSnapshotPageBytes>(), incremental),
++                    "full catalog leaf binds each key to its original locator with identical bytes");
++            const auto reopened = take(decode_paged_catalog(image));
++            require(reopened.tables.at("items").delta.size() == row_count,
++                    "the checked catalog decoder admits the equivalent image");
++        }
++    }
++}
++
++/// Checks that duplicate admission stays after its own record and before every subsequent row.
++void paged_full_catalog_key_error_order() {
++    using namespace glifistore;
++    using namespace glifistore::detail;
++    constexpr std::string_view duplicate = "duplicate persisted PRIMARY KEY";
++    const auto state_with_keys = [](std::span<const std::int64_t> keys) {
++        CatalogState state;
++        state.generation = 1;
++        auto& table = state.tables["items"];
++        table.storage = StorageMode::row;
++        table.columns = {{"id", SqlType::bigint, true, false}, {"label", SqlType::text, false}};
++        for (const auto key : keys) {
++            table.delta.push_back(Row{{key, std::string{"row"}}});
++        }
++        return state;
++    };
++
++    for (const auto& keys : {std::array<std::int64_t, 4>{2, 5, 6, 6}, std::array<std::int64_t, 4>{2, 5, 6, 2},
++                             std::array<std::int64_t, 4>{2, 5, 1, 2}}) {
++        auto state = state_with_keys(keys);
++        state.tables.at("items").delta.push_back(Row{{false, std::string{"invalid key type"}}});
++        const auto rejected = encode_paged_catalog(state);
++        require(!rejected && rejected.error().code == ErrorCode::corruption &&
++                    rejected.error().message == duplicate,
++                "the encounter-ordered duplicate wins over a later malformed row");
++    }
++    auto state = state_with_keys(std::array<std::int64_t, 1>{2});
++    state.tables.at("items").delta.push_back(Row{{std::int64_t{2}, std::string(kSnapshotPageBytes, 'x')}});
++    const auto fallback = encode_paged_catalog(state);
++    require(fallback && !*fallback, "record-capacity fallback wins over the same row's duplicate key");
++}
++
+ } // namespace
+ 
+ /// Runs branch routing and split invariants through checked page images.
+@@ -640,6 +753,9 @@
+         reopened_pager_branch_routes_to_split_leaves();
+         same_snapshot_owner_persists_index_and_typed_record_images();
+         sparse_row_replacements_match_complete_encoding();
++        complete_leaf_encoder();
++        paged_full_catalog_leaf_matches_incremental();
++        paged_full_catalog_key_error_order();
+         std::cout << "Index branch encoding, routing, split and leaf composition passed\n";
+     } catch (const std::exception& error) {
+         std::cerr << error.what() << '\n';

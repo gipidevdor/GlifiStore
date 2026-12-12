@@ -1,0 +1,3 @@
+[0/2] Re-checking globbed directories...
+[1/3] Building CXX object CMakeFiles/glifistore_select_rss_benchmark.dir/benchmarks/select_rss.cpp.o
+[2/3] Linking CXX executable glifistore_select_rss_benchmark

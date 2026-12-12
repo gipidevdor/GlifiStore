@@ -1,0 +1,78 @@
+--- tests/paged_catalog_writer_tests.cpp
++++ tests/paged_catalog_writer_tests.cpp
+@@ -8,6 +8,7 @@
+ #include "core/state.hpp"
+ #include "glifistore/sql/parser.hpp"
+ #include "scratch_directory.hpp"
++#include "storage/paged/primary_insert.hpp"
+ #include "storage/paged/row_values.hpp"
+ 
+ #include <array>
+@@ -17,6 +18,7 @@
+ #include <filesystem>
+ #include <initializer_list>
+ #include <iostream>
++#include <limits>
+ #include <memory>
+ #include <stdexcept>
+ #include <string>
+@@ -445,6 +447,50 @@
+             "the final partial leaf consumes exactly its remaining identities");
+ }
+ 
++/// Check full leaves, signed extremes and permutation fallback against stable physical rows.
++void packed_primary_index_order(const std::filesystem::path& directory, bool inverted) {
++    auto candidate = catalog({"CREATE TABLE keyed (n BIGINT NOT NULL, id BIGINT PRIMARY KEY) STORAGE ROW"});
++    constexpr auto leaf = paged::kMaxBigintPrimaryIndexLeafEntries;
++    constexpr auto rows = leaf + 9;
++    const auto key_at = [inverted](std::size_t ordinal) -> std::int64_t {
++        const auto rank = inverted && ordinal < 2 ? 1 - ordinal : ordinal;
++        if (rank == 0) {
++            return std::numeric_limits<std::int64_t>::min();
++        }
++        if (rank == rows - 1) {
++            return std::numeric_limits<std::int64_t>::max();
++        }
++        return static_cast<std::int64_t>(rank) - 500;
++    };
++    auto& table = candidate.tables.at("keyed");
++    for (std::size_t ordinal = 0; ordinal < rows; ++ordinal) {
++        const auto cells = table.delta.append_bigints_row(table.columns.size());
++        cells[0] = static_cast<std::int64_t>(ordinal);
++        cells[1] = key_at(ordinal);
++        success(table.row_ids.append_recovered(3 * ordinal + 1));
++    }
++    success(table.row_ids.finish_recovery(3 * rows));
++    const auto path = directory / (inverted ? "inverted-key-order.gsdb" : "strict-key-order.gsdb");
++    {
++        const auto file = take(paged::File::create(path, kDatabase));
++        const auto plan = take(detail::plan_catalog_additions(*file, candidate));
++        success(detail::publish_paged_catalog(*file, plan));
++    }
++    auto file = take(paged::File::open(path));
++    const auto summary = take(detail::read_paged_catalog(*file));
++    require(summary.live_rows == rows && summary.primary_keys == rows,
++            "the ordered source and inverted fallback each retain the complete primary index");
++    for (const auto ordinal : std::array{std::size_t{0}, std::size_t{1}, leaf - 1, leaf, rows - 1}) {
++        detail::PagedPrimaryReadWitness witness{};
++        const auto found =
++            take(detail::read_paged_primary_row(*file, "keyed", Value{key_at(ordinal)}, {}, &witness));
++        require(found && found->values[0] == Value{static_cast<std::int64_t>(ordinal)} &&
++                    found->values[1] == Value{key_at(ordinal)} && witness.row_id == 3 * ordinal + 1 &&
++                    witness.index.key_column == 1,
++                "each signed separator keeps its source column and exact stable RowId");
++    }
++}
++
+ /// Exact SQL point updates retain the index and untouched record versions across a disjoint rebase.
+ void update_through_public_sql(const std::filesystem::path& directory) {
+     const auto path = directory / "sql-point-update.gsdb";
+@@ -546,6 +592,8 @@
+     stage_sql_successors(scratch.path());
+     erase_through_public_sql(scratch.path());
+     packed_directory_runs(scratch.path());
++    packed_primary_index_order(scratch.path(), false);
++    packed_primary_index_order(scratch.path(), true);
+     update_through_public_sql(scratch.path());
+     return EXIT_SUCCESS;
+ } catch (const std::exception& error) {

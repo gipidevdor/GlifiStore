@@ -1,0 +1,16 @@
+Test project /tmp/glifistore-darwin-codec.365KZrKT/races
+    Start 77: native_format
+1/2 Test #77: native_format ....................   Passed    2.89 sec
+    Start 55: concurrent_writer_fault
+2/2 Test #55: concurrent_writer_fault ..........   Passed    7.05 sec
+
+100% tests passed out of 2
+
+Label Time Summary:
+fault          =   7.05 sec*proc (1 test)
+integration    =   7.05 sec*proc (1 test)
+quick          =   2.89 sec*proc (1 test)
+storage        =   7.05 sec*proc (1 test)
+tooling        =   2.89 sec*proc (1 test)
+
+Total Test time (real) =   9.95 sec

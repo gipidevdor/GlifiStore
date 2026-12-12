@@ -1,0 +1,47 @@
+Test project /private/tmp/glifistore-concurrent-tests.bksOIN/build
+      Start 25: concurrent_writer
+      Start 26: sql_logic_runner
+ 1/14 Test #26: sql_logic_runner ...................................   Passed    0.27 sec
+      Start 27: sql_logic_provenance
+ 2/14 Test #27: sql_logic_provenance ...............................   Passed    0.02 sec
+      Start 28: sql_logic_common_glifistore_common_slt
+ 3/14 Test #28: sql_logic_common_glifistore_common_slt .............   Passed    0.04 sec
+      Start 29: sql_logic_common_sqlite_expr_slt
+ 4/14 Test #29: sql_logic_common_sqlite_expr_slt ...................   Passed    0.04 sec
+      Start 30: sql_logic_common_sqlite_null_slt
+ 5/14 Test #30: sql_logic_common_sqlite_null_slt ...................   Passed    0.03 sec
+      Start 31: sql_logic_common_sqlite_select_slt
+ 6/14 Test #31: sql_logic_common_sqlite_select_slt .................   Passed    0.03 sec
+      Start 32: sql_logic_common_sqlite_select2_slt
+ 7/14 Test #32: sql_logic_common_sqlite_select2_slt ................   Passed    0.03 sec
+      Start 33: sql_logic_glifistore_contracts_slt
+ 8/14 Test #33: sql_logic_glifistore_contracts_slt .................***Failed    0.03 sec
+/private/tmp/glifistore-concurrent-tests.bksOIN/tests/sql_logic/glifistore/contracts.slt:115 [glifistore]: statement expected success: expected identifier
+
+      Start 34: sql_logic_reference_common_glifistore_common_slt
+ 9/14 Test #34: sql_logic_reference_common_glifistore_common_slt ...   Passed    0.05 sec
+      Start 35: sql_logic_reference_common_sqlite_expr_slt
+10/14 Test #35: sql_logic_reference_common_sqlite_expr_slt .........   Passed    0.05 sec
+      Start 36: sql_logic_reference_common_sqlite_null_slt
+11/14 Test #25: concurrent_writer ..................................   Passed    0.63 sec
+      Start 37: sql_logic_reference_common_sqlite_select_slt
+12/14 Test #36: sql_logic_reference_common_sqlite_null_slt .........   Passed    0.03 sec
+      Start 38: sql_logic_reference_common_sqlite_select2_slt
+13/14 Test #37: sql_logic_reference_common_sqlite_select_slt .......   Passed    0.03 sec
+14/14 Test #38: sql_logic_reference_common_sqlite_select2_slt ......   Passed    0.03 sec
+
+93% tests passed, 1 tests failed out of 14
+
+Label Time Summary:
+concurrency     =   0.63 sec*proc (1 test)
+differential    =   0.19 sec*proc (5 tests)
+integration     =   0.63 sec*proc (1 test)
+quick           =   1.30 sec*proc (14 tests)
+sql_logic       =   0.66 sec*proc (13 tests)
+tooling         =   0.29 sec*proc (2 tests)
+
+Total Test time (real) =   0.69 sec
+
+The following tests FAILED:
+	 33 - sql_logic_glifistore_contracts_slt (Failed)       quick sql_logic
+Errors while running CTest

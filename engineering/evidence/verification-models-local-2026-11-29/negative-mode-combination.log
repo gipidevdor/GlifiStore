@@ -1,0 +1,4 @@
+CMake Error at cmake/QualityOptions.cmake:13 (message):
+  Coverage requires a separate configuration without sanitizers or fuzzing
+
+

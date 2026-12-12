@@ -1,0 +1,9 @@
+Verified UTC: 2026-11-29T14:42:16.552789+00:00
+Published source: ab1a6847c43cdfa5bb893c7b39b1fde7998733bc
+PASS: homepage HTTP 200, current relational HTAP prototype and exact published source
+PASS: https://gipidevdor.github.io/GlifiStore/classglifistore_1_1Database.html HTTP 200, current Database reference
+PASS: https://gipidevdor.github.io/GlifiStore/classglifistore_1_1Transaction.html HTTP 200, current Transaction reference
+PASS: https://github.com/gipidevdor/GlifiStore/actions/runs/46274058684 completed successfully
+PASS: https://github.com/gipidevdor/GlifiStore/actions/runs/46274058724 completed successfully
+OBSERVED: languages API still returns prior cached statistics after deployment
+{"C++":5260381,"Python":1499530,"Shell":466736,"Erlang":235922,"Ruby":162291,"Perl":141539,"Go":130390,"CMake":116411,"C":27964,"TLA":11592,"Makefile":5203,"Tcl":4534}

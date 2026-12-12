@@ -1,0 +1,10 @@
+Homebrew LLVM version 23.1.5
+  Optimized build.
+[1/4] (1/2) Processing file /Users/gpicchiarelli/Documents/GlifiStore/src/catalog/paged_catalog.cpp.
+[1/4] (2/2) Processing file /Users/gpicchiarelli/Documents/GlifiStore/src/catalog/paged_catalog.cpp.
+[2/4] (1/2) Processing file /Users/gpicchiarelli/Documents/GlifiStore/src/catalog/paged_row_replacements.cpp.
+[2/4] (2/2) Processing file /Users/gpicchiarelli/Documents/GlifiStore/src/catalog/paged_row_replacements.cpp.
+[3/4] (1/2) Processing file /Users/gpicchiarelli/Documents/GlifiStore/src/storage/record/row_record_page.cpp.
+[3/4] (2/2) Processing file /Users/gpicchiarelli/Documents/GlifiStore/src/storage/record/row_record_page.cpp.
+[4/4] (1/2) Processing file /Users/gpicchiarelli/Documents/GlifiStore/src/core/database.cpp.
+[4/4] (2/2) Processing file /Users/gpicchiarelli/Documents/GlifiStore/src/core/database.cpp.

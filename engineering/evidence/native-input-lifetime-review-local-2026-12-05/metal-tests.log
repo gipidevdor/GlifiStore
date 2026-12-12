@@ -1,0 +1,19 @@
+Test project /tmp/gfs-core-review.IFJK2n/metal
+    Start 75: native_format
+1/4 Test #75: native_format ....................   Passed    4.40 sec
+    Start  2: metal_bigint_filter
+2/4 Test  #2: metal_bigint_filter ..............   Passed    0.93 sec
+    Start  3: metal_bigint_order
+3/4 Test  #3: metal_bigint_order ...............   Passed    0.54 sec
+    Start  4: metal_bigint_count
+4/4 Test  #4: metal_bigint_count ...............   Passed    2.18 sec
+
+100% tests passed out of 4
+
+Label Time Summary:
+experimental    =   3.65 sec*proc (3 tests)
+metal           =   3.65 sec*proc (3 tests)
+quick           =   4.40 sec*proc (1 test)
+tooling         =   4.40 sec*proc (1 test)
+
+Total Test time (real) =   8.07 sec

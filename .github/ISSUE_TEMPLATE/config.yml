@@ -1,0 +1,11 @@
+# SPDX-FileCopyrightText: 2026 GlifiStore contributors
+# SPDX-License-Identifier: BSD-3-Clause
+
+blank_issues_enabled: true
+contact_links:
+  - name: Security vulnerability
+    url: https://github.com/gipidevdor/GlifiStore/blob/main/SECURITY.md
+    about: Follow the security policy for private vulnerability reporting.
+  - name: Usage and project support
+    url: https://github.com/gipidevdor/GlifiStore/blob/main/SUPPORT.md
+    about: Find the right channel and include the information needed for help.

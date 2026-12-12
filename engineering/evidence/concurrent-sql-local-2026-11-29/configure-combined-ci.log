@@ -1,0 +1,10 @@
+-- GlifiStore target: macos; architecture(s): arm64; VFS: posix; current optimization and verification priority
+-- Performing Test GLIFISTORE_COMPILER_TARGET_MATCHES
+-- Performing Test GLIFISTORE_COMPILER_TARGET_MATCHES - Success
+-- Performing Test GLIFISTORE_SQLITE_RESOURCE_API
+-- Performing Test GLIFISTORE_SQLITE_RESOURCE_API - Success
+-- SQLite test-only reference enabled: 3.54.1
+-- Found SQLite3: /opt/homebrew/opt/sqlite/lib/libsqlite3.dylib (found suitable version "3.54.1", minimum required is "3.8.8.2")
+-- Configuring done (0.7s)
+-- Generating done (0.2s)
+-- Build files have been written to: /private/tmp/glifistore-concurrent-tests.bksOIN/build

@@ -1,0 +1,6 @@
+191 owned native files
+77 headers included in Release, including standalone checks of the public headers
+114 native translation units
+110 translation units in the completed Release build and explicit optional targets
+3 additional translation units in the completed fuzz target build
+1 additional translation unit in the installed consumer build

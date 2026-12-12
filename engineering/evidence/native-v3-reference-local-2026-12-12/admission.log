@@ -1,0 +1,5 @@
+reference 10000 × 30 exit=0  status=ok queries=count,filtered_sum,grouped_count,point,wide_page,equi_join
+delta 1000000 × 30 exit=1 Scale observation failed: statement exceeds 10 million execution steps
+consolidated 1000000 × 30 exit=1 Scale observation failed: statement exceeds 10 million execution steps
+delta 1000000 × 10 exit=1 Scale observation failed: statement exceeds 10 million execution steps
+consolidated 1000000 × 10 exit=1 Scale observation failed: statement exceeds 10 million execution steps

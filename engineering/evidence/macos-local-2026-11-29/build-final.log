@@ -1,0 +1,14 @@
+[1/14] Building CXX object CMakeFiles/glifistore.dir/cli/main.cpp.o
+[2/14] Building CXX object CMakeFiles/glifistore_engine.dir/src/core/database.cpp.o
+[3/14] Building CXX object CMakeFiles/glifistore_engine_tests.dir/tests/engine_tests.cpp.o
+[4/14] Building CXX object CMakeFiles/glifistore_engine.dir/src/execution/executor.cpp.o
+[5/14] Linking CXX static library libglifistore_engine.a
+[6/14] Linking CXX executable glifistore_foundation_tests
+[7/14] Linking CXX executable glifistore_scalar_tests
+[8/14] Linking CXX executable glifistore
+[9/14] Linking CXX executable glifistore_sql_tests
+[10/14] Linking CXX executable glifistore_storage_tests
+[11/14] Linking CXX executable glifistore_page_tests
+[12/14] Linking CXX executable glifistore_engine_tests
+[13/14] Building CXX object CMakeFiles/glifistore_catalog_tests.dir/tests/catalog_tests.cpp.o
+[14/14] Linking CXX executable glifistore_catalog_tests

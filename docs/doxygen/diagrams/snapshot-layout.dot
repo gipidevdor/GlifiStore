@@ -1,0 +1,34 @@
+// SPDX-FileCopyrightText: 2026 GlifiStore contributors
+// SPDX-License-Identifier: BSD-3-Clause
+
+digraph FilePair {
+  graph [rankdir=TB, bgcolor="#f8fafc", pad=0.18, nodesep=0.42, ranksep=0.4,
+         fontname="Helvetica", fontcolor="#0f172a"];
+  node [shape=plain, fontname="Helvetica", fontsize=12, fontcolor="#0f172a"];
+  edge [color="#64748b", fontcolor="#334155", fontname="Helvetica", fontsize=10,
+        arrowsize=0.72];
+
+  main [label=<
+    <TABLE BORDER="1" CELLBORDER="0" CELLSPACING="0" CELLPADDING="10" COLOR="#1d4ed8">
+      <TR><TD BGCOLOR="#dbeafe" ALIGN="LEFT"><B>database.gsdb</B> · main file</TD></TR>
+      <TR><TD BGCOLOR="#eff6ff" ALIGN="LEFT">0 · root slot 0 · 16 KiB<BR ALIGN="LEFT"/>Generation, high water, RootSet, file identity</TD></TR>
+      <TR><TD BGCOLOR="#f8fafc" ALIGN="LEFT">16,384 · root slot 1 · 16 KiB<BR ALIGN="LEFT"/>Second checked anchor for the same committed root</TD></TR>
+      <TR><TD BGCOLOR="#eff6ff" ALIGN="LEFT" PORT="pages">32,768 + (id − 1) × 16,384 · page id<BR ALIGN="LEFT"/>Checked kind, birth, extent and checksum</TD></TR>
+      <TR><TD BGCOLOR="#f1f5f9" ALIGN="LEFT">Typed records, indexes, catalog and overflow pages</TD></TR>
+    </TABLE>
+  >];
+  wal [label=<
+    <TABLE BORDER="1" CELLBORDER="0" CELLSPACING="0" CELLPADDING="10" COLOR="#a16207">
+      <TR><TD BGCOLOR="#fef3c7" ALIGN="LEFT"><B>database.gsdb.wal</B> · pending redo</TD></TR>
+      <TR><TD BGCOLOR="#fffbeb" ALIGN="LEFT">Header · 128 bytes<BR ALIGN="LEFT"/>Same file identity, base and target descriptors</TD></TR>
+      <TR><TD BGCOLOR="#f8fafc" ALIGN="LEFT" PORT="frames">F ordered frames · 16,408 bytes each<BR ALIGN="LEFT"/>Page reference, CRC and full 16 KiB after-image</TD></TR>
+      <TR><TD BGCOLOR="#fffbeb" ALIGN="LEFT">Commit footer · 32 bytes<BR ALIGN="LEFT"/>Target generation, frame count and ordered frame CRC</TD></TR>
+    </TABLE>
+  >];
+  payload [shape=box, style="rounded,filled", color="#0f766e", fillcolor="#ccfbf1",
+           label=<<B>V3 catalog root</B><BR/>Table descriptors, schemas and row directories>];
+
+  {rank=same; main; wal;}
+  wal:frames:w -> main:pages:e [constraint=false, label="validated replay on open"];
+  main -> payload [label="selected RootSet"];
+}

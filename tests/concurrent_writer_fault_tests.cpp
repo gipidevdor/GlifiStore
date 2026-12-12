@@ -1,0 +1,590 @@
+// SPDX-FileCopyrightText: 2026 GlifiStore contributors
+// SPDX-License-Identifier: BSD-3-Clause
+
+#include "catalog/paged_catalog_reader.hpp"
+#include "core/consolidation_test_hook.hpp"
+#include "core/state.hpp"
+#include "glifistore/core/codec.hpp"
+#include "glifistore/database.hpp"
+#include "scratch_directory.hpp"
+#include "storage/paged/file.hpp"
+#include "vfs/fault_hook.hpp"
+
+#include <algorithm>
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <cstdlib>
+#include <exception>
+#include <filesystem>
+#include <iostream>
+#include <limits>
+#include <optional>
+#include <source_location>
+#include <stdexcept>
+#include <string>
+#include <string_view>
+#include <system_error>
+#include <utility>
+#include <variant>
+#include <vector>
+
+namespace {
+
+namespace consolidation = glifistore::detail::consolidation_testing;
+namespace fault = glifistore::vfs::detail::testing;
+using Rows = std::vector<std::vector<glifistore::Value>>;
+constexpr std::size_t kNoTarget = std::numeric_limits<std::size_t>::max();
+std::string current_case;
+
+/// Raises the test diagnostic when the checked invariant fails.
+void require(bool condition, std::string_view message) {
+    if (!condition) {
+        throw std::runtime_error(current_case + ": " + std::string(message));
+    }
+}
+
+/// Unwraps a successful result and preserves the engine diagnostic on failure.
+template <typename T>
+T take(glifistore::Result<T> result, std::source_location location = std::source_location::current()) {
+    if (!result) {
+        throw std::runtime_error(current_case + ": " + result.error().message + " at test line " +
+                                 std::to_string(location.line()));
+    }
+    return std::move(*result);
+}
+
+/// Converts an unexpected failure into a test diagnostic.
+void success(glifistore::Result<void> result) {
+    if (!result) {
+        throw std::runtime_error(current_case + ": " + result.error().message);
+    }
+}
+
+struct Directory {
+    std::filesystem::path path;
+
+    /// Creates and owns a directory for one isolated fault case.
+    explicit Directory(std::filesystem::path location) : path(std::move(location)) {
+        require(std::filesystem::create_directory(path), "create isolated fault case directory");
+    }
+
+    /// Releases the temporary files owned by the fault fixture.
+    ~Directory() {
+        // The only contents are bounded disposable test databases and their sidecars.
+        std::error_code ignored;
+        std::filesystem::remove_all(path, ignored);
+    }
+
+    Directory(const Directory&) = delete;
+    Directory& operator=(const Directory&) = delete;
+};
+
+struct Record {
+    fault::Operation operation;
+    fault::Boundary boundary;
+    std::uint64_t offset;
+    std::uint64_t requested;
+    std::uint64_t completed;
+
+    bool operator==(const Record&) const = default;
+};
+
+struct Trace {
+    std::array<Record, 128> events{};
+    std::size_t count = 0;
+    std::size_t target = kNoTarget;
+    bool fired = false;
+    bool overflow = false;
+
+    /// Records complete I/O boundaries and injects failure at one selected ordinal.
+    static fault::Decision observe(void* context, const fault::Event& event) noexcept {
+        auto& trace = *static_cast<Trace*>(context);
+        if (event.boundary == fault::Boundary::partial) {
+            return {};
+        }
+        if (trace.count == trace.events.size()) {
+            trace.overflow = true;
+            return {};
+        }
+        const auto ordinal = trace.count;
+        trace.events[trace.count++] = {event.operation, event.boundary, event.offset, event.requested,
+                                       event.completed};
+        if (!trace.fired && ordinal == trace.target) {
+            trace.fired = true;
+            return {fault::Effect::fail_io, 0};
+        }
+        return {};
+    }
+};
+
+struct LogicalState {
+    Rows left;
+    Rows right;
+
+    bool operator==(const LogicalState&) const = default;
+};
+
+/// Returns owned rows in key order for exact state comparison.
+template <typename Session>
+Rows query_rows(Session& session, std::string_view table, std::string_view columns = "id, amount, label") {
+    auto result = take(session.query("SELECT " + std::string(columns) + " FROM " + std::string(table)));
+    Rows rows;
+    rows.reserve(result.rows.size());
+    for (auto& row : result.rows) {
+        rows.push_back(std::move(row.values));
+    }
+    std::ranges::sort(rows, [](const auto& left, const auto& right) {
+        // C.64: the library sort restores the moved pivot slot before comparing it again.
+        // NOLINTNEXTLINE(clang-analyzer-cplusplus.Move)
+        return std::get<std::int64_t>(left[0]) < std::get<std::int64_t>(right[0]);
+    });
+    return rows;
+}
+
+/// Captures both table states from the same open database.
+LogicalState read_state(const glifistore::Database& database) {
+    return {query_rows(database, "left_table"), query_rows(database, "right_table")};
+}
+
+/// Builds the exact state after the first acknowledged writer.
+LogicalState acknowledged_state() {
+    return {{{std::int64_t{1}, std::int64_t{11}, std::string{"new-left"}},
+             {std::int64_t{2}, std::int64_t{20}, std::string{"steady-left"}}},
+            {{std::int64_t{1}, std::int64_t{30}, std::string{"old-right"}},
+             {std::int64_t{2}, std::int64_t{40}, std::string{"steady-right"}}}};
+}
+
+/// Adds the second writer’s changes to the previously acknowledged state.
+LogicalState merged_state() {
+    auto state = acknowledged_state();
+    state.right[0] = {std::int64_t{1}, std::int64_t{31}, std::string{"new-right"}};
+    state.right.push_back({std::int64_t{3}, std::int64_t{50}, std::string{"added-right"}});
+    return state;
+}
+
+/// Seeds two independent tables for the competing writer fixture.
+void initialize(glifistore::Database& database) {
+    take(database.execute("CREATE TABLE left_table (id BIGINT PRIMARY KEY, amount BIGINT, label TEXT)"));
+    take(database.execute("CREATE TABLE right_table (id BIGINT PRIMARY KEY, amount BIGINT, label TEXT)"));
+    take(database.execute("INSERT INTO left_table VALUES (1, 10, 'old-left'), (2, 20, 'steady-left')"));
+    take(database.execute("INSERT INTO right_table VALUES (1, 30, 'old-right'), (2, 40, 'steady-right')"));
+}
+
+/// Stages the second writer’s update and insert.
+void prepare_second(glifistore::Transaction& second) {
+    take(second.execute("UPDATE right_table SET amount = 31, label = 'new-right' WHERE id = 1"));
+    take(second.execute("INSERT INTO right_table VALUES (3, 50, 'added-right')"));
+}
+
+/// Compares the baseline merge with an indeterminate cut that poisons the live authority.
+void run_commit(const std::filesystem::path& path, bool stale_merge, Trace& trace) {
+    using namespace glifistore;
+    auto database = take(Database::open(path));
+    initialize(database);
+    auto first = take(database.begin_transaction());
+    std::optional<Transaction> second;
+    if (stale_merge) {
+        second.emplace(take(database.begin_transaction()));
+        prepare_second(*second);
+    }
+    take(first.execute("UPDATE left_table SET amount = 11, label = 'new-left' WHERE id = 1"));
+    success(first.commit());
+    if (!stale_merge) {
+        second.emplace(take(database.begin_transaction()));
+        prepare_second(*second);
+    }
+    require(read_state(database) == acknowledged_state(),
+            "first writer is acknowledged while second writer remains private");
+
+    fault::Observer observer{&trace, Trace::observe};
+    Result<void> committed;
+    {
+        const fault::ObserverScope scope(observer);
+        committed = second->commit();
+    }
+    require(!trace.overflow, "commit event trace remains within 128 logical boundaries");
+    if (trace.target == kNoTarget) {
+        success(std::move(committed));
+        require(read_state(database) == merged_state(), "baseline commit publishes the complete merge");
+        return;
+    }
+
+    require(trace.fired && !committed && committed.error().code == ErrorCode::indeterminate,
+            "observed commit I/O failure is indeterminate");
+    const auto query = database.query("SELECT * FROM left_table");
+    const auto begin = database.begin_transaction();
+    const auto write = database.execute("UPDATE left_table SET amount = 99");
+    require(!query && query.error().code == ErrorCode::indeterminate && !begin &&
+                begin.error().code == ErrorCode::indeterminate && !write &&
+                write.error().code == ErrorCode::indeterminate,
+            "poisoned authority rejects new reads, transactions and writes");
+    const auto terminal_query = second->query("SELECT * FROM right_table");
+    const auto terminal_commit = second->commit();
+    const auto first_terminal = first.commit();
+    require(!terminal_query && terminal_query.error().code == ErrorCode::closed && !terminal_commit &&
+                terminal_commit.error().code == ErrorCode::closed && !first_terminal &&
+                first_terminal.error().code == ErrorCode::closed,
+            "both finished transactions are terminal after uncertain persistence");
+}
+
+/// Reopens the file and snapshots both tables as owning values.
+LogicalState reopen_state(const std::filesystem::path& path) {
+    // Returning owning values ensures the database/file lock is released before the next reopen.
+    const auto database = take(glifistore::Database::open(path));
+    return read_state(database);
+}
+
+/// Checks that recovery retains the first writer and either all or none of the second writer.
+void verify_recovery(const std::filesystem::path& path, bool baseline) {
+    const auto recovered = reopen_state(path);
+    require(recovered == merged_state() || (!baseline && recovered == acknowledged_state()),
+            "recovery retains the first writer and either all or none of the second writer");
+    require(reopen_state(path) == recovered, "second clean reopen preserves the recovered state");
+    auto wal = path;
+    wal += ".wal";
+    require(std::filesystem::file_size(wal) == 0, "clean recovery retires the WAL");
+    require(std::filesystem::file_size(path) < 2 * 1024 * 1024,
+            "each disposable main database stays below 2 MiB");
+}
+
+/// Records the baseline trace and exercises its eligible commit cuts.
+std::size_t run_scenario(const glifistore::test::ScratchDirectory& scratch, std::string_view name,
+                         bool stale_merge) {
+    Trace baseline;
+    {
+        const Directory fixture(scratch.path() / (std::string(name) + "-baseline"));
+        const auto path = fixture.path / "database.gsdb";
+        current_case = std::string(name) + " baseline";
+        run_commit(path, stale_merge, baseline);
+        verify_recovery(path, true);
+    }
+    require(baseline.count > 0 && baseline.count <= baseline.events.size(),
+            "baseline discovers a nonempty bounded commit trace");
+    for (std::size_t ordinal = 0; ordinal < baseline.count; ++ordinal) {
+        current_case = std::string(name) + " boundary=" + std::to_string(ordinal);
+        const Directory fixture(scratch.path() / (std::string(name) + "-" + std::to_string(ordinal)));
+        const auto path = fixture.path / "database.gsdb";
+        Trace injected;
+        injected.target = ordinal;
+        run_commit(path, stale_merge, injected);
+        require(injected.events[ordinal] == baseline.events[ordinal],
+                "injection reaches the intended baseline logical I/O boundary");
+        verify_recovery(path, false);
+    }
+    std::cout << name << " commit boundary events=" << baseline.count
+              << " returned-error cases=" << baseline.count << '\n';
+    return baseline.count;
+}
+
+/// A checked miss writes only the generation but still conflicts with an older writer.
+void delete_miss_commit(const glifistore::test::ScratchDirectory& scratch) {
+    using namespace glifistore;
+    Trace baseline;
+    const auto run = [&](Trace& trace) {
+        const auto successful = trace.target == kNoTarget;
+        const Directory fixture(scratch.path() /
+                                (successful ? "delete-miss" : "delete-miss-" + std::to_string(trace.target)));
+        const auto path = fixture.path / "database.gsdb";
+        {
+            const auto database = take(Database::open(path));
+            take(database.execute("CREATE TABLE items (id BIGINT PRIMARY KEY, amount BIGINT NOT NULL)"));
+            take(database.execute("INSERT INTO items VALUES (1, 21), (2, 22)"));
+        }
+        const auto before = [&] {
+            const auto file = take(storage::paged::File::open(path));
+            return take(file->anchor());
+        }();
+        {
+            const auto database = take(Database::open(path));
+            auto older = take(database.begin_transaction());
+            require(take(older.execute("UPDATE items SET amount = 99 WHERE id = 1")).affected_rows == 1,
+                    "older writer changes the same table");
+            auto missing = take(database.begin_transaction());
+            require(take(missing.execute("DELETE FROM items WHERE id = 99")).affected_rows == 0 &&
+                        take(missing.execute("DELETE FROM items WHERE NULL = id")).affected_rows == 0,
+                    "both keyed misses affect zero rows");
+            Result<void> committed;
+            {
+                fault::Observer observer{&trace, Trace::observe};
+                const fault::ObserverScope scope(observer);
+                committed = missing.commit();
+            }
+            require(!trace.overflow, "V3 publication uses a bounded I/O trace");
+            if (successful) {
+                success(std::move(committed));
+                const auto conflict = older.commit();
+                require(!conflict && conflict.error().code == ErrorCode::conflict,
+                        "a committed miss advances the table revision");
+            } else {
+                require(trace.fired && !committed && committed.error().code == ErrorCode::indeterminate,
+                        "interrupted V3 publication poisons the live authority");
+                const auto terminal = missing.commit();
+                const auto unavailable = database.query("SELECT * FROM items");
+                require(!terminal && terminal.error().code == ErrorCode::closed && !unavailable &&
+                            unavailable.error().code == ErrorCode::indeterminate,
+                        "an indeterminate miss prevents reuse until reopen");
+            }
+        }
+        const auto file = take(storage::paged::File::open(path));
+        const auto recovered = take(file->anchor());
+        const bool changed = recovered.generation == before.generation + 1;
+        const bool original = recovered == before;
+        require(changed || (!successful && original),
+                "reopen selects the acknowledged V3 generation or the exact old anchor");
+        const auto catalog = take(detail::recover_paged_catalog(*file));
+        const auto rows = detail::materialize(catalog.tables.at("items"));
+        require(rows.size() == 2 && rows[0].values == std::vector<Value>{Value{1}, Value{21}} &&
+                    rows[1].values == std::vector<Value>{Value{2}, Value{22}},
+                "either recovered generation has the exact unchanged logical values");
+    };
+
+    current_case = "keyed DELETE miss V3 publication";
+    run(baseline);
+    require(baseline.count != 0, "baseline records the V3 publication I/O");
+    for (std::size_t ordinal = 0; ordinal < baseline.count; ++ordinal) {
+        Trace injected;
+        injected.target = ordinal;
+        run(injected);
+        require(injected.events[ordinal] == baseline.events[ordinal], "fault reaches the same I/O boundary");
+    }
+    std::cout << current_case << " verified " << baseline.count << " returned-error boundaries\n";
+}
+
+/// Interrupt each WAL boundary of a checked sparse append and recover exact rows.
+void point_append_commit(const glifistore::test::ScratchDirectory& scratch) {
+    using namespace glifistore;
+    Trace baseline;
+    const Rows base{{Value{-2}, Value{22}}, {Value{-1}, Value{24}}};
+    auto successor = base;
+    successor.push_back({Value{20}, Value{26}});
+    const auto run = [&](Trace& trace) {
+        const auto successful = trace.target == kNoTarget;
+        const Directory fixture(scratch.path() /
+                                (successful ? "append" : "append-" + std::to_string(trace.target)));
+        const auto path = fixture.path / "database.gsdb";
+        {
+            const auto database = take(Database::open(path));
+            take(database.execute("CREATE TABLE items (id BIGINT PRIMARY KEY, amount BIGINT NOT NULL)"));
+            take(database.execute("INSERT INTO items VALUES (-2, 22), (-1, 24)"));
+            auto writer = take(database.begin_transaction());
+            require(take(writer.execute("INSERT INTO items VALUES (20, 26)")).affected_rows == 1,
+                    "a new ordered key stages one row");
+            Result<void> committed;
+            {
+                fault::Observer observer{&trace, Trace::observe};
+                const fault::ObserverScope scope(observer);
+                committed = writer.commit();
+            }
+            require(!trace.overflow, "sparse append trace remains bounded");
+            if (successful) {
+                success(std::move(committed));
+                require(query_rows(database, "items", "id, amount") == successor,
+                        "acknowledged append contains the exact inserted row");
+            } else {
+                require(trace.fired && !committed && committed.error().code == ErrorCode::indeterminate,
+                        "a failed append I/O boundary poisons the live authority");
+                const auto query = database.query("SELECT * FROM items");
+                require(!query && query.error().code == ErrorCode::indeterminate,
+                        "a poisoned append is reconciled by reopen");
+            }
+        }
+        const auto database = take(Database::open(path));
+        const auto recovered = query_rows(database, "items", "id, amount");
+        require(recovered == successor || (!successful && recovered == base),
+                "recovery selects exactly one complete append outcome");
+        require(std::filesystem::file_size(path.string() + ".wal") == 0, "reopen retires the append WAL");
+    };
+
+    current_case = "ordered BIGINT singleton INSERT publication";
+    run(baseline);
+    require(baseline.count != 0, "sparse append records its publication I/O");
+    for (std::size_t ordinal = 0; ordinal < baseline.count; ++ordinal) {
+        Trace injected;
+        injected.target = ordinal;
+        run(injected);
+        require(injected.events[ordinal] == baseline.events[ordinal],
+                "fault reaches the same append boundary");
+    }
+    std::cout << current_case << " verified " << baseline.count << " returned-error boundaries\n";
+}
+
+struct InterveningInsert {
+    const glifistore::Database& database;
+    std::string_view statement;
+    std::size_t invocations = 0;
+    std::exception_ptr failure{};
+
+    /// Commits a distinct writer and reports assertion failures after observer dispatch.
+    static void publish(void* context) noexcept {
+        auto& insert = *static_cast<InterveningInsert*>(context);
+        ++insert.invocations;
+        try {
+            auto writer = take(insert.database.begin_transaction());
+            require(take(writer.execute(insert.statement)).affected_rows == 1,
+                    "intervening insert adds one row");
+            success(writer.commit());
+        } catch (...) {
+            insert.failure = std::current_exception();
+        }
+    }
+};
+
+/// Publishes the insert after the outer transform and before its commit takes the mutex.
+[[nodiscard]] glifistore::Result<void> consolidate_after_insert(const glifistore::Database& database,
+                                                                std::string_view statement) {
+    InterveningInsert insert{database, statement};
+    consolidation::Observer observer{&insert, InterveningInsert::publish};
+    const consolidation::ObserverScope scope(observer);
+    auto result = database.consolidate();
+    require(insert.invocations == 1, "one callback at the private-transform boundary");
+    if (insert.failure) {
+        std::rethrow_exception(insert.failure);
+    }
+    return result;
+}
+
+struct TablePlacement {
+    std::size_t base_rows;
+    std::size_t delta_rows;
+
+    bool operator==(const TablePlacement&) const = default;
+};
+
+struct Placement {
+    std::uint64_t generation;
+    TablePlacement column;
+    TablePlacement hybrid;
+};
+
+/// Decodes the reopened catalog to expose the published placement.
+Placement read_placement(const std::filesystem::path& path) {
+    using namespace glifistore;
+    const auto file = take(storage::paged::File::open(path));
+    const auto anchor = take(file->anchor());
+    const auto catalog = take(detail::recover_paged_catalog(*file));
+    const auto& column = catalog.tables.at("a_column_base");
+    const auto& hybrid = catalog.tables.at("b_active");
+    const auto& point = catalog.tables.at("z_points");
+    require(catalog.generation == anchor.generation, "catalog generation matches durable root");
+    require(column.storage == StorageMode::column && hybrid.storage == StorageMode::hybrid &&
+                point.storage == StorageMode::row && point.delta.size() == 1,
+            "reopened catalog preserves table modes and live placement");
+    return {anchor.generation,
+            {column.base ? column.base->row_count : 0, column.delta.size()},
+            {hybrid.base ? hybrid.base->row_count : 0, hybrid.delta.size()}};
+}
+
+/// Forces a disjoint and a conflicting publication after selection in one scheduling mode.
+void run_consolidation_interleaving(const glifistore::test::ScratchDirectory& scratch, bool catalog_wide) {
+    using namespace glifistore;
+    current_case =
+        catalog_wide ? "catalog-wide consolidation interleaving" : "per-table consolidation interleaving";
+    const Directory fixture(scratch.path() / (catalog_wide ? "catalog-wide" : "per-table"));
+    const auto path = fixture.path / "database.gsdb";
+    const DatabaseOptions options{
+        .max_workers = 4,
+        .enable_catalog_wide_consolidation = catalog_wide,
+        .parallel_thresholds = {.consolidation_min_rows = 1, .catalog_consolidation_min_cells = 1}};
+    const Rows column_seed{{std::int64_t{1}, std::int64_t{20}, std::string{"seed"}}};
+    auto column_rows = column_seed;
+    column_rows.push_back({std::int64_t{2}, std::int64_t{21}, std::string{"longer intervening value"}});
+    const Rows hybrid_seed{{std::int64_t{1}, std::int64_t{100}, std::string{"active"}}};
+    const Rows point_seed{{std::int64_t{1}, std::int64_t{30}}};
+    const Rows point_rows{{std::int64_t{1}, std::int64_t{31}}};
+    {
+        const auto database = take(Database::open(path, options));
+        take(database.execute("CREATE TABLE a_column_base (id BIGINT PRIMARY KEY, amount BIGINT NOT NULL, "
+                              "label TEXT NOT NULL) STORAGE COLUMN"));
+        take(database.execute("INSERT INTO a_column_base VALUES (1, 20, 'seed')"));
+        success(database.consolidate());
+        take(database.execute("CREATE TABLE b_active (id BIGINT PRIMARY KEY, amount BIGINT NOT NULL, "
+                              "label TEXT NOT NULL) STORAGE HYBRID"));
+        take(database.execute("INSERT INTO b_active VALUES (1, 100, 'active')"));
+        take(database.execute(
+            "CREATE TABLE z_points (id BIGINT PRIMARY KEY, amount BIGINT NOT NULL) STORAGE ROW"));
+        take(database.execute("INSERT INTO z_points VALUES (1, 30)"));
+    }
+    const auto captured = read_placement(path);
+    require(captured.column == TablePlacement{1, 0} && captured.hybrid == TablePlacement{0, 1},
+            "capture has a skipped COLUMN table and a selected HYBRID table");
+    {
+        const auto database = take(Database::open(path, options));
+        auto reader = take(database.begin_transaction());
+        success(consolidate_after_insert(
+            database, "INSERT INTO a_column_base VALUES (2, 21, 'longer intervening value')"));
+        require(query_rows(database, "a_column_base") == column_rows &&
+                    query_rows(database, "b_active") == hybrid_seed,
+                "publication retains the disjoint insert and the transformed row");
+        require(query_rows(reader, "a_column_base") == column_seed &&
+                    query_rows(reader, "b_active") == hybrid_seed &&
+                    query_rows(reader, "z_points", "id, amount") == point_seed,
+                "pinned reader retains the captured generation");
+        require(take(database.execute("UPDATE z_points SET amount = 31 WHERE id = 1")).affected_rows == 1,
+                "fixed-width edit uses the merged catalog");
+        require(query_rows(reader, "z_points", "id, amount") == point_seed &&
+                    query_rows(database, "z_points", "id, amount") == point_rows,
+                "fixed-width edit publishes only to the current generation");
+    }
+    const auto merged = read_placement(path);
+    {
+        const auto database = take(Database::open(path, options));
+        require(query_rows(database, "a_column_base") == column_rows &&
+                    query_rows(database, "b_active") == hybrid_seed &&
+                    query_rows(database, "z_points", "id, amount") == point_rows,
+                "reopen recovers the insert, consolidated row and fixed-width edit");
+        success(database.consolidate());
+    }
+    const auto consolidated = read_placement(path);
+    require(consolidated.generation == merged.generation + 1 && consolidated.column == TablePlacement{2, 0} &&
+                consolidated.hybrid == merged.hybrid,
+            "second consolidation selects the retained delta");
+
+    auto hybrid_rows = hybrid_seed;
+    hybrid_rows.push_back({std::int64_t{2}, std::int64_t{110}, std::string{"extra"}});
+    hybrid_rows.push_back({std::int64_t{3}, std::int64_t{120}, std::string{"winner"}});
+    {
+        const auto database = take(Database::open(path, options));
+        take(database.execute("INSERT INTO b_active VALUES (2, 110, 'extra')"));
+        const auto result =
+            consolidate_after_insert(database, "INSERT INTO b_active VALUES (3, 120, 'winner')");
+        require(!result && result.error().code == ErrorCode::conflict,
+                "intervening insert on the selected table rejects the outer consolidation");
+        require(query_rows(database, "b_active") == hybrid_rows,
+                "rejection retains both acknowledged inserts");
+    }
+    const auto conflicted = read_placement(path);
+    require(conflicted.generation == consolidated.generation + 2 &&
+                conflicted.column == consolidated.column && conflicted.hybrid == TablePlacement{1, 2},
+            "only the two inserts advance the durable generation after the second consolidation");
+    const auto database = take(Database::open(path, options));
+    require(query_rows(database, "a_column_base") == column_rows &&
+                query_rows(database, "b_active") == hybrid_rows &&
+                query_rows(database, "z_points", "id, amount") == point_rows,
+            "reopen after conflict retains both acknowledgements and unrelated tables");
+    std::cout << current_case << " passed\n";
+}
+
+} // namespace
+
+/// Runs writer fault cuts or the explicit consolidation publication schedules.
+int main(int argc, char** argv) {
+    try {
+        const glifistore::test::ScratchDirectory scratch;
+        if (argc == 2 && std::string_view(argv[1]) == "--consolidation-interleaving") {
+            run_consolidation_interleaving(scratch, false);
+            run_consolidation_interleaving(scratch, true);
+            return 0;
+        }
+        require(argc == 1, "expected no arguments or --consolidation-interleaving");
+        const auto stale = run_scenario(scratch, "stale-disjoint", true);
+        const auto unchanged = run_scenario(scratch, "unchanged-generation", false);
+        delete_miss_commit(scratch);
+        point_append_commit(scratch);
+        std::cout << "concurrent writer returned-error recovery cases=" << stale + unchanged << '\n';
+        return 0;
+    } catch (const std::exception& failure) {
+        std::cerr << failure.what() << '\n';
+        return 1;
+    }
+}

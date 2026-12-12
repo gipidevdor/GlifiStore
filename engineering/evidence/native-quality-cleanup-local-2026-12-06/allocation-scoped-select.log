@@ -1,0 +1,52 @@
+Native Release allocation witness for scoped SELECT preparation
+
+macOS 27.2.1 arm64, Apple Clang 21.0.0, candidate tree 7276fd3167a61e7e0d5c75e3a3ca823670aded04.
+One execution per shape, after verifying the exact result in the same process.
+The counter covers ordinary operator new and operator new[] on the calling thread.
+Catalog and parsed AST setup are outside the counted region. The query checks
+ordered label identity and returns zero rows. The reported byte sums count
+allocation requests over the complete call. Peak footprint and latency are out of scope.
+
+columns  allocations before / after  cumulative bytes before / after
+      2           40 / 35                  4736 / 4456
+   1024         5159 / 3101               598448 / 428040
+
+Reproduction from the verification workspace (zsh). Prior and candidate executor
+sources differ only in the two scoped SELECT normalization hunks. The isolated
+prior archive preserves every other candidate object and library.
+
+root=WORKSPACE
+scratch=$(mktemp -d /tmp/glifistore-scoped-select.XXXXXXXX)
+trap 'rm -r -- "$scratch"' EXIT
+export root scratch
+python3 - <<'PY'
+import json
+from pathlib import Path
+import os
+import shlex
+import subprocess
+root = Path(os.environ['root'])
+scratch = Path(os.environ['scratch'])
+entries = json.loads((root / 'verified-release/compile_commands.json').read_text())
+entry = next(entry for entry in entries if entry['file'].endswith('/executor.cpp') and 'glifistore_engine.dir' in entry['command'])
+command = shlex.split(entry['command'])
+command[command.index('-o') + 1] = str(scratch / 'executor.cpp.o')
+command[command.index('-c') + 1] = str(root / 'prior-src/src/execution/executor.cpp')
+subprocess.run(command, cwd=entry['directory'], check=True)
+PY
+cp "$root/verified-release/libglifistore_engine.a" "$scratch/libprior_engine.a"
+/usr/bin/ar -r "$scratch/libprior_engine.a" "$scratch/executor.cpp.o"
+/usr/bin/ranlib "$scratch/libprior_engine.a"
+for library in "$scratch/libprior_engine.a" "$root/verified-release/libglifistore_engine.a"; do
+  /usr/bin/c++ -std=c++23 -O3 -I"$root/source/src" -I"$root/source/include" \
+    "$root/allocation-scoped-select.cpp" "$library" \
+    "$root/verified-release/libglifistore_storage.a" "$root/verified-release/libglifistore_grammar.a" \
+    "$root/verified-release/libglifistore_foundation.a" -framework CoreFoundation -o "$scratch/probe"
+  "$scratch/probe"
+done
+
+Rerun after formatting and making the counter scope exception safe:
+2 40 4736
+1024 5159 598448
+2 35 4456
+1024 3101 428040

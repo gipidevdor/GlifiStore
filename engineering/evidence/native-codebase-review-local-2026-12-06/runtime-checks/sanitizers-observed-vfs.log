@@ -1,0 +1,1 @@
+Native VFS contract passed: target=macos, backend=darwin; syscall results only, no physical durability qualification

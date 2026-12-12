@@ -1,0 +1,95 @@
+# Changelog
+
+This file records notable changes to the current relational HTAP prototype.
+The [release process](docs/development/releases.md) defines versioning and
+acceptance evidence.
+
+## Unreleased
+
+### Added
+
+- V3 file-backed SQL with checked 16 KiB pages, typed records, overflow values,
+  stable row identities and one redo WAL. Reopen reconstructs the checked SQL
+  catalog, including the consolidated layout. [Storage format](docs/spec/storage-v3.md)
+- An external capacity/performance reference, explicit fivefold stretch targets and
+  optional paired native comparisons with exact SQL result checks. The V3 campaign
+  records time, peak RSS and file length with and without explicit consolidation
+  through 1,000,000 rows and 30 columns. [Native results](engineering/evidence/native-v3-storage-gaps-local-2026-12-12/README.md)
+- A bounded 10,000-column capacity suite covering rejection, mixed storage,
+  projection, ordering, typed value roundtrip and persistent reopen.
+- Concurrent disjoint-table writer commits with observed-table validation, bounded
+  dependency tracking and immutable reader snapshots. File publication stays
+  behind the serialized commit authority.
+- A C++23 SQL logic test runner, selected public-domain reference cases, pinned
+  corpus provenance and optional test-only comparisons.
+- INNER, LEFT, RIGHT, FULL and CROSS joins, including NATURAL joins, USING lists,
+  derived sources and correlated LATERAL SELECTs on admitted operand shapes.
+  [Joins](docs/spec/models/relational-joins.md) · [LATERAL](docs/spec/models/sql-lateral.md)
+- Opt-in parallel SELECT input materialization and catalog-wide consolidation
+  on one shared bounded executor, with native reference measurements.
+- Apple-only product admission, a single owning Darwin VFS backend, explicit
+  rejection of non-Apple builds and a bounded source rule for native dependencies.
+- Isolated native VFS fault tests for interrupted V3 publication and recovery,
+  with checked page generations and exact SQL-visible outcomes.
+- An opt-in C++23 V3 commit-cost experiment for explicit transaction commit and
+  complete SQL execution at bounded payload sizes.
+  [Benchmark contract](docs/development/commit-benchmark.md)
+- `SELECT` ordering by projected columns and aliases, with `NULLS FIRST` / `LAST`
+  and `OFFSET` / `FETCH` pagination.
+- Explicit transactions and bounded input in the CLI, with commit, rollback and
+  persistent process tests.
+- Prior operational-model requirements and source-derived component state/mode
+  specifications, with explicit invariants, refinement and remaining proof obligations.
+- Efficient quick/full/race verification profiles, independent public-header checks,
+  fixed-seed properties, scoped static analysis, bounded fuzzers and isolated
+  per-executable coverage reports; extended scheduled/manual CI campaigns.
+- Bounded immutable snapshot publication, SPSC ownership channels and a persistent
+  column-consolidation executor with explicit worker limits and completion lifetime.
+- Mandatory C++23 source policy, fatal compiler warnings, expected-result compile
+  probes and separate ASan/UBSan and ThreadSanitizer verification configurations.
+- Contribution, conduct, governance, support and security policies.
+- GitHub issue forms, a pull request template and code ownership.
+- Pinned GitHub Actions, bounded CI verification, retained verification logs and
+  scheduled action dependency updates.
+- Reusable CMake presets, a standalone C++23 quickstart and an installed-package
+  consumer check.
+- A documentation index, an architectural decision template and a release checklist
+  with explicit compatibility and evidence requirements.
+- Categorized GitHub release-note generation and private vulnerability reporting.
+
+### Changed
+
+- Table schemas, expanded projections and ORDER BY keys admit up to 10,000
+  columns or keys, five times the reference engine's default column count.
+  The catalog admits up to 1,000,000 rows per table and 30,000,000 cells across
+  tables, subject to a 320 MiB logical catalog charge.
+  [Capacity model](docs/spec/models/wide-column-capacity.md)
+- Recursive SQL expressions borrow stable leaf values during comparisons and
+  aggregation. Results and prepared writes keep owning values.
+- File commits stage checked V3 page images. Eligible single-row primary-key
+  updates copy the selected row and the paths needed to publish it. In-memory
+  commits can reuse the validated logical charge for the same catalog owner.
+  [V3 point updates](docs/spec/models/v3-sql-point-update.md)
+- SELECT borrows consolidated columns and row deltas by default. GROUP BY borrows
+  key cells, and an unfiltered global `COUNT(*)` uses the logical row count.
+- Statement validation and commit account for logical catalog bytes separately
+  from V3 page and WAL extent admission.
+- V3 anchors, pages and WAL records use checked little-endian codecs and CRC32C.
+  The checked page cache binds pins to page incarnations and validates images
+  before exposure. [Page cache](docs/spec/models/v3-page-cache.md)
+- SELECT borrows immutable catalogs and delta-only rows; UPDATE stages assigned
+  values and consolidation moves private delta cells into independent columns.
+- `Row::get<T>` returns an expected borrowed const reference, reporting invalid
+  indexes and type mismatches through the normal error channel.
+- The README and GitHub project description now describe the relational HTAP
+  prototype in English.
+- Native formatting includes the example sources.
+
+### Baseline and compatibility
+
+- The CMake project version is `0.1.0`.
+- File access uses V3 exclusively. An earlier envelope is rejected before the
+  WAL is opened or either file is modified. [V3 cutover](docs/adr/0048-v3-sql-cutover.md)
+- The [verification status](docs/status.md) records tested scope, and the
+  [roadmap](docs/roadmap.md) tracks HTAP work, performance targets and native
+  durability qualification.

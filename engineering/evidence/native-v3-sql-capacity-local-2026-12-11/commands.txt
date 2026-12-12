@@ -1,0 +1,19 @@
+# SPDX-FileCopyrightText: 2026 GlifiStore contributors
+# SPDX-License-Identifier: BSD-3-Clause
+
+cmake --preset release
+cmake --build --preset release --target glifistore_engine
+stage=$(mktemp -d "${TMPDIR:-/tmp}/glifistore-v3-sql-capacity.XXXXXXXX")
+mkdir "$stage/archives"
+cp build/libglifistore_engine.a build/libglifistore_storage.a \
+  build/libglifistore_grammar.a build/libglifistore_foundation.a "$stage/archives"
+xcrun clang++ -std=c++23 -O3 -DNDEBUG -Wall -Wextra -Wpedantic -Werror \
+  -I include -I src -I /opt/homebrew/opt/sqlite/include \
+  benchmarks/reference_scale.cpp "$stage/archives/libglifistore_engine.a" \
+  "$stage/archives/libglifistore_storage.a" "$stage/archives/libglifistore_grammar.a" \
+  "$stage/archives/libglifistore_foundation.a" -L /opt/homebrew/opt/sqlite/lib \
+  -lsqlite3 -framework CoreFoundation -o "$stage/reference-scale"
+/usr/bin/time -l "$stage/reference-scale" delta durable single 1000000 30 \
+  "$stage/delta" --capacity > "$stage/delta.json" 2> "$stage/delta.time.log"
+/usr/bin/time -l "$stage/reference-scale" consolidated durable single 1000000 30 \
+  "$stage/consolidated" --capacity > "$stage/consolidated.json" 2> "$stage/consolidated.time.log"

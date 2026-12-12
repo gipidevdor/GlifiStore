@@ -1,0 +1,12 @@
+1:__ZN10glifistore7storage6detail21select_subbyte_deltasENSt3__14spanIKSt4byteLm18446744073709551615EEEmjhh: ; @_ZN10glifistore7storage6detail21select_subbyte_deltasENSt3__14spanIKSt4byteLm18446744073709551615EEEmjhh
+65:	tbl.16b	v3, { v0 }, v3
+67:	tbl.16b	v2, { v0 }, v2
+71:	uzp2.16b	v2, v2, v0
+72:	sli.8b	v3, v2, #4
+192:	tbl.16b	v3, { v0 }, v3
+194:	tbl.16b	v2, { v0 }, v2
+198:	uzp2.16b	v2, v2, v0
+199:	sli.8b	v3, v2, #2
+200:	uzp1.8b	v2, v3, v3
+201:	uzp2.8b	v3, v3, v3
+202:	sli.8b	v2, v3, #4

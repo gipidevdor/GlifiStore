@@ -1,0 +1,3 @@
+/usr/bin/c++ /tmp/glifistore-design-review.A7bNvNAj/parser-previous.o -O3 -DNDEBUG -arch arm64 -Wl,-search_paths_first -Wl,-headerpad_max_install_names CMakeFiles/glifistore.dir/cli/main.cpp.o -o /tmp/glifistore-design-review.A7bNvNAj/prior-cli libglifistore_engine.a libglifistore_storage.a libglifistore_grammar.a libglifistore_foundation.a -framework CoreFoundation
+1150 query inputs in a deterministic session; setup plus input sha256 43c2a4da17b22ebb099741a0ba3580047961dbf6178959e584f12b850e838b93
+Identical output (844 bytes), diagnostics (38566 bytes) and exit status 1.

@@ -1,0 +1,1664 @@
+diff --git a/.github/workflows/native.yml b/.github/workflows/native.yml
+index e7ce551..315feb3 100644
+--- a/.github/workflows/native.yml
++++ b/.github/workflows/native.yml
+@@ -62,19 +62,19 @@ jobs:
+       - name: Check native layout
+         run: |
+           ./scripts/dev.sh format-check 2>&1 | tee build/verification/format.log
+-      - name: Install SQLite verification reference
++      - name: Install the SQL verification reference
+         run: |
+           if ! brew list --versions sqlite >/dev/null 2>&1; then
+             HOMEBREW_NO_AUTO_UPDATE=1 brew install sqlite
+           fi
+-          echo "GLIFISTORE_SQLITE_PREFIX=$(brew --prefix sqlite)" >> "$GITHUB_ENV"
++          echo "GLIFISTORE_REFERENCE_PREFIX=$(brew --prefix sqlite)" >> "$GITHUB_ENV"
+       - name: Configure C++23
+         run: |
+-          sqlite_comparison=OFF
++          reference_comparison=OFF
+           if [ "${{ matrix.preset }}" = sanitizers ]; then
+-            sqlite_comparison=ON
++            reference_comparison=ON
+           fi
+-          cmake --preset "${{ matrix.preset }}" -DGLIFISTORE_SQLITE_COMPARISON="${sqlite_comparison}" -DGLIFISTORE_SQLITE_REFERENCE=ON "-DCMAKE_PREFIX_PATH=${GLIFISTORE_SQLITE_PREFIX}" 2>&1 | tee build/verification/configure.log
++          cmake --preset "${{ matrix.preset }}" -DGLIFISTORE_SQLITE_COMPARISON="${reference_comparison}" -DGLIFISTORE_SQLITE_REFERENCE=ON "-DCMAKE_PREFIX_PATH=${GLIFISTORE_REFERENCE_PREFIX}" 2>&1 | tee build/verification/configure.log
+       - name: Build
+         run: cmake --build --preset "${{ matrix.preset }}" 2>&1 | tee build/verification/build.log
+       - name: Verify native tests and assurance metadata
+diff --git a/benchmarks/sqlite_comparison.cpp b/benchmarks/sqlite_comparison.cpp
+index 54de55a..b42b07d 100644
+--- a/benchmarks/sqlite_comparison.cpp
++++ b/benchmarks/sqlite_comparison.cpp
+@@ -308,7 +308,7 @@ class Scratch {
+         const auto stamp = std::to_string(Clock::now().time_since_epoch().count());
+         for (std::size_t attempt = 0; attempt < 64; ++attempt) {
+             auto owner = std::make_unique<Scratch>(
+-                Token{}, parent / ("glifistore-sqlite-" + stamp + "-" + std::to_string(attempt)));
++                Token{}, parent / ("glifistore-reference-" + stamp + "-" + std::to_string(attempt)));
+             if (std::filesystem::create_directory(owner->directory_, error)) {
+                 owner->owns_ = true;
+                 return owner;
+@@ -345,8 +345,7 @@ class Scratch {
+ struct SqliteCloser {
+     /// Closes a native database handle on exceptional cleanup paths.
+     void operator()(sqlite3* database) const noexcept {
+-        // A failure path may still have an open transaction. SQLite owns rollback on close;
+-        // close_v2 is the non-throwing cleanup fallback after local statements are destroyed.
++        // Closing rolls back any open transaction after local statements are destroyed.
+         static_cast<void>(sqlite3_close_v2(database));
+     }
+ };
+@@ -376,8 +375,8 @@ Error sqlite_error(sqlite3* database, std::string_view operation) {
+         name.c_str(), &raw, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_NOMUTEX, nullptr);
+     SqliteOwner owner(raw);
+     if (status != SQLITE_OK || !owner) {
+-        return std::unexpected(owner ? sqlite_error(owner.get(), "SQLite open")
+-                                     : Error{ErrorCode::execution, "SQLite open returned no handle"});
++        return std::unexpected(owner ? sqlite_error(owner.get(), "Reference open")
++                                     : Error{ErrorCode::execution, "Reference open returned no handle"});
+     }
+     return owner;
+ }
+@@ -385,7 +384,7 @@ Error sqlite_error(sqlite3* database, std::string_view operation) {
+ /// Checks close and releases the handle only after the native call consumes it.
+ [[nodiscard]] Result<void> close_sqlite(SqliteOwner& owner) {
+     if (sqlite3_close(owner.get()) != SQLITE_OK) {
+-        return std::unexpected(sqlite_error(owner.get(), "SQLite close"));
++        return std::unexpected(sqlite_error(owner.get(), "Reference close"));
+     }
+     owner.release(); // The checked close consumed the native handle.
+     return {};
+@@ -394,13 +393,13 @@ Error sqlite_error(sqlite3* database, std::string_view operation) {
+ /// Admits the statement length and prepares an owning native handle.
+ [[nodiscard]] Result<StatementOwner> prepare(sqlite3* database, std::string_view sql) {
+     if (!std::in_range<int>(sql.size())) {
+-        return std::unexpected(Error{ErrorCode::limit, "SQLite statement exceeds API length range"});
++        return std::unexpected(Error{ErrorCode::limit, "Reference statement exceeds API length range"});
+     }
+     sqlite3_stmt* raw = nullptr;
+     const int status = sqlite3_prepare_v2(database, sql.data(), static_cast<int>(sql.size()), &raw, nullptr);
+     StatementOwner statement(raw);
+     if (status != SQLITE_OK || !statement) {
+-        return std::unexpected(sqlite_error(database, "SQLite prepare"));
++        return std::unexpected(sqlite_error(database, "Reference prepare"));
+     }
+     return statement;
+ }
+@@ -409,7 +408,7 @@ Error sqlite_error(sqlite3* database, std::string_view operation) {
+ [[nodiscard]] Result<void> finish(sqlite3* database, StatementOwner& statement) {
+     const int status = sqlite3_finalize(statement.release());
+     if (status != SQLITE_OK) {
+-        return std::unexpected(sqlite_error(database, "SQLite finalize"));
++        return std::unexpected(sqlite_error(database, "Reference finalize"));
+     }
+     return {};
+ }
+@@ -421,7 +420,7 @@ Error sqlite_error(sqlite3* database, std::string_view operation) {
+         return std::unexpected(statement.error());
+     }
+     if (sqlite3_step(statement->get()) != SQLITE_DONE) {
+-        return std::unexpected(sqlite_error(database, "SQLite execute"));
++        return std::unexpected(sqlite_error(database, "Reference execute"));
+     }
+     return finish(database, *statement);
+ }
+@@ -433,7 +432,7 @@ Error sqlite_error(sqlite3* database, std::string_view operation) {
+         return std::unexpected(statement.error());
+     }
+     if (sqlite3_step(statement->get()) != SQLITE_ROW || sqlite3_column_count(statement->get()) != 1) {
+-        return std::unexpected(sqlite_error(database, "SQLite PRAGMA returned no scalar"));
++        return std::unexpected(sqlite_error(database, "Reference PRAGMA returned no scalar"));
+     }
+     Value value;
+     if (sqlite3_column_type(statement->get(), 0) == SQLITE_INTEGER) {
+@@ -442,14 +441,14 @@ Error sqlite_error(sqlite3* database, std::string_view operation) {
+         const auto* text = sqlite3_column_text(statement->get(), 0);
+         const int bytes = sqlite3_column_bytes(statement->get(), 0);
+         if (!text || bytes < 0) {
+-            return std::unexpected(sqlite_error(database, "SQLite PRAGMA text conversion"));
++            return std::unexpected(sqlite_error(database, "Reference PRAGMA text conversion"));
+         }
+         value = std::string(reinterpret_cast<const char*>(text), static_cast<std::size_t>(bytes));
+     } else {
+-        return std::unexpected(Error{ErrorCode::execution, "SQLite PRAGMA returned an unexpected type"});
++        return std::unexpected(Error{ErrorCode::execution, "Reference PRAGMA returned an unexpected type"});
+     }
+     if (sqlite3_step(statement->get()) != SQLITE_DONE) {
+-        return std::unexpected(sqlite_error(database, "SQLite PRAGMA returned extra rows"));
++        return std::unexpected(sqlite_error(database, "Reference PRAGMA returned extra rows"));
+     }
+     if (auto finalized = finish(database, *statement); !finalized) {
+         return std::unexpected(finalized.error());
+@@ -462,8 +461,9 @@ Error sqlite_error(sqlite3* database, std::string_view operation) {
+     if (mode == Mode::file) {
+         const auto journal = pragma(database, "PRAGMA journal_mode=WAL");
+         if (!journal || *journal != Value(std::string{"wal"})) {
+-            return std::unexpected(journal ? Error{ErrorCode::unsupported, "SQLite did not accept WAL mode"}
+-                                           : journal.error());
++            return std::unexpected(journal
++                                       ? Error{ErrorCode::unsupported, "Reference did not accept WAL mode"}
++                                       : journal.error());
+         }
+         constexpr std::array settings{"PRAGMA synchronous=FULL", "PRAGMA fullfsync=ON",
+                                       "PRAGMA checkpoint_fullfsync=ON"};
+@@ -474,15 +474,15 @@ Error sqlite_error(sqlite3* database, std::string_view operation) {
+         }
+         const auto automatic = pragma(database, "PRAGMA wal_autocheckpoint=0");
+         if (!automatic || *automatic != Value(std::int64_t{0})) {
+-            return std::unexpected(automatic
+-                                       ? Error{ErrorCode::unsupported, "SQLite automatic checkpoint setting"}
+-                                       : automatic.error());
++            return std::unexpected(
++                automatic ? Error{ErrorCode::unsupported, "Reference automatic checkpoint setting"}
++                          : automatic.error());
+         }
+     }
+     Settings settings;
+     const auto journal = pragma(database, "PRAGMA journal_mode");
+     if (!journal || !std::holds_alternative<std::string>(*journal)) {
+-        return std::unexpected(journal ? Error{ErrorCode::execution, "SQLite journal mode is not text"}
++        return std::unexpected(journal ? Error{ErrorCode::execution, "Reference journal mode is not text"}
+                                        : journal.error());
+     }
+     settings.journal_mode = std::get<std::string>(*journal);
+@@ -491,7 +491,7 @@ Error sqlite_error(sqlite3* database, std::string_view operation) {
+     for (const auto* name : names) {
+         const auto value = pragma(database, std::string{"PRAGMA "} + name);
+         if (!value || !std::holds_alternative<std::int64_t>(*value)) {
+-            return std::unexpected(value ? Error{ErrorCode::execution, "SQLite numeric PRAGMA unavailable"}
++            return std::unexpected(value ? Error{ErrorCode::execution, "Reference numeric PRAGMA unavailable"}
+                                          : value.error());
+         }
+         settings.pragmas.emplace_back(name, std::get<std::int64_t>(*value));
+@@ -499,7 +499,8 @@ Error sqlite_error(sqlite3* database, std::string_view operation) {
+     if (mode == Mode::file && (settings.journal_mode != "wal" || settings.pragmas[0].second != 2 ||
+                                settings.pragmas[1].second != 1 || settings.pragmas[2].second != 1 ||
+                                settings.pragmas[3].second != 0)) {
+-        return std::unexpected(Error{ErrorCode::unsupported, "SQLite durability settings were not retained"});
++        return std::unexpected(
++            Error{ErrorCode::unsupported, "Reference durability settings were not retained"});
+     }
+     return settings;
+ }
+@@ -510,10 +511,10 @@ Error sqlite_error(sqlite3* database, std::string_view operation) {
+     int checkpointed_frames = -1;
+     if (sqlite3_wal_checkpoint_v2(database, "main", SQLITE_CHECKPOINT_TRUNCATE, &log_frames,
+                                   &checkpointed_frames) != SQLITE_OK) {
+-        return std::unexpected(sqlite_error(database, "SQLite checkpoint(TRUNCATE)"));
++        return std::unexpected(sqlite_error(database, "Reference checkpoint(TRUNCATE)"));
+     }
+     if (log_frames != 0 || checkpointed_frames != 0) {
+-        return std::unexpected(Error{ErrorCode::execution, "SQLite WAL was not completely retired"});
++        return std::unexpected(Error{ErrorCode::execution, "Reference WAL was not completely retired"});
+     }
+     return {};
+ }
+@@ -525,21 +526,21 @@ Error sqlite_error(sqlite3* database, std::string_view operation) {
+         return std::unexpected(statement.error());
+     }
+     if (sqlite3_step(statement->get()) != SQLITE_ROW || sqlite3_column_count(statement->get()) != 3) {
+-        return std::unexpected(sqlite_error(database, "SQLite aggregate row"));
++        return std::unexpected(sqlite_error(database, "Reference aggregate row"));
+     }
+     QueryResult result;
+     glifistore::Row row;
+     for (int column = 0; column < 3; ++column) {
+         const auto* name = sqlite3_column_name(statement->get(), column);
+         if (!name || sqlite3_column_type(statement->get(), column) != SQLITE_INTEGER) {
+-            return std::unexpected(Error{ErrorCode::corruption, "SQLite aggregate column type or name"});
++            return std::unexpected(Error{ErrorCode::corruption, "Reference aggregate column type or name"});
+         }
+         result.columns.emplace_back(name);
+         row.values.emplace_back(static_cast<std::int64_t>(sqlite3_column_int64(statement->get(), column)));
+     }
+     result.rows.push_back(std::move(row));
+     if (sqlite3_step(statement->get()) != SQLITE_DONE) {
+-        return std::unexpected(sqlite_error(database, "SQLite aggregate completion"));
++        return std::unexpected(sqlite_error(database, "Reference aggregate completion"));
+     }
+     if (auto finalized = finish(database, *statement); !finalized) {
+         return std::unexpected(finalized.error());
+@@ -561,15 +562,15 @@ Error sqlite_error(sqlite3* database, std::string_view operation) {
+             sqlite3_column_type(handle, 1) != SQLITE_INTEGER ||
+             !verification.accept(static_cast<std::int64_t>(sqlite3_column_int64(handle, 0)),
+                                  static_cast<std::int64_t>(sqlite3_column_int64(handle, 1)))) {
+-            return std::unexpected(Error{ErrorCode::corruption, "SQLite point result row mismatch"});
++            return std::unexpected(Error{ErrorCode::corruption, "Reference point result row mismatch"});
+         }
+         status = sqlite3_step(handle);
+     }
+     if (status != SQLITE_DONE) {
+-        return std::unexpected(sqlite_error(database, "SQLite point result completion"));
++        return std::unexpected(sqlite_error(database, "Reference point result completion"));
+     }
+     if (!verification.complete()) {
+-        return std::unexpected(Error{ErrorCode::corruption, "SQLite point result missing rows"});
++        return std::unexpected(Error{ErrorCode::corruption, "Reference point result missing rows"});
+     }
+     return finish(database, *statement);
+ }
+@@ -584,9 +585,9 @@ Error sqlite_error(sqlite3* database, std::string_view operation) {
+     }
+     for (std::size_t index = 0; index < parameters.size(); ++index) {
+         const auto value = std::get<std::int64_t>(parameters[index]);
+-        // A mutation has at most 256 parameters, so the SQLite index conversion is exact.
++        // A mutation has at most 256 parameters, so the reference API index conversion is exact.
+         if (sqlite3_bind_int64(statement->get(), static_cast<int>(index + 1), value) != SQLITE_OK) {
+-            return std::unexpected(sqlite_error(database, "SQLite bind integer"));
++            return std::unexpected(sqlite_error(database, "Reference bind integer"));
+         }
+     }
+     if (sqlite3_step(statement->get()) != SQLITE_DONE ||
+@@ -602,7 +603,8 @@ Error sqlite_error(sqlite3* database, std::string_view operation) {
+         return begun;
+     }
+     for (const auto& batch : inputs) {
+-        if (auto inserted = mutate_sqlite(database, batch.sql, batch.parameters, batch.rows, "SQLite insert");
++        if (auto inserted =
++                mutate_sqlite(database, batch.sql, batch.parameters, batch.rows, "Reference insert");
+             !inserted) {
+             return inserted;
+         }
+@@ -699,7 +701,7 @@ const std::array<Value, 2> kPointParameters{Value{kPointValue}, Value{kPointKey}
+     if (auto begun = execute(database, "BEGIN"); !begun) {
+         return std::unexpected(begun.error());
+     }
+-    const auto updated = mutate_sqlite(database, kPointUpdate, kPointParameters, 1, "SQLite point update");
++    const auto updated = mutate_sqlite(database, kPointUpdate, kPointParameters, 1, "Reference point update");
+     point.prepare_ns = elapsed(start);
+     if (!updated) {
+         return std::unexpected(updated.error());
+@@ -971,7 +973,8 @@ std::string decoded_flags(std::string_view hex) {
+             break;
+         }
+         if (index == 1023) {
+-            return std::unexpected(Error{ErrorCode::limit, "SQLite compile-option inventory exceeds bound"});
++            return std::unexpected(
++                Error{ErrorCode::limit, "Reference compile-option inventory exceeds bound"});
+         }
+         std::cout << (first ? "" : ",") << json_string(option);
+         first = false;
+@@ -1123,7 +1126,7 @@ void print_summary(std::span<const Sample> glifistore, std::span<const Sample> s
+             const auto path =
+                 options.mode == Mode::memory
+                     ? std::filesystem::path(":memory:")
+-                    : scratch->directory() / (std::to_string(index) + (sqlite ? ".sqlite" : ".gsdb"));
++                    : scratch->directory() / (std::to_string(index) + (sqlite ? ".reference.db" : ".gsdb"));
+             auto sample = sqlite ? run_sqlite(path, options, inputs, oracle)
+                                  : run_glifistore(path, options, inputs, oracle);
+             if (!sample) {
+@@ -1137,7 +1140,8 @@ void print_summary(std::span<const Sample> glifistore, std::span<const Sample> s
+             pair[sqlite ? 1 : 0] = std::move(*sample);
+         }
+         if (!pair[1].sqlite_settings) {
+-            return std::unexpected(Error{ErrorCode::corruption, "SQLite sample has no effective settings"});
++            return std::unexpected(
++                Error{ErrorCode::corruption, "Reference sample has no effective settings"});
+         }
+         if (!recorded_settings) {
+             recorded_settings = pair[1].sqlite_settings;
+@@ -1145,7 +1149,8 @@ void print_summary(std::span<const Sample> glifistore, std::span<const Sample> s
+                 return printed;
+             }
+         } else if (*recorded_settings != *pair[1].sqlite_settings) {
+-            return std::unexpected(Error{ErrorCode::corruption, "SQLite settings changed between samples"});
++            return std::unexpected(
++                Error{ErrorCode::corruption, "Reference settings changed between samples"});
+         }
+         print_sample("glifistore", index, pair[0]);
+         print_sample("sqlite", index, pair[1]);
+@@ -1200,18 +1205,18 @@ int main(int argc, char** argv) {
+             return 2;
+         }
+         if (options->help) {
+-            std::cout << "usage: glifistore_sqlite_comparison [--rows 1_TO_100000] [--samples ODD_1_TO_9] "
++            std::cout << "comparison options: [--rows 1_TO_100000] [--samples ODD_1_TO_9] "
+                          "[--mode memory|file] [--directory EXISTING_PARENT] [--workload point-update]\n";
+             return std::cout ? 0 : 1;
+         }
+         const auto result = run(*options);
+         if (!result) {
+-            std::cerr << "SQLite comparison failed: " << result.error().message << '\n';
++            std::cerr << "Reference comparison failed: " << result.error().message << '\n';
+             return 1;
+         }
+         return 0;
+     } catch (const std::exception& error) {
+-        std::cerr << "SQLite comparison exceptional failure: " << error.what() << '\n';
++        std::cerr << "Reference comparison exceptional failure: " << error.what() << '\n';
+         return 1;
+     }
+ }
+diff --git a/cmake/SQLiteComparison.cmake b/cmake/SQLiteComparison.cmake
+index 350bab7..ec8940c 100644
+--- a/cmake/SQLiteComparison.cmake
++++ b/cmake/SQLiteComparison.cmake
+@@ -1,22 +1,22 @@
+ # SPDX-FileCopyrightText: 2026 GlifiStore contributors
+ # SPDX-License-Identifier: BSD-3-Clause
+ 
+-option(GLIFISTORE_SQLITE_COMPARISON "Build the bounded opt-in SQLite comparison" OFF)
++option(GLIFISTORE_SQLITE_COMPARISON "Build the bounded opt-in SQL reference comparison" OFF)
+ if(NOT GLIFISTORE_SQLITE_COMPARISON)
+     return()
+ endif()
+ 
+-# SQLite is a dependency of this development executable only, never the database.
++# Link the reference library only into this development executable.
+ find_package(SQLite3 3.8.8.2 REQUIRED)
+ if(TARGET SQLite3::SQLite3)
+-    set(sqlite_comparison_library SQLite3::SQLite3)
++    set(reference_comparison_library SQLite3::SQLite3)
+ else()
+     # CMake 3.25 supplies the older imported-target spelling.
+-    set(sqlite_comparison_library SQLite::SQLite3)
++    set(reference_comparison_library SQLite::SQLite3)
+ endif()
+ 
+-set(sqlite_comparison_revision unknown)
+-set(sqlite_comparison_dirty unknown)
++set(reference_comparison_revision unknown)
++set(reference_comparison_dirty unknown)
+ find_package(Git QUIET)
+ if(GIT_FOUND)
+     execute_process(COMMAND "${GIT_EXECUTABLE}" -C "${PROJECT_SOURCE_DIR}" rev-parse HEAD
+@@ -26,31 +26,31 @@ if(GIT_FOUND)
+         RESULT_VARIABLE dirty_status OUTPUT_VARIABLE dirty OUTPUT_STRIP_TRAILING_WHITESPACE
+         ERROR_QUIET)
+     if(revision_status EQUAL 0)
+-        set(sqlite_comparison_revision "${revision}")
++        set(reference_comparison_revision "${revision}")
+     endif()
+     if(dirty_status EQUAL 0)
+         if(dirty STREQUAL "")
+-            set(sqlite_comparison_dirty false)
++            set(reference_comparison_dirty false)
+         else()
+-            set(sqlite_comparison_dirty true)
++            set(reference_comparison_dirty true)
+         endif()
+     endif()
+ endif()
+ 
+ # Hex avoids injecting user-supplied flag quoting into a C++ string literal.
+-string(HEX "${CMAKE_CXX_FLAGS}" sqlite_comparison_global_flags)
++string(HEX "${CMAKE_CXX_FLAGS}" reference_comparison_global_flags)
+ add_executable(glifistore_sqlite_comparison benchmarks/sqlite_comparison.cpp)
+ target_include_directories(glifistore_sqlite_comparison PRIVATE "${PROJECT_SOURCE_DIR}/src")
+-target_link_libraries(glifistore_sqlite_comparison PRIVATE glifistore_engine ${sqlite_comparison_library})
++target_link_libraries(glifistore_sqlite_comparison PRIVATE glifistore_engine ${reference_comparison_library})
+ target_compile_definitions(glifistore_sqlite_comparison PRIVATE
+     "GLIFISTORE_SQLCMP_COMPILER=\"${CMAKE_CXX_COMPILER_ID} ${CMAKE_CXX_COMPILER_VERSION}\""
+     "GLIFISTORE_SQLCMP_CMAKE=\"${CMAKE_VERSION}\""
+     "GLIFISTORE_SQLCMP_SYSTEM=\"${CMAKE_SYSTEM_NAME}\""
+     "GLIFISTORE_SQLCMP_PROCESSOR=\"${CMAKE_SYSTEM_PROCESSOR}\""
+     "GLIFISTORE_SQLCMP_CONFIG=\"$<CONFIG>\""
+-    "GLIFISTORE_SQLCMP_REVISION=\"${sqlite_comparison_revision}\""
+-    "GLIFISTORE_SQLCMP_DIRTY=\"${sqlite_comparison_dirty}\""
+-    "GLIFISTORE_SQLCMP_FLAGS_HEX=\"${sqlite_comparison_global_flags}\""
++    "GLIFISTORE_SQLCMP_REVISION=\"${reference_comparison_revision}\""
++    "GLIFISTORE_SQLCMP_DIRTY=\"${reference_comparison_dirty}\""
++    "GLIFISTORE_SQLCMP_FLAGS_HEX=\"${reference_comparison_global_flags}\""
+     "GLIFISTORE_SQLCMP_ASAN=$<BOOL:${GLIFISTORE_SANITIZERS}>"
+     "GLIFISTORE_SQLCMP_TSAN=$<BOOL:${GLIFISTORE_THREAD_SANITIZER}>"
+     "GLIFISTORE_SQLCMP_COVERAGE=$<BOOL:${GLIFISTORE_COVERAGE}>"
+diff --git a/cmake/SqlLogicTests.cmake b/cmake/SqlLogicTests.cmake
+index 1cb5e5f..a94e9b6 100644
+--- a/cmake/SqlLogicTests.cmake
++++ b/cmake/SqlLogicTests.cmake
+@@ -1,67 +1,67 @@
+ # SPDX-FileCopyrightText: 2026 GlifiStore contributors
+ # SPDX-License-Identifier: BSD-3-Clause
+ 
+-# SQLite is an optional reference for native verification, never an engine dependency.
+-set(GLIFISTORE_SQLITE_REFERENCE AUTO CACHE STRING "SQLite test reference: AUTO, ON (required) or OFF")
++# The optional reference library is linked only into native verification.
++set(GLIFISTORE_SQLITE_REFERENCE AUTO CACHE STRING "SQL logic reference: AUTO, ON (required) or OFF")
+ set_property(CACHE GLIFISTORE_SQLITE_REFERENCE PROPERTY STRINGS AUTO ON OFF)
+ if(NOT GLIFISTORE_SQLITE_REFERENCE MATCHES "^(AUTO|ON|OFF)$")
+-    message(FATAL_ERROR "GLIFISTORE_SQLITE_REFERENCE must be AUTO, ON or OFF")
++    message(FATAL_ERROR "SQL logic reference mode must be AUTO, ON or OFF")
+ endif()
+ if(NOT BUILD_TESTING)
+     if(GLIFISTORE_SQLITE_REFERENCE STREQUAL "ON")
+-        message(FATAL_ERROR "The requested SQLite reference requires BUILD_TESTING=ON")
++        message(FATAL_ERROR "The requested SQL logic reference requires BUILD_TESTING=ON")
+     endif()
+     return()
+ endif()
+ 
+-set(sqlite_reference_enabled FALSE)
++set(reference_enabled FALSE)
+ if(GLIFISTORE_SQLITE_REFERENCE STREQUAL "ON")
+     find_package(SQLite3 3.35 REQUIRED)
+-    set(sqlite_reference_enabled TRUE)
++    set(reference_enabled TRUE)
+ elseif(GLIFISTORE_SQLITE_REFERENCE STREQUAL "AUTO")
+     find_package(SQLite3 3.35 QUIET)
+     if(SQLite3_FOUND)
+-        set(sqlite_reference_enabled TRUE)
++        set(reference_enabled TRUE)
+     endif()
+ endif()
+ 
+-if(sqlite_reference_enabled)
++if(reference_enabled)
+     include(CheckCXXSourceCompiles)
+     # Checks that the selected reference engine exports the required resource-limit API.
+-    function(glifistore_verify_sqlite_reference)
++    function(glifistore_verify_sql_logic_reference)
+         set(CMAKE_TRY_COMPILE_TARGET_TYPE EXECUTABLE)
+         if(TARGET SQLite3::SQLite3)
+             set(CMAKE_REQUIRED_LIBRARIES SQLite3::SQLite3)
+         else()
+             set(CMAKE_REQUIRED_LIBRARIES SQLite::SQLite3)
+         endif()
+-        unset(GLIFISTORE_SQLITE_RESOURCE_API CACHE)
++        unset(GLIFISTORE_REFERENCE_RESOURCE_API CACHE)
+         check_cxx_source_compiles("#include <sqlite3.h>\nint main() { return sqlite3_hard_heap_limit64(-1) < 0 ? 1 : 0; }"
+-            GLIFISTORE_SQLITE_RESOURCE_API)
++            GLIFISTORE_REFERENCE_RESOURCE_API)
+     endfunction()
+-    glifistore_verify_sqlite_reference()
+-    if(NOT GLIFISTORE_SQLITE_RESOURCE_API)
++    glifistore_verify_sql_logic_reference()
++    if(NOT GLIFISTORE_REFERENCE_RESOURCE_API)
+         if(GLIFISTORE_SQLITE_REFERENCE STREQUAL "ON")
+-            message(FATAL_ERROR "The requested SQLite reference lacks a linkable hard-heap-limit API. Select full SQLite development headers/library; the macOS SDK may hide this API. See docs/development/sql-logic-testing.md.")
++            message(FATAL_ERROR "The requested SQL logic reference lacks a linkable hard-heap-limit API. Select full reference development headers and library; the macOS SDK may hide this API. See docs/development/sql-logic-testing.md.")
+         endif()
+-        set(sqlite_reference_enabled FALSE)
+-        message(STATUS "SQLite reference unavailable: development headers/library lack the resource-limit API")
++        set(reference_enabled FALSE)
++        message(STATUS "SQL logic reference unavailable: development headers/library lack the resource-limit API")
+     endif()
+ endif()
+ 
+ add_executable(glifistore_sqllogictest tools/sqllogictest/main.cpp)
+ target_link_libraries(glifistore_sqllogictest PRIVATE glifistore_engine)
+ target_compile_definitions(glifistore_sqllogictest PRIVATE
+-    GLIFISTORE_SQLITE_REFERENCE=$<BOOL:${sqlite_reference_enabled}>)
+-if(sqlite_reference_enabled)
++    GLIFISTORE_SQLITE_REFERENCE=$<BOOL:${reference_enabled}>)
++if(reference_enabled)
+     if(TARGET SQLite3::SQLite3)
+         target_link_libraries(glifistore_sqllogictest PRIVATE SQLite3::SQLite3)
+     else()
+         target_link_libraries(glifistore_sqllogictest PRIVATE SQLite::SQLite3)
+     endif()
+-    message(STATUS "SQLite test-only reference enabled: ${SQLite3_VERSION}")
++    message(STATUS "SQL logic reference enabled: ${SQLite3_VERSION}")
+ else()
+-    message(STATUS "SQLite test-only reference disabled; GlifiStore SQL logic tests remain enabled")
++    message(STATUS "SQL logic reference disabled; GlifiStore SQL logic tests remain enabled")
+ endif()
+ glifistore_native(glifistore_sqllogictest)
+ 
+@@ -101,7 +101,7 @@ endforeach()
+ if(NOT common_sql_cases OR NOT native_sql_cases)
+     message(FATAL_ERROR "SQL logic verification requires both common and GlifiStore-specific corpus files")
+ endif()
+-if(sqlite_reference_enabled)
++if(reference_enabled)
+     foreach(script IN LISTS common_sql_cases)
+         file(RELATIVE_PATH relative "${PROJECT_SOURCE_DIR}/tests/sql_logic" "${script}")
+         string(MAKE_C_IDENTIFIER "${relative}" identifier)
+diff --git a/cmake/VerifySqlLogicCorpus.cmake b/cmake/VerifySqlLogicCorpus.cmake
+index 8d29598..7accbda 100644
+--- a/cmake/VerifySqlLogicCorpus.cmake
++++ b/cmake/VerifySqlLogicCorpus.cmake
+@@ -16,11 +16,11 @@ endif()
+ string(JSON repository GET "${manifest}" upstream repository)
+ string(JSON revision GET "${manifest}" upstream commit)
+ if(NOT repository STREQUAL "https://github.com/sqlite/sqlite")
+-    message(FATAL_ERROR "Unexpected SQL corpus upstream repository: ${repository}")
++    message(FATAL_ERROR "Unexpected SQL corpus upstream repository")
+ endif()
+ string(LENGTH "${revision}" revision_length)
+ if(NOT revision_length EQUAL 40 OR NOT revision MATCHES "^[0-9a-f]+$")
+-    message(FATAL_ERROR "SQL corpus requires a pinned full SQLite commit SHA")
++    message(FATAL_ERROR "SQL corpus requires a pinned full upstream commit SHA")
+ endif()
+ 
+ # Confines the manifest path to the corpus before checking its size and digest.
+@@ -55,7 +55,7 @@ foreach(index RANGE 0 ${source_last})
+     string(JSON hash GET "${manifest}" upstream files ${index} sha256)
+     string(JSON size GET "${manifest}" upstream files ${index} bytes)
+     if(NOT path MATCHES "^upstream/sqlite/[A-Za-z0-9_-]+\\.test$")
+-        message(FATAL_ERROR "Unexpected retained SQLite source path: ${path}")
++        message(FATAL_ERROR "Unexpected path for a retained upstream source file")
+     endif()
+     verify_corpus_file("${path}" "${hash}" "${size}")
+ endforeach()
+@@ -94,4 +94,4 @@ list(SORT expected_scripts)
+ if(NOT actual_scripts STREQUAL expected_scripts)
+     message(FATAL_ERROR "Executable SQL scripts differ from the provenance manifest")
+ endif()
+-message(STATUS "Verified SQL corpus: ${source_count} pinned SQLite source files, ${derived_count} scripts, ${total_records} records, ${total_queries} query assertions")
++message(STATUS "Verified SQL corpus: ${source_count} pinned upstream source files, ${derived_count} scripts, ${total_records} records, ${total_queries} query assertions")
+diff --git a/src/catalog/catalog_codec.cpp b/src/catalog/catalog_codec.cpp
+index c715bb8..5863ce6 100644
+--- a/src/catalog/catalog_codec.cpp
++++ b/src/catalog/catalog_codec.cpp
+@@ -407,19 +407,19 @@ class Reader {
+         return valid;
+     }
+ 
+-    /// Stages BIGINT pairs and advances the cursor only after every key increases.
++    /// Constructs BIGINT pairs in reserved slots and advances only after every key increases.
+     [[nodiscard]] std::optional<std::int64_t>
+-    ordered_bigint_pairs(std::span<Value> cells, std::size_t primary,
++    ordered_bigint_pairs(std::vector<Value>& cells, std::size_t count, std::size_t primary,
+                          std::optional<std::int64_t> last) noexcept {
+-        assert(!cells.empty() && cells.size() % 2 == 0 && primary < 2);
+-        if (cells.size() > remaining() / kCatalogBigintCellBytes) {
++        assert(cells.empty() && count != 0 && count % 2 == 0 && count <= cells.capacity() && primary < 2);
++        if (count > remaining() / kCatalogBigintCellBytes) {
+             return std::nullopt;
+         }
+-        const auto bytes = cells.size() * kCatalogBigintCellBytes;
++        const auto bytes = count * kCatalogBigintCellBytes;
+         auto encoded = input_.subspan(cursor_, bytes);
+         constexpr auto kTag = static_cast<std::byte>(CellTag::bigint);
+         constexpr auto kPairBytes = 2 * kCatalogBigintCellBytes;
+-        for (std::size_t cell = 0; cell < cells.size(); cell += 2) {
++        for (std::size_t cell = 0; cell < count; cell += 2) {
+             const auto pair = encoded.first<kPairBytes>();
+             if (pair[0] != kTag || pair[kCatalogBigintCellBytes] != kTag) {
+                 return std::nullopt;
+@@ -432,8 +432,8 @@ class Reader {
+             if (last && *last >= key) {
+                 return std::nullopt;
+             }
+-            cells[cell] = first;
+-            cells[cell + 1] = second;
++            cells.emplace_back(std::in_place_type<std::int64_t>, first);
++            cells.emplace_back(std::in_place_type<std::int64_t>, second);
+             last = key;
+             encoded = encoded.subspan(kPairBytes);
+         }
+@@ -617,16 +617,17 @@ class PrimaryKeys {
+     }
+ 
+     /// Advances the key witness only after an entire pair span decodes in order.
+-    [[nodiscard]] bool decode_ordered_bigint_pairs(Reader& reader, std::span<Value> cells) noexcept {
++    [[nodiscard]] bool decode_ordered_bigint_pairs(Reader& reader, std::vector<Value>& cells,
++                                                   std::size_t count) noexcept {
+         if (!ordered_bigint_column_) {
+             return false;
+         }
+-        const auto last = reader.ordered_bigint_pairs(cells, *ordered_bigint_column_, last_integer_);
++        const auto last = reader.ordered_bigint_pairs(cells, count, *ordered_bigint_column_, last_integer_);
+         if (!last) {
+             return false;
+         }
+         last_integer_ = last;
+-        prefix_size_ += cells.size() / 2;
++        prefix_size_ += count / 2;
+         return true;
+     }
+ 
+@@ -756,13 +757,20 @@ void decode_table_rows(Reader& reader, Table& table, std::optional<std::size_t>
+     const bool direct_bigint = block_decode && has_only_nonnullable_bigint_columns(table.columns);
+     const bool ordered_pairs = direct_bigint && !table.base && width == 2;
+     for (auto remaining = static_cast<std::size_t>(delta_rows); remaining != 0;) {
++        if (ordered_pairs && keys.ordered_bigint()) {
++            const auto admitted = table.delta.try_append_decoded_pairs(
++                remaining, [&keys, &reader](std::vector<Value>& candidate, std::size_t count) noexcept {
++                    return keys.decode_ordered_bigint_pairs(reader, candidate, count);
++                });
++            if (admitted != 0) {
++                remaining -= admitted;
++                continue;
++            }
++        }
++        // A failed probe retains the cursor and key prefix at the beginning of the block.
+         auto cells = block_decode ? table.delta.append_empty_block(remaining, width)
+                                   : table.delta.append_empty_row(width);
+         remaining -= cells.size() / width;
+-        // A failed probe keeps the cursor and key prefix at the beginning of the block.
+-        if (ordered_pairs && keys.decode_ordered_bigint_pairs(reader, cells)) {
+-            continue;
+-        }
+         while (!cells.empty()) {
+             for (std::size_t column = 0; column < width; ++column) {
+                 if (direct_bigint) {
+diff --git a/src/core/database.cpp b/src/core/database.cpp
+index a8a0461..4294b23 100644
+--- a/src/core/database.cpp
++++ b/src/core/database.cpp
+@@ -371,21 +371,24 @@ constexpr std::size_t kMaximumPointEdits = 16;
+     return {};
+ }
+ 
+-/// Checks the appended bytes against the catalog cap before installing the batch.
+-[[nodiscard]] Result<std::optional<QueryResult>> append_to_working(detail::TransactionState& transaction,
+-                                                                   const sql::Insert& insert,
+-                                                                   std::span<const Value> parameters) {
+-    if (!transaction.working || !transaction.working->validated_extent) {
++/// Stages an append against the owning catalog before acquiring its writable rows.
++[[nodiscard]] Result<std::optional<QueryResult>> stage_append(detail::TransactionState& transaction,
++                                                              const detail::CatalogState& visible,
++                                                              const sql::Insert& insert,
++                                                              std::span<const Value> parameters) {
++    const auto& working = transaction.working;
++    const auto prior_extent = working ? working->validated_extent : visible.canonical_catalog_extent;
++    const auto found = visible.tables.find(insert.table);
++    if (!prior_extent || found == visible.tables.end()) {
+         return std::nullopt;
+     }
+-    auto& working = *transaction.working;
+-    const auto found = working.catalog->tables.find(insert.table);
+-    if (found == working.catalog->tables.end()) {
++    const auto& table = found->second;
++    const bool ordered_prefix = table.delta.empty() || (working && working->append_order_table == &table) ||
++                                detail::has_ordered_memory_primary_key(table);
++    // An unchecked published prefix might need two scans if speculation fails.
++    if (!working && !ordered_prefix && std::ranges::any_of(table.columns, &Column::primary_key)) {
+         return std::nullopt;
+     }
+-    auto& table = found->second;
+-    const bool ordered_prefix =
+-        working.append_order_table == &table || detail::has_ordered_memory_primary_key(table);
+     auto staged = detail::prepare_catalog_append(table, insert, parameters, ordered_prefix);
+     if (!staged) {
+         return std::unexpected(std::move(staged.error()));
+@@ -399,7 +402,7 @@ constexpr std::size_t kMaximumPointEdits = 16;
+ 
+     // The complete prior validation bounds every factor and their sum.
+     std::size_t cells = 0;
+-    for (const auto& [name, existing] : working.catalog->tables) {
++    for (const auto& [name, existing] : visible.tables) {
+         const auto base_rows = existing.base ? existing.base->row_count : 0;
+         cells += (base_rows + existing.delta.size()) * existing.columns.size();
+     }
+@@ -410,19 +413,20 @@ constexpr std::size_t kMaximumPointEdits = 16;
+                   std::numeric_limits<std::size_t>::max() / detail::kCatalogBigintCellBytes);
+     const auto extent =
+         native_cells
+-            ? replace_catalog_bytes(*working.validated_extent, 0,
+-                                    native_cells->size() * detail::kCatalogBigintCellBytes)
+-            : detail::measure_catalog_append(std::get<std::vector<Row>>(batch), *working.validated_extent);
++            ? replace_catalog_bytes(*prior_extent, 0, native_cells->size() * detail::kCatalogBigintCellBytes)
++            : detail::measure_catalog_append(std::get<std::vector<Row>>(batch), *prior_extent);
+     if (!extent) {
+         return std::nullopt;
+     }
+ 
++    auto candidate = working ? working->catalog : std::make_shared<detail::CatalogState>(visible);
++    auto& target = candidate->tables.find(found->first)->second;
+     const auto [entry, inserted] = transaction.written_tables.insert(found->first);
+     try {
+         if (native_cells) {
+-            table.delta.append_bigints(*native_cells, table.columns.size());
++            target.delta.append_bigints(*native_cells, table.columns.size());
+         } else {
+-            table.delta.append(std::get<std::vector<Row>>(batch));
++            target.delta.append(std::get<std::vector<Row>>(batch));
+         }
+     } catch (...) {
+         if (inserted) {
+@@ -430,13 +434,10 @@ constexpr std::size_t kMaximumPointEdits = 16;
+         }
+         throw;
+     }
+-    table.fixed_point_layout.reset();
+-    detail::record_ordered_memory_primary_key(table);
+-    working.validated_extent = *extent;
+-    working.point_updates.clear();
+-    working.append_order_table = &table;
+-    working.file_delete_misses_only = false;
+-    working.memory_point_only = false;
++    target.fixed_point_layout.reset();
++    detail::record_ordered_memory_primary_key(target);
++    transaction.working.emplace(detail::TransactionState::WorkingCatalog{
++        .catalog = std::move(candidate), .validated_extent = *extent, .append_order_table = &target});
+     QueryResult result;
+     result.affected_rows = row_count;
+     return result;
+@@ -725,7 +726,7 @@ struct StatementCache {
+         return read_catalog(*transaction->database, visible, *select, parameters, !transaction->working);
+     }
+     if (const auto* insert = std::get_if<sql::Insert>(&parsed)) {
+-        auto appended = append_to_working(*transaction, *insert, parameters);
++        auto appended = stage_append(*transaction, visible, *insert, parameters);
+         if (!appended) {
+             return std::unexpected(std::move(appended.error()));
+         }
+diff --git a/src/core/delta_rows.hpp b/src/core/delta_rows.hpp
+index 9266a9a..89a440a 100644
+--- a/src/core/delta_rows.hpp
++++ b/src/core/delta_rows.hpp
+@@ -28,6 +28,9 @@ namespace glifistore::detail {
+ 
+ // Catalog owners serialize edits and retain their lifetime during every borrow.
+ class DeltaRows {
++    struct Block;
++    struct Directory;
++
+   public:
+     static constexpr std::size_t kRowsPerBlock = 64;
+ 
+@@ -272,25 +275,35 @@ class DeltaRows {
+         target.size += rows.size();
+     }
+ 
+-    /// Copy an admitted, detached native batch after all ownership changes can succeed.
++    /// Copy flat integers into the selected row format after all allocation succeeds.
+     void append_bigints(std::span<const std::int64_t> cells, std::size_t width) {
+         const auto layout = layout_for(width);
+-        if (!stores_bigints() || cells.size() % layout.width != 0) {
++        if (cells.size() % layout.width != 0) {
+             throw std::invalid_argument("invalid BIGINT delta batch");
+         }
+         if (cells.empty()) {
+             return;
+         }
+-        auto& target = prepare_append(cells.size() / layout.width, layout);
+-        auto row = target.size;
+-        while (!cells.empty()) {
+-            const auto destination = target.writable_block_tail<std::int64_t>(row);
+-            const auto copied = std::min(destination.size(), cells.size());
+-            std::ranges::copy(cells.first(copied), destination.begin());
+-            cells = cells.subspan(copied);
+-            row += copied / layout.width;
++        const auto count = cells.size() / layout.width;
++        auto& target = prepare_append(count, layout);
++        const auto copy_blocks = [&]<typename Cell>() {
++            static_assert(std::is_nothrow_assignable_v<Cell&, const std::int64_t&>);
++            auto source = cells;
++            auto row = target.physical_size();
++            while (!source.empty()) {
++                const auto destination = target.writable_block_tail<Cell>(row);
++                const auto copied = std::min(destination.size(), source.size());
++                std::ranges::copy(source.first(copied), destination.begin());
++                source = source.subspan(copied);
++                row += copied / layout.width;
++            }
++        };
++        if (stores_bigints()) {
++            copy_blocks.template operator()<std::int64_t>();
++        } else {
++            copy_blocks.template operator()<Value>();
+         }
+-        target.size = row;
++        target.size += count;
+     }
+ 
+     /// A private decoder fills this slot in schema order and discards the table on failure.
+@@ -310,6 +323,32 @@ class DeltaRows {
+         return append_decode_block<Value>(remaining_rows, width);
+     }
+ 
++    /// Constructs checked pairs in reserved storage before attaching the private decoder block.
++    template <typename Decode>
++        requires requires(const Decode& decode, std::vector<Value>& cells, std::size_t count) {
++            { decode(cells, count) } -> std::same_as<bool>;
++        }
++    [[nodiscard]] std::size_t try_append_decoded_pairs(std::size_t remaining_rows, const Decode& decode) {
++        assert(!stores_bigints() && remaining_rows != 0);
++        assert(directory_ && !directory_->frozen.load(std::memory_order_relaxed));
++        auto& target = *directory_;
++        const auto layout = target.layout;
++        assert(layout.width == 2 && target.first_gap == kNoDeletionGap && layout.slot(target.size) == 0);
++        const auto rows = std::min(remaining_rows, layout.rows());
++        std::vector<Value> cells;
++        const auto capacity = layout.rows() * layout.width;
++        const auto occupied = rows * layout.width;
++        cells.reserve(capacity);
++        if (!decode(cells, occupied)) {
++            return 0;
++        }
++        assert(cells.size() == occupied);
++        // Future appends may use the unwritten slots in the last block.
++        cells.resize(capacity);
++        attach_decode_block(target, std::make_shared<Block>(std::move(cells)), rows);
++        return rows;
++    }
++
+     /// Reserves the next aligned packed block for catalog decoding.
+     [[nodiscard]] std::span<std::int64_t> append_bigints_block(std::size_t remaining_rows,
+                                                                std::size_t width) {
+@@ -339,15 +378,20 @@ class DeltaRows {
+         auto& target = *directory_;
+         assert(target.first_gap == kNoDeletionGap);
+         const auto layout = target.layout;
+-        const auto physical = target.size;
+-        assert(layout.width == width && layout.slot(physical) == 0);
++        assert(layout.width == width && layout.slot(target.size) == 0);
+         const auto rows = std::min(remaining_rows, layout.rows());
+-        assert(rows <= std::numeric_limits<std::size_t>::max() - physical);
+-        const auto block = layout.block(physical);
+-        const auto group = block / kBlocksPerGroup;
+-        const auto section = group / kGroupsPerSection;
++        assert(rows <= std::numeric_limits<std::size_t>::max() - target.size);
+         auto block_owner = std::make_shared<Block>(layout, format_);
+         const auto cells = std::span{std::get<std::vector<Cell>>(block_owner->cells)}.first(rows * width);
++        attach_decode_block(target, std::move(block_owner), rows);
++        return cells;
++    }
++
++    /// Prepares missing directory nodes, then attaches the next aligned block and its row extent.
++    static void attach_decode_block(Directory& target, std::shared_ptr<Block> block_owner, std::size_t rows) {
++        const auto block = target.layout.block(target.size);
++        const auto group = block / kBlocksPerGroup;
++        const auto section = group / kGroupsPerSection;
+         auto group_owner = block % kBlocksPerGroup == 0 ? std::make_shared<Group>() : nullptr;
+         auto section_owner = section == target.sections.size() ? std::make_shared<Section>() : nullptr;
+ 
+@@ -360,7 +404,6 @@ class DeltaRows {
+         }
+         target.attach_block(block, std::move(block_owner));
+         target.size += rows;
+-        return cells;
+     }
+ 
+     static constexpr std::size_t kBlocksPerGroup = 32;
+@@ -407,6 +450,9 @@ class DeltaRows {
+                         ? Cells(std::in_place_type<std::vector<std::int64_t>>, layout.rows() * layout.width)
+                         : Cells(std::in_place_type<std::vector<Value>>, layout.rows() * layout.width)) {}
+ 
++        /// Owns the final cells constructed by the ordered-pair decoder.
++        explicit Block(std::vector<Value> values) : cells(std::move(values)) {}
++
+         Cells cells;
+     };
+ 
+diff --git a/src/execution/executor.cpp b/src/execution/executor.cpp
+index 5a42ac3..fc793f8 100644
+--- a/src/execution/executor.cpp
++++ b/src/execution/executor.cpp
+@@ -2982,9 +2982,9 @@ std::size_t result_cell_bytes(const Value& value) noexcept {
+     return {};
+ }
+ 
+-/// Borrow only literals and present bound arguments as fixed point keys.
+-const Value* point_key_expression(const sql::Expression& constant,
+-                                  std::span<const Value> parameters) noexcept {
++/// Borrow SQL literals and available arguments through their existing owners.
++const Value* borrow_constant_operand(const sql::Expression& constant,
++                                     std::span<const Value> parameters) noexcept {
+     using Kind = sql::Expression::Kind;
+     if (constant.kind == Kind::literal) {
+         return &constant.literal;
+@@ -2995,6 +2995,108 @@ const Value* point_key_expression(const sql::Expression& constant,
+     return nullptr;
+ }
+ 
++template <typename T> struct RangeEndpoints {
++    T lower;
++    T upper;
++};
++
++struct BoundSelectRange {
++    std::size_t column;
++    bool lower_inclusive;
++    bool upper_inclusive;
++    std::variant<RangeEndpoints<std::int64_t>, RangeEndpoints<const std::string*>> endpoints;
++
++    /// Visit the shared column once and settle both original comparisons before returning.
++    [[nodiscard]] bool matches(const Evaluation& evaluation) const {
++        // AND and both inequalities visit seven nodes. Their admitted leaves cannot fail.
++        consume_work(*evaluation.work_budget, 1 + 2 * kComparisonPredicateWork);
++        Value scratch;
++        const auto& cell = evaluation.rows->value(evaluation.row, column, scratch);
++        if (const auto* bounds = std::get_if<RangeEndpoints<std::int64_t>>(&endpoints)) {
++            const auto* value = std::get_if<std::int64_t>(&cell);
++            return value && (lower_inclusive ? *value >= bounds->lower : *value > bounds->lower) &&
++                   (upper_inclusive ? *value <= bounds->upper : *value < bounds->upper);
++        }
++        const auto* value = std::get_if<std::string>(&cell);
++        if (!value) {
++            return false;
++        }
++        const auto [lower, upper] = std::get<RangeEndpoints<const std::string*>>(endpoints);
++        consume_work(*evaluation.work_budget,
++                     text_comparison_units(*value, *lower) + text_comparison_units(*value, *upper));
++        const auto lower_order = value->compare(*lower);
++        if (lower_order < 0 || (lower_order == 0 && !lower_inclusive)) {
++            return false;
++        }
++        const auto upper_order = value->compare(*upper);
++        return upper_order < 0 || (upper_order == 0 && upper_inclusive);
++    }
++};
++
++struct RangeTerm {
++    std::string_view column;
++    const Value* key;
++    bool lower;
++    bool inclusive;
++};
++
++/// Normalize a leaf inequality to column-left form after ordinary predicate binding.
++std::optional<RangeTerm> bind_range_term(const sql::Expression& node,
++                                         std::span<const Value> parameters) noexcept {
++    using Kind = sql::Expression::Kind;
++    if (node.kind != Kind::binary) {
++        return std::nullopt;
++    }
++    const auto& left = *node.children[0];
++    const auto& right = *node.children[1];
++    const bool reversed = left.kind != Kind::column;
++    const auto& column = reversed ? right : left;
++    const auto& key = reversed ? left : right;
++    if (column.kind != Kind::column) {
++        return std::nullopt;
++    }
++    const auto operation = bind_bigint_comparison(node.name, reversed);
++    const bool lower = operation == BigintMatch::greater || operation == BigintMatch::at_least;
++    if (!lower && operation != BigintMatch::less && operation != BigintMatch::at_most) {
++        return std::nullopt;
++    }
++    if (const auto* value = borrow_constant_operand(key, parameters)) {
++        return RangeTerm{column.name, value, lower,
++                         operation == BigintMatch::at_least || operation == BigintMatch::at_most};
++    }
++    return std::nullopt;
++}
++
++/// Bind exactly one lower and one upper endpoint of the same column and type.
++std::optional<BoundSelectRange> bind_select_range(const Table& table, const sql::Expr& predicate,
++                                                  std::span<const Value> parameters) {
++    if (!predicate || predicate->kind != sql::Expression::Kind::binary || predicate->name != "and") {
++        return std::nullopt;
++    }
++    const auto left = bind_range_term(*predicate->children[0], parameters);
++    const auto right = bind_range_term(*predicate->children[1], parameters);
++    if (!left || !right || left->column != right->column || left->lower == right->lower) {
++        return std::nullopt;
++    }
++    const auto column = find_column(table, left->column);
++    const auto& low = left->lower ? *left : *right;
++    const auto& high = left->lower ? *right : *left;
++    if (table.columns[column].type == SqlType::bigint) {
++        const auto* lower = std::get_if<std::int64_t>(low.key);
++        const auto* upper = std::get_if<std::int64_t>(high.key);
++        if (lower && upper) {
++            return BoundSelectRange{column, low.inclusive, high.inclusive, RangeEndpoints{*lower, *upper}};
++        }
++    } else if (table.columns[column].type == SqlType::text) {
++        const auto* lower = std::get_if<std::string>(low.key);
++        const auto* upper = std::get_if<std::string>(high.key);
++        if (lower && upper) {
++            return BoundSelectRange{column, low.inclusive, high.inclusive, RangeEndpoints{lower, upper}};
++        }
++    }
++    return std::nullopt;
++}
++
+ /// Admit equality on the primary-key column in either operand order.
+ const Value* memory_point_key(const Table& table, const sql::Expr& predicate,
+                               std::span<const Value> parameters) {
+@@ -3016,7 +3118,7 @@ const Value* memory_point_key(const Table& table, const sql::Expr& predicate,
+         column.name != primary.name) {
+         return nullptr;
+     }
+-    const auto* key = point_key_expression(constant, parameters);
++    const auto* key = borrow_constant_operand(constant, parameters);
+     if (!key || key->valueless_by_exception() ||
+         (!std::holds_alternative<std::monostate>(*key) && value_type(*key) != column_type(primary.type))) {
+         return nullptr;
+@@ -3292,9 +3394,15 @@ QueryResult select(const sql::Select& statement, const Table& table, std::span<c
+         (ordinary_rows && statement.where) || filtered_count || (!materialize && has_bounds)
+             ? bind_bigint_where(table, statement.where, parameters)
+             : std::nullopt;
+-    auto text_where = bigint_where ? std::nullopt : bind_text_where(table, statement.where, parameters);
++    const auto range_where =
++        bigint_where ? std::nullopt : bind_select_range(table, statement.where, parameters);
++    auto text_where =
++        bigint_where || range_where ? std::nullopt : bind_text_where(table, statement.where, parameters);
+     const auto matches_where = [&](const Evaluation& evaluation) {
+-        return text_where ? text_where->matches(evaluation) : selected(statement.where, evaluation);
++        if (text_where) {
++            return text_where->matches(evaluation);
++        }
++        return range_where ? range_where->matches(evaluation) : selected(statement.where, evaluation);
+     };
+     const bool materialize_input = materialize && !(scan_workers && filtered_star && bigint_where);
+     std::vector<Row> materialized;
+@@ -3923,7 +4031,7 @@ prepare_fixed_point(const Table& table, const sql::Update& statement, std::span<
+     if (!left || !right || left->kind != Kind::column || left->name != table.columns[layout->primary].name) {
+         return std::nullopt;
+     }
+-    const auto* key = std::get_if<std::int64_t>(point_key_expression(*right, parameters));
++    const auto* key = std::get_if<std::int64_t>(borrow_constant_operand(*right, parameters));
+     const auto& assignment = statement.assignments.front();
+     const auto column_index = table.columns.find_ordinal(assignment.column);
+     if (!key || !column_index || table.columns[*column_index].primary_key) {
+@@ -4126,7 +4234,7 @@ prepare_bigint_append(const sql::Insert& statement, std::span<const Value> param
+ 
+ } // namespace
+ 
+-/// Stage rows whose keys extend the ordered prefix, or pack an admitted unkeyed batch.
++/// Stage an append and keep positional BIGINT values in a flat batch when admissible.
+ [[nodiscard]] Result<std::optional<AppendBatch>> prepare_catalog_append(const Table& table,
+                                                                         const sql::Insert& statement,
+                                                                         std::span<const Value> parameters,
+@@ -4142,22 +4250,18 @@ prepare_bigint_append(const sql::Insert& statement, std::span<const Value> param
+     if (previous_rows > row_limit || statement.rows.size() > row_limit - previous_rows) {
+         return std::nullopt;
+     }
+-    if (!keyed && table.delta.stores_bigints()) {
+-        if (auto cells = prepare_bigint_append(statement, parameters, table.columns.size())) {
+-            return AppendBatch{std::move(*cells)};
+-        }
+-    }
+-
+     const auto key_index = static_cast<std::size_t>(primary - table.columns.begin());
+     std::optional<std::int64_t> previous;
+-    const auto extends_order = [key_index, &previous](std::span<const Value> cells) {
+-        const auto key = std::get<std::int64_t>(cells[key_index]);
++    const auto accept_key = [&previous](std::int64_t key) {
+         if (previous && key <= *previous) {
+             return false;
+         }
+         previous = key;
+         return true;
+     };
++    const auto extends_order = [key_index, &accept_key](std::span<const Value> cells) {
++        return accept_key(std::get<std::int64_t>(cells[key_index]));
++    };
+     if (keyed) {
+         if (ordered_prefix) {
+             if (!table.delta.empty()) {
+@@ -4168,6 +4272,25 @@ prepare_bigint_append(const sql::Insert& statement, std::span<const Value> param
+         }
+     }
+ 
++    const bool native_arguments = table.delta.stores_bigints() ||
++                                  (keyed && std::ranges::all_of(table.columns, [](const Column& column) {
++                                       return column.type == SqlType::bigint;
++                                   }));
++    if (native_arguments) {
++        const auto width = table.columns.size();
++        if (auto cells = prepare_bigint_append(statement, parameters, width)) {
++            if (keyed) {
++                for (auto index = key_index; index < cells->size(); index += width) {
++                    if (!accept_key((*cells)[index])) {
++                        // Complete validation decides whether an inversion is a duplicate.
++                        return std::nullopt;
++                    }
++                }
++            }
++            return AppendBatch{std::move(*cells)};
++        }
++    }
++
+     try {
+         for (const auto& parameter : parameters) {
+             validate_value(parameter);
+diff --git a/tests/catalog_tests.cpp b/tests/catalog_tests.cpp
+index 11c40d9..fb6012b 100644
+--- a/tests/catalog_tests.cpp
++++ b/tests/catalog_tests.cpp
+@@ -1318,6 +1318,45 @@ void working_extent_publication() {
+             "failed mixed INSERTs retain the previous accepted base and delta rows");
+ }
+ 
++/// Checks flat keyed appends across a shared tail, a deletion gap and a failed batch.
++void packed_keyed_appends() {
++    using namespace glifistore;
++    auto database = take(Database::open(":memory:"));
++    take(database.execute("CREATE TABLE a (id BIGINT PRIMARY KEY, payload BIGINT)"));
++    std::string sql = "INSERT INTO a VALUES ";
++    std::vector<Value> values;
++    for (std::int64_t key = 0; key < 63; ++key) {
++        sql += key == 0 ? "(?, ?)" : ", (?, ?)";
++        values.emplace_back(key);
++        values.emplace_back(-key);
++    }
++    require(take(database.execute(sql, std::span<const Value>(values))).affected_rows == 63,
++            "first keyed append installs the flat positional batch");
++    auto reader = take(database.begin_transaction());
++    auto writer = take(database.begin_transaction());
++    require(take(writer.execute("DELETE FROM a WHERE id = ?", 10)).affected_rows == 1,
++            "private delete prepares a physical gap ahead of the tail");
++    constexpr std::string_view append = "INSERT INTO a VALUES (?, ?), (?, ?)";
++    require(take(writer.execute(append, 63, -63, 64, -64)).affected_rows == 2,
++            "flat batch extends the physical tail across a shared block boundary");
++    const auto duplicate = writer.execute(append, 65, -65, 11, -11);
++    require(!duplicate && duplicate.error().code == ErrorCode::constraint,
++            "fallback reports a duplicate after a valid prefix without appending it");
++    require(take(writer.execute(append, 66, -66, 65, -65)).affected_rows == 2,
++            "fallback accepts unique keys in inverted order");
++    require(writer.commit().has_value(), "validated appends and deletion publish together");
++    const auto old_count = take(reader.query("SELECT COUNT(*) FROM a"));
++    require(old_count.rows.front().values == std::vector<Value>{std::int64_t{63}},
++            "pinned reader retains the original directory");
++    const auto current = take(database.query("SELECT id, payload FROM a ORDER BY id"));
++    require(current.rows.size() == 66, "exact successor row count");
++    for (std::size_t row = 0; row < current.rows.size(); ++row) {
++        const auto key = static_cast<std::int64_t>(row + (row >= 10 ? 1 : 0));
++        require(current.rows[row].values == std::vector<Value>{key, -key},
++                "every survivor and appended key retains its value and logical order");
++    }
++}
++
+ /// Checks that direct extent and ordinary fallback reject without installing witnesses.
+ void direct_indexed_catalog_extent() {
+     using namespace glifistore;
+@@ -2194,6 +2233,7 @@ int main() {
+         select_worker_admission();
+         narrow_updates();
+         working_extent_publication();
++        packed_keyed_appends();
+         direct_indexed_catalog_extent();
+         fixed_point_catalog_coordinates();
+         borrowed_text_catalog_keys();
+diff --git a/tests/engine_tests.cpp b/tests/engine_tests.cpp
+index f5b649a..ba55147 100644
+--- a/tests/engine_tests.cpp
++++ b/tests/engine_tests.cpp
+@@ -3146,7 +3146,44 @@ void boolean_truth_predicates() {
+             "truth tests preserve checked failures of the evaluated operand");
+ }
+ 
+-/// Checks symmetric ranges reuse both TEXT comparison signs within the statement budget.
++/// Compares bound ranges against SQL oracles on packed, mixed and columnar input.
++void bound_select_ranges() {
++    using namespace glifistore;
++    auto db = take(Database::open(":memory:", DatabaseOptions{.max_workers = 1}));
++    take(db.execute("CREATE TABLE packed_ranges (n BIGINT NOT NULL)"));
++    take(db.execute("INSERT INTO packed_ranges VALUES (?), (0), (?)",
++                    std::numeric_limits<std::int64_t>::min(), std::numeric_limits<std::int64_t>::max()));
++    require(
++        take(db.execute("SELECT COUNT(*) FROM packed_ranges WHERE ? < n AND ? >= n",
++                        std::numeric_limits<std::int64_t>::min(), std::numeric_limits<std::int64_t>::max()))
++                .rows.front()
++                .values == std::vector<Value>{std::int64_t{2}},
++        "packed range compares signed extrema without moving endpoints");
++
++    take(db.execute("CREATE TABLE range_cells (id BIGINT, n BIGINT, label TEXT)"));
++    const std::string low{"a\0", 2};
++    const std::string high{"a\xff", 2};
++    take(db.execute("INSERT INTO range_cells VALUES (1, -3, ?), (2, NULL, NULL), (3, 5, ?)", low, high));
++    success(db.consolidate());
++    take(db.execute("INSERT INTO range_cells VALUES (4, 5, ?), (5, 6, 'z')", std::string{"a\x80", 2}));
++    const auto text = take(db.execute("SELECT id FROM range_cells AS r WHERE ? > r.label AND ? <= r.label "
++                                      "OFFSET 1 ROW FETCH FIRST ROW ONLY",
++                                      high, low));
++    require(text.rows.size() == 1 && text.rows.front().values == std::vector<Value>{std::int64_t{4}},
++            "reversed binary TEXT endpoints preserve NULL, equality and streaming order");
++    const auto sum = take(db.query("SELECT COUNT(*), SUM(id) FROM range_cells WHERE n >= 5 AND n <= 5"));
++    require(sum.rows.front().values == std::vector<Value>{std::int64_t{2}, std::int64_t{7}},
++            "combined aggregates retain range matches in base and delta");
++    for (const auto predicate : {"n >= NULL AND n <= 5", "n > 5 AND n < 5", "n > 4.5 AND n < 5"}) {
++        require(take(db.query(std::string{"SELECT id FROM range_cells WHERE "} + predicate)).rows.empty(),
++                "NULL, inverted and mixed numeric bounds preserve SQL predicate outcomes");
++    }
++    const auto unsupported = db.query("SELECT id FROM range_cells WHERE n < -100 AND n >= 1 / (id - 1)");
++    require(!unsupported && unsupported.error().message == "invalid BIGINT division",
++            "an unsupported bound still evaluates after a failed companion inequality");
++}
++
++/// Checks symmetric and bound ranges settle both TEXT comparisons within the statement budget.
+ void text_predicate_comparison_budget() {
+     using namespace glifistore;
+     auto db = take(Database::open(":memory:", DatabaseOptions{.max_workers = 1}));
+@@ -3168,6 +3205,16 @@ void text_predicate_comparison_budget() {
+     const std::vector<Value> count{static_cast<std::int64_t>(row_count)};
+     const auto admitted = take(db.query("SELECT COUNT(*) FROM text_comparison WHERE " + predicate));
+     require(admitted.rows.front().values == count, "admitted long TEXT comparisons preserve equality");
++    const std::string projected = "SELECT CASE WHEN " + predicate + " THEN 1 ELSE 0 END FROM text_comparison";
++    const std::string bound(text_bytes, 'a');
++    const std::string range = projected + " WHERE a >= ? AND a <= ?";
++    require(take(db.execute(projected + " WHERE a >= ?", bound)).rows.size() == row_count &&
++                take(db.execute(range + " FETCH FIRST ROW ONLY", bound, bound)).rows.size() == 1,
++            "the projected scan fits a single bound and a short range stops before later charges");
++    const auto range_exhausted = db.execute(range, bound, bound);
++    require(!range_exhausted && range_exhausted.error().code == ErrorCode::limit &&
++                range_exhausted.error().message == "statement exceeds 10 million execution steps",
++            "a bound range charges both TEXT comparisons on every reached row");
+     predicate += " AND a = b AND a = b";
+     const auto exhausted = db.query("SELECT COUNT(*) FROM text_comparison WHERE " + predicate);
+     require(!exhausted && exhausted.error().code == ErrorCode::limit &&
+@@ -3981,6 +4028,7 @@ int main() {
+         scalar_in_lists();
+         scalar_in_work_budget();
+         boolean_truth_predicates();
++        bound_select_ranges();
+         text_predicate_comparison_budget();
+         mutation_staging_bounds();
+         temporal_arithmetic_contract();
+diff --git a/tools/sqllogictest/main.cpp b/tools/sqllogictest/main.cpp
+index 0f1e867..ba35bd5 100644
+--- a/tools/sqllogictest/main.cpp
++++ b/tools/sqllogictest/main.cpp
+@@ -77,6 +77,15 @@ constexpr std::size_t kMaxDiagnosticBytes = 512;
+     return result;
+ }
+ 
++/// Maps the legacy engine selector to the generic reference selector.
++[[nodiscard]] std::string normalize_engine(std::string_view text) {
++    auto engine = lower(text);
++    if (engine == "sqlite") {
++        return "reference";
++    }
++    return engine;
++}
++
+ /// Splits a trimmed control line into nonempty whitespace-delimited tokens.
+ [[nodiscard]] std::vector<std::string> words(std::string_view text) {
+     std::vector<std::string> result;
+@@ -179,7 +188,7 @@ using Script = std::vector<Record>;
+             if (record.conditions.size() == 64) {
+                 return std::unexpected(failure("record condition limit exceeded", lines[header].number));
+             }
+-            record.conditions.push_back({tokens[0] == "onlyif", lower(tokens[1])});
++            record.conditions.push_back({tokens[0] == "onlyif", normalize_engine(tokens[1])});
+             ++header;
+         }
+         if (header == lines.size()) {
+@@ -425,38 +434,39 @@ struct FinalizeStatement {
+     }
+ };
+ 
+-using SqliteDatabase = std::unique_ptr<sqlite3, CloseDatabase>;
+-using SqliteStatement = std::unique_ptr<sqlite3_stmt, FinalizeStatement>;
++using ReferenceDatabase = std::unique_ptr<sqlite3, CloseDatabase>;
++using ReferenceStatement = std::unique_ptr<sqlite3_stmt, FinalizeStatement>;
+ 
+ /// Initializes the external reference library in the required threading configuration.
+-[[nodiscard]] Result<void> initialize_sqlite() {
++[[nodiscard]] Result<void> initialize_reference() {
+     static const auto initialized = []() -> Result<void> {
+         if (sqlite3_config(SQLITE_CONFIG_MEMSTATUS, 1) != SQLITE_OK) {
+-            return std::unexpected(Error{
+-                ErrorCode::closed, "SQLite memory accounting must be configured before initialization"});
++            return std::unexpected(
++                Error{ErrorCode::closed,
++                      "SQL reference memory accounting must be configured before initialization"});
+         }
+         if (sqlite3_initialize() != SQLITE_OK) {
+-            return std::unexpected(Error{ErrorCode::closed, "SQLite reference initialization failed"});
++            return std::unexpected(Error{ErrorCode::closed, "SQL reference initialization failed"});
+         }
+         return {};
+     }();
+     return initialized;
+ }
+ 
+-class SqliteHeapBudget {
++class ReferenceHeapBudget {
+   public:
+-    SqliteHeapBudget(const SqliteHeapBudget&) = delete;
+-    SqliteHeapBudget& operator=(const SqliteHeapBudget&) = delete;
++    ReferenceHeapBudget(const ReferenceHeapBudget&) = delete;
++    ReferenceHeapBudget& operator=(const ReferenceHeapBudget&) = delete;
+ 
+     /// Transfers responsibility for restoring the previous reference heap limits.
+-    SqliteHeapBudget(SqliteHeapBudget&& other) noexcept
++    ReferenceHeapBudget(ReferenceHeapBudget&& other) noexcept
+         : previous_hard_(other.previous_hard_), previous_soft_(other.previous_soft_),
+           active_(std::exchange(other.active_, false)) {}
+ 
+-    SqliteHeapBudget& operator=(SqliteHeapBudget&&) = delete;
++    ReferenceHeapBudget& operator=(ReferenceHeapBudget&&) = delete;
+ 
+     /// Restores the previous heap limits when the reference session ends.
+-    ~SqliteHeapBudget() {
++    ~ReferenceHeapBudget() {
+         if (active_) {
+             static_cast<void>(sqlite3_hard_heap_limit64(previous_hard_));
+             static_cast<void>(sqlite3_soft_heap_limit64(previous_soft_));
+@@ -464,24 +474,24 @@ class SqliteHeapBudget {
+     }
+ 
+     /// Captures the current limits and installs the script's hard and soft heap bounds.
+-    [[nodiscard]] static Result<SqliteHeapBudget> create() {
+-        SqliteHeapBudget budget;
++    [[nodiscard]] static Result<ReferenceHeapBudget> create() {
++        ReferenceHeapBudget budget;
+         budget.previous_hard_ = sqlite3_hard_heap_limit64(-1);
+         budget.previous_soft_ = sqlite3_soft_heap_limit64(-1);
+         if (budget.previous_hard_ < 0 || budget.previous_soft_ < 0) {
+-            return std::unexpected(Error{ErrorCode::closed, "cannot read SQLite heap limits"});
++            return std::unexpected(Error{ErrorCode::closed, "cannot read SQL reference heap limits"});
+         }
+         const auto requested = static_cast<sqlite3_int64>(kMaxResultBytes);
+         const auto limit = budget.previous_hard_ > 0 ? std::min(requested, budget.previous_hard_) : requested;
+         budget.active_ = true;
+         if (sqlite3_hard_heap_limit64(limit) < 0 || sqlite3_hard_heap_limit64(-1) != limit) {
+-            return std::unexpected(Error{ErrorCode::closed, "cannot install SQLite heap budget"});
++            return std::unexpected(Error{ErrorCode::closed, "cannot install SQL reference heap budget"});
+         }
+         return budget;
+     }
+ 
+   private:
+-    SqliteHeapBudget() = default;
++    ReferenceHeapBudget() = default;
+     sqlite3_int64 previous_hard_ = 0;
+     sqlite3_int64 previous_soft_ = 0;
+     bool active_ = false;
+@@ -511,10 +521,10 @@ int reference_authorizer(void*, int action, const char*, const char*, const char
+     }
+ }
+ 
+-class SqliteAdapter final : public Adapter {
++class ReferenceAdapter final : public Adapter {
+   public:
+     /// Owns the reference database and installs its per-query execution controls.
+-    SqliteAdapter(SqliteHeapBudget budget, SqliteDatabase database)
++    ReferenceAdapter(ReferenceHeapBudget budget, ReferenceDatabase database)
+         : heap_budget_(std::move(budget)), database_(std::move(database)) {
+         sqlite3_progress_handler(database_.get(), 1000, progress, &progress_calls_);
+         static_cast<void>(
+@@ -526,7 +536,7 @@ class SqliteAdapter final : public Adapter {
+     }
+ 
+     /// Detaches the execution control callback before releasing the reference owner.
+-    ~SqliteAdapter() override {
++    ~ReferenceAdapter() override {
+         sqlite3_progress_handler(database_.get(), 0, nullptr, nullptr);
+     }
+ 
+@@ -541,7 +551,7 @@ class SqliteAdapter final : public Adapter {
+         }
+         const auto result = sqlite3_step(prepared->get());
+         if (result != SQLITE_DONE) {
+-            return std::unexpected(sqlite_error("SQLite statement"));
++            return std::unexpected(reference_error("SQL reference statement"));
+         }
+         return {};
+     }
+@@ -566,7 +576,7 @@ class SqliteAdapter final : public Adapter {
+             const auto* name = sqlite3_column_name(prepared->get(), index);
+             std::string column_name(name ? name : "");
+             if (column_name.size() > kMaxResultBytes - result_bytes) {
+-                return std::unexpected(failure("SQLite result metadata exceeds 64 MiB"));
++                return std::unexpected(failure("SQL reference result metadata exceeds 64 MiB"));
+             }
+             result_bytes += column_name.size();
+             output.columns.push_back(std::move(column_name));
+@@ -577,10 +587,10 @@ class SqliteAdapter final : public Adapter {
+                 return output;
+             }
+             if (result != SQLITE_ROW) {
+-                return std::unexpected(sqlite_error("SQLite query"));
++                return std::unexpected(reference_error("SQL reference query"));
+             }
+             if (output.rows.size() == kMaxCells / columns) {
+-                return std::unexpected(failure("SQLite result cell limit exceeded"));
++                return std::unexpected(failure("SQL reference result cell limit exceeded"));
+             }
+             glifistore::Row row;
+             for (int index = 0; index < column_count; ++index) {
+@@ -593,7 +603,7 @@ class SqliteAdapter final : public Adapter {
+                 } else if (type == SQLITE_FLOAT) {
+                     const auto value = sqlite3_column_double(prepared->get(), index);
+                     if (!std::isfinite(value)) {
+-                        return std::unexpected(failure("SQLite returned non-finite real"));
++                        return std::unexpected(failure("SQL reference returned non-finite real"));
+                     }
+                     row.values.emplace_back(value);
+                 } else if (type == SQLITE_TEXT) {
+@@ -601,10 +611,11 @@ class SqliteAdapter final : public Adapter {
+                     const auto bytes = sqlite3_column_bytes(prepared->get(), index);
+                     if (bytes < 0 || static_cast<std::size_t>(bytes) > kMaxSqlBytes ||
+                         (!text && (bytes != 0 || sqlite3_errcode(database_.get()) == SQLITE_NOMEM))) {
+-                        return std::unexpected(failure("SQLite text conversion failed or exceeded limit"));
++                        return std::unexpected(
++                            failure("SQL reference text conversion failed or exceeded limit"));
+                     }
+                     if (static_cast<std::size_t>(bytes) > kMaxResultBytes - result_bytes) {
+-                        return std::unexpected(failure("SQLite result text exceeds 64 MiB"));
++                        return std::unexpected(failure("SQL reference result text exceeds 64 MiB"));
+                     }
+                     result_bytes += static_cast<std::size_t>(bytes);
+                     std::string value;
+@@ -614,7 +625,7 @@ class SqliteAdapter final : public Adapter {
+                     }
+                     row.values.emplace_back(std::move(value));
+                 } else {
+-                    return std::unexpected(failure("SQLite BLOB results are outside the SLT subset"));
++                    return std::unexpected(failure("SQL reference BLOB results are outside the SLT subset"));
+                 }
+             }
+             output.rows.push_back(std::move(row));
+@@ -630,7 +641,7 @@ class SqliteAdapter final : public Adapter {
+     }
+ 
+     /// Maps the reference's failure category to the runner's checked diagnostic.
+-    [[nodiscard]] Error sqlite_error(std::string_view operation) const {
++    [[nodiscard]] Error reference_error(std::string_view operation) const {
+         auto error = failure(std::string(operation) + ": " + sqlite3_errmsg(database_.get()));
+         switch (sqlite3_errcode(database_.get())) {
+         case SQLITE_NOMEM:
+@@ -661,18 +672,18 @@ class SqliteAdapter final : public Adapter {
+     }
+ 
+     /// Prepares one reference statement after checking SQL size and trailing text.
+-    [[nodiscard]] Result<SqliteStatement> prepare(std::string_view sql) {
++    [[nodiscard]] Result<ReferenceStatement> prepare(std::string_view sql) {
+         if (sql.empty() || sql.size() > kMaxSqlBytes) {
+-            return std::unexpected(failure("SQLite SQL size limit"));
++            return std::unexpected(failure("SQL reference statement size limit"));
+         }
+         progress_calls_ = 0;
+         sqlite3_stmt* raw = nullptr;
+         const char* tail = nullptr;
+         const auto result =
+             sqlite3_prepare_v2(database_.get(), sql.data(), static_cast<int>(sql.size()), &raw, &tail);
+-        SqliteStatement statement(raw);
++        ReferenceStatement statement(raw);
+         if (result != SQLITE_OK) {
+-            return std::unexpected(sqlite_error("SQLite prepare"));
++            return std::unexpected(reference_error("SQL reference prepare"));
+         }
+         if (!statement) {
+             return std::unexpected(Error{ErrorCode::closed, "record contains no SQL statement"});
+@@ -683,7 +694,7 @@ class SqliteAdapter final : public Adapter {
+             const char* next = nullptr;
+             const auto remaining = static_cast<int>(end - tail);
+             const auto extra_result = sqlite3_prepare_v2(database_.get(), tail, remaining, &extra, &next);
+-            const SqliteStatement extra_owner(extra);
++            const ReferenceStatement extra_owner(extra);
+             if (extra_result != SQLITE_OK || extra_owner) {
+                 return std::unexpected(failure("one SQL statement is required per record"));
+             }
+@@ -696,8 +707,8 @@ class SqliteAdapter final : public Adapter {
+     }
+ 
+     // Reverse destruction closes the last owned connection before restoring limits.
+-    SqliteHeapBudget heap_budget_;
+-    SqliteDatabase database_;
++    ReferenceHeapBudget heap_budget_;
++    ReferenceDatabase database_;
+     std::size_t progress_calls_ = 0;
+ };
+ #endif
+@@ -712,34 +723,34 @@ class SqliteAdapter final : public Adapter {
+         return std::unique_ptr<Adapter>(std::make_unique<GlifiStoreAdapter>(std::move(*database)));
+     }
+ #if GLIFISTORE_SQLITE_REFERENCE
+-    if (engine == "sqlite") {
+-        const auto initialized = initialize_sqlite();
++    if (engine == "reference") {
++        const auto initialized = initialize_reference();
+         if (!initialized) {
+             return std::unexpected(initialized.error());
+         }
+-        auto budget = SqliteHeapBudget::create();
++        auto budget = ReferenceHeapBudget::create();
+         if (!budget) {
+             return std::unexpected(budget.error());
+         }
+         sqlite3* raw = nullptr;
+         const auto status = sqlite3_open_v2(
+             ":memory:", &raw, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_NOMUTEX, nullptr);
+-        SqliteDatabase database(raw);
++        ReferenceDatabase database(raw);
+         if (status != SQLITE_OK || !database) {
+-            return std::unexpected(failure("cannot open SQLite reference database"));
++            return std::unexpected(failure("cannot open SQL reference database"));
+         }
+         // Bound the reference database independently of GlifiStore's catalog limits.
+         // These fixed setup pragmas run before any script SQL is accepted.
+         if (sqlite3_exec(database.get(),
+                          "PRAGMA page_size=4096; PRAGMA max_page_count=16384; PRAGMA temp_store=MEMORY;",
+                          nullptr, nullptr, nullptr) != SQLITE_OK) {
+-            return std::unexpected(failure("cannot configure SQLite reference size bound"));
++            return std::unexpected(failure("cannot configure SQL reference size bound"));
+         }
+         if (sqlite3_set_authorizer(database.get(), reference_authorizer, nullptr) != SQLITE_OK) {
+-            return std::unexpected(failure("cannot restrict SQLite reference to its in-memory database"));
++            return std::unexpected(failure("cannot restrict SQL reference to its in-memory database"));
+         }
+         return std::unique_ptr<Adapter>(
+-            std::make_unique<SqliteAdapter>(std::move(*budget), std::move(database)));
++            std::make_unique<ReferenceAdapter>(std::move(*budget), std::move(database)));
+     }
+ #endif
+     return std::unexpected(failure("engine unavailable: " + std::string(engine)));
+@@ -861,7 +872,7 @@ struct Counts {
+     for (const auto engine : {"glifistore"
+ #if GLIFISTORE_SQLITE_REFERENCE
+                               ,
+-                              "sqlite"
++                              "reference"
+ #endif
+          }) {
+         auto run = execute(*parsed, engine);
+@@ -892,7 +903,7 @@ struct Counts {
+          {"", "# comments only\n", "hash-threshold 0\n", "halt\n", "loop 1 2\n",
+           "query X\nSELECT id FROM samples\n", "query II\nSELECT id FROM samples\n----\n1\n",
+           "statement ok\nCREATE TABLE t(n INTEGER)\n\nquery I\nSELECT n FROM t\n",
+-          "statement whatever\nSELECT 1\n", "skipif sqlite\n", "query I badsort\nSELECT id FROM samples\n",
++          "statement whatever\nSELECT 1\n", "skipif reference\n", "query I badsort\nSELECT id FROM samples\n",
+           "query I\nSELECT id FROM samples\n----\n5 values hashing to aaa\n",
+           "query I nosort same\nSELECT id FROM samples\n----\n1\n\nquery I nosort same\nSELECT id FROM "
+           "samples\n----\n2\n"}) {
+@@ -909,6 +920,12 @@ struct Counts {
+     if (!checked) {
+         return checked;
+     }
++    checked =
++        require(normalize_engine("SQLITE") == "reference" && normalize_engine("ReFeReNcE") == "reference",
++                "legacy and generic reference selectors must normalize identically");
++    if (!checked) {
++        return checked;
++    }
+     auto conditional = parse("# comments are preprocessing, including CRLF\r\n"
+                              "statement ok\r\nCREATE TABLE chosen (id INTEGER)\r\n\r\n"
+                              "onlyif GLIFISTORE\r\nstatement ok\r\nINSERT INTO chosen VALUES (1)\r\n\r\n"
+@@ -979,57 +996,57 @@ struct Counts {
+         return checked;
+     }
+ #if GLIFISTORE_SQLITE_REFERENCE
+-    const auto initialized = initialize_sqlite();
++    const auto initialized = initialize_reference();
+     if (!initialized) {
+         return initialized;
+     }
+-    auto restore_budget = SqliteHeapBudget::create();
++    auto restore_budget = ReferenceHeapBudget::create();
+     if (!restore_budget) {
+         return std::unexpected(restore_budget.error());
+     }
+     const auto stricter_limit = std::min(sqlite3_hard_heap_limit64(-1), sqlite3_int64{2 * 1024 * 1024});
+     if (sqlite3_hard_heap_limit64(stricter_limit) < 0) {
+-        return std::unexpected(failure("self-test cannot install stricter SQLite budget"));
++        return std::unexpected(failure("self-test cannot install stricter SQL reference budget"));
+     }
+     const auto prior_hard = sqlite3_hard_heap_limit64(-1);
+     const auto prior_soft = sqlite3_soft_heap_limit64(-1);
+-    auto sqlite = connect("sqlite");
+-    if (!sqlite) {
+-        return std::unexpected(sqlite.error());
++    auto reference = connect("reference");
++    if (!reference) {
++        return std::unexpected(reference.error());
+     }
+     checked = require(
+-        !(*sqlite)->statement("CREATE TABLE forbidden (id INTEGER); INSERT INTO forbidden VALUES (1)") &&
+-            !(*sqlite)->query("CREATE TABLE forbidden (id INTEGER)") &&
+-            !(*sqlite)->query("SELECT 1; SELECT 2") && !(*sqlite)->query("SELECT x'00'"),
+-        "SQLite adapter rejects multi-statements, write queries and blobs");
++        !(*reference)->statement("CREATE TABLE forbidden (id INTEGER); INSERT INTO forbidden VALUES (1)") &&
++            !(*reference)->query("CREATE TABLE forbidden (id INTEGER)") &&
++            !(*reference)->query("SELECT 1; SELECT 2") && !(*reference)->query("SELECT x'00'"),
++        "SQL reference adapter rejects multi-statements, write queries and blobs");
+     if (!checked) {
+         return checked;
+     }
+     checked = require(sqlite3_hard_heap_limit64(-1) == prior_hard,
+-                      "SQLite adapter never loosens a preexisting stricter hard limit");
++                      "SQL reference adapter never loosens a preexisting stricter hard limit");
+     if (!checked) {
+         return checked;
+     }
+     for (const auto sql :
+          {"CREATE TEMP TABLE quota_bypass(n INTEGER)", "CREATE TEMP VIEW quota_view AS SELECT 1 AS n",
+           "PRAGMA max_page_count=99999", "ATTACH DATABASE ':memory:' AS other"}) {
+-        const auto denied = (*sqlite)->statement(sql);
++        const auto denied = (*reference)->statement(sql);
+         checked = require(!denied && denied.error().code == ErrorCode::closed,
+-                          "SQLite profile denial is an infrastructure failure");
++                          "SQL reference profile denial is an infrastructure failure");
+         if (!checked) {
+             return checked;
+         }
+     }
+-    const auto temp_metadata = (*sqlite)->query("SELECT name FROM sqlite_temp_master");
++    const auto temp_metadata = (*reference)->query("SELECT name FROM sqlite_temp_master");
+     checked = require(!temp_metadata && temp_metadata.error().code == ErrorCode::closed,
+-                      "SQLite TEMP metadata access is denied");
++                      "SQL reference TEMP metadata access is denied");
+     if (!checked) {
+         return checked;
+     }
+-    sqlite->reset();
++    reference->reset();
+     checked =
+         require(sqlite3_hard_heap_limit64(-1) == prior_hard && sqlite3_soft_heap_limit64(-1) == prior_soft,
+-                "SQLite close restores both previous heap limits");
++                "SQL reference close restores both previous heap limits");
+     if (!checked) {
+         return checked;
+     }
+@@ -1037,8 +1054,8 @@ struct Counts {
+     if (!denied_expectation) {
+         return std::unexpected(denied_expectation.error());
+     }
+-    checked = require(!execute(*denied_expectation, "sqlite"),
+-                      "SQLite profile denial cannot satisfy statement error");
++    checked = require(!execute(*denied_expectation, "reference"),
++                      "SQL reference profile denial cannot satisfy statement error");
+     if (!checked) {
+         return checked;
+     }
+@@ -1062,17 +1079,17 @@ int main(int argc, char** argv) {
+         std::string engine = "glifistore";
+         int first_file = 1;
+         if (argc >= 3 && std::string_view(argv[1]) == "--engine") {
+-            engine = lower(argv[2]);
++            engine = normalize_engine(argv[2]);
+             first_file = 3;
+         }
+-        if (argc <= first_file || (engine != "glifistore" && engine != "sqlite" && engine != "both")) {
+-            std::cerr << "usage: glifistore_sqllogictest [--engine glifistore|sqlite|both] script...\n"
++        if (argc <= first_file || (engine != "glifistore" && engine != "reference" && engine != "both")) {
++            std::cerr << "usage: glifistore_sqllogictest [--engine glifistore|reference|both] script...\n"
+                          "       glifistore_sqllogictest --self-test\n";
+             return 2;
+         }
+ #if !GLIFISTORE_SQLITE_REFERENCE
+         if (engine != "glifistore") {
+-            std::cerr << "SQLite reference adapter was not enabled at configuration\n";
++            std::cerr << "SQL reference adapter was not enabled at configuration\n";
+             return 2;
+         }
+ #endif
+@@ -1087,7 +1104,7 @@ int main(int argc, char** argv) {
+                 continue;
+             }
+             const std::vector<std::string> engines = engine == "both"
+-                                                         ? std::vector<std::string>{"glifistore", "sqlite"}
++                                                         ? std::vector<std::string>{"glifistore", "reference"}
+                                                          : std::vector<std::string>{engine};
+             for (const auto& selected : engines) {
+                 const auto result = execute(*script, selected);

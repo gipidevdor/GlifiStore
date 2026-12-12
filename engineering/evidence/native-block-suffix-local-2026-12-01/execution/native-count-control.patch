@@ -1,0 +1,79 @@
+--- a/src/execution/executor.cpp
++++ b/src/execution/executor.cpp
+@@ -1376,64 +1376,8 @@
+     std::unreachable();
+ }
+ 
+-template <std::size_t Stride, typename Compare>
+-    requires((Stride == 1 || Stride == 2) && std::predicate<Compare, std::int64_t, std::int64_t>)
+-std::size_t count_native_bigint_blocks(const DeltaRows& delta, WorkRange rows,
+-                                       const BoundBigintWhere& where) noexcept {
+-    assert(where.column < Stride);
+-    constexpr Compare compare;
+-    std::size_t count = 0;
+-    for (auto row = rows.begin; row < rows.end;) {
+-        const auto cells = delta.bigint_block_at(row);
+-        const auto length = std::min(rows.end - row, cells.size() / Stride);
+-        assert(length != 0);
+-        for (std::size_t index = 0; index < length; ++index) {
+-            count += compare(cells[index * Stride + where.column], where.key);
+-        }
+-        row += length;
+-    }
+-    return count;
+-}
+-
+-using NativeBigintCount = std::size_t (*)(const DeltaRows&, WorkRange, const BoundBigintWhere&) noexcept;
+-
+-NativeBigintCount select_native_bigint_count(std::size_t width, BigintMatch match) noexcept {
+-    const auto select = [width]<typename Compare>(Compare) -> NativeBigintCount {
+-        return width == 1 ? count_native_bigint_blocks<1, Compare> : count_native_bigint_blocks<2, Compare>;
+-    };
+-    switch (match) {
+-    case BigintMatch::equal:
+-        return select(std::equal_to<>{});
+-    case BigintMatch::unequal:
+-        return select(std::not_equal_to<>{});
+-    case BigintMatch::less:
+-        return select(std::less<>{});
+-    case BigintMatch::at_most:
+-        return select(std::less_equal<>{});
+-    case BigintMatch::greater:
+-        return select(std::greater<>{});
+-    case BigintMatch::at_least:
+-        return select(std::greater_equal<>{});
+-    case BigintMatch::present:
+-    case BigintMatch::is_null:
+-    case BigintMatch::never:
+-        return nullptr;
+-    }
+-    std::unreachable();
+-}
+-
+-std::size_t count_filtered_bigints(const InputRows& input, std::size_t width, const BoundBigintWhere& where,
+-                                   WorkRange rows, DatabaseState* workers) {
+-    if (rows.end - rows.begin >= DeltaRows::kRowsPerBlock && width <= 2 && !input.base && input.delta &&
+-        input.delta->stores_bigints()) {
+-        const auto size = rows.end - rows.begin;
+-        if (const auto count = select_native_bigint_count(width, where.match)) {
+-            return reduce_select_count(workers, size, [&](WorkRange range) noexcept {
+-                return count(*input.delta, {rows.begin + range.begin, rows.begin + range.end}, where);
+-            });
+-        }
+-        return where.match == BigintMatch::present ? size : 0;
+-    }
++std::size_t count_filtered_bigints(const InputRows& input, const BoundBigintWhere& where, WorkRange rows,
++                                   DatabaseState* workers) {
+     return with_bigint_matcher(
+         where, [&](const auto& matches) { return count_column(input, where.column, rows, workers, matches); },
+         []() noexcept { return std::size_t{0}; });
+@@ -2151,8 +2095,7 @@
+                 return std::size_t{memory_point.row.has_value()};
+             }
+             consume_bigint_predicate_work(work_budget, *row_count - first_row, *bigint_where);
+-            return count_filtered_bigints(input, table.columns.size(), *bigint_where, {first_row, *row_count},
+-                                          scan_workers);
++            return count_filtered_bigints(input, *bigint_where, {first_row, *row_count}, scan_workers);
+         }();
+         // A star or bound non-nullable column needs only cardinality, with its ordinary charge.
+         const GroupRows group{{}, count};

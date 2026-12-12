@@ -1,0 +1,24 @@
+Test project /tmp/glifistore-memory-point.aFT7t0CJ/build
+    Start 66: native_format
+1/6 Test #66: native_format ....................   Passed    1.80 sec
+    Start 12: engine
+2/6 Test #12: engine ...........................   Passed    0.92 sec
+    Start 13: catalog
+3/6 Test #13: catalog ..........................   Passed    0.02 sec
+    Start 62: sqlite_comparison_smoke
+4/6 Test #62: sqlite_comparison_smoke ..........   Passed    0.00 sec
+    Start 63: sqlite_point_update_memory
+5/6 Test #63: sqlite_point_update_memory .......   Passed    0.00 sec
+    Start 64: sqlite_point_update_file
+6/6 Test #64: sqlite_point_update_file .........   Passed    0.10 sec
+
+100% tests passed out of 6
+
+Label Time Summary:
+comparison     =   0.10 sec*proc (3 tests)
+concurrency    =   0.94 sec*proc (2 tests)
+quick          =   2.75 sec*proc (3 tests)
+tooling        =   1.91 sec*proc (4 tests)
+unit           =   0.02 sec*proc (1 test)
+
+Total Test time (real) =   2.86 sec

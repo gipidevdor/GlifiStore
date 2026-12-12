@@ -1,0 +1,212 @@
+// SPDX-FileCopyrightText: 2026 GlifiStore contributors
+// SPDX-License-Identifier: BSD-3-Clause
+
+#include "catalog/paged_primary_read.hpp"
+
+#include "catalog/paged_catalog_identity.hpp"
+#include "storage/paged/file.hpp"
+#include "storage/paged/overflow.hpp"
+#include "storage/paged/primary_index.hpp"
+#include "storage/paged/row_values.hpp"
+
+#include <algorithm>
+#include <new>
+#include <span>
+#include <utility>
+#include <variant>
+
+namespace glifistore::detail {
+namespace {
+
+namespace paged = storage::paged;
+
+struct ResolvedRow {
+    Row row;
+    std::uint64_t version;
+    std::uint8_t directory_pages;
+};
+
+/// Resolve one checked row-directory slot without exposing borrowed page bytes.
+[[nodiscard]] Result<ResolvedRow> read_record(const paged::Anchor& anchor,
+                                              const paged::TableDescriptor& table,
+                                              const paged::SchemaDefinition& schema, std::uint64_t row_id,
+                                              std::size_t row_budget, const PagedCatalogPageReader& reader,
+                                              std::span<const std::byte> expected_record) {
+    if (row_id == 0 || row_id > table.row_id_high_water) {
+        return paged::page_error(ErrorCode::corruption, "paged index exceeds its table's row identity");
+    }
+    std::uint8_t directory_pages = 0;
+    const auto count_pages = [&](paged::PageRef ref, paged::PageKind kind, std::span<std::byte> output) {
+        ++directory_pages;
+        return reader(ref, kind, output);
+    };
+    const auto entry = paged::lookup_row_directory(table.row_directory, anchor.identity, table.table_id,
+                                                   row_id, count_pages);
+    if (!entry) {
+        return std::unexpected(entry.error());
+    }
+    if (!*entry || (**entry).version > table.revision ||
+        std::holds_alternative<paged::RowTombstone>((**entry).location)) {
+        return paged::page_error(ErrorCode::corruption, "paged primary key does not name a live row");
+    }
+    const auto* location = std::get_if<paged::RowRecordLocation>(&(**entry).location);
+    if (!location) {
+        return paged::page_error(ErrorCode::unsupported, "paged point lookup needs a segment reader");
+    }
+
+    paged::PageImage image;
+    if (auto loaded = reader(location->page, paged::PageKind::row, image); !loaded) {
+        return std::unexpected(std::move(loaded.error()));
+    }
+    const auto page = paged::RowPageView::open(image, location->page, anchor.identity, table.table_id,
+                                               table.schema_version);
+    if (!page) {
+        return std::unexpected(page.error());
+    }
+    const auto record = page->record(location->slot);
+    if (!record || record->row_id != row_id || record->version != (**entry).version) {
+        return paged::page_error(ErrorCode::corruption,
+                                 "paged directory and row slot witnesses do not match");
+    }
+    if (!expected_record.empty() && !std::ranges::equal(record->bytes, expected_record)) {
+        return paged::page_error(ErrorCode::corruption, "paged row differs from the checked SQL record");
+    }
+    auto row = paged::decode_row_values(
+        record->bytes, schema.columns, location->page, table.table_id, row_id, row_budget,
+        [&](paged::PageRef ref, paged::OverflowOwner owner, std::span<std::byte> bytes) -> Result<void> {
+            paged::PageImage index;
+            if (auto loaded = reader(ref, paged::PageKind::overflow_index, index); !loaded) {
+                return loaded;
+            }
+            const auto overflow = paged::OverflowIndexView::open(index, ref, anchor.identity, owner);
+            if (!overflow) {
+                return std::unexpected(overflow.error());
+            }
+            return paged::read_overflow_into(*overflow, 0, bytes, reader);
+        });
+    if (!row) {
+        return std::unexpected(std::move(row.error()));
+    }
+    return ResolvedRow{std::move(*row), record->version, directory_pages};
+}
+
+} // namespace
+
+/// Bind the catalog and schema before following the primary index to an owning row.
+Result<std::optional<Row>>
+read_paged_primary_row(const paged::Anchor& anchor, const paged::RootSet& roots, std::string_view table,
+                       const Value& key, const PagedCatalogPageReader& reader, PagedPrimaryReadLimits limits,
+                       PagedPrimaryReadWitness* witness, std::span<const std::byte> expected_record) try {
+    if (!reader || table.empty() || !paged::valid_anchor(anchor) || roots.generation != anchor.generation ||
+        roots.high_water != anchor.high_water) {
+        return paged::page_error(ErrorCode::invalid_argument, "invalid paged point read arguments");
+    }
+    if (table.size() > paged::kMaxCatalogNameBytes) {
+        return paged::page_error(ErrorCode::limit, "paged table name exceeds its lookup limit");
+    }
+    if (roots.catalog.is_null()) {
+        return paged::page_error(ErrorCode::execution, "unknown paged table");
+    }
+    const PagedCatalogPageReader checked = [&](paged::PageRef ref, paged::PageKind kind,
+                                               std::span<std::byte> output) -> Result<void> {
+        if (!paged::valid_content_ref(anchor, ref) || output.size() != paged::kPageBytes) {
+            return paged::page_error(ErrorCode::corruption, "paged point reference escapes its checkpoint");
+        }
+        if (limits.max_page_reads == 0) {
+            return paged::page_error(ErrorCode::limit, "paged point read budget exhausted");
+        }
+        --limits.max_page_reads;
+        return reader(ref, kind, output);
+    };
+
+    paged::PageImage image;
+    if (auto loaded = checked(roots.catalog, paged::PageKind::catalog, image); !loaded) {
+        return std::unexpected(std::move(loaded.error()));
+    }
+    const auto catalog = decode_catalog_identity_root(image, roots.catalog, anchor);
+    if (!catalog) {
+        return std::unexpected(catalog.error());
+    }
+    paged::CatalogNameBinding name{};
+    std::uint8_t name_pages = 0;
+    const auto descriptor =
+        paged::lookup_catalog_table(anchor, catalog->names, table, checked, &name, &name_pages);
+    if (!descriptor) {
+        return std::unexpected(descriptor.error());
+    }
+    if (!*descriptor) {
+        return paged::page_error(ErrorCode::execution, "unknown paged table");
+    }
+    const auto& bound = **descriptor;
+    if (bound.table_id > catalog->table_id_high_water) {
+        return paged::page_error(ErrorCode::corruption, "paged table identity exceeds its catalog counter");
+    }
+    const auto schema = paged::read_schema(
+        bound.schema, anchor.identity, {bound.table_id, bound.schema_version}, limits.schema_bytes, checked);
+    if (!schema) {
+        return std::unexpected(schema.error());
+    }
+    if (schema->table_name != table) {
+        return paged::page_error(ErrorCode::corruption, "paged schema name differs from the catalog key");
+    }
+    const auto primary = std::ranges::find(schema->columns, true, &Column::primary_key);
+    if (primary == schema->columns.end() || !bound.segment_manifest.is_null()) {
+        return paged::page_error(ErrorCode::unsupported,
+                                 "paged point lookup needs an indexed unary row table");
+    }
+    const auto ordinal = static_cast<std::uint32_t>(primary - schema->columns.begin());
+    const paged::PrimaryIndexBinding binding{bound.table_id, bound.schema_version, primary->type, ordinal};
+    const auto found =
+        paged::lookup_primary_index(bound.primary_index, anchor.identity, binding, key, checked);
+    if (!found) {
+        return std::unexpected(found.error());
+    }
+    if (!*found) {
+        return std::nullopt;
+    }
+    auto row = read_record(anchor, bound, *schema, **found, limits.row_bytes, checked, expected_record);
+    if (!row) {
+        return std::unexpected(std::move(row.error()));
+    }
+    if (row->row.values[ordinal] != key) {
+        return paged::page_error(ErrorCode::corruption,
+                                 "paged primary index key differs from the stored row");
+    }
+    if (witness) {
+        *witness = {*catalog, name, bound, binding, **found, row->version, name_pages, row->directory_pages};
+    }
+    return std::move(row->row);
+} catch (const std::bad_alloc&) {
+
+    return paged::page_error(ErrorCode::limit, "cannot allocate paged primary row");
+}
+
+/// Borrow checked file pages through one cache pin per synchronous copy.
+Result<std::optional<Row>> read_paged_primary_row(paged::File& file, std::string_view table, const Value& key,
+                                                  PagedPrimaryReadLimits limits,
+                                                  PagedPrimaryReadWitness* witness,
+                                                  std::span<const std::byte> expected_record) try {
+    const auto anchor = file.anchor();
+    if (!anchor) {
+        return std::unexpected(anchor.error());
+    }
+    const auto roots = file.root_set();
+    if (!roots) {
+        return std::unexpected(roots.error());
+    }
+    const PagedCatalogPageReader read = [&](paged::PageRef ref, paged::PageKind kind,
+                                            std::span<std::byte> output) -> Result<void> {
+        const auto pin = file.pin_page(ref, kind);
+        if (!pin) {
+            return std::unexpected(pin.error());
+        }
+        std::ranges::copy(pin->bytes(), output.begin());
+        return {};
+    };
+    return read_paged_primary_row(*anchor, *roots, table, key, read, limits, witness, expected_record);
+} catch (const std::bad_alloc&) {
+
+    return paged::page_error(ErrorCode::limit, "cannot allocate paged point read state");
+}
+
+} // namespace glifistore::detail

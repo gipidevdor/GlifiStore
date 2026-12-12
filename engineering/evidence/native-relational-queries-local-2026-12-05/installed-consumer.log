@@ -1,0 +1,64 @@
+-- Install into smoke workspace
+-- Installing: /Users/gpicchiarelli/Documents/GlifiStore/build/install-smoke-5fba056a6ede/prefix/lib/libglifistore_foundation.a
+-- Installing: /Users/gpicchiarelli/Documents/GlifiStore/build/install-smoke-5fba056a6ede/prefix/lib/libglifistore_grammar.a
+-- Installing: /Users/gpicchiarelli/Documents/GlifiStore/build/install-smoke-5fba056a6ede/prefix/lib/libglifistore_storage.a
+-- Installing: /Users/gpicchiarelli/Documents/GlifiStore/build/install-smoke-5fba056a6ede/prefix/lib/libglifistore_engine.a
+-- Installing: /Users/gpicchiarelli/Documents/GlifiStore/build/install-smoke-5fba056a6ede/prefix/bin/glifistore
+-- Installing: /Users/gpicchiarelli/Documents/GlifiStore/build/install-smoke-5fba056a6ede/prefix/include
+-- Installing: /Users/gpicchiarelli/Documents/GlifiStore/build/install-smoke-5fba056a6ede/prefix/include/glifistore
+-- Installing: /Users/gpicchiarelli/Documents/GlifiStore/build/install-smoke-5fba056a6ede/prefix/include/glifistore/core
+-- Installing: /Users/gpicchiarelli/Documents/GlifiStore/build/install-smoke-5fba056a6ede/prefix/include/glifistore/core/codec.hpp
+-- Installing: /Users/gpicchiarelli/Documents/GlifiStore/build/install-smoke-5fba056a6ede/prefix/include/glifistore/memory
+-- Installing: /Users/gpicchiarelli/Documents/GlifiStore/build/install-smoke-5fba056a6ede/prefix/include/glifistore/memory/arena.hpp
+-- Installing: /Users/gpicchiarelli/Documents/GlifiStore/build/install-smoke-5fba056a6ede/prefix/include/glifistore/vector.hpp
+-- Installing: /Users/gpicchiarelli/Documents/GlifiStore/build/install-smoke-5fba056a6ede/prefix/include/glifistore/database.hpp
+-- Installing: /Users/gpicchiarelli/Documents/GlifiStore/build/install-smoke-5fba056a6ede/prefix/include/glifistore/storage
+-- Installing: /Users/gpicchiarelli/Documents/GlifiStore/build/install-smoke-5fba056a6ede/prefix/include/glifistore/storage/page_file.hpp
+-- Installing: /Users/gpicchiarelli/Documents/GlifiStore/build/install-smoke-5fba056a6ede/prefix/include/glifistore/storage/buffer_pool.hpp
+-- Installing: /Users/gpicchiarelli/Documents/GlifiStore/build/install-smoke-5fba056a6ede/prefix/include/glifistore/storage/snapshot_file.hpp
+-- Installing: /Users/gpicchiarelli/Documents/GlifiStore/build/install-smoke-5fba056a6ede/prefix/include/glifistore/error.hpp
+-- Installing: /Users/gpicchiarelli/Documents/GlifiStore/build/install-smoke-5fba056a6ede/prefix/include/glifistore/concurrency
+-- Installing: /Users/gpicchiarelli/Documents/GlifiStore/build/install-smoke-5fba056a6ede/prefix/include/glifistore/concurrency/spsc_queue.hpp
+-- Installing: /Users/gpicchiarelli/Documents/GlifiStore/build/install-smoke-5fba056a6ede/prefix/include/glifistore/concurrency/immutable_publication.hpp
+-- Installing: /Users/gpicchiarelli/Documents/GlifiStore/build/install-smoke-5fba056a6ede/prefix/include/glifistore/concurrency/parallel_executor.hpp
+-- Installing: /Users/gpicchiarelli/Documents/GlifiStore/build/install-smoke-5fba056a6ede/prefix/include/glifistore/types.hpp
+-- Installing: /Users/gpicchiarelli/Documents/GlifiStore/build/install-smoke-5fba056a6ede/prefix/include/glifistore/scalars.hpp
+-- Installing: /Users/gpicchiarelli/Documents/GlifiStore/build/install-smoke-5fba056a6ede/prefix/include/glifistore/sql
+-- Installing: /Users/gpicchiarelli/Documents/GlifiStore/build/install-smoke-5fba056a6ede/prefix/include/glifistore/sql/parser.hpp
+-- Installing: /Users/gpicchiarelli/Documents/GlifiStore/build/install-smoke-5fba056a6ede/prefix/include/glifistore/sql/lexer.hpp
+-- Installing: /Users/gpicchiarelli/Documents/GlifiStore/build/install-smoke-5fba056a6ede/prefix/include/glifistore/sql/ast.hpp
+-- Installing: /Users/gpicchiarelli/Documents/GlifiStore/build/install-smoke-5fba056a6ede/prefix/lib/cmake/GlifiStore/GlifiStoreTargets.cmake
+-- Installing: /Users/gpicchiarelli/Documents/GlifiStore/build/install-smoke-5fba056a6ede/prefix/lib/cmake/GlifiStore/GlifiStoreTargets-debug.cmake
+-- Installing: /Users/gpicchiarelli/Documents/GlifiStore/build/install-smoke-5fba056a6ede/prefix/lib/cmake/GlifiStore/GlifiStoreConfig.cmake
+-- Installing: /Users/gpicchiarelli/Documents/GlifiStore/build/install-smoke-5fba056a6ede/prefix/lib/cmake/GlifiStore/GlifiStoreConfigVersion.cmake
+-- Start installed CLI
+usage: glifistore [database.gsdb]
+One SQL statement per input line.
+.begin, .commit, .rollback, .consolidate, .help, .quit
+-- Installed package rejected six unsupported OS targets and a cross-build
+-- Installed package rejected a synthetic non-macOS Apple SDK family
+-- Configure standalone installed-package consumer
+-- The CXX compiler identification is AppleClang 21.0.0.21000401
+-- Detecting CXX compiler ABI info
+-- Detecting CXX compiler ABI info - done
+-- Check for working CXX compiler: /usr/bin/clang++ - skipped
+-- Detecting CXX compile features
+-- Detecting CXX compile features - done
+-- Performing Test CMAKE_HAVE_LIBC_PTHREAD
+-- Performing Test CMAKE_HAVE_LIBC_PTHREAD - Success
+-- Found Threads: TRUE
+-- Configuring done (0.7s)
+-- Generating done (0.0s)
+-- Build files have been written to: /Users/gpicchiarelli/Documents/GlifiStore/build/install-smoke-5fba056a6ede/consumer
+-- Build standalone consumer
+[1/2] Building CXX object CMakeFiles/glifistore_quickstart.dir/main.cpp.o
+[2/2] Linking CXX executable glifistore_quickstart
+-- Run standalone consumer
+Test project /Users/gpicchiarelli/Documents/GlifiStore/build/install-smoke-5fba056a6ede/consumer
+    Start 1: quickstart
+1/1 Test #1: quickstart .......................   Passed    0.38 sec
+
+100% tests passed out of 1
+
+Total Test time (real) =   0.39 sec
+-- Installed-package smoke test passed; temporary workspace removed

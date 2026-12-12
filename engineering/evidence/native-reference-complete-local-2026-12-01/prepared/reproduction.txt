@@ -1,0 +1,30 @@
+The probe reuses the opt-in comparator's schema, serial database options,
+128-row batch generator, bound values, verification oracle and transactions.
+Each arm uses :memory: and a newly created schema. All six arm orders repeat
+twice at each size, 1,000 and 100,000 rows. File durability is outside this
+population.
+
+Timing starts before BEGIN and ends after COMMIT. The ordinary reference
+path prepares and finalizes each batch. The reuse path prepares one full
+batch statement and one tail statement as needed, binds every slot for each
+batch, checks the affected rows, resets, and finalizes both before commit.
+Preparation, reset and completion are included in the reuse timing. A
+sample is emitted only after exact aggregate and every-row verification.
+
+Use the same Release build and the shared adapter from this campaign.
+The adapter reuses the stock comparison compile options and links the
+selected development library. Set the fixed paths BUILD, EVIDENCE and a
+disposable SCRATCH to absolute paths. Copy the native probe to SCRATCH
+before building because the adapter writes build arguments beside it.
+
+  cp "$EVIDENCE/prepared-insert.cpp" "$SCRATCH/"
+  python3 "$EVIDENCE/../build-adapter.py" "$BUILD" \
+      "$SCRATCH/prepared-insert.cpp" "$SCRATCH/prepared-insert"
+  "$SCRATCH/prepared-insert" > "$SCRATCH/prepared-insert.jsonl"
+  python3 "$EVIDENCE/summarize-insert.py" "$SCRATCH/prepared-insert.jsonl" \
+      "$SCRATCH/prepared-insert-summary.csv"
+
+Elapsed times are integer monotonic nanoseconds. The summary records
+per-backend medians and medians of backend time divided by GlifiStore
+time within each matching triple. A ratio above one corresponds to a
+shorter GlifiStore duration in this memory-only population.

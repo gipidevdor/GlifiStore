@@ -1,0 +1,42 @@
+Test project /tmp/glifistore-code-iteration.qK2yjAuN/races
+      Start 77: native_format
+ 1/14 Test #77: native_format ....................   Passed    2.79 sec
+      Start  1: darwin_scheduling
+ 2/14 Test  #1: darwin_scheduling ................   Passed    2.37 sec
+      Start 12: engine
+ 3/14 Test #12: engine ...........................   Passed   51.88 sec
+      Start 13: relational_integration
+ 4/14 Test #13: relational_integration ...........   Passed    4.03 sec
+      Start 14: catalog
+ 5/14 Test #14: catalog ..........................   Passed   47.20 sec
+      Start 15: concurrency
+ 6/14 Test #15: concurrency ......................   Passed    0.42 sec
+      Start 16: publication
+ 7/14 Test #16: publication ......................   Passed    0.44 sec
+      Start 17: parallel
+ 8/14 Test #17: parallel .........................   Passed    4.17 sec
+      Start 20: adaptive_execution
+ 9/14 Test #20: adaptive_execution ...............   Passed   11.14 sec
+      Start 23: paged_epoch
+10/14 Test #23: paged_epoch ......................   Passed    0.20 sec
+      Start 32: paged_storage
+11/14 Test #32: paged_storage ....................   Passed    2.27 sec
+      Start 49: parallel_snapshot_pages
+12/14 Test #49: parallel_snapshot_pages ..........   Passed    5.63 sec
+      Start 54: concurrent_writer
+13/14 Test #54: concurrent_writer ................   Passed    3.55 sec
+      Start 56: consolidation_interleaving
+14/14 Test #56: consolidation_interleaving .......   Passed    0.94 sec
+
+100% tests passed out of 14
+
+Label Time Summary:
+concurrency    = 134.22 sec*proc (13 tests)
+fault          =   5.63 sec*proc (1 test)
+integration    =   8.51 sec*proc (3 tests)
+quick          = 130.44 sec*proc (12 tests)
+storage        =   9.03 sec*proc (4 tests)
+tooling        =   5.16 sec*proc (2 tests)
+unit           =  47.20 sec*proc (1 test)
+
+Total Test time (real) = 137.02 sec

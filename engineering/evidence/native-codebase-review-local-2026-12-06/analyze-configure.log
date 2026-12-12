@@ -1,0 +1,25 @@
+-- The CXX compiler identification is AppleClang 21.0.0.21000401
+-- Detecting CXX compiler ABI info
+-- Detecting CXX compiler ABI info - done
+-- Check for working CXX compiler: /usr/bin/c++ - skipped
+-- Detecting CXX compile features
+-- Detecting CXX compile features - done
+-- GlifiStore target: macos; architecture(s): arm64; VFS: darwin; Apple-only product; native macOS admission
+-- Performing Test GLIFISTORE_COMPILER_TARGET_MATCHES
+-- Performing Test GLIFISTORE_COMPILER_TARGET_MATCHES - Success
+No config errors detected.
+-- Scoped static analysis: /opt/homebrew/opt/llvm/bin/clang-tidy
+-- Performing Test CMAKE_HAVE_LIBC_PTHREAD
+-- Performing Test CMAKE_HAVE_LIBC_PTHREAD - Success
+-- Found Threads: TRUE
+-- Performing Test GLIFISTORE_CPP23_CONTRACT_COMPILES
+-- Performing Test GLIFISTORE_CPP23_CONTRACT_COMPILES - Success
+-- Performing Test GLIFISTORE_IGNORED_RESULT_COMPILES
+-- Performing Test GLIFISTORE_IGNORED_RESULT_COMPILES - Failed
+-- Performing Test GLIFISTORE_REFERENCE_RESOURCE_API
+-- Performing Test GLIFISTORE_REFERENCE_RESOURCE_API - Failed
+-- SQL logic reference unavailable: development headers/library lack the resource-limit API
+-- SQL logic reference disabled; GlifiStore SQL logic tests remain enabled
+-- Configuring done (2.6s)
+-- Generating done (0.1s)
+-- Build files have been written to: /tmp/glifistore-code-iteration.qK2yjAuN/analyze

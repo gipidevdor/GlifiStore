@@ -1,0 +1,106 @@
+--- a/benchmarks/reference_scale.cpp
++++ b/benchmarks/reference_scale.cpp
+@@ -17,6 +17,7 @@
+ #include <iostream>
+ #include <iterator>
+ #include <limits>
++#include <malloc/malloc.h>
+ #include <optional>
+ #include <span>
+ #include <stdexcept>
+@@ -498,6 +499,39 @@
+         return 0;
+     }
+     return std::filesystem::file_size(path);
++}
++
++/// Emits current process residency and the allocator's live and reserved byte counts.
++void sample_heap(std::string_view phase) {
++    malloc_statistics_t stats{};
++    malloc_zone_statistics(nullptr, &stats);
++    const auto memory = take(glifistore::platform::benchmark_resident_memory());
++    std::cerr << "RSS " << phase << ' ' << memory.current_bytes << ' ' << memory.peak_bytes << ' '
++              << stats.size_in_use << ' ' << stats.size_allocated << '\n';
++}
++
++/// Measures a fresh process opening the same checked database files.
++void fresh_reopen(const Options& scenario) {
++    require(scenario.mode == "durable" && scenario.engine != "reference",
++            "fresh reopen expects native files");
++    const auto shard_rows = scenario.layout == "single" ? scenario.rows : kShardRows;
++    const auto shards = 1 + (scenario.rows - 1) / shard_rows;
++    std::vector<Native> owners;
++    owners.reserve(static_cast<std::size_t>(shards));
++    const auto started = Clock::now();
++    for (std::int64_t shard = 0; shard < shards; ++shard) {
++        const auto path = std::string(scenario.prefix) + "-" + std::to_string(shard) + ".db";
++        require(std::filesystem::is_regular_file(path), "fresh reopen needs an existing fixture");
++        owners.push_back(take(Native::open(path, true)));
++    }
++    const auto open_ns = elapsed(started);
++    sample_heap("fresh_open");
++    const auto data = fixture(scenario, shard_rows);
++    require(total_rows(std::span(owners)) == scenario.rows &&
++                read_workload(std::span(owners), data, 3) == data.expected[3],
++            "fresh reopen differs from fixture");
++    std::cout << "{\"status\":\"ok\",\"rows\":" << scenario.rows << ",\"ns\":" << open_ns
++              << ",\"point_digest\":\"" << std::hex << digest(data.expected[3]) << "\"}\n";
+ }
+ 
+ template <class Engine> Observation observe(const Options& scenario) {
+@@ -559,6 +593,7 @@
+             }
+         }
+     }
++    sample_heap("loaded");
+     if constexpr (std::is_same_v<Engine, Native>) {
+         if (scenario.engine == "consolidated") {
+             for (auto& owner : owners) {
+@@ -568,6 +603,7 @@
+             }
+         }
+     }
++    sample_heap("after_consolidation");
+     const auto data = fixture(scenario, shard_rows);
+     read_queries(std::span(owners), data, observation);
+     auto& owner = owners[static_cast<std::size_t>((data.point - 1) / shard_rows)];
+@@ -578,6 +614,7 @@
+     require(owner.changes() == 1, "rollback witness must stage exactly one change");
+     take(rollback(owner));
+     stamp(observation.rollback, started);
++    sample_heap("after_rollback");
+     require(read_workload(std::span(owners), data, 3) == data.expected[3], "rollback changed the point");
+     if (durable) {
+         for (const auto& path : paths) {
+@@ -587,10 +624,12 @@
+         }
+         const auto reopen_started = Clock::now();
+         owners.clear();
++        sample_heap("closed_before_reopen");
+         for (const auto& path : paths) {
+             owners.emplace_back(take(Engine::open(path, true)));
+         }
+         stamp(observation.reopen, reopen_started);
++        sample_heap("reopened");
+         require(total_rows(std::span(owners)) == scenario.rows &&
+                     read_workload(std::span(owners), data, 3) == data.expected[3],
+                 "reopened database differs from its fixture");
+@@ -703,9 +742,17 @@
+ } // namespace
+ 
+ int main(int argc, char** argv) try {
+-    const auto scenario = options(argc, argv);
++    const bool reopen_only = argc == 8 && std::string_view(argv[7]) == "fresh-reopen";
++    const auto scenario = options(argc - static_cast<int>(reopen_only), argv);
++    sample_heap("start");
++    if (reopen_only) {
++        fresh_reopen(scenario);
++        sample_heap("owners_destroyed");
++        return std::cout ? 0 : 1;
++    }
+     auto result = scenario.engine == "reference" ? observe<Reference>(scenario) : observe<Native>(scenario);
+     result.memory.peak_bytes = take(glifistore::platform::benchmark_resident_memory()).peak_bytes;
++    sample_heap("owners_destroyed");
+     emit(scenario, result);
+     return std::cout ? 0 : 1;
+ } catch (const std::exception& error) {

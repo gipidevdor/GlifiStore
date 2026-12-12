@@ -1,0 +1,13 @@
+case input_bytes output_bytes nonempty_stream_writes
+prior
+printable 6 6 1
+redirected 8192 8192 1
+alternating 8192 20480 8192
+long-run 4103 4112 5
+malformed 5 20 5
+candidate
+printable 6 6 1
+redirected 8192 8192 1
+alternating 8192 20480 21
+long-run 4103 4112 3
+malformed 5 20 1

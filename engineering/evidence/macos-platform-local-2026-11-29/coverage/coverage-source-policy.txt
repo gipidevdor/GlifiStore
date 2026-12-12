@@ -1,0 +1,1596 @@
+    1|       |#include <algorithm>
+    2|       |#include <array>
+    3|       |#include <cstddef>
+    4|       |#include <exception>
+    5|       |#include <expected>
+    6|       |#include <filesystem>
+    7|       |#include <fstream>
+    8|       |#include <iostream>
+    9|       |#include <iterator>
+   10|       |#include <map>
+   11|       |#include <span>
+   12|       |#include <stdexcept>
+   13|       |#include <string>
+   14|       |#include <string_view>
+   15|       |#include <system_error>
+   16|       |#include <tuple>
+   17|       |#include <utility>
+   18|       |#include <vector>
+   19|       |
+   20|       |namespace {
+   21|       |
+   22|       |template <typename T> using Result = std::expected<T, std::string>;
+   23|       |constexpr std::size_t kMaximumFileBytes = 8 * 1024 * 1024;
+   24|       |constexpr std::size_t kMaximumFiles = 10000;
+   25|       |
+   26|       |enum class TokenKind { source, include_operand };
+   27|       |
+   28|       |struct Token {
+   29|       |    std::string_view text;
+   30|       |    std::size_t line;
+   31|       |    TokenKind kind = TokenKind::source;
+   32|       |};
+   33|       |
+   34|       |struct Diagnostic {
+   35|       |    std::string path;
+   36|       |    std::size_t line;
+   37|       |    std::string code;
+   38|       |    std::string message;
+   39|       |};
+   40|       |
+   41|       |struct Contract {
+   42|       |    std::string_view path;
+   43|       |    std::string_view function;
+   44|       |    std::size_t overloads;
+   45|       |};
+   46|       |
+   47|       |// This is an explicit change guard, not an inference of which C++ operations can fail.
+   48|       |// Add/change an entry together with the public API's error contract and tests.
+   49|       |constexpr std::array kContracts{
+   50|       |    Contract{"include/glifistore/database.hpp", "parameter", 9},
+   51|       |    Contract{"include/glifistore/database.hpp", "parameters", 1},
+   52|       |    Contract{"include/glifistore/database.hpp", "open", 2},
+   53|       |    Contract{"include/glifistore/database.hpp", "begin_transaction", 1},
+   54|       |    Contract{"include/glifistore/database.hpp", "execute", 4},
+   55|       |    Contract{"include/glifistore/database.hpp", "query", 2},
+   56|       |    Contract{"include/glifistore/database.hpp", "commit", 1},
+   57|       |    Contract{"include/glifistore/database.hpp", "consolidate", 1},
+   58|       |    Contract{"include/glifistore/scalars.hpp", "parse", 3},
+   59|       |    Contract{"include/glifistore/scalars.hpp", "from_parts", 1},
+   60|       |    Contract{"include/glifistore/scalars.hpp", "from_days", 1},
+   61|       |    Contract{"include/glifistore/scalars.hpp", "from_microseconds", 1},
+   62|       |    Contract{"include/glifistore/core/codec.hpp", "checked_add", 1},
+   63|       |    Contract{"include/glifistore/core/codec.hpp", "checked_multiply", 1},
+   64|       |    Contract{"include/glifistore/core/codec.hpp", "read_le", 1},
+   65|       |    Contract{"include/glifistore/core/codec.hpp", "write_le", 1},
+   66|       |    Contract{"include/glifistore/core/codec.hpp", "crc32c_zeroed", 1},
+   67|       |    Contract{"include/glifistore/sql/lexer.hpp", "tokenize", 1},
+   68|       |    Contract{"include/glifistore/sql/parser.hpp", "parse", 1},
+   69|       |    Contract{"include/glifistore/storage/page_file.hpp", "open", 1},
+   70|       |    Contract{"include/glifistore/storage/page_file.hpp", "allocate", 1},
+   71|       |    Contract{"include/glifistore/storage/page_file.hpp", "deallocate", 1},
+   72|       |    Contract{"include/glifistore/storage/page_file.hpp", "read", 1},
+   73|       |    Contract{"include/glifistore/storage/page_file.hpp", "read_into", 1},
+   74|       |    Contract{"include/glifistore/storage/page_file.hpp", "write", 1},
+   75|       |    Contract{"include/glifistore/storage/page_file.hpp", "sync", 1},
+   76|       |    Contract{"include/glifistore/storage/snapshot_file.hpp", "open", 1},
+   77|       |    Contract{"include/glifistore/storage/snapshot_file.hpp", "read", 1},
+   78|       |    Contract{"include/glifistore/storage/snapshot_file.hpp", "commit", 1},
+   79|       |    Contract{"include/glifistore/storage/buffer_pool.hpp", "create", 1},
+   80|       |    Contract{"include/glifistore/storage/buffer_pool.hpp", "pin", 1},
+   81|       |    Contract{"include/glifistore/storage/buffer_pool.hpp", "flush", 1},
+   82|       |    Contract{"include/glifistore/storage/buffer_pool.hpp", "invalidate", 1},
+   83|       |    Contract{"include/glifistore/vector.hpp", "valid", 1},
+   84|       |    Contract{"include/glifistore/vector.hpp", "validate", 1},
+   85|       |    Contract{"include/glifistore/types.hpp", "get", 1},
+   86|       |    Contract{"include/glifistore/concurrency/immutable_publication.hpp", "prepare", 1},
+   87|       |    Contract{"include/glifistore/concurrency/immutable_publication.hpp", "snapshot", 1},
+   88|       |    Contract{"include/glifistore/concurrency/parallel_executor.hpp", "create", 1},
+   89|       |    Contract{"include/glifistore/concurrency/parallel_executor.hpp", "parallel_for", 2},
+   90|       |};
+   91|       |
+   92|   240k|bool identifier_start(char character) {
+   93|   240k|    return (character >= 'a' && character <= 'z') || (character >= 'A' && character <= 'Z') ||
+  ------------------
+  |  Branch (93:13): [True: 167k, False: 72.6k]
+  |  Branch (93:33): [True: 160k, False: 6.96k]
+  |  Branch (93:55): [True: 17.4k, False: 62.1k]
+  |  Branch (93:75): [True: 4.47k, False: 13.0k]
+  ------------------
+   94|   240k|           character == '_';
+  ------------------
+  |  Branch (94:12): [True: 4.12k, False: 71.0k]
+  ------------------
+   95|   240k|}
+   96|       |
+   97|   172k|bool identifier_part(char character) {
+   98|   172k|    return identifier_start(character) || (character >= '0' && character <= '9');
+  ------------------
+  |  Branch (98:12): [True: 142k, False: 29.6k]
+  |  Branch (98:44): [True: 9.56k, False: 20.1k]
+  |  Branch (98:64): [True: 1.14k, False: 8.41k]
+  ------------------
+   99|   172k|}
+  100|       |
+  101|   169k|bool space(char character) {
+  102|   169k|    return character == ' ' || character == '\t' || character == '\r' || character == '\n' ||
+  ------------------
+  |  Branch (102:12): [True: 87.7k, False: 81.7k]
+  |  Branch (102:32): [True: 0, False: 81.7k]
+  |  Branch (102:53): [True: 2, False: 81.7k]
+  |  Branch (102:74): [True: 9.45k, False: 72.3k]
+  ------------------
+  103|   169k|           character == '\f' || character == '\v';
+  ------------------
+  |  Branch (103:12): [True: 0, False: 72.3k]
+  |  Branch (103:33): [True: 0, False: 72.3k]
+  ------------------
+  104|   169k|}
+  105|       |
+  106|  1.33M|bool starts(std::string_view source, std::size_t offset, std::string_view text) {
+  107|  1.33M|    return source.substr(offset).starts_with(text);
+  108|  1.33M|}
+  109|       |
+  110|    601|bool continued_line(std::string_view source, std::size_t begin, std::size_t end) {
+  111|       |    // Treat CRLF and trailing horizontal whitespace consistently, without depending
+  112|       |    // on the host's text-mode newline conversion or preprocessor extensions.
+  113|    603|    while (end > begin && space(source[end - 1]) && source[end - 1] != '\n') {
+  ------------------
+  |  Branch (113:12): [True: 603, False: 0]
+  |  Branch (113:27): [True: 2, False: 601]
+  |  Branch (113:53): [True: 2, False: 0]
+  ------------------
+  114|      2|        --end;
+  115|      2|    }
+  116|    601|    return end > begin && source[end - 1] == '\\';
+  ------------------
+  |  Branch (116:12): [True: 601, False: 0]
+  |  Branch (116:27): [True: 2, False: 599]
+  ------------------
+  117|    601|}
+  118|       |
+  119|       |/// Tokenizes only the source forms used by this policy. It is not a C++ parser or preprocessor.
+  120|       |/// Comments and complete ordinary/raw literals are opaque. Include operands are retained as opaque tokens.
+  121|    111|[[nodiscard]] Result<std::vector<Token>> tokenize(std::string_view source) {
+  122|   369k|    for (std::size_t index = 0; index < source.size(); ++index) {
+  ------------------
+  |  Branch (122:33): [True: 369k, False: 110]
+  ------------------
+  123|   369k|        if (source[index] == '\r' && (index + 1 == source.size() || source[index + 1] != '\n')) {
+  ------------------
+  |  Branch (123:13): [True: 3, False: 369k]
+  |  Branch (123:39): [True: 0, False: 3]
+  |  Branch (123:69): [True: 1, False: 2]
+  ------------------
+  124|      1|            return std::unexpected("source line endings must be LF or CRLF; lone CR is unsupported");
+  125|      1|        }
+  126|   369k|    }
+  127|    110|    std::vector<Token> tokens;
+  128|    110|    std::size_t offset = 0;
+  129|    110|    std::size_t line = 1;
+  130|    110|    bool line_start = true;
+  131|  99.3k|    auto skip_to = [&](std::size_t end) {
+  132|   255k|        for (; offset < end; ++offset) {
+  ------------------
+  |  Branch (132:16): [True: 156k, False: 99.3k]
+  ------------------
+  133|   156k|            if (source[offset] == '\n') {
+  ------------------
+  |  Branch (133:17): [True: 9.48k, False: 146k]
+  ------------------
+  134|  9.48k|                ++line;
+  135|  9.48k|                line_start = true;
+  136|  9.48k|            }
+  137|   156k|        }
+  138|  99.3k|    };
+  139|    110|    auto failure = [&](std::string_view reason) {
+  140|      5|        return std::unexpected(std::string(reason) + " at line " + std::to_string(line));
+  141|      5|    };
+  142|   167k|    while (offset < source.size()) {
+  ------------------
+  |  Branch (142:12): [True: 167k, False: 105]
+  ------------------
+  143|   167k|        if (space(source[offset])) {
+  ------------------
+  |  Branch (143:13): [True: 96.8k, False: 70.7k]
+  ------------------
+  144|  96.8k|            skip_to(offset + 1);
+  145|  96.8k|            continue;
+  146|  96.8k|        }
+  147|  70.7k|        if (line_start && source[offset] == '#') {
+  ------------------
+  |  Branch (147:13): [True: 8.75k, False: 61.9k]
+  |  Branch (147:27): [True: 508, False: 8.24k]
+  ------------------
+  148|    508|            const auto newline = source.find('\n', offset + 1);
+  149|    508|            const auto finish = newline == std::string_view::npos ? source.size() : newline;
+  ------------------
+  |  Branch (149:33): [True: 27, False: 481]
+  ------------------
+  150|  1.33k|            auto skip_directive_space = [&](std::size_t& position) {
+  151|  1.76k|                while (position < finish) {
+  ------------------
+  |  Branch (151:24): [True: 1.35k, False: 413]
+  ------------------
+  152|  1.35k|                    if (space(source[position])) {
+  ------------------
+  |  Branch (152:25): [True: 422, False: 928]
+  ------------------
+  153|    422|                        ++position;
+  154|    928|                    } else if (starts(source, position, "/*")) {
+  ------------------
+  |  Branch (154:32): [True: 5, False: 923]
+  ------------------
+  155|      5|                        const auto closing = source.find("*/", position + 2);
+  156|      5|                        if (closing == std::string_view::npos || closing + 2 > finish) {
+  ------------------
+  |  Branch (156:29): [True: 0, False: 5]
+  |  Branch (156:66): [True: 0, False: 5]
+  ------------------
+  157|      0|                            return false;
+  158|      0|                        }
+  159|      5|                        position = closing + 2;
+  160|    923|                    } else if (starts(source, position, "//")) {
+  ------------------
+  |  Branch (160:32): [True: 1, False: 922]
+  ------------------
+  161|      1|                        position = finish;
+  162|    922|                    } else {
+  163|    922|                        break;
+  164|    922|                    }
+  165|  1.35k|                }
+  166|  1.33k|                return true;
+  167|  1.33k|            };
+  168|    508|            std::size_t directive = offset + 1;
+  169|    508|            if (!skip_directive_space(directive)) {
+  ------------------
+  |  Branch (169:17): [True: 0, False: 508]
+  ------------------
+  170|      0|                return failure("multiline comments inside preprocessing directives are unsupported");
+  171|      0|            }
+  172|    508|            std::size_t end = directive;
+  173|  3.85k|            while (end < finish && identifier_part(source[end])) {
+  ------------------
+  |  Branch (173:20): [True: 3.82k, False: 32]
+  |  Branch (173:36): [True: 3.34k, False: 476]
+  ------------------
+  174|  3.34k|                ++end;
+  175|  3.34k|            }
+  176|    508|            const auto name = source.substr(directive, end - directive);
+  177|    508|            if (name == "include" || name == "include_next") {
+  ------------------
+  |  Branch (177:17): [True: 415, False: 93]
+  |  Branch (177:38): [True: 0, False: 93]
+  ------------------
+  178|    415|                if (continued_line(source, offset, finish)) {
+  ------------------
+  |  Branch (178:21): [True: 1, False: 414]
+  ------------------
+  179|      1|                    return failure("continued include directives are forbidden by source policy");
+  180|      1|                }
+  181|    414|                if (!skip_directive_space(end) || end == finish) {
+  ------------------
+  |  Branch (181:21): [True: 0, False: 414]
+  |  Branch (181:51): [True: 0, False: 414]
+  ------------------
+  182|      0|                    return failure("missing or unsupported include operand");
+  183|      0|                }
+  184|    414|                const auto operand_start = end;
+  185|    414|                if (source[end] == '<' || source[end] == '"') {
+  ------------------
+  |  Branch (185:21): [True: 351, False: 63]
+  |  Branch (185:43): [True: 62, False: 1]
+  ------------------
+  186|    413|                    const char closing_character = source[end] == '<' ? '>' : '"';
+  ------------------
+  |  Branch (186:52): [True: 351, False: 62]
+  ------------------
+  187|    413|                    const auto closing = source.find(closing_character, end + 1);
+  188|    413|                    if (closing == std::string_view::npos || closing >= finish || closing == end + 1) {
+  ------------------
+  |  Branch (188:25): [True: 0, False: 413]
+  |  Branch (188:62): [True: 0, False: 413]
+  |  Branch (188:83): [True: 0, False: 413]
+  ------------------
+  189|      0|                        return failure("unterminated or empty literal include operand");
+  190|      0|                    }
+  191|    413|                    end = closing + 1;
+  192|    413|                    tokens.push_back({source.substr(operand_start, end - operand_start), line,
+  193|    413|                                      TokenKind::include_operand});
+  194|    413|                    if (!skip_directive_space(end) || end != finish) {
+  ------------------
+  |  Branch (194:25): [True: 0, False: 413]
+  |  Branch (194:55): [True: 0, False: 413]
+  ------------------
+  195|      0|                        return failure("unsupported tokens after literal include operand");
+  196|      0|                    }
+  197|    413|                } else {
+  198|      1|                    tokens.push_back({source.substr(operand_start, finish - operand_start), line,
+  199|      1|                                      TokenKind::include_operand});
+  200|      1|                }
+  201|    414|                skip_to(finish);
+  202|    414|                continue;
+  203|    414|            }
+  204|    508|        }
+  205|  70.3k|        if (starts(source, offset, "//")) {
+  ------------------
+  |  Branch (205:13): [True: 186, False: 70.1k]
+  ------------------
+  206|    186|            const auto newline = source.find('\n', offset + 2);
+  207|    186|            const auto finish = newline == std::string_view::npos ? source.size() : newline;
+  ------------------
+  |  Branch (207:33): [True: 0, False: 186]
+  ------------------
+  208|    186|            if (continued_line(source, offset, finish)) {
+  ------------------
+  |  Branch (208:17): [True: 1, False: 185]
+  ------------------
+  209|      1|                return failure("continued line comments are forbidden by source policy");
+  210|      1|            }
+  211|    185|            skip_to(finish);
+  212|    185|            continue;
+  213|    186|        }
+  214|  70.1k|        if (starts(source, offset, "/*")) {
+  ------------------
+  |  Branch (214:13): [True: 4, False: 70.1k]
+  ------------------
+  215|      4|            const auto end = source.find("*/", offset + 2);
+  216|      4|            if (end == std::string_view::npos) {
+  ------------------
+  |  Branch (216:17): [True: 1, False: 3]
+  ------------------
+  217|      1|                return failure("unterminated block comment");
+  218|      1|            }
+  219|      3|            skip_to(end + 2);
+  220|      3|            continue;
+  221|      4|        }
+  222|  70.1k|        line_start = false;
+  223|  70.1k|        constexpr std::array raw_prefixes{std::string_view{"u8R\""}, std::string_view{"uR\""},
+  224|  70.1k|                                          std::string_view{"UR\""}, std::string_view{"LR\""},
+  225|  70.1k|                                          std::string_view{"R\""}};
+  226|  70.1k|        bool literal = false;
+  227|   350k|        for (const auto prefix : raw_prefixes) {
+  ------------------
+  |  Branch (227:32): [True: 350k, False: 70.1k]
+  ------------------
+  228|   350k|            if (!starts(source, offset, prefix)) {
+  ------------------
+  |  Branch (228:17): [True: 350k, False: 6]
+  ------------------
+  229|   350k|                continue;
+  230|   350k|            }
+  231|      6|            const auto delimiter_start = offset + prefix.size();
+  232|      6|            const auto opening = source.find('(', delimiter_start);
+  233|      6|            if (opening == std::string_view::npos || opening - delimiter_start > 16) {
+  ------------------
+  |  Branch (233:17): [True: 0, False: 6]
+  |  Branch (233:54): [True: 0, False: 6]
+  ------------------
+  234|      0|                return failure("invalid raw string delimiter");
+  235|      0|            }
+  236|      6|            const auto delimiter = source.substr(delimiter_start, opening - delimiter_start);
+  237|     23|            for (const auto character : delimiter) {
+  ------------------
+  |  Branch (237:39): [True: 23, False: 6]
+  ------------------
+  238|     23|                if (space(character) || character == ')' || character == '\\') {
+  ------------------
+  |  Branch (238:21): [True: 0, False: 23]
+  |  Branch (238:41): [True: 0, False: 23]
+  |  Branch (238:61): [True: 0, False: 23]
+  ------------------
+  239|      0|                    return failure("invalid raw string delimiter");
+  240|      0|                }
+  241|     23|            }
+  242|      6|            const auto closing = ")" + std::string(delimiter) + "\"";
+  243|      6|            const auto end = source.find(closing, opening + 1);
+  244|      6|            if (end == std::string_view::npos) {
+  ------------------
+  |  Branch (244:17): [True: 1, False: 5]
+  ------------------
+  245|      1|                return failure("unterminated raw string literal");
+  246|      1|            }
+  247|      5|            skip_to(end + closing.size());
+  248|      5|            literal = true;
+  249|      5|            break;
+  250|      6|        }
+  251|  70.1k|        if (literal) {
+  ------------------
+  |  Branch (251:13): [True: 5, False: 70.1k]
+  ------------------
+  252|      5|            continue;
+  253|      5|        }
+  254|  70.1k|        constexpr std::array quoted_prefixes{std::string_view{"u8\""}, std::string_view{"u\""},
+  255|  70.1k|                                             std::string_view{"U\""},  std::string_view{"L\""},
+  256|  70.1k|                                             std::string_view{"\""},   std::string_view{"u8'"},
+  257|  70.1k|                                             std::string_view{"u'"},   std::string_view{"U'"},
+  258|  70.1k|                                             std::string_view{"L'"},   std::string_view{"'"}};
+  259|   693k|        for (const auto prefix : quoted_prefixes) {
+  ------------------
+  |  Branch (259:32): [True: 693k, False: 68.2k]
+  ------------------
+  260|   693k|            if (!starts(source, offset, prefix)) {
+  ------------------
+  |  Branch (260:17): [True: 691k, False: 1.91k]
+  ------------------
+  261|   691k|                continue;
+  262|   691k|            }
+  263|  1.91k|            const auto quote = prefix.back();
+  264|  1.91k|            std::size_t end = offset + prefix.size();
+  265|  1.91k|            bool closed = false;
+  266|  34.1k|            while (end < source.size()) {
+  ------------------
+  |  Branch (266:20): [True: 34.1k, False: 0]
+  ------------------
+  267|  34.1k|                if (source[end] == '\\') {
+  ------------------
+  |  Branch (267:21): [True: 409, False: 33.7k]
+  ------------------
+  268|    409|                    if (source.size() - end < 2) {
+  ------------------
+  |  Branch (268:25): [True: 0, False: 409]
+  ------------------
+  269|      0|                        return failure("unterminated quoted literal escape");
+  270|      0|                    }
+  271|    409|                    end += 2;
+  272|  33.7k|                } else if (source[end] == quote) {
+  ------------------
+  |  Branch (272:28): [True: 1.91k, False: 31.8k]
+  ------------------
+  273|  1.91k|                    ++end;
+  274|  1.91k|                    closed = true;
+  275|  1.91k|                    break;
+  276|  31.8k|                } else if (source[end] == '\n' || source[end] == '\r') {
+  ------------------
+  |  Branch (276:28): [True: 0, False: 31.8k]
+  |  Branch (276:51): [True: 0, False: 31.8k]
+  ------------------
+  277|      0|                    return failure("newline in ordinary quoted literal");
+  278|  31.8k|                } else {
+  279|  31.8k|                    ++end;
+  280|  31.8k|                }
+  281|  34.1k|            }
+  282|  1.91k|            if (!closed) {
+  ------------------
+  |  Branch (282:17): [True: 0, False: 1.91k]
+  ------------------
+  283|      0|                return failure("unterminated quoted literal");
+  284|      0|            }
+  285|  1.91k|            skip_to(end);
+  286|  1.91k|            literal = true;
+  287|  1.91k|            break;
+  288|  1.91k|        }
+  289|  70.1k|        if (literal) {
+  ------------------
+  |  Branch (289:13): [True: 1.91k, False: 68.2k]
+  ------------------
+  290|  1.91k|            continue;
+  291|  1.91k|        }
+  292|  68.2k|        if (source[offset] == '\\') {
+  ------------------
+  |  Branch (292:13): [True: 1, False: 68.2k]
+  ------------------
+  293|      1|            return failure("source escapes or line splices outside literals are forbidden by source policy");
+  294|      1|        }
+  295|  68.2k|        const auto begin = offset;
+  296|  68.2k|        if (identifier_start(source[offset])) {
+  ------------------
+  |  Branch (296:13): [True: 26.8k, False: 41.3k]
+  ------------------
+  297|   166k|            do {
+  298|   166k|                ++offset;
+  299|   166k|            } while (offset < source.size() && identifier_part(source[offset]));
+  ------------------
+  |  Branch (299:22): [True: 166k, False: 5]
+  |  Branch (299:48): [True: 139k, False: 26.8k]
+  ------------------
+  300|  41.3k|        } else if (source[offset] >= '0' && source[offset] <= '9') {
+  ------------------
+  |  Branch (300:20): [True: 22.0k, False: 19.3k]
+  |  Branch (300:45): [True: 1.20k, False: 20.8k]
+  ------------------
+  301|  1.89k|            do {
+  302|  1.89k|                ++offset;
+  303|  1.89k|            } while (offset < source.size() &&
+  ------------------
+  |  Branch (303:22): [True: 1.89k, False: 0]
+  ------------------
+  304|  1.89k|                     (identifier_part(source[offset]) || source[offset] == '.' || source[offset] == '\''));
+  ------------------
+  |  Branch (304:23): [True: 685, False: 1.20k]
+  |  Branch (304:58): [True: 5, False: 1.20k]
+  |  Branch (304:83): [True: 1, False: 1.20k]
+  ------------------
+  305|  40.1k|        } else if (starts(source, offset, "::") || starts(source, offset, "[[") ||
+  ------------------
+  |  Branch (305:20): [True: 3.63k, False: 36.5k]
+  |  Branch (305:52): [True: 212, False: 36.3k]
+  ------------------
+  306|  40.1k|                   starts(source, offset, "]]") || starts(source, offset, "->")) {
+  ------------------
+  |  Branch (306:20): [True: 215, False: 36.1k]
+  |  Branch (306:52): [True: 390, False: 35.7k]
+  ------------------
+  307|  4.44k|            offset += 2;
+  308|  35.7k|        } else {
+  309|  35.7k|            ++offset;
+  310|  35.7k|        }
+  311|  68.2k|        tokens.push_back({source.substr(begin, offset - begin), line});
+  312|  68.2k|    }
+  313|    105|    return tokens;
+  314|    110|}
+  315|       |
+  316|     65|bool has_nodiscard(std::span<const Token> tokens, std::size_t declaration, std::size_t result) {
+  317|    314|    for (auto index = declaration; index + 2 < result; ++index) {
+  ------------------
+  |  Branch (317:36): [True: 311, False: 3]
+  ------------------
+  318|    311|        if (tokens[index].text == "[[") {
+  ------------------
+  |  Branch (318:13): [True: 62, False: 249]
+  ------------------
+  319|     64|            for (auto attribute = index + 1; attribute < result; ++attribute) {
+  ------------------
+  |  Branch (319:46): [True: 64, False: 0]
+  ------------------
+  320|     64|                if (tokens[attribute].text == "]]") {
+  ------------------
+  |  Branch (320:21): [True: 0, False: 64]
+  ------------------
+  321|      0|                    break;
+  322|      0|                }
+  323|     64|                const bool unqualified =
+  324|     64|                    tokens[attribute - 1].text == "[[" || tokens[attribute - 1].text == ",";
+  ------------------
+  |  Branch (324:21): [True: 62, False: 2]
+  |  Branch (324:59): [True: 1, False: 1]
+  ------------------
+  325|     64|                if (unqualified && tokens[attribute].text == "nodiscard") {
+  ------------------
+  |  Branch (325:21): [True: 63, False: 1]
+  |  Branch (325:36): [True: 62, False: 1]
+  ------------------
+  326|     64|                    for (auto closing = attribute + 1; closing < result; ++closing) {
+  ------------------
+  |  Branch (326:56): [True: 64, False: 0]
+  ------------------
+  327|     64|                        if (tokens[closing].text == "]]") {
+  ------------------
+  |  Branch (327:29): [True: 62, False: 2]
+  ------------------
+  328|     62|                            return true;
+  329|     62|                        }
+  330|     64|                    }
+  331|     62|                }
+  332|     64|            }
+  333|     62|        }
+  334|    311|    }
+  335|      3|    return false;
+  336|     65|}
+  337|       |
+  338|       |std::map<std::string_view, std::size_t> expected_functions(std::string_view path,
+  339|       |                                                           std::span<const Token> tokens,
+  340|     41|                                                           std::vector<Diagnostic>& diagnostics) {
+  341|     41|    std::map<std::string_view, std::size_t> functions;
+  342|     41|    std::size_t declaration = 0;
+  343|  7.00k|    for (std::size_t index = 0; index < tokens.size(); ++index) {
+  ------------------
+  |  Branch (343:33): [True: 6.96k, False: 41]
+  ------------------
+  344|  6.96k|        if (tokens[index].kind != TokenKind::source) {
+  ------------------
+  |  Branch (344:13): [True: 101, False: 6.86k]
+  ------------------
+  345|    101|            continue;
+  346|    101|        }
+  347|  6.86k|        const auto text = tokens[index].text;
+  348|  6.86k|        if (text == ";" || text == "{" || text == "}") {
+  ------------------
+  |  Branch (348:13): [True: 474, False: 6.38k]
+  |  Branch (348:28): [True: 213, False: 6.17k]
+  |  Branch (348:43): [True: 213, False: 5.96k]
+  ------------------
+  349|    900|            declaration = index + 1;
+  350|    900|        }
+  351|  6.86k|        const bool result = text == "Result";
+  352|  6.86k|        const bool standard_expected = text == "expected" && index >= 2 && tokens[index - 1].text == "::" &&
+  ------------------
+  |  Branch (352:40): [True: 6, False: 6.85k]
+  |  Branch (352:62): [True: 6, False: 0]
+  |  Branch (352:76): [True: 4, False: 2]
+  ------------------
+  353|  6.86k|                                       tokens[index - 2].text == "std";
+  ------------------
+  |  Branch (353:40): [True: 4, False: 0]
+  ------------------
+  354|  6.86k|        if ((!result && !standard_expected) || index + 1 >= tokens.size() || tokens[index + 1].text != "<") {
+  ------------------
+  |  Branch (354:14): [True: 6.79k, False: 68]
+  |  Branch (354:25): [True: 6.78k, False: 4]
+  |  Branch (354:48): [True: 0, False: 72]
+  |  Branch (354:78): [True: 3, False: 69]
+  ------------------
+  355|  6.79k|            continue;
+  356|  6.79k|        }
+  357|     69|        auto closing = index + 2;
+  358|     69|        std::size_t depth = 1;
+  359|    197|        for (; closing < tokens.size(); ++closing) {
+  ------------------
+  |  Branch (359:16): [True: 197, False: 0]
+  ------------------
+  360|    197|            if (tokens[closing].text == "<") {
+  ------------------
+  |  Branch (360:17): [True: 9, False: 188]
+  ------------------
+  361|      9|                ++depth;
+  362|    188|            } else if (tokens[closing].text == ">" && --depth == 0) {
+  ------------------
+  |  Branch (362:24): [True: 78, False: 110]
+  |  Branch (362:55): [True: 69, False: 9]
+  ------------------
+  363|     69|                break;
+  364|     69|            }
+  365|    197|        }
+  366|     69|        if (closing == tokens.size()) {
+  ------------------
+  |  Branch (366:13): [True: 0, False: 69]
+  ------------------
+  367|      0|            diagnostics.push_back({std::string(path), tokens[index].line, "expected-shape",
+  368|      0|                                   "unbalanced explicit Result/std::expected type"});
+  369|      0|            continue;
+  370|      0|        }
+  371|     69|        const auto type_start = standard_expected ? index - 2 : index;
+  ------------------
+  |  Branch (371:33): [True: 4, False: 65]
+  ------------------
+  372|     69|        if (type_start > 0 && tokens[type_start - 1].text == "->") {
+  ------------------
+  |  Branch (372:13): [True: 67, False: 2]
+  |  Branch (372:31): [True: 1, False: 66]
+  ------------------
+  373|      1|            diagnostics.push_back(
+  374|      1|                {std::string(path), tokens[index].line, "expected-shape",
+  375|      1|                 "fallible functions must declare a leading Result/std::expected return type"});
+  376|      1|            continue;
+  377|      1|        }
+  378|     68|        if (closing + 2 >= tokens.size() || tokens[closing + 1].text.empty() ||
+  ------------------
+  |  Branch (378:13): [True: 1, False: 67]
+  |  Branch (378:45): [True: 0, False: 67]
+  ------------------
+  379|     68|            !identifier_start(tokens[closing + 1].text.front()) || tokens[closing + 2].text != "(") {
+  ------------------
+  |  Branch (379:13): [True: 1, False: 66]
+  |  Branch (379:68): [True: 1, False: 65]
+  ------------------
+  380|      3|            continue; // Includes aliases, members and parameter types, which are not function returns.
+  381|      3|        }
+  382|     65|        const auto function = tokens[closing + 1].text;
+  383|     65|        ++functions[function];
+  384|     65|        if (!has_nodiscard(tokens, declaration, index)) {
+  ------------------
+  |  Branch (384:13): [True: 3, False: 62]
+  ------------------
+  385|      3|            diagnostics.push_back({std::string(path), tokens[index].line, "expected-nodiscard",
+  386|      3|                                   std::string(function) + " must explicitly declare [[nodiscard]]"});
+  387|      3|        }
+  388|     65|    }
+  389|     41|    return functions;
+  390|     41|}
+  391|       |
+  392|       |void inspect_banned(std::string_view path, std::span<const Token> tokens,
+  393|    104|                    std::vector<Diagnostic>& diagnostics) {
+  394|    104|    constexpr std::array symbols{
+  395|    104|        std::string_view{"malloc"}, std::string_view{"calloc"},        std::string_view{"realloc"},
+  396|    104|        std::string_view{"free"},   std::string_view{"aligned_alloc"}, std::string_view{"exit"},
+  397|    104|        std::string_view{"abort"},  std::string_view{"quick_exit"},    std::string_view{"_Exit"}};
+  398|  68.7k|    for (std::size_t index = 0; index < tokens.size(); ++index) {
+  ------------------
+  |  Branch (398:33): [True: 68.6k, False: 104]
+  ------------------
+  399|  68.6k|        if (tokens[index].kind != TokenKind::source) {
+  ------------------
+  |  Branch (399:13): [True: 413, False: 68.2k]
+  ------------------
+  400|    413|            continue;
+  401|    413|        }
+  402|  68.2k|        const auto text = tokens[index].text;
+  403|  68.2k|        const bool deleted_member = text == "delete" && index > 0 && index + 1 < tokens.size() &&
+  ------------------
+  |  Branch (403:37): [True: 52, False: 68.1k]
+  |  Branch (403:57): [True: 50, False: 2]
+  |  Branch (403:70): [True: 50, False: 0]
+  ------------------
+  404|  68.2k|                                    tokens[index - 1].text == "=" && tokens[index + 1].text == ";";
+  ------------------
+  |  Branch (404:37): [True: 50, False: 0]
+  |  Branch (404:70): [True: 50, False: 0]
+  ------------------
+  405|  68.2k|        if (text == "new" || (text == "delete" && !deleted_member)) {
+  ------------------
+  |  Branch (405:13): [True: 3, False: 68.2k]
+  |  Branch (405:31): [True: 52, False: 68.1k]
+  |  Branch (405:51): [True: 2, False: 50]
+  ------------------
+  406|      5|            diagnostics.push_back(
+  407|      5|                {std::string(path), tokens[index].line, "raw-allocation",
+  408|      5|                 "raw new/delete expressions are forbidden; use RAII factories/construct_at"});
+  409|      5|        }
+  410|  68.2k|        if (std::ranges::find(symbols, text) != symbols.end()) {
+  ------------------
+  |  Branch (410:13): [True: 11, False: 68.2k]
+  ------------------
+  411|     11|            diagnostics.push_back(
+  412|     11|                {std::string(path), tokens[index].line, "forbidden-symbol",
+  413|     11|                 std::string(text) + " is reserved and forbidden in owned production sources"});
+  414|     11|        }
+  415|  68.2k|    }
+  416|    104|}
+  417|       |
+  418|    376|std::string normalized_path(std::string_view path, bool fold_case = false) {
+  419|    376|    std::string spelling(path);
+  420|  5.19k|    for (auto& character : spelling) {
+  ------------------
+  |  Branch (420:26): [True: 5.19k, False: 376]
+  ------------------
+  421|  5.19k|        if (character == '\\') {
+  ------------------
+  |  Branch (421:13): [True: 2, False: 5.19k]
+  ------------------
+  422|      2|            character = '/';
+  423|  5.19k|        } else if (fold_case && character >= 'A' && character <= 'Z') {
+  ------------------
+  |  Branch (423:20): [True: 2.87k, False: 2.32k]
+  |  Branch (423:33): [True: 2.71k, False: 160]
+  |  Branch (423:53): [True: 3, False: 2.71k]
+  ------------------
+  424|      3|            character = static_cast<char>(character - 'A' + 'a');
+  425|      3|        }
+  426|  5.19k|    }
+  427|    376|    std::vector<std::string_view> components;
+  428|    376|    std::size_t cursor = 0;
+  429|    630|    while (cursor < spelling.size()) {
+  ------------------
+  |  Branch (429:12): [True: 630, False: 0]
+  ------------------
+  430|    630|        const auto separator = spelling.find('/', cursor);
+  431|    630|        const auto end = separator == std::string::npos ? spelling.size() : separator;
+  ------------------
+  |  Branch (431:26): [True: 376, False: 254]
+  ------------------
+  432|    630|        const auto component = std::string_view(spelling).substr(cursor, end - cursor);
+  433|    630|        if (!component.empty() && component != ".") {
+  ------------------
+  |  Branch (433:13): [True: 630, False: 0]
+  |  Branch (433:35): [True: 629, False: 1]
+  ------------------
+  434|    629|            if (component == ".." && !components.empty() && components.back() != "..") {
+  ------------------
+  |  Branch (434:17): [True: 4, False: 625]
+  |  Branch (434:38): [True: 1, False: 3]
+  |  Branch (434:61): [True: 1, False: 0]
+  ------------------
+  435|      1|                components.pop_back();
+  436|    628|            } else {
+  437|    628|                components.push_back(component);
+  438|    628|            }
+  439|    629|        }
+  440|    630|        if (separator == std::string::npos) {
+  ------------------
+  |  Branch (440:13): [True: 376, False: 254]
+  ------------------
+  441|    376|            break;
+  442|    376|        }
+  443|    254|        cursor = separator + 1;
+  444|    254|    }
+  445|    376|    std::string normalized;
+  446|    376|    normalized.reserve(spelling.size());
+  447|    376|    if (spelling.starts_with('/')) {
+  ------------------
+  |  Branch (447:9): [True: 0, False: 376]
+  ------------------
+  448|      0|        normalized += '/';
+  449|      0|    }
+  450|    627|    for (const auto component : components) {
+  ------------------
+  |  Branch (450:31): [True: 627, False: 376]
+  ------------------
+  451|    627|        if (!normalized.empty() && normalized.back() != '/') {
+  ------------------
+  |  Branch (451:13): [True: 251, False: 376]
+  |  Branch (451:36): [True: 251, False: 0]
+  ------------------
+  452|    251|            normalized += '/';
+  453|    251|        }
+  454|    627|        normalized += component;
+  455|    627|    }
+  456|    376|    return normalized;
+  457|    376|}
+  458|       |
+  459|    266|bool native_header(std::string_view header) {
+  460|    266|    constexpr std::array names{std::string_view{"windows.h"},
+  461|    266|                               std::string_view{"winsock.h"},
+  462|    266|                               std::string_view{"winsock2.h"},
+  463|    266|                               std::string_view{"ws2tcpip.h"},
+  464|    266|                               std::string_view{"winnt.h"},
+  465|    266|                               std::string_view{"winbase.h"},
+  466|    266|                               std::string_view{"fileapi.h"},
+  467|    266|                               std::string_view{"handleapi.h"},
+  468|    266|                               std::string_view{"memoryapi.h"},
+  469|    266|                               std::string_view{"synchapi.h"},
+  470|    266|                               std::string_view{"processthreadsapi.h"},
+  471|    266|                               std::string_view{"unistd.h"},
+  472|    266|                               std::string_view{"fcntl.h"},
+  473|    266|                               std::string_view{"pthread.h"},
+  474|    266|                               std::string_view{"dlfcn.h"},
+  475|    266|                               std::string_view{"dirent.h"},
+  476|    266|                               std::string_view{"syscall.h"},
+  477|    266|                               std::string_view{"io.h"},
+  478|    266|                               std::string_view{"process.h"},
+  479|    266|                               std::string_view{"targetconditionals.h"},
+  480|    266|                               std::string_view{"availability.h"},
+  481|    266|                               std::string_view{"availabilitymacros.h"},
+  482|    266|                               std::string_view{"osbyteorder.h"},
+  483|    266|                               std::string_view{"arm_neon.h"},
+  484|    266|                               std::string_view{"arm_acle.h"},
+  485|    266|                               std::string_view{"arm_sve.h"},
+  486|    266|                               std::string_view{"riscv_vector.h"},
+  487|    266|                               std::string_view{"cpuid.h"},
+  488|    266|                               std::string_view{"intrin.h"}};
+  489|    266|    const auto slash = header.find_last_of('/');
+  490|    266|    const auto name = slash == std::string_view::npos ? header : header.substr(slash + 1);
+  ------------------
+  |  Branch (490:23): [True: 215, False: 51]
+  ------------------
+  491|    266|    if (std::ranges::find(names, name) != names.end() || name.ends_with("intrin.h")) {
+  ------------------
+  |  Branch (491:9): [True: 9, False: 257]
+  |  Branch (491:58): [True: 3, False: 254]
+  ------------------
+  492|     12|        return true;
+  493|     12|    }
+  494|    254|    constexpr std::array prefixes{std::string_view{"sys/"},        std::string_view{"mach/"},
+  495|    254|                                  std::string_view{"mach-o/"},     std::string_view{"linux/"},
+  496|    254|                                  std::string_view{"asm/"},        std::string_view{"asm-generic/"},
+  497|    254|                                  std::string_view{"dispatch/"},   std::string_view{"libkern/"},
+  498|    254|                                  std::string_view{"os/"},         std::string_view{"corefoundation/"},
+  499|    254|                                  std::string_view{"foundation/"}, std::string_view{"security/"}};
+  500|  3.01k|    for (const auto prefix : prefixes) {
+  ------------------
+  |  Branch (500:28): [True: 3.01k, False: 251]
+  ------------------
+  501|  3.01k|        if (header.starts_with(prefix) || header.find('/' + std::string(prefix)) != std::string_view::npos) {
+  ------------------
+  |  Branch (501:13): [True: 2, False: 3.01k]
+  |  Branch (501:13): [True: 3, False: 3.01k]
+  |  Branch (501:43): [True: 1, False: 3.01k]
+  ------------------
+  502|      3|            return true;
+  503|      3|        }
+  504|  3.01k|    }
+  505|    251|    return false;
+  506|    254|}
+  507|       |
+  508|  39.7k|bool native_macro(std::string_view token) {
+  509|  39.7k|    constexpr std::array names{std::string_view{"_WIN32"},
+  510|  39.7k|                               std::string_view{"_WIN64"},
+  511|  39.7k|                               std::string_view{"_WIN32_WINNT"},
+  512|  39.7k|                               std::string_view{"WINVER"},
+  513|  39.7k|                               std::string_view{"NOMINMAX"},
+  514|  39.7k|                               std::string_view{"NTDDI_VERSION"},
+  515|  39.7k|                               std::string_view{"__APPLE__"},
+  516|  39.7k|                               std::string_view{"__MACH__"},
+  517|  39.7k|                               std::string_view{"__linux__"},
+  518|  39.7k|                               std::string_view{"__linux"},
+  519|  39.7k|                               std::string_view{"__unix__"},
+  520|  39.7k|                               std::string_view{"__unix"},
+  521|  39.7k|                               std::string_view{"_M_ARM"},
+  522|  39.7k|                               std::string_view{"_M_ARM64"},
+  523|  39.7k|                               std::string_view{"_M_ARM64EC"},
+  524|  39.7k|                               std::string_view{"_M_X64"},
+  525|  39.7k|                               std::string_view{"_M_AMD64"},
+  526|  39.7k|                               std::string_view{"_M_IX86"},
+  527|  39.7k|                               std::string_view{"__arm__"},
+  528|  39.7k|                               std::string_view{"__aarch64__"},
+  529|  39.7k|                               std::string_view{"__arm64__"},
+  530|  39.7k|                               std::string_view{"__x86_64__"},
+  531|  39.7k|                               std::string_view{"__amd64__"},
+  532|  39.7k|                               std::string_view{"__i386__"},
+  533|  39.7k|                               std::string_view{"__riscv"},
+  534|  39.7k|                               std::string_view{"__riscv_xlen"},
+  535|  39.7k|                               std::string_view{"__ENVIRONMENT_MAC_OS_X_VERSION_MIN_REQUIRED__"}};
+  536|  39.7k|    constexpr std::array prefixes{std::string_view{"TARGET_OS_"}, std::string_view{"TARGET_CPU_"},
+  537|  39.7k|                                  std::string_view{"TARGET_RT_"}, std::string_view{"__ARM_"},
+  538|  39.7k|                                  std::string_view{"__AVX"},      std::string_view{"__SSE"},
+  539|  39.7k|                                  std::string_view{"__MMX"}};
+  540|  39.7k|    if (std::ranges::find(names, token) != names.end()) {
+  ------------------
+  |  Branch (540:9): [True: 6, False: 39.7k]
+  ------------------
+  541|      6|        return true;
+  542|      6|    }
+  543|   277k|    return std::ranges::any_of(prefixes, [token](auto prefix) { return token.starts_with(prefix); });
+  544|  39.7k|}
+  545|       |
+  546|  39.6k|bool native_api(std::string_view token) {
+  547|  39.6k|    constexpr std::array names{std::string_view{"pread"},
+  548|  39.6k|                               std::string_view{"pwrite"},
+  549|  39.6k|                               std::string_view{"fsync"},
+  550|  39.6k|                               std::string_view{"fdatasync"},
+  551|  39.6k|                               std::string_view{"flock"},
+  552|  39.6k|                               std::string_view{"fstat"},
+  553|  39.6k|                               std::string_view{"ftruncate"},
+  554|  39.6k|                               std::string_view{"fcntl"},
+  555|  39.6k|                               std::string_view{"mmap"},
+  556|  39.6k|                               std::string_view{"munmap"},
+  557|  39.6k|                               std::string_view{"msync"},
+  558|  39.6k|                               std::string_view{"madvise"},
+  559|  39.6k|                               std::string_view{"posix_fadvise"},
+  560|  39.6k|                               std::string_view{"posix_memalign"},
+  561|  39.6k|                               std::string_view{"sysconf"},
+  562|  39.6k|                               std::string_view{"clock_gettime"},
+  563|  39.6k|                               std::string_view{"gettimeofday"},
+  564|  39.6k|                               std::string_view{"dlopen"},
+  565|  39.6k|                               std::string_view{"dlsym"},
+  566|  39.6k|                               std::string_view{"dlclose"},
+  567|  39.6k|                               std::string_view{"CreateFileA"},
+  568|  39.6k|                               std::string_view{"CreateFileW"},
+  569|  39.6k|                               std::string_view{"CreateFile2"},
+  570|  39.6k|                               std::string_view{"ReadFile"},
+  571|  39.6k|                               std::string_view{"WriteFile"},
+  572|  39.6k|                               std::string_view{"GetFileSizeEx"},
+  573|  39.6k|                               std::string_view{"GetLastError"},
+  574|  39.6k|                               std::string_view{"CloseHandle"},
+  575|  39.6k|                               std::string_view{"SetFilePointerEx"},
+  576|  39.6k|                               std::string_view{"SetEndOfFile"},
+  577|  39.6k|                               std::string_view{"FlushFileBuffers"},
+  578|  39.6k|                               std::string_view{"LockFileEx"},
+  579|  39.6k|                               std::string_view{"UnlockFileEx"},
+  580|  39.6k|                               std::string_view{"CreateFileMappingA"},
+  581|  39.6k|                               std::string_view{"CreateFileMappingW"},
+  582|  39.6k|                               std::string_view{"MapViewOfFile"},
+  583|  39.6k|                               std::string_view{"UnmapViewOfFile"},
+  584|  39.6k|                               std::string_view{"VirtualAlloc"},
+  585|  39.6k|                               std::string_view{"VirtualFree"},
+  586|  39.6k|                               std::string_view{"GetSystemInfo"},
+  587|  39.6k|                               std::string_view{"GetNativeSystemInfo"},
+  588|  39.6k|                               std::string_view{"GetCurrentThreadId"},
+  589|  39.6k|                               std::string_view{"QueryPerformanceCounter"},
+  590|  39.6k|                               std::string_view{"QueryPerformanceFrequency"},
+  591|  39.6k|                               std::string_view{"GetTickCount64"},
+  592|  39.6k|                               std::string_view{"GetProcAddress"},
+  593|  39.6k|                               std::string_view{"LoadLibraryA"},
+  594|  39.6k|                               std::string_view{"LoadLibraryW"},
+  595|  39.6k|                               std::string_view{"FreeLibrary"},
+  596|  39.6k|                               std::string_view{"IsProcessorFeaturePresent"},
+  597|  39.6k|                               std::string_view{"__builtin_cpu_supports"},
+  598|  39.6k|                               std::string_view{"__builtin_cpu_init"},
+  599|  39.6k|                               std::string_view{"__crc32cb"},
+  600|  39.6k|                               std::string_view{"__crc32ch"},
+  601|  39.6k|                               std::string_view{"__crc32cw"},
+  602|  39.6k|                               std::string_view{"__crc32cd"},
+  603|  39.6k|                               std::string_view{"vld1q_u8"},
+  604|  39.6k|                               std::string_view{"vst1q_u8"},
+  605|  39.6k|                               std::string_view{"vaddq_u32"},
+  606|  39.6k|                               std::string_view{"vceqq_u8"}};
+  607|  39.6k|    constexpr std::array prefixes{std::string_view{"pthread_"}, std::string_view{"_mm_"},
+  608|  39.6k|                                  std::string_view{"_mm256_"}, std::string_view{"_mm512_"}};
+  609|  39.6k|    if (std::ranges::find(names, token) != names.end()) {
+  ------------------
+  |  Branch (609:9): [True: 8, False: 39.6k]
+  ------------------
+  610|      8|        return true;
+  611|      8|    }
+  612|   158k|    return std::ranges::any_of(prefixes, [token](auto prefix) { return token.starts_with(prefix); });
+  613|  39.6k|}
+  614|       |
+  615|       |void inspect_platform(std::string_view path, std::span<const Token> tokens,
+  616|    104|                      std::vector<Diagnostic>& diagnostics) {
+  617|    104|    const auto source_path = normalized_path(path);
+  618|    104|    const bool portable_core = source_path.starts_with("include/") || source_path.starts_with("src/");
+  ------------------
+  |  Branch (618:32): [True: 19, False: 85]
+  |  Branch (618:71): [True: 52, False: 33]
+  ------------------
+  619|    104|    if (!portable_core || source_path.starts_with("src/platform/")) {
+  ------------------
+  |  Branch (619:9): [True: 33, False: 71]
+  |  Branch (619:27): [True: 5, False: 66]
+  ------------------
+  620|     38|        return;
+  621|     38|    }
+  622|  39.9k|    for (const auto& token : tokens) {
+  ------------------
+  |  Branch (622:28): [True: 39.9k, False: 66]
+  ------------------
+  623|  39.9k|        if (token.kind == TokenKind::include_operand) {
+  ------------------
+  |  Branch (623:13): [True: 273, False: 39.7k]
+  ------------------
+  624|    273|            const auto text = token.text;
+  625|    273|            const bool literal = text.size() >= 3 && ((text.front() == '<' && text.back() == '>') ||
+  ------------------
+  |  Branch (625:34): [True: 273, False: 0]
+  |  Branch (625:56): [True: 218, False: 55]
+  |  Branch (625:79): [True: 218, False: 0]
+  ------------------
+  626|    273|                                                      (text.front() == '"' && text.back() == '"'));
+  ------------------
+  |  Branch (626:56): [True: 54, False: 1]
+  |  Branch (626:79): [True: 54, False: 0]
+  ------------------
+  627|    273|            if (!literal) {
+  ------------------
+  |  Branch (627:17): [True: 1, False: 272]
+  ------------------
+  628|      1|                diagnostics.push_back({std::string(path), token.line, "platform-include-shape",
+  629|      1|                                       "portable core requires a literal inspectable include operand"});
+  630|      1|                continue;
+  631|      1|            }
+  632|    272|            const auto header = normalized_path(text.substr(1, text.size() - 2), true);
+  633|    272|            const bool private_platform =
+  634|    272|                header.starts_with("platform/") || header.find("/platform/") != std::string::npos;
+  ------------------
+  |  Branch (634:17): [True: 6, False: 266]
+  |  Branch (634:52): [True: 2, False: 264]
+  ------------------
+  635|    272|            if (private_platform &&
+  ------------------
+  |  Branch (635:17): [True: 8, False: 264]
+  ------------------
+  636|    272|                !(source_path == "src/vfs/native_file.hpp" && header == "platform/native_file.hpp")) {
+  ------------------
+  |  Branch (636:19): [True: 3, False: 5]
+  |  Branch (636:63): [True: 2, False: 1]
+  ------------------
+  637|      6|                diagnostics.push_back({std::string(path), token.line, "platform-backend-include",
+  638|      6|                                       "private platform headers may be included only inside src/platform; "
+  639|      6|                                       "the VFS may include its selector"});
+  640|    266|            } else if (native_header(header)) {
+  ------------------
+  |  Branch (640:24): [True: 15, False: 251]
+  ------------------
+  641|     15|                diagnostics.push_back({std::string(path), token.line, "platform-native-header",
+  642|     15|                                       "native OS/ISA header must remain inside src/platform: " + header});
+  643|     15|            }
+  644|  39.7k|        } else if (native_macro(token.text)) {
+  ------------------
+  |  Branch (644:20): [True: 7, False: 39.6k]
+  ------------------
+  645|      7|            diagnostics.push_back(
+  646|      7|                {std::string(path), token.line, "platform-target-macro",
+  647|      7|                 "recognized OS/ISA macro must remain inside src/platform: " + std::string(token.text)});
+  648|  39.6k|        } else if (native_api(token.text)) {
+  ------------------
+  |  Branch (648:20): [True: 9, False: 39.6k]
+  ------------------
+  649|      9|            diagnostics.push_back(
+  650|      9|                {std::string(path), token.line, "platform-native-api",
+  651|      9|                 "recognized native API name must remain inside src/platform: " + std::string(token.text)});
+  652|      9|        }
+  653|  39.9k|    }
+  654|     66|}
+  655|       |
+  656|      3|bool correct_result_alias(std::span<const Token> tokens) {
+  657|      3|    constexpr std::array alias{
+  658|      3|        std::string_view{"template"}, std::string_view{"<"},        std::string_view{"typename"},
+  659|      3|        std::string_view{"T"},        std::string_view{">"},        std::string_view{"using"},
+  660|      3|        std::string_view{"Result"},   std::string_view{"="},        std::string_view{"std"},
+  661|      3|        std::string_view{"::"},       std::string_view{"expected"}, std::string_view{"<"},
+  662|      3|        std::string_view{"T"},        std::string_view{","},        std::string_view{"Error"},
+  663|      3|        std::string_view{">"},        std::string_view{";"}};
+  664|     61|    for (std::size_t index = 0; index + alias.size() <= tokens.size(); ++index) {
+  ------------------
+  |  Branch (664:33): [True: 60, False: 1]
+  ------------------
+  665|     60|        bool equal = true;
+  666|     94|        for (std::size_t part = 0; part < alias.size(); ++part) {
+  ------------------
+  |  Branch (666:36): [True: 92, False: 2]
+  ------------------
+  667|     92|            if (tokens[index + part].text != alias[part]) {
+  ------------------
+  |  Branch (667:17): [True: 58, False: 34]
+  ------------------
+  668|     58|                equal = false;
+  669|     58|                break;
+  670|     58|            }
+  671|     92|        }
+  672|     60|        if (equal) {
+  ------------------
+  |  Branch (672:13): [True: 2, False: 58]
+  ------------------
+  673|      2|            return true;
+  674|      2|        }
+  675|     60|    }
+  676|      1|    return false;
+  677|      3|}
+  678|       |
+  679|       |void inspect_contracts(std::string_view path, const std::map<std::string_view, std::size_t>& functions,
+  680|     41|                       std::span<const Contract> contracts, std::vector<Diagnostic>& diagnostics) {
+  681|    642|    for (const auto& contract : contracts) {
+  ------------------
+  |  Branch (681:31): [True: 642, False: 41]
+  ------------------
+  682|    642|        if (contract.path != path) {
+  ------------------
+  |  Branch (682:13): [True: 600, False: 42]
+  ------------------
+  683|    600|            continue;
+  684|    600|        }
+  685|     42|        const auto found = functions.find(contract.function);
+  686|     42|        const auto count = found == functions.end() ? 0 : found->second;
+  ------------------
+  |  Branch (686:28): [True: 1, False: 41]
+  ------------------
+  687|     42|        if (count != contract.overloads) {
+  ------------------
+  |  Branch (687:13): [True: 1, False: 41]
+  ------------------
+  688|      1|            diagnostics.push_back(
+  689|      1|                {std::string(path), 1, "expected-contract",
+  690|      1|                 std::string(contract.function) + " requires " + std::to_string(contract.overloads) +
+  691|      1|                     " explicit expected-returning declarations; found " + std::to_string(count)});
+  692|      1|        }
+  693|     42|    }
+  694|     41|}
+  695|       |
+  696|       |[[nodiscard]] Result<std::vector<Diagnostic>> inspect(std::string_view path, std::string_view source,
+  697|       |                                                      bool public_header,
+  698|    104|                                                      std::span<const Contract> contracts) {
+  699|    104|    const auto tokens = tokenize(source);
+  700|    104|    if (!tokens) {
+  ------------------
+  |  Branch (700:9): [True: 0, False: 104]
+  ------------------
+  701|      0|        return std::unexpected(tokens.error());
+  702|      0|    }
+  703|    104|    std::vector<Diagnostic> diagnostics;
+  704|    104|    inspect_banned(path, *tokens, diagnostics);
+  705|    104|    inspect_platform(path, *tokens, diagnostics);
+  706|    104|    if (public_header) {
+  ------------------
+  |  Branch (706:9): [True: 41, False: 63]
+  ------------------
+  707|     41|        const auto functions = expected_functions(path, *tokens, diagnostics);
+  708|     41|        inspect_contracts(path, functions, contracts, diagnostics);
+  709|     41|    }
+  710|    104|    if (path == "include/glifistore/error.hpp" && !correct_result_alias(*tokens)) {
+  ------------------
+  |  Branch (710:9): [True: 3, False: 101]
+  |  Branch (710:51): [True: 1, False: 2]
+  ------------------
+  711|      1|        diagnostics.push_back(
+  712|      1|            {std::string(path), 1, "expected-alias", "Result<T> must be exactly std::expected<T, Error>"});
+  713|      1|    }
+  714|    104|    return diagnostics;
+  715|    104|}
+  716|       |
+  717|     41|[[nodiscard]] Result<std::string> read_file(const std::filesystem::path& path) {
+  718|     41|    std::error_code error;
+  719|     41|    const auto size = std::filesystem::file_size(path, error);
+  720|     41|    if (error || size > kMaximumFileBytes) {
+  ------------------
+  |  Branch (720:9): [True: 0, False: 41]
+  |  Branch (720:18): [True: 0, False: 41]
+  ------------------
+  721|      0|        return std::unexpected("cannot read bounded source file: " + path.generic_string());
+  722|      0|    }
+  723|     41|    std::ifstream input(path, std::ios::binary);
+  724|     41|    if (!input) {
+  ------------------
+  |  Branch (724:9): [True: 0, False: 41]
+  ------------------
+  725|      0|        return std::unexpected("cannot open source file: " + path.generic_string());
+  726|      0|    }
+  727|     41|    std::string source(static_cast<std::size_t>(size), '\0');
+  728|     41|    input.read(source.data(), static_cast<std::streamsize>(source.size()));
+  729|     41|    if (!input || input.peek() != std::ifstream::traits_type::eof()) {
+  ------------------
+  |  Branch (729:9): [True: 0, False: 41]
+  |  Branch (729:19): [True: 0, False: 41]
+  ------------------
+  730|      0|        return std::unexpected("cannot read stable source file: " + path.generic_string());
+  731|      0|    }
+  732|     41|    return source;
+  733|     41|}
+  734|       |
+  735|     43|bool cpp_file(const std::filesystem::path& path) {
+  736|     43|    constexpr std::array extensions{std::string_view{".hpp"}, std::string_view{".cpp"},
+  737|     43|                                    std::string_view{".h"},   std::string_view{".cc"},
+  738|     43|                                    std::string_view{".cxx"}, std::string_view{".hxx"}};
+  739|     43|    return std::ranges::find(extensions, path.extension().generic_string()) != extensions.end();
+  740|     43|}
+  741|       |
+  742|      1|[[nodiscard]] Result<std::vector<std::string>> source_paths(const std::filesystem::path& root) {
+  743|      1|    std::vector<std::string> paths;
+  744|      1|    constexpr std::array directories{std::string_view{"include"},  std::string_view{"src"},
+  745|      1|                                     std::string_view{"tools"},    std::string_view{"cli"},
+  746|      1|                                     std::string_view{"examples"}, std::string_view{"benchmarks"}};
+  747|      6|    for (const auto directory : directories) {
+  ------------------
+  |  Branch (747:31): [True: 6, False: 1]
+  ------------------
+  748|      6|        std::error_code error;
+  749|      6|        const auto base = root / directory;
+  750|      6|        const bool exists = std::filesystem::exists(base, error);
+  751|      6|        if (error || (!exists && (directory == "include" || directory == "src"))) {
+  ------------------
+  |  Branch (751:13): [True: 0, False: 6]
+  |  Branch (751:23): [True: 0, False: 6]
+  |  Branch (751:35): [True: 0, False: 0]
+  |  Branch (751:61): [True: 0, False: 0]
+  ------------------
+  752|      0|            return std::unexpected("missing/unreadable source directory: " + base.generic_string());
+  753|      0|        }
+  754|      6|        if (!exists) {
+  ------------------
+  |  Branch (754:13): [True: 0, False: 6]
+  ------------------
+  755|      0|            continue;
+  756|      0|        }
+  757|      6|        auto entry = std::filesystem::recursive_directory_iterator(base, error);
+  758|      6|        const auto end = std::filesystem::recursive_directory_iterator{};
+  759|     73|        while (entry != end && !error) {
+  ------------------
+  |  Branch (759:16): [True: 67, False: 6]
+  |  Branch (759:32): [True: 67, False: 0]
+  ------------------
+  760|     67|            const bool regular = entry->is_regular_file(error);
+  761|     67|            if (!error && regular && cpp_file(entry->path())) {
+  ------------------
+  |  Branch (761:17): [True: 67, False: 0]
+  |  Branch (761:27): [True: 43, False: 24]
+  |  Branch (761:38): [True: 41, False: 2]
+  ------------------
+  762|     41|                paths.push_back(entry->path().lexically_relative(root).generic_string());
+  763|     41|                if (paths.size() > kMaximumFiles) {
+  ------------------
+  |  Branch (763:21): [True: 0, False: 41]
+  ------------------
+  764|      0|                    return std::unexpected("source inventory exceeds bounded 10000-file limit");
+  765|      0|                }
+  766|     41|            }
+  767|     67|            if (!error) {
+  ------------------
+  |  Branch (767:17): [True: 67, False: 0]
+  ------------------
+  768|     67|                entry.increment(error);
+  769|     67|            }
+  770|     67|        }
+  771|      6|        if (error) {
+  ------------------
+  |  Branch (771:13): [True: 0, False: 6]
+  ------------------
+  772|      0|            return std::unexpected("cannot enumerate source directory: " + base.generic_string());
+  773|      0|        }
+  774|      6|    }
+  775|      1|    std::ranges::sort(paths);
+  776|      1|    return paths;
+  777|      1|}
+  778|       |
+  779|     70|void require(bool condition, std::string_view message) {
+  780|     70|    if (!condition) {
+  ------------------
+  |  Branch (780:9): [True: 0, False: 70]
+  ------------------
+  781|      0|        throw std::runtime_error(std::string(message));
+  782|      0|    }
+  783|     70|}
+  784|       |
+  785|      1|void self_test() {
+  786|      1|    const auto accepted = inspect("fixture.hpp", R"fixture(
+  787|      1|        #include <new>
+  788|      1|        /* a leading comment is preprocessing whitespace */ #include <new>
+  789|      1|        // new int; delete p; malloc(10); exit(1);
+  790|      1|        /* free(p); abort(); */
+  791|      1|        const auto ordinary = "new int; delete p; realloc(p, 3)";
+  792|      1|        const auto raw = u8R"tag(new int; delete p;
+  793|      1|                                std::exit(1);)tag";
+  794|      1|        constexpr auto number = 1'000;
+  795|      1|        class Owner { Owner(const Owner&) = delete; };
+  796|      1|        [[nodiscard]] Result<int> good();
+  797|      1|        [[nodiscard("check the error")]] std::expected<int, Error> also_good();
+  798|      1|        [[maybe_unused, nodiscard]] Result<int> combined_attributes();
+  799|      1|        void argument(Result<int> input);
+  800|      1|    )fixture",
+  801|      1|                                  true, {});
+  802|      1|    require(accepted && accepted->empty(), "valid fixture, literals and deleted members must pass");
+  ------------------
+  |  Branch (802:13): [True: 1, False: 0]
+  |  Branch (802:25): [True: 1, False: 0]
+  ------------------
+  803|      1|    constexpr std::array rejected{
+  804|      1|        std::string_view{"auto p = new int;"},
+  805|      1|        std::string_view{"delete p;"},
+  806|      1|        std::string_view{"delete[] p;"},
+  807|      1|        std::string_view{"std::malloc(4);"},
+  808|      1|        std::string_view{"calloc(1, 4);"},
+  809|      1|        std::string_view{"std::realloc(p, 4);"},
+  810|      1|        std::string_view{"std::free(p);"},
+  811|      1|        std::string_view{"aligned_alloc(8, 8);"},
+  812|      1|        std::string_view{"std::exit(1);"},
+  813|      1|        std::string_view{"::abort();"},
+  814|      1|        std::string_view{"quick_exit(1);"},
+  815|      1|        std::string_view{"_Exit(1);"},
+  816|      1|        std::string_view{"(std::malloc)(4);"},
+  817|      1|        std::string_view{"auto allocate = &std::malloc;"},
+  818|      1|        std::string_view{"Result<int> unchecked();"},
+  819|      1|        std::string_view{"std::expected<int, Error> unchecked();"},
+  820|      1|        std::string_view{"[[nodiscard]] Result<int> checked(); Result<int> unchecked();"},
+  821|      1|        std::string_view{"[[nodiscard]] auto trailing() -> Result<int>;"},
+  822|      1|        std::string_view{"#define HIDDEN_ALLOCATION new int"}};
+  823|     19|    for (const auto fixture : rejected) {
+  ------------------
+  |  Branch (823:29): [True: 19, False: 1]
+  ------------------
+  824|     19|        const auto result = inspect("fixture.hpp", fixture, true, {});
+  825|     19|        require(result && !result->empty(), "negative enforcement fixture must be rejected");
+  ------------------
+  |  Branch (825:17): [True: 19, False: 0]
+  |  Branch (825:27): [True: 19, False: 0]
+  ------------------
+  826|     19|    }
+  827|      1|    constexpr std::array contract{Contract{"fixture.hpp", "open", 1}};
+  828|      1|    const auto wrong_channel = inspect("fixture.hpp", "[[nodiscard]] bool open();", true, contract);
+  829|      1|    require(wrong_channel && wrong_channel->size() == 1 && wrong_channel->front().code == "expected-contract",
+  ------------------
+  |  Branch (829:13): [True: 1, False: 0]
+  |  Branch (829:30): [True: 1, False: 0]
+  |  Branch (829:60): [True: 1, False: 0]
+  ------------------
+  830|      1|            "a known API changed from expected to bool must be rejected");
+  831|      1|    const auto valid_channel = inspect("fixture.hpp", "[[nodiscard]] Result<int> open();", true, contract);
+  832|      1|    require(valid_channel && valid_channel->empty(), "expected API inventory must accept its contract");
+  ------------------
+  |  Branch (832:13): [True: 1, False: 0]
+  |  Branch (832:30): [True: 1, False: 0]
+  ------------------
+  833|      1|    const auto alias = inspect("include/glifistore/error.hpp",
+  834|      1|                               "template <typename T> using Result = std::expected<T, Error>;", true, {});
+  835|      1|    require(alias && alias->empty(), "Result must denote the standard expected type");
+  ------------------
+  |  Branch (835:13): [True: 1, False: 0]
+  |  Branch (835:22): [True: 1, False: 0]
+  ------------------
+  836|      1|    const auto wrong_alias = inspect("include/glifistore/error.hpp",
+  837|      1|                                     "template <typename T> using Result = std::optional<T>;", true, {});
+  838|      1|    require(wrong_alias && wrong_alias->size() == 1, "non-expected Result aliases must be rejected");
+  ------------------
+  |  Branch (838:13): [True: 1, False: 0]
+  |  Branch (838:28): [True: 1, False: 0]
+  ------------------
+  839|      1|    require(!tokenize("R\"tag(unclosed"), "unterminated raw string must fail closed");
+  840|      1|    require(!tokenize("/* unclosed"), "unterminated block comment must fail closed");
+  841|      1|    require(!tokenize("n\\\new int;"), "line splicing cannot hide a forbidden keyword");
+  842|      1|    require(!tokenize("#include <new> \\\r\nnew int;"), "CRLF continued includes must be rejected");
+  843|      1|    require(!tokenize("// comment \\\r\nnew int;"), "CRLF continued comments must be rejected");
+  844|      1|    require(!tokenize("// comment\rnew int;"), "lone CR cannot hide a forbidden keyword");
+  845|      1|    const auto positions = inspect("fixture.hpp", "// hidden new\n\nnew int;", false, {});
+  846|      1|    require(positions && positions->size() == 1 && positions->front().line == 3,
+  ------------------
+  |  Branch (846:13): [True: 1, False: 0]
+  |  Branch (846:26): [True: 1, False: 0]
+  |  Branch (846:52): [True: 1, False: 0]
+  ------------------
+  847|      1|            "diagnostic line positions remain stable");
+  848|      1|    const auto include_tokens = tokenize("# /**/ include /* operand */ <new> // ignored\n");
+  849|      1|    require(include_tokens && include_tokens->size() == 1 &&
+  ------------------
+  |  Branch (849:13): [True: 1, False: 0]
+  |  Branch (849:31): [True: 1, False: 0]
+  ------------------
+  850|      1|                include_tokens->front().kind == TokenKind::include_operand &&
+  ------------------
+  |  Branch (850:17): [True: 1, False: 0]
+  ------------------
+  851|      1|                include_tokens->front().text == "<new>",
+  ------------------
+  |  Branch (851:17): [True: 1, False: 0]
+  ------------------
+  852|      1|            "include operand is retained opaquely without becoming a raw-new token");
+  853|      1|    const auto portable = inspect("src/core/fixture.cpp", R"fixture(
+  854|      1|        #include <new>
+  855|      1|        #include <span>
+  856|      1|        #include "core/portable.hpp"
+  857|      1|        // #include <windows.h>; _WIN32; pread(fd, bytes, count, offset);
+  858|      1|        /* __APPLE__ mmap(ptr); */
+  859|      1|        constexpr auto text = "#include <sys/mman.h> __AVX2__ WriteFile(handle)";
+  860|      1|        constexpr auto raw = R"tag(_M_ARM64 #include <arm_neon.h> fsync(fd))tag";
+  861|      1|        file.open(); file.read(); file.write(); file.sync(); vfs::sync_parent(path);
+  862|      1|        auto feature = __cpp_lib_expected;
+  863|      1|    )fixture",
+  864|      1|                                  false, {});
+  865|      1|    require(portable && portable->empty(),
+  ------------------
+  |  Branch (865:13): [True: 1, False: 0]
+  |  Branch (865:25): [True: 1, False: 0]
+  ------------------
+  866|      1|            "portable adapters, literals and standard headers remain admitted");
+  867|      1|    const auto selector = inspect("src/vfs/native_file.hpp",
+  868|      1|                                  "#include \"platform/./native_file.hpp\"\nfile.read();", false, {});
+  869|      1|    require(selector && selector->empty(), "common VFS may include its normalized platform selector");
+  ------------------
+  |  Branch (869:13): [True: 1, False: 0]
+  |  Branch (869:25): [True: 1, False: 0]
+  ------------------
+  870|      1|    const auto adapter = inspect("src/platform/posix_file.hpp",
+  871|      1|                                 "#include <unistd.h>\n#ifdef __APPLE__\nfsync(fd);\n#endif\n", false, {});
+  872|      1|    require(adapter && adapter->empty(),
+  ------------------
+  |  Branch (872:13): [True: 1, False: 0]
+  |  Branch (872:24): [True: 1, False: 0]
+  ------------------
+  873|      1|            "native operations and detection remain admitted inside platform adapters");
+  874|      1|    constexpr std::array platform_rejected{
+  875|      1|        std::string_view{"#include <windows.h>"},
+  876|      1|        std::string_view{"#include <Windows.h>"},
+  877|      1|        std::string_view{"#include <unistd.h>"},
+  878|      1|        std::string_view{"#include <fcntl.h>"},
+  879|      1|        std::string_view{"#include <sys/stat.h>"},
+  880|      1|        std::string_view{"#include <mach/mach.h>"},
+  881|      1|        std::string_view{"#include <TargetConditionals.h>"},
+  882|      1|        std::string_view{"#include <arm_neon.h>"},
+  883|      1|        std::string_view{"#include <arm_acle.h>"},
+  884|      1|        std::string_view{"#include <immintrin.h>"},
+  885|      1|        std::string_view{"#include <pmmintrin.h>"},
+  886|      1|        std::string_view{"#include <xmmintrin.h>"},
+  887|      1|        std::string_view{"#include <../include/sys/mman.h>"},
+  888|      1|        std::string_view{"# /**/ include /**/ <unistd.h> /* trailing comment */"},
+  889|      1|        std::string_view{"#include \"platform/native_file.hpp\""},
+  890|      1|        std::string_view{"#include \"platform/detail/../posix_file.hpp\""},
+  891|      1|        std::string_view{"#include \"../platform/windows_file.hpp\""},
+  892|      1|        std::string_view{R"(#include "..\platform\target.hpp")"},
+  893|      1|        std::string_view{"#include HEADER_NAME"},
+  894|      1|        std::string_view{"#if defined(_WIN32)\n#endif"},
+  895|      1|        std::string_view{"#ifdef __APPLE__\n#endif"},
+  896|      1|        std::string_view{"#if __MACH__ || __linux__\n#endif"},
+  897|      1|        std::string_view{"#if __aarch64__ || _M_X64 || __AVX2__\n#endif"},
+  898|      1|        std::string_view{"::pread(fd, bytes, count, offset);"},
+  899|      1|        std::string_view{"auto operation = &::pwrite;"},
+  900|      1|        std::string_view{"::fsync(fd); ::flock(fd, lock); ::mmap(ptr);"},
+  901|      1|        std::string_view{"ReadFile(handle); FlushFileBuffers(handle);"},
+  902|      1|        std::string_view{"__builtin_cpu_supports(\"avx2\");"},
+  903|      1|        std::string_view{"_mm256_loadu_si256(ptr);"}};
+  904|     29|    for (const auto fixture : platform_rejected) {
+  ------------------
+  |  Branch (904:29): [True: 29, False: 1]
+  ------------------
+  905|     29|        const auto result = inspect("src/core/fixture.cpp", fixture, false, {});
+  906|     29|        require(result && !result->empty(),
+  ------------------
+  |  Branch (906:17): [True: 29, False: 0]
+  |  Branch (906:27): [True: 29, False: 0]
+  ------------------
+  907|     29|                "spelled native dependency must be rejected outside the platform directory");
+  908|     29|    }
+  909|      1|    const auto leaked_backend =
+  910|      1|        inspect("src/vfs/native_file.hpp", "#include \"platform/windows_file.hpp\"", false, {});
+  911|      1|    require(leaked_backend && !leaked_backend->empty(),
+  ------------------
+  |  Branch (911:13): [True: 1, False: 0]
+  |  Branch (911:31): [True: 1, False: 0]
+  ------------------
+  912|      1|            "VFS selector permission does not admit backend leakage");
+  913|      1|    const auto leaked_descriptor =
+  914|      1|        inspect("include/glifistore/fixture.hpp", "#include \"platform/target.hpp\"", true, {});
+  915|      1|    require(leaked_descriptor && !leaked_descriptor->empty(),
+  ------------------
+  |  Branch (915:13): [True: 1, False: 0]
+  |  Branch (915:34): [True: 1, False: 0]
+  ------------------
+  916|      1|            "private descriptors do not enter the public API");
+  917|      1|    const auto near_platform = inspect("src/platform_extra/fixture.cpp", "#include <unistd.h>", false, {});
+  918|      1|    require(near_platform && !near_platform->empty(),
+  ------------------
+  |  Branch (918:13): [True: 1, False: 0]
+  |  Branch (918:30): [True: 1, False: 0]
+  ------------------
+  919|      1|            "similar directory prefixes do not bypass the adapter boundary");
+  920|      3|    for (const auto host_path : {"tools/fixture.cpp", "cli/fixture.cpp", "examples/fixture.cpp"}) {
+  ------------------
+  |  Branch (920:31): [True: 3, False: 1]
+  ------------------
+  921|      3|        const auto host = inspect(host_path, "#include <unistd.h>\nfsync(fd);", false, {});
+  922|      3|        require(host && host->empty(), "host-tool platform usage is outside the explicit portable-core rule");
+  ------------------
+  |  Branch (922:17): [True: 3, False: 0]
+  |  Branch (922:25): [True: 3, False: 0]
+  ------------------
+  923|      3|    }
+  924|      1|    std::cout << "C++23 policy self-tests passed\n";
+  925|      1|}
+  926|       |
+  927|      1|int check(const std::filesystem::path& root) {
+  928|      1|    const auto paths = source_paths(root);
+  929|      1|    if (!paths) {
+  ------------------
+  |  Branch (929:9): [True: 0, False: 1]
+  ------------------
+  930|      0|        std::cerr << paths.error() << '\n';
+  931|      0|        return 2;
+  932|      0|    }
+  933|      1|    std::vector<Diagnostic> diagnostics;
+  934|     41|    for (const auto& path : *paths) {
+  ------------------
+  |  Branch (934:27): [True: 41, False: 1]
+  ------------------
+  935|     41|        const auto source = read_file(root / path);
+  936|     41|        if (!source) {
+  ------------------
+  |  Branch (936:13): [True: 0, False: 41]
+  ------------------
+  937|      0|            std::cerr << source.error() << '\n';
+  938|      0|            return 2;
+  939|      0|        }
+  940|     41|        const bool public_header = path.starts_with("include/glifistore/");
+  941|     41|        auto result = inspect(path, *source, public_header, kContracts);
+  942|     41|        if (!result) {
+  ------------------
+  |  Branch (942:13): [True: 0, False: 41]
+  ------------------
+  943|      0|            std::cerr << path << ": " << result.error() << '\n';
+  944|      0|            return 2;
+  945|      0|        }
+  946|     41|        diagnostics.insert(diagnostics.end(), std::make_move_iterator(result->begin()),
+  947|     41|                           std::make_move_iterator(result->end()));
+  948|     41|    }
+  949|     40|    for (const auto& contract : kContracts) {
+  ------------------
+  |  Branch (949:31): [True: 40, False: 1]
+  ------------------
+  950|     40|        if (!std::ranges::binary_search(*paths, contract.path)) {
+  ------------------
+  |  Branch (950:13): [True: 0, False: 40]
+  ------------------
+  951|      0|            diagnostics.push_back({std::string(contract.path), 1, "expected-contract",
+  952|      0|                                   "required public API header is missing from the source inventory"});
+  953|      0|        }
+  954|     40|    }
+  955|      1|    std::ranges::sort(diagnostics, [](const auto& left, const auto& right) {
+  956|      0|        return std::tie(left.path, left.line, left.code, left.message) <
+  957|      0|               std::tie(right.path, right.line, right.code, right.message);
+  958|      0|    });
+  959|      1|    for (const auto& diagnostic : diagnostics) {
+  ------------------
+  |  Branch (959:33): [True: 0, False: 1]
+  ------------------
+  960|      0|        std::cerr << diagnostic.path << ':' << diagnostic.line << ": " << diagnostic.code << ": "
+  961|      0|                  << diagnostic.message << '\n';
+  962|      0|    }
+  963|      1|    if (!diagnostics.empty()) {
+  ------------------
+  |  Branch (963:9): [True: 0, False: 1]
+  ------------------
+  964|      0|        return 1;
+  965|      0|    }
+  966|      1|    std::cout << "C++23 scoped policy passed: " << paths->size() << " owned source files\n";
+  967|      1|    return 0;
+  968|      1|}
+  969|       |
+  970|       |} // namespace
+  971|       |
+  972|      2|int main(int argc, char** argv) {
+  973|      2|    try {
+  974|      2|        if (argc == 2 && std::string_view(argv[1]) == "--self-test") {
+  ------------------
+  |  Branch (974:13): [True: 2, False: 0]
+  |  Branch (974:26): [True: 1, False: 1]
+  ------------------
+  975|      1|            self_test();
+  976|      1|            return 0;
+  977|      1|        }
+  978|      1|        if (argc == 2) {
+  ------------------
+  |  Branch (978:13): [True: 1, False: 0]
+  ------------------
+  979|      1|            return check(std::filesystem::path(argv[1]));
+  980|      1|        }
+  981|      0|        std::cerr << "usage: glifistore_cpp23_policy <repository-root> | --self-test\n";
+  982|      0|        return 2;
+  983|      1|    } catch (const std::exception& error) {
+  984|      0|        std::cerr << "C++23 policy tool failure: " << error.what() << '\n';
+  985|      0|        return 2;
+  986|      0|    }
+  987|      2|}
+

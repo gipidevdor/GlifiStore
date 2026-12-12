@@ -1,0 +1,1774 @@
+diff --git a/docs/spec/client-semantics-v1.md b/docs/spec/client-semantics-v1.md
+index c175330..2ea38e6 100644
+--- a/docs/spec/client-semantics-v1.md
++++ b/docs/spec/client-semantics-v1.md
+@@ -185,6 +185,12 @@ one lazy per-database executor.
+ - `enable_parallel_wal_frames` computes frame CRC32C for eligible full commits
+   in bounded windows of changed pages. The caller encodes and writes each
+   frame in order using one reusable buffer, then performs synchronization.
++- `enable_parallel_writes` prepares eligible bulk predicate results or
++  composite key orders in private ranges. The transaction settles results
++  before applying its row edits.
++- `enable_parallel_catalog_codec` decodes eligible packed BIGINT tiles
++  during catalog reopen. The reader settles complete tuples and errors in
++  encounter order before admitting a recovered catalog.
+ 
+ Two additional scheduling experiments use the same executor and require an
+ explicit flag.
+@@ -211,6 +217,9 @@ returns `invalid_argument`.
+ | `consolidation_range_min_rows` | 32,768 | Total rows in a table eligible to split its columns |
+ | `select_projection_min_cells` | 65,536 | Fixed-width SELECT result cells in the selected window |
+ | `snapshot_wal_min_frames` | 256 | Changed pages in a full snapshot commit |
++| `write_preparation_min_rows` | 16,384 | Rows in an eligible bulk predicate scan |
++| `append_preparation_min_key_cells` | 4,096 | Incoming key cells in an eligible composite append |
++| `catalog_codec_min_cells` | 131,072 | Cells in an eligible packed catalog delta |
+ 
+ Set an individual flag to `false` to disable its schedule, or set
+ `max_workers = 1` to use serial execution. A busy pool admits no callbacks
+diff --git a/docs/spec/models/catalog-codec-bounds.md b/docs/spec/models/catalog-codec-bounds.md
+index 5ecf19e..a82376b 100644
+--- a/docs/spec/models/catalog-codec-bounds.md
++++ b/docs/spec/models/catalog-codec-bounds.md
+@@ -357,3 +357,45 @@ that boundary, re-encoded bytes, and later appends to both private and shared
+ opened copies. Compare native Release decode against the prior source for large
+ native and keyed inputs, with a small control. File reopen measurements include
+ the unchanged snapshot and catalog admission phases.
++
++## Adaptive packed BIGINT reopening
++
++The packed delta reader can borrow an optional database executor after schema and
++payload extent admission. An eligible input has at least eight non-nullable
++BIGINT columns, the configured cell threshold and at least two participants.
++The default configurable threshold is 131,072 cells. The ordinary reader
++continues to handle small inputs, boxed storage, narrow packed rows and opens
++without a usable executor.
++
++| State and guard | Transition and outcome |
++| --- | --- |
++| `Admitted → Prepared`, a native batch is eligible | Attach consecutive private decoder blocks on the caller. Record their stable writable spans and corresponding immutable wire offsets. Admit at most 256 descriptors and stop gathering by 131,072 cells plus one bounded final block. |
++| `Prepared → Joined`, sufficient batch work and an accepted executor | Assign contiguous descriptor ranges to at most the configured participants. Each worker writes only its disjoint live cells and exact valid-prefix lengths. Wait for callback acknowledgement before advancing the caller cursor, reading results or reclaiming a span. |
++| `Prepared → Settled`, fewer than 32,768 prepared cells, fewer than two blocks or unavailable batch | Settle the prepared spans through the ordinary reader. Any previously started callbacks have joined, so serial work can overwrite their private results. |
++| `Joined → Settled`, each preceding span is admitted | Advance the caller cursor through that span's valid prefix and settle its unary keys or complete composite tuples in encounter order. The ordinary reader handles the first unsettled cell before proceeding. |
++| `Preparing → Rejected`, a later block allocation fails | Settle all earlier prepared spans serially so their first corruption or duplicate keeps its precedence. If those spans are admitted, return the existing allocation failure. |
++
++The private directory remains editable only on the caller during span
++preparation. Attaching child owners never moves existing private cells. Once a
++batch starts, neither workers nor the caller edit the directory or advance the
++reader cursor. A worker cannot publish a row or issue a diagnostic. At the end
++of a batch, the caller visits checked prefixes in canonical order, including
++the earlier key of a malformed unary row and only complete composite rows.
++Malformed tags beyond the earliest unsettled cell can affect only private
++speculative bytes. The existing catalog rejection destroys that owner.
++Executor admission failures carry no catalog ownership or checked data errors.
++
++For `N` native rows and width `W`, per-cell work remains `O(N*W)` plus the
++existing checked key traversal. Retained storage is the same `N*W` native
++words. Auxiliary span records are bounded by 256, independent of total
++input, and participants by the existing database executor. There is no
++additional wire or full-row copy. A failed batch may redo at most one prepared
++window in the ordinary decoder. No wire byte, I/O request, WAL transition or
++publication authority changes.
++
++Verify canonical bytes, partial final blocks, multiple prepared windows, an
++earlier duplicate and a later malformed tag across worker ranges, and the
++ordinary diagnostic for a malformed earlier cell. Exercise busy fallback,
++private allocation rejection and both unary and composite key validation.
++Qualify default admission with native packed-delta widths and sizes, cold
++executor setup, the narrow and short controls and process RSS.
+diff --git a/docs/spec/models/default-parallel-admission.md b/docs/spec/models/default-parallel-admission.md
+index 5de1944..2cf169d 100644
+--- a/docs/spec/models/default-parallel-admission.md
++++ b/docs/spec/models/default-parallel-admission.md
+@@ -12,8 +12,8 @@ lazily owned executor. A transaction or committing caller retains that owner
+ and the operator's immutable inputs through synchronous completion.
+ 
+ The options for eligible SELECT projection, filters and exact counts,
+-consolidation by row ranges, snapshot page discovery, CRC32C and WAL frame
+-preparation default to enabled for
++consolidation by row ranges, snapshot page discovery, CRC32C, WAL frame
++preparation, bulk write preparation and packed catalog decode default to enabled for
+ both `Database::open(path)` and value-initialized options. Explicit options
+ can select the serial implementation of each operator for equivalent execution
+ and comparison. `max_workers = 1` is available as a serial engine control.
+@@ -28,6 +28,10 @@ The total-row threshold for splitting is separate from the whole-column
+ admission threshold. Snapshot preparation retains its existing shared-page
+ and logical-byte thresholds. WAL frame preparation requires at least 256
+ changed pages before acquiring its optional batch.
++Bulk predicates start at the configured inspected-row threshold.
++Composite appends use the incoming key-cell threshold and a minimum
++number of rows per range. Packed decoding checks the configured
++cell threshold and its own bounded tile shape before acquiring workers.
+ 
+ | State and guard | Transition and outcome |
+ | --- | --- |
+@@ -44,7 +48,10 @@ changed pages before acquiring its optional batch.
+   [consolidation range](parallel-consolidation-ranges.md),
+   [page discovery](parallel-snapshot-page-discovery.md) and
+   [snapshot checksum](parallel-snapshot-checksum.md), and
+-  [WAL frame preparation](parallel-wal-frame-preparation.md) models govern callback
++  [WAL frame preparation](parallel-wal-frame-preparation.md),
++  [bulk write preparation](parallel-write-preparation.md),
++  [composite append](parallel-composite-append.md) and
++  [catalog codec](catalog-codec-bounds.md) models govern callback
+   lifetimes, memory, completion and ordered results. Their workload guards
+   still determine which schedules can run.
+ - SELECT work charging, checked errors, NULL semantics and exact integer
+diff --git a/docs/spec/models/parallel-composite-append.md b/docs/spec/models/parallel-composite-append.md
+new file mode 100644
+index 0000000..27020cb
+--- /dev/null
++++ b/docs/spec/models/parallel-composite-append.md
+@@ -0,0 +1,48 @@
++# Adaptive parallel composite append preparation
++
++- Requirements GFS-PARALLEL-001, GFS-SQL-001 and GFS-TX-001
++- Authorities [composite keys](composite-primary-key.md) and
++  [default engine admission](default-parallel-admission.md)
++
++The staging caller owns a private append, the typed incoming rows and a
++borrow of the checked predecessor. One transaction retains the database
++and its bounded executor. A batch reads the admitted keys and writes
++only private output indices. The caller resumes mutation after all
++started workers acknowledge completion.
++
++| State and guard | Action and successor |
++| --- | --- |
++| `Bound`, the old encounter order ends below the first incoming key | Check the incoming sequence directly before acquiring workers. A strict sequence extends the order without allocating or starting a batch. An inversion can still use parallel sorting. |
++| `Bound`, a short prefix in incoming encounter order already disproves strict order | Settle that prefix as the serial classifier would. Continue with the appropriate ordered or sorted route. |
++| `Bound`, incoming key cells meet the configured append threshold and at least two ranges fit the grain | Check remaining adjacent pairs in contiguous disjoint ranges. Keep each range's earliest nonascending pair. Join and settle the first pair in encounter order. |
++| `Sort`, the incoming order inverted and the checked range schedule is available | Sort disjoint contiguous ordinal runs, then merge adjacent runs in rounds between two private buffers. Only a completed round changes the source for the next round. Ordinal membership stays exact. |
++| `Merge`, enough incoming work and a checked old order exist | Split the sorted incoming order into contiguous ranges. For each interior boundary lower-bound its first key in the old order. The monotone boundaries partition the old ranks and establish disjoint destination intervals. |
++| `Merge`, some equality is found at a boundary or within a range | Discard private plans and enter ordinary DML. The ordinary route reports the checked diagnostic in its existing order. |
++| `Merge`, every admitted range finishes | Install the exact merged ordinal vector in the private append plan. The caller admits byte extent, stages rows and publishes with the usual transaction protocol. |
++| `Checking`, the scheduler is busy, unavailable or below threshold, or optional scratch cannot allocate | Use the serial ordered check and merge after quiescence. |
++
++Let `A` be incoming rows, `R` old rows, `P` active ranges and `K`
++components per key. A direct ordered append keeps the checked tail rule.
++Each classification attempt reads at most `A-1` adjacent pairs. For a
++merge candidate, a short serial prefix catches early inversions before
++a parallel check. A failed batch can replay the suffix once. Interior
++boundaries use at most `O(P log(1 + R))` tuple comparisons. Within each
++partition the existing exponential and binary search skips verified runs.
++Keys and ordinal coordinates are read at their checked owners. Auxiliary
++partition information is bounded by the maximum participant count.
++Parallel sorting uses at most one extra incoming-sized ordinal buffer.
++It performs `O(A log(1 + A))` total comparisons. A scheduler rejection
++replays the sort or the current merge round using its valid source.
++An admitted merge allocates one destination of `R + A` ordinals.
++The positions must be initialized before workers write their distinct
++subspans. Presorted input avoids a sorted incoming ordinal array. Each
++tuple comparison inspects at most `K` components and pays the compared
++byte prefix for variable-length components. Failed optional work adds one
++serial pass over its affected ranges before the caller settles the result.
++
++A worker cannot edit rows, SQL work counters, the old order, shared file
++state or a transaction's publication metadata. No extra input buffering
++or I/O is required. Optional work retains no resource after fallback.
++Terms and checked row limits are defined by the composite-key model.
++Compare issued bytes, successful exact tuples, earliest rejected keys,
++rollback and shared-snapshot results across both worker schedules.
+diff --git a/docs/spec/models/parallel-select-scans.md b/docs/spec/models/parallel-select-scans.md
+index b5a0ea0..66aa9bf 100644
+--- a/docs/spec/models/parallel-select-scans.md
++++ b/docs/spec/models/parallel-select-scans.md
+@@ -56,3 +56,31 @@ TEXT values, excluded bases, row-only deltas, and pinned or concurrent readers.
+ The executor's controlled busy and completion tests cover the admission
+ boundary. Local witnesses leave scheduler fairness and performance across
+ workloads open.
++
++## Filtered nullable column count
++
++| State and guard | Action and successor |
++| --- | --- |
++| `Bound`, local single bound BIGINT comparison or NULL test, one direct `COUNT(nullable column)`, no GROUP BY, HAVING, ranking, DISTINCT, ordering, positive OFFSET or existence check | Bind both column ordinals and retain the original catalog input. Return zero FETCH at the existing boundary. Other shapes keep the ordinary filter and aggregate path. |
++| `Bound → Charged` | Charge the complete WHERE traversal in the caller, including a base proven excluded by its bounds. A bound comparison is total and does not allocate or call SQL. Incomplete work rejects before any aggregate work. Settle the one aggregate expression visit before attempting a scan. |
++| `Charged`, independently count each admitted range | Count WHERE matches and the subset whose aggregate cell is present. If both ordinals coincide, reuse the existing filtered cardinality because the total comparison determines whether its matches are NULL. An always-false bound comparison visits no cells. |
++| `Charged → Scanning`, scan is enabled and meets the threshold | Each task owns two counters in at most 64 private slots. Borrow cells from the pinned input. Acquire, join, and fall back after unsuccessful admission or scheduling through the existing SELECT scan boundary. A small or one-participant scan computes the same counters on the caller. |
++| `Joined → Returning`, counts complete | Sum the counters, charge two steps for each matching row, including matching NULLs, and own the exact BIGINT result. The admitted output has one cell. |
++| Active → `Rejected`, insufficient work or another checked error | Discard private counts and output. A failed whole aggregate charge has the same diagnostic as its first insufficient member budget because every selected column read is total, with no checked effect before the next unit. |
++
++Each worker visits a disjoint immutable interval in base-then-delta ordinal
++space. No worker owns a row, retains a cell reference, touches SQL work state,
++or uses the executor recursively. The input owner is retained through task
++acknowledgment. SQL can observe only a reached COUNT expression, the same
++predicate and member work, and the final exact cardinality. A NULL selection
++may have nonzero predicate matches and a zero result. Bounds, computed
++ordinals and the checked table extent keep both `size_t` counts, their sum,
++and the BIGINT output in range. For `R` rows, the caller route and all
++admitted tasks together take `O(R)` work, plus ordinary input addressing
++and at most one serial replay after failed admission. Scratch is `O(P)`
++single counters or counter pairs for `P ≤ 64` tasks. No result or temporary
++memory grows with matching rows. The caller publishes only the owning result;
++I/O and overall transaction authority are unchanged. Verify exact shared
++work boundaries, exclusion of a base, nullable presence and NULL-only
++selection, non-integer nullable count columns, mixed generations, and
++agreement with one participant and the ordinary member path.
+diff --git a/docs/spec/models/parallel-write-preparation.md b/docs/spec/models/parallel-write-preparation.md
+new file mode 100644
+index 0000000..e8e4a9b
+--- /dev/null
++++ b/docs/spec/models/parallel-write-preparation.md
+@@ -0,0 +1,51 @@
++# Parallel write predicate preparation
++
++- Requirements GFS-SQL-001, GFS-PARALLEL-001 and GFS-TX-001
++- Authorities [private mutation input](borrowed-select-input.md), [parallel engine admission](parallel-engine-admission.md) and [concurrency v1](../concurrency-v1.md)
++
++## Owners and states
++
++`Q = {Bound, Preparing, Joined, Settling, Validated, Rejected}` and
++`Q0 = {Bound}`. The statement caller owns an unpublished catalog candidate.
++It borrows its ordered base and delta while preparing the matches. Workers
++read a checked, total BIGINT predicate and write disjoint words of a private
++mask. The caller retains the candidate and the mask through synchronous
++acknowledgment. Each published older generation keeps its own row owner.
++
++| Source and guard | Action and successor |
++| --- | --- |
++| `Bound`, targets and predicate bind through ordinary SQL | Check the combined row extent and choose preparation or the existing serial scan. Scalar and composite point routes precede this step. |
++| `Preparing`, write preparation is enabled, multiple participants are available, and the threshold and row cap admit the extent | For an exact BIGINT column compared with a direct admitted BIGINT or NULL value, or a BIGINT NULL test, derive the total typed predicate. Use each schema fact that proves the predicate constant. Other shapes use the existing scan. |
++| `Preparing`, a total predicate still requires reading rows | Acquire the shared executor. Divide ceiling `R / 64` mask words into at most four ranges per participant, with a maximum of 64 tasks. Each task reads only validated cells and initializes all words in its range. Enter `Joined` after successful acknowledgment. |
++| `Preparing`, mask allocation or executor admission fails | Discard private mask data after any started callbacks have acknowledged completion. Evaluate through the serial scan. |
++| `Joined` | Keep the read phase complete before a caller can detach a block or move an owning value. In `Settling`, charge the two or three original expression visits before each row's selection effect. |
++| `Settling`, UPDATE visits a selected row | Evaluate and coerce its right-hand sides in source order using the remaining statement work, then install the prepared replacements in its private row. Final row and key validation keep their checked order. |
++| `Settling`, DELETE visits a row | Preserve survivor encounter order. Follow the existing geometry and checked installation contract. |
++| `Settling` or `Validated`, a checked expression, extent or constraint fails | Reject the private candidate. The transaction's last successful state retains its row owners and exact diagnostics. |
++
++## Bounds and refinement
++
++Only direct bound BIGINT leaf expressions enter the mask route. Signed
++comparisons, NULL membership and the SQL UNKNOWN result agree with the
++ordinary comparison. A comparison with NULL and a NULL test on a declared
++non-null column settle without worker tasks. Workers perform no expression
++evaluation, assignment, constraint validation, work accounting or file I/O.
++One active task owns a whole 64-bit word at a time, and unused tail bits stay
++clear. Cancellation cannot release an input or mask before acknowledgment.
++
++For `R` rows the mask costs `8 ceil(R / 64)` bytes and reads one checked
++column per row. The catalog limit bounds the mask at 125,000 bytes. Preparing
++a constant predicate uses constant space and no scan. Failed speculation
++adds at most one bounded mask preparation and row traversal before serial
++execution. UPDATE can reject after a shorter logical prefix even when workers
++already read the entire admitted column. Its ordered debit and assignment
++sequencing preserve the first error. Worker scheduling changes no catalog,
++transaction or persistence contract.
++
++Check native and boxed rows, base/delta boundaries, signed extremes, nullable
++cells, partial mask words, zero matches, unsupported expressions, every
++threshold mode, and a pinned snapshot while preparing a later mutation. Compare
++affected counts, first checked errors and exact rows with a single participant.
++Exercise mask allocation failure and the shared executor's busy fallback.
++Qualify default admission with paired native Release observations and retain
++the measured workload bounds.
+diff --git a/docs/spec/operational-model-v1.md b/docs/spec/operational-model-v1.md
+index c3f4d87..2872e7e 100644
+--- a/docs/spec/operational-model-v1.md
++++ b/docs/spec/operational-model-v1.md
+@@ -89,6 +89,7 @@ source line, allocation failure or memory-model interleaving has been verified.
+ | Delta row directory and visible ordinal ownership | [Copy-on-write delta directory](models/delta-row-directory.md); `src/core/delta_rows.hpp` |
+ | Immutable column definitions shared across catalog generations | [Shared table columns](models/shared-table-columns.md); `src/core/table_columns.hpp` |
+ | Composite primary-key schema, tuple identity and ordered points | [Composite primary keys](models/composite-primary-key.md); `src/core/composite_primary_key.hpp`, `src/catalog/catalog_codec.cpp`, `src/execution/executor.cpp` |
++| Adaptive mutation and composite append preparation | [Bulk writes](models/parallel-write-preparation.md), [composite append](models/parallel-composite-append.md); `src/core/database.cpp`, `src/execution/executor.cpp` |
+ | Result rows and borrowed typed access | [Engine/concurrency](models/engine-concurrency.md); `include/glifistore/types.hpp` |
+ | Bounded temporal and exact numeric SQL types | [SQL scalar types](models/sql-scalar-types.md); `src/types/scalars.cpp` |
+ | Fixed-offset time, intervals and rounded decimal arithmetic | [Fixed-offset and interval model](models/sql-scalar-completion.md); `src/types/scalars.cpp`, `src/parser/parser.cpp`, `src/execution/executor.cpp` |
+diff --git a/include/glifistore/database.hpp b/include/glifistore/database.hpp
+index 2063bb3..d446355 100644
+--- a/include/glifistore/database.hpp
++++ b/include/glifistore/database.hpp
+@@ -210,6 +210,12 @@ struct ParallelThresholds {
+     std::size_t select_projection_min_cells = 65536;
+     /// Minimum changed pages for parallel commit frame preparation.
+     std::size_t snapshot_wal_min_frames = 256;
++    /// Minimum inspected rows for eligible bulk predicate preparation.
++    std::size_t write_preparation_min_rows = 16384;
++    /// Minimum incoming key cells for parallel composite append preparation.
++    std::size_t append_preparation_min_key_cells = 4096;
++    /// Minimum packed cells for eligible parallel catalog codec work.
++    std::size_t catalog_codec_min_cells = 131072;
+ };
+ 
+ /// @brief Execution and persistence preferences fixed at database open.
+@@ -241,6 +247,10 @@ struct DatabaseOptions {
+     bool enable_parallel_snapshot_checksum = true;
+     /// Prepare frames in parallel for eligible full snapshot WAL writes.
+     bool enable_parallel_wal_frames = true;
++    /// Prepare eligible bulk mutation inputs in parallel.
++    bool enable_parallel_writes = true;
++    /// Decode eligible packed catalog rows in parallel during reopen.
++    bool enable_parallel_catalog_codec = true;
+ };
+ 
+ /// @brief Move-only, thread-confined transaction.
+diff --git a/src/catalog/catalog_codec.cpp b/src/catalog/catalog_codec.cpp
+index dd25b7c..9408d02 100644
+--- a/src/catalog/catalog_codec.cpp
++++ b/src/catalog/catalog_codec.cpp
+@@ -3,6 +3,7 @@
+ 
+ #include "catalog/native_bigint_block.hpp"
+ #include "catalog/row_record_codec.hpp"
++#include "concurrency/work_ranges.hpp"
+ #include "core/bounded_borrowed_keys.hpp"
+ #include "core/composite_primary_key.hpp"
+ #include "core/memory_primary_key.hpp"
+@@ -28,6 +29,7 @@
+ #include <span>
+ #include <string>
+ #include <string_view>
++#include <system_error>
+ #include <type_traits>
+ #include <utility>
+ #include <variant>
+@@ -401,15 +403,25 @@ class Reader {
+ 
+     void boxed_bigint(Value& slot, const Column& column);
+ 
++    /// Borrow an admitted fixed-width wire prefix without moving the caller's cursor.
++    [[nodiscard]] std::span<const std::byte> native_bigint_bytes(std::size_t cells) const noexcept {
++        assert(cells <= remaining() / kCatalogBigintCellBytes);
++        return input_.subspan(cursor_, cells * kCatalogBigintCellBytes);
++    }
++
++    /// Settle the wire extent for an already decoded native prefix.
++    void consume_native_bigint_prefix(std::size_t cells) noexcept {
++        cursor_ += native_bigint_bytes(cells).size();
++    }
++
+     /// Decodes the leading valid BIGINT cells and stops at the first differing tag.
+     [[nodiscard]] std::size_t native_bigint_prefix(std::span<std::int64_t> cells) noexcept {
+         if (cells.size() > remaining() / kCatalogBigintCellBytes) {
+             return 0;
+         }
+-        const auto encoded = input_.subspan(cursor_, cells.size() * kCatalogBigintCellBytes);
+-        const auto valid =
+-            platform::decode_tagged_bigint_prefix(encoded, cells, static_cast<std::byte>(CellTag::bigint));
+-        cursor_ += valid * kCatalogBigintCellBytes;
++        const auto valid = platform::decode_tagged_bigint_prefix(native_bigint_bytes(cells.size()), cells,
++                                                                 static_cast<std::byte>(CellTag::bigint));
++        consume_native_bigint_prefix(valid);
+         return valid;
+     }
+ 
+@@ -792,9 +804,108 @@ void decode_dense_base_column(Reader& reader, const Table& table, ColumnSegment&
+     }
+ }
+ 
++constexpr std::size_t kNativeDecodeWindowCells = 128 * 1024;
++constexpr std::size_t kNativeDecodeCellsPerWorker = 16 * 1024;
++constexpr std::size_t kNativeDecodeWindowBlocks = 256;
++
++struct NativeDecodeBlock {
++    std::span<std::int64_t> cells;
++    std::size_t input_cell;
++    std::size_t valid = 0;
++};
++
++/// Acquire the optional shared executor after the complete packed extent is admitted.
++[[nodiscard]] concurrency::ParallelExecutor* packed_decode_executor(DatabaseState* database,
++                                                                    std::size_t width, std::size_t rows) {
++    constexpr std::size_t kMinimumWidth = 8;
++    if (!database || !database->enable_parallel_catalog_codec || database->max_workers < 2 ||
++        width < kMinimumWidth ||
++        rows * width < std::max(database->parallel_thresholds.catalog_codec_min_cells,
++                                2 * kNativeDecodeCellsPerWorker)) {
++        return nullptr;
++    }
++    try {
++        if (const auto acquired = acquire_executor(*database); acquired) {
++            return *acquired;
++        }
++    } catch (const std::bad_alloc&) {
++        // Optional startup cannot replace a checked catalog outcome.
++    } catch (const std::system_error&) {
++        // Optional admission can fail while obtaining the pool lock.
++    }
++    return nullptr;
++}
++
++/// Fill disjoint private blocks and report their exact prefixes without advancing the reader.
++[[nodiscard]] bool decode_native_window(Reader& reader, concurrency::ParallelExecutor& executor,
++                                        std::span<NativeDecodeBlock> blocks, std::size_t cells) {
++    const auto workers =
++        std::min({executor.worker_count(), blocks.size(), cells / kNativeDecodeCellsPerWorker});
++    if (workers < 2) {
++        return false;
++    }
++    const auto wire = reader.native_bigint_bytes(cells);
++    const WorkRanges groups{blocks.size(), workers};
++    return executor
++        .parallel_for(groups.count,
++                      [wire, blocks, groups](std::size_t group) noexcept {
++                          const auto range = groups.range(group);
++                          for (auto block = range.begin; block < range.end; ++block) {
++                              auto& target = blocks[block];
++                              const auto bytes = wire.subspan(target.input_cell * kCatalogBigintCellBytes,
++                                                              target.cells.size() * kCatalogBigintCellBytes);
++                              target.valid = platform::decode_tagged_bigint_prefix(
++                                  bytes, target.cells, static_cast<std::byte>(CellTag::bigint));
++                          }
++                      })
++        .has_value();
++}
++
++/// Prepares stable private windows and settles each one in the original wire order.
++template <typename Settle>
++    requires std::invocable<const Settle&, std::span<std::int64_t>, std::size_t, std::size_t>
++void decode_native_delta_parallel(Reader& reader, Table& table, concurrency::ParallelExecutor& executor,
++                                  std::size_t rows, const Settle& settle) {
++    std::array<NativeDecodeBlock, kNativeDecodeWindowBlocks> storage;
++    const auto width = table.columns.size();
++    const auto base_rows = table.base ? table.base->row_count : 0;
++    for (auto remaining = rows; remaining != 0;) {
++        const auto first_row = base_rows + rows - remaining;
++        std::size_t count = 0;
++        std::size_t cells = 0;
++        const auto settle_window = [&](bool decoded) {
++            auto next_row = first_row;
++            for (const auto& block : std::span(storage).first(count)) {
++                const auto valid = decoded ? block.valid : reader.native_bigint_prefix(block.cells);
++                if (decoded) {
++                    reader.consume_native_bigint_prefix(valid);
++                    // A differing tag gives the ordinary reader authority over the remaining cursor.
++                    decoded = valid == block.cells.size();
++                }
++                settle(block.cells, valid, next_row);
++                next_row += block.cells.size() / width;
++            }
++        };
++        try {
++            while (count != storage.size() && cells < kNativeDecodeWindowCells && remaining != 0) {
++                const auto block = table.delta.append_bigints_block(remaining, width);
++                storage[count++] = {block, cells};
++                cells += block.size();
++                remaining -= block.size() / width;
++            }
++        } catch (const std::bad_alloc&) {
++            // A later allocation cannot hide the earlier blocks' first checked error.
++            settle_window(false);
++            throw;
++        }
++        const auto decoded = decode_native_window(reader, executor, std::span(storage).first(count), cells);
++        settle_window(decoded);
++    }
++}
++
+ /// Rebuilds base and delta rows while checking widths, tags and key uniqueness.
+ void decode_table_rows(Reader& reader, Table& table, std::optional<std::size_t> primary,
+-                       std::size_t& total_cells) {
++                       std::size_t& total_cells, DatabaseState* codec_workers) {
+     const auto row_bytes = minimum_row_bytes(table.columns);
+     if (row_bytes == 0) {
+         fail("invalid minimum catalog row width");
+@@ -866,11 +977,7 @@ void decode_table_rows(Reader& reader, Table& table, std::optional<std::size_t>
+     constexpr std::size_t kMinimumBlockDecodeRows = 64;
+     const bool block_decode = delta_rows >= kMinimumBlockDecodeRows;
+     if (table.delta.stores_bigints()) {
+-        for (auto remaining = static_cast<std::size_t>(delta_rows); remaining != 0;) {
+-            const auto first_row = static_cast<std::size_t>(base_rows + delta_rows) - remaining;
+-            const auto cells = block_decode ? table.delta.append_bigints_block(remaining, width)
+-                                            : table.delta.append_bigints_row(width);
+-            const auto valid = block_decode ? reader.native_bigint_prefix(cells) : 0;
++        const auto settle = [&](std::span<std::int64_t> cells, std::size_t valid, std::size_t first_row) {
+             if (primary && *primary < valid) {
+                 keys.check_bigint_span(cells.first(valid), *primary, width, table);
+             } else if (composite) {
+@@ -889,7 +996,20 @@ void decode_table_rows(Reader& reader, Table& table, std::optional<std::size_t>
+                     check_composite_row(composite_keys, first_row + cell / width);
+                 }
+             }
+-            remaining -= cells.size() / width;
++        };
++        const auto rows = static_cast<std::size_t>(delta_rows);
++        auto* executor = block_decode ? packed_decode_executor(codec_workers, width, rows) : nullptr;
++        if (executor) {
++            decode_native_delta_parallel(reader, table, *executor, rows, settle);
++        } else {
++            for (auto remaining = rows; remaining != 0;) {
++                const auto first_row = static_cast<std::size_t>(base_rows) + rows - remaining;
++                const auto cells = block_decode ? table.delta.append_bigints_block(remaining, width)
++                                                : table.delta.append_bigints_row(width);
++                const auto valid = block_decode ? reader.native_bigint_prefix(cells) : 0;
++                settle(cells, valid, first_row);
++                remaining -= cells.size() / width;
++            }
+         }
+     } else {
+         const bool all_bigints = std::ranges::all_of(
+@@ -1359,7 +1479,8 @@ encode_row_record(std::span<const Value> values, std::span<const Column> columns
+ }
+ 
+ /// Decode owned schema and rows, rejecting duplicate table names and trailing bytes.
+-[[nodiscard]] Result<CatalogState> decode_catalog(std::span<const std::byte> payload) {
++[[nodiscard]] Result<CatalogState> decode_catalog(std::span<const std::byte> payload,
++                                                  DatabaseState* codec_workers) {
+     try {
+         if (payload.size() > kMaxSnapshotBytes) {
+             fail("catalog payload exceeds 320 MiB limit");
+@@ -1413,7 +1534,7 @@ encode_row_record(std::span<const Value> values, std::span<const Column> columns
+                 decode_composite_schema(reader, table, primary);
+             }
+             table.delta = DeltaRows(DeltaRows::format_for_schema(table.columns));
+-            decode_table_rows(reader, table, primary, total_cells);
++            decode_table_rows(reader, table, primary, total_cells, codec_workers);
+             if (!state.tables.emplace(std::move(name), std::move(table)).second) {
+                 fail("duplicate persisted table name");
+             }
+diff --git a/src/core/database.cpp b/src/core/database.cpp
+index 5fe5ccf..521e96f 100644
+--- a/src/core/database.cpp
++++ b/src/core/database.cpp
+@@ -456,7 +456,8 @@ constexpr std::size_t kMaximumPointEdits = 16;
+         (composite ? composite_order == nullptr : std::ranges::any_of(table.columns, &Column::primary_key))) {
+         return std::nullopt;
+     }
+-    auto staged = detail::prepare_catalog_append(table, insert, parameters, ordered_prefix);
++    auto* write_workers = transaction.database->enable_parallel_writes ? transaction.database.get() : nullptr;
++    auto staged = detail::prepare_catalog_append(table, insert, parameters, ordered_prefix, write_workers);
+     if (!staged) {
+         return std::unexpected(std::move(staged.error()));
+     }
+@@ -872,7 +873,9 @@ struct StatementCache {
+ 
+     // A failed statement leaves both the snapshot and earlier successful statements untouched.
+     auto candidate = std::make_shared<detail::CatalogState>(visible);
+-    auto result = detail::run_statement(*candidate, parsed, parameters);
++    auto* write_workers =
++        transaction->database->enable_parallel_writes ? transaction->database.get() : nullptr;
++    auto result = detail::run_statement(*candidate, parsed, parameters, write_workers);
+     if (!result) {
+         return result;
+     }
+@@ -1025,7 +1028,9 @@ detail::acquire_executor(detail::DatabaseState& database) {
+         thresholds.select_scan_min_rows == 0 || thresholds.consolidation_min_rows == 0 ||
+         thresholds.catalog_consolidation_min_cells == 0 || thresholds.snapshot_min_shared_pages == 0 ||
+         thresholds.snapshot_checksum_min_bytes == 0 || thresholds.consolidation_range_min_rows == 0 ||
+-        thresholds.select_projection_min_cells == 0 || thresholds.snapshot_wal_min_frames == 0) {
++        thresholds.select_projection_min_cells == 0 || thresholds.snapshot_wal_min_frames == 0 ||
++        thresholds.write_preparation_min_rows == 0 || thresholds.append_preparation_min_key_cells == 0 ||
++        thresholds.catalog_codec_min_cells == 0) {
+         return std::unexpected(Error{ErrorCode::invalid_argument, "parallel thresholds must be positive"});
+     }
+     auto state = std::make_shared<detail::DatabaseState>();
+@@ -1043,6 +1048,8 @@ detail::acquire_executor(detail::DatabaseState& database) {
+     state->enable_parallel_snapshot_pages = options.enable_parallel_snapshot_pages;
+     state->enable_parallel_snapshot_checksum = options.enable_parallel_snapshot_checksum;
+     state->enable_parallel_wal_frames = options.enable_parallel_wal_frames;
++    state->enable_parallel_writes = options.enable_parallel_writes;
++    state->enable_parallel_catalog_codec = options.enable_parallel_catalog_codec;
+     state->parallel_thresholds = thresholds;
+     auto catalog = std::make_shared<detail::CatalogState>();
+     if (path != ":memory:") {
+@@ -1052,8 +1059,9 @@ detail::acquire_executor(detail::DatabaseState& database) {
+         }
+         if (const auto snapshot = (*file)->opened_snapshot(); !snapshot.payload.empty()) {
+             const bool paged = detail::is_paged_catalog(snapshot.payload);
++            auto* codec_workers = state->enable_parallel_catalog_codec ? state.get() : nullptr;
+             auto decoded = paged ? detail::decode_paged_catalog(snapshot.payload)
+-                                 : detail::decode_catalog(snapshot.payload);
++                                 : detail::decode_catalog(snapshot.payload, codec_workers);
+             if (!decoded) {
+                 return std::unexpected(decoded.error());
+             }
+diff --git a/src/core/state.hpp b/src/core/state.hpp
+index bda2fd6..c227efd 100644
+--- a/src/core/state.hpp
++++ b/src/core/state.hpp
+@@ -198,6 +198,8 @@ struct DatabaseState {
+     bool enable_parallel_snapshot_pages = false;
+     bool enable_parallel_snapshot_checksum = false;
+     bool enable_parallel_wal_frames = false;
++    bool enable_parallel_writes = false;
++    bool enable_parallel_catalog_codec = false;
+     ParallelThresholds parallel_thresholds{};
+     std::mutex executor_mutex;
+     std::unique_ptr<concurrency::ParallelExecutor> executor;
+@@ -242,9 +244,11 @@ encode_indexed_catalog(CatalogState& state, std::optional<std::size_t> capacity_
+                                                           std::string_view changed_table);
+ /// Count validated appended row values starting at the exact current encoded extent.
+ [[nodiscard]] Result<std::size_t> measure_catalog_append(std::span<const Row> rows, std::size_t prior_bytes);
+-[[nodiscard]] Result<CatalogState> decode_catalog(std::span<const std::byte> payload);
++[[nodiscard]] Result<CatalogState> decode_catalog(std::span<const std::byte> payload,
++                                                  DatabaseState* codec_workers = nullptr);
+ [[nodiscard]] Result<QueryResult> run_statement(CatalogState& state, const sql::Statement& statement,
+-                                                std::span<const Value> parameters);
++                                                std::span<const Value> parameters,
++                                                DatabaseState* write_workers = nullptr);
+ 
+ struct AppendBatch {
+     std::variant<std::vector<Row>, std::span<const Value>> rows;
+@@ -254,10 +258,9 @@ struct AppendBatch {
+ /// Prepare owned rows or borrow exact BIGINT arguments for synchronous append.
+ /// An empty optional requests ordinary execution. The caller retains the arguments through installation.
+ /// ordered_prefix proves ascending keys for this table's current delta.
+-[[nodiscard]] Result<std::optional<AppendBatch>> prepare_catalog_append(const Table& table,
+-                                                                        const sql::Insert& statement,
+-                                                                        std::span<const Value> parameters,
+-                                                                        bool ordered_prefix);
++[[nodiscard]] Result<std::optional<AppendBatch>>
++prepare_catalog_append(const Table& table, const sql::Insert& statement, std::span<const Value> parameters,
++                       bool ordered_prefix, DatabaseState* write_workers = nullptr);
+ [[nodiscard]] Result<std::optional<FixedPointMutation>>
+ prepare_fixed_point(const Table& table, const sql::Update& statement, std::span<const Value> parameters);
+ 
+diff --git a/src/execution/executor.cpp b/src/execution/executor.cpp
+index af891fc..b78c3f7 100644
+--- a/src/execution/executor.cpp
++++ b/src/execution/executor.cpp
+@@ -2652,6 +2652,9 @@ std::size_t count_matching_rows(const InputRows& input, std::size_t column, Work
+ 
+ constexpr std::size_t kSelectTasksPerWorker = 4;
+ constexpr std::size_t kMaxSelectTasks = 64;
++constexpr std::size_t kCountWorkPerRow = 2;
++static_assert(kMaxRows <= std::numeric_limits<std::size_t>::max() / kCountWorkPerRow);
++static_assert(std::in_range<std::int64_t>(kMaxRows));
+ 
+ /// Admit only ranges large enough for the configured multiworker scan threshold.
+ bool admits_parallel_scan(const DatabaseState* workers, std::size_t size) noexcept {
+@@ -2681,17 +2684,25 @@ template <typename Fill>
+ 
+ /// Reduce initialized private subtotals after completion or replay the serial range.
+ template <typename Count>
+-    requires std::is_nothrow_invocable_r_v<std::size_t, const Count&, WorkRange>
+-std::size_t reduce_select_count(DatabaseState* workers, std::size_t size, const Count& count) {
++    requires std::is_nothrow_invocable_v<const Count&, WorkRange> &&
++             std::default_initializable<std::invoke_result_t<const Count&, WorkRange>> &&
++             requires(std::invoke_result_t<const Count&, WorkRange> total) {
++                 { total += total } noexcept;
++             }
++auto reduce_select_totals(DatabaseState* workers, std::size_t size, const Count& count) {
++    using Total = std::invoke_result_t<const Count&, WorkRange>;
+     if (admits_parallel_scan(workers, size)) {
+-        std::array<std::size_t, kMaxSelectTasks> partials;
++        std::array<Total, kMaxSelectTasks> partials;
+         const auto tasks = try_select_batch(*workers, size, [&](std::size_t index, WorkRange range) noexcept {
+             partials[index] = count(range);
+         });
+         if (tasks != 0) {
+             // Successful completion guarantees one initialized subtotal per admitted task.
+-            const auto results = std::span(partials).first(tasks);
+-            return std::accumulate(results.begin(), results.end(), std::size_t{0});
++            Total total{};
++            for (const auto& partial : std::span(partials).first(tasks)) {
++                total += partial;
++            }
++            return total;
+         }
+     }
+     return count({0, size});
+@@ -2702,7 +2713,7 @@ template <typename Matches>
+     requires std::is_nothrow_invocable_r_v<bool, const Matches&, const Value&>
+ std::size_t count_column(const InputRows& input, std::size_t column, WorkRange rows, DatabaseState* workers,
+                          const Matches& matches) {
+-    return reduce_select_count(workers, rows.end - rows.begin, [&](WorkRange range) noexcept {
++    return reduce_select_totals(workers, rows.end - rows.begin, [&](WorkRange range) noexcept {
+         return count_matching_rows(input, column, {rows.begin + range.begin, rows.begin + range.end},
+                                    matches);
+     });
+@@ -2710,11 +2721,8 @@ std::size_t count_column(const InputRows& input, std::size_t column, WorkRange r
+ 
+ /// Charge the whole group before using nullability or scanning borrowed members.
+ std::int64_t count_direct_column(const sql::Expression& operand, const Evaluation& context) {
+-    constexpr std::size_t kWorkPerRow = 2;
+-    static_assert(kMaxRows <= std::numeric_limits<std::size_t>::max() / kWorkPerRow);
+-    static_assert(std::in_range<std::int64_t>(kMaxRows));
+     if (context.work_budget) {
+-        consume_work(*context.work_budget, context.group->count * kWorkPerRow);
++        consume_work(*context.work_budget, context.group->count * kCountWorkPerRow);
+     }
+     const auto column = find_column(*context.table, operand.name);
+     if (!context.table->columns[column].nullable) {
+@@ -2730,7 +2738,7 @@ std::int64_t count_direct_column(const sql::Expression& operand, const Evaluatio
+             count_column(input, column, {0, group.count}, group.scan_workers, present));
+     }
+     return static_cast<std::int64_t>(
+-        reduce_select_count(group.scan_workers, group.count, [&](WorkRange range) noexcept {
++        reduce_select_totals(group.scan_workers, group.count, [&](WorkRange range) noexcept {
+             std::size_t count = 0;
+             Value scratch;
+             for (const auto member : group.members.subspan(range.begin, range.end - range.begin)) {
+@@ -3659,7 +3667,7 @@ std::size_t count_filtered_bigints(const InputRows& input, std::size_t width, co
+             if (const auto integers = input.base->bigint_cells(where.column); !integers.empty()) {
+                 const auto select = []<typename Compare>(Compare) { return count_dense_bigints<Compare>; };
+                 if (const auto count = select_native_bigint_comparison(where.match, select)) {
+-                    return reduce_select_count(workers, size, [&](WorkRange range) noexcept {
++                    return reduce_select_totals(workers, size, [&](WorkRange range) noexcept {
+                         return count(integers.subspan(rows.begin + range.begin, range.end - range.begin),
+                                      where.key);
+                     });
+@@ -3669,7 +3677,7 @@ std::size_t count_filtered_bigints(const InputRows& input, std::size_t width, co
+             const auto select = []<typename Compare>(Compare) { return count_base_bigints<Compare>; };
+             if (const auto count = select_native_bigint_comparison(where.match, select)) {
+                 const auto cells = std::span(input.base->columns[where.column]).subspan(rows.begin, size);
+-                return reduce_select_count(workers, size, [&](WorkRange range) noexcept {
++                return reduce_select_totals(workers, size, [&](WorkRange range) noexcept {
+                     return count(cells.subspan(range.begin, range.end - range.begin), where.key);
+                 });
+             }
+@@ -3681,7 +3689,7 @@ std::size_t count_filtered_bigints(const InputRows& input, std::size_t width, co
+                               : count_native_bigint_blocks<2, Compare>;
+         };
+         if (const auto count = select_native_bigint_comparison(where.match, select)) {
+-            return reduce_select_count(workers, size, [&](WorkRange range) noexcept {
++            return reduce_select_totals(workers, size, [&](WorkRange range) noexcept {
+                 return count(*input.delta, {rows.begin + range.begin, rows.begin + range.end}, where);
+             });
+         }
+@@ -3692,6 +3700,48 @@ std::size_t count_filtered_bigints(const InputRows& input, std::size_t width, co
+         []() noexcept { return std::size_t{0}; });
+ }
+ 
++struct FilteredColumnTotals {
++    std::size_t matches = 0;
++    std::size_t present = 0;
++
++    /// The disjoint ranges together fit the admitted table extent.
++    void operator+=(const FilteredColumnTotals& other) noexcept {
++        matches += other.matches;
++        present += other.present;
++    }
++};
++
++/// Count matches for the SQL work charge and present cells for a nullable COUNT result.
++FilteredColumnTotals count_filtered_nullable_column(const InputRows& input, std::size_t width,
++                                                    std::size_t rows, const BoundBigintWhere& where,
++                                                    std::size_t column, DatabaseState* workers) {
++    const auto first = input.base && !input.base->bigint_bounds.empty() &&
++                               excludes_base(input.base->bigint_bounds[where.column], where)
++                           ? input.base_size()
++                           : std::size_t{0};
++    if (column == where.column) {
++        const auto count = count_filtered_bigints(input, width, where, {first, rows}, workers);
++        return {count, where.match == BigintMatch::is_null ? std::size_t{0} : count};
++    }
++    return with_bigint_matcher(
++        where,
++        [&](const auto& matches) {
++            return reduce_select_totals(workers, rows - first, [&](WorkRange range) noexcept {
++                FilteredColumnTotals total;
++                Value scratch;
++                for (auto row = first + range.begin; row < first + range.end; ++row) {
++                    if (matches(input.value(row, where.column, scratch))) {
++                        ++total.matches;
++                        total.present +=
++                            !std::holds_alternative<std::monostate>(input.value(row, column, scratch));
++                    }
++                }
++                return total;
++            });
++        },
++        [] { return FilteredColumnTotals{}; });
++}
++
+ /// Fill disjoint private match bytes for later ordered work settlement.
+ template <typename Matches>
+     requires std::is_nothrow_invocable_r_v<bool, const Matches&, const Value&>
+@@ -5398,13 +5448,19 @@ QueryResult execute_select(const sql::Select& statement, const Table& table,
+     const bool ranked = !ranking.slots.empty() && (!existence || (statement.distinct && offset != 0));
+     const bool ungrouped = !group_query && group_indices.empty();
+     const bool ordinary_rows = ungrouped && !ranked;
++    const bool direct_result =
++        !statement.distinct && !existence && streaming && offset == 0 && projections.size() == 1;
+     const auto* count_operand =
+         statement.where && !statement.having && group_indices.empty() && projections.size() == 1
+             ? direct_count_operand(statement.projections.front())
+             : nullptr;
+     const bool filtered_star = count_operand && count_operand->kind == Kind::star;
+-    const bool filtered_count =
+-        filtered_star || (count_operand && !table.columns[find_column(table, count_operand->name)].nullable);
++    const auto count_ordinal = count_operand && !filtered_star
++                                   ? std::optional{find_column(table, count_operand->name)}
++                                   : std::nullopt;
++    const bool filtered_count = filtered_star || (count_ordinal && !table.columns[*count_ordinal].nullable);
++    const bool filtered_nullable_count =
++        direct_result && count_ordinal && !filtered_count && !bindings->correlation_rows;
+     const bool direct_counts = scan_workers && group_query && !statement.where && !statement.having &&
+                                group_indices.empty() &&
+                                std::ranges::all_of(statement.projections, direct_count_operand);
+@@ -5414,8 +5470,7 @@ QueryResult execute_select(const sql::Select& statement, const Table& table,
+     const bool materialize = materialization_workers && !direct_counts;
+     const bool has_bounds = table.base && !table.base->bigint_bounds.empty();
+     const auto* sum_operand = [&]() -> const sql::Expression* {
+-        if (!local_filtered_group || statement.having || statement.distinct || existence || !streaming ||
+-            offset != 0 || projections.size() != 1 || !projections.front().expression) {
++        if (!local_filtered_group || statement.having || !direct_result || !projections.front().expression) {
+             return nullptr;
+         }
+         const auto& aggregate = **projections.front().expression;
+@@ -5426,8 +5481,9 @@ QueryResult execute_select(const sql::Select& statement, const Table& table,
+         return operand->kind == Kind::column ? operand : nullptr;
+     }();
+     const bool dense_sum = sum_operand && table.base && table.delta.empty() && !materialize;
+-    const auto bigint_where = (ordinary_rows && statement.where) || filtered_count || packed_group ||
+-                                      dense_sum || (!materialize && has_bounds)
++    const auto bigint_where = (ordinary_rows && statement.where) || filtered_count ||
++                                      filtered_nullable_count || packed_group || dense_sum ||
++                                      (!materialize && has_bounds)
+                                   ? bind_bigint_where(table, statement.where, parameters, bindings)
+                                   : std::nullopt;
+     std::optional<ResidualWhere> local_residual;
+@@ -5459,7 +5515,9 @@ QueryResult execute_select(const sql::Select& statement, const Table& table,
+             },
+             residual);
+     };
+-    const bool materialize_input = materialize && !(scan_workers && filtered_star && bigint_where);
++    const bool nullable_bound_count = filtered_nullable_count && bigint_where;
++    const bool materialize_input =
++        materialize && !nullable_bound_count && !(scan_workers && filtered_star && bigint_where);
+     std::vector<Row> materialized;
+     InputRows input{table.base.get(), table.delta};
+     if (table.base && materialize_input) {
+@@ -5477,6 +5535,15 @@ QueryResult execute_select(const sql::Select& statement, const Table& table,
+     if (!row_count) {
+         throw ExecutionFailure{row_count.error()};
+     }
++    if (nullable_bound_count) {
++        consume_bigint_predicate_work(work_budget, *row_count, *bigint_where);
++        consume_work(work_budget, 1);
++        const auto totals = count_filtered_nullable_column(input, table.columns.size(), *row_count,
++                                                           *bigint_where, *count_ordinal, scan_workers);
++        consume_work(work_budget, totals.matches * kCountWorkPerRow);
++        result.rows.emplace_back().values.emplace_back(static_cast<std::int64_t>(totals.present));
++        return result;
++    }
+     if (sum_operand && (packed_group || dense_sum) && bigint_where &&
+         *row_count <= work_budget / bigint_where->work()) {
+         const auto column = find_column(table, sum_operand->name);
+@@ -7419,9 +7486,89 @@ void append_rebuilt_row(DeltaRows& successor, const InputRows& input, std::size_
+     }
+ }
+ 
++constexpr std::size_t kWriteMaskWordRows = std::numeric_limits<std::uint64_t>::digits;
++
++/// A joined mask owns one bit per logical row. Zero visits selects ordinary evaluation.
++struct PreparedWriteMatches {
++    std::vector<std::uint64_t> words{};
++    std::size_t visits = 0;
++    bool constant = false;
++
++    /// Charge the predicate at its original encounter position before any mutation effect.
++    [[nodiscard]] bool matches(const sql::Expr& predicate, const Evaluation& context) const {
++        if (visits == 0) {
++            return selected(predicate, context);
++        }
++        consume_work(context, visits);
++        if (words.empty()) {
++            return constant;
++        }
++        const auto row = context.row;
++        return (words[row / kWriteMaskWordRows] & (std::uint64_t{1} << (row % kWriteMaskWordRows))) != 0;
++    }
++};
++
++/// Read only checked cells and finish the optional batch before the caller can edit a block.
++PreparedWriteMatches prepare_write_matches(const Table& table, const InputRows& input,
++                                           const sql::Expr& predicate, std::span<const Value> parameters,
++                                           std::size_t rows, DatabaseState* workers) {
++    if (!workers || !workers->enable_parallel_writes || workers->max_workers <= 1 ||
++        rows < workers->parallel_thresholds.write_preparation_min_rows || rows <= kWriteMaskWordRows ||
++        rows > kMaxRows) {
++        return {};
++    }
++    const auto where = bind_bigint_where(table, predicate, parameters);
++    if (!where) {
++        return {};
++    }
++    if (!table.columns[where->column].nullable &&
++        (where->match == BigintMatch::present || where->match == BigintMatch::is_null)) {
++        return {.visits = where->work(), .constant = where->match == BigintMatch::present};
++    }
++    if (input.base && input.delta_size() == 0 && !input.base->bigint_bounds.empty()) {
++        const auto& bounds = input.base->bigint_bounds[where->column];
++        if (excludes_base(bounds, *where)) {
++            return {.visits = where->work()};
++        }
++        if (includes_base(bounds, *where)) {
++            return {.visits = where->work(), .constant = true};
++        }
++    }
++    return with_bigint_matcher(
++        *where,
++        [&](const auto& test) -> PreparedWriteMatches {
++            try {
++                const auto count = 1 + (rows - 1) / kWriteMaskWordRows;
++                std::vector<std::uint64_t> words(count);
++                const auto tasks =
++                    try_select_batch(*workers, count, [&](std::size_t, WorkRange range) noexcept {
++                        Value scratch;
++                        for (auto word = range.begin; word < range.end; ++word) {
++                            const auto first = word * kWriteMaskWordRows;
++                            const auto bits = std::min(rows - first, kWriteMaskWordRows);
++                            std::uint64_t matches = 0;
++                            for (std::size_t bit = 0; bit < bits; ++bit) {
++                                matches |= static_cast<std::uint64_t>(
++                                               test(input.value(first + bit, where->column, scratch)))
++                                           << bit;
++                            }
++                            words[word] = matches;
++                        }
++                    });
++                if (tasks != 0) {
++                    return {std::move(words), where->work()};
++                }
++            } catch (const std::bad_alloc&) {
++                // Optional mask preparation cannot decide whether a statement succeeds.
++            }
++            return {};
++        },
++        [&]() -> PreparedWriteMatches { return {.visits = where->work()}; });
++}
++
+ /// Own all replacements for a row before editing it and validate before replacing the base.
+ QueryResult update(const sql::Update& statement, Table& table, std::span<const Value> parameters,
+-                   std::size_t& parameter_count) {
++                   std::size_t& parameter_count, DatabaseState* write_workers) {
+     std::size_t work_budget = kStatementWorkBudget;
+     ExpressionBindings bindings;
+     std::vector<std::size_t> indices;
+@@ -7452,10 +7599,12 @@ QueryResult update(const sql::Update& statement, Table& table, std::span<const V
+     auto replacement_text_budget = kMaxStatementTextBytes;
+     std::vector<Value> prepared;
+     prepared.reserve(indices.size());
++    const auto predicate =
++        prepare_write_matches(table, input, statement.where, parameters, *row_count, write_workers);
+     static_assert(std::is_nothrow_move_assignable_v<Value>);
+     for (std::size_t ordinal = 0; ordinal < *row_count; ++ordinal) {
+         const Evaluation context{&table, &input, parameters, nullptr, &work_budget, ordinal, &bindings};
+-        const auto matches = selected(statement.where, context);
++        const auto matches = predicate.matches(statement.where, context);
+         if (matches) {
+             // Own every RHS value before detaching the selected block or changing any cell.
+             prepared.clear();
+@@ -7493,7 +7642,7 @@ QueryResult update(const sql::Update& statement, Table& table, std::span<const V
+ 
+ /// Find the first deletion, then gather survivors without revisiting earlier predicates.
+ QueryResult erase(const sql::Delete& statement, Table& table, std::span<const Value> parameters,
+-                  std::size_t& parameter_count) {
++                  std::size_t& parameter_count, DatabaseState* write_workers) {
+     std::size_t work_budget = kStatementWorkBudget;
+     ExpressionBindings bindings;
+     bind_predicate(statement.where, table, parameters, parameter_count, bindings);
+@@ -7503,9 +7652,11 @@ QueryResult erase(const sql::Delete& statement, Table& table, std::span<const Va
+     if (!row_count) {
+         throw ExecutionFailure{row_count.error()};
+     }
++    const auto predicate =
++        prepare_write_matches(table, input, statement.where, parameters, *row_count, write_workers);
+     const auto matches = [&](std::size_t ordinal) {
+-        return selected(statement.where,
+-                        Evaluation{&table, &input, parameters, nullptr, &work_budget, ordinal, &bindings});
++        return predicate.matches(statement.where, Evaluation{&table, &input, parameters, nullptr,
++                                                             &work_budget, ordinal, &bindings});
+     };
+     std::size_t first_deleted = 0;
+     while (first_deleted < *row_count && !matches(first_deleted)) {
+@@ -7878,11 +8029,126 @@ std::optional<std::size_t> find_composite_append_rank(std::size_t start, std::si
+     return lower;
+ }
+ 
++constexpr std::size_t kMaxAppendPartitions = 16;
++constexpr std::size_t kMinimumAppendPartitionRows = 128;
++constexpr std::size_t kMinimumAppendPartitionCells = 1024;
++
++struct CompositeAppendSchedule {
++    concurrency::ParallelExecutor* executor = nullptr;
++    std::size_t partitions = 1;
++};
++
++/// Keep worker admission proportional to incoming keys and bounded by the database's owner.
++CompositeAppendSchedule composite_append_schedule(DatabaseState* workers, std::size_t rows,
++                                                  std::size_t key_cells) {
++    if (!workers || workers->max_workers < 2 ||
++        key_cells < workers->parallel_thresholds.append_preparation_min_key_cells) {
++        return {};
++    }
++    const auto partitions = std::bit_floor(
++        std::min({workers->max_workers, kMaxAppendPartitions, rows / kMinimumAppendPartitionRows,
++                  key_cells / kMinimumAppendPartitionCells}));
++    if (partitions < 2) {
++        return {};
++    }
++    if (const auto executor = acquire_executor(*workers); executor) {
++        return {*executor, partitions};
++    }
++    return {};
++}
++
++enum class AppendOrder : std::uint8_t { strict, duplicate, inverted };
++
++/// Settle the same first input pair across schedules.
++template <typename Compare>
++    requires std::same_as<std::invoke_result_t<const Compare&, std::size_t, std::size_t>,
++                          std::partial_ordering>
++AppendOrder classify_append_order(std::size_t count, CompositeAppendSchedule schedule,
++                                  const Compare& compare) {
++    const auto classify = [&](std::size_t first, std::size_t end) {
++        for (auto ordinal = first; ordinal < end; ++ordinal) {
++            const auto order = compare(ordinal - 1, ordinal);
++            if (order >= 0) {
++                return order == 0 ? AppendOrder::duplicate : AppendOrder::inverted;
++            }
++        }
++        return AppendOrder::strict;
++    };
++    if (!schedule.executor) {
++        return classify(1, count);
++    }
++    constexpr std::size_t prefix = 32;
++    if (const auto order = classify(1, prefix); order != AppendOrder::strict) {
++        return order;
++    }
++    const WorkRanges ranges{count - prefix, schedule.partitions};
++    std::array<AppendOrder, kMaxAppendPartitions> outcomes{};
++    const auto completed = schedule.executor->parallel_for(ranges.count, [&](std::size_t index) {
++        const auto range = ranges.range(index);
++        outcomes[index] = classify(prefix + range.begin, prefix + range.end);
++    });
++    if (!completed) {
++        return classify(prefix, count);
++    }
++    for (const auto order : std::span{outcomes}.first(ranges.count)) {
++        if (order != AppendOrder::strict) {
++            return order;
++        }
++    }
++    return AppendOrder::strict;
++}
++
++/// Sort disjoint runs, then merge adjacent runs through one reusable ordinal buffer.
++template <typename Less>
++    requires std::predicate<const Less&, std::uint32_t, std::uint32_t>
++void sort_append_ordinals(std::vector<std::uint32_t>& order, CompositeAppendSchedule schedule,
++                          const Less& less) {
++    if (!schedule.executor) {
++        std::ranges::sort(order, less);
++        return;
++    }
++    std::vector<std::uint32_t> scratch;
++    try {
++        scratch.resize(order.size());
++    } catch (const std::bad_alloc&) {
++        std::ranges::sort(order, less);
++        return;
++    }
++    const WorkRanges ranges{order.size(), schedule.partitions};
++    const auto sorted = schedule.executor->parallel_for(ranges.count, [&](std::size_t index) {
++        const auto range = ranges.range(index);
++        std::ranges::sort(std::span{order}.subspan(range.begin, range.end - range.begin), less);
++    });
++    if (!sorted) {
++        std::ranges::sort(order, less);
++        return;
++    }
++    for (std::size_t width = 1; width < ranges.count; width *= 2) {
++        const auto pairs = ranges.count / (2 * width);
++        const auto merge = [&](std::size_t index) {
++            const auto first = index * 2 * width;
++            const auto begin = ranges.range(first).begin;
++            const auto middle = ranges.range(first + width).begin;
++            const auto end = ranges.range(first + 2 * width - 1).end;
++            const auto cells = std::span<const std::uint32_t>{order};
++            std::ranges::merge(cells.subspan(begin, middle - begin), cells.subspan(middle, end - middle),
++                               std::span{scratch}.subspan(begin).begin(), less);
++        };
++        if (pairs == 1 || !schedule.executor->parallel_for(pairs, merge)) {
++            for (std::size_t index = 0; index < pairs; ++index) {
++                merge(index);
++            }
++        }
++        order.swap(scratch);
++    }
++}
++
+ /// Extend encounter order or merge only the incoming key order with the checked predecessor.
+ template <typename ReadRow>
+     requires std::same_as<std::invoke_result_t<const ReadRow&, std::size_t>, std::span<const Value>>
+ std::optional<MemoryKeyOrder> prepare_composite_append_order(const Table& table, const MemoryKeyOrder& prior,
+-                                                             std::size_t count, const ReadRow& read_row) try {
++                                                             std::size_t count, const ReadRow& read_row,
++                                                             DatabaseState* write_workers) try {
+     static_assert(kMaxRows <= std::numeric_limits<std::uint32_t>::max());
+     assert(!table.base && !table.primary_key_columns.empty() && prior.row_count == table.delta.size());
+     if (count == 0) {
+@@ -7894,35 +8160,40 @@ std::optional<MemoryKeyOrder> prepare_composite_append_order(const Table& table,
+         return compare_composite_key_members(
+             table.primary_key_columns, [&](std::size_t column) { return first[column] <=> second[column]; });
+     };
+-    bool sorted = true;
+-    for (std::size_t ordinal = 1; ordinal < count; ++ordinal) {
+-        const auto order = compare_incoming(ordinal - 1, ordinal);
+-        if (order == 0) {
+-            return std::nullopt;
+-        }
+-        if (order > 0) {
+-            sorted = false;
+-            break;
+-        }
+-    }
+-
+     const std::size_t previous = prior.row_count;
+     const auto total = static_cast<std::uint32_t>(previous + count);
+-    if (sorted && prior.ordered()) {
++    std::optional<AppendOrder> tail_order;
++    if (prior.ordered()) {
+         const auto boundary = previous == 0 ? std::partial_ordering::less
+                                             : compare_composite_append_row(table, previous - 1, read_row(0));
+-        if (boundary < 0) {
+-            return MemoryKeyOrder{.row_count = total};
+-        }
+         if (boundary == 0) {
+             return std::nullopt;
+         }
++        if (boundary < 0) {
++            // Extending encounter order needs one adjacent check and no worker or ordinal buffer.
++            tail_order = classify_append_order(count, {}, compare_incoming);
++            if (*tail_order == AppendOrder::strict) {
++                return MemoryKeyOrder{.row_count = total};
++            }
++            if (*tail_order == AppendOrder::duplicate) {
++                return std::nullopt;
++            }
++        }
++    }
++    // The staged row limit already bounds this smaller key-cell extent.
++    const auto schedule =
++        composite_append_schedule(write_workers, count, count * table.primary_key_columns.size());
++    const auto order_kind =
++        tail_order ? *tail_order : classify_append_order(count, schedule, compare_incoming);
++    if (order_kind == AppendOrder::duplicate) {
++        return std::nullopt;
+     }
++    const bool sorted = order_kind == AppendOrder::strict;
+     std::vector<std::uint32_t> incoming_order;
+     if (!sorted) {
+         incoming_order.resize(count);
+         std::iota(incoming_order.begin(), incoming_order.end(), std::uint32_t{0});
+-        std::ranges::sort(incoming_order, [&](std::uint32_t left, std::uint32_t right) {
++        sort_append_ordinals(incoming_order, schedule, [&](std::uint32_t left, std::uint32_t right) {
+             return compare_incoming(left, right) < 0;
+         });
+         if (std::ranges::adjacent_find(incoming_order, [&](std::uint32_t left, std::uint32_t right) {
+@@ -7937,6 +8208,79 @@ std::optional<MemoryKeyOrder> prepare_composite_append_order(const Table& table,
+         }
+     }
+ 
++    const auto incoming_at = [&](std::size_t index) -> std::size_t {
++        return sorted ? index : incoming_order[index];
++    };
++    const auto position = [&](WorkRange old, std::size_t ordinal) {
++        const auto cells = read_row(ordinal);
++        return find_composite_append_rank(old.begin, old.end, [&](std::size_t candidate) {
++            return compare_composite_append_row(table, prior.live_ordinal(candidate), cells);
++        });
++    };
++    const auto merge_slice = [&](WorkRange incoming, WorkRange old, const auto& copy_old,
++                                 const auto& emit_new) {
++        auto next = old.begin;
++        for (auto index = incoming.begin; index < incoming.end; ++index) {
++            const auto ordinal = incoming_at(index);
++            const auto rank = position({next, old.end}, ordinal);
++            if (!rank) {
++                return false;
++            }
++            // The skipped interval is strictly smaller than the next tuple.
++            copy_old(next, *rank);
++            emit_new(static_cast<std::uint32_t>(previous + ordinal));
++            next = *rank;
++        }
++        copy_old(next, old.end);
++        return true;
++    };
++    if (schedule.executor && previous > 0) {
++        try {
++            const WorkRanges ranges{count, schedule.partitions};
++            std::array<std::size_t, kMaxAppendPartitions + 1> boundaries{};
++            boundaries[ranges.count] = previous;
++            for (std::size_t index = 1; index < ranges.count; ++index) {
++                const auto rank =
++                    position({boundaries[index - 1], previous}, incoming_at(ranges.range(index).begin));
++                if (!rank) {
++                    return std::nullopt;
++                }
++                boundaries[index] = *rank;
++            }
++            auto merged = std::make_shared<std::vector<std::uint32_t>>(total);
++            std::array<bool, kMaxAppendPartitions> accepted{};
++            const auto completed = schedule.executor->parallel_for(ranges.count, [&](std::size_t index) {
++                const auto incoming = ranges.range(index);
++                const WorkRange old{boundaries[index], boundaries[index + 1]};
++                auto output = std::span{*merged}.subspan(incoming.begin + old.begin,
++                                                         incoming.end - incoming.begin + old.end - old.begin);
++                const auto copy_old = [&](std::size_t from, std::size_t to) {
++                    if (prior.order && !prior.deletions) {
++                        std::ranges::copy(std::span{*prior.order}.subspan(from, to - from), output.begin());
++                    } else {
++                        for (auto rank = from; rank < to; ++rank) {
++                            output[rank - from] = prior.live_ordinal(rank);
++                        }
++                    }
++                    output = output.subspan(to - from);
++                };
++                const auto emit_new = [&](std::uint32_t ordinal) {
++                    output.front() = ordinal;
++                    output = output.subspan(1);
++                };
++                accepted[index] = merge_slice(incoming, old, copy_old, emit_new);
++            });
++            if (completed) {
++                if (!std::ranges::all_of(std::span{accepted}.first(ranges.count), std::identity{})) {
++                    return std::nullopt;
++                }
++                return MemoryKeyOrder{.row_count = total, .order = std::move(merged)};
++            }
++        } catch (const std::bad_alloc&) {
++            // The serial merge can still prepare a correctly bounded ordinal vector.
++        }
++    }
++
+     auto merged = std::make_shared<std::vector<std::uint32_t>>();
+     merged->reserve(total);
+     const auto append_prior = [&](std::size_t from, std::size_t to) {
+@@ -7949,22 +8293,10 @@ std::optional<MemoryKeyOrder> prepare_composite_append_order(const Table& table,
+             }
+         }
+     };
+-    std::size_t next = 0;
+-    for (std::size_t index = 0; index < count; ++index) {
+-        const auto ordinal = sorted ? index : incoming_order[index];
+-        const auto cells = read_row(ordinal);
+-        const auto rank = find_composite_append_rank(next, previous, [&](std::size_t candidate) {
+-            return compare_composite_append_row(table, prior.live_ordinal(candidate), cells);
+-        });
+-        if (!rank) {
+-            return std::nullopt;
+-        }
+-        // The entire skipped slice is ordered and has now been proved smaller than this tuple.
+-        append_prior(next, *rank);
+-        merged->push_back(static_cast<std::uint32_t>(previous + ordinal));
+-        next = *rank;
++    if (!merge_slice({0, count}, {0, previous}, append_prior,
++                     [&](std::uint32_t ordinal) { merged->push_back(ordinal); })) {
++        return std::nullopt;
+     }
+-    append_prior(next, previous);
+     return MemoryKeyOrder{.row_count = total, .order = std::move(merged)};
+ } catch (const std::bad_alloc&) {
+ 
+@@ -7975,10 +8307,9 @@ std::optional<MemoryKeyOrder> prepare_composite_append_order(const Table& table,
+ } // namespace
+ 
+ /// Stage an append and borrow positional BIGINT values when admissible.
+-[[nodiscard]] Result<std::optional<AppendBatch>> prepare_catalog_append(const Table& table,
+-                                                                        const sql::Insert& statement,
+-                                                                        std::span<const Value> parameters,
+-                                                                        bool ordered_prefix) {
++[[nodiscard]] Result<std::optional<AppendBatch>>
++prepare_catalog_append(const Table& table, const sql::Insert& statement, std::span<const Value> parameters,
++                       bool ordered_prefix, DatabaseState* write_workers) {
+     const bool composite = !table.primary_key_columns.empty();
+     const auto* existing = composite ? checked_composite_key_order(table) : nullptr;
+     if (composite && (table.base || (!existing && !table.delta.empty()))) {
+@@ -8040,7 +8371,8 @@ std::optional<MemoryKeyOrder> prepare_composite_append_order(const Table& table,
+         }
+         auto order = composite ? prepare_composite_append_order(
+                                      table, prior, statement.rows.size(),
+-                                     [&](std::size_t row) { return parameters.subspan(row * width, width); })
++                                     [&](std::size_t row) { return parameters.subspan(row * width, width); },
++                                     write_workers)
+                                : std::nullopt;
+         if (composite && !order) {
+             return std::nullopt;
+@@ -8063,7 +8395,8 @@ std::optional<MemoryKeyOrder> prepare_composite_append_order(const Table& table,
+         auto order = composite
+                          ? prepare_composite_append_order(
+                                table, prior, rows.size(),
+-                               [&](std::size_t row) { return std::span<const Value>{rows[row].values}; })
++                               [&](std::size_t row) { return std::span<const Value>{rows[row].values}; },
++                               write_workers)
+                          : std::nullopt;
+         if (composite && !order) {
+             return std::nullopt;
+@@ -8079,7 +8412,8 @@ std::optional<MemoryKeyOrder> prepare_composite_append_order(const Table& table,
+ 
+ /// Validate arguments before dispatching and convert private execution failures to Results.
+ [[nodiscard]] Result<QueryResult> run_statement(CatalogState& state, const sql::Statement& statement,
+-                                                std::span<const Value> parameters) {
++                                                std::span<const Value> parameters,
++                                                DatabaseState* write_workers) {
+     try {
+         for (const auto& parameter : parameters) {
+             validate_value(parameter);
+@@ -8097,9 +8431,9 @@ std::optional<MemoryKeyOrder> prepare_composite_append_order(const Table& table,
+                     } else if constexpr (std::is_same_v<Command, sql::Select>) {
+                         return select_root_block(command, state, parameters, parameter_count);
+                     } else if constexpr (std::is_same_v<Command, sql::Update>) {
+-                        return update(command, table, parameters, parameter_count);
++                        return update(command, table, parameters, parameter_count, write_workers);
+                     } else {
+-                        return erase(command, table, parameters, parameter_count);
++                        return erase(command, table, parameters, parameter_count, write_workers);
+                     }
+                 }
+             },
+diff --git a/tests/catalog_tests.cpp b/tests/catalog_tests.cpp
+index 5c3fbfa..a9a38f3 100644
+--- a/tests/catalog_tests.cpp
++++ b/tests/catalog_tests.cpp
+@@ -2353,6 +2353,111 @@ void composite_native_catalog_keys() {
+             "a rejected successor cannot overwrite the preceding catalog's admitted permutation");
+ }
+ 
++/// Check independently decoded packed windows, exact error order and a busy executor fallback.
++void parallel_packed_catalog_reopen() {
++    using namespace glifistore;
++    using namespace glifistore::detail;
++
++    constexpr std::size_t width = 8;
++    constexpr std::size_t count = 32'771;
++    constexpr auto row_bytes = width * kCatalogBigintCellBytes;
++    DatabaseState workers;
++    workers.max_workers = 4;
++    workers.enable_parallel_catalog_codec = true;
++    for (const bool composite : {false, true}) {
++        CatalogState source;
++        auto& table = source.tables["packed"];
++        std::vector<Column> columns;
++        for (std::size_t column = 0; column < width; ++column) {
++            columns.push_back({std::to_string(column), SqlType::bigint, !composite && column == 1, false});
++        }
++        table.columns = std::move(columns);
++        if (composite) {
++            table.primary_key_columns = {1, 0};
++        }
++        table.delta = DeltaRows(DeltaRows::format_for_schema(table.columns));
++        table.delta.reserve(count, width);
++        for (std::size_t row = 0; row < count; ++row) {
++            std::array<std::int64_t, width> cells;
++            const auto key = static_cast<std::int64_t>(row);
++            cells.fill(key * -17);
++            cells[0] = key;
++            cells[1] = composite ? key / 16 : key;
++            table.delta.append_bigints(cells, width);
++        }
++
++        const auto bytes = take(encode_catalog(source));
++        const auto verify = [&](const CatalogState& decoded) {
++            const auto& rebuilt = decoded.tables.at("packed");
++            require(rebuilt.delta.stores_bigints() && rebuilt.delta.size() == count &&
++                        rebuilt.primary_key_columns == table.primary_key_columns &&
++                        take(encode_catalog(decoded)) == bytes,
++                    "the admitted windows preserve the whole packed tuple sequence and canonical bytes");
++        };
++        verify(take(decode_catalog(bytes, &workers)));
++        require(workers.executor != nullptr, "the admitted wide table creates the shared executor");
++        verify(take(decode_catalog(bytes)));
++
++        auto malformed = bytes;
++        const auto wire = malformed.size() - count * row_bytes;
++        constexpr std::size_t duplicate_row = 8'901;
++        constexpr std::size_t malformed_row = 14'500;
++        const auto repeated = wire + duplicate_row * row_bytes + (composite ? 0 : kCatalogBigintCellBytes) +
++                              kCatalogValueTagBytes;
++        require(core::write_le<std::uint64_t>(malformed, repeated, duplicate_row - 1).has_value(),
++                "write a duplicate identity into an earlier work range");
++        malformed[wire + malformed_row * row_bytes] = std::byte{0xff};
++        const auto check_error = [&](std::string_view diagnostic) {
++            const auto serial = decode_catalog(malformed);
++            const auto parallel = decode_catalog(malformed, &workers);
++            require(!serial && !parallel && serial.error().code == ErrorCode::corruption &&
++                        parallel.error().code == serial.error().code &&
++                        serial.error().message == diagnostic && parallel.error().message == diagnostic,
++                    "both schedules select the same earliest catalog error");
++        };
++        check_error("duplicate persisted PRIMARY KEY");
++        malformed[wire + row_bytes * 1'100] = std::byte{0xff};
++        check_error("invalid persisted value tag");
++
++        if (composite) {
++            std::latch entered(1);
++            std::binary_semaphore released(0);
++            bool held = false;
++            std::jthread holder([&] {
++                held = workers.executor
++                           ->parallel_for(1,
++                                          [&](std::size_t) noexcept {
++                                              entered.count_down();
++                                              released.acquire();
++                                          })
++                           .has_value();
++            });
++            entered.wait();
++            const auto busy = [&] {
++                struct Release {
++                    std::binary_semaphore& semaphore;
++                    ~Release() {
++                        semaphore.release();
++                    }
++                } release{released};
++                return decode_catalog(bytes, &workers);
++            }();
++            holder.join();
++            require(held, "the held batch kept the codec's attempted worker admission busy");
++            verify(take(busy));
++
++            Result<CatalogState> rejected = CatalogState{};
++            {
++                test::AllocationFailure exhausted{100};
++                rejected = decode_catalog(bytes, &workers);
++            }
++            require(!rejected && rejected.error().code == ErrorCode::limit,
++                    "a packed allocation cut rejects the private catalog after settling its admitted prefix");
++            verify(take(decode_catalog(bytes, &workers)));
++        }
++    }
++}
++
+ /// Checks direct boxed BIGINT decoding, admitted NULLs and precise fallback diagnostics.
+ void nullable_bigint_delta_reopen() {
+     using namespace glifistore;
+@@ -2944,6 +3049,7 @@ int main() {
+         ordered_bigint_catalog_keys();
+         composite_catalog_keys();
+         composite_native_catalog_keys();
++        parallel_packed_catalog_reopen();
+         nullable_bigint_delta_reopen();
+         blocked_keyed_catalog_reopen();
+         packed_catalog_base_delta_keys();
+diff --git a/tests/engine_tests.cpp b/tests/engine_tests.cpp
+index a912e50..eeb7bb6 100644
+--- a/tests/engine_tests.cpp
++++ b/tests/engine_tests.cpp
+@@ -3110,6 +3110,59 @@ void composite_primary_key_append() {
+             "composite equality treats both signs of zero as one key component");
+ }
+ 
++/// Compare intersecting append partitions, rank-boundary rejection and parallel sorting.
++void parallel_composite_append() {
++    using namespace glifistore;
++    constexpr std::size_t count = 2560;
++    constexpr std::size_t slice_boundary = count / 4;
++    std::string sql = "INSERT INTO parallel_keys VALUES (?, ?, ?)";
++    for (std::size_t row = 1; row < count; ++row) {
++        sql += ", (?, ?, ?)";
++    }
++    const auto batch = [](auto key) {
++        std::vector<Value> values;
++        values.reserve(3 * count);
++        for (std::size_t row = 0; row < count; ++row) {
++            const auto code = static_cast<std::int64_t>(key(row));
++            values.emplace_back(code);
++            values.emplace_back(-code);
++            values.emplace_back(code * 3);
++        }
++        return values;
++    };
++    const auto evens = batch([](std::size_t row) { return 2 * row; });
++    const auto duplicate =
++        batch([](std::size_t row) { return 2 * row + static_cast<std::size_t>(row != slice_boundary); });
++    const auto odds = batch([](std::size_t row) { return 2 * row + 1; });
++    const auto reversed = batch([](std::size_t row) { return 3 * count - row - 1; });
++    const auto exercise = [&](std::size_t workers) {
++        auto db =
++            take(Database::open(":memory:", {.max_workers = workers,
++                                             .parallel_thresholds = {.write_preparation_min_rows = 4096}}));
++        take(db.execute("CREATE TABLE parallel_keys (k BIGINT, tie BIGINT, v BIGINT NOT NULL, "
++                        "PRIMARY KEY (k, tie))"));
++        require(take(db.execute(sql, std::span<const Value>{evens})).affected_rows == count,
++                "admit the ordered prefix");
++        auto pinned = take(db.begin_transaction());
++        const auto rejected = db.execute(sql, std::span<const Value>{duplicate});
++        require(!rejected && rejected.error().code == ErrorCode::constraint &&
++                    rejected.error().message == "duplicate PRIMARY KEY",
++                "a duplicate at a merge boundary retains the ordinary atomic rejection");
++        require(take(db.execute(sql, std::span<const Value>{odds})).affected_rows == count &&
++                    take(db.execute(sql, std::span<const Value>{reversed})).affected_rows == count,
++                "merge interleaved partitions and sort an inverted incoming batch");
++        require(take(pinned.query("SELECT COUNT(*) FROM parallel_keys")).rows.front().values ==
++                    std::vector<Value>{static_cast<std::int64_t>(count)},
++                "partition workers retain the pinned predecessor");
++        return take(db.query("SELECT k, v FROM parallel_keys ORDER BY k")).rows;
++    };
++    const auto serial = exercise(1);
++    const auto parallel = exercise(4);
++    require(serial.size() == 3 * count &&
++                std::ranges::equal(serial, parallel, {}, &Row::values, &Row::values),
++            "parallel sorting and ordinal partitioning preserve all serial rows");
++}
++
+ /// Checks optimized tuple hits, misses, key-changing fallback and snapshot ownership.
+ void composite_primary_key_points() {
+     using namespace glifistore;
+@@ -4184,6 +4237,167 @@ void dense_native_bigint_filtered_count() {
+     }
+ }
+ 
++/// Compares joined write masks with serial effects, errors and retained snapshots.
++void parallel_write_predicate_preparation() {
++    using namespace glifistore;
++    constexpr std::int64_t rows = 1027;
++    constexpr std::int64_t base_rows = 83;
++
++    struct Schedule {
++        std::size_t participants;
++        std::size_t threshold;
++        bool enabled;
++    };
++
++    constexpr std::array schedules{Schedule{1, 65, true}, Schedule{4, 65, true}, Schedule{4, 2048, true},
++                                   Schedule{4, 65, false}};
++    const auto same_rows = [](const auto& left, const auto& right) {
++        return std::ranges::equal(left, right, {}, &Row::values, &Row::values);
++    };
++    for (const bool mixed : {false, true}) {
++        for (const auto& schedule : schedules) {
++            DatabaseOptions options{.max_workers = schedule.participants,
++                                    .enable_parallel_writes = schedule.enabled};
++            options.parallel_thresholds.write_preparation_min_rows = schedule.threshold;
++            auto db = take(Database::open(":memory:", options));
++            const auto schema =
++                mixed ? "CREATE TABLE write_mask_rows (id BIGINT PRIMARY KEY, marker BIGINT, "
++                        "score BIGINT NOT NULL) STORAGE HYBRID"
++                      : "CREATE TABLE write_mask_rows (id BIGINT PRIMARY KEY, marker BIGINT NOT NULL, "
++                        "score BIGINT NOT NULL) STORAGE ROW";
++            take(db.execute(schema));
++            const auto append = [&](std::int64_t first, std::int64_t last) {
++                std::string sql = "INSERT INTO write_mask_rows VALUES ";
++                std::vector<Value> values;
++                values.reserve(static_cast<std::size_t>(last - first) * 3);
++                for (auto id = first; id < last; ++id) {
++                    sql += id == first ? "(?, ?, ?)" : ", (?, ?, ?)";
++                    values.emplace_back(id);
++                    if (id == 63) {
++                        values.emplace_back(std::numeric_limits<std::int64_t>::min());
++                    } else if (id == 64) {
++                        values.emplace_back(std::numeric_limits<std::int64_t>::max());
++                    } else if (mixed && id % 7 == 0) {
++                        values.emplace_back();
++                    } else {
++                        values.emplace_back(id % 11 - 5);
++                    }
++                    values.emplace_back(id);
++                }
++                require(take(db.execute(sql, std::span<const Value>{values})).affected_rows ==
++                            static_cast<std::size_t>(last - first),
++                        "create the exact write-preparation fixture");
++            };
++            append(0, mixed ? base_rows : rows);
++            if (mixed) {
++                success(db.consolidate());
++                append(base_rows, rows);
++            }
++            constexpr auto all = "SELECT id, marker, score FROM write_mask_rows ORDER BY id";
++            const auto original = take(db.query(all)).rows;
++            auto pinned = take(db.begin_transaction());
++            auto updater = take(db.begin_transaction());
++            auto eraser = take(db.begin_transaction());
++
++            auto updated = original;
++            std::vector<Row> without_nulls;
++            std::vector<Row> survivors;
++            std::size_t affected = 0;
++            for (std::size_t i = 0; i < original.size(); ++i) {
++                if (const auto* marker = std::get_if<std::int64_t>(&original[i].values[1])) {
++                    without_nulls.push_back(original[i]);
++                    if (*marker >= -2) {
++                        survivors.push_back(original[i]);
++                    }
++                    if (*marker >= 0) {
++                        updated[i].values[1] = *marker - 1;
++                        updated[i].values[2] = *marker;
++                        ++affected;
++                    }
++                }
++            }
++            require(take(updater.execute("UPDATE write_mask_rows SET marker = marker - 1, score = marker "
++                                         "WHERE ? <= marker",
++                                         0))
++                                .affected_rows == affected &&
++                        same_rows(take(updater.query(all)).rows, updated),
++                    "matching rows use their own original marker for both replacements");
++            const auto failing_update = updater.execute("UPDATE write_mask_rows SET score = 1 / (id - id) "
++                                                        "WHERE marker >= ?",
++                                                        0);
++            require(!failing_update && failing_update.error().message == "invalid BIGINT division" &&
++                        same_rows(take(updater.query(all)).rows, updated),
++                    "a selected RHS failure leaves earlier private work intact");
++            const auto excess = eraser.execute("DELETE FROM write_mask_rows WHERE marker < ?", -2, 0);
++            const auto unsupported = eraser.execute("DELETE FROM write_mask_rows WHERE marker < 0 OR "
++                                                    "1 / (1026 - id) > 0");
++            require(!excess && excess.error().message == "SQL parameter count mismatch" && !unsupported &&
++                        unsupported.error().message == "invalid BIGINT division" &&
++                        same_rows(take(eraser.query(all)).rows, original),
++                    "late binding counts and fallible predicates preserve the prior candidate");
++            require(
++                take(eraser.execute("DELETE FROM write_mask_rows WHERE marker IS NULL")).affected_rows ==
++                        original.size() - without_nulls.size() &&
++                    same_rows(take(eraser.query(all)).rows, without_nulls) &&
++                    take(eraser.execute("DELETE FROM write_mask_rows WHERE marker < ?", -2)).affected_rows ==
++                        without_nulls.size() - survivors.size() &&
++                    same_rows(take(eraser.query(all)).rows, survivors),
++                "nullable and signed masks preserve the exact encounter-ordered survivors");
++            eraser.rollback();
++
++            if (mixed && schedule.enabled && schedule.threshold <= static_cast<std::size_t>(rows)) {
++                const std::string text(1U << 20U, 'x');
++                const std::array<Value, 3> parameters{text, text, std::numeric_limits<std::int64_t>::min()};
++                const auto work = updater.execute("UPDATE write_mask_rows SET score = CASE WHEN ? = ? THEN "
++                                                  "score ELSE 0 END WHERE marker >= ?",
++                                                  parameters);
++                require(!work && work.error().code == ErrorCode::limit &&
++                            work.error().message == "statement exceeds 10 million execution steps" &&
++                            same_rows(take(updater.query(all)).rows, updated),
++                        "predicate debit remains interleaved with RHS work at the execution limit");
++            }
++            success(updater.commit());
++            require(same_rows(take(db.query(all)).rows, updated) &&
++                        same_rows(take(pinned.query(all)).rows, original),
++                    "publication and rollback preserve both exact catalog generations");
++        }
++    }
++}
++
++/// Refuses a large optional mask while a small ordinary point-shaped rebuild can still succeed.
++void parallel_write_mask_allocation_fallback() {
++    using namespace glifistore;
++    constexpr std::int64_t batch_size = 512;
++    constexpr std::int64_t rows = 16384;
++    auto db = take(Database::open(":memory:", DatabaseOptions{.max_workers = 4}));
++    take(db.execute(
++        "CREATE TABLE write_mask_limit (id BIGINT PRIMARY KEY, marker BIGINT NOT NULL) STORAGE ROW"));
++    std::string sql = "INSERT INTO write_mask_limit VALUES (?, ?)";
++    for (std::int64_t index = 1; index < batch_size; ++index) {
++        sql += ", (?, ?)";
++    }
++    auto writer = take(db.begin_transaction());
++    std::vector<Value> values;
++    values.reserve(batch_size * 2U);
++    for (std::int64_t first = 0; first < rows; first += batch_size) {
++        values.clear();
++        for (std::int64_t id = first; id < first + batch_size; ++id) {
++            values.emplace_back(id);
++            values.emplace_back(id);
++        }
++        take(writer.execute(sql, std::span<const Value>{values}));
++    }
++    success(writer.commit());
++    const auto result = [&] {
++        const test::AllocationFailure ceiling{test::AllocationLimits{.maximum_bytes = 1536}};
++        return db.execute("UPDATE write_mask_limit SET marker = marker + 1 WHERE marker = 0");
++    }();
++    require(result && result->affected_rows == 1 &&
++                take(db.query("SELECT marker FROM write_mask_limit WHERE id = 0")).rows.front().values ==
++                    std::vector<Value>{std::int64_t{1}},
++            "allocation refusal for 2048 mask bytes falls back to one private BIGINT block edit");
++}
++
+ /// Checks counts through execute cover nullable BIGINT and TEXT across base and delta.
+ void parallel_select_counts() {
+     using namespace glifistore;
+@@ -4224,6 +4438,8 @@ void parallel_select_counts() {
+     constexpr auto count_columns = "SELECT COUNT(n), COUNT(label), COUNT(*) FROM scan_counts";
+     constexpr auto count_tail = "SELECT COUNT(*) AS matches FROM scan_counts WHERE ? <= n ORDER BY matches";
+     constexpr auto count_nulls = "SELECT COUNT(*) FROM scan_counts WHERE n IS NULL";
++    constexpr auto count_present = "SELECT COUNT(label) FROM scan_counts WHERE n IS NOT NULL";
++    constexpr auto count_nullable_tail = "SELECT COUNT(label) FROM scan_counts WHERE ? <= n";
+     const std::array<Value, 1> threshold{std::int64_t{1000}};
+ 
+     std::string insert = "INSERT INTO scan_counts VALUES ";
+@@ -4246,8 +4462,16 @@ void parallel_select_counts() {
+         expect(take(database.query(count_columns)), base_counts, "counts cover a row-only delta");
+         expect(take(database.query(count_nulls)), {std::int64_t{65}},
+                "NULL predicate covers a row-only delta");
++        expect(take(database.query(count_present)), {std::int64_t{65}},
++               "a filtered nullable column counts present TEXT without retaining matches");
++        expect(take(database.query("SELECT COUNT(n) FROM scan_counts WHERE n IS NULL")), {std::int64_t{0}},
++               "same-column NULL matches contribute zero to COUNT(column)");
++        expect(take(database.query("SELECT COUNT(n) FROM scan_counts WHERE n IS NOT NULL")),
++               {std::int64_t{194}}, "same-column present matches are counted once");
+         success(database.consolidate());
+         expect(take(database.query(count_columns)), base_counts, "counts cover an uneven column base");
++        expect(take(database.query(count_present)), {std::int64_t{65}},
++               "filtered count covers the same visible rows after consolidation");
+ 
+         auto pinned = take(database.begin_transaction());
+         take(database.execute("INSERT INTO scan_counts VALUES (259, NULL, 'first'), (260, 1000, NULL), "
+@@ -4259,15 +4483,25 @@ void parallel_select_counts() {
+                "a bound predicate counts only the delta when column bounds exclude the base");
+         expect(take(pinned.query(count_tail, threshold)), {std::int64_t{0}},
+                "a pinned count keeps the old base and delta");
++        expect(take(database.query(count_nullable_tail, threshold)), {std::int64_t{3}},
++               "a nullable count prunes the base and counts present matches in the delta");
++        expect(take(pinned.query(count_nullable_tail, threshold)), {std::int64_t{0}},
++               "a pinned nullable count keeps its immutable base");
+         expect(take(pinned.execute(count_columns)), base_counts,
+                "transaction execute counts the old snapshot");
++        const auto reference = take(database.query("SELECT COUNT(label) + 0 AS result FROM scan_counts "
++                                                   "WHERE n IS NOT NULL"));
++        expect(reference, {std::int64_t{68}}, "ordinary members confirm the exact mixed count");
++        require(take(database.query("SELECT COUNT(label) FROM scan_counts WHERE n IS NULL OFFSET 1 ROW"))
++                    .rows.empty(),
++                "positive OFFSET skips an otherwise eligible nullable aggregate");
+ 
+         Result<QueryResult> concurrent;
+-        std::jthread reader([&] { concurrent = database.query(count_nulls); });
++        std::jthread reader([&] { concurrent = database.query(count_present); });
+         auto current = database.query(count_columns);
+         reader.join();
+-        expect(take(std::move(concurrent)), {std::int64_t{67}},
+-               "concurrent NULL scan includes base and delta");
++        expect(take(std::move(concurrent)), reference.rows.front().values,
++               "concurrent nullable count agrees with the ordinary members across base and delta");
+         expect(take(std::move(current)), mixed_counts, "concurrent column counts preserve mixed input");
+     }
+ 
+@@ -6024,6 +6258,33 @@ void count_join_cardinality() {
+     verify_sum_budget();
+     success(database.consolidate());
+     verify_sum_budget();
++
++    take(database.execute("CREATE TABLE nullable_work (id BIGINT PRIMARY KEY, label TEXT) STORAGE HYBRID"));
++    auto nullable_writer = take(database.begin_transaction());
++    std::string insert_nullable = "INSERT INTO nullable_work VALUES (?, NULL)";
++    for (std::size_t row = 1; row < kBatch; ++row) {
++        insert_nullable += ", (?, NULL)";
++    }
++    for (std::int64_t key = 0; key < range_rows;) {
++        for (auto& value : keys) {
++            value = ++key;
++        }
++        take(nullable_writer.execute(insert_nullable, keys));
++    }
++    success(nullable_writer.commit());
++    const auto nullable_query = [&](std::int64_t lower_bound) {
++        const std::array<Value, 1> parameters{lower_bound};
++        return database.query(preceding_work + " + (SELECT COUNT(label) FROM nullable_work WHERE id >= ?)" +
++                                  one_row,
++                              parameters);
++    };
++    const auto count = take(nullable_query(lower));
++    require(count.rows.front().values == std::vector<Value>{std::int64_t{9 * 316 * 316}},
++            "a filtered count of NULLs fits the same shared work as the ordered sum");
++    const auto exhausted_count = nullable_query(lower - 1);
++    require(!exhausted_count && exhausted_count.error().code == ErrorCode::limit &&
++                exhausted_count.error().message == "statement exceeds 10 million execution steps",
++            "one extra matching NULL charges both steps even when no selected value is present");
+ }
+ 
+ /// Check exact intermediate admission and observable state after joined-source rejection.
+@@ -6148,6 +6409,7 @@ int main() {
+         memory_primary_key_updates();
+         composite_primary_key_mutations();
+         composite_primary_key_append();
++        parallel_composite_append();
+         composite_primary_key_points();
+         composite_primary_key_permutations();
+         composite_primary_key_scalars(scratch);
+@@ -6166,6 +6428,8 @@ int main() {
+         filtered_scalar_cardinality();
+         filtered_scalar_cardinality_budget();
+         dense_native_bigint_filtered_count();
++        parallel_write_predicate_preparation();
++        parallel_write_mask_allocation_fallback();
+         parallel_select_counts();
+         parallel_select_outputs();
+         filtered_bigint_select_windows();

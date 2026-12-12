@@ -1,0 +1,2022 @@
+diff --git a/docs/adr/0018-shared-delta-row-blocks.md b/docs/adr/0018-shared-delta-row-blocks.md
+--- a/docs/adr/0018-shared-delta-row-blocks.md
++++ b/docs/adr/0018-shared-delta-row-blocks.md
+@@ -56,6 +56,7 @@
+ packed into fixed-width bitmaps. Each directory retains its own visible row
+ count.
+ 
+-For the admitted unkeyed `BIGINT NOT NULL` schema, each block can own
+-contiguous signed integers. The [delta row model](../spec/models/delta-row-ownership.md)
+-specifies schema admission, typed reads and storage refinement.
++For `BIGINT NOT NULL` schemas, each block can own contiguous signed
++integers. This refinement originally applied to unkeyed tables. The
++[delta row model](../spec/models/delta-row-ownership.md) specifies current
++schema admission, typed reads and storage refinement.
+diff --git a/docs/doxygen/database-schema.md b/docs/doxygen/database-schema.md
+--- a/docs/doxygen/database-schema.md
++++ b/docs/doxygen/database-schema.md
+@@ -15,7 +15,7 @@
+ | Catalog generation | Generation number and a map from table names to table owners. |
+ | Table | Ordered column schema, storage mode, current row delta and optional column base. |
+ | Column | Name, SQL type, nullability and primary-key flag. The type can also carry a byte limit, decimal precision and scale, or a temporal precision or interval qualifier. |
+-| Row delta | Rows outside the column base, with cells in schema order. Unchanged blocks and directory sections can be shared by snapshots. Native BIGINT backing is admitted for a schema of non-null BIGINT columns without a primary key. |
++| Row delta | Rows outside the column base, with cells in schema order. Unchanged blocks and directory sections can be shared by snapshots. A schema of non-null BIGINT columns uses native signed backing, including for its primary key. |
+ | Column base | An immutable set of columns sharing one row count. Explicit consolidation can build this representation for eligible tables. |
+ | Live metadata | Table revisions for writer dependencies and layout or key witnesses for eligible paths. These belong to their checked owners. |
+ 
+diff --git a/docs/spec/models/catalog-codec-bounds.md b/docs/spec/models/catalog-codec-bounds.md
+--- a/docs/spec/models/catalog-codec-bounds.md
++++ b/docs/spec/models/catalog-codec-bounds.md
+@@ -83,8 +83,8 @@
+ 
+ ## Checked direct native BIGINT decoding
+ 
+-After delta extent admission, an unkeyed, all-BIGINT, non-nullable
+-schema constructs a native integer delta. Each cell begins with the
++After delta extent admission, an all-BIGINT, non-nullable schema
++constructs a native integer delta. Each cell begins with the
+ current cursor and a live, private destination slot. If at least nine
+ bytes remain and the first byte is the BIGINT tag, read the next eight
+ bytes in little-endian order as a signed 64-bit bit pattern. Consume
+@@ -140,7 +140,7 @@
+ ## Native BIGINT block reopen
+ 
+ An admitted native delta of at least 64 rows can fill one private
+-block tail at a time. Its schema has only non-nullable unkeyed BIGINT
++block tail at a time. Its schema has only non-nullable BIGINT
+ columns. Each iteration borrows the occupied tail of the block prepared
+ for the next row, clipped by the remaining logical row count. The
+ decoder's catalog owner is private throughout this operation.
+@@ -151,9 +151,10 @@
+ payload with the existing explicit little-endian representation. The
+ reader advances by the extent of the valid prefix. An unexpected tag
+ stops that prefix before the mismatched cell. An insufficient byte
+-extent admits an empty prefix. In both cases the ordinary native cell
+-reader resumes at the same cursor and column and retains its exact
+-malformed-value, truncation or schema diagnostic.
++extent admits an empty prefix. The decoder admits every key in the valid
++prefix in encounter order before processing a later mismatched cell.
++The ordinary native cell reader resumes at the same cursor and column
++with its exact malformed-value, truncation or schema diagnostic.
+ 
+ The prepared tail contains at least one complete row and has the same
+ bounded block capacity as ordinary append. The prior row and cell
+@@ -205,41 +206,15 @@
+ duplicate must yield its own diagnostic. Compare Release timings with
+ short and unrelated native delta controls.
+ 
+-## Ordered BIGINT pair block reopen
+-
+-Status [I] implemented after prior review.
+-
+-The private decoder can accept an entire block of BIGINT pairs when a
+-delta-only schema has exactly two non-nullable BIGINT columns, an admitted
+-primary key and at least 64 delta rows. The primary key can occupy either
+-column. This route uses the existing Value destination for a keyed table.
+-The existing ordered key state applies at the start of each block.
+-
+-The prepared destination contains only complete rows. Divide the remaining
+-wire extent by the fixed cell length before borrowing the corresponding
+-bytes. Treat the block as a candidate and inspect both tags and the signed
+-key for each pair. The key must be strictly greater than the previous key
+-when a predecessor exists. Copy each admitted pair into the private Value
+-slots using exact little-endian reads. The first signed minimum has no
+-predecessor when it is the first key. If the entire candidate passes, advance
+-the cursor, add the admitted rows to the checked key prefix and retain the
+-last key. The existing final layout check then sees the same key state.
+-
+-If the candidate extent, any tag or any strict-order comparison fails,
+-the ordinary reader restarts at the beginning of that block. The reader
+-cursor and key state at that boundary still describe exactly the earlier
+-blocks. The ordinary reader overwrites any speculative values before using
+-them as keys. An earlier failing cell or duplicate therefore retains its
+-original diagnostic, including in the same row. The original inversion
+-replay uses only already accepted keys and chooses the ordinary membership
+-route afterward. No candidate block allocates auxiliary storage or changes
+-row ownership, canonical bytes, key order or failure publication.
+-
+-Verify canonical bytes, signed endpoints, both key ordinals, exact block
+-boundaries and partial tails. Pair native Release codec and file reopen
+-timings with the previous source, including short, unkeyed, wider and
+-disordered controls. Exercise competing malformed tags and duplicate keys,
+-including an inversion followed by a duplicate from before that block.
++## Packed BIGINT block reopen
++
++The [packed keyed delta refinement](catalog-ordered-bigint-keys.md#packed-keyed-delta-cells)
++admits any all-nonnullable BIGINT width and validates primary keys from its
++native slots. For a block, inspect up to the available canonical BIGINT
++extent, then consume the admitted keys in encounter order before processing
++the first differing tag through the ordinary reader. An admitted key or
++type failure still discards the private catalog. This replaces the earlier
++specialization that decoded ordered BIGINT pairs into boxed `Value` cells.
+ [Historical native OLTP results](https://github.com/gipidevdor/GlifiStore/blob/8313d2e3eea3cd78dfa2559aefedeeca3f20eb91/engineering/evidence/native-oltp-reads-local-2026-12-02/README.md)
+ 
+ ## Private aligned decoder append
+diff --git a/docs/spec/models/catalog-count-validation.md b/docs/spec/models/catalog-count-validation.md
+--- a/docs/spec/models/catalog-count-validation.md
++++ b/docs/spec/models/catalog-count-validation.md
+@@ -67,19 +67,23 @@
+ 
+ The canonical traversal reaches this route after the table schema and
+ row and cell totals have passed admission. The delta uses native
+-`int64_t` storage, so every column is an unkeyed, non-nullable BIGINT.
+-The stable delta directory fixes one row width throughout the traversal.
++`int64_t` storage, so every column is a non-nullable BIGINT. The stable
++delta directory fixes one row width throughout the traversal. When a
++primary key is present, count-only validation visits each visible key
++in encounter order. If a span exceeds the remaining byte budget, it
++accounts for each cell in canonical order to preserve the first error.
+ 
+ | From / event | Guard, action and outcome | Successor |
+ | --- | --- | --- |
+ | `Visit`, enter native delta | An empty delta has no cells. Otherwise confirm the first row agrees with the schema width. Every logical row shares that checked directory width. | `Account` or `Rejected` |
+-| `Account`, count-only native delta | Account for the admitted number of cells times the canonical nine-byte cell width. Return the existing byte-cap error if the total would exceed the cap. | `Visit` or `Rejected` |
++| `Account`, count-only native delta without a key | Account for the admitted number of cells times the canonical nine-byte cell width. Return the existing byte-cap error if the total would exceed the cap. | `Visit` or `Rejected` |
+ | `Emit`, native delta | Visit the logical cells of each owning block in row order, including the occupied tail. Write each tag and integer payload through the canonical cell writer. | `Visit` or `Rejected` |
+ 
+ The admitted cell total bounds the multiplication. Every native cell is
+-valid independent of its integer bits. After width admission the original
+-per-cell accounting can encounter only the byte-cap error within this
+-delta, so aggregation preserves its precedence relative to later fields.
++valid independent of its integer bits. For a table without a key, the
++original per-cell accounting can encounter only the byte-cap error after
++width admission, so aggregation preserves its precedence relative to
++later fields.
+ The emitter visits no spare block cells and keeps byte-cap checks on the
+ same canonical fields. There is no new owner, allocation or publication.
+ Refinement witnesses compare byte extents and exact payloads for a
+diff --git a/docs/spec/models/catalog-ordered-bigint-keys.md b/docs/spec/models/catalog-ordered-bigint-keys.md
+--- a/docs/spec/models/catalog-ordered-bigint-keys.md
++++ b/docs/spec/models/catalog-ordered-bigint-keys.md
+@@ -125,6 +125,32 @@
+ set on the same persistent fixtures. Allocation exhaustion and formal C++
+ lifetime refinement remain open.
+ 
++## Packed keyed delta cells
++
++An all-nonnullable BIGINT schema can keep its checked delta keys in native
++integer slots with the other cells. The BIGINT membership state borrows
++`int64_t` cells directly from the checked base or delta owner. A boxed BIGINT
++keys its contained integer, and a packed BIGINT keys its native slot. The
++same ordered-prefix and inversion state applies across both storage modes.
++The ordered path needs constant scratch. The disordered path borrows one
++integer per admitted key and keeps the existing bounded probe and tree fallback.
++
++| State and event | Guard, transition and outcome |
++| --- | --- |
++| Decode a packed block | Decode only the valid tagged prefix into private native slots. Before processing the first rejected tag through the ordinary reader, check keys in that prefix in encounter order. Short or truncated input uses the ordinary per-cell checks for cells outside the valid prefix. |
++| Encode an admitted packed block | If the full block fits the remaining output budget, visit its keys in encounter order and emit the same canonical BIGINT tags and bytes in a single block. Otherwise validate and emit per cell so that the first checked byte-bound or key error keeps its original order. |
++| Count an admitted packed block | Charge its exact canonical size once when it fits. If it crosses the bound, use the same per-cell checks to preserve the first error. |
++| Inversion | Reconstruct membership using only the admitted base and logical delta key prefix. Packed storage and blocked decoding lend no reference to a reserved or deleted slot. |
++| Finish | Authorize fixed-width and ordered-memory witnesses under their existing conditions. Discard borrowed membership before destroying or moving its owners. |
++
++Packing changes neither the canonical field order nor the number of fields.
++No typed key reference outlives codec admission. A scan of a full valid block
++visits each input and output cell once and adds one key comparison per row in
++the ordered route. `O(rows log(rows + 1))` membership work and `O(rows)`
++bounded scratch cover a disordered sequence. Verification exercises both key
++ordinals, signed endpoints, base-to-delta inversion, a duplicate competing
++with an invalid subsequent tag and the exact encoded byte image.
++
+ ## Ordered validation for other scalar keys
+ 
+ The ordered mode also admits finite DOUBLE, TEXT, BOOLEAN, DATE, decimal,
+diff --git a/docs/spec/models/catalog-pair-block-initialization.md b/docs/spec/models/catalog-pair-block-initialization.md
+--- a/docs/spec/models/catalog-pair-block-initialization.md
++++ b/docs/spec/models/catalog-pair-block-initialization.md
+@@ -4,6 +4,11 @@
+ - Authorities: [catalog codec bounds](catalog-codec-bounds.md) and
+   [canonical primary-key validation](catalog-ordered-bigint-keys.md)
+ - Scope: private materialization of ordinary catalog bytes during reopen.
++
++This is the historical boxed-pair decoder model. Native delta storage for
++keyed non-null BIGINT schemas superseded that specialization. The
++[current catalog decoder model](catalog-codec-bounds.md) defines the signed
++block and key admission now used on reopen.
+ 
+ `M = (Q, D, Σ, →, Q0, Inv, Out)` refines the transition from
+ admitted delta extent to completed block. States are `Ready`,
+diff --git a/docs/spec/models/consolidated-bigint-columns.md b/docs/spec/models/consolidated-bigint-columns.md
+--- a/docs/spec/models/consolidated-bigint-columns.md
++++ b/docs/spec/models/consolidated-bigint-columns.md
+@@ -15,8 +15,10 @@
+ | Read | Borrow ordinary cells or expose a dense integer through caller-owned scalar scratch. A checked dense span can serve a typed scan directly. | Identical SQL type, value, order, work charge and result ownership. |
+ | Encode / decode | Traverse column ordinals and row ordinals in the existing canonical order. Write the existing BIGINT tag and eight little-endian bytes. Accept dense cells only after the same declaration, tag, value and length checks. | Identical canonical bytes and rejection order. A truncated, invalid or exhausted decode publishes no catalog. |
+ 
+-Primary keys retain their stable ordinary cell addresses for ordered-prefix
+-checks and for the bounded borrowed-key fallback. Generic callers keep their
++Primary keys in the consolidated base retain their stable ordinary cell
++addresses for ordered-prefix checks and the bounded borrowed-key fallback.
++The delta can provide its [own signed key borrows](delta-row-ownership.md).
++Generic callers keep their
+ scratch local to one evaluation or copy the cell before reuse. No scratch
+ reference outlives its caller. A published segment holds immutable columns
+ and preserves each BIGINT summary, including its modular sum and NULL flag.
+diff --git a/docs/spec/models/delta-row-directory.md b/docs/spec/models/delta-row-directory.md
+--- a/docs/spec/models/delta-row-directory.md
++++ b/docs/spec/models/delta-row-directory.md
+@@ -34,10 +34,14 @@
+ monotone freeze flag only forbids edits to a shared directory.
+ 
+ Point edits detach at most one section, one group and one block after the
+-root. The current engine bounds admit at most 3,891 row blocks without gaps.
+-The deletion map retains at most one block's worth of gaps, for a total of
+-at most 3,892 blocks, 122 groups and 16 sections per table. The physical directory lookup has constant depth and
+-preserves the original cell span and lifetime rules. The decoder owns its
++root. For `R` live rows, `B` rows per block and `G ≤ B` retained gaps, the
++directory holds `ceil((R + G) / B)` blocks, grouped by 32 and sectioned by
++eight groups. Physical lookup has constant depth. The gap search resolves a
++visible row and the next gap boundary together. A typed block borrow ends
++before that logical boundary even if more physical cells remain in the block.
++When no deletions precede the row and its next gap is inline, the borrow
++requires no search. Native point deletion installs logical gaps without
++detaching cell storage. The decoder owns its
+ directory exclusively and retains existing cell addresses through appends.
+ The section and group bitmaps have no persisted fields. Catalog validation,
+ visible row order, SQL outcomes and encoded bytes refine the original dense
+diff --git a/docs/spec/models/delta-row-ownership.md b/docs/spec/models/delta-row-ownership.md
+--- a/docs/spec/models/delta-row-ownership.md
++++ b/docs/spec/models/delta-row-ownership.md
+@@ -101,9 +101,10 @@
+ 
+ ## Native BIGINT cells
+ 
+-An admitted schema with a positive width, only `BIGINT NOT NULL` columns
+-and no primary key selects integer blocks when SQL creates the table or
+-when the V2 decoder admits its schema. Other schemas select `Value` blocks.
++An admitted schema with a positive width and only `BIGINT NOT NULL` columns
++selects integer blocks when SQL creates the table or when the V2 decoder
++admits its schema. An admitted primary key shares this layout. Other schemas
++select `Value` blocks.
+ A delta retains its selected cell type across copying, clearing, and
+ replacement by SQL. The selected cell type covers only the delta. An
+ existing consolidated column segment keeps its own storage. File, memory,
+@@ -119,7 +120,9 @@
+ | empty or filled delta → extended delta | INSERT has coerced and validated every detached row. Prepare the ownership path and all required blocks before moving `Value` cells or copying signed integers. Advance the row count after population. A preparation rejection leaves row contents and staged input intact. |
+ | decode-local delta → filling integer row | Validate the count, extent and schema. Obtain a privately owned initialized slot. Read and check each wire cell in its original order before installing its signed value. Failure discards the private catalog. |
+ | immutable or private delta → borrowed read | An in-bounds scalar load borrows a generic cell or fills caller-owned `Value` scratch for an integer. The caller retains independent scratch for simultaneously live operands. A row is copied into owning storage at a result, materialization or encoding boundary that requests `Value` cells. |
++| immutable or private delta → typed key borrow | Resolve the live ordinal under the retained directory. With a checked BIGINT shape, borrow the signed object directly, including a signed object inside a generic cell. Membership checks may retain these borrows while the source stays immutable. No boxed key is retained for an ordinary native index. |
+ | private candidate → row updated | Complete binding, predicate evaluation, and all right-hand sides before obtaining writable storage. Prepare copies of any inherited ownership nodes. Install the already-admitted replacements and preserve simultaneous assignment semantics. |
++| private candidate → native point DELETE | Prepare the bounded gap map and any detached directory. Signed cells own no separate resources. Install the successor logical sequence without copying or clearing the masked block. Borrowed native slices end at the next gap or the block boundary. |
+ | private candidate → delta replaced or cleared | DELETE and UPDATE rebuilding from a column base construct replacement rows in the selected cell type. Consolidation clears row owners after completing the output segment. A retained catalog keeps its older blocks. |
+ 
+ A block owns one array, either `Value` or `std::int64_t`. Both use the same
+@@ -143,10 +146,13 @@
+ 
+ The V2 writer emits the same BIGINT tag and explicit little-endian 64-bit
+ payload for each integer. V2 decoding accepts and diagnoses the same wire
+-values in encounter order. Primary key membership keeps its stable generic
+-cell references. Offline V2 import can expand one integer row into reusable
+-scratch for the row codec. Paged point and keyed paths require keyed schemas
+-and therefore use generic blocks.
++values in encounter order. Signed primary-key membership borrows stable
++integers and ordinary key domains keep their stable generic cells. For width
++`C` and `R` occupied native slots the block payload is `8 R C` bytes.
++An unfragmented block view uses constant work. A fragmented one uses at most
++one binary search of the bounded gaps and never exposes removed values.
++Paged record construction can expand one integer row into reusable scratch.
++No native row shape or gap coordinate is persisted.
+ 
+ Refinement requires exact signed extrema, value and NULL diagnostics, stable
+ readers across writes, and bounded append and detach at block and group edges.
+diff --git a/docs/spec/models/dml-primary-key-validation.md b/docs/spec/models/dml-primary-key-validation.md
+--- a/docs/spec/models/dml-primary-key-validation.md
++++ b/docs/spec/models/dml-primary-key-validation.md
+@@ -10,14 +10,14 @@
+ Let `R` be the number of admitted rows and `C` the schema width. The
+ validator holds a read-only borrow of the schema, base, delta or materialized
+ rows for the complete visit. The private key index never outlives that borrow.
+-Tables with a primary key use ordinary `Value` cells. The compact BIGINT
+-format is admitted only by a schema without a primary key. Its temporary
+-`Value` conversion is never retained in the key index.
++Ordinary key cells retain their `Value` representation. The compact BIGINT
++refinement below uses stable native signed key addresses when the delta
++shape proves every column is non-null BIGINT.
+ 
+ | State and event | Guard, transition and outcome |
+ | --- | --- |
+-| Admit | Preserve checked row count, cell count and schema ordinal resolution. A candidate with the keyed compact BIGINT layout violates the storage invariant and is rejected as corrupt before any key borrow. |
+-| Visit row | Validate the row width and all `C` cells before checking its key. With no primary key, advance to the next row. |
++| Admit | Preserve checked row count, cell count and schema ordinal resolution. Reject a native delta with an incompatible schema before any key borrow. |
++| Visit row | Validate the row width and cells under the selected representation before checking its key. With no primary key, advance to the next row. |
+ | Ordered, first or increasing key | Keep the stable address of this key as the only membership state and advance. |
+ | Ordered, equivalent key | Reject with the existing duplicate-key constraint diagnostic at this row. |
+ | Ordered, decreasing key | Replay the already accepted prefix in traversal order into the common bounded membership container. Retest the current key. Enter indexed mode on success. |
+@@ -50,3 +50,34 @@
+ diagnostic and failed-statement isolation, keys across base and delta, signed
+ zero and variant-sensitive keys. Native measurements separate narrow, ordered
+ and disordered fixtures and retain exact row and diagnostic oracles.
++
++## Native BIGINT keys
++
++Status [I] implemented refinement of DML validation and key consumers. An
++admitted all-BIGINT NOT NULL delta can store its primary key along with the
++other signed words. The delta retains its logical row order through
++deletion gaps and snapshot transfers. A consolidated primary column remains
++an ordinary, stable `Value` owner.
++
++| State and event | Guard, transition and outcome |
++| --- | --- |
++| Admit native delta | Check the schema supports native words. At the first delta row check its shared logical row width. Existing base visits precede this delta-width check. Every signed bit pattern meets the admitted type and nullability constraints. |
++| Ordered or indexed, native key visit | Borrow the signed word from its delta block or the signed alternative of the already checked consolidated cell. Use signed comparison and the established bounded replay and membership algorithm. No scratch variant becomes a stored key. |
++| Plan point, range or append | Resolve the same checked owner, key ordinal and logical row. Borrow the native key where present. Preserve the existing order witness and work guards. For native point replacements and deletes, use the canonical nine-byte width per admitted cell. |
++| Reject or finish | Release all local key borrows before the next write or owner transfer. An existing lookup or persistence witness has only its original authority. Preserve the first checked outcome. |
++
++For `D` native delta rows, validation replaces the `D*C` scalar schema
++visits with one width check after the shared schema admission. Keyed
++validation still reads one signed key per row in the ordered case. If it
++finds an inversion, apply the same bounded replay and tree fallback to
++stable signed references. This keeps `O(R)` worst-case membership space
++and `O(R log(R+1))` worst-case key comparisons. Ordinary fields still
++validate individually, including all base cells. Native point lookup
++keeps its bounds for dense and sparse keys or an indirect index. There is
++no added I/O, output owner or SQL work unit.
++
++The [engine witnesses](../../../tests/engine_tests.cpp) exercise native
++keys after deletions, sorted and inverted appends, duplicate replay across
++a consolidated base and native delta, a rejected later row, exact ordered
++windows and pinned reads. The fixed-width point tests compare preparation
++with complete encoding and reopening.
+diff --git a/docs/spec/models/memory-primary-key-lookup.md b/docs/spec/models/memory-primary-key-lookup.md
+--- a/docs/spec/models/memory-primary-key-lookup.md
++++ b/docs/spec/models/memory-primary-key-lookup.md
+@@ -7,8 +7,8 @@
+ 
+ `Q = {Unavailable, Dense, Ordered, Permuted, Found, Absent}`. A lookup belongs to one
+ validated in-memory table's logical sequence of delta primary keys. It binds
+-the primary column and row count. It owns either the physical order witness
+-or a shared immutable vector of one `u32` physical ordinal per row. The vector
++the primary column and row count. It owns either the encounter order witness
++or a shared immutable vector of one `u32` visible ordinal per row. The vector
+ orders exact homogeneous keys and contains each ordinal once. A table with an
+ immutable column base uses ordinary execution. The physical key bytes remain in
+ the table's own row blocks. Each probe retains the table owner for its entire
+@@ -23,6 +23,13 @@
+ predicate or assignment. It cannot change a SQL error, unique-key rule or
+ snapshot dependency.
+ 
++Packed and generic BIGINT rows expose the same signed key through a
++representation-aware borrow. Permutation building and lookup compare the
++stored integers directly when the whole delta is packed. Gap translation
++is part of every packed ordinal access. Point DELETE remaps visible
++ordinals as before. Point UPDATE writes the already validated signed value
++through its detached block, preserving key position and owner lifetime.
++
+ For a nonempty, strictly increasing BIGINT sequence, a distance of
+ `row_count - 1` between its endpoints proves that each step is exactly one.
+ Compute the distance by subtracting the converted unsigned 64-bit endpoints.
+@@ -35,8 +42,8 @@
+ 
+ | Source and guard | Action and result |
+ | --- | --- |
+-| Private checked memory mutation, eligible row-only table | Validate the table's cells and logical extent. Observe adjacent keys in physical order. If keys strictly ascend, record the column and count without allocating a vector. |
+-| Eligible checked sequence with an inversion | Sort bounded physical ordinals while borrowing checked row cells. Check adjacent equal keys in the sorted order. Install the immutable vector only after validation succeeds. |
++| Private checked memory mutation, eligible row-only table | Validate the table's cells and logical extent. Observe adjacent keys in encounter order. If keys strictly ascend, record the column and count without allocating a vector. |
++| Eligible checked sequence with an inversion | Sort bounded visible ordinals while borrowing checked row cells. Check adjacent equal keys in the sorted order. Install the immutable vector only after validation succeeds. |
+ | Validated memory candidate with no primary key or a column base | Keep the lookup unavailable. The ordinary key check validates the candidate. |
+ | Strictly increasing, nonempty BIGINT keys with exact endpoint distance | Mark the order witness `Dense`. A successful ascending append recomputes the endpoint guard and can leave either `Dense` or `Ordered`. |
+ | Proven ascending BIGINT append | After a successful private append with the exact catalog extent, record its new column and row count under the same ordered or dense guard. |
+diff --git a/docs/spec/models/multipage-paged-commits.md b/docs/spec/models/multipage-paged-commits.md
+--- a/docs/spec/models/multipage-paged-commits.md
++++ b/docs/spec/models/multipage-paged-commits.md
+@@ -89,6 +89,13 @@
+ and reads only metadata, the index leaf and touched record pages. There is
+ no automatic retry, page recycling, promise of latency or new writer.
+ 
++When a table owns packed BIGINT records, the complete encoder lends one
++reusable boxed row to the existing checked record codec. The sparse planner
++compares both packed layouts directly in their logical row order and lends
++temporary boxed rows only for records it must encode. A mixed representation
++uses the original checked cell comparison and two reusable scratch rows.
++Checked page lookups still use the published header, leaf and record bytes.
++
+ Native witnesses compare sparse plans byte for byte with full encoding.
+ Exercise same-page and different-page updates, missing keys, bitwise signed
+ zero, identity and extent fallback, two supported legacy layouts and the
+diff --git a/docs/spec/models/transaction-append.md b/docs/spec/models/transaction-append.md
+--- a/docs/spec/models/transaction-append.md
++++ b/docs/spec/models/transaction-append.md
+@@ -55,7 +55,7 @@
+ | visible → ordinary preparation | No checked extent, target absent, unsupported key shape or prefix order, or append outside admitted row, cell or byte bounds. Use the complete candidate path for its result and error precedence. Neither catalog has changed. |
+ | working → detached append | Use the ordinary parameter checks, `VALUES` binding, evaluation, work budget and column coercion. Retain admitted rows in temporary owning storage. If the current row crosses the staged TEXT allowance, complete its ordered checks before rejecting it. Check strict key extension when applicable. A non-admitted key order selects ordinary preparation. |
+ | detached append → admitted | Verify the existing table's row and cell bounds and preserve the existing extra-parameter check after value coercion and primary-key checks. Verify aggregate geometry and count only new canonical encoded value bytes from the known extent using the current codec. The delta-count field has fixed width and the schema is unchanged. |
+-| visible → checked integer view | A native unkeyed delta or a keyed schema consisting of BIGINT columns admits the proof. In one pass, validate each row width, parameter index and exact BIGINT value. An unqualified value shape uses the ordinary append. An inversion uses complete preparation. |
++| visible → checked integer view | A native delta or a generic keyed schema consisting of BIGINT columns admits the proof. In one pass, validate each row width, parameter index and exact BIGINT value. An unqualified value shape uses the ordinary append. An inversion uses complete preparation. |
+ | checked integer view → admitted | Check the same global cell and snapshot bounds. Each admitted signed cell adds the existing fixed tag and payload width. Check the calculation before installing the batch. |
+ | admitted → extended working | Create the private catalog for a first write, prepare the write-set entry and allocate any directory, tail copy and new [delta blocks](delta-row-ownership.md). Extend the candidate with the staged rows, update the encoded extent and install the applicable key-order witness. Clear any earlier fixed-point plan and transient persisted-coordinate metadata for the modified layout. Return the appended row count. |
+ | working/detached append/admitted → rejected | Recoverable errors follow the ordinary outcome. If allocation throws during append, remove the write-set entry newly inserted by this statement. The temporary rows are discarded and the previously accepted candidate rows, extent and writes remain observable. |
+diff --git a/docs/spec/models/v3-offline-import.md b/docs/spec/models/v3-offline-import.md
+--- a/docs/spec/models/v3-offline-import.md
++++ b/docs/spec/models/v3-offline-import.md
+@@ -46,6 +46,12 @@
+ ordering before encoding. The comparison reader operates on one immutable
+ file and retains each expected source row only during comparison.
+ 
++When a legacy delta stores native BIGINT keys, reserve one scalar owner
++per delta row before making primary index entries. Each entry borrows its
++boxed key from that stable reserve through sorting, leaf writes and branch
++writes. The row encoder uses separate scratch that expires after each
++row. Base and generic delta keys continue to borrow their existing owners.
++
+ ## Invariants and refinement
+ 
+ The staged bytes use the existing V3 checked representation. The transition
+diff --git a/src/catalog/catalog_codec.cpp b/src/catalog/catalog_codec.cpp
+--- a/src/catalog/catalog_codec.cpp
++++ b/src/catalog/catalog_codec.cpp
+@@ -153,6 +153,15 @@
+     {
+         static_assert(kMaxCells <= std::numeric_limits<std::size_t>::max() / kCatalogBigintCellBytes);
+         account(cells * kCatalogBigintCellBytes);
++    }
++
++    /// Check whether whole-run admission preserves the per-cell output bounds.
++    [[nodiscard]] bool fits_native_bigints(std::size_t cells) const {
++        auto budget = kMaxSnapshotBytes - size();
++        if constexpr (Direct) {
++            budget = std::min(budget, output_.size() - size());
++        }
++        return cells <= budget / kCatalogBigintCellBytes;
+     }
+ 
+     /// Writes large integer runs into one contiguous destination span.
+@@ -407,40 +416,6 @@
+         return valid;
+     }
+ 
+-    /// Constructs BIGINT pairs in reserved slots and advances only after every key increases.
+-    [[nodiscard]] std::optional<std::int64_t>
+-    ordered_bigint_pairs(std::vector<Value>& cells, std::size_t count, std::size_t primary,
+-                         std::optional<std::int64_t> last) noexcept {
+-        assert(cells.empty() && count != 0 && count % 2 == 0 && count <= cells.capacity() && primary < 2);
+-        if (count > remaining() / kCatalogBigintCellBytes) {
+-            return std::nullopt;
+-        }
+-        const auto bytes = count * kCatalogBigintCellBytes;
+-        auto encoded = input_.subspan(cursor_, bytes);
+-        constexpr auto kTag = static_cast<std::byte>(CellTag::bigint);
+-        constexpr auto kPairBytes = 2 * kCatalogBigintCellBytes;
+-        for (std::size_t cell = 0; cell < count; cell += 2) {
+-            const auto pair = encoded.first<kPairBytes>();
+-            if (pair[0] != kTag || pair[kCatalogBigintCellBytes] != kTag) {
+-                return std::nullopt;
+-            }
+-            const auto first = std::bit_cast<std::int64_t>(
+-                core::read_le<std::uint64_t>(pair.subspan<kCatalogValueTagBytes, kCatalogBigintBytes>()));
+-            const auto second = std::bit_cast<std::int64_t>(core::read_le<std::uint64_t>(
+-                pair.subspan<kCatalogBigintCellBytes + kCatalogValueTagBytes, kCatalogBigintBytes>()));
+-            const auto key = primary == 0 ? first : second;
+-            if (last && *last >= key) {
+-                return std::nullopt;
+-            }
+-            cells.emplace_back(std::in_place_type<std::int64_t>, first);
+-            cells.emplace_back(std::in_place_type<std::int64_t>, second);
+-            last = key;
+-            encoded = encoded.subspan(kPairBytes);
+-        }
+-        cursor_ += bytes;
+-        return last;
+-    }
+-
+     /// Reports the unchecked suffix length from the current cursor.
+     std::size_t remaining() const {
+         return input_.size() - cursor_;
+@@ -576,25 +551,16 @@
+   public:
+     /// Selects ordered integer or scalar admission for the bound key column.
+     PrimaryKeys(const Table& table, std::optional<std::size_t> primary)
+-        : ordered_bigint_column_(primary && table.columns[*primary].type == SqlType::bigint ? primary
+-                                                                                            : std::nullopt),
+-          ordered_scalar_column_(ordered_bigint_column_ ? std::nullopt : primary) {}
++        : bigint_column_(primary && table.columns[*primary].type == SqlType::bigint ? primary : std::nullopt),
++          ordered_scalar_column_(bigint_column_ ? std::nullopt : primary) {}
+ 
+     // The current cell has passed schema admission. All admitted cells retain stable owners.
+     void check(const Value& value, const Table& table) {
+-        if (ordered_bigint_column_) {
+-            const auto key = std::get<std::int64_t>(value);
+-            if (!last_integer_ || key > *last_integer_) {
+-                last_integer_ = key;
+-                ++prefix_size_;
+-                return;
+-            }
+-            if (key == *last_integer_) {
+-                fail("duplicate persisted PRIMARY KEY");
+-            }
+-            replay(table, *ordered_bigint_column_);
+-            ordered_bigint_column_.reset();
+-        } else if (ordered_scalar_column_) {
++        if (bigint_column_) {
++            check_bigint(std::get<std::int64_t>(value), table);
++            return;
++        }
++        if (ordered_scalar_column_) {
+             const auto order = last_scalar_ ? *last_scalar_ <=> value : std::partial_ordering::less;
+             if (order < 0) {
+                 last_scalar_ = std::addressof(value);
+@@ -604,70 +570,81 @@
+             if (order == 0) {
+                 fail("duplicate persisted PRIMARY KEY");
+             }
+-            replay(table, *ordered_scalar_column_);
++            replay(table, *ordered_scalar_column_, scalar_keys_);
+             ordered_scalar_column_.reset();
+         }
+-        if (!keys_.insert(value)) {
++        if (!scalar_keys_.insert(value)) {
++            fail("duplicate persisted PRIMARY KEY");
++        }
++    }
++
++    /// Check a BIGINT in its stable native slot or boxed cell.
++    void check_bigint(const std::int64_t& key, const Table& table) {
++        assert(bigint_column_.has_value());
++        if (bigint_ordered_) {
++            if (!last_integer_ || key > *last_integer_) {
++                last_integer_ = key;
++                ++prefix_size_;
++                return;
++            }
++            if (key == *last_integer_) {
++                fail("duplicate persisted PRIMARY KEY");
++            }
++            replay(table, *bigint_column_, bigint_keys_);
++            bigint_ordered_ = false;
++        }
++        if (!bigint_keys_.insert(key)) {
+             fail("duplicate persisted PRIMARY KEY");
+         }
+     }
+ 
+     /// Reports whether strict physical BIGINT key order still holds.
+     [[nodiscard]] bool ordered_bigint() const noexcept {
+-        return ordered_bigint_column_.has_value();
+-    }
+-
+-    /// Advances the key witness only after an entire pair span decodes in order.
+-    [[nodiscard]] bool decode_ordered_bigint_pairs(Reader& reader, std::vector<Value>& cells,
+-                                                   std::size_t count) noexcept {
+-        if (!ordered_bigint_column_) {
+-            return false;
+-        }
+-        const auto last = reader.ordered_bigint_pairs(cells, count, *ordered_bigint_column_, last_integer_);
+-        if (!last) {
+-            return false;
+-        }
+-        last_integer_ = last;
+-        prefix_size_ += count / 2;
+-        return true;
++        return bigint_column_.has_value() && bigint_ordered_;
+     }
+ 
+   private:
+     /// Replays the validated base and delta prefix into the bounded membership check.
+-    void replay(const Table& table, std::size_t column) {
++    template <typename Hash, typename Key>
++    void replay(const Table& table, std::size_t column, BoundedBorrowedKeys<Hash, Key>& keys) {
+         const auto base =
+             table.base ? std::span<const Value>(table.base->columns[column]) : std::span<const Value>{};
+         const auto base_prefix = std::min(base.size(), prefix_size_);
+-        keys_.start(prefix_size_ + 1);
++        keys.start(prefix_size_ + 1);
+         // The admitted prefix is strictly increasing across both segments.
+-        for (const auto& value : base.first(base_prefix)) {
+-            static_cast<void>(keys_.insert(value));
+-        }
+-        for (std::size_t row = 0; row < prefix_size_ - base_prefix; ++row) {
+-            static_cast<void>(keys_.insert(table.delta[row][column]));
+-        }
+-    }
+-
+-    BoundedBorrowedKeys<> keys_;
+-    std::optional<std::size_t> ordered_bigint_column_;
++        if constexpr (std::is_same_v<Key, std::int64_t>) {
++            for (const auto& value : base.first(base_prefix)) {
++                static_cast<void>(keys.insert(std::get<std::int64_t>(value)));
++            }
++            for (std::size_t row = 0; row < prefix_size_ - base_prefix; ++row) {
++                static_cast<void>(keys.insert(table.delta.bigint_cell_at(row, column)));
++            }
++        } else {
++            for (const auto& value : base.first(base_prefix)) {
++                static_cast<void>(keys.insert(value));
++            }
++            for (std::size_t row = 0; row < prefix_size_ - base_prefix; ++row) {
++                static_cast<void>(keys.insert(table.delta[row][column]));
++            }
++        }
++    }
++
++    BoundedBorrowedKeys<> scalar_keys_;
++    BoundedBorrowedKeys<std::hash<std::int64_t>, std::int64_t> bigint_keys_;
++    std::optional<std::size_t> bigint_column_;
++    bool bigint_ordered_ = true;
+     std::optional<std::size_t> ordered_scalar_column_;
+     std::optional<std::int64_t> last_integer_;
+     const Value* last_scalar_ = nullptr;
+     std::size_t prefix_size_ = 0;
+ };
+ 
+-/// Check that every column has a nonnullable BIGINT cell encoding.
+-bool has_only_nonnullable_bigint_columns(std::span<const Column> columns) noexcept {
+-    return std::ranges::all_of(
+-        columns, [](const Column& column) { return column.type == SqlType::bigint && !column.nullable; });
+-}
+-
+ /// Derives fixed-width row offsets for an eligible durable point layout.
+ std::optional<FixedPointLayout> point_layout(const Table& table, std::optional<std::size_t> primary,
+                                              std::size_t row_begin) {
+     if (!primary || table.base ||
+         (table.storage != StorageMode::row && table.storage != StorageMode::hybrid) ||
+-        !has_only_nonnullable_bigint_columns(table.columns)) {
++        DeltaRows::format_for_schema(table.columns) != DeltaRows::Format::bigints) {
+         return std::nullopt;
+     }
+     const auto stride = core::checked_multiply(table.columns.size(), kCatalogBigintCellBytes);
+@@ -758,58 +735,43 @@
+     const auto width = table.columns.size();
+     table.delta.reserve(static_cast<std::size_t>(delta_rows), width);
+     constexpr std::size_t kMinimumBlockDecodeRows = 64;
++    const bool block_decode = delta_rows >= kMinimumBlockDecodeRows;
+     if (table.delta.stores_bigints()) {
+-        if (delta_rows < kMinimumBlockDecodeRows) {
+-            for (std::size_t row = 0; row < delta_rows; ++row) {
+-                const auto cells = table.delta.append_bigints_row(width);
++        for (auto remaining = static_cast<std::size_t>(delta_rows); remaining != 0;) {
++            const auto cells = block_decode ? table.delta.append_bigints_block(remaining, width)
++                                            : table.delta.append_bigints_row(width);
++            const auto valid = block_decode ? reader.native_bigint_prefix(cells) : 0;
++            if (primary) {
++                for (auto cell = *primary; cell < valid; cell += width) {
++                    keys.check_bigint(cells[cell], table);
++                }
++            }
++            // Report the earlier admitted key even when a later tag leaves a partial row.
++            for (auto cell = valid; cell < cells.size(); ++cell) {
++                const auto column = cell % width;
++                cells[cell] = reader.native_bigint(table.columns[column]);
++                if (primary == column) {
++                    keys.check_bigint(cells[cell], table);
++                }
++            }
++            remaining -= cells.size() / width;
++        }
++    } else {
++        for (auto remaining = static_cast<std::size_t>(delta_rows); remaining != 0;) {
++            auto cells = block_decode ? table.delta.append_empty_block(remaining, width)
++                                      : table.delta.append_empty_row(width);
++            remaining -= cells.size() / width;
++            while (!cells.empty()) {
+                 for (std::size_t column = 0; column < width; ++column) {
+-                    cells[column] = reader.native_bigint(table.columns[column]);
+-                }
+-            }
+-        } else {
+-            for (auto remaining = static_cast<std::size_t>(delta_rows); remaining != 0;) {
+-                const auto cells = table.delta.append_bigints_block(remaining, width);
+-                const auto valid = reader.native_bigint_prefix(cells);
+-                for (auto cell = valid; cell < cells.size(); ++cell) {
+-                    cells[cell] = reader.native_bigint(table.columns[cell % width]);
+-                }
+-                remaining -= cells.size() / width;
+-            }
+-        }
+-        return;
+-    }
+-    const bool block_decode = delta_rows >= kMinimumBlockDecodeRows;
+-    const bool direct_bigint = block_decode && has_only_nonnullable_bigint_columns(table.columns);
+-    const bool ordered_pairs = direct_bigint && !table.base && width == 2;
+-    for (auto remaining = static_cast<std::size_t>(delta_rows); remaining != 0;) {
+-        if (ordered_pairs && keys.ordered_bigint()) {
+-            const auto admitted = table.delta.try_append_decoded_pairs(
+-                remaining, [&keys, &reader](std::vector<Value>& candidate, std::size_t count) noexcept {
+-                    return keys.decode_ordered_bigint_pairs(reader, candidate, count);
+-                });
+-            if (admitted != 0) {
+-                remaining -= admitted;
+-                continue;
+-            }
+-        }
+-        // A failed probe retains the cursor and key prefix at the beginning of the block.
+-        auto cells = block_decode ? table.delta.append_empty_block(remaining, width)
+-                                  : table.delta.append_empty_row(width);
+-        remaining -= cells.size() / width;
+-        while (!cells.empty()) {
+-            for (std::size_t column = 0; column < width; ++column) {
+-                if (direct_bigint) {
+-                    cells[column] = reader.native_bigint(table.columns[column]);
+-                } else {
+                     auto value = reader.value();
+                     check_value(value, table.columns[column]);
+                     cells[column] = std::move(value);
+-                }
+-                if (primary && *primary == column) {
+-                    keys.check(cells[column], table);
+-                }
+-            }
+-            cells = cells.subspan(width);
++                    if (primary == column) {
++                        keys.check(cells[column], table);
++                    }
++                }
++                cells = cells.subspan(width);
++            }
+         }
+     }
+     if (keys.ordered_bigint()) {
+@@ -920,14 +882,50 @@
+                 if (!table.delta.empty() && table.delta.bigints_at(0).size() != width) {
+                     fail("invalid delta record dimensions");
+                 }
+-                if constexpr (Emit) {
++                if constexpr (!Emit) {
++                    if (!primary) {
++                        writer.account_native_bigints(table.delta.size() * width);
++                    }
++                }
++                if (primary || Emit) {
++                    const std::int64_t* previous_native_key = nullptr;
++                    const auto admit_key = [&](const std::int64_t& key) {
++                        if (!checked_memory) {
++                            keys.check_bigint(key, table);
++                        } else if (ordered_memory_keys) {
++                            if (previous_native_key) {
++                                if (key == *previous_native_key) {
++                                    fail("duplicate persisted PRIMARY KEY");
++                                }
++                                ordered_memory_keys = *previous_native_key < key;
++                            }
++                            previous_native_key = std::addressof(key);
++                        }
++                    };
+                     for (std::size_t ordinal = 0; ordinal < table.delta.size();) {
+                         const auto block = table.delta.bigint_block_at(ordinal);
+-                        writer.native_bigints(block);
+                         ordinal += block.size() / width;
++                        if (primary && !writer.fits_native_bigints(block.size())) {
++                            // Preserve the key versus byte-bound order on the first nonfitting cell.
++                            for (std::size_t column = 0; column < block.size(); ++column) {
++                                if (column % width == *primary) {
++                                    admit_key(block[column]);
++                                }
++                                writer.bigint(block[column]);
++                            }
++                            continue;
++                        }
++                        if (primary) {
++                            for (auto cell = *primary; cell < block.size(); cell += width) {
++                                admit_key(block[cell]);
++                            }
++                        }
++                        if constexpr (Emit) {
++                            writer.native_bigints(block);
++                        } else {
++                            writer.account_native_bigints(block.size());
++                        }
+                     }
+-                } else {
+-                    writer.account_native_bigints(table.delta.size() * width);
+                 }
+             } else {
+                 for (const auto row : table.delta.view()) {
+@@ -1094,6 +1092,15 @@
+     }
+ }
+ 
++std::span<const Value> borrow_catalog_row(const DeltaRows& rows, std::size_t ordinal,
++                                          std::vector<Value>& scratch) {
++    if (!rows.stores_bigints()) {
++        return rows[ordinal];
++    }
++    rows.copy_row(ordinal, scratch);
++    return scratch;
++}
++
+ /// Validates one row and encodes its bounded record image.
+ [[nodiscard]] Result<std::vector<std::byte>>
+ encode_row_record(std::span<const Value> values, std::span<const Column> columns, std::size_t max_bytes) try {
+diff --git a/src/catalog/offline_catalog_import.cpp b/src/catalog/offline_catalog_import.cpp
+--- a/src/catalog/offline_catalog_import.cpp
++++ b/src/catalog/offline_catalog_import.cpp
+@@ -6,6 +6,7 @@
+ #include "catalog/legacy_import_source.hpp"
+ #include "catalog/paged_catalog_identity.hpp"
+ #include "catalog/paged_catalog_reader.hpp"
++#include "catalog/row_record_codec.hpp"
+ #include "core/state.hpp"
+ #include "storage/paged/catalog_tree.hpp"
+ #include "storage/paged/import_publish.hpp"
+@@ -304,10 +305,23 @@
+         return base_rows_ + table_.delta.size();
+     }
+ 
+-    /// Borrows the primary key from the source row's owning segment.
+-    [[nodiscard]] const Value& primary_key(std::size_t row, std::size_t column) const noexcept {
+-        // A validated primary key belongs to a base segment or a generic delta block.
+-        return row < base_rows_ ? table_.base->columns[column][row] : table_.delta[row - base_rows_][column];
++    /// Reserve stable owners for native delta keys borrowed by the index builder.
++    void reserve_keys() {
++        if (table_.delta.stores_bigints()) {
++            native_keys_.reserve(table_.delta.size());
++        }
++    }
++
++    /// Borrows each primary key once in row order through the final index build.
++    [[nodiscard]] const Value& primary_key(std::size_t row, std::size_t column) {
++        if (row < base_rows_) {
++            return table_.base->columns[column][row];
++        }
++        const auto delta_row = row - base_rows_;
++        if (table_.delta.stores_bigints()) {
++            return native_keys_.emplace_back(table_.delta.bigint_cell_at(delta_row, column));
++        }
++        return table_.delta[delta_row][column];
+     }
+ 
+     /// Recovers row schema order through a direct borrow or owned scratch.
+@@ -318,10 +332,8 @@
+             for (std::size_t column = 0; column < table_.columns.size(); ++column) {
+                 row_values_.push_back(table_.base->read_cell(row, column, scratch));
+             }
+-        } else if (table_.delta.stores_bigints()) {
+-            table_.delta.copy_row(row - base_rows_, row_values_);
+         } else {
+-            return table_.delta[row - base_rows_];
++            return borrow_catalog_row(table_.delta, row - base_rows_, row_values_);
+         }
+         return row_values_;
+     }
+@@ -330,6 +342,7 @@
+     const Table& table_;
+     const std::size_t base_rows_;
+     std::vector<Value> row_values_;
++    std::vector<Value> native_keys_;
+ };
+ 
+ /// Builds the staged row-directory tree from ordered row locations.
+@@ -542,6 +555,7 @@
+     std::vector<paged::PrimaryIndexEntry> keys;
+     if (primary != table.columns.end()) {
+         keys.reserve(rows.size());
++        rows.reserve_keys();
+     }
+     std::vector<paged::RowValueOverflow> refs;
+     for (std::size_t position = 0; position < rows.size(); ++position) {
+diff --git a/src/catalog/paged_catalog.cpp b/src/catalog/paged_catalog.cpp
+--- a/src/catalog/paged_catalog.cpp
++++ b/src/catalog/paged_catalog.cpp
+@@ -203,7 +203,9 @@
+         std::size_t row_count = 0;
+         std::size_t record_pages = 1;
+         bool page_has_rows = false;
+-        for (const auto row : table.delta.view()) {
++        std::vector<Value> row_scratch;
++        for (std::size_t ordinal = 0; ordinal < table.delta.size(); ++ordinal) {
++            const auto row = borrow_catalog_row(table.delta, ordinal, row_scratch);
+             const auto encoded = encode_row_record(row, table.columns, kPageBytes);
+             if (!encoded) {
+                 if (encoded.error().code == ErrorCode::limit) {
+diff --git a/src/catalog/paged_row_replacements.cpp b/src/catalog/paged_row_replacements.cpp
+--- a/src/catalog/paged_row_replacements.cpp
++++ b/src/catalog/paged_row_replacements.cpp
+@@ -14,6 +14,7 @@
+ #include <limits>
+ #include <new>
+ #include <span>
++#include <type_traits>
+ #include <utility>
+ #include <variant>
+ 
+@@ -47,6 +48,32 @@
+     return left == right;
+ }
+ 
++/// Compare one logical row and report whether it is eligible for sparse replacement.
++template <typename Cell>
++[[nodiscard]] std::optional<bool> row_changed(std::span<const Cell> previous,
++                                              std::span<const Cell> replacement, std::size_t width,
++                                              std::size_t key_column) {
++    if (previous.data() == replacement.data()) {
++        return false;
++    }
++    if (previous.size() != width || replacement.size() != width) {
++        return std::nullopt;
++    }
++    if constexpr (std::is_same_v<Cell, std::int64_t>) {
++        if (previous[key_column] != replacement[key_column]) {
++            return std::nullopt;
++        }
++        return !std::ranges::equal(previous, replacement);
++    } else {
++        const auto* previous_key = std::get_if<std::int64_t>(&previous[key_column]);
++        const auto* replacement_key = std::get_if<std::int64_t>(&replacement[key_column]);
++        if (!previous_key || !replacement_key || *previous_key != *replacement_key) {
++            return std::nullopt;
++        }
++        return !std::ranges::equal(previous, replacement, same_stored_value);
++    }
++}
++
+ } // namespace
+ 
+ /// Plans bounded record changes and falls back when layout or keys differ.
+@@ -70,31 +97,28 @@
+     }
+     const auto key_column = static_cast<std::size_t>(primary - before.columns.begin());
+ 
+-    std::array<std::size_t, kMaxChangedRows> edits{};
+-    std::size_t edit_count = 0;
+-    for (std::size_t ordinal = 0; ordinal < before.delta.size(); ++ordinal) {
+-        const auto previous = before.delta[ordinal];
+-        const auto replacement = after.delta[ordinal];
+-        if (previous.data() == replacement.data()) {
+-            continue;
+-        }
+-        if (previous.size() != before.columns.size() || replacement.size() != before.columns.size()) {
+-            return std::nullopt;
+-        }
+-        const auto* previous_key = std::get_if<std::int64_t>(&previous[key_column]);
+-        const auto* replacement_key = std::get_if<std::int64_t>(&replacement[key_column]);
+-        if (!previous_key || !replacement_key || *previous_key != *replacement_key) {
+-            return std::nullopt;
+-        }
+-        if (!std::ranges::equal(previous, replacement, same_stored_value)) {
+-            if (edit_count == edits.size()) {
++    try {
++        std::vector<Value> previous_scratch;
++        std::vector<Value> replacement_scratch;
++        const auto width = before.columns.size();
++        const bool both_packed = before.delta.stores_bigints() && after.delta.stores_bigints();
++        std::array<std::size_t, kMaxChangedRows> edits{};
++        std::size_t edit_count = 0;
++        for (std::size_t ordinal = 0; ordinal < before.delta.size(); ++ordinal) {
++            const auto changed =
++                both_packed ? row_changed(before.delta.bigints_at(ordinal), after.delta.bigints_at(ordinal),
++                                          width, key_column)
++                            : row_changed(borrow_catalog_row(before.delta, ordinal, previous_scratch),
++                                          borrow_catalog_row(after.delta, ordinal, replacement_scratch),
++                                          width, key_column);
++            if (!changed || (*changed && edit_count == edits.size())) {
+                 return std::nullopt;
+             }
+-            edits[edit_count++] = ordinal;
+-        }
+-    }
+-
+-    try {
++            if (*changed) {
++                edits[edit_count++] = ordinal;
++            }
++        }
++
+         const auto layout = file.layout();
+         if (!layout) {
+             return std::unexpected(layout.error());
+@@ -138,7 +162,7 @@
+         }
+ 
+         for (const auto ordinal : std::span(edits).first(edit_count)) {
+-            const auto previous = before.delta[ordinal];
++            const auto previous = borrow_catalog_row(before.delta, ordinal, previous_scratch);
+             const auto token = paged_bigint_key(std::get<std::int64_t>(previous[key_column]));
+             const auto locator = leaf->find(token);
+             if (!locator) {
+@@ -175,7 +199,8 @@
+                 }
+                 stored_size = record->size();
+             }
+-            const auto replacement = encode_row_record(after.delta[ordinal], before.columns, kPageBytes);
++            const auto replacement = encode_row_record(
++                borrow_catalog_row(after.delta, ordinal, replacement_scratch), before.columns, kPageBytes);
+             if (!replacement) {
+                 if (replacement.error().code == ErrorCode::limit) {
+                     return std::nullopt;
+diff --git a/src/catalog/row_record_codec.hpp b/src/catalog/row_record_codec.hpp
+--- a/src/catalog/row_record_codec.hpp
++++ b/src/catalog/row_record_codec.hpp
+@@ -11,6 +11,12 @@
+ 
+ namespace glifistore::detail {
+ 
++class DeltaRows;
++
++/// Borrow the generic row or box one native row into scratch until the next scratch reuse.
++[[nodiscard]] std::span<const Value> borrow_catalog_row(const DeltaRows& rows, std::size_t ordinal,
++                                                        std::vector<Value>& scratch);
++
+ inline constexpr std::size_t kMaxEncodedRowRecordBytes = 32 * 1024;
+ 
+ /// Encode one positional row as the catalog's canonical delta cells, bounded by max_bytes.
+diff --git a/src/core/bounded_borrowed_keys.hpp b/src/core/bounded_borrowed_keys.hpp
+--- a/src/core/bounded_borrowed_keys.hpp
++++ b/src/core/bounded_borrowed_keys.hpp
+@@ -20,11 +20,11 @@
+ 
+ namespace glifistore::detail {
+ 
+-// Admitted keys are validated, non-null values with stable owners. Variant order
+-// and equality agree on this domain, including the alternative index.
+-template <typename Hash = std::hash<Value>>
+-    requires std::default_initializable<Hash> && std::invocable<Hash, const Value&> &&
+-             std::same_as<std::invoke_result_t<Hash, const Value&>, std::size_t>
++// Admitted keys have stable owners and consistent hash, order and equality.
++template <typename Hash = std::hash<Value>, typename Key = Value>
++    requires std::totally_ordered<Key> && std::default_initializable<Hash> &&
++             std::invocable<Hash, const Key&> &&
++             std::same_as<std::invoke_result_t<Hash, const Key&>, std::size_t>
+ class BoundedBorrowedKeys {
+   public:
+     // Called once, at the inversion, with the admitted prefix and current key.
+@@ -35,7 +35,7 @@
+     }
+ 
+     /// Uses bounded hash probes and promotes to ordered lookup when probes fail.
+-    [[nodiscard]] bool insert(const Value& key) {
++    [[nodiscard]] bool insert(const Key& key) {
+         if (slots_.empty()) {
+             return tree_.insert(key).second;
+         }
+@@ -56,11 +56,11 @@
+ 
+   private:
+     struct Slot {
+-        const Value* key = nullptr;
++        const Key* key = nullptr;
+         std::size_t hash = 0;
+     };
+ 
+-    using BorrowedKey = std::reference_wrapper<const Value>;
++    using BorrowedKey = std::reference_wrapper<const Key>;
+ 
+     struct KeyLess {
+         /// Compares stable borrowed key values for the ordered fallback.
+diff --git a/src/core/database.cpp b/src/core/database.cpp
+--- a/src/core/database.cpp
++++ b/src/core/database.cpp
+@@ -554,7 +554,11 @@
+     auto& delta = candidate->tables.find(found->first)->second.delta;
+     const auto [entry, inserted] = transaction.written_tables.insert(found->first);
+     try {
+-        std::get<std::int64_t>(delta.mutable_at(point.row)[point.column]) = point.after;
++        if (delta.stores_bigints()) {
++            delta.mutable_bigints_at(point.row)[point.column] = point.after;
++        } else {
++            std::get<std::int64_t>(delta.mutable_at(point.row)[point.column]) = point.after;
++        }
+     } catch (...) {
+         if (inserted) {
+             transaction.written_tables.erase(entry);
+@@ -601,10 +605,18 @@
+     const auto [entry, inserted] = transaction.written_tables.insert(found->first);
+     try {
+         if (edit.row) {
+-            const auto cells = candidate->tables.find(found->first)->second.delta.mutable_at(*edit.row);
+-            static_assert(std::is_nothrow_move_assignable_v<Value>);
+-            for (auto& replacement : edit.edits()) {
+-                cells[replacement.column] = std::move(replacement.value);
++            auto& delta = candidate->tables.find(found->first)->second.delta;
++            if (delta.stores_bigints()) {
++                const auto cells = delta.mutable_bigints_at(*edit.row);
++                for (const auto& replacement : edit.edits()) {
++                    cells[replacement.column] = std::get<std::int64_t>(replacement.value);
++                }
++            } else {
++                const auto cells = delta.mutable_at(*edit.row);
++                static_assert(std::is_nothrow_move_assignable_v<Value>);
++                for (auto& replacement : edit.edits()) {
++                    cells[replacement.column] = std::move(replacement.value);
++                }
+             }
+         }
+     } catch (...) {
+diff --git a/src/core/delta_rows.hpp b/src/core/delta_rows.hpp
+--- a/src/core/delta_rows.hpp
++++ b/src/core/delta_rows.hpp
+@@ -66,12 +66,12 @@
+     DeltaRows(DeltaRows&&) noexcept = default;
+     DeltaRows& operator=(DeltaRows&&) noexcept = default;
+ 
+-    /// Admits packed storage only for non-null BIGINT schemas without a primary key.
++    /// Admits packed storage when every column contains a non-null BIGINT.
+     [[nodiscard]] static Format format_for_schema(std::span<const Column> columns) noexcept {
+         return !columns.empty() && std::ranges::all_of(columns,
+                                                        [](const Column& column) {
+                                                            return column.type == SqlType::bigint &&
+-                                                                  !column.nullable && !column.primary_key;
++                                                                  !column.nullable;
+                                                        })
+                    ? Format::bigints
+                    : Format::values;
+@@ -106,17 +106,22 @@
+     /// Borrows one row from its native integer block.
+     [[nodiscard]] std::span<const std::int64_t> bigints_at(std::size_t index) const noexcept {
+         assert(stores_bigints() && index < size());
+-        return directory_->row_at<std::int64_t>(index);
++        return directory_->row_at<std::int64_t>(directory_->physical_row(index));
++    }
++
++    /// Borrow an admitted non-null BIGINT from either representation while the row owner stays stable.
++    [[nodiscard]] const std::int64_t& bigint_cell_at(std::size_t row, std::size_t column) const noexcept {
++        return stores_bigints() ? bigints_at(row)[column] : std::get<std::int64_t>((*this)[row][column]);
+     }
+ 
+     /// Borrow the remaining logical rows in the integer block that contains index.
+     [[nodiscard]] std::span<const std::int64_t> bigint_block_at(std::size_t index) const noexcept {
+         assert(stores_bigints() && index < size());
++        const auto [physical, available] = directory_->block_run(index);
+         const auto& layout = directory_->layout;
+         const auto& cells =
+-            std::get<std::vector<std::int64_t>>(directory_->block_at(layout.block(index)).cells);
+-        const auto available = std::min(layout.rows() - layout.slot(index), size() - index);
+-        return std::span{cells}.subspan(layout.offset(index), available * layout.width);
++            std::get<std::vector<std::int64_t>>(directory_->block_at(layout.block(physical)).cells);
++        return std::span{cells}.subspan(layout.offset(physical), available * layout.width);
+     }
+ 
+     /// In integer mode, the returned reference is valid until the caller reuses scratch.
+@@ -143,12 +148,6 @@
+         }
+     }
+ 
+-    /// Borrows the last row in the generic cell representation.
+-    [[nodiscard]] std::span<const Value> back() const noexcept {
+-        assert(!empty());
+-        return (*this)[size() - 1];
+-    }
+-
+     /// A row or range borrow ends before the owner is edited or moved.
+     [[nodiscard]] auto view() const& noexcept {
+         return std::views::iota(std::size_t{0}, size()) |
+@@ -164,11 +163,17 @@
+         return detach_row(physical).writable_row<Value>(physical);
+     }
+ 
+-    /// Admit a bounded deletion in a nonempty Value directory.
++    /// Borrow writable signed cells after detaching the resolved physical block.
++    [[nodiscard]] std::span<std::int64_t> mutable_bigints_at(std::size_t index) {
++        assert(stores_bigints() && index < size());
++        const auto physical = directory_->physical_row(index);
++        return detach_row(physical).writable_row<std::int64_t>(physical);
++    }
++
++    /// Admit a bounded deletion in either row representation.
+     [[nodiscard]] bool can_erase_one() const noexcept {
+-        return !empty() && !stores_bigints() &&
+-               (size() == 1 || (directory_->gap_count() < directory_->layout.rows() &&
+-                                std::in_range<std::uint32_t>(directory_->physical_size() - 1)));
++        return !empty() && (size() == 1 || (directory_->gap_count() < directory_->layout.rows() &&
++                                            std::in_range<std::uint32_t>(directory_->physical_size() - 1)));
+     }
+ 
+     /// Prepare the gap before masking a scalar row or releasing TEXT in a private block.
+@@ -186,9 +191,9 @@
+         auto next = directory_->prepare_deletion_gaps(boundary);
+ 
+         auto* target = directory_.get();
+-        const auto row = target->row_at<Value>(physical);
+-        if (std::ranges::any_of(
+-                row, [](const Value& cell) { return std::holds_alternative<std::string>(cell); })) {
++        if (!stores_bigints() && std::ranges::any_of(target->row_at<Value>(physical), [](const Value& cell) {
++                return std::holds_alternative<std::string>(cell);
++            })) {
+             target = &detach_row(physical, true);
+             static_assert(std::is_nothrow_assignable_v<Value&, std::monostate>);
+             for (auto& cell : target->writable_row<Value>(physical)) {
+@@ -209,7 +214,7 @@
+         assert(columns.size() == replacements.size());
+         if (stores_bigints()) {
+             check_bigints(replacements);
+-            const auto cells = detach_row(index).writable_row<std::int64_t>(index);
++            const auto cells = mutable_bigints_at(index);
+             for (std::size_t i = 0; i < columns.size(); ++i) {
+                 cells[columns[i]] = std::get<std::int64_t>(replacements[i]);
+             }
+@@ -300,32 +305,6 @@
+     /// whose section references were reserved for all admitted rows.
+     [[nodiscard]] std::span<Value> append_empty_block(std::size_t remaining_rows, std::size_t width) {
+         return append_decode_block<Value>(remaining_rows, width);
+-    }
+-
+-    /// Constructs checked pairs in reserved storage before attaching the private decoder block.
+-    template <typename Decode>
+-        requires requires(const Decode& decode, std::vector<Value>& cells, std::size_t count) {
+-            { decode(cells, count) } -> std::same_as<bool>;
+-        }
+-    [[nodiscard]] std::size_t try_append_decoded_pairs(std::size_t remaining_rows, const Decode& decode) {
+-        assert(!stores_bigints() && remaining_rows != 0);
+-        assert(directory_ && !directory_->frozen.load(std::memory_order_relaxed));
+-        auto& target = *directory_;
+-        const auto layout = target.layout;
+-        assert(layout.width == 2 && target.first_gap == kNoDeletionGap && layout.slot(target.size) == 0);
+-        const auto rows = std::min(remaining_rows, layout.rows());
+-        std::vector<Value> cells;
+-        const auto capacity = layout.rows() * layout.width;
+-        const auto occupied = rows * layout.width;
+-        cells.reserve(capacity);
+-        if (!decode(cells, occupied)) {
+-            return 0;
+-        }
+-        assert(cells.size() == occupied);
+-        // Future appends may use the unwritten slots in the last block.
+-        cells.resize(capacity);
+-        attach_decode_block(target, std::make_shared<Block>(std::move(cells)), rows);
+-        return rows;
+     }
+ 
+     /// Reserves the next aligned packed block for catalog decoding.
+@@ -429,9 +408,6 @@
+                         ? Cells(std::in_place_type<std::vector<std::int64_t>>, layout.rows() * layout.width)
+                         : Cells(std::in_place_type<std::vector<Value>>, layout.rows() * layout.width)) {}
+ 
+-        /// Owns the final cells constructed by the ordered-pair decoder.
+-        explicit Block(std::vector<Value> values) : cells(std::move(values)) {}
+-
+         Cells cells;
+     };
+ 
+@@ -517,6 +493,24 @@
+             }
+             const auto upper = std::ranges::upper_bound(*deletions, index);
+             return index + static_cast<std::size_t>(upper - deletions->begin());
++        }
++
++        /// Find the physical row and the extent to the next gap or block boundary.
++        [[nodiscard]] std::pair<std::size_t, std::size_t> block_run(std::size_t index) const noexcept {
++            auto physical = index;
++            auto end = size;
++            if (index < first_gap) {
++                end = std::min(end, first_gap);
++            } else if (!deletions) {
++                ++physical;
++            } else {
++                const auto upper = std::ranges::upper_bound(*deletions, index);
++                physical += static_cast<std::size_t>(upper - deletions->begin());
++                if (upper != deletions->end()) {
++                    end = *upper;
++                }
++            }
++            return {physical, std::min(end - index, layout.rows() - layout.slot(physical))};
+         }
+ 
+         /// Resolves a block reference through section, group and block indices.
+diff --git a/src/core/memory_primary_key.cpp b/src/core/memory_primary_key.cpp
+--- a/src/core/memory_primary_key.cpp
++++ b/src/core/memory_primary_key.cpp
+@@ -24,7 +24,8 @@
+ bool valid_primary(const Table& table, std::size_t column) noexcept {
+     return !table.base && table.delta.size() <= kMaxRows && table.columns.size() <= kMaxColumns &&
+            column < table.columns.size() && table.columns[column].primary_key &&
+-           !table.columns[column].nullable && table.columns[column].type <= SqlType::day_time_interval;
++           !table.columns[column].nullable && table.columns[column].type <= SqlType::day_time_interval &&
++           (!table.delta.stores_bigints() || table.columns[column].type == SqlType::bigint);
+ }
+ 
+ /// Detects a dense BIGINT span from the retained endpoints of a strictly ordered sequence.
+@@ -34,9 +35,8 @@
+     bool dense_bigint = false;
+     if (rows != 0 && table.columns[column].type == SqlType::bigint) {
+         const auto last_ordinal = table.delta.size() - 1;
+-        const auto first = std::get<std::int64_t>(table.delta[removed == 0 ? 1 : 0][column]);
+-        const auto last =
+-            std::get<std::int64_t>(table.delta[last_ordinal - (removed == last_ordinal)][column]);
++        const auto first = table.delta.bigint_cell_at(removed == 0 ? 1 : 0, column);
++        const auto last = table.delta.bigint_cell_at(last_ordinal - (removed == last_ordinal), column);
+         dense_bigint = bigint_key_distance(first, last) == rows - 1;
+     }
+     return {static_cast<std::uint32_t>(column), static_cast<std::uint32_t>(rows), {}, dense_bigint};
+@@ -70,9 +70,17 @@
+ 
+     auto order = std::make_shared<std::vector<std::uint32_t>>(rows);
+     std::iota(order->begin(), order->end(), std::uint32_t{0});
+-    const auto key_at = [&](std::uint32_t row) -> const Value& { return table.delta[row][column]; };
+-    std::ranges::sort(*order, {}, key_at);
+-    if (std::ranges::adjacent_find(*order, {}, key_at) != order->end()) {
++    const auto duplicate = [&](const auto& key_at) {
++        std::ranges::sort(*order, {}, key_at);
++        return std::ranges::adjacent_find(*order, {}, key_at) != order->end();
++    };
++    const auto repeated =
++        table.columns[column].type == SqlType::bigint
++            ? duplicate([&](std::uint32_t row) -> const std::int64_t& {
++                  return table.delta.bigint_cell_at(row, column);
++              })
++            : duplicate([&](std::uint32_t row) -> const Value& { return table.delta[row][column]; });
++    if (repeated) {
+         return std::unexpected(Error{ErrorCode::corruption, "duplicate persisted PRIMARY KEY"});
+     }
+     return MemoryPrimaryKeyLookup{static_cast<std::uint32_t>(column), static_cast<std::uint32_t>(rows),
+@@ -95,11 +103,16 @@
+     }
+ 
+     const auto order = std::span<const std::uint32_t>{*lookup->order};
+-    const auto key_at = [&](std::size_t ordinal) -> const Value& {
+-        return table.delta[ordinal][lookup->column];
++    const auto find = [&](const auto& key_at) {
++        return std::ranges::lower_bound(order, key_at(row), {}, key_at);
+     };
+     const auto removed = static_cast<std::uint32_t>(row);
+-    const auto found = std::ranges::lower_bound(order, key_at(row), {}, key_at);
++    const auto found =
++        table.columns[lookup->column].type == SqlType::bigint
++            ? find([&](std::size_t ordinal) -> const std::int64_t& {
++                  return table.delta.bigint_cell_at(ordinal, lookup->column);
++              })
++            : find([&](std::size_t ordinal) -> const Value& { return table.delta[ordinal][lookup->column]; });
+     if (found == order.end() || *found != removed) {
+         return std::unexpected(Error{ErrorCode::execution, "missing row in primary-key lookup"});
+     }
+@@ -131,7 +144,7 @@
+     table.memory_primary_key.reset();
+ }
+ 
+-/// Checks that the current witness orders physical BIGINT rows directly.
++/// Check that the current witness orders visible BIGINT rows directly.
+ bool has_ordered_memory_primary_key(const Table& table) noexcept {
+     const auto* lookup = checked_lookup(table);
+     return lookup && !lookup->order && table.columns[lookup->column].type == SqlType::bigint;
+@@ -144,7 +157,7 @@
+         return {};
+     }
+     if (lookup->dense_bigint) {
+-        const auto first = std::get<std::int64_t>(table.delta[0][lookup->column]);
++        const auto first = table.delta.bigint_cell_at(0, lookup->column);
+         const auto probe = std::get<std::int64_t>(key);
+         if (probe >= first) {
+             const auto offset = bigint_key_distance(first, probe);
+@@ -157,20 +170,27 @@
+     if (const auto* real = std::get_if<double>(&key); real && !std::isfinite(*real)) {
+         return {};
+     }
+-    const auto key_at = [&](std::size_t row) -> const Value& { return table.delta[row][lookup->column]; };
+-    if (lookup->order) {
+-        const auto row = std::ranges::lower_bound(*lookup->order, key, {}, key_at);
+-        if (row != lookup->order->end() && key_at(*row) == key) {
+-            return {true, *row};
++    const auto locate = [&](const auto& value, const auto& key_at) -> MemoryPrimaryKeyProbe {
++        if (lookup->order) {
++            const auto row = std::ranges::lower_bound(*lookup->order, value, {}, key_at);
++            if (row != lookup->order->end() && key_at(*row) == value) {
++                return {true, *row};
++            }
++        } else {
++            const auto rows = std::views::iota(std::size_t{0}, lookup->row_count);
++            const auto row = std::ranges::lower_bound(rows, value, {}, key_at);
++            if (row != rows.end() && key_at(*row) == value) {
++                return {true, *row};
++            }
+         }
+-    } else {
+-        const auto rows = std::views::iota(std::size_t{0}, lookup->row_count);
+-        const auto row = std::ranges::lower_bound(rows, key, {}, key_at);
+-        if (row != rows.end() && key_at(*row) == key) {
+-            return {true, *row};
+-        }
++        return {true, std::nullopt};
++    };
++    if (const auto* integer = std::get_if<std::int64_t>(&key)) {
++        return locate(*integer, [&](std::size_t row) -> const std::int64_t& {
++            return table.delta.bigint_cell_at(row, lookup->column);
++        });
+     }
+-    return {true, std::nullopt};
++    return locate(key, [&](std::size_t row) -> const Value& { return table.delta[row][lookup->column]; });
+ }
+ 
+ } // namespace glifistore::detail
+diff --git a/src/core/memory_primary_key.hpp b/src/core/memory_primary_key.hpp
+--- a/src/core/memory_primary_key.hpp
++++ b/src/core/memory_primary_key.hpp
+@@ -20,7 +20,7 @@
+ struct MemoryPrimaryKeyLookup {
+     std::uint32_t column;
+     std::uint32_t row_count;
+-    // A null order witnesses strict physical order. Otherwise each ordinal occurs once.
++    // A null order witnesses strict encounter order. Otherwise each visible ordinal occurs once.
+     std::shared_ptr<const std::vector<std::uint32_t>> order;
+     bool dense_bigint = false;
+ };
+@@ -36,7 +36,7 @@
+ }
+ 
+ /// Build from a checked row sequence after every key has passed schema admission.
+-/// The ordered flag witnesses strictly increasing homogeneous keys in physical order.
++/// The ordered flag witnesses strictly increasing homogeneous keys in encounter order.
+ [[nodiscard]] Result<MemoryPrimaryKeyLookup> build_memory_primary_key(const Table& table, std::size_t column,
+                                                                       bool ordered);
+ 
+diff --git a/src/execution/executor.cpp b/src/execution/executor.cpp
+--- a/src/execution/executor.cpp
++++ b/src/execution/executor.cpp
+@@ -3617,7 +3617,40 @@
+     return {};
+ }
+ 
+-/// Validate each row's cells before checking its key, indexing the prefix only on an inversion.
++/// Check each row before its key and index the already accepted prefix only on inversion.
++template <typename Membership, typename ValidateRow, typename ReadKey>
++    requires std::invocable<const ValidateRow&, std::size_t> && std::invocable<const ReadKey&, std::size_t> &&
++             std::is_lvalue_reference_v<std::invoke_result_t<const ReadKey&, std::size_t>>
++void validate_primary_keys(std::size_t row_count, const ValidateRow& validate_row, const ReadKey& key_at) {
++    using Key = std::remove_cvref_t<std::invoke_result_t<const ReadKey&, std::size_t>>;
++    Membership keys;
++    const Key* previous_key = nullptr;
++    bool indexed = false;
++    for (std::size_t row = 0; row < row_count; ++row) {
++        validate_row(row);
++        const auto& key = key_at(row);
++        if (!indexed) {
++            const auto order = previous_key ? *previous_key <=> key : std::partial_ordering::less;
++            if (order < 0) {
++                previous_key = std::addressof(key);
++                continue;
++            }
++            if (order == 0) {
++                fail("duplicate PRIMARY KEY", ErrorCode::constraint);
++            }
++            keys.start(row + 1);
++            for (std::size_t prior = 0; prior < row; ++prior) {
++                static_cast<void>(keys.insert(key_at(prior)));
++            }
++            indexed = true;
++        }
++        if (!keys.insert(key)) {
++            fail("duplicate PRIMARY KEY", ErrorCode::constraint);
++        }
++    }
++}
++
++/// Validate row geometry and cells in base-then-delta order before checking their keys.
+ void validate_rows(const Table& table, const InputRows& rows) {
+     const auto base_rows = rows.base_size();
+     const auto row_count = core::checked_add(base_rows, rows.delta_size());
+@@ -3625,22 +3658,25 @@
+     if (!row_count || *row_count > kMaxRows || (width != 0 && *row_count > kMaxCells / width)) {
+         fail("table exceeds row or cell limit", ErrorCode::limit);
+     }
+-    std::optional<std::size_t> primary_key;
++    std::optional<std::size_t> primary;
+     for (std::size_t index = 0; index < width; ++index) {
+         if (table.columns[index].primary_key) {
+-            primary_key = index;
+-        }
+-    }
+-    if (primary_key && rows.delta && rows.delta->stores_bigints()) {
+-        fail("invalid native BIGINT primary-key layout", ErrorCode::corruption);
+-    }
+-
++            primary = index;
++        }
++    }
++    const bool native = rows.delta && rows.delta->stores_bigints();
++    if (native && DeltaRows::format_for_schema(table.columns) != DeltaRows::Format::bigints) {
++        fail("invalid schema for BIGINT delta", ErrorCode::corruption);
++    }
+     Value scratch;
+-    auto key_at = [&](std::size_t row) -> const Value& { return rows.value(row, *primary_key, scratch); };
+-    BoundedBorrowedKeys<> keys;
+-    const Value* previous_key = nullptr;
+-    bool indexed = false;
+-    for (std::size_t row = 0; row < *row_count; ++row) {
++    const auto validate_row = [&](std::size_t row) {
++        if (native && row >= base_rows) {
++            // The owner fixes one width, and every native word is a valid BIGINT.
++            if (row == base_rows && rows.delta->bigints_at(0).size() != width) {
++                fail("record width mismatch", ErrorCode::corruption);
++            }
++            return;
++        }
+         const auto row_width =
+             row < base_rows ? rows.base->columns.size() : rows.delta_row_width(row - base_rows);
+         if (row_width != width) {
+@@ -3649,28 +3685,27 @@
+         for (std::size_t index = 0; index < width; ++index) {
+             validate_column_value(rows.value(row, index, scratch), table.columns[index]);
+         }
+-        if (!primary_key) {
+-            continue;
+-        }
+-        const auto& key = key_at(row);
+-        if (!indexed) {
+-            const auto order = previous_key ? *previous_key <=> key : std::partial_ordering::less;
+-            if (order < 0) {
+-                previous_key = std::addressof(key);
+-                continue;
+-            }
+-            if (order == 0) {
+-                fail("duplicate PRIMARY KEY", ErrorCode::constraint);
+-            }
+-            keys.start(row + 1);
+-            for (std::size_t prior = 0; prior < row; ++prior) {
+-                static_cast<void>(keys.insert(key_at(prior)));
+-            }
+-            indexed = true;
+-        }
+-        if (!keys.insert(key)) {
+-            fail("duplicate PRIMARY KEY", ErrorCode::constraint);
+-        }
++    };
++    if (!primary) {
++        const auto ordinary_end = native ? base_rows : *row_count;
++        for (std::size_t row = 0; row < ordinary_end; ++row) {
++            validate_row(row);
++        }
++        if (ordinary_end < *row_count) {
++            validate_row(ordinary_end);
++        }
++    } else if (native) {
++        validate_primary_keys<BoundedBorrowedKeys<std::hash<std::int64_t>, std::int64_t>>(
++            *row_count, validate_row, [&](std::size_t row) -> const std::int64_t& {
++                if (row < base_rows) {
++                    return std::get<std::int64_t>(rows.base->columns[*primary][row]);
++                }
++                return rows.delta->bigint_cell_at(row - base_rows, *primary);
++            });
++    } else {
++        validate_primary_keys<BoundedBorrowedKeys<>>(
++            *row_count, validate_row,
++            [&](std::size_t row) -> const Value& { return rows.value(row, *primary, scratch); });
+     }
+ }
+ 
+@@ -4679,7 +4714,7 @@
+     if (table.base) {
+         return table.delta.empty() ? table.base->ordered_bigint_primary : std::nullopt;
+     }
+-    if (table.delta.stores_bigints() || table.delta.size() > kMaxRows) {
++    if (table.delta.size() > kMaxRows) {
+         return std::nullopt;
+     }
+     if (has_ordered_memory_primary_key(table)) {
+@@ -4722,8 +4757,8 @@
+         return bound(std::span<const Value>{table.base->columns[column]},
+                      [](const Value& value) { return std::get<std::int64_t>(value); });
+     }
+-    return bound(table.delta.view(),
+-                 [column](std::span<const Value> row) { return std::get<std::int64_t>(row[column]); });
++    const auto rows = std::views::iota(std::size_t{0}, table.delta.size());
++    return bound(rows, [&](std::size_t row) { return table.delta.bigint_cell_at(row, column); });
+ }
+ 
+ /// Recognize a single COUNT star or column operand for the cardinality shortcut.
+@@ -6995,15 +7030,10 @@
+         return std::nullopt;
+     }
+ 
+-    const auto primary_value = [ordinal = layout->primary](std::span<const Value> cells) {
+-        return std::get<std::int64_t>(cells[ordinal]);
+-    };
+-    const auto rows = table.delta.view();
+-    const auto match = std::ranges::lower_bound(rows, *key, {}, primary_value);
+-    if (match == rows.end() || primary_value(*match) != *key) {
++    const auto ordinal = ordered_bigint_bound(table, layout->primary, *key);
++    if (ordinal == table.delta.size() || table.delta.bigint_cell_at(ordinal, layout->primary) != *key) {
+         return std::nullopt;
+     }
+-    const auto ordinal = static_cast<std::size_t>(match - rows.begin());
+     const auto row_offset = core::checked_multiply(ordinal, layout->stride);
+     if (!row_offset) {
+         return std::nullopt;
+@@ -7040,7 +7070,7 @@
+             fail("SQL parameter count mismatch");
+         }
+         return FixedPointMutation{ordinal, *column_index, *offset,
+-                                  std::get<std::int64_t>((*match)[*column_index]),
++                                  table.delta.bigint_cell_at(ordinal, *column_index),
+                                   std::get<std::int64_t>(updated)};
+     } catch (const ExecutionFailure& failure) {
+         return std::unexpected(failure.error);
+@@ -7106,10 +7136,16 @@
+     if (!plan.row) {
+         return MemoryPointUpdate{};
+     }
+-    const auto original = table.delta[*plan.row];
+-    for (const auto& target : edits) {
+-        plan.replaced_bytes += encoded_cell_bytes(original[target.column]);
+-        plan.replacement_bytes += encoded_cell_bytes(target.value);
++    if (table.delta.stores_bigints()) {
++        static_assert(kMaxColumns <= std::numeric_limits<std::size_t>::max() / kCatalogBigintCellBytes);
++        plan.replaced_bytes = edits.size() * kCatalogBigintCellBytes;
++        plan.replacement_bytes = plan.replaced_bytes;
++    } else {
++        const auto original = table.delta[*plan.row];
++        for (const auto& target : edits) {
++            plan.replaced_bytes += encoded_cell_bytes(original[target.column]);
++            plan.replacement_bytes += encoded_cell_bytes(target.value);
++        }
+     }
+     return plan;
+ } catch (const ExecutionFailure& failure) {
+@@ -7146,8 +7182,13 @@
+ 
+     MemoryPointDelete plan{.row = probe.row};
+     if (plan.row) {
+-        for (const auto& cell : table.delta[*plan.row]) {
+-            plan.removed_bytes += encoded_cell_bytes(cell);
++        if (table.delta.stores_bigints()) {
++            static_assert(kMaxColumns <= std::numeric_limits<std::size_t>::max() / kCatalogBigintCellBytes);
++            plan.removed_bytes = table.delta.bigints_at(*plan.row).size() * kCatalogBigintCellBytes;
++        } else {
++            for (const auto& cell : table.delta[*plan.row]) {
++                plan.removed_bytes += encoded_cell_bytes(cell);
++            }
+         }
+     }
+     return plan;
+@@ -7219,10 +7260,14 @@
+     if (keyed) {
+         if (ordered_prefix) {
+             if (!table.delta.empty()) {
+-                previous = std::get<std::int64_t>(table.delta.back()[key_index]);
+-            }
+-        } else if (!std::ranges::all_of(table.delta.view(), extends_order)) {
+-            return std::nullopt;
++                previous = table.delta.bigint_cell_at(table.delta.size() - 1, key_index);
++            }
++        } else {
++            for (std::size_t row = 0; row < table.delta.size(); ++row) {
++                if (!accept_key(table.delta.bigint_cell_at(row, key_index))) {
++                    return std::nullopt;
++                }
++            }
+         }
+     }
+ 
+diff --git a/tests/catalog_tests.cpp b/tests/catalog_tests.cpp
+--- a/tests/catalog_tests.cpp
++++ b/tests/catalog_tests.cpp
+@@ -2001,8 +2001,8 @@
+     duplicate(late_disorder, 5, 5);
+ }
+ 
+-/// Checks that reopen retains Value geometry, key-order witness and canonical bytes.
+-void blocked_value_catalog_reopen() {
++/// Checks native keyed geometry, the key-order witness and canonical bytes across blocks.
++void blocked_keyed_catalog_reopen() {
+     using namespace glifistore;
+     using namespace glifistore::detail;
+ 
+@@ -2040,11 +2040,13 @@
+             const auto reopened = take(decode_catalog(bytes));
+             const auto& opened_table = reopened.tables.at("keyed");
+             const auto& delta = opened_table.delta;
+-            require(delta.size() == row_count && opened_table.fixed_point_layout.has_value() == !inverted &&
++            require(delta.stores_bigints() && delta.size() == row_count &&
++                        opened_table.fixed_point_layout.has_value() == !inverted &&
+                         take(encode_catalog(reopened)) == bytes,
+-                    "reopen retains Value geometry, key-order witness and canonical bytes");
++                    "reopen retains native geometry, key-order witness and canonical bytes");
+             for (std::size_t row = 0; row < row_count; ++row) {
+-                require(std::ranges::equal(delta[row], table.delta[row]),
++                require(delta.bigint_cell_at(row, primary) == key(row, inverted) &&
++                            delta.bigint_cell_at(row, 1 - primary) == -static_cast<std::int64_t>(row),
+                         "reopen preserves pairs through a partial final block");
+             }
+             const auto row_begin =
+@@ -2067,6 +2069,38 @@
+     }
+ }
+ 
++/// Credits an earlier base key while checking native delta keys after inversion.
++void packed_catalog_base_delta_keys() {
++    using namespace glifistore;
++    using namespace glifistore::detail;
++    CatalogState source;
++    auto& table = source.tables["keyed"];
++    table.columns = {{"key", SqlType::bigint, true, false}, {"payload", SqlType::bigint, false, false}};
++    auto base = std::make_shared<ColumnSegment>();
++    base->row_count = 2;
++    base->columns = {{std::int64_t{-20}, std::int64_t{10}}, {std::int64_t{1}, std::int64_t{2}}};
++    table.base = std::move(base);
++    table.delta.push_back(Row{{std::int64_t{0}, std::int64_t{3}}});
++    table.delta.push_back(Row{{std::int64_t{20}, std::int64_t{4}}});
++    auto payload = take(encode_catalog(source));
++    const auto decoded = take(decode_catalog(payload));
++    const auto& opened = decoded.tables.at("keyed");
++    require(opened.delta.stores_bigints() && opened.delta.bigint_cell_at(0, 0) == 0 &&
++                opened.delta.bigint_cell_at(1, 0) == 20 &&
++                take(validate_catalog(decoded)) == payload.size() && take(encode_catalog(decoded)) == payload,
++            "inversion between generic base keys and native delta keys preserves bytes");
++
++    constexpr auto row_bytes = 2 * kCatalogBigintCellBytes;
++    const auto first_key = payload.size() - 2 * row_bytes;
++    require(core::write_le<std::uint64_t>(payload, first_key + kCatalogValueTagBytes, 10).has_value(),
++            "stage a duplicate of the final base key");
++    payload[first_key + kCatalogBigintCellBytes] = std::byte{0xff};
++    const auto rejected = decode_catalog(payload);
++    require(!rejected && rejected.error().code == ErrorCode::corruption &&
++                rejected.error().message == "duplicate persisted PRIMARY KEY",
++            "the earlier duplicate wins over a later malformed packed cell");
++}
++
+ /// Checks that a malformed first cell in a new directory section has the usual diagnostic.
+ void decoded_delta_directory_boundary() {
+     using namespace glifistore;
+@@ -2090,8 +2124,7 @@
+         const auto bytes = take(encode_catalog(state));
+         auto opened = take(decode_catalog(bytes));
+         auto& decoded = opened.tables.at("samples").delta;
+-        require(decoded.size() == rows && decoded.stores_bigints() != keyed &&
+-                    take(encode_catalog(opened)) == bytes,
++        require(decoded.size() == rows && decoded.stores_bigints() && take(encode_catalog(opened)) == bytes,
+                 "reopen across a directory section preserves the representation and wire bytes");
+         Value scratch;
+         for (std::size_t row = 0; row < rows; ++row) {
+@@ -2290,7 +2323,7 @@
+     edited.append(tail);
+     verify();
+     require(before_append.size() + 2 == edited.size() && before_append[1].data() == edited[1].data() &&
+-                before_append.back().data() != edited[before_append.size() - 1].data(),
++                before_append[before_append.size() - 1].data() != edited[before_append.size() - 1].data(),
+             "append detaches the physical partial tail and shares an untouched block");
+ 
+     for (std::size_t removed = 4; removed < 64; ++removed) {
+@@ -2317,10 +2350,19 @@
+             "append after empty uses a fresh map");
+ 
+     DeltaRows packed(DeltaRows::Format::bigints);
+-    constexpr std::array<std::int64_t, 1> values{42};
++    constexpr std::array<std::int64_t, 6> values{10, 20, 30, 40, 50, 60};
+     packed.append_bigints(values, 1);
+-    require(!packed.can_erase_one() && !packed.erase_one(0) && packed.bigints_at(0).front() == 42,
+-            "packed unkeyed blocks retain their contiguous representation");
++    const auto packed_snapshot = packed;
++    require(packed.erase_one(2) && packed.erase_one(2) && packed.size() == 4,
++            "packed deletion supports consecutive physical rows at one logical gap boundary");
++    constexpr std::array<std::int64_t, 2> packed_tail{50, 60};
++    require(packed.bigint_block_at(0).data() == packed_snapshot.bigint_block_at(0).data() &&
++                std::ranges::equal(packed.bigint_block_at(0), std::span{values}.first(2)) &&
++                std::ranges::equal(packed.bigint_block_at(2), packed_tail),
++            "each native run is truncated at a gap and shares untouched storage");
++    packed.mutable_bigints_at(2).front() = 510;
++    require(packed.bigint_cell_at(2, 0) == 510 && packed_snapshot.bigint_cell_at(4, 0) == 50,
++            "packed point mutation detaches only the physically translated block");
+ }
+ 
+ /// Check that scalar deletions share blocks until a later write needs private cells.
+@@ -2357,7 +2399,7 @@
+     edited.append(added);
+     require(edited.size() == count && before_append.size() == count - 2 &&
+                 edited[deleted].data() == before_append[deleted].data() &&
+-                edited[count - 3].data() != before_append.back().data() &&
++                edited[count - 3].data() != before_append[before_append.size() - 1].data() &&
+                 edited[count - 3][0] == Value{static_cast<std::int64_t>(count - 1)} &&
+                 edited[count - 2][0] == Value{static_cast<std::int64_t>(count)} &&
+                 edited[count - 1][0] == Value{static_cast<std::int64_t>(count + 1)},
+@@ -2446,7 +2488,8 @@
+         consolidated_primary_key_order_is_derived();
+         dense_bigint_catalog_base();
+         ordered_bigint_catalog_keys();
+-        blocked_value_catalog_reopen();
++        blocked_keyed_catalog_reopen();
++        packed_catalog_base_delta_keys();
+         decoded_delta_directory_boundary();
+         shared_delta_row_blocks();
+         shared_delta_directory_groups();
+diff --git a/tests/concurrent_writer_tests.cpp b/tests/concurrent_writer_tests.cpp
+--- a/tests/concurrent_writer_tests.cpp
++++ b/tests/concurrent_writer_tests.cpp
+@@ -975,6 +975,47 @@
+     require(scalar(reopened, "SELECT value FROM left_table") == 9 &&
+                 scalar(reopened, "SELECT value FROM right_table") == 10,
+             "transient revision initialization after reopen admits disjoint writers");
++}
++
++/// Check that packed deletes, sparse point edits and reopen use the same visible row coordinates.
++void packed_primary_file_gaps(const Scratch& scratch) {
++    using namespace glifistore;
++    const auto path = scratch.path() / "packed-primary-gaps.gsdb";
++    {
++        const auto database = take(Database::open(path));
++        take(database.execute("CREATE TABLE sample (score BIGINT NOT NULL, id BIGINT PRIMARY KEY)"));
++        auto writer = take(database.begin_transaction());
++        for (std::int64_t id = 0; id < 130; ++id) {
++            take(writer.execute("INSERT INTO sample VALUES (?, ?)", 10 * id, id));
++        }
++        success(writer.commit());
++    }
++    {
++        const auto database = take(Database::open(path));
++        auto pinned = take(database.begin_transaction());
++        auto writer = take(database.begin_transaction());
++        require(take(writer.execute("DELETE FROM sample WHERE id = 63")).affected_rows == 1 &&
++                    take(writer.execute("DELETE FROM sample WHERE id = 64")).affected_rows == 1 &&
++                    take(writer.execute("UPDATE sample SET score = 671 WHERE id = 65")).affected_rows == 1,
++                "packed point edits translate gaps across an integer block boundary");
++        take(writer.execute("INSERT INTO sample VALUES (1300, 130)"));
++        success(writer.commit());
++        require(take(database.execute("UPDATE sample SET score = 902 WHERE id = 65")).affected_rows == 1,
++                "a fixed persisted offset still resolves the surviving packed row");
++        require(scalar(pinned, "SELECT COUNT(*) FROM sample") == 130 &&
++                    scalar(pinned, "SELECT score FROM sample WHERE id = 65") == 650,
++                "packed mutation preserves the pinned row values");
++    }
++    const auto reopened = take(Database::open(path));
++    const auto result = take(reopened.query("SELECT id, score FROM sample ORDER BY id"));
++    require(result.rows.size() == 129, "encoding skips both masked native rows");
++    for (std::size_t row = 0; row < result.rows.size(); ++row) {
++        const auto id = static_cast<std::int64_t>(row + (row >= 63 ? 2 : 0));
++        const auto score = id == 65 ? 902 : 10 * id;
++        require(take(result.rows[row].get<std::int64_t>(0)).get() == id &&
++                    take(result.rows[row].get<std::int64_t>(1)).get() == score,
++                "reopen preserves every packed key and the patched scalar");
++    }
+ }
+ 
+ } // namespace
+@@ -1007,6 +1048,7 @@
+         threaded_disjoint_writers(":memory:");
+         threaded_disjoint_writers(scratch.path() / "threaded.gsdb");
+         file_reopen_and_terminal_ownership(scratch);
++        packed_primary_file_gaps(scratch);
+         std::cout << "concurrent table writer tests passed\n";
+         return 0;
+     } catch (const std::exception& failure) {
+diff --git a/tests/engine_tests.cpp b/tests/engine_tests.cpp
+--- a/tests/engine_tests.cpp
++++ b/tests/engine_tests.cpp
+@@ -2886,6 +2886,69 @@
+             "rollback retains all indirect key entries and rows");
+ }
+ 
++/// Exercises ordered, gapped and disordered native primary keys through ordinary SQL.
++void packed_bigint_primary_key_mutations() {
++    using namespace glifistore;
++    auto db = take(Database::open(":memory:", DatabaseOptions{.max_workers = 1}));
++    take(db.execute("CREATE TABLE native_keys (score BIGINT NOT NULL, id BIGINT PRIMARY KEY)"));
++    std::string insert = "INSERT INTO native_keys VALUES (?, ?)";
++    std::vector<Value> arguments;
++    std::int64_t sum = 0;
++    for (std::int64_t row = 1; row <= 130; ++row) {
++        if (row != 1) {
++            insert += ", (?, ?)";
++        }
++        arguments.emplace_back(row * 6);
++        arguments.emplace_back(row * 2);
++        sum += row * 6;
++    }
++    take(db.execute(insert, std::span<const Value>{arguments}));
++    auto pinned = take(db.begin_transaction());
++    require(
++        take(db.execute("DELETE FROM native_keys WHERE id = ?", 128)).affected_rows == 1 &&
++            take(db.execute("DELETE FROM native_keys WHERE id = ?", 130)).affected_rows == 1 &&
++            take(db.execute("UPDATE native_keys SET score = score + 1 WHERE id = ?", 132)).affected_rows ==
++                1 &&
++            take(db.execute("INSERT INTO native_keys VALUES (?, ?)", 789, 262)).affected_rows == 1,
++        "packed keys support point mutation and append across logical gaps");
++    const auto window = take(
++        db.query("SELECT id, score FROM native_keys WHERE id >= 126 ORDER BY id FETCH FIRST 3 ROWS ONLY"));
++    require(window.rows.size() == 3 &&
++                window.rows[0].values == std::vector<Value>{std::int64_t{126}, std::int64_t{378}} &&
++                window.rows[1].values == std::vector<Value>{std::int64_t{132}, std::int64_t{397}} &&
++                window.rows[2].values == std::vector<Value>{std::int64_t{134}, std::int64_t{402}},
++            "ordered windows use the survivors' logical ordinals");
++    require(take(db.query("SELECT COUNT(*), SUM(score) FROM native_keys")).rows.front().values ==
++                    std::vector<Value>{std::int64_t{129}, sum - 384 - 390 + 1 + 789} &&
++                take(pinned.query("SELECT score FROM native_keys WHERE id = 128")).rows.front().values ==
++                    std::vector<Value>{std::int64_t{384}},
++            "packed block reductions skip deleted rows and the pinned owner retains them");
++
++    const auto duplicate = db.execute("INSERT INTO native_keys VALUES (1, 129), (1, 132)");
++    require(!duplicate && duplicate.error().code == ErrorCode::constraint &&
++                duplicate.error().message == "duplicate PRIMARY KEY" &&
++                take(db.query("SELECT id FROM native_keys WHERE id = 129")).rows.empty(),
++            "inversion replay rejects a duplicate in the native prefix and rolls back the batch");
++    take(db.execute("INSERT INTO native_keys VALUES (11, 129)"));
++    const auto late_error = db.execute("INSERT INTO native_keys VALUES (1, 132), (1 / 0, 9999)");
++    require(!late_error && late_error.error().message == "invalid BIGINT division",
++            "a later VALUES error still precedes candidate key validation");
++    const auto key_update = db.execute("UPDATE native_keys SET id = 132 WHERE id = 129");
++    require(!key_update && key_update.error().code == ErrorCode::constraint &&
++                take(db.query("SELECT score FROM native_keys WHERE id = 129")).rows.front().values ==
++                    std::vector<Value>{std::int64_t{11}},
++            "a rejected key update preserves the indirect packed lookup");
++
++    success(db.consolidate());
++    const auto cross_segment = db.execute("INSERT INTO native_keys VALUES (22, 129)");
++    require(!cross_segment && cross_segment.error().code == ErrorCode::constraint &&
++                cross_segment.error().message == "duplicate PRIMARY KEY" &&
++                take(db.execute("INSERT INTO native_keys VALUES (33, 131)")).affected_rows == 1 &&
++                take(db.query("SELECT score FROM native_keys WHERE id = 131")).rows.front().values ==
++                    std::vector<Value>{std::int64_t{33}},
++            "a packed delta checks stable keys from the consolidated base");
++}
++
+ /// Checks that dense key resolves the final row at both signed bounds and across zero.
+ void dense_memory_primary_keys() {
+     using namespace glifistore;
+@@ -5232,6 +5295,7 @@
+         borrowed_expression_operands();
+         memory_primary_key_updates();
+         memory_primary_key_deletes();
++        packed_bigint_primary_key_mutations();
+         dense_memory_primary_keys();
+         memory_primary_key_reads();
+         memory_point_extent_rebase();
+diff --git a/tests/index_branch_tests.cpp b/tests/index_branch_tests.cpp
+--- a/tests/index_branch_tests.cpp
++++ b/tests/index_branch_tests.cpp
+@@ -741,6 +741,50 @@
+     require(fallback && !*fallback, "record-capacity fallback wins over the same row's duplicate key");
+ }
+ 
++/// Compares packed v2 full encoding, sparse updates and checked point reads with the reference image.
++void packed_paged_row_roundtrip() {
++    using namespace glifistore;
++    using namespace glifistore::detail;
++    CatalogState source;
++    source.generation = 1;
++    auto& table = source.tables["items"];
++    table.storage = StorageMode::row;
++    table.columns = {{"id", SqlType::bigint, true, false}, {"payload", SqlType::bigint, false, false}};
++    for (const std::int64_t key : {8, -3, 5, 0}) {
++        table.delta.push_back(Row{{key, -key}});
++    }
++    const auto legacy = take(encode_paged_catalog(source));
++    require(legacy.has_value(), "boxed reference uses the paged format");
++    const auto current = take(decode_paged_catalog(legacy->payload));
++    const auto canonical = take(encode_paged_catalog(current));
++    require(current.tables.at("items").delta.stores_bigints() && canonical &&
++                canonical->payload == legacy->payload,
++            "packed paged reopen emits the identical wire image");
++
++    source.generation = 2;
++    table.delta.mutable_at(1)[1] = std::int64_t{72};
++    const auto target = take(decode_catalog(take(encode_catalog(source))));
++    const auto expected = take(encode_paged_catalog(source));
++    require(expected.has_value(), "boxed reference encodes the successor");
++
++    const Scratch scratch;
++    const auto file = take(SnapshotFile::open(scratch.path() / "packed-sparse.gsdb"));
++    take(file->commit(legacy->payload, current.generation));
++    const auto planned = take(plan_paged_row_replacements(*file, current, target));
++    require(planned && planned->size() == 2, "packed sparse replacement stages header and touched record");
++    std::vector<SnapshotPageUpdate> updates;
++    for (const auto& image : *planned) {
++        updates.push_back({image.id - 1, image.bytes});
++    }
++    take(file->commit_page_images(updates, target.generation));
++    const auto reopened = take(file->read());
++    require(reopened.payload == expected->payload, "packed sparse commit equals the complete legacy image");
++    const auto found =
++        take(find_paged_bigint_row(*file, {expected->root, 1, target.generation}, table.columns, -3));
++    require(found && std::get<std::int64_t>(found->values[1]) == 72,
++            "checked file lookup reads the exact updated packed row");
++}
++
+ } // namespace
+ 
+ /// Runs branch routing and split invariants through checked page images.
+@@ -756,6 +800,7 @@
+         complete_leaf_encoder();
+         paged_full_catalog_leaf_matches_incremental();
+         paged_full_catalog_key_error_order();
++        packed_paged_row_roundtrip();
+         std::cout << "Index branch encoding, routing, split and leaf composition passed\n";
+     } catch (const std::exception& error) {
+         std::cerr << error.what() << '\n';
+diff --git a/tests/offline_import_tests.cpp b/tests/offline_import_tests.cpp
+--- a/tests/offline_import_tests.cpp
++++ b/tests/offline_import_tests.cpp
+@@ -448,14 +448,19 @@
+     wide.columns = std::move(wide_columns);
+     wide.delta.push_back(std::move(wide_row));
+ 
+-    const std::array integer_values{std::int64_t{-17}, std::int64_t{29}};
++    std::vector<std::int64_t> integer_values{-17};
++    for (std::int64_t key = 640; key != 0; --key) {
++        integer_values.push_back(key);
++    }
+     auto& integers = input.tables["native_bigints"];
+-    integers.columns = {{"n", SqlType::bigint, false, false}};
++    integers.columns = {{"n", SqlType::bigint, true, false}};
+     auto integer_base = std::make_shared<detail::ColumnSegment>();
+     integer_base->row_count = 1;
+     integer_base->columns = {{integer_values.front()}};
+     integers.base = std::move(integer_base);
+-    integers.delta.push_back(Row{{integer_values.back()}});
++    for (const auto key : std::span{integer_values}.subspan(1)) {
++        integers.delta.push_back(Row{{key}});
++    }
+ 
+     {
+         const auto writer = take(SnapshotFile::open(source));
+@@ -476,6 +481,7 @@
+                      const paged::SchemaDefinition& schema) -> Result<void> {
+             if (schema.table_name == "native_bigints") {
+                 integer_table = table.table_id;
++                require(!table.primary_index.is_null(), "converted packed keys have a live index");
+             }
+             return {};
+         },
+@@ -491,8 +497,9 @@
+             return {};
+         },
+         .finish_table = {}};
+-    verify_converted_file(destination, anchor, input.tables.size(), small_rows + 14, visitor);
+-    require(observed == integer_values.size(), "converted BIGINT table emits both rows");
++    verify_converted_file(destination, anchor, input.tables.size(), small_rows + 12 + integer_values.size(),
++                          visitor);
++    require(observed == integer_values.size(), "converted BIGINT table emits each indexed row");
+     require(bytes(source, 5 * large_text) == before && bytes(wal_name(source)) == wal_before,
+             "typed conversion of a multipage graph never modifies legacy bytes");
+ }

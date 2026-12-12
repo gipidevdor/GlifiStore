@@ -1,0 +1,91 @@
+* text=auto eol=lf
+*.cpp text diff=cpp
+*.hpp text diff=cpp
+*.gsdb binary
+*.wal binary
+
+# The language bar describes the native implementation; keep build and
+# documentation support files available with their normal syntax highlighting.
+CMakeLists.txt linguist-detectable=false
+*.cmake linguist-detectable=false
+*.cmake.in linguist-detectable=false
+*.sh linguist-detectable=false
+docs/** linguist-documentation
+engineering/** linguist-documentation
+grammar/** linguist-documentation
+tests/sql_logic/** linguist-documentation
+tests/sql_logic/upstream/** -text linguist-vendored
+tests/sql_logic/upstream/sqlite/*.test -whitespace
+
+# Preserve upstream and retained evidence bytes covered by recorded checksums.
+grammar/iso/sql-foundation-2023.bnf.xml -whitespace
+engineering/evidence/sql-grammar-local-2026-11-29/provenance-negative.log -whitespace
+engineering/evidence/cpp23-concurrency-local-2026-11-29/build-policy-inventory-negative.log -whitespace
+engineering/evidence/cpp23-concurrency-local-2026-11-29/compiler-negative.log -whitespace
+engineering/evidence/verification-models-local-2026-11-29/*.log -whitespace
+engineering/evidence/verification-models-local-2026-11-29/coverage/environment.log -whitespace
+engineering/evidence/verification-models-local-2026-11-29/coverage/tests.json -whitespace
+engineering/evidence/snapshot-fault-local-2026-11-29/*.log -whitespace
+engineering/evidence/snapshot-fault-local-2026-11-29/coverage/environment.log -whitespace
+engineering/evidence/snapshot-fault-local-2026-11-29/coverage/coverage-*.txt -whitespace
+engineering/evidence/macos-platform-local-2026-11-29/*.log -whitespace
+engineering/evidence/macos-platform-local-2026-11-29/coverage/environment.log -whitespace
+engineering/evidence/macos-platform-local-2026-11-29/coverage/coverage-*.txt -whitespace
+engineering/evidence/page-wal-v2-local-2026-11-29/*.log -whitespace
+engineering/evidence/page-wal-v2-local-2026-11-29/coverage/coverage-*.txt -whitespace
+engineering/evidence/page-wal-v2-local-2026-11-29/coverage/environment.log -whitespace
+engineering/evidence/page-wal-v2-local-2026-11-29/tested-source.patch -whitespace
+engineering/evidence/page-wal-v2-local-2026-11-29/fuzz-corpus/** -text -diff
+engineering/evidence/native-block-suffix-local-2026-12-01/**/*.patch -whitespace
+engineering/evidence/native-optimization-local-2026-12-01/lexer/source.patch -whitespace
+engineering/evidence/native-block-suffix-local-2026-12-01/platform/*.csv -text whitespace=blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol
+engineering/evidence/native-filtered-reopen-local-2026-12-01/**/*.patch -whitespace
+engineering/evidence/native-quality-local-2026-12-01/**/*.patch -whitespace
+engineering/evidence/native-quality-local-2026-12-01/coverage-environment.log -whitespace
+engineering/evidence/native-oltp-reads-local-2026-12-02/**/*.patch -whitespace
+engineering/evidence/native-algorithm-bounds-local-2026-12-02/control-source.patch -whitespace
+engineering/evidence/native-algorithm-bounds-local-2026-12-02/v3-cache/release-tests.log whitespace=-blank-at-eof
+engineering/evidence/native-sql-verification-local-2026-12-02/quality/fuzz-*.log whitespace=-blank-at-eol
+engineering/evidence/native-sql-scan-local-2026-12-02/quality/fuzz-*.log whitespace=-blank-at-eol
+engineering/evidence/native-append-ranges-reopen-local-2026-12-05/**/*.patch -whitespace
+engineering/evidence/native-append-ranges-reopen-local-2026-12-05/append/append.csv -text whitespace=blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol
+engineering/evidence/native-append-ranges-reopen-local-2026-12-05/reopen/summary.csv -text whitespace=blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol
+engineering/evidence/native-insert-distinct-base-decode-local-2026-12-05/**/*.patch -whitespace
+engineering/evidence/native-sql-predicates-local-2026-12-05/**/*.patch -whitespace
+engineering/evidence/native-constant-escape-local-2026-12-05/source.patch -whitespace
+engineering/evidence/native-case-borrow-local-2026-12-05/source.patch -whitespace
+engineering/evidence/native-correctness-iteration-local-2026-12-05/source.patch -whitespace
+engineering/evidence/native-robustness-review-local-2026-12-05/fuzz-*.log whitespace=-blank-at-eol
+engineering/evidence/native-robustness-review-local-2026-12-05/inventory.tsv whitespace=-blank-at-eol
+engineering/evidence/native-relational-queries-local-2026-12-05/fuzz-results.log whitespace=-blank-at-eol
+engineering/evidence/native-lateral-local-2026-12-05/*.patch -whitespace
+engineering/evidence/native-lateral-local-2026-12-05/*.csv -text whitespace=blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol
+engineering/evidence/native-consolidated-rss-local-2026-12-05/*.patch -whitespace
+engineering/evidence/native-engine-iteration-local-2026-12-05/*.patch -whitespace
+engineering/evidence/native-group-checkpoint-local-2026-12-05/*.patch -whitespace
+engineering/evidence/native-packed-primary-review-local-2026-12-05/*.patch -whitespace
+engineering/evidence/native-pass-reuse-local-2026-12-05/*.patch -whitespace
+engineering/evidence/native-rationalized-rss-local-2026-12-05/*.patch -whitespace
+engineering/evidence/native-rss-round-review-local-2026-12-05/*.patch -whitespace
+engineering/evidence/native-rss-followup-local-2026-12-06/*.patch -whitespace
+engineering/evidence/native-scale-gaps-local-2026-12-06/*.patch -whitespace
+engineering/evidence/native-rss-algorithms-local-2026-12-06/*.patch -whitespace
+engineering/evidence/native-sum-reopen-local-2026-12-06/*.patch -whitespace
+
+# Product presentation and editable design deliverables.
+site/** linguist-documentation
+design/** linguist-documentation
+*.mm linguist-language=C++
+engineering/evidence/native-reopen-residency-local-2026-12-06/*.patch -whitespace
+engineering/evidence/composite-primary-key-local-2026-12-06/*.patch -whitespace
+engineering/evidence/native-key-permutation-local-2026-12-06/*.patch -whitespace
+engineering/evidence/native-adaptive-parallel-local-2026-12-06/*.patch -whitespace
+engineering/evidence/native-parallel-paths-local-2026-12-06/*.patch -whitespace
+engineering/evidence/native-domain-ownership-local-2026-12-06/*.patch -whitespace
+engineering/evidence/native-core-guidelines-local-2026-12-06/*.patch -whitespace
+engineering/evidence/native-core-guidelines-local-2026-12-06/analyzer-rejection.log -whitespace
+engineering/evidence/native-codebase-review-local-2026-12-06/*.patch -whitespace
+engineering/evidence/legacy-consolidation-local-2026-12-06/*.patch -whitespace
+engineering/evidence/native-v3-reference-local-2026-12-12/join-limit.patch -text -whitespace
+engineering/evidence/native-v3-sql-cutover-local-2026-12-11/paged-file-fuzz.log -text whitespace=-blank-at-eol
+engineering/evidence/native-v3-storage-gaps-local-2026-12-12/candidate-source.patch -text -whitespace
