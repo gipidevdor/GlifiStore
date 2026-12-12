@@ -46,6 +46,7 @@ if(BUILD_TESTING)
         set_tests_properties(macos_sync PROPERTIES LABELS "quick;storage")
     endif()
     set_tests_properties(engine adaptive_execution concurrency publication parallel PROPERTIES LABELS "quick;concurrency")
+    set_tests_properties(paged_execution PROPERTIES LABELS "quick;concurrency;storage")
     set_tests_properties(relational_integration PROPERTIES LABELS "quick;concurrency;integration")
     set_tests_properties(property PROPERTIES LABELS "property")
     set_tests_properties(grammar_analysis grammar_check grammar_generation_reproducibility

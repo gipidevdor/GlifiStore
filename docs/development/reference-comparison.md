@@ -41,13 +41,18 @@ process RSS, durability phases and exact admission outcomes. One-table and
 client-partitioned layouts have separate result series.
 The [scale model](../spec/models/native-reference-scale.md) defines the procedure.
 
-The current [V3 results](../../engineering/evidence/native-v3-algorithm-review-local-2026-12-12/README.md)
+The current [V3 results](../../engineering/evidence/native-v3-cross-paths-local-2026-12-12/README.md)
 cover one durable table of up to 1,000,000 rows and 30 columns, with and without
-consolidation. Both layouts verify the derived self-join at that size. The
-campaign also measures a durable single-row append to an existing ordered
-BIGINT table and checks the previous snapshot and the reopened result.
-The [preceding V3 campaign](../../engineering/evidence/native-v3-critical-review-local-2026-12-12/README.md)
-records the earlier comparison and consolidated point update.
+consolidation. Both layouts verify the derived self-join at that size.
+Additional controls measure one-worker consolidation, signed-key joins and
+filtered aggregate variability. The [preceding V3 campaign](../../engineering/evidence/native-v3-algorithm-review-local-2026-12-12/README.md)
+measures durable single-row append to an existing ordered BIGINT table and
+checks the previous snapshot and reopened result.
+
+The [cold SQL read campaign](../../engineering/evidence/native-v3-paged-reads-local-2026-12-12/README.md)
+pairs two GlifiStore revisions on the same V3 checkpoints. It separates
+public open, first query and process peak RSS for demand-paged reads
+and a resident ordered query.
 
 The stock comparator uses one GlifiStore participant. The scale comparator
 uses the default `max_workers = 0`, which selects a cap of one to eight

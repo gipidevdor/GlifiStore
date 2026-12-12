@@ -112,10 +112,12 @@ ancora aperti.
 
 ## Riproduzione
 
+Serie storica. I dati grezzi e il riepilogo sono archiviati nella revisione pubblicata.
+
 - [Sorgenti della baseline](PRIOR_SOURCE_SHA256SUMS)
 - [Sorgenti della revisione](SOURCE_SHA256SUMS)
 - [Comandi](commands.txt)
-- [Campioni misurati](raw.jsonl.gz)
-- [Riepilogo](summary.csv)
+- [Campioni misurati](https://github.com/gipidevdor/GlifiStore/blob/89f8ddea58384963805b9d1832d886095faa1375/engineering/evidence/native-v3-critical-review-local-2026-12-12/raw.jsonl.gz)
+- [Riepilogo](https://github.com/gipidevdor/GlifiStore/blob/89f8ddea58384963805b9d1832d886095faa1375/engineering/evidence/native-v3-critical-review-local-2026-12-12/summary.csv)
 - [Ambiente e impronte degli eseguibili](environment.json)
 - [Impronte del report e delle evidenze](SHA256SUMS)

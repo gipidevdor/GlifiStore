@@ -1,0 +1,24 @@
+Test project /Users/gpicchiarelli/Documents/GlifiStore/build
+    Start 83: native_format
+1/6 Test #83: native_format ....................   Passed    7.84 sec
+    Start 14: adaptive_execution
+    Start 15: v3_public_database
+    Start 24: paged_row_values
+2/6 Test #24: paged_row_values .................   Passed    0.17 sec
+    Start 29: paged_catalog_reader
+3/6 Test #14: adaptive_execution ...............   Passed    1.05 sec
+    Start 31: paged_catalog_writer
+4/6 Test #29: paged_catalog_reader .............   Passed    1.08 sec
+5/6 Test #15: v3_public_database ...............   Passed    1.40 sec
+6/6 Test #31: paged_catalog_writer .............   Passed    2.78 sec
+
+100% tests passed out of 6
+
+Label Time Summary:
+concurrency    =   6.31 sec*proc (4 tests)
+integration    =   1.40 sec*proc (1 test)
+quick          =  14.32 sec*proc (6 tests)
+storage        =   5.43 sec*proc (4 tests)
+tooling        =   7.84 sec*proc (1 test)
+
+Total Test time (real) =  11.68 sec

@@ -7,6 +7,8 @@
 #include "core/state.hpp"
 #include "platform/private_scratch.hpp"
 #include "storage/paged/catalog_tree.hpp"
+#include "storage/paged/column_segment.hpp"
+#include "storage/paged/epochs.hpp"
 #include "storage/paged/file.hpp"
 #include "storage/paged/overflow.hpp"
 #include "storage/paged/primary_index.hpp"
@@ -97,6 +99,7 @@ struct Fixture {
     paged::RootSet roots;
     std::size_t row_page_reads{};
     std::size_t index_page_reads{};
+    std::size_t overflow_page_reads{};
     std::size_t directory_page_reads{};
     std::size_t page_reads{};
 
@@ -133,6 +136,8 @@ struct Fixture {
             ++page_reads;
             row_page_reads += kind == paged::PageKind::row;
             index_page_reads += kind == paged::PageKind::index;
+            overflow_page_reads +=
+                kind == paged::PageKind::overflow_index || kind == paged::PageKind::overflow_chunk;
             directory_page_reads += kind == paged::PageKind::row_directory;
             if (ref.id == 0 || ref.id > pages.size() || ref.birth != kGeneration) {
                 return std::unexpected(Error{ErrorCode::io, "fixture page missing"});
@@ -451,7 +456,237 @@ void recover_sql_catalog() {
     }
 }
 
-/// Fills full and short native column tiles through the public consolidated reopen path.
+/// Bind metadata eagerly and expose only checked rows and errors reached by the pull source.
+void read_table_cursor() {
+    auto fixture = fixture_for();
+    const auto registry = take(paged::EpochRegistry::create(kDatabase, 2));
+    auto epoch = take(registry->register_epoch(fixture.anchor, fixture.roots));
+    {
+        auto counter = take(detail::PagedTableCursor::open(epoch, "alpha", fixture.reader()));
+        require(take(counter.count()) == 2 && !take(counter.next()) && fixture.directory_page_reads != 0 &&
+                    fixture.row_page_reads == 0 && fixture.overflow_page_reads == 0 &&
+                    fixture.index_page_reads == 0,
+                "count walks sparse locators without consulting record, overflow or key pages");
+        rejects(counter.count(), ErrorCode::invalid_argument, "count requires a fresh snapshot cursor");
+    }
+    fixture.directory_page_reads = 0;
+    {
+        auto cursor = take(detail::PagedTableCursor::open(epoch, "alpha", fixture.reader()));
+        require(fixture.row_page_reads == 0 && fixture.directory_page_reads == 0 &&
+                    fixture.index_page_reads == 0 && cursor.schema().columns.size() == 4,
+                "table binding returns checked schema without scanning the table data");
+        auto first = take(cursor.next());
+        auto last = take(cursor.next());
+        require(first && last && fixture.row_page_reads == 1 &&
+                    first->values == std::vector<Value>{std::monostate{}, std::int64_t{80}, -0.0, true} &&
+                    std::bit_cast<std::uint64_t>(std::get<double>(first->values[2])) ==
+                        std::bit_cast<std::uint64_t>(-0.0) &&
+                    last->values == std::vector<Value>{long_label(), std::int64_t{10}, 9.25, false},
+                "sparse live rows retain encounter order, repeated row-page cache and exact typed values");
+        require(!take(cursor.next()) && !take(cursor.next()), "end is terminal and can be observed again");
+        success(cursor.rewind());
+        const auto repeated = take(cursor.next());
+        require(repeated && repeated->values == first->values,
+                "rewind starts the same immutable directory while earlier values remain owned");
+    }
+    {
+        auto indexed = take(detail::PagedTableCursor::open(epoch, "alpha", fixture.reader()));
+        require(indexed.bigint_primary_high_water(1) == 7 && !indexed.bigint_primary_high_water(0),
+                "only the bound BIGINT column exposes the checked sparse identity ceiling");
+        const auto row = take(indexed.find_bigint_primary(10));
+        require(row && row->values == std::vector<Value>{long_label(), std::int64_t{10}, 9.25, false} &&
+                    !take(indexed.next()) && !indexed.bigint_primary_high_water(1),
+                "a hit resolves the exact typed and overflow values and finishes its source");
+
+        auto miss = take(detail::PagedTableCursor::open(epoch, "alpha", fixture.reader()));
+        const auto directory_reads = fixture.directory_page_reads;
+        const auto record_reads = fixture.row_page_reads;
+        const auto overflow_reads = fixture.overflow_page_reads;
+        require(!take(miss.find_bigint_primary(11)) && !take(miss.next()) &&
+                    fixture.directory_page_reads > directory_reads &&
+                    fixture.row_page_reads == record_reads + 1 &&
+                    fixture.overflow_page_reads > overflow_reads,
+                "an indexed miss verifies both live rows through the checked directory and shared page");
+    }
+
+    const auto missing = detail::PagedTableCursor::open(epoch, "absent", fixture.reader());
+    require(!missing && missing.error().code == ErrorCode::invalid_argument &&
+                missing.error().message == "unknown table: absent",
+            "unknown name retains the ordinary SQL binding diagnostic");
+    const auto previous = fixture.page_reads;
+    rejects(detail::PagedTableCursor::open(epoch, "alpha", fixture.reader(), {.max_page_reads = 0}),
+            ErrorCode::limit, "page budget covers metadata binding before its callbacks");
+    require(fixture.page_reads == previous, "an exhausted budget prevents physical reads");
+    {
+        const auto before = fixture.page_reads;
+        auto witness = take(detail::PagedTableCursor::open(epoch, "alpha", fixture.reader()));
+        require(take(witness.count()) == 2, "locators establish the exact binding and traversal charge");
+        const auto allowance = fixture.page_reads - before;
+        auto limited = take(
+            detail::PagedTableCursor::open(epoch, "alpha", fixture.reader(), {.max_page_reads = allowance}));
+        require(take(limited.count()) == 2, "the exact request allowance admits the first traversal");
+        success(limited.rewind());
+        const auto reads = fixture.page_reads;
+        rejects(limited.next(), ErrorCode::limit, "rewind preserves the exhausted page allowance");
+        rejects(limited.rewind(), ErrorCode::closed, "rewind preserves a terminal rejection");
+        require(fixture.page_reads == reads, "an exhausted restarted cursor invokes no page reader");
+    }
+    {
+        auto limited =
+            take(detail::PagedTableCursor::open(epoch, "alpha", fixture.reader(), {.max_row_visits = 1}));
+        require(take(limited.next()).has_value(), "one admitted visit emits one owning row");
+        rejects(limited.next(), ErrorCode::limit, "the next tombstone also consumes a directory visit");
+        rejects(limited.next(), ErrorCode::closed, "a rejected cursor cannot expose a later locator");
+    }
+
+    auto bad = fixture_for(Flaw::row_slot);
+    {
+        const auto bad_registry = take(paged::EpochRegistry::create(kDatabase, 1));
+        auto bad_epoch = take(bad_registry->register_epoch(bad.anchor, bad.roots));
+        auto counter = take(detail::PagedTableCursor::open(bad_epoch, "alpha", bad.reader()));
+        require(take(counter.count()) == 2 && bad.row_page_reads == 0 && bad.overflow_page_reads == 0,
+                "count defers the reported mismatch in an unread record slot");
+        auto cursor = take(detail::PagedTableCursor::open(std::move(bad_epoch), "alpha", bad.reader()));
+        require(take(cursor.next()).has_value(), "a corrupt later record does not advance binding");
+        const auto failure = cursor.next();
+        const auto ordinary = bad.read();
+        require(!failure && !ordinary && failure.error().code == ordinary.error().code &&
+                    failure.error().message == ordinary.error().message,
+                "the pull source preserves the ordinary reached slot diagnostic");
+        const auto reads = bad.page_reads;
+        rejects(cursor.next(), ErrorCode::closed, "the first record rejection closes the traversal");
+        require(bad.page_reads == reads, "a closed source makes no further read requests");
+    }
+
+    auto cursor = take(detail::PagedTableCursor::open(std::move(epoch), "beta", fixture.reader()));
+    require(cursor.schema().table_name == "beta" && !take(cursor.next()),
+            "a read retains its epoch and returns an empty table with its schema");
+}
+
+/// A compact cursor keeps the original row authority and charges all source cells.
+void projected_dense_cursor() {
+    Fixture fixture;
+    constexpr std::uint64_t table_id = 1;
+    constexpr std::uint64_t segment_id = 17;
+    const std::array columns{Column{"a", SqlType::bigint, false, false},
+                             Column{"b", SqlType::bigint, false, false},
+                             Column{"c", SqlType::bigint, false, false}};
+    const auto schema_ref = schema(fixture, "projected", columns, table_id);
+    std::vector<paged::PageRef> column_pages;
+    const auto manifest = take(paged::write_bigint_segment(
+        kDatabase, {table_id, kSchemaVersion, segment_id}, 1, columns,
+        [](std::uint64_t) -> Result<paged::SegmentRowWitness> {
+            return paged::SegmentRowWitness{2, kGeneration};
+        },
+        [](std::uint64_t, std::uint32_t column, std::span<std::int64_t> output,
+           std::span<std::uint64_t>) -> Result<void> {
+            output.front() = 10 * (static_cast<std::int64_t>(column) + 1);
+            return {};
+        },
+        [&](const paged::SegmentPageEncoder& encoder) -> Result<paged::PageRef> {
+            const auto ref = fixture.next();
+            auto image = take(encoder(ref));
+            if (take(paged::decode_page(image)).kind == paged::PageKind::column_block) {
+                column_pages.push_back(ref);
+            }
+            return fixture.add(std::move(image));
+        }));
+    const auto row = fixture.next();
+    const std::array<std::int64_t, 3> tail{40, 50, 60};
+    const auto bytes = take(paged::encode_inline_bigint_row(tail));
+    const std::array records{paged::RowRecordImage{4, kGeneration, bytes}};
+    require(fixture.add(paged::encode_row_page(row, kDatabase, table_id, kSchemaVersion, records)) == row,
+            "mixed projection uses a checked delta record");
+    const std::array entries{
+        paged::RowDirectoryEntry{2, kGeneration, paged::SegmentRowLocation{segment_id, 0}},
+        paged::RowDirectoryEntry{4, kGeneration, paged::RowRecordLocation{row, 1}}};
+    const auto directory =
+        fixture.add(paged::encode_row_directory_leaf(fixture.next(), kDatabase, table_id, entries));
+    const auto descriptor = fixture.add(paged::encode_table_descriptor(fixture.next(), kDatabase,
+                                                                       {table_id,
+                                                                        kSchemaVersion,
+                                                                        kGeneration,
+                                                                        4,
+                                                                        StorageMode::hybrid,
+                                                                        schema_ref,
+                                                                        directory,
+                                                                        {},
+                                                                        manifest,
+                                                                        1}));
+    const std::array names{paged::CatalogNameEntry{"projected", table_id, descriptor}};
+    fixture.catalog_root(fixture.add(paged::encode_catalog_name_leaf(fixture.next(), kDatabase, names)),
+                         table_id);
+    const auto registry = take(paged::EpochRegistry::create(kDatabase, 1));
+    const auto epoch = take(registry->register_epoch(fixture.anchor, fixture.roots));
+    require(column_pages.size() == columns.size(), "one physical group owns each selected lane");
+    std::size_t column_reads = 0;
+    const auto physical = fixture.reader();
+    const auto checked = [&](paged::PageRef ref, paged::PageKind kind,
+                             std::span<std::byte> page) -> Result<void> {
+        if (kind == paged::PageKind::column_block) {
+            ++column_reads;
+            if (ref == column_pages.front()) {
+                return paged::page_error(ErrorCode::io, "unreached column callback");
+            }
+        }
+        return physical(ref, kind, page);
+    };
+    auto cursor = take(detail::PagedTableCursor::open(epoch, "projected", checked));
+    require(cursor.supports_projected_bigints(), "dense durable segment admits projection");
+    rejects(cursor.next_projected_bigints(), ErrorCode::invalid_argument, "projection requires preparation");
+    constexpr std::array<std::size_t, 2> unsorted{2, 1};
+    constexpr std::array<std::size_t, 2> repeated{1, 1};
+    constexpr std::array<std::size_t, 1> excess{3};
+    for (const auto invalid : {std::span<const std::size_t>{unsorted}, std::span<const std::size_t>{repeated},
+                               std::span<const std::size_t>{excess}}) {
+        rejects(cursor.prepare_projected_bigints(invalid), ErrorCode::invalid_argument,
+                "reject unusable coordinates without disk traversal");
+    }
+    require(column_reads == 0, "preparation reads no column data");
+    std::array<std::size_t, 2> selected{1, 2};
+    success(cursor.prepare_projected_bigints(selected));
+    selected.front() = 0;
+    const auto first = take(cursor.next_projected_bigints());
+    const auto last = take(cursor.next_projected_bigints());
+    require(first && last && first->values == std::vector<Value>{std::int64_t{20}, std::int64_t{30}} &&
+                last->values == std::vector<Value>{std::int64_t{50}, std::int64_t{60}} &&
+                !take(cursor.next_projected_bigints()) && column_reads == 2,
+            "owned ordinals compact both locations and avoid the unrelated source column");
+    success(cursor.rewind());
+    const auto rewound = take(cursor.next_projected_bigints());
+    require(rewound && rewound->values == first->values,
+            "immutable projected layout and returned cells survive rewind");
+
+    auto constants = take(detail::PagedTableCursor::open(epoch, "projected", checked));
+    success(constants.prepare_projected_bigints({}));
+    const auto before_constant = column_reads;
+    const auto empty = take(constants.next_projected_bigints());
+    require(empty && empty->values.empty() && column_reads == before_constant,
+            "a constant projection checks the row but requests no columns");
+
+    auto ordinary = take(detail::PagedTableCursor::open(epoch, "projected", checked));
+    rejects(ordinary.next(), ErrorCode::io, "ordinary row evaluation reaches the unread column");
+    auto limited = take(detail::PagedTableCursor::open(epoch, "projected", physical, {.row_bytes = 26}));
+    success(limited.prepare_projected_bigints({}));
+    rejects(limited.next_projected_bigints(), ErrorCode::limit,
+            "even the empty projection charges all 27 dense row bytes");
+
+    auto invalid_witness = fixture;
+    auto wrong_entries = entries;
+    wrong_entries.front().row_id = 3;
+    invalid_witness.pages[directory.id - 1] =
+        take(paged::encode_row_directory_leaf(directory, kDatabase, table_id, wrong_entries));
+    auto wrong_identity = take(detail::PagedTableCursor::open(epoch, "projected", invalid_witness.reader()));
+    success(wrong_identity.prepare_projected_bigints({}));
+    const auto rejected = wrong_identity.next_projected_bigints();
+    rejects(rejected, ErrorCode::corruption, "an empty projection still checks the exact row identity");
+    require(rejected.error().message == "paged directory and column segment witness differ",
+            "wrong identity fails inside the reached witness before any result");
+    rejects(wrong_identity.next_projected_bigints(), ErrorCode::closed,
+            "a rejected selected row closes its cursor");
+}
+
+/// Fills full and short native column tiles and delta blocks through public reopen.
 void recover_dense_column_tiles() {
     struct Scratch {
         std::filesystem::path root;
@@ -464,31 +699,36 @@ void recover_dense_column_tiles() {
 
     const auto path = scratch.root / "tiles.gsdb";
     constexpr std::size_t kBaseRows = 321;
-    constexpr std::size_t kTailRows = 3;
+    constexpr std::size_t kTailRows = 137;
     detail::BigintColumnBounds expected_bounds;
     {
         const auto database = take(Database::open(path));
         take(database.execute("CREATE TABLE packed (id BIGINT PRIMARY KEY NOT NULL, v BIGINT NOT NULL)"));
         take(database.execute("CREATE TABLE tiny (v BIGINT NOT NULL)"));
         take(database.execute("INSERT INTO tiny VALUES (-19)"));
-        auto transaction = take(database.begin_transaction());
-        std::string insert = "INSERT INTO packed VALUES ";
-        std::vector<Value> values;
-        for (std::size_t row = 0; row < kBaseRows; ++row) {
-            if (row != 0) {
-                insert += ", ";
+        const auto append = [&](std::size_t first, std::size_t count) {
+            std::string insert = "INSERT INTO packed VALUES ";
+            std::vector<Value> values;
+            for (std::size_t row = first; row < first + count; ++row) {
+                if (row != first) {
+                    insert += ", ";
+                }
+                insert += "(?, ?)";
+                const auto v = 7 - 2 * static_cast<std::int64_t>(row);
+                if (row < kBaseRows) {
+                    expected_bounds.include(v);
+                }
+                values.emplace_back(static_cast<std::int64_t>(row));
+                values.emplace_back(v);
             }
-            insert += "(?, ?)";
-            const auto v = 7 - 2 * static_cast<std::int64_t>(row);
-            expected_bounds.include(v);
-            values.emplace_back(static_cast<std::int64_t>(row));
-            values.emplace_back(v);
-        }
-        require(take(transaction.execute(insert, values)).affected_rows == kBaseRows,
-                "write every source row on the normal SQL path");
-        success(transaction.commit());
+            auto transaction = take(database.begin_transaction());
+            require(take(transaction.execute(insert, values)).affected_rows == count,
+                    "write every source row on the normal SQL path");
+            success(transaction.commit());
+        };
+        append(0, kBaseRows);
         success(database.consolidate());
-        take(database.execute("INSERT INTO packed VALUES (321, -635), (322, -637), (323, -639)"));
+        append(kBaseRows, kTailRows);
     }
 
     {
@@ -512,6 +752,63 @@ void recover_dense_column_tiles() {
         const auto id = static_cast<std::int64_t>(row);
         require(rows.rows[row].values == std::vector<Value>{id, 7 - 2 * id},
                 "every recovered native cell preserves its exact encounter ordinal across tile boundaries");
+    }
+}
+
+/// A malformed second cell in a partially written private slot keeps the ordinary first diagnostic.
+void reject_partial_packed_row() {
+    struct Scratch {
+        std::filesystem::path root;
+
+        ~Scratch() {
+            std::error_code ignored;
+            std::filesystem::remove_all(root, ignored);
+        }
+    } scratch{take(platform::create_private_scratch(std::filesystem::temp_directory_path()))};
+
+    for (const auto prefix : {std::uint64_t{0}, std::uint64_t{2}}) {
+        Fixture fixture;
+        constexpr std::uint64_t table = 1;
+        const std::array columns{Column{"a", SqlType::bigint, false, false},
+                                 Column{"b", SqlType::bigint, false, false}};
+        const auto row = fixture.next();
+        const auto record = take(paged::encode_inline_bigint_row(std::array<std::int64_t, 2>{-90, 2}));
+        auto malformed = record;
+        malformed[malformed.size() - (1 + sizeof(std::int64_t))] = std::byte{0};
+        const std::array records{paged::RowRecordImage{1, kGeneration, record},
+                                 paged::RowRecordImage{2, kGeneration, malformed}};
+        require(fixture.add(paged::encode_row_page(row, kDatabase, table, kSchemaVersion, records)) == row,
+                "the malformed codec fixture preserves row page ownership");
+        const std::array entries{paged::RowDirectoryEntry{1, kGeneration, paged::RowRecordLocation{row, 1}},
+                                 paged::RowDirectoryEntry{2, kGeneration, paged::RowRecordLocation{row, 2}},
+                                 paged::RowDirectoryEntry{3, kGeneration, paged::RowRecordLocation{row, 1}}};
+        const auto directory =
+            fixture.add(paged::encode_row_directory_leaf(fixture.next(), kDatabase, table, entries));
+        const auto definition = schema(fixture, "packed", columns, table);
+        const auto descriptor = fixture.add(paged::encode_table_descriptor(fixture.next(), kDatabase,
+                                                                           {table,
+                                                                            kSchemaVersion,
+                                                                            kGeneration,
+                                                                            3,
+                                                                            StorageMode::hybrid,
+                                                                            definition,
+                                                                            directory,
+                                                                            {},
+                                                                            {},
+                                                                            prefix}));
+        const std::array names{paged::CatalogNameEntry{"packed", table, descriptor}};
+        const auto name_root = fixture.add(paged::encode_catalog_name_leaf(fixture.next(), kDatabase, names));
+        fixture.catalog_root(name_root, table);
+
+        const auto path = scratch.root / ("partial-packed-" + std::to_string(prefix) + ".gsdb");
+        const auto file = take(paged::File::create(path, kDatabase));
+        success(file->commit(fixture.anchor, fixture.pages));
+        const auto expected = paged::decode_row_values(malformed, columns, row, table, 2, kBytes, {});
+        const auto recovered = detail::recover_paged_catalog(*file);
+        require(!expected && !recovered && recovered.error().code == expected.error().code &&
+                    recovered.error().message == expected.error().message &&
+                    recovered.error().offset == expected.error().offset,
+                "scratch rejection replays the first codec error before the later slot mismatch");
     }
 }
 
@@ -652,7 +949,10 @@ void errors_and_limits() {
         rejects(fixture.read(), ErrorCode::corruption, "contradictory typed graph witness rejects");
     }
     auto segmented = fixture_for(Flaw::segment);
-    rejects(segmented.read(), ErrorCode::unsupported, "a segment owner requires its authoritative reader");
+    const auto unowned = segmented.read();
+    rejects(unowned, ErrorCode::corruption, "a column locator without a manifest is corrupt");
+    require(unowned.error().message == "paged column locator differs from its consolidated prefix",
+            "an unowned segment position is rejected before resolving its contents");
 
     auto extra = fixture_for(Flaw::key_extra);
     const auto unchecked = take(extra.read(PagedCatalogReadLimits{.verify_primary_keys = false}));
@@ -737,9 +1037,12 @@ void indexed_row_read() {
 
 /// Runs bounded catalog traversal, typed row and malformed-link witnesses.
 int main() try {
+    projected_dense_cursor();
     local_and_persisted();
     recover_sql_catalog();
+    read_table_cursor();
     recover_dense_column_tiles();
+    reject_partial_packed_row();
     recover_composite_keys();
     external_names_and_key();
     errors_and_limits();

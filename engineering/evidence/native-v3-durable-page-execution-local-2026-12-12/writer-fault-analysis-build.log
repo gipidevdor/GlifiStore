@@ -1,0 +1,6 @@
+stale-disjoint commit boundary events=24 returned-error cases=24
+unchanged-generation commit boundary events=24 returned-error cases=24
+keyed DELETE miss V3 publication verified 24 returned-error boundaries
+ordered BIGINT singleton INSERT publication verified 24 returned-error boundaries
+durable BIGINT segment overlay verified 24 returned-error boundaries
+concurrent writer returned-error recovery cases=48

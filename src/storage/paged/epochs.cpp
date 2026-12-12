@@ -5,11 +5,10 @@
 
 #include <algorithm>
 #include <new>
+#include <utility>
 
 namespace glifistore::storage::paged {
 namespace {
-
-constexpr std::size_t kMaxEpochs = 4096;
 
 /// Match generation and extent and admit only the canonical empty root epoch.
 bool matches_epoch(const Anchor& anchor, const RootSet& roots) noexcept {
@@ -27,8 +26,9 @@ bool matches_epoch(const Anchor& anchor, const RootSet& roots) noexcept {
 } // namespace
 
 /// Store the admitted anchor and root set as one immutable epoch.
-RootEpoch::RootEpoch(ConstructionToken, const Anchor& anchor, const RootSet& roots) noexcept
-    : anchor_(anchor), roots_(roots) {}
+RootEpoch::RootEpoch(ConstructionToken, const Anchor& anchor, const RootSet& roots,
+                     std::shared_ptr<const Scope> scope) noexcept
+    : anchor_(anchor), roots_(roots), scope_(std::move(scope)) {}
 
 /// Borrow the generation descriptor while the root epoch is retained.
 const Anchor& RootEpoch::anchor() const noexcept {
@@ -42,14 +42,15 @@ const RootSet& RootEpoch::roots() const noexcept {
 
 /// Reserve the registry's bounded metadata once before entry insertion.
 EpochRegistry::EpochRegistry(ConstructionToken, Identity identity, std::size_t capacity)
-    : identity_(identity), capacity_(capacity) {
+    : identity_(identity), capacity_(capacity), scope_(std::make_shared<const RootEpoch::Scope>()) {
     entries_.reserve(capacity_);
 }
 
 /// Admit a nonzero owner identity and bounded registry capacity.
 Result<std::unique_ptr<EpochRegistry>> EpochRegistry::create(Identity identity, std::size_t capacity) try {
-    if (identity == Identity{} || capacity == 0 || capacity > kMaxEpochs) {
-        return std::unexpected(Error{ErrorCode::invalid_argument, "invalid paged epoch registry settings"});
+    if (identity == Identity{} || capacity == 0 || capacity > kMaxRootEpochs) {
+        return glifistore::detail::failure_with_optional_text(ErrorCode::invalid_argument,
+                                                              "invalid paged epoch registry settings");
     }
     return std::make_unique<EpochRegistry>(ConstructionToken{}, identity, capacity);
 } catch (const std::bad_alloc&) {
@@ -62,23 +63,30 @@ Result<std::unique_ptr<EpochRegistry>> EpochRegistry::create(Identity identity, 
 Result<std::shared_ptr<const RootEpoch>> EpochRegistry::register_epoch(const Anchor& anchor,
                                                                        const RootSet& roots) try {
     if (anchor.identity != identity_ || !matches_epoch(anchor, roots)) {
-        return std::unexpected(Error{ErrorCode::invalid_argument, "invalid paged epoch descriptor"});
+        return glifistore::detail::failure_with_optional_text(ErrorCode::invalid_argument,
+                                                              "invalid paged epoch descriptor");
     }
     std::erase_if(entries_, [](const Entry& entry) { return entry.owner.expired(); });
     const auto position = std::ranges::lower_bound(entries_, anchor.generation, {}, &Entry::generation);
     if (position != entries_.end() && position->generation == anchor.generation) {
-        return std::unexpected(Error{ErrorCode::conflict, "paged root generation is already registered"});
+        return glifistore::detail::failure_with_optional_text(ErrorCode::conflict,
+                                                              "paged root generation is already registered");
     }
     if (entries_.size() == capacity_) {
-        return std::unexpected(Error{ErrorCode::busy, "paged root epoch capacity exhausted"});
+        return glifistore::detail::failure_with_optional_text(ErrorCode::busy,
+                                                              "paged root epoch capacity exhausted");
     }
-    auto epoch = std::make_shared<const RootEpoch>(RootEpoch::ConstructionToken{}, anchor, roots);
+    auto epoch = std::make_shared<const RootEpoch>(RootEpoch::ConstructionToken{}, anchor, roots, scope_);
     entries_.insert(position, Entry{anchor.generation, epoch});
     return epoch;
 } catch (const std::bad_alloc&) {
 
     return glifistore::detail::failure_with_optional_text(ErrorCode::limit,
                                                           "insufficient memory for paged root epoch");
+}
+
+bool EpochRegistry::owns(const RootEpoch& epoch) const noexcept {
+    return scope_ == epoch.scope_;
 }
 
 /// Promote the first live weak owner to observe the exact minimum generation.

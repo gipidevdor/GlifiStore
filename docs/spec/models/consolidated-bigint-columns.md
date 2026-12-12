@@ -100,6 +100,10 @@ copies `8(B + T)` bytes of payload. Bounds accumulation visits `T` cells and
 merges at most one base summary. Verify signed extrema, suffix boundaries,
 range splits crossing the base boundary and pinned readers.
 
+For an eligible packed delta without a predecessor, [packed tiles](packed-consolidation-tiles.md)
+reuse each borrowed source block across a group of adjacent destination columns.
+Each group owns its column vectors and summaries through acknowledgement.
+
 ## Bounds and verification
 
 For `R` rows, `D` dense columns and `G` ordinary columns a new segment owns

@@ -12,14 +12,18 @@
 #include <cstdint>
 #include <functional>
 #include <limits>
+#include <memory>
 #include <optional>
+#include <set>
 #include <span>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace glifistore::storage::paged {
 class File;
-}
+class RootEpoch;
+} // namespace glifistore::storage::paged
 
 namespace glifistore::detail {
 
@@ -77,6 +81,75 @@ struct PagedCatalogVisitor {
 using PagedCatalogPageReader =
     std::function<Result<void>(storage::paged::PageRef, storage::paged::PageKind, std::span<std::byte>)>;
 
+struct PagedTableReadLimits {
+    std::uint64_t max_page_reads = std::numeric_limits<std::uint64_t>::max();
+    std::uint64_t max_row_visits = std::numeric_limits<std::uint64_t>::max();
+    std::size_t schema_bytes = std::numeric_limits<std::size_t>::max();
+    std::size_t row_bytes = std::numeric_limits<std::size_t>::max();
+};
+
+/// Read one bound row-backed table under an immutable append-only epoch.
+/// The caller retains and serializes the file reader's dependencies through the cursor's lifetime.
+class PagedTableCursor {
+    struct Impl;
+
+  public:
+    /// Resolve catalog and schema only. Directory and record pages remain unread.
+    [[nodiscard]] static Result<PagedTableCursor> open(std::shared_ptr<const storage::paged::RootEpoch> epoch,
+                                                       std::string_view table, PagedCatalogPageReader reader,
+                                                       PagedTableReadLimits limits = {});
+
+    /// Read native record pages directly into private scratch under the same retained owner.
+    [[nodiscard]] static Result<PagedTableCursor> open(std::shared_ptr<const storage::paged::RootEpoch> epoch,
+                                                       std::string_view table,
+                                                       const storage::paged::File& file,
+                                                       PagedTableReadLimits limits = {});
+
+    PagedTableCursor(PagedTableCursor&&) noexcept;
+    PagedTableCursor& operator=(PagedTableCursor&&) noexcept;
+    PagedTableCursor(const PagedTableCursor&) = delete;
+    PagedTableCursor& operator=(const PagedTableCursor&) = delete;
+    ~PagedTableCursor();
+
+    /// Borrow the schema for the life of this unmoved cursor.
+    [[nodiscard]] const storage::paged::SchemaDefinition& schema() const& noexcept;
+    const storage::paged::SchemaDefinition& schema() const&& = delete;
+
+    /// Decode the next complete row in increasing RowId order. The first error closes the source.
+    [[nodiscard]] Result<std::optional<Row>> next();
+
+    /// Admit compact reads on a durable segment with only BIGINT NOT NULL columns.
+    [[nodiscard]] bool supports_projected_bigints() const noexcept;
+
+    /// On a fresh cursor, own the sorted distinct source ordinals. The list survives rewind.
+    [[nodiscard]] Result<void> prepare_projected_bigints(std::span<const std::size_t> ordinals);
+
+    /// Return only the prepared cells in ordinal order. The first read error closes the source.
+    [[nodiscard]] Result<std::optional<Row>> next_projected_bigints();
+
+    /// Begin a fresh traversal of the same table and epoch with the remaining page allowance.
+    [[nodiscard]] Result<void> rewind();
+
+    /// Count checked live locators on a fresh source, without reading any row values.
+    [[nodiscard]] Result<std::size_t> count();
+
+    /// Borrow the checked upper bound when this ordinal has a queryable unary BIGINT index.
+    [[nodiscard]] std::optional<std::uint64_t> bigint_primary_high_water(std::size_t ordinal) const noexcept;
+
+    /// Resolve an exact key on a fresh indexed source. The hit, miss or rejection ends the source.
+    [[nodiscard]] Result<std::optional<Row>> find_bigint_primary(std::int64_t key);
+
+  private:
+    [[nodiscard]] static Result<PagedTableCursor>
+    bind_source(std::shared_ptr<const storage::paged::RootEpoch> epoch, std::string_view table,
+                PagedCatalogPageReader reader, PagedTableReadLimits limits,
+                const storage::paged::File* native);
+
+    explicit PagedTableCursor(std::unique_ptr<Impl> impl) noexcept;
+
+    std::unique_ptr<Impl> impl_;
+};
+
 /// Reads a reachable row-backed catalog from one admitted immutable checkpoint or candidate.
 /// Roots already belong to this anchor. The callback fills a complete checked image or returns an error.
 [[nodiscard]] Result<PagedCatalogSummary> read_paged_catalog(const storage::paged::Anchor& anchor,
@@ -97,5 +170,14 @@ using PagedCatalogPageReader =
 
 /// Assemble private SQL owners from the checked current V3 catalog. The caller retains the file.
 [[nodiscard]] Result<CatalogState> recover_paged_catalog(const storage::paged::File& file);
+
+/// Recover a transaction's retained generation using only pages authorized by that epoch.
+[[nodiscard]] Result<CatalogState> recover_paged_catalog(const storage::paged::File& file,
+                                                         const storage::paged::RootEpoch& snapshot);
+
+/// Recover a checked read-only view containing only the statement's named source tables.
+[[nodiscard]] Result<CatalogState>
+recover_paged_catalog_selection(const storage::paged::File& file, const storage::paged::RootEpoch& snapshot,
+                                const std::set<std::string, std::less<>>& names);
 
 } // namespace glifistore::detail

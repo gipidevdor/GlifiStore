@@ -1,0 +1,90 @@
+// SPDX-FileCopyrightText: 2026 GlifiStore contributors
+// SPDX-License-Identifier: BSD-3-Clause
+
+#pragma once
+
+#include "storage/paged/rows.hpp"
+#include "storage/paged/table_descriptor.hpp"
+
+#include <cstddef>
+#include <cstdint>
+#include <functional>
+#include <memory>
+#include <optional>
+#include <span>
+
+namespace glifistore::storage::paged {
+
+struct ColumnSegmentBinding {
+    std::uint64_t table;
+    std::uint64_t schema_version;
+    std::uint64_t segment;
+
+    bool operator==(const ColumnSegmentBinding&) const = default;
+};
+
+struct SegmentRowWitness {
+    std::uint64_t row_id;
+    std::uint64_t version;
+
+    bool operator==(const SegmentRowWitness&) const = default;
+};
+
+using SegmentPageReader = std::function<Result<void>(PageRef, PageKind, std::span<std::byte>)>;
+using SegmentPageEncoder = std::function<Result<PageImage>(PageRef)>;
+using SegmentPageAppender = std::function<Result<PageRef>(const SegmentPageEncoder&)>;
+using SegmentWitnessReader = std::function<Result<SegmentRowWitness>(std::uint64_t)>;
+using BigintSegmentBlockSource = std::function<Result<void>(
+    std::uint64_t, std::uint32_t, std::span<std::int64_t>, std::span<std::uint64_t>)>;
+
+/// Count the full private tail before any source traversal.
+[[nodiscard]] Result<std::uint64_t> bigint_segment_page_count(std::uint64_t row_count, std::size_t columns);
+
+/// Encode one nonempty segment. The appender invokes each encoder once with a distinct admitted
+/// private page reference and retains no callback. A failed operation leaves staged images private.
+/// The sources supply identities and exact column tiles. Nullable tiles start with zeroed bitmap
+/// words and mark each non-NULL lane. Nonnullable tiles receive no bitmap.
+[[nodiscard]] Result<PageRef> write_bigint_segment(Identity identity, const ColumnSegmentBinding& owner,
+                                                   std::uint64_t row_count, std::span<const Column> columns,
+                                                   const SegmentWitnessReader& witness,
+                                                   const BigintSegmentBlockSource& source,
+                                                   const SegmentPageAppender& append);
+
+/// One checked column segment under a retained externally serialized file owner.
+class BigintSegmentReader {
+    struct Impl;
+
+  public:
+    /// The schema and page reader remain valid for the reader's lifetime. Open accesses
+    /// only the manifest. The table descriptor must be from the admitted anchor.
+    [[nodiscard]] static Result<BigintSegmentReader> open(const Anchor& anchor, const TableDescriptor& table,
+                                                          std::span<const Column> columns,
+                                                          const SegmentPageReader& reader);
+
+    BigintSegmentReader(BigintSegmentReader&&) noexcept;
+    BigintSegmentReader& operator=(BigintSegmentReader&&) noexcept;
+    BigintSegmentReader(const BigintSegmentReader&) = delete;
+    BigintSegmentReader& operator=(const BigintSegmentReader&) = delete;
+    ~BigintSegmentReader();
+
+    [[nodiscard]] std::uint64_t segment_id() const noexcept;
+    [[nodiscard]] std::uint64_t row_count() const noexcept;
+
+    /// Require the exact segment, ordinal, RowId and row version before reading a value.
+    [[nodiscard]] Result<std::optional<std::int64_t>> value(const RowDirectoryEntry& entry,
+                                                            std::size_t column);
+
+    /// Resolve every cell in schema order and return an owning SQL row.
+    [[nodiscard]] Result<Row> row(const RowDirectoryEntry& entry);
+
+    /// Return only the named lanes in supplied order after checking the exact row witness.
+    [[nodiscard]] Result<Row> projected_row(const RowDirectoryEntry& entry,
+                                            std::span<const std::size_t> ordinals);
+
+  private:
+    explicit BigintSegmentReader(std::unique_ptr<Impl> impl) noexcept;
+
+    std::unique_ptr<Impl> impl_;
+};
+
+} // namespace glifistore::storage::paged

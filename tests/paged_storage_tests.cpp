@@ -407,6 +407,102 @@ void create_commit_and_lazy_fault_in(const Scratch& scratch, const RecoveryFixtu
     expect_pair(path, corrupt_catalog, {});
 }
 
+/// Check retained generations, scoped admission and bounded publication before WAL arm.
+void owned_root_epochs(const Scratch& scratch, const RecoveryFixture& fixture) {
+    const auto path = scratch.path("owned-root-epochs");
+    const auto base = fixture.base_main();
+    write_file(path, base);
+    write_file(wal_path(path), {});
+    const auto invalid = paged::File::open(path, {.snapshot_epochs = 1});
+    require(!invalid && invalid.error().code == ErrorCode::invalid_argument,
+            "epoch capacity must accommodate the current and prepared generations");
+    expect_pair(path, base, {});
+
+    auto file = take(paged::File::open(path, {.snapshot_epochs = 2}));
+    require(rejects_without_diagnostic([&] { return file->pin_root_epoch(); }, ErrorCode::limit),
+            "failed first enrollment leaves the checked file available for retry");
+    auto old = take(file->pin_root_epoch());
+    require(take(file->pin_root_epoch()) == old && old->anchor() == wire_anchor(fixture, fixture.base),
+            "repeated acquisition shares the same checked owner");
+    const auto target = wire_anchor(fixture, fixture.target);
+    require(rejects_without_diagnostic([&] { return file->commit(target, fixture.added); }, ErrorCode::limit),
+            "allocation failure during target enrollment rejects before publication");
+    require(take(file->pin_root_epoch()) == old, "failed enrollment keeps the current owner");
+    expect_pair(path, base, {});
+    success(file->commit(target, fixture.added));
+    const auto current = [&] {
+        const glifistore::test::AllocationFailure exhausted;
+        return take(file->pin_root_epoch());
+    }();
+    const auto roots = take(file->root_set());
+    require(current != old && current == file->published_epoch_for_writer() && current->anchor() == target &&
+                current->roots().generation == roots.generation && current->roots().catalog == roots.catalog,
+            "the installed generation has a preallocated owner");
+    TestImage output{};
+    success(file->read_snapshot_page(*old, {3, 1}, paged::PageKind::row, output));
+    require(output == fixture.original[2], "old snapshot reads its exact original image");
+    const auto future = file->read_snapshot_page(*old, {4, 2}, paged::PageKind::row, output);
+    require(!future && future.error().code == ErrorCode::invalid_argument && output == fixture.original[2],
+            "an older epoch excludes newer coordinates and preserves the destination");
+    success(file->read_snapshot_page(*current, {4, 2}, paged::PageKind::row, output));
+    require(output == fixture.added[0], "current snapshot reads its checked successor image");
+
+    const TestRoot third{3, 7, 7};
+    const auto third_anchor = wire_anchor(fixture, third);
+    const std::array<TestImage, 1> third_pages{root_set(fixture.identity, third, 5, 2)};
+    const auto busy = file->commit(third_anchor, third_pages);
+    require(!busy && busy.error().code == ErrorCode::busy && take(file->pin_root_epoch()) == current,
+            "retained owners exhaust capacity without publishing the private target");
+    require(
+        rejects_without_diagnostic([&] { return file->commit(third_anchor, third_pages); }, ErrorCode::busy),
+        "capacity rejection survives exhaustion of its diagnostic allocation");
+    expect_pair(path, fixture.target_main(), {});
+    old.reset();
+    success(file->commit(third_anchor, third_pages));
+    const auto latest = take(file->pin_root_epoch());
+    require(latest->anchor() == third_anchor, "releasing the older snapshot lets the writer retry");
+
+    file.reset();
+    file = take(paged::File::open(path));
+    const auto reopened = take(file->pin_root_epoch());
+    require(reopened->anchor() == latest->anchor() && reopened != latest,
+            "reopen issues a new scope even for the same file and generation");
+    const auto foreign = file->read_snapshot_page(*latest, {4, 2}, paged::PageKind::row, output);
+    require(!foreign && foreign.error().code == ErrorCode::invalid_argument && output == fixture.added[0],
+            "a descriptor from an earlier file lifetime cannot authorize a read");
+    success(file->read_snapshot_page(*reopened, {4, 2}, paged::PageKind::row, output));
+    require(output == fixture.added[0], "reopened ownership reads the exact retained content");
+}
+
+/// Compare a direct private row fault with the ordinary snapshot copying path.
+void owned_epoch_row_scratch(const Scratch& scratch, const RecoveryFixture& fixture) {
+    const auto path = scratch.path("owned-row-scratch");
+    const std::array bytes{std::byte{0x71}, std::byte{0x02}};
+    const std::array records{paged::RowRecordImage{19, 1, bytes}};
+    const auto identity = wire_identity(fixture.identity);
+    auto old_pages = fixture.original;
+    old_pages[2] = take(paged::encode_row_page({3, 1}, identity, 11, 2, records));
+    const auto file = take(paged::File::create(path, identity));
+    success(file->commit(wire_anchor(fixture, fixture.base), old_pages));
+    const auto epoch = take(file->pin_root_epoch());
+    success(file->commit(wire_anchor(fixture, fixture.target), fixture.added));
+    TestImage copied{};
+    success(file->read_snapshot_page(*epoch, {3, 1}, paged::PageKind::row, copied));
+    const auto reference = take(paged::RowPageView::open(copied, {3, 1}, identity, 11, 2));
+    TestImage direct{};
+    const auto actual = take(file->read_snapshot_row_page(*epoch, {3, 1}, 11, 2, direct));
+    const auto first = reference.record(1);
+    const auto second = actual.record(1);
+    require(copied == direct && first && second && first->row_id == second->row_id &&
+                first->version == second->version && std::ranges::equal(first->bytes, second->bytes),
+            "retained direct row view decodes the same record as the copy and check path");
+    const auto bad_copy = paged::RowPageView::open(copied, {3, 1}, identity, 10, 2);
+    const auto bad_direct = file->read_snapshot_row_page(*epoch, {3, 1}, 10, 2, direct);
+    require(!bad_copy && !bad_direct && bad_copy.error().code == bad_direct.error().code &&
+                bad_copy.error().message == bad_direct.error().message,
+            "retained direct row view preserves the checked table diagnostic");
+}
+
 /// Checks that the replaced page misses while the new resident is pinned.
 void cached_page_pins(const Scratch& scratch, const RecoveryFixture& fixture) {
     const auto path = scratch.path("bounded-clean-cache");
@@ -888,6 +984,7 @@ void durable_reserve_credits(const Scratch& scratch) {
     auto file = take(paged::File::create(path, wire_identity(fixture.identity)));
     success(file->commit(fixture.as_anchor(fixture.base), fixture.base_pages));
     expect_pair(path, fixture.base_main(), {});
+    const auto old_root = take(file->pin_root_epoch());
     auto reserve_pin = take(file->pin_page({2, 1}, paged::PageKind::reserve));
     auto output = fixture.base_pages[0];
     require(rejects_without_diagnostic([&] { return file->pin_page({2, 1}, paged::PageKind::catalog); },
@@ -915,6 +1012,14 @@ void durable_reserve_credits(const Scratch& scratch) {
             "an older pin keeps its bytes while a stale ref cannot be reacquired");
     const auto live = take(file->pin_page({2, 2}, paged::PageKind::catalog));
     require(std::ranges::equal(live.bytes(), fixture.target_frames[0]), "reused page has exact new bytes");
+    const auto old_credit = file->read_snapshot_page(*old_root, {2, 1}, paged::PageKind::catalog, output);
+    require(!old_credit && old_credit.error().code == ErrorCode::corruption &&
+                old_credit.error().message == "paged content cannot reference a Reserve credit" &&
+                output == fixture.base_pages[0],
+            "old content authorization checks the retained credits even after address reuse");
+    const auto current_root = take(file->pin_root_epoch());
+    success(file->read_snapshot_page(*current_root, {2, 2}, paged::PageKind::catalog, output));
+    require(output == fixture.target_frames[0], "new root authorizes the checked replacement");
 
     file.reset();
     file = take(paged::File::open(path));
@@ -1243,6 +1348,7 @@ void interrupted_native_commit(const Scratch& scratch, const RecoveryFixture& fi
         }
         auto file = take(paged::File::open(path));
         const auto pinned = take(file->pin_page({3, 1}, paged::PageKind::row));
+        const auto snapshot = take(file->pin_root_epoch());
         Injection injection{cut, cut.wal ? log_path : path};
         fault::Observer observer{&injection, Injection::observe};
         const auto interrupted = [&] {
@@ -1258,7 +1364,8 @@ void interrupted_native_commit(const Scratch& scratch, const RecoveryFixture& fi
             return !result && result.error().code == ErrorCode::indeterminate;
         };
         auto output = fixture.original[0];
-        require(poisoned(file->anchor()) && poisoned(file->root_set()) &&
+        require(poisoned(file->anchor()) && poisoned(file->root_set()) && poisoned(file->pin_root_epoch()) &&
+                    poisoned(file->read_snapshot_page(*snapshot, {3, 1}, paged::PageKind::row, output)) &&
                     poisoned(file->read_page({3, 1}, paged::PageKind::row, output)) &&
                     poisoned(file->pin_page({3, 1}, paged::PageKind::row)) && output == fixture.original[0] &&
                     poisoned(file->commit(target_anchor, fixture.added)),
@@ -1289,8 +1396,9 @@ void interrupted_native_commit(const Scratch& scratch, const RecoveryFixture& fi
                     output == fixture.original[0],
                 "read and pin forward the anchor's diagnostic without allocating a copy");
         file.reset();
-        require(std::ranges::equal(pinned.bytes(), fixture.original[2]),
-                "a preexisting pin retains bytes across an indeterminate commit and owner close");
+        require(std::ranges::equal(pinned.bytes(), fixture.original[2]) &&
+                    snapshot->anchor() == wire_anchor(fixture, fixture.base),
+                "owned pages and roots survive an indeterminate commit and owner close");
         if (!cut.recovers_target) {
             const auto logged_bytes = static_cast<std::size_t>(cut.offset) + cut.prefix_bytes;
             const auto prefix = std::span(complete).first(logged_bytes);
@@ -1429,6 +1537,8 @@ int main() {
         const Scratch scratch;
         const RecoveryFixture fixture;
         create_commit_and_lazy_fault_in(scratch, fixture);
+        owned_root_epochs(scratch, fixture);
+        owned_epoch_row_scratch(scratch, fixture);
         cached_page_pins(scratch, fixture);
         cached_page_allocation_failure(scratch, fixture);
         indexed_cache_eviction(scratch, fixture);

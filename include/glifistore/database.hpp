@@ -330,9 +330,16 @@ class Database {
     ///
     /// An existing main file must have a valid V3 anchor before the redo log
     /// is opened. An earlier envelope returns ErrorCode::corruption and preserves
-    /// the main file and any log. Open recovers the admitted file and reconstructs
-    /// the SQL catalog before returning the handle. An absent path can create a
-    /// fresh V3 database. The `:memory:` name uses process memory only.
+    /// the main file and any log. On an append-only V3 checkpoint, open recovers
+    /// admitted redo and checks names, descriptors and schemas. Supported
+    /// SELECT statements fault in reached row, index and column pages.
+    /// A descendant may therefore report a read error after open succeeds.
+    /// A durable transaction retains its epoch and can fault in its own
+    /// pages after a later commit. Resident reads acquire their checked
+    /// source tables. General write preparation can recover the complete
+    /// catalog.
+    /// An absent path can create a fresh V3 database. The `:memory:` name
+    /// uses process memory only.
     [[nodiscard]] static Result<Database> open(const std::filesystem::path& path, DatabaseOptions options);
 
     /// Transfers ownership, leaving the source handle closed.

@@ -2,25 +2,32 @@
 // SPDX-License-Identifier: BSD-3-Clause
 
 #include "allocation_failure.hpp"
+#include "catalog/paged_catalog_identity.hpp"
 #include "catalog/paged_catalog_reader.hpp"
 #include "core/sql_row_ids.hpp"
 #include "glifistore/database.hpp"
 #include "scratch_directory.hpp"
+#include "storage/paged/epochs.hpp"
 #include "storage/paged/file.hpp"
+#include "storage/paged/primary_index.hpp"
 
 #include <algorithm>
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <iostream>
 #include <iterator>
 #include <limits>
+#include <span>
 #include <stdexcept>
 #include <string>
 #include <string_view>
 #include <utility>
+#include <variant>
 #include <vector>
 
 namespace {
@@ -246,8 +253,23 @@ void consolidated_point_update(const std::filesystem::path& path) {
         const auto ledger =
             std::ranges::find(metadata.tables, "ledger", &detail::PagedCatalogTableReference::name);
         require(ledger != metadata.tables.end() && ledger->table.consolidated_rows == rows &&
-                    ledger->table.row_id_high_water == rows,
+                    !ledger->table.segment_manifest.is_null() && ledger->table.row_id_high_water == rows,
                 "point commit retains the full consolidated prefix and stable row identities");
+        const auto anchor = take(file->anchor());
+        const auto& table = ledger->table;
+        const auto read = [&file](paged::PageRef ref, paged::PageKind kind, std::span<std::byte> page) {
+            return file->read_page(ref, kind, page);
+        };
+        const auto locate = [&](std::uint64_t row) {
+            return take(
+                paged::lookup_row_directory(table.row_directory, anchor.identity, table.table_id, row, read));
+        };
+        const auto changed = locate(150);
+        const auto neighbor = locate(151);
+        require(changed && std::holds_alternative<paged::RowRecordLocation>(changed->location) &&
+                    changed->version > table.segment_manifest.birth && neighbor &&
+                    std::get<paged::SegmentRowLocation>(neighbor->location).ordinal == 150,
+                "the new directory uses an overlay record and keeps its neighbor in the segment");
     }
     const auto db = take(Database::open(path));
     require(values(db, point) == std::vector<Value>{std::int64_t{-150}, std::int64_t{150}} &&
@@ -314,6 +336,282 @@ void ordered_point_append(const std::filesystem::path& path) {
             "both publication strategies preserve encounter order");
 }
 
+/// Stop in the current record page and defer faulting a damaged descendant.
+void cold_paged_select(const std::filesystem::path& directory) {
+    constexpr std::int64_t rows = 512;
+    const auto intact_path = directory / "cold-select-intact.gsdb";
+    const auto damaged_path = directory / "cold-select-damaged.gsdb";
+    std::string note(70'000, 'x');
+    note[1'337] = '\0';
+    {
+        const auto db = take(Database::open(intact_path));
+        auto seed = take(db.begin_transaction());
+        take(seed.execute("CREATE TABLE ledger (id BIGINT PRIMARY KEY, n BIGINT NOT NULL) STORAGE ROW"));
+        take(seed.execute("CREATE TABLE notes (id BIGINT PRIMARY KEY, body TEXT) STORAGE ROW"));
+        for (std::int64_t row = 1; row <= rows; ++row) {
+            take(seed.execute("INSERT INTO ledger VALUES (?, ?)", row, -row));
+        }
+        take(seed.execute("INSERT INTO notes VALUES (7, ?), (9, NULL), (11, 'tail')", note));
+        success(seed.commit());
+        require(take(db.execute("DELETE FROM ledger WHERE id = 3")).affected_rows == 1,
+                "cold scan fixture contains a gap in its RowIds");
+    }
+
+    const auto damaged_coordinate = [&] {
+        const auto file = take(paged::File::open(intact_path));
+        const auto metadata = take(detail::read_paged_catalog_metadata(*file));
+        const auto ledger =
+            std::ranges::find(metadata.tables, "ledger", &detail::PagedCatalogTableReference::name);
+        require(ledger != metadata.tables.end(), "the cold scan fixture has a durable directory");
+        const auto identity = take(file->anchor()).identity;
+        const auto& table = ledger->table;
+        const auto read = [&file](paged::PageRef ref, paged::PageKind kind, std::span<std::byte> bytes) {
+            return file->read_page(ref, kind, bytes);
+        };
+        const auto location = [&](std::uint64_t id) {
+            const auto entry =
+                take(paged::lookup_row_directory(table.row_directory, identity, table.table_id, id, read));
+            require(entry.has_value(), "selected test identity has a durable locator");
+            return std::get<paged::RowRecordLocation>(entry->location).page;
+        };
+        const auto last = location(rows);
+        const auto erased =
+            take(paged::lookup_row_directory(table.row_directory, identity, table.table_id, 3, read));
+        require(erased && std::holds_alternative<paged::RowTombstone>(erased->location),
+                "the directory retains the checked tombstone for the erased row");
+        require(location(1) != last, "the damaged record belongs to a later page");
+        return static_cast<std::size_t>(take(paged::page_offset(last.id))) + paged::kPageHeaderBytes;
+    }();
+    auto damaged = read_bytes(intact_path);
+    auto& payload_byte = damaged.at(damaged_coordinate);
+    payload_byte = static_cast<char>(payload_byte ^ 1);
+    write_bytes(damaged_path, damaged);
+    auto wal = damaged_path;
+    wal += ".wal";
+    write_bytes(wal, {});
+
+    constexpr auto first = "SELECT id, n FROM ledger FETCH FIRST 2 ROWS ONLY";
+    constexpr auto point = "SELECT n FROM ledger WHERE id = 2";
+    {
+        const auto db = take(Database::open(damaged_path));
+        const auto head = take(db.query(first));
+        require(head.columns == std::vector<std::string>{"id", "n"} && head.rows.size() == 2 &&
+                    head.rows[0].values == std::vector<Value>{std::int64_t{1}, std::int64_t{-1}} &&
+                    head.rows[1].values == std::vector<Value>{std::int64_t{2}, std::int64_t{-2}},
+                "short FETCH completes without reading the damaged later record page");
+
+        const auto count = take(db.query("SELECT COUNT(*) AS live FROM ledger"));
+        require(count.columns == std::vector<std::string>{"live"} && count.rows.size() == 1 &&
+                    count.rows.front().values == std::vector<Value>{rows - 1},
+                "cold COUNT checks the directory and skips the tombstone without reading record pages");
+        const auto early = take(db.query(point));
+        require(early.rows.size() == 1 && early.rows.front().values == std::vector<Value>{std::int64_t{-2}},
+                "a verified cold index hit avoids the unrelated damaged page");
+        const auto unverified_miss = db.query("SELECT n FROM ledger WHERE id = 3");
+        reject(unverified_miss, ErrorCode::corruption, "absence verification reaches the damaged row page");
+        const auto late = db.query("SELECT n FROM ledger WHERE id = 512");
+        reject(late, ErrorCode::corruption, "an indexed hit rejects damage at its own record location");
+
+        const std::array lower{Value{std::int64_t{2}}};
+        const auto window = take(db.execute(
+            "SELECT n + 4 AS adjusted, id FROM ledger WHERE id >= ? OFFSET 1 ROW FETCH NEXT 2 ROWS ONLY",
+            lower));
+        require(window.columns == std::vector<std::string>{"adjusted", "id"} && window.rows.size() == 2 &&
+                    window.rows[0].values == std::vector<Value>{std::int64_t{0}, std::int64_t{4}} &&
+                    window.rows[1].values == std::vector<Value>{std::int64_t{-1}, std::int64_t{5}},
+                "cold autocommit evaluates the bound predicate and projection across a RowId gap");
+        const auto overflow = take(db.query("SELECT body FROM notes WHERE id = ? FETCH FIRST ROW ONLY",
+                                            std::array{Value{std::int64_t{7}}}));
+        require(overflow.rows.size() == 1 && overflow.rows.front().values == std::vector<Value>{note},
+                "cold SELECT decodes overflow through its own checked row and chunk owners");
+        const auto scoped =
+            take(db.query("SELECT l.body FROM notes AS l JOIN notes AS r ON l.id = r.id WHERE l.id = 7"));
+        require(scoped.rows.size() == 1 && scoped.rows.front().values == std::vector<Value>{note},
+                "resident join preparation reads only the tables named in the statement");
+        const auto missing = db.query("SELECT id FROM absent FETCH FIRST 0 ROWS ONLY");
+        reject(missing, ErrorCode::invalid_argument, "cold binding keeps the ordinary unknown table code");
+        require(!missing && missing.error().message == "unknown table: absent",
+                "binding rejects an unknown table before a zero FETCH on a cold file");
+        const auto expression = db.query("SELECT 10 / (id - 2) FROM ledger");
+        reject(expression, ErrorCode::invalid_argument, "an earlier expression fault wins over a later read");
+        require(expression.error().message == "invalid BIGINT division",
+                "cold SELECT reports the first expression error without exposing an earlier result row");
+
+        const auto full = db.query("SELECT id, n FROM ledger");
+        reject(full, ErrorCode::corruption, "full SELECT rejects the damaged page without yielding rows");
+        auto cold = take(db.begin_transaction());
+        require(take(cold.query(point)).rows.at(0).values == std::vector<Value>{std::int64_t{-2}},
+                "explicit begin pins the epoch and a checked point lookup can still read it");
+        const auto eager = cold.query("SELECT l.id FROM ledger AS l JOIN ledger AS r ON l.id = r.id");
+        reject(eager, ErrorCode::corruption, "a JOIN fallback rejects damage while hydrating the root");
+        require(eager.error().message == full.error().message &&
+                    late.error().message == full.error().message &&
+                    unverified_miss.error().message == full.error().message &&
+                    take(cold.query(first)).rows.size() == 2 && take(db.query(first)).rows.size() == 2,
+                "failed hydration preserves the transaction and its exact cold pager diagnostic");
+    }
+    require(read_bytes(damaged_path) == damaged && read_bytes(wal).empty(),
+            "read-only fault detection preserves damaged main and its retired WAL");
+
+    constexpr auto tail = "SELECT n FROM ledger WHERE id = 513";
+    {
+        const auto db = take(Database::open(intact_path));
+        require(take(db.query(first)).rows.size() == 2 &&
+                    take(db.query("SELECT n FROM ledger WHERE id = 3")).rows.empty(),
+                "an intact cold scan verifies the erased key's absence");
+        auto older = take(db.begin_transaction());
+        require(take(older.query(point)).rows.at(0).values == std::vector<Value>{std::int64_t{-2}},
+                "the explicit reader pins the original root while the catalog is cold");
+        require(take(db.execute("UPDATE ledger SET n = 77 WHERE id = 2")).affected_rows == 1 &&
+                    take(db.query(point)).rows.at(0).values == std::vector<Value>{std::int64_t{77}} &&
+                    take(older.query(point)).rows.at(0).values == std::vector<Value>{std::int64_t{-2}},
+                "a paged read under the prior root retains the original row after publication");
+        const auto old_ordered =
+            take(older.query("SELECT l.id, l.n FROM ledger AS l JOIN ledger AS r ON l.id = r.id "
+                             "ORDER BY l.id FETCH FIRST 2 ROWS ONLY"));
+        require(old_ordered.rows.size() == 2 &&
+                    old_ordered.rows[0].values == std::vector<Value>{std::int64_t{1}, std::int64_t{-1}} &&
+                    old_ordered.rows[1].values == std::vector<Value>{std::int64_t{2}, std::int64_t{-2}},
+                "the prior recovered owner provides the same values to a resident query");
+        require(take(db.execute("INSERT INTO ledger VALUES (513, 99)")).affected_rows == 1 &&
+                    take(older.query(tail)).rows.empty() &&
+                    take(older.query(point)).rows.at(0).values == std::vector<Value>{std::int64_t{-2}} &&
+                    take(db.query(tail)).rows.at(0).values == std::vector<Value>{std::int64_t{99}},
+                "the pinned snapshot excludes a later appended row");
+        require(take(older.execute("UPDATE ledger SET n = 55 WHERE id = 2")).affected_rows == 1,
+                "the older transaction can stage a write against its own snapshot");
+        reject(older.commit(), ErrorCode::conflict, "an older writer cannot replace its changed table");
+        require(take(db.query(point)).rows.at(0).values == std::vector<Value>{std::int64_t{77}},
+                "the rejected older write leaves the current row intact");
+    }
+    const auto reopened = take(Database::open(intact_path));
+    require(take(reopened.query(tail)).rows.at(0).values == std::vector<Value>{std::int64_t{99}} &&
+                take(reopened.query(point)).rows.at(0).values == std::vector<Value>{std::int64_t{77}},
+            "the cold pager reopens the successor that was published after hydration");
+}
+
+/// A checked index page alone cannot justify a missing SQL row.
+void cold_index_miss_checks_live_rows(const std::filesystem::path& path) {
+    {
+        const auto db = take(Database::open(path));
+        auto seed = take(db.begin_transaction());
+        take(seed.execute("CREATE TABLE ledger (id BIGINT PRIMARY KEY, n BIGINT NOT NULL) STORAGE ROW"));
+        take(seed.execute("INSERT INTO ledger VALUES (1, 11), (2, 22)"));
+        success(seed.commit());
+    }
+    {
+        const auto file = take(paged::File::open(path));
+        const auto base = take(file->anchor());
+        auto roots = take(file->root_set());
+        {
+            const auto registry = take(paged::EpochRegistry::create(base.identity, 1));
+            const auto epoch = take(registry->register_epoch(base, roots));
+            const auto read = [&file](paged::PageRef ref, paged::PageKind kind, std::span<std::byte> bytes) {
+                return file->read_page(ref, kind, bytes);
+            };
+            constexpr auto stream_bytes = 2 * (1 + sizeof(std::int64_t));
+            auto exact =
+                take(detail::PagedTableCursor::open(epoch, "ledger", read, {.row_bytes = stream_bytes}));
+            require(!take(exact.find_bigint_primary(9)) && !take(exact.next()),
+                    "the complete dense directory proves a normal miss at the exact row budget");
+            const detail::PagedTableReadLimits short_budget{.row_bytes = stream_bytes - 1};
+            auto limited = take(detail::PagedTableCursor::open(epoch, "ledger", read, short_budget));
+            auto ordinary = take(detail::PagedTableCursor::open(epoch, "ledger", read, short_budget));
+            const auto miss = limited.find_bigint_primary(9);
+            const auto next = ordinary.next();
+            reject(miss, ErrorCode::limit, "a short budget rejects the first dense row during a miss");
+            reject(next, ErrorCode::limit, "the ordinary decoder also rejects the short budget");
+            require(miss.error().message == next.error().message,
+                    "dense miss fallback preserves the same byte-budget diagnostic");
+            reject(limited.next(), ErrorCode::closed, "the rejected dense miss closes its traversal");
+        }
+        const auto metadata = take(detail::read_paged_catalog_metadata(*file));
+        require(metadata.tables.size() == 1, "the index admission fixture has one table");
+        auto descriptor = metadata.tables.front().table;
+        const auto generation = base.generation + 1;
+        const paged::PageRef index{base.high_water + 1, generation};
+        const paged::PageRef table{base.high_water + 2, generation};
+        const paged::PageRef names{base.high_water + 3, generation};
+        const paged::PageRef identity{base.high_water + 4, generation};
+        const paged::PageRef root{base.high_water + 5, generation};
+        const Value first_key{std::int64_t{1}};
+        const std::array entries{paged::PrimaryIndexEntry{std::cref(first_key), 1}};
+        const paged::PrimaryIndexBinding binding{descriptor.table_id, descriptor.schema_version,
+                                                 SqlType::bigint, 0};
+        descriptor.primary_index = index;
+        const std::array name_entries{paged::CatalogNameEntry{"ledger", descriptor.table_id, table}};
+        roots.generation = generation;
+        roots.high_water = root.id;
+        roots.catalog = identity;
+        const paged::Anchor target{generation, root.id, base.identity, root};
+        const std::array pages{take(paged::encode_primary_index_leaf(index, base.identity, binding, entries)),
+                               take(paged::encode_table_descriptor(table, base.identity, descriptor)),
+                               take(paged::encode_catalog_name_leaf(names, base.identity, name_entries)),
+                               take(detail::encode_catalog_identity_root(
+                                   identity, base.identity, {metadata.table_id_high_water, names})),
+                               take(paged::encode_root_set(target, roots))};
+        success(file->commit(target, pages));
+    }
+
+    const auto db = take(Database::open(path));
+    const auto rows = take(db.query("SELECT id, n FROM ledger"));
+    require(rows.rows.size() == 2 &&
+                rows.rows[1].values == std::vector<Value>{std::int64_t{2}, std::int64_t{22}},
+            "the authoritative directory retains the live row whose index key is absent");
+    const auto hit = take(db.query("SELECT n FROM ledger WHERE id = 1"));
+    require(hit.rows.size() == 1 && hit.rows.front().values == std::vector<Value>{std::int64_t{11}},
+            "the present index entry still binds its exact row");
+    const auto absent = take(db.query("SELECT n FROM ledger WHERE id = 9"));
+    require(absent.columns == std::vector<std::string>{"n"} && absent.rows.empty(),
+            "a query proves real absence in the intact directory");
+    const auto omitted = db.query("SELECT n FROM ledger WHERE id = 2");
+    reject(omitted, ErrorCode::corruption,
+           "missing indexed entry rejects when the directory proves its row is live");
+    require(omitted.error().message == "paged index omits a matching live row",
+            "absence verification identifies the reached directory and index inconsistency");
+}
+
+/// Compare packed column groups to their exact live input under serial and worker schedules.
+void packed_consolidation_tiles() {
+    for (const auto workers : {std::size_t{1}, std::size_t{4}}) {
+        const auto db = take(Database::open(":memory:", {.max_workers = workers}));
+        auto seed = take(db.begin_transaction());
+        take(seed.execute("CREATE TABLE tiles (id BIGINT PRIMARY KEY, a BIGINT NOT NULL, b BIGINT NOT NULL, "
+                          "c BIGINT NOT NULL, d BIGINT NOT NULL, e BIGINT NOT NULL, f BIGINT NOT NULL, "
+                          "g BIGINT NOT NULL, h BIGINT NOT NULL) STORAGE COLUMN"));
+        constexpr auto insert = "INSERT INTO tiles VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)";
+        constexpr auto minimum = std::numeric_limits<std::int64_t>::min();
+        constexpr auto maximum = std::numeric_limits<std::int64_t>::max();
+        for (std::int64_t key = -2051; key <= 2051; ++key) {
+            take(seed.execute(insert, key, -key, 2 * key, key % 7, -3 * key, key + 9, key % 13,
+                              key < 0 ? minimum : maximum, key * 5));
+        }
+        success(seed.commit());
+        require(take(db.execute("DELETE FROM tiles WHERE id = -1988")).affected_rows == 1,
+                "a gap splits the visible packed run");
+        auto older = take(db.begin_transaction());
+        constexpr auto rows = "SELECT * FROM tiles";
+        const auto original = take(older.query(rows));
+        require(original.rows.size() == 4102, "the admitted fixture has a short final run");
+        success(db.consolidate());
+        const auto consolidated = take(db.query(rows));
+        const auto snapshot = take(older.query(rows));
+        require(consolidated.rows.size() == original.rows.size() &&
+                    snapshot.rows.size() == original.rows.size(),
+                "consolidation and the pinned owner preserve all live rows");
+        for (std::size_t ordinal = 0; ordinal < original.rows.size(); ++ordinal) {
+            require(consolidated.rows[ordinal].values == original.rows[ordinal].values &&
+                        snapshot.rows[ordinal].values == original.rows[ordinal].values,
+                    "every typed column stays in the same encounter order across a gap");
+        }
+        constexpr auto aggregate = "SELECT SUM(a), SUM(b), MIN(g), MAX(g), COUNT(h) FROM tiles";
+        require(take(db.query(aggregate)).rows.at(0).values ==
+                    std::vector<Value>{std::int64_t{-1988}, std::int64_t{3976}, minimum, maximum,
+                                       std::int64_t{4102}},
+                "short packed tiles contribute exact signed bounds and sums");
+    }
+}
+
 /// Exhaust each private allocation without installing a partially edited column set.
 void consolidated_point_allocation_cuts() {
     const auto db = take(Database::open(":memory:", {.max_workers = 1}));
@@ -351,6 +649,9 @@ int main() try {
     transact_and_reopen(scratch.path() / "public-v3.gsdb");
     consolidated_point_update(scratch.path() / "consolidated-point.gsdb");
     ordered_point_append(scratch.path() / "ordered-point-append.gsdb");
+    cold_paged_select(scratch.path());
+    cold_index_miss_checks_live_rows(scratch.path() / "cold-index-directory-check.gsdb");
+    packed_consolidation_tiles();
     consolidated_point_allocation_cuts();
     return EXIT_SUCCESS;
 } catch (const std::exception& error) {

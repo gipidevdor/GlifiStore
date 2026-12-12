@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include "storage/paged/epochs.hpp"
 #include "storage/paged/rows.hpp"
 #include "storage/paged/wire.hpp"
 
@@ -19,6 +20,7 @@ struct Limits {
     std::uint64_t wal_bytes = std::uint64_t{1} << 30;
     std::size_t cache_frames = 64;
     std::size_t cache_pins = 256;
+    std::size_t snapshot_epochs = kMaxRootEpochs;
 };
 
 /// A move-only owner of one checked immutable page image. The borrowed view
@@ -77,12 +79,25 @@ class File {
     [[nodiscard]] Limits limits() const noexcept;
     [[nodiscard]] Result<Anchor> anchor() const;
     [[nodiscard]] Result<RootSet> root_set() const;
+    /// Acquire this file's current immutable root and activate bounded epoch ownership.
+    [[nodiscard]] Result<std::shared_ptr<const RootEpoch>> pin_root_epoch();
+    /// Borrow the current root owner. Requires a healthy file, active epoch ownership and serialization.
+    /// The caller captures its own strong copy before releasing serialization.
+    [[nodiscard]] const std::shared_ptr<const RootEpoch>& published_epoch_for_writer() const noexcept;
     /// Copies one checked page. A rejected call leaves the destination untouched.
     [[nodiscard]] Result<void> read_page(PageRef ref, PageKind kind, std::span<std::byte> destination) const;
+    /// Copy the reached page of an epoch issued by this file. Failure leaves destination untouched.
+    [[nodiscard]] Result<void> read_snapshot_page(const RootEpoch& epoch, PageRef ref, PageKind kind,
+                                                  std::span<std::byte> destination) const;
     /// Fill a private scratch page and borrow its checked row view until its bytes change.
     /// A rejected call may overwrite scratch and returns no view.
     [[nodiscard]] Result<RowPageView> read_row_page(PageRef ref, std::uint64_t table,
                                                     std::uint64_t schema_version, PageImage& scratch) const;
+    /// Fault one row page into private scratch under a retained epoch from this owner.
+    [[nodiscard]] Result<RowPageView> read_snapshot_row_page(const RootEpoch& epoch, PageRef ref,
+                                                             std::uint64_t table,
+                                                             std::uint64_t schema_version,
+                                                             PageImage& scratch) const;
     /// Pins an immutable page through the owner's bounded clean cache.
     [[nodiscard]] Result<PagePin> pin_page(PageRef ref, PageKind kind);
     /// Ordered images cover the complete new tail and can consume durable Reserve credits.
@@ -92,6 +107,11 @@ class File {
 
   private:
     [[nodiscard]] Result<Anchor> admit_page_read(PageRef ref, PageKind kind, std::size_t extent) const;
+    [[nodiscard]] Result<void> admit_snapshot_read(const RootEpoch& epoch, PageRef ref, PageKind kind,
+                                                   std::size_t extent) const;
+    [[nodiscard]] Result<RowPageView> read_owned_row_page(const Anchor& owner, PageRef ref,
+                                                          std::uint64_t table, std::uint64_t schema_version,
+                                                          PageImage& scratch) const;
     [[nodiscard]] static Result<std::unique_ptr<File>>
     open_impl(const std::filesystem::path& path, Limits limits, std::optional<Identity> create_identity);
 

@@ -75,11 +75,12 @@ template <bool Erase>
 plan_row_change(const Anchor& base, PageRef directory, std::uint64_t table, std::uint64_t schema_version,
                 std::uint64_t row_id, std::uint64_t expected_version,
                 std::span<const std::byte> canonical_record, std::span<const PageRef> destinations,
-                const RowUpdatePageReader& reader) try {
+                const RowUpdatePageReader& reader, std::optional<SegmentRowLocation> expected_segment) try {
     constexpr std::size_t record_frames = Erase ? 0 : 1;
     if (!valid_anchor(base) || base.generation == 0 || table == 0 || schema_version == 0 || row_id == 0 ||
         expected_version == 0 || expected_version > base.generation || (!Erase && canonical_record.empty()) ||
-        !reader || (!directory.is_null() && !valid_content_ref(base, directory))) {
+        !reader || (expected_segment && expected_segment->segment == 0) ||
+        (!directory.is_null() && !valid_content_ref(base, directory))) {
         return std::unexpected(Error{ErrorCode::invalid_argument, Erase ? "invalid paged row erasure input"
                                                                         : "invalid paged row update input"});
     }
@@ -168,7 +169,12 @@ plan_row_change(const Anchor& base, PageRef directory, std::uint64_t table, std:
             std::holds_alternative<RowTombstone>(prior->location)) {
             return std::unexpected(Error{ErrorCode::conflict, "paged row update version no longer matches"});
         }
-        if (!std::holds_alternative<RowRecordLocation>(prior->location)) {
+        if (expected_segment) {
+            const auto* observed = std::get_if<SegmentRowLocation>(&prior->location);
+            if (!observed || *observed != *expected_segment) {
+                return page_error(ErrorCode::conflict, "paged row update segment location no longer matches");
+            }
+        } else if (!std::holds_alternative<RowRecordLocation>(prior->location)) {
             return std::unexpected(Error{ErrorCode::unsupported, "paged row update requires a row page"});
         }
         if constexpr (Erase) {
@@ -176,10 +182,12 @@ plan_row_change(const Anchor& base, PageRef directory, std::uint64_t table, std:
             plan.images.emplace_back();
         }
         auto& row_image = plan.images[Erase ? depth : 0];
-        if (auto witness =
-                resolve_row_record(*prior, base.identity, table, schema_version, row_image, read_base);
-            !witness) {
-            return std::unexpected(std::move(witness.error()));
+        if (!expected_segment) {
+            if (auto witness =
+                    resolve_row_record(*prior, base.identity, table, schema_version, row_image, read_base);
+                !witness) {
+                return std::unexpected(std::move(witness.error()));
+            }
         }
 
         plan.previous = *prior;
@@ -242,14 +250,13 @@ plan_row_change(const Anchor& base, PageRef directory, std::uint64_t table, std:
 } // namespace
 
 /// Verify the row revision and stage its replacement record and copied directory path.
-Result<RowUpdatePlan> plan_row_update(const Anchor& base, PageRef directory, std::uint64_t table,
-                                      std::uint64_t schema_version, std::uint64_t row_id,
-                                      std::uint64_t expected_version,
-                                      std::span<const std::byte> canonical_record,
-                                      std::span<const PageRef> destinations,
-                                      const RowUpdatePageReader& reader) {
+Result<RowUpdatePlan>
+plan_row_update(const Anchor& base, PageRef directory, std::uint64_t table, std::uint64_t schema_version,
+                std::uint64_t row_id, std::uint64_t expected_version,
+                std::span<const std::byte> canonical_record, std::span<const PageRef> destinations,
+                const RowUpdatePageReader& reader, std::optional<SegmentRowLocation> expected_segment) {
     return plan_row_change<false>(base, directory, table, schema_version, row_id, expected_version,
-                                  canonical_record, destinations, reader);
+                                  canonical_record, destinations, reader, expected_segment);
 }
 
 /// Verify the row revision and stage its successor tombstone and copied directory path.
@@ -258,7 +265,7 @@ Result<RowUpdatePlan> plan_row_erase(const Anchor& base, PageRef directory, std:
                                      std::uint64_t expected_version, std::span<const PageRef> destinations,
                                      const RowUpdatePageReader& reader) {
     return plan_row_change<true>(base, directory, table, schema_version, row_id, expected_version, {},
-                                 destinations, reader);
+                                 destinations, reader, std::nullopt);
 }
 
 } // namespace glifistore::storage::paged

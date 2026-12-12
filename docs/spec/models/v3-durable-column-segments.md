@@ -1,0 +1,95 @@
+# V3 durable BIGINT column segments
+
+- Status [I] implemented and locally verified for admitted BIGINT SQL layouts.
+- Evidence [native durable paging](../../../engineering/evidence/native-v3-durable-page-execution-local-2026-12-12/README.md).
+- Requirements GFS-FINAL-PAGED-HTAP-001 and GFS-STORAGE-001.
+- Decision [ADR 0054](../../adr/0054-v3-durable-bigint-segments.md).
+- Composition [V3 wire](../storage-v3.md), [BIGINT block](bigint-column-block.md),
+  [row directory](v3-row-cursor.md) and [root epochs](v3-root-epochs.md).
+
+One manifest binds a table and schema version to one immutable segment.
+The row directory remains the visibility authority. A segment locator binds a
+zero-based ordinal to the exact RowId and row version stored in the segment's
+witness. A replacement publishes a new descriptor, directory and manifest
+under one V3 target. An older reader retains its own descriptor and root.
+
+The admitted schema consists entirely of nullable or nonnullable BIGINT
+columns. Each logical 256-row tile has a RowId/version witness and one
+canonical BIGINT block for each column. A physical column block page packs
+up to seven consecutive logical blocks of one column. The final group
+records its exact active length. Blocks retain the signed values and NULL
+semantics of the existing BIGINT codec. The caller selects the ordinary row
+placement for other schemas.
+
+| State and guard | Action | Result |
+| --- | --- | --- |
+| Private, nonempty extent and valid schema | Admit checked page count and exact callback ownership. Visit identity tiles and column blocks in directory slot order. | Ordered private pages or the first selected failure. |
+| Preparing, each dense subtree's children are complete | Encode its checked directory after its children. Encode the manifest once its entire directory exists. | A qualified reference for the composing V3 commit, whose private plan owns every image. |
+| Unchecked, retained root admits the manifest | Read its exact frame and validate its owner, schema width, exact descriptor prefix extent and qualified root reference. | A segment cursor bound to this manifest without reading a column or witness yet. |
+| Bound, reached locator | Check segment identity and ordinal. Walk the bounded directory to the appropriate witness tile. Confirm RowId and version before retrieving requested columns. | A checked SQL NULL or BIGINT, an owning complete row, or the first reached failure. |
+| Preparation or read failure | Abandon the private write plan or return the read failure while retaining checkpoint authority. | The storage component publishes neither a partial value nor a root. |
+
+Directories use dense radix coordinates. Each group contributes its active
+witness tiles followed by one physical page reference for each column in
+schema order. Every directory node has the expected level, aligned first
+slot and exact child count derived from the manifest extent. Its fixed slots
+contain references with nonzero birth, addresses distinct from their parent's
+and births at most the parent's. The snapshot bounds every supplied child reference.
+Child nodes and terminal pages verify their own precise owner and ordinal
+coordinates. A shared physical address used for inconsistent roles or
+coordinates rejects when the conflicting reference is reached.
+
+The manifest uses a fixed body with the `GCM3` tag, canonical zero padding,
+64-bit table, schema, segment and row count, 32-bit schema width and one
+qualified directory reference. A `GCD3` directory stores its level, child
+count, owner triple, first slot and a dense array of qualified references.
+A `GCW3` witness page stores its exact row count, owner triple, first ordinal
+and increasing RowId/version tuples. A `GCP3` column block page stores its
+owner triple, first group ordinal, exact active rows and column ordinal.
+The suffix gives the exact lengths and bytes of the admitted logical
+blocks. All integer fields and references use little-endian wire codecs.
+
+Let `R` be rows, `C` columns, `T = ceil(R / 256)` and
+`G = ceil(T / 7)`. Terminal page count is `T + G * C`, and the directory
+uses the sum of successive rounded radix quotients until the root. Reject
+an overflow or a count beyond the V3 address space before traversal or
+allocation. Build needs one radix child array per occupied level and one
+logical tile with its bitmap and encoded group scratch. The private page
+sink retains the admitted plan. Build time is linear in `R*C` and emitted
+page bytes.
+A read requires at most one directory path, one witness and one column
+block per uncached column for its requested slot. Cached directory frames
+retain only one path. Column cache entries bind the immutable reached group
+or tile before exposing a lane. Resident scratch is bounded by the schema
+width times one native tile and by a 4 MiB allowance for raw group
+frames on schemas up to 256 columns. Wider schemas admit all the same
+columns and cache the decoded tiles instead of retaining raw group
+frames. Each reader maintains its own scratch and borrows an externally
+serialized page source. Releasing it drops all those borrows. No synchronous
+read is cancelled from another thread.
+
+The SQL placement planner charges the exact segment page count before
+traversing source values. It admits the column route within 32 fixed
+frames plus four times the page count of the fixed-width tagged row
+payload. The fixed allowance admits small tables with useful column
+blocks. The ratio bounds underfilled pages for very wide or sparse
+tables. Other shapes retain checked row locations within the same SQL
+layout. When a new decision moves away from an existing segment, the
+writer prepares the complete replacement row directory and descriptor.
+
+An exact non-key point update can replace a prefix row through a row
+record in the same directory position. The SQL planner verifies every
+old cell against the checked segment position and accumulates the same
+canonical inline witness used by the row planner. It carries the exact
+segment, ordinal and version into the directory edit. The successor
+overlay is newer than the retained manifest. Other prefix positions
+resolve through the immutable segment. Later scans admit an overlay only
+when its directory version is newer than the segment's page generation.
+Repositioning or deleting a prefix row takes the ordinary publication
+route with a new checked layout.
+
+Verify canonical extent and NULL handling, full and short groups, sparse
+RowIds and exact versions, cross-directory navigation, binding precedence,
+reached corrupt pages, and a projected scalar that reads no other columns.
+SQL write preparation, dependency revalidation, snapshot publication and
+resident transitions retain their own acceptance obligations.

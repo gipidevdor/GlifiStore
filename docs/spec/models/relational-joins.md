@@ -243,7 +243,43 @@ error and I/O costs. Check duplicates, empty operands, nested stages, work/cell
 rejection order, arbitrary ON errors, and pagination. Compare with a materialized
 reference and keep nullable or mixed shapes on the existing schedule.
 
-#### Parallel packed key cardinality
+### Single BIGINT equality key
+
+An independent indexed join with one equality key and BIGINT on both
+bound inputs can retain each present signed right key at its source
+ordinal. Admit this after the existing right visit charge and ordinary
+ordinal index allocation, for right inputs larger than one delta block.
+The existing parallel terminal count probes retain their ordinary index.
+Allocate at most one signed word per admitted right row. If that optional
+allocation fails, continue through the ordinary index builder with its
+original remaining work and before examining any key.
+
+Read each right value in its ordinary sequence and include exactly the
+same non-NULL ordinals. Sort those ordinals with the same native sort,
+signed key order and ordinal tie break. Read each left key once after
+the ordinary left visit charge. NULL skips probing. Pass a present
+signed key to the same binary lower bound and ordered matching walk.
+Each compared pair charges one unit in its usual place. BIGINT comparison
+is total, requires no text charge and agrees with the existing typed
+relation for every signed value. The ordinary pair emitter still owns
+row, cell and work checks, match flags and outer row order. Independent
+subtrees are evaluated before this selection, and dependent invocation
+and other key domains keep their existing comparison.
+
+This removes repeated row address resolution and variant dispatch from
+sort and probe comparisons. With `L` left rows, `R` right rows and `M`
+matching pairs, read at most `L + R` typed input keys. The ordinal sort
+and matching walk retain the ordinary comparison bound and charge
+sequence. Auxiliary scratch grows by at most `8R` bytes, capped at
+eight million bytes by input admission. Emission, downstream SELECT
+work and I/O retain their existing bounds. The speculative allocation
+has no row or budget effect on fallback. Verify signed endpoints,
+NULL exclusion, duplicate order, outer retention, exact first work
+and row-limit errors, and short-input control against the scalar route.
+[Native signed-key measurements](../../../engineering/evidence/native-v3-cross-paths-local-2026-12-12/README.md#join-indipendente-su-una-chiave-bigint)
+cover the first admitted size and larger one-participant joins.
+
+### Parallel packed key cardinality
 
 The bound packed terminal COUNT qualifies when the independent join has
 exactly one signed BIGINT equality key, a nonempty right index, and a left

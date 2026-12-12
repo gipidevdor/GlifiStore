@@ -17,6 +17,7 @@
 #include <filesystem>
 #include <iostream>
 #include <limits>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -431,6 +432,51 @@ void rejects_update_path_aliases() {
     }
 }
 
+/// Check a composed column witness before replacing the stable row with an ordinary record.
+void replaces_segment_location() {
+    constexpr paged::Anchor base{3, 9, kDatabase, {9, 3}};
+    constexpr paged::PageRef directory{8, 3};
+    constexpr paged::SegmentRowLocation expected{71, 20};
+    constexpr std::array entries{paged::RowDirectoryEntry{10, 2, expected},
+                                 paged::RowDirectoryEntry{11, 1, paged::SegmentRowLocation{71, 21}}};
+    const auto source = take(paged::encode_row_directory_leaf(directory, kDatabase, kTable, entries));
+    constexpr std::array<paged::PageRef, 2> destinations{{{10, 4}, {11, 4}}};
+    constexpr std::array bytes{std::byte{0x41}, std::byte{0x26}};
+    std::size_t reads{};
+    const paged::RowUpdatePageReader reader = [&](paged::PageRef ref, paged::PageKind kind,
+                                                  std::span<std::byte> output) -> Result<void> {
+        require(ref == directory && kind == paged::PageKind::row_directory,
+                "segment replacement consults only the authoritative directory page");
+        ++reads;
+        std::ranges::copy(source, output.begin());
+        return {};
+    };
+    const auto update = [&](std::uint64_t version, std::optional<paged::SegmentRowLocation> witness) {
+        return paged::plan_row_update(base, directory, kTable, kSchema, 10, version, bytes, destinations,
+                                      reader, witness);
+    };
+    const auto plan = take(update(2, expected));
+    const auto& row_page = plan.images[0];
+    const auto row =
+        take(paged::RowPageView::open(row_page, destinations.front(), kDatabase, kTable, kSchema));
+    const auto record = row.record(1);
+    const auto leaf =
+        take(paged::RowDirectoryView::open(plan.images[1], destinations.back(), kDatabase, kTable));
+    require(reads == 1 && plan.previous == entries.front() && plan.directory_root == destinations.back() &&
+                plan.replacement ==
+                    paged::RowDirectoryEntry{10, 4, paged::RowRecordLocation{destinations.front(), 1}} &&
+                leaf.find(10) == plan.replacement && leaf.find(11) == entries.back() && record &&
+                record->row_id == 10 && record->version == 4 && std::ranges::equal(record->bytes, bytes),
+            "segment witness preserves stable identity and exact new payload and sibling location");
+
+    rejects(update(2, paged::SegmentRowLocation{72, 20}), ErrorCode::conflict);
+    rejects(update(2, paged::SegmentRowLocation{71, 21}), ErrorCode::conflict);
+    rejects(update(1, expected), ErrorCode::conflict);
+    rejects(update(2, std::nullopt), ErrorCode::unsupported);
+    rejects(update(2, paged::SegmentRowLocation{0, 20}), ErrorCode::invalid_argument);
+    require(reads == 5, "old location and version rejections preserve exact checked read count");
+}
+
 } // namespace
 
 /// Runs atomic composition and reopen of copied row and catalog paths.
@@ -439,6 +485,7 @@ int main() {
         rejects_update_path_aliases();
         publishes_two_level_update();
         publishes_primary_insert();
+        replaces_segment_location();
         std::cout << "paged row update tests passed\n";
     } catch (const std::exception& error) {
         std::cerr << "paged row update tests failed: " << error.what() << '\n';

@@ -397,6 +397,46 @@ class DeltaRows {
         return append_decode_block<std::int64_t>(remaining_rows, width);
     }
 
+    /// Borrows unadmitted slots in one exclusively owned recovery block.
+    /// Drop the cursor before another operation on the delta or releasing its owner.
+    class BigintRecoveryTail {
+      public:
+        BigintRecoveryTail() = default;
+        BigintRecoveryTail(const BigintRecoveryTail&) = delete;
+        BigintRecoveryTail& operator=(const BigintRecoveryTail&) = delete;
+
+        [[nodiscard]] std::span<std::int64_t> next_row() const noexcept {
+            return cells_.empty() ? std::span<std::int64_t>{} : cells_.first(width_);
+        }
+
+        /// Prepare storage after the boundary row has passed its ordinary checks.
+        void refill(DeltaRows& owner, std::size_t width) {
+            assert(cells_.empty() && owner.stores_bigints());
+            auto& target = owner.prepare_append(1, owner.layout_for(width));
+            assert(target.first_gap == kNoDeletionGap && !target.frozen.load(std::memory_order_relaxed));
+            cells_ = target.writable_block_tail<std::int64_t>(target.size);
+            width_ = width;
+            directory_ = std::addressof(target);
+        }
+
+        /// Expose one complete, validated slot to the private row owner.
+        void settle_row() noexcept {
+            assert(directory_ && !cells_.empty() && !directory_->frozen.load(std::memory_order_relaxed));
+            ++directory_->size;
+            cells_ = cells_.subspan(width_);
+        }
+
+        void reset() noexcept {
+            cells_ = {};
+            directory_ = nullptr;
+        }
+
+      private:
+        std::span<std::int64_t> cells_;
+        std::size_t width_{};
+        Directory* directory_{};
+    };
+
     /// Releases this owner's reference to its row directory.
     void clear() noexcept {
         directory_.reset();

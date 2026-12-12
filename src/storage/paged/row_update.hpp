@@ -7,6 +7,7 @@
 
 #include <cstddef>
 #include <functional>
+#include <optional>
 #include <vector>
 
 namespace glifistore::storage::paged {
@@ -25,16 +26,16 @@ struct RowUpdatePlan {
     std::vector<PageRef> displaced_directory;
 };
 
-/// Prepare private after-images for a known row-backed entry and its directory path.
+/// Prepare private after-images for a known entry and its directory path.
 /// The destinations are fresh, strictly increasing tail IDs at the successor generation.
 /// They place the row first, then the directory from root to leaf.
 /// The caller binds the replacement record, old reader and unchanged indexed key.
-[[nodiscard]] Result<RowUpdatePlan> plan_row_update(const Anchor& base, PageRef directory,
-                                                    std::uint64_t table, std::uint64_t schema_version,
-                                                    std::uint64_t row_id, std::uint64_t expected_version,
-                                                    std::span<const std::byte> canonical_record,
-                                                    std::span<const PageRef> destinations,
-                                                    const RowUpdatePageReader& reader);
+/// A segment witness binds already checked old column values to the exact prior locator.
+[[nodiscard]] Result<RowUpdatePlan>
+plan_row_update(const Anchor& base, PageRef directory, std::uint64_t table, std::uint64_t schema_version,
+                std::uint64_t row_id, std::uint64_t expected_version,
+                std::span<const std::byte> canonical_record, std::span<const PageRef> destinations,
+                const RowUpdatePageReader& reader, std::optional<SegmentRowLocation> expected_segment = {});
 
 /// Verify the old record and prepare a successor tombstone and copied directory path.
 /// Check the fresh successor tail reservation before reading. Images occupy its

@@ -22,9 +22,18 @@ inline constexpr std::size_t kMaxRowValueTextBytes = 1024 * 1024;
 inline constexpr std::size_t kMaxRowValueColumns = 10000;
 inline constexpr std::size_t kMaxRowValueStreamBytes = kMaxRowValueColumns * (5 + kInlineTextBytes);
 inline constexpr std::size_t kMaxInlineRowValueStreamBytes = kMaxInlineRowBytes - 8;
-inline constexpr std::size_t kMaxInlineBigintRowColumns = kMaxInlineRowValueStreamBytes / 9;
+inline constexpr std::size_t kInlineBigintCellBytes = 9;
+inline constexpr std::size_t kMaxInlineBigintRowColumns =
+    kMaxInlineRowValueStreamBytes / kInlineBigintCellBytes;
 inline constexpr auto kRowValueStreamOwnerColumn = std::uint32_t{0xFFFFFFFF};
 static_assert(kMaxRowValueStreamBytes <= kMaxOverflowBytes);
+
+/// Exact inline BIGINT record bytes, or zero when that width has no inline representation.
+[[nodiscard]] constexpr std::size_t inline_bigint_row_extent(std::size_t columns) noexcept {
+    constexpr auto prefix = kMaxInlineRowBytes - kMaxInlineRowValueStreamBytes;
+    return columns != 0 && columns <= kMaxInlineBigintRowColumns ? prefix + kInlineBigintCellBytes * columns
+                                                                 : 0;
+}
 
 struct RowValueOverflow {
     std::uint32_t column;
@@ -52,6 +61,11 @@ struct EncodedRowValues {
 
 /// Emit the generic inline record directly from a previously bound all-BIGINT row.
 [[nodiscard]] Result<std::vector<std::byte>> encode_inline_bigint_row(std::span<const std::int64_t> values);
+
+/// Fully initialize an exact-size private output span disjoint from the borrowed values.
+/// A rejected span is left untouched.
+[[nodiscard]] Result<void> encode_inline_bigint_row(std::span<const std::int64_t> values,
+                                                    std::span<std::byte> record) noexcept;
 
 /// Decode the exact inline bytes of a row already bound to this many NOT NULL BIGINT columns.
 /// A false outcome can have written a private prefix. Use the ordinary decoder on that outcome

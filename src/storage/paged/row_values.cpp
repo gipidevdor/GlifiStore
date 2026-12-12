@@ -49,7 +49,8 @@ constexpr std::size_t fixed_cell_bytes(Tag tag) noexcept {
 }
 
 static_assert(fixed_cell_bytes(Tag::text) + kInlineTextBytes >= fixed_cell_bytes(Tag::overflow));
-static_assert(kMaxInlineBigintRowColumns == kMaxInlineRowValueStreamBytes / fixed_cell_bytes(Tag::bigint));
+static_assert(kInlineBigintCellBytes == fixed_cell_bytes(Tag::bigint));
+static_assert(inline_bigint_row_extent(1) == kRecordPrefixBytes + fixed_cell_bytes(Tag::bigint));
 
 /// Only used after schema admission. Tag 5 remains reserved for overflow TEXT.
 Tag scalar_tag(SqlType type) noexcept {
@@ -496,22 +497,37 @@ std::size_t put_value(std::span<std::byte> bytes, const Value& value, SqlType ty
 /// Write the same canonical record without constructing temporary boxed cells.
 [[nodiscard]] Result<std::vector<std::byte>>
 encode_inline_bigint_row(std::span<const std::int64_t> values) try {
-    if (values.empty() || values.size() > kMaxInlineBigintRowColumns) {
+    const auto extent = inline_bigint_row_extent(values.size());
+    if (extent == 0) {
         return page_error(ErrorCode::invalid_argument, "invalid inline BIGINT row extent");
     }
-    constexpr auto width = fixed_cell_bytes(Tag::bigint);
-    std::vector<std::byte> record(kRecordPrefixBytes + width * values.size());
-    std::ranges::copy(kMagic, record.begin());
-    auto bytes = std::span(record).subspan(kRecordPrefixBytes);
-    for (const auto value : values) {
-        bytes.front() = static_cast<std::byte>(Tag::bigint);
-        put_bigint(bytes.subspan(1), value);
-        bytes = bytes.subspan(width);
+    std::vector<std::byte> record(extent);
+    if (auto encoded = encode_inline_bigint_row(values, record); !encoded) {
+        return std::unexpected(std::move(encoded.error()));
     }
     return record;
 } catch (const std::bad_alloc&) {
 
     return page_error(ErrorCode::limit, "cannot allocate inline BIGINT row");
+}
+
+Result<void> encode_inline_bigint_row(std::span<const std::int64_t> values,
+                                      std::span<std::byte> record) noexcept {
+    const auto extent = inline_bigint_row_extent(values.size());
+    if (extent == 0 || record.size() != extent) {
+        return page_error(ErrorCode::invalid_argument, "invalid inline BIGINT row extent");
+    }
+    std::ranges::copy(kMagic, record.begin());
+    auto reserved = record.subspan(kMagic.size(), kRecordPrefixBytes - kMagic.size());
+    std::ranges::fill(reserved, std::byte{0});
+    constexpr auto width = fixed_cell_bytes(Tag::bigint);
+    auto bytes = record.subspan(kRecordPrefixBytes);
+    for (const auto value : values) {
+        bytes.front() = static_cast<std::byte>(Tag::bigint);
+        put_bigint(bytes.subspan(1), value);
+        bytes = bytes.subspan(width);
+    }
+    return {};
 }
 
 bool decode_inline_bigint_row(std::span<const std::byte> record, std::span<std::int64_t> values,

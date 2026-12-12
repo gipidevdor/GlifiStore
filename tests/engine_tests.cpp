@@ -2924,7 +2924,7 @@ void grouping_comparison_budget() {
 }
 
 /// Checks the exact comparison charge when a group lookup can reuse its predecessor.
-void cached_grouping_comparison_budget() {
+void cached_grouping_comparison_budget(const Scratch& scratch) {
     using namespace glifistore;
     if (!platform::has_qualified_comparison_work()) {
         return;
@@ -2941,21 +2941,22 @@ void cached_grouping_comparison_budget() {
         }
         return sql;
     };
-    auto db = take(Database::open(":memory:", DatabaseOptions{.max_workers = 1}));
-    take(db.execute("CREATE TABLE charged_groups (bucket BIGINT NOT NULL) STORAGE HYBRID"));
-    auto writer = take(db.begin_transaction());
-    const auto batch = insert(kBatch);
-    for (std::size_t row = 0; row < kRows / kBatch; ++row) {
-        take(writer.execute(batch));
-    }
-    take(writer.execute(insert(kRows % kBatch)));
-    success(writer.commit());
+    const auto seed = [&](const Database& db) {
+        take(db.execute("CREATE TABLE charged_groups (bucket BIGINT NOT NULL) STORAGE HYBRID"));
+        auto writer = take(db.begin_transaction());
+        const auto batch = insert(kBatch);
+        for (std::size_t row = 0; row < kRows / kBatch; ++row) {
+            take(writer.execute(batch));
+        }
+        take(writer.execute(insert(kRows % kBatch)));
+        success(writer.commit());
+    };
 
     std::string projection = "SELECT COUNT(*)";
     for (std::size_t column = 1; column < kProjections; ++column) {
         projection += ", COUNT(*)";
     }
-    const auto verify = [&] {
+    const auto verify = [&](const Database& db) {
         constexpr auto suffix = " FROM charged_groups GROUP BY bucket";
         const auto result = take(db.query(projection + suffix));
         require(result.rows.size() == 1 &&
@@ -2966,9 +2967,20 @@ void cached_grouping_comparison_budget() {
                     rejected.error().message == "statement exceeds 10 million execution steps",
                 "one group-column visit beyond the same comparison work is rejected");
     };
-    verify();
+    const auto db = take(Database::open(":memory:", DatabaseOptions{.max_workers = 1}));
+    seed(db);
+    verify(db);
     success(db.consolidate());
-    verify();
+    verify(db);
+    const auto path = scratch.path() / "charged-group-comparisons.gsdb";
+    {
+        const auto durable = take(Database::open(path, DatabaseOptions{.max_workers = 1}));
+        seed(durable);
+        verify(durable);
+        success(durable.consolidate());
+        verify(durable);
+    }
+    verify(take(Database::open(path, DatabaseOptions{.max_workers = 1})));
 }
 
 /// Checks dense group counts across cache slots, incomplete calibration and signed bounds.
@@ -6878,6 +6890,130 @@ void derived_join_file_ranges(const Scratch& scratch) {
     check(predecessor, 24, 25);
 }
 
+/// Compare cold cursor results and first diagnostics against resident SQL evaluation.
+void paged_select_scalar_parity(const Scratch& scratch) {
+    using namespace glifistore;
+    const auto path = scratch.path() / "paged-select-scalar.gsdb";
+    const std::string overflow(9000, 'x');
+    const std::array<Value, 1> payload{overflow};
+    const auto seed = [&](Database& database) {
+        take(database.execute("CREATE TABLE paged_scalar "
+                              "(id BIGINT PRIMARY KEY, n BIGINT, hint TEXT, flag BOOLEAN NOT NULL)"));
+        take(
+            database.execute("INSERT INTO paged_scalar VALUES (1, NULL, ?, TRUE), (-2, 20, 'middle', FALSE), "
+                             "(3, 30, 'removed', TRUE), (4, 40, 'last', TRUE)",
+                             std::span<const Value>{payload}));
+        require(take(database.execute("DELETE FROM paged_scalar WHERE id = 3")).affected_rows == 1,
+                "delete creates a gap before the last live identity");
+        take(database.execute("CREATE TABLE paged_groups (tag TEXT, n BIGINT, score REAL)"));
+        take(database.execute("INSERT INTO paged_groups VALUES (NULL, 1, -0.0), ('earlier', -2, 1.0), "
+                              "(NULL, 1, 0.0), ('later', 1, NULL), ('earlier', -2, 1.0)"));
+    };
+    auto memory = take(Database::open(":memory:"));
+    seed(memory);
+    {
+        auto durable = take(Database::open(path));
+        seed(durable);
+    }
+    const auto paged = take(Database::open(path));
+    const auto compare = [&](std::string_view query, std::span<const Value> parameters = {}) {
+        const auto expected = take(memory.query(query, parameters));
+        const auto actual = take(paged.query(query, parameters));
+        require(actual.columns == expected.columns &&
+                    std::ranges::equal(actual.rows, expected.rows, {}, &Row::values, &Row::values),
+                "cold SELECT preserves exact labels, encounter order and typed values");
+    };
+    compare("SELECT p.id, p.n + 2 AS shifted, p.hint FROM paged_scalar AS p WHERE p.flag "
+            "OFFSET 1 ROW FETCH FIRST 1 ROW ONLY");
+    compare("SELECT id, n, hint FROM paged_scalar WHERE n IS NULL");
+    compare("SELECT n, hint FROM paged_scalar WHERE id = -2");
+    compare("SELECT n FROM paged_scalar WHERE id = 3");
+    compare("SELECT COUNT(*) AS live FROM paged_scalar");
+    compare("SELECT COUNT(*) FROM paged_scalar OFFSET 1 ROW");
+    compare("SELECT COUNT(*) FROM paged_scalar FETCH FIRST 0 ROWS ONLY");
+    compare("SELECT 1 / (id - 1) FROM paged_scalar FETCH FIRST 0 ROWS ONLY");
+    const std::array<Value, 1> lower{std::int64_t{21}};
+    compare("SELECT COUNT(*) FROM paged_scalar WHERE n >= ?", lower);
+    compare("SELECT id AS ordered_id, n, hint FROM paged_scalar ORDER BY hint DESC NULLS LAST, ordered_id "
+            "OFFSET 1 ROW FETCH FIRST 1 ROW ONLY");
+    compare("SELECT DISTINCT flag FROM paged_scalar OFFSET 1 ROW FETCH FIRST ROW ONLY");
+    compare("SELECT DISTINCT flag AS marker FROM paged_scalar ORDER BY marker DESC");
+    compare("SELECT COUNT(n), COUNT(flag), COUNT(*), SUM(n), MIN(hint), MAX(hint) FROM paged_scalar");
+    compare("SELECT COUNT(n), COUNT(flag), SUM(n), MIN(hint), MAX(hint) FROM paged_scalar "
+            "WHERE n IS NULL OR id < 4 HAVING COUNT(*) = 2");
+    compare("SELECT COUNT(n), SUM(n), MIN(hint), MAX(hint) FROM paged_scalar WHERE id > 90");
+    compare("SELECT DISTINCT MIN(hint) AS label FROM paged_scalar ORDER BY label OFFSET 1 ROW");
+    compare("SELECT id, ROW_NUMBER() OVER () + ROW_NUMBER() OVER () AS rn FROM paged_scalar WHERE flag "
+            "ORDER BY rn DESC FETCH FIRST ROW ONLY");
+    compare("SELECT id, ROW_NUMBER() OVER () AS rn FROM paged_scalar OFFSET 1 ROW FETCH FIRST ROW ONLY");
+    compare("SELECT COUNT(*) + ROW_NUMBER() OVER () FROM paged_scalar HAVING COUNT(*) > 0");
+    compare("SELECT g.tag, g.n, COUNT(*) AS frequency FROM paged_groups g WHERE g.n != 0 "
+            "GROUP BY g.tag, g.n HAVING COUNT(*) > 1 ORDER BY g.n DESC FETCH FIRST ROW ONLY");
+    compare("SELECT DISTINCT COUNT(*) AS frequency FROM paged_groups GROUP BY tag "
+            "OFFSET 1 ROW FETCH FIRST ROW ONLY");
+    compare("SELECT n + COUNT(*) FROM paged_groups GROUP BY n HAVING COUNT(*) > 1");
+    compare("SELECT n, COUNT(*) FROM paged_groups WHERE n > 91 GROUP BY n");
+    compare("SELECT hint, COUNT(*) FROM paged_scalar GROUP BY hint ORDER BY hint");
+    const auto zero = take(paged.query("SELECT score, COUNT(*) FROM paged_groups GROUP BY score"));
+    require(zero.rows.size() == 3 && std::signbit(std::get<double>(zero.rows[1].values[0])) &&
+                std::get<std::int64_t>(zero.rows[1].values[1]) == 2,
+            "equal signed zero keys keep the exact first representation");
+    const auto rejected_equal = [&](std::string_view query, std::span<const Value> parameters = {}) {
+        const auto expected = memory.query(query, parameters);
+        const auto actual = paged.query(query, parameters);
+        require(!expected && !actual && actual.error().code == expected.error().code &&
+                    actual.error().message == expected.error().message,
+                "cold SELECT preserves the first ordinary diagnostic");
+    };
+    rejected_equal("SELECT 1 / (id - 1) FROM paged_scalar FETCH FIRST ROW ONLY");
+    rejected_equal("SELECT id, 1 / (id - 4) FROM paged_scalar ORDER BY id FETCH FIRST ROW ONLY");
+    rejected_equal("SELECT SUM(9223372036854775807 + id) FROM paged_scalar WHERE 1 / (id - 4) >= 0");
+    rejected_equal("SELECT COUNT(*) + SUM(1 / (id - 4)) FROM paged_scalar");
+    rejected_equal(
+        "SELECT ROW_NUMBER() OVER () FROM paged_scalar WHERE 1 / (id - 4) = 0 FETCH FIRST ROW ONLY");
+    rejected_equal("SELECT COUNT(*) / (n - 1) FROM paged_groups WHERE 1 / (n + 2) = 0 GROUP BY n");
+    rejected_equal("SELECT missing FROM paged_scalar FETCH FIRST 0 ROWS ONLY");
+    const std::array<Value, 1> invalid{std::numeric_limits<double>::quiet_NaN()};
+    rejected_equal("SELECT ? FROM missing_table", invalid);
+}
+
+/// Compare compact physical lanes across filtering, projected expressions, grouping and replay.
+void paged_bigint_projection_parity(const Scratch& scratch) {
+    using namespace glifistore;
+    const auto path = scratch.path() / "paged-bigint-projection.gsdb";
+    const auto seed = [](const Database& database) {
+        take(database.execute("CREATE TABLE projected_lanes "
+                              "(id BIGINT PRIMARY KEY, n BIGINT NOT NULL, filter_key BIGINT NOT NULL, "
+                              "untouched BIGINT NOT NULL) STORAGE COLUMN"));
+        take(database.execute("INSERT INTO projected_lanes VALUES (1, 9, -1, 7), (2, 7, 3, 71), "
+                              "(3, 7, 4, 12), (4, 9, 0, 44)"));
+        success(database.consolidate());
+        take(database.execute("UPDATE projected_lanes SET n = 9 WHERE id = 2"));
+    };
+    const auto memory = take(Database::open(":memory:"));
+    seed(memory);
+    {
+        const auto durable = take(Database::open(path));
+        seed(durable);
+    }
+    const auto paged = take(Database::open(path));
+    const auto verify = [&](std::string_view sql) {
+        const auto expected = take(memory.query(sql));
+        const auto actual = take(paged.query(sql));
+        require(actual.columns == expected.columns &&
+                    std::ranges::equal(actual.rows, expected.rows, {}, &Row::values, &Row::values),
+                "projected segment lanes preserve full-schema results across an updated row");
+    };
+    verify("SELECT n AS picked FROM projected_lanes WHERE filter_key >= 0 ORDER BY picked");
+    verify("SELECT n + filter_key FROM projected_lanes WHERE filter_key > 0 FETCH FIRST ROW ONLY");
+    verify("SELECT n FROM projected_lanes WHERE id = 2");
+    verify("SELECT 42 FROM projected_lanes FETCH FIRST 2 ROWS ONLY");
+    verify("SELECT COUNT(*) FROM projected_lanes");
+    verify("SELECT SUM(n), MIN(filter_key), SUM(n + filter_key) FROM projected_lanes WHERE filter_key >= 0");
+    verify("SELECT n + ROW_NUMBER() OVER () FROM projected_lanes WHERE filter_key > 0");
+    verify("SELECT n, COUNT(*) FROM projected_lanes WHERE filter_key >= 0 GROUP BY n HAVING n > 7");
+}
+
 /// A terminal COUNT(*) settles the ordinary JOIN guards without retaining cells.
 void count_join_cardinality() {
     using namespace glifistore;
@@ -7089,6 +7225,80 @@ void parallel_join_cardinality() {
     }
 }
 
+/// Compare signed and nullable key scheduling against independent pair enumeration.
+void indexed_bigint_join_keys() {
+    using namespace glifistore;
+    const auto smallest = std::numeric_limits<std::int64_t>::min();
+    const auto largest = std::numeric_limits<std::int64_t>::max();
+    const std::array<Value, 6> left_keys{std::monostate{},  largest, smallest,
+                                         std::int64_t{-17}, largest, std::int64_t{-19}};
+    const std::array<Value, 11> cycle{std::monostate{},  smallest,          smallest,
+                                      largest,           std::int64_t{-17}, std::int64_t{-17},
+                                      std::int64_t{-17}, std::int64_t{1},   std::int64_t{2},
+                                      std::int64_t{3},   std::int64_t{4}};
+    auto database = take(Database::open(":memory:", DatabaseOptions{.max_workers = 1}));
+    take(database.execute("CREATE TABLE ordinal_left (i BIGINT PRIMARY KEY, k BIGINT) STORAGE COLUMN"));
+    take(database.execute("CREATE TABLE ordinal_right (i BIGINT PRIMARY KEY, k BIGINT) STORAGE COLUMN"));
+    const auto append = [&](std::string_view table, std::int64_t first, std::span<const Value> keys) {
+        std::string sql = "INSERT INTO " + std::string{table} + " VALUES (?, ?)";
+        std::vector<Value> parameters;
+        parameters.reserve(keys.size() * 2);
+        for (const auto& value : keys) {
+            if (!parameters.empty()) {
+                sql += ", (?, ?)";
+            }
+            parameters.emplace_back(first++);
+            parameters.push_back(value);
+        }
+        take(database.execute(sql, std::span<const Value>{parameters}));
+    };
+    append("ordinal_left", 0, left_keys);
+    std::array<Value, 97> right_keys;
+    for (std::size_t row = 0; row < right_keys.size(); ++row) {
+        right_keys[row] = cycle[row % cycle.size()];
+    }
+
+    const auto verify = [&](std::span<const Value> right) {
+        std::vector<Row> expected;
+        std::vector<bool> matched_right(right.size());
+        for (std::size_t index = 0; index < left_keys.size(); ++index) {
+            const auto left_id = static_cast<std::int64_t>(index);
+            bool matched = false;
+            for (std::size_t row = 0; row < right.size(); ++row) {
+                if (!std::holds_alternative<std::monostate>(left_keys[index]) &&
+                    left_keys[index] == right[row]) {
+                    expected.push_back({{left_id, static_cast<std::int64_t>(row)}});
+                    matched = true;
+                    matched_right[row] = true;
+                }
+            }
+            if (!matched) {
+                expected.push_back({{left_id, std::monostate{}}});
+            }
+        }
+        for (std::size_t row = 0; row < right.size(); ++row) {
+            if (!matched_right[row]) {
+                expected.push_back({{std::monostate{}, static_cast<std::int64_t>(row)}});
+            }
+        }
+        for (const auto query : {"SELECT a.i, b.i FROM ordinal_left a FULL JOIN ordinal_right b ON a.k = b.k",
+                                 "SELECT a.i, b.i FROM ordinal_left a FULL JOIN ordinal_right b USING (k)"}) {
+            const auto actual = take(database.query(query));
+            require(std::ranges::equal(expected, actual.rows, {}, &Row::values, &Row::values),
+                    "the indexed signed key preserves NULLs, duplicates and exact outer encounter order");
+        }
+    };
+
+    constexpr std::size_t block = 64;
+    append("ordinal_right", 0, std::span{right_keys}.first(block));
+    verify(std::span{right_keys}.first(block));
+    success(database.consolidate());
+    append("ordinal_right", block, std::span{right_keys}.subspan(block));
+    verify(right_keys);
+    success(database.consolidate());
+    verify(right_keys);
+}
+
 /// Check exact intermediate admission and observable state after joined-source rejection.
 void select_join_limits() {
     using namespace glifistore;
@@ -7159,15 +7369,32 @@ void select_join_limits() {
 
 } // namespace
 
-/// Runs the public engine suite or its separately bounded adaptive execution cases.
+/// Runs the public engine suite or a separately bounded execution profile.
 int main(int argc, char** argv) {
     try {
         if (argc == 2 && std::string_view{argv[1]} == "--adaptive-execution") {
             parallel_bigint_sum();
             parallel_join_cardinality();
+            indexed_bigint_join_keys();
             parallel_typed_write_predicates();
             parallel_write_text_debit();
             std::cout << "adaptive execution tests passed\n";
+            return 0;
+        }
+        if (argc == 2 && std::string_view{argv[1]} == "--paged-execution") {
+            Scratch scratch;
+            consolidated_bigint_sum(scratch);
+            durable_paged_point_queries(scratch);
+            ordinary_file_point_queries(scratch);
+            multipage_catalog_point_queries(scratch);
+            derived_join_file_ranges(scratch);
+            paged_select_scalar_parity(scratch);
+            paged_bigint_projection_parity(scratch);
+            select_ordering(scratch);
+            ordered_bigint_range_reads(scratch);
+            ordered_text_key_intervals(scratch);
+            cached_grouping_comparison_budget(scratch);
+            std::cout << "paged execution tests passed\n";
             return 0;
         }
         require(argc == 1, "unknown engine test option");
@@ -7183,11 +7410,7 @@ int main(int argc, char** argv) {
         staged_native_bigint_batch(scratch);
         dense_native_bigint_sum();
         packed_filtered_global_aggregate();
-        consolidated_bigint_sum(scratch);
         sql_min_max_contract();
-        durable_paged_point_queries(scratch);
-        ordinary_file_point_queries(scratch);
-        multipage_catalog_point_queries(scratch);
         concurrent_snapshots();
         parameter_contract();
         rejected_parameter_contract();
@@ -7203,20 +7426,15 @@ int main(int argc, char** argv) {
         select_distinct_quantifier();
         select_relation_scope(scratch);
         packed_join_intermediates();
-        derived_join_file_ranges(scratch);
         count_join_cardinality();
         select_join_limits();
         select_ranking_functions();
         select_result_windows();
         select_subquery_contract();
         select_subquery_retention_limits();
-        select_ordering(scratch);
         compact_bigint_order_windows();
-        ordered_bigint_range_reads(scratch);
-        ordered_text_key_intervals(scratch);
         select_ordering_budget();
         grouping_comparison_budget();
-        cached_grouping_comparison_budget();
         dense_grouping_key_intervals();
         select_having_groups(scratch);
         borrowed_delete_input();

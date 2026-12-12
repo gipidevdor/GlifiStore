@@ -344,15 +344,17 @@ void stage_sql_successors(const std::filesystem::path& directory) {
     zebra.base = std::move(segment);
     zebra.delta = detail::DeltaRows{detail::DeltaRows::Format::bigints};
     candidate.generation = 3;
+    zebra.revision = candidate.generation;
     const auto layout = take(detail::plan_catalog_publication(*file, candidate, {"zebra"},
                                                               detail::PagedCatalogChange::consolidation));
-    require(layout.page_count() == 4, "consolidation writes descriptor, name, identity and root pages");
+    require(layout.page_count() > 4, "consolidation includes physical BIGINT and directory pages");
     success(detail::publish_paged_catalog(*file, layout));
     const auto third = take(detail::read_paged_catalog_metadata(*file));
     require(third.tables[1].table.consolidated_rows == 2 &&
-                third.tables[1].table.row_directory == second.tables[1].table.row_directory &&
+                !third.tables[1].table.segment_manifest.is_null() &&
+                third.tables[1].table.row_directory != second.tables[1].table.row_directory &&
                 third.tables[1].table.primary_index == second.tables[1].table.primary_index,
-            "consolidation preserves the exact physical data and index roots");
+            "consolidation replaces the row owner and preserves the exact index root");
 }
 
 /// Exact SQL point deletion chooses the tombstone publisher without copying survivors.
@@ -445,6 +447,81 @@ void packed_directory_runs(const std::filesystem::path& directory) {
     }};
     require(take(detail::read_paged_catalog(*file, {}, visitor)).live_rows == rows && ordinal == rows,
             "the final partial leaf consumes exactly its remaining identities");
+}
+
+/// A durable hybrid root uses segment locations and packed delta records in encounter order.
+void hybrid_segment_and_record_pages(const std::filesystem::path& directory) {
+    constexpr std::size_t width = 2;
+    constexpr std::size_t record_bytes = 8 + 9 * width;
+    constexpr auto slots =
+        (paged::kPagePayloadBytes - paged::kRowPageHeaderBytes) / (paged::kRowPageSlotBytes + record_bytes);
+    constexpr auto prefix = slots / 2;
+    constexpr auto rows = prefix + slots + 1;
+    auto candidate = catalog({"CREATE TABLE ledger (a BIGINT NOT NULL, b BIGINT NOT NULL) STORAGE HYBRID"});
+    candidate.generation = 1;
+    auto& table = candidate.tables.at("ledger");
+    auto segment = std::make_shared<detail::ColumnSegment>();
+    segment->row_count = prefix;
+    segment->prepare_columns(table.columns);
+    table.delta = detail::DeltaRows{detail::DeltaRows::Format::bigints};
+    for (std::size_t ordinal = 0; ordinal < rows; ++ordinal) {
+        const auto value = static_cast<std::int64_t>(ordinal + 1);
+        if (ordinal < prefix) {
+            segment->build_bigint_column(0).push_back(value);
+            segment->build_bigint_column(1).push_back(-value);
+        } else {
+            auto cells = table.delta.append_bigints_row(width);
+            cells[0] = value;
+            cells[1] = -value;
+        }
+    }
+    table.base = std::move(segment);
+    success(table.row_ids.finish_recovery(0));
+    success(table.row_ids.append(rows));
+
+    const auto path = directory / "hybrid-segment-and-records.gsdb";
+    const auto file = take(paged::File::create(path, kDatabase));
+    const auto plan = take(detail::plan_catalog_publication(*file, candidate, {"ledger"}));
+    success(detail::publish_paged_catalog(*file, plan));
+    const auto definition = take(detail::read_paged_catalog_metadata(*file)).tables.front().table;
+    const auto read = [&file](paged::PageRef ref, paged::PageKind kind, std::span<std::byte> bytes) {
+        return file->read_page(ref, kind, bytes);
+    };
+    const auto location = [&](std::uint64_t id) {
+        const auto row = take(
+            paged::lookup_row_directory(definition.row_directory, kDatabase, definition.table_id, id, read));
+        require(row.has_value(), "durable directory contains the checked row placement");
+        return row->location;
+    };
+    const auto end_of_prefix = location(prefix);
+    const auto first_delta = std::get<paged::RowRecordLocation>(location(prefix + 1));
+    const auto tail = std::get<paged::RowRecordLocation>(location(rows));
+    require(!definition.segment_manifest.is_null() &&
+                std::get<paged::SegmentRowLocation>(end_of_prefix).ordinal == prefix - 1 &&
+                first_delta.slot == 1 && tail.page.id == first_delta.page.id + 1 && tail.slot == 1,
+            "the consolidated prefix has its own pages and the row delta has a bounded tail");
+    std::uint64_t visited = 0;
+    const detail::PagedCatalogVisitor visitor{.row = [&](const paged::TableDescriptor& observed,
+                                                         std::uint64_t id, std::uint64_t version,
+                                                         const Row& row) -> Result<void> {
+        ++visited;
+        const auto value = static_cast<std::int64_t>(visited);
+        require(observed.consolidated_rows == prefix && id == visited && version == 1 &&
+                    row.values == std::vector<Value>{value, -value},
+                "recycled scratch and moved owners preserve every exact cell in encounter order");
+        return {};
+    }};
+    require(take(detail::read_paged_catalog(*file, {}, visitor)).live_rows == rows && visited == rows,
+            "the complete mixed row sequence survives publication");
+
+    const auto limited_path = directory / "shared-row-scratch-limited.gsdb";
+    const auto limited = take(paged::File::create(
+        limited_path, kDatabase, {.main_bytes = take(paged::main_extent(plan.page_count() - 1))}));
+    rejects(detail::plan_catalog_publication(*limited, candidate, {"ledger"}), ErrorCode::limit,
+            "an exact frame shortage rejects before any after-image publishes");
+    require(take(limited->anchor()).generation == 0 &&
+                std::filesystem::file_size(limited_path) == paged::kDataOffset,
+            "a rejected scratch plan leaves the durable owner unchanged");
 }
 
 /// Check full leaves, signed extremes and permutation fallback against stable physical rows.
@@ -592,6 +669,7 @@ int main() try {
     stage_sql_successors(scratch.path());
     erase_through_public_sql(scratch.path());
     packed_directory_runs(scratch.path());
+    hybrid_segment_and_record_pages(scratch.path());
     packed_primary_index_order(scratch.path(), false);
     packed_primary_index_order(scratch.path(), true);
     update_through_public_sql(scratch.path());

@@ -70,6 +70,8 @@ bytes without boxing. The ordinary codec retains every other shape, including
 nullable columns and wide streams. The refinement uses the generic BIGINT
 tag and little-endian bit representation, preserves signed values, and uses
 the same bounded record-page packing and publication path.
+The [row record scratch](v3-row-record-scratch.md) bounds the staged bytes
+for one record page and shares its slot order across native and generic records.
 
 A first and sole SQL write that stages an exact unary BIGINT deletion
 from a nonconsolidated table of at most 32 columns can record the old
@@ -93,8 +95,10 @@ recover one exact old or successor state and keep retained roots valid.
 Before emitting records, a single existing table with a short name,
 no consolidated base and inline packed BIGINT rows supplies one fixed
 record width. The row page greedily fills identical slots. The directory
-and optional unary BIGINT index have constant-width entries. The fixed
-capacity of each level determines its page count by ceiling division.
+and optional unary BIGINT index have constant-width entries. The estimate
+uses the native index leaf and branch capacities, including the eight-byte
+untagged BIGINT key. The capacity of each level determines its page count
+by ceiling division.
 When an internal group would leave one child, moving one separator to
 its sibling keeps the same number of groups. A descriptor, a single
 name leaf, an identity root and a root set complete the candidate.

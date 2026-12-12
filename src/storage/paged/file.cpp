@@ -37,7 +37,8 @@ constexpr std::size_t kSmallCacheFrames = 16;
     if (limits.main_bytes < kDataOffset || limits.main_bytes > kMaxFileOffset || limits.wal_bytes == 0 ||
         limits.wal_bytes > kMaxFileOffset || limits.cache_frames == 0 ||
         limits.cache_frames > kMaxCacheFrames || limits.cache_pins == 0 ||
-        limits.cache_pins > kMaxCachePins) {
+        limits.cache_pins > kMaxCachePins || limits.snapshot_epochs < 2 ||
+        limits.snapshot_epochs > kMaxRootEpochs) {
         return page_error(ErrorCode::invalid_argument, "invalid paged file limits");
     }
     return {};
@@ -55,6 +56,17 @@ constexpr std::size_t kSmallCacheFrames = 16;
         return page_error(ErrorCode::corruption, "paged page role mismatch");
     }
     return page;
+}
+
+/// Verify scratch before copying to the caller's admitted destination.
+[[nodiscard]] Result<void> copy_typed_main_page(const NativeFile& main, const Anchor& owner, PageRef ref,
+                                                PageKind kind, std::span<std::byte> destination) {
+    PageImage bytes;
+    if (auto read = read_typed_main_page(main, owner, ref, kind, bytes); !read) {
+        return std::unexpected(std::move(read.error()));
+    }
+    std::ranges::copy(bytes, destination.begin());
+    return {};
 }
 
 /// Derive the sidecar name by appending the WAL suffix.
@@ -153,6 +165,18 @@ bool uses_allocation_ledgers(const RootSet& roots) noexcept {
 /// Borrow only the credits counted by the checked root record.
 std::span<const std::uint64_t> credits(const RootSet& roots) noexcept {
     return std::span{roots.credits}.first(roots.credit_count);
+}
+
+/// Apply the same range and reserve guards to current and retained roots.
+[[nodiscard]] Result<void> admit_page_coordinates(const Anchor& anchor, const RootSet& roots, PageRef ref,
+                                                  PageKind kind, std::size_t extent) {
+    if (extent != kPageBytes || !valid_ref(anchor, ref)) {
+        return page_error(ErrorCode::invalid_argument, "invalid paged page read arguments");
+    }
+    if (kind != PageKind::reserve && std::ranges::binary_search(credits(roots), ref.id)) {
+        return page_error(ErrorCode::corruption, "paged content cannot reference a Reserve credit");
+    }
+    return {};
 }
 
 /// Visit the ordered difference after authorizing consumed as a subset of base.
@@ -429,6 +453,8 @@ struct File::Impl {
     RootSet roots;
     Limits limits;
     bool poisoned = false;
+    std::unique_ptr<EpochRegistry> epochs;
+    std::shared_ptr<const RootEpoch> current_epoch;
     Cache cache;
     std::map<PageRef, Cache::iterator, RefLess> cache_index;
     std::shared_ptr<PagePin::Budget> pin_budget;
@@ -488,7 +514,8 @@ struct File::Impl {
     /// Apply redo, synchronize both anchors and retire the WAL before adopting the root.
     [[nodiscard]] Result<void> install(const WalHeader& header, const RootSet& target_roots,
                                        const WalFrameLocations& locations, const PageImage& anchor_bytes,
-                                       std::size_t first_slot, std::span<const PageImage> live_images = {}) {
+                                       std::size_t first_slot, std::span<const PageImage> live_images = {},
+                                       std::shared_ptr<const RootEpoch> target_epoch = {}) {
         auto applied = live_images.empty() ? apply_wal_frames(main, wal, header)
                                            : apply_commit_frames(main, header, locations, live_images);
         if (!applied) {
@@ -512,6 +539,7 @@ struct File::Impl {
         unpublish_reused(locations.reused());
         current = header.target;
         roots = target_roots;
+        current_epoch = std::move(target_epoch);
         poisoned = false;
         return {};
     }
@@ -784,17 +812,41 @@ Result<RootSet> File::root_set() const {
     return impl_->roots;
 }
 
+/// Stage enrollment before the file records its first current epoch.
+Result<std::shared_ptr<const RootEpoch>> File::pin_root_epoch() {
+    auto& state = *impl_;
+    if (state.poisoned) {
+        return page_error(ErrorCode::indeterminate, "paged file must be reopened");
+    }
+    if (state.current_epoch) {
+        return state.current_epoch;
+    }
+    auto registry = EpochRegistry::create(state.current.identity, state.limits.snapshot_epochs);
+    if (!registry) {
+        return std::unexpected(std::move(registry.error()));
+    }
+    auto epoch = (*registry)->register_epoch(state.current, state.roots);
+    if (!epoch) {
+        return epoch;
+    }
+    state.epochs = std::move(*registry);
+    state.current_epoch = *epoch;
+    return epoch;
+}
+
+const std::shared_ptr<const RootEpoch>& File::published_epoch_for_writer() const noexcept {
+    assert(!impl_->poisoned && impl_->current_epoch);
+    return impl_->current_epoch;
+}
+
 /// Admit the healthy snapshot and reject invalid or reserved read coordinates.
 Result<Anchor> File::admit_page_read(PageRef ref, PageKind kind, std::size_t extent) const {
     auto current = anchor();
     if (!current) {
         return std::unexpected(std::move(current.error()));
     }
-    if (extent != kPageBytes || !valid_ref(*current, ref)) {
-        return page_error(ErrorCode::invalid_argument, "invalid paged page read arguments");
-    }
-    if (kind != PageKind::reserve && std::ranges::binary_search(credits(impl_->roots), ref.id)) {
-        return page_error(ErrorCode::corruption, "paged content cannot reference a Reserve credit");
+    if (auto admitted = admit_page_coordinates(*current, impl_->roots, ref, kind, extent); !admitted) {
+        return std::unexpected(std::move(admitted.error()));
     }
     return current;
 }
@@ -805,12 +857,27 @@ Result<void> File::read_page(PageRef ref, PageKind kind, std::span<std::byte> de
     if (!current) {
         return std::unexpected(std::move(current.error()));
     }
-    PageImage bytes;
-    if (auto read = read_typed_main_page(impl_->main, *current, ref, kind, bytes); !read) {
-        return std::unexpected(std::move(read.error()));
+    return copy_typed_main_page(impl_->main, *current, ref, kind, destination);
+}
+
+Result<void> File::admit_snapshot_read(const RootEpoch& epoch, PageRef ref, PageKind kind,
+                                       std::size_t extent) const {
+    const auto& state = *impl_;
+    if (state.poisoned) {
+        return page_error(ErrorCode::indeterminate, "paged file must be reopened");
     }
-    std::ranges::copy(bytes, destination.begin());
-    return {};
+    if (!state.epochs || !state.epochs->owns(epoch) || kind == PageKind::reserve) {
+        return page_error(ErrorCode::invalid_argument, "invalid paged snapshot read authority");
+    }
+    return admit_page_coordinates(epoch.anchor(), epoch.roots(), ref, kind, extent);
+}
+
+Result<void> File::read_snapshot_page(const RootEpoch& epoch, PageRef ref, PageKind kind,
+                                      std::span<std::byte> destination) const {
+    if (auto admitted = admit_snapshot_read(epoch, ref, kind, destination.size()); !admitted) {
+        return admitted;
+    }
+    return copy_typed_main_page(impl_->main, epoch.anchor(), ref, kind, destination);
 }
 
 Result<RowPageView> File::read_row_page(PageRef ref, std::uint64_t table, std::uint64_t schema_version,
@@ -819,7 +886,20 @@ Result<RowPageView> File::read_row_page(PageRef ref, std::uint64_t table, std::u
     if (!current) {
         return std::unexpected(std::move(current.error()));
     }
-    auto envelope = read_typed_main_page(impl_->main, *current, ref, PageKind::row, scratch);
+    return read_owned_row_page(*current, ref, table, schema_version, scratch);
+}
+
+Result<RowPageView> File::read_snapshot_row_page(const RootEpoch& epoch, PageRef ref, std::uint64_t table,
+                                                 std::uint64_t schema_version, PageImage& scratch) const {
+    if (auto admitted = admit_snapshot_read(epoch, ref, PageKind::row, scratch.size()); !admitted) {
+        return std::unexpected(std::move(admitted.error()));
+    }
+    return read_owned_row_page(epoch.anchor(), ref, table, schema_version, scratch);
+}
+
+Result<RowPageView> File::read_owned_row_page(const Anchor& owner, PageRef ref, std::uint64_t table,
+                                              std::uint64_t schema_version, PageImage& scratch) const {
+    auto envelope = read_typed_main_page(impl_->main, owner, ref, PageKind::row, scratch);
     if (!envelope) {
         return std::unexpected(std::move(envelope.error()));
     }
@@ -954,6 +1034,15 @@ Result<void> File::commit(const Anchor& target, std::span<const PageImage> image
         return checked;
     }
 
+    std::shared_ptr<const RootEpoch> target_epoch;
+    if (state.epochs) {
+        auto prepared = state.epochs->register_epoch(target, *roots);
+        if (!prepared) {
+            return std::unexpected(std::move(prepared.error()));
+        }
+        target_epoch = std::move(*prepared);
+    }
+
     state.poisoned = true;
     if (auto cleared = state.wal.resize(0); !cleared) {
         return indeterminate(std::move(cleared.error()));
@@ -976,7 +1065,7 @@ Result<void> File::commit(const Anchor& target, std::span<const PageImage> image
         return indeterminate(std::move(synced.error()));
     }
     return state.install(header, *roots, *locations, *anchor_bytes,
-                         static_cast<std::size_t>(target.generation % 2), images);
+                         static_cast<std::size_t>(target.generation % 2), images, std::move(target_epoch));
 } catch (const std::bad_alloc&) {
 
     return std::unexpected(Error{impl_->poisoned ? ErrorCode::indeterminate : ErrorCode::limit, {}});

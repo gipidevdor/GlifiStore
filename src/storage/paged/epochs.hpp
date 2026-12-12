@@ -13,8 +13,12 @@
 
 namespace glifistore::storage::paged {
 
+inline constexpr std::size_t kMaxRootEpochs = 4096;
+
 class RootEpoch {
     friend class EpochRegistry;
+
+    struct Scope {};
 
     class ConstructionToken {
         friend class EpochRegistry;
@@ -22,7 +26,8 @@ class RootEpoch {
     };
 
   public:
-    RootEpoch(ConstructionToken, const Anchor& anchor, const RootSet& roots) noexcept;
+    RootEpoch(ConstructionToken, const Anchor& anchor, const RootSet& roots,
+              std::shared_ptr<const Scope> scope) noexcept;
     RootEpoch(const RootEpoch&) = delete;
     RootEpoch& operator=(const RootEpoch&) = delete;
 
@@ -32,6 +37,7 @@ class RootEpoch {
   private:
     const Anchor anchor_;
     const RootSet roots_;
+    const std::shared_ptr<const Scope> scope_;
 };
 
 /// Local registry for one serialized writer. Retained roots can outlive it and
@@ -53,6 +59,8 @@ class EpochRegistry {
     /// Register the resulting strong owner before preparing it for publication.
     [[nodiscard]] Result<std::shared_ptr<const RootEpoch>> register_epoch(const Anchor& anchor,
                                                                           const RootSet& roots);
+    /// Check that this exact registry minted the supplied epoch.
+    [[nodiscard]] bool owns(const RootEpoch& epoch) const noexcept;
     [[nodiscard]] std::optional<std::uint64_t> oldest_live_generation() const noexcept;
 
   private:
@@ -63,6 +71,7 @@ class EpochRegistry {
 
     Identity identity_;
     std::size_t capacity_;
+    const std::shared_ptr<const RootEpoch::Scope> scope_;
     std::vector<Entry> entries_;
 };
 

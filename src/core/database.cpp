@@ -11,6 +11,7 @@
 #include "execution/memory_point_update.hpp"
 #include "glifistore/core/codec.hpp"
 #include "glifistore/sql/parser.hpp"
+#include "storage/paged/epochs.hpp"
 
 #ifdef GLIFISTORE_VFS_FAULT_TESTING
 #include "core/consolidation_test_hook.hpp"
@@ -39,14 +40,50 @@
 namespace glifistore {
 namespace {
 
-/// Acquires a catalog snapshot and rechecks poison after pinning its owner.
-[[nodiscard]] Result<std::shared_ptr<const detail::CatalogState>> pin_catalog(detail::DatabaseState* state) {
+/// Admit the owning handle before either acquiring a snapshot or faulting in a page.
+[[nodiscard]] Result<void> require_healthy_database(const detail::DatabaseState* state) {
     if (!state) {
         return detail::failure_with_optional_text(ErrorCode::closed, "database was moved");
     }
     if (state->poisoned.load(std::memory_order_acquire)) {
         return detail::failure_with_optional_text(ErrorCode::indeterminate,
                                                   "database requires close and reopen");
+    }
+    return {};
+}
+
+/// Prepare the checked resident view of the current root under the held file lock.
+[[nodiscard]] Result<void> materialize_current_catalog(detail::DatabaseState& state) try {
+    assert(state.file && state.recovery_pending.load(std::memory_order_relaxed));
+    auto recovered = detail::recover_paged_catalog(*state.file);
+    if (!recovered) {
+        return std::unexpected(std::move(recovered.error()));
+    }
+    auto prepared = concurrency::ImmutablePublication<detail::CatalogState>::prepare(
+        std::make_shared<detail::CatalogState>(std::move(*recovered)));
+    if (!prepared) {
+        return std::unexpected(std::move(prepared.error()));
+    }
+    state.current.publish(std::move(*prepared));
+    state.recovery_pending.store(false, std::memory_order_release);
+    return {};
+} catch (const std::bad_alloc&) {
+
+    return std::unexpected(Error{ErrorCode::limit, {}});
+}
+
+/// Acquires a catalog snapshot and rechecks poison after pinning its owner.
+[[nodiscard]] Result<std::shared_ptr<const detail::CatalogState>> pin_catalog(detail::DatabaseState* state) {
+    if (auto healthy = require_healthy_database(state); !healthy) {
+        return std::unexpected(std::move(healthy.error()));
+    }
+    if (state->recovery_pending.load(std::memory_order_acquire)) {
+        const std::lock_guard lock(state->commit_mutex);
+        if (state->recovery_pending.load(std::memory_order_relaxed)) {
+            if (auto ready = materialize_current_catalog(*state); !ready) {
+                return std::unexpected(std::move(ready.error()));
+            }
+        }
     }
     auto snapshot = state->current.snapshot();
     if (!snapshot) {
@@ -59,9 +96,10 @@ namespace {
     return snapshot;
 }
 
+using TableNames = std::set<std::string, std::less<>>;
+
 /// Records the first use of a table within the dependency cap.
-[[nodiscard]] Result<void> observe(detail::TransactionState& transaction, const std::string& table) {
-    auto& observed = transaction.observed_tables;
+[[nodiscard]] Result<void> observe(TableNames& observed, const std::string& table) {
     const auto position = observed.lower_bound(table);
     if (position != observed.end() && *position == table) {
         return {};
@@ -73,33 +111,32 @@ namespace {
     return {};
 }
 
-[[nodiscard]] Result<void> observe_select(detail::TransactionState& transaction, const sql::Select& select);
+[[nodiscard]] Result<void> observe_select(TableNames& observed, const sql::Select& select);
 
 /// Visits the underlying catalog names in FROM order, descending into derived query blocks.
-[[nodiscard]] Result<void> observe_source(detail::TransactionState& transaction,
-                                          const sql::TableReference& source) {
+[[nodiscard]] Result<void> observe_source(TableNames& observed, const sql::TableReference& source) {
     switch (source.kind) {
     case sql::TableReference::Kind::named:
-        return observe(transaction, source.table);
+        return observe(observed, source.table);
     case sql::TableReference::Kind::derived:
-        return observe_select(transaction, *source.query);
+        return observe_select(observed, *source.query);
     case sql::TableReference::Kind::joined:
-        if (auto left = observe_source(transaction, *source.left); !left) {
+        if (auto left = observe_source(observed, *source.left); !left) {
             return left;
         }
-        return observe_source(transaction, *source.right);
+        return observe_source(observed, *source.right);
     }
     return std::unexpected(Error{ErrorCode::execution, "invalid table reference"});
 }
 
 /// Records sources in the pinned query tree before binding can observe catalog state.
-[[nodiscard]] Result<void> observe_select(detail::TransactionState& transaction, const sql::Select& select) {
-    auto from = select.from ? observe_source(transaction, *select.from) : observe(transaction, select.table);
+[[nodiscard]] Result<void> observe_select(TableNames& observed, const sql::Select& select) {
+    auto from = select.from ? observe_source(observed, *select.from) : observe(observed, select.table);
     if (!from) {
         return from;
     }
     for (const auto& nested : select.subqueries) {
-        if (auto result = observe_select(transaction, *nested); !result) {
+        if (auto result = observe_select(observed, *nested); !result) {
             return result;
         }
     }
@@ -350,6 +387,21 @@ static_assert(catalog_extent_laws());
     if (!prepared) {
         return std::unexpected(std::move(prepared.error()));
     }
+    using PagedPublication = concurrency::ImmutablePublication<detail::PagedSqlGeneration>;
+    std::shared_ptr<detail::PagedSqlGeneration> paged_successor;
+    std::optional<PagedPublication::Prepared> paged_prepared;
+    if (database.paged_sql) {
+        try {
+            paged_successor = std::make_shared<detail::PagedSqlGeneration>();
+            auto admitted = PagedPublication::prepare(paged_successor);
+            if (!admitted) {
+                return std::unexpected(std::move(admitted.error()));
+            }
+            paged_prepared.emplace(std::move(*admitted));
+        } catch (const std::bad_alloc&) {
+            return std::unexpected(Error{ErrorCode::limit, {}});
+        }
+    }
     if (file_plan) {
         auto committed = detail::publish_paged_catalog(*database.file, *file_plan);
         if (!committed) {
@@ -364,6 +416,10 @@ static_assert(catalog_extent_laws());
     merged->canonical_catalog_extent = validated_extent;
     metadata.armed = false;
     database.current.publish(std::move(*prepared));
+    if (paged_prepared) {
+        paged_successor->epoch = database.file->published_epoch_for_writer();
+        database.paged_current.publish(std::move(*paged_prepared));
+    }
     context.reset();
     return {};
 }
@@ -766,6 +822,110 @@ struct StatementCache {
                               published && static_cast<bool>(database.file));
 }
 
+/// Run a paged SELECT against a retained epoch under the held file lock.
+[[nodiscard]] Result<QueryResult> read_paged_select(detail::DatabaseState& database,
+                                                    std::shared_ptr<const storage::paged::RootEpoch> snapshot,
+                                                    const sql::Select& select,
+                                                    std::span<const Value> parameters) {
+    assert(database.file);
+    if (auto healthy = require_healthy_database(&database); !healthy) {
+        return std::unexpected(std::move(healthy.error()));
+    }
+    if (auto admitted = detail::validate_select_parameters(parameters); !admitted) {
+        return std::unexpected(std::move(admitted.error()));
+    }
+    constexpr auto request_limit = std::uint64_t{1} << 22;
+    auto cursor =
+        detail::PagedTableCursor::open(std::move(snapshot), select.table, *database.file,
+                                       {.max_page_reads = request_limit, .max_row_visits = request_limit});
+    if (!cursor) {
+        return std::unexpected(std::move(cursor.error()));
+    }
+    return detail::run_paged_select(*cursor, select, parameters);
+}
+
+/// Prepare the checked source tables privately for an operator using the resident interface.
+[[nodiscard]] Result<QueryResult> read_paged_sources(detail::DatabaseState& database,
+                                                     const storage::paged::RootEpoch& snapshot,
+                                                     const sql::Select& select,
+                                                     std::span<const Value> parameters) {
+    std::shared_ptr<const detail::CatalogState> resident;
+    std::optional<detail::CatalogState> sources;
+    {
+        const std::lock_guard lock(database.commit_mutex);
+        if (auto healthy = require_healthy_database(&database); !healthy) {
+            return std::unexpected(std::move(healthy.error()));
+        }
+        const auto& current = database.current.current_for_writer();
+        if (current && current->generation == snapshot.anchor().generation) {
+            resident = current;
+        } else {
+            TableNames names;
+            if (auto observed = observe_select(names, select); !observed) {
+                return std::unexpected(std::move(observed.error()));
+            }
+            auto selected = detail::recover_paged_catalog_selection(*database.file, snapshot, names);
+            if (!selected) {
+                return std::unexpected(std::move(selected.error()));
+            }
+            sources.emplace(std::move(*selected));
+        }
+    }
+    return read_catalog(database, resident ? *resident : *sources, select, parameters, true);
+}
+
+/// Evaluate an autocommit query from a committed generation.
+[[nodiscard]] Result<QueryResult> read_autocommit(detail::DatabaseState& database, const sql::Select& select,
+                                                  std::span<const Value> parameters) {
+    if (database.paged_sql) {
+        auto snapshot = database.paged_current.snapshot();
+        if (!snapshot) {
+            return std::unexpected(std::move(snapshot.error()));
+        }
+        if (detail::supports_paged_select(select)) {
+            const std::lock_guard lock(database.commit_mutex);
+            return read_paged_select(database, (*snapshot)->epoch, select, parameters);
+        }
+        return read_paged_sources(database, *(*snapshot)->epoch, select, parameters);
+    }
+    auto snapshot = pin_catalog(&database);
+    if (!snapshot) {
+        return std::unexpected(std::move(snapshot.error()));
+    }
+    return read_catalog(database, **snapshot, select, parameters, true);
+}
+
+/// Check the transaction's original epoch before using a resident operator.
+[[nodiscard]] Result<void> materialize_transaction_catalog(detail::TransactionState& transaction) try {
+    if (transaction.snapshot) {
+        return {};
+    }
+    auto& database = *transaction.database;
+    const std::lock_guard lock(database.commit_mutex);
+    const auto anchor = database.file->anchor();
+    if (!anchor) {
+        return std::unexpected(anchor.error());
+    }
+    if (*anchor == transaction.paged_snapshot->anchor()) {
+        if (database.recovery_pending.load(std::memory_order_relaxed)) {
+            if (auto ready = materialize_current_catalog(database); !ready) {
+                return ready;
+            }
+        }
+        transaction.snapshot = database.current.current_for_writer();
+    } else {
+        auto recovered = detail::recover_paged_catalog(*database.file, *transaction.paged_snapshot);
+        if (!recovered) {
+            return std::unexpected(std::move(recovered.error()));
+        }
+        transaction.snapshot = std::make_shared<detail::CatalogState>(std::move(*recovered));
+    }
+    return {};
+} catch (const std::bad_alloc&) {
+
+    return std::unexpected(Error{ErrorCode::limit, {}});
+}
+
 /// Binds the statement to a transaction view and stages only validated mutations.
 [[nodiscard]] Result<QueryResult> evaluate(detail::TransactionState* transaction, std::string_view input,
                                            std::span<const Value> parameters, bool read_only) try {
@@ -778,15 +938,31 @@ struct StatementCache {
         return std::unexpected(std::move(statement.error()));
     }
     const auto& parsed = statement->get();
-    const auto& visible = transaction->working ? *transaction->working->catalog : *transaction->snapshot;
     if (const auto* select = std::get_if<sql::Select>(&parsed)) {
-        if (auto observed = observe_select(*transaction, *select); !observed) {
+        if (auto observed = observe_select(transaction->observed_tables, *select); !observed) {
             return std::unexpected(std::move(observed.error()));
         }
+        if (transaction->paged_snapshot && !transaction->working && detail::supports_paged_select(*select)) {
+            const std::lock_guard lock(transaction->database->commit_mutex);
+            return read_paged_select(*transaction->database, transaction->paged_snapshot, *select,
+                                     parameters);
+        }
+        if (transaction->paged_snapshot && !transaction->snapshot) {
+            return read_paged_sources(*transaction->database, *transaction->paged_snapshot, *select,
+                                      parameters);
+        }
+        if (auto ready = materialize_transaction_catalog(*transaction); !ready) {
+            return std::unexpected(std::move(ready.error()));
+        }
+        const auto& visible = transaction->working ? *transaction->working->catalog : *transaction->snapshot;
         return read_catalog(*transaction->database, visible, *select, parameters, !transaction->working);
     }
+    if (auto ready = materialize_transaction_catalog(*transaction); !ready) {
+        return std::unexpected(std::move(ready.error()));
+    }
+    const auto& visible = transaction->working ? *transaction->working->catalog : *transaction->snapshot;
     const auto& table = std::visit([](const auto& ast) -> const std::string& { return ast.table; }, parsed);
-    if (auto observed = observe(*transaction, table); !observed) {
+    if (auto observed = observe(transaction->observed_tables, table); !observed) {
         return std::unexpected(std::move(observed.error()));
     }
     if (const auto* insert = std::get_if<sql::Insert>(&parsed)) {
@@ -926,7 +1102,7 @@ detail::acquire_executor(detail::DatabaseState& database) {
     return open(path, DatabaseOptions{});
 }
 
-/// Validates options, recovers durable state when present and publishes the initial catalog.
+/// Validates options and admits either the cold durable epoch or a resident initial catalog.
 [[nodiscard]] Result<Database> Database::open(const std::filesystem::path& path,
                                               DatabaseOptions options) try {
     if (path.empty()) {
@@ -946,7 +1122,8 @@ detail::acquire_executor(detail::DatabaseState& database) {
                                                   "parallel thresholds must be positive");
     }
     auto state = std::make_shared<detail::DatabaseState>();
-    if (!state->current.metadata_is_lock_free() || !state->poisoned.is_lock_free()) {
+    if (!state->current.metadata_is_lock_free() || !state->paged_current.metadata_is_lock_free() ||
+        !state->poisoned.is_lock_free()) {
         return detail::failure_with_optional_text(ErrorCode::unsupported,
                                                   "native lock-free snapshot metadata is required");
     }
@@ -959,19 +1136,47 @@ detail::acquire_executor(detail::DatabaseState& database) {
     state->enable_parallel_consolidation_ranges = options.enable_parallel_consolidation_ranges;
     state->enable_parallel_writes = options.enable_parallel_writes;
     state->parallel_thresholds = thresholds;
-    auto catalog = std::make_shared<detail::CatalogState>();
+    std::shared_ptr<detail::CatalogState> catalog;
     if (path != ":memory:") {
         auto file = storage::paged::File::open_or_create(path);
         if (!file) {
             return std::unexpected(std::move(file.error()));
         }
+        const auto anchor = (*file)->anchor();
+        if (!anchor) {
+            return std::unexpected(anchor.error());
+        }
+        const auto roots = (*file)->root_set();
+        if (!roots) {
+            return std::unexpected(roots.error());
+        }
+        if (roots->reusable.is_null() && roots->retirement.is_null()) {
+            if (auto metadata = detail::read_paged_catalog_metadata(**file); !metadata) {
+                return std::unexpected(std::move(metadata.error()));
+            }
+            auto epoch = (*file)->pin_root_epoch();
+            if (!epoch) {
+                return std::unexpected(std::move(epoch.error()));
+            }
+            auto paged = concurrency::ImmutablePublication<detail::PagedSqlGeneration>::prepare(
+                std::make_shared<detail::PagedSqlGeneration>(detail::PagedSqlGeneration{std::move(*epoch)}));
+            if (!paged) {
+                return std::unexpected(std::move(paged.error()));
+            }
+            state->file = std::move(*file);
+            state->paged_sql = true;
+            state->recovery_pending.store(true, std::memory_order_release);
+            state->paged_current.publish(std::move(*paged));
+            return Database(std::move(state));
+        }
         auto decoded = detail::recover_paged_catalog(**file);
         if (!decoded) {
             return std::unexpected(std::move(decoded.error()));
         }
-        *catalog = std::move(*decoded);
+        catalog = std::make_shared<detail::CatalogState>(std::move(*decoded));
         state->file = std::move(*file);
     } else {
+        catalog = std::make_shared<detail::CatalogState>();
         auto extent = detail::validate_catalog(*catalog);
         if (!extent) {
             return std::unexpected(std::move(extent.error()));
@@ -991,6 +1196,19 @@ detail::acquire_executor(detail::DatabaseState& database) {
 
 /// Pins the current catalog for a new private transaction.
 [[nodiscard]] Result<Transaction> Database::begin_transaction() const try {
+    if (auto healthy = require_healthy_database(state_.get()); !healthy) {
+        return std::unexpected(std::move(healthy.error()));
+    }
+    if (state_->paged_sql) {
+        auto snapshot = state_->paged_current.snapshot();
+        if (!snapshot) {
+            return std::unexpected(std::move(snapshot.error()));
+        }
+        if (auto healthy = require_healthy_database(state_.get()); !healthy) {
+            return std::unexpected(std::move(healthy.error()));
+        }
+        return Transaction(std::make_unique<detail::TransactionState>(state_, (*snapshot)->epoch));
+    }
     auto snapshot = pin_catalog(state_.get());
     if (!snapshot) {
         return std::unexpected(std::move(snapshot.error()));
@@ -1003,7 +1221,7 @@ detail::acquire_executor(detail::DatabaseState& database) {
 
 /// Executes and commits one statement within a scoped transaction.
 [[nodiscard]] Result<QueryResult> Database::execute(std::string_view input,
-                                                    std::span<const Value> parameters) const {
+                                                    std::span<const Value> parameters) const try {
     auto transaction = begin_transaction();
     if (!transaction) {
         return std::unexpected(std::move(transaction.error()));
@@ -1017,27 +1235,41 @@ detail::acquire_executor(detail::DatabaseState& database) {
         return std::unexpected(std::move(committed.error()));
     }
     return result;
+} catch (const std::bad_alloc&) {
+
+    return std::unexpected(Error{ErrorCode::limit, {}});
 }
 
 /// Runs read-only syntax against a pinned publication.
 [[nodiscard]] Result<QueryResult> Database::query(std::string_view input,
                                                   std::span<const Value> parameters) const try {
-    auto snapshot = pin_catalog(state_.get());
-    if (!snapshot) {
-        return std::unexpected(std::move(snapshot.error()));
+    if (auto healthy = require_healthy_database(state_.get()); !healthy) {
+        return std::unexpected(std::move(healthy.error()));
+    }
+    std::shared_ptr<const detail::CatalogState> snapshot;
+    if (!state_->paged_sql) {
+        auto pinned = pin_catalog(state_.get());
+        if (!pinned) {
+            return std::unexpected(std::move(pinned.error()));
+        }
+        snapshot = std::move(*pinned);
     }
     std::optional<sql::Statement> local_owner;
     auto statement = prepare_statement(*state_, input, true, local_owner);
     if (!statement) {
         return std::unexpected(std::move(statement.error()));
     }
-    return read_catalog(*state_, **snapshot, std::get<sql::Select>(statement->get()), parameters, true);
+    const auto& select = std::get<sql::Select>(statement->get());
+    return snapshot ? read_catalog(*state_, *snapshot, select, parameters, true)
+                    : read_autocommit(*state_, select, parameters);
 } catch (const std::bad_alloc&) {
 
     return std::unexpected(Error{ErrorCode::limit, {}});
 }
 
 namespace {
+
+constexpr std::size_t kMaxPackedConsolidationGroup = 4;
 
 /// Builds eligible column segments in a private catalog before commit can begin.
 [[nodiscard]] Result<void> prepare_consolidation(detail::TransactionState& context) try {
@@ -1109,6 +1341,48 @@ namespace {
                         bounds->include(value);
                     }
                 });
+            }
+        }
+
+        /// Group only checked dense delta columns, with at least one group per participant.
+        [[nodiscard]] std::size_t packed_group_width(std::size_t participants) const noexcept {
+            constexpr std::size_t minimum_rows = 4096;
+            constexpr std::size_t maximum_columns = 32;
+            const auto width = table.columns.size();
+            if (table.base || !table.delta.stores_bigints() || segment->row_count < minimum_rows ||
+                width > maximum_columns ||
+                !std::ranges::all_of(table.columns, detail::ColumnSegment::stores_dense_bigints)) {
+                return 1;
+            }
+            return std::clamp(width / participants, std::size_t{1}, kMaxPackedConsolidationGroup);
+        }
+
+        /// Copy each borrowed packed run while its adjacent columns are resident.
+        void build_packed_group(std::size_t first, std::size_t count) const {
+            const auto width = table.columns.size();
+            const auto rows = segment->row_count;
+            std::array<std::span<std::int64_t>, kMaxPackedConsolidationGroup> outputs;
+            const auto group = std::span(outputs).first(count);
+            for (std::size_t column = 0; column < count; ++column) {
+                auto& output = segment->build_bigint_column(first + column);
+                output.resize(rows);
+                group[column] = output;
+            }
+            for (std::size_t row = 0; row < rows;) {
+                const auto block = table.delta.bigint_block_at(row);
+                const auto live = block.size() / width;
+                for (std::size_t column = 0; column < count; ++column) {
+                    const auto destination = group[column].subspan(row, live);
+                    auto cell = first + column;
+                    for (auto& value : destination) {
+                        value = block[cell];
+                        cell += width;
+                    }
+                    // Admission has allocated bounds for every dense destination column.
+                    segment->bigint_bounds[first + column].merge(
+                        detail::BigintColumnBounds::from_dense(destination));
+                }
+                row += live;
             }
         }
 
@@ -1208,7 +1482,7 @@ namespace {
          entry = std::find_if(std::next(entry), tables.end(), eligible)) {
         auto& [name, table] = *entry;
         // The merge may retain a newer version of any table outside this plan.
-        if (auto observed = observe(context, name); !observed) {
+        if (auto observed = observe(context.observed_tables, name); !observed) {
             return std::unexpected(std::move(observed.error()));
         }
         context.written_tables.insert(name);
@@ -1374,7 +1648,13 @@ namespace {
             const bool parallel =
                 database.max_workers > 1 && columns > 1 &&
                 plan->segment->row_count >= database.parallel_thresholds.consolidation_min_rows;
-            auto completed = run(columns, parallel, [&](std::size_t column) { plan->build_column(column); });
+            const auto group = plan->packed_group_width(parallel ? database.max_workers : 1);
+            auto completed =
+                group == 1 ? run(columns, parallel, [&](std::size_t column) { plan->build_column(column); })
+                           : run(1 + (columns - 1) / group, parallel, [&](std::size_t index) {
+                                 const auto first = index * group;
+                                 plan->build_packed_group(first, std::min(group, columns - first));
+                             });
             if (!completed) {
                 return std::unexpected(std::move(completed.error()));
             }
@@ -1396,6 +1676,9 @@ namespace {
         return std::unexpected(std::move(transaction.error()));
     }
     auto& context = *transaction->state_;
+    if (auto ready = materialize_transaction_catalog(context); !ready) {
+        return ready;
+    }
     if (auto prepared = prepare_consolidation(context); !prepared) {
         return prepared;
     }

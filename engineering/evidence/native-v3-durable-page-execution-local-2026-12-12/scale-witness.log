@@ -1,0 +1,4 @@
+1000000 × 30  delta  current  1
+delta: 1000000 rows × 30 columns, 6 exact SQL results, WAL 0 bytes
+1000000 × 30  consolidated  current  1
+consolidated: 1000000 rows × 30 columns, 6 exact SQL results, WAL 0 bytes

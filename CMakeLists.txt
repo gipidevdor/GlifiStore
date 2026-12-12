@@ -115,7 +115,8 @@ set(paged_storage_sources src/storage/paged/wire.cpp src/storage/paged/replay.cp
     src/storage/paged/row_append.cpp src/storage/paged/row_update.cpp)
 set(storage_checksum_sources src/platform/storage_crc32c.cpp)
 set(paged_column_storage_sources src/platform/byte_delta_selection.cpp
-    src/storage/column/bigint_column_block.cpp src/storage/paged/bigint_column_page.cpp)
+    src/storage/column/bigint_column_block.cpp src/storage/paged/bigint_column_page.cpp
+    src/storage/paged/column_segment.cpp)
 add_library(glifistore_storage ${storage_checksum_sources}
     ${paged_storage_sources} ${paged_column_storage_sources})
 add_library(GlifiStore::Storage ALIAS glifistore_storage)
@@ -232,6 +233,7 @@ if(BUILD_TESTING)
         add_test(NAME ${suite} COMMAND glifistore_${suite}_tests)
     endforeach()
     add_test(NAME adaptive_execution COMMAND glifistore_engine_tests --adaptive-execution)
+    add_test(NAME paged_execution COMMAND glifistore_engine_tests --paged-execution)
     add_executable(glifistore_v3_public_database_tests tests/v3_public_database_tests.cpp)
     target_include_directories(glifistore_v3_public_database_tests PRIVATE "${PROJECT_SOURCE_DIR}/src")
     target_link_libraries(glifistore_v3_public_database_tests PRIVATE glifistore_engine)

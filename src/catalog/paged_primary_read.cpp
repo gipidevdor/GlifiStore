@@ -4,12 +4,15 @@
 #include "catalog/paged_primary_read.hpp"
 
 #include "catalog/paged_catalog_identity.hpp"
+#include "core/state.hpp"
+#include "storage/paged/column_segment.hpp"
 #include "storage/paged/file.hpp"
 #include "storage/paged/overflow.hpp"
 #include "storage/paged/primary_index.hpp"
 #include "storage/paged/row_values.hpp"
 
 #include <algorithm>
+#include <array>
 #include <new>
 #include <span>
 #include <utility>
@@ -24,6 +27,7 @@ struct ResolvedRow {
     Row row;
     std::uint64_t version;
     std::uint8_t directory_pages;
+    std::optional<paged::SegmentRowLocation> segment;
 };
 
 /// Resolve one checked row-directory slot without exposing borrowed page bytes.
@@ -51,7 +55,45 @@ struct ResolvedRow {
     }
     const auto* location = std::get_if<paged::RowRecordLocation>(&(**entry).location);
     if (!location) {
-        return paged::page_error(ErrorCode::unsupported, "paged point lookup needs a segment reader");
+        auto segment = paged::BigintSegmentReader::open(anchor, table, schema.columns, reader);
+        if (!segment) {
+            return std::unexpected(std::move(segment.error()));
+        }
+        auto row = segment->row(**entry);
+        if (!row) {
+            return std::unexpected(std::move(row.error()));
+        }
+        const auto bytes = measure_catalog_append(std::span<const Row>{&*row, 1}, 0);
+        if (!bytes) {
+            return std::unexpected(bytes.error());
+        }
+        if (*bytes > row_budget) {
+            return paged::page_error(ErrorCode::limit, "paged column row exceeds its byte budget");
+        }
+        if (!expected_record.empty()) {
+            std::array<std::int64_t, paged::kMaxInlineBigintRowColumns> values{};
+            if (row->values.size() > values.size()) {
+                return paged::page_error(ErrorCode::corruption, "paged column row differs from SQL width");
+            }
+            const auto integers = std::span(values).first(row->values.size());
+            for (std::size_t column = 0; column < integers.size(); ++column) {
+                const auto* value = std::get_if<std::int64_t>(&row->values[column]);
+                if (!value) {
+                    return paged::page_error(ErrorCode::corruption, "paged column row differs from SQL type");
+                }
+                integers[column] = *value;
+            }
+            auto encoded = paged::encode_inline_bigint_row(integers);
+            if (!encoded) {
+                return std::unexpected(encoded.error());
+            }
+            if (!std::ranges::equal(*encoded, expected_record)) {
+                return paged::page_error(ErrorCode::corruption,
+                                         "paged column row differs from the checked SQL record");
+            }
+        }
+        return ResolvedRow{std::move(*row), (**entry).version, directory_pages,
+                           std::get<paged::SegmentRowLocation>((**entry).location)};
     }
 
     paged::PageImage image;
@@ -87,7 +129,7 @@ struct ResolvedRow {
     if (!row) {
         return std::unexpected(std::move(row.error()));
     }
-    return ResolvedRow{std::move(*row), record->version, directory_pages};
+    return ResolvedRow{std::move(*row), record->version, directory_pages, std::nullopt};
 }
 
 } // namespace
@@ -150,7 +192,7 @@ read_paged_primary_row(const paged::Anchor& anchor, const paged::RootSet& roots,
         return paged::page_error(ErrorCode::corruption, "paged schema name differs from the catalog key");
     }
     const auto primary = std::ranges::find(schema->columns, true, &Column::primary_key);
-    if (primary == schema->columns.end() || !bound.segment_manifest.is_null()) {
+    if (primary == schema->columns.end()) {
         return paged::page_error(ErrorCode::unsupported,
                                  "paged point lookup needs an indexed unary row table");
     }
@@ -173,7 +215,9 @@ read_paged_primary_row(const paged::Anchor& anchor, const paged::RootSet& roots,
                                  "paged primary index key differs from the stored row");
     }
     if (witness) {
-        *witness = {*catalog, name, bound, binding, **found, row->version, name_pages, row->directory_pages};
+        *witness = {*catalog,    name,         bound,      binding,
+                    **found,     row->version, name_pages, row->directory_pages,
+                    row->segment};
     }
     return std::move(row->row);
 } catch (const std::bad_alloc&) {

@@ -8,6 +8,7 @@
 #include "catalog/paged_primary_read.hpp"
 #include "core/state.hpp"
 #include "storage/paged/catalog_tree.hpp"
+#include "storage/paged/column_segment.hpp"
 #include "storage/paged/overflow.hpp"
 #include "storage/paged/primary_index.hpp"
 #include "storage/paged/primary_insert.hpp"
@@ -360,8 +361,9 @@ class TableRowIds {
 /// Reconstruct only one directory leaf at a time from the emitted record pages.
 [[nodiscard]] Result<paged::PageRef> write_row_directory(CatalogWriter& writer, std::uint64_t table,
                                                          std::span<const RowPageRun> runs,
-                                                         const SqlRowIds& identities) {
-    if (runs.empty()) {
+                                                         const SqlRowIds& identities,
+                                                         std::size_t segment_rows = 0) {
+    if (runs.empty() && segment_rows == 0) {
         return paged::PageRef{};
     }
     std::array<paged::RowDirectoryEntry, paged::kMaxRowDirectoryLeafEntries> entries;
@@ -380,15 +382,21 @@ class TableRowIds {
         return {};
     };
     TableRowIds rows(identities);
+    const auto emit = [&](paged::RowLocation location) -> Result<void> {
+        entries[count++] = {rows.next(), writer.generation, location};
+        return count == entries.size() ? flush() : Result<void>{};
+    };
+    for (std::size_t ordinal = 0; ordinal < segment_rows; ++ordinal) {
+        if (auto added = emit(paged::SegmentRowLocation{writer.generation, ordinal}); !added) {
+            return std::unexpected(std::move(added.error()));
+        }
+    }
     for (const auto& run : runs) {
         for (std::uint32_t offset = 0; offset < run.pages; ++offset) {
             const paged::PageRef page{run.first_page + offset, writer.generation};
             for (std::uint16_t slot = 1; slot <= run.slots; ++slot) {
-                entries[count++] = {rows.next(), writer.generation, paged::RowRecordLocation{page, slot}};
-                if (count == entries.size()) {
-                    if (auto leaf = flush(); !leaf) {
-                        return std::unexpected(std::move(leaf.error()));
-                    }
+                if (auto added = emit(paged::RowRecordLocation{page, slot}); !added) {
+                    return std::unexpected(std::move(added.error()));
                 }
             }
         }
@@ -542,28 +550,42 @@ class PackedRows {
     /// Bind one bounded table to its private page writer.
     PackedRows(CatalogWriter& writer, paged::SchemaOwner owner) noexcept : writer_(writer), owner_(owner) {}
 
-    /// Flushes the current page when the next encoded row cannot fit.
+    PackedRows(const PackedRows&) = delete;
+    PackedRows& operator=(const PackedRows&) = delete;
+
+    /// Keep a private owner for a generic record until the synchronous flush.
     [[nodiscard]] Result<void> add(std::uint64_t row, std::vector<std::byte> bytes) {
-        const auto charge = paged::kRowPageSlotBytes + bytes.size();
-        if (charge > paged::kPagePayloadBytes - used_) {
-            if (auto flushed = flush(); !flushed) {
-                return flushed;
-            }
+        if (auto room = prepare_slot(bytes.size()); !room) {
+            return room;
         }
-        used_ += charge;
-        pending_.emplace_back(row, std::move(bytes));
+        // Moving the vector owner retains the allocation borrowed by each slot.
+        stage(row, generic_.emplace_back(std::move(bytes)));
+        return {};
+    }
+
+    /// Encode straight into the current page's bounded record scratch.
+    [[nodiscard]] Result<void> add_bigints(std::uint64_t row, std::span<const std::int64_t> values) {
+        const auto extent = paged::inline_bigint_row_extent(values.size());
+        if (extent == 0) {
+            return paged::page_error(ErrorCode::invalid_argument, "invalid inline BIGINT row extent");
+        }
+        if (auto room = prepare_slot(extent); !room) {
+            return room;
+        }
+        // The successful page charge also bounds the subset of native record bytes.
+        auto record = std::span(inline_records_).subspan(inline_used_, extent);
+        if (auto encoded = paged::encode_inline_bigint_row(values, record); !encoded) {
+            return encoded;
+        }
+        stage(row, record);
+        inline_used_ += extent;
         return {};
     }
 
     /// Write pending records, then record the checked physical page and slot count.
     [[nodiscard]] Result<void> flush() {
-        if (pending_.empty()) {
+        if (records_.empty()) {
             return {};
-        }
-        records_.clear();
-        records_.reserve(pending_.size());
-        for (const auto& [row, bytes] : pending_) {
-            records_.push_back({row, writer_.generation, bytes});
         }
         const auto page = writer_.append([&](paged::PageRef ref) {
             return paged::encode_row_page(ref, writer_.identity, owner_.table_id, owner_.schema_version,
@@ -581,7 +603,8 @@ class PackedRows {
             runs_.push_back({page->id, 1, slots});
         }
         records_.clear();
-        pending_.clear();
+        generic_.clear();
+        inline_used_ = 0;
         used_ = paged::kRowPageHeaderBytes;
         return {};
     }
@@ -591,11 +614,26 @@ class PackedRows {
     }
 
   private:
+    [[nodiscard]] Result<void> prepare_slot(std::size_t extent) {
+        if (extent > paged::kMaxInlineRowBytes) {
+            return paged::page_error(ErrorCode::limit, "paged row records exceed the page extent");
+        }
+        const auto charge = paged::kRowPageSlotBytes + extent;
+        return charge > paged::kPagePayloadBytes - used_ ? flush() : Result<void>{};
+    }
+
+    void stage(std::uint64_t row, std::span<const std::byte> bytes) {
+        records_.push_back({row, writer_.generation, bytes});
+        used_ += paged::kRowPageSlotBytes + bytes.size();
+    }
+
     CatalogWriter& writer_;
     paged::SchemaOwner owner_;
     std::size_t used_ = paged::kRowPageHeaderBytes;
+    std::size_t inline_used_ = 0;
     std::vector<RowPageRun> runs_;
-    std::vector<std::pair<std::uint64_t, std::vector<std::byte>>> pending_;
+    std::array<std::byte, paged::kMaxInlineRowBytes> inline_records_;
+    std::vector<std::vector<std::byte>> generic_;
     std::vector<paged::RowRecordImage> records_;
 };
 
@@ -674,6 +712,70 @@ class PackedRows {
     return entry;
 }
 
+/// Admit the column codec only when the exact planned page count fits the placement bound.
+[[nodiscard]] std::size_t bigint_prefix_rows(const Table& table) {
+    if (!table.base || table.base->row_count == 0 || table.columns.empty() ||
+        !std::ranges::all_of(table.columns,
+                             [](const Column& column) { return column.type == SqlType::bigint; })) {
+        return 0;
+    }
+    constexpr std::size_t fixed_frames = 32;
+    constexpr std::size_t frame_ratio = 4;
+    static_assert(kMaxCells <= std::numeric_limits<std::size_t>::max() / paged::kInlineBigintCellBytes);
+    const auto count = table.base->row_count;
+    if (count > kMaxCells / table.columns.size()) {
+        return 0;
+    }
+    const auto row_bytes = count * table.columns.size() * paged::kInlineBigintCellBytes;
+    const auto row_pages = 1 + (row_bytes - 1) / paged::kPagePayloadBytes;
+    const auto pages = paged::bigint_segment_page_count(count, table.columns.size());
+    return pages && *pages <= fixed_frames + frame_ratio * row_pages ? count : 0;
+}
+
+/// Stage an immutable prefix in bounded column tiles without forming row values.
+[[nodiscard]] Result<paged::PageRef> write_paged_columns(CatalogWriter& writer, paged::SchemaOwner owner,
+                                                         const Table& table, std::size_t count) {
+    if (count == 0) {
+        return paged::PageRef{};
+    }
+    const auto pages = paged::bigint_segment_page_count(count, table.columns.size());
+    if (!pages) {
+        return std::unexpected(pages.error());
+    }
+    if (auto room = writer.next(static_cast<std::size_t>(*pages - 1)); !room) {
+        return std::unexpected(room.error());
+    }
+    const paged::ColumnSegmentBinding binding{owner.table_id, owner.schema_version, writer.generation};
+    TableRowIds identities(table.row_ids);
+    const auto witness = [&](std::uint64_t) -> Result<paged::SegmentRowWitness> {
+        return paged::SegmentRowWitness{identities.next(), writer.generation};
+    };
+    const auto source = [&](std::uint64_t ordinal, std::uint32_t column, std::span<std::int64_t> values,
+                            std::span<std::uint64_t> validity) -> Result<void> {
+        const auto begin = static_cast<std::size_t>(ordinal);
+        const auto native = table.base->bigint_cells(column);
+        if (!native.empty()) {
+            std::ranges::copy(native.subspan(begin, values.size()), values.begin());
+            return {};
+        }
+        const auto cells = std::span(table.base->columns[column]).subspan(begin, values.size());
+        for (std::size_t index = 0; index < values.size(); ++index) {
+            if (const auto* integer = std::get_if<std::int64_t>(&cells[index])) {
+                values[index] = *integer;
+                if (!validity.empty()) {
+                    validity[index / 64] |= std::uint64_t{1} << (index % 64);
+                }
+            } else if (validity.empty() || !std::holds_alternative<std::monostate>(cells[index])) {
+                return paged::page_error(ErrorCode::invalid_argument, "invalid BIGINT column source");
+            }
+        }
+        return {};
+    };
+    const auto append = [&](const paged::SegmentPageEncoder& encoder) { return writer.append(encoder); };
+    return paged::write_bigint_segment(writer.identity, binding, count, table.columns, witness, source,
+                                       append);
+}
+
 /// Write typed rows and indexes. An existing name keeps its immutable schema and identity.
 [[nodiscard]] Result<paged::CatalogNameEntry> write_table(CatalogWriter& writer, std::uint64_t table_id,
                                                           std::string_view name, const Table& table,
@@ -693,6 +795,11 @@ class PackedRows {
     if ((durable_ids && table.row_ids.size() != rows.size()) ||
         (previous && high_water < previous->row_id_high_water)) {
         return paged::page_error(ErrorCode::invalid_argument, "paged row identity owner differs");
+    }
+    const auto segment_rows = bigint_prefix_rows(table);
+    const auto segment = write_paged_columns(writer, owner, table, segment_rows);
+    if (!segment) {
+        return std::unexpected(segment.error());
     }
     PackedRows packed(writer, owner);
     std::vector<paged::PrimaryIndexEntry> keys;
@@ -716,14 +823,15 @@ class PackedRows {
         }
         previous_row = row_id;
         const auto integers = rows.inline_bigints(position);
-        auto record = integers.empty() ? write_row_values(writer, owner, row_id, rows.values(position),
-                                                          table.columns, refs)
-                                       : paged::encode_inline_bigint_row(integers);
-        if (!record) {
-            return std::unexpected(record.error());
-        }
-        if (auto written = packed.add(row_id, std::move(*record)); !written) {
-            return std::unexpected(std::move(written.error()));
+        if (position >= segment_rows) {
+            auto written =
+                integers.empty()
+                    ? write_row_values(writer, owner, row_id, rows.values(position), table.columns, refs)
+                          .and_then([&](auto&& record) { return packed.add(row_id, std::move(record)); })
+                    : packed.add_bigints(row_id, integers);
+            if (!written) {
+                return std::unexpected(std::move(written.error()));
+            }
         }
         if (increasing) {
             const auto key = integers[primary_column];
@@ -748,7 +856,7 @@ class PackedRows {
     if (auto flushed = packed.flush(); !flushed) {
         return std::unexpected(std::move(flushed.error()));
     }
-    const auto directory = write_row_directory(writer, table_id, packed.runs(), table.row_ids);
+    const auto directory = write_row_directory(writer, table_id, packed.runs(), table.row_ids, segment_rows);
     if (!directory) {
         return std::unexpected(directory.error());
     }
@@ -773,16 +881,11 @@ class PackedRows {
         }
         index = *root;
     }
-    const paged::TableDescriptor descriptor{table_id,
-                                            owner.schema_version,
-                                            writer.generation,
-                                            high_water,
-                                            table.storage,
-                                            *schema,
-                                            *directory,
-                                            index,
-                                            {},
-                                            table.base ? table.base->row_count : 0};
+    const paged::TableDescriptor descriptor{table_id,          owner.schema_version,
+                                            writer.generation, high_water,
+                                            table.storage,     *schema,
+                                            *directory,        index,
+                                            *segment,          table.base ? table.base->row_count : 0};
     return write_descriptor(writer, name, descriptor);
 }
 
@@ -798,6 +901,25 @@ write_consolidated_descriptor(CatalogWriter& writer, std::string_view name, cons
     }
     descriptor.consolidated_rows = table.base->row_count;
     descriptor.revision = table.revision;
+    if (const auto count = bigint_prefix_rows(table); count != 0) {
+        if (table.revision != writer.generation) {
+            return paged::page_error(ErrorCode::invalid_argument, "paged column placement revision differs");
+        }
+        const auto segment =
+            write_paged_columns(writer, {descriptor.table_id, descriptor.schema_version}, table, count);
+        if (!segment) {
+            return std::unexpected(segment.error());
+        }
+        const auto directory = write_row_directory(writer, descriptor.table_id, {}, table.row_ids, count);
+        if (!directory) {
+            return std::unexpected(directory.error());
+        }
+        // Pure placement preserves all key values and RowIds, so the existing index stays valid.
+        descriptor.segment_manifest = *segment;
+        descriptor.row_directory = *directory;
+    } else if (!descriptor.segment_manifest.is_null()) {
+        return write_table(writer, descriptor.table_id, name, table, &descriptor);
+    }
     return write_descriptor(writer, name, descriptor);
 }
 
@@ -846,17 +968,15 @@ write_consolidated_descriptor(CatalogWriter& writer, std::string_view name, cons
         columns > paged::kMaxInlineBigintRowColumns || name.size() > kInlineNameBudget) {
         return 0;
     }
-    constexpr auto prefix = paged::kMaxInlineRowBytes - paged::kMaxInlineRowValueStreamBytes;
-    const auto per_record = paged::kRowPageSlotBytes + prefix + columns * kCatalogBigintCellBytes;
+    const auto per_record = paged::kRowPageSlotBytes + paged::inline_bigint_row_extent(columns);
     const auto records_per_page = (paged::kPagePayloadBytes - paged::kRowPageHeaderBytes) / per_record;
     const auto records = 1 + (rows - 1) / records_per_page;
     const auto directory =
         fixed_tree_pages(rows, paged::kMaxRowDirectoryLeafEntries, paged::kMaxRowDirectoryBranchEntries);
     auto index = std::size_t{0};
     if (std::ranges::any_of(table.columns, &Column::primary_key)) {
-        constexpr auto bytes = paged::kPagePayloadBytes - paged::kPrimaryIndexHeaderBytes;
-        index = fixed_tree_pages(rows, bytes / (paged::kPrimaryIndexLeafSlotBytes + kCatalogBigintCellBytes),
-                                 bytes / (paged::kPrimaryIndexBranchSlotBytes + kCatalogBigintCellBytes));
+        index = fixed_tree_pages(rows, paged::kMaxBigintPrimaryIndexLeafEntries,
+                                 paged::kMaxBigintPrimaryIndexBranchEntries);
     }
     // The existing schema is shared. Descriptor, name leaf, identity and root set are new.
     return records + directory + index + 4;
@@ -1404,9 +1524,10 @@ plan_catalog_primary_update(paged::File& file, std::string_view table, const Tab
         std::ranges::copy(page->bytes(), output.begin());
         return {};
     };
-    auto directory = paged::plan_row_update(
-        *base, existing.table.row_directory, existing.table.table_id, existing.table.schema_version,
-        existing.row_id, existing.row_version, **replacement, tail->first(directory_frames), reader);
+    auto directory =
+        paged::plan_row_update(*base, existing.table.row_directory, existing.table.table_id,
+                               existing.table.schema_version, existing.row_id, existing.row_version,
+                               **replacement, tail->first(directory_frames), reader, existing.segment);
     if (!directory) {
         return std::unexpected(std::move(directory.error()));
     }

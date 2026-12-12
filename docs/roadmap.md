@@ -113,9 +113,15 @@ the cache. The row-replacement planner rejects an
 off-path link that aliases its copied path before submitting any images.
 
 The SQL runtime rejects earlier file envelopes. V3 schemas retain
-ordered compound-key metadata. Open rebuilds compound-key witnesses and
-consolidated column owners from the typed row pages. A physical compound
-index and durable column segments remain open.
+ordered compound-key metadata. [Durable paged SQL](spec/models/v3-durable-sql-snapshots.md)
+binds a retained root after open and after every commit. Supported
+single-table queries use checked row, index and column owners. A
+[durable BIGINT segment](spec/models/v3-durable-column-segments.md)
+owns the consolidated prefix in column layout, with row pages for the
+delta and for admitted point replacements.
+General page-backed execution and writes, physical compound indexes,
+column codecs for other SQL domains and automatic page reclamation
+remain open.
 
 | Gate | Implementation order | Required witnesses |
 | --- | --- | --- |

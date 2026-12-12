@@ -79,6 +79,9 @@ GlifiStore is an architectural prototype. Certification: none. DAL: unassigned.
 
 ## Evidence
 
+- **GFS-EVID-NATIVE-V3-DURABLE-PAGE-EXECUTION-20261212** passed on macOS 27.2.1 (26B131) arm64, Apple M4, C++23, Apple Clang 21.0.0, internal APFS; [record](../engineering/evidence/native-v3-durable-page-execution-local-2026-12-12/README.md).
+- **GFS-EVID-NATIVE-V3-PAGED-READS-20261212** passed on macOS 27.2.1 (26B131) arm64, Apple M4, C++23 Release, Apple Clang 21.0.0, internal APFS; [record](../engineering/evidence/native-v3-paged-reads-local-2026-12-12/README.md).
+- **GFS-EVID-NATIVE-V3-CROSS-PATHS-20261212** passed on macOS 27.2.1 (26B131) arm64, Apple M4, C++23 Release, Apple Clang 21.0.0, internal APFS; [record](../engineering/evidence/native-v3-cross-paths-local-2026-12-12/README.md).
 - **GFS-EVID-NATIVE-V3-ALGORITHM-REVIEW-20261212** passed on macOS 27.2.1 (26B131) arm64, Apple M4, C++23 Release, Apple Clang 21.0.0, internal APFS; [record](../engineering/evidence/native-v3-algorithm-review-local-2026-12-12/README.md).
 - **GFS-EVID-NATIVE-V3-CRITICAL-REVIEW-20261212** passed on macOS 27.2.1 (26B131) arm64, Apple M4, C++23 Release, Apple Clang 21.0.0, internal APFS; [record](../engineering/evidence/native-v3-critical-review-local-2026-12-12/README.md).
 - **GFS-EVID-NATIVE-V3-STORAGE-GAPS-20261212** passed on macOS 27.2.1 (26B131) arm64, Apple M4, C++23 Release, Apple Clang 21.0.0, internal APFS; [record](../engineering/evidence/native-v3-storage-gaps-local-2026-12-12/README.md).

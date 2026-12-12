@@ -21,15 +21,21 @@ kind, extent and checksum to that reference. Unused bytes are zero.
 
 The RootSet points to the catalog. A table descriptor binds a table
 and schema identity to its row directory and unary index roots. The
-directory binds stable RowIds to visible record placements. Typed
-overflow pages carry the identity and exact extent of their value.
+directory binds stable RowIds to row records or segment positions.
+A consolidated BIGINT prefix owns typed column blocks and a
+directory of ordinal and version witnesses. A hybrid delta uses row
+records. Typed overflow pages carry the identity and exact extent of
+their value.
 
 A transaction can write several tables in one generation. Unchanged
-table roots remain reachable. The SQL catalog held by a transaction
-is a private or pinned in-memory view. Eligible single-row writes by a
+table roots remain reachable. Durable readers pin the file's committed
+root. Supported queries read its pages after open and after every
+later commit. Private writes and resident operators acquire their
+checked SQL view of the same generation. Eligible single-row writes by a
 BIGINT primary key copy bounded paths in the V3 graph. An UPDATE that
 keeps the key installs a replacement row and directory path. An admitted
-update on fully consolidated BIGINT data retains its descriptor prefix.
+update on fully consolidated BIGINT data retains the segment and replaces
+one directory position with a newer record.
 A DELETE installs a tombstone and the repaired index together. Both publish the
 new root in the same commit as their page images.
 An eligible singleton INSERT stores one new row and copies the paths that
@@ -48,6 +54,8 @@ Before arming the WAL, the file owner checks page identities, positions,
 checksums and the successor root boundary. The commit plan owns the
 immutable after-images for the synchronous call. The file owner writes
 ordered frame prefixes alongside borrowed page images in bounded windows.
+The catalog writer stages eligible inline BIGINT records in one bounded
+scratch buffer per active row page.
 After synchronizing the complete WAL, it installs the same images in the
 main file and groups only consecutive physical page IDs.
 Each target anchor is written and synchronized before the WAL is
@@ -56,12 +64,16 @@ truncated and synchronized. SQL then publishes its prepared catalog.
 Open validates complete redo from the persisted WAL and checks its
 binding to the anchors, file extent and successor root before replay.
 A bound complete WAL can recover one damaged anchor.
-The SQL open path walks the admitted catalog and rebuilds its in-memory
-view, including the consolidated prefix. It decodes eligible inline
-`BIGINT NOT NULL` rows into packed native integers and fills consolidated
-columns in bounded batches. It reads row pages directly into private scratch,
-where it checks the envelope, owner and slot geometry. Other checked rows
-follow the ordinary typed decoder.
+The SQL open path on an append-only V3 file admits the root and checks
+catalog names, descriptors and schemas. A supported SELECT reads the
+directory, primary index or requested row pages through the retained
+generation. Cold transactions keep that generation across later commits.
+An error in a data page can surface when a query reaches it.
+
+Operations using resident SQL owners recover the checked catalog including
+its consolidated prefix. They decode eligible inline `BIGINT NOT NULL`
+rows into privately admitted packed slots or bounded consolidation tiles.
+Both readers check row page ownership, slot geometry and overflow data.
 
 | Outcome | File behavior |
 | --- | --- |

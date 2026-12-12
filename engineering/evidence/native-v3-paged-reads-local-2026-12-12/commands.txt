@@ -1,0 +1,48 @@
+# SPDX-FileCopyrightText: 2026 GlifiStore contributors
+# SPDX-License-Identifier: BSD-3-Clause
+
+# From the candidate checkout with the native Apple toolchain and the
+# reference-engine development library installed. Use fresh scratch space.
+set -eu
+candidate="$PWD"
+evidence="$candidate/engineering/evidence/native-v3-paged-reads-local-2026-12-12"
+scratch="$(mktemp -d)"
+mkdir "$scratch/prior"
+git archive 89f8ddea58384963805b9d1832d886095faa1375 | tar -xf - -C "$scratch/prior"
+gzip -dc "$evidence/prior-source.patch.gz" | git -C "$scratch/prior" apply -
+(cd "$scratch/prior" && shasum -a 256 -c "$evidence/PRIOR_SOURCE_SHA256SUMS")
+(cd "$candidate" && shasum -a 256 -c "$evidence/SOURCE_SHA256SUMS")
+export CLANG_FORMAT="$candidate/.tools/venv/bin/clang-format"
+reference_prefix="$(brew --prefix sqlite)"
+
+for arm in prior revised; do
+  source_tree="$scratch/prior"
+  if [ "$arm" = revised ]; then
+    source_tree="$candidate"
+  fi
+  cmake -S "$source_tree" -B "$scratch/$arm-build" -G Ninja \
+    -DCMAKE_BUILD_TYPE=Release -DGLIFISTORE_SQLITE_REFERENCE=ON \
+    -DGLIFISTORE_SQLITE_COMPARISON=ON \
+    -DSQLite3_INCLUDE_DIR="$reference_prefix/include" \
+    -DSQLite3_LIBRARY="$reference_prefix/lib/libsqlite3.dylib"
+  cmake --build "$scratch/$arm-build" --target glifistore_reference_scale
+done
+
+python3 "$evidence/measure.py" \
+  --prior-source "$scratch/prior" --prior-build "$scratch/prior-build" \
+  --revised-source "$candidate" --revised-build "$scratch/revised-build" \
+  --scratch "$scratch" --output "$scratch/measurements"
+
+cmake --build "$scratch/revised-build"
+ctest --test-dir "$scratch/revised-build" -j 3 --output-on-failure --no-tests=error
+python3 engineering/qualify_native_performance.py \
+  --prior-build "$scratch/prior-build" --candidate-build "$scratch/revised-build" \
+  --candidate-revision 89f8ddea58384963805b9d1832d886095faa1375 \
+  --output "$scratch/protected" || test "$?" -eq 2
+scripts/dev.sh format
+scripts/dev.sh format-check
+scripts/dev.sh verify
+scripts/dev.sh races
+scripts/dev.sh analyze
+cmake -P scripts/check-documentation.cmake
+cmake -P scripts/build-pages.cmake

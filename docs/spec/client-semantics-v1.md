@@ -139,6 +139,12 @@ occurs. At most 128 acquisitions can hold hazard slots simultaneously, with at m
 16 pointer-validation attempts per acquisition; exhaustion returns `busy`. These
 limits do not cap the number of already pinned transactions.
 
+For a durable handle, each acquired publication pins a file root.
+The file admits up to 4096 distinct live generations, including the
+current root and a prepared successor. A commit requiring another slot
+returns `busy` before arming durable publication. Readers of a retained
+root serialize page I/O through the file owner.
+
 Indeterminate commit outcomes poison atomic database health. New snapshot acquisition
 checks that state before and after pinning, and an operation observing poison fails
 with the indeterminate outcome contract. Already running operations are not forcibly

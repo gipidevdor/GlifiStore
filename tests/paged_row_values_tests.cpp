@@ -68,6 +68,19 @@ void inline_bigint_lanes() {
         require(take(paged::encode_inline_bigint_row(integers)) == generic.record &&
                     generic.external_stream.empty(),
                 "packed lanes preserve exact canonical signed BIGINT bytes at inline boundaries");
+        constexpr auto poison = std::byte{0xff};
+        std::vector<std::byte> destination(generic.record.size() + 2, poison);
+        const auto output_record = std::span(destination).subspan(1, generic.record.size());
+        rejects(paged::encode_inline_bigint_row(integers, output_record.first(output_record.size() - 1)),
+                ErrorCode::invalid_argument, "short scratch fails before writing the record");
+        rejects(paged::encode_inline_bigint_row(integers, std::span(destination).subspan(1)),
+                ErrorCode::invalid_argument, "oversized scratch fails before writing the record");
+        require(std::ranges::all_of(destination, [](auto byte) { return byte == poison; }),
+                "rejected scratch views leave every byte untouched");
+        require(paged::encode_inline_bigint_row(integers, output_record).has_value() &&
+                    std::ranges::equal(generic.record, output_record) && destination.front() == poison &&
+                    destination.back() == poison,
+                "an unaligned exact scratch view gets canonical bytes within its declared range");
         std::vector<std::byte> unaligned(1);
         unaligned.insert(unaligned.end(), generic.record.begin(), generic.record.end());
         const auto record = std::span{unaligned}.subspan(1);
@@ -91,6 +104,8 @@ void inline_bigint_lanes() {
     const std::vector<std::int64_t> wide(paged::kMaxInlineBigintRowColumns + 1);
     rejects(paged::encode_inline_bigint_row(wide), ErrorCode::invalid_argument,
             "a wide packed row requires the ordinary stream path");
+    require(paged::inline_bigint_row_extent(0) == 0 && paged::inline_bigint_row_extent(wide.size()) == 0,
+            "shape admission rejects empty and wide records before sizing scratch");
 }
 
 /// Checks that exact typed values preserve signed zero and embedded bytes.

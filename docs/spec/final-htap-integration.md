@@ -5,6 +5,12 @@
 - Decision [ADR 0024](../adr/0024-final-paged-htap.md)
 - Contracts [Storage v3](storage-v3.md), [operational model](models/final-paged-htap.md), [SQL conformance](sql-conformance.md) and [capacity targets](capacity-performance-targets.md)
 
+The [durable SQL read model](models/v3-durable-sql-snapshots.md) describes
+the implemented read path across committed generations. A
+[BIGINT segment](models/v3-durable-column-segments.md) provides physical
+column ownership for the supported domain. The general execution and
+storage contracts below retain their own acceptance obligations.
+
 ## Binding and planning
 
 Bind each statement against its transaction's pinned catalog. Binding resolves

@@ -21,6 +21,7 @@
 #include <limits>
 #include <optional>
 #include <source_location>
+#include <span>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -409,6 +410,148 @@ void point_append_commit(const glifistore::test::ScratchDirectory& scratch) {
     std::cout << current_case << " verified " << baseline.count << " returned-error boundaries\n";
 }
 
+/// Interrupt each publication boundary while replacing one consolidated BIGINT row with an overlay.
+void column_overlay_commit(const glifistore::test::ScratchDirectory& scratch) {
+    using namespace glifistore;
+    namespace paged = storage::paged;
+
+    struct Placement {
+        paged::Anchor anchor;
+        paged::TableDescriptor table;
+        std::array<paged::RowDirectoryEntry, 3> locators;
+
+        bool operator==(const Placement&) const = default;
+    };
+
+    struct Outcome {
+        Placement placement;
+        Rows rows;
+
+        bool operator==(const Outcome&) const = default;
+    };
+
+    const auto overlay_rows = [](auto& owner) { return query_rows(owner, "cells", "id, amount, previous"); };
+    const Rows base_rows{{Value{-2}, Value{22}, Value{-22}},
+                         {Value{5}, Value{24}, Value{-24}},
+                         {Value{20}, Value{26}, Value{-26}}};
+    auto target_rows = base_rows;
+    std::swap(target_rows[1][1], target_rows[1][2]);
+    const auto placement = [](const std::filesystem::path& path) {
+        const auto file = take(paged::File::open(path));
+        const auto metadata = take(detail::read_paged_catalog_metadata(*file));
+        require(metadata.tables.size() == 1 && metadata.tables.front().name == "cells",
+                "recovery admits the exact table identity");
+        const auto& table = metadata.tables.front().table;
+        const auto anchor = take(file->anchor());
+        const auto reader = [&file](paged::PageRef ref, paged::PageKind kind, std::span<std::byte> bytes) {
+            return file->read_page(ref, kind, bytes);
+        };
+        const auto lookup = [&](std::uint64_t row_id) {
+            const auto locator = take(paged::lookup_row_directory(table.row_directory, anchor.identity,
+                                                                  table.table_id, row_id, reader));
+            require(locator.has_value(), "a live row identity retains its checked directory location");
+            return *locator;
+        };
+        return Placement{anchor, table, {lookup(1), lookup(2), lookup(3)}};
+    };
+
+    current_case = "durable BIGINT segment overlay";
+    const Directory source(scratch.path() / "column-overlay-seed");
+    const auto base_path = source.path / "database.gsdb";
+    {
+        const auto database = take(Database::open(base_path));
+        take(database.execute("CREATE TABLE cells (id BIGINT PRIMARY KEY, amount BIGINT NOT NULL, "
+                              "previous BIGINT NOT NULL) STORAGE COLUMN"));
+        take(database.execute("INSERT INTO cells VALUES (-2, 22, -22), (5, 24, -24), (20, 26, -26)"));
+        success(database.consolidate());
+    }
+    const Outcome base{placement(base_path), base_rows};
+    require(!base.placement.table.segment_manifest.is_null() && base.placement.table.consolidated_rows == 3 &&
+                std::ranges::all_of(base.placement.locators,
+                                    [](const auto& entry) {
+                                        return std::holds_alternative<paged::SegmentRowLocation>(
+                                            entry.location);
+                                    }),
+            "the base owns a real column segment and all three live segment locations");
+    const auto run = [&](Trace& trace) {
+        const auto successful = trace.target == kNoTarget;
+        const Directory fixture(scratch.path() / (successful
+                                                      ? "column-overlay"
+                                                      : "column-overlay-" + std::to_string(trace.target)));
+        const auto path = fixture.path / "database.gsdb";
+        require(std::filesystem::copy_file(base_path, path), "copy the same durable base for every cut");
+        {
+            const auto database = take(Database::open(path));
+            auto pinned = take(database.begin_transaction());
+            auto writer = take(database.begin_transaction());
+            require(take(writer.execute("UPDATE cells SET amount = previous, previous = amount WHERE id = 5"))
+                                .affected_rows == 1 &&
+                        overlay_rows(writer) == target_rows,
+                    "the writer privately replaces the exact selected row");
+            Result<void> committed;
+            {
+                fault::Observer observer{&trace, Trace::observe};
+                const fault::ObserverScope scope(observer);
+                committed = writer.commit();
+            }
+            require(!trace.overflow, "column overlay trace remains bounded");
+            if (successful) {
+                success(std::move(committed));
+                require(overlay_rows(database) == target_rows && overlay_rows(pinned) == base_rows,
+                        "the acknowledged overlay preserves the original pinned segment values");
+            } else {
+                require(trace.fired && !committed && committed.error().code == ErrorCode::indeterminate,
+                        "the observed overlay write failure is indeterminate");
+                const auto query = database.query("SELECT * FROM cells");
+                const auto terminal = writer.commit();
+                require(!query && query.error().code == ErrorCode::indeterminate && !terminal &&
+                            terminal.error().code == ErrorCode::closed,
+                        "uncertain overlay rejects new reads and closes the writer");
+            }
+        }
+        const auto recovered = placement(path);
+        const auto database = take(Database::open(path));
+        auto wal = path;
+        wal += ".wal";
+        require(std::filesystem::file_size(wal) == 0 && std::filesystem::file_size(path) < 2 * 1024 * 1024,
+                "recovery retires the WAL within the bounded fixture extent");
+        return Outcome{recovered, overlay_rows(database)};
+    };
+
+    Trace baseline;
+    const auto target = run(baseline);
+    const auto& previous = base.placement;
+    const auto& next = target.placement;
+    const auto* record = std::get_if<paged::RowRecordLocation>(&next.locators[1].location);
+    require(
+        baseline.count != 0 && target.rows == target_rows &&
+            next.anchor.generation == previous.anchor.generation + 1 &&
+            next.anchor.high_water >= previous.anchor.high_water &&
+            next.anchor.high_water - previous.anchor.high_water <= 6 &&
+            next.table.segment_manifest == previous.table.segment_manifest &&
+            next.table.primary_index == previous.table.primary_index &&
+            next.table.row_id_high_water == previous.table.row_id_high_water &&
+            next.table.consolidated_rows == previous.table.consolidated_rows &&
+            next.locators[0] == previous.locators[0] && next.locators[2] == previous.locators[2] && record &&
+            next.locators[1].row_id == previous.locators[1].row_id &&
+            next.locators[1].version == next.anchor.generation &&
+            record->page.birth == next.anchor.generation && record->page.id > previous.anchor.high_water &&
+            record->slot == 1,
+        "the exact target retains its manifest, index and sibling locations and adds one fresh row image");
+    for (std::size_t ordinal = 0; ordinal < baseline.count; ++ordinal) {
+        current_case = "durable BIGINT segment overlay boundary=" + std::to_string(ordinal);
+        Trace injected;
+        injected.target = ordinal;
+        const auto recovered = run(injected);
+        require(injected.events[ordinal] == baseline.events[ordinal],
+                "fault reaches the same column overlay boundary");
+        require(recovered == base || recovered == target,
+                "recovery selects the exact old or target root, locations and SQL rows");
+    }
+    std::cout << "durable BIGINT segment overlay verified " << baseline.count
+              << " returned-error boundaries\n";
+}
+
 struct InterveningInsert {
     const glifistore::Database& database;
     std::string_view statement;
@@ -581,6 +724,7 @@ int main(int argc, char** argv) {
         const auto unchanged = run_scenario(scratch, "unchanged-generation", false);
         delete_miss_commit(scratch);
         point_append_commit(scratch);
+        column_overlay_commit(scratch);
         std::cout << "concurrent writer returned-error recovery cases=" << stale + unchanged << '\n';
         return 0;
     } catch (const std::exception& failure) {

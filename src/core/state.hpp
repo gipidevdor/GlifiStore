@@ -33,6 +33,10 @@
 #include <variant>
 #include <vector>
 
+namespace glifistore::storage::paged {
+class RootEpoch;
+}
+
 namespace glifistore::detail {
 
 inline constexpr std::size_t kMaxTables = 128;
@@ -217,10 +221,18 @@ struct CatalogState {
     std::optional<std::size_t> canonical_catalog_extent{};
 };
 
+struct PagedSqlGeneration {
+    std::shared_ptr<const storage::paged::RootEpoch> epoch;
+};
+
 struct DatabaseState {
     std::mutex commit_mutex;
     concurrency::ImmutablePublication<CatalogState> current;
+    concurrency::ImmutablePublication<PagedSqlGeneration> paged_current;
     std::unique_ptr<storage::paged::File> file;
+    // Chosen once at open. The file pins roots and serializes I/O under commit_mutex.
+    bool paged_sql = false;
+    std::atomic<bool> recovery_pending{false};
     std::atomic<bool> poisoned{false};
     std::size_t max_workers = 1;
     bool enable_parallel_queries = false;
@@ -262,11 +274,18 @@ struct TransactionState {
         assert(database && snapshot);
     }
 
+    TransactionState(std::shared_ptr<DatabaseState> owner,
+                     std::shared_ptr<const storage::paged::RootEpoch> pinned_epoch) noexcept
+        : database(std::move(owner)), paged_snapshot(std::move(pinned_epoch)) {
+        assert(database && paged_snapshot);
+    }
+
     TransactionState(const TransactionState&) = delete;
     TransactionState& operator=(const TransactionState&) = delete;
 
     const std::shared_ptr<DatabaseState> database;
-    const std::shared_ptr<const CatalogState> snapshot;
+    std::shared_ptr<const CatalogState> snapshot;
+    std::shared_ptr<const storage::paged::RootEpoch> paged_snapshot;
     std::optional<WorkingCatalog> working;
     std::set<std::string, std::less<>> observed_tables;
     std::set<std::string, std::less<>> written_tables;
@@ -318,5 +337,14 @@ prepare_memory_delete(const Table& table, const sql::Delete& statement, std::spa
                                              DatabaseState* materialization_workers = nullptr,
                                              DatabaseState* scan_workers = nullptr,
                                              bool published_file = false);
+
+class PagedTableCursor;
+
+[[nodiscard]] bool supports_paged_select(const sql::Select& statement) noexcept;
+/// Admit bound values before the caller opens a page-backed source.
+[[nodiscard]] Result<void> validate_select_parameters(std::span<const Value> parameters);
+/// Consume the checked cursor and previously admitted bound values.
+[[nodiscard]] Result<QueryResult> run_paged_select(PagedTableCursor& cursor, const sql::Select& statement,
+                                                   std::span<const Value> parameters);
 
 } // namespace glifistore::detail

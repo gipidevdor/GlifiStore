@@ -89,3 +89,6 @@ engineering/evidence/legacy-consolidation-local-2026-12-06/*.patch -whitespace
 engineering/evidence/native-v3-reference-local-2026-12-12/join-limit.patch -text -whitespace
 engineering/evidence/native-v3-sql-cutover-local-2026-12-11/paged-file-fuzz.log -text whitespace=-blank-at-eol
 engineering/evidence/native-v3-storage-gaps-local-2026-12-12/candidate-source.patch -text -whitespace
+engineering/evidence/native-v3-cross-paths-local-2026-12-12/diagnostic/summary.csv -text whitespace=blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol
+engineering/evidence/native-v3-cross-paths-local-2026-12-12/join/signed-join-summary.csv -text whitespace=blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol
+engineering/evidence/native-v3-durable-page-execution-local-2026-12-12/analyze-initial.log -text whitespace=-blank-at-eol

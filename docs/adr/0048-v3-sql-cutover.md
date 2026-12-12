@@ -7,11 +7,13 @@ authority. The catalog root, row and index roots, and recovery use the
 same V3 publication protocol. The existing SQL parser, typed comparison
 and expression evaluation remain shared. Open rejects unsupported main files before accessing their WAL.
 
-The current SQL surface uses checked V3 creation, recovery and typed
-publication. Open materializes the checked SQL view, including the
-consolidated prefix and compound-key validation. Demand-paged SQL,
-compaction with page reclamation and a physical compound index remain
-part of the [final integration contract](../spec/final-htap-integration.md).
+The SQL cutover uses checked V3 creation, recovery and typed publication.
+The resident view includes the consolidated prefix and compound-key
+validation. [ADR 0052](0052-v3-paged-sql-read.md) adds cold paged reads
+for supported SQL on the same V3 root, with deferred materialization
+for resident operators. General page-backed execution, compaction with
+page reclamation and a physical compound index remain part of the
+[final integration contract](../spec/final-htap-integration.md).
 The native performance invariants remain a separate qualification gate.
 
 The first [V3 catalog admission model](../spec/models/v3-live-catalog-preparation.md)

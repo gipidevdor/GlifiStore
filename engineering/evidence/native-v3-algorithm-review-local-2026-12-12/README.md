@@ -27,8 +27,8 @@ La strategia copia i percorsi V3 di riga, indice e catalogo. Il modello
 specifica il ripiego su pubblicazione ordinaria, i limiti e il costo delle
 pagine trattenute. [Modello dell'INSERT](../../../docs/spec/models/v3-sql-point-append.md)
 
-- [Mediane, minimi, massimi e rapporti appaiati](append-summary.csv)
-- [30 osservazioni grezze](append-raw.jsonl.gz)
+- [Mediane, minimi, massimi e rapporti appaiati](https://github.com/gipidevdor/GlifiStore/blob/89f8ddea58384963805b9d1832d886095faa1375/engineering/evidence/native-v3-algorithm-review-local-2026-12-12/append-summary.csv)
+- [30 osservazioni grezze](https://github.com/gipidevdor/GlifiStore/blob/89f8ddea58384963805b9d1832d886095faa1375/engineering/evidence/native-v3-algorithm-review-local-2026-12-12/append-raw.jsonl.gz)
 - [Host, toolchain e impronte degli eseguibili](append/environment.json)
 
 ## Caricamento, riapertura e memoria
@@ -84,13 +84,15 @@ inserimento ammesso più le pagine degli antenati. La reclamazione delle
 pagine, la scansione a richiesta e la perdita fisica di alimentazione
 restano obblighi aperti.
 
+Le osservazioni storiche e le sintesi CSV sono conservate nella revisione Git collegata.
+
 Tutti e 75 i processi della serie larga hanno restituito il numero e
 l'impronta esatti per conteggio, somma, gruppi, lookup, pagina e self-join.
 La matrice comprende 30 processi V3 per sorgente e 15 del riferimento.
 I dati conservano anche i carichi separati di UPDATE e rollback.
 
-- [Mediane e intervalli di tempi, RSS e dimensioni](summary.csv)
-- [Osservazioni grezze](raw.jsonl.gz)
+- [Mediane e intervalli di tempi, RSS e dimensioni](https://github.com/gipidevdor/GlifiStore/blob/89f8ddea58384963805b9d1832d886095faa1375/engineering/evidence/native-v3-algorithm-review-local-2026-12-12/summary.csv)
+- [Osservazioni grezze](https://github.com/gipidevdor/GlifiStore/blob/89f8ddea58384963805b9d1832d886095faa1375/engineering/evidence/native-v3-algorithm-review-local-2026-12-12/raw.jsonl.gz)
 - [Host, toolchain e impronte degli eseguibili](environment.json)
 - [Manifesto del candidato accettato](SOURCE_SHA256SUMS)
 - [Comandi di riproduzione](commands.txt)
