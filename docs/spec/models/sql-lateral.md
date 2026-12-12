@@ -7,6 +7,8 @@ defines a lateral derived table as `LATERAL table subquery`. The admitted table
 subquery uses the existing SELECT grammar, a correlation name and an optional
 complete column alias list. The [joined-table model](relational-joins.md)
 governs column merging, qualification, projection and join cardinality.
+The [V3 paged relational path](v3-paged-joins.md) applies these rules using
+checked named source owners and one private result bag per active invocation.
 
 ## Owners, modes and visibility
 

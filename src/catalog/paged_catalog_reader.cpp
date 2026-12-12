@@ -24,6 +24,7 @@
 #include <compare>
 #include <concepts>
 #include <functional>
+#include <limits>
 #include <memory>
 #include <new>
 #include <numeric>
@@ -810,10 +811,9 @@ class CatalogScan {
                 const PagedCatalogVisitor& visitor,
                 std::vector<PagedCatalogTableReference>* metadata = nullptr,
                 CatalogRecovery* recovery = nullptr, const paged::File* recovery_file = nullptr,
-                const paged::RootEpoch* recovery_epoch = nullptr,
-                const std::set<std::string, std::less<>>* names = nullptr)
+                const paged::RootEpoch* recovery_epoch = nullptr)
         : anchor_(anchor), limits_(limits), read_(std::move(reader)), visitor_(visitor), metadata_(metadata),
-          recovery_(recovery), recovery_file_(recovery_file), recovery_epoch_(recovery_epoch), names_(names),
+          recovery_(recovery), recovery_file_(recovery_file), recovery_epoch_(recovery_epoch),
           checked_reader_([this](paged::PageRef ref, paged::PageKind kind, std::span<std::byte> bytes) {
               return read_checked(ref, kind, bytes);
           }) {}
@@ -843,7 +843,6 @@ class CatalogScan {
     CatalogRecovery* const recovery_;
     const paged::File* const recovery_file_;
     const paged::RootEpoch* const recovery_epoch_;
-    const std::set<std::string, std::less<>>* const names_;
     PagedCatalogPageReader checked_reader_;
     std::set<std::uint64_t> table_ids_;
     PagedCatalogSummary counts_;
@@ -1030,10 +1029,6 @@ Result<void> CatalogScan::read_checked(paged::PageRef ref, paged::PageKind kind,
     if (metadata_) {
         metadata_->push_back(
             {std::move(schema->table_name), table->table_id, slot.descriptor, slot.key.overflow, *table});
-        ++counts_.tables;
-        return {};
-    }
-    if (names_ && !names_->contains(schema->table_name)) {
         ++counts_.tables;
         return {};
     }
@@ -1238,8 +1233,7 @@ struct PagedTableCursor::Impl {
         for (const auto& column : schema.columns) {
             schema_extent += column.name.size();
         }
-        projected_bigints = !table.segment_manifest.is_null() &&
-                            std::ranges::all_of(schema.columns, ColumnSegment::stores_dense_bigints);
+        projected_bigints = std::ranges::all_of(schema.columns, ColumnSegment::stores_dense_bigints);
         return rewind();
     }
 
@@ -1252,6 +1246,7 @@ struct PagedTableCursor::Impl {
         directory.emplace(std::move(*cursor));
         rows = 0;
         cells = 0;
+        last_row_id = 0;
         resident_bytes = schema_extent;
         state = State::active;
         return {};
@@ -1349,6 +1344,7 @@ struct PagedTableCursor::Impl {
         }
         resident_bytes = *extent;
         cells += schema.columns.size();
+        last_row_id = record.entry.row_id;
         ++rows;
         return std::move(*row);
     }
@@ -1364,9 +1360,43 @@ struct PagedTableCursor::Impl {
         return decode_record(**record).transform([](Row&& row) { return std::optional{std::move(row)}; });
     }
 
-    /// Keep the full logical charge for a selectively read fixed-width segment row.
+    /// Settle the original complete record width after a checked selective read.
+    [[nodiscard]] Result<void> admit_projected_record() {
+        const auto width = schema.columns.size();
+        static_assert(paged::kMaxSchemaColumns <=
+                      std::numeric_limits<std::size_t>::max() / kCatalogBigintCellBytes);
+        const auto bytes = width * kCatalogBigintCellBytes;
+        if (bytes > row_budget()) {
+            return limit("paged column row exceeds its byte budget");
+        }
+        if (auto admitted = admit_shape(); !admitted) {
+            return std::unexpected(std::move(admitted.error()));
+        }
+        if (bytes > kMaxCatalogBytes - resident_bytes) {
+            return limit("catalog resident data exceeds 320 MiB limit");
+        }
+        resident_bytes += bytes;
+        cells += width;
+        ++rows;
+        return {};
+    }
+
     [[nodiscard]] Result<Row> decode_projected_record(const LocatedRecord& record) {
         if (record.image) {
+            if (!projected_inline_values.empty()) {
+                const std::span values{projected_inline_values};
+                if (paged::decode_inline_bigint_row(record.image->bytes, values, row_budget())) {
+                    if (auto admitted = admit_projected_record(); !admitted) {
+                        return std::unexpected(std::move(admitted.error()));
+                    }
+                    Row row;
+                    row.values.reserve(projection->size());
+                    for (const auto column : *projection) {
+                        row.values.emplace_back(values[column]);
+                    }
+                    return row;
+                }
+            }
             return decode_record(record).transform([&](Row&& row) {
                 std::size_t output = 0;
                 for (const auto column : *projection) {
@@ -1384,22 +1414,9 @@ struct PagedTableCursor::Impl {
         if (!row) {
             return row;
         }
-        const auto width = schema.columns.size();
-        static_assert(paged::kMaxSchemaColumns <=
-                      std::numeric_limits<std::size_t>::max() / kCatalogBigintCellBytes);
-        const auto bytes = width * kCatalogBigintCellBytes;
-        if (bytes > row_budget()) {
-            return limit("paged column row exceeds its byte budget");
-        }
-        if (auto admitted = admit_shape(); !admitted) {
+        if (auto admitted = admit_projected_record(); !admitted) {
             return std::unexpected(std::move(admitted.error()));
         }
-        if (bytes > kMaxCatalogBytes - resident_bytes) {
-            return limit("catalog resident data exceeds 320 MiB limit");
-        }
-        resident_bytes += bytes;
-        cells += width;
-        ++rows;
         return row;
     }
 
@@ -1435,6 +1452,33 @@ struct PagedTableCursor::Impl {
 
     [[nodiscard]] bool fresh() const noexcept {
         return state == State::active && rows == 0;
+    }
+
+    [[nodiscard]] std::optional<std::size_t> row_only_primary_column() const noexcept {
+        if (table.consolidated_rows != 0 || !schema.primary_key_columns.empty() || !primary_column ||
+            schema.columns[*primary_column].nullable) {
+            return std::nullopt;
+        }
+        return primary_column;
+    }
+
+    [[nodiscard]] Result<std::optional<std::uint64_t>> find_staged_primary_identity(const Value& key) {
+        const auto column = row_only_primary_column();
+        if (state != State::ended || !column || projection || (rows != 0 && last_row_id == 0)) {
+            return paged::page_error(ErrorCode::invalid_argument, "invalid staged V3 primary probe");
+        }
+        if (table.primary_index.is_null()) {
+            if (rows != 0) {
+                return corrupt("paged primary index omits staged live rows");
+            }
+            return std::nullopt;
+        }
+        static_assert(paged::kMaxSchemaColumns <= std::numeric_limits<std::uint32_t>::max());
+        const paged::PrimaryIndexBinding binding{table.table_id, table.schema_version,
+                                                 schema.columns[*column].type,
+                                                 static_cast<std::uint32_t>(*column)};
+        return paged::lookup_primary_index(table.primary_index, epoch->anchor().identity, binding, key,
+                                           checked_reader);
     }
 
     [[nodiscard]] bool bigint_indexed() const noexcept {
@@ -1532,10 +1576,12 @@ struct PagedTableCursor::Impl {
     std::optional<paged::BigintSegmentReader> segment;
     std::optional<paged::RowDirectoryCursor> directory;
     std::optional<std::vector<std::size_t>> projection;
+    std::vector<std::int64_t> projected_inline_values;
     std::size_t rows{};
     std::size_t cells{};
     std::size_t schema_extent{};
     std::size_t resident_bytes{};
+    std::uint64_t last_row_id{};
     std::optional<std::size_t> primary_column;
     bool projected_bigints = false;
     State state = State::active;
@@ -1594,6 +1640,26 @@ const paged::SchemaDefinition& PagedTableCursor::schema() const& noexcept {
     return impl_->schema;
 }
 
+std::size_t PagedTableCursor::consolidated_rows() const noexcept {
+    assert(impl_);
+    return static_cast<std::size_t>(impl_->table.consolidated_rows);
+}
+
+std::optional<std::size_t> PagedTableCursor::row_only_primary_column() const noexcept {
+    assert(impl_);
+    return impl_->row_only_primary_column();
+}
+
+std::uint64_t PagedTableCursor::last_row_id() const noexcept {
+    assert(impl_ && impl_->last_row_id != 0);
+    return impl_->last_row_id;
+}
+
+Result<std::optional<std::uint64_t>> PagedTableCursor::find_staged_primary_identity(const Value& key) {
+    assert(impl_);
+    return impl_->find_staged_primary_identity(key);
+}
+
 Result<std::optional<Row>> PagedTableCursor::next() try {
     if (!impl_ || impl_->state == Impl::State::rejected) {
         return paged::page_error(ErrorCode::closed, "paged table cursor is closed");
@@ -1614,17 +1680,19 @@ Result<std::optional<Row>> PagedTableCursor::next() try {
     return limit("cannot allocate paged table row");
 }
 
-bool PagedTableCursor::supports_projected_bigints() const noexcept {
-    return impl_ && impl_->projected_bigints;
+bool PagedTableCursor::supports_projected_bigints(BigintProjection mode) const noexcept {
+    return impl_ && impl_->projected_bigints &&
+           (mode == BigintProjection::include_row_records || !impl_->table.segment_manifest.is_null());
 }
 
-Result<void> PagedTableCursor::prepare_projected_bigints(std::span<const std::size_t> ordinals) try {
+Result<void> PagedTableCursor::prepare_projected_bigints(std::span<const std::size_t> ordinals,
+                                                         BigintProjection mode) try {
     if (!impl_ || impl_->state == Impl::State::rejected) {
         return paged::page_error(ErrorCode::closed, "paged table cursor is closed");
     }
-    if (!impl_->fresh() || !impl_->projected_bigints) {
+    if (!impl_->fresh() || !supports_projected_bigints(mode)) {
         return paged::page_error(ErrorCode::invalid_argument,
-                                 "paged BIGINT projection requires a fresh dense segment cursor");
+                                 "paged BIGINT projection requires a fresh fixed-width cursor");
     }
     const auto width = impl_->schema.columns.size();
     if (ordinals.size() > width || (!ordinals.empty() && ordinals.back() >= width) ||
@@ -1632,7 +1700,12 @@ Result<void> PagedTableCursor::prepare_projected_bigints(std::span<const std::si
         return paged::page_error(ErrorCode::invalid_argument, "invalid paged BIGINT projection ordinals");
     }
     auto projection = std::vector<std::size_t>(ordinals.begin(), ordinals.end());
+    std::vector<std::int64_t> inline_values;
+    if (mode == BigintProjection::include_row_records && width <= paged::kMaxInlineBigintRowColumns) {
+        inline_values.resize(width);
+    }
     impl_->projection.emplace(std::move(projection));
+    impl_->projected_inline_values = std::move(inline_values);
     return {};
 } catch (const std::bad_alloc&) {
 
@@ -1778,10 +1851,7 @@ Result<CatalogState> recover_paged_catalog(const paged::File& file) try {
     return limit("cannot allocate paged SQL catalog recovery");
 }
 
-namespace {
-
-Result<CatalogState> recover_epoch(const paged::File& file, const paged::RootEpoch& snapshot,
-                                   const std::set<std::string, std::less<>>* names) try {
+Result<CatalogState> recover_paged_catalog(const paged::File& file, const paged::RootEpoch& snapshot) try {
     const auto reader = [&file, &snapshot](paged::PageRef ref, paged::PageKind kind,
                                            std::span<std::byte> bytes) {
         return file.read_snapshot_page(snapshot, ref, kind, bytes);
@@ -1790,7 +1860,7 @@ Result<CatalogState> recover_epoch(const paged::File& file, const paged::RootEpo
     recovery.catalog.generation = snapshot.anchor().generation;
     const PagedCatalogVisitor visitor;
     const auto scan = std::make_unique<CatalogScan>(snapshot.anchor(), kSqlRecoveryReadLimits, reader,
-                                                    visitor, nullptr, &recovery, &file, &snapshot, names);
+                                                    visitor, nullptr, &recovery, &file, &snapshot);
     if (auto scanned = scan->run(snapshot.roots()); !scanned) {
         return std::unexpected(std::move(scanned.error()));
     }
@@ -1798,18 +1868,6 @@ Result<CatalogState> recover_epoch(const paged::File& file, const paged::RootEpo
 } catch (const std::bad_alloc&) {
 
     return limit("cannot allocate paged SQL catalog recovery");
-}
-
-} // namespace
-
-Result<CatalogState> recover_paged_catalog(const paged::File& file, const paged::RootEpoch& snapshot) {
-    return recover_epoch(file, snapshot, nullptr);
-}
-
-Result<CatalogState> recover_paged_catalog_selection(const paged::File& file,
-                                                     const paged::RootEpoch& snapshot,
-                                                     const std::set<std::string, std::less<>>& names) {
-    return recover_epoch(file, snapshot, &names);
 }
 
 } // namespace glifistore::detail

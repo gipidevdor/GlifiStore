@@ -70,6 +70,10 @@ class BigintSegmentReader {
     [[nodiscard]] std::uint64_t segment_id() const noexcept;
     [[nodiscard]] std::uint64_t row_count() const noexcept;
 
+    /// Validate every directory and terminal page, including storage hidden by row overrides.
+    [[nodiscard]] Result<void> verify_storage();
+    [[nodiscard]] Result<void> verify_locator(const RowDirectoryEntry& entry);
+
     /// Require the exact segment, ordinal, RowId and row version before reading a value.
     [[nodiscard]] Result<std::optional<std::int64_t>> value(const RowDirectoryEntry& entry,
                                                             std::size_t column);

@@ -7,8 +7,10 @@
 
 The exclusive native file owner serializes the existing WAL commit and
 recovery transitions. A checked RootSet can name at most 256 reserved
-addresses. Each credit first becomes a complete canonical Reserve frame at
-a fresh tail address. Reserve carries its positive birth and database
+addresses. Ordinary commits introduce a credit with a complete canonical
+Reserve frame at a fresh tail address. [Explicit page reclamation](v3-page-reclamation.md)
+can issue the same credit through an independent checked transition for a
+previously exposed address. Reserve carries its positive birth and database
 identity and cannot serve a typed content reference. A successful commit
 advances generation and installs the new credit set with the same root.
 

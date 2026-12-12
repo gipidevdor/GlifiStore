@@ -23,6 +23,15 @@ at the same location. Row/value mutation, relocation or destruction can invalida
 it. A reference wrapper does not extend a row or result lifetime; retain the owning
 QueryResult before retaining a reference obtained from it.
 
+`Database::query_pages` and `Transaction::query_pages` complete a SELECT and
+return a move-only result reader. Each `next()` produces an owned batch of up
+to 256 rows under a 2 MiB logical payload budget. An admitted row above that
+budget is returned alone. A successful empty optional means end of stream.
+A failed pull keeps the current position. The result reader carries its
+own label and row storage after the database or transaction is released.
+Ordinary SELECT result, work and parameter limits apply at statement time.
+[Paged statement results](models/v3-paged-statement-results.md)
+
 Errors distinguish syntax, unsupported operations, invalid arguments, constraints,
 write conflicts, I/O, corruption, busy files, bounds, closed transactions and
 indeterminate outcomes. A conflict means the optimistic write snapshot cannot be

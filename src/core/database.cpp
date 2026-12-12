@@ -244,6 +244,31 @@ consteval bool catalog_extent_laws() {
 
 static_assert(catalog_extent_laws());
 
+using PagedPublication = concurrency::ImmutablePublication<detail::PagedSqlGeneration>;
+
+struct PreparedPagedGeneration {
+    std::shared_ptr<detail::PagedSqlGeneration> owner;
+    PagedPublication::Prepared node;
+
+    /// Attach the file's staged successor after acknowledgement under commit_mutex.
+    void publish(detail::DatabaseState& database) && noexcept {
+        owner->epoch = database.file->published_epoch_for_writer();
+        database.paged_current.publish(std::move(node));
+    }
+};
+
+[[nodiscard]] Result<PreparedPagedGeneration> prepare_paged_generation() try {
+    auto owner = std::make_shared<detail::PagedSqlGeneration>();
+    auto node = PagedPublication::prepare(owner);
+    if (!node) {
+        return std::unexpected(std::move(node.error()));
+    }
+    return PreparedPagedGeneration{std::move(owner), std::move(*node)};
+} catch (const std::bad_alloc&) {
+
+    return std::unexpected(Error{ErrorCode::limit, {}});
+}
+
 /// Publish compatible writes and release the context only after a terminal outcome.
 [[nodiscard]] Result<void> publish(std::unique_ptr<detail::TransactionState>& context) {
     assert(context);
@@ -263,6 +288,11 @@ static_assert(catalog_extent_laws());
     if (database.poisoned.load(std::memory_order_acquire)) {
         return detail::failure_with_optional_text(ErrorCode::indeterminate,
                                                   "database requires close and reopen after I/O failure");
+    }
+    if (database.recovery_pending.load(std::memory_order_relaxed)) {
+        if (auto ready = materialize_current_catalog(database); !ready) {
+            return ready;
+        }
     }
     const auto& current = database.current.current_for_writer();
     const bool unchanged = current == transaction.snapshot;
@@ -387,20 +417,13 @@ static_assert(catalog_extent_laws());
     if (!prepared) {
         return std::unexpected(std::move(prepared.error()));
     }
-    using PagedPublication = concurrency::ImmutablePublication<detail::PagedSqlGeneration>;
-    std::shared_ptr<detail::PagedSqlGeneration> paged_successor;
-    std::optional<PagedPublication::Prepared> paged_prepared;
+    std::optional<PreparedPagedGeneration> paged_prepared;
     if (database.paged_sql) {
-        try {
-            paged_successor = std::make_shared<detail::PagedSqlGeneration>();
-            auto admitted = PagedPublication::prepare(paged_successor);
-            if (!admitted) {
-                return std::unexpected(std::move(admitted.error()));
-            }
-            paged_prepared.emplace(std::move(*admitted));
-        } catch (const std::bad_alloc&) {
-            return std::unexpected(Error{ErrorCode::limit, {}});
+        auto admitted = prepare_paged_generation();
+        if (!admitted) {
+            return std::unexpected(std::move(admitted.error()));
         }
+        paged_prepared.emplace(std::move(*admitted));
     }
     if (file_plan) {
         auto committed = detail::publish_paged_catalog(*database.file, *file_plan);
@@ -417,8 +440,7 @@ static_assert(catalog_extent_laws());
     metadata.armed = false;
     database.current.publish(std::move(*prepared));
     if (paged_prepared) {
-        paged_successor->epoch = database.file->published_epoch_for_writer();
-        database.paged_current.publish(std::move(*paged_prepared));
+        std::move(*paged_prepared).publish(database);
     }
     context.reset();
     return {};
@@ -815,18 +837,20 @@ struct StatementCache {
 /// Selects the available scan and pager paths for the borrowed catalog.
 [[nodiscard]] Result<QueryResult> read_catalog(detail::DatabaseState& database,
                                                const detail::CatalogState& visible, const sql::Select& select,
-                                               std::span<const Value> parameters, bool published) {
+                                               std::span<const Value> parameters, bool published,
+                                               detail::QueryPageState* page_state = nullptr) {
     auto* materialization_workers = database.enable_parallel_queries ? &database : nullptr;
     auto* scan_workers = database.enable_parallel_select_scans ? &database : nullptr;
     return detail::run_select(visible, select, parameters, materialization_workers, scan_workers,
-                              published && static_cast<bool>(database.file));
+                              published && static_cast<bool>(database.file), page_state);
 }
 
 /// Run a paged SELECT against a retained epoch under the held file lock.
 [[nodiscard]] Result<QueryResult> read_paged_select(detail::DatabaseState& database,
                                                     std::shared_ptr<const storage::paged::RootEpoch> snapshot,
                                                     const sql::Select& select,
-                                                    std::span<const Value> parameters) {
+                                                    std::span<const Value> parameters,
+                                                    detail::QueryPageState* page_state) {
     assert(database.file);
     if (auto healthy = require_healthy_database(&database); !healthy) {
         return std::unexpected(std::move(healthy.error()));
@@ -841,47 +865,29 @@ struct StatementCache {
     if (!cursor) {
         return std::unexpected(std::move(cursor.error()));
     }
-    return detail::run_paged_select(*cursor, select, parameters);
+    return detail::run_paged_select(*cursor, select, parameters, page_state);
 }
 
-/// Run a named page-backed join or prepare the checked inputs for a resident operator.
+/// Execute a bound relational query under the retained file authority.
 [[nodiscard]] Result<QueryResult>
 read_paged_sources(detail::DatabaseState& database, std::shared_ptr<const storage::paged::RootEpoch> snapshot,
-                   const sql::Select& select, std::span<const Value> parameters) {
-    std::shared_ptr<const detail::CatalogState> resident;
-    std::optional<detail::CatalogState> sources;
-    {
-        const std::lock_guard lock(database.commit_mutex);
-        if (auto healthy = require_healthy_database(&database); !healthy) {
-            return std::unexpected(std::move(healthy.error()));
-        }
-        if (detail::supports_paged_join(select)) {
-            if (auto admitted = detail::validate_select_parameters(parameters); !admitted) {
-                return std::unexpected(std::move(admitted.error()));
-            }
-            return detail::run_paged_join(*database.file, std::move(snapshot), select, parameters);
-        }
-        const auto& current = database.current.current_for_writer();
-        if (current && current->generation == snapshot->anchor().generation) {
-            resident = current;
-        } else {
-            TableNames names;
-            if (auto observed = observe_select(names, select); !observed) {
-                return std::unexpected(std::move(observed.error()));
-            }
-            auto selected = detail::recover_paged_catalog_selection(*database.file, *snapshot, names);
-            if (!selected) {
-                return std::unexpected(std::move(selected.error()));
-            }
-            sources.emplace(std::move(*selected));
-        }
+                   const sql::Select& select, std::span<const Value> parameters,
+                   detail::QueryPageState* page_state) {
+    const std::lock_guard lock(database.commit_mutex);
+    if (auto healthy = require_healthy_database(&database); !healthy) {
+        return std::unexpected(std::move(healthy.error()));
     }
-    return read_catalog(database, resident ? *resident : *sources, select, parameters, true);
+    if (auto admitted = detail::validate_select_parameters(parameters); !admitted) {
+        return std::unexpected(std::move(admitted.error()));
+    }
+    return detail::run_paged_query(*database.file, std::move(snapshot), select, parameters,
+                                   database.paged_join_ranges, page_state);
 }
 
 /// Evaluate an autocommit query from a committed generation.
 [[nodiscard]] Result<QueryResult> read_autocommit(detail::DatabaseState& database, const sql::Select& select,
-                                                  std::span<const Value> parameters) {
+                                                  std::span<const Value> parameters,
+                                                  detail::QueryPageState* page_state) {
     if (database.paged_sql) {
         auto snapshot = database.paged_current.snapshot();
         if (!snapshot) {
@@ -889,9 +895,9 @@ read_paged_sources(detail::DatabaseState& database, std::shared_ptr<const storag
         }
         if (detail::supports_paged_select(select)) {
             const std::lock_guard lock(database.commit_mutex);
-            return read_paged_select(database, (*snapshot)->epoch, select, parameters);
+            return read_paged_select(database, (*snapshot)->epoch, select, parameters, page_state);
         }
-        return read_paged_sources(database, (*snapshot)->epoch, select, parameters);
+        return read_paged_sources(database, (*snapshot)->epoch, select, parameters, page_state);
     }
     auto snapshot = pin_catalog(&database);
     if (!snapshot) {
@@ -931,9 +937,55 @@ read_paged_sources(detail::DatabaseState& database, std::shared_ptr<const storag
     return std::unexpected(Error{ErrorCode::limit, {}});
 }
 
+/// Run one admitted durable mutation without installing a resident SQL catalog.
+template <typename Mutation>
+    requires(std::same_as<Mutation, sql::Delete> || std::same_as<Mutation, sql::Update>)
+[[nodiscard]] Result<std::optional<QueryResult>> try_paged_mutation(detail::TransactionState& transaction,
+                                                                    const Mutation& statement,
+                                                                    std::span<const Value> parameters) {
+    auto& database = *transaction.database;
+    const std::lock_guard lock(database.commit_mutex);
+    if (auto healthy = require_healthy_database(&database); !healthy) {
+        return std::unexpected(std::move(healthy.error()));
+    }
+    QueryResult result;
+    auto plan = [&] {
+        if constexpr (std::same_as<Mutation, sql::Delete>) {
+            return detail::plan_catalog_paged_delete(*database.file, transaction.paged_snapshot, statement,
+                                                     parameters, result.affected_rows);
+        } else {
+            return detail::plan_catalog_paged_update(*database.file, transaction.paged_snapshot, statement,
+                                                     parameters, result.affected_rows);
+        }
+    }();
+    if (!plan) {
+        return std::unexpected(std::move(plan.error()));
+    }
+    if (!*plan) {
+        return std::nullopt;
+    }
+    auto prepared = prepare_paged_generation();
+    if (!prepared) {
+        return std::unexpected(std::move(prepared.error()));
+    }
+    if (auto committed = detail::publish_paged_catalog(*database.file, **plan); !committed) {
+        if (committed.error().code == ErrorCode::indeterminate) {
+            database.poisoned.store(true, std::memory_order_release);
+        }
+        return std::unexpected(std::move(committed.error()));
+    }
+    database.recovery_pending.store(true, std::memory_order_release);
+    database.current.clear_for_writer();
+    std::move(*prepared).publish(database);
+    static_assert(std::is_nothrow_move_constructible_v<QueryResult>);
+    return std::optional<QueryResult>(std::in_place, std::move(result));
+}
+
 /// Binds the statement to a transaction view and stages only validated mutations.
 [[nodiscard]] Result<QueryResult> evaluate(detail::TransactionState* transaction, std::string_view input,
-                                           std::span<const Value> parameters, bool read_only) try {
+                                           std::span<const Value> parameters, bool read_only,
+                                           bool* autocommit_published = nullptr,
+                                           detail::QueryPageState* page_state = nullptr) try {
     if (!transaction) {
         return detail::failure_with_optional_text(ErrorCode::closed, "transaction is inactive");
     }
@@ -949,19 +1001,37 @@ read_paged_sources(detail::DatabaseState& database, std::shared_ptr<const storag
         }
         if (transaction->paged_snapshot && !transaction->working && detail::supports_paged_select(*select)) {
             const std::lock_guard lock(transaction->database->commit_mutex);
-            return read_paged_select(*transaction->database, transaction->paged_snapshot, *select,
-                                     parameters);
+            return read_paged_select(*transaction->database, transaction->paged_snapshot, *select, parameters,
+                                     page_state);
         }
-        if (transaction->paged_snapshot && !transaction->working &&
-            (!transaction->snapshot || detail::supports_paged_join(*select))) {
+        if (transaction->paged_snapshot && !transaction->working) {
             return read_paged_sources(*transaction->database, transaction->paged_snapshot, *select,
-                                      parameters);
+                                      parameters, page_state);
         }
         if (auto ready = materialize_transaction_catalog(*transaction); !ready) {
             return std::unexpected(std::move(ready.error()));
         }
         const auto& visible = transaction->working ? *transaction->working->catalog : *transaction->snapshot;
-        return read_catalog(*transaction->database, visible, *select, parameters, !transaction->working);
+        return read_catalog(*transaction->database, visible, *select, parameters, !transaction->working,
+                            page_state);
+    }
+    if (autocommit_published && transaction->paged_snapshot) {
+        auto result = std::visit(
+            [&](const auto& mutation) -> Result<std::optional<QueryResult>> {
+                using Mutation = std::remove_cvref_t<decltype(mutation)>;
+                if constexpr (std::same_as<Mutation, sql::Delete> || std::same_as<Mutation, sql::Update>) {
+                    return try_paged_mutation(*transaction, mutation, parameters);
+                }
+                return std::nullopt;
+            },
+            parsed);
+        if (!result) {
+            return std::unexpected(std::move(result.error()));
+        }
+        if (*result) {
+            *autocommit_published = true;
+            return std::move(**result);
+        }
     }
     if (auto ready = materialize_transaction_catalog(*transaction); !ready) {
         return std::unexpected(std::move(ready.error()));
@@ -1087,6 +1157,34 @@ void visit_consolidation_bigints(const detail::Table& table, std::size_t column,
     }
 }
 
+/// Runs read-only syntax against a pinned publication.
+[[nodiscard]] Result<QueryResult> query_database(detail::DatabaseState* database, std::string_view input,
+                                                 std::span<const Value> parameters,
+                                                 detail::QueryPageState* page_state = nullptr) try {
+    if (auto healthy = require_healthy_database(database); !healthy) {
+        return std::unexpected(std::move(healthy.error()));
+    }
+    std::shared_ptr<const detail::CatalogState> snapshot;
+    if (!database->paged_sql) {
+        auto pinned = pin_catalog(database);
+        if (!pinned) {
+            return std::unexpected(std::move(pinned.error()));
+        }
+        snapshot = std::move(*pinned);
+    }
+    std::optional<sql::Statement> local_owner;
+    auto statement = prepare_statement(*database, input, true, local_owner);
+    if (!statement) {
+        return std::unexpected(std::move(statement.error()));
+    }
+    const auto& select = std::get<sql::Select>(statement->get());
+    return snapshot ? read_catalog(*database, *snapshot, select, parameters, true)
+                    : read_autocommit(*database, select, parameters, page_state);
+} catch (const std::bad_alloc&) {
+
+    return std::unexpected(Error{ErrorCode::limit, {}});
+}
+
 } // namespace
 
 /// Reuses or creates the worker pool under its owner mutex.
@@ -1142,53 +1240,35 @@ detail::acquire_executor(detail::DatabaseState& database) {
     state->enable_parallel_consolidation_ranges = options.enable_parallel_consolidation_ranges;
     state->enable_parallel_writes = options.enable_parallel_writes;
     state->parallel_thresholds = thresholds;
-    std::shared_ptr<detail::CatalogState> catalog;
     if (path != ":memory:") {
         auto file = storage::paged::File::open_or_create(path);
         if (!file) {
             return std::unexpected(std::move(file.error()));
         }
-        const auto anchor = (*file)->anchor();
-        if (!anchor) {
-            return std::unexpected(anchor.error());
+        if (auto metadata = detail::read_paged_catalog_metadata(**file); !metadata) {
+            return std::unexpected(std::move(metadata.error()));
         }
-        const auto roots = (*file)->root_set();
-        if (!roots) {
-            return std::unexpected(roots.error());
+        auto epoch = (*file)->pin_root_epoch();
+        if (!epoch) {
+            return std::unexpected(std::move(epoch.error()));
         }
-        if (roots->reusable.is_null() && roots->retirement.is_null()) {
-            if (auto metadata = detail::read_paged_catalog_metadata(**file); !metadata) {
-                return std::unexpected(std::move(metadata.error()));
-            }
-            auto epoch = (*file)->pin_root_epoch();
-            if (!epoch) {
-                return std::unexpected(std::move(epoch.error()));
-            }
-            auto paged = concurrency::ImmutablePublication<detail::PagedSqlGeneration>::prepare(
-                std::make_shared<detail::PagedSqlGeneration>(detail::PagedSqlGeneration{std::move(*epoch)}));
-            if (!paged) {
-                return std::unexpected(std::move(paged.error()));
-            }
-            state->file = std::move(*file);
-            state->paged_sql = true;
-            state->recovery_pending.store(true, std::memory_order_release);
-            state->paged_current.publish(std::move(*paged));
-            return Database(std::move(state));
+        auto paged = concurrency::ImmutablePublication<detail::PagedSqlGeneration>::prepare(
+            std::make_shared<detail::PagedSqlGeneration>(detail::PagedSqlGeneration{std::move(*epoch)}));
+        if (!paged) {
+            return std::unexpected(std::move(paged.error()));
         }
-        auto decoded = detail::recover_paged_catalog(**file);
-        if (!decoded) {
-            return std::unexpected(std::move(decoded.error()));
-        }
-        catalog = std::make_shared<detail::CatalogState>(std::move(*decoded));
         state->file = std::move(*file);
-    } else {
-        catalog = std::make_shared<detail::CatalogState>();
-        auto extent = detail::validate_catalog(*catalog);
-        if (!extent) {
-            return std::unexpected(std::move(extent.error()));
-        }
-        catalog->canonical_catalog_extent = *extent;
+        state->paged_sql = true;
+        state->recovery_pending.store(true, std::memory_order_release);
+        state->paged_current.publish(std::move(*paged));
+        return Database(std::move(state));
     }
+    auto catalog = std::make_shared<detail::CatalogState>();
+    auto extent = detail::validate_catalog(*catalog);
+    if (!extent) {
+        return std::unexpected(std::move(extent.error()));
+    }
+    catalog->canonical_catalog_extent = *extent;
     auto prepared = concurrency::ImmutablePublication<detail::CatalogState>::prepare(std::move(catalog));
     if (!prepared) {
         return std::unexpected(std::move(prepared.error()));
@@ -1225,15 +1305,21 @@ detail::acquire_executor(detail::DatabaseState& database) {
     return std::unexpected(Error{ErrorCode::limit, {}});
 }
 
-/// Executes and commits one statement within a scoped transaction.
 [[nodiscard]] Result<QueryResult> Database::execute(std::string_view input,
-                                                    std::span<const Value> parameters) const try {
+                                                    std::span<const Value> parameters) const {
+    return execute_statement(input, parameters, nullptr);
+}
+
+/// Executes and commits one statement within a scoped transaction.
+Result<QueryResult> Database::execute_statement(std::string_view input, std::span<const Value> parameters,
+                                                detail::QueryPageState* page_state) const try {
     auto transaction = begin_transaction();
     if (!transaction) {
         return std::unexpected(std::move(transaction.error()));
     }
-    auto result = transaction->execute(input, parameters);
-    if (!result) {
+    bool published = false;
+    auto result = evaluate(transaction->state_.get(), input, parameters, false, &published, page_state);
+    if (!result || published) {
         return result;
     }
     auto committed = transaction->commit();
@@ -1246,31 +1332,36 @@ detail::acquire_executor(detail::DatabaseState& database) {
     return std::unexpected(Error{ErrorCode::limit, {}});
 }
 
-/// Runs read-only syntax against a pinned publication.
-[[nodiscard]] Result<QueryResult> Database::query(std::string_view input,
-                                                  std::span<const Value> parameters) const try {
+Result<QueryResult> Database::query(std::string_view input, std::span<const Value> parameters) const {
+    return query_database(state_.get(), input, parameters);
+}
+
+Result<QueryPages> Database::query_pages(std::string_view input, std::span<const Value> parameters) const {
+    return statement_pages(input, parameters, true);
+}
+
+Result<QueryPages> Database::execute_pages(std::string_view input, std::span<const Value> parameters) const {
+    return statement_pages(input, parameters, false);
+}
+
+Result<QueryPages> Database::statement_pages(std::string_view input, std::span<const Value> parameters,
+                                             bool read_only) const {
     if (auto healthy = require_healthy_database(state_.get()); !healthy) {
         return std::unexpected(std::move(healthy.error()));
     }
-    std::shared_ptr<const detail::CatalogState> snapshot;
-    if (!state_->paged_sql) {
-        auto pinned = pin_catalog(state_.get());
-        if (!pinned) {
-            return std::unexpected(std::move(pinned.error()));
-        }
-        snapshot = std::move(*pinned);
+    auto pages = QueryPages::prepare(static_cast<bool>(state_->file));
+    if (!pages) {
+        return std::unexpected(std::move(pages.error()));
     }
-    std::optional<sql::Statement> local_owner;
-    auto statement = prepare_statement(*state_, input, true, local_owner);
-    if (!statement) {
-        return std::unexpected(std::move(statement.error()));
+    auto result = read_only ? query_database(state_.get(), input, parameters, pages->state_.get())
+                            : execute_statement(input, parameters, pages->state_.get());
+    if (!result) {
+        return std::unexpected(std::move(result.error()));
     }
-    const auto& select = std::get<sql::Select>(statement->get());
-    return snapshot ? read_catalog(*state_, *snapshot, select, parameters, true)
-                    : read_autocommit(*state_, select, parameters);
-} catch (const std::bad_alloc&) {
-
-    return std::unexpected(Error{ErrorCode::limit, {}});
+    if (auto published = pages->publish(std::move(*result)); !published) {
+        return std::unexpected(std::move(published.error()));
+    }
+    return pages;
 }
 
 namespace {
@@ -1697,6 +1788,40 @@ constexpr std::size_t kMaxPackedConsolidationGroup = 4;
     return transaction->commit();
 }
 
+Result<std::size_t> Database::reclaim_pages() const try {
+    if (auto healthy = require_healthy_database(state_.get()); !healthy) {
+        return std::unexpected(std::move(healthy.error()));
+    }
+    const std::lock_guard lock(state_->commit_mutex);
+    if (auto healthy = require_healthy_database(state_.get()); !healthy) {
+        return std::unexpected(std::move(healthy.error()));
+    }
+    if (!state_->paged_sql) {
+        return detail::failure_with_optional_text(ErrorCode::unsupported, "page reclamation needs a V3 file");
+    }
+    auto successor = std::make_shared<detail::PagedSqlGeneration>();
+    auto prepared = concurrency::ImmutablePublication<detail::PagedSqlGeneration>::prepare(successor);
+    if (!prepared) {
+        return std::unexpected(std::move(prepared.error()));
+    }
+    auto reclaimed = state_->file->reclaim_pages();
+    if (!reclaimed) {
+        if (reclaimed.error().code == ErrorCode::indeterminate) {
+            state_->poisoned.store(true, std::memory_order_release);
+        }
+        return std::unexpected(std::move(reclaimed.error()));
+    }
+    if (*reclaimed != 0) {
+        successor->epoch = state_->file->published_epoch_for_writer();
+        state_->recovery_pending.store(true, std::memory_order_release);
+        state_->paged_current.publish(std::move(*prepared));
+    }
+    return *reclaimed;
+} catch (const std::bad_alloc&) {
+
+    return std::unexpected(Error{ErrorCode::limit, {}});
+}
+
 /// Takes ownership of the private transaction state.
 Transaction::Transaction(std::unique_ptr<detail::TransactionState> state) : state_(std::move(state)) {}
 
@@ -1714,6 +1839,33 @@ Transaction::~Transaction() = default;
 [[nodiscard]] Result<QueryResult> Transaction::query(std::string_view input,
                                                      std::span<const Value> parameters) {
     return evaluate(state_.get(), input, parameters, true);
+}
+
+Result<QueryPages> Transaction::query_pages(std::string_view input, std::span<const Value> parameters) {
+    return statement_pages(input, parameters, true);
+}
+
+Result<QueryPages> Transaction::execute_pages(std::string_view input, std::span<const Value> parameters) {
+    return statement_pages(input, parameters, false);
+}
+
+Result<QueryPages> Transaction::statement_pages(std::string_view input, std::span<const Value> parameters,
+                                                bool read_only) {
+    if (!state_) {
+        return detail::failure_with_optional_text(ErrorCode::closed, "transaction is inactive");
+    }
+    auto pages = QueryPages::prepare(static_cast<bool>(state_->database->file));
+    if (!pages) {
+        return std::unexpected(std::move(pages.error()));
+    }
+    auto result = evaluate(state_.get(), input, parameters, read_only, nullptr, pages->state_.get());
+    if (!result) {
+        return std::unexpected(std::move(result.error()));
+    }
+    if (auto published = pages->publish(std::move(*result)); !published) {
+        return std::unexpected(std::move(published.error()));
+    }
+    return pages;
 }
 
 /// Rejects an inactive transaction and publishes its admitted working state.

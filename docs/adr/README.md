@@ -50,6 +50,9 @@ work required to adopt the paged HTAP design in live SQL.
 - [0055 Durable paged SQL snapshots](0055-durable-paged-sql-snapshots.md)
 - [0056 Private V3 commit staging](0056-v3-private-commit-staging.md)
 - [0057 V3 RootSet retirement](0057-v3-root-set-retirement.md)
+- [0058 V3 page reclamation](0058-v3-page-reclamation.md)
+- [0059 Paged V3 DELETE](0059-v3-paged-delete.md)
+- [0060 Fixed-width paged V3 UPDATE](0060-v3-paged-update.md)
 
 The [decision archive](https://github.com/gipidevdor/GlifiStore/tree/8a004c20f530151a4fdf59fbe01f997856e1c95d/docs/adr)
 preserves the original records for retired components.

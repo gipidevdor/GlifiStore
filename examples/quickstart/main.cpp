@@ -43,16 +43,21 @@ int main() {
         return report("Commit transaction", committed.error());
     }
 
-    auto result = database->query("SELECT COUNT(*), SUM(amount) FROM invoices");
+    auto result = database->query_pages("SELECT COUNT(*), SUM(amount) FROM invoices");
     if (!result) {
         return report("Query invoices", result.error());
     }
-    if (result->rows.size() != 1 || result->rows[0].values.size() != 2) {
+    auto page = result->next();
+    if (!page) {
+        return report("Read result page", page.error());
+    }
+    if (!*page || (*page)->size() != 1 || (*page)->front().values.size() != 2) {
         std::cerr << "Unexpected aggregate result shape\n";
         return 1;
     }
-    const auto* count = std::get_if<std::int64_t>(&result->rows[0].values[0]);
-    const auto* total = std::get_if<double>(&result->rows[0].values[1]);
+    const auto& row = (*page)->front();
+    const auto* count = std::get_if<std::int64_t>(&row.values[0]);
+    const auto* total = std::get_if<double>(&row.values[1]);
     if (!count || !total || *count != 2 || *total != 50.0) {
         std::cerr << "Unexpected invoice count or total\n";
         return 1;

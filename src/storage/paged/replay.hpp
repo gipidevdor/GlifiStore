@@ -24,6 +24,8 @@ struct WalFrameLocations {
     std::size_t reused_count{};
     std::array<std::uint64_t, kRootCreditLimit> reserve_ids{};
     std::size_t reserve_count{};
+    std::array<std::uint64_t, kRootCreditLimit> reclaimed_ids{};
+    std::size_t reclaimed_count{};
 
     /// Borrow only the consumed credit IDs established by the WAL scan.
     [[nodiscard]] std::span<const std::uint64_t> reused() const noexcept {
@@ -33,6 +35,10 @@ struct WalFrameLocations {
     /// Borrow only the fresh Reserve IDs observed in the appended tail.
     [[nodiscard]] std::span<const std::uint64_t> reserved() const noexcept {
         return std::span(reserve_ids).first(reserve_count);
+    }
+
+    [[nodiscard]] std::span<const std::uint64_t> reclaimed() const noexcept {
+        return std::span(reclaimed_ids).first(reclaimed_count);
     }
 };
 

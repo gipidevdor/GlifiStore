@@ -29,6 +29,7 @@ namespace glifistore {
 namespace detail {
 struct DatabaseState;
 struct TransactionState;
+struct QueryPageState;
 
 inline constexpr std::size_t kMaxTextParameterBytes = 1024 * 1024;
 
@@ -227,6 +228,43 @@ struct DatabaseOptions {
     bool enable_parallel_writes = true;
 };
 
+/// @brief Move-only reader for a completed SQL statement result.
+/// @ingroup api_database
+///
+/// The reader owns its result independently of the database and transaction.
+/// Calls on a reader are confined to one thread. Delivered rows own their values.
+class QueryPages {
+  public:
+    /// Transfer the result reader and close the source handle.
+    QueryPages(QueryPages&&) noexcept;
+    /// Release the current result and take ownership from the source handle.
+    QueryPages& operator=(QueryPages&&) noexcept;
+    /// Release pending rows and any private result storage.
+    ~QueryPages();
+    QueryPages(const QueryPages&) = delete;
+    QueryPages& operator=(const QueryPages&) = delete;
+
+    /// Borrow the result labels for the lifetime of this reader.
+    [[nodiscard]] std::span<const std::string> columns() const noexcept;
+
+    /// Return the statement's mutation count, or zero for a SELECT.
+    [[nodiscard]] std::uint64_t affected_rows() const noexcept;
+
+    /// Return the next owned batch, or an empty optional at end of stream.
+    /// A failed pull keeps the current position. A moved-from reader is closed.
+    [[nodiscard]] Result<std::optional<std::vector<Row>>> next();
+
+  private:
+    friend class Database;
+    friend class Transaction;
+
+    explicit QueryPages(std::unique_ptr<detail::QueryPageState> state) noexcept;
+    [[nodiscard]] static Result<QueryPages> prepare(bool disk);
+    [[nodiscard]] Result<void> publish(QueryResult result);
+
+    std::unique_ptr<detail::QueryPageState> state_;
+};
+
 /// @brief Move-only, thread-confined transaction.
 /// @ingroup api_database
 ///
@@ -258,6 +296,14 @@ class Transaction {
     /// @return Owned result rows or an error. A valid non-SELECT statement returns
     /// ErrorCode::invalid_argument.
     [[nodiscard]] Result<QueryResult> query(std::string_view sql, std::span<const Value> parameters = {});
+
+    /// Execute a SELECT against this transaction and deliver its result in owned pages.
+    [[nodiscard]] Result<QueryPages> query_pages(std::string_view sql,
+                                                 std::span<const Value> parameters = {});
+
+    /// Execute a statement in this transaction and deliver its result in owned pages.
+    [[nodiscard]] Result<QueryPages> execute_pages(std::string_view sql,
+                                                   std::span<const Value> parameters = {});
 
     /// @brief Binds typed arguments and executes one statement in this transaction.
     /// @tparam Args Supported scalar argument types.
@@ -303,6 +349,8 @@ class Transaction {
     friend class Database;
     /// Take exclusive ownership of the transaction's private state.
     explicit Transaction(std::unique_ptr<detail::TransactionState> state);
+    [[nodiscard]] Result<QueryPages> statement_pages(std::string_view sql, std::span<const Value> parameters,
+                                                     bool read_only);
     std::unique_ptr<detail::TransactionState> state_;
 };
 
@@ -374,6 +422,14 @@ class Database {
     [[nodiscard]] Result<QueryResult> query(std::string_view sql,
                                             std::span<const Value> parameters = {}) const;
 
+    /// Execute a SELECT against a committed snapshot and deliver its result in owned pages.
+    [[nodiscard]] Result<QueryPages> query_pages(std::string_view sql,
+                                                 std::span<const Value> parameters = {}) const;
+
+    /// Execute and commit one statement, then deliver its result in owned pages.
+    [[nodiscard]] Result<QueryPages> execute_pages(std::string_view sql,
+                                                   std::span<const Value> parameters = {}) const;
+
     /// @brief Binds typed arguments and executes one statement in an implicit transaction.
     /// @tparam Args Supported scalar argument types.
     /// @param sql SQL text borrowed for the call.
@@ -410,9 +466,19 @@ class Database {
     /// An empty eligible set returns success without publishing a generation.
     [[nodiscard]] Result<void> consolidate() const;
 
+    /// Certify currently unreachable file pages and make them available for later commits.
+    /// Returns the number of new Reserve credits. An older retained snapshot can return busy.
+    [[nodiscard]] Result<std::size_t> reclaim_pages() const;
+
   private:
     /// Share the database state created by the checked open factory.
     explicit Database(std::shared_ptr<detail::DatabaseState> state) : state_(std::move(state)) {}
+
+    [[nodiscard]] Result<QueryResult> execute_statement(std::string_view sql,
+                                                        std::span<const Value> parameters,
+                                                        detail::QueryPageState* page_state) const;
+    [[nodiscard]] Result<QueryPages> statement_pages(std::string_view sql, std::span<const Value> parameters,
+                                                     bool read_only) const;
 
     std::shared_ptr<detail::DatabaseState> state_;
 };

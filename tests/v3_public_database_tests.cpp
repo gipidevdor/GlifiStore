@@ -336,6 +336,55 @@ void ordered_point_append(const std::filesystem::path& path) {
             "both publication strategies preserve encounter order");
 }
 
+/// Reuse dead content while retaining the whole current mixed row and segment graph.
+void reclaim_durable_pages(const std::filesystem::path& path) {
+    const std::string key(2'000, 'k');
+    const std::array parameters{Value{key}};
+    const std::string original(2'001, 'x');
+    const std::string updated(2'002, 'y');
+    {
+        const auto db = take(Database::open(path));
+        auto seed = take(db.begin_transaction());
+        take(seed.execute("CREATE TABLE notes (id TEXT PRIMARY KEY, message TEXT) STORAGE ROW"));
+        take(seed.execute("CREATE TABLE matrix (id BIGINT PRIMARY KEY, n BIGINT NOT NULL) STORAGE HYBRID"));
+        take(seed.execute("INSERT INTO notes VALUES (?, ?)", key, original));
+        take(seed.execute("INSERT INTO matrix VALUES (1, 21), (2, 22)"));
+        success(seed.commit());
+        success(db.consolidate());
+        auto older = take(db.begin_transaction());
+        take(db.execute("UPDATE notes SET message = ? WHERE id = ?", updated, key));
+        take(db.execute("UPDATE matrix SET n = 111 WHERE id = 1"));
+        const auto extent = std::filesystem::file_size(path);
+        reject(db.reclaim_pages(), ErrorCode::busy, "an older root blocks a full reachability census");
+        require(
+            std::filesystem::file_size(path) == extent &&
+                take(older.query("SELECT message FROM notes WHERE id = ?", parameters)).rows.front().values ==
+                    std::vector<Value>{Value{original}},
+            "rejected maintenance preserves both extent and the reader's exact words");
+        older.rollback();
+
+        auto writer = take(db.begin_transaction());
+        take(writer.execute("INSERT INTO matrix VALUES (3, 33)"));
+        require(take(db.reclaim_pages()) != 0,
+                "maintenance publishes unreachable physical bytes as reserves");
+        require(
+            std::filesystem::file_size(path) == extent &&
+                take(db.query("SELECT message FROM notes WHERE id = ?", parameters)).rows.front().values ==
+                    std::vector<Value>{Value{updated}},
+            "maintenance preserves the live external key and value without extending the extent");
+        success(writer.commit());
+    }
+    {
+        const auto db = take(Database::open(path));
+        const auto rows = take(db.query("SELECT id, n FROM matrix ORDER BY id"));
+        require(rows.rows.size() == 3 &&
+                    rows.rows[0].values == std::vector<Value>{std::int64_t{1}, std::int64_t{111}} &&
+                    rows.rows[1].values == std::vector<Value>{std::int64_t{2}, std::int64_t{22}} &&
+                    rows.rows[2].values == std::vector<Value>{std::int64_t{3}, std::int64_t{33}},
+                "reopen preserves shared segment data, overwritten records and the rebased writer");
+    }
+}
+
 /// Stop in the current record page and defer faulting a damaged descendant.
 void cold_paged_select(const std::filesystem::path& directory) {
     constexpr std::int64_t rows = 512;
@@ -612,6 +661,224 @@ void packed_consolidation_tiles() {
     }
 }
 
+/// Verify fixed-width replacement across leaf windows and a retained older generation.
+void paged_update_keeps_untouched_locations(const std::filesystem::path& path) {
+    constexpr std::int64_t rows = 360;
+    constexpr auto matched = "SELECT n, previous FROM ledger WHERE id = 170";
+    constexpr auto untouched = "SELECT n, previous FROM ledger WHERE id = 171";
+    const auto original = std::vector<Value>{Value{170}, Value{-170}};
+    const auto updated = std::vector<Value>{Value{-170}, Value{170}};
+    const auto neighbor = std::vector<Value>{Value{171}, Value{-171}};
+    {
+        const auto db = take(Database::open(path));
+        auto seed = take(db.begin_transaction());
+        take(seed.execute("CREATE TABLE ledger (id BIGINT PRIMARY KEY, n BIGINT NOT NULL, "
+                          "previous BIGINT NOT NULL) STORAGE ROW"));
+        for (std::int64_t id = 1; id <= rows; ++id) {
+            take(seed.execute("INSERT INTO ledger VALUES (?, ?, ?)", id, id, -id));
+        }
+        success(seed.commit());
+    }
+
+    const auto inspect = [&] {
+        const auto file = take(paged::File::open(path));
+        const auto anchor = take(file->anchor());
+        const auto metadata = take(detail::read_paged_catalog_metadata(*file));
+        const auto& table = metadata.tables.front().table;
+        const auto read = [&file](paged::PageRef ref, paged::PageKind kind, std::span<std::byte> bytes) {
+            return file->read_page(ref, kind, bytes);
+        };
+        const auto entry = [&](std::uint64_t id) {
+            const auto found = take(
+                paged::lookup_row_directory(table.row_directory, anchor.identity, table.table_id, id, read));
+            require(found.has_value(), "the expected UPDATE identity has a durable locator");
+            return *found;
+        };
+        return std::pair{table, std::array{entry(170), entry(171), entry(350)}};
+    };
+    const auto before = inspect();
+
+    {
+        const auto db = take(Database::open(path));
+        auto pinned = take(db.begin_transaction());
+        const auto extent = std::filesystem::file_size(path);
+        const auto late = db.execute("UPDATE ledger SET n = 100 / (id - 340) WHERE id >= 170");
+        reject(late, ErrorCode::invalid_argument, "a later replacement rejects earlier staged updates");
+        require(late.error().message == "invalid BIGINT division" &&
+                    std::filesystem::file_size(path) == extent,
+                "late SQL errors preserve the published database extent");
+        const auto extra = db.execute("UPDATE ledger SET n = 42 WHERE id >= 170", std::int64_t{1});
+        reject(extra, ErrorCode::invalid_argument, "extra parameters discard all provisional replacements");
+        require(extra.error().message == "SQL parameter count mismatch" &&
+                    take(db.query(matched)).rows.front().values == original,
+                "the first reached diagnostic preserves the exact original fixed-width row");
+        const auto result = take(db.execute(
+            "UPDATE ledger SET n = previous, previous = n WHERE (id / 2) * 2 = id AND id >= ?", 170));
+        require(
+            result.affected_rows == 96 && take(db.query(matched)).rows.front().values == updated &&
+                take(db.query(untouched)).rows.front().values == neighbor &&
+                take(pinned.query(matched)).rows.front().values == original,
+            "paged replacement retains keys, neighbors and pinned rows while swapping original RHS values");
+    }
+    const auto changed = inspect();
+    require(changed.first.primary_index == before.first.primary_index &&
+                changed.first.row_id_high_water == before.first.row_id_high_water &&
+                changed.second[0].row_id == before.second[0].row_id &&
+                changed.second[0].version == changed.first.revision &&
+                changed.second[0].location != before.second[0].location &&
+                changed.second[1] == before.second[1] &&
+                changed.second[2].row_id == before.second[2].row_id &&
+                changed.second[2].version == changed.first.revision &&
+                changed.second[2].location != before.second[2].location,
+            "paged UPDATE keeps untouched locators and the key root across replacement windows");
+    {
+        const auto db = take(Database::open(path));
+        require(take(db.execute("UPDATE ledger SET n = 1 / 0 WHERE id > 360")).affected_rows == 0 &&
+                    take(db.query(matched)).rows.front().values == updated,
+                "paged UPDATE reopens with exact rows and skips unmatched assignments");
+    }
+    const auto missed = inspect();
+    require(missed.first.revision > changed.first.revision &&
+                missed.first.row_directory == changed.first.row_directory && missed.second == changed.second,
+            "a checked miss publishes its table revision and retains the original directory");
+}
+
+/// Filter row pages directly and preserve the original record witnesses of every survivor.
+void paged_delete_keeps_survivor_locations(const std::filesystem::path& path) {
+    constexpr auto values = "SELECT serial FROM notes";
+    const auto serials = [&](auto& owner) {
+        std::vector<std::int64_t> output;
+        const auto result = take(owner.query(values));
+        for (const auto& row : result.rows) {
+            output.push_back(std::get<std::int64_t>(row.values.front()));
+        }
+        return output;
+    };
+    const auto initial = std::vector<std::int64_t>{1, 2, 3, 4};
+    const auto survivors = std::vector<std::int64_t>{2, 3};
+    {
+        const auto db = take(Database::open(path));
+        take(db.execute("CREATE TABLE notes (serial BIGINT NOT NULL, flag BOOLEAN, payload TEXT) "
+                        "STORAGE ROW"));
+        take(db.execute("CREATE TABLE support (value BIGINT)"));
+        take(db.execute("CREATE TABLE keyed (id BIGINT PRIMARY KEY, payload BIGINT NOT NULL) "
+                        "STORAGE COLUMN"));
+        take(db.execute("INSERT INTO notes VALUES (1, TRUE, 'remove'), (2, NULL, 'retain'), "
+                        "(3, FALSE, 'retain too'), (4, NULL, 'bound key')"));
+        take(db.execute("INSERT INTO support VALUES (7)"));
+        take(db.execute("INSERT INTO keyed VALUES (1, 21), (2, 22)"));
+        success(db.consolidate());
+    }
+
+    const auto inspect_rows = [&] {
+        const auto file = take(paged::File::open(path));
+        const auto anchor = take(file->anchor());
+        const auto metadata = take(detail::read_paged_catalog_metadata(*file));
+        const auto found =
+            std::ranges::find(metadata.tables, "notes", &detail::PagedCatalogTableReference::name);
+        require(found != metadata.tables.end(), "the paged DELETE preserves its table identity");
+        const auto read = [&file](paged::PageRef ref, paged::PageKind kind, std::span<std::byte> bytes) {
+            return file->read_page(ref, kind, bytes);
+        };
+        const auto entry = [&](std::uint64_t id) {
+            return take(paged::lookup_row_directory(found->table.row_directory, anchor.identity,
+                                                    found->table_id, id, read));
+        };
+        return std::pair{found->table.row_id_high_water,
+                         std::array{entry(1), entry(2), entry(3), entry(4), entry(5)}};
+    };
+    const auto original = inspect_rows();
+
+    {
+        const auto db = take(Database::open(path));
+        const auto invalid = db.execute("DELETE FROM notes WHERE 100 / (serial - 3) < 0");
+        reject(invalid, ErrorCode::invalid_argument,
+               "a later predicate error rejects earlier selected deletes");
+        require(invalid.error().message == "invalid BIGINT division" && serials(db) == initial,
+                "rejection preserves every original row and the first SQL arithmetic diagnostic");
+        const auto extra = db.execute("DELETE FROM notes WHERE serial < 3", std::int64_t{3});
+        reject(extra, ErrorCode::invalid_argument, "extra parameters reject before staging a new directory");
+        require(extra.error().message == "SQL parameter count mismatch" && serials(db) == initial,
+                "final parameter admission leaves earlier selection private");
+        auto pinned = take(db.begin_transaction());
+        auto same = take(db.begin_transaction());
+        auto disjoint = take(db.begin_transaction());
+        take(same.execute("UPDATE notes SET payload = 'stale' WHERE serial = 2"));
+        take(disjoint.execute("UPDATE support SET value = 8"));
+        const auto deleted = take(db.execute("DELETE FROM notes WHERE flag OR serial = ?", std::int64_t{4}));
+        require(deleted.affected_rows == 2 && serials(db) == survivors && serials(pinned) == initial,
+                "predicate selection preserves SQL NULL and both pinned generations");
+        reject(same.commit(), ErrorCode::conflict, "resident writer conflicts with the paged table revision");
+        success(disjoint.commit());
+        require(take(db.query("SELECT value FROM support")).rows.front().values.front() == Value{8} &&
+                    serials(db) == survivors,
+                "resident rebase observes the paged deletion and preserves the disjoint update");
+        auto stale = take(db.begin_transaction());
+        take(stale.execute("UPDATE notes SET payload = 'stale' WHERE serial = 2"));
+        require(take(db.execute("DELETE FROM notes WHERE serial = 99")).affected_rows == 0,
+                "a verified paged miss reports zero affected rows");
+        reject(stale.commit(), ErrorCode::conflict, "a paged miss still advances the table revision");
+    }
+    const auto filtered = inspect_rows();
+    require(filtered.first == 4 && !filtered.second[0] && filtered.second[1] == original.second[1] &&
+                filtered.second[2] == original.second[2] && !filtered.second[3],
+            "partial deletion reuses exact survivor PageRefs, slots and versions");
+
+    {
+        const auto db = take(Database::open(path));
+        require(take(db.execute("DELETE FROM notes")).affected_rows == 2 && serials(db).empty(),
+                "unconditional deletion publishes an empty directory");
+        require(take(db.reclaim_pages()) != 0, "maintenance reclaims the now unreachable record pages");
+    }
+    const auto reserved = [&] {
+        const auto file = take(paged::File::open(path));
+        const auto roots = take(file->root_set());
+        require(roots.credit_count >= 6, "maintenance provides room for the complete dense insert");
+        return std::pair{take(file->anchor()), roots};
+    }();
+    {
+        const auto db = take(Database::open(path));
+        require(take(db.execute("INSERT INTO notes VALUES (7, FALSE, 'after deletion')")).affected_rows == 1,
+                "the ordinary writer resumes from the paged successor");
+    }
+    {
+        const auto file = take(paged::File::open(path));
+        const auto roots = take(file->root_set());
+        const auto anchor = take(file->anchor());
+        require(roots.credit_count < reserved.second.credit_count &&
+                    anchor.high_water == reserved.first.high_water,
+                "dense SQL consumes reclaimed addresses without extending the file");
+        const auto consumed = reserved.second.credit_count - roots.credit_count;
+        require(
+            consumed > 1 && anchor.root.id == reserved.second.credits[consumed - 1] &&
+                std::ranges::equal(
+                    std::span(roots.credits).first(roots.credit_count),
+                    std::span(reserved.second.credits).first(reserved.second.credit_count).subspan(consumed)),
+            "the root is last in the consumed prefix and the exact remaining credits survive");
+    }
+    const auto appended = inspect_rows();
+    require(appended.first == 5 && appended.second[4] && appended.second[4]->row_id == 5,
+            "an empty paged deletion retains the RowId high water for the next insert");
+    {
+        const auto db = take(Database::open(path));
+        auto pinned = take(db.begin_transaction());
+        require(take(db.execute("DELETE FROM keyed")).affected_rows == 2 &&
+                    take(db.query("SELECT payload FROM keyed")).rows.empty() &&
+                    take(pinned.query("SELECT payload FROM keyed")).rows.size() == 2,
+                "unconditional deletion drops a live keyed segment and preserves pinned data");
+    }
+    {
+        const auto file = take(paged::File::open(path));
+        const auto metadata = take(detail::read_paged_catalog_metadata(*file));
+        const auto found =
+            std::ranges::find(metadata.tables, "keyed", &detail::PagedCatalogTableReference::name);
+        require(found != metadata.tables.end() && found->table.row_id_high_water == 2 &&
+                    found->table.row_directory.is_null() && found->table.primary_index.is_null() &&
+                    found->table.segment_manifest.is_null(),
+                "the keyed empty successor preserves its identity and drops all data roots");
+    }
+}
+
 /// Exhaust each private allocation without installing a partially edited column set.
 void consolidated_point_allocation_cuts() {
     const auto db = take(Database::open(":memory:", {.max_workers = 1}));
@@ -649,8 +916,11 @@ int main() try {
     transact_and_reopen(scratch.path() / "public-v3.gsdb");
     consolidated_point_update(scratch.path() / "consolidated-point.gsdb");
     ordered_point_append(scratch.path() / "ordered-point-append.gsdb");
+    reclaim_durable_pages(scratch.path() / "reclaim-durable.gsdb");
     cold_paged_select(scratch.path());
     cold_index_miss_checks_live_rows(scratch.path() / "cold-index-directory-check.gsdb");
+    paged_update_keeps_untouched_locations(scratch.path() / "paged-update.gsdb");
+    paged_delete_keeps_survivor_locations(scratch.path() / "paged-delete.gsdb");
     packed_consolidation_tiles();
     consolidated_point_allocation_cuts();
     return EXIT_SUCCESS;

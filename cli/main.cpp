@@ -363,18 +363,27 @@ void report(const Error& error, bool terminal, bool include_offset = false) {
     case Command::sql:
         break;
     }
-    auto result = transaction ? transaction->execute(line) : database.execute(line);
+    auto result = transaction ? transaction->execute_pages(line) : database.execute_pages(line);
     if (!result) {
         return std::unexpected(std::move(result.error()));
     }
-    for (const auto& row : *result) {
-        for (std::size_t index = 0; index < row.values.size(); ++index) {
-            if (index != 0) {
-                std::cout << '\t';
-            }
-            print(row.values[index], terminal_output);
+    for (;;) {
+        auto page = result->next();
+        if (!page) {
+            return std::unexpected(std::move(page.error()));
         }
-        std::cout << '\n';
+        if (!*page) {
+            break;
+        }
+        for (const auto& row : **page) {
+            for (std::size_t index = 0; index < row.values.size(); ++index) {
+                if (index != 0) {
+                    std::cout << '\t';
+                }
+                print(row.values[index], terminal_output);
+            }
+            std::cout << '\n';
+        }
     }
     return SessionAction::resume;
 }

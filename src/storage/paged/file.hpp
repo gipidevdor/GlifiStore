@@ -108,6 +108,8 @@ class File {
     [[nodiscard]] Result<RootSet> root_set() const;
     /// Return the next RootSet reference when the retired address is currently eligible.
     [[nodiscard]] std::optional<PageRef> reusable_root_destination() const noexcept;
+    /// Certify currently unreachable addresses and publish them as durable Reserve credits.
+    [[nodiscard]] Result<std::size_t> reclaim_pages();
     /// Acquire this file's current immutable root and activate bounded epoch ownership.
     [[nodiscard]] Result<std::shared_ptr<const RootEpoch>> pin_root_epoch();
     /// Borrow the current root owner. Requires a healthy file, active epoch ownership and serialization.

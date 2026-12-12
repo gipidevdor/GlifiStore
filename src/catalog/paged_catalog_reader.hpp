@@ -14,7 +14,6 @@
 #include <limits>
 #include <memory>
 #include <optional>
-#include <set>
 #include <span>
 #include <string>
 #include <string_view>
@@ -94,6 +93,8 @@ class PagedTableCursor {
     struct Impl;
 
   public:
+    enum class BigintProjection { segment_only, include_row_records };
+
     /// Resolve catalog and schema only. Directory and record pages remain unread.
     [[nodiscard]] static Result<PagedTableCursor> open(std::shared_ptr<const storage::paged::RootEpoch> epoch,
                                                        std::string_view table, PagedCatalogPageReader reader,
@@ -115,14 +116,29 @@ class PagedTableCursor {
     [[nodiscard]] const storage::paged::SchemaDefinition& schema() const& noexcept;
     const storage::paged::SchemaDefinition& schema() const&& = delete;
 
+    /// Return the admitted number of records in the consolidated source prefix.
+    [[nodiscard]] std::size_t consolidated_rows() const noexcept;
+
+    /// Return the unary non-null primary column for an unconsolidated source.
+    [[nodiscard]] std::optional<std::size_t> row_only_primary_column() const noexcept;
+
+    /// Borrow the identity of the last successful full row read.
+    [[nodiscard]] std::uint64_t last_row_id() const noexcept;
+
+    /// Probe the checked index after staging all rows. The caller verifies the staged hit or miss.
+    [[nodiscard]] Result<std::optional<std::uint64_t>> find_staged_primary_identity(const Value& key);
+
     /// Decode the next complete row in increasing RowId order. The first error closes the source.
     [[nodiscard]] Result<std::optional<Row>> next();
 
-    /// Admit compact reads on a durable segment with only BIGINT NOT NULL columns.
-    [[nodiscard]] bool supports_projected_bigints() const noexcept;
+    /// Admit compact reads on a durable table with only BIGINT NOT NULL columns.
+    [[nodiscard]] bool
+    supports_projected_bigints(BigintProjection mode = BigintProjection::segment_only) const noexcept;
 
     /// On a fresh cursor, own the sorted distinct source ordinals. The list survives rewind.
-    [[nodiscard]] Result<void> prepare_projected_bigints(std::span<const std::size_t> ordinals);
+    [[nodiscard]] Result<void>
+    prepare_projected_bigints(std::span<const std::size_t> ordinals,
+                              BigintProjection mode = BigintProjection::segment_only);
 
     /// Return only the prepared cells in ordinal order. The first read error closes the source.
     [[nodiscard]] Result<std::optional<Row>> next_projected_bigints();
@@ -174,10 +190,5 @@ class PagedTableCursor {
 /// Recover a transaction's retained generation using only pages authorized by that epoch.
 [[nodiscard]] Result<CatalogState> recover_paged_catalog(const storage::paged::File& file,
                                                          const storage::paged::RootEpoch& snapshot);
-
-/// Recover a checked read-only view containing only the statement's named source tables.
-[[nodiscard]] Result<CatalogState>
-recover_paged_catalog_selection(const storage::paged::File& file, const storage::paged::RootEpoch& snapshot,
-                                const std::set<std::string, std::less<>>& names);
 
 } // namespace glifistore::detail

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: BSD-3-Clause
 
 #include "allocation_failure.hpp"
+#include "catalog/paged_catalog_identity.hpp"
 #include "scratch_directory.hpp"
 #include "storage/paged/file.hpp"
 
@@ -1000,9 +1001,10 @@ void inspection_groups_preserve_order(const Scratch& scratch, const RecoveryFixt
 
 /// Builds a root set carrying the fixture’s explicit reserved-page credits.
 TestImage credit_root(TestIdentity identity, TestRoot root, paged::PageRef catalog,
-                      std::span<const std::uint64_t> credits) {
+                      std::span<const std::uint64_t> credits, paged::PageRef previous = {}) {
     paged::RootSet roots{.generation = root.generation, .high_water = root.high_water, .catalog = catalog};
     roots.credit_count = credits.size();
+    roots.previous_root = previous;
     std::ranges::copy(credits, roots.credits.begin());
     return take(paged::encode_root_set(
         {root.generation, root.high_water, wire_identity(identity), {root.root, root.generation}}, roots));
@@ -1310,6 +1312,63 @@ void recover_retired_root(const Scratch& scratch) {
     require(!wrong_target && wrong_target.error().code == ErrorCode::corruption,
             "complete WAL cannot publish a contradictory successor witness");
     expect_pair(path, stable, false_wal);
+}
+
+/// Checks live reclamation and redo without reading the overwritten dead preimage.
+void recover_reclaimed_pages(const Scratch& scratch) {
+    const RetiredRootFixture fixture;
+    const auto path = scratch.path("dead-page-reserve");
+    const auto wal = wal_path(path);
+    const auto stable = checkpoint(fixture.identity, fixture.base, fixture.original);
+    const auto base = fixture.descriptor(fixture.base);
+    const auto target = fixture.descriptor(fixture.target);
+    const std::array<std::uint64_t, 1> credits{2};
+    const std::array frames{credit_root(fixture.identity, fixture.target, {}, credits, base.root),
+                            page(fixture.identity, 2, credits.front(), target.generation, {})};
+    const std::array homes{frames.front(), frames.back(), fixture.original.back()};
+    const auto expected = checkpoint(fixture.identity, fixture.target, homes);
+    write_file(path, stable);
+    {
+        const auto file = take(paged::File::open(path));
+        require(take(file->reclaim_pages()) == 1 && take(file->anchor()) == target,
+                "reclaim the one unreachable address without replacing the base root");
+        expect_pair(path, expected, {});
+    }
+
+    auto torn = stable;
+    std::ranges::copy(std::span(frames.back()).first<20>(),
+                      std::span(torn).subspan(kDataStart + kPageBytes).begin());
+    const auto complete = redo(fixture.identity, fixture.base, fixture.target, frames);
+    write_file(path, torn);
+    write_file(wal, complete);
+    {
+        const auto file = take(paged::File::open(path));
+        require(take(file->anchor()) == target, "the dead preimage has no authority during recovery");
+        expect_pair(path, expected, {});
+    }
+
+    const TestRoot catalog_base{1, 4, 4};
+    const TestRoot catalog_target{2, 5, 5};
+    const paged::PageRef catalog{3, 1};
+    const std::array original{
+        page(fixture.identity, 7, 1, 1, {}),
+        page(fixture.identity, 3, 2, 1, {}),
+        take(glifistore::detail::encode_catalog_identity_root(catalog, base.identity, {1, {2, 1}})),
+        root_set(fixture.identity, catalog_base, catalog.id, catalog.birth),
+    };
+    const std::array forged_frames{
+        page(fixture.identity, 2, 2, 2, {}),
+        credit_root(fixture.identity, catalog_target, catalog, credits, {catalog_base.root, 1}),
+    };
+    const auto protected_main = checkpoint(fixture.identity, catalog_base, original);
+    const auto forged_wal = redo(fixture.identity, catalog_base, catalog_target, forged_frames);
+    write_file(path, protected_main);
+    write_file(wal, forged_wal);
+    const auto forged = paged::File::open(path);
+    require(!forged && forged.error().code == ErrorCode::corruption &&
+                forged.error().message == "paged reclamation overlaps the committed content graph",
+            "replay rejects a purported Reserve that would overwrite a reached catalog child");
+    expect_pair(path, protected_main, forged_wal);
 }
 
 void rejected_archives_preserve_files(const Scratch& scratch, const RecoveryFixture& fixture) {
@@ -1796,6 +1855,57 @@ void interrupted_reserve_consumption(const Scratch& scratch) {
     }
     std::cout << "Paged credit consumption recovery passed at " << cuts.size() << " native failure points\n";
 }
+
+/// Exercise both loss of the durability authority and a torn recycled Reserve after arm.
+void interrupted_reclamation(const Scratch& scratch) {
+    using enum fault::Boundary;
+    using enum fault::Operation;
+    const RetiredRootFixture fixture;
+    const auto base = fixture.descriptor(fixture.base);
+    const auto target = fixture.descriptor(fixture.target);
+    const auto stable = checkpoint(fixture.identity, fixture.base, fixture.original);
+    const std::array<std::uint64_t, 1> credits{2};
+    const std::array frames{credit_root(fixture.identity, fixture.target, {}, credits, base.root),
+                            page(fixture.identity, 2, credits.front(), target.generation, {})};
+    const std::array homes{frames.front(), frames.back(), fixture.original.back()};
+    const auto expected = checkpoint(fixture.identity, fixture.target, homes);
+    const auto complete = redo(fixture.identity, fixture.base, fixture.target, frames);
+    constexpr std::array<CutPoint, 2> cuts{{
+        {"reclamation-incomplete-wal", true, write, before, kWalHeaderBytes + 2 * kFrameBytes, 1, 19, false},
+        {"reclamation-torn-reserve", false, write, before, kDataStart, 1, kPageBytes + 20, true},
+    }};
+    for (const auto& cut : cuts) {
+        const auto path = scratch.path(cut.name);
+        const auto wal = wal_path(path);
+        write_file(path, stable);
+        write_file(wal, {});
+        auto file = take(paged::File::open(path));
+        Injection injection{cut, cut.wal ? wal : path};
+        fault::Observer observer{&injection, Injection::observe};
+        {
+            const fault::ObserverScope scope(observer);
+            const auto outcome = file->reclaim_pages();
+            require(injection.fired && injection.wrote_prefix && !outcome &&
+                        outcome.error().code == ErrorCode::indeterminate,
+                    cut.name);
+        }
+        file.reset();
+        if (cut.recovers_target) {
+            require(read_file(wal) == complete, "a torn reclaimed page retains the exact WAL authority");
+            auto torn = stable;
+            std::ranges::copy(std::span(expected).subspan(kDataStart, cut.prefix_bytes),
+                              std::span(torn).subspan(kDataStart).begin());
+            expect_pair(path, torn, complete);
+        } else {
+            const auto prefix = std::span(complete).first(cut.offset + cut.prefix_bytes);
+            expect_pair(path, stable, {prefix.begin(), prefix.end()});
+        }
+        const auto reopened = take(paged::File::open(path));
+        require(take(reopened->anchor()) == (cut.recovers_target ? target : base),
+                "reopen publishes the exact expected reclamation generation");
+        expect_pair(path, cut.recovers_target ? expected : stable, {});
+    }
+}
 #endif
 
 } // namespace
@@ -1823,6 +1933,7 @@ int main() {
         interleaved_reserve_credits(scratch);
         reuse_retired_root(scratch);
         recover_retired_root(scratch);
+        recover_reclaimed_pages(scratch);
 #ifdef GLIFISTORE_VFS_FAULT_TESTING
         interrupted_native_create(fixture);
         interrupted_open_or_create(fixture);
@@ -1830,6 +1941,7 @@ int main() {
         interrupted_staged_commit(scratch, fixture);
         interrupted_live_windows(scratch, fixture);
         interrupted_reserve_consumption(scratch);
+        interrupted_reclamation(scratch);
 #endif
         std::cout << "Paged create, append commit, root-only open, lazy checks, redo and rejection passed\n";
         return 0;

@@ -107,14 +107,13 @@ Result<WalScan> inspect_wal(const NativeFile& wal, std::uint64_t wal_quota, std:
                 locations.reserve_ids[locations.reserve_count++] = page->ref.id;
             }
         } else {
-            if (reserve) {
-                return std::unexpected(
-                    Error{ErrorCode::corruption, "paged WAL can introduce credits only in the tail"});
-            }
             if (locations.reused_count == locations.reused_ids.size()) {
                 return std::unexpected(Error{ErrorCode::corruption, "paged WAL consumes too many credits"});
             }
             locations.reused_ids[locations.reused_count++] = page->ref.id;
+            if (reserve) {
+                locations.reclaimed_ids[locations.reclaimed_count++] = page->ref.id;
+            }
         }
         if (page->ref.id == header->target.root.id) {
             if (page->ref.birth != header->target.root.birth || page->kind != PageKind::root_set) {

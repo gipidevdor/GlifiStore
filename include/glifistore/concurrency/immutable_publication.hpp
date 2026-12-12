@@ -166,18 +166,13 @@ template <typename T, std::size_t MaxReaders = 128, std::size_t MaxAttempts = 16
      */
     void publish(Prepared&& prepared) noexcept {
         assert(prepared.node_);
-        Node* const next = prepared.node_.get();
-        [[maybe_unused]] Node* const previous = published_.exchange(next, std::memory_order_seq_cst);
-        assert(previous == current_.get());
-        auto previous_owner = std::move(current_);
-        current_ = std::move(prepared.node_);
-        if (previous_owner) {
-            // The preceding publisher boundary retained at most one node per hazard slot.
-            // The spare slot holds this retirement until the single post-exchange collection.
-            assert(retired_count_ < retired_.size());
-            retired_[retired_count_++] = std::move(previous_owner);
-        }
-        collect();
+        install(std::move(prepared.node_));
+    }
+
+    /// Withdraw this publication without allocation under exclusive publisher authority.
+    /// Previously acquired strong owners remain valid. New snapshots can observe a closed publication.
+    void clear_for_writer() noexcept {
+        install({});
     }
 
     /** @brief Acquire an owning shared pointer to a validated immutable generation.
@@ -261,6 +256,21 @@ template <typename T, std::size_t MaxReaders = 128, std::size_t MaxAttempts = 16
     }
 
   private:
+    /// Replace the published node, then reclaim only unprotected retired nodes.
+    void install(std::unique_ptr<Node> next) noexcept {
+        [[maybe_unused]] Node* const previous = published_.exchange(next.get(), std::memory_order_seq_cst);
+        assert(previous == current_.get());
+        auto previous_owner = std::move(current_);
+        current_ = std::move(next);
+        if (previous_owner) {
+            // The previous boundary retained at most one node per hazard slot.
+            // The spare slot holds this retirement until post-exchange collection.
+            assert(retired_count_ < retired_.size());
+            retired_[retired_count_++] = std::move(previous_owner);
+        }
+        collect();
+    }
+
     /// Collect published hazard pointers and choose a membership check for the observed sizes.
     void collect() noexcept {
         if (retired_count_ == 0) {

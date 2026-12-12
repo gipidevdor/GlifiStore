@@ -16,7 +16,9 @@
 #include "storage/paged/file.hpp"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
+#include <bitset>
 #include <cassert>
 #include <cstddef>
 #include <cstdint>
@@ -225,11 +227,38 @@ struct PagedSqlGeneration {
     std::shared_ptr<const storage::paged::RootEpoch> epoch;
 };
 
+struct PagedJoinRange {
+    storage::paged::Anchor anchor;
+    storage::paged::PageRef catalog;
+    std::string table;
+    std::size_t primary;
+    std::int64_t lower;
+    std::int64_t upper;
+    bool lower_inclusive;
+    bool upper_inclusive;
+    std::vector<std::size_t> projections;
+    std::size_t live;
+    std::vector<std::int64_t> values;
+};
+
+/// Retain complete narrow results for one file owner under DatabaseState::commit_mutex.
+struct PagedJoinRangeCache {
+    static constexpr std::size_t kMaxEntries = 4;
+    static constexpr std::size_t kMaxRows = 128;
+    static constexpr std::size_t kMaxValues = 64 * 1024 / sizeof(std::int64_t);
+    static constexpr std::size_t kMaxNameBytes = 1024;
+    static constexpr std::size_t kMaxProjections = 256;
+
+    std::array<std::optional<PagedJoinRange>, kMaxEntries> entries{};
+    std::size_t next = 0;
+};
+
 struct DatabaseState {
     std::mutex commit_mutex;
     concurrency::ImmutablePublication<CatalogState> current;
     concurrency::ImmutablePublication<PagedSqlGeneration> paged_current;
     std::unique_ptr<storage::paged::File> file;
+    PagedJoinRangeCache paged_join_ranges;
     // Chosen once at open. The file pins roots and serializes I/O under commit_mutex.
     bool paged_sql = false;
     std::atomic<bool> recovery_pending{false};
@@ -332,25 +361,36 @@ struct MemoryPointDelete {
 [[nodiscard]] Result<std::optional<MemoryPointDelete>>
 prepare_memory_delete(const Table& table, const sql::Delete& statement, std::span<const Value> parameters);
 
-[[nodiscard]] Result<QueryResult> run_select(const CatalogState& state, const sql::Select& statement,
-                                             std::span<const Value> parameters,
-                                             DatabaseState* materialization_workers = nullptr,
-                                             DatabaseState* scan_workers = nullptr,
-                                             bool published_file = false);
+[[nodiscard]] Result<QueryResult>
+run_select(const CatalogState& state, const sql::Select& statement, std::span<const Value> parameters,
+           DatabaseState* materialization_workers = nullptr, DatabaseState* scan_workers = nullptr,
+           bool published_file = false, QueryPageState* page_state = nullptr);
 
 class PagedTableCursor;
 
+struct PagedDeleteSelection {
+    std::size_t visited = 0;
+    std::size_t affected = 0;
+    std::unique_ptr<std::bitset<kMaxRows>> removed;
+};
+
+/// Evaluate the ordinary DELETE predicate over one checked row at a time.
+/// Bound values have been validated by the caller before opening the cursor.
+[[nodiscard]] Result<PagedDeleteSelection> prepare_paged_delete(PagedTableCursor& cursor,
+                                                                const sql::Delete& statement,
+                                                                std::span<const Value> parameters);
+
 [[nodiscard]] bool supports_paged_select(const sql::Select& statement) noexcept;
-[[nodiscard]] bool supports_paged_join(const sql::Select& statement) noexcept;
-/// Execute a checked named join under the serialized file owner.
-[[nodiscard]] Result<QueryResult> run_paged_join(const storage::paged::File& file,
-                                                 std::shared_ptr<const storage::paged::RootEpoch> epoch,
-                                                 const sql::Select& statement,
-                                                 std::span<const Value> parameters);
+/// Execute a checked relational query under the serialized file owner.
+[[nodiscard]] Result<QueryResult>
+run_paged_query(const storage::paged::File& file, std::shared_ptr<const storage::paged::RootEpoch> epoch,
+                const sql::Select& statement, std::span<const Value> parameters, PagedJoinRangeCache& ranges,
+                QueryPageState* page_state = nullptr);
 /// Admit bound values before the caller opens a page-backed source.
 [[nodiscard]] Result<void> validate_select_parameters(std::span<const Value> parameters);
 /// Consume the checked cursor and previously admitted bound values.
 [[nodiscard]] Result<QueryResult> run_paged_select(PagedTableCursor& cursor, const sql::Select& statement,
-                                                   std::span<const Value> parameters);
+                                                   std::span<const Value> parameters,
+                                                   QueryPageState* page_state = nullptr);
 
 } // namespace glifistore::detail

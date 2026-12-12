@@ -3,6 +3,8 @@
 GFS-SQL-001 and GFS-MODEL-001 extend the SQL/Foundation scalar subquery,
 EXISTS predicate and IN predicate productions in the
 [pinned grammar](../../../grammar/iso/sql-foundation-2023.bnf.xml).
+The [V3 paged relational path](v3-paged-joins.md) keeps the typed result
+and its membership ordinals in statement-private staging.
 
 ## States, transitions and scope
 
@@ -19,7 +21,7 @@ of modifying statements and row-valued membership are outside this increment.
 | Observe | A transaction starts evaluating the outer query. | All source tables, including nested branches, enter its regular read dependency set. |
 | Describe | Bind the complete inner block using the same parameters and catalog. Obtain result width and scalar domain from the bound projection, including stars. | No row or projection is evaluated. Scalar and membership modes require exactly one column. IN binds its tested operand first and checks type compatibility even for empty relations. EXISTS accepts any supported width. |
 | Bound | The expression is skipped by CASE, row filtering, pagination or an empty outer source. | Its materialized result remains absent. |
-| Bound | First demand under the same execution. Rebind the already described query and execute it against the same immutable view with a shared remaining-work counter. | Cache only a completed result for this occurrence and execution. Private nested state dies with the outer call. |
+| Bound | First demand under the same execution. Evaluate the described query against the same immutable view with a shared remaining-work counter. | Cache only a completed result for this occurrence and execution. Private nested state dies with the outer call. |
 | Scalar | Zero, one or multiple result rows survive grouping, DISTINCT and pagination. | Produce NULL, the single cell, or a checked cardinality error respectively. |
 | Exists | Any row survives grouping, HAVING, DISTINCT and pagination. | Return TRUE on existence, FALSE otherwise. Bind projection expressions. Evaluate their values only when DISTINCT and an effective nonzero OFFSET require cardinality of distinct rows. ORDER BY cannot change existence. |
 | Membership | Evaluate the left expression, then demand the single-column inner result. | Search non-NULL keys with the ordinary exact scalar comparison. Equality wins. Empty RHS yields FALSE even for a NULL left value. A nonempty RHS with no match yields UNKNOWN if either operand can supply NULL, otherwise FALSE. NOT IN complements only known results. |

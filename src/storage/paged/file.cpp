@@ -5,6 +5,7 @@
 
 #include "glifistore/core/codec.hpp"
 #include "storage/crc32c.hpp"
+#include "storage/paged/reachability.hpp"
 #include "storage/paged/replay.hpp"
 #include "vfs/native_file.hpp"
 
@@ -23,6 +24,7 @@
 #include <string_view>
 #include <system_error>
 #include <utility>
+#include <vector>
 
 namespace glifistore::storage::paged {
 namespace {
@@ -32,6 +34,8 @@ using Anchors = std::array<std::optional<Anchor>, 2>;
 constexpr std::size_t kMaxCacheFrames = 64U * 1024U * 1024U / kPageBytes;
 constexpr std::size_t kMaxCachePins = 4096;
 constexpr std::size_t kSmallCacheFrames = 16;
+constexpr std::uint64_t kMaxMaintenancePageIds = std::uint64_t{1} << 26;
+constexpr std::uint64_t kMaxMaintenancePageReads = std::uint64_t{1} << 22;
 constexpr std::size_t kCommitFrames = NativeFile::kMaxWriteSlices / 2;
 
 template <typename Read>
@@ -245,6 +249,9 @@ template <typename Check>
 consumed_credits(const WalFrameLocations& locations, PageRef retired,
                  std::span<std::uint64_t, kRootCreditLimit> scratch) noexcept {
     const auto reused = locations.reused();
+    if (!locations.reclaimed().empty()) {
+        return {};
+    }
     if (retired.is_null()) {
         return reused;
     }
@@ -300,6 +307,71 @@ consumed_credits(const WalFrameLocations& locations, PageRef retired,
         return {};
     }
     return page_error(error, "paged RootSet predecessor differs from the base root");
+}
+
+/// Run the typed graph walk against an unchanged committed owner and enforce the maintenance work cap.
+template <typename Visit>
+[[nodiscard]] Result<void> inspect_content(const NativeFile& main, const Anchor& owner, const RootSet& roots,
+                                           const Visit& visit) {
+    if (owner.high_water > kMaxMaintenancePageIds) {
+        return page_error(ErrorCode::limit, "paged reclamation exceeds the physical census limit");
+    }
+    std::uint64_t reads = 0;
+    return walk_reachable_content(
+        owner, roots, [&](PageRef ref, PageKind kind, std::span<std::byte> bytes) -> Result<void> {
+            if (!valid_content_ref(owner, ref)) {
+                return page_error(ErrorCode::corruption,
+                                  "paged reclamation graph reference escapes its root");
+            }
+            if (reads == kMaxMaintenancePageReads) {
+                return page_error(ErrorCode::limit, "paged reclamation graph exceeds its read limit");
+            }
+            ++reads;
+            if (auto visited = visit(ref.id); !visited) {
+                return visited;
+            }
+            if (auto admitted = admit_page_coordinates(owner, roots, ref, kind, bytes.size()); !admitted) {
+                return admitted;
+            }
+            const auto page = read_typed_main_page(main, owner, ref, kind, bytes.first<kPageBytes>());
+            if (!page) {
+                return std::unexpected(page.error());
+            }
+            return {};
+        });
+}
+
+/// Existing allocation anchors and credits are outside the ordinary content graph.
+[[nodiscard]] bool protected_address(const Anchor& base, const RootSet& roots, std::uint64_t id) noexcept {
+    return id == base.root.id || id == roots.previous_root.id ||
+           std::ranges::binary_search(credits(roots), id);
+}
+
+/// Only a physical maintenance transition can publish Reserve images at existing addresses.
+[[nodiscard]] Result<void> verify_reclamation(const NativeFile& main, const WalHeader& header,
+                                              const RootSet& base, const RootSet& target,
+                                              const WalFrameLocations& locations, ErrorCode error) {
+    const auto reclaimed = locations.reclaimed();
+    if (reclaimed.empty()) {
+        return {};
+    }
+    if (header.frame_count != reclaimed.size() + 1 || target.catalog != base.catalog ||
+        target.previous_root != header.base.root || uses_allocation_ledgers(target) ||
+        (reused_root(header, base).is_null() && header.target.root.id <= header.base.high_water)) {
+        return page_error(error, "invalid paged reclamation transition");
+    }
+    if (std::ranges::any_of(reclaimed, [&](auto id) { return protected_address(header.base, base, id); }) ||
+        target.credit_count != base.credit_count + reclaimed.size() ||
+        !std::ranges::includes(credits(target), credits(base)) ||
+        !std::ranges::includes(credits(target), reclaimed)) {
+        return page_error(error, "paged reclamation credits differ from its admitted Reserve frames");
+    }
+    return inspect_content(main, header.base, base, [&](std::uint64_t id) -> Result<void> {
+        if (std::ranges::binary_search(reclaimed, id)) {
+            return page_error(error, "paged reclamation overlaps the committed content graph");
+        }
+        return {};
+    });
 }
 
 /// Check the witnessed page. A checked complete WAL can already be replacing this exact address.
@@ -365,11 +437,14 @@ template <CommitImageRead Read>
         previous = id;
         const auto reserve = page->kind == PageKind::reserve;
         if (id <= header.base.high_water) {
-            if (reserve || locations.reused_count == locations.reused_ids.size()) {
+            if (locations.reused_count == locations.reused_ids.size()) {
                 return std::unexpected(
                     Error{ErrorCode::invalid_argument, "invalid paged reused commit image"});
             }
             locations.reused_ids[locations.reused_count++] = id;
+            if (reserve) {
+                locations.reclaimed_ids[locations.reclaimed_count++] = id;
+            }
         } else {
             if (id != covered_tail + 1) {
                 return std::unexpected(
@@ -636,6 +711,14 @@ struct File::Impl {
     std::map<PageRef, Cache::iterator, RefLess> cache_index;
     std::shared_ptr<PagePin::Budget> pin_budget;
 
+    [[nodiscard]] bool reclamation_participants_clear() const noexcept {
+        if (pin_budget && pin_budget->active.load(std::memory_order_relaxed) != 0) {
+            return false;
+        }
+        const auto floor = epochs ? epochs->oldest_live_generation() : std::nullopt;
+        return !floor || *floor == current.generation;
+    }
+
     /// Registration and acquisition are serialized. Concurrent release can only make reuse eligible.
     [[nodiscard]] std::optional<PageRef> reusable_root_destination() const noexcept {
         const auto previous = roots.previous_root;
@@ -789,10 +872,13 @@ struct File::Impl {
         if (!target_roots) {
             return std::unexpected(target_roots.error());
         }
-        if (auto checked = verify_target_credits(*base_roots, *target_roots, consumed, locations.reserved(),
-                                                 ErrorCode::corruption);
-            !checked) {
-            return checked;
+        auto allocation = locations.reclaimed().empty()
+                              ? verify_target_credits(*base_roots, *target_roots, consumed,
+                                                      locations.reserved(), ErrorCode::corruption)
+                              : verify_reclamation(main, header, *base_roots, *target_roots, locations,
+                                                   ErrorCode::corruption);
+        if (!allocation) {
+            return allocation;
         }
         if (auto checked = verify_root_transition(header, *target_roots, retired, ErrorCode::corruption);
             !checked) {
@@ -1031,6 +1117,97 @@ std::optional<PageRef> File::reusable_root_destination() const noexcept {
     return impl_->reusable_root_destination();
 }
 
+Result<std::size_t> File::reclaim_pages() try {
+    auto& state = *impl_;
+    const auto base = anchor();
+    if (!base) {
+        return std::unexpected(base.error());
+    }
+    if (uses_allocation_ledgers(state.roots)) {
+        return page_error(ErrorCode::unsupported, "paged allocator ledgers are outside this profile");
+    }
+    if (base->generation == 0 || state.roots.credit_count == kRootCreditLimit) {
+        return std::size_t{0};
+    }
+    if (!state.reclamation_participants_clear()) {
+        return page_error(ErrorCode::busy, "paged reclamation is blocked by an older reader");
+    }
+    constexpr auto overhead = kWalHeaderBytes + kWalFooterBytes;
+    if (base->generation == std::numeric_limits<std::uint64_t>::max() ||
+        base->high_water > kMaxMaintenancePageIds || state.limits.wal_bytes < overhead + 2 * kWalFrameBytes) {
+        return page_error(ErrorCode::limit, "paged reclamation exceeds the admitted extent");
+    }
+    const auto generation = base->generation + 1;
+    const auto reuse = state.reusable_root_destination();
+    const auto high_water = base->high_water + (reuse ? 0U : 1U);
+    const auto extent = main_extent(high_water);
+    if (!extent || *extent > state.limits.main_bytes) {
+        return page_error(ErrorCode::limit, "paged reclamation cannot allocate its successor root");
+    }
+    const Anchor target{generation, high_water, base->identity,
+                        reuse.value_or(PageRef{high_water, generation})};
+
+    const auto capacity = std::min<std::uint64_t>({kRootCreditLimit - state.roots.credit_count,
+                                                   kRootCreditLimit - (reuse ? 1U : 0U),
+                                                   (state.limits.wal_bytes - overhead) / kWalFrameBytes - 1});
+    std::array<std::uint64_t, kRootCreditLimit> candidates{};
+    std::size_t count = 0;
+    {
+        // The census tracks physical addresses independently of incarnation. Every edge read verifies
+        // the qualified incarnation before the graph can authorize any unreachable address.
+        constexpr std::size_t bits_per_word = std::numeric_limits<std::uint64_t>::digits;
+        std::vector<std::uint64_t> marks(1 + base->high_water / bits_per_word);
+        const auto bit = [](std::uint64_t id) { return std::uint64_t{1} << (id % bits_per_word); };
+        if (auto checked = inspect_content(state.main, *base, state.roots,
+                                           [&](std::uint64_t id) -> Result<void> {
+                                               marks[id / bits_per_word] |= bit(id);
+                                               return {};
+                                           });
+            !checked) {
+            return std::unexpected(std::move(checked.error()));
+        }
+        for (std::uint64_t id = 1; id <= base->high_water && count < capacity; ++id) {
+            if ((marks[id / bits_per_word] & bit(id)) == 0 && !protected_address(*base, state.roots, id)) {
+                candidates[count++] = id;
+            }
+        }
+    }
+    if (count == 0) {
+        return std::size_t{0};
+    }
+    auto successor = state.roots;
+    successor.generation = generation;
+    successor.high_water = high_water;
+    successor.previous_root = base->root;
+    const auto selected = std::span{candidates}.first(count);
+    std::ranges::copy(selected,
+                      successor.credits.begin() + static_cast<std::ptrdiff_t>(successor.credit_count));
+    successor.credit_count += count;
+    std::ranges::sort(std::span{successor.credits}.first(successor.credit_count));
+    auto root = encode_root_set(target, successor);
+    if (!root) {
+        return std::unexpected(root.error());
+    }
+    std::vector<PageImage> images;
+    images.reserve(count + 1);
+    for (const auto id : selected) {
+        auto page = encode_page(PageKind::reserve, {id, generation}, base->identity, {});
+        if (!page) {
+            return std::unexpected(page.error());
+        }
+        images.push_back(std::move(*page));
+    }
+    const auto position = std::ranges::lower_bound(selected, target.root.id) - selected.begin();
+    images.insert(images.begin() + position, std::move(*root));
+    if (auto committed = commit(target, images); !committed) {
+        return std::unexpected(std::move(committed.error()));
+    }
+    return count;
+} catch (const std::bad_alloc&) {
+
+    return std::unexpected(Error{impl_->poisoned ? ErrorCode::indeterminate : ErrorCode::limit, {}});
+}
+
 /// Stage enrollment before the file records its first current epoch.
 Result<std::shared_ptr<const RootEpoch>> File::pin_root_epoch() {
     auto& state = *impl_;
@@ -1260,10 +1437,16 @@ Result<void> File::Impl::commit_source(const Anchor& target, std::uint64_t image
     if (!target_roots) {
         return std::unexpected(target_roots.error());
     }
-    if (auto checked = verify_target_credits(state.roots, *target_roots, consumed, locations->reserved(),
-                                             ErrorCode::invalid_argument);
-        !checked) {
-        return checked;
+    if (!locations->reclaimed().empty() && !state.reclamation_participants_clear()) {
+        return page_error(ErrorCode::busy, "paged reclamation is blocked by an older reader");
+    }
+    auto allocation = locations->reclaimed().empty()
+                          ? verify_target_credits(state.roots, *target_roots, consumed, locations->reserved(),
+                                                  ErrorCode::invalid_argument)
+                          : verify_reclamation(state.main, header, state.roots, *target_roots, *locations,
+                                               ErrorCode::invalid_argument);
+    if (!allocation) {
+        return allocation;
     }
     if (auto checked = verify_root_transition(header, *target_roots, retired, ErrorCode::invalid_argument);
         !checked) {

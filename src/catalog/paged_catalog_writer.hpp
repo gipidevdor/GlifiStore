@@ -3,17 +3,25 @@
 
 #pragma once
 
+#include "glifistore/types.hpp"
 #include "storage/paged/file.hpp"
 
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <optional>
 #include <set>
+#include <span>
 #include <string>
 #include <string_view>
 #include <utility>
 #include <variant>
 #include <vector>
+
+namespace glifistore::sql {
+struct Delete;
+struct Update;
+} // namespace glifistore::sql
 
 namespace glifistore::detail {
 
@@ -58,6 +66,12 @@ class PagedCatalogCommitPlan {
                                                                    const std::set<std::string, std::less<>>&,
                                                                    PagedCatalogChange);
     friend Result<std::optional<PagedCatalogCommitPlan>>
+    plan_catalog_paged_delete(const storage::paged::File&, std::shared_ptr<const storage::paged::RootEpoch>,
+                              const sql::Delete&, std::span<const Value>, std::uint64_t&);
+    friend Result<std::optional<PagedCatalogCommitPlan>>
+    plan_catalog_paged_update(const storage::paged::File&, std::shared_ptr<const storage::paged::RootEpoch>,
+                              const sql::Update&, std::span<const Value>, std::uint64_t&);
+    friend Result<std::optional<PagedCatalogCommitPlan>>
     plan_catalog_primary_erase(storage::paged::File&, std::string_view, std::int64_t,
                                std::optional<std::uint64_t>);
     friend Result<std::optional<PagedCatalogCommitPlan>>
@@ -84,6 +98,18 @@ class PagedCatalogCommitPlan {
 plan_catalog_publication(const storage::paged::File& file, const CatalogState& candidate,
                          const std::set<std::string, std::less<>>& changed_tables,
                          PagedCatalogChange change = PagedCatalogChange::logical);
+
+/// Prepare an unconditional DELETE or a row-backed unkeyed filter under the current epoch.
+/// A disengaged plan leaves affected untouched and requests ordinary transaction execution.
+[[nodiscard]] Result<std::optional<PagedCatalogCommitPlan>> plan_catalog_paged_delete(
+    const storage::paged::File& file, std::shared_ptr<const storage::paged::RootEpoch> epoch,
+    const sql::Delete& statement, std::span<const Value> parameters, std::uint64_t& affected);
+
+/// Prepare row-backed fixed-width non-key changes under the current epoch.
+/// A disengaged plan leaves affected untouched and requests ordinary transaction execution.
+[[nodiscard]] Result<std::optional<PagedCatalogCommitPlan>> plan_catalog_paged_update(
+    const storage::paged::File& file, std::shared_ptr<const storage::paged::RootEpoch> epoch,
+    const sql::Update& statement, std::span<const Value> parameters, std::uint64_t& affected);
 
 /// Prepare the checked tombstone, key removal and successor catalog as one commit.
 /// A required RowId binds the checked SQL key witness. Without one, an exact miss returns no candidate.

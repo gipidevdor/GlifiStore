@@ -111,6 +111,7 @@ set(paged_storage_sources src/storage/paged/wire.cpp src/storage/paged/replay.cp
     src/storage/paged/row_cursor.cpp
     src/storage/paged/overflow.cpp src/storage/paged/table_descriptor.cpp
     src/storage/paged/catalog_tree.cpp src/storage/paged/row_values.cpp src/storage/paged/schema.cpp
+    src/storage/paged/reachability.cpp src/catalog/paged_catalog_identity.cpp
     src/storage/paged/primary_index.cpp src/storage/paged/primary_insert.cpp
     src/storage/paged/row_append.cpp src/storage/paged/row_update.cpp)
 set(storage_checksum_sources src/platform/storage_crc32c.cpp)
@@ -126,7 +127,7 @@ set_target_properties(glifistore_storage PROPERTIES EXPORT_NAME Storage)
 glifistore_native(glifistore_storage)
 
 set(engine_catalog_sources src/core/database.cpp src/core/memory_primary_key.cpp src/catalog/catalog_validation.cpp
-    src/catalog/paged_catalog_reader.cpp src/catalog/paged_catalog_identity.cpp src/catalog/paged_primary_read.cpp
+    src/catalog/paged_catalog_reader.cpp src/catalog/paged_primary_read.cpp
     src/catalog/paged_catalog_writer.cpp src/execution/executor.cpp src/execution/json_predicate.cpp
     src/execution/paged_row_spool.cpp src/platform/named_zone.cpp
     src/platform/ordered_sort_work.cpp src/platform/fulltext_word.cpp src/platform/packed_bigint_match.cpp

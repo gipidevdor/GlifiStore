@@ -649,6 +649,56 @@ std::uint64_t BigintSegmentReader::row_count() const noexcept {
     return impl_ ? impl_->shape.rows : 0;
 }
 
+Result<void> BigintSegmentReader::verify_storage() try {
+    if (!impl_) {
+        return page_error(ErrorCode::closed, "paged column segment reader is closed");
+    }
+    auto& owner = *impl_;
+    PageImage scratch;
+    for (std::uint64_t first = 0; first < owner.shape.rows; first += owner.shape.group_rows(first)) {
+        const auto rows = owner.shape.group_rows(first);
+        for (std::uint64_t offset = 0; offset < rows; offset += kTileRows) {
+            if (auto witness = owner.load_witness(first + offset); !witness) {
+                return witness;
+            }
+        }
+        for (std::size_t column = 0; column < owner.columns.size(); ++column) {
+            const auto group = owner.load_group(first, column, scratch);
+            if (!group) {
+                return std::unexpected(group.error());
+            }
+            for (std::uint64_t offset = 0; offset < rows; offset += kTileRows) {
+                const auto block = detail::BigintColumnBlockView::open(group->blocks[offset / kTileRows]);
+                if (!block) {
+                    return std::unexpected(block.error());
+                }
+                if (block->size() != owner.shape.tile_rows(first + offset) ||
+                    (!owner.columns[column].nullable && block->has_nulls())) {
+                    return page_error(ErrorCode::corruption,
+                                      "paged column segment BIGINT tile shape differs");
+                }
+            }
+        }
+    }
+    return {};
+} catch (const std::bad_alloc&) {
+
+    return page_error(ErrorCode::limit, "cannot inspect paged column segment storage");
+}
+
+Result<void> BigintSegmentReader::verify_locator(const RowDirectoryEntry& entry) try {
+    if (!impl_) {
+        return page_error(ErrorCode::closed, "paged column segment reader is closed");
+    }
+    if (auto ordinal = impl_->checked_ordinal(entry); !ordinal) {
+        return std::unexpected(ordinal.error());
+    }
+    return {};
+} catch (const std::bad_alloc&) {
+
+    return page_error(ErrorCode::limit, "cannot inspect paged column segment locator");
+}
+
 Result<std::optional<std::int64_t>> BigintSegmentReader::value(const RowDirectoryEntry& entry,
                                                                std::size_t column) try {
     if (!impl_) {

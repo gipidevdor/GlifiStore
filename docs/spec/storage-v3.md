@@ -18,6 +18,8 @@ envelopes and append-only write and replay. The
 noncontiguous reuse of explicitly reserved addresses. The [RootSet retirement
 profile](models/v3-root-set-retirement.md) admits reuse of the immediate
 predecessor's address for a new RootSet after its reader horizon closes.
+[Explicit reclamation](models/v3-page-reclamation.md) publishes Reserve
+credits at addresses outside a checked base graph.
 
 ## Encoding and address admission
 
@@ -176,6 +178,10 @@ agree with the target anchor. Framing a reused ID requires the same
 allocation proof as the commit path. In the predecessor profile the old
 address can be framed only as the target RootSet and the target witness must
 name the base root. The base RootSet remains intact throughout installation.
+A reclamation WAL contains the unchanged catalog's successor RootSet and
+one or more canonical Reserve frames at previously exposed addresses.
+The checked base graph must exclude every reclaimed address before arm and
+before replay.
 A generation can leave other admitted pages unframed and reference them by
 their committed incarnation.
 

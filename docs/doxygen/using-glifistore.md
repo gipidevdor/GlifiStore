@@ -108,9 +108,13 @@ Choose the entry point by its visibility and commit behavior.
 | Entry point | Visibility | Effect of a successful call |
 | --- | --- | --- |
 | `Database::query` | One pinned committed snapshot | Return SELECT rows. |
+| `Database::query_pages` | One pinned committed snapshot | Return an independent reader over the completed SELECT result. |
 | `Database::execute` | One implicit transaction | Return rows or a mutation count after committing that statement. |
+| `Database::execute_pages` | One implicit transaction | Return result pages or the acknowledged mutation count. |
 | `Transaction::query` | Pinned snapshot plus the transaction's private writes | Return SELECT rows and keep the transaction active. |
+| `Transaction::query_pages` | Pinned snapshot plus the transaction's private writes | Return an independent page reader and keep the transaction active. |
 | `Transaction::execute` | Pinned snapshot plus the transaction's private writes | Stage a mutation or return SELECT rows. The caller still owns commit. |
+| `Transaction::execute_pages` | Pinned snapshot plus the transaction's private writes | Return result pages or a staged mutation count. |
 | `Transaction::commit` | Admitted private changes | Publish a write generation or complete a read-only transaction. Success releases the active context. |
 
 Pass typed arguments to `execute` or pass a span of `glifistore::Value` to
@@ -128,6 +132,14 @@ result succeeds. Keep the row alive at the same location and leave the cell
 unchanged while using that reference. SQL NULL is a `std::monostate` in
 `Value`. Use a value copy if the caller needs to keep the cell independently
 of its row.
+
+Use `query_pages` to consume a SELECT incrementally on the calling thread.
+Check the statement result, then call `next()` until it returns an empty
+optional. Each successful pull owns up to 256 rows and observes a 2 MiB
+payload allowance, with an oversized admitted row delivered by itself.
+The reader includes fixed column labels and can outlive its transaction or
+database. For a durable result, private storage holds the remaining rows.
+The CLI uses `execute_pages` to print the same rows one batch at a time.
 
 Keep each transaction on its calling thread. Concurrent application requests
 can share one open `Database` and use distinct transactions. The runtime

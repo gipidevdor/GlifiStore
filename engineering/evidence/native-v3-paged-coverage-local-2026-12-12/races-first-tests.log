@@ -1,0 +1,58 @@
+Test project /Users/gpicchiarelli/Documents/GlifiStore/build
+      Start 81: native_format
+ 1/20 Test #81: native_format ....................   Passed    3.04 sec
+      Start  1: darwin_scheduling
+ 2/20 Test  #1: darwin_scheduling ................   Passed    2.39 sec
+      Start  6: engine
+ 3/20 Test  #6: engine ...........................***Timeout  60.06 sec
+
+      Start  7: relational_integration
+ 4/20 Test  #7: relational_integration ...........   Passed    9.18 sec
+      Start  8: catalog
+ 5/20 Test  #8: catalog ..........................   Passed    1.07 sec
+      Start  9: concurrency
+ 6/20 Test  #9: concurrency ......................   Passed    0.42 sec
+      Start 10: publication
+ 7/20 Test #10: publication ......................   Passed    0.48 sec
+      Start 11: parallel
+ 8/20 Test #11: parallel .........................   Passed    5.75 sec
+      Start 14: adaptive_execution
+ 9/20 Test #14: adaptive_execution ...............   Passed    8.87 sec
+      Start 15: paged_execution
+10/20 Test #15: paged_execution ..................   Passed   28.80 sec
+      Start 16: v3_public_database
+11/20 Test #16: v3_public_database ...............   Passed    7.49 sec
+      Start 19: paged_epoch
+12/20 Test #19: paged_epoch ......................   Passed    0.20 sec
+      Start 20: paged_rows
+13/20 Test #20: paged_rows .......................   Passed    0.82 sec
+      Start 21: paged_row_cursor
+14/20 Test #21: paged_row_cursor .................   Passed    0.24 sec
+      Start 27: paged_primary_index
+15/20 Test #27: paged_primary_index ..............   Passed    0.58 sec
+      Start 29: paged_storage
+16/20 Test #29: paged_storage ....................   Passed    3.76 sec
+      Start 30: paged_catalog_reader
+17/20 Test #30: paged_catalog_reader .............   Passed    1.47 sec
+      Start 32: paged_catalog_writer
+18/20 Test #32: paged_catalog_writer .............   Passed   41.45 sec
+      Start 48: concurrent_writer
+19/20 Test #48: concurrent_writer ................   Passed    5.04 sec
+      Start 50: consolidation_interleaving
+20/20 Test #50: consolidation_interleaving .......   Passed    1.31 sec
+
+95% tests passed, 1 tests failed out of 20
+
+Label Time Summary:
+concurrency    = 179.37 sec*proc (19 tests)
+integration    =  23.01 sec*proc (4 tests)
+quick          = 181.10 sec*proc (19 tests)
+storage        =  86.11 sec*proc (10 tests)
+tooling        =   5.43 sec*proc (2 tests)
+unit           =   1.07 sec*proc (1 test)
+
+Total Test time (real) = 182.43 sec
+
+The following tests FAILED:
+	  6 - engine (Timeout)                                  concurrency quick
+Errors while running CTest

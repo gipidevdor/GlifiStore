@@ -59,6 +59,18 @@ acceptance evidence.
 
 ### Changed
 
+- Durable SELECTs page the admitted sources of LATERAL, derived tables and
+  expression subqueries. SQL can spill DISTINCT, grouping representatives and
+  ORDER BY keys. The C++ API and CLI consume bounded result pages.
+  [Paged statement results](docs/spec/models/v3-paged-statement-results.md)
+- Explicit V3 maintenance verifies the current graph and makes unreachable
+  pages available for later commits. Dense publication consumes available
+  Reserve addresses before extending the tail.
+  [Page reclamation](docs/spec/models/v3-page-reclamation.md)
+- Admitted autocommit DELETEs and fixed-width UPDATEs stream checked rows
+  and share unaffected record pages with earlier snapshots.
+  [Paged DELETE](docs/spec/models/v3-paged-delete.md)
+  · [Paged UPDATE](docs/spec/models/v3-paged-update.md)
 - Table schemas, expanded projections and ORDER BY keys admit up to 10,000
   columns or keys, five times the reference engine's default column count.
   The catalog admits up to 1,000,000 rows per table and 30,000,000 cells across
