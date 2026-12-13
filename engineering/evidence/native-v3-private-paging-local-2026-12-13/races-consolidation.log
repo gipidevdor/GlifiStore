@@ -1,0 +1,16 @@
+Test project /Users/gpicchiarelli/Documents/GlifiStore/build
+    Start 85: native_format
+1/2 Test #85: native_format ....................   Passed    3.10 sec
+    Start 54: consolidation_interleaving
+2/2 Test #54: consolidation_interleaving .......   Passed   23.86 sec
+
+100% tests passed out of 2
+
+Label Time Summary:
+concurrency    =  23.86 sec*proc (1 test)
+integration    =  23.86 sec*proc (1 test)
+quick          =   3.10 sec*proc (1 test)
+storage        =  23.86 sec*proc (1 test)
+tooling        =   3.10 sec*proc (1 test)
+
+Total Test time (real) =  26.97 sec

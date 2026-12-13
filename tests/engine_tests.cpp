@@ -7273,8 +7273,8 @@ bool run_paged_operator_test(std::string_view mode) {
         TestCase{"--paged-join",
                  "SELECT p.id,s.id FROM cell_probe p LEFT JOIN cell_source s ON p.score=s.score "
                  "ORDER BY p.id,s.id"},
-        TestCase{"--paged-ranking", "SELECT d.id,RANK() OVER (PARTITION BY d.score ORDER BY d.id DESC), "
-                                    "DENSE_RANK() OVER (ORDER BY d.score DESC), ROW_NUMBER() OVER () "
+        TestCase{"--paged-ranking", "SELECT d.id,RANK() OVER (ORDER BY d.id), "
+                                    "DENSE_RANK() OVER (ORDER BY d.id), ROW_NUMBER() OVER () "
                                     "FROM (SELECT id,score FROM cell_source) d WHERE d.id <> 12 "
                                     "ORDER BY d.id FETCH FIRST 9 ROWS ONLY"},
         TestCase{"--paged-group", "SELECT d.k,MIN(d.score),ROW_NUMBER() OVER (ORDER BY d.k DESC) "

@@ -1,0 +1,44 @@
+Test project /Users/gpicchiarelli/Documents/GlifiStore/build
+      Start  7: paged_ranking_coordinates
+ 1/13 Test  #7: paged_ranking_coordinates ........***Timeout  60.05 sec
+
+      Start  8: paged_group_coordinates
+ 2/13 Test  #8: paged_group_coordinates ..........   Passed   42.93 sec
+      Start  9: paged_membership_coordinates
+ 3/13 Test  #9: paged_membership_coordinates .....   Passed   17.80 sec
+      Start 10: v3_public_database
+ 4/13 Test #10: v3_public_database ...............   Passed   29.76 sec
+      Start 13: paged_epoch
+ 5/13 Test #13: paged_epoch ......................   Passed    0.21 sec
+      Start 14: paged_rows
+ 6/13 Test #14: paged_rows .......................   Passed    0.81 sec
+      Start 15: paged_row_cursor
+ 7/13 Test #15: paged_row_cursor .................   Passed    0.24 sec
+      Start 21: paged_primary_index
+ 8/13 Test #21: paged_primary_index ..............   Passed    0.59 sec
+      Start 23: paged_storage
+ 9/13 Test #23: paged_storage ....................   Passed    3.65 sec
+      Start 24: paged_catalog_reader
+10/13 Test #24: paged_catalog_reader .............   Passed    6.58 sec
+      Start 26: paged_catalog_writer
+11/13 Test #26: paged_catalog_writer .............   Passed   42.26 sec
+      Start 42: concurrent_writer
+12/13 Test #42: concurrent_writer ................   Passed    6.27 sec
+      Start 44: consolidation_interleaving
+13/13 Test #44: consolidation_interleaving .......***Timeout  60.05 sec
+
+
+85% tests passed, 2 tests failed out of 13
+
+Label Time Summary:
+concurrency    = 271.20 sec*proc (13 tests)
+integration    =  96.08 sec*proc (3 tests)
+quick          = 211.15 sec*proc (12 tests)
+storage        = 264.93 sec*proc (12 tests)
+
+Total Test time (real) = 271.22 sec
+
+The following tests FAILED:
+	  7 - paged_ranking_coordinates (Timeout)               concurrency quick storage
+	 44 - consolidation_interleaving (Timeout)              concurrency integration storage
+Errors while running CTest

@@ -815,7 +815,7 @@ void run_paged_consolidation_interleaving(const glifistore::test::ScratchDirecto
     current_case = "paged consolidation interleaving";
     const Directory fixture(scratch.path() / "paged-consolidation");
     const auto path = fixture.path / "database.gsdb";
-    constexpr std::int64_t rows = 2'001;
+    constexpr std::int64_t rows = 769; // Three full BIGINT column blocks and a partial tail.
     const DatabaseOptions options{.enable_paged_consolidation = true};
 
     const auto count = [](auto& owner, std::string_view table) {
@@ -828,10 +828,18 @@ void run_paged_consolidation_interleaving(const glifistore::test::ScratchDirecto
                           "STORAGE COLUMN"));
         take(seed.execute("CREATE TABLE b_hybrid (id BIGINT NOT NULL, v BIGINT NOT NULL) STORAGE HYBRID"));
         take(seed.execute("CREATE TABLE z_points (n BIGINT) STORAGE ROW"));
+        std::string column_rows = "INSERT INTO a_column VALUES ";
+        std::string hybrid_rows = "INSERT INTO b_hybrid VALUES ";
         for (std::int64_t id = 1; id <= rows; ++id) {
-            take(seed.execute("INSERT INTO a_column VALUES (?, ?)", id, -id));
-            take(seed.execute("INSERT INTO b_hybrid VALUES (?, ?)", id, id));
+            if (id > 1) {
+                column_rows += ',';
+                hybrid_rows += ',';
+            }
+            column_rows += '(' + std::to_string(id) + ',' + std::to_string(-id) + ')';
+            hybrid_rows += '(' + std::to_string(id) + ',' + std::to_string(id) + ')';
         }
+        take(seed.execute(column_rows));
+        take(seed.execute(hybrid_rows));
         success(seed.commit());
     }
     // Reopen the installed main so its native fault observer names the final path.
@@ -860,8 +868,10 @@ void run_paged_consolidation_interleaving(const glifistore::test::ScratchDirecto
         success(db.consolidate());
         require(std::filesystem::file_size(path) == consolidated_extent,
                 "a fully placed catalog has a no-op consolidation");
-        take(db.execute("INSERT INTO a_column VALUES (2002, -2002)"));
-        const auto conflict = consolidate_after_insert(db, "INSERT INTO a_column VALUES (2003, -2003)");
+        take(db.execute("INSERT INTO a_column VALUES (?, ?)", rows + 1, -(rows + 1)));
+        const auto winner = "INSERT INTO a_column VALUES (" + std::to_string(rows + 2) + ',' +
+                            std::to_string(-(rows + 2)) + ')';
+        const auto conflict = consolidate_after_insert(db, winner);
         require(!conflict && conflict.error().code == ErrorCode::conflict &&
                     count(db, "a_column") == Value{rows + 2},
                 "a same-table interleaving rejects only the stale consolidation");

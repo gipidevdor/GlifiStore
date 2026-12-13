@@ -22,6 +22,8 @@ class PagedOrdinalRange {
     struct RecordOrdinal {
         std::size_t ordinal;
 
+        // The native comparator accepts an ordinal without changing the heap's non-arithmetic value type.
+        // NOLINTNEXTLINE(google-explicit-constructor)
         [[nodiscard]] operator std::size_t() const noexcept {
             return ordinal;
         }
@@ -34,10 +36,14 @@ class PagedOrdinalRange {
 
         Reference(const Reference&) noexcept = default;
 
+        // The ranges iterator and the typed comparator consume this checked ordinal by value.
+        // NOLINTNEXTLINE(google-explicit-constructor)
         [[nodiscard]] operator std::size_t() const {
             return range_->read_(position_);
         }
 
+        // The non-arithmetic range requires an implicit common reference with its owning value.
+        // NOLINTNEXTLINE(google-explicit-constructor)
         [[nodiscard]] operator RecordOrdinal() const
             requires(!Arithmetic)
         {

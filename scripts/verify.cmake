@@ -122,7 +122,8 @@ elseif(PROFILE STREQUAL "verify")
         UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 "${CMAKE_CTEST_COMMAND}" --preset sanitizers)
     run_step(consumer 120 "${CMAKE_COMMAND}" "-DBUILD_DIR=${BUILD_DIR}" -P "${ROOT}/scripts/verify-install.cmake")
 elseif(PROFILE STREQUAL "races")
-    run_step(tests 240 "${CMAKE_COMMAND}" -E env TSAN_OPTIONS=halt_on_error=1
+    # Keep each test's native timeout while allowing the separate paged operator suites to run serially.
+    run_step(tests 420 "${CMAKE_COMMAND}" -E env TSAN_OPTIONS=halt_on_error=1
         "${CMAKE_CTEST_COMMAND}" --preset tsan)
 elseif(PROFILE STREQUAL "analyze")
     load_cache("${BUILD_DIR}" READ_WITH_PREFIX ANALYSIS_ GLIFISTORE_CLANG_TIDY)

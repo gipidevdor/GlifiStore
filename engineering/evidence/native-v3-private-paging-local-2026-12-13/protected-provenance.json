@@ -1,0 +1,29 @@
+{
+  "contract_sha256": "8ffa630b00729e87b8f869d53c81ecc0af1fe51d21543050e6c75e9275bb2ef2",
+  "full_qualification": "inconclusive: pinned RSS source uses the removed catalog encoder",
+  "host": {
+    "architecture": "arm64",
+    "macos_build": "26B131",
+    "memory_bytes": 17179869184,
+    "processor": "Apple M4"
+  },
+  "revisions": {
+    "current": {
+      "probes": {
+        "reads": "bd21480617b020df280c21d36e1fdddcc011a6fa4c696dc96ca657c8d33b1f6e",
+        "writes": "0dabe83f4faf6ca4cc4f69db1ac83f4b21c38349fea2c0da8daadf3154352ce9"
+      },
+      "revision": "990eb55ed1cce149a6e35a098e4d924145d344b8",
+      "tree": "491e4cdeff2f389871bfcd9cd15253aee2d21957"
+    },
+    "prior": {
+      "probes": {
+        "reads": "010dcbd928f229ed207deeee9a85030f3326434ca14fe762bbc807000126d65b",
+        "writes": "a3d299d0ab2254299fa4f67be62ca4dabe9c387e4cc486ab8eb2cb015988728f"
+      },
+      "revision": "6b1420cd3731fa40292ab30163103155dc92fd9e",
+      "tree": "5717c2a5652a50afa0fb29536197f84620864dc1"
+    }
+  },
+  "scope": "compatible reads and writes diagnostics"
+}

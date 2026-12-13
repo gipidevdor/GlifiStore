@@ -1,0 +1,5 @@
+{"arm": "prior", "mode": "file", "observation": {"point_hit": 1125, "point_miss": 750, "range_16": 2834}, "order": ["prior", "current"], "pair": 1, "phase": "reads", "workload": "single"}
+{"arm": "current", "mode": "file", "observation": {"point_hit": 21232750, "point_miss": 21232750, "range_16": 21366854}, "order": ["prior", "current"], "pair": 1, "phase": "reads", "workload": "single"}
+{"arm": "current", "mode": "file", "observation": {"point_hit": 20945646, "point_miss": 20895333, "range_16": 21289604}, "order": ["current", "prior"], "pair": 2, "phase": "reads", "workload": "single"}
+{"arm": "prior", "mode": "file", "observation": {"point_hit": 584, "point_miss": 416, "range_16": 1750}, "order": ["current", "prior"], "pair": 2, "phase": "reads", "workload": "single"}
+{"arm": "prior", "mode": "file", "observation": {"point_hit": 584, "point_miss": 417, "range_16": 1625}, "order": ["prior", "current"], "pair": 3, "phase": "reads", "workload": "single"}

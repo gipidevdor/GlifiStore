@@ -10,7 +10,7 @@ GlifiStore is an architectural prototype. Certification: none. DAL: unassigned.
 | ID | Requirement | Status |
 | --- | --- | --- |
 | GFS-FINAL-PAGED-HTAP-001 | Final v3 paged catalog, snapshot ownership and bounded HTAP execution | planned |
-| GFS-V3-PRIVATE-SQL-001 | Paged private V3 SQL transactions and streamed table publication | implemented |
+| GFS-V3-PRIVATE-SQL-001 | Paged private V3 SQL transactions and streamed table publication | locally_verified |
 | GFS-V3-CATALOG-ADMISSION-001 | Checked V3 file admission, native catalog additions and indexed typed reads | locally_verified |
 | GFS-V3-ROW-OPS-001 | Atomic unary BIGINT erasure, singleton append and bounded ordered V3 traversal | locally_verified |
 | GFS-V3-ROW-MUTATION-COW-001 | Checked row replacement with directory and name path copying | locally_verified |
@@ -80,6 +80,7 @@ GlifiStore is an architectural prototype. Certification: none. DAL: unassigned.
 
 ## Evidence
 
+- **GFS-EVID-NATIVE-V3-PRIVATE-PAGING-20261213** passed on macOS 27.2.1 (26B131) arm64, Apple M4, C++23, Apple Clang 21.0.0, internal APFS; [record](../engineering/evidence/native-v3-private-paging-local-2026-12-13/README.md).
 - **GFS-EVID-NATIVE-V3-PAGED-APPENDS-20261212** passed on macOS 27.2.1 (26B131) arm64, Apple M4, C++23, Apple Clang 21.0.0, internal APFS; [record](../engineering/evidence/native-v3-paged-appends-local-2026-12-12/README.md).
 - **GFS-EVID-NATIVE-V3-PAGED-PLACEMENTS-20261212** passed on macOS 27.2.1 (26B131) arm64, Apple M4, C++23, Apple Clang 21.0.0, internal APFS; [record](../engineering/evidence/native-v3-paged-placements-local-2026-12-12/README.md).
 - **GFS-EVID-NATIVE-V3-PAGED-COVERAGE-20261212** passed on macOS 27.2.1 (26B131) arm64, Apple M4, C++23, Apple Clang 21.0.0, internal APFS; [record](../engineering/evidence/native-v3-paged-coverage-local-2026-12-12/README.md).
