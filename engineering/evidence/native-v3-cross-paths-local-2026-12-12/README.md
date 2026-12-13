@@ -31,7 +31,8 @@ Ogni coppia controlla i risultati esatti. A 100.000 righe controlla
 anche gli errori concorrenti dovuti a limiti di lavoro e righe. I test
 nativi verificano anche estremi con segno, NULL, duplicati e ordine del
 FULL JOIN su righe, tabelle consolidate e layout misti.
-[Risultati grezzi](join/signed-join.csv) · [Mediane e rapporti](join/signed-join-summary.csv) ·
+[Risultati grezzi archiviati](https://github.com/gipidevdor/GlifiStore/blob/3bb1ebd249dc6fc7af86a0f456d00e30e31cbeb1/engineering/evidence/native-v3-cross-paths-local-2026-12-12/join/signed-join.csv) ·
+[Mediane e rapporti archiviati](https://github.com/gipidevdor/GlifiStore/blob/3bb1ebd249dc6fc7af86a0f456d00e30e31cbeb1/engineering/evidence/native-v3-cross-paths-local-2026-12-12/join/signed-join-summary.csv) ·
 [Impronte del probe](join/run.sha256)
 
 ## Equivalenza del file e ordine dei controlli
@@ -97,8 +98,8 @@ SQL residente determina gran parte della riapertura e della memoria.
 Il riferimento carica le pagine a richiesta. Reclamazione e durabilità
 dopo perdita fisica di alimentazione restano aperte.
 
-- [Mediane e intervalli di tempi, RSS e dimensioni](summary.csv)
-- [Osservazioni grezze, inclusi UPDATE e rollback](raw.jsonl.gz)
+- [Mediane e intervalli di tempi, RSS e dimensioni archiviati](https://github.com/gipidevdor/GlifiStore/blob/3bb1ebd249dc6fc7af86a0f456d00e30e31cbeb1/engineering/evidence/native-v3-cross-paths-local-2026-12-12/summary.csv)
+- [Osservazioni grezze archiviate, inclusi UPDATE e rollback](https://github.com/gipidevdor/GlifiStore/blob/3bb1ebd249dc6fc7af86a0f456d00e30e31cbeb1/engineering/evidence/native-v3-cross-paths-local-2026-12-12/raw.jsonl.gz)
 - [Host, toolchain e impronte degli eseguibili](environment.json)
 
 ## SUM con filtro
@@ -115,7 +116,8 @@ dell’aggregato è identico nei due eseguibili. I mnemonici del percorso
 parallelo e della ripresa scalare coincidono. Le posizioni delle
 funzioni nel binario differiscono e la causa della variazione resta
 da isolare.
-[Campioni SUM](diagnostic/filtered-sum.csv) · [Mediane e rapporti](diagnostic/summary.csv)
+[Campioni SUM archiviati](https://github.com/gipidevdor/GlifiStore/blob/3bb1ebd249dc6fc7af86a0f456d00e30e31cbeb1/engineering/evidence/native-v3-cross-paths-local-2026-12-12/diagnostic/filtered-sum.csv) ·
+[Mediane e rapporti archiviati](https://github.com/gipidevdor/GlifiStore/blob/3bb1ebd249dc6fc7af86a0f456d00e30e31cbeb1/engineering/evidence/native-v3-cross-paths-local-2026-12-12/diagnostic/summary.csv)
 · [Confronto delle istruzioni](diagnostic/codegen.log)
 
 Il profilo storico delle prestazioni si ferma all’impronta incompatibile

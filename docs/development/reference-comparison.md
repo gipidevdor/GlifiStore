@@ -41,7 +41,7 @@ process RSS, durability phases and exact admission outcomes. One-table and
 client-partitioned layouts have separate result series.
 The [scale model](../spec/models/native-reference-scale.md) defines the procedure.
 
-The current [V3 results](../../engineering/evidence/native-v3-cross-paths-local-2026-12-12/README.md)
+The [historical V3 results](../../engineering/evidence/native-v3-cross-paths-local-2026-12-12/README.md)
 cover one durable table of up to 1,000,000 rows and 30 columns, with and without
 consolidation. Both layouts verify the derived self-join at that size.
 Additional controls measure one-worker consolidation, signed-key joins and

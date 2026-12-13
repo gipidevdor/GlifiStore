@@ -4,6 +4,13 @@
   "ordering": "Newest accepted campaign publication first; directory modification times are not authoritative",
   "campaigns": [
     {
+      "evidence_id": "GFS-EVID-NATIVE-V3-PAGED-KEYS-20261213",
+      "directory": "engineering/evidence/native-v3-paged-keys-2026-12-13",
+      "accepted_source_manifest": "SOURCE_SHA256SUMS",
+      "results": ["raw.jsonl", "summary.json"],
+      "accepted_source": "sha256:202cce9807291bdb943f0b522ed03d4be59300c932df1ebcae99dd1d4e12ccbd"
+    },
+    {
       "evidence_id": "GFS-EVID-NATIVE-V3-PAGED-READS-20261212",
       "directory": "engineering/evidence/native-v3-paged-reads-local-2026-12-12",
       "accepted_source_manifest": "SOURCE_SHA256SUMS",
@@ -12,20 +19,6 @@
         "summary.csv"
       ],
       "accepted_source": "sha256:32e4828e704f31619c034060e0f1ba469c9aae9b679608961039d64124ce5835"
-    },
-    {
-      "evidence_id": "GFS-EVID-NATIVE-V3-CROSS-PATHS-20261212",
-      "directory": "engineering/evidence/native-v3-cross-paths-local-2026-12-12",
-      "accepted_source_manifest": "SOURCE_SHA256SUMS",
-      "results": [
-        "raw.jsonl.gz",
-        "summary.csv",
-        "join/signed-join.csv",
-        "join/signed-join-summary.csv",
-        "diagnostic/filtered-sum.csv",
-        "diagnostic/summary.csv"
-      ],
-      "accepted_source": "sha256:aca409ecc34c73351b05d7d4db231a8c5c8ac54b0542b5297bb1f013290ef028"
     }
   ]
 }
